@@ -1,37 +1,35 @@
-# Feature: Keep Pages alive while many requests wait (`fix/joint-pages-heap-margin`)
+# Feature: Never lose a passkey confirmation of Remote (`fix/remote-stepup-wait`)
 
 ## Objective
-- [ ] The joint program (Pages and Remote in one pod) does not lose Pages when many uploads wait at once: the heap of Pages stays under its guard of 384 MB with a stated margin.
+- [x] After the passkey, the open page unlocks or gives control by itself, and says at every moment what it waits for, that it succeeded, or why it did not.
 
 ## Scope / Guardrails
-- [x] Branch created from `d2f57d8b4` (main after #1325); isolated clone `tmp/clones/joint-heap-margin`.
-- [x] Make-only; `ENV=test-joint-heap-margin` last. One heavy run at a time, through the shared queue of the workstation.
-- [x] Not changed: the guard, the memory of the pod, every timeout, every limit of the public API. No test is weakened, skipped or retried.
+- [x] Branch created from `a93c1d44e6` (main after #1329); isolated worktree `tmp/remote-header`.
+- [x] Make-only; `ENV=test-remote-header` last. One container at a time; 45 GB of free disk read before each one.
+- [x] Not changed: the server, the routes, the CSP, the order and the conditions of the security steps. A challenge stays tied to its connection and is used once.
 - [x] Commits of at most 150 changed lines; no attribution trailer; no force-push; no merge to main.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths**:
   - `BRANCH.md`
-  - `apps/joint/**`
-  - `packages/pages/**`, only where the waiting uploads hold memory
-- **Forbidden Paths**: every other path, including `Makefile`, `docker-compose*.yml`, `.github/**`, `packages/remote/**` and `packages/cluster-mesh/**`.
-- **Conditional Paths**: none.
-- **Exception process**: `BRJHM-EXn`, reported to the conductor with rationale, impact and rollback before use.
-  - `BRJHM-EX1`, decided by the conductor on 22 December 2026: this branch carries pull request #1327 (`feat/remote-empty-page`, `packages/remote/**`), reviewed and approved by the owner on its own, so that both pass one CI and one merge. Impact: none on Pages, no file in common except this one. Rollback: revert the merge commit of `feat/remote-empty-page`.
+  - `packages/remote/src/ui/**`
+  - `packages/remote/tests/**`
+- **Forbidden Paths**: every other path, including `Makefile`, `docker-compose*.yml`, `.github/**` and `apps/**`.
+- **Conditional Paths**: `packages/remote/src/server/**`, for this defect only and with a test. Not used.
+- **Exception process**: `BRRSW-EXn`, reported to the conductor with rationale, impact and rollback before use.
+  - `BRRSW-EX1`, allowed by the conductor on 23 December 2026: `packages/remote/equivalence.json` records the two changed pinned files (`session-controls/view.ts`, `terminal/view.ts`) and the four new files. Reason: `relocation-equivalence.test.ts` refuses a change that is not recorded on purpose. Impact: none on the program; the test and the source commit are unchanged. Rollback: revert the commit.
+  - `BRRSW-EX2`, allowed by the conductor on 23 December 2026: `apps/joint/Dockerfile` (comment of the pin only), `apps/joint/image.mk`, `apps/joint/tests/image/fixtures/remote-source.sh` and `scripts/ci/publish-joint-image.test.mjs`. Reason: the joint image embeds the Remote image published from main `e6819a744`, and its browser gate drove this old page with the new driver and the new sign-in service of this branch. Every change of the page would break it. Now the gate comes from the commit that published the pinned image, fetched after the registry confirms that this commit published this digest. Impact: the program, the joint image, `ci.yml` and the other joint gates are unchanged; the new gate still drives the candidate in `validate-remote`. A new pin changes the commit and the digest together. Rollback: revert the commit.
 
 ## Feedback Loop
-- [x] `BRJHM-FL1` — `clarification`: CI run 51138423040, job 157927765177: `pages holds 392 MB of heap, more than 384 MB`, in or before the step « many objects in heavy requests » of `peak.test.ts`. The same image content passed in run 51135810428.
-- [x] `BRJHM-FL3` — `clarification`, cause: a request had its JSON parsed before it asked for its place, and kept the objects during the reading of the size of its release, in the line, and until its refusal. The bound of the line counts the bytes received, so it did not see them.
-  - Measured (CI run 51145613035, job 157952940765, after a collection, so live data only): 32 requests of 502,373 bytes, 49,900 small objects each, keep 241.1 MB of heap: 7.5 MB each, 15 times their bytes.
-  - Computed: the line at its bound in weight, 8 of these requests, kept 60 MB; the 24 others kept up to 181 MB more until their refusal. How many are held at one instant depends on the speed of the database, hence one run of two.
-  - Unknown: the share of garbage in the 392 MB of the failed run.
-- [x] `BRJHM-FL4` — `clarification`: the same run did not reach a reading of the heap: `peak.test.ts` waited until the limit of 270 s. Deduced from the image log: the ZIP that looks for a taken place took it itself, just before the large text, which was then refused, and the test waited for a refusal that could not come. The test now sends the text again in that case. No assertion changes.
-- [x] `BRJHM-FL5` — `clarification`, after the correction (CI run 51152740315 on `bfe22b527`):
-  - The same 32 requests keep 0.7 MB of heap, on the API and on the agent route, and those that get the place are served from their whole JSON.
-  - In the image, heap of Pages, garbage included: 278 MB at most, 106 MB under the guard. The large uploads without a line: 246 MB at most. While the heavy requests arrive: 76 MB at most.
-  - Resident memory: 887 MiB at most, for a limit of 1088 in the test. Longest silence of Pages: 2015 ms, against 1693 and 1300 ms in the two runs of main; one run, cause unknown.
-- [ ] `BRJHM-FL6` — `attention`: `validate-cluster-mesh (postgres)` failed in the same run (two tests of `postgres-transactions.spec.ts`, `outcome: unknown`). It passed in the run before on this branch, which does not touch that package. Cause unknown.
-- [ ] `BRJHM-FL2` — `attention`: a request of 1 MiB at most that reads no stored file, or a small release only, does not wait. Its JSON stays parsed until its answer, and nothing bounds how many are handled at once. Known since #1323 (`BRPLF-FL4`), not changed here: a bound would refuse calls that pass today, which is a decision of the owner.
+- [x] `BRRSW-FL1` — `clarification`, cause: the sign-in service answers with `Cross-Origin-Opener-Policy: same-origin` (`apps/auth-idp/idp-app.ts:156`), which cuts its window from the page. The page then read the window as closed, ended the wait after 250 ms and never asked for the proof again. Reproduced in Chromium for the four actions; for the three unlocks, one answer 202, then nothing.
+- [x] `BRRSW-FL2` — `clarification`: the sign-in service of the browser gate did not send this header, so no gate could see the defect. It does now.
+- [ ] `BRRSW-FL3` — `attention`: one typecheck container started with 44,915 MiB free, under the floor of 45 GB. The floor is now checked by the command that starts the container.
+
+- [x] `BRRSW-FL7` — `clarification`: review MAJOR-1 and MINOR-1 fixed; an unlock answer replaces the locks on screen only when both generations are known and its own is newer; MINOR-2, 3 and 4 go to the language branch.
+- [x] `BRRSW-FL6` — `clarification`: the full suite and the CI of `7698a9e89` failed on tests 550 and 551 only, for the record of `BRRSW-EX1`; 689 passed, 97 skipped.
+- [x] `BRRSW-FL4` — `clarification`: the six tests of `unlock.browser.ts` fail on the page code of main and pass on this branch. Their screenshots go to `tmp/remote-login-shots`. `test-remote-login` is not a job of the CI: there, `test-remote-browser` covers taking control with the same header.
+- [ ] `BRRSW-FL5` — `attention`: the lock card itself stays in French only, and its long labels are unchanged. They belong to the branch of the languages.
+- [x] `BRRSW-FL8` — `clarification`: `validate-joint` of `8563a45f8` failed because the pinned image still has the defect of `BRRSW-FL1`; see `BRRSW-EX2`. The peak gate reads the files that the browser gate prepares, and keeps the workstation of this checkout: it needs its `shell` option, which `e6819a744` does not have, and it checks no text of the page.
 
 ## AI Flaky tests
 - [x] N-A: no AI provider in this scope.
@@ -39,35 +37,23 @@
 ## Orchestration Mode (AI-selected)
 - [x] **Mono-branch + cherry-pick**
 - [ ] **Multi-branch**
-- Rationale: one defect, one test cycle.
+- Rationale: one defect, one test cycle. The languages and the labels follow in their own branch.
 
 ## UAT Management (in orchestration context)
-- No UAT on this branch: no visible change.
+- The owner unlocks and takes control in preprod after the merge.
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**
-  - [x] Read the failed run, the waiting line, the routes that use it and the image test.
+  - [x] Read the ceremony, the recovery poll, the retries of a terminal and the headers of the sign-in service.
+  - [x] Reproduce in a real browser before any correction.
 
-- [x] **Lot 1 — Measure**
-  - [x] The joint program gives the last and the highest reading of each heap on `/heap`.
-  - [x] The image test writes the heap of Pages for each step.
-  - [x] A unit test measures the live heap of 32 requests that wait, after a collection.
-
-- [ ] **Lot 2 — Correct**
-  - [x] A request that waits keeps its bytes, outside the heap, and not the objects of its JSON.
-  - [x] The image test asks for 32 MB of margin under the guard.
+- [ ] **Lot 1 — Correct**
+  - [x] A window that reads as closed after the handoff no longer ends the wait.
+  - [x] Each step is visible in the language of the browser, with a way to start again.
+  - [x] A connection renewed during the wait is reported.
   - [ ] Lot gate:
-    - [x] `make typecheck-pages lint-pages ENV=test-joint-heap-margin`
-    - [x] `make -f apps/joint/Makefile typecheck-joint lint-joint ENV=test-joint-heap-margin`
-    - [x] **API tests**: `packages/pages/tests/{body-admission,artifact-routes,artifact-comments-list,mcp-oauth,artifacts-host}.test.ts` (updated), `json-shape-limit.test.ts` (existing)
-      - [x] Red before (241.1 MB kept, 16 allowed), green after (0.7 MB), both in the CI; not run on the workstation
-      - [x] `make test-pages`: 353 passed; `test-pages-db`: 401 passed, 2 skipped (Docker only)
-    - [x] **Joint tests**: `apps/joint/tests/{health,supervisor}.test.ts` (updated), the others (existing)
-      - [x] `make -f apps/joint/Makefile test-joint ENV=test-joint-heap-margin`
-    - [x] **Image tests**: `apps/joint/tests/image/peak.test.ts` (updated), by `validate-joint` of the CI
-    - [x] **UI tests**, **E2E tests**: N-A, no user interface changes.
-
-- [ ] **Lot 3 — Final validation**
-  - [x] The margin is stated from the readings of the image test, before and after.
-  - [ ] Draft pull request with this file as its body; CI verified.
-  - [ ] Once accepted: commit removal of `BRANCH.md`, then merge by the conductor.
+    - [x] `make -f packages/remote/Makefile typecheck-remote lint-remote ENV=test-remote-header`
+    - [ ] `make -f packages/remote/Makefile test-remote ENV=test-remote-header`
+    - [x] `make -f packages/remote/Makefile test-remote-login ENV=test-remote-header`
+    - [x] `make -f apps/joint/Makefile browser-joint-image-remote peak-joint-image ENV=test-remote-header`
+    - [ ] CI of the pull request

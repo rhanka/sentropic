@@ -180,6 +180,12 @@ export interface StepUpCeremonyHandlers {
    * falls back to `onRetry` (the acquire behaviour: the wake-up re-sends the held retry).
    */
   readonly onWake?: () => void;
+  /**
+   * Called at most once, when the popup reads as closed after the handoff and no proof is
+   * known. The person closed it, or the provider cut it from this page and it is still open:
+   * the ceremony stays pending, and the surface offers to start over.
+   */
+  readonly onDetached?: () => void;
 }
 
 export interface StepUpCeremony {
@@ -198,7 +204,7 @@ export interface StepUpCeremony {
   /**
    * Reports a `step-up-pending` answer: the broker holds no proof yet. After a wake-up the
    * close of our popup reads as the done page's own, but the wake-up may come from another
-   * tab. The second answer after the close settles `popup-closed`: it replies to an attempt
+   * tab. The second answer after the close calls `onDetached`: it replies to an attempt
    * sent once the popup was gone, when a proof would already exist.
    */
   pending(): void;
@@ -214,35 +220,6 @@ export interface StepUpCeremony {
 export interface StepUpClientPort {
   openCeremony(signal: AbortSignal, handlers?: StepUpCeremonyHandlers): StepUpCeremony;
 }
-
-export const STEP_UP_PROMPT_COPY = 'Confirme avec ta passkey pour prendre le contrôle';
-export const STEP_UP_EXPIRED_PROMPT_COPY = 'Ta confirmation passkey a expiré. Confirme avec ta passkey pour prendre le contrôle';
-export const STEP_UP_CONTINUE_LABEL = 'Continuer la vérification';
-export const STEP_UP_CANCEL_LABEL = 'Annuler';
-
-export const STEP_UP_BLANK_PENDING_COPY = 'Préparation de la confirmation passkey…';
-
-export const stepUpMessages = {
-  'step-up-required': STEP_UP_PROMPT_COPY,
-  'step-up-expired': STEP_UP_EXPIRED_PROMPT_COPY,
-  'step-up-target-mismatch': 'Cette confirmation passkey ne correspond pas à cette connexion. Recharge la page et réessaie.',
-  'step-up-already-consumed': 'Cette confirmation passkey a déjà servi. Confirme à nouveau avec ta passkey.',
-  'acquire-challenge-expired': 'Le délai de confirmation est dépassé pour cette prise de contrôle. Clique de nouveau sur « Take control ».',
-  inProgress: 'Confirmation passkey en cours…',
-  retrying: 'Confirmation reçue, prise de contrôle en cours…',
-  // r4 (M2): non-terminal pending reply — the same challenge survives, nothing is consumed.
-  pending: 'Confirmation en cours de vérification…',
-  popupPending: STEP_UP_BLANK_PENDING_COPY,
-  popupClosed: 'La fenêtre de confirmation a été fermée avant la fin. Réessaie.',
-  popupBlocked: 'La fenêtre de confirmation a été bloquée par le navigateur. Autorise les popups puis clique sur « Continuer la vérification ».',
-  timeout: 'La confirmation passkey a expiré. Réessaie.',
-  handoffFailed: 'La fenêtre de confirmation n’a pas répondu. Ferme-la et clique sur « Continuer la vérification ».',
-  ticketExpired: 'Le laissez-passer de confirmation a expiré. Clique de nouveau sur « Take control ».',
-  channelError: 'La confirmation passkey a échoué ou a été annulée. Réessaie.',
-  unavailable: 'Confirmation passkey indisponible dans ce navigateur.',
-  noChallenge: 'Aucun défi de confirmation pour cette connexion. Relance la prise de contrôle.',
-  restricted: 'Connexion restreinte : seules les confirmations 2FA sont servies.',
-} as const;
 
 const stepUpErrorCodes = new Set<string>([
   'step-up-required',
