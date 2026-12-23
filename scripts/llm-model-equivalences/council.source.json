@@ -1,9 +1,9 @@
 {
-  "revision": "2026-12-19.1",
+  "revision": "2026-12-23.1",
   "expiresAt": "2027-03-03T00:00:00.000Z",
   "reason": "No pinned benchmark evidence authorizes automatic substitution.",
   "reviewer": "GPT-6.1 Sol catalog owner directive",
-  "provenance": "feat/llm-mesh-gemini-helium owner task; inherited capabilities unverified; no benchmark evidence",
+  "provenance": "fix/llm-mesh-5-6 owner task; inherited capabilities unverified; no benchmark evidence",
   "excludedModelKeys": [
     "anthropic:claude-fable-5",
     "anthropic:claude-fable-5-1",
@@ -12,8 +12,10 @@
     "anthropic:claude-opus-4-8",
     "anthropic:claude-opus-5",
     "anthropic:claude-opus-5-5",
+    "anthropic:claude-opus-5-6",
     "anthropic:claude-sonnet-5",
     "anthropic:claude-sonnet-5-5",
+    "anthropic:claude-sonnet-5-6",
     "cohere:command-a-03-2025",
     "cohere:command-a-reasoning-08-2025",
     "gcp:anthropic/claude-opus-4-6@gcp",
