@@ -1,5 +1,6 @@
 import { Terminal } from '@xterm/xterm/lib/xterm.mjs';
 import { FitAddon } from '@xterm/addon-fit/lib/addon-fit.mjs';
+import { setLabel } from '../i18n/text.ts';
 
 export interface TerminalCallbacks {
   key(data: string): void;
@@ -70,7 +71,7 @@ export const createXterm: MountTerminal = (host, callbacks) => {
   });
   const events = new AbortController();
   const textarea = terminal.textarea!;
-  textarea.setAttribute('aria-label', 'Terminal keyboard');
+  setLabel(textarea, 'terminal.keyboard');
   textarea.autocomplete = 'off';
   textarea.addEventListener('compositionend', (event) => {
     if (event.isTrusted && event.data) {
