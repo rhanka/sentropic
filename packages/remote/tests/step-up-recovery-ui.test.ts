@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import type { TestContext } from 'node:test';
 import type { BrowserRecord } from '../src/broker/protocol.ts';
-import { controlSummaryOf, latchBannerCopy, recoveryButtonLabels, recoveryDialogCopy, recoveryErrorCopy } from '../src/ui/catalogue/conn-state.ts';
+import { controlSummaryOf, latchBannerCopy, recoveryButtonLabels, recoveryDialogCopy } from '../src/ui/catalogue/conn-state.ts';
+import { messages } from '../src/ui/i18n/messages.ts';
 import { bootstrapRemoteShell } from '../src/ui/shell/app.ts';
 import type { RemoteShellSessionInfo } from '../src/ui/shell/app.ts';
 import { createBrowserStepUpClient } from '../src/ui/step-up/client.ts';
@@ -9,9 +11,7 @@ import type { MessageTarget, StepUpSchedule } from '../src/ui/step-up/client.ts'
 import {
   STEP_UP_BLANK_PATH,
   STEP_UP_DONE_MESSAGE,
-  STEP_UP_CONTINUE_LABEL,
   STEP_UP_START_MESSAGE,
-  stepUpMessages,
 } from '../src/ui/step-up/port.ts';
 import type { StepUpBroadcastChannel, StepUpPopupWindow } from '../src/ui/step-up/port.ts';
 import { killFactCopy } from '../src/ui/session-controls/kill.ts';
@@ -182,7 +182,8 @@ function connState(names: readonly string[], extra: Record<string, unknown> = {}
   return {
     t: 'conn.state', ch: 0, mode: 'restricted', control: controlSummaryOf(latchSet(names)), controlGrant: false,
     latches: [...names], recoveryAvailable: true, brokerFencePending: false, persisted: true,
-    stateGeneration: null,
+    // The broker names the generation of every state it holds: null only comes without any lock.
+    stateGeneration: '42',
     ...extra,
   } as const;
 }
@@ -309,7 +310,8 @@ test('should show the quarantine latch with its own copy and the 2FA recovery bu
 });
 
 test('should run the recovery-required 2FA path end to end on the frozen reactivate endpoint, without any acquire', async (t) => {
-  const h = harness();
+  // One above the state shown, and equal to it once read as a JSON number.
+  const h = harness({ reactivateResponse: { status: 200, body: { control: 'active', latches: [], stateGeneration: '9007199254740994' } } });
   const shell = await mountShell(h);
   t.after(async () => { shell.dispose(); await h.fixture.window.happyDOM.close(); });
   const socket = h.fixture.sockets[0];
@@ -346,12 +348,13 @@ test('should run the recovery-required 2FA path end to end on the frozen reactiv
   assert.equal(reactivateCalls.length, 1, 'the frozen endpoint is executed once');
   assert.equal(reactivateCalls[0].method, 'POST');
   assert.deepEqual(reactivateCalls[0].body, { recoveryChallengeId }, 'only the challenge id crosses the request');
-  assert.match(h.fixture.root.textContent!, /Verrou levé/);
+  assert.match(h.fixture.root.textContent!, /Unlocked/);
   // Recovery never restores the previous control grant: no acquire was ever sent.
   assert.equal(socket.sent.filter((record: BrowserRecord) => record.t === 'term.ctl').length, 0, 'no acquire after a recovery');
 
-  // The next conn.state with an empty latch set clears the banner.
-  socket.emit(connState(noLatches, { mode: 'full', stateGeneration: '43' }));
+  assert.equal(h.fixture.root.querySelector<HTMLElement>('.remote-latch-banner')!.hidden, true, 'the newer answer closes the card');
+  // The next conn.state with an empty latch set keeps the banner closed.
+  socket.emit(connState(noLatches, { mode: 'full', stateGeneration: '9007199254740994' }));
   assert.equal(h.fixture.root.querySelector<HTMLElement>('.remote-latch-banner')!.hidden, true);
 });
 
@@ -380,9 +383,9 @@ test('should execute unquarantine on the frozen quarantine endpoint', async (t) 
 
 test('should map 409 refused-state-changed, 409 key-rotation-required and 503 recovery-unavailable to distinct French copy', async (t) => {
   for (const [response, copy] of [
-    [{ status: 409, body: { code: 'refused-state-changed' } }, recoveryErrorCopy['refused-state-changed']],
-    [{ status: 409, body: { code: 'key-rotation-required' } }, recoveryErrorCopy['key-rotation-required']],
-    [{ status: 503, body: { code: 'recovery-unavailable' } }, recoveryErrorCopy['recovery-unavailable']],
+    [{ status: 409, body: { code: 'refused-state-changed' } }, messages['recover.refused-state-changed'].en],
+    [{ status: 409, body: { code: 'key-rotation-required' } }, messages['recover.key-rotation-required'].en],
+    [{ status: 503, body: { code: 'recovery-unavailable' } }, messages['recover.recovery-unavailable'].en],
   ] as const) {
     const h = harness({ reactivateResponse: response });
     const shell = await mountShell(h);
@@ -420,7 +423,7 @@ test('should clear a pending recovery ceremony when a restrictive latch lands on
   socket.emit(connState(killed, { persisted: false }));
   await flush();
   assert.equal(h.popups[0].closed, true, 'the restrictive transition closed the recovery popup');
-  assert.match(h.fixture.root.textContent!, new RegExp(stepUpMessages.restricted.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  assert.match(h.fixture.root.textContent!, new RegExp(messages['stepUp.restricted'].en.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
 
   // A late wake-up must not execute the frozen endpoint and must not retry anything.
   h.bus.done();
@@ -445,14 +448,14 @@ test('should keep the blocked-popup recovery fallback across re-renders and reop
   socket.emit(connState(recoveryRequired));
   button(h.fixture.root, recoveryButtonLabels['resume-after-unclean']).click();
   assert.equal(h.popups.length, 0, 'window.open returned null');
-  assert.match(h.fixture.root.textContent!, new RegExp(esc(stepUpMessages.popupBlocked)));
+  assert.match(h.fixture.root.textContent!, new RegExp(esc(messages['stepUp.popupBlocked'].en)));
   const recoverFrames = () => socket.sent.filter((record: BrowserRecord) => record.t === 'ctl.recover');
   assert.equal(recoverFrames().length, 1, 'one challenge request went out');
 
   // The challenge arrives while no popup is open: it is held, not dropped, and the persistent
   // second-gesture button is offered.
   socket.emit(recoverState('resume-after-unclean'));
-  const fallback = button(h.fixture.root, STEP_UP_CONTINUE_LABEL);
+  const fallback = button(h.fixture.root, messages['stepUp.continue'].en);
   assert.equal(fallback.hidden, false, 'the second gesture is offered while blocked');
 
   // A conn.state re-render replaces the banner children but must not wipe the fallback button,
@@ -546,7 +549,7 @@ test('should poll the recovery endpoint on 202 step-up-pending with the same cha
   let calls = h.calls.filter((call) => call.url === '/api/v1/reactivate');
   assert.equal(calls.length, 1, 'first execution attempt');
   assert.deepEqual(calls[0].body, { recoveryChallengeId }, 'only the challenge id crosses the request');
-  assert.match(h.fixture.root.textContent!, /en cours de vérification/, '202 is rendered as non-terminal pending');
+  assert.match(h.fixture.root.textContent!, /Checking your passkey/, '202 is rendered as non-terminal pending');
 
   h.scheduler.advance(2_000);
   await flush();
@@ -560,7 +563,7 @@ test('should poll the recovery endpoint on 202 step-up-pending with the same cha
   await flush();
   calls = h.calls.filter((call) => call.url === '/api/v1/reactivate');
   assert.equal(calls.length, 3, 'polling continues while pending');
-  assert.match(h.fixture.root.textContent!, /Verrou levé/);
+  assert.match(h.fixture.root.textContent!, /Unlocked/);
   // Recovery success never re-enables control: no acquire was sent on the socket.
   assert.equal(h.fixture.sockets[0].sent.filter((record: BrowserRecord) => record.t === 'term.ctl').length, 0);
 });
@@ -581,7 +584,7 @@ test('should stop polling the recovery endpoint on a terminal refusal', async (t
   await flush();
   let calls = h.calls.filter((call) => call.url === '/api/v1/reactivate');
   assert.equal(calls.length, 2, 'the terminal refusal was polled once more');
-  assert.match(h.fixture.root.textContent!, new RegExp(recoveryErrorCopy['refused-state-changed'].replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  assert.match(h.fixture.root.textContent!, new RegExp(messages['recover.refused-state-changed'].en.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
 
   h.scheduler.advance(30_000);
   await flush();
@@ -634,7 +637,7 @@ test('should survive the done-page self-close after the wake-up and still lift t
   await flush();
   await flush();
   assert.equal(h.calls.filter((call) => call.url === '/api/v1/reactivate').length, 1, 'first execution attempt');
-  assert.match(h.fixture.root.textContent!, /en cours de vérification/);
+  assert.match(h.fixture.root.textContent!, /Checking your passkey/);
 
   // The identity-provider round trip finishes: wake-up first, then the done page closes itself.
   h.bus.done();
@@ -647,7 +650,7 @@ test('should survive the done-page self-close after the wake-up and still lift t
 
   // BLOCKER-2: the close after handoff and wake-up is the expected self-close — the request
   // is kept and polling continues instead of settling `popup-closed`.
-  assert.doesNotMatch(h.fixture.root.textContent!, /fermée avant la fin/, 'no popup-closed copy after a successful passkey');
+  assert.doesNotMatch(h.fixture.root.textContent!, /closed too early/, 'no popup-closed copy after a successful passkey');
 
   h.scheduler.advance(2_000);
   await flush();
@@ -656,7 +659,7 @@ test('should survive the done-page self-close after the wake-up and still lift t
   assert.equal(calls.length, 3, 'polling continued through the close to the 200');
   assert.ok(calls.every((call) => JSON.stringify(call.body) === JSON.stringify({ recoveryChallengeId })),
     'only the challenge id crosses every request');
-  assert.match(h.fixture.root.textContent!, /Verrou levé/);
+  assert.match(h.fixture.root.textContent!, /Unlocked/);
   assert.equal(socket.sent.filter((record: BrowserRecord) => record.t === 'term.ctl').length, 0, 'no acquire after a recovery');
 
   h.scheduler.advance(30_000);
@@ -689,9 +692,9 @@ test('should not re-hand a handed-off recovery ticket after the ceremony times o
   h.scheduler.advance(2_000);
   await flush();
   await flush();
-  assert.match(h.fixture.root.textContent!, /La confirmation passkey a expiré\. Réessaie\./);
+  assert.match(h.fixture.root.textContent!, /Passkey confirmation timed out/);
   const fallback = h.fixture.root.querySelectorAll('button');
-  assert.ok(![...fallback].some((item) => item.textContent === STEP_UP_CONTINUE_LABEL && !item.hidden),
+  assert.ok(![...fallback].some((item) => item.textContent === messages['stepUp.continue'].en && !item.hidden),
     'MAJOR-1: no second gesture re-hands the handed-off ticket');
   assert.equal(socket.sent.filter((record: BrowserRecord) => record.t === 'term.ctl').length, 0, 'recovery never sends an acquire');
 });
@@ -736,15 +739,140 @@ test('should lift the latch when the terminal 200 body is bound to the fetch sig
   await flush();
 
   assert.equal(h.calls.filter((call) => call.url === '/api/v1/reactivate').length, 1);
-  assert.match(h.fixture.root.textContent!, /Verrou levé/,
+  assert.match(h.fixture.root.textContent!, /Unlocked/,
     'the 200 read before the abort lifts the latch instead of reporting failure');
   assert.equal(socket.sent.filter((record: BrowserRecord) => record.t === 'term.ctl').length, 0);
 });
 
-test('should settle popup-closed when the user closes the popup after the handoff with no wake-up', async (t) => {
-  // R2-MAJOR-2 (recovery twin): handing the ticket over and closing the popup before the
-  // passkey completes must settle after the grace — not pin the ceremony until expiry.
-  const h = harness();
+test('should keep asking for the proof when the popup reads as closed after the handoff', async (t) => {
+  // The provider's `Cross-Origin-Opener-Policy` cuts the popup from this page: it reads as
+  // closed while the person confirms, and the page must still unlock afterwards.
+  const pending = { status: 202, body: { code: 'step-up-pending', retryAfterMs: 2_000 } };
+  const h = harness({
+    reactivateSequence: [pending, pending, { status: 200, body: { control: 'active', latches: [], stateGeneration: '43' } }],
+  });
+  const shell = await mountShell(h);
+  t.after(async () => { shell.dispose(); await h.fixture.window.happyDOM.close(); });
+  const socket = h.fixture.sockets[0];
+  const card = h.fixture.root.querySelector<HTMLElement>('.remote-latch-banner')!;
+
+  socket.emit(connState(recoveryRequired));
+  button(h.fixture.root, recoveryButtonLabels['resume-after-unclean']).click();
+  socket.emit(recoverState('resume-after-unclean'));
+  sendReady(h.fixture, h.popups[0]);
+  await flush();
+  await flush();
+  h.popups[0].closed = true;
+  for (let elapsed = 0; elapsed < 4_000; elapsed += 1_000) {
+    assert.equal(card.hidden, false, 'locked until the proof is accepted');
+    h.scheduler.advance(1_000);
+    await flush();
+    await flush();
+  }
+  assert.equal(h.calls.filter((call) => call.url === '/api/v1/reactivate').length, 3);
+  assert.match(h.fixture.root.textContent!, /Unlocked/);
+  assert.equal(card.hidden, true, 'the lock and its button are gone without a reload');
+});
+
+// Holds the answer of the recovery endpoint, so that a state can land while it is in flight.
+async function heldRecovery(t: TestContext, before: readonly string[], generation: string | null, answer: unknown) {
+  const h = harness({ reactivateResponse: { status: 200, body: answer } });
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const fetchImpl = h.fetchImpl;
+  h.fetchImpl = (async (input: URL | RequestInfo, init?: RequestInit) => {
+    const res = await fetchImpl(input, init);
+    if (input === '/api/v1/reactivate') await held;
+    return res;
+  }) as typeof fetch;
+  const shell = await mountShell(h);
+  t.after(async () => { shell.dispose(); await h.fixture.window.happyDOM.close(); });
+  const socket = h.fixture.sockets[0];
+  socket.emit(connState(before, { stateGeneration: generation }));
+  button(h.fixture.root, recoveryButtonLabels['resume-after-unclean']).click();
+  socket.emit(recoverState('resume-after-unclean'));
+  sendReady(h.fixture, h.popups[0]);
+  await flush();
+  await flush();
+  assert.equal(h.calls.filter((call) => call.url === '/api/v1/reactivate').length, 1, 'the answer is in flight');
+  return {
+    socket, text: () => h.fixture.root.textContent!,
+    card: h.fixture.root.querySelector<HTMLElement>('.remote-latch-banner')!,
+    async answer() { release(); await flush(); await flush(); },
+  };
+}
+
+test('should keep a new lock that lands while the recovery answer is in flight', async (t) => {
+  for (const generation of [null, '44']) {
+    const page = await heldRecovery(t, recoveryRequired, '42', { control: 'active', latches: [], stateGeneration: '43' });
+    page.socket.emit(connState(killed, { stateGeneration: generation }));
+    await page.answer();
+    assert.equal(page.card.hidden, false, `generation ${generation}: the new lock stays`);
+    assert.ok(page.card.textContent!.includes(recoveryButtonLabels.reactivate));
+    assert.doesNotMatch(page.text(), /Unlocked/);
+  }
+});
+
+test('should not replace the locks on screen by an answer that is not proven newer', async (t) => {
+  // The state shown, then the generation of the answer: unknown on either side, or older.
+  for (const [shown, answered] of [[null, '43'], ['42', null], ['44', '43']]) {
+    const page = await heldRecovery(t, ['killed', 'recovery-required'], shown,
+      { control: 'active', latches: [], stateGeneration: answered });
+    page.socket.emit(connState(killed, { stateGeneration: shown }));
+    await page.answer();
+    assert.equal(page.card.hidden, false, `${shown} then ${answered}: the lock stays`);
+    assert.match(page.text(), /One lock lifted/);
+    page.socket.emit(connState(noLatches, { mode: 'full', stateGeneration: '45' }));
+    assert.equal(page.card.hidden, true);
+    assert.match(page.text(), /Unlocked/, 'the text follows the locks on screen');
+  }
+});
+
+test('should name the lock that remains when the state of our own success arrives before its answer', async (t) => {
+  const h = harness({ reactivateSequence: [
+    { status: 202, body: { code: 'step-up-pending', retryAfterMs: 2_000 } },
+    { status: 200, body: { control: 'quarantined', latches: ['quarantined'], stateGeneration: '43' } },
+  ] });
+  const shell = await mountShell(h);
+  t.after(async () => { shell.dispose(); await h.fixture.window.happyDOM.close(); });
+  const socket = h.fixture.sockets[0];
+  socket.emit(connState(['quarantined', 'recovery-required']));
+  button(h.fixture.root, recoveryButtonLabels['resume-after-unclean']).click();
+  socket.emit(recoverState('resume-after-unclean'));
+  sendReady(h.fixture, h.popups[0]);
+  await flush();
+  await flush();
+  socket.emit(connState(quarantined));
+  h.scheduler.advance(2_000);
+  await flush();
+  await flush();
+  assert.match(h.fixture.root.textContent!, /One lock lifted\. Another one remains/);
+  assert.equal(h.fixture.root.querySelector<HTMLElement>('.remote-latch-banner')!.hidden, false, 'the other lock still shows');
+});
+
+test('should report a connection renewed during the confirmation instead of waiting on a dead challenge', async (t) => {
+  const h = harness({ reactivateResponse: { status: 202, body: { code: 'step-up-pending', retryAfterMs: 2_000 } } });
+  const shell = await mountShell(h);
+  t.after(async () => { shell.dispose(); await h.fixture.window.happyDOM.close(); });
+  const socket = h.fixture.sockets[0];
+  socket.emit(connState(recoveryRequired));
+  button(h.fixture.root, recoveryButtonLabels['resume-after-unclean']).click();
+  socket.emit(recoverState('resume-after-unclean'));
+  sendReady(h.fixture, h.popups[0]);
+  await flush();
+  await flush();
+  socket.handlers.close({ code: 1006 });
+  await flush();
+  assert.match(h.fixture.root.textContent!, /connection changed/);
+  h.scheduler.advance(30_000);
+  await flush();
+  assert.equal(h.calls.filter((call) => call.url === '/api/v1/reactivate').length, 1, 'the dead challenge is not asked again');
+});
+
+test('should offer to start over when the user closes the popup after the handoff with no wake-up', async (t) => {
+  // R2-MAJOR-2 (recovery twin): closing the popup before the passkey completes must not
+  // pin the ceremony until expiry: the lock's own button starts a fresh one.
+  const h = harness({ reactivateResponse: { status: 202, body: { code: 'step-up-pending', retryAfterMs: 2_000 } } });
   const shell = await mountShell(h);
   t.after(async () => { shell.dispose(); await h.fixture.window.happyDOM.close(); });
   const socket = h.fixture.sockets[0];
@@ -762,12 +890,11 @@ test('should settle popup-closed when the user closes the popup after the handof
   h.scheduler.advance(1_000);
   await flush();
   await flush();
-  assert.match(h.fixture.root.textContent!, new RegExp(esc(stepUpMessages.popupClosed)),
-    'the close after handoff with no wake-up settles instead of dead-ending');
+  assert.match(h.fixture.root.textContent!, new RegExp(esc(messages['stepUp.detached'].en)),
+    'the close after handoff with no wake-up is reported');
 
-  // The ceremony settled, so a fresh recovery starts instead of returning silently.
   button(h.fixture.root, recoveryButtonLabels['resume-after-unclean']).click();
-  assert.equal(h.popups.length, 2, 'a fresh recovery starts after popup-closed');
+  assert.equal(h.popups.length, 2, 'a fresh recovery starts over');
   assert.equal(socket.sent.filter((record: BrowserRecord) => record.t === 'ctl.recover').length, 2,
     'a fresh challenge is minted for the retry');
 });
@@ -792,15 +919,15 @@ test('should release a recovery whose popup closed after another tab\'s wake-up 
   await poll();
   h.popups[0].closed = true;
   await poll();
-  assert.doesNotMatch(h.fixture.root.textContent!, /fermée avant la fin/, 'this answer may predate the close');
+  assert.doesNotMatch(h.fixture.root.textContent!, /Closed the window/, 'this answer may predate the close');
   await poll();
-  assert.match(h.fixture.root.textContent!, /fermée avant la fin/, 'the endpoint holds no proof for a closed popup');
+  assert.match(h.fixture.root.textContent!, /Closed the window/, 'the endpoint holds no proof for a closed popup');
 
-  const settled = attempts();
-  await poll();
-  assert.equal(attempts(), settled, 'the settled recovery polls nothing');
   button(h.fixture.root, recoveryButtonLabels['resume-after-unclean']).click();
   assert.equal(h.popups.length, 2, 'the tab can start over');
+  const replaced = attempts();
+  await poll();
+  assert.equal(attempts(), replaced, 'the replaced recovery polls nothing');
 });
 
 test('should pace the recovery poll on retryAfterMs instead of the 2 s acquire tick', async (t) => {
@@ -825,7 +952,7 @@ test('should pace the recovery poll on retryAfterMs instead of the 2 s acquire t
   await flush();
   await flush();
   assert.equal(reactivateCalls().length, 1, 'first execution attempt');
-  assert.match(h.fixture.root.textContent!, /en cours de vérification/);
+  assert.match(h.fixture.root.textContent!, /Checking your passkey/);
 
   // No wake-up anywhere in this test: the ticks must stay quiet for the whole window.
   h.scheduler.advance(2_000);
@@ -842,7 +969,7 @@ test('should pace the recovery poll on retryAfterMs instead of the 2 s acquire t
   await flush();
   await flush();
   assert.equal(reactivateCalls().length, 2, 'the wake-up fires one immediate execution');
-  assert.match(h.fixture.root.textContent!, /Verrou levé/);
+  assert.match(h.fixture.root.textContent!, /Unlocked/);
 });
 
 test('should run a second recovery poll to 200 after a timed-out first one, with no wake-up', async (t) => {
@@ -868,13 +995,13 @@ test('should run a second recovery poll to 200 after a timed-out first one, with
   await flush();
   await flush();
   assert.equal(reactivateCalls().length, 1, 'the first attempt polls once, then waits');
-  assert.match(h.fixture.root.textContent!, /en cours de vérification/);
+  assert.match(h.fixture.root.textContent!, /Checking your passkey/);
 
   // The proof never arrives: the timeout settles and must release the poll chain.
   h.scheduler.advance(2_000);
   await flush();
   await flush();
-  assert.match(h.fixture.root.textContent!, /La confirmation passkey a expiré\. Réessaie\./);
+  assert.match(h.fixture.root.textContent!, /Passkey confirmation timed out/);
   assert.equal(reactivateCalls().length, 1, 'no stray poll after the timeout');
 
   // The operator retries: the second attempt's own poll reaches the 200 on its own.
@@ -888,7 +1015,7 @@ test('should run a second recovery poll to 200 after a timed-out first one, with
   assert.equal(reactivateCalls().length, 2, 'the second attempt polls on its own, with no wake-up');
   assert.deepEqual(reactivateCalls()[1].body, { recoveryChallengeId },
     'only the challenge id crosses the request');
-  assert.match(h.fixture.root.textContent!, /Verrou levé/);
+  assert.match(h.fixture.root.textContent!, /Unlocked/);
   assert.equal(socket.sent.filter((record: BrowserRecord) => record.t === 'term.ctl').length, 0,
     'recovery never sends an acquire');
 });

@@ -5,23 +5,20 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import type { ControlState } from '../src/broker/protocol.ts';
 import { mountRemote } from '../src/ui/catalogue/index.ts';
+import { messages } from '../src/ui/i18n/messages.ts';
 import { bootstrapRemoteShell } from '../src/ui/shell/app.ts';
 import type { RemoteShellSessionInfo } from '../src/ui/shell/app.ts';
 import { createBrowserStepUpClient } from '../src/ui/step-up/client.ts';
 import type { MessageTarget, StepUpSchedule } from '../src/ui/step-up/client.ts';
 import {
   STEP_UP_BLANK_PATH,
-  STEP_UP_CANCEL_LABEL,
   STEP_UP_CHANNEL_NAME_R3,
-  STEP_UP_CONTINUE_LABEL,
   STEP_UP_DONE_MESSAGE,
   STEP_UP_POPUP_NAME,
-  STEP_UP_PROMPT_COPY,
   STEP_UP_START_MESSAGE,
   STEP_UP_TIMEOUT_MS,
   classifyStepUpRefusal,
   isStepUpPagePath,
-  stepUpMessages,
 } from '../src/ui/step-up/port.ts';
 import type { StepUpBroadcastChannel, StepUpPopupWindow } from '../src/ui/step-up/port.ts';
 import { startStepUpPopup } from '../src/ui/step-up/popup.ts';
@@ -408,7 +405,7 @@ test('should retry on the 2 s timer while the challenge is pending, then stop at
   assert.equal(popups[0].closeCalls, 1);
   // MINOR-1: the copy names no duration — the same timeout fires at the 60 s ticket
   // wait and at the challenge expiry, which is usually 300 s.
-  assert.match(fixture.root.textContent!, /La confirmation passkey a expiré\. Réessaie\./);
+  assert.match(fixture.root.textContent!, /Passkey confirmation timed out/);
   assert.doesNotMatch(fixture.root.textContent!, /60 secondes/);
   assert.equal(fixture.root.querySelector<HTMLElement>('[data-step-up-error]')!.dataset.stepUpError, 'timeout');
   assert.equal(scheduler.pendingCount, 0);
@@ -547,8 +544,8 @@ test('should prompt in French on step-up-expired and start a fresh ceremony on t
   assert.equal(popups.length, 1);
 
   emitStepUpChallenge(socket, { reason: 'step-up-expired' });
-  assert.match(fixture.root.textContent!, new RegExp(STEP_UP_PROMPT_COPY));
-  assert.match(fixture.root.textContent!, /expiré/i);
+  assert.match(fixture.root.textContent!, new RegExp(messages['stepUp.step-up-required'].en));
+  assert.match(fixture.root.textContent!, /expired/i);
 
   // A refusal answers an acquire: a second one only lands once this flow asked for a retry.
   bus.done();
@@ -561,7 +558,7 @@ test('should prompt in French on step-up-expired and start a fresh ceremony on t
 
   // Without a live ticket the fallback gesture is inert until a fresh acquire mints one.
   const panel = fixture.root.querySelector<HTMLElement>('.remote-step-up')!;
-  assert.equal(button(fixture.root, STEP_UP_CONTINUE_LABEL).disabled, true);
+  assert.equal(button(fixture.root, messages['stepUp.continue'].en).disabled, true);
 
   // The operator asks again explicitly: the click opens a fresh popup and gets the fresh ticket.
   button(fixture.root, 'Take control').click();
@@ -571,7 +568,7 @@ test('should prompt in French on step-up-expired and start a fresh ceremony on t
   assert.deepEqual(popups[1].posted, [{
     message: { t: STEP_UP_START_MESSAGE, startTicket: ticketB }, targetOrigin: 'https://remote.example',
   }]);
-  assert.equal(button(fixture.root, STEP_UP_CONTINUE_LABEL).disabled, false);
+  assert.equal(button(fixture.root, messages['stepUp.continue'].en).disabled, false);
   assert.ok(panel);
 });
 
@@ -588,7 +585,7 @@ test('should display step-up-target-mismatch and step-up-already-consumed as dis
   const mismatchStatus = fixture.root.querySelector<HTMLElement>('[data-step-up-error]')!;
   assert.equal(mismatchStatus.dataset.stepUpError, 'step-up-target-mismatch');
   const mismatchText = mismatchStatus.textContent!;
-  assert.equal(mismatchText, stepUpMessages['step-up-target-mismatch']);
+  assert.equal(mismatchText, messages['stepUp.step-up-target-mismatch'].en);
   assert.equal(promptPanel.hidden, true);
   assert.equal(acquireCount(socket), 1);
 
@@ -597,7 +594,7 @@ test('should display step-up-target-mismatch and step-up-already-consumed as dis
   const consumedStatus = fixture.root.querySelector<HTMLElement>('[data-step-up-error]')!;
   assert.equal(consumedStatus.dataset.stepUpError, 'step-up-already-consumed');
   const consumedText = consumedStatus.textContent!;
-  assert.equal(consumedText, stepUpMessages['step-up-already-consumed']);
+  assert.equal(consumedText, messages['stepUp.step-up-already-consumed'].en);
   assert.notEqual(consumedText, mismatchText);
   assert.equal(promptPanel.hidden, true);
   assert.equal(acquireCount(socket), 2);
@@ -625,18 +622,18 @@ test('should handle closed popup cleanly and preserve the wake-up during the clo
   assert.equal(popups.length, 1);
   popups[0].closed = true;
   scheduler.advance(250);
-  assert.doesNotMatch(fixture.root.textContent!, new RegExp(stepUpMessages.popupClosed), 'still inside the grace window');
+  assert.doesNotMatch(fixture.root.textContent!, new RegExp(messages['stepUp.popupClosed'].en), 'still inside the grace window');
   scheduler.advance(250);
   await flushMicrotasks();
 
-  assert.match(fixture.root.textContent!, new RegExp(stepUpMessages.popupClosed));
+  assert.match(fixture.root.textContent!, new RegExp(messages['stepUp.popupClosed'].en));
   assert.equal(acquireCount(socket), 1);
-  assert.equal(button(fixture.root, STEP_UP_CONTINUE_LABEL).disabled, false, 'the fallback gesture is re-armed');
+  assert.equal(button(fixture.root, messages['stepUp.continue'].en).disabled, false, 'the fallback gesture is re-armed');
   assert.equal(scheduler.pendingCount, 0);
 
   // Attempt 2: the fallback button opens a fresh popup synchronously; it closes right before
   // the wake-up arrives, inside the grace window.
-  button(fixture.root, STEP_UP_CONTINUE_LABEL).click();
+  button(fixture.root, messages['stepUp.continue'].en).click();
   assert.equal(popups.length, 2);
   sendReady(fixture, popups[1]);
   assert.deepEqual(popups[1].posted, [{
@@ -655,7 +652,7 @@ test('should handle closed popup cleanly and preserve the wake-up during the clo
   scheduler.advance(1_000);
   await flushMicrotasks();
   assert.ok(scheduler.pendingCount > 0, 'no settle on a close after handoff and wake-up');
-  assert.doesNotMatch(fixture.root.textContent!, new RegExp(stepUpMessages.popupClosed));
+  assert.doesNotMatch(fixture.root.textContent!, new RegExp(messages['stepUp.popupClosed'].en));
   // Only a broker outcome settles now: the pending proof lands the grant.
   socket.emit({ ...address, t: 'term.ctl.state', state: 'granted', epoch: 5 });
   await flushMicrotasks();
@@ -674,13 +671,13 @@ test('should offer the second gesture when the popup was blocked, and open it sy
   button(fixture.root, 'Take control').click();
   await flushMicrotasks();
   assert.equal(popups.length, 0, 'window.open returned null');
-  assert.match(fixture.root.textContent!, new RegExp(stepUpMessages.popupBlocked));
+  assert.match(fixture.root.textContent!, new RegExp(messages['stepUp.popupBlocked'].en));
   assert.equal(fixture.root.querySelector<HTMLElement>('[data-step-up-error]')!.dataset.stepUpError, 'popup-blocked');
   assert.equal(acquireCount(socket), 1);
 
   // The challenge arrives while no popup is open: the fallback button is the second gesture.
   emitStepUpChallenge(socket);
-  const continueButton = button(fixture.root, STEP_UP_CONTINUE_LABEL);
+  const continueButton = button(fixture.root, messages['stepUp.continue'].en);
   assert.equal(continueButton.disabled, false, 'a ticket is held, so the gesture can start the ceremony');
 
   harness.allowNextPopup();
@@ -699,8 +696,8 @@ test('should offer the second gesture when the popup was blocked, and open it sy
 
   // A further refusal re-arms the fallback prompt; cancelling it clears everything.
   emitStepUpChallenge(socket, { startTicket: ticketB });
-  assert.equal(button(fixture.root, STEP_UP_CONTINUE_LABEL).disabled, false);
-  button(fixture.root, STEP_UP_CANCEL_LABEL).click();
+  assert.equal(button(fixture.root, messages['stepUp.continue'].en).disabled, false);
+  button(fixture.root, messages['stepUp.cancel'].en).click();
   await flushMicrotasks();
   assert.equal(fixture.root.querySelector<HTMLElement>('.remote-step-up')!.hidden, true);
   assert.equal(acquireCount(socket), 2);
@@ -725,7 +722,7 @@ test('should not open a popup when the hint says the grant is held, and open it 
 
   // The server still refuses: the hint was stale, so the fallback button opens the popup.
   emitStepUpChallenge(socket);
-  const continueButton = button(fixture.root, STEP_UP_CONTINUE_LABEL);
+  const continueButton = button(fixture.root, messages['stepUp.continue'].en);
   assert.equal(continueButton.disabled, false);
   continueButton.click();
   assert.equal(popups.length, 1, 'the second gesture opened the popup synchronously');
@@ -753,17 +750,17 @@ test('should handle blocked popup, cancel and terminal close cleanly', async (t)
 
   // Popup blocked at the click: nothing navigates, the block is reported.
   assert.equal(popups.length, 0);
-  assert.match(fixture.root.textContent!, new RegExp(stepUpMessages.popupBlocked));
+  assert.match(fixture.root.textContent!, new RegExp(messages['stepUp.popupBlocked'].en));
   assert.equal(fixture.root.querySelector<HTMLElement>('[data-step-up-error]')!.dataset.stepUpError, 'popup-blocked');
   assert.equal(acquireCount(socket), 1);
 
   // The challenge arrives while no popup exists: the fallback gesture is offered.
   emitStepUpChallenge(socket);
-  assert.equal(button(fixture.root, STEP_UP_CONTINUE_LABEL).disabled, false);
+  assert.equal(button(fixture.root, messages['stepUp.continue'].en).disabled, false);
   assert.equal(popups.length, 0, 'still blocked: no popup exists to hold a ticket');
 
   // A cancelled gesture clears the prompt.
-  button(fixture.root, STEP_UP_CANCEL_LABEL).click();
+  button(fixture.root, messages['stepUp.cancel'].en).click();
   await flushMicrotasks();
   assert.equal(fixture.root.querySelector<HTMLElement>('.remote-step-up')!.hidden, true);
   assert.equal(acquireCount(socket), 1);

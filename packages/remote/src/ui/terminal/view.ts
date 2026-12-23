@@ -7,9 +7,11 @@ import type { BrowserTransport } from '../catalogue/transport.ts';
 import { action, confirmation, controlMessages } from '../session-controls/view.ts';
 import type { StopIfIncarnation } from '../session-controls/view.ts';
 import { grantInvalidatedCopy, termClosedCopy } from '../catalogue/conn-state.ts';
-import { classifyStepUpRefusal, readStepUpChallenge, readStepUpPending, stepUpMessages } from '../step-up/port.ts';
+import { classifyStepUpRefusal, readStepUpChallenge, readStepUpPending } from '../step-up/port.ts';
 import type { StepUpCeremony, StepUpChallenge, StepUpClientPort, StepUpErrorCode, StepUpFlowOutcome } from '../step-up/port.ts';
 import { createStepUpPrompt } from '../step-up/prompt.ts';
+import type { MessageKey } from '../i18n/messages.ts';
+import { setText } from '../i18n/text.ts';
 import { mountPromptBar } from './prompt-bar.ts';
 import type { MountTerminal } from './xterm.ts';
 
@@ -105,6 +107,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   let challenge: StepUpChallenge | undefined;
   // The ceremony opened synchronously by the current click; only the popup ever sees the ticket.
   let ceremony: StepUpCeremony | undefined;
+  // Its popup reads as closed after the handoff: the retries go on, and « Take control » starts over.
+  let detached = false;
   let afterSeq: number | null = null;
   let receivedSegBytes = 0;
   let recovery: { parts: Uint8Array[]; length: number; through?: number } | undefined;
@@ -144,7 +148,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
 
   function refresh() {
     // A click that starts a flow keeps the button disabled until the flow releases the popup.
-    take.disabled = !!recovery || applying || !mapped || epoch !== undefined || waiting || syncing || ended || !!stepUpRequest;
+    take.disabled = !!recovery || applying || !mapped || epoch !== undefined || waiting || syncing || ended || (!!stepUpRequest && !detached);
     release.disabled = epoch === undefined || waiting || ended;
     if (options.toolbar) { take.hidden = epoch !== undefined; release.hidden = epoch === undefined; }
     stop.disabled = !stopIfIncarnation || !canType() || !!stopRequest;
@@ -164,8 +168,23 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     const activeStepUp = stepUpRequest;
     stepUpRequest = undefined;
     ceremony = undefined;
+    detached = false;
     activeStepUp?.abort();
     stepUpPrompt.hide();
+  }
+
+  // A challenge dies with the connection that asked for it: say so, until a new gesture.
+  function dropConnectionCeremony() {
+    const interrupted = stepUpRequest !== undefined || challenge !== undefined ||
+      status.dataset.stepUpError === 'connection-lost';
+    challenge = undefined;
+    cancelStepUp();
+    clearStepUpError();
+    if (!interrupted) return;
+    status.dataset.stepUpError = 'connection-lost';
+    setText(status, 'stepUp.connection-lost');
+    stepUpPrompt.setBusy(true);
+    stepUpPrompt.show('stepUp.connection-lost');
   }
 
   // r4 §2.4 step 3 retry: the held `acquireChallengeId` is sent on every retry — the frozen
@@ -181,7 +200,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     const held = challenge?.acquireChallengeId;
     if (!held) return;
     waiting = true;
-    status.textContent = stepUpMessages.retrying;
+    if (!detached) setText(status, 'stepUp.pending');
     refresh();
     send({ ...target, t: 'term.ctl', action: 'acquire', acquireChallengeId: held });
   }
@@ -191,7 +210,15 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     if (!stepUp) return undefined;
     const request = new AbortController();
     stepUpRequest = request;
-    const active = stepUp.openCeremony(request.signal, { onRetry: retryAcquire });
+    const active = stepUp.openCeremony(request.signal, {
+      onRetry: retryAcquire,
+      onDetached() {
+        if (stepUpRequest !== request || epoch !== undefined) return;
+        detached = true;
+        setText(status, 'stepUp.detached');
+        refresh();
+      },
+    });
     ceremony = active;
     void active.done().then((outcome) => onCeremonyDone(request, active, outcome));
     return active;
@@ -227,7 +254,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     }
     const message = stepUpOutcomeMessage(outcome);
     status.dataset.stepUpError = outcome.status === 'failed' ? outcome.reason : outcome.status;
-    status.textContent = message;
+    setText(status, message);
     stepUpPrompt.show(message);
     stepUpPrompt.setBusy(!challenge?.startTicket);
     refresh();
@@ -280,6 +307,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     if (!target || !snapshot().canAcquire) return;
     cancelStepUp();
     clearStepUpError();
+    challenge = undefined;
     waiting = true;
     status.textContent = 'Requesting control…';
     // r3: the blank popup opens synchronously inside this gesture, before any await and
@@ -365,18 +393,18 @@ export function openTerminal(parent: HTMLElement, options: Options) {
 
   function stepUpOutcomeMessage(
     outcome: Exclude<StepUpFlowOutcome, { readonly status: 'completed' | 'cancelled' }>,
-  ): string {
+  ): MessageKey {
     switch (outcome.status) {
-      case 'popup-closed': return stepUpMessages.popupClosed;
-      case 'timeout': return stepUpMessages.timeout;
+      case 'popup-closed': return 'stepUp.popupClosed';
+      case 'timeout': return 'stepUp.timeout';
       case 'failed':
         switch (outcome.reason) {
-          case 'popup-blocked': return stepUpMessages.popupBlocked;
-          case 'handoff-failed': return stepUpMessages.handoffFailed;
-          case 'ticket-expired': return stepUpMessages.ticketExpired;
-          case 'channel-error': return stepUpMessages.channelError;
-          case 'unavailable': return stepUpMessages.unavailable;
-          case 'missing-challenge': return stepUpMessages.noChallenge;
+          case 'popup-blocked': return 'stepUp.popupBlocked';
+          case 'handoff-failed': return 'stepUp.handoffFailed';
+          case 'ticket-expired': return 'stepUp.ticketExpired';
+          case 'channel-error': return 'stepUp.channelError';
+          case 'unavailable': return 'stepUp.unavailable';
+          case 'missing-challenge': return 'stepUp.noChallenge';
         }
     }
   }
@@ -388,7 +416,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
 
   function handleStepUpRefusal(code: StepUpErrorCode) {
     status.dataset.stepUpError = code;
-    status.textContent = stepUpMessages[code];
+    setText(status, `stepUp.${code}`);
     if (code === 'step-up-required' || code === 'step-up-expired') {
       if (ceremonyStarted()) {
         // The popup already holds this connection's ticket; nothing to offer again.
@@ -397,7 +425,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
         // No ticket is on any popup: drop the blank ceremony and offer the second gesture
         // (« Continuer la vérification »). Disabled until a fresh acquire mints a ticket.
         cancelStepUp();
-        stepUpPrompt.show(stepUpMessages[code]);
+        stepUpPrompt.show(`stepUp.${code}`);
         stepUpPrompt.setBusy(!challenge?.startTicket);
       }
     } else {
@@ -414,19 +442,19 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     const current = challenge;
     if (!stepUp) {
       status.dataset.stepUpError = 'unavailable';
-      status.textContent = stepUpMessages.unavailable;
-      stepUpPrompt.setError(stepUpMessages.unavailable);
+      setText(status, 'stepUp.unavailable');
+      stepUpPrompt.setError('stepUp.unavailable');
       return;
     }
     if (!current?.startTicket) {
       status.dataset.stepUpError = 'no-challenge';
-      status.textContent = stepUpMessages.noChallenge;
-      stepUpPrompt.setError(stepUpMessages.noChallenge);
+      setText(status, 'stepUp.noChallenge');
+      stepUpPrompt.setError('stepUp.noChallenge');
       return;
     }
     cancelStepUp();
     clearStepUpError();
-    status.textContent = stepUpMessages.inProgress;
+    setText(status, 'stepUp.inProgress');
     stepUpPrompt.setBusy(true);
     const active = startCeremony();
     refresh();
@@ -515,10 +543,10 @@ export function openTerminal(parent: HTMLElement, options: Options) {
           challenge = undefined;
           waiting = false;
           const message = pending !== null && namesHeld
-            ? stepUpMessages['acquire-challenge-expired']
-            : stepUpMessages.noChallenge;
+            ? 'stepUp.acquire-challenge-expired'
+            : 'stepUp.noChallenge';
           status.dataset.stepUpError = pending !== null && namesHeld ? 'acquire-challenge-expired' : 'no-challenge';
-          status.textContent = message;
+          setText(status, message);
           stepUpPrompt.show(message);
           stepUpPrompt.setBusy(true);
           refresh();
@@ -528,7 +556,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       if (!waiting || epoch !== undefined) return;
       waiting = false;
       clearStepUpError();
-      status.textContent = stepUpMessages.pending;
+      if (!detached) setText(status, 'stepUp.pending');
       refresh();
       ceremony?.pending();
       return;
@@ -770,7 +798,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       revoked = true;
       surface.reset();
       close.focus();
-      status.textContent = stepUpMessages.restricted;
+      setText(status, 'stepUp.restricted');
       refresh();
     },
     // r4 (M8): controlGrant became false or the state generation changed on this connection —
@@ -800,10 +828,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
         surface.reset();
         fenceWrites();
       }
-      // A dropped socket is a new connection: its challenge died with the old one.
-      challenge = undefined;
-      cancelStepUp();
-      clearStepUpError();
+      dropConnectionCeremony();
       stopRequest?.abort();
       if (!stepUpRequest && !stepUpPrompt.isVisible()) {
         status.textContent = 'Reconnexion en cours…';
@@ -816,9 +841,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       mapped = false;
       waiting = false;
       syncing = false;
-      challenge = undefined;
-      cancelStepUp();
-      clearStepUpError();
+      dropConnectionCeremony();
       if (opened) {
         resuming = true;
         if (!stepUpRequest && !stepUpPrompt.isVisible()) {
