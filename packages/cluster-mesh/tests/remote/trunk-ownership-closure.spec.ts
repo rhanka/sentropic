@@ -38,6 +38,14 @@ type Kind = 'owner-command' | 'owner-transient' | 'owner-held' | 'owner-path-rea
 
 /** The explicit classification of the derived set: one line per surface. */
 const CLASSIFIED: Readonly<Record<string, Kind>> = {
+  // Standalone profile checks only inspect their arguments. The type graph now includes
+  // canonical-json.encode, which also flags TextEncoder.encode by method name.
+  'trunk/sx.ts#acceptsSxWatch': 'detached',
+  'trunk/sx.ts#isSxRecord': 'detached',
+  'trunk/sx.ts#isSxWatch': 'detached',
+  'trunk/labels.ts#sanitizeTrunkLabel': 'detached',
+  'trunk/labels.ts#trunkLabelJcsBytes': 'detached',
+  'trunk/labels.ts#trunkLabelUtf8Bytes': 'detached',
   // link.ts — the owner's own commands.
   'trunk/link.ts#createTrunkLinkOwner': 'owner-command',
   'trunk/link.ts#TrunkLinkOwner.applyCredit': 'owner-command',
@@ -562,6 +570,7 @@ describe('RM-C §8 operational ownership closure', () => {
       `${reference.from} -> ${String(reference.target)}#${reference.names.join(',')} [${reference.form}]`)).toEqual([
       'workstation/catalogue-privacy/privacy.ts -> trunk/index.ts#sanitizeTrunkLabel,TrunkCatalogueSourceRow [static-import]',
       'workstation/catalogue-privacy/types.ts -> trunk/index.ts#TrunkCatalogueSourceRow [static-import]',
+      'workstation/link/node-adapter.ts -> trunk/index.ts#createTrunkLinkOwner,TrunkAttachmentScope,TrunkInboundResult,TrunkLinkCapability,TrunkLinkOwner,TrunkLinkPhase,TrunkLinkTermination,TrunkOutboundResult,TrunkTransport [static-import]',
     ]);
     // A reference that looks operational must resolve; a broken one is a hole.
     expect(MODEL.unresolved.map((reference) =>

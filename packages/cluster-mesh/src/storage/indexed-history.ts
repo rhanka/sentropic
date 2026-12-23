@@ -18,6 +18,11 @@ export class IndexedHistory<T> implements Iterable<T> {
   }
   fork(): IndexedHistory<T> { return new IndexedHistory(this.items.fork(), this.count); }
   lock(): void { this.items.lock(); }
+  /** Changed positions since an earlier root (null: every position), in no
+   * particular order. A removed position has no `after`. */
+  *changesSince(previous: IndexedHistory<T> | null): IterableIterator<readonly [position: number, before: T | undefined, after: T | undefined]> {
+    for (const [key, before, after] of this.items.changesSince(previous?.items ?? null)) yield [Number(key), before?.value, after?.value];
+  }
   map<R>(callback: (value: T, index: number) => R): R[] {
     const result: R[] = [];
     for (let n = 0; n < this.count; n += 1) result.push(callback(this.at(n)!, n));

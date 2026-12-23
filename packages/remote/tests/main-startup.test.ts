@@ -466,6 +466,7 @@ test('should flip /readyz to 503 immediately on write-ahead audit outage and rec
     lookupApprovedKey: approvedKey(config),
     readCredential: readFakeCredential,
     clock,
+    verifyWorkspace: async ({ workspaceId }) => (workspaceId === 'ws-main' ? { workspaceId, name: 'Main' } : null),
     siteLoginBackend: {
       isAvailable: () => true,
       mount(root, routes) {
@@ -610,7 +611,7 @@ test('should flip /readyz to 503 immediately on write-ahead audit outage and rec
   sendTrunk({
     t: 'cat.snapshot.part', ch: 1, catSeq: 1, nodeId: 'ws-1', snapId: 's1', part: 0,
     rows: [{
-      sid: 'sess-1', name: 'main', workspaceLabel: 'repo', cliHost: 'claude',
+      sid: 'sess-1', name: 'main', workspaceId: 'ws-main', workspaceLabel: 'repo', cliHost: 'claude',
       workStatus: 'idle', terminalHost: 'h2a', updatedAt: '2026-12-07T12:00:00.000Z', operable: true,
       // r4 §4.3.4: the SHARED predicate requires the exact current identity.
       generation: 1, incarnation: 'inc-1',
@@ -913,6 +914,88 @@ async function runtimeWithFakeGeneration(
   const flush = () => new Promise((r) => setTimeout(r, 0));
   return { runtime, clock, row, controlStateStore, heartbeatFailure, auditEvents, flush };
 }
+
+test('should announce the end of the predecessor barrier to a page opened during the barrier', async (t) => {
+  const clock = new Clock();
+  clock.advance(nowMs);
+  const { pool } = fakeGenerationPool();
+  const okPool = {
+    query: (async (sql: string) => {
+      if (sql === auditReadinessProbeSql) return { rows: [{ has_table_privilege: true }], rowCount: 1 };
+      if (sql === stepUpJtiSchemaCheckSql) return { rows: [{ exists: true }], rowCount: 1 };
+      return { rows: [{ '?column?': 1 }], rowCount: 1 };
+    }) as never,
+  };
+  const origin = 'https://preprod.remote.sent-tech.ca';
+  const cookie = '__Host-remote_session=owner-tok';
+  const config = readMondayServerConfig(mondayEnv(), {
+    readCredential: readFakeCredential,
+    now: () => nowMs,
+  });
+  const runtime = createMondayRemoteRuntime(config, {
+    lookupApprovedKey: approvedKey(config),
+    readCredential: readFakeCredential,
+    clock,
+    qualifiedClock: {
+      sample: () => ({ bootTimeMs: 1_000 + (clock.now() - nowMs), utcMs: clock.now(), utcErrorBoundMs: 100 }),
+    },
+    siteLoginBackend: {
+      isAvailable: () => true,
+      mount(root, routes) {
+        root.post(routes.path + '/logout', () => new Response(null, { status: 200 }));
+      },
+      authorizeWebSocket: async (req) =>
+        req.headers.get('cookie') === cookie
+          ? {
+              siteSessionId: 'site-1',
+              expiresAt: clock.now() + 3_600_000,
+              meshId: 'remote-preprod',
+              tenantId: 'sentropic',
+              userId: 'owner-sub',
+            }
+          : null,
+    },
+    stepUpProofSource: readyProofSource,
+    auditSink: new AuditPgSink<BrokerReceipt>({ now: () => clock.now(), pool: okPool }),
+    stepUpJtiStore: new PgStepUpJtiStore({ now: () => clock.now(), pool: okPool }),
+    controlStateStore: new InMemoryControlStateStore({ now: () => clock.now() }),
+    host: '127.0.0.1', log: () => {}, brokerGenerationPool: pool,
+  });
+  const ports = await runtime.start();
+  t.after(async () => { const stopping = runtime.stop(); clock.advance(5_000); await stopping; });
+
+  const browserWs = new WebSocket(`ws://127.0.0.1:${ports.publicPort}/ws/v1`, { headers: { origin, cookie } });
+  t.after(() => browserWs.terminate());
+  const received: Record<string, unknown>[] = [];
+  browserWs.on('message', (data) => {
+    received.push(JSON.parse(String(data)) as Record<string, unknown>);
+  });
+  await new Promise<void>((resolve, reject) => {
+    browserWs.once('open', resolve);
+    browserWs.once('error', reject);
+  });
+  const connStates = () => received.filter((r) => r.t === 'conn.state');
+  const until = async (pred: () => boolean, what: string) => {
+    const deadline = Date.now() + 5_000;
+    while (!pred()) {
+      if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+      await new Promise((r) => setTimeout(r, 10));
+    }
+  };
+  await until(() => connStates().length >= 1, 'the first conn.state');
+  assert.equal(connStates()[0].mode, 'restricted', 'the page opened during the barrier is restricted');
+  assert.equal(connStates()[0].brokerFencePending, true);
+
+  // Cross the 7 s predecessor barrier on the boot clock, watchdog tick by tick.
+  for (let i = 0; i < 8; i++) { clock.advance(1_500); await new Promise((r) => setTimeout(r, 10)); }
+
+  await until(
+    () => connStates().some((r) => r.mode === 'full' && r.brokerFencePending === false),
+    'a full conn.state after the barrier',
+  );
+  const full = connStates().findIndex((r) => r.mode === 'full' && r.brokerFencePending === false);
+  assert.ok(full > 0, 'the full hint is a second conn.state, not the open-time one');
+});
 
 test('R2 fix2 B1: watchdog in the bound window sends the hard-expiry notice, no recovery latch', async (t) => {
   const v1 = nowMs + 60_100;

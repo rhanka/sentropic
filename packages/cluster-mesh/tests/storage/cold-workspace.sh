@@ -28,7 +28,7 @@ node --input-type=module -e 'import { readFileSync, writeFileSync } from "node:f
   const lock = JSON.parse(readFileSync("package-lock.json", "utf8"));
   writeFileSync("/tmp/cm-tools/package.json", JSON.stringify({ private: true,
     overrides: { ai: lock.packages["node_modules/ai"].version } }));'
-# The memory peer installs from the published registry pin (@sentropic/engram@0.33.0
+# The memory peer installs from the published registry pin (@sentropic/engram@0.36.0
 # in CLUSTER_MESH_PEER_TOOLS); the committed tool lock carries its integrity.
 # Shallow keeps transitive dependents nested so an installed @sentropic/*
 # package can never shadow a workspace symlink below (a hoisted older
@@ -38,6 +38,19 @@ npm_config_cache=/tmp/npm-cache node /source/scripts/ci/locked-tools.mjs --prefi
   vitest@4.1.5 pg@8.16.3 @stablelib/sha256@2.0.1 \
   @modelcontextprotocol/sdk@1.32.1 @aws-sdk/client-s3@3.1095.0 @aws-sdk/s3-request-presigner@3.1095.0 @types/pg@8.20.0 \
   esbuild@0.25.12 @simplewebauthn/browser@13.3.0 $CM_PEER_TOOLS >/dev/null
+npm_config_cache=/tmp/npm-cache node /source/scripts/ci/locked-tools.mjs --prefix /tmp/cm-tools/.h2a-deps --no-save \
+  --ignore-scripts --no-audit --no-fund \
+  @hono/mcp@0.3.2 @hono/node-server@2.1.6 ajv@8.20.0 toml-eslint-parser@0.10.1 >/dev/null
+rm -rf /tmp/cm-tools/.h2a-deps/node_modules/hono /tmp/cm-tools/.h2a-deps/node_modules/zod /tmp/cm-tools/.h2a-deps/node_modules/@modelcontextprotocol
+ln -s /tmp/cm-tools/node_modules/hono /tmp/cm-tools/.h2a-deps/node_modules/hono
+ln -s /tmp/cm-tools/node_modules/zod /tmp/cm-tools/.h2a-deps/node_modules/zod
+ln -s /tmp/cm-tools/node_modules/@modelcontextprotocol /tmp/cm-tools/.h2a-deps/node_modules/@modelcontextprotocol
+mkdir -p packages/cluster-mesh/node_modules/@hono
+ln -s /tmp/cm-tools/.h2a-deps/node_modules/@hono/mcp packages/cluster-mesh/node_modules/@hono/mcp
+ln -s /tmp/cm-tools/.h2a-deps/node_modules/@hono/node-server packages/cluster-mesh/node_modules/@hono/node-server
+for dep in ajv toml-eslint-parser pkce-challenge eslint-visitor-keys fast-deep-equal fast-uri json-schema-traverse require-from-string; do
+  ln -s "/tmp/cm-tools/.h2a-deps/node_modules/$dep" "packages/cluster-mesh/node_modules/$dep"
+done
 ln -s /tmp/cm-tools/node_modules node_modules
 export NODE_PATH=/tmp/cm-tools/node_modules
 mkdir -p node_modules/@sentropic
@@ -117,6 +130,7 @@ case "$CM_ACTION" in
     "$tsc" --noEmit -p tsconfig.test.json ;;
   build)
     if [ "$prepared" = 0 ]; then "$tsc" -p tsconfig.json; fi
+    node scripts/dist-scope.mjs
     node tests/engram-memory/package-contract.mjs
     rm -rf /source/packages/cluster-mesh/dist
     cp -R dist /source/packages/cluster-mesh/dist
@@ -130,9 +144,10 @@ case "$CM_ACTION" in
       npm pack --loglevel error --pack-destination "$consumer" >/dev/null
       cp -R tests "$consumer/tests"
       cd "$consumer"
-      printf '%s\n' '{"private":true,"type":"module"}' > package.json
+      # TEMPORARY (BRP5-EX2, GHSA-wp8c-jm64-5g84): remove once engram publishes on parse5 >= 8.1.1.
+      printf '%s\n' '{"private":true,"type":"module","overrides":{"@sentropic/engram":{"parse5":"8.1.1"}}}' > package.json
       node /source/scripts/ci/locked-consumer.mjs --ignore-scripts --no-audit --no-fund ./sentropic-cluster-mesh-*.tgz \
-        @sentropic/engram@0.33.0 vitest@4.1.5 pg@8.22.0 >/dev/null
+        @sentropic/engram@0.36.0 vitest@4.1.5 pg@8.22.0 >/dev/null
       # Fixture relative paths target installed declarations/runtime/assets.
       # No checkout sources are copied into this consumer.
       ln -s node_modules/@sentropic/cluster-mesh/dist src

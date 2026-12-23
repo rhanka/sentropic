@@ -30,12 +30,18 @@ export function release(render: string, digest: string, now = Date.now()) {
   assert.equal(container.image, repository + '@sha256:' + '0'.repeat(64));
   container.image = repository + '@' + digest;
   const config = take('ConfigMap', container.envFrom[0].configMapRef.name);
-  const rollout = [take('NetworkPolicy', 'remote'), config, take('Service', 'remote'), deployment];
+  const env = Object.fromEntries(container.env.map(({ name, value }: { name: string; value?: string }) => [name, value]));
+  // Pages in the same pod (deploy/k8s/joint): two more objects, for a pod that runs both functions.
+  const pages = resources.some(r => r.kind === 'Service' && r.metadata.name === 'pages');
+  assert.equal(env.JOINT_FUNCTIONS, pages ? 'pages,remote' : undefined, 'Service pages needs a pod with both functions');
+  const rollout = [
+    take('NetworkPolicy', 'remote'), config,
+    ...(pages ? [take('ConfigMap', container.envFrom[1].configMapRef.name)] : []),
+    take('Service', 'remote'), ...(pages ? [take('Service', 'pages')] : []), deployment,
+  ];
   assert.equal(resources.length, 0, 'unexpected objects in the activation');
   assert.equal(config.immutable, true);
-  const startup = readRemoteConfig({
-    ...config.data, ...Object.fromEntries(container.env.map(({ name, value }: { name: string; value: string }) => [name, value])),
-  }, { now });
+  const startup = readRemoteConfig({ ...config.data, ...env }, { now });
   assert.equal(startup.meshId, 'remote-preprod');
   assert.equal(startup.utcErrorBoundMs, 100);
   assert.deepEqual(startup.authAllowedUserIds, [startup.ownerUserId]);

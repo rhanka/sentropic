@@ -32,10 +32,12 @@ REMOTE_REPO_DIR := $(abspath $(REMOTE_PACKAGE_DIR)/../..)
 # the `cluster-mesh-sources` condition. The packed topology and the image never set
 # that condition: they run the export of the packed candidate.
 CLUSTER_MESH_DIR := $(abspath $(REMOTE_PACKAGE_DIR)/../cluster-mesh)
+CHAT_SERVER_DIR := $(abspath $(REMOTE_PACKAGE_DIR)/../chat-server)
 REMOTE_CONTAINER = docker run --rm --init -i -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache \
 	-e SCOPE="$(patsubst packages/remote/%,%,$(SCOPE))" --tmpfs /work:mode=1777,exec -w /work
 REMOTE_RUN = $(REMOTE_CONTAINER) \
 	--mount "type=bind,source=$(REMOTE_PACKAGE_DIR),target=/pkg,readonly" \
+	--mount "type=bind,source=$(CHAT_SERVER_DIR),target=/chat-server,readonly" \
 	--mount "type=bind,source=$(REMOTE_PACKAGE_DIR)/../auth-hono,target=/auth-hono,readonly" \
 	--mount "type=bind,source=$(CLUSTER_MESH_DIR),target=/cluster-mesh,readonly" $(REMOTE_NODE_IMAGE)
 REMOTE_REPO_RUN = $(REMOTE_CONTAINER) \
@@ -45,11 +47,19 @@ REMOTE_REPO_RUN = $(REMOTE_CONTAINER) \
 REMOTE_STANDALONE = set -eu; mkdir /work/pkg; tar -C "$$pkg" --exclude=./node_modules -cf - . | tar -C /work/pkg -xf -; cd /work/pkg; \
 	npm ci --no-audit --no-fund --loglevel=error >/dev/null; mesh=/cluster-mesh; $(REMOTE_BRIDGE_SOURCES); \
 	mkdir .auth; cp -R /auth-hono/dist /auth-hono/package.json .auth/; rm -rf node_modules/@sentropic/auth-hono; ln -s ../../.auth node_modules/@sentropic/auth-hono
-# The bridge closure as TypeScript, `.js` specifiers rewritten for type stripping.
+# The bridge uses type stripping. Emit the pinned trunk entry point and declarations
+# in scratch space. The mesh package gates typecheck it and packed Remote consumes
+# the same commit through the real public export without this source condition.
 REMOTE_BRIDGE_SOURCES = mkdir -p .cm/hono .cm/runtime; \
+	chat=/chat-server; if [ ! -d "$$chat" ]; then chat=/repo/packages/chat-server; fi; \
+	test "$$(node -p "require(\"./package.json\").config.chatServerCandidate")" = "$$(node -p "require(\"$$chat/package.json\").version")"; \
+	cp "$$chat/src/index.ts" .cm/chat-server.ts; \
 	cp "$$mesh/src/hono/upgrade-bridge.ts" "$$mesh/src/hono/mounts.ts" .cm/hono/; \
 	cp "$$mesh/src/runtime/namespace-registry.ts" .cm/runtime/; \
 	sed -i "s/\.js'\''/\.ts'\''/g; s/\.js\"/\.ts\"/g" .cm/hono/*.ts .cm/runtime/*.ts; \
+	test "$$(node -p "require(\"./package.json\").config.clusterMeshCandidate")" = "$$(node -p "require(\"$$mesh/package.json\").version")"; \
+	node "$$(node -p "require.resolve(\"typescript/bin/tsc\")")" --target ES2022 --module ESNext --declaration --noCheck \
+		--rootDir "$$mesh/src" --outDir .cm "$$mesh/src/trunk/index.ts"; \
 	export NODE_OPTIONS=--conditions=cluster-mesh-sources
 REMOTE_SUITE = if [ -n "$$SCOPE" ]; then set -f; set -- $$SCOPE; set +f; \
 	node --disable-warning=ExperimentalWarning --test --test-concurrency=2 -- "$$@"; else npm run test; fi
@@ -58,7 +68,7 @@ REMOTE_SUITE = if [ -n "$$SCOPE" ]; then set -f; set -- $$SCOPE; set +f; \
 remote-auth-candidate: check-remote-env
 	@$(MAKE) --no-print-directory -C "$(REMOTE_REPO_DIR)" -f Makefile build-auth-hono ENV=$(ENV)
 
-build-remote typecheck-remote lint-remote test-remote test-remote-manifests test-remote-db test-remote-pipeline \
+build-remote typecheck-remote lint-remote test-remote test-remote-manifests test-remote-db test-remote-copy test-remote-pipeline \
 	test-remote-image test-remote-browser test-remote-interop render-remote-preprod: remote-auth-candidate
 
 .PHONY: check-remote-env
@@ -84,7 +94,7 @@ test-remote-workspace: check-remote-env
 			| tar -C /work -xf -; \
 		cd /work; npm ci --workspace @sentropic/remote --include-workspace-root --ignore-scripts --no-audit --no-fund --loglevel=error >/dev/null; \
 		for sibling in contracts events oauth-verify auth-hono; do node_modules/.bin/tsc -p packages/$$sibling/tsconfig.json; done; \
-		mesh=/repo/packages/cluster-mesh; cd packages/remote; npm run typecheck; $(REMOTE_BRIDGE_SOURCES); $(REMOTE_SUITE)'
+		mesh=/repo/packages/cluster-mesh; cd packages/remote; $(REMOTE_BRIDGE_SOURCES); npm run typecheck; $(REMOTE_SUITE)'
 
 # The archives this commit would publish, shared by the packed topology and the
 # production image: both must run the same candidates.
@@ -95,6 +105,8 @@ pack-remote-candidates: check-remote-env
 	@mkdir -p "$(REMOTE_CANDIDATES_DIR)"
 	@$(REMOTE_REPO_RUN) --mount "type=bind,source=$(REMOTE_CANDIDATES_DIR),target=/candidates" $(REMOTE_NODE_IMAGE) sh -ec 'rm -f /candidates/*.tgz; \
 		for sibling in contracts cluster-mesh auth-hono; do (cd /repo/packages/$$sibling && npm pack --silent --pack-destination /candidates >/dev/null); done; \
+		cp -R /repo/packages/chat-server /work/chat-server; ln -s /repo/node_modules /work/node_modules; \
+		(cd /work/chat-server && /work/node_modules/.bin/tsc -p tsconfig.json && npm pack --silent --pack-destination /candidates >/dev/null); \
 		sha256sum /candidates/*.tgz'
 
 # Packed-consumer topology: npm resolves the exact archives this commit would
@@ -133,16 +145,21 @@ KUSTOMIZE ?= kubectl kustomize
 REMOTE_PG_IMAGE := postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
 REMOTE_JOB_RUN_DIR := $(REMOTE_REPO_DIR)/tmp/remote-job-run
 REMOTE_RENDER_DIR := $(REMOTE_REPO_DIR)/tmp/remote-manifests
-REMOTE_MANIFEST_TESTS := tests/activation-render.test.ts tests/credential-projection.test.ts tests/image-contract.test.ts tests/overlay-contract.test.ts tests/manifests.test.ts tests/role-names.test.ts
+REMOTE_MANIFEST_TESTS := tests/activation-render.test.ts tests/copy-manifests.test.ts tests/credential-projection.test.ts tests/image-contract.test.ts tests/overlay-contract.test.ts tests/manifests.test.ts tests/role-names.test.ts
+# Exact pass total, as for the database legs. Update with any test change.
+REMOTE_MANIFEST_EXPECTED_PASS := 122
 REMOTE_PIPELINE_TESTS := tests/pipeline.test.ts tests/workflow-contract.test.ts
+# Both functions in one pod (deploy/k8s/joint).
+REMOTE_MANIFEST_TESTS += tests/joint-manifests.test.ts
 # Suites that read the repository outside this package. Their name does not match
 # the package test glob, so the three installation topologies never select them.
 REMOTE_REPOSITORY_TESTS := tests/repository/ci-workflow.repo-test.ts
 REMOTE_DB_TESTS := tests/audit-pg.test.ts tests/step-up-pg.test.ts tests/control-state-schema-pg.test.ts tests/migration-job-pg.test.ts
 # Exact TAP pass total of the DB leg, pinned so a silently skipped suite
 # cannot read green. Update together with any test change.
-REMOTE_DB_EXPECTED_PASS := 46
+REMOTE_DB_EXPECTED_PASS := 57
 REMOTE_GATE_RUN = $(REMOTE_CONTAINER) --mount "type=bind,source=$(REMOTE_PACKAGE_DIR),target=/pkg,readonly" \
+	--mount "type=bind,source=$(CHAT_SERVER_DIR),target=/chat-server,readonly" \
 	--mount "type=bind,source=$(REMOTE_PACKAGE_DIR)/../auth-hono,target=/auth-hono,readonly" \
 	--mount "type=bind,source=$(CLUSTER_MESH_DIR),target=/cluster-mesh,readonly"
 REMOTE_NODE_TEST = node --disable-warning=ExperimentalWarning --test
@@ -156,10 +173,13 @@ check-env: check-remote-env
 
 render-remote-manifests: check-env
 	@set -e; mkdir -p "$(REMOTE_RENDER_DIR)"; \
-	for tier in preprod prod; do \
+	for tier in preprod prod joint-preprod joint-prod; do \
 		$(KUSTOMIZE) "$(REMOTE_PACKAGE_DIR)/deploy/k8s/overlays/$$tier" > "$(REMOTE_RENDER_DIR)/$$tier.yaml"; \
 		for activation in 1 2; do KUSTOMIZE="$(KUSTOMIZE)" sh "$(REMOTE_PACKAGE_DIR)/scripts/render-activation.sh" "$$tier" \
 			"$(REMOTE_PACKAGE_DIR)/tests/fixtures/manifests/activation-$$activation.env" "$(REMOTE_RENDER_DIR)/activation-$$activation/$$tier.yaml"; done; \
+	done; \
+	for copy in preprod/forward preprod/return prod/test prod/forward prod/return; do mkdir -p "$(REMOTE_RENDER_DIR)/copy/$${copy%/*}"; \
+		$(KUSTOMIZE) "$(REMOTE_PACKAGE_DIR)/deploy/k8s/copy/overlays/$$copy" > "$(REMOTE_RENDER_DIR)/copy/$$copy.yaml"; \
 	done; echo "rendered preprod/prod to $(REMOTE_RENDER_DIR)"
 
 # One deployment of a tier, with the values its receipt issues (deploy/README.md):
@@ -171,9 +191,10 @@ render-remote-activation: check-env
 	@KUSTOMIZE="$(KUSTOMIZE)" sh "$(REMOTE_PACKAGE_DIR)/scripts/render-activation.sh" "$(TIER)" "$(ACTIVATION)" "$(REMOTE_REPO_DIR)/tmp/remote-activation/$(TIER).yaml"
 
 test-remote-manifests: render-remote-manifests
-	@$(REMOTE_GATE_RUN) -e REMOTE_RENDERED_MANIFESTS=/render \
+	@status=0; out=$$($(REMOTE_GATE_RUN) -e REMOTE_RENDERED_MANIFESTS=/render \
 		--mount "type=bind,source=$(REMOTE_RENDER_DIR),target=/render,readonly" $(REMOTE_NODE_IMAGE) \
-		sh -ec 'pkg=/pkg; $(REMOTE_STANDALONE); $(REMOTE_NODE_TEST) --test-concurrency=2 $(REMOTE_MANIFEST_TESTS)'
+		sh -ec 'pkg=/pkg; $(REMOTE_STANDALONE); $(REMOTE_NODE_TEST) --test-reporter=tap --test-concurrency=2 $(REMOTE_MANIFEST_TESTS)' 2>&1) || status=$$?; printf '%s\n' "$$out"; \
+	[ $$status -eq 0 ] && printf '%s\n' "$$out" | grep -q "^# pass $(REMOTE_MANIFEST_EXPECTED_PASS)$$" && printf '%s\n' "$$out" | grep -q "^# skipped 0$$" && printf '%s\n' "$$out" | grep -q "^# fail 0$$"
 
 # The migration Job's REAL script runs end to end against a disposable
 # database here — never a TypeScript mirror of its probes. The setup runner
@@ -197,7 +218,7 @@ test-remote-manifests: render-remote-manifests
 # removal of a witness database.
 REMOTE_JOB_EXEC = docker exec --env MIGRATION_URL_FILE=/jobrun/REMOTE_DB_MIGRATION_URL --env AUDIT_WRITER_URL_FILE=/jobrun/REMOTE_AUDIT_DB_URL --env APP_URL_FILE=/jobrun/REMOTE_DB_URL
 REMOTE_DB_SUPERUSER_URL := postgres://postgres:postgres@127.0.0.1:5432/postgres
-test-remote-db: check-env
+test-remote-db: check-env test-remote-copy
 	@set -e; c="sentropic-remote-$(ENV)-pg"; \
 	docker rm -f "$$c" >/dev/null 2>&1 || true; \
 	mkdir -p "$(REMOTE_JOB_RUN_DIR)/renders" "$(REMOTE_JOB_RUN_DIR)/sql"; \
@@ -231,6 +252,49 @@ test-remote-db: check-env
 	[ $$status -eq 0 ] && printf '%s\n' "$$out" | grep -q "^# pass $(REMOTE_DB_EXPECTED_PASS)$$" && \
 	printf '%s\n' "$$out" | grep -q '^# skipped 0$$' && printf '%s\n' "$$out" | grep -q '^# fail 0$$'
 
+# The copy Job of the Pages schemas (deploy/k8s/copy): its REAL script between two
+# PostgreSQL servers. The runner is the container of the Job (image, memory limit,
+# read-only root, non-root user) and executes the shell files that the suite writes
+# in the call directory, one directory per run. The Pages structure comes from the
+# installer files of this repository, copied next to Remote's closure, which
+# provides their packages. The servers are reached by fixed addresses, because the
+# name server of a loaded Docker host times out. The files share the servers, so they
+# run one after the other; the time limit is for each file, the pass total for all.
+REMOTE_COPY_TESTS := tests/pages-data-copy-pg.test.ts tests/pages-data-copy-refusals-pg.test.ts tests/pages-data-copy-live-pg.test.ts
+REMOTE_COPY_EXPECTED_PASS := 41
+REMOTE_COPY_SUPERUSER_PASSWORD := postgres-superuser-password
+REMOTE_COPY_RUNNER = cd /calls; while :; do for call in *.req; do [ -e "$$call" ] || continue; name="$${call%.req}"; mv "$$call" "$$name.sh"; \
+	(code=0; sh "$$name.sh" > "$$name.out" 2>&1 || code=$$?; echo "$$code" > "$$name.tmp"; mv "$$name.tmp" "$$name.code") & done; sleep 0.02; done
+.PHONY: test-remote-copy
+test-remote-copy: check-env
+	@set -e; c="sentropic-remote-$(ENV)-copy"; \
+	stop() { docker rm -f "$$c-old" "$$c-new" "$$c-run" >/dev/null 2>&1 || true; docker network rm "$$c" >/dev/null 2>&1 || true; }; \
+	stop; trap stop EXIT; mkdir -p "$(REMOTE_REPO_DIR)/tmp"; calls=$$(mktemp -d "$(REMOTE_REPO_DIR)/tmp/remote-copy.XXXXXXXX"); \
+	docker network create "$$c" >/dev/null; \
+	for server in old:app new:postgres; do \
+		docker run --init -d --name "$$c-$${server%:*}" --network "$$c" --tmpfs /var/lib/postgresql/data \
+			-e POSTGRES_USER="$${server#*:}" -e POSTGRES_PASSWORD=$(REMOTE_COPY_SUPERUSER_PASSWORD) -e POSTGRES_DB=postgres $(REMOTE_PG_IMAGE) >/dev/null; \
+	done; \
+	address='{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}'; \
+	old=$$(docker inspect -f "$$address" "$$c-old"); new=$$(docker inspect -f "$$address" "$$c-new"); \
+	docker run --init -d --name "$$c-run" --network "$$c" --add-host "old-postgres:$$old" --add-host "new-postgres:$$new" -u "$$(id -u):$$(id -g)" --read-only --cap-drop ALL --security-opt no-new-privileges \
+		--memory 512m --tmpfs /work:mode=1777,exec --mount "type=bind,source=$(REMOTE_PACKAGE_DIR)/deploy/k8s/copy,target=/copy,readonly" \
+		--mount "type=bind,source=$(REMOTE_PACKAGE_DIR)/deploy/k8s/db/base,target=/db,readonly" \
+		--mount "type=bind,source=$$calls,target=/calls" --entrypoint sh $(REMOTE_PG_IMAGE) -c '$(REMOTE_COPY_RUNNER)' >/dev/null; \
+	for server in old:app new:postgres; do ready=; for i in $$(seq 1 60); do \
+		docker exec -e PGPASSWORD=$(REMOTE_COPY_SUPERUSER_PASSWORD) "$$c-run" psql -h "$${server%:*}-postgres" -U "$${server#*:}" -d postgres -tAc 'select 1' >/dev/null 2>&1 \
+			&& ready=1 && break; sleep 1; \
+	done; [ -n "$$ready" ] || { echo "$${server%:*}-postgres not ready" >&2; exit 1; }; done; \
+	status=0; out=$$($(REMOTE_GATE_RUN) --network "$$c" --add-host "old-postgres:$$old" --add-host "new-postgres:$$new" --mount "type=bind,source=$(REMOTE_REPO_DIR)/packages,target=/packages,readonly" \
+		--mount "type=bind,source=$$calls,target=/calls" -e PAGES_COPY_CALLS=/calls -e PAGES_COPY_SOURCES=/work/pkg/.pages $(REMOTE_NODE_IMAGE) \
+		sh -ec 'pkg=/pkg; $(REMOTE_STANDALONE); mkdir -p .pages node_modules/@sentropic/artifacts; \
+			tar -C /packages/pages -cf - server/v1/migrations server/v1/delete-confirmation.ts server/comments/migrate.ts server/comments/driver.ts | tar -C .pages -xf -; \
+			cp -R /packages/artifacts/package.json /packages/artifacts/migrations /packages/artifacts/sql node_modules/@sentropic/artifacts/; \
+			$(REMOTE_NODE_TEST) --test-reporter=tap --test-concurrency=1 --test-timeout=60000 -- $(REMOTE_COPY_TESTS)' 2>&1) || status=$$?; \
+	printf '%s\n' "$$out"; \
+	[ $$status -eq 0 ] && printf '%s\n' "$$out" | grep -q "^# pass $(REMOTE_COPY_EXPECTED_PASS)$$" && \
+	printf '%s\n' "$$out" | grep -q '^# skipped 0$$' && printf '%s\n' "$$out" | grep -q '^# fail 0$$'
+
 # Pipeline + workflow contract suites (vendored linter, fixture-driven), then
 # the repository-dependent suites on the mounted checkout.
 .PHONY: test-remote-pipeline
@@ -252,7 +316,7 @@ build-remote-image: pack-remote-candidates
 REMOTE_STACK_RUN_DIR := $(REMOTE_REPO_DIR)/tmp/remote-candidate-run
 REMOTE_CANDIDATE_GATE = REMOTE_STACK=sentropic-remote-$(ENV) REMOTE_STACK_RUN_DIR="$(REMOTE_STACK_RUN_DIR)-$(ENV)" \
 	REMOTE_IMAGE="$(REMOTE_IMAGE)" REMOTE_PG_IMAGE="$(REMOTE_PG_IMAGE)" REMOTE_PACKAGE_DIR="$(REMOTE_PACKAGE_DIR)" \
-	CLUSTER_MESH_DIR="$(CLUSTER_MESH_DIR)" KUSTOMIZE="$(KUSTOMIZE)" REMOTE_STANDALONE='$(REMOTE_STANDALONE)'
+	CHAT_SERVER_DIR="$(CHAT_SERVER_DIR)" CLUSTER_MESH_DIR="$(CLUSTER_MESH_DIR)" KUSTOMIZE="$(KUSTOMIZE)" REMOTE_STANDALONE='$(REMOTE_STANDALONE)'
 
 # Node 26 candidate smoke: the rendered pod contract (security context, limits,
 # environment, projected credential files) on a database the real Job migrated.
@@ -262,7 +326,7 @@ test-remote-image: check-env
 
 # RC3 browser gate: a real Chromium takes control of a real shell through the same
 # candidate pod, behind the edge rules of the platform request and with the
-# identity provider on its own origin. The challenge and the grant expire for
+# identity provider on its own origin. The challenge and the proof expire for
 # real, so it takes about six minutes. The image ships the browsers but no
 # playwright package: the lock pins the release that matches its Chromium.
 REMOTE_BROWSER_IMAGE ?= mcr.microsoft.com/playwright:v1.66.0-noble@sha256:34fd38488e4367bb217f88795119f8f07eb2822ee8684d7f24d3430945319bbe
@@ -280,7 +344,7 @@ test-remote-browser: check-env
 
 # Interoperability gate: the published h2a workstation client, pinned with its
 # integrity in tests/interop-gate/h2a-client/package-lock.json, holds the trunk of
-# the same candidate pod. Require all 20 cases for release with INTEROP_STRICT=1.
+# the same candidate pod. Require all 21 cases for release with INTEROP_STRICT=1.
 # The browser image only lends openssl.
 INTEROP_STRICT ?= 1
 .PHONY: test-remote-interop
@@ -289,6 +353,7 @@ test-remote-interop: check-env
 		INTEROP_STRICT="$(INTEROP_STRICT)" sh "$(REMOTE_PACKAGE_DIR)/scripts/candidate-gate.sh" interop
 
 # A fresh directory for each issue. No Secret values or cluster access.
+# TIER=joint-preprod releases Pages in the same pod (deploy/k8s/joint/README.md).
 .PHONY: render-remote-preprod
 render-remote-preprod: check-env
 	@set -eu; umask 077; \
@@ -299,7 +364,7 @@ render-remote-preprod: check-env
 	printf '%s\n' "REMOTE_OWNER_USER_ID=$$REMOTE_OWNER_USER_ID" "REMOTE_AUTH_ALLOWED_USER_IDS=$$REMOTE_OWNER_USER_ID" \
 		"REMOTE_PINNED_NODE_ID=$$REMOTE_PINNED_NODE_ID" 'REMOTE_UTC_ERROR_BOUND_MS=100' \
 		"REMOTE_V1_EXPIRES_AT=$${REMOTE_V1_EXPIRES_AT:-$$(date -u -d '+7 days' +%FT%TZ)}" > "$$dir/activation.env"; \
-	KUSTOMIZE="$(KUSTOMIZE)" sh "$(REMOTE_PACKAGE_DIR)/scripts/render-activation.sh" preprod "$$dir/activation.env" "$$dir/render.yaml"; \
+	KUSTOMIZE="$(KUSTOMIZE)" sh "$(REMOTE_PACKAGE_DIR)/scripts/render-activation.sh" "$(or $(TIER),preprod)" "$$dir/activation.env" "$$dir/render.yaml"; \
 	$(REMOTE_GATE_RUN) -e REMOTE_DIGEST --mount "type=bind,source=$$dir,target=/release" $(REMOTE_NODE_IMAGE) \
 		sh -ec 'pkg=/pkg; $(REMOTE_STANDALONE); node --disable-warning=ExperimentalWarning scripts/preprod-release.ts'; \
 	echo "Preprod bundle: $$dir (migration.yaml before rollout.yaml)"

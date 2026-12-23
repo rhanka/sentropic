@@ -82,7 +82,7 @@ test-t3-template-diff: ## P-0.8: wired legacy prod templates equal the prod-a4 r
 	@case "$(ENV)" in test-*) ;; *) echo 'ERROR: use ENV=test-*'; exit 1;; esac
 	@set -eu; tools="$$(mktemp -d)"; id="$$(docker create $(IDP_SYNC_KUBECTL_IMAGE))"; \
 	trap 'docker rm "$$id" >/dev/null; rm -rf "$$tools"' EXIT; docker cp "$$id:/bin/kubectl" "$$tools/kubectl"; \
-	docker run --rm --network none -u "$$(id -u):$$(id -g)" -e HOME=/tmp -v "$(CURDIR):/workspace:ro" \
+	docker run --rm --network none -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e PATH=/usr/local/bin:/usr/sbin:/sbin:/usr/bin:/bin -v "$(CURDIR):/workspace:ro" \
 		-v "$$tools/kubectl:/usr/local/bin/kubectl:ro" -w /workspace $(LLM_MESH_NODE_IMAGE) \
 		node deploy/ci/preprod-a4/t3-template-diff.selftest.mjs
 

@@ -11,6 +11,8 @@ export type BrokerEvent =
   | 'authorizations-invalidated'
   | 'term-ctl-intent' | 'term-ctl-outcome'
   | 'term-in-intent' | 'term-in-outcome'
+  | 'sx-input-intent' | 'sx-input-outcome'
+  | 'sx-permission-intent' | 'sx-permission-outcome'
   | 'term-resize-intent' | 'term-resize-outcome'
   | 'term-stop-intent' | 'term-stop-outcome'
   // r3 durable lifecycle and reconciliation events (MONDAY.md §4.3.5, §4.3.9).
@@ -115,6 +117,8 @@ const bootIdPattern = /^[A-Za-z0-9._:-]{1,64}$/u;
  */
 const decimalDigitsPattern = /^\d+$/u;
 
+const chatReasons = new Set(['revoked', 'audit-unavailable', 'native-refusal', 'lost-link', 'timeout', 'native-uncertain']);
+
 /**
  * Normalizes a generation to its canonical decimal string.
  *
@@ -145,24 +149,25 @@ export function sanitizeReceipt(
   meta?: BrokerReceiptMeta,
 ): BrokerReceipt {
   const clean: Record<string, unknown> = { event, count };
+  const chat = event.startsWith('sx-');
   if (meta) {
     if (typeof meta.opId === 'string') clean.opId = meta.opId;
     if (meta.phase === 'intent' || meta.phase === 'outcome') clean.phase = meta.phase;
     if (meta.outcome === 'applied' || meta.outcome === 'refused' || meta.outcome === 'uncertain') {
       clean.outcome = meta.outcome;
     }
-    if (typeof meta.reason === 'string') clean.reason = meta.reason;
+    if (typeof meta.reason === 'string' && (!chat || chatReasons.has(meta.reason))) clean.reason = meta.reason;
     if (typeof meta.nodeId === 'string') clean.nodeId = meta.nodeId;
     if (typeof meta.sid === 'string') clean.sid = meta.sid;
     if (typeof meta.epoch === 'number' && Number.isSafeInteger(meta.epoch)) clean.epoch = meta.epoch;
-    if (typeof meta.inSeq === 'number' && Number.isSafeInteger(meta.inSeq)) clean.inSeq = meta.inSeq;
-    if (meta.origin === 'user' || meta.origin === 'terminal-reply') clean.origin = meta.origin;
+    if (!chat && typeof meta.inSeq === 'number' && Number.isSafeInteger(meta.inSeq)) clean.inSeq = meta.inSeq;
+    if (!chat && (meta.origin === 'user' || meta.origin === 'terminal-reply')) clean.origin = meta.origin;
     if (typeof meta.byteCount === 'number' && Number.isSafeInteger(meta.byteCount) && meta.byteCount >= 0) {
       clean.byteCount = meta.byteCount;
     }
     if (typeof meta.connectionId === 'string') clean.connectionId = meta.connectionId;
-    if (typeof meta.jti === 'string') clean.jti = meta.jti;
-    if (typeof meta.priorLinkResponsive === 'boolean') {
+    if (!chat && typeof meta.jti === 'string') clean.jti = meta.jti;
+    if (!chat && typeof meta.priorLinkResponsive === 'boolean') {
       clean.priorLinkResponsive = meta.priorLinkResponsive;
     }
     // The generation is a monotonically increasing counter. §4.3.8 wants a

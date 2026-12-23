@@ -236,6 +236,28 @@ const tree = (consumer, env, log) => {
   try { return JSON.parse(r.output.slice(r.output.indexOf('{'))); } catch { return { unparsable: r.output.slice(0, 2000) }; }
 };
 
+// TEMPORARY (BRP5-EX1, GHSA-wp8c-jm64-5g84): published @sentropic/engram pins parse5 7.3.0 exactly.
+// Qualification installs the patched release under engram only; real consumers still resolve 7.3.0.
+// Remove this override once engram publishes a release on parse5 >= 8.1.1.
+export const ENGRAM_PEER = '@sentropic/engram';
+export const PATCHED_PARSE5 = '8.1.1';
+export function applyEngramParse5Override(dir) {
+  const file = path.join(dir, 'package.json');
+  const pkgJson = JSON.parse(fs.readFileSync(file, 'utf8'));
+  pkgJson.overrides = { ...pkgJson.overrides, [ENGRAM_PEER]: { parse5: PATCHED_PARSE5 } };
+  fs.writeFileSync(file, `${JSON.stringify(pkgJson, null, 2)}\n`);
+  return pkgJson.overrides;
+}
+export const vulnerableParse5 = (lock, semver = loadSemver()) => Object.entries(lock)
+  .filter(([key, entry]) => /(^|\/)node_modules\/parse5$/.test(key) && semver.lt(entry.version, PATCHED_PARSE5))
+  .map(([key, entry]) => `${key} resolved vulnerable parse5 ${entry.version} (GHSA-wp8c-jm64-5g84)`);
+// Fails closed: an installed consumer always has at least one node_modules entry in its lock.
+const installedParse5Problems = (dir, semver) => {
+  const lock = lockEntries(dir);
+  if (!Object.keys(lock).some((key) => key.startsWith('node_modules/'))) return ['post-install package-lock.json is missing, unreadable or empty; parse5 versions cannot be checked'];
+  return vulnerableParse5(lock, semver);
+};
+
 export async function qualify(opts) {
   const semver = loadSemver();
   const registryUrl = opts.registry ?? REGISTRY;
@@ -276,6 +298,12 @@ export async function qualify(opts) {
       ...report.problems.map((p) => `  PROBLEM ${p}`)];
     fs.writeFileSync(path.join(reportDir, 'qualify-summary.txt'), `${lines.join('\n')}\n`);
     process.stdout.write(`${lines.join('\n')}\n`);
+    if (status === 'fail' && fs.existsSync(log)) {
+      const tail = fs.readFileSync(log, 'utf8').trimEnd().split('\n').slice(-40).filter(Boolean);
+      if (tail.length) {
+        process.stdout.write(`--- qualify.log tail (last ${tail.length} lines) ---\n${tail.join('\n')}\n--- end qualify.log tail ---\n`);
+      }
+    }
     return status === 'pass' || status === 'stale-skip' || (status === 'pending-sibling-publish' && mode === 'candidate') ? 0 : 1;
   };
   try {
@@ -413,6 +441,7 @@ export async function qualify(opts) {
       if (range === undefined) throw new GuardError(`PEERS entry ${name} is not a declared peerDependency of ${primary.name}`);
       if (!semver.satisfies(version, range, { includePrerelease: true })) throw new GuardError(`PEERS entry ${name}@${version} does not satisfy ${range}`);
       const sib = siblings.find((s) => s.name === name && s.version === version);
+      if (name === ENGRAM_PEER) report.overrides = applyEngramParse5Override(consumer.dir);
       // Registry peers published by the same train may lag: retry only "not yet visible" errors.
       let r;
       let tries = 0;
@@ -439,6 +468,7 @@ export async function qualify(opts) {
       if (r.status !== 0) report.problems.push(`optional peer install failed: ${name}@${version}`);
     }
     if (report.peersAdded.length) report.treeAfter = tree(consumer, env, log);
+    report.problems.push(...installedParse5Problems(consumer.dir, semver));
     for (const e of entries.filter((x) => x.status === 'runtime')) {
       for (const r of importEntry(consumer, e, env, log)) {
         report.entrypoints.push({ phase: 'all', ...r });

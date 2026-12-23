@@ -787,17 +787,24 @@ function mountRemoteShell(
     enrollment = enrollmentPage(workspace, ref, fetchFn);
   } else remote = mountRemote(workspace, {
     connectionBadge: pulse, connect: options.connect, terminal: options.terminal, stopIfIncarnation: options.stopIfIncarnation,
-    stepUp, autoReconnect: true, schedule: options.schedule,
+    fetchImpl: fetchFn, stepUp, autoReconnect: true, schedule: options.schedule,
     onRecoverChallenge,
     onUnlinked() {
-      void fetchFn('/api/v1/enrollment/command', { credentials: 'same-origin' }).then(async (res) => {
-        if (disposed || signedOut || !res.ok) return;
+      void fetchFn('/api/v1/enrollment/site-connection', { credentials: 'same-origin' }).then(async (res) => {
+        if (disposed || signedOut) return;
+        if (!res.ok) { remote?.setSiteConnectionFailed(); return; }
         const body: unknown = await res.json().catch(() => null);
-        const command = body && typeof body === 'object' ? (body as { command?: unknown }).command : undefined;
-        if (typeof command === 'string' && command.startsWith('h2a cluster enroll ')) {
-          remote?.setEnrollmentCommand(command);
-        }
-      }, () => {});
+        if (!body || typeof body !== 'object') { remote?.setSiteConnectionFailed(); return; }
+        const record = body as Record<string, unknown>;
+        const pick = (key: string) => {
+          const value = record[key];
+          return typeof value === 'string' ? value : undefined;
+        };
+        remote?.setSiteConnection({
+          endpoint: pick('endpoint'), meshId: pick('meshId'),
+          tenantId: pick('tenantId'), enrolmentRef: pick('enrolmentRef'),
+        });
+      }, () => { if (!disposed && !signedOut) remote?.setSiteConnectionFailed(); });
     },
     onRestrictiveTransition() {
       // A restrictive transition clears any pending recovery ceremony on this connection.

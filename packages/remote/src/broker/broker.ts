@@ -1,4 +1,7 @@
 import { randomBytes } from 'node:crypto';
+import { isSxRecord } from '#cluster-mesh/trunk';
+import { isRemoteDecision } from '../chat/decisions.ts';
+import type { ChatCommand } from './protocol.ts';
 import type { BrokerAudit } from '../audit/broker.ts';
 import {
   acquireIntent,
@@ -19,6 +22,8 @@ import type {
   StepUpGatePort,
 } from '../ports/remote.ts';
 import type { ControlStateStore } from '../server/control-state-store.ts';
+import { ChatWatch } from './chat-watch.ts';
+import type { ChatSink, ChatCheckpoint } from './chat-watch.ts';
 import { BrowserCatalogue } from './catalogue.ts';
 import { base64Bytes, CreditLedger, inputBytes, inputRecords, ordinal, recordBytes, windowBytes, windowRecords } from './flow.ts';
 import { BrokerOperationAuthorizer, WriteAheadAuditGate } from './operation-authorizer.ts';
@@ -59,14 +64,27 @@ export type WorkspaceVerifier = (input: {
   readonly workspaceId: string;
 }) => Promise<VerifiedWorkspace | null>;
 
+/**
+ * The personal workspace of the user a connection is enrolled for, or null. The
+ * answer comes from the stored enrolment of that connection only: nothing the
+ * workstation sends in a row can choose it.
+ */
+export type PersonalWorkspaceResolver = (attachment: CatalogueAttachment) => Promise<string | null>;
+
+/** The whole of one workspace check, however many queries it takes. */
+const workspaceDeadlineMs = 2_000;
+
 export interface RemoteBrokerOptions {
-  /** Authoritative Sentropic API check for row workspaceId membership and access (Q3). */
+  /** Authoritative Cluster Mesh identity check for row workspaceId membership and access (Q3). */
   readonly verifyWorkspace?: WorkspaceVerifier;
+  /** Workspace of the rows that name none. Absent, those rows are refused. */
+  readonly personalWorkspace?: PersonalWorkspaceResolver;
   readonly stepUpGate?: StepUpGatePort;
   readonly canMutate?: () => boolean | Promise<boolean>;
   readonly durableAudit?: boolean;
   readonly auditTimeoutMs?: number;
   readonly termInBatchMs?: number;
+  readonly chatDiscoveryMs?: number;
   readonly v1ExpiresAtMs?: number;
   readonly controlState?: ControlStateStore;
   readonly onAuditUnavailable?: () => void;
@@ -148,7 +166,8 @@ const maxBrowserChannels = 32;
 // max-size record's worth of raw credit. RM-L2 can stage another 256 KiB.
 const maxTrunkChannels = 24;
 const maxSegmentBytes = 4 * 1024 * 1024;
-const offlineCatalogue = { rows: [], truncatedRows: 0 };
+const offlineCatalogue = { rows: [], truncatedRows: 0, offline: true };
+const emptyCatalogue: CatalogueSlice = { rows: [], truncatedRows: 0 };
 
 interface Identity {
   generation: Generation;
@@ -224,7 +243,30 @@ interface Link {
   catalogueReady: boolean;
 }
 
+/** Server-internal snapshot. Re-resolve the reference before each delivery or effect. */
+export interface ChatView extends CatalogueAttachment, Identity {
+  readonly chatViewRef: string;
+  readonly connectionId: string;
+  readonly channelId: string;
+  readonly ch: number;
+  readonly sid: string;
+}
+
+export type ChatOutcome = (outcome: 'applied' | 'refused' | 'uncertain', reason?: string) => void;
+export type ChatAdmission = 202 | 403 | 409 | 413 | 503;
+
+export interface ChatMutation {
+  readonly epoch: number;
+  readonly payload: Omit<Extract<ChatCommand, { t: 'sx.input' }>, 'ch' | 'sid'>
+    | Omit<Extract<ChatCommand, { t: 'sx.permission' }>, 'ch' | 'sid'>;
+  readonly byteCount: number;
+  /** Re-read live source, consent, capability and request binding synchronously. */
+  current(): boolean;
+  dispatch(ch: number, finish: ChatOutcome): () => void;
+}
+
 interface Mapping {
+  chat?: { view: ChatView; socket: Browser['socket']; watch?: ChatWatch };
   link: Link;
   ch: number;
   credit: CreditLedger;
@@ -256,6 +298,7 @@ interface Sync {
 }
 
 interface Channel {
+  readonly channelId: string;
   browser: Browser;
   node: Node;
   ch: number;
@@ -284,6 +327,8 @@ interface Channel {
    * lease: the fence no longer matches, and the epoch is released instead.
    */
   pendingCtlFence?: number;
+  /** The deadline forwarded with the acquire: the lease installed on `granted` ends exactly there. */
+  pendingLeaseExpiresAtMs?: number;
   acquireOnOpen?: boolean;
   resume?: Pick<Resume, 'epoch' | 'lastAckedInSeq'>;
   sync?: Sync;
@@ -372,6 +417,7 @@ export class RemoteBroker {
   readonly #browsers = new Map<string, Browser>();
   readonly #losses = new Map<string, LossOrLeaseExpired>();
   readonly #clock: BrokerClock;
+  readonly #chatDiscoveryMs: number;
   readonly #audit: BrokerAudit;
   readonly #stepUpGate?: StepUpGatePort;
   readonly #canMutate?: () => boolean | Promise<boolean>;
@@ -390,6 +436,7 @@ export class RemoteBroker {
   readonly #onRecoveryChallenge?: (challenge: RecoveryChallenge) => void;
   readonly #revokeStepUp?: (siteSessionId: string) => void;
   readonly #verifyWorkspace?: WorkspaceVerifier;
+  readonly #personalWorkspace?: PersonalWorkspaceResolver;
   readonly #tickets: ReturnType<typeof createStartTicketRegistry>;
   /** Recovery challenges minted over `/ws/v1`, redeemed by the HTTP routes (§2.4). */
   readonly #recoveryChallenges = new Map<string, RecoveryChallenge>();
@@ -407,6 +454,7 @@ export class RemoteBroker {
 
   constructor(clock: BrokerClock, audit: BrokerAudit, options?: RemoteBrokerOptions) {
     this.#clock = clock;
+    this.#chatDiscoveryMs = options?.chatDiscoveryMs ?? 2_000;
     this.#audit = audit;
     // MAJOR-7 (server item 12): a step-up gate without durable write-ahead
     // audit would forward acquires without consuming the proof and inputs
@@ -429,6 +477,7 @@ export class RemoteBroker {
     this.#onRecoveryChallenge = options?.onRecoveryChallenge;
     this.#revokeStepUp = options?.revokeStepUpAuthorizations;
     this.#verifyWorkspace = options?.verifyWorkspace;
+    this.#personalWorkspace = options?.personalWorkspace;
     this.#tickets = options?.stepUpTickets ?? createStartTicketRegistry({ clock });
     this.#auditGate = this.#durableAudit
       ? new WriteAheadAuditGate({
@@ -620,7 +669,7 @@ export class RemoteBroker {
       for (const channel of browser.channels.values()) {
         channel.acquireChecking = undefined;
         channel.acquireGrantSource = undefined;
-        // MAJOR-2: `acquireUntil`/`pendingCtlOpId`/`pendingCtlFence` are left
+        // MAJOR-2: `acquireUntil` and the `pendingCtl*`/`pendingLease*` fields are left
         // for the `granted` path to consume: a delayed `granted` must release
         // the workstation epoch and answer the browser with a loss state,
         // not drop the link. The bumped fence above is what makes it stale.
@@ -1226,6 +1275,51 @@ export class RemoteBroker {
       browser.session.siteSessionId === siteSessionId;
   }
 
+  /** The HTTP caller supplies the independently authenticated site session. */
+  resolveChatView(session: BrowserSession, chatViewRef: string, sid?: string): ChatView | undefined {
+    if (!this.#accepting || !Number.isFinite(session.expiresAt) || session.expiresAt <= this.#clock.now() ||
+        typeof chatViewRef !== 'string' || chatViewRef.length !== 32) return;
+    for (const browser of this.#browsers.values()) {
+      if (!this.isConnectionLive(browser.id, session.siteSessionId) || !sameScope(session, browser.session)) continue;
+      for (const channel of browser.channels.values()) {
+        const view = channel.mapping?.chat?.view;
+        if (view?.chatViewRef === chatViewRef && (sid === undefined || sid === view.sid) &&
+            this.#chatLive(channel, view)) return view;
+      }
+    }
+  }
+
+  chatControllerEpoch(view: ChatView): number | undefined {
+    const channel = this.#browsers.get(view.connectionId)?.channels.get(view.ch);
+    if (!channel?.lease || channel.lease.graceAt !== undefined || !this.#chatLive(channel, view)) return;
+    if (this.#mutateDecision(channel.browser, channel, 1).ok) return channel.lease.epoch;
+  }
+
+  /** Called once on bootstrap. Only the authenticated projection supplies a checkpoint. */
+  watchChat(view: ChatView, sink: ChatSink, checkpoint?: ChatCheckpoint): boolean {
+    const channel = this.#browsers.get(view.connectionId)?.channels.get(view.ch);
+    const mapping = channel?.mapping;
+    if (!channel || !mapping?.chat || !this.#chatLive(channel, view)) return false;
+    // Keep a retired receiver for in-flight records until a fresh authorized bootstrap.
+    if (mapping.chat.watch && !mapping.chat.watch.closed) return false;
+    const watch = new ChatWatch(mapping.ch, channel.sid, sink,
+      () => this.#chatLive(channel, view), frame => this.#sendTrunk(mapping.link, frame), checkpoint);
+    mapping.chat.watch = watch;
+    return watch.start(this.#clock, this.#chatDiscoveryMs);
+  }
+
+  #chatLive(channel: Channel, view: ChatView): boolean {
+    const { browser, mapping, node, identity, sid } = channel;
+    return this.#accepting && channel.browserReady && !!browser.socket && !!identity &&
+      !!mapping?.opened && mapping.chat?.view === view && mapping.chat.socket === browser.socket &&
+      node.link === mapping.link && mapping.link.catalogueReady && mapping.link.channels.get(mapping.ch) === channel &&
+      browser.channels.get(view.ch) === channel && browser.id === view.connectionId &&
+      sameScope(browser.session, node.attachment) && sameTerminal(channel, view) &&
+      identity.shareRevision === view.shareRevision &&
+      this.#shareRevisionOf(node.attachment, sid, view.generation, view.incarnation) === view.shareRevision &&
+      this.#observeOpen(browser, node.attachment, sid, identity).ok;
+  }
+
   /** Redeems a start ticket (§2.4 phase 2). */
   redeemStartTicket(startTicket: unknown): RedeemedTicket {
     const redeemed: RedeemedTicket =
@@ -1297,7 +1391,7 @@ export class RemoteBroker {
     }
 
     const channel: Channel = previous ?? {
-      browser, node, ch, sid, credit: new CreditLedger(), delivered: copyCursor(afterSeq, receivedSegBytes),
+      channelId: randomBytes(16).toString('base64url'), browser, node, ch, sid, credit: new CreditLedger(), delivered: copyCursor(afterSeq, receivedSegBytes),
       browserReady: true, epochFloor: 0,
       size: record.t === 'term.open' ? { cols: record.cols, rows: record.rows } : { cols: 80, rows: 24 },
       acquireOnOpen: record.t === 'term.open' && record.mode === 'control',
@@ -1402,6 +1496,10 @@ export class RemoteBroker {
       this.#remove(channel);
       return;
     }
+    if (record.t === 'sx.event') {
+      if (!mapping.chat?.watch?.receive(record, encodedBytes)) this.#dropLink(link, 'protocol-error');
+      return;
+    }
     if (record.t === 'term.opened') return this.#opened(channel, mapping, record);
     if (record.t === 'term.gap') {
       mapping.opened = false;
@@ -1459,7 +1557,13 @@ export class RemoteBroker {
       this.#remove(channel);
       return;
     }
-    if (channel.identity && !sameTerminal(channel, record)) {
+    // An old peer can omit the echoed revision. The original open must still match the live row.
+    const revision = this.#shareRevisionOf(channel.node.attachment, channel.sid, generation, record.incarnation);
+    if (!record.size || !ordinal(record.size.cols, 1) || !ordinal(record.size.rows, 1)) {
+      return this.#dropLink(mapping.link, 'protocol-error');
+    }
+    if (channel.identity && (!sameTerminal(channel, record) || channel.identity.shareRevision !== revision ||
+        (record.shareRevision !== undefined && record.shareRevision !== revision))) {
       this.#forgetLease(channel, 'released', false);
       this.#sendChannel(channel, { t: 'term.exit', ch: channel.ch, sid: channel.sid });
       this.#remove(channel);
@@ -1487,12 +1591,26 @@ export class RemoteBroker {
     channel.identity = {
       generation,
       incarnation: record.incarnation,
-      shareRevision: this.#shareRevisionOf(channel.node.attachment, channel.sid, generation, record.incarnation),
+      shareRevision: revision,
     };
     channel.epochFloor = Math.max(channel.epochFloor, record.controllerEpoch);
-    channel.size = { ...record.size };
+    const { status, latestSeq, gap, modePrefix, controllerEpoch, holderKind, size } = record;
+    channel.size = { cols: size.cols, rows: size.rows };
     mapping.opened = true;
-    if (!this.#sendChannel(channel, { ...record, generation, ch: channel.ch })) return;
+    // A PTY gap can re-open the same allocation. A new mapping always gets a fresh reference.
+    mapping.chat ??= {
+      socket: channel.browser.socket,
+      view: Object.freeze({
+        ...channel.node.attachment, ...channel.identity, sid: channel.sid, ch: channel.ch,
+        connectionId: channel.browser.id, channelId: channel.channelId,
+        chatViewRef: randomBytes(24).toString('base64url'),
+      }),
+    };
+    if (!this.#sendChannel(channel, {
+      t: 'term.opened', ch: channel.ch, sid: channel.sid, generation, incarnation: record.incarnation,
+      status, latestSeq, gap, modePrefix, controllerEpoch, holderKind, size: { ...channel.size },
+      chatViewRef: mapping.chat.view.chatViewRef,
+    })) return;
     const lease = channel.lease;
     const resume = channel.resume;
     channel.resume = undefined;
@@ -1776,6 +1894,7 @@ export class RemoteBroker {
       channel.acquireUntil = this.#clock.now() + graceMs;
       // MAJOR-2: capture the fence here too — the `granted` path rechecks it.
       channel.pendingCtlFence = this.#authorizationFence;
+      channel.pendingLeaseExpiresAtMs = leaseExpiresAtMs;
       const identity = channel.identity;
       const forward: Extract<TrunkFrame, { t: 'term.ctl' }> = {
         t: 'term.ctl', ch: mapping.ch, sid: record.sid,
@@ -2034,11 +2153,11 @@ export class RemoteBroker {
         channel.acquireChecking = undefined;
         return;
       }
-      const grantExpiresAt = Math.min(
-        result.expiresAtMs,
-        browser.session.expiresAt,
-        this.#v1ExpiresAtMs ?? Infinity,
-      );
+      // The proof only opens control: it must still hold here, after the audit
+      // waits. How long the grant then lasts is the session's bound, while each
+      // lease ends on its own idle, grace and deadline rules (spec 5.4, 8.1).
+      if (result.expiresAtMs <= this.#clock.now()) return fail('step-up-expired', true);
+      const grantExpiresAt = Math.min(browser.session.expiresAt, this.#v1ExpiresAtMs ?? Infinity);
       const identity = this.#brokerIdentity?.();
       browser.controlGrant = {
         jti: result.jti,
@@ -2156,6 +2275,7 @@ export class RemoteBroker {
     // MAJOR-2: capture the fence (and grant identity) with the forward, so a
     // `granted` that arrives after an invalidation cannot install a lease.
     channel.pendingCtlFence = this.#authorizationFence;
+    channel.pendingLeaseExpiresAtMs = leaseExpiresAtMs;
     // Review #12: construct clean outbound object (strip acquireChallengeId & any extra keys).
     // §4.3.2: the forwarded acquire carries the per-lease deadline in server time,
     // so the end of the browser session ends each workstation lease.
@@ -2193,14 +2313,19 @@ export class RemoteBroker {
       // the previous behavior: they hold no grants to invalidate.
       const fence = channel.pendingCtlFence;
       channel.pendingCtlFence = undefined;
+      const forwardedDeadline = channel.pendingLeaseExpiresAtMs;
+      channel.pendingLeaseExpiresAtMs = undefined;
       const staleOpId = channel.pendingCtlOpId;
       channel.pendingCtlOpId = undefined;
       const grantedAtMs = this.#clock.now();
       const gated = this.#stepUpGate !== undefined;
-      const deadline = this.#lateLeaseDeadline(channel.browser);
+      // Only a check that a lease is still possible now: recomputing it here
+      // would move the 2 h cap by the time the workstation took to answer.
+      const stillPossible = this.#lateLeaseDeadline(channel.browser) !== undefined;
       const base = gated ? this.#base(channel.browser, grantedAtMs) : { ok: true as const };
       const stale = gated && (fence !== this.#authorizationFence ||
-        !this.#hasValidControlGrant(channel.browser) || !base.ok || deadline === undefined);
+        !this.#hasValidControlGrant(channel.browser) || !base.ok || !stillPossible ||
+        forwardedDeadline === undefined);
       if (stale) {
         const mapping = channel.mapping;
         if (mapping?.opened) {
@@ -2232,7 +2357,7 @@ export class RemoteBroker {
         // broker and the workstation expire it at the same instant. In a gated
         // composition the fallback is unreachable (an undefined deadline takes
         // the stale path above); gate-less compositions keep the old behavior.
-        leaseExpiresAtMs: deadline ?? grantedAtMs + idleMs,
+        leaseExpiresAtMs: forwardedDeadline ?? grantedAtMs + idleMs,
       };
       this.#armLeaseExpiry(channel);
       this.#audit.record('control-granted', 1, {
@@ -2265,6 +2390,8 @@ export class RemoteBroker {
     } else {
       channel.acquireUntil = undefined;
       channel.pendingCtlOpId = undefined;
+      channel.pendingCtlFence = undefined;
+      channel.pendingLeaseExpiresAtMs = undefined;
       this.#audit.record('control-refused', 1, {
         ...(ctlOpId ? { opId: ctlOpId } : {}),
         nodeId: channel.node.attachment.nodeId,
@@ -2288,6 +2415,72 @@ export class RemoteBroker {
     // whatever the producer stamped on the record.
     this.#sendChannel(channel, { ...record, generation: channel.identity!.generation, ch: channel.ch });
     this.#pruneBrowser(channel.browser);
+  }
+
+  async mutateChat(session: BrowserSession, view: ChatView, command: ChatMutation): Promise<ChatAdmission> {
+    const browser = this.#browsers.get(view.connectionId);
+    const channel = browser?.channels.get(view.ch);
+    const mapping = channel?.mapping;
+    const lease = channel?.lease;
+    const grant = browser?.controlGrant;
+    const fence = this.#authorizationFence;
+    const audit = this.#auditGate;
+    const { epoch, payload, byteCount } = command;
+    const operation = payload.t === 'sx.input' ? 'sx-input' : 'sx-permission';
+    if (!audit || !this.#stepUpGate || !audit.isHealthy()) return 503;
+    if (!ordinal(byteCount, 1) || byteCount > 8192) return 413;
+    if (!browser || !channel || !mapping || !grant || !lease || lease.epoch !== epoch) return 403;
+    if (payload.t === 'sx.permission' && !isRemoteDecision(payload.decision)) return 409;
+    const frame = { ...payload, ch: mapping.ch, sid: view.sid };
+    if (!isSxRecord({ ...frame, v: 1, s: Number.MAX_SAFE_INTEGER })) return 409;
+
+    const allowed = () =>
+      this.resolveChatView(session, view.chatViewRef, view.sid) === view &&
+      channel.mapping === mapping && channel.lease === lease && !channel.sync && !channel.parked &&
+      lease.graceAt === undefined && lease.idleAt > this.#clock.now() && browser.controlGrant === grant &&
+      this.#authorizationFence === fence && audit.isHealthy() &&
+      this.#mutateDecision(browser, channel, byteCount).ok && command.current();
+    if (!allowed()) return 409;
+
+    // Capture ownership before enqueueing. The audit wait and synchronous write
+    // serialize with PTY input. Waiting for a provider receipt never holds the queue.
+    const run = async (): Promise<ChatAdmission> => {
+      if (!allowed()) return 409;
+      if (this.#canMutate) {
+        try { if (!await this.#canMutate()) return 503; } catch { return 503; }
+        if (!allowed()) return 409;
+      }
+      const meta = {
+        opId: audit.newOpId(), nodeId: view.nodeId, sid: view.sid,
+        connectionId: browser.id, epoch, byteCount,
+      };
+      let completed = false;
+      const finish: ChatOutcome = (outcome, reason) => {
+        if (completed) return;
+        completed = true;
+        audit.recordOutcome(`${operation}-outcome`, { ...meta, outcome, reason });
+      };
+      if (!await audit.commitIntent(`${operation}-intent`, meta)) {
+        finish('refused', 'audit-unavailable');
+        return 503;
+      }
+      if (!allowed()) {
+        finish('refused', 'revoked');
+        return 409;
+      }
+      lease.idleAt = this.#clock.now() + idleMs;
+      const lost = command.dispatch(mapping.ch, finish);
+      try {
+        if (!this.#sendTrunk(mapping.link, frame)) lost();
+      } catch {
+        lost();
+      }
+      this.#schedule();
+      return 202;
+    };
+    const pending = (channel.inputChain ?? Promise.resolve()).then(run);
+    channel.inputChain = pending.then(() => undefined, () => undefined);
+    return pending;
   }
 
   #input(browser: Browser, channel: Channel | undefined, record: Input): void {
@@ -2369,7 +2562,7 @@ export class RemoteBroker {
         lease.sentThrough = record.inSeq;
         lease.pending.set(record.inSeq, bytes);
         lease.pendingBytes += bytes;
-        lease.idleAt = this.#clock.now() + idleMs;
+        this.#renewIdle(lease, record.origin);
       }
       return;
     }
@@ -2382,6 +2575,16 @@ export class RemoteBroker {
     const prev = channel.inputChain ?? Promise.resolve();
     const next = prev.then(() => this.#durableInput(browser, channel, mapping, lease, cleanOutbound, bytes));
     channel.inputChain = next.catch(() => undefined);
+  }
+
+  /**
+   * Input the page labels `user` keeps control. The shipped page labels the
+   * answers of its terminal emulator `terminal-reply`; those do not. The label
+   * is the page's word: a page that lies avoids the idle release, never the
+   * 2 h lease cap nor the end of the session or of the v1 window.
+   */
+  #renewIdle(lease: Lease, origin: Input['origin']): void {
+    if (origin === 'user') lease.idleAt = this.#clock.now() + idleMs;
   }
 
   async #durableInput(
@@ -2493,7 +2696,7 @@ export class RemoteBroker {
     }
 
     lease.opIds.set(outbound.inSeq, opId);
-    lease.idleAt = this.#clock.now() + idleMs;
+    this.#renewIdle(lease, outbound.origin);
     this.#sendTrunk(mapping.link, outbound);
     this.#schedule();
   }
@@ -2978,7 +3181,9 @@ export class RemoteBroker {
     channel.acquireChecking = undefined;
     channel.pendingCtlOpId = undefined;
     channel.pendingCtlFence = undefined;
+    channel.pendingLeaseExpiresAtMs = undefined;
     if (!mapping) return;
+    mapping.chat?.watch?.close(mapping.link.node.link === mapping.link ? 'closed' : 'parked');
     mapping.link.channels.delete(mapping.ch);
     if (close) this.#sendTrunk(mapping.link, { t: 'term.close', ch: mapping.ch, sid: channel.sid });
   }
@@ -3027,6 +3232,7 @@ export class RemoteBroker {
     this.#audit.record(reason === 'protocol-error' ? reason : 'link-disconnected', 1, { connectionId: browser.id });
     for (const channel of browser.channels.values()) {
       channel.browserReady = false;
+      if (channel.lease) channel.mapping?.chat?.watch?.close('parked');
       if (channel.lease) this.#suspend(channel.lease);
       else this.#remove(channel);
     }
@@ -3182,6 +3388,7 @@ export class RemoteBroker {
     node.verifiedSlice = undefined;
     node.verifySeq = (node.verifySeq ?? 0) + 1;
     link.catalogueReady = false;
+    for (const channel of node.channels) channel.mapping?.chat?.watch?.close('closed');
     this.#audit.record('catalogue-invalidated', 1, {
       nodeId: node.attachment.nodeId,
       reason: record.code,
@@ -3239,6 +3446,14 @@ export class RemoteBroker {
     this.#commitCatalogue(node, node.link?.catalogueReady ? this.#readModel.read(node.attachment) : undefined);
   }
 
+  /** Null on an error or past the deadline. A later answer is discarded. */
+  #answerInTime<T>(ask: () => Promise<T | null>): Promise<T | null> {
+    return new Promise((resolve) => {
+      const cancel = this.#clock.schedule(workspaceDeadlineMs, () => resolve(null));
+      void Promise.resolve().then(ask).catch(() => null).then((answer) => { cancel(); resolve(answer); });
+    });
+  }
+
   async #verifySlice(node: Node, link: Link, raw: CatalogueSlice, seq: number): Promise<void> {
     const verify = this.#verifyWorkspace!;
     const { userId, tenantId } = node.attachment;
@@ -3246,19 +3461,25 @@ export class RemoteBroker {
     const lookup = (workspaceId: string) => {
       let pending = cache.get(workspaceId);
       if (!pending) {
-        pending = verify({ userId, tenantId, workspaceId }).catch(() => null);
+        pending = this.#answerInTime(() => verify({ userId, tenantId, workspaceId }));
         cache.set(workspaceId, pending);
       }
       return pending;
     };
+    let personal: Promise<string | null> | undefined;
     const verified: CatalogueRow[] = [];
     let refused = 0;
     for (const row of raw.rows) {
-      if (typeof row.workspaceId !== 'string' || row.workspaceId.length === 0) {
-        refused++;
+      // Only a row that names no workspace at all is personal. An id that is
+      // present but empty, malformed or unknown is refused, never reassigned.
+      if (row.workspaceId === undefined) {
+        personal ??= this.#answerInTime(async () => await this.#personalWorkspace?.(node.attachment) ?? null);
+        const workspaceId = await personal;
+        if (workspaceId) verified.push(Object.freeze({ ...row, workspaceId }));
+        else refused++;
         continue;
       }
-      const ws = await lookup(row.workspaceId);
+      const ws = row.workspaceId ? await lookup(row.workspaceId) : null;
       if (!ws || ws.workspaceId !== row.workspaceId) {
         refused++;
         continue;
@@ -3284,6 +3505,10 @@ export class RemoteBroker {
         if (!sids.has(removed)) this.revokeShare(removed);
       }
       node.lastSids = sids;
+      for (const channel of node.channels) {
+        const chat = channel.mapping?.chat;
+        if (chat?.watch && !this.#chatLive(channel, chat.view)) chat.watch.close('closed');
+      }
     }
     for (const browser of this.#browsers.values()) {
       if (sameScope(browser.session, node.attachment)) this.#publish(browser);
@@ -3301,12 +3526,31 @@ export class RemoteBroker {
     // and the `ctl.recover` exchange only — no catalogue.
     if (!this.#base(browser).ok) return;
     const entries = [];
+    const offlineNodes = new Set<string>();
     for (const node of this.#nodes.values()) {
       if (!node.revision || !sameScope(browser.session, node.attachment)) continue;
-      const slice = node.link?.catalogueReady ? this.#visibleSlice(node.attachment) : offlineCatalogue;
-      if (slice) entries.push({ nodeId: node.attachment.nodeId, revision: node.revision, slice });
+      // Only a dropped link is marked offline; a link up with a failed
+      // catalogue clears the rows without proposing a reconnect `up`.
+      const slice = node.link?.catalogueReady ? this.#visibleSlice(node.attachment)
+        : node.link === undefined ? offlineCatalogue
+        : emptyCatalogue;
+      if (slice) {
+        entries.push({ nodeId: node.attachment.nodeId, revision: node.revision, slice });
+        if (slice.offline) offlineNodes.add(node.attachment.nodeId);
+      }
     }
-    const write = (record: CatalogueRecord) => this.#sendBrowser(browser, record);
+    // Browser-bound only: the marker never enters a trunk (h2a) record.
+    const write = (record: CatalogueRecord) => {
+      if (record.t !== 'cat.snapshot.end' || !offlineNodes.has(record.nodeId)) {
+        return this.#sendBrowser(browser, record);
+      }
+      const marked = { ...record, offline: true };
+      if (!this.#sendBrowser(browser, marked)) return false;
+      // The catalogue counts the unmarked record; the page acknowledges the wire bytes.
+      browser.catalogue.credit.bytes +=
+        Buffer.byteLength(JSON.stringify(marked)) - Buffer.byteLength(JSON.stringify(record));
+      return true;
+    };
     const nextSequence = () => browser.sent + 1;
     if (!browser.catalogue.publish(entries, write, nextSequence) && browser.socket) {
       this.#dropBrowser(browser, 'protocol-error');

@@ -47,9 +47,17 @@ content_hash() {
 }
 
 content_filters() {
-  awk '/^            api:$/ { api=1; next } api && /^            [a-z_]+:/ { exit } api { print }' \
-    .github/workflows/ci.yml | grep -Fq "'apps/artifact-content/**'" || fail 'content-only edit does not trigger the API CI lane'
-  grep -Fq "'scripts/test-artifact-content-image.sh'" .github/workflows/ci.yml || fail 'content-image test edits do not trigger CI'
+  # Lot 3 (BRCP0-EX2): the hand-written dorny filters were retired; replay the
+  # COMPUTED affected set instead of parsing ci.yml filter blocks. A
+  # content-only edit must select the api lane (apps/artifact-content is an
+  # API area); a test-only edit must select a lane that runs CI. Any
+  # computation error selects every lane (fail closed).
+  node scripts/ci/ci-affected-set-guards.mjs --check-script-triggers --lanes api \
+    --scripts apps/artifact-content/src/index.ts \
+    || fail 'content-only edit does not trigger the API CI lane'
+  node scripts/ci/ci-affected-set-guards.mjs --check-script-triggers \
+    --scripts scripts/test-artifact-content-image.sh \
+    || fail 'content-image test edits do not trigger CI'
   echo 'PASS: content-only and test-only changes trigger canonical image qualification'
 }
 

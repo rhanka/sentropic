@@ -15,12 +15,15 @@ export const ARTIFACTS_PACKAGE = '@sentropic/artifacts';
 /** Artifacts 0.1.3 admits the platform 0.4 family used by native wrapping. */
 export const ARTIFACTS_RANGE = '>=0.2.0 <0.3.0';
 export const ENGRAM_MEMORY_PACKAGE = '@sentropic/engram';
-export const ENGRAM_MEMORY_RANGE = '>=0.33.0 <0.34.0';
+export const ENGRAM_MEMORY_RANGE = '>=0.36.0 <0.37.0';
 export const LLM_MESH_RANGE = '0.19.2 || >=0.22.0 <0.39.0';
 export const LLM_MESH_SPEECH_RANGE = '>=0.28.0 <0.39.0';
 export const LLM_GATEWAY_RANGE = '>=0.19.0 <0.28.0';
 export const MCP_AUTH_RANGE = '>=0.2.1 <0.3.0';
-export const JOSE_RANGE = '^5.10.0';
+/** Matches the package's `jose` peer (`^5.10.0 || ^6.1.0`, P12/D4) so the
+ * gateway/auth preflight admits the same majors npm accepts (N5). Spelled
+ * as a bounded interval: the minimal release-range parser has no `||`. */
+export const JOSE_RANGE = '>=5.10.0 <7.0.0';
 /** Follows llm-gateway's declared optional peer range, including the Zod 4 auth-hono release.
  * Spelled as a bounded interval: the minimal release-range parser has no `||`. */
 export const AUTH_HONO_RANGE = '>=0.15.0 <0.20.0';
@@ -132,7 +135,7 @@ export const PROVIDER_CATALOG: Readonly<Record<ClusterMeshProviderModuleId, Prov
     range: MEMORY_MODULE_RANGE, meshCoherence: false, authPeers: [],
     requiredMembers: ['createMemoryAccessPort', 'guardTrackControlledWrite'], namespace: '/memory',
   },
-  comments: { id: 'comments', owner: 'comments', packageName: '@sentropic/cluster-mesh', subpath: './comments', range: '>=0.21.0 <0.40.0',
+  comments: { id: 'comments', owner: 'comments', packageName: '@sentropic/cluster-mesh', subpath: './comments', range: '>=0.21.0 <0.49.0',
     requiredMembers: ['createCommentsModule', 'createCommentsPostgresStorage'], namespace: '/comments', meshCoherence: false,
     authPeers: [{ packageName: '@sentropic/comments', subpath: '.', range: COMMENTS_RANGE, requiredMembers: ['createAnnotationRevision', 'validateCapacityDescriptor', 'hashRecord'] }] },
   notifications: { id: 'notifications', owner: 'notifications', packageName: '@sentropic/cluster-mesh', subpath: './notifications',

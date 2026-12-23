@@ -34,6 +34,9 @@ import { createRemoteMeshHost, healthPort as defaultHealthPort, publicPort as de
 import type { RemoteMeshHost } from './server/mesh-host.ts';
 import { createLinuxQualifiedClock } from './server/qualified-clock.ts';
 import type { QualifiedClockPort } from './server/qualified-clock.ts';
+import { mountChatRoutes } from './server/chat-routes.ts';
+import { mountChatCommands } from './server/chat-command-routes.ts';
+import { chatStream } from './server/chat-stream.ts';
 import { createRemoteServer } from './server/remote.ts';
 import { createSiteLoginAdapter } from './server/site-login-adapter.ts';
 import type { KillWireResult, SiteLoginAdapter, SiteLoginBackend } from './server/site-login-adapter.ts';
@@ -48,7 +51,7 @@ import { mountEnrollment, approvalPath } from './server/enrollment-routes.ts';
 import { createEnrollmentStore } from './server/enrollment-store.ts';
 import { createTrunkAdapter } from './server/trunk-v1.ts';
 import type { TrunkAdapter } from './server/trunk-v1.ts';
-import { createApiWorkspaceVerifier } from './server/workspace-verifier.ts';
+import { createWorkspaceAuthority } from './server/workspace-verifier.ts';
 
 type Environment = Readonly<Record<string, string | undefined>>;
 
@@ -72,8 +75,6 @@ const compositionKeys = new Set([
   'REMOTE_HEALTH_PORT',
   'REMOTE_UI_DIST_DIR',
   'REMOTE_CLIENT_PROFILE_PATH',
-  'REMOTE_API_BASE_URL',
-  'REMOTE_API_BEARER_TOKEN_REF',
 ]);
 
 const contentTypes: Readonly<Record<string, string>> = {
@@ -116,8 +117,6 @@ export interface MondayServerConfig {
   readonly healthPort: number;
   readonly uiDistDir: string;
   readonly clientProfilePath?: string;
-  readonly apiBaseUrl?: string;
-  readonly apiBearerTokenRef?: string;
   /** BLOCKER-5: allowlist and secret references for the live auth-hono policy. */
   readonly auth: MondayAuthConfig;
   /** BLOCKER-6: operator-verified UTC error bound, ms, within [1, 250]. */
@@ -326,26 +325,6 @@ export function readMondayServerConfig(
     invalid('REMOTE_COOKIE_NAME', 'must be a __Host- cookie name');
   }
 
-  let apiBaseUrl: string | undefined;
-  if (env.REMOTE_API_BASE_URL !== undefined) {
-    const raw = requiredValue(env, 'REMOTE_API_BASE_URL');
-    const parsed = URL.parse(raw);
-    if (!parsed || (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') ||
-        parsed.username || parsed.password || /[\\?#]/u.test(raw)) {
-      invalid('REMOTE_API_BASE_URL', 'must be a canonical HTTP(S) URL without credentials, query, or fragment');
-    }
-    apiBaseUrl = raw;
-  }
-  const apiBearerTokenRef = env.REMOTE_API_BEARER_TOKEN_REF;
-  if (apiBearerTokenRef !== undefined) {
-    if (!secretRefPattern.test(apiBearerTokenRef)) {
-      invalid('REMOTE_API_BEARER_TOKEN_REF', 'must be a lowercase secret reference name');
-    }
-    if (!apiBaseUrl) {
-      invalid('REMOTE_API_BEARER_TOKEN_REF', 'requires REMOTE_API_BASE_URL');
-    }
-  }
-
   return Object.freeze({
     base,
     tenantId: base.tenantId,
@@ -361,8 +340,6 @@ export function readMondayServerConfig(
     healthPort: parsePort(env, 'REMOTE_HEALTH_PORT', defaultHealthPort),
     uiDistDir: env.REMOTE_UI_DIST_DIR ?? resolve(process.cwd(), 'dist/ui'),
     ...(env.REMOTE_CLIENT_PROFILE_PATH ? { clientProfilePath: env.REMOTE_CLIENT_PROFILE_PATH } : {}),
-    ...(apiBaseUrl ? { apiBaseUrl } : {}),
-    ...(apiBearerTokenRef ? { apiBearerTokenRef } : {}),
     auth: readMondayAuthConfig(env, ownerUserId),
     utcErrorBoundMs: readUtcErrorBoundMs(env),
   });
@@ -455,7 +432,7 @@ export interface MondayRuntimeDeps {
   readonly auditTimeoutMs?: number;
   /** §4.3.9: called once when this broker is superseded (the CLI exits 1). */
   readonly onSuperseded?: () => void;
-  /** S3 (Q3): test seam overriding the production API workspace verifier. */
+  /** S3 (Q3): test seam overriding the Cluster Mesh workspace authority. */
   readonly verifyWorkspace?: WorkspaceVerifier;
 }
 
@@ -715,6 +692,7 @@ export function createMondayRemoteRuntime(
       },
       onBarrierComplete: () => {
         audit.record('predecessor-barrier-complete');
+        server.refreshConnState();
       },
     },
   });
@@ -733,6 +711,8 @@ export function createMondayRemoteRuntime(
     ? createEnrollmentStore(config, dbConnectionString, auditSink, () => clock.now(), log,
       decodeSessionKeyFile(readSecretFile(credentialFile('REMOTE_REFRESH_NONCE_KEY_REF'), readCredential),
         'REMOTE_REFRESH_NONCE_KEY_REF')) : undefined;
+  const workspaceAuthority = dbConnectionString && !deps.verifyWorkspace
+    ? createWorkspaceAuthority({ connectionString: dbConnectionString, log }) : undefined;
   const trunk = createTrunkAdapter({
     meshId: config.base.meshId,
     endpoint: config.base.endpoint,
@@ -822,12 +802,13 @@ export function createMondayRemoteRuntime(
     database: {
       // Review #8: verify real table presence via to_regclass(), not SELECT 1.
       schemaCompatible: async () => {
-        const [jtiOk, ctlOk, enrollmentOk] = await Promise.all([
+        const [jtiOk, ctlOk, enrollmentOk, workspacesOk] = await Promise.all([
           Promise.resolve(jtiStore.schemaCompatible ? jtiStore.schemaCompatible() : jtiStore.isReady()),
           Promise.resolve(controlState.schemaCompatible()),
           enrollment?.schemaCompatible() ?? true,
+          workspaceAuthority?.schemaCompatible() ?? true,
         ]);
-        return jtiOk === true && ctlOk === true && enrollmentOk === true;
+        return jtiOk === true && ctlOk === true && enrollmentOk === true && workspacesOk === true;
       },
       isReady: async () => {
         const [jtiOk, ctlOk] = await Promise.all([
@@ -910,7 +891,7 @@ export function createMondayRemoteRuntime(
   const clientProfile: VerifiedClientProfile | undefined = config.clientProfilePath
     ? verifyClientProfileBytes(readFileSync(config.clientProfilePath, 'utf8'), config.base) : undefined;
   if (enrollment && liveAuth) {
-    mountEnrollment(app, enrollment, config.base.publicOrigin, siteLogin, liveAuth, stepUpGate, clientProfile);
+    mountEnrollment(app, enrollment, config.base.publicOrigin, siteLogin, liveAuth, stepUpGate, clientProfile, config.base.profile);
   }
 
   // Mount popup step-up HTML and 2FA-gated recovery routes before auth wildcard fallback.
@@ -951,20 +932,8 @@ export function createMondayRemoteRuntime(
     auditTimeoutMs: deps.auditTimeoutMs,
   });
 
-  const failClosedWorkspaceVerifier: WorkspaceVerifier = async () => null;
-  const apiBearerToken = config.apiBearerTokenRef
-    ? readSecretFile(credentialFile('REMOTE_API_BEARER_TOKEN_REF'), readCredential)
-    : undefined;
-  const verifyWorkspace: WorkspaceVerifier | undefined = deps.verifyWorkspace
-    ?? (config.apiBaseUrl
-      ? createApiWorkspaceVerifier({
-          apiBaseUrl: config.apiBaseUrl,
-          ...(apiBearerToken ? { bearerToken: () => apiBearerToken } : {}),
-        })
-      : (deps.useLiveAuth === true ? failClosedWorkspaceVerifier : undefined));
-  if (deps.useLiveAuth === true && !deps.verifyWorkspace && !config.apiBaseUrl) {
-    log('Remote API workspace verifier unconfigured: catalogue fails closed');
-  }
+  // Without an authority every workspace is refused: never an open catalogue.
+  const verifyWorkspace: WorkspaceVerifier = deps.verifyWorkspace ?? workspaceAuthority?.verify ?? (async () => null);
 
   server = createRemoteServer({
     root: app,
@@ -982,6 +951,7 @@ export function createMondayRemoteRuntime(
     v1ExpiresAtMs: config.v1ExpiresAtMs,
     controlState,
     verifyWorkspace,
+    personalWorkspace: enrollment?.personalWorkspace,
     isGenerationConfirmed: () => generationConfirmed(),
     clockQualified,
     authorityValid: () => brokerGeneration.authorityValid(),
@@ -1008,6 +978,21 @@ export function createMondayRemoteRuntime(
         return false;
       }
     },
+  });
+
+  const chat = {
+    origin: config.base.publicOrigin,
+    views: server.chatViews,
+    verifyOwnerSession: siteLogin.verifyOwnerSession,
+    resolveChatView: server.resolveChatView,
+  };
+  mountChatCommands(app, { ...chat, submit: server.submitChat });
+  mountChatRoutes(app, {
+    ...chat,
+    now: () => clock.now(),
+    receipts: server.chatReceipts,
+    start: server.startChat,
+    stream: reader => chatStream(reader, clock),
   });
 
   mountStaticUi(app, config.uiDistDir, config.base.publicOrigin, siteLogin);
@@ -1107,6 +1092,7 @@ export function createMondayRemoteRuntime(
         reconciler.stop();
         await reconciler.close().catch(() => undefined);
         await enrollment?.close();
+        await workspaceAuthority?.close();
         await auditSink.close?.();
         await jtiStore.close?.();
         await controlState.close?.();

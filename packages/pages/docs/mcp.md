@@ -60,6 +60,42 @@ Refresh tokens rotate on every use and the whole family expires after 15
 days, so a passkey sign-in is needed at most once every 15 days.
 If a call answers 401, refresh the access token and retry the same call.
 
+## Size of a publication
+
+`artifacts_publish` and the bundle tools carry the files in the JSON of the call.
+One call holds at most 3 MiB of text, or 1.5 MiB of inline `bytes`, for all its
+files. Text and bytes share one budget: 1.5 MiB of text leaves room for
+0.75 MiB of bytes. The same limits apply to `/api/artifacts_publish`.
+
+Above a limit the answer is 413 `json_content_too_large`. Then use one of these,
+which keep their limits (32 MiB a file, 64 MiB a release):
+
+- the signed upload: `artifacts_create_upload`, a PUT of the file,
+  `artifacts_commit_upload`, then `artifacts_publish_bundle` with the `uploadId`;
+- the publication form of the site, with an HTML file or a ZIP.
+
+These limits are lower than before: an image of 1.5 to 2 MiB sent as inline
+`bytes` is now refused, and so is a single text slightly above 3 MiB. Larger
+calls could end the Pages process. Both values are in `server/body-admission.ts`.
+
+`artifacts_publish` with `edits` loads every file of the version it edits. Above 10 MiB
+of text or 14 MiB of other files, with one shared budget, the answer is 413
+`release_too_large_to_edit`: publish the whole page again. Such an edit already failed
+before, and ended the Pages process.
+
+One large body is handled at a time. A call that reads stored files (a commit of a
+large file, a bundle, a revert, an edit) waits for its turn, up to 45 seconds. Small
+files do not wait, so several files can be committed at once. A large body that is
+itself in the request does not wait. The waiting calls hold 4 MiB of JSON at most, and
+1 MiB for one account. When there is no place, the answer is 503
+`upload_busy` with `Retry-After`: send the same request again after that delay.
+
+When another upload already holds a path of the artifact, a commit is refused. The upload
+page gets 409 `path_already_staged`. `artifacts_commit_upload` answers 422
+`verification_failed`: from `@sentropic/artifacts` 0.2.36 on, `details.variant` is
+`path_already_staged`; before, the reason says `size/digest/MIME mismatch`. In all these
+cases, commit the same `uploadId` again with another path.
+
 ## Delete keeps a browser confirmation for now
 
 `artifacts_delete` exists, but completing it needs one browser step under

@@ -25,7 +25,7 @@ function rendered(activation: number, tier: string) {
   return { config, container, deployment, others, reference };
 }
 
-for (const tier of renders ? ['preprod', 'prod'] : []) {
+for (const tier of renders ? ['preprod', 'prod', 'joint-preprod', 'joint-prod'] : []) {
   test(`${tier}: a reissued expiry is a new ConfigMap and a new pod template, and nothing else`, () => {
     const [first, second] = [rendered(1, tier), rendered(2, tier)];
     assert.notEqual(second.config.metadata.name, first.config.metadata.name,
@@ -87,4 +87,26 @@ if (renders) test('preprod release pins only the app and isolates the migration 
   assert.throws(() => release(fixture, digest, now), /receipt/);
   assert.throws(() => release(input.replace('one-owner', 'two-owners'), digest, now));
   assert.throws(() => release(input.replaceAll('remote-preprod', 'remote-prod'), digest, now));
+});
+
+if (renders) test('preprod release with Pages in the pod adds its two objects and leaves the migration alone', async () => {
+  const { release } = await import('../scripts/preprod-release.ts');
+  const issued = (tier: string) => readFileSync(join(renders, 'activation-1', tier + '.yaml'), 'utf8')
+    .replaceAll('owner-from-the-receipt', 'one-owner').replaceAll('node-from-the-receipt', 'one-node');
+  const input = issued('joint-preprod');
+  const digest = 'sha256:' + 'a'.repeat(64);
+  const now = Date.parse(values(1).REMOTE_V1_EXPIRES_AT) - 86_400_000;
+  const { migration, rollout } = release(input, digest, now);
+  assert.deepEqual(migration, release(issued('preprod'), digest, now).migration);
+  assert.deepEqual(rollout.map(r => r.kind + '/' + r.metadata.name.replace(/-[a-z0-9]{10}$/u, '')), ['NetworkPolicy/remote',
+    'ConfigMap/remote-config', 'ConfigMap/pages-v0', 'Service/remote', 'Service/pages', 'Deployment/remote']);
+  const original = parseAllDocuments(input).map(doc => doc.toJS());
+  const [container] = original.find(({ kind }) => kind === 'Deployment').spec.template.spec.containers;
+  container.image = container.image.replace(/sha256:0+$/u, digest);
+  for (const object of rollout) {
+    assert.deepEqual(object, original.find(r => r.kind === object.kind && r.metadata.name === object.metadata.name));
+  }
+  // The Service `pages` may only move to a pod that runs both functions.
+  assert.throws(() => release(input.replace('value: pages,remote', 'value: remote'), digest, now), /both functions/);
+  assert.throws(() => release(input.replace(/^  name: pages$/mu, '  name: other'), digest, now));
 });

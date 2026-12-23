@@ -361,6 +361,7 @@ export function isTrunkLifecycleRecord(type: string): boolean {
  * whose trunk direction is not fixed by §7.2 stay unmapped here.
  */
 const NODE_TO_APP_FAMILIES: ReadonlySet<string> = new Set([
+  'sx.event',
   'cat.snapshot.part',
   'cat.snapshot.end',
   'cat.delta',
@@ -375,6 +376,9 @@ const NODE_TO_APP_FAMILIES: ReadonlySet<string> = new Set([
 ]);
 
 const APP_TO_NODE_FAMILIES: ReadonlySet<string> = new Set([
+  'x-sx-watch',
+  'sx.input',
+  'sx.permission',
   'term.open',
   'term.in',
   'term.in.sync',
