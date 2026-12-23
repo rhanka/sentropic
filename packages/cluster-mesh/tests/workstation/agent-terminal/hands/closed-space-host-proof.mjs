@@ -138,6 +138,11 @@ test('a program started by the settings of a repository stays in the closed spac
   git(root, 'config', '--unset', 'filter.trap.clean');
 });
 
+test('the question outside names the Makefile that a closed command changed', async () => {
+  await call(run, { command: 'echo "all:" > Makefile; touch -d 2001-01-01 Makefile' });
+  assert.match((await run.preview({ command: 'make', outside: true })).detail, /may start them: .*Makefile/);
+});
+
 test('stops in 2 seconds with no process left, even detached ones', async () => {
   const stop = new AbortController(), command = 'trap "" TERM INT; setsid sleep 61733 & (setsid sleep 61733 &) ; sleep 61733';
   const done = call(run, { command }, stop.signal);

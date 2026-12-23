@@ -69,6 +69,34 @@ describe('stp hands: commands', () => {
     expect(count()).toBe(1);
   });
 
+  it('names, before a command outside, what closed commands changed and what it may start', async () => {
+    const { run, root } = setup({ 'Makefile': 'all:\n', 'package.json': '{}', 'deploy/x.sh': '', 'old/y': '' }), away = { command: 'true', outside: true };
+    const ask = async (): Promise<string> => (await run.preview(away)).detail ?? '';
+    const closed = (command: string) => call(run, { command });
+    await new Promise((done) => { setTimeout(done, 60); });
+    expect(await ask()).toBe('120 s at most');
+    await closed('touch notes.txt');
+    expect(await ask()).toBe('120 s at most');
+    await closed('echo >> Makefile; touch -d 2001-01-01 Makefile; echo > compose.dev.yml; mv old scripts; printf x > "$(printf "a\\nb.mk")"; ln -s notes.txt l.sh');
+    const named = 'Changed since a closed command ran, and this command may start them: Makefile, a<U+000A>b.mk, compose.dev.yml, l.sh, scripts/.';
+    expect(await ask()).toBe(`120 s at most\n${named}`);
+    expect((await run.run(away, { ...outside, allow: false }, never())).status).toBe('error');
+    expect(await ask()).toContain(named);
+    expect((await run.run(away, outside, never())).status).toBe('ok');
+    expect(await ask()).toBe('120 s at most');
+    await new Promise((done) => { setTimeout(done, 60); });
+    await closed('for i in $(seq 14); do touch $i.sh; done');
+    expect(await ask()).toMatch(/: 1\.sh, 10\.sh.* and 2 more\.$/);
+  });
+
+  it('says it when the changes cannot be listed', async () => {
+    const { root, home } = scratch(), folder = openFolder(root, home);
+    const end = { how: 'ended', code: 0, dropped: 0, output: '', raw: () => Buffer.alloc(0), left: 0, entered: true, notes: [], covered: [] } as const;
+    const run = createCommandHand(folder, { closedSpace: { run: async () => end, missing: async () => null, changed: async () => null } });
+    await call(run, { command: 'true' });
+    expect((await run.preview({ command: 'true', outside: true })).detail).toContain('could not be listed: check the Makefile');
+  });
+
   it('refuses a command when the closed space is missing, and never runs it another way', async () => {
     for (const bwrap of ['/nowhere/bwrap', '/bin/false', '/bin/true']) {
       const { run, root } = setup({}, bwrap), args = { command: 'printf x > made' }, preview = await run.preview(args);
@@ -156,7 +184,7 @@ describe('stp hands: commands', () => {
 
   it('gives 64 KiB to the model and the rest in a private file, masked', async () => {
     const { run, logs } = setup(), key = `AKIA${'A1B2C3D4E5F6G7H8'}`;
-    const done = await call(run, { command: `echo first; for i in $(seq 1 9000); do echo "line $i of the output"; done; echo ${key}; echo last` });
+    const done = await call(run, { command: `echo first; seq 9000 | sed 's/.*/line & of the output/'; echo ${key}; echo last` });
     expect(done).toMatchObject({ status: 'ok', truncated: true });
     expect(Buffer.byteLength(done.text)).toBeLessThanOrEqual(65_536);
     expect(done.text).toMatch(/^Exit code 0\.\nfirst\n[^]*output cut here[^]*\[masked\]\nlast$/);
