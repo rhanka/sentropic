@@ -1032,7 +1032,7 @@ export function createCatalogueProjector(
   function conversationHandoff(sid: string, shareRevision: string, generation: string, incarnation: string,
     authorized: () => Promise<boolean>): Handoff {
     return dispatch => withHandoff(resolveExclusionsDir({ configDir, env }), root, async valid => {
-      const current = () => valid() && currentSession(sid, generation, incarnation);
+      const current = () => currentSession(sid, generation, incarnation) && valid();
       if (await conversationAllowed(sid, shareRevision, generation, incarnation) && await authorized() && current()) {
         dispatch(current);
       }
