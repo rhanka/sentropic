@@ -1,73 +1,55 @@
-# Feature: Keep Pages alive while many requests wait (`fix/joint-pages-heap-margin`)
+# Feature: Rooms, online rounds for the apps (`feat/cluster-mesh-rooms`)
 
 ## Objective
-- [ ] The joint program (Pages and Remote in one pod) does not lose Pages when many uploads wait at once: the heap of Pages stays under its guard of 384 MB with a stated margin.
+- [ ] Lot R1 of the rooms design: `@sentropic/cluster-mesh/rooms`, a service of short-lived game rooms (delivery 1: one node, in memory, WebSocket), and its contract `@sentropic/contracts/rooms`. A generic engine: no code of a game.
 
 ## Scope / Guardrails
-- [x] Branch created from `d2f57d8b4` (main after #1325); isolated clone `tmp/clones/joint-heap-margin`.
-- [x] Make-only; `ENV=test-joint-heap-margin` last. One heavy run at a time, through the shared queue of the workstation.
-- [x] Not changed: the guard, the memory of the pod, every timeout, every limit of the public API. No test is weakened, skipped or retried.
-- [x] Commits of at most 150 changed lines; no attribution trailer; no force-push; no merge to main.
+- [x] Branch created from `a93c1d44e` (main after #1329); isolated clone `tmp/clones/rooms-r1`.
+- [x] Make-only; `API_PORT=9187 UI_PORT=5587 MAILDEV_UI_PORT=1487 ENV=test-cluster-mesh-rooms` last. One heavy run at a time, through the shared lock of the workstation.
+- [x] The contract is frozen, SHA-256 `50457831588b0eabe196572da316e649ec630f846ba27847d631d302cd62708c`, accepted by stp-games: `packages/contracts/src/rooms.ts` starts with it, byte for byte, and a test checks it.
+- [x] Versions: contracts 0.3.4, cluster-mesh 0.49.0. #1334 (`feedbacks`) changes several of the same files: the second to merge takes the next versions and the next namespace index.
+- [x] Not in this lot: `apps/rooms` (R2), SSE (delivery 2), `step` (delivery 4, refused), several nodes, voice, sign-in, deployment, any code of Remote, any new h2a code.
+- [x] Merge only after the h2a cutover of 24 December 2026, with the approval of the owner.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths**:
   - `BRANCH.md`
-  - `apps/joint/**`
-  - `packages/pages/**`, only where the waiting uploads hold memory
-- **Forbidden Paths**: every other path, including `Makefile`, `docker-compose*.yml`, `.github/**`, `packages/remote/**` and `packages/cluster-mesh/**`.
-- **Conditional Paths**: none.
-- **Exception process**: `BRJHM-EXn`, reported to the conductor with rationale, impact and rollback before use.
-  - `BRJHM-EX1`, decided by the conductor on 22 December 2026: this branch carries pull request #1327 (`feat/remote-empty-page`, `packages/remote/**`), reviewed and approved by the owner on its own, so that both pass one CI and one merge. Impact: none on Pages, no file in common except this one. Rollback: revert the merge commit of `feat/remote-empty-page`.
+  - `packages/contracts/src/rooms.ts`, `packages/contracts/src/cluster-mesh-namespace.ts`, `packages/contracts/package.json`
+  - `scripts/ci/consumer-locks.json` (the line of contracts 0.3.4)
+  - `packages/cluster-mesh/package.json`, `packages/cluster-mesh/CHANGELOG.md`, `packages/cluster-mesh/src/memory/host-entry.ts` (the version)
+  - `packages/cluster-mesh/src/connection/websocket.ts`, `packages/cluster-mesh/src/rooms/**`
+  - `packages/cluster-mesh/src/compose/rooms.ts`, `packages/cluster-mesh/src/compose/disabled.ts`, `packages/cluster-mesh/src/modules/catalog.ts`
+  - `packages/cluster-mesh/tests/connection-websocket.spec.ts`, `packages/cluster-mesh/tests/rooms-*.spec.ts`, `packages/cluster-mesh/tests/fixtures/rooms/**`
+  - `packages/cluster-mesh/tests/namespace-module-contract.spec.ts`, `packages/cluster-mesh/tests/packaging/**`, `packages/cluster-mesh/tests/workstation/package-surface.spec.ts`
+  - `packages/remote/package.json` (the pin of the candidate)
+- **Forbidden Paths**: every other path, including `Makefile`, `docker-compose*.yml`, `.github/**`, `.track/**`, the sources of Remote.
+- **Conditional Paths**: `package-lock.json`, `api/package-lock.json` (`BRRM-EX1`).
+- **Exception process**: `BRRM-EXn` below, with reason, impact and rollback, before the change.
 
 ## Feedback Loop
-- [x] `BRJHM-FL1` — `clarification`: CI run 51138423040, job 157927765177: `pages holds 392 MB of heap, more than 384 MB`, in or before the step « many objects in heavy requests » of `peak.test.ts`. The same image content passed in run 51135810428.
-- [x] `BRJHM-FL3` — `clarification`, cause: a request had its JSON parsed before it asked for its place, and kept the objects during the reading of the size of its release, in the line, and until its refusal. The bound of the line counts the bytes received, so it did not see them.
-  - Measured (CI run 51145613035, job 157952940765, after a collection, so live data only): 32 requests of 502,373 bytes, 49,900 small objects each, keep 241.1 MB of heap: 7.5 MB each, 15 times their bytes.
-  - Computed: the line at its bound in weight, 8 of these requests, kept 60 MB; the 24 others kept up to 181 MB more until their refusal. How many are held at one instant depends on the speed of the database, hence one run of two.
-  - Unknown: the share of garbage in the 392 MB of the failed run.
-- [x] `BRJHM-FL4` — `clarification`: the same run did not reach a reading of the heap: `peak.test.ts` waited until the limit of 270 s. Deduced from the image log: the ZIP that looks for a taken place took it itself, just before the large text, which was then refused, and the test waited for a refusal that could not come. The test now sends the text again in that case. No assertion changes.
-- [x] `BRJHM-FL5` — `clarification`, after the correction (CI run 51152740315 on `bfe22b527`):
-  - The same 32 requests keep 0.7 MB of heap, on the API and on the agent route, and those that get the place are served from their whole JSON.
-  - In the image, heap of Pages, garbage included: 278 MB at most, 106 MB under the guard. The large uploads without a line: 246 MB at most. While the heavy requests arrive: 76 MB at most.
-  - Resident memory: 887 MiB at most, for a limit of 1088 in the test. Longest silence of Pages: 2015 ms, against 1693 and 1300 ms in the two runs of main; one run, cause unknown.
-- [ ] `BRJHM-FL6` — `attention`: `validate-cluster-mesh (postgres)` failed in the same run (two tests of `postgres-transactions.spec.ts`, `outcome: unknown`). It passed in the run before on this branch, which does not touch that package. Cause unknown.
-- [ ] `BRJHM-FL2` — `attention`: a request of 1 MiB at most that reads no stored file, or a small release only, does not wait. Its JSON stays parsed until its answer, and nothing bounds how many are handled at once. Known since #1323 (`BRPLF-FL4`), not changed here: a bound would refuse calls that pass today, which is a decision of the owner.
+- [x] `BRRM-FL1` — `clarification`: contracts 0.3.3 packed from this base with `make pack-contracts` is byte-identical to the archive on npm (SHA-256 `ad87e624820a745149fad00643792d6ad3834c0d6fb5f83c5c767ce36e98bd7a`). Nothing has to be published before 0.3.4.
+- [x] `BRRM-EX1` — exception: the version of cluster-mesh and its optional peer `ws` in the two workspace locks. Reason: each version of cluster-mesh is recorded there, as in 0.48.3. Impact: no new package, `ws` is already locked in both. Rollback: revert the lines.
+- [x] `BRRM-FL2` — `attention`: the locked tools of `test-cluster-mesh` do not hold `ws` at their first level, and adding it needs the `Makefile` and `scripts/ci/tool-locks.json`, which this branch does not touch. So `connection/websocket.ts` receives the `WebSocketServer` class from its host and never imports `ws`; the tests over real sockets take the copy that comes with `@sentropic/engram`.
 
 ## AI Flaky tests
-- [x] N-A: no AI provider in this scope.
+- [x] Not applicable: no test calls a model.
 
 ## Orchestration Mode (AI-selected)
-- [x] **Mono-branch + cherry-pick**
-- [ ] **Multi-branch**
-- Rationale: one defect, one test cycle.
-
-## UAT Management (in orchestration context)
-- No UAT on this branch: no visible change.
+- [x] **Mono-branch**, one owner. No UAT: no UI in this lot.
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**
-  - [x] Read the failed run, the waiting line, the routes that use it and the image test.
-
-- [x] **Lot 1 — Measure**
-  - [x] The joint program gives the last and the highest reading of each heap on `/heap`.
-  - [x] The image test writes the heap of Pages for each step.
-  - [x] A unit test measures the live heap of 32 requests that wait, after a collection.
-
-- [ ] **Lot 2 — Correct**
-  - [x] A request that waits keeps its bytes, outside the heap, and not the objects of its JSON.
-  - [x] The image test asks for 32 MB of margin under the guard.
-  - [ ] Lot gate:
-    - [x] `make typecheck-pages lint-pages ENV=test-joint-heap-margin`
-    - [x] `make -f apps/joint/Makefile typecheck-joint lint-joint ENV=test-joint-heap-margin`
-    - [x] **API tests**: `packages/pages/tests/{body-admission,artifact-routes,artifact-comments-list,mcp-oauth,artifacts-host}.test.ts` (updated), `json-shape-limit.test.ts` (existing)
-      - [x] Red before (241.1 MB kept, 16 allowed), green after (0.7 MB), both in the CI; not run on the workstation
-      - [x] `make test-pages`: 353 passed; `test-pages-db`: 401 passed, 2 skipped (Docker only)
-    - [x] **Joint tests**: `apps/joint/tests/{health,supervisor}.test.ts` (updated), the others (existing)
-      - [x] `make -f apps/joint/Makefile test-joint ENV=test-joint-heap-margin`
-    - [x] **Image tests**: `apps/joint/tests/image/peak.test.ts` (updated), by `validate-joint` of the CI
-    - [x] **UI tests**, **E2E tests**: N-A, no user interface changes.
-
-- [ ] **Lot 3 — Final validation**
-  - [x] The margin is stated from the readings of the image test, before and after.
-  - [ ] Draft pull request with this file as its body; CI verified.
-  - [ ] Once accepted: commit removal of `BRANCH.md`, then merge by the conductor.
+  - [x] Design, trial, both reviews, the answer to stp-games and #1334 read; contracts 0.3.3 compared with npm (`BRRM-FL1`).
+- [ ] **Lot 1 — Contract**
+  - [ ] `packages/contracts/src/rooms.ts`: the frozen block, then `connect` for the browser; entry `./rooms`; namespace `/rooms`; version 0.3.4.
+- [ ] **Lot 2 — Service**
+  - [ ] `src/connection/websocket.ts`: admission, bounded writing, bounded closing.
+  - [ ] `src/rooms/{ticket,rules-process,runner,engine,index}.ts`, `src/compose/rooms.ts`, exports and version 0.49.0.
+- [ ] **Lot 3 — Tests** (`make test-cluster-mesh SCOPE=tests/<file> ENV=test-cluster-mesh-rooms`)
+  - [ ] New: `connection-websocket.spec.ts`, `rooms-{ticket,engine,runner,realm,games,late,reload,connect,privacy}.spec.ts`.
+  - [ ] Updated: `namespace-module-contract.spec.ts`, `packaging/pages-consumer.spec.ts`, `packaging/fixtures/selected/*`, `workstation/package-surface.spec.ts`.
+  - [ ] API, UI and E2E tests: not applicable, nothing is mounted there.
+- [ ] **Lot 4 — Final validation**
+  - [ ] `make typecheck-contracts`, `make pack-contracts`, `make lint-cluster-mesh`, `make typecheck-cluster-mesh`, scoped tests.
+  - [ ] Draft pull request; its CI is read and the red jobs caused by the branch are corrected, with `validate-remote` and `validate-joint` whole.
+  - [ ] Merge: not by this branch owner.
