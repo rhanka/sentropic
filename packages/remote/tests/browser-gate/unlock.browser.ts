@@ -74,7 +74,7 @@ test('should say to start over when the connection changes during the confirmati
   await card.waitFor();
   await passkeyOf(page, () => card.getByRole('button').first().click());
   dropConnections();
-  await page.getByText(messages['recover.connection-lost'].fr, { exact: true }).waitFor({ timeout: 5_000 });
+  await page.getByText(`${messages['recover.now.resume-after-unclean'].fr} ${messages['recover.connection-lost'].fr}`, { exact: true }).waitFor({ timeout: 5_000 });
   // The new connection must not erase it, and offers a fresh confirmation.
   await page.locator('.st-badge', { hasText: 'en ligne' }).waitFor({ timeout: 15_000 });
   await page.waitForTimeout(1_000);
