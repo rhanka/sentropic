@@ -19,6 +19,12 @@ export function candidateClosure(root, roots) {
     return fs.existsSync(file) ? [[slug, json(file)]] : [];
   }));
   const byName = new Map([...packages].map(([slug, manifest]) => [manifest.name, slug]));
+  const edges = slug => DEP_SECTIONS.flatMap(section => Object.keys(packages.get(slug)?.[section] ?? {}).sort()
+    .filter(name => byName.has(name)).map(name => ({ to: byName.get(name),
+      optional: section === 'peerDependencies' && packages.get(slug).peerDependenciesMeta?.[name]?.optional === true })));
+  // A root and what it requires bring their optional peers. An optional peer does not bring its own.
+  const required = new Set(roots);
+  for (const slug of required) for (const edge of edges(slug)) if (!edge.optional) required.add(edge.to);
   const order = [], active = new Set(), done = new Set();
   const visit = slug => {
     if (active.has(slug)) fail(`candidate dependency cycle: ${slug}`);
@@ -26,11 +32,7 @@ export function candidateClosure(root, roots) {
     const manifest = packages.get(slug);
     if (!manifest || manifest.private) fail(`missing public candidate: ${slug}`);
     active.add(slug);
-    for (const section of DEP_SECTIONS) {
-      for (const name of Object.keys(manifest[section] ?? {}).sort()) {
-        if (byName.has(name)) visit(byName.get(name));
-      }
-    }
+    for (const edge of edges(slug)) if (!edge.optional || required.has(slug)) visit(edge.to);
     active.delete(slug); done.add(slug); order.push(slug);
   };
   roots.forEach(visit);
