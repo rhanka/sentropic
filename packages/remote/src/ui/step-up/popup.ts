@@ -1,5 +1,5 @@
 import type { MessageKey } from '../i18n/messages.ts';
-import { preferredLocale, setText } from '../i18n/text.ts';
+import { preferredLocale, setText, t } from '../i18n/text.ts';
 import {
   STEP_UP_READY_MESSAGE,
   STEP_UP_START_MESSAGE,
@@ -110,6 +110,7 @@ function closeSelf() {
 if (typeof document !== 'undefined' && document.getElementById('step-up-blank')) {
   document.documentElement.lang = preferredLocale(window);
   setText(document.querySelector('h1')!, 'stepUp.blank.title');
+  document.title = `${t(document, 'stepUp.blank.title')} — Sentropic Remote`;
   setText(document.getElementById('step-up-blank-status')!, 'stepUp.blank.status');
   startStepUpPopup();
 }

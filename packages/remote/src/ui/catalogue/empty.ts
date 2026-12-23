@@ -87,8 +87,10 @@ export function sessionEmptyState(doc: Document) {
     } else if (!state.linked) {
       setText(title, 'empty.connect');
       const missing = missingSiteValues(site);
+      // Without its enrolment reference alone, a complete site takes no new workstation yet.
+      const closed = missing.length === 1 && missing[0] === 'H2A_REMOTE_ENROLMENT_REF';
       commands = missing.length || !site ? undefined : connectCommands(site as SiteConnection);
-      setText(message, commands ? 'empty.commands' : failure ? 'empty.failed' : site === undefined ? 'empty.loading' : 'empty.closed');
+      setText(message, commands ? 'empty.commands' : failure ? 'empty.failed' : site === undefined ? 'empty.loading' : closed ? 'empty.closed' : 'empty.incomplete');
     } else if (state.available) {
       setText(title, 'empty.select');
       setText(message, 'empty.open');

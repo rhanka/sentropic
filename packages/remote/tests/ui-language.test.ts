@@ -6,6 +6,7 @@ import { messages } from '../src/ui/i18n/messages.ts';
 import { preferredLocale } from '../src/ui/i18n/text.ts';
 import { bootstrapRemoteShell } from '../src/ui/shell/app.ts';
 import { browserFixture, button, opened, snapshotEnd, snapshotPart, work } from './fixtures/ui/browser.ts';
+import { foreignTexts } from './fixtures/ui/language.ts';
 
 const entries = Object.entries(messages);
 const texts = (lang: 'en' | 'fr') => new Set<string>(entries.map(([, message]) => message[lang]));
@@ -28,23 +29,25 @@ test('no message uses an internal word or a setting name', () => {
 const uiRoot = new URL('../src/ui/', import.meta.url);
 const textSinks = new Set(['textContent', 'innerText', 'placeholder', 'title', 'label', 'text', 'alt', 'ariaLabel']);
 // Not a text to translate: the names of the product, and two symbols of the keyboard.
-const names = new Set(['Sentropic', 'Remote', 'Tab', 'Ctrl-C']);
+const names = new Set(['Sentropic', 'Remote', ' — Sentropic Remote', 'Tab', 'Ctrl-C']);
 
 // The words written in the code that reach the screen or a screen reader.
 function writtenTexts(path: string, source: string): string[] {
   const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
-  const found: string[] = [];
+  const found = new Map<number, string>();
+  const report = (node: ts.LiteralLikeNode) =>
+    found.set(node.pos, `${path}:${file.getLineAndCharacterOfPosition(node.pos).line + 1} ${node.text}`);
   // A key of the catalogue is not a text: calls and indexes are not followed.
   const literals = (node: ts.Node): void => {
     if (ts.isCallExpression(node) || ts.isElementAccessExpression(node)) return;
     if (ts.isBinaryExpression(node) && /^[=!]==$/.test(node.operatorToken.getText())) return;
     if ((ts.isStringLiteralLike(node) || ts.isTemplateHead(node) || ts.isTemplateMiddleOrTemplateTail(node)) &&
-      /\p{L}{2,}/u.test(node.text) && !names.has(node.text)) {
-      found.push(`${path}:${file.getLineAndCharacterOfPosition(node.pos).line + 1} ${node.text}`);
-    }
+      /\p{L}{2,}/u.test(node.text) && !names.has(node.text)) report(node);
     ts.forEachChild(node, literals);
   };
   const visit = (node: ts.Node): void => {
+    // An error for the developer is not on the screen.
+    if (ts.isNewExpression(node) && /Error$/.test(node.expression.getText())) return;
     if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
       ts.isPropertyAccessExpression(node.left) && textSinks.has(node.left.name.text)) literals(node.right);
     if (ts.isPropertyAssignment(node) && ts.isIdentifier(node.name) && textSinks.has(node.name.text)) literals(node.initializer);
@@ -56,20 +59,21 @@ function writtenTexts(path: string, source: string): string[] {
         for (const argument of node.arguments) if (!ts.isIdentifier(argument)) literals(argument);
       }
     }
-    // Any sentence in French, wherever it is written.
-    if (ts.isStringLiteralLike(node) && /[àâçéèêëîïôûùœ]/i.test(node.text)) found.push(`${path} ${node.text}`);
+    // Any word in French and any sentence, wherever it is written: a constant can reach the screen later.
+    if (ts.isStringLiteralLike(node) && (/[àâçéèêëîïôûùœ]/i.test(node.text) || /^\p{Lu}\p{Ll}*[’']?\p{L}* .*\p{L}{2}/u.test(node.text))) report(node);
     ts.forEachChild(node, visit);
   };
   visit(file);
-  return found;
+  return [...found.values()];
 }
 
 test('the scan finds a text written outside the catalogue', () => {
   for (const line of [
     "status.textContent = 'Stop failed';", "x.textContent = ok ? t(doc, 'a') : 'No sessions';", "b.setAttribute('aria-label', `Close ${name}`);",
     "Object.assign(p, { textContent: 'Send' });", "action(bar, { text: 'Stop all' }, run);", "p.append('Waiting');", "const copy = { a: 'Arrêté' };",
+    "const text = 'Stop failed'; status.textContent = text;", "tell('No session is open');",
   ]) assert.equal(writtenTexts('sample.ts', line).length, 1, line);
-  assert.deepEqual(writtenTexts('sample.ts', "setText(p, 'stop.failed'); p.textContent = t(doc, 'stop.failed'); p.className = 'st-alert';"), []);
+  assert.deepEqual(writtenTexts('sample.ts', "setText(p, 'stop.failed'); p.textContent = t(doc, 'stop.failed'); p.className = 'st-alert st-alert--error'; throw new TypeError('Not a node');"), []);
 });
 
 test('no visible text is written outside the catalogue', () => {
@@ -110,15 +114,17 @@ test('a screen never mixes the two languages, before and after a change of langu
     ...[...node.childNodes].filter((child) => child.nodeType === 3).map((child) => child.textContent ?? ''),
     ...['aria-label', 'placeholder', 'title'].map((name) => node.getAttribute(name) ?? ''),
   ]).filter(Boolean);
+  const foreign = { en: foreignTexts('en'), fr: foreignTexts('fr') };
+  assert.deepEqual(foreign.fr(['Poste prêt. Stop recorded.', 'Arrêt enregistré.', 'shell-1']), ['Poste prêt. Stop recorded.'], 'a joined line counts');
   let checked = 0;
   const oneLanguage = (screen: string) => {
     for (const lang of ['en', 'fr'] as const) {
       select.value = lang;
       select.dispatchEvent(new window.Event('change') as unknown as Event);
-      const [own, other] = lang === 'en' ? [texts('en'), texts('fr')] : [texts('fr'), texts('en')];
+      const own = texts(lang);
       const seen = spoken();
       checked += seen.filter((text) => own.has(text)).length;
-      assert.deepEqual(seen.filter((text) => other.has(text) && !own.has(text)), [], `${screen} in ${lang}`);
+      assert.deepEqual(foreign[lang](seen), [], `${screen} in ${lang}`);
     }
   };
   const state = (latches: readonly ('killed' | 'quarantined' | 'recovery-required')[], extra = {}) => socket.emit({
@@ -143,6 +149,12 @@ test('a screen never mixes the two languages, before and after a change of langu
   button(root, work.name!).click();
   socket.emit(opened);
   oneLanguage('terminal');
+  socket.emit(snapshotPart(3, 'desk', 's2', [{ ...work, name: '' }]));
+  socket.emit(snapshotEnd(4, 'desk', 's2'));
+  button(root, messages['sessions.unnamed'].fr).click();
+  oneLanguage('session without a name');
+  assert.equal(root.querySelector('#terminal-heading')!.textContent, messages['sessions.unnamed'].fr);
+  assert.equal((root.querySelector('st-chat-thread') as unknown as { label: string }).label, messages['pane.conversation'].fr);
   socket.handlers.close({ code: 1006 });
   oneLanguage('disconnected');
   assert.ok(checked > 200, `${checked} texts of the catalogue were on screen`);
