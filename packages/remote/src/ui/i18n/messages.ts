@@ -204,6 +204,7 @@ export const messages = {
   'terminal.outputLost': { en: 'Some terminal output was lost.', fr: 'Une partie de la sortie est perdue.' },
   'terminal.interrupted': { en: 'Terminal recovery interrupted. Reopen this session.', fr: 'Reprise du terminal interrompue. Rouvre cette session.' },
   'terminal.reconnecting': { en: 'Reconnecting…', fr: 'Reconnexion en cours…' },
+  'terminal.away': { en: 'Workstation away. This terminal resumes when it returns.', fr: 'Poste absent. Ce terminal reprendra à son retour.' },
   'terminal.resuming': { en: 'Resuming terminal…', fr: 'Reprise du terminal…' },
   'terminal.ended': { en: 'Session ended', fr: 'Session terminée' },
   // r4 (M7): confirmed by the broker, distinct from a disconnected workstation.

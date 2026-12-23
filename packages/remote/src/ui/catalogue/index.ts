@@ -192,6 +192,12 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   });
   wideQuery?.addEventListener('change', syncPane);
   win?.addEventListener('resize', syncPane);
+  // Back on this page or on the network: do not sit out the rest of the wait.
+  const wake = () => {
+    if (cancelReconnect && doc.visibilityState !== 'hidden') connectSocket(false, true);
+  };
+  doc.addEventListener('visibilitychange', wake);
+  win?.addEventListener('online', wake);
   const clearReconnect = () => { cancelReconnect?.(); cancelReconnect = undefined; };
 
   const send: BrowserTransport['send'] = (record) => {
@@ -207,17 +213,18 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     if (activeRow?.nodeId === nodeId && activeRow.sid === row.sid) { sessions.focus(); return; }
     const ch = nextChannel++;
     if (active) closeTerminal();
-    activeRow = { row, ch, nodeId, sid: row.sid };
+    const current = activeRow = { row, ch, nodeId, sid: row.sid };
     catalogue.setActive({ nodeId, sid: row.sid });
     caption.textContent = [row.cliHost, row.name].filter(Boolean).join(' · ');
     detail.hidden = false;
     active = openTerminal(detail, {
       ch, nodeId, sid: row.sid, title: row.name, send,
+      nextChannel: () => current.ch = nextChannel++,
       terminal: options.terminal ?? createXterm, stopIfIncarnation: options.stopIfIncarnation,
       stepUp: options.stepUp, close: closeTerminal,
-      getConnState: () => lastConnState, toolbar,
+      getConnState: () => lastConnState, away: () => catalogue.away(nodeId), toolbar,
       sessionAction(action) {
-        if (activeRow?.ch !== ch || drawer) return;
+        if (activeRow !== current || drawer) return;
         intent('st-session-action', { id: (workspace as HTMLElement & { activeId?: string }).activeId, action });
       },
       focusChat() {
@@ -387,12 +394,16 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
           } else if (frame.t === 'cat.snapshot.part' || frame.t === 'cat.snapshot.end' || frame.t === 'cat.delta') {
             if (!catalogue.receive(frame)) return disconnect();
             if (frame.t !== 'cat.snapshot.part') {
-              if (activeRow?.nodeId === frame.nodeId) {
+              if (activeRow?.nodeId === frame.nodeId && catalogue.away(frame.nodeId)) {
+                // An empty list without a workstation says nothing about the session.
+                active?.hold();
+              } else if (activeRow?.nodeId === frame.nodeId) {
                 const currentRow = catalogue.row(frame.nodeId, activeRow.sid);
                 const { row } = activeRow;
                 if (!currentRow?.operable || currentRow.excluded || currentRow.instanceStatus === 'revoked' ||
                     currentRow.generation !== row.generation || currentRow.incarnation !== row.incarnation ||
                     currentRow.shareRevision !== row.shareRevision) closeTerminal();
+                else active?.back();
               }
               syncPane();
             }
@@ -440,6 +451,8 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
       clearReconnect();
       wideQuery?.removeEventListener('change', syncPane);
       win?.removeEventListener('resize', syncPane);
+      doc.removeEventListener('visibilitychange', wake);
+      win?.removeEventListener('online', wake);
       retireConnection();
       options.onConnectionState?.('closed');
       root.replaceChildren();

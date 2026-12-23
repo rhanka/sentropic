@@ -187,6 +187,7 @@ export function catalogueView(parent: HTMLElement, open: (nodeId: string, row: C
       }
     },
     get linked() { return [...published.values()].some((slice) => !slice.offline); },
+    away(nodeId: string) { return published.get(nodeId)?.offline !== false; },
     get available() { return [...published.values()].some((slice) => slice.buttons.size > 0); },
     row(nodeId: string, sid: string) { return published.get(nodeId)?.rows.get(sid); },
     button(nodeId: string, sid: string) { return published.get(nodeId)?.buttons.get(sid); },
