@@ -1,4 +1,5 @@
-import type { HandResult, SessionBlock, SessionMessage, SessionRecord } from '../types.js';
+import { visibleLine } from '../terminal/visible.js';
+import type { Exchange, HandResult, SessionBlock, SessionMessage, SessionRecord } from '../types.js';
 
 const calls = (message?: SessionMessage) => message?.role === 'assistant' && typeof message.content !== 'string'
   ? message.content.flatMap(block => block.type === 'tool_use' ? [block] : []) : [];
@@ -15,16 +16,25 @@ export class Conversation {
   turns = 0;
   title = '';
   model: string | null = null;
+  conductor = false;
+  exchanges: Exchange[] = [];
+  addresses: { instance: string; since: number }[] = [];
 
-  apply(record: SessionRecord): void {
+  apply(record: SessionRecord & { at?: string }): void {
+    const at = Date.parse(record.at ?? '') || 0;
     switch (record.type) {
+      case 'open': this.conductor = record.conductor === true; break;
+      case 'address': this.addresses.push({ instance: record.instance, since: at }); break;
+      case 'sent': this.exchanges.push({ way: 'out', peer: record.to, at }); break;
       case 'prompt':
         this.end('The turn did not end.');
         this.base = this.messages.length;
         this.messages.push({ role: 'user', content: record.text });
         this.open = true;
         this.turns += 1;
-        this.title ||= record.text.replace(/\s+/g, ' ').trim().slice(0, 80);
+        // The words of another session or of the loop never name the conversation.
+        if (!record.origin) this.title ||= visibleLine(record.text.replace(/\s+/g, ' ').trim().slice(0, 80));
+        if (record.origin?.from === 'messages') for (const { id, from } of record.origin.messages) this.exchanges.push({ way: 'in', id, peer: from, at });
         break;
       case 'reply':
         this.settle();
