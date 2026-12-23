@@ -152,7 +152,7 @@ function pickMostRecentTimestamp(a: string, b: string): string {
   return b >= a ? b : a;
 }
 
-function parseExclusionsFile(raw: string): StoredExclusionsFile | null {
+export function parseExclusionsFile(raw: string): StoredExclusionsFile | null {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
