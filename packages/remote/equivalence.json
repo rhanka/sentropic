@@ -194,6 +194,7 @@
     "tests/fixtures/pipeline/unpinned-run/Makefile",
     "tests/fixtures/pipeline/uv-command/Dockerfile",
     "tests/fixtures/role-names.ts",
+    "tests/fixtures/site-enrolment-pg.ts",
     "tests/fixtures/workflows/kubectl-apply.yml",
     "tests/fixtures/workflows/missing-pages-prod.yml",
     "tests/fixtures/workflows/missing-remote-prod.yml",
