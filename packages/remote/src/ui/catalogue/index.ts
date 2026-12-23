@@ -46,7 +46,7 @@ export interface RemoteOptions {
   onRecoverRefused?: (reason?: string) => void;
   /** r3: a restrictive latch was set on this connection; pending ceremonies are cleared. */
   onRestrictiveTransition?: (hint: ConnState) => void;
-  /** Called once when the authenticated view opens with no connected workstations. */
+  /** Called when the authenticated view opens with no connected workstation, and when the person checks again. */
   onUnlinked?: () => void;
 }
 
@@ -84,7 +84,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   const notice = Object.assign(doc.createElement('div'), { className: 'st-filterBar' });
   notice.append(status, reconnect);
   list.append(header, notice, nodes);
-  const empty = sessionEmptyState(doc);
+  const empty = sessionEmptyState(doc, () => { options.onUnlinked?.(); });
   const bar = Object.assign(doc.createElement('div'), { slot: 'header-actions', className: 'st-filterBar', hidden: true });
   const caption = doc.createElement('strong');
   const toolbar = Object.assign(doc.createElement('div'), { className: 'st-filterBar' });

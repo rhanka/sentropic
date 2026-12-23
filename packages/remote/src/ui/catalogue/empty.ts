@@ -31,6 +31,8 @@ export function missingSiteValues(site: Partial<SiteConnection> | undefined): st
 
 export const shareCommand = "h2a remote on 'SESSION_NAME' --confirm on";
 
+const statusCommand = 'h2a remote status';
+
 export function connectCommands(site: SiteConnection): string | undefined {
   const quoted = fields.map(([key]) => shellQuoted(site[key]));
   if (quoted.some(value => value === undefined)) return undefined;
@@ -47,11 +49,13 @@ export function connectCommands(site: SiteConnection): string | undefined {
   ].join('\n');
 }
 
-export function sessionEmptyState(doc: Document) {
+/** `read` asks the site again for its connection values. */
+export function sessionEmptyState(doc: Document, read: () => void) {
   const panel = Object.assign(doc.createElement('section'), { className: 'st-empty-state', hidden: true });
   const content = Object.assign(doc.createElement('div'), { className: 'st-empty-state__content' });
   const title = Object.assign(doc.createElement('h2'), { className: 'st-empty-state__title' });
   const message = Object.assign(doc.createElement('p'), { className: 'st-empty-state__message' });
+  message.setAttribute('aria-live', 'polite');
   content.append(title, message);
   panel.append(content);
   const snippet = Object.assign(doc.createElement('pre'), { className: 'st-codeSnippet st-typography--align-start', dir: 'ltr' });
@@ -77,20 +81,33 @@ export function sessionEmptyState(doc: Document) {
     } catch { report('empty.copyFailed'); }
   });
 
+  const again = action(panel, 'empty.again', () => {
+    if (site === undefined && !failure) return;
+    site = undefined;
+    failure = false;
+    render();
+    read();
+  });
+
   const render = () => {
     const lang = localeOf(doc);
     panel.hidden = !state.visible;
+    again.hidden = Boolean(state.locked) || state.linked;
     if (state.locked) {
       setText(title, 'empty.connect');
       commands = undefined;
       setText(message, state.locked === 'button' ? 'empty.lockedButton' : 'empty.lockedWaiting');
     } else if (!state.linked) {
-      setText(title, 'empty.connect');
+      setText(title, 'empty.none');
       const missing = missingSiteValues(site);
-      // Without its enrolment reference alone, a complete site takes no new workstation yet.
-      const closed = missing.length === 1 && missing[0] === 'H2A_REMOTE_ENROLMENT_REF';
-      commands = missing.length || !site ? undefined : connectCommands(site as SiteConnection);
-      setText(message, commands ? 'empty.commands' : failure ? 'empty.failed' : site === undefined ? 'empty.loading' : closed ? 'empty.closed' : 'empty.incomplete');
+      commands = site && connectCommands(site as SiteConnection);
+      if (commands) setText(message, 'empty.commands');
+      else if (!site) setText(message, failure ? 'empty.failed' : 'empty.loading');
+      // The normal answer of production: it says nothing about the workstations already enrolled.
+      else if (missing.length === 1 && site.enrolmentRef === undefined) {
+        commands = statusCommand;
+        setText(message, ['empty.status', 'empty.ask']);
+      } else setText(message, 'empty.incomplete');
     } else if (state.available) {
       setText(title, 'empty.select');
       setText(message, 'empty.open');
@@ -104,6 +121,7 @@ export function sessionEmptyState(doc: Document) {
     drawnCommands = commands;
     drawnLang = lang;
     setText(copy, 'empty.copy');
+    setText(again, 'empty.again');
     if (commands === undefined || !state.visible) {
       snippet.remove();
       copy.remove();
@@ -111,7 +129,7 @@ export function sessionEmptyState(doc: Document) {
       feedback.textContent = '';
     } else {
       code.textContent = commands;
-      panel.append(snippet, copy, feedback);
+      again.before(snippet, copy, feedback);
     }
   };
 
@@ -123,8 +141,8 @@ export function sessionEmptyState(doc: Document) {
       render();
     },
     setSiteConnectionFailed() {
-      // Keep values already read: a later failed re-read must not erase them.
-      if (site === undefined) failure = true;
+      site = undefined;
+      failure = true;
       render();
     },
     update(visible: boolean, linked: boolean, available: boolean, locked?: 'button' | 'waiting') {

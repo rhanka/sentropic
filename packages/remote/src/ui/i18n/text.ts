@@ -32,7 +32,8 @@ const TEXT = 'text';
 
 function bind(node: Element, name: string, keys: Keys, values?: Values): void {
   const shown = t(node.ownerDocument, keys, values);
-  if (name === TEXT) node.textContent = shown;
+  // The same text written again would be announced again.
+  if (name === TEXT) { if (node.textContent !== shown) node.textContent = shown; }
   else node.setAttribute(name, shown);
   const entries = bound.get(node) ?? new Map();
   bound.set(node, entries.set(name, { keys, values, shown }));
