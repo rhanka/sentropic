@@ -78,6 +78,8 @@ export async function exerciseSiteEnrolment(t: TestContext, db: pg.Client, datab
   assert.doesNotMatch(lines.join('\n'), /PRIVATE KEY/u);
   const enrolment = { enrolment_ref: result.enrolmentRef, status: 'live', acr: 'urn:sentropic:loa:passkey-fresh' };
   assert.deepEqual(await rows(), [enrolment]);
+  const { rows: [link] } = await db.query('select link_auth_expires_at as until from remote.cme_enrolments where enrolment_ref=$1', [result.enrolmentRef]);
+  assert.ok(Math.abs(Date.parse(link.until) - Date.parse(result.linkUntil)) < 60_000, 'the printed end is the one of the site');
 
   // The printed settings open the trunk with the same key.
   const peer = { ...live, privateKey: createPrivateKey(key.privateKeyPem),

@@ -35,8 +35,9 @@ it('prints the reference and the four settings, and never the subject', async ()
   const { lines, bodies, deps, argv } = setup();
   expect(await runSiteEnrolment(argv(), deps)).toBe(0);
   expect(bodies[0]!.userId).toBe('owner-subject');
-  expect(lines.slice(-4)).toEqual(['export H2A_REMOTE_ENDPOINT=wss://remote.sent-tech.ca/trunk/v1', 'export H2A_REMOTE_MESH_ID=remote-prod',
+  expect(lines.slice(-5, -1)).toEqual(['export H2A_REMOTE_ENDPOINT=wss://remote.sent-tech.ca/trunk/v1', 'export H2A_REMOTE_MESH_ID=remote-prod',
     'export H2A_REMOTE_TENANT_ID=sentropic', 'export H2A_REMOTE_ENROLMENT_REF=er_1']);
+  expect(lines.at(-1)).toMatch(/until about \d{4}-\d\d-\d\dT.*approve again/u);
   expect(lines.join('\n')).not.toContain('owner-subject');
 });
 
@@ -58,6 +59,16 @@ it('refuses a link, a missing file, missing options and remote control turned of
   expect(await runSiteEnrolment([...argv(), '--subject', 'typed'], deps)).toBe(2);
   expect(lines).toEqual([SITE_ENROLMENT_USAGE, SITE_ENROLMENT_USAGE]);
   expect(bodies).toEqual([]);
+});
+
+it.each([
+  [400, 'invalid-request', 'check the subject file'], [400, 'browser-refused', 'without this proxy'],
+  [403, 'binding-mismatch', 'its operator'], [429, 'ceremony_busy', 'wait 10 minutes'],
+])('says what to do after %i %s', async (status, code, action) => {
+  const { lines, deps, argv } = setup();
+  expect(await runSiteEnrolment(argv(), { ...deps, fetchImpl: async () => Response.json({ code }, { status }) })).toBe(1);
+  expect(lines.at(-1)).toContain(`${code}: `);
+  expect(lines.at(-1)).toContain(action);
 });
 
 it('is the `enroll` command of cluster-mesh', async () => {
