@@ -1,3 +1,4 @@
+import type { Conductor } from '../conductor/index.js';
 import type { Memory } from '../memory/index.js';
 import type { Messages } from '../messages/index.js';
 import type { Models } from '../models/index.js';
@@ -27,6 +28,8 @@ export interface TerminalParts {
   /** `provider` gives the provider of the present model. */
   readonly memory: ((provider: () => string) => Memory) | null;
   readonly messages: Messages | null;
+  /** For `--conductor` only. It needs the messages. */
+  readonly conductor?: Conductor | null;
   readonly openLoop: (options: { session: Session; model: ModelRow; memory: Memory | null; instructions?: string }) => Loop;
   readonly branch: () => string | null;
   /** Null when commands can run in the closed space. */

@@ -1,3 +1,4 @@
+import type { Conductor } from '../conductor/index.js';
 import type { Memory } from '../memory/index.js';
 import type { Messages } from '../messages/index.js';
 import type { Loop, ModelRow } from '../types.js';
@@ -13,6 +14,7 @@ export interface CommandParts {
   readonly memory: Memory | null;
   /** Null: the commands that need them are refused before. */
   readonly messages: Messages | null;
+  readonly conductor: Conductor | null;
   readonly model: () => ModelRow;
   /** Changes the model of the conversation. */
   readonly use: (row: ModelRow) => void;
@@ -22,7 +24,7 @@ export interface CommandParts {
 }
 
 /** What the owner types after `/`. */
-export function createCommands({ choosing, mask, memory, messages, model, use, turn, restart }: CommandParts): Readonly<Record<string, Command>> {
+export function createCommands({ choosing, mask, memory, messages, conductor, model, use, turn, restart }: CommandParts): Readonly<Record<string, Command>> {
   const { screen, models } = choosing;
   return {
     help: async () => screen.text(TEXTS.commandHelp),
@@ -54,14 +56,18 @@ export function createCommands({ choosing, mask, memory, messages, model, use, t
       screen.text(peers.length === 0 ? TEXTS.noPeer : [TEXTS.peersTitle, ...peers.map(TEXTS.peerRow)].join('\n'));
     },
     async inbox() {
+      // Taken away here, a message would get no answer.
+      if (conductor) return screen.line('notice', TEXTS.messagesComeAlone);
       const list = await messages!.read();
       if (list.length === 0) return screen.line('notice', TEXTS.noMessage);
       for (const message of list) {
         // The frame says who speaks: a message is never shown as words of the owner.
-        screen.line('notice', TEXTS.messageFrom(visibleLine(message.from), visibleLine(message.at)));
+        screen.line('notice', TEXTS.messageFrom(visibleLine(message.from), visibleLine(message.at), message.verified));
         screen.line('message', message.text);
       }
     },
+    async loop(rest) { screen.line('notice', conductor ? conductor.loop(rest) : TEXTS.conductorOnly); },
+    async seat() { screen.line('notice', conductor ? await conductor.seat() : TEXTS.conductorOnly); },
     async send(rest) {
       const send = readSend(rest);
       if (!send) return screen.line('warning', TEXTS.sendUsage);
