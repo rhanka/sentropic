@@ -35,6 +35,17 @@ export function forAgent(history: readonly SessionMessage[], plain: boolean): Ag
   });
 }
 
+const LONG_RESULT = 1_000, NAMED = 200;
+/** For a session that lives for days: a long result of an earlier turn is named, and no longer sent with every call. */
+export function withoutOldResults(history: readonly SessionMessage[]): SessionMessage[] {
+  const calls = new Map<string, string>();
+  return history.map((message) => (typeof message.content === 'string' ? message : { ...message, content: message.content.map((block) => {
+    if (block.type === 'tool_use') calls.set(block.id, `${block.name} ${JSON.stringify(block.input).slice(0, NAMED)}`);
+    if (block.type !== 'tool_result' || block.content.length <= LONG_RESULT) return block;
+    return { ...block, content: `[Not repeated: ${block.content.length} characters given in an earlier turn by ${calls.get(block.tool_use_id) ?? 'a tool'}. Call it again if you need them.]` };
+  }) }));
+}
+
 /** Signatures that the present model wrote, by the call they precede. */
 export function signatures(history: readonly SessionMessage[], model: string): Map<string, SessionBlock[]> {
   const found = new Map<string, SessionBlock[]>();

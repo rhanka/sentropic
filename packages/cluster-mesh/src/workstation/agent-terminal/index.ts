@@ -111,7 +111,7 @@ export async function runStp(argv: readonly string[], options: ProgramOptions = 
       openLoop: ({ session, model, memory, instructions }) => loop = createLoop({
         createAgent: createAgent!, session, model, access: models, screen,
         hands: conductor ? [...hands!.hands, conductor.hand] : hands!.hands,
-        ...(conductor && { role: TEXTS.conductorRole(settings.coordinator), spent: conductor.spent }),
+        ...(conductor && { brief: true, role: TEXTS.conductorRole(settings.coordinator), spent: conductor.spent }),
         approver: askingOn(screen, createApprover({ canAsk })),
         ...(memory ? { memory } : {}), ...(instructions === undefined ? {} : { instructions }) }),
       ...options.parts, messages,
