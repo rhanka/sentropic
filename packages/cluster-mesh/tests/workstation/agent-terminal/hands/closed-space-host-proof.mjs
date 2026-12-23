@@ -138,3 +138,25 @@ test('a program started by the settings of a repository stays in the closed spac
   git(root, 'config', '--unset', 'filter.trap.clean');
 });
 
+test('stops in 2 seconds with no process left, even detached ones', async () => {
+  const stop = new AbortController(), command = 'trap "" TERM INT; setsid sleep 61733 & (setsid sleep 61733 &) ; sleep 61733';
+  const done = call(run, { command }, stop.signal);
+  await until(() => running('sleep\0' + '61733').length === 3);
+  const start = Date.now();
+  stop.abort();
+  assert.equal((await done).status, 'interrupted');
+  assert.ok(Date.now() - start < 2000);
+  assert.deepEqual(running('sleep\0' + '61733'), []);
+});
+
+test('a kill of stp itself ends its command', async () => {
+  const child = spawn(process.execPath, [here, 'child', base, 'setsid sleep 61734 & sleep 61734'], { stdio: 'ignore' });
+  await until(() => running('sleep\0' + '61734').length === 2);
+  child.kill('SIGKILL');
+  await until(() => running('sleep\0' + '61734').length === 0);
+});
+
+test('a program that is not there is not a result', async () => {
+  const broken = createHands({ folder: root, canAsk: true, closedSpace: { env, policy: DEFAULT_WORKSTATION_POLICY }, command: { env, shell: () => ['/nowhere/bash'] } }).hands.find((hand) => hand.name === 'run');
+  assert.match((await call(broken, { command: 'true' })).text, /did not run/);
+});

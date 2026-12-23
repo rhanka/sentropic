@@ -145,3 +145,42 @@ describe('stp hands: what the closed space opens', () => {
     expect(readdirSync(join(home, '.local/state/sentropic/stp/commands'))).toEqual([]);
   });
 });
+
+describe('stp hands: the git data of a linked worktree', () => {
+  const linked = () => {
+    const { base, root, home } = scratch(), common = join(base, 'main', '.git'), own = join(common, 'worktrees', 'w');
+    mkdirSync(own, { recursive: true });
+    writeFileSync(join(common, 'HEAD'), 'x');
+    writeFileSync(join(common, 'config'), '');
+    writeFileSync(join(own, 'commondir'), '../..\n');
+    writeFileSync(join(own, 'gitdir'), `${root}/.git\n`);
+    writeFileSync(join(root, '.git'), `gitdir: ${own}\n`);
+    return { base, root, common, own, folder: openFolder(root, home) };
+  };
+
+  it('finds the shared git data when it names the folder back', () => {
+    const { folder, common, own } = linked();
+    expect(gitPlaces(folder)).toEqual({ common: realpathSync(common), own: realpathSync(own) });
+  });
+
+  it('does not believe a pointer to the git data of another repository', () => {
+    const { base, root, own, folder } = linked();
+    writeFileSync(join(own, 'gitdir'), `${base}/elsewhere/.git\n`);
+    expect(gitPlaces(folder)).toBeNull();
+    // A false `worktrees` folder inside the repository cannot lead to git data outside it either.
+    const fake = join(root, 'fake', 'worktrees', 'w');
+    mkdirSync(fake, { recursive: true });
+    writeFileSync(join(fake, 'gitdir'), `${root}/.git\n`);
+    writeFileSync(join(fake, 'commondir'), `${base}/main/.git\n`);
+    writeFileSync(join(root, '.git'), `gitdir: ${fake}\n`);
+    expect(gitPlaces(folder)).toBeNull();
+    writeFileSync(join(root, '.git'), `gitdir: ${base}/main/.git\n`);
+    expect(gitPlaces(folder)).toBeNull();
+    const elsewhere = join(base, 'main', '.git', 'other', 'w');
+    mkdirSync(elsewhere, { recursive: true });
+    writeFileSync(join(elsewhere, 'gitdir'), `${root}/.git\n`);
+    writeFileSync(join(elsewhere, 'commondir'), '../..\n');
+    writeFileSync(join(root, '.git'), `gitdir: ${elsewhere}\n`);
+    expect(gitPlaces(folder)).toBeNull();
+  });
+});
