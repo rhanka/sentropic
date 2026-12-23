@@ -240,7 +240,8 @@ interface Link {
   channels: Map<number, Channel>;
   nextCh: number;
   watching: boolean;
-  catalogueReady: boolean;
+  /** Undefined until the first list of this link, false once the workstation withdrew its list. */
+  catalogueReady?: boolean;
 }
 
 /** Server-internal snapshot. Re-resolve the reference before each delivery or effect. */
@@ -618,7 +619,7 @@ export class RemoteBroker {
     this.#nodes.set(key, node);
     const link: Link = {
       node, socket, mayOperate, catalogue: this.#catalogue.onAdmitted(node.attachment),
-      credit: new CreditLedger(), channels: new Map(), nextCh: 2, watching: false, catalogueReady: false,
+      credit: new CreditLedger(), channels: new Map(), nextCh: 2, watching: false,
     };
     node.link = link;
     this.#audit.record('trunk-connected', 1, { nodeId });
@@ -1314,7 +1315,7 @@ export class RemoteBroker {
     const { browser, mapping, node, identity, sid } = channel;
     return this.#accepting && channel.browserReady && !!browser.socket && !!identity &&
       !!mapping?.opened && mapping.chat?.view === view && mapping.chat.socket === browser.socket &&
-      node.link === mapping.link && mapping.link.catalogueReady && mapping.link.channels.get(mapping.ch) === channel &&
+      node.link === mapping.link && mapping.link.catalogueReady === true && mapping.link.channels.get(mapping.ch) === channel &&
       browser.channels.get(view.ch) === channel && browser.id === view.connectionId &&
       sameScope(browser.session, node.attachment) && sameTerminal(channel, view) &&
       identity.shareRevision === view.shareRevision &&
@@ -3544,11 +3545,11 @@ export class RemoteBroker {
     const offlineNodes = new Set<string>();
     for (const node of this.#nodes.values()) {
       if (!node.revision || !sameScope(browser.session, node.attachment)) continue;
-      // Only a dropped link is marked offline; a link up with a failed
-      // catalogue clears the rows without proposing a reconnect `up`.
+      // A dropped link is marked offline until the first list of the next one; a link up
+      // with a failed catalogue clears the rows without proposing a reconnect `up`.
       const slice = node.link?.catalogueReady ? this.#visibleSlice(node.attachment)
-        : node.link === undefined ? offlineCatalogue
-        : emptyCatalogue;
+        : node.link?.catalogueReady === false ? emptyCatalogue
+        : offlineCatalogue;
       if (slice) {
         entries.push({ nodeId: node.attachment.nodeId, revision: node.revision, slice });
         if (slice.offline) offlineNodes.add(node.attachment.nodeId);
