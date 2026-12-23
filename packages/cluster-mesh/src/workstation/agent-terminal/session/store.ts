@@ -25,7 +25,7 @@ function sessionDirectory(folder: string, env: NodeJS.ProcessEnv): string {
     dir = join(dir, name);
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     const stat = lstatSync(dir);
-    if (!stat.isDirectory() || stat.uid !== process.getuid?.() || stat.mode & (name === 'sentropic' ? 0o022 : 0o077))
+    if (!stat.isDirectory() || stat.uid !== process.getuid?.() || stat.mode & (name === 'sentropic' ? 0o002 : 0o077))
       throw new Error(`Unsafe session folder: ${dir}`);
   }
   return dir;
@@ -99,7 +99,8 @@ export function createSessionStore(options: SessionStoreOptions): SessionStore {
           throw new Error('The session file is full: start a new session');
         try {
           for (let sent = 0; sent < line.length;) sent += writeSync(fd, line, sent);
-          fsyncSync(fd);
+          // A killed process loses nothing that is written. The flush is for a power cut: before an effect, and once a turn.
+          if (record.type === 'intent' || record.type === 'end') fsyncSync(fd);
         } catch (error) {
           broken = true;
           throw new Error('The session file cannot be written', { cause: error });
