@@ -164,6 +164,7 @@ describe('rooms: the end of a room', () => {
     say(again, 5, 0); expect(state(again)).toBe('open'); // it looks at the result
     again.cut(); world.advance(10);
     expect(state(service.enter(service.ticket(room), back(place(one).life)))).toBe('4006 over');
+    expect(service.engine.measures().rooms).toBe(0); // coming back opens nothing
     expect(state(service.enter(service.ticket(room)))).toBe('open'); // the same link, to play again
   });
 
