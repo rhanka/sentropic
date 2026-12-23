@@ -1,6 +1,7 @@
 import { fork, type ForkOptions } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import type { Clock } from './clock.js';
 import type { RulesAnswer, RulesCall } from './rules-process.js';
 
 // The side of the service of one rules process: one app. Started, watched, stopped when it is at fault, started again.
@@ -60,3 +61,81 @@ export const forkRules: StartRules = (events) => {
     },
   };
 };
+
+export interface RunnerOptions {
+  readonly source: string;
+  readonly clock: Clock;
+  readonly startRules: StartRules;
+  readonly log: (message: string) => void;
+  readonly onAnswer: (call: RulesCall, answer: RulesAnswer) => void;
+  /** Every room is lost and may be opened again. `culprit`: the one at fault, or 0. `hopeless`: the script itself never loads. */
+  readonly onLost: (culprit: number, hopeless: boolean) => void;
+}
+export interface Runner {
+  call(call: RulesCall): void;
+  /** In the last minute. */
+  restarts(): number;
+  stop(): void;
+}
+
+export function createRunner({ source, clock, startRules, log, onAnswer, onLost }: RunnerOptions): Runner {
+  const limits = runnerLimits;
+  let current: { readonly rules: RulesProcess; why?: string } | undefined;
+  let waiting: RulesCall[] = []; let sent: RulesCall[] = [];
+  let ready = false; let loaded = false; let stopped = false;
+  let running = 0; let greedy = 0; let silent = 0;
+  let restarts: number[] = [];
+  let cancelStart = (): void => undefined; let cancelLook = (): void => undefined;
+
+  function cut(why: string): void { if (current && current.why === undefined) { current.why = why; current.rules.stop(); } }
+  function send(calls: RulesCall[]): void { sent = calls; silent = 0; current?.rules.send(calls); }
+  function flush(): void { if (loaded && sent.length === 0 && waiting.length > 0) send(waiting.splice(0, limits.batch)); }
+
+  // It counts its own looks instead of reading a clock: a pause of this side is one look, not a silence of the other. And one
+  // call counts, not the sum of those that wait: each one says when it begins.
+  function look(): void {
+    if (ready && sent.length > 0) silent += 1;
+    if (silent > limits.silentLooks) cut('no answer');
+    if ((current?.rules.residentMb() ?? 0) > limits.residentMb) cut('memory');
+    cancelLook = clock.after(limits.lookMs, look);
+  }
+
+  function start(): void {
+    ready = false; loaded = false; running = 0; greedy = 0; silent = 0; sent = [];
+    cancelStart = clock.after(limits.startMs, () => cut('start'));
+    const mine: { rules: RulesProcess; why?: string } = { rules: startRules({
+      ready() { if (current !== mine) return; cancelStart(); ready = true; send([{ op: 'load', source }]); },
+      begins(room, guilty) { if (current === mine) { running = room; greedy = guilty; silent = 0; } },
+      answers(answers) {
+        if (current !== mine) return;
+        const asked = sent; sent = []; loaded = true;
+        answers.forEach((answer, i) => { const call = asked[i]; if (call && call.op !== 'load') onAnswer(call, answer); else if (answer.error) log(`the script does not load: ${answer.error}`); });
+        flush();
+      },
+      ended() { if (current === mine) lost(mine.why); },
+    }) };
+    current = mine;
+  }
+
+  function lost(asked: string | undefined): void {
+    current = undefined; cancelStart();
+    if (stopped) return;
+    // An end that we did not ask for is one of memory too: V8 stops at its limit, and the kernel at that of the pod.
+    const fault = asked === 'no answer' ? running : greedy;
+    const hopeless = !loaded;
+    waiting = []; sent = []; restarts.push(clock.mono());
+    log(`rules process ended, ${asked ?? 'by itself'}, at fault: ${fault ? 'one room' : 'nobody'}`);
+    const often = count() > limits.restartsPerMinute;
+    if (often) { ready = false; loaded = false; cancelStart = clock.after(limits.pauseMs, start); } else start();
+    onLost(fault, often && hopeless);
+  }
+  function count(): number { const now = clock.mono(); restarts = restarts.filter((at) => now - at < limits.minuteMs); return restarts.length; }
+
+  start();
+  cancelLook = clock.after(limits.lookMs, look);
+  return {
+    call(call) { waiting.push(call); flush(); },
+    restarts: count,
+    stop() { stopped = true; cancelStart(); cancelLook(); current?.rules.stop(); },
+  };
+}
