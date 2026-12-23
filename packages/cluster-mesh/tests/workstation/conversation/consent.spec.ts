@@ -1,0 +1,112 @@
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { askConversationConsent, CONVERSATION_TERMS_TEXT, HISTORY_CONSENT } from '../../../src/workstation/conversation/consent.js';
+import { isConversationAllowed } from '../../../src/workstation/local/h2a/runtime/remote-agent/conversation-consent.js';
+import { disableRemoteControlServing } from '../../../src/workstation/local/h2a/runtime/remote-agent/serving-state.js';
+import { nativeCatalogueSid } from '../../../src/workstation/local/h2a/runtime/remote-agent/catalogue.js';
+import { resolveExclusionsDir, setSessionExcluded } from '../../../src/workstation/local/h2a/runtime/remote-agent/exclusions.js';
+import { runRemoteControlVerbAsync } from '../../../src/workstation/local/h2a/runtime/remote-agent/service.js';
+import { clearShareOptIn, readShareOptIn, setShareOptIn } from '../../../src/workstation/local/h2a/runtime/remote-agent/share-allowlist.js';
+import { createRemoteAgentSandbox, type RemoteAgentSandbox } from '../fixtures/remote-agent-sandbox.js';
+
+const sandboxes: RemoteAgentSandbox[] = [];
+afterEach(() => { for (const sandbox of sandboxes.splice(0)) sandbox.dispose(); });
+
+function setup() {
+  const sandbox = createRemoteAgentSandbox();
+  sandboxes.push(sandbox);
+  const where = { configDir: sandbox.configDir, env: sandbox.env };
+  const share = { sid: nativeCatalogueSid('demo'), hostGeneration: 'g1', incarnation: 'i1' };
+  const opt = (liveChat = true, history = true) => {
+    const result = setShareOptIn({ ...share, ...where, liveChat, ...(history ? { historyConsent: HISTORY_CONSENT } : {}) });
+    if (!result.ok) throw new Error(result.message);
+    return result.entry.shareRevision;
+  };
+  const allowed = (shareRevision: string, more = {}) => isConversationAllowed({ root: sandbox.root, ...share, ...where, shareRevision, ...more });
+  return { sandbox, where, share, opt, allowed };
+}
+
+describe('conversation agreement', () => {
+  it('says in plain words what it covers', () => {
+    expect(CONVERSATION_TERMS_TEXT).toMatch(/already written in this session, and the next ones/);
+    expect(CONVERSATION_TERMS_TEXT).toMatch(/passwords and keys are not hidden/);
+  });
+
+  it('requires fresh live-chat and history consent for this exact incarnation', async () => {
+    const { opt, allowed } = setup();
+    expect(await allowed(opt(false))).toBe(false);
+    expect(await allowed(opt(true, false))).toBe(false);
+    const revision = opt();
+    expect(await allowed(revision)).toBe(true);
+    expect(await allowed(revision, { incarnation: 'i2' })).toBe(false);
+    expect(await allowed(revision, { hostGeneration: 'g2' })).toBe(false);
+    const next = opt(true, false);
+    expect([await allowed(revision), await allowed(next)]).toEqual([false, false]);
+  });
+
+  it('ends at withdrawal, exclusion by alias, or a damaged share store', async () => {
+    const { opt, allowed, where, share, sandbox } = setup();
+    const revision = opt();
+    clearShareOptIn(share.sid, where);
+    expect(await allowed(revision)).toBe(false);
+    const next = opt();
+    const alias = nativeCatalogueSid('other');
+    setSessionExcluded(alias, { ...where, root: sandbox.root } as never);
+    expect(await allowed(next, { aliases: [alias] })).toBe(false);
+    expect(await allowed(next)).toBe(true);
+    writeFileSync(join(resolveExclusionsDir(where), 'share-allowlist.json'), '{');
+    expect(await allowed(next)).toBe(false);
+  });
+
+  it('refuses the serving latch and a durable stop', async () => {
+    for (const stop of ['kill', 'serving']) {
+      const { opt, allowed, sandbox } = setup();
+      const revision = opt();
+      expect(await allowed(revision)).toBe(true);
+      if (stop === 'serving') disableRemoteControlServing(sandbox.root);
+      else {
+        mkdirSync(join(sandbox.root, 'remote-control'), { recursive: true });
+        writeFileSync(join(sandbox.root, 'remote-control', 'kill'), '{}');
+      }
+      expect(await allowed(revision)).toBe(false);
+    }
+  });
+
+  it('cannot dispatch across a writer and does not wait synchronously for it', async () => {
+    const { opt, allowed, where } = setup();
+    const revision = opt();
+    mkdirSync(join(resolveExclusionsDir(where), '.exclusions.lock'));
+    await expect(allowed(revision)).rejects.toThrow('share update in progress');
+  });
+
+  it('asks one question on the local terminal, with the whole text', async () => {
+    let shown = '';
+    const tty = (reply: () => string) => () => ({
+      flushTypeAhead: () => undefined, write: (text: string) => { shown = text; }, readLine: async () => reply(),
+    });
+    expect(await askConversationConsent('demo', tty(() => /exactly: (\w+)/.exec(shown)![1]!))).toBe('accepted');
+    expect(shown).toContain(CONVERSATION_TERMS_TEXT);
+    expect(shown).not.toContain('VIEW AND CONTROL');
+    expect(await askConversationConsent('demo', tty(() => ''))).toBe('refused');
+    expect(await askConversationConsent('demo', () => { throw new Error('no tty'); })).toBe('no-terminal');
+  });
+
+  it('is asked by `remote on` with live chat only, and a refusal changes nothing', async () => {
+    const { sandbox, where, share, allowed } = setup();
+    const inventory = async () => ({ complete: true, sessions: [{ id: 'demo', generation: 'g1', incarnation: 'i1',
+      status: 'running' as const, socketPath: '/nowhere' }] });
+    const ask = vi.fn(async () => 'refused' as 'refused' | 'accepted');
+    const on = (liveChat: boolean) => runRemoteControlVerbAsync('on', { ...where, root: sandbox.root, session: share.sid,
+      isInteractive: true, confirm: 'on', liveChat, askConversation: ask, readNativeInventory: inventory });
+    expect((await on(false)).ok).toBe(true);
+    expect(ask).not.toHaveBeenCalled();
+    const terminalOnly = readShareOptIn({ ...where, sid: share.sid })!.shareRevision;
+    expect((await on(true)).ok).toBe(false);
+    expect(readShareOptIn({ ...where, sid: share.sid })!.shareRevision).toBe(terminalOnly);
+    ask.mockResolvedValue('accepted');
+    const result = await on(true);
+    expect(result).toMatchObject({ ok: true, warning: [expect.stringMatching(/already written and to come.*not hidden/)] });
+    expect(await allowed(readShareOptIn({ ...where, sid: share.sid })!.shareRevision)).toBe(true);
+  });
+});
