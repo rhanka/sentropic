@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { persistRevokedInstancesRegistry, readRevokedInstancesRegistry } from '../../src/workstation/local/h2a/runtime/remote-agent/trunk-instance.js';
 import { readRemoteControlKillFlag } from '../../src/workstation/local/h2a/runtime/remote-agent/service.js';
 import { resolveShareAllowlistFilePath, revokeAllShareOptIns } from '../../src/workstation/local/h2a/runtime/remote-agent/share-allowlist.js';
-import { rollingLink } from './fixtures/rolling-link.js';
+import { epoch, rollingLink } from './fixtures/rolling-link.js';
 
 const io = vi.hoisted(() => ({ sync: vi.fn<(path: string) => void>() }));
 vi.mock('node:fs', async (original) => {
@@ -15,6 +15,29 @@ vi.mock('node:fs', async (original) => {
   } };
 });
 afterEach(() => io.sync.mockReset());
+
+it.each([75, 6500])('scans past a %i ms revocation sync even when timers run before the next frame', async delay => {
+  const { box, advance, renew, send, sent, client, open } = await rollingLink();
+  const instanceId = 'i-' + '2'.repeat(32);
+  const seen: string[] = [];
+  io.sync.mockImplementation(path => {
+    if (!path.startsWith(join(box.root, 'remote-control', '.revoked-instances.'))) return;
+    seen.push(client.getState());
+    advance(delay, false);
+  });
+  advance(8000);
+  renew(9800);
+  send('instance.revoked', { instanceId, stateRevision: 5, revokedBy: 'user', revokedAt: new Date(epoch).toISOString() });
+  advance(0);
+  send('ping', { at: epoch + 7000 });
+  send('kill', { killId: 'stop' });
+  advance(60_000);
+  expect(readRemoteControlKillFlag(box.root).kill).toBe(true);
+  expect(seen).toEqual(['disconnected']);
+  expect(Object.values(readRevokedInstancesRegistry(box.root).entries)).toEqual([{ stateRevision: 5, revoked: [instanceId] }]);
+  expect(sent).toEqual(['bye']);
+  expect(open).toHaveBeenCalledTimes(1);
+});
 
 it('does not acknowledge a kill if the share denial cannot be synced after the flag', async () => {
   const { box, store, send, sent } = await rollingLink();

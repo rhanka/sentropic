@@ -119,3 +119,17 @@ it('denies expired reads without letting a getter start the scan or remove recor
   expect(readPublishedQualifiedClock(box).state).toBe('absent');
   expect(readLinkStatusFile(box.root)).toMatchObject({ state: 'disconnected', reason: 'authority-expired' });
 });
+
+it('limits the scan to two seconds even when the peer never goes quiet', async () => {
+  const lost = vi.fn();
+  const { advance, send, client, sent } = await rollingLink({ terminalConsumer: { onOpen: vi.fn(), onLinkLost: lost } });
+  advance(8000);
+  for (let i = 0; i < 50; ++i) {
+    send('ping', { at: epoch + 7900 });
+    advance(40);
+    if (i < 49) expect(lost).not.toHaveBeenCalled();
+  }
+  expect(lost).toHaveBeenCalledTimes(1);
+  expect(client.readLinkStatus()?.reason).toBe('authority-expired');
+  expect(sent).toEqual([]);
+});
