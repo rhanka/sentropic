@@ -1,7 +1,7 @@
 # Feature: stp session lane (`feat/stp-session`)
 
 ## Objective
-- [ ] Lane L1 of `stp`: the two chat-core settings, the journal on disk with list, resume and one writer, and the loop host (calls, live lines, rebuild after a stop, a model change or a crash).
+- [x] Lane L1 of `stp`: the two chat-core settings, the journal on disk with list, resume and one writer, and the loop host (calls, live lines, rebuild after a stop, a model change or a crash).
 
 ## Scope / Guardrails
 - [x] Branch created from `a93c1d44e` (main); isolated worktree `tmp/stp-session`.
@@ -54,5 +54,5 @@
   - [x] `packages/cluster-mesh/tests/workstation/agent-terminal/session/loop.spec.ts`
   - [x] Calls, live lines, signatures, stop, model change, compaction.
 - [ ] **Lot 4 — Final validation**
-  - [ ] `make typecheck-cluster-mesh`, `make lint-cluster-mesh`, scoped `make test-cluster-mesh`.
-  - [ ] Version bump, exports and changelog: done by lane L4.
+  - [x] Type check, lint and the scoped tests of the lane, with `ENV=test-stp-session` (30 passed).
+  - [ ] Version bump, exports, changelog, optional peer and lock: lane L4.
