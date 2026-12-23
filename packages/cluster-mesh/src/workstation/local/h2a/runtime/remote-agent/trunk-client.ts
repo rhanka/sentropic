@@ -58,7 +58,6 @@ import { loadNodeKey, type NodeKeyOptions } from "./node-key.js";
 import {
   readRemoteControlKillFlag,
   remoteControlDurableKill,
-  setRemoteControlKillFlag,
   type RemoteControlDurableKillResult
 } from "./service.js";
 import {
@@ -950,8 +949,9 @@ export class TrunkClient {
 
   /** The opt-in store this runner reads and revokes: the same one `on`/`off` use. */
   #exclusionsLocation(): { readonly configDir?: string; readonly env: Readonly<Record<string, string | undefined>> } {
+    const configDir = this.#opts.configDir ?? this.#opts.nodeKeyOptions?.configDir;
     return {
-      ...(this.#opts.configDir !== undefined ? { configDir: this.#opts.configDir } : {}),
+      ...(configDir !== undefined ? { configDir } : {}),
       env: this.#resolveEnv()
     };
   }
@@ -962,7 +962,8 @@ export class TrunkClient {
       const at = this.#opts.clock.now();
       this.#terminalStopped = true;
       this.#clearReconnectTimer();
-      setRemoteControlKillFlag(this.#opts.root);
+      const kill = remoteControlDurableKill(this.#opts.root, this.#exclusionsLocation(), { confirmation: "immediate" });
+      if (!kill.ok) this.#emitAudit({ kind: "kill-unconfirmed", reason: kill.reason });
       this.#state = "killed";
       this.#persistStatus({ state: "killed", reason: "killed-by-env", updatedAt: at });
       this.#emitAudit({ kind: "kill-switch-env", reason: "killed-by-env" });
@@ -1137,7 +1138,8 @@ export class TrunkClient {
     if (conn.closed || this.#activeConn !== conn || !this.#opts.contract) {
       return false;
     }
-    if (!current && (partial.t === "sx.event" || partial.t === "x-sx-page" || partial.t === "x-sx-summary")) return false;
+    if (!current && (partial.t === "sx.event" || partial.t === "x-sx-page" ||
+        partial.t === "x-sx-summary" || partial.t === "x-workstation-name")) return false;
     const nextSeq = conn.outboundSeq + 1;
     // `partial` may carry an `s` (a prepared record, or a caller that copied a
     // wire template): the stream counter is owned by the connection, so it
@@ -1157,9 +1159,12 @@ export class TrunkClient {
     }
     // The last test and socket handoff run in one turn, inside the registered
     // send. Never queue a protected frame or spend its sequence on cancellation.
-    if (current && (!current() || !conn.handle || conn.closed || this.#activeConn !== conn ||
+    if (partial.t === "x-workstation-name" && (partial.ch !== 0 || !conn.watching ||
+        typeof partial.name !== "string" ||
+        partial.name !== workstationName(this.#resolveEnv().SENTROPIC_WORKSTATION_NAME, this.#opts.enrolment))) return false;
+    if (current && (!conn.handle || conn.closed || this.#activeConn !== conn ||
         this.#terminalStopped || this.#instanceManager?.isRegistryCorrupt() ||
-        conn.phase !== "ready" || conn.outboundSeq + 1 !== nextSeq)) return false;
+        conn.phase !== "ready" || conn.outboundSeq + 1 !== nextSeq || !current())) return false;
     // Reserve `s` at actual dispatch.
     conn.outboundSeq = nextSeq;
     conn.lastBodyBytes = frame.byteLength - 4;
@@ -2288,7 +2293,9 @@ export class TrunkClient {
     // it could not persist or enforce.
     let kill: RemoteControlDurableKillResult | undefined;
     if (state === "killed") {
-      kill = remoteControlDurableKill(this.#opts.root, this.#exclusionsLocation(), killId === undefined ? {} : { killId });
+      kill = remoteControlDurableKill(this.#opts.root, this.#exclusionsLocation(), {
+        confirmation: "immediate", ...(killId === undefined ? {} : { killId })
+      });
       if (kill.ok && !conn.closed) {
         if (this.#sendRecord(conn, { v: TRUNK_PROTOCOL_VERSION, ...kill.bye })) this.#byeFlushed = true;
         this.#emitAudit({ kind: "kill-bye", reason, linkGeneration: conn.linkGeneration });
