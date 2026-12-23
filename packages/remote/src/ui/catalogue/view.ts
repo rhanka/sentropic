@@ -1,4 +1,5 @@
 import type { CatalogueRecord, CatalogueRow } from '../../catalogue/read-model.ts';
+import { localeOf, setText, t } from '../i18n/text.ts';
 import { action } from '../session-controls/view.ts';
 
 export function catalogueView(parent: HTMLElement, open: (nodeId: string, row: CatalogueRow) => void) {
@@ -17,7 +18,6 @@ export function catalogueView(parent: HTMLElement, open: (nodeId: string, row: C
 
   function publish(nodeId: string, rows: Map<string, CatalogueRow>, omitted: number, offline = false) {
     const section = document.createElement('section');
-    const fr = document.documentElement.lang === 'fr';
     const group = { id: groups.get(nodeId)?.id ?? 'group-' + ++nextId, label: nodeId, sessions: [] as object[] };
     const previousIds = new Map<string, string>();
     for (const [id, entry] of targets) {
@@ -42,11 +42,11 @@ export function catalogueView(parent: HTMLElement, open: (nodeId: string, row: C
       const isPersonal = (row: CatalogueRow) => !row.workspaceName && row.workspaceId?.startsWith('personal:') === true;
       const renderRow = (list: HTMLElement, row: CatalogueRow) => {
         const item = Object.assign(document.createElement('li'), { className: 'st-navItem st-navItem--depth0' });
-        const name = row.name || (fr ? 'Session sans nom' : 'Unnamed session');
+        const name = row.name || t(document, 'sessions.unnamed');
         const enabled = row.operable && !row.excluded && row.instanceStatus !== 'revoked';
         const id = previousIds.get(row.sid) ?? 'session-' + ++nextId;
         if (enabled) targets.set(id, { nodeId, row });
-        const target = enabled ? action(item, name, () => {
+        const target = enabled ? action(item, { text: name }, () => {
           target.dispatchEvent(new document.defaultView!.CustomEvent('st-session-select', {
             detail: { id }, bubbles: true, composed: true,
           }));
@@ -67,7 +67,7 @@ export function catalogueView(parent: HTMLElement, open: (nodeId: string, row: C
         const content = Object.assign(document.createElement('span'), { className: 'st-selectableRow__content' });
         const wsCaption = row.workspaceName ?? row.workspaceLabel;
         const caption = [row.cliHost, hasWorkspaces && !isPersonal(row) ? undefined : wsCaption, enabled ? undefined : row.workStatus].filter(Boolean).join(' · ');
-        const state = enabled ? row.workStatus : row.excluded ? (fr ? 'Partage désactivé' : 'Sharing off') : fr ? 'Terminal indisponible' : 'Terminal unavailable';
+        const state = enabled ? row.workStatus : t(document, row.excluded ? 'sessions.sharingOff' : 'terminal.unavailable');
         group.sessions.push({ id, title: name, agent: row.cliHost, status: state, disabled: !enabled });
         const tone = enabled && /^(working|running|busy|active|au travail)$/i.test(state) ? 'info' : 'neutral';
         content.append(
@@ -84,7 +84,8 @@ export function catalogueView(parent: HTMLElement, open: (nodeId: string, row: C
         const groups = new Map<string, { label: string; items: CatalogueRow[] }>();
         for (const row of rows.values()) {
           const id = row.workspaceId || '_unscoped';
-          const label = isPersonal(row) ? (fr ? 'Personnel' : 'Personal') : row.workspaceName ?? row.workspaceLabel ?? (fr ? 'Espace inconnu' : 'Unknown workspace');
+          const label = isPersonal(row) ? t(document, 'sessions.personal')
+            : row.workspaceName ?? row.workspaceLabel ?? t(document, 'sessions.unknownWorkspace');
           const group = groups.get(id) ?? { label, items: [] };
           group.items.push(row);
           groups.set(id, group);
@@ -112,18 +113,16 @@ export function catalogueView(parent: HTMLElement, open: (nodeId: string, row: C
         section.append(list);
       }
     } else {
-      section.append(document.createTextNode(fr ? 'Aucune session' : 'No sessions'));
+      section.append(document.createTextNode(t(document, 'sessions.none')));
     }
     if (omitted) {
       const note = document.createElement('p');
-      note.textContent = omitted + (fr
-        ? omitted === 1 ? ' session omise' : ' sessions omises'
-        : omitted === 1 ? ' session omitted' : ' sessions omitted');
+      setText(note, omitted === 1 ? 'sessions.omittedOne' : 'sessions.omitted', { count: omitted });
       section.append(note);
     }
     groups.set(nodeId, group);
     const activeId = [...targets].find(([, t]) => t.nodeId === activeTarget?.nodeId && t.row.sid === activeTarget.sid)?.[0];
-    Object.assign(parent, { groups: [...groups.values()], activeId, controlled: true, locale: fr ? 'fr' : 'en' });
+    Object.assign(parent, { groups: [...groups.values()], activeId, controlled: true, locale: localeOf(document) });
     const previous = published.get(nodeId);
     const focused = previous && [...previous.buttons].find(([, button]) => button === document.activeElement)?.[0];
     if (previous) previous.section.replaceWith(section);

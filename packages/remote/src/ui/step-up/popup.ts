@@ -1,4 +1,5 @@
-import { stepUpPages } from './labels.ts';
+import type { MessageKey } from '../i18n/messages.ts';
+import { preferredLocale, setText } from '../i18n/text.ts';
 import {
   STEP_UP_READY_MESSAGE,
   STEP_UP_START_MESSAGE,
@@ -33,7 +34,6 @@ export function startStepUpPopup(options: StepUpPopupOptions = {}) {
   const origin = options.origin ?? (typeof window !== 'undefined' ? window.location.origin : '');
   const opener = options.opener ?? (typeof window !== 'undefined' ? window.opener : null);
   const submit = options.submit ?? defaultSubmit;
-  const inertMessages = stepUpPages[typeof document !== 'undefined' && document.documentElement.lang === 'en' ? 'en' : 'fr'];
   let consumed = false;
 
   // The blank page accepts no input: a query string or a fragment renders an inert refusal.
@@ -41,19 +41,19 @@ export function startStepUpPopup(options: StepUpPopupOptions = {}) {
   const search = options.search ?? location?.search ?? '';
   const hash = options.hash ?? location?.hash ?? '';
   if (search || hash) {
-    renderInert(inertMessages.unexpectedInput);
+    renderInert('stepUp.page.unexpectedInput');
     return { started: false as const, reason: 'unexpected-input' as const };
   }
 
   if (!opener) {
-    renderInert(inertMessages.noOpener);
+    renderInert('stepUp.page.noOpener');
     return { started: false as const, reason: 'no-opener' as const };
   }
 
   let cancelTimeout: (() => void) | undefined;
   const timer = setTimeout(() => {
     if (consumed) return;
-    renderInert(inertMessages.expired);
+    renderInert('stepUp.page.expired');
     closeSelf();
   }, options.timeoutMs ?? STEP_UP_TIMEOUT_MS);
   (timer as { unref?: () => void }).unref?.();
@@ -97,10 +97,10 @@ function defaultSubmit(ticket: string) {
   form.submit();
 }
 
-function renderInert(message: string) {
+function renderInert(message: MessageKey) {
   if (typeof document === 'undefined') return;
   const status = document.getElementById('step-up-blank-status');
-  if (status) status.textContent = message;
+  if (status) setText(status, message);
 }
 
 function closeSelf() {
@@ -108,5 +108,8 @@ function closeSelf() {
 }
 
 if (typeof document !== 'undefined' && document.getElementById('step-up-blank')) {
+  document.documentElement.lang = preferredLocale(window);
+  setText(document.querySelector('h1')!, 'stepUp.blank.title');
+  setText(document.getElementById('step-up-blank-status')!, 'stepUp.blank.status');
   startStepUpPopup();
 }
