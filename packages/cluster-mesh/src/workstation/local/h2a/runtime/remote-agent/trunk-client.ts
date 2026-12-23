@@ -17,7 +17,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { bootRecordPath } from "../../../boot-record.js";
+import { bootRecordPath } from "../../../../link/boot-record.js";
 
 import { LockTimeoutError, withLockSync } from "../local-files/locks.js";
 import { planCatalogueUpdate, type CatalogueProjection } from "./catalogue-plan.js";
@@ -670,7 +670,7 @@ export class TrunkClient {
     // the window is measured from THAT -- the process that has to wait is the
     // one that just started, which is exactly the process that does not
     // remember.
-    this.#lastBrokerPongSentBootMs = readTrunkPongAnchorBootMs(options.root);
+    this.#lastBrokerPongSentBootMs = readTrunkPongAnchorBootMs(options.root, this.#bootNowMs());
     if (this.#lastBrokerPongSentBootMs !== null) {
       this.#resumeHoldOffUntilBootMs = this.#lastBrokerPongSentBootMs + RESUME_HOLD_OFF_MS;
     }
@@ -2473,7 +2473,6 @@ export class TrunkClient {
   resumeRecovery(reason = "clock-jump"): { readonly ok: boolean; readonly holdOffMs: number } {
     if (this.#terminalStopped) return { ok: false, holdOffMs: 0 };
     this.#fenceRunnerAuthority();
-    clearQualifiedClockAnchor({ root: this.#opts.root });
     const conn = this.#activeConn;
     const at = this.#opts.clock.now();
     if (conn !== null) {
