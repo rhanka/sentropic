@@ -1,41 +1,91 @@
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync, rmdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
+import { stalled } from './stalled.js';
 import { createRemoteAgentSandbox } from '../fixtures/remote-agent-sandbox.js';
 import { nativeCatalogueSid } from '../../../src/workstation/local/h2a/runtime/remote-agent/catalogue.js';
 import { clearShareOptIn, resolveShareAllowlistFilePath, setShareOptIn } from '../../../src/workstation/local/h2a/runtime/remote-agent/share-allowlist.js';
+import { clearSessionExcluded, setSessionExcluded } from '../../../src/workstation/local/h2a/runtime/remote-agent/exclusions.js';
+import * as shares from '../../../src/workstation/link/share-allowlist.js';
+import * as exclusions from '../../../src/workstation/link/exclusions.js';
 
-it.each(['finishing', 'stalled'])('orders local withdrawal against a %s sender process', async mode => {
+const cleanups: (() => void)[] = [];
+afterEach(() => { for (const dispose of cleanups.splice(0)) dispose(); });
+
+function shared(optIn = setShareOptIn) {
   const sandbox = createRemoteAgentSandbox();
+  cleanups.push(() => sandbox.dispose());
   const sid = nativeCatalogueSid('demo');
-  const where = { configDir: sandbox.configDir, env: sandbox.env };
+  const where = { configDir: sandbox.configDir, env: sandbox.env, root: sandbox.root };
+  const grant = { ...where, sid, hostGeneration: 'g', incarnation: 'i', liveChat: true, historyConsent: 'unmasked-history-v1' as const };
+  expect(optIn(grant).ok).toBe(true);
+  return { where, grant, sid };
+}
+
+it('waits for a finishing sender and cancels its record before acknowledging', async () => {
+  const { where, sid } = shared();
   const file = resolveShareAllowlistFilePath(where);
-  const receipt = join(sandbox.root, 'receipt');
-  const share = setShareOptIn({ ...where, sid, hostGeneration: 'g', incarnation: 'i',
-    liveChat: true, historyConsent: 'unmasked-history-v1' });
-  expect(share.ok).toBe(true);
-  const sender = fork(new URL('./pending-sender.mjs', import.meta.url), [file, sandbox.root, receipt, mode],
-    { execArgv: [], env: sandbox.env });
+  const receipt = join(where.root, 'receipt');
+  const sender = fork(new URL('./pending-sender.mjs', import.meta.url), [file, where.root, receipt, 'finishing'],
+    { execArgv: [], env: where.env });
   const exit = once(sender, 'exit');
   try {
     const ready = await Promise.race([once(sender, 'message'), exit]);
     expect(ready[0]).toBe('checked');
-    const result = clearShareOptIn(sid, where);
-    if (mode === 'finishing') {
-      expect(result.ok).toBe(true);
-      expect(existsSync(receipt)).toBe(true);
-    } else {
-      expect(result).toEqual({ ok: false, reason: 'share-allowlist-unavailable',
-        message: 'share-allowlist-unavailable: conversation handoff unconfirmed' });
-      sender.send('release');
-    }
+    expect(clearShareOptIn(sid, where).ok).toBe(true);
+    expect(readFileSync(receipt, 'utf8')).toBe('withheld');
     expect((await exit)[0]).toBe(0);
     expect(clearShareOptIn(sid, where)).toMatchObject({ ok: true, removed: false });
   } finally {
-    if (sender.connected && mode === 'stalled') sender.send('release');
     await exit;
-    sandbox.dispose();
   }
+});
+
+it('keeps the live pin but prevents dispatch after a timed-out withdrawal', async () => {
+  const { where, sid } = shared();
+  let result;
+  await stalled(where, pins => {
+    result = clearShareOptIn(sid, where);
+    expect(pins()).toHaveLength(1);
+  });
+  expect(result).toMatchObject({ ok: false, message: expect.stringMatching(/withdrawal is in force.*retry.*confirm/i) });
+  expect(clearShareOptIn(sid, where)).toMatchObject({ ok: true, removed: false });
+});
+
+it('removes the registration of a sender that died before dispatch', async () => {
+  const { where, sid } = shared();
+  let pin = '';
+  await stalled(where, pins => { pin = join('/dev/shm', pins()[0]!); }, true);
+  try {
+    expect(existsSync(pin)).toBe(true);
+    expect(clearShareOptIn(sid, where).ok).toBe(true);
+    expect(existsSync(pin)).toBe(false);
+  } finally { if (existsSync(pin)) rmdirSync(pin); }
+});
+
+it('cancels but keeps a registration when the OS refuses the liveness probe', async () => {
+  const { where, sid } = shared();
+  await stalled(where, pins => {
+    const probe = vi.spyOn(process, 'kill').mockImplementationOnce(() => {
+      throw Object.assign(new Error('unknown liveness'), { code: 'EPERM' });
+    });
+    try {
+      expect(clearShareOptIn(sid, where)).toMatchObject({ ok: false, message: expect.stringMatching(/in force/) });
+      expect(pins()).toHaveLength(1);
+    } finally { probe.mockRestore(); }
+  });
+});
+
+it.each([
+  { store: 'agent', optIn: setShareOptIn, exclude: setSessionExcluded, allow: clearSessionExcluded },
+  { store: 'link', optIn: shares.setShareOptIn, exclude: exclusions.setSessionExcluded, allow: exclusions.clearSessionExcluded },
+])('does not fail a published grant behind an old sender in the $store store', async ({ optIn, exclude, allow }) => {
+  const { where, grant, sid } = shared(optIn);
+  await stalled(where, () => {
+    expect.soft(optIn(grant)).toMatchObject({ ok: true, replaced: true });
+    expect.soft(exclude(sid, where)).toMatchObject({ ok: false, message: expect.stringMatching(/in force.*retry/i) });
+    expect(allow(sid, where)).toMatchObject({ ok: true, excluded: false });
+  });
 });
