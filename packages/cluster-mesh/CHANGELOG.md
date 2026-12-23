@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.49.0
+
+- New entry `./rooms`: `createRooms` serves short-lived rooms of up to
+  8 seats on one node, in memory, by WebSocket at `/rooms/ws`. The
+  contract is `@sentropic/contracts/rooms` (0.3.4). A signed ticket is
+  the only right of a player. It is a generic engine: each app gives
+  the script of its rules, its keys and its addresses.
+- The rules of an app run in a process of their own, without
+  environment, files, network, programs or threads, and in a realm
+  without clock or chance. A room at fault ends alone; an endless call
+  or too much memory ends the process, and the other rooms open again
+  from their last state. Node 25 or later is needed for this entry.
+- New entry `./compose/rooms`: `createRoomsNamespaceModule`.
+- New optional peer `ws` ^8.23.0, for a program that hosts the rooms:
+  it gives the `WebSocketServer` class. The package never imports it.
+
 ## 0.48.3
 
 - The package now ships `dist/package.json`, written by the build:
