@@ -346,6 +346,18 @@ function sameTerminal(channel: Channel, record: { sid: string; generation?: Gene
 }
 
 /**
+ * The workstation binds a channel to one instance, and names that instance only
+ * when it grants control: a refusal or a loss carries the channel and the session
+ * (shared `term.ctl.state` schema). An instance that is named must be the right one.
+ */
+function statesControlOf(channel: Channel, record: ControlState): boolean {
+  if (record.state !== 'granted' && record.generation === undefined && record.incarnation === undefined) {
+    return channel.sid === record.sid;
+  }
+  return sameTerminal(channel, record);
+}
+
+/**
  * Amendment 4 (cond5 B1): the terminal generation is canonically the opaque
  * non-empty string the workstation mints (`randomUUID()`). The broker never
  * renumbers it and never forwards a number h2a would reject; a page still
@@ -1487,7 +1499,7 @@ export class RemoteBroker {
         return;
       }
       if (record.t === 'term.ctl.state' && record.epoch !== undefined && record.state !== 'granted' &&
-          sameTerminal(channel, record)) this.#controlState(channel, record);
+          statesControlOf(channel, record)) this.#controlState(channel, record);
       return;
     }
     const mapping = channel.mapping;
@@ -1535,7 +1547,7 @@ export class RemoteBroker {
         this.#output(channel, mapping, record);
         return;
       case 'term.ctl.state':
-        if (sameTerminal(channel, record)) this.#controlState(channel, record);
+        if (statesControlOf(channel, record)) this.#controlState(channel, record);
         return;
       case 'term.in.ack':
         this.#ack(channel, record);
@@ -2415,9 +2427,10 @@ export class RemoteBroker {
       }
     }
     // Amendment 4: the page compares this state against the identity
-    // `term.opened` gave it, so the relay names the channel's canonical string
+    // `term.opened` gave it, so the relay names the channel's canonical identity
     // whatever the producer stamped on the record.
-    this.#sendChannel(channel, { ...record, generation: channel.identity!.generation, ch: channel.ch });
+    const { generation, incarnation } = channel.identity!;
+    this.#sendChannel(channel, { ...record, generation, incarnation, ch: channel.ch });
     this.#pruneBrowser(channel.browser);
   }
 

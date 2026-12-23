@@ -48,7 +48,7 @@
   - [ ] Show the defect: the new tests fail on the broker of `origin/main`.
 - [ ] **Lot 1 — The takeover**
   - [x] The last checks of an acquire in one place, without change.
-  - [ ] The answers of the workstation that name only the channel are read.
+  - [x] The answers of the workstation that name only the channel are read.
   - [ ] The takeover, its order, its bounded wait and its audit event.
   - [ ] The refusals: two open pages, another user, a workstation cut, a refused or abandoned request, two requests at once.
   - [ ] Lot gate:

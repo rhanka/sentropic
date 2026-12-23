@@ -3,8 +3,11 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { BrokerAudit } from '../../../src/audit/broker.ts';
+import type { BrokerReceipt } from '../../../src/audit/broker.ts';
 import { RemoteBroker } from '../../../src/broker/broker.ts';
-import type { BrowserFrame, BrowserRecord, BrowserSession, TrunkFrame, TrunkRecord } from '../../../src/broker/protocol.ts';
+import type {
+  BrowserFrame, BrowserRecord, BrowserSession, ControlState, TrunkFrame, TrunkRecord,
+} from '../../../src/broker/protocol.ts';
 import { buildOperateAcquireTargetId, passkeyFreshAcr } from '../../../src/ports/remote.ts';
 import { InMemoryControlStateStore } from '../../../src/server/control-state-store.ts';
 import { createStepUpGate } from '../../../src/server/step-up.ts';
@@ -16,7 +19,7 @@ export const proofMs = 5 * minute;
 const { sid } = terminal;
 export const settle = async () => { for (let i = 0; i < 20; i++) await new Promise<void>((done) => setImmediate(done)); };
 
-export function controlledPages(options: { sessionMs?: number; beforeAudit?: (event: string) => void } = {}) {
+export function controlledPages(options: { sessionMs?: number; beforeAudit?: (event: string) => void | Promise<void> } = {}) {
   const clock = new Clock();
   clock.advance(Date.parse('2026-12-21T12:00:00.000Z'));
   const session: BrowserSession = {
@@ -30,8 +33,9 @@ export function controlledPages(options: { sessionMs?: number; beforeAudit?: (ev
     proofSource: { readProof: async ({ targetId }) => proofs.get(targetId) ?? null },
     jtiStore: { consumeOnce: async (jti) => !spent.has(jti) && Boolean(spent.add(jti)), isReady: () => true },
   });
-  const audit = new BrokerAudit({ log() {}, metric() {}, audit: {
-    isReady: () => true, append: async ({ event }) => { options.beforeAudit?.(event); },
+  const receipts: BrokerReceipt[] = [];
+  const audit = new BrokerAudit({ log: (receipt) => { receipts.push(receipt); }, metric() {}, audit: {
+    isReady: () => true, append: async ({ event }) => { await options.beforeAudit?.(event); },
   } });
   const broker = new RemoteBroker(clock, audit, {
     stepUpGate, durableAudit: true, termInBatchMs: 0, controlState: new InMemoryControlStateStore({ now: clock.now }),
@@ -51,12 +55,16 @@ export function controlledPages(options: { sessionMs?: number; beforeAudit?: (ev
         receive({ t: 'term.opened', ch, ...terminal, status: 'running', latestSeq: 0, gap: false, modePrefix: '',
           controllerEpoch: epoch ?? 0, holderKind: epoch === undefined ? 'none' : 'remote', size: { cols: 80, rows: 24 } });
       },
+      /** A refusal or a loss as the workstation sends it: the channel and the session, not the instance. */
+      states(ch: number, state: ControlState['state'], epoch?: number) {
+        receive({ t: 'term.ctl.state', ch, sid, state, ...(epoch === undefined ? {} : { epoch }) } as TrunkRecord);
+      },
     };
   }
 
-  function page(previousId?: string) {
+  function page(previousId?: string, own = session) {
     const socket = new Socket<BrowserFrame>();
-    const link = broker.connectBrowser(session, socket, previousId)!;
+    const link = broker.connectBrowser(own, socket, previousId)!;
     const inputs = new Map<number, number>();
     const send = (record: BrowserRecord) => link.receive(record);
     const state = () => socket.last('term.ctl.state');
@@ -81,7 +89,7 @@ export function controlledPages(options: { sessionMs?: number; beforeAudit?: (ev
         assert.ok(challenge, 'the broker asked for a passkey');
         const targetId = buildOperateAcquireTargetId(attachment.meshId, link.connectionId, challenge);
         const proof: StepUpProof = {
-          jti: randomUUID(), siteSessionId: session.siteSessionId, userId: session.userId, purpose: 'operate-acquire',
+          jti: randomUUID(), siteSessionId: own.siteSessionId, userId: own.userId, purpose: 'operate-acquire',
           targetId, expiresAtMs: clock.now() + proofMs, acr: passkeyFreshAcr, amr: ['hwk', 'user', 'mfa'],
           authTime: Math.floor(clock.now() / 1000), issuedAtMs: clock.now(),
           meshId: attachment.meshId, tenantId: attachment.tenantId, ...change,
@@ -123,5 +131,5 @@ export function controlledPages(options: { sessionMs?: number; beforeAudit?: (ev
   const typed = (node: ReturnType<typeof workstation>) => node.socket.all('term.in').length;
   const releases = (node: ReturnType<typeof workstation>) =>
     node.socket.all('term.ctl').filter(({ action }) => action === 'release').length;
-  return { broker, clock, session, spent, workstation, page, granted, inControl, typed, releases };
+  return { broker, clock, session, spent, receipts, workstation, page, granted, inControl, typed, releases };
 }
