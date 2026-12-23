@@ -107,6 +107,27 @@ describe('stp session on disk', () => {
     expect(files().filter(name => name.includes(empty.id))).toEqual([]);
   });
 
+  it('shows the hidden characters of a title', async () => {
+    const session = await store().open();
+    await write(session, prompt('say \u202eko\u001b[2J'));
+    await session.close();
+    expect((await store().list())[0]!.title).toBe('say <U+202E>ko<U+001B>[2J');
+  });
+
+  it('keeps what a conductor said, heard and was called, for a conductor only', async () => {
+    const first = await store().open(undefined, true);
+    await write(first, { type: 'address', instance: 'stp:one' }, { type: 'prompt', turn: 't', text: 'from a peer', origin: { from: 'messages', messages: [{ id: 'm1', from: 'codex:peer' }] } },
+      { type: 'sent', to: 'codex:peer', text: 'yes' }, said('done'), { type: 'end', status: 'done' });
+    await first.close();
+    expect(await store().list()).toMatchObject([{ conductor: true, title: '(no words of the owner yet)' }]);
+    await expect(store().open(first.id)).rejects.toThrow('is one of a conductor: start stp with --conductor');
+    const again = await store().open(first.id, true);
+    expect(again.exchanges()).toMatchObject([{ way: 'in', id: 'm1', peer: 'codex:peer' }, { way: 'out', peer: 'codex:peer' }]);
+    expect(again.exchanges()[1]!.at).toBeGreaterThan(Date.now() - 60_000);
+    expect(again.addresses()).toMatchObject([{ instance: 'stp:one' }]);
+    await again.close();
+  });
+
   it('has one writer', async () => {
     const session = await store().open();
     await write(session, prompt('x'));

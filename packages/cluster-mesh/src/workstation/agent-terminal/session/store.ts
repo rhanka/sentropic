@@ -73,7 +73,7 @@ export function createSessionStore(options: SessionStoreOptions): SessionStore {
     });
   }
 
-  async function open(wanted?: string): Promise<Session> {
+  async function open(wanted?: string, conductor = false): Promise<Session> {
     const id = wanted ?? `${new Date().toISOString().slice(0, 19).replace(/[-:]/g, '').replace('T', '-')}-${randomBytes(3).toString('hex')}`;
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(id)) throw new Error('Invalid session name');
     const path = join(dir, id + '.jsonl');
@@ -87,6 +87,8 @@ export function createSessionStore(options: SessionStoreOptions): SessionStore {
         throw error;
       }
       const { conversation, size: start } = read(fd);
+      if (wanted && conversation.conductor !== conductor)
+        throw new Error(`Session ${id} is ${conductor ? 'not ' : ''}one of a conductor: start stp with${conductor ? 'out' : ''} --conductor`);
       let size = start, broken = false, closed = false;
       if (fstatSync(fd).size > size) ftruncateSync(fd, size);
       if (!wanted) syncDirectory(dir);
@@ -109,10 +111,12 @@ export function createSessionStore(options: SessionStoreOptions): SessionStore {
         conversation.apply(JSON.parse(line.toString('utf8')) as SessionRecord);
       };
       const unknownEffects = conversation.unknown();
-      if (!wanted) await append({ type: 'open', id, folder });
+      if (!wanted) await append({ type: 'open', id, folder, ...(conductor && { conductor }) });
       else if (conversation.open) await append({ type: 'end', status: 'stopped', cause: 'stp stopped during it.' });
       return {
         id, folder, unknownEffects, append,
+        exchanges: () => [...conversation.exchanges],
+        addresses: () => [...conversation.addresses],
         history: () => conversation.history(),
         lastModel: () => conversation.model,
         async close() {
@@ -140,9 +144,9 @@ export function createSessionStore(options: SessionStoreOptions): SessionStore {
       const row = { id, folder, updatedAt: time.toISOString(), busy: lockedByLiveProcess(path + '.lock') };
       let fd = -1;
       try {
-        const { turns, title, model } = read(fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)).conversation;
-        return turns ? [{ ...row, turns, title, model }] : [];
-      } catch (error) { return [{ ...row, turns: 0, title: `(${(error as Error).message})`, model: null }]; }
+        const { turns, title, model, conductor } = read(fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)).conversation;
+        return turns ? [{ ...row, turns, title: title || '(no words of the owner yet)', model, conductor }] : [];
+      } catch (error) { return [{ ...row, turns: 0, title: `(${(error as Error).message})`, model: null, conductor: false }]; }
       finally { if (fd >= 0) closeSync(fd); }
     });
   }

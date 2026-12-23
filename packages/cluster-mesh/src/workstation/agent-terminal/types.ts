@@ -60,7 +60,12 @@ export type Status = {
   /** Unread messages; null when the message service does not answer. */
   messages: number | null;
   commands: 'closed space' | 'refused';
+  /** For a conductor only. `seat` is null when it is not known; `everyMinutes` is 0 when the loop is stopped. */
+  conductor?: Spent & { seat: boolean | null; everyMinutes: number };
 };
+
+/** Model calls and their tokens. */
+export type Spent = { requests: number; input: number; output: number };
 
 export interface Screen {
   /** `text` can hold several lines. */
@@ -77,10 +82,18 @@ export type SessionBlock =
 /** `model` is the author of an assistant message. */
 export type SessionMessage = { role: 'user' | 'assistant'; content: string | readonly SessionBlock[]; model?: string };
 
+/** Who asked for a turn, when it is not the owner. */
+export type TurnOrigin = { from: 'loop' } | { from: 'messages'; messages: readonly { id: string; from: string }[] };
+/** One message with another session, from the journal. `at` is in milliseconds. */
+export type Exchange = { way: 'in'; id: string; peer: string; at: number } | { way: 'out'; peer: string; at: number };
+
 /** One line of the journal. */
 export type SessionRecord =
-  | { type: 'open'; id: string; folder: string }
-  | { type: 'prompt'; turn: string; text: string }
+  | { type: 'open'; id: string; folder: string; conductor?: true }
+  | { type: 'prompt'; turn: string; text: string; origin?: TurnOrigin }
+  /** Address under which the other sessions reach this run of a conductor. */
+  | { type: 'address'; instance: string }
+  | { type: 'sent'; to: string; text: string }
   | { type: 'reply'; model: string; content: readonly SessionBlock[] }
   | { type: 'intent'; callId: string; name: string }
   | { type: 'outcome'; callId: string; name: string; result: HandResult }
@@ -95,6 +108,9 @@ export interface Session {
   readonly unknownEffects: readonly { callId: string; name: string }[];
   /** Conversation rebuilt from the journal. Roles alternate and every tool call has its result. */
   history(): readonly SessionMessage[];
+  exchanges(): readonly Exchange[];
+  /** Addresses of the runs of this conductor, with the start of each, in milliseconds. */
+  addresses(): readonly { instance: string; since: number }[];
   /** Model of the last reply, null when there is none. */
   lastModel(): string | null;
   /** On disk when it settles. A rejection means that no further effect may start. */
@@ -114,11 +130,13 @@ export type SessionRow = {
   turns: number;
   /** Another stp writes in it now. */
   busy: boolean;
+  conductor: boolean;
 };
 
 export interface SessionStore {
   /** Without `id`: a new session. With `id`: that session, repaired, with this process as its only writer. */
-  open(id?: string): Promise<Session>;
+  /** A session of a conductor is continued by a conductor only, and the other way round. */
+  open(id?: string, conductor?: boolean): Promise<Session>;
   /** Sessions of the current folder, latest first. */
   list(): Promise<SessionRow[]>;
 }
@@ -129,7 +147,7 @@ export type TurnEnd = { status: 'done' | 'stopped' | 'failed'; text: string; cau
 /** Loop host: what the terminal drives. */
 export interface Loop {
   /** Never rejects. After `stopped` or `failed`, the next turn continues the same conversation. */
-  turn(text: string): Promise<TurnEnd>;
+  turn(text: string, origin?: TurnOrigin): Promise<TurnEnd>;
   /** Stops the reply, the question or the command. */
   stop(): void;
   model(): ModelRow;
@@ -168,15 +186,20 @@ export interface MemoryClient {
   said(id: string, who: 'owner' | 'final', text: string): Promise<string | null>;
 }
 
-/** Shown as coming from another agent, never as the owner. */
-export type PeerMessage = { id: string; from: string; at: string; text: string };
+/** Shown as coming from another agent, never as the owner. `verified`: signed by a valid key of `from`, for this session. */
+export type PeerMessage = { id: string; from: string; at: string; text: string; verified: boolean };
+
+/** The seat of conductor of this folder. */
+export type Seat = { mine: boolean; holder: string | null; until: string | null };
 
 /** A running session of any CLI, for `/sessions`. `name` is what `/send` accepts. */
 export type PeerSession = { name: string; cli: string; folder: string | null };
 
 export interface MessageClient {
   count(): Promise<number>;
-  read(): Promise<PeerMessage[]>;
+  /** `earlier`: older addresses of this session. Their boxes are read too, from the given moment. */
+  read(earlier?: readonly { instance: string; since: number }[]): Promise<PeerMessage[]>;
+  seat(): Promise<Seat>;
   send(to: string, text: string): Promise<void>;
   sessions(): Promise<PeerSession[]>;
 }
