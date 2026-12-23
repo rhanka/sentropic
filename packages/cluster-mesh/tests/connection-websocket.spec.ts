@@ -65,11 +65,26 @@ describe('websocket connection: admission', () => {
     peers[1]!.gone(); expect(endpoint.measures()).toMatchObject({ waiting: 1, connections: 1 });
   });
 
-  it('should give the place back when the handshake never ends or fails', async () => {
+  it('should give the place back when the handshake never ends', async () => {
     const endpoint = make(); handshake = false; const { socket } = arrive(endpoint); expect(endpoint.measures().waiting).toBe(1);
     socket.destroy(); await until(() => endpoint.measures().waiting === 0);
-    class Broken extends Server { override handleUpgrade(): void { throw new Error('handshake'); } }
-    const broken = make({ WebSocketServer: Broken }); expect(() => arrive(broken)).toThrow('handshake'); expect(broken.measures().waiting).toBe(0);
+  });
+
+  it('should refuse only the socket whose handshake throws, and give its place back once', async () => {
+    let broken = false;
+    class Broken extends Server {
+      override handleUpgrade(...all: Parameters<Server['handleUpgrade']>): void { if (broken) throw new Error('handshake'); super.handleUpgrade(...all); }
+    }
+    const endpoint = make({ WebSocketServer: Broken }); arrive(endpoint); broken = true;
+    const { said, socket } = arrive(endpoint); expect(said()).toBe('HTTP/1.1 400 Bad Request'); expect(endpoint.measures().waiting).toBe(1);
+    expect(() => socket.emit('error', new Error('reset'))).not.toThrow();
+    socket.destroy(); await until(() => socket.closed); expect(endpoint.measures()).toMatchObject({ waiting: 1, connections: 1 });
+    broken = false; expect(arrive(endpoint).said()).toBe(''); expect(connections).toHaveLength(2);
+  });
+
+  it('should cut the socket, and write no answer into it, when what follows the handshake throws', () => {
+    const endpoint = make({ accept: () => { throw new Error('host'); } }); const { said, socket } = arrive(endpoint);
+    expect([said(), socket.destroyed, endpoint.measures().waiting]).toEqual(['', true, 0]);
   });
 });
 

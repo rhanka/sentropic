@@ -91,6 +91,7 @@ function isUpgrade({ method, headers }: IncomingMessage): boolean {
 }
 
 function refuse(socket: Duplex, status: '400 Bad Request' | '503 Service Unavailable'): void {
+  socket.once('error', () => undefined); // a peer that leaves meanwhile
   if (!socket.destroyed) socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
 }
 
@@ -158,10 +159,15 @@ export function createWebSocketEndpoint(options: WebSocketEndpointOptions): WebS
       if (!isUpgrade(request) || !options.admit(request)) { refuse(socket, '400 Bad Request'); return; }
       if (waiting >= options.maxWaiting) { refuse(socket, '503 Service Unavailable'); return; }
       waiting += 1;
-      let held = true;
+      let held = true; let upgraded = false;
       const settled = (): void => { if (held) { held = false; waiting -= 1; } };
       socket.once('close', settled);
-      try { server.handleUpgrade(request, socket, head, (peer) => wire(peer, one(request.headers.origin), settled)); } catch (error) { settled(); throw error; }
+      try {
+        server.handleUpgrade(request, socket, head, (peer) => { upgraded = true; wire(peer, one(request.headers.origin), settled); });
+      } catch { // for this socket only: the host may listen to `upgrade` without a net
+        settled();
+        if (upgraded) socket.destroy(); else refuse(socket, '400 Bad Request');
+      }
     },
     measures() {
       let bufferedBytes = 0;
