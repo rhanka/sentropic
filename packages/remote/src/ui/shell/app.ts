@@ -372,6 +372,7 @@ function mountRemoteShell(
   // The header and the two buttons of the recovery card send the same request: one at a time,
   // until its answer is on screen. Never longer: after a recovery, the site must stop again.
   let stopping = false;
+  let siteRead = 0;
   let liftedStops = 0;
   let stopChoices: HTMLButtonElement[] = [];
   function holdStops(held: boolean) {
@@ -863,10 +864,12 @@ function mountRemoteShell(
     onRecoverChallenge,
     onRecoverRefused,
     onUnlinked() {
+      const read = ++siteRead;
+      // Only the last read counts: an older answer never replaces it.
+      const current = () => !disposed && !signedOut && read === siteRead;
       void fetchFn('/api/v1/enrollment/site-connection', { credentials: 'same-origin' }).then(async (res) => {
-        if (disposed || signedOut) return;
-        if (!res.ok) { remote?.setSiteConnectionFailed(); return; }
-        const body: unknown = await res.json().catch(() => null);
+        const body: unknown = res.ok ? await res.json().catch(() => null) : null;
+        if (!current()) return;
         if (!body || typeof body !== 'object') { remote?.setSiteConnectionFailed(); return; }
         const record = body as Record<string, unknown>;
         const pick = (key: string) => {
@@ -877,7 +880,7 @@ function mountRemoteShell(
           endpoint: pick('endpoint'), meshId: pick('meshId'),
           tenantId: pick('tenantId'), enrolmentRef: pick('enrolmentRef'),
         });
-      }, () => { if (!disposed && !signedOut) remote?.setSiteConnectionFailed(); });
+      }, () => { if (current()) remote?.setSiteConnectionFailed(); });
     },
     onRestrictiveTransition() {
       // A restrictive transition clears any pending recovery on this connection, unless it is
