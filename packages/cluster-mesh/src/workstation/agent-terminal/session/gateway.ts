@@ -3,7 +3,7 @@ import type { ModelAccess, ModelRow, SessionBlock } from '../types.js';
 /** A cause written for the owner. */
 export class TurnProblem extends Error {}
 
-export interface ModelReply { content: SessionBlock[] }
+export interface ModelReply { content: SessionBlock[]; input: number; output: number }
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
@@ -73,7 +73,9 @@ export async function askModel(options: {
   });
   if (!content.some(block => block.type === 'tool_use' || (block.type === 'text' && block.text.trim())))
     content.push({ type: 'text', text: '(The model ended without a text.)' });
-  return { content };
+  const usage = isObject(answer.usage) ? answer.usage : {};
+  const sum = (...names: string[]): number => names.reduce((all, name) => all + (Number(usage[name]) || 0), 0);
+  return { content, input: sum('input_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens'), output: sum('output_tokens') };
 }
 
 /** The sentence for the owner. The compared texts are those of chat-core. */

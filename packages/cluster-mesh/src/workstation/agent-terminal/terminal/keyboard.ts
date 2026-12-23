@@ -1,10 +1,12 @@
 import { createInterface } from 'node:readline';
 import { TEXTS } from './texts.js';
 
-export type Typed = { readonly kind: 'line'; readonly text: string } | { readonly kind: 'interrupt' } | { readonly kind: 'end' };
+export type Typed = { readonly kind: 'line'; readonly text: string } | { readonly kind: 'interrupt' } | { readonly kind: 'end' }
+  /** The `wake` of the question was aborted first. What the owner had typed comes back at the next question with a `wake`. */
+  | { readonly kind: 'wake' };
 export interface Keyboard {
   /** One message of the owner. A paste of several lines is one message. */
-  read(prompt: string): Promise<Typed>;
+  read(prompt: string, wake?: AbortSignal): Promise<Typed>;
   /** Calls `action` at each Ctrl-C while no line is read. Gives the function that ends this. */
   onInterrupt(action: () => void): () => void;
 }
@@ -17,24 +19,39 @@ export interface KeyboardOptions {
 /** Lines that arrive together were pasted: a person does not type so fast. */
 const PASTE_MS = 25;
 const HISTORY = 200;
+/** A line that the owner is typing is not taken away from him before this silence. */
+const TYPING_MS = 10_000;
 
 /**
  * The line editor lives only during a question. During a turn the terminal is in its normal mode: Ctrl-C is a signal,
  * and the question of an approval reads the keyboard alone.
  */
 export function createKeyboard({ input, output, signals = process }: KeyboardOptions): Keyboard {
-  let history: string[] = [];
+  let history: string[] = [], draft = '';
   return {
-    read: (prompt) => new Promise((resolve) => {
+    read: (prompt, wake) => new Promise((resolve) => {
       const lines: string[] = [];
-      let timer: NodeJS.Timeout | undefined, over = false;
+      let timer: NodeJS.Timeout | undefined, waiting: NodeJS.Timeout | undefined, over = false, typedAt = 0;
       const editor = createInterface({ input, output, prompt, history, historySize: HISTORY, removeHistoryDuplicates: true, terminal: input.isTTY === true && output.isTTY === true });
       const finish = (typed: Typed): void => {
         if (over) return;
         over = true;
         clearTimeout(timer);
+        clearTimeout(waiting);
+        wake?.removeEventListener('abort', giveWay);
+        input.off('keypress', touched);
         editor.close();
         resolve(typed);
+      };
+      const touched = (): void => { typedAt = Date.now(); };
+      const giveWay = (): void => {
+        const rest = lines.length > 0 || editor.line ? typedAt + TYPING_MS - Date.now() : 0;
+        if (rest > 0 || lines.length > 0) { waiting = setTimeout(giveWay, Math.max(rest, 1_000)); return; }
+        draft = editor.line;
+        editor.write(null, { ctrl: true, name: 'e' });
+        editor.write(null, { ctrl: true, name: 'u' });
+        output.write('\r\u001b[2K');
+        finish({ kind: 'wake' });
       };
       editor.on('history', (kept: string[]) => { history = [...kept]; });
       editor.on('line', (line) => {
@@ -61,6 +78,12 @@ export function createKeyboard({ input, output, signals = process }: KeyboardOpt
       });
       editor.on('close', () => finish(lines.length > 0 ? { kind: 'line', text: lines.join('\n') } : { kind: 'end' }));
       editor.prompt();
+      if (!wake) return;
+      input.on('keypress', touched);
+      if (draft) editor.write(draft);
+      draft = '';
+      if (wake.aborted) giveWay();
+      else wake.addEventListener('abort', giveWay, { once: true });
     }),
     onInterrupt(action) {
       signals.on('SIGINT', action);
