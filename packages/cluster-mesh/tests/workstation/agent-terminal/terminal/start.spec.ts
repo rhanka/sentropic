@@ -52,7 +52,7 @@ it('starts with the only usable model without a question, or with the configured
 });
 
 it('lets the owner choose between several models and keeps the choice when he says so', async () => {
-  desk.rows = [row('mistral-a', 'mistral'), row('claude-own', 'anthropic', 'answers')];
+  desk.rows = [row('claude-own', 'anthropic', 'answers'), row('mistral-a', 'mistral')];
   desk.typed = ['', '9', '2', 'y'];
   await desk.run();
   expect(desk.out).toContain('claude-own  (answers only)');

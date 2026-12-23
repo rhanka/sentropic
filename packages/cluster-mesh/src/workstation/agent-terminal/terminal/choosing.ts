@@ -52,7 +52,8 @@ export async function modelMenu(parts: ChoosingParts, offerToKeep: boolean): Pro
   const { keyboard, screen, models, env } = parts;
   if (!keyboard) return null;
   for (;;) {
-    const rows = (await models.models()).filter(usable);
+    // The models with tools first.
+    const rows = (await models.models()).filter(usable).sort((a, b) => Number(a.state === 'answers') - Number(b.state === 'answers'));
     if (rows.length === 0) {
       screen.line('warning', TEXTS.noModel);
       if (!await seatMenu(parts)) return null;
