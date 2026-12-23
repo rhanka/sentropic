@@ -25,7 +25,9 @@ it('records nothing and recalls nothing before the owner joined it', async () =>
   expect(station.sent).toEqual([]);
   expect(memory.state()).toMatchObject({ on: false, cli: 'stp-mistral' });
   expect(make(station.other).state()).toMatchObject({ on: false, why: expect.stringContaining('folder') });
-  expect(memory.joinCommand()).toBe(`cluster-mesh memory enrol --workspace ${station.enrolled} --cli stp=meta,stp-google=google,stp-mistral=mistral --share-text`);
+  expect(memory.joinCommand()).toBe(`cluster-mesh memory enrol --workspace ${station.enrolled} --cli stp-mistral=mistral --share-text`);
+  provider = 'gemini';
+  expect(memory.joinCommand()).toContain('--cli stp-google=google --share-text');
 });
 
 it('sends the four moments under the name of the present provider', async () => {
