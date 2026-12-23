@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.49.0
+
+- Minor release above the 0.48.x line (PR #1304, export surface): the
+  `./live` subpath is now an explicit alias of `./engram-live`
+  (`./dist/live/index.js`), and the storage entry point re-exports
+  `StorageScope` and `validateStorageScope` from `./storage`.
+- The comments module range follows the new minor (`>=0.21.0 <0.50.0`)
+  and the memory registry publisher `packageVersion` moves with the
+  package version.
+
 ## 0.48.3
 
 - The package now ships `dist/package.json`, written by the build:
