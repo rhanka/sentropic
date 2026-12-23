@@ -375,9 +375,17 @@ function mountRemoteShell(
   let siteRead = 0;
   let liftedStops = 0;
   let stopChoices: HTMLButtonElement[] = [];
+  let recoveryChoices: HTMLButtonElement[] = [];
+  let live = false;
   function holdStops(held: boolean) {
     stopping = held;
     for (const choice of [stopAll, ...stopChoices]) choice.disabled = held;
+    // No recovery starts while a stop is sent: their two answers would contradict each other.
+    // The recovery controls also stay disabled while recoveryAvailable is false (e.g. during the
+    // predecessor barrier). The hint never authorizes anything; the server re-checks anyway.
+    for (const choice of recoveryChoices) choice.disabled = held || !(connHint?.recoveryAvailable ?? true);
+    recoveryFallback.disabled = held;
+    recoveryRestart.disabled = held || !live;
   }
 
   async function stopEverything(revokeKey: boolean): Promise<void> {
@@ -448,6 +456,7 @@ function mountRemoteShell(
     if (!notice.hidden && noticeLifted) tellLifted();
     latchBanner.replaceChildren();
     stopChoices = [];
+    recoveryChoices = [];
     const latches = hint.latches;
     const anyLatch = hasRestrictiveLatch(latches);
     if (!anyLatch && hint.persisted && !hint.brokerFencePending) {
@@ -469,8 +478,8 @@ function mountRemoteShell(
       });
       latchBanner.append(line('lock.revokeKeyHelp'));
       stopChoices = [keep, revoke];
-      holdStops(stopping);
     }
+    holdStops(stopping);
     // r4 §4.3.9: distinct « waiting for the previous broker authority to expire » state while the
     // predecessor-fencing barrier has not completed. Display hint, not client-side authorization.
     if (hint.brokerFencePending) {
@@ -494,9 +503,7 @@ function mountRemoteShell(
   function recoveryButton(op: RecoveryOp): HTMLButtonElement {
     const buttonEl = action(latchBanner, `recover.${op}`, () => { startRecovery(op); });
     setLabel(buttonEl, 'recover.passkey', 'title');
-    // r4: recovery controls stay disabled while recoveryAvailable is false (e.g. during the
-    // predecessor barrier). The hint never authorizes anything; the server re-checks anyway.
-    buttonEl.disabled = !(connHint?.recoveryAvailable ?? true);
+    recoveryChoices.push(buttonEl);
     return buttonEl;
   }
 
@@ -551,7 +558,8 @@ function mountRemoteShell(
   // The recovery path is explicit 2FA: same blank popup + start ticket + /auth/step-up/start,
   // then the frozen endpoint. A recovery never retries an acquire and never restores a grant.
   function startRecovery(op: RecoveryOp) {
-    if (disposed || signedOut || (recoveryRequest && !recoveryDetached)) return;
+    if (disposed || signedOut || stopping || (recoveryRequest && !recoveryDetached)) return;
+    closeReviews();
     // r4 display hint: while recoveryAvailable is false (predecessor barrier pending) no
     // recovery ceremony starts. The server independently refuses with recovery-unavailable.
     if (connHint && !connHint.recoveryAvailable) {
@@ -568,7 +576,7 @@ function mountRemoteShell(
     currentRecoveryOp = op;
     recoveryChallenge = undefined;
     recoveryFallback.hidden = true;
-    tell('stepUp.inProgress');
+    tell(confirming('stepUp.inProgress'));
     // The blank popup opens synchronously inside this click, before any await and before
     // ctl.recover leaves the tab. The wake-up is an execution accelerator: an immediate
     // execution POST once the challenge is held. The 2 s acquire tick never drives
@@ -577,12 +585,17 @@ function mountRemoteShell(
     const ceremony = recoveryCeremony;
     void ceremony.done().then((outcome) => onRecoveryCeremonyDone(request, ceremony, op, outcome));
     if (recoveryCeremony.popup === null) {
-      tell('stepUp.popupBlocked', 'error');
+      tell(confirming('stepUp.popupBlocked'), 'error');
     }
     if (!remote?.requestRecovery(op)) {
       cancelRecovery();
       tell('recover.connection-lost', 'error', true);
     }
+  }
+
+  // The button that was pressed is out of sight behind the passkey window.
+  function confirming(key: MessageKey): readonly MessageKey[] {
+    return [`recover.now.${currentRecoveryOp ?? 'reactivate'}` as const, key];
   }
 
   function recoveryTarget(): typeof LATCHES[number] {
@@ -604,7 +617,7 @@ function mountRemoteShell(
       onDetached() {
         if (recoveryRequest !== request) return;
         recoveryDetached = true;
-        tell('stepUp.detached', 'info', true);
+        tell(confirming('stepUp.detached'), 'info', true);
       },
     });
   }
@@ -637,13 +650,13 @@ function mountRemoteShell(
     const challenge = recoveryChallenge;
     if (disposed || signedOut || !request || !challenge || request.signal.aborted) return;
     recoveryFallback.hidden = true;
-    tell('stepUp.inProgress');
+    tell(confirming('stepUp.inProgress'));
     // A fresh blank popup, opened synchronously inside this second click gesture.
     const ceremony = openRecoveryCeremony(request);
     recoveryCeremony = ceremony;
     void ceremony.done().then((outcome) => onRecoveryCeremonyDone(request, ceremony, currentRecoveryOp ?? 'reactivate', outcome));
     if (ceremony.popup === null) {
-      tell('stepUp.popupBlocked', 'error');
+      tell(confirming('stepUp.popupBlocked'), 'error');
       offerRecoveryFallback();
       return;
     }
@@ -655,7 +668,7 @@ function mountRemoteShell(
     recoveryChallenge = challenge;
     if (recoveryCeremony && recoveryCeremony.popup && !recoveryCeremony.started) {
       recoveryCeremony.start(challenge.startTicket, challenge.ticketExpiresAtMs, challenge.expiresAtMs);
-      tell('stepUp.inProgress');
+      tell(confirming('stepUp.inProgress'));
     } else if (recoveryCeremony && recoveryCeremony.popup === null) {
       offerRecoveryFallback();
     }
@@ -693,7 +706,7 @@ function mountRemoteShell(
     if (outcome.status === 'failed' && outcome.reason === 'popup-blocked') {
       // Blocked popup: hold the request and the challenge so the late ctl.recover.state is
       // kept; the persistent second-gesture button reopens a popup with the held ticket.
-      tell('stepUp.popupBlocked', 'error');
+      tell(confirming('stepUp.popupBlocked'), 'error');
       offerRecoveryFallback();
       return;
     }
@@ -718,8 +731,10 @@ function mountRemoteShell(
       notice.hidden = true;
       return;
     }
-    const message: MessageKey = outcome.status === 'failed'
-      ? (outcome.reason === 'ticket-expired' ? 'stepUp.ticketExpired'
+    // The ticket was there, and the window never took it.
+    const noAnswer = outcome.status === 'timeout' && !ceremony.handedOff && recoveryChallenge !== undefined;
+    const message: MessageKey = noAnswer ? 'recover.noAnswer' : outcome.status === 'failed'
+      ? (outcome.reason === 'handoff-failed' ? 'recover.noAnswer' : outcome.reason === 'ticket-expired' ? 'stepUp.ticketExpired'
         : outcome.reason === 'unavailable' ? 'stepUp.unavailable'
         : 'stepUp.channelError')
       : outcome.status === 'timeout' ? 'stepUp.timeout'
@@ -799,7 +814,7 @@ function mountRemoteShell(
           ? (payload as { retryAfterMs: number }).retryAfterMs
           : RECOVERY_RETRY_DEFAULT_MS;
         // The help of a blocked window stays until the person has opened it.
-        if (!blocked) tell(recoveryDetached ? 'stepUp.detached' : 'stepUp.pending', 'info', recoveryDetached);
+        if (!blocked) tell(confirming(recoveryDetached ? 'stepUp.detached' : 'stepUp.pending'), 'info', recoveryDetached);
         recoveryPollCancel = schedule(Math.max(RECOVERY_RETRY_FLOOR_MS, retryAfterMs), () => { void poll(); });
         // Released only once the next poll is scheduled: the wake-up accelerator stays
         // dropped until then instead of doubling the POST.
@@ -900,7 +915,8 @@ function mountRemoteShell(
         closeReviews();
       }
       if (next === 'live') cancelAuthReprobe();
-      recoveryRestart.disabled = next !== 'live';
+      live = next === 'live';
+      holdStops(stopping);
       // The challenge belongs to the connection that asked for it: it died with it.
       if (next !== 'live' && recoveryRequest) {
         cancelRecovery();
