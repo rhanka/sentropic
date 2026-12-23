@@ -41,24 +41,24 @@
   - [x] Read the rules, the design, the cage of `lane-pilot` and the loop of `chat-core`.
   - [x] Confirm scope, environment and test rules.
 
-- [ ] **Lot 1 — File tools**
+- [x] **Lot 1 — File tools**
   - [x] Places: links, git data, secret files, races between the check and the opening.
   - [x] Hidden characters made visible, known secret forms masked, sizes limited.
   - [x] List, read, search, edit, create; a change is written only as it was shown.
-  - [ ] Lot gate:
-    - [ ] `make typecheck-cluster-mesh lint-cluster-mesh ENV=test-stp-hands`
-    - [ ] **Unit tests** (new): `hands/{folder,reading,editing}.spec.ts`
+  - [x] Lot gate:
+    - [x] `make typecheck-cluster-mesh lint-cluster-mesh ENV=test-stp-hands`
+    - [x] **Unit tests** (new): `hands/{folder,reading,editing}.spec.ts`
 
-- [ ] **Lot 2 — Commands, git and approvals**
+- [x] **Lot 2 — Commands, git and approvals**
   - [x] Closed space: one writable folder, git data read-only, secrets and other repositories empty, network and history per command.
   - [x] Stop, time limit, output limit, outside level.
   - [x] Fixed git forms; approvals on the real terminal.
-  - [ ] Lot gate:
-    - [ ] `make typecheck-cluster-mesh lint-cluster-mesh ENV=test-stp-hands`
-    - [ ] **Unit tests** (new): `hands/{closed-space,command,git}.spec.ts`, `approval/approval.spec.ts`
-    - [ ] **Proof on the workstation** (new): `hands/closed-space-host-proof.mjs`, after `make build-cluster-mesh ENV=test-stp-hands`
-    - [ ] Each protection removed in turn makes a test fail
-    - [ ] **UI tests**, **E2E tests**: N-A, no web interface.
+  - [x] Lot gate:
+    - [x] `make typecheck-cluster-mesh lint-cluster-mesh ENV=test-stp-hands`
+    - [x] **Unit tests** (new): `hands/{closed-space,command,git}.spec.ts`, `approval/approval.spec.ts`
+    - [x] **Proof on the workstation** (new): `hands/closed-space-host-proof.mjs`, after `make build-cluster-mesh ENV=test-stp-hands`
+    - [x] Each protection removed in turn makes a test fail
+    - [x] **UI tests**, **E2E tests**: N-A, no web interface.
 
 - [ ] **Lot 3 — Review**
   - [ ] Reading by a model of another family; corrections.
