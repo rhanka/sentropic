@@ -43,9 +43,9 @@
   - [x] Design, trial, both reviews, the answer to stp-games and #1334 read; contracts 0.3.3 compared with npm (`BRRM-FL1`).
 - [x] **Lot 1 — Contract**
   - [x] `packages/contracts/src/rooms.ts`: the frozen block, then `connect` for the browser; entry `./rooms`; namespace `/rooms`; version 0.3.4.
-- [ ] **Lot 2 — Service**
+- [x] **Lot 2 — Service**
   - [x] `src/connection/websocket.ts`: admission, bounded writing, bounded closing.
-  - [ ] `src/rooms/{ticket,rules-process,runner,engine,index}.ts`, `src/compose/rooms.ts`, exports and version 0.49.0.
+  - [x] `src/rooms/{ticket,rules-process,runner,engine,index}.ts`, `src/compose/rooms.ts`, exports and version 0.49.0.
 - [ ] **Lot 3 — Tests** (`make test-cluster-mesh SCOPE=tests/<file> ENV=test-cluster-mesh-rooms`)
   - [ ] New: `connection-websocket.spec.ts`, `rooms-{ticket,engine,runner,realm,games,late,reload,connect,privacy}.spec.ts`.
   - [ ] Updated: `namespace-module-contract.spec.ts`, `packaging/pages-consumer.spec.ts`, `packaging/fixtures/selected/*`, `workstation/package-surface.spec.ts`.
