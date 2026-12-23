@@ -300,7 +300,7 @@
     "tests/audit-reconcile.test.ts": "63529da8c08fe462eaac20ad688c49afa24074d28929338800f91c2abf98adc6",
     "tests/audit-saturation.test.ts": "f2e0a0afdc3e01c4857f11e8d20335df50cc27d2babf50ce46d59cebede99746",
     "tests/broker-generation-r4.test.ts": "6c3d0ff5a008a9f4a614c7a4eb0c4d69c25615ea7d6c36565a995e155f4ec212",
-    "tests/broker.test.ts": "11770a1da503f2def5f1289949385a9faf5aa79201c88a7e3201c25accfb1f43",
+    "tests/broker.test.ts": "96f5e6506d910f75beaaf45716370422c0bd2baf9de705c74656f52c970763c6",
     "tests/catalogue-ui.test.ts": "7f1b0e5f5ee6731cdefa32dd93bf0738c8e071b49db0b2cf6d5a9199e190cf13",
     "tests/catalogue.test.ts": "e107edfaf30c170e237260c498e03c09965c7a0c32e286983bbc9d060857c139",
     "tests/control-state-schema-pg.test.ts": "1165950a7e8f92badf018d5dd84c555723048fee0fee671a1086141fe549c4de",
