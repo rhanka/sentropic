@@ -99,6 +99,17 @@ describe('stp loop: ordinary turns', () => {
     expect(await loop.turn('again')).toMatchObject({ text: 'It did not leave.' });
   });
 
+  it('writes what each call costs in the journal, and makes no further call once it is refused', async () => {
+    let left = 1;
+    const spent = vi.fn(), append = vi.spyOn(session, 'append');
+    answers = [ask(use('a'))];
+    const { loop } = start({ spent, refused: () => ((left -= 1) < 0 ? 'The hour is full.' : null) });
+    expect(await loop.turn('look')).toMatchObject({ status: 'failed', cause: 'The hour is full.' });
+    expect(sent).toHaveLength(1);
+    expect(append.mock.calls.flatMap(([record]) => (record.type === 'spent' ? [record.requests] : []))).toEqual([1, 0]);
+    expect(spent).toHaveBeenCalledTimes(2);
+  });
+
   it('works 39 rounds with tools, stops at 40 with a cause, then continues', async () => {
     answers = Array.from({ length: 40 }, (_, n) => ask(use(`c${n}`)));
     const reader = read(), { loop } = start({ hands: [reader] });

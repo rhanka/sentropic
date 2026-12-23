@@ -33,13 +33,21 @@ export function createConductor({ settings, messages, screen, mask, state }: Con
   let every = settings.everyMinutes || 20, ticking = settings.everyMinutes > 0, timer: NodeJS.Timeout | undefined, look: NodeJS.Timeout | undefined;
   let tick = false, busy = false, paused = false, looking = false, looks = 0, failures = 0, freeAt = 0, waker = new AbortController();
   /** The state at the last look that worked, and at the one that runs. */
-  let seen: string | null = null, looked: string | null = null;
+  let seen: string | null = null, looked: string | null = null, told: string | null = null;
   /** The sessions that wrote and have no answer in this turn. Null in the other turns. */
   let waiting: Set<string> | null = null;
   const cost = { requests: 0, input: 0, output: 0 };
 
   const answering = (): boolean => queue.length > 0 && Date.now() >= freeAt;
-  const due = (): boolean => !paused && !busy && (tick || answering());
+  const full = (used: string | null): string | null => used && TEXTS.budgetReached(used);
+  /** Something waits. The budget says once that it is reached. */
+  const allowed = (): boolean => {
+    const used = budget.turn(Date.now());
+    if (used && used !== told) screen.line('warning', full(used)!);
+    told = used;
+    return used === null;
+  };
+  const due = (): boolean => !paused && !busy && (tick || answering()) && allowed();
   const ring = (): void => { if (due()) waker.abort(); };
 
   function plan(): void {
@@ -100,7 +108,7 @@ export function createConductor({ settings, messages, screen, mask, state }: Con
     hand,
     serve(next) {
       const past = next.exchanges();
-      [session, budget, queue, address, seen] = [next, createReplyBudget(settings, past), [], null, null];
+      [session, budget, queue, address, seen] = [next, createReplyBudget(settings, past, next.work()), [], null, null];
       handled = new Set(past.flatMap((one) => (one.way === 'in' ? [one.id] : [])));
       // A message can wait under the address of the run that ended.
       earlier = next.addresses();
@@ -126,7 +134,10 @@ export function createConductor({ settings, messages, screen, mask, state }: Con
       looked = state();
       return { text: TEXTS.loopPrompt(new Date().toISOString()), origin: { from: 'loop' } };
     },
-    began() { busy = true; },
+    began() {
+      busy = true;
+      budget.worked({ turns: 1 }, Date.now());
+    },
     ended(status) {
       busy = false;
       waiting = null;
@@ -138,7 +149,12 @@ export function createConductor({ settings, messages, screen, mask, state }: Con
       tick = false;
       screen.line('warning', TEXTS.loopStopped(FAILURES));
     },
-    spent(more) { for (const name of ['requests', 'input', 'output'] as const) cost[name] += more[name]; },
+    spent(more) {
+      for (const name of ['requests', 'input', 'output'] as const) cost[name] += more[name];
+      budget.worked({ tokens: more.input + more.output }, Date.now());
+    },
+    turnRefusal: () => full(budget.turn(Date.now())),
+    callRefusal: () => full(budget.call(Date.now())),
     finished: (calls) => waiting?.size === 0 && calls.every((name) => name === hand.name),
     status: () => ({ ...cost, seat: held, everyMinutes: ticking && !paused ? every : 0 }),
     loop(word) {
