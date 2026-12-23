@@ -68,5 +68,74 @@ export function defineElements(window: Window): void {
     }
   }
 
+  class Thread extends Drawn {
+    static override known = ['label', 'messages', 'labels', 'hasOlder', 'loadingOlder'];
+    // There is no layout here: a test says where the person reads.
+    atBottom = true;
+    anchor: object | null = null;
+    restored: object[] = [];
+    nodes = new Map<string, any>();
+    node(id: string, tag: string) {
+      if (!this.nodes.has(id)) this.nodes.set(id, make(tag, { id }));
+      return this.nodes.get(id);
+    }
+    block(block: any) {
+      const node = this.node(block.id, 'div');
+      node.className = block.type;
+      const line = (textContent: string | undefined, tag = 'p') => textContent && make(tag, { textContent });
+      const { labels = {} } = block;
+      if (block.type === 'text') return [node, line(block.text), line(block.notice)];
+      if (block.type === 'permission') return [node, ...[
+        labels.title, labels.tool + ' ' + block.toolName, labels.target + ' ' + block.target, block.detail, block.scope,
+        ...(block.value ? [labels.decision + ' ' + block.value] : [block.fallbackReason, labels.fallbackAction]),
+      ].map((text) => line(text))];
+      const toggle = node.querySelector('button') ?? make('button', { type: 'button' });
+      toggle.onclick = () => this.emit('st-tool-toggle', { toolCallId: block.toolCallId, expanded: !block.expanded });
+      toggle.textContent = [block.toolName, block.summary, block.statusLabels[block.status]].filter(Boolean).join(' · ');
+      toggle.setAttribute('aria-expanded', String(block.expanded));
+      return [node, toggle, ...(block.expanded ? [line(block.args, 'pre'), line(block.result, 'pre')] : []), line(block.truncated && labels.truncated)];
+    }
+    message(message: any) {
+      const node = this.node(message.id, 'article');
+      node.dataset.role = message.role;
+      node.setAttribute('aria-label', message.authorLabel);
+      node.setAttribute('aria-busy', String(message.status === 'processing'));
+      const parts = message.blocks.map((block: any) => {
+        const [part, ...lines] = this.block(block);
+        part.replaceChildren(...lines.filter(Boolean));
+        return part;
+      });
+      node.replaceChildren(...[message.notice, ...parts, message.outcome].filter(Boolean)
+        .map((part) => typeof part === 'string' ? make('p', { textContent: part }) : part));
+      return node;
+    }
+    draw() {
+      const { label, messages = [], labels = {}, hasOlder, loadingOlder } = this.props;
+      const focused = this.contains(document.activeElement) && document.activeElement;
+      const log = this.node('log', 'div');
+      log.setAttribute('role', 'log');
+      log.setAttribute('aria-label', label);
+      log.tabIndex = 0;
+      log.replaceChildren(...[
+        hasOlder && make('button', { type: 'button', disabled: loadingOlder, textContent: loadingOlder ? labels.loadingOlder : labels.older, onclick: () => this.emit('st-thread-older') }),
+        ...messages.map((message: any) => this.message(message)),
+        !this.atBottom && make('button', { type: 'button', textContent: labels.latest, onclick: () => this.scrollToLatest() }),
+      ].filter(Boolean));
+      if (!log.isConnected) this.append(log);
+      if (focused) focused.focus();
+    }
+    captureAnchor() { return this.anchor; }
+    restoreAnchor(anchor: any) {
+      this.restored.push(anchor);
+      return this.props.messages.some(({ id }: any) => id === anchor.messageId);
+    }
+    scrollToLatest(options?: { focus?: boolean }) {
+      this.atBottom = true;
+      this.draw();
+      if (options?.focus) this.node('log', 'div').focus();
+    }
+  }
+
   customElements.define('st-chat-session-list', SessionList);
+  customElements.define('st-chat-thread', Thread);
 }
