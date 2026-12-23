@@ -7,7 +7,7 @@ import { validateStorageScope, type StorageScope } from '../src/storage/index.js
 
 const PKG_DIR = resolve(fileURLToPath(new URL('..', import.meta.url)));
 
-describe('cluster-mesh lib exports (0.44.0)', () => {
+describe('cluster-mesh lib exports (0.49.0)', () => {
   it('re-exports StorageScope and validateStorageScope from ./storage', () => {
     const scope: StorageScope = { tenantId: 't1', workspaceId: 'w1' };
     expect(validateStorageScope(scope)).toEqual({ ok: true, errors: [] });
@@ -19,7 +19,7 @@ describe('cluster-mesh lib exports (0.44.0)', () => {
       version: string;
       exports: Record<string, { types: string; import: string }>;
     };
-    expect(manifest.version).toBe('0.44.0');
+    expect(manifest.version).toBe('0.49.0');
     expect(manifest.exports['./live']).toEqual(manifest.exports['./engram-live']);
     expect(manifest.exports['./live']).toEqual({
       types: './dist/live/index.d.ts',
