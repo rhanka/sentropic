@@ -1,5 +1,5 @@
 import type { SxData } from '../../trunk/index.js';
-import { blocksText, fields, parseRecord, promptText, string, visibleText, visibleTool, type Fields, type Line } from './claude-record.js';
+import { blocksText, fields, hasInlineImage, parseRecord, promptText, string, visibleText, visibleTool, type Fields, type Line } from './claude-record.js';
 import { extractText, splitText, wireId, wireToolName } from './wire-text.js';
 
 export type TurnEvent = {
@@ -121,7 +121,8 @@ export class ClaudeTurns {
     const toolCallId = wireId(string(block.tool_use_id));
     if (!this.#turn || !this.#tools.delete(toolCallId)) return [];
     this.#afterText = false;
-    const { text: output, ...cut } = extractText(blocksText(block.content));
+    const result = blocksText(block.content);
+    const { text: output, ...cut } = extractText(hasInlineImage(result) ? '' : result);
     return [{ turnId: this.#turn, kind: 'tool_call_result', data: {
       toolCallId, output, isError: block.is_error === true, ...cut,
     } as SxData['tool_call_result'] }];

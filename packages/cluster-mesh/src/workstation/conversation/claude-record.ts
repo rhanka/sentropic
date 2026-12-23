@@ -30,6 +30,9 @@ export function blocksText(content: unknown): string {
     .filter(Boolean).join('\n');
 }
 
+// A URL parser also accepts a data URI split across text blocks or lines.
+export const hasInlineImage = (text: string): boolean => /data:image\//i.test(text.replace(/[\t\r\n]/g, ''));
+
 /** Reject a whole tool call if a nested provider block could expose private data.
  * Its result is then an orphan and the translator drops it as well. */
 export function visibleTool(block: Fields): boolean {
@@ -37,7 +40,7 @@ export function visibleTool(block: Fields): boolean {
       /^(agent|task|taskoutput|sendmessage)$/i.test(string(block.name))) return false;
   function safe(value: unknown, depth: number): boolean {
     if (depth > 32) return false;
-    if (typeof value === 'string') return visibleText(value) === value && !/data:image\//i.test(value);
+    if (typeof value === 'string') return visibleText(value) === value && !hasInlineImage(value);
     if (!value || typeof value !== 'object') return true;
     const item = fields(value);
     if (/^(image|document|thinking|redacted_thinking|hook_additional_context|attachment|agent)$/i.test(string(item.type)) ||
