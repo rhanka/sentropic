@@ -24,14 +24,17 @@ Join the session, the face and the hands of `stp` in one program, `cluster-mesh-
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`, `docker-compose*.yml`, `.cursor/rules/**`, `.github/**`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
-  - locks of the test fixtures of cluster-mesh, when a manifest check asks for it
+  - `packages/cluster-mesh/tests/packaging/fixtures/selected/package-lock.json` (`STPA-EX1`)
 - **Exception process**: `STPA-EXn`, declared in `## Feedback Loop` with reason, impact and rollback before use.
 
 ## Feedback Loop
+- [x] `STPA-EX1` — `closed`: the frozen lock of the packed fixture repeats the manifest of cluster-mesh; its test asks for the new optional peer and program. Impact: test data only. Rollback: revert these lines with the manifest.
 - [ ] `STPA-FL1` — `attention`: no version bump and no changelog here. They come with the merge into main, after pull requests #1304 and #1293.
 - [ ] `STPA-FL2` — `attention`: Muse and Google refuse the program itself; llm-gateway records it as `reauth_required` (from `feat/stp-face`, not corrected here).
 - [ ] `STPA-FL3` — `attention`: the shared gateway of h2a is used when it runs; stp does not restart it after an enrolment.
 - [ ] `STPA-FL4` — `attention`: limits of the closed space told by `feat/stp-hands`: `commondir` during a granted git write, `node_modules` not searched for secrets, files such as a `Makefile` changed inside and started later outside.
+- [ ] `STPA-FL5` — `blocked`: `candidateClosure` of `scripts/ci/package-candidate.mjs` refuses the new peer: chat-core and chat-ui name each other as peers, `candidate dependency cycle: chat-core`. The candidate job of a pull request will fail. Owner of the CI scripts to decide; not changed here.
+- [ ] `STPA-FL6` — `attention`: the publication guard asks for a version bump, so the private archives are packed without it. At the merge the peer range of chat-core must start at its new version: `maxTokens` and `maxRounds` are not in the published 0.3.5.
 
 ## AI Flaky tests
 - N-A: no automatic test calls a model. The proof on Mistral is done by hand and written below.
