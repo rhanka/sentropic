@@ -27,6 +27,8 @@ The part of `stp` that the owner sees: the terminal and its commands, the choice
 - [x] `STPF-FL1` — `attention`: proof with real models, 23/12. Mistral does two tool rounds. Muse (`client_attestation_denied`) and Google (`TOS_VIOLATION`) refuse the program itself.
 - [x] `STPF-FL2` — `clarification`, conductor: Mistral only for real calls; no change of identity and no new login; such a refusal is shown as "refused by the provider for this program" and never as an expired login.
 - [ ] `STPF-FL3` — `attention`: llm-gateway and llm-mesh record these two refusals as `reauth_required`. A separate defect, not corrected here.
+- [ ] `STPF-FL4` — `attention`, assembly: the shared gateway of h2a is used when it runs; stp does not restart it after an enrolment.
+- [ ] `STPF-FL5` — `attention`, assembly: `createScreen` needs `mask: masked`, and for `-p` the error output with `withoutAnswer`; the approver goes through `askingOn`.
 
 ## AI Flaky tests
 - Not applicable: no test of this lane calls a model.
@@ -43,16 +45,16 @@ The part of `stp` that the owner sees: the terminal and its commands, the choice
 - [x] **Lot 0 — Baseline and proof**
   - [x] Read the design, the frozen types and the rules.
   - [x] Two real rounds with tools through a private gateway.
-- [ ] **Lot 1 — Models**
-  - [ ] Installed h2a, private gateway and its keeper.
-  - [ ] States of the models, refusals, configuration files.
-  - [ ] Menu of the seats.
-- [ ] **Lot 2 — Memory and messages**
-  - [ ] Memory client, one name per provider.
-  - [ ] Message client over the bridge of h2a.
-- [ ] **Lot 3 — Terminal**
-  - [ ] Texts, visible characters, screen, keyboard.
-  - [ ] Trust of the folder, project instructions, commands of section 3.1.
-- [ ] **Lot 4 — Final validation**
-  - [ ] `make typecheck-cluster-mesh ENV=test-stp-face`
-  - [ ] `make test-cluster-mesh SCOPE=tests/workstation/agent-terminal ENV=test-stp-face`
+- [x] **Lot 1 — Models**
+  - [x] Installed h2a, private gateway and its keeper.
+  - [x] States of the models, refusals, configuration files.
+  - [x] Menu of the seats.
+- [x] **Lot 2 — Memory and messages**
+  - [x] Memory client, one name per provider.
+  - [x] Message client over the bridge of h2a.
+- [x] **Lot 3 — Terminal**
+  - [x] Texts, visible characters, screen, keyboard.
+  - [x] Trust of the folder, project instructions, commands of section 3.1.
+- [x] **Lot 4 — Final validation**
+  - [x] `make typecheck-cluster-mesh ENV=test-stp-face`
+  - [x] `make test-cluster-mesh SCOPE=tests/workstation/agent-terminal ENV=test-stp-face`
