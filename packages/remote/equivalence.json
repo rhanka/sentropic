@@ -159,6 +159,7 @@
     "tests/chat-model.test.ts",
     "tests/chat-reader.test.ts",
     "tests/chat-routes.test.ts",
+    "tests/chat-thread.test.ts",
     "tests/chat-ui.test.ts",
     "tests/chat-view.test.ts",
     "tests/chat-watch.test.ts",
