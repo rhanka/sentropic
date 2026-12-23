@@ -22,6 +22,7 @@ import { join } from "node:path";
 import { LockTimeoutError, withLockSync } from "../local-files/locks.js";
 import { planCatalogueUpdate, type CatalogueProjection } from "./catalogue-plan.js";
 import { isRemoteControlEnabled, isRemoteControlKilledByEnv } from "./flag.js";
+import { bootTime } from "../../../../conversation/deadline.js";
 import {
   checkAuthorityRenewal,
   createDeadlineFloor,
@@ -100,6 +101,7 @@ import {
   type TrunkHelloRecord,
   type TrunkReadyRecord,
   type TrunkRecord,
+  type TrunkExtensionRecord,
   type TrunkTerminalRecord
 } from "./types.js";
 
@@ -204,7 +206,8 @@ export interface TrunkConnector {
 export type CatalogueEmitEvent = CatalogueProjection;
 
 export interface TrunkCatalogueSource {
-  startWatch(emit: (event: CatalogueEmitEvent) => void): void;
+  startWatch(emit: (event: CatalogueEmitEvent) => void, summary?: (record: Record<string, unknown>) => boolean,
+    authorized?: () => Promise<boolean>): void;
   stopWatch(): void;
   applyRevokedInstances(ids: readonly string[]): void;
   setInstanceStatus(instanceId: string, status: "live" | "revoked"): void;
@@ -216,6 +219,9 @@ export interface TrunkChannelContext {
   availableOutput(): CreditAvailability;
   trySendOutput(record: Record<string, unknown>, rawBytes: number): "sent" | "no-credit" | "closed";
   sendControl(record: Record<string, unknown>): boolean;
+  /** Like `sendControl`, but answers the encoded bytes of the record. Zero: not sent. */
+  sendMeasured(record: Record<string, unknown>): number;
+  authorized(): Promise<boolean>;
   close(): void;
 }
 
@@ -235,6 +241,8 @@ export interface TrunkTerminalConsumer {
   ): { readonly ok: true; readonly opened?: Omit<TermOpened, "v" | "t" | "ch" | "s"> } | { readonly ok: false; readonly code: string; readonly retryable?: boolean } | void;
   onCredit?(ch: number, available: CreditAvailability): void;
   onRecord?(ch: number, record: TrunkTerminalRecord): void;
+  /** The site asks for the conversation of an open channel, or grants more credit. */
+  onConversationWatch?(ch: number, record: TrunkExtensionRecord): void;
   onClose?(ch: number, reason: "peer-close" | "link"): void;
   onLinkLost?(info: { readonly linkGeneration: number; readonly reason: string; readonly at: number }): void;
   onLinkTerminated?(info: { readonly cause: TrunkLinkTerminationCause; readonly at: number }): void;
@@ -583,6 +591,8 @@ interface ActiveConnectionState {
   serverTimeAnchorBootMs: number | null;
   expectedInboundSeq: number;
   outboundSeq: number;
+  /** Encoded size of the last record, as the credit of the site counts it. */
+  lastBodyBytes: number;
   linkGeneration?: number;
   /** The generation authority `ready` bound this link to (BRIEF §4). */
   authority: GenerationAuthority | null;
@@ -1055,6 +1065,7 @@ export class TrunkClient {
       serverTimeAnchorBootMs: null,
       expectedInboundSeq: 1,
       outboundSeq: 0,
+      lastBodyBytes: 0,
       authority: null,
       hardDeadlineFloor: null,
       loadedPrivateKeyPem: keyResult.privateKeyPem,
@@ -1140,6 +1151,7 @@ export class TrunkClient {
     }
     // Reserve `s` at actual dispatch.
     conn.outboundSeq = nextSeq;
+    conn.lastBodyBytes = frame.byteLength - 4;
     if (conn.handle === null) {
       conn.earlyOutboundQueue.push(frame);
       return true;
@@ -1181,6 +1193,9 @@ export class TrunkClient {
       if (rec.ch >= 2 && !conn.activeChannels.has(rec.ch)) {
         this.#closeProtocolError(conn, "unallocated-channel");
         return;
+      }
+      if ((rec.t === "x-sx-watch" || rec.t === "x-sx-history") && rec.ch >= 2 && conn.phase === "ready") {
+        this.#opts.terminalConsumer?.onConversationWatch?.(rec.ch, rec as TrunkExtensionRecord);
       }
       return;
     }
@@ -1923,6 +1938,9 @@ export class TrunkClient {
       availableOutput: () => (this.#activeConn === conn && !conn.closed ? conn.credit.availableOutput(ch) : { records: 0, bytes: 0 }),
       trySendOutput: (record, rawBytes) => (this.#activeConn === conn && !conn.closed ? this.trySendOutput(ch, record, rawBytes) : "closed"),
       sendControl: (record) => (this.#activeConn === conn && !conn.closed ? this.sendControl(ch, record) : false),
+      sendMeasured: (record) =>
+        this.#activeConn === conn && !conn.closed && this.sendControl(ch, record) ? conn.lastBodyBytes : 0,
+      authorized: () => this.#mayReadConversation(conn),
       close: () => {
         if (this.#activeConn === conn && !conn.closed) {
           this.closeChannel(ch);
@@ -1968,6 +1986,16 @@ export class TrunkClient {
     }
   }
 
+  /** A delayed timer cannot extend permission past either accepted deadline. */
+  async #mayReadConversation(conn: ActiveConnectionState): Promise<boolean> {
+    const boot = await bootTime(this.#authorityStoreOptions().readBootMs);
+    const anchor = conn.serverTimeAnchorBootMs;
+    if (this.#activeConn !== conn || conn.closed || conn.phase !== "ready" || boot === null || anchor === null ||
+        boot < anchor || !conn.authority || !conn.hardDeadlineFloor || this.#hardDeadlineBootMs === null) return false;
+    const deadline = Math.min(conn.authority.authorityExpiresAtMs, conn.hardDeadlineFloor.current());
+    return boot < this.#hardDeadlineBootMs && conn.serverTimeMs + (boot - anchor) < deadline;
+  }
+
   #startWatch(conn: ActiveConnectionState): void {
     this.#stopIdleLiveness(conn);
     conn.watching = true;
@@ -1979,7 +2007,8 @@ export class TrunkClient {
     this.#opts.catalogue.startWatch((projection) => {
       if (this.#activeConn !== conn || conn.closed || !conn.watching) return;
       this.#onCatalogueEmit(conn, projection);
-    });
+    }, record => this.#activeConn === conn && !conn.closed && conn.watching && this.sendControl(0, record),
+    () => this.#mayReadConversation(conn));
   }
 
   #stopWatch(conn: ActiveConnectionState): void {
