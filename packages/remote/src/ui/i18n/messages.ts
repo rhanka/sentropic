@@ -131,6 +131,8 @@ export const messages = {
   'sessions.none': { en: 'No sessions', fr: 'Aucune session' },
   'sessions.noWorkstation': { en: 'No workstations connected', fr: 'Aucun poste connecté' },
   'sessions.unnamed': { en: 'Unnamed session', fr: 'Session sans nom' },
+  // The name of last resort, « Claude, 14:51 ».
+  'sessions.startedAt': { en: '{agent}, {time}', fr: '{agent}, {time}' },
   'sessions.sharingOff': { en: 'Sharing off', fr: 'Partage désactivé' },
   'sessions.personal': { en: 'Personal', fr: 'Personnel' },
   'sessions.unknownWorkspace': { en: 'Unknown workspace', fr: 'Espace inconnu' },

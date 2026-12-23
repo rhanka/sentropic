@@ -1,0 +1,55 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { agentOf, readable, startOf, titleOf } from '../src/ui/catalogue/naming.ts';
+import type { SessionRow } from '../src/ui/catalogue/naming.ts';
+
+const page = (lang: string) => ({ documentElement: { lang } }) as unknown as Document;
+const startedAt = '2026-12-23T14:51:00.000Z';
+const now = new Date(startedAt);
+const sid = '9f2c1b7a-1111-4222-8333-a1b2c3d4e5f6';
+const row = (data: Partial<SessionRow>): SessionRow => ({ sid, operable: true, workStatus: 'idle', cliHost: 'claude', startedAt, ...data });
+const title = (data: Partial<SessionRow>, lang = 'fr') => titleOf(page(lang), row(data), now).title;
+const hour = (lang: string) => new Intl.DateTimeFormat(lang, { hour: '2-digit', minute: '2-digit' }).format(now);
+
+test('a session has one name: the one a person gave, else its conversation, its workspace, its tool and its start', () => {
+  const summary = { name: 'Maquettes du chat' };
+  assert.equal(title({ name: 'Correctif passkey', workspaceName: 'sentropic', summary }), 'Correctif passkey');
+  assert.equal(title({ name: 'sentropic', workspaceName: 'sentropic', summary }), 'Maquettes du chat', 'a name that repeats the workspace says nothing');
+  assert.equal(title({ name: 'sentropic-7f3a9c21', workspaceName: 'Sentropic', summary }), 'Maquettes du chat', 'nor does its technical form');
+  assert.equal(title({ name: 'Claude', summary }), 'Maquettes du chat', 'nor the name of the tool');
+  assert.equal(title({ name: 'sentropic', workspaceLabel: 'sentropic' }), 'sentropic');
+  assert.equal(title({ name: sid }), `Claude, ${hour('fr')}`);
+  assert.equal(title({}, 'en'), `Claude, ${hour('en')}`);
+  assert.equal(title({ startedAt: undefined }), 'Session sans nom');
+  assert.equal(title({ cliHost: undefined }, 'en'), 'Unnamed session');
+  assert.deepEqual([titleOf(page('fr'), row({ name: 'Revue' })).given, titleOf(page('fr'), row({ summary })).given], [true, false]);
+});
+
+test('no identifier, number or path of a machine reaches the screen', () => {
+  for (const name of [sid, sid.toUpperCase(), sid.replaceAll('-', ''), '01J8ZQ5V7W9XK3M2N4P6R8T0AB', '7f3a 9c21', '1342', '/', '…', ' ', '', undefined, 42]) {
+    assert.equal(readable(name), '', String(name));
+  }
+  assert.equal(readable('worker-1', 'worker-1'), '', 'the identifier itself, whatever its form');
+  for (const [name, shown] of [
+    ['sentropic-7f3a9c21', 'sentropic'], ['7f3a9c21-sentropic', 'sentropic'], ['Revue 7f3a9c21 du chat', 'Revue du chat'],
+    [`claude (${sid})`, 'claude'], ['claude-20261223-145100', 'claude'], ['sentropic sentropic', 'sentropic'],
+    ['/home/me/src/sentropic', 'sentropic'], ['C:\\work\\Alpha', 'Alpha'], ['a\u202eb\nc', 'a b c'],
+  ]) assert.equal(readable(name), shown);
+});
+
+test('the words of a person are kept as they are', () => {
+  for (const name of ['Revue PR 1342', 'Passage à C#', 'feat/remote-screen', 'v2.1.0', 'Façade', '🚀', '东京 2']) assert.equal(readable(name), name);
+  const long = readable('Une phrase longue '.repeat(3) + 'et encore des mots pour dépasser la limite du titre');
+  assert.ok([...long].length <= 80 && long.endsWith('…') && !long.includes(' …'), long);
+});
+
+test('a known tool has its name, any other one the word of its workstation', () => {
+  assert.deepEqual(['claude', 'Codex', 'claude-code', 'aider', undefined].map((cliHost) => agentOf(row({ cliHost }))), ['Claude', 'Codex', 'Claude', 'aider', '']);
+});
+
+test('a start on another day carries its day', () => {
+  const later = new Date(now.getTime() + 3 * 86_400_000);
+  assert.equal(startOf(page('fr'), row({}), now), hour('fr'));
+  assert.ok(startOf(page('fr'), row({}), later).includes(String(now.getDate())));
+  assert.equal(startOf(page('fr'), row({ startedAt: 'yesterday' }), now), '');
+});

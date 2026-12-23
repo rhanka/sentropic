@@ -1,0 +1,78 @@
+import type { CatalogueRow } from '../../catalogue/read-model.ts';
+import { localeOf, t } from '../i18n/text.ts';
+
+/** What a workstation adds to a row once it reads the conversation. Absent today: see `BRANCH.md`. */
+export interface SessionSummary {
+  /** The title of the conversation, else its first message. One line. */
+  readonly name?: string;
+  readonly state?: 'idle' | 'busy' | 'waiting' | 'shell' | 'unknown';
+  /** The last visible line of the conversation. */
+  readonly lastLine?: string;
+}
+export type SessionRow = CatalogueRow & { readonly summary?: SessionSummary };
+
+const LONGEST = 80;
+const UNSEEN = /[\p{Cc}\u200e\u200f\u2028-\u202e\u2066-\u2069]+/gu;
+const PATH = /^(?:~?|\.{1,2}|[a-z]:)[/\\]/i;
+// A whole name that is one identifier once its separators are gone: a number, a hash, a ULID.
+const IDENTIFIER = /^(?:\d+|[0-9a-f]{8,}|[0-7][0-9a-hjkmnp-tv-z]{25})$/i;
+// One word of a name: a UUID, a ULID, a hash of digits and letters, a long number or a timestamp.
+// A short number stays, it means something to a person: « Revue PR 1342 ».
+const TECHNICAL = /(?:^|[\s._:#@/([-]+)(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[0-7][0-9a-hjkmnp-tv-z]{25}|(?=[a-f]*\d)(?=\d*[a-f])[0-9a-f]{7,}|\d{8,}(?:[._-]\d{4,6})?)(?![\p{L}\p{N}])[)\]]?/giu;
+const EDGES = /^[\s._:#@/-]+|[\s._:#@/-]+$/g;
+const REPEATED = /^(.+?)(?:[\s·:/_-]+\1)+$/iu;
+const AGENTS = /^(claude|codex|gemini|muse|vibe)(?![a-z])/i;
+
+/** The words of a name, without what only a machine reads. Empty when nothing else is left. */
+export function readable(value: unknown, id?: string): string {
+  if (typeof value !== 'string' || value === id) return '';
+  let name = value.slice(0, 512).replace(UNSEEN, ' ').replace(/\s+/g, ' ').trim();
+  if (PATH.test(name)) name = name.split(/[/\\]+/).filter(Boolean).at(-1) ?? '';
+  const words = name.replace(TECHNICAL, '');
+  // What an identifier leaves behind. A name without one keeps its own signs: « Passage à C# ».
+  if (words !== name) name = words.replace(EDGES, '');
+  name = name.replace(REPEATED, '$1');
+  const bare = name.replace(/[^\p{L}\p{N}\p{So}]+/gu, '');
+  if (!bare || name === id || IDENTIFIER.test(bare)) return '';
+  const letters = [...name];
+  return letters.length <= LONGEST ? name : letters.slice(0, LONGEST - 1).join('').replace(/\s+\S*$/, '') + '…';
+}
+
+/** Whether two names say the same thing, whatever their case, accents and separators. */
+const same = (left: string, right: string) => {
+  const fold = (name: string) => name.normalize('NFKD').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+  return fold(left) !== '' && fold(left) === fold(right);
+};
+
+export const workspaceOf = (row: SessionRow) =>
+  readable(row.workspaceName, row.workspaceId) || readable(row.workspaceLabel, row.workspaceId);
+
+/** Claude, Codex… and any other tool as its workstation names it. */
+export function agentOf(row: SessionRow): string {
+  const host = readable(row.cliHost);
+  const known = AGENTS.exec(host)?.[1];
+  return known ? known[0].toUpperCase() + known.slice(1).toLowerCase() : host;
+}
+
+/** The hour a session started, with its day when that was not today. */
+export function startOf(doc: Document, row: SessionRow, now = new Date()): string {
+  const start = new Date(row.startedAt ?? NaN);
+  if (Number.isNaN(start.getTime())) return '';
+  const day = start.toDateString() === now.toDateString() ? {} : { day: 'numeric', month: 'short' } as const;
+  return new Intl.DateTimeFormat(localeOf(doc), { ...day, hour: '2-digit', minute: '2-digit' }).format(start);
+}
+
+/**
+ * The one name of a session: the one a person gave, else the title of its conversation, else its
+ * workspace, else its tool and its start. A name that only repeats the workspace or the tool is
+ * not one, and no identifier is ever shown (R1).
+ */
+export function titleOf(doc: Document, row: SessionRow, now?: Date): { readonly title: string; readonly given: boolean } {
+  const workspace = workspaceOf(row);
+  const agent = agentOf(row);
+  const name = readable(row.name, row.sid);
+  if (name && !same(name, workspace) && !same(name, agent)) return { title: name, given: true };
+  const start = startOf(doc, row, now);
+  return { given: false, title: readable(row.summary?.name, row.sid) || workspace ||
+    (agent && start ? t(doc, 'sessions.startedAt', { agent, time: start }) : t(doc, 'sessions.unnamed')) };
+}
