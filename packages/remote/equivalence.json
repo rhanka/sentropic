@@ -104,6 +104,7 @@
     "src/ui/chat/code.css",
     "src/ui/chat/commands.ts",
     "src/ui/chat/controls.ts",
+    "src/ui/chat/history.ts",
     "src/ui/chat/model.ts",
     "src/ui/chat/reader.ts",
     "src/ui/chat/session.ts",
