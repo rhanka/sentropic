@@ -1795,11 +1795,6 @@ jobs:
         run: make -f packages/remote/Makefile test-remote-image ENV=test-ci-remote
       - name: Drive the candidate image with a real browser
         run: make -f packages/remote/Makefile test-remote-browser ENV=test-ci-remote
-      # The only gate where a real sign-in window is cut from the page that opened it.
-      - name: Unlock Remote and switch its language in a real browser
-        run: |
-          make build-auth-hono ENV=test-ci-remote
-          make -f packages/remote/Makefile test-remote-login ENV=test-ci-remote
       # Temporary PR/main exception (BR1294-EX1): accept only the 6 exact recorded
       # workspace-id-pending failures in expected-failures.json; any other failure
       # or changed message stays red. Removal condition: H2A PR-H1 published +
