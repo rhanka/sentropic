@@ -55,6 +55,15 @@ describe('explicitly selected canonical mapping tables', () => {
     });
   });
 
+  it.each(['claude-opus-5-6', 'claude-sonnet-5-6'])(
+    'routes %s only to its faithful claude-code target', (model) => {
+      const target = { providerId: 'anthropic', transportProviderId: 'claude-code', model };
+      expect(resolveCandidates(model)).toEqual([target]);
+      expect(isExactModelTarget(model, target)).toBe(true);
+      expect(LAUNCH_ALIAS_ROUTE_MAPPINGS[model]).toBeUndefined();
+    },
+  );
+
   it('keeps every claude-fable-5-2 Codex candidate on GPT-6.2-Astra', () => {
     for (const alias of [
       'claude-fable-5-2', 'claude-fable-5-2-high', 'claude-fable-5-2-xhigh',

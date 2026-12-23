@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createLlmMesh } from '../src/mesh.js';
 import { createProviderRegistry, type ProviderAdapter } from '../src/registry.js';
 import { getModelProfile, getProviderProfile } from '../src/catalog.js';
+import { isKnownModelId, knownModelIdsByProvider } from '../src/providers.js';
 import type { GenerateResponse, StreamResult } from '../src/generation.js';
 import type { ModelProfile } from '../src/catalog.js';
 import type { StreamEvent } from '../src/streaming.js';
@@ -352,6 +353,18 @@ describe('createLlmMesh', () => {
     expect(profile?.capabilities.reasoning.supportedEfforts).toEqual([
       'low', 'medium', 'high', 'xhigh', 'max',
     ]);
+  });
+
+  it.each([
+    ['claude-opus-5-6', 'Opus 5.6', 'claude-opus-5'],
+    ['claude-sonnet-5-6', 'Sonnet 5.6', 'claude-sonnet-5'],
+  ])('registers %s and mirrors its family base profile', (modelId, label, baseId) => {
+    const base = getModelProfile('anthropic', baseId);
+
+    expect(isKnownModelId(modelId)).toBe(true);
+    expect(knownModelIdsByProvider.anthropic).toContain(modelId);
+    expect(base).not.toBeNull();
+    expect(getModelProfile('anthropic', modelId)).toEqual({ ...base, modelId, label });
   });
 
   it('exposes Fable 5.2 next to Fable 5.1 with their family capabilities', () => {
