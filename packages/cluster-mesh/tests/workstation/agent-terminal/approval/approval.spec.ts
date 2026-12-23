@@ -94,8 +94,8 @@ describe('stp approval', () => {
     expect(text).toContain('Warning: 1 hidden characters');
     expect(questionText({ ...command, target: `id${'\n'.repeat(40)}` })).toContain('Warning: 41 lines');
     expect(questionText({ ...edit, diff: '+a\u001b[2J' })).toContain('+a<U+001B>[2J');
-    expect(questionText(outside)).toContain('OUTSIDE the closed space');
-    expect(questionText({ ...command, network: true, gitWrite: true })).toContain('NETWORK, with the services of this machine, WRITES the git history');
+    expect(questionText({ ...outside, detail: '9 s at most\nChanged: Makefile.' })).toMatch(/OUTSIDE the closed space.*\(9 s at most\)\n[^]*\n {2}Warning: Changed: Makefile\.\n {2}type "outside"/);
+    expect(questionText({ ...command, network: true, gitWrite: true })).toContain('NETWORK: the internet and the services that run on this machine (databases, gateway, agents), WRITES the git history');
   });
 
   it('asks one question at a time', async () => {

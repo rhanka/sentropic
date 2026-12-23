@@ -6,13 +6,25 @@ import { stateRoot, type ClosedSpace } from './closed-space.js';
 import { Refusal, type Folder } from './folder.js';
 import { RESULT_BYTES, ShownPlans, defineHand, result, type Args } from './hand.js';
 import { runProcess, type ProcessEnd } from './process.js';
-import { byteLength, countHidden } from './text.js';
+import { byteLength, countHidden, makeVisible } from './text.js';
 
 export const MAX_COMMAND = 2_000, DEFAULT_SECONDS = 120, MAX_SECONDS = 600;
 
 /** The system bash today; the sentropic bash takes its place later. The text is its last argument, unchanged. */
 export type Shell = (command: string) => readonly [file: string, ...args: string[]];
 export const SYSTEM_BASH: Shell = (command) => ['/bin/bash', '--noprofile', '--norc', '-c', command];
+
+const MAX_NAMED = 12;
+/** The change time of a file is a little late on the clock. */
+const CLOCK_MS = 20;
+
+/** A closed command cannot leave the folder, but it can change what the owner starts later. */
+function warningOf(changed: readonly string[] | null): string {
+  if (changed === null) return '\nA closed command ran before, and its changes could not be listed: check the Makefile, package.json, scripts and compose files.';
+  if (changed.length === 0) return '';
+  const names = changed.slice(0, MAX_NAMED).map((name) => makeVisible(name).replace(/\n/g, '<U+000A>')).join(', ');
+  return `\nChanged since a closed command ran, and this command may start them: ${names}${changed.length > MAX_NAMED ? ` and ${changed.length - MAX_NAMED} more` : ''}.`;
+}
 
 export interface CommandOptions {
   readonly closedSpace: ClosedSpace;
@@ -38,6 +50,8 @@ function planOf(args: Args): Plan {
 
 export function createCommandHand(folder: Folder, options: CommandOptions): Hand {
   const plans = new ShownPlans<Plan>(), shell = options.shell ?? SYSTEM_BASH, env = options.env ?? process.env;
+  /** Start of the first closed command since the last accepted command outside. */
+  let closedSince: number | null = null;
   return defineHand({
     name: 'run', verb: 'run', asks: 'command',
     description: `Runs a bash command of ${MAX_COMMAND} characters at most, from the root of the repository, in a closed space: only the repository is writable, without network, git data read-only, secret files and other repositories empty. \`network\` and \`git_write\` ask the owner for more. \`outside\` leaves the closed space, for Docker, \`make\` targets that use it, and push: the owner must type a word, so ask only when it is needed. No terminal and no input. Every process ends with the command.`,
@@ -56,8 +70,9 @@ export function createCommandHand(folder: Folder, options: CommandOptions): Hand
       }
       plans.show(args, plan);
       const hidden = countHidden(plan.command);
+      const warning = plan.space === 'outside' && closedSince !== null ? warningOf(await options.closedSpace.changed(closedSince)) : '';
       return { target: plan.command, space: plan.space, network: plan.network, gitWrite: plan.gitWrite,
-        detail: `${plan.seconds} s at most${hidden > 0 ? `, ${hidden} hidden characters` : ''}` };
+        detail: `${plan.seconds} s at most${hidden > 0 ? `, ${hidden} hidden characters` : ''}${warning}` };
     },
     async run(args, verdict, signal) {
       const plan = plans.take(args);
@@ -67,9 +82,11 @@ export function createCommandHand(folder: Folder, options: CommandOptions): Hand
       }
       const timeoutMs = plan.seconds * 1000, argv = shell(plan.command), logs = (): string => options.logs ?? stateRoot(env, homedir());
       if (plan.space === 'closed') {
+        closedSince ??= Date.now() - CLOCK_MS;
         const end = await options.closedSpace.run({ argv, network: plan.network, gitWrite: plan.gitWrite, timeoutMs, signal });
         return report(end, plan, end.notes, logs);
       }
+      closedSince = null;
       const [file, ...rest] = argv;
       const end = await runProcess({ file, args: rest, cwd: folder.root, env, timeoutMs, signal, closed: false });
       return report(end, plan, end.how === 'ended' ? [] : ['A container started by this command may still run.'], logs);

@@ -66,8 +66,10 @@ const MAX_ENTRIES = 100_000;
 /**
  * Finds the secret files, the secret folders and the other repositories of a folder. Whatever cannot be checked is
  * covered: an unreadable folder, a folder with too many entries. `node_modules` is left visible and is not checked.
+ * `look` receives every entry on the way, a folder with a final slash.
  */
-export async function findHidden(folder: Folder, signal: AbortSignal, tooLarge: Set<string>, max = MAX_ENTRIES): Promise<Hidden> {
+export async function findHidden(folder: Folder, signal: AbortSignal, tooLarge: Set<string>, max = MAX_ENTRIES,
+  look: (rel: string) => void = () => undefined): Promise<Hidden> {
   const files: string[] = [], folders: string[] = [], unchecked: string[] = [], breathe = breather(signal);
   const scan = async (top: string): Promise<void> => {
     const found = { files: [] as string[], folders: [] as string[] }, waiting = [top];
@@ -91,6 +93,7 @@ export async function findHidden(folder: Folder, signal: AbortSignal, tooLarge: 
   const visit = (rel: string, entry: Parameters<typeof kindOf>[0] & { name: string },
     found: { files: string[]; folders: string[] }, waiting: string[]): void => {
     const kind = kindOf(entry);
+    look(kind === 'folder' ? `${rel}/` : rel);
     if (kind === 'folder') {
       if (secretRule(rel, 'folder')) found.folders.push(rel);
       else if (entry.name !== 'node_modules') waiting.push(rel);

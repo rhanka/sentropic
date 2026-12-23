@@ -12,6 +12,9 @@ import { findHidden } from './walk.js';
 export const BWRAP = '/usr/bin/bwrap';
 /** bwrap refuses more than 9,000 arguments; each covered place takes three. */
 const MAX_COVERED = 2_500;
+/** Files that a command outside can start without naming them: make, npm, compose, scripts. */
+const STARTS = /(?:^|\/)(?:(?:gnu)?makefile|package\.json|(?:docker-)?compose[^/]*\.ya?ml)$|\.(?:mk|sh)$|(?:^|\/)scripts\//i;
+const CHANGED_MS = 5_000;
 const TMP_BYTES = 1024 * 1024 * 1024;
 
 export interface ClosedSpaceOptions {
@@ -35,6 +38,8 @@ export interface ClosedSpace {
   run(request: ClosedRequest): Promise<ClosedEnd>;
   /** Null when commands can run; otherwise the reason of their refusal. */
   missing(): Promise<string | null>;
+  /** Files that start programs and changed since a time. Null when the folder could not be read in time. */
+  changed(since: number): Promise<string[] | null>;
 }
 
 export interface MountPlan {
@@ -103,6 +108,18 @@ export function createClosedSpace(folder: Folder, options: ClosedSpaceOptions = 
   };
   return {
     run: start,
+    async changed(since) {
+      const found: string[] = [], changedAt = (path: string): number => {
+        // The change time cannot be set by a program. For a link, the file that it names counts too.
+        const of = (read: typeof statSync): number => { try { return read(path).ctimeMs; } catch { return 0; } };
+        return Math.max(of(lstatSync as typeof statSync), of(statSync));
+      };
+      try {
+        await findHidden(folder, AbortSignal.timeout(CHANGED_MS), tooLarge, options.maxEntries,
+          (rel) => { if (STARTS.test(rel) && changedAt(join(folder.root, rel)) >= since) found.push(rel); });
+      } catch { return null; }
+      return found.filter((rel) => !rel.endsWith('/') || !found.some((other) => other !== rel && other.startsWith(rel))).sort();
+    },
     missing: () => (works ??= start({ argv: ['/bin/true'], network: false, gitWrite: false, timeoutMs: 20_000, signal: new AbortController().signal })
       .then((end) => (end.entered && end.code === 0 ? null : `the closed space does not start (${end.how === 'not-started' ? `${bwrap} is missing` : end.output.trim().slice(0, 300) || `code ${end.code}`})`),
         (error: unknown) => (error instanceof Refusal ? error.message : 'the closed space cannot be prepared'))

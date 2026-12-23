@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { openFolder } from '../../../../src/workstation/agent-terminal/hands/folder.js';
 import { createListHand, createReadHand, createSearchHand, type ReadLedger } from '../../../../src/workstation/agent-terminal/hands/reading.js';
 import { clip, cleanOutput, makeVisible, maskText } from '../../../../src/workstation/agent-terminal/hands/text.js';
-import { call, cleanScratch, never, scratch, yes } from './scratch.js';
+import { MEMORY, call, cleanScratch, never, scratch, yes } from './scratch.js';
 
 afterEach(cleanScratch);
 
@@ -12,7 +12,7 @@ const KEY = `AKIA${'A1B2C3D4E5F6G7H8'}`;
 const PEM = ['-----BEGIN', 'PRIVATE KEY-----'].join(' '), PEM_END = ['-----END', 'PRIVATE KEY-----'].join(' ');
 
 const hands = (files: Record<string, string>) => {
-  const { root, home } = scratch(files), folder = openFolder(root, home), ledger: ReadLedger = new Map();
+  const { root, home } = scratch(files, MEMORY), folder = openFolder(root, home), ledger: ReadLedger = new Map();
   return { root, ledger, list: createListHand(folder), read: createReadHand(folder, ledger), search: createSearchHand(folder) };
 };
 

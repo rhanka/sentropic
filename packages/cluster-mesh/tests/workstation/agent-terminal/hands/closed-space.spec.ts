@@ -6,6 +6,7 @@ import { DEFAULT_WORKSTATION_POLICY } from '../../../../src/workstation/lane-pil
 import { createClosedSpace, type ClosedSpaceOptions } from '../../../../src/workstation/agent-terminal/hands/closed-space.js';
 import { openFolder } from '../../../../src/workstation/agent-terminal/hands/folder.js';
 import { gitPlaces, gitSettings } from '../../../../src/workstation/agent-terminal/hands/git-data.js';
+import { createHands } from '../../../../src/workstation/agent-terminal/hands/index.js';
 import { cleanScratch, fakeBwrap, never, scratch } from './scratch.js';
 
 afterEach(cleanScratch);
@@ -123,6 +124,13 @@ describe('stp hands: what the closed space opens', () => {
     expect(end.covered).toEqual(['big', 'small/.env']);
   });
 
+  it('does not call a list of changes complete when the folder cannot be read', async () => {
+    const { space, root } = setup({ Makefile: '' });
+    expect(await space.changed(0)).toEqual(['Makefile']);
+    renameSync(root, `${root}-away`);
+    expect(await space.changed(0)).toBeNull();
+  });
+
   it('refuses a folder whose .git is a link, and tells when git data appears', async () => {
     const { run, root, base } = setup({});
     expect((await run({ script: 'mkdir .git' })).end.notes.join()).toContain('created git data');
@@ -137,6 +145,13 @@ describe('stp hands: what the closed space opens', () => {
     expect(execFileSync('/usr/bin/git', ['config', '-f', file, '--list'], { encoding: 'utf8' }).trim().split('\n')).toEqual([
       'core.hookspath=/dev/null', 'gc.auto=0', 'protocol.file.allow=never', 'user.name=A "B" \\ C [core]', 'user.email=a@example.org']);
     expect(gitSettings({})).not.toContain('user');
+  });
+
+  it('is tried when the session starts, before the first question', async () => {
+    const { base, root, home } = scratch(), { bwrap, argsFile } = fakeBwrap(base);
+    const session = createHands({ folder: root, canAsk: true, closedSpace: { bwrap, home, env: { PATH: process.env['PATH'], HOME: home }, policy: DEFAULT_WORKSTATION_POLICY } });
+    while (!existsSync(argsFile)) await new Promise((done) => { setTimeout(done, 5); });
+    expect(await session.commandsMissing()).toBeNull();
   });
 
   it('leaves no private file behind', async () => {
