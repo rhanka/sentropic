@@ -1,15 +1,17 @@
 import type { ClaudeSession } from './claude-session.js';
 import { readPage } from './snapshot.js';
 import { wellFormed } from './wire-text.js';
+import type { Current, Handoff } from './handoff.js';
 
 export interface SummaryTarget {
   readonly sid: string;
   readonly shareRevision: string;
   readonly pid: number;
   readonly allowed: () => Promise<boolean>;
+  readonly handoff: Handoff;
 }
 
-export type SummarySink = (record: Record<string, unknown>) => boolean;
+export type SummarySink = (record: Record<string, unknown>, current: Current) => boolean;
 const states = new Set(['idle', 'busy', 'waiting', 'shell']);
 
 function label(text: string, max: number, ids: string[]): string {
@@ -73,9 +75,10 @@ export class SummaryPublisher {
           const record = await summary(session, target);
           if (!record) continue;
           const stamp = JSON.stringify(record);
-          if (this.#previous.get(target.sid) === stamp || !await target.allowed() ||
-              !await this.authorized() || this.#stopped) continue;
-          if (this.send(record)) this.#previous.set(target.sid, stamp);
+          if (this.#previous.get(target.sid) === stamp || this.#stopped) continue;
+          await target.handoff(current => {
+            if (!this.#stopped && this.send(record, current)) this.#previous.set(target.sid, stamp);
+          });
         } catch { /* A busy or disappearing source can be rechecked next poll. */ }
       }
     } finally { this.#busy = false; }
