@@ -3,23 +3,19 @@
 // anywhere else under `src/ui`. `{name}` marks a value.
 export const messages = {
   // Header and connection
-  'language.label': { en: 'Language', fr: 'Langue' },
   'language.current': { en: 'Language: {code}', fr: 'Langue : {code}' },
   // Each language names itself, so that a person who reads only one of them finds it.
   'language.fr': { en: 'Français', fr: 'Français' },
   'language.en': { en: 'English', fr: 'English' },
   'language.browser': { en: 'Browser language', fr: 'Langue du navigateur' },
-  'account.menu': { en: 'Account and controls', fr: 'Compte et commandes' },
+  'account.menu': { en: 'Account', fr: 'Compte' },
   'account.signOut': { en: 'Sign out', fr: 'Se déconnecter' },
   'account.signOutFailed': { en: 'Sign-out failed. Try again.', fr: 'Échec de la déconnexion. Réessaie.' },
   'session.unavailable': { en: 'Your session cannot be verified right now.', fr: 'Impossible de vérifier ta session pour le moment.' },
   'session.checking': { en: 'Checking your session…', fr: 'Vérification de la session…' },
   'session.retry': { en: 'Try again', fr: 'Réessayer' },
   'link.connecting': { en: 'Connecting…', fr: 'Connexion…' },
-  'link.live': { en: '● live', fr: '● en ligne' },
-  'link.reconnecting': { en: 'Reconnecting…', fr: 'Reconnexion…' },
   'link.closed': { en: 'Disconnected', fr: 'Déconnecté' },
-  'link.stopped': { en: 'Stopped', fr: 'Arrêté' },
   'link.retryIn': { en: 'Disconnected. Next try in {seconds} s.', fr: 'Déconnecté. Nouvel essai dans {seconds} s.' },
   'link.reconnect': { en: 'Reconnect', fr: 'Reconnecter' },
 

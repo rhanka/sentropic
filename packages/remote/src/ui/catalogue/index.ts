@@ -32,7 +32,6 @@ export type ConnState = ConnStateHint;
 
 export interface RemoteOptions {
   fetchImpl?: typeof fetch;
-  connectionBadge?: HTMLElement;
   connect?: ConnectBrowser;
   terminal?: MountTerminal;
   stopIfIncarnation?: StopIfIncarnation;
@@ -67,7 +66,6 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   setText(title, 'sessions.title');
   const header = Object.assign(doc.createElement('div'), { className: 'st-navShell__header' });
   header.append(title);
-  if (options.connectionBadge) header.append(options.connectionBadge);
   const status = Object.assign(doc.createElement('p'), { className: 'st-navShell__subtitle' });
   status.setAttribute('role', 'status');
   const nodes = doc.createElement('st-chat-session-list');
