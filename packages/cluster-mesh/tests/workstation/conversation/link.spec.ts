@@ -6,6 +6,24 @@ import { answer, turnEnd, user } from './fixtures.js';
 import { shared, until } from './broker.js';
 
 describe('conversation over the workstation link', () => {
+  it('rejects inflated follow-up watches at the link and still accepts a valid grant', async () => {
+    const { broker, sid, client } = await shared(true);
+    const grant = { t: 'x-sx-watch', ch: 2, sid, producer: null, afterCliSeq: 0,
+      receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 1, sendLimitBytes: 8192 };
+    broker.say(grant);
+    await until(() => broker.of('sx.event').length === 1);
+    const bytes = broker.heard.find(item => item.record.t === 'sx.event')!.body.byteLength;
+    const next = { ...grant, receivedThroughSeq: 1, receivedThroughBytes: bytes, sendLimitSeq: 9,
+      sendLimitBytes: bytes + 131_072 };
+    broker.say({ ...next, sendLimitSeq: 10 });
+    broker.say({ ...next, sendLimitBytes: next.sendLimitBytes + 1 });
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(broker.of('sx.event')).toHaveLength(1);
+    broker.say(next);
+    await until(() => broker.of('sx.event').length === 4);
+    expect(client.getState()).toBe('ready');
+  });
+
   it('publishes one human summary per change and stops with the list', async () => {
     const { broker, sid, claude, revision, client } = await shared(true, 'Build fixes');
     const summaries = () => broker.of('x-sx-summary');
