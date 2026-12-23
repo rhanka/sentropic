@@ -502,7 +502,7 @@ export function readLinkStatusFile(root: string, options?: { readonly timeoutMs?
 export function writeLinkStatusFile(
   root: string,
   patch: Partial<TrunkLinkStatus>,
-  options?: { readonly timeoutMs?: number }
+  options?: { readonly timeoutMs?: number; readonly initial?: Pick<TrunkLinkStatus, "state" | "linkGeneration"> }
 ): { readonly ok: boolean; readonly busy?: boolean; readonly status?: TrunkLinkStatus } {
   const file = linkStatusFilePath(root, "write");
   const dir = dirname(file);
@@ -519,9 +519,9 @@ export function writeLinkStatusFile(
         const existing = readLinkStatusUnlocked(file);
         if (existing && patch.updatedAt !== undefined && patch.updatedAt < existing.updatedAt) return existing;
         const merged = sanitizeStatus({
-          ...(existing ?? {}),
+          ...(existing ?? options?.initial),
           ...patch,
-          state: patch.state ?? existing?.state ?? "idle",
+          state: patch.state ?? existing?.state ?? options?.initial?.state ?? "idle",
           updatedAt: patch.updatedAt ?? existing?.updatedAt ?? Date.now()
         })!;
         const tmp = join(dir, `.link-status.${process.pid}.${randomBytes(6).toString("hex")}.tmp`);
@@ -2635,7 +2635,12 @@ export class TrunkClient {
 
   #persistStatus(patch: Partial<TrunkLinkStatus>): void {
     this.#pendingStatusPatch = { ...(this.#pendingStatusPatch ?? {}), ...patch };
-    const res = writeLinkStatusFile(this.#opts.root, this.#pendingStatusPatch, { timeoutMs: 0 });
+    // A runtime cleanup can leave a clock-only update as the first write.
+    // Seed the link fields only if there is no status under the lock.
+    const res = writeLinkStatusFile(this.#opts.root, this.#pendingStatusPatch, {
+      timeoutMs: 0,
+      initial: { state: this.#state, linkGeneration: this.#activeConn?.linkGeneration }
+    });
     if (res.ok) {
       this.#pendingStatusPatch = null;
       this.#clearStatusRetryTimer();
