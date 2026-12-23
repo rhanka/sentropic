@@ -1,0 +1,149 @@
+import type { Memory } from '../memory/index.js';
+import { configuredModel } from '../models/config.js';
+import type { Loop, ModelRow, Session } from '../types.js';
+import { readArguments } from './arguments.js';
+import { chosenSession, modelMenu, seatMenu, startModel, type ChoosingParts } from './choosing.js';
+import { createCommands, NEED_MESSAGES } from './commands.js';
+import type { TerminalParts } from './parts.js';
+import { TEXTS } from './texts.js';
+import { projectInstructions, trustedFolder } from './trust.js';
+
+const MESSAGES_WAIT_MS = 1_500, INTERRUPT_MS = 2_000;
+const cause = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+/** The whole of stp after its parts are made. Gives the exit code. */
+export async function runTerminal(argv: readonly string[], parts: TerminalParts): Promise<number> {
+  const request = readArguments(argv);
+  const { screen, models, store, env, folder } = parts;
+  // The text of `-p` comes from a script: nothing is asked. There, and inside another agent, no text is recorded or sent as words of the owner.
+  const script = request.do === 'answer', keyboard = script ? null : parts.keyboard, unsure = script || parts.absent !== null;
+  const messages = unsure ? null : parts.messages;
+  const choosing: ChoosingParts = { screen, models, keyboard, env };
+  let model: ModelRow | null = null, loop: Loop | null = null, session: Session | null = null;
+  const memory = unsure ? null : parts.memory?.(() => model?.provider ?? '') ?? null;
+  let instructions: string | undefined;
+  async function status(): Promise<void> {
+    if (!model) return;
+    let timer: NodeJS.Timeout | undefined;
+    const unread = messages && keyboard ? await Promise.race([messages.count().catch(() => null),
+      new Promise<null>((done) => { timer = setTimeout(() => done(null), MESSAGES_WAIT_MS); })]) : null;
+    clearTimeout(timer);
+    screen.status({ folder, branch: parts.branch(), model: model.id, memory: memory?.state().on ? 'on' : 'off', messages: unread,
+      commands: await parts.commandsMissing() === null ? 'closed space' : 'refused' });
+  }
+
+  async function open(id: string | undefined): Promise<void> {
+    session = await store.open(id);
+    for (const { name } of session.unknownEffects) screen.line('warning', TEXTS.unknownEffect(name));
+  }
+  function startLoop(): void {
+    loop = parts.openLoop({ session: session!, model: model!, memory, ...(instructions === undefined ? {} : { instructions }) });
+  }
+  async function closeSession(): Promise<void> {
+    if (memory && session) await memory.end(session.id).catch(() => {});
+    if (loop) await loop.close();
+    else await session?.close();
+    loop = session = null;
+  }
+
+  /** One turn. A failure is told in one line, with the reason that the provider gave. Nothing is sent again by itself. */
+  async function turn(work: (loop: Loop) => ReturnType<Loop['turn']>): Promise<{ ok: boolean; text: string }> {
+    const running = loop!, since = Date.now();
+    const free = keyboard?.onInterrupt(() => { running.stop(); });
+    const end = await work(running).finally(() => free?.());
+    screen.settle();
+    if (end.status === 'done') return { ok: true, text: end.text };
+    if (end.status === 'stopped') { screen.line('notice', TEXTS.stopped); return { ok: false, text: '' }; }
+    const reason = await models.explain(model!.id, since).catch(() => null);
+    const kind = reason?.kind;
+    screen.line('error', kind === 'program-refused' ? TEXTS.modelRefused(model!.id, TEXTS.programRefused(reason!.code))
+      : kind === 'login' ? TEXTS.modelRefused(model!.id, TEXTS.loginNeeded) : end.cause ?? TEXTS.failed);
+    if (kind === 'program-refused' || kind === 'login') {
+      const next = await modelMenu(choosing, false);
+      if (next) { model = next; running.useModel(next); screen.line('notice', TEXTS.sayAgain(next.id)); }
+    } else if (kind === 'limit' || kind === 'unknown-model') screen.line('notice', TEXTS.otherModelHint);
+    return { ok: false, text: '' };
+  }
+
+  const commands = createCommands({ choosing, mask: parts.mask, memory, messages, turn, model: () => model!,
+    use: (row) => { model = row; loop!.useModel(row); },
+    restart: async () => { await closeSession(); await open(undefined); startLoop(); } });
+
+  async function command(line: string): Promise<void | 'leave'> {
+    const [, name = '', rest = ''] = /^\/(\S*)\s*([\s\S]*)$/.exec(line)!;
+    const action = Object.hasOwn(commands, name) ? commands[name]! : null;
+    if (!action) return screen.line('warning', TEXTS.unknownCommand(name));
+    if (NEED_MESSAGES.has(name) && !messages) return screen.line('warning', TEXTS.messagesNone);
+    // Outside a turn, Ctrl-C during a command must not end stp.
+    const free = keyboard!.onInterrupt(() => {});
+    try { return await action(rest.trim()); } catch (error) { screen.line('error', TEXTS.commandFailed(name, cause(error))); } finally { free(); }
+  }
+
+  async function talk(): Promise<number> {
+    let interruptedAt = 0;
+    for (;;) {
+      await status();
+      const typed = await keyboard!.read('> ');
+      if (typed.kind === 'end') return 0;
+      if (typed.kind === 'interrupt') {
+        if (Date.now() - interruptedAt < INTERRUPT_MS) return 0;
+        interruptedAt = Date.now();
+        screen.line('notice', TEXTS.interruptAgain);
+        continue;
+      }
+      interruptedAt = 0;
+      const text = typed.text.trim();
+      if (text.startsWith('/') && /^\/[a-z]*(\s|$)/.test(text)) { if (await command(text) === 'leave') return 0; } else if (text) await turn((running) => running.turn(typed.text));
+    }
+  }
+
+  try {
+    switch (request.do) {
+      case 'wrong': screen.line('error', request.why); screen.text(TEXTS.usage); return 2;
+      case 'help': screen.text(`${TEXTS.usage}\n\n${TEXTS.commandHelp}`); return 0;
+      case 'version': screen.text(parts.version); return 0;
+      case 'seats': if (!keyboard) { screen.line('error', TEXTS.needsTerminal(parts.absent ?? '')); return 1; } await seatMenu(choosing); return 0;
+      case 'models': screen.text(TEXTS.modelsPage(await models.models(), await models.seats())); return 0;
+      case 'talk': if (!keyboard) { screen.line('error', TEXTS.needsTerminal(parts.absent ?? '')); return 1; } break;
+      case 'answer': break;
+    }
+    const trusted = await trustedFolder(parts.stateDir, folder, keyboard);
+    if (trusted) {
+      const { text, read, left } = projectInstructions(folder);
+      if (text) { instructions = text; screen.line('notice', TEXTS.instructionsRead(read)); }
+      if (left.length > 0) screen.line('notice', TEXTS.instructionsLeft(left));
+    } else screen.line('notice', TEXTS.notTrusted);
+
+    const id = request.do === 'answer' ? undefined : await chosenSession(request.session, { store, keyboard, screen });
+    if (id === null) return 0;
+    const configured = configuredModel({ env, root: folder, trusted });
+    for (const notice of configured.notices) screen.line('notice', notice);
+    if (id !== undefined) await open(id);
+    // A conversation that continues keeps its model.
+    model = await startModel(choosing, (session as Session | null)?.lastModel() ?? configured.id, configured.id !== null);
+    if (!model) return 1;
+    if (id === undefined) await open(undefined);
+    if (model.state === 'answers') screen.line('notice', TEXTS.modelAnswersOnly(model.id));
+    startLoop();
+    if (request.do === 'answer') {
+      const { ok, text } = await turn((running) => running.turn(request.text));
+      if (ok) parts.answer.write(`${parts.mask(text)}\n`);
+      return ok ? 0 : 1;
+    }
+    if (parts.absent !== null) screen.line('warning', TEXTS.readOnly(parts.absent));
+    screen.line('notice', TEXTS.helpHint);
+    const recording = memory?.state();
+    if (recording?.on === false) screen.line('notice', TEXTS.memoryOff(recording.why));
+    return await talk();
+  } catch (error) {
+    screen.line('error', cause(error));
+    return 1;
+  } finally {
+    screen.settle();
+    await closeSession().catch(() => {});
+    await Promise.allSettled([messages?.close(), models.stop()]);
+  }
+}
+
+export { createKeyboard, type Keyboard } from './keyboard.js';
+export { askingOn, createScreen, type PlainScreen } from './screen.js';
+export type { TerminalParts } from './parts.js';
