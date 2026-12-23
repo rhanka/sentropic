@@ -3,21 +3,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { BrowserContext, Page } from 'playwright';
-import { InMemoryControlStateStore } from '../../src/server/control-state-store.ts';
-import { liveBrowser } from '../fixtures/live/chromium.ts';
+import { messages } from '../../src/ui/i18n/messages.ts';
+import { liveBrowser, locked, screenshots } from '../fixtures/live/chromium.ts';
 import { workstation } from '../fixtures/live/peers.ts';
 
-// A locked state, on the row the claimed generation of the live runtime writes.
-const locked = (latch: 'recoveryRequired' | 'killed' | 'quarantined') => new InMemoryControlStateStore({
-  initial: { brokerGeneration: 1, bootId: 'boot-test', runState: 'running', [latch]: true },
-});
-const shoot = async (page: Page, name: string) => {
-  for (const width of [1440, 412]) {
-    await page.setViewportSize({ width, height: 900 });
-    await page.screenshot({ path: `/shots/unlock-${name}-${width}.png` });
-  }
-  await page.setViewportSize({ width: 1440, height: 900 });
-};
+const shoot = (page: Page, name: string) => screenshots(page, 'unlock-' + name);
 const answers = (context: BrowserContext, path: string) => {
   const seen: number[] = [];
   context.on('response', (response) => { if (new URL(response.url()).pathname === path) seen.push(response.status()); });
@@ -84,14 +74,14 @@ test('should say to start over when the connection changes during the confirmati
   await card.waitFor();
   await passkeyOf(page, () => card.getByRole('button').first().click());
   dropConnections();
-  await page.getByText('la connexion a changé pendant la confirmation').waitFor({ timeout: 5_000 });
+  await page.getByText(`${messages['recover.now.resume-after-unclean'].fr} ${messages['recover.connection-lost'].fr}`, { exact: true }).waitFor({ timeout: 5_000 });
   // The new connection must not erase it, and offers a fresh confirmation.
   await page.locator('.st-badge', { hasText: 'en ligne' }).waitFor({ timeout: 15_000 });
   await page.waitForTimeout(1_000);
-  assert.match(await chromeText(page), /la connexion a changé pendant la confirmation/);
+  assert.ok((await chromeText(page)).includes(messages['recover.connection-lost'].fr));
   await shoot(page, 'connection-changed');
   await passkeyOf(page, () => page.getByRole('button', { name: 'Recommencer', exact: true }).click());
-  assert.match(await chromeText(page), /Vérification de ta clé/);
+  assert.match(await chromeText(page), /Vérification de ta passkey/);
 });
 
 test('should ask to take control again when the connection changes during the confirmation', async (t) => {

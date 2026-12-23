@@ -15,6 +15,9 @@ export const sessionPath = (sid: string) => '/api/v1/chat/sessions/' + encodeURI
 const cursorPattern = /^[A-Za-z0-9_-]{1,511}$/;
 class Resync extends Error {}
 
+/** How long the page waits for one answer. */
+export const REQUEST_LIMIT_MS = 10_000;
+
 async function bounded(response: Response, signal: AbortSignal, limit: number, accept: (chunk: string) => void) {
   if (!response.body) throw new Error('No body');
   const reader = response.body.getReader();
@@ -46,7 +49,7 @@ export function connectChat(fetcher: typeof fetch, sid: string, view: string, co
 
   async function read() {
     request = new AbortController();
-    const timer = () => setTimeout(() => request.abort(), bootstrap ? 10000 : 60000);
+    const timer = () => setTimeout(() => request.abort(), bootstrap ? REQUEST_LIMIT_MS : 60000);
     let deadline = timer();
     const get = (endpoint: string, accept: string) => fetcher(sessionPath(sid) + endpoint, {
       signal: request.signal, credentials: 'same-origin', cache: 'no-store', redirect: 'error', mode: 'same-origin',
