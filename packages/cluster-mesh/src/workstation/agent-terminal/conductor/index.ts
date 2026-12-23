@@ -23,13 +23,15 @@ const LOOK_MS = 10_000, SEAT_EVERY = 6, GAP_MS = 30_000, FAILURES = 3, AT_ONCE =
 const MESSAGE_BYTES = 16 * 1024;
 
 /** Each line of the text is marked, so that a message cannot write the end of its own frame. */
-const framed = ({ from, at, text }: PeerMessage): string => [`Message from ${from}, ${at}, signature verified:`,
+const framed = ({ from, at, text }: PeerMessage): string => [`Message from ${visibleLine(from)}, ${visibleLine(at)}, signature verified:`,
   ...Buffer.from(text).subarray(0, MESSAGE_BYTES).toString('utf8').split('\n').map((line) => `| ${line}`)].join('\n');
 
 /** The part of stp that works while nobody types: the messages, a regular look, the seat. It reads and answers, nothing else. */
 export function createConductor({ settings, messages, screen, mask, state }: ConductorOptions): Conductor {
   let session: Session | null = null, budget = createReplyBudget(settings), queue: PeerMessage[] = [], handled = new Set<string>();
   let earlier: ReturnType<Session['addresses']> = [], address: string | null = null, held: boolean | null = null, trouble = '';
+  /** The session that holds the seat, when it is not this conductor, under its present address or an older one. */
+  let other: string | null = null, seatSaid = '', mineBefore = new Set<string>();
   let every = settings.everyMinutes || 20, ticking = settings.everyMinutes > 0, timer: NodeJS.Timeout | undefined, look: NodeJS.Timeout | undefined;
   let tick = false, busy = false, paused = false, looking = false, looks = 0, failures = 0, freeAt = 0, waker = new AbortController();
   /** The state at the last look that worked, and at the one that runs. */
@@ -47,7 +49,7 @@ export function createConductor({ settings, messages, screen, mask, state }: Con
     told = used;
     return used === null;
   };
-  const due = (): boolean => !paused && !busy && (tick || answering()) && allowed();
+  const due = (): boolean => !paused && !busy && !other && (tick || answering()) && allowed();
   const ring = (): void => { if (due()) waker.abort(); };
 
   function plan(): void {
@@ -64,9 +66,11 @@ export function createConductor({ settings, messages, screen, mask, state }: Con
   }
 
   async function checkSeat(): Promise<string> {
-    const { mine, holder, until } = await messages.seat(), text = mine ? TEXTS.seatHeld(until) : TEXTS.seatNotHeld(holder);
-    if (mine !== held) screen.line('notice', text);
-    held = mine;
+    const { mine, holder, until } = await messages.seat();
+    other = mine || !holder || mineBefore.has(holder) ? null : holder;
+    const text = mine ? TEXTS.seatHeld(until) : TEXTS.seatNotHeld(holder && visibleLine(holder), other !== null);
+    if (`${mine} ${holder}` !== seatSaid) screen.line('notice', text);
+    [held, seatSaid] = [mine, `${mine} ${holder}`];
     return text;
   }
 
@@ -84,14 +88,16 @@ export function createConductor({ settings, messages, screen, mask, state }: Con
         screen.line('notice', TEXTS.address(name, process.pid));
         await mine.append({ type: 'address', instance: name });
       }
+      const fresh: PeerMessage[] = [];
       for (const message of found) {
         if (handled.has(message.id)) continue;
         handled.add(message.id);
         screen.line(message.verified ? 'notice' : 'warning', TEXTS.messageFrom(visibleLine(message.from), visibleLine(message.at), message.verified));
         screen.line('message', message.text);
-        if (message.verified) queue.push(message);
+        if (message.verified) fresh.push(message);
       }
-      if (looks % SEAT_EVERY === 0) await checkSeat();
+      // The seat first: it says whether this session is the one that answers.
+      try { if (looks % SEAT_EVERY === 0) await checkSeat(); } finally { if (session === mine) queue.push(...fresh); }
       looks += 1;
       trouble = '';
     } catch (error) {
@@ -112,6 +118,7 @@ export function createConductor({ settings, messages, screen, mask, state }: Con
       handled = new Set(past.flatMap((one) => (one.way === 'in' ? [one.id] : [])));
       // A message can wait under the address of the run that ended.
       earlier = next.addresses();
+      mineBefore = new Set(earlier.map(({ instance }) => instance));
       clearInterval(look);
       look = setInterval(() => { void lookNow(); }, LOOK_MS);
       plan();
