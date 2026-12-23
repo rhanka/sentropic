@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.6
+
+- `createAgentSession` accepts `limits.maxRounds` and `limits.maxTokens`: the rounds of one turn and the size of one answer. Without them, nothing changes.
+
 ## 0.3.5
 
 - Add `createAgentSession` and `mapMessages` under `@sentropic/chat-core/agent`. Node hosts can run bounded text turns, supply a streaming transport and replay committed events by sequence.

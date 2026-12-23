@@ -26,17 +26,19 @@ Join the session, the face and the hands of `stp` in one program, `cluster-mesh-
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
   - `packages/cluster-mesh/tests/packaging/fixtures/selected/package-lock.json` (`STPA-EX1`)
   - `scripts/ci/package-candidate.mjs` and its test (`STPA-EX2`)
+  - `api/package-lock.json`, `ui/package-lock.json`, `packages/{chat-core,remote}/package.json`, `packages/{chat-core,cluster-mesh}/CHANGELOG.md`, `packages/cluster-mesh/src/memory/host-entry.ts`, `packages/cluster-mesh/tests/workstation/package-surface.spec.ts`, fixture `selected/package.json`: version references only (`STPA-EX3`)
 - **Exception process**: `STPA-EXn`, declared in `## Feedback Loop` with reason, impact and rollback before use.
 
 ## Feedback Loop
 - [x] `STPA-EX1` — `closed`: the frozen lock of the packed fixture repeats the manifest of cluster-mesh; its test asks for the new optional peer and program. Impact: test data only. Rollback: revert these lines with the manifest.
 - [ ] `STPA-EX2` — `acknowledge`: `candidateClosure` no longer follows the optional peers of a package that is itself only an optional peer. Reason: chat-core and chat-ui name each other as optional peers, so no candidate could be made. Impact: chat-core joins the 12 packages, whose order is unchanged; a cycle between required packages fails with the same message. Rollback: revert the commit.
-- [ ] `STPA-FL1` — `attention`: no version bump and no changelog here. They come with the merge into main, after pull requests #1304 and #1293.
+- [ ] `STPA-EX3` — `acknowledge`: chat-core 0.3.6 and cluster-mesh 0.50.0 everywhere the version is written, and the peer range starts at 0.3.6. Reason: the bump check of the CI. Impact: numbers only, no publication from this branch; #1335 keeps 0.49.0. Rollback: revert the commit.
+- [ ] `STPA-FL1` — `attention`: the two version numbers are looked at again at the merge, after the cutover.
 - [ ] `STPA-FL2` — `attention`: Muse and Google refuse the program itself; llm-gateway records it as `reauth_required` (from `feat/stp-face`, not corrected here).
 - [ ] `STPA-FL3` — `attention`: the shared gateway of h2a is used when it runs; stp does not restart it after an enrolment.
 - [ ] `STPA-FL4` — `attention`: limits of the closed space told by `feat/stp-hands`: `commondir` during a granted git write, `node_modules` not searched for secrets, files such as a `Makefile` changed inside and started later outside.
 - [ ] `STPA-FL5` — `blocked`: `candidateClosure` of `scripts/ci/package-candidate.mjs` refuses the new peer: chat-core and chat-ui name each other as peers, `candidate dependency cycle: chat-core`. Also, `make test-publishable-manifests` is 161/162: the qualification lists `PEERS=` of `Makefile` and `.github/workflows/ci.yml` must name chat-core, and both files are forbidden here. To settle before the pull request.
-- [ ] `STPA-FL6` — `attention`: the publication guard asks for a version bump, so the private archives are packed without it. At the merge the peer range of chat-core must start at its new version: `maxTokens` and `maxRounds` are not in the published 0.3.5.
+- [ ] `STPA-FL6` — `attention`: `publish-cluster-mesh` does not wait for `publish-chat-core`, and cluster-mesh 0.50.0 asks for chat-core 0.3.6. The qualification after publication tries again while chat-core is not visible. To look at before the merge.
 
 - [ ] `STPA-FL7` — `attention`: h2a gives a new address to stp at each start, because it knows no provider session for this host. The seat is granted again after each start. A stable address needs about 3 lines in h2a, not written here.
 - [ ] `STPA-FL8` — `attention`: the model gateway of h2a gives a token without a credential to any program of the workstation (`POST /v1/session`, and `GET /v1/sessions` lists the open ones). To decide with h2a before a conductor keeps a gateway open for hours.
