@@ -49,7 +49,7 @@ async function run(argv: string[], typed: (string | Typed)[] = [], options: Prog
   return runStp(argv, { env: { HOME: base, PATH: process.env.PATH }, start: join(folder, 'src'), absent: null, models, ...options,
     parts: { answer: { write: (value) => { answer += value; } }, messages: null,
       screen: { line: (kind, value) => { if (kind !== 'progress') write(`${kind}: ${value}\n`); }, text: (value) => write(`${value}\n`), status: ({ branch, commands }) => write(`status: ${branch} ${commands}\n`), settle: () => {} },
-      keyboard: { read: async () => { const next = typed.shift() ?? { kind: 'end' }; return typeof next === 'string' ? { kind: 'line', text: next } : next; }, onInterrupt: () => () => {} },
+      keyboard: { read: async () => { const next = typed.shift() ?? { kind: 'end' }; return typeof next === 'string' ? { kind: 'line', text: next } : next; }, aside: (write) => { write(); }, onInterrupt: () => () => {} },
       ...options.parts } });
 }
 /** One message waits. The keyboard gives way as long as the conductor has work, then the owner leaves. */
@@ -57,7 +57,7 @@ function conduct(inbox: { id: string; text: string }[], posted: string[] = []): 
   const messages: Messages = { name: () => 'stp:me', count: async () => 0, sessions: async () => [], close: async () => {}, seat: async () => ({ mine: true, holder: 'stp:me', until: null }),
     read: async () => inbox.splice(0).map((one) => ({ ...one, from: 'codex:peer', at: 'noon', verified: true })), send: async (to, value) => { posted.push(`${to}: ${value}`); } };
   let questions = 0;
-  return { parts: { messages, keyboard: { onInterrupt: () => () => {}, read: (_prompt, wake) => new Promise((done) => {
+  return { parts: { messages, keyboard: { onInterrupt: () => () => {}, aside: (write) => { write(); }, read: (_prompt, wake) => new Promise((done) => {
     if (!wake) { done({ kind: 'line', text: '' }); return; }
     if ((questions += 1) > 1) { done({ kind: 'end' }); return; }
     wake.addEventListener('abort', () => done({ kind: 'wake' }), { once: true });

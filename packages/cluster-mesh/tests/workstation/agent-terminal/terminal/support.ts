@@ -49,6 +49,7 @@ export function createDesk() {
     screen: createScreen({ out: { write: (text) => { desk.out += text; } }, env: {} }), answer: { write: (text) => { desk.answer += text; } },
     keyboard: {
       async read(prompt) { desk.prompts.push(prompt); const next = desk.typed.shift() ?? { kind: 'end' }; return typeof next === 'string' ? { kind: 'line', text: next } : next; },
+      aside: (write) => { write(); },
       onInterrupt(action) { interrupt = action; return () => { interrupt = null; }; },
     },
     store: {

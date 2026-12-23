@@ -1,4 +1,4 @@
-import { createInterface } from 'node:readline';
+import { createInterface, type Interface } from 'node:readline';
 import { TEXTS } from './texts.js';
 
 export type Typed = { readonly kind: 'line'; readonly text: string } | { readonly kind: 'interrupt' } | { readonly kind: 'end' }
@@ -7,6 +7,8 @@ export type Typed = { readonly kind: 'line'; readonly text: string } | { readonl
 export interface Keyboard {
   /** One message of the owner. A paste of several lines is one message. */
   read(prompt: string, wake?: AbortSignal): Promise<Typed>;
+  /** Lets `write` show lines while a question is open: the question and what is typed come back under them. */
+  aside(write: () => void): void;
   /** Calls `action` at each Ctrl-C while no line is read. Gives the function that ends this. */
   onInterrupt(action: () => void): () => void;
 }
@@ -27,12 +29,13 @@ const TYPING_MS = 10_000;
  * and the question of an approval reads the keyboard alone.
  */
 export function createKeyboard({ input, output, signals = process }: KeyboardOptions): Keyboard {
-  let history: string[] = [], draft = '';
+  let history: string[] = [], draft = '', open: Interface | null = null;
   return {
     read: (prompt, wake) => new Promise((resolve) => {
       const lines: string[] = [];
       let timer: NodeJS.Timeout | undefined, waiting: NodeJS.Timeout | undefined, over = false, typedAt = 0;
       const editor = createInterface({ input, output, prompt, history, historySize: HISTORY, removeHistoryDuplicates: true, terminal: input.isTTY === true && output.isTTY === true });
+      open = editor;
       const finish = (typed: Typed): void => {
         if (over) return;
         over = true;
@@ -40,6 +43,7 @@ export function createKeyboard({ input, output, signals = process }: KeyboardOpt
         clearTimeout(waiting);
         wake?.removeEventListener('abort', giveWay);
         input.off('keypress', touched);
+        open = null;
         editor.close();
         resolve(typed);
       };
@@ -85,6 +89,11 @@ export function createKeyboard({ input, output, signals = process }: KeyboardOpt
       if (wake.aborted) giveWay();
       else wake.addEventListener('abort', giveWay, { once: true });
     }),
+    aside(write) {
+      if (open) output.write('\r\u001b[J');
+      write();
+      open?.prompt(true);
+    },
     onInterrupt(action) {
       signals.on('SIGINT', action);
       return () => { signals.off('SIGINT', action); };

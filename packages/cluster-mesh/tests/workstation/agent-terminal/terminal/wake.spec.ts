@@ -2,10 +2,28 @@ import { PassThrough } from 'node:stream';
 import { expect, it, vi } from 'vitest';
 import { createKeyboard } from '../../../../src/workstation/agent-terminal/terminal/keyboard.js';
 
-it('should give way to a message without losing the line that the owner types', async () => {
+const terminal = () => {
   const input = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => {} }), output = Object.assign(new PassThrough(), { isTTY: true, columns: 80 });
-  output.resume();
-  const keyboard = createKeyboard({ input: input as never, output: output as never });
+  let shown = '';
+  output.on('data', (part: Buffer) => { shown += part.toString('utf8'); });
+  return { input, output, keyboard: createKeyboard({ input: input as never, output: output as never }), shown: () => shown };
+};
+
+it('should show a line above an open question, and bring back what is typed', async () => {
+  const { input, output, keyboard, shown } = terminal(), read = keyboard.read('> ');
+  input.write('half');
+  await vi.waitFor(() => { expect(shown()).toContain('half'); });
+  const before = shown().length;
+  keyboard.aside(() => { output.write('from another agent\n'); });
+  await vi.waitFor(() => { expect(shown().slice(before)).toMatch(/^\r\u001b\[Jfrom another agent\n[\s\S]*> half/); });
+  input.write(' done\r');
+  expect(await read).toEqual({ kind: 'line', text: 'half done' });
+  keyboard.aside(() => { output.write('alone\n'); });
+  await vi.waitFor(() => { expect(shown()).toMatch(/alone\n$/); });
+});
+
+it('should give way to a message without losing the line that the owner types', async () => {
+  const { input, keyboard } = terminal();
   const soon = new AbortController(), first = keyboard.read('> ', soon.signal);
   soon.abort();
   expect(await first).toEqual({ kind: 'wake' });
