@@ -10,7 +10,7 @@ import { classifyStepUpRefusal, readStepUpChallenge, readStepUpPending } from '.
 import type { StepUpCeremony, StepUpChallenge, StepUpClientPort, StepUpErrorCode, StepUpFlowOutcome } from '../step-up/port.ts';
 import { createStepUpPrompt } from '../step-up/prompt.ts';
 import type { MessageKey } from '../i18n/messages.ts';
-import { localizeTexts, setLabel, setText } from '../i18n/text.ts';
+import { localizeTexts, setLabel, setText, shows } from '../i18n/text.ts';
 import { mountPromptBar } from './prompt-bar.ts';
 import type { MountTerminal } from './xterm.ts';
 
@@ -27,6 +27,8 @@ export interface TerminalState {
 
 interface Options {
   ch: number;
+  /** A channel never used before, for another try. */
+  nextChannel(): number;
   nodeId: string;
   sid: string;
   /** The name of the session, absent when it has none. */
@@ -53,7 +55,8 @@ function encode(bytes: Uint8Array): string {
 }
 
 export function openTerminal(parent: HTMLElement, options: Options) {
-  const { ch, nodeId, sid, send, stopIfIncarnation, stepUp } = options;
+  const { nodeId, sid, send, stopIfIncarnation, stepUp } = options;
+  let ch = options.ch;
   const doc = parent.ownerDocument;
   const view = doc.createElement('section');
   view.className = 'st-panelSection st-card st-chatComposer__body';
@@ -126,9 +129,10 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   let cancelOpenTimeout: (() => void) | undefined;
   const reopen = action(view, 'terminal.retry', () => {
     if (mapped || ended || disposed) return;
-    // The broker holds one open per channel: retire the unanswered one first.
     if (epoch !== undefined) fenceWrites();
-    send({ t: 'term.close', ch, sid });
+    if (!send({ t: 'term.close', ch, sid })) return;
+    // An answer to the abandoned open can still arrive: it must not pass for the new one.
+    ch = options.nextChannel();
     request();
   });
   reopen.hidden = true;
@@ -137,6 +141,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   function settleOpen() {
     cancelOpenTimeout?.();
     cancelOpenTimeout = undefined;
+    if (shows(outputStatus, 'terminal.noAnswer')) outputStatus.textContent = '';
     reopen.hidden = true;
   }
 
@@ -150,7 +155,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     refresh();
     const timer = setTimeout(() => {
       if (mapped || ended || disposed) return;
-      setText(status, 'terminal.noAnswer');
+      // A control withdrawn meanwhile stays on screen, next to the missing answer.
+      setText(shows(status, 'control.revoked') ? outputStatus : status, 'terminal.noAnswer');
       reopen.hidden = false;
       refresh();
     }, OPEN_TIMEOUT_MS);
@@ -811,6 +817,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     // pending ceremony and acquire challenge: recovery never restores the previous grant.
     restrict() {
       if (disposed || ended) return;
+      settleOpen();
       fenceWrites();
       revoked = true;
       surface.reset();
