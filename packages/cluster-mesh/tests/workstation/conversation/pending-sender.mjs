@@ -8,16 +8,18 @@ import { withHandoff } from '../../../src/workstation/conversation/handoff.ts';
 const [file, root, receipt, mode] = process.argv.slice(2);
 await withHandoff(dirname(file), root, async current => {
   const shared = async () => JSON.parse(await readFile(file, 'utf8')).entries.length === 1;
-  if (!await shared()) throw new Error('missing synthetic share');
+  if (!await shared() || !current()) throw new Error('missing synthetic share');
   const release = once(process, 'message');
   process.send('checked');
   if (mode === 'stalled') {
-    await release;
+    if ((await release)[0] === 'crash') process.exit(0);
+    // Dispatch on a real IPC socket with the authorization read before the stall.
+    if (current()) process.send('handed off');
+    else process.send('withheld');
     return;
   }
-  // The decision preceded the mutation. Simulate descheduling until the new
-  // store is already visible. The receipt stands for a completed socket call.
+  // The writer must wait for the registration even during a short pause.
   while (await shared()) await delay(2);
-  if (current()) await writeFile(receipt, 'handed off');
+  await writeFile(receipt, current() ? 'handed off' : 'withheld');
 });
 process.disconnect();

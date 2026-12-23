@@ -103,8 +103,9 @@ export function disableRemoteControlServing(root: string, now: number = Date.now
     updatedAt: new Date(now).toISOString(),
     requiresFreshUp: true
   };
+  drainHandoffs(root, "immediate");
   writeAtomic(dir, resolveShareServingStatePath(root), state);
-  drainHandoffs(root);
+  drainHandoffs(root, "immediate");
   return state;
 }
 
