@@ -44,7 +44,7 @@
   - [x] Take over `fix/remote-followups`: the texts of an unconfirmed stop and of a recovery that a lock interrupts, the captures at three widths and in two themes.
 - [ ] **Lot 1 — Header and list**
   - [x] One compact row: brand, services, then on the right safety, language and identity. The language of the browser by default.
-  - [ ] One human name for each session, a state only when it helps, the requests first, never an identifier.
+  - [x] One human name for each session, a state only when it helps, the requests first, never an identifier.
 - [ ] **Lot 3 — Conversation first**
   - [ ] The conversation opens at once and stays in place while text arrives; the older turns load on demand.
   - [ ] On a conflict the page freezes, reads again and restores the place by its stable identifier.
