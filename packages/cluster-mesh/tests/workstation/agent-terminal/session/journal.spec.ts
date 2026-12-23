@@ -128,6 +128,23 @@ describe('stp session on disk', () => {
     await again.close();
   });
 
+  it('keeps the work of one hour of the conductors of the folder, in a new conversation too', async () => {
+    const work = (session: Session) => session.work().reduce((all, { turns, sent, tokens }) => [all[0]! + turns, all[1]! + sent, all[2]! + tokens], [0, 0, 0]);
+    const [first, plain] = [await store().open(undefined, true), await store().open()];
+    await write(first, prompt('one'), { type: 'spent', requests: 1, input: 0, output: 0 }, { type: 'spent', requests: 0, input: 700, output: 20 }, { type: 'sent', to: 'codex:peer', text: 'yes' });
+    await write(plain, prompt('mine'));
+    expect(work(first)).toEqual([1, 1, 720]);
+    const second = await store().open(undefined, true);
+    await write(second, prompt('two'));
+    expect(work(second)).toEqual([2, 1, 720]);
+    for (const session of [first, second, plain]) await session.close();
+    const file = fileOf(first.id);
+    writeFileSync(file, readFileSync(file, 'utf8').replaceAll(/"at":"\d{4}/g, '"at":"2020'));
+    const again = await store().open(second.id, true);
+    expect(work(again)).toEqual([1, 0, 0]);
+    await again.close();
+  });
+
   it('has one writer', async () => {
     const session = await store().open();
     await write(session, prompt('x'));

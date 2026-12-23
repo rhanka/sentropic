@@ -57,7 +57,7 @@ export function createDesk() {
       open: async (id) => {
         const name = id ?? `new-${opened += 1}`;
         desk.did.push(`open ${name}`);
-        return { id: name, folder, unknownEffects: id ? [{ callId: 'c', name: 'Bash' }] : [], history: () => [], lastModel: () => (id ? desk.lastModel : null), append: async () => {}, exchanges: () => [], addresses: () => [], close: async () => { desk.did.push(`close ${name}`); } };
+        return { id: name, folder, unknownEffects: id ? [{ callId: 'c', name: 'Bash' }] : [], history: () => [], lastModel: () => (id ? desk.lastModel : null), append: async () => {}, exchanges: () => [], work: () => [], addresses: () => [], close: async () => { desk.did.push(`close ${name}`); } };
       },
     },
     models, messages, branch: () => 'main', commandsMissing: async () => null,
