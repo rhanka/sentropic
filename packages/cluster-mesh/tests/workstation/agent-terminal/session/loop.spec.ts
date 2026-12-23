@@ -86,6 +86,19 @@ describe('stp loop: ordinary turns', () => {
     expect(JSON.stringify(session.history())).toContain(long);
   });
 
+  it('ends without another call when the calls that worked were enough', async () => {
+    const send = hand('send', 'nothing', async () => done('Sent.')), finished = vi.fn((calls: readonly string[]) => calls.join() === 'send');
+    answers = [ask(use('a')), ask({ type: 'text', text: 'For the owner.' }, use('b', 'send')), text('What next?')];
+    const { loop } = start({ hands: [read(), send], finished });
+    expect(await loop.turn('answer')).toEqual({ status: 'done', text: 'Answer sent.' });
+    expect([sent.length, finished.mock.calls]).toEqual([2, [[['read']], [['send']]]]);
+    expect(lines.filter(([kind]) => kind === 'assistant')).toEqual([['assistant', 'For the owner.']]);
+    expect(await loop.turn('and now?')).toMatchObject({ status: 'done', text: 'What next?' });
+    send.run.mockRejectedValueOnce(new Error('gone'));
+    answers = [ask(use('c', 'send')), text('It did not leave.')];
+    expect(await loop.turn('again')).toMatchObject({ text: 'It did not leave.' });
+  });
+
   it('works 39 rounds with tools, stops at 40 with a cause, then continues', async () => {
     answers = Array.from({ length: 40 }, (_, n) => ask(use(`c${n}`)));
     const reader = read(), { loop } = start({ hands: [reader] });

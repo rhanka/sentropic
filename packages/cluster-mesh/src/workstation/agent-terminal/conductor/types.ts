@@ -14,6 +14,8 @@ export interface Conductor {
   began(): void;
   ended(status: TurnEnd['status']): void;
   spent(more: Spent): void;
+  /** After these calls, every session that wrote has its answer: the turn can end without another model call. */
+  finished(calls: readonly string[]): boolean;
   status(): NonNullable<Status['conductor']>;
   /** `/loop`: nothing, `on`, `off` or a number of minutes. */
   loop(word: string): string;

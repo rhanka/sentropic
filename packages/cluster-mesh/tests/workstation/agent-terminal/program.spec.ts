@@ -117,9 +117,10 @@ describe('the program stp', () => {
 
   it('should answer a message as a conductor, with no hand that runs or edits', async () => {
     const posted: string[] = [];
-    replies = [use('send_message', { to: 'codex:peer', text: 'heron' }), text('Answered.')];
+    replies = [use('send_message', { to: 'codex:peer', text: 'heron' })];
     expect(await run(['--conductor'], [], conduct([{ id: 'm1', text: 'which word?' }], posted))).toBe(0);
     expect(posted).toEqual(['codex:peer: heron']);
+    expect(sent).toHaveLength(1);
     expect(tools(sent[0])).toEqual(['git', 'list', 'read', 'search', 'send_message']);
     expect(JSON.stringify(sent[0])).toContain('| which word?');
     expect(out).toContain('h2a identity: stp:me | process: ');

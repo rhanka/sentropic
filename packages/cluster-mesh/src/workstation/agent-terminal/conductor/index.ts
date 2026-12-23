@@ -34,6 +34,8 @@ export function createConductor({ settings, messages, screen, mask, state }: Con
   let tick = false, busy = false, paused = false, looking = false, looks = 0, failures = 0, freeAt = 0, waker = new AbortController();
   /** The state at the last look that worked, and at the one that runs. */
   let seen: string | null = null, looked: string | null = null;
+  /** The sessions that wrote and have no answer in this turn. Null in the other turns. */
+  let waiting: Set<string> | null = null;
   const cost = { requests: 0, input: 0, output: 0 };
 
   const answering = (): boolean => queue.length > 0 && Date.now() >= freeAt;
@@ -92,7 +94,7 @@ export function createConductor({ settings, messages, screen, mask, state }: Con
     ring();
   }
 
-  const hand = createSendHand({ messages, screen, mask, budget: () => budget, record: (to, text) => session!.append({ type: 'sent', to, text }) });
+  const hand = createSendHand({ messages, screen, mask, budget: () => budget, record: async (to, text) => { await session!.append({ type: 'sent', to, text }); waiting?.delete(to); } });
 
   return {
     hand,
@@ -117,6 +119,7 @@ export function createConductor({ settings, messages, screen, mask, state }: Con
       if (answering()) {
         const some = queue.splice(0, AT_ONCE);
         for (const { from } of some) budget.received(from);
+        waiting = new Set(some.map(({ from }) => from));
         return { text: `${TEXTS.messagesPrompt}\n\n${some.map(framed).join('\n\n')}`, origin: { from: 'messages', messages: some.map(({ id, from }) => ({ id, from })) } };
       }
       tick = false;
@@ -126,6 +129,7 @@ export function createConductor({ settings, messages, screen, mask, state }: Con
     began() { busy = true; },
     ended(status) {
       busy = false;
+      waiting = null;
       freeAt = Date.now() + GAP_MS;
       if (status === 'done') { failures = 0; paused = false; seen = looked ?? seen; } else seen = null; // what failed is looked at again
       looked = null;
@@ -135,6 +139,7 @@ export function createConductor({ settings, messages, screen, mask, state }: Con
       screen.line('warning', TEXTS.loopStopped(FAILURES));
     },
     spent(more) { for (const name of ['requests', 'input', 'output'] as const) cost[name] += more[name]; },
+    finished: (calls) => waiting?.size === 0 && calls.every((name) => name === hand.name),
     status: () => ({ ...cost, seat: held, everyMinutes: ticking && !paused ? every : 0 }),
     loop(word) {
       const minutes = /^\d{1,4}$/.test(word) ? Number(word) : 0;
