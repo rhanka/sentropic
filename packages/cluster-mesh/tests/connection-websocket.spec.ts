@@ -125,3 +125,29 @@ describe('websocket connection: the end', () => {
     world.advance(2_000); await all; await endpoint.close(1001); expect(told).toEqual(['closed', 'closed', 'server closed']);
   });
 });
+
+describe('websocket connection: with `ws`', () => {
+  it('should carry messages, close a peer that sends too much, and leave nothing behind', async () => {
+    const endpoint = make({ WebSocketServer, maxPayloadBytes: 8_192, maxBufferedBytes: 65_536, accept: (connection, settled) => {
+      settled(); return { message: (data) => { connection.write(data); }, closed: () => { told.push('closed'); } };
+    } });
+    const server = createServer(); server.on('upgrade', (request, socket, head) => endpoint.handle(request, socket, head));
+    await new Promise<void>((done) => { server.listen(0, '127.0.0.1', done); });
+    const { port } = server.address() as AddressInfo; const got: string[] = []; const ends: number[] = [];
+    const client = async () => {
+      const one = new WebSocket(`ws://127.0.0.1:${port}/`, { origin: 'https://games.example' }); one.on('error', () => undefined);
+      one.on('message', (data) => got.push(data.toString())); one.on('close', (code) => ends.push(code));
+      await until(() => one.readyState === one.OPEN); return one;
+    };
+    const first = await client(); const second = await client();
+    first.send(Buffer.from('hello')); await until(() => got.length); expect(got).toEqual(['hello']);
+    first.send(new Uint8Array(8_193)); await until(() => ends.length); expect(ends).toEqual([1009]);
+    await endpoint.close(1001, 'moved'); await until(() => ends.length === 2); expect(ends[1]).toBe(1001); expect(second.readyState).not.toBe(second.OPEN);
+    expect(told.filter((line) => line === 'closed')).toHaveLength(2); expect(endpoint.measures()).toEqual({ connections: 0, waiting: 0, bufferedBytes: 0 });
+    const refused = await new Promise<string>((done) => {
+      const raw = dial(port, '127.0.0.1'); raw.on('data', (data) => { done(data.toString().split('\r\n')[0] ?? ''); raw.destroy(); });
+      raw.write('GET / HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n');
+    });
+    expect(refused).toBe('HTTP/1.1 503 Service Unavailable'); server.close();
+  });
+});

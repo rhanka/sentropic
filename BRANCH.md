@@ -46,10 +46,10 @@
 - [x] **Lot 2 — Service**
   - [x] `src/connection/websocket.ts`: admission, bounded writing, bounded closing.
   - [x] `src/rooms/{ticket,rules-process,runner,engine,index}.ts`, `src/compose/rooms.ts`, exports and version 0.49.0.
-- [ ] **Lot 3 — Tests** (`make test-cluster-mesh SCOPE=tests/<file> ENV=test-cluster-mesh-rooms`)
-  - [ ] New: `connection-websocket.spec.ts`, `rooms-{ticket,engine,runner,realm,games,late,reload,connect,privacy}.spec.ts`.
-  - [ ] Updated: `namespace-module-contract.spec.ts`, `packaging/pages-consumer.spec.ts`, `packaging/fixtures/selected/*`, `workstation/package-surface.spec.ts`.
-  - [ ] API, UI and E2E tests: not applicable, nothing is mounted there.
+- [x] **Lot 3 — Tests** (`make test-cluster-mesh SCOPE=tests/<file> ENV=test-cluster-mesh-rooms`)
+  - [x] New: `connection-websocket.spec.ts`, `rooms-{ticket,engine,runner,realm,games,late,reload,connect,privacy}.spec.ts`, `packaging/rooms-consumer.spec.ts`.
+  - [x] Updated: `namespace-module-contract.spec.ts`, `packaging/pages-consumer.spec.ts`, `packaging/fixtures/selected/*`, `workstation/package-surface.spec.ts`.
+  - [x] API, UI and E2E tests: not applicable, nothing is mounted there.
 - [ ] **Lot 4 — Final validation**
   - [ ] `make typecheck-contracts`, `make pack-contracts`, `make lint-cluster-mesh`, `make typecheck-cluster-mesh`, scoped tests.
   - [ ] Draft pull request; its CI is read and the red jobs caused by the branch are corrected, with `validate-remote` and `validate-joint` whole.
