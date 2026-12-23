@@ -208,6 +208,7 @@
     "tests/fixtures/ui/elements.ts",
     "tests/fixtures/ui/language.ts",
     "tests/fixtures/ui/joined.ts",
+    "tests/fixtures/ui/tape.ts",
     "tests/fixtures/workflows/kubectl-apply.yml",
     "tests/fixtures/workflows/missing-pages-prod.yml",
     "tests/fixtures/workflows/missing-remote-prod.yml",
