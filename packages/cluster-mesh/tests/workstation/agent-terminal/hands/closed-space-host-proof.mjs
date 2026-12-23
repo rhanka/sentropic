@@ -212,6 +212,21 @@ test('a kill of stp itself ends its command', async () => {
   await until(() => running('sleep\0' + '61734').length === 0);
 });
 
+test('outside, a service that hides from its command ends with it, and at a stop', async () => {
+  const outside = { allow: true, space: 'outside', network: true, gitWrite: true }, hide = (n) => `(setsid env -i /bin/sh -c 'trap "" TERM; sleep ${n}; true' > /dev/null 2>&1 &)`;
+  const start = async (command, signal) => { const args = { command, outside: true }; await run.preview(args); return run.run(args, outside, signal); };
+  // What a failure leaves is ended here, so that the next run does not see it.
+  const none = (seconds) => { const left = running(`sleep\0${seconds}`); for (const pid of left) process.kill(Number(pid), 'SIGKILL'); assert.deepEqual(left, []); };
+  const ended = await start(`${hide(61735)}; until pgrep -f 'sleep 61735' > /dev/null; do sleep 0.05; done; echo done`, new AbortController().signal);
+  assert.match(ended.text, /^Exit code 0\.\nA container or a service that this command started may still run\.\ndone$/);
+  none(61735);
+  const stop = new AbortController(), done = start(`${hide(61736)}; sleep 61736`, stop.signal);
+  await until(() => running('sleep\0' + '61736').length === 2);
+  stop.abort();
+  assert.equal((await done).status, 'interrupted');
+  none(61736);
+});
+
 test('a program that is not there is not a result', async () => {
   const broken = createHands({ folder: root, canAsk: true, closedSpace: { env, policy: DEFAULT_WORKSTATION_POLICY }, command: { env, shell: () => ['/nowhere/bash'] } }).hands.find((hand) => hand.name === 'run');
   assert.match((await call(broken, { command: 'true' })).text, /did not run/);

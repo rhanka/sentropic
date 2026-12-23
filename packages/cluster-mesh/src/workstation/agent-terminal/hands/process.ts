@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
+import { openGroup } from './group.js';
 import { cleanOutput, maskText } from './text.js';
 
 /** Kept in memory for the file of a long output. Beyond, only the end of the output is kept. */
@@ -14,7 +15,7 @@ export interface ProcessRequest {
   readonly file: string; readonly args: readonly string[]; readonly cwd: string;
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly timeoutMs: number; readonly signal: AbortSignal;
-  /** The kernel ends every process of the closed space with its first one. Outside, they are searched one by one. */
+  /** The kernel ends every process of the closed space with its first one. Outside, a control group holds them. */
   readonly closed: boolean;
 }
 
@@ -27,6 +28,8 @@ export interface ProcessEnd {
   raw(): Buffer;
   /** Processes of the command that are still there after the stop. */
   readonly left: number;
+  /** False when a process that left its session and hid its origin could not be seen. */
+  readonly followed: boolean;
   /** False when bwrap could not prepare the closed space: the command itself did not run. */
   readonly entered: boolean;
 }
@@ -48,6 +51,8 @@ function processesOf(id: string, session: number): number[] {
   return found;
 }
 
+/** The kernel needs a moment to end a group. */
+const pause = (ms: number): void => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); };
 const signalTo = (pid: number, signal: NodeJS.Signals): void => { try { process.kill(pid, signal); } catch { /* gone */ } };
 
 class Output {
@@ -71,19 +76,20 @@ class Output {
 
 /** Runs one program with an empty input and no terminal. It never throws and leaves no process. */
 export function runProcess(request: ProcessRequest): Promise<ProcessEnd> {
-  const id = randomBytes(16).toString('hex'), output = new Output();
+  const id = randomBytes(16).toString('hex'), output = new Output(), group = request.closed ? null : openGroup(id), followed = request.closed || group !== null;
+  const [file, ...args] = group?.enter(request.file, request.args) ?? [request.file, ...request.args];
   return new Promise((resolve) => {
     let child: ChildProcess;
     try {
-      child = spawn(request.file, [...request.args], {
+      child = spawn(file!, args, {
         cwd: request.cwd, env: { ...request.env, ...(request.closed ? {} : { [MARK]: id }) }, detached: true,
         stdio: ['ignore', 'pipe', 'pipe', request.closed ? 'pipe' : 'ignore'],
       });
-    } catch { resolve({ how: 'not-started', code: null, output: '', raw: () => Buffer.alloc(0), dropped: 0, left: 0, entered: false }); return; }
+    } catch { group?.remove(); resolve({ how: 'not-started', code: null, output: '', raw: () => Buffer.alloc(0), dropped: 0, left: 0, followed, entered: false }); return; }
     let how: ProcessEnd['how'] = 'ended', code: number | null = null, status = '', gone = false, settled = false, stopping = false;
     const names: Buffer[] = [], timers: NodeJS.Timeout[] = [], session = child.pid ?? 0;
     const after = (ms: number, act: () => void): void => { timers.push(setTimeout(act, ms)); };
-    const others = (): number[] => (request.closed || session <= 1 ? [] : processesOf(id, session));
+    const others = (): number[] => (request.closed || session <= 1 ? [] : [...new Set([...group?.members() ?? [], ...processesOf(id, session)])]);
     const kill = (signal: NodeJS.Signals): void => {
       if (session > 1 && !gone) signalTo(-session, signal);
       for (const pid of others()) signalTo(pid, signal);
@@ -94,10 +100,11 @@ export function runProcess(request: ProcessRequest): Promise<ProcessEnd> {
       for (const timer of timers) clearTimeout(timer);
       request.signal.removeEventListener('abort', onAbort);
       let left = others();
-      for (let round = 0; round < 5 && left.length > 0; round += 1) { for (const pid of left) signalTo(pid, 'SIGKILL'); left = others(); }
+      for (let round = 0; round < 5 && left.length > 0; round += 1) { group?.kill(); for (const pid of left) signalTo(pid, 'SIGKILL'); pause(5 * round); left = others(); }
+      group?.remove();
       for (const stream of child.stdio) stream?.destroy();
       const unfinished = request.closed && how !== 'not-started' && !gone ? 1 : left.length;
-      resolve({ how, code, output: output.text(), raw: () => Buffer.concat(names), dropped: output.dropped, left: unfinished,
+      resolve({ how, code, output: output.text(), raw: () => Buffer.concat(names), dropped: output.dropped, left: unfinished, followed,
         entered: how !== 'not-started' && (how !== 'ended' || !request.closed || status.includes('"exit-code"')) });
     };
     const stop = (cause: 'stopped' | 'timeout'): void => {
