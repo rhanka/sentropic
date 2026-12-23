@@ -150,6 +150,7 @@ const IDLE_LIVENESS_INTERVAL_MS = 5_000;
 const KILL_WATCHDOG_INTERVAL_MS = 500;
 const LATE_WAKE_MS = 100;
 const WAKE_DRAIN_MS = 50;
+const WAKE_MAX_RECORDS = 64;
 const BACKOFF_BASE_MS = [1_000, 2_000, 4_000, 8_000, 16_000, 30_000] as const;
 const BACKOFF_MIN_MS = 1_000;
 const BACKOFF_MAX_MS = 30_000;
@@ -934,7 +935,7 @@ export class TrunkClient {
     const late = server.serverNowMs - conn.authority.authorityExpiresAtMs;
     if (late < 0 && this.#hardDeadlineBootMs !== null && server.bootMs < this.#hardDeadlineBootMs) return false;
     if (late <= LATE_WAKE_MS) return true;
-    const wake: WakeDrain = { start: server.bootMs, candidate: conn.authority, heartbeats: [], remaining: 64 };
+    const wake: WakeDrain = { start: server.bootMs, candidate: conn.authority, heartbeats: [], remaining: WAKE_MAX_RECORDS };
     conn.draining = wake;
     conn.clockSeq++;
     this.#clearAuthorityDeadline(conn);
@@ -973,7 +974,15 @@ export class TrunkClient {
     wake.candidate = checked.authority;
     if (!wake.sampling && wake.candidate.authorityExpiresAtMs > server.serverNowMs) {
       wake.sampling = true;
-      void this.#clockSampler.sample({ fresh: true }).then(result => { wake.sample = result; }, () => {});
+      void this.#sampleWake(wake);
+    }
+  }
+
+  async #sampleWake(wake: WakeDrain): Promise<void> {
+    try {
+      wake.sample = await this.#clockSampler.sample({ fresh: true });
+    } catch {
+      wake.remaining = -1;
     }
   }
 
@@ -983,14 +992,15 @@ export class TrunkClient {
     const env = this.#resolveEnv();
     if (conn.draining !== wake || wake.remaining < 0 || !server || !wake.sample?.ok ||
         server.bootMs < wake.start || server.bootMs > wake.start + WAKE_DRAIN_MS ||
-        wake.sample.sample.bootTimeMs < wake.start || server.serverNowMs >= expires ||
+        wake.sample.sample.bootTimeMs < wake.start || wake.sample.sample.bootTimeMs > server.bootMs ||
+        server.serverNowMs >= expires ||
         checkQualifiedClock(wake.sample.sample, expires, undefined, server.bootMs).state !== "valid" ||
         !isRemoteControlEnabled(env) || isRemoteControlKilledByEnv(env) || readRemoteControlKillFlag(this.#opts.root).kill) {
       return false;
     }
     conn.authority = wake.candidate;
     this.#publishClock(conn, expires, wake.sample);
-    if (conn.closed || !conn.clockQualified) return false;
+    if (conn.closed || !conn.clockQualified || conn.clockDeadlineMs !== expires) return false;
     conn.draining = undefined;
     this.#armAuthorityDeadline(conn, expires);
     for (const beat of wake.heartbeats) {
@@ -1273,6 +1283,11 @@ export class TrunkClient {
     if (this.#fenced(conn)) {
       if (rec.t === "kill") return this.#handleTerminalCause(conn, "killed", rec.reason ?? "kill", rec.killId);
       if (rec.t === "revoked") return this.#handleTerminalCause(conn, "revoked", rec.reason ?? "revoked");
+      if (rec.t === "superseded") return this.#handleTerminalCause(conn, "superseded", rec.reason ?? "superseded");
+      if (rec.t === "bye") return this.#handleTerminalCause(conn, "stopped", "bye");
+      if (rec.t === "enrol.lifecycle" && rec.kind === "hard-expired") {
+        return this.#handleTerminalCause(conn, "hard-expired", "hard-expired");
+      }
       if (rec.t === "instance.revoked" && conn.phase === "ready") {
         this.#instanceManager?.onInstanceRevoked(rec);
         this.#invalidateAuthoritySyncByFloor(conn);
