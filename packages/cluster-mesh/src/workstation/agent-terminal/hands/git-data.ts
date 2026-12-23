@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, lstatSync, readFileSync, realpathSync, rmSync, rmdirSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, rmSync, rmdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import type { WorkstationPolicy } from '../../lane-pilot/types.js';
 import { Refusal, inside, type Folder } from './folder.js';
@@ -53,6 +53,17 @@ export function identityOf(policy: WorkstationPolicy, env: Readonly<Record<strin
 
 const settingsFolders = (git: GitPlaces): string[] => ['hooks', 'info', 'modules', 'worktrees', 'objects/info'].map((name) => join(git.common, name));
 const settingsFiles = (git: GitPlaces): string[] => [...new Set([git.common, git.own])].map((place) => join(place, 'config.worktree'));
+
+/**
+ * A read-only mount covers one name of a file. With a hard link made before, the same settings could be written under
+ * their second name. The kernel refuses a new link across two mounts, so only the start is checked.
+ */
+export function refuseSecondNames(git: GitPlaces): void {
+  const hooks = join(git.common, 'hooks');
+  const names = [join(git.common, 'config'), join(git.common, 'info', 'attributes'), ...settingsFiles(git), ...(existsSync(hooks) ? readdirSync(hooks).map((name) => join(hooks, name)) : [])];
+  const twice = names.find((path) => { const stat = lstatSync(path, { throwIfNoEntry: false }); return stat?.isFile() && stat.nlink > 1; });
+  if (twice) throw new Refusal(`${twice} has a second name (a hard link), which a command could write to: commands are refused until one of the two is removed`);
+}
 
 /** Settings and hooks start programs, so they stay read-only even when the history is writable. */
 export function gitMounts(root: string, git: GitPlaces, write: boolean, empty: string, emptyFolder: string): string[] {
