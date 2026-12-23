@@ -92,6 +92,17 @@ async function probeSession(fetchFn: typeof fetch): Promise<SessionProbe> {
   return { kind: 'unavailable' };
 }
 
+const LATCHES = ['killed', 'quarantined', 'recoveryRequired'] as const;
+
+const isTicketExpired = ({ ticketExpiresAtMs }: RecoveryChallenge) => ticketExpiresAtMs !== undefined && Date.now() >= ticketExpiresAtMs;
+
+/** Why the site refused a recovery. Nothing was unlocked. */
+function recoveryRefusal(code: unknown): MessageKey {
+  if (code === undefined || code === 'audit-unavailable' || code === 'broker-generation-unconfirmed') return 'recover.recovery-unavailable';
+  const key = `recover.${code}`;
+  return Object.hasOwn(messages, key) ? key as MessageKey : 'recover.generic';
+}
+
 export async function bootstrapRemoteShell(
   root: HTMLElement,
   options: BootstrapRemoteShellOptions = {},
@@ -187,12 +198,15 @@ function mountRemoteShell(
   const noticeActions = Object.assign(doc.createElement('div'), { className: 'st-alert__actions' });
   notice.append(noticeText, noticeActions);
   let noticeKey: MessageKey | undefined;
-  function tell(key: MessageKey, tone: 'info' | 'success' | 'error' = 'info', restart = false) {
-    noticeKey = key;
+  let noticeLifted = false;
+  function tell(keys: MessageKey | readonly MessageKey[], tone: 'info' | 'success' | 'error' = 'info', next?: boolean | 'reconnect') {
+    noticeKey = [keys].flat()[0];
+    noticeLifted = false;
     notice.className = 'st-alert st-alert--' + tone;
     notice.hidden = false;
-    if (noticeText.textContent !== t(doc, key)) setText(noticeText, key);
-    recoveryRestart.hidden = !restart;
+    if (noticeText.textContent !== t(doc, keys)) setText(noticeText, keys);
+    recoveryRestart.hidden = next !== true;
+    recoveryReconnect.hidden = next !== 'reconnect';
   }
   const workspace = doc.createElement('div');
   const utility = Object.assign(doc.createElement('div'), { className: 'st-appHeader__burger' });
@@ -411,7 +425,12 @@ function mountRemoteShell(
 
   // The success text follows the locks on screen, never the answer alone.
   function tellLifted() {
-    tell(connHint && hasRestrictiveLatch(connHint.latches) ? 'recover.doneOne' : 'recover.done', 'success');
+    const lifted = recoveryTarget();
+    const left = LATCHES.filter((latch) => connHint?.latches[latch]);
+    // Name the locks: "one of two" says neither what was opened nor what is next.
+    tell(left.length === 0 ? 'recover.done'
+      : [`recover.cleared.${lifted}`, ...left.filter((latch) => latch !== lifted).map((latch) => `recover.left.${latch}` as const)], 'success');
+    noticeLifted = true;
   }
 
   // Renders the latch set of `conn.state` (display hint only, zero trust). r4: every effective
@@ -424,7 +443,7 @@ function mountRemoteShell(
       if (stopTexts.some((key) => shows(status, key))) status.textContent = '';
     }
     connHint = hint;
-    if (!notice.hidden && (noticeKey === 'recover.done' || noticeKey === 'recover.doneOne')) tellLifted();
+    if (!notice.hidden && noticeLifted) tellLifted();
     latchBanner.replaceChildren();
     stopChoices = [];
     const latches = hint.latches;
@@ -557,7 +576,6 @@ function mountRemoteShell(
     void ceremony.done().then((outcome) => onRecoveryCeremonyDone(request, ceremony, op, outcome));
     if (recoveryCeremony.popup === null) {
       tell('stepUp.popupBlocked', 'error');
-      offerRecoveryFallback(op);
     }
     if (!remote?.requestRecovery(op)) {
       cancelRecovery();
@@ -565,13 +583,17 @@ function mountRemoteShell(
     }
   }
 
+  function recoveryTarget(): typeof LATCHES[number] {
+    return currentRecoveryOp === 'unquarantine' ? 'quarantined'
+      : currentRecoveryOp === 'reactivate' ? 'killed' : 'recoveryRequired';
+  }
+
   // The `conn.state` of our own success, published before the answer: the lock this recovery
   // lifts is gone and no other one was set.
   function isRecoveryLift({ latches: before }: ConnState, { latches: after }: ConnState): boolean {
-    const target = currentRecoveryOp === 'unquarantine' ? 'quarantined'
-      : currentRecoveryOp === 'reactivate' ? 'killed' : 'recoveryRequired';
+    const target = recoveryTarget();
     return recoveryRequest !== undefined && before[target] && !after[target] &&
-      (['killed', 'quarantined', 'recoveryRequired'] as const).every((latch) => before[latch] || !after[latch]);
+      LATCHES.every((latch) => before[latch] || !after[latch]);
   }
 
   function openRecoveryCeremony(request: AbortController): StepUpCeremony {
@@ -590,12 +612,22 @@ function mountRemoteShell(
   // ticket — it never mints a second challenge.
   const recoveryFallback = action(noticeActions, 'stepUp.continue', () => { reopenRecovery(); }, 'primary');
   const recoveryRestart = action(noticeActions, 'recover.restart', () => { if (currentRecoveryOp) startRecovery(currentRecoveryOp); }, 'primary');
+  // The answer is unknown: a new connection brings the live state, which tells the truth.
+  const recoveryReconnect = action(noticeActions, 'link.reconnect', () => { notice.hidden = true; remote?.reconnect(); }, 'primary');
   recoveryRestart.hidden = true;
+  recoveryReconnect.hidden = true;
   recoveryFallback.hidden = true;
 
-  function offerRecoveryFallback(_op: RecoveryOp) {
+  // Without a live ticket, « Continue » would do nothing.
+  function offerRecoveryFallback() {
     if (disposed || signedOut) return;
-    recoveryFallback.hidden = false;
+    recoveryFallback.hidden = !recoveryChallenge || isTicketExpired(recoveryChallenge);
+  }
+
+  function onRecoverRefused(reason = 'recovery-unavailable') {
+    if (disposed || signedOut || !recoveryRequest) return;
+    cancelRecovery();
+    tell(recoveryRefusal(reason), 'error', true);
   }
 
   function reopenRecovery() {
@@ -610,7 +642,7 @@ function mountRemoteShell(
     void ceremony.done().then((outcome) => onRecoveryCeremonyDone(request, ceremony, currentRecoveryOp ?? 'reactivate', outcome));
     if (ceremony.popup === null) {
       tell('stepUp.popupBlocked', 'error');
-      offerRecoveryFallback(currentRecoveryOp ?? 'reactivate');
+      offerRecoveryFallback();
       return;
     }
     if (!ceremony.started) ceremony.start(challenge.startTicket, challenge.ticketExpiresAtMs, challenge.expiresAtMs);
@@ -623,7 +655,7 @@ function mountRemoteShell(
       recoveryCeremony.start(challenge.startTicket, challenge.ticketExpiresAtMs, challenge.expiresAtMs);
       tell('stepUp.inProgress');
     } else if (recoveryCeremony && recoveryCeremony.popup === null) {
-      offerRecoveryFallback(currentRecoveryOp ?? 'reactivate');
+      offerRecoveryFallback();
     }
     // r4 (M1/M2): the frozen execution endpoint is polled as soon as the challenge is held —
     // independent of the untrusted BroadcastChannel wake-up, which stays an accelerator only.
@@ -660,7 +692,7 @@ function mountRemoteShell(
       // Blocked popup: hold the request and the challenge so the late ctl.recover.state is
       // kept; the persistent second-gesture button reopens a popup with the held ticket.
       tell('stepUp.popupBlocked', 'error');
-      offerRecoveryFallback(op);
+      offerRecoveryFallback();
       return;
     }
     // MAJOR-1: a handed-off single-use ticket may already be spent by the popup's POST.
@@ -730,7 +762,7 @@ function mountRemoteShell(
         recoveryFetchInFlight = false;
         // r4: a network failure is reported independently of finishing the request — the
         // status must not stay on the pending text forever.
-        tell('recover.generic', 'error', true);
+        tell('recover.unconfirmed', 'error', 'reconnect');
         finishRecovery(request);
         return;
       }
@@ -745,7 +777,13 @@ function mountRemoteShell(
         if (recoveryRequest !== request) return;
         const code = payload && typeof payload === 'object' ? (payload as { code?: unknown }).code : undefined;
         if (code !== 'step-up-pending') {
-          tell('recover.generic', 'error', true);
+          tell('recover.unconfirmed', 'error', 'reconnect');
+          finishRecovery(request);
+          return;
+        }
+        const blocked = recoveryCeremony?.popup === null;
+        if (blocked && isTicketExpired(challenge)) {
+          tell('stepUp.ticketExpired', 'error', true);
           finishRecovery(request);
           return;
         }
@@ -758,7 +796,8 @@ function mountRemoteShell(
           Number.isSafeInteger((payload as { retryAfterMs?: unknown }).retryAfterMs)
           ? (payload as { retryAfterMs: number }).retryAfterMs
           : RECOVERY_RETRY_DEFAULT_MS;
-        tell(recoveryDetached ? 'stepUp.detached' : 'stepUp.pending', 'info', recoveryDetached);
+        // The help of a blocked window stays until the person has opened it.
+        if (!blocked) tell(recoveryDetached ? 'stepUp.detached' : 'stepUp.pending', 'info', recoveryDetached);
         recoveryPollCancel = schedule(Math.max(RECOVERY_RETRY_FLOOR_MS, retryAfterMs), () => { void poll(); });
         // Released only once the next poll is scheduled: the wake-up accelerator stays
         // dropped until then instead of doubling the POST.
@@ -780,7 +819,7 @@ function mountRemoteShell(
         // `finishRecovery` releases the single-flight flag and aborts the signal only now.
         finishRecovery(request);
         if (!success) {
-          tell('recover.generic', 'error', true);
+          tell('recover.unconfirmed', 'error', 'reconnect');
           return;
         }
         // The answer is enough to close the card: do not wait for the `conn.state` it triggers.
@@ -801,8 +840,8 @@ function mountRemoteShell(
       // `finishRecovery` aborts the signal only after the error body was read above.
       finishRecovery(request);
       const code = payload && typeof payload === 'object' ? (payload as { code?: unknown }).code : undefined;
-      const reason = `recover.${code}`;
-      tell(Object.hasOwn(messages, reason) ? reason as MessageKey : 'recover.generic', 'error', code !== 'key-rotation-required');
+      if (typeof code === 'string' || res.status === 503) tell(recoveryRefusal(code), 'error', code !== 'key-rotation-required');
+      else tell('recover.unconfirmed', 'error', 'reconnect');
     };
     await poll();
   }
@@ -822,6 +861,7 @@ function mountRemoteShell(
     connectionBadge: pulse, connect: options.connect, terminal: options.terminal, stopIfIncarnation: options.stopIfIncarnation,
     fetchImpl: fetchFn, stepUp, autoReconnect: true, schedule: options.schedule,
     onRecoverChallenge,
+    onRecoverRefused,
     onUnlinked() {
       void fetchFn('/api/v1/enrollment/site-connection', { credentials: 'same-origin' }).then(async (res) => {
         if (disposed || signedOut) return;

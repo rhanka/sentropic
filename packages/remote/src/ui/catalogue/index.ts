@@ -42,6 +42,8 @@ export interface RemoteOptions {
   onConnectionState?: (state: ConnectionState, detail?: ConnectionStateDetail) => void;
   /** r3: a recovery challenge arrived on this connection (`ctl.recover.state`). */
   onRecoverChallenge?: (challenge: RecoveryChallenge) => void;
+  /** The recovery asked for on this connection is refused: no ticket will come. */
+  onRecoverRefused?: (reason?: string) => void;
   /** r3: a restrictive latch was set on this connection; pending ceremonies are cleared. */
   onRestrictiveTransition?: (hint: ConnState) => void;
   /** Called once when the authenticated view opens with no connected workstations. */
@@ -76,9 +78,8 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   const detail = doc.createElement('div');
   detail.id = 'terminal-panel';
   detail.hidden = true;
-  const reconnect = action(list, 'link.reconnect', () => {
-    connectSocket(true, Boolean(options.autoReconnect && active));
-  });
+  const renew = () => { connectSocket(true, Boolean(options.autoReconnect && active)); };
+  const reconnect = action(list, 'link.reconnect', renew);
   reconnect.hidden = true;
   const notice = Object.assign(doc.createElement('div'), { className: 'st-filterBar' });
   notice.append(status, reconnect);
@@ -103,6 +104,8 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   root.replaceChildren(workspace);
 
   let connection: BrowserTransport | undefined;
+  // The recoveries asked for on this connection and not answered yet, oldest first.
+  let recoveryAsked: string[] = [];
   let active: ReturnType<typeof openTerminal> | undefined;
   let chat: ReturnType<typeof sessionChat> | undefined;
   let available = false;
@@ -322,6 +325,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
         open() {
           if (current !== scope || ready) return;
           ready = true;
+          recoveryAsked = [];
           unlinkedNotified = false;
           reconnectAttempt = 0;
           clearReconnect();
@@ -369,8 +373,13 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
             return;
           }
           if (frame.t === 'ctl.recover.state') {
-            const challenge = readRecoveryChallenge(frame);
+            // One answer for each request, in order: only the answer to the last one counts.
+            if (frame.op !== recoveryAsked[0]) return;
+            recoveryAsked.shift();
+            if (recoveryAsked.length > 0) return;
+            const challenge = frame.state === 'refused' ? null : readRecoveryChallenge(frame);
             if (challenge) options.onRecoverChallenge?.(challenge);
+            else options.onRecoverRefused?.(typeof frame.reason === 'string' ? frame.reason : undefined);
             return;
           }
           if (frame.ch !== 1) {
@@ -405,6 +414,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   switchTenant();
   return {
     switchTenant,
+    reconnect: renew,
     setSiteConnection(site: Partial<SiteConnection>) { empty.setSiteConnection(site); },
     setSiteConnectionFailed() { empty.setSiteConnectionFailed(); },
     localize() {
@@ -420,7 +430,9 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     // §2.4 frozen recovery contract, phase 1: ask for a recovery challenge on the live socket.
     requestRecovery(op: RecoveryOp): boolean {
       if (!isRecoveryOp(op)) return false;
-      return send({ t: 'ctl.recover', ch: 0, op });
+      if (!send({ t: 'ctl.recover', ch: 0, op })) return false;
+      recoveryAsked.push(op);
+      return true;
     },
     dispose() {
       disposed = true;
