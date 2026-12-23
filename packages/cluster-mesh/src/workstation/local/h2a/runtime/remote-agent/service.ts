@@ -37,6 +37,7 @@ import {
 import { validateSessionTarget, type ExclusionsLocationOptions } from "./exclusions.js";
 import { readLinkStatusFile, writeLinkStatusFile, type TrunkLinkRefusal, type TrunkLinkStatus } from "./trunk-client.js";
 import { readShareAllowlist, revokeAllShareOptIns, setShareOptIn, shareStoreStamp } from "./share-allowlist.js";
+import { askConversationConsent, HISTORY_CONSENT, type ConversationAnswer } from "../../../../conversation/consent.js";
 import { isRemoteRunnerSlotLive } from "./runner-control.js";
 import { ownerAccessWarningLines } from "./up-runner.js";
 import { revokeSessionShare } from "./share-revocation.js";
@@ -371,6 +372,8 @@ export interface RemoteControlRunOptions {
   readonly confirm?: string;
   readonly liveChat?: boolean;
   readonly session?: string;
+  /** `on` with live chat: ask for the conversation agreement. Defaults to the local terminal. */
+  readonly askConversation?: (session: string) => Promise<ConversationAnswer>;
   /** `up`: is the per-account agent already running? */
   readonly isAgentRunning?: () => boolean;
   /** `up`: start the agent; the returned pid is reported by `h2a remote status`. */
@@ -557,8 +560,15 @@ async function remoteOn(
   if (!identity.ok) {
     return { ok: false, verb: "on", reason: identity.reason, message: `h2a remote on: ${identity.message}` };
   }
+  // A caller that vouches for its own terminal must bring its own question.
+  const ask = options.askConversation ?? (options.isInteractive === undefined ? askConversationConsent : undefined);
+  const answer = liveChat ? await ask?.(options.session!) ?? "no-terminal" : "no-terminal";
+  if (answer === "refused") {
+    return { ok: false, verb: "on", reason: "terminal-gate", message: "h2a remote on: conversation not accepted, nothing changed" };
+  }
   const opted = setShareOptIn({
     liveChat,
+    ...(answer === "accepted" ? { historyConsent: HISTORY_CONSENT } : {}),
     ...(expectedStoreStamp !== undefined ? { expectedStoreStamp } : {}),
     sid: identity.sid,
     hostGeneration: identity.generation,
@@ -569,6 +579,7 @@ async function remoteOn(
   if (!opted.ok) {
     return { ok: false, verb: "on", reason: opted.reason, message: `h2a remote on: ${opted.message}` };
   }
+  const conversation = opted.entry.historyRevision !== undefined;
   return {
     ok: true,
     verb: "on",
@@ -576,7 +587,9 @@ async function remoteOn(
     sessionId: identity.sid,
     generation: identity.generation,
     incarnation: identity.incarnation,
-    ...(liveChat ? { warning: ["Live chat allows sharing prompts, assistant replies, tool arguments and results with the site."] } : {}),
+    ...(liveChat ? { warning: [conversation
+      ? "The conversation of this session is shared: prompts, replies, tool arguments and results, already written and to come, as they are. Passwords and keys are not hidden."
+      : "Prompts, replies, tool arguments and results are not sent: this agreement needs an answer on a local terminal."] } : {}),
     optedIn: true
   };
 }
