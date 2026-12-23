@@ -23,8 +23,8 @@ test('should publish independent node snapshots atomically and display omitted s
   assert.match(fixture.root.textContent!, /<b>Replacement<\/b>/);
   assert.equal(fixture.root.querySelector('b'), null);
   assert.doesNotMatch(fixture.root.textContent!, /Build review|sessions omitted/);
-  assert.match(fixture.root.textContent!, /Read only.*Terminal unavailable/s);
-  assert.equal(fixture.root.querySelectorAll('ul button').length, 1);
+  assert.match(fixture.root.textContent!, /Read only.*Unavailable/s);
+  assert.equal(fixture.root.querySelectorAll('ul button:not([aria-disabled])').length, 1);
 });
 
 test('should purge old rows, staged data, terminal and late socket callbacks when switching tenants', async (t) => {
@@ -64,14 +64,12 @@ test('session navigation retains focus and marks only the selected workstation a
   socket.emit(snapshotEnd(2, 'desk', 'a'));
   socket.emit(snapshotPart(3, 'studio', 'b', [work]));
   socket.emit(snapshotEnd(4, 'studio', 'b'));
-  const list = fixture.root.querySelector<HTMLElement>('aside ul[aria-label=studio]')!;
-  const row = button(list, work.name!);
-  assert.match(row.textContent!, /Build review.*Codex.*working/);
-  row.focus();
+  const updated = () => [...fixture.root.querySelectorAll<HTMLButtonElement>('aside li button')].find((row) => row.textContent!.includes('studio'))!;
+  assert.match(updated().textContent!, /^Build review.*working.*Codex.*studio$/);
+  updated().focus();
   socket.emit({ t: 'cat.delta', ch: 1, catSeq: 5, nodeId: 'studio', upserts: [{ ...work, workStatus: 'idle' }], removes: [] });
-  const updated = () => fixture.root.querySelector<HTMLButtonElement>('aside ul[aria-label=studio] button')!;
   assert.equal(fixture.root.ownerDocument.activeElement, updated());
-  assert.equal(updated().getAttribute('aria-description'), 'Codex · idle');
+  assert.doesNotMatch(updated().textContent!, /working|idle/, 'a quiet session says nothing of its state');
   updated().click();
   socket.emit(opened);
   assert.equal(updated().getAttribute('aria-current'), 'true');
@@ -91,11 +89,43 @@ test('excluded and replaced rows have no usable selection handle', async t => {
   socket.ready();
   socket.emit(snapshotPart(1, 'desk', 'a', [work]));
   socket.emit(snapshotEnd(2, 'desk', 'a'));
-  const list = f.root.querySelector('st-chat-code-workspace st-chat-session-list')!;
-  const id = (list as any).groups[0].sessions[0].id;
-  assert.notEqual(id, work.sid);
+  const list = f.root.querySelector('st-chat-session-list') as any;
+  const idOf = () => list.props.groups[0].sessions[0].id;
+  const id = idOf();
+  assert.doesNotMatch(f.root.innerHTML, new RegExp(work.sid), 'no identifier of the workstation is on the page');
   socket.emit({ t: 'cat.delta', ch: 1, catSeq: 3, nodeId: 'desk', upserts: [{ ...work, excluded: true }], removes: [] });
-  list.dispatchEvent(new f.window.CustomEvent('st-session-select', { detail: { id } }));
+  list.emit('st-session-select', { id });
   assert.match(list.textContent!, /Sharing off/);
-  assert.equal(f.surfaces.length, 0);
+  socket.emit({ t: 'cat.delta', ch: 1, catSeq: 4, nodeId: 'desk', upserts: [{ ...work, workStatus: 'paused' }], removes: [] });
+  assert.equal(idOf(), id, 'the same share of the same process');
+  socket.emit({ t: 'cat.delta', ch: 1, catSeq: 5, nodeId: 'desk', upserts: [{ ...work, incarnation: 'next' }], removes: [] });
+  assert.notEqual(idOf(), id);
+  list.emit('st-session-select', { id });
+  assert.equal(f.surfaces.length, 0, 'an old tap never reaches another process');
+});
+
+test('the list marks what was said since a session was open, and holds its places under a finger', async t => {
+  const f = browserFixture();
+  const app = mountRemote(f.root, f);
+  t.after(async () => { app.dispose(); await f.window.happyDOM.close(); });
+  const [socket] = f.sockets;
+  const list = f.root.querySelector('st-chat-session-list') as any;
+  const other = { ...work, sid: 'session-2', name: 'Release notes', workStatus: 'idle' };
+  const row = (name: string) => button(list, name).textContent!;
+  let catSeq = 2;
+  const update = (...upserts: object[]) => socket.emit({ t: 'cat.delta', ch: 1, catSeq: ++catSeq, nodeId: 'desk', upserts, removes: [] } as any);
+  socket.ready();
+  socket.emit(snapshotPart(1, 'desk', 'a', [work, { ...other, summary: { lastLine: 'Draft ready' } } as any]));
+  socket.emit(snapshotEnd(2, 'desk', 'a'));
+  assert.match(row('Release notes'), /Draft ready$/, 'nothing is new on arrival');
+  list.dispatchEvent(new f.window.Event('pointerenter'));
+  update({ ...other, summary: { lastLine: 'Which version?', state: 'waiting' } });
+  assert.match(row('Release notes'), /waiting for your answer.*Which version\?.*New activity$/);
+  const order = () => [...list.querySelectorAll('li button')].map((item: any) => item.getAttribute('aria-label'));
+  assert.deepEqual(order(), ['Build review', 'Release notes']);
+  list.dispatchEvent(new f.window.Event('pointerleave'));
+  assert.deepEqual(order(), ['Release notes', 'Build review']);
+  assert.match(list.textContent!, /^Your answer is needed.*Other sessions/s);
+  button(list, 'Release notes').click();
+  assert.doesNotMatch(row('Release notes'), /New activity/);
 });
