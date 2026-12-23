@@ -27,7 +27,8 @@ export async function until(ready: () => boolean): Promise<void> {
 }
 
 /** What the site's broker says and hears, frame by frame. */
-class Broker {
+export class Broker {
+  closed = false;
   beforeSend?: (record: Fields) => void;
   readonly heard: { readonly record: Fields; readonly body: Uint8Array }[] = [];
   #handlers!: TrunkConnectionHandlers;
@@ -37,7 +38,7 @@ class Broker {
     this.#handlers = handlers;
     queueMicrotask(() => this.say({ t: 'hello', ch: 0, nonce: 'n'.repeat(43), meshId: FAKE_ENROLMENT.meshId,
       endpoint: FAKE_ENROLMENT.endpoint, tenantId: FAKE_ENROLMENT.tenantId, serverTime: Date.now(), protocolVersions: [1] }));
-    return { send: (frame: Uint8Array) => this.#hear(frame), close: () => undefined };
+    return { send: (frame: Uint8Array) => this.#hear(frame), close: () => { this.closed = true; } };
   }
 
   say(record: Fields): Uint8Array {
