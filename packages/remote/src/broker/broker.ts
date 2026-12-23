@@ -1515,8 +1515,20 @@ export class RemoteBroker {
       }
       return;
     }
-    if (!mapping.opened) return this.#dropLink(link, 'protocol-error');
     if ('sid' in record && record.sid !== channel.sid) return this.#dropLink(link, 'protocol-error');
+    if (record.t === 'term.exit' || (record.t === 'term.closed' && !mapping.opened)) {
+      // Also before `term.opened`: the session can end, or its share be withdrawn, during its
+      // open. The workstation has retired the channel: a close sent back would cut its link.
+      this.#unmap(channel, false);
+      this.#sendChannel(channel, record.t === 'term.exit' ? { ...record, ch: channel.ch } : {
+        t: 'term.exit', ch: channel.ch, sid: channel.sid,
+        ...(record.reason !== undefined ? { reason: record.reason } : {}),
+      });
+      this.#remove(channel);
+      if (record.t === 'term.closed' && record.reason === 'opt-out') this.revokeShare(record.sid);
+      return;
+    }
+    if (!mapping.opened) return this.#dropLink(link, 'protocol-error');
     switch (record.t) {
       case 'term.out':
         this.#output(channel, mapping, record);
@@ -1529,10 +1541,6 @@ export class RemoteBroker {
         return;
       case 'term.in.synced':
         this.#synced(channel, record);
-        return;
-      case 'term.exit':
-        this.#sendChannel(channel, { ...record, ch: channel.ch });
-        this.#remove(channel);
         return;
       case 'term.closed':
         // §4.3.4 / SAT-19: `h2a remote off` — opt-out closes subscriptions and
