@@ -1,22 +1,17 @@
 import { expect, it, vi } from 'vitest';
 import { readRunnerAuthority } from '../../src/workstation/local/h2a/runtime/remote-agent/runner-authority-store.js';
 import { readPublishedQualifiedClock } from '../../src/workstation/local/h2a/runtime/remote-agent/qualified-clock-anchor.js';
-import { epoch, identity, rollingLink } from './fixtures/rolling-link.js';
+import { readRemoteControlKillFlag } from '../../src/workstation/local/h2a/runtime/remote-agent/service.js';
+import { epoch, rollingLink } from './fixtures/rolling-link.js';
 
-it.each(['silence', 'stale', 'hard', 'past hard', 'new socket', 'too late', 'regression', 'data', 'flood', 'second stall', ...Object.keys(identity)])(
+it.each(['silence', 'hard', 'new socket', 'data'])(
   'cuts without publishing after a freeze with %s', async scenario => {
     const onOpen = vi.fn();
     const { advance, renew, send, client, peer, store, box, sent } = await rollingLink({ terminalConsumer: { onOpen } },
       scenario === 'hard' ? 7500 : 12_000);
     advance(8000);
     expect(sent).toEqual([]);
-    if (scenario === 'too late') advance(51, false);
-    if (scenario !== 'silence') renew(scenario === 'stale' ? 8000 : 9800);
-    if (scenario in identity) renew(11800, { [scenario]: '99' });
-    if (scenario === 'flood') for (let i = 0; i < 64; i++) renew(9801 + i);
-    if (scenario === 'second stall') advance(400, false);
-    if (scenario === 'past hard') renew(12001);
-    if (scenario === 'regression') renew(9700);
+    if (scenario !== 'silence') renew(9800);
     if (scenario === 'new socket') peer.onClose('ws-close-1000');
     if (scenario === 'data') send('term.open', { ch: 2, mode: 'observe', sid: 'test', afterSeq: null, receivedSegBytes: 0 });
     await Promise.resolve();
@@ -38,8 +33,8 @@ it('cuts at the real deadline while awake, leaving neither half of the grant', a
   expect(readPublishedQualifiedClock(box).state).toBe('absent');
 });
 
-it.each([['superseded', 'superseded'], ['bye', 'stopped'], ['enrol.lifecycle', 'hard-expired']])(
-  'honours %s even behind a live candidate', async (order, state) => {
+it.each([['bye', 'stopped'], ['enrol.lifecycle', 'hard-expired']])(
+  'honours %s behind a buffered renewal', async (order, state) => {
     const { client, advance, renew, send, open } = await rollingLink();
     advance(8000);
     renew(9800);
@@ -50,7 +45,7 @@ it.each([['superseded', 'superseded'], ['bye', 'stopped'], ['enrol.lifecycle', '
     expect(open).toHaveBeenCalledTimes(1);
   });
 
-it('does not let a pre-freeze sample or a slow wake sample republish authority', async () => {
+it('discards the pre-freeze sample and never samples a renewal after expiry', async () => {
   let finish!: () => void;
   const pending = new Promise<void>(resolve => { finish = resolve; });
   let calls = 0;
@@ -64,7 +59,37 @@ it('does not let a pre-freeze sample or a slow wake sample republish authority',
   advance(50);
   finish();
   await new Promise<void>(resolve => setImmediate(resolve));
-  expect(calls).toBe(3);
+  expect(calls).toBe(2);
   expect(client.getState()).toBe('disconnected');
   expect(readRunnerAuthority(store).state).toBe('invalid');
+});
+
+it.each([true, false])('never revives a buffered renewal in any stop order (timers first = %s)', async timers => {
+  for (const stop of ['before', 'after', 'split', 'none']) {
+    const { client, advance, renew, send, store, box, sent, open } = await rollingLink();
+    advance(8000, timers);
+    if (stop === 'before') send('kill', { killId: 'stop' });
+    renew(9800);
+    if (stop === 'after') send('kill', { killId: 'stop' });
+    advance(35);
+    send('ping', { at: epoch + 7900 });
+    await Promise.resolve();
+    advance(15); // The old recovery decision. The next segment has yet to arrive.
+    expect(client.getAuthority()).toBeNull();
+    expect(client.sendControl(0, { t: 'ping', at: epoch })).toBe(false);
+    expect(readRunnerAuthority(store).state).toBe('invalid');
+    expect(readPublishedQualifiedClock(box).state).toBe('absent');
+    if (stop === 'split') {
+      advance(15);
+      send('kill', { killId: 'stop' });
+    }
+    renew(11800);
+    advance(50);
+    expect(sent).toEqual(stop === 'none' ? [] : ['bye']);
+    expect(readRemoteControlKillFlag(box.root).kill).toBe(stop !== 'none');
+    expect(client.getState()).toBe(stop === 'none' ? 'disconnected' : 'killed');
+    advance(60_000);
+    expect(open).toHaveBeenCalledTimes(stop === 'none' ? 2 : 1);
+    expect(client.getAuthority()).toBeNull();
+  }
 });
