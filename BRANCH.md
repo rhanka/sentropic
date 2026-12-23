@@ -23,6 +23,7 @@
 ## Feedback Loop
 - [x] `BRCEC-EX1` — `packages/remote/Makefile`. Reason: the database test compiles the client from the sources of this commit, and the pass total is pinned. Impact: test recipes only. Rollback: revert the commit of the database test.
 - [ ] `BRCEC-FL1` — `attention`: the site gives a link 24 hours after an approval, and no workstation client renews it. A new approval is needed each day until that client exists. Not covered here.
+- [ ] `BRCEC-FL3` — `clarification`: the browser proof is run by the CI of the pull request (`test-remote-browser`), not on this workstation.
 - [ ] `BRCEC-FL2` — `attention`: this version number, 0.48.4, is below 0.49.0 claimed by #1335. Whichever merges second must take a higher one.
 
 ## AI Flaky tests
@@ -46,9 +47,9 @@
   - [x] `cluster-mesh enroll`: options, private subject file, terminal prompt.
   - [ ] Lot gate: `make typecheck-cluster-mesh lint-cluster-mesh test-cluster-mesh ENV=test-cluster-enroll`
 - [ ] **Lot 2 — Proof on the real routes**
-  - [ ] Database test: denied, expired, refused, cancelled, approved, then the trunk accepts the settings.
+  - [x] Database test: denied, refused, cancelled, approved, the trunk accepts the settings, expired.
   - [ ] Browser gate: enrolment with a sign-in window isolated by `Cross-Origin-Opener-Policy: same-origin`.
-  - [ ] Lot gate: `make -f packages/remote/Makefile test-remote-db ENV=test-cluster-enroll`
+  - [x] Lot gate: `make -f packages/remote/Makefile test-remote-db ENV=test-cluster-enroll`
 - [ ] **Lot 3 — Delivery**
   - [x] Version 0.48.4 and changelog.
   - [ ] Archive packed and draft pull request opened.

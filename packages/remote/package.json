@@ -20,6 +20,11 @@
       "cluster-mesh-sources": "./.cm/chat-server.ts",
       "default": "@sentropic/chat-server"
     },
+    "#cluster-mesh/enrolment-client": {
+      "types": "./.cm/workstation/enrolment-client/index.d.ts",
+      "cluster-mesh-sources": "./.cm/workstation/enrolment-client/index.js",
+      "default": "@sentropic/cluster-mesh/workstation/enrolment-client"
+    },
     "#cluster-mesh/trunk": {
       "types": "./.cm/trunk/index.d.ts",
       "cluster-mesh-sources": "./.cm/trunk/index.js",
