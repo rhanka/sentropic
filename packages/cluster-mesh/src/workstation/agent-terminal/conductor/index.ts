@@ -85,7 +85,7 @@ export function createConductor({ settings, messages, screen, mask, state }: Con
       const name = messages.name();
       if (name && name !== address) {
         address = name;
-        screen.line('notice', TEXTS.address(name, process.pid));
+        screen.line('notice', TEXTS.address(name, process.pid, mine.folder));
         await mine.append({ type: 'address', instance: name });
       }
       const fresh: PeerMessage[] = [];
@@ -177,7 +177,7 @@ export function createConductor({ settings, messages, screen, mask, state }: Con
     },
     async seat() {
       const text = await checkSeat();
-      return `${TEXTS.address(messages.name() ?? TEXTS.unknownSender, process.pid)}\n${text}`;
+      return `${TEXTS.address(messages.name() ?? TEXTS.unknownSender, process.pid, session?.folder ?? '')}\n${text}`;
     },
     stop() { clearInterval(timer); clearInterval(look); session = null; },
   };

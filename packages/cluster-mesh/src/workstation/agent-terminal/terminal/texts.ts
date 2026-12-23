@@ -157,7 +157,8 @@ export const TEXTS = {
     'Your text appears in this terminal only: the sender sees nothing but what you give to send_message. Use it when an answer is expected, in a few sentences, never only to thank or to confirm. The turn ends with it: write before it what the owner must read.',
     ...(coordinator ? [`Your coordinator is ${coordinator}: tell it what blocks you.`] : []),
     'A question for the owner is the last line of your text. Ask one, then wait for his answer before the next one.'].join('\n'),
-  address: (name: string, pid: number) => `h2a identity: ${name} | process: ${pid}`,
+  /** What the coordinator needs to give the seat. The folder has its own line: a long line is cut in two by a narrow pane. */
+  address: (name: string, pid: number, folder: string) => `h2a identity: ${name} | process: ${pid}\nfolder: ${folder}`,
   seatHeld: (until: string | null) => `The seat of conductor is held by this session${until ? ` until ${day(until)}` : ''}.`,
   seatNotHeld: (holder: string | null, waits: boolean) => `This session does not hold the seat of conductor${holder ? `: ${holder} does` : ''}.${waits ? ' The messages wait until the seat is free or given to this session.' : ''}`,
   seatUnknown: (why: string) => `the seat of conductor is not known (${why}), so the messages wait`,
