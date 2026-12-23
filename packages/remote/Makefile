@@ -69,7 +69,7 @@ remote-auth-candidate: check-remote-env
 	@$(MAKE) --no-print-directory -C "$(REMOTE_REPO_DIR)" -f Makefile build-auth-hono ENV=$(ENV)
 
 build-remote typecheck-remote lint-remote test-remote test-remote-manifests test-remote-db test-remote-copy test-remote-pipeline \
-	test-remote-image test-remote-browser test-remote-interop render-remote-preprod: remote-auth-candidate
+	test-remote-image test-remote-login test-remote-browser test-remote-interop render-remote-preprod: remote-auth-candidate
 
 .PHONY: check-remote-env
 check-remote-env:
@@ -339,7 +339,9 @@ test-remote-login: check-remote-env
 		sh -ec 'pkg=/pkg; $(REMOTE_STANDALONE); node build.mjs; nice -n 19 node --disable-warning=ExperimentalWarning --test --test-concurrency=1 tests/browser-gate/login.browser.ts'
 
 .PHONY: test-remote-browser
-test-remote-browser: check-env
+# The sign-in window cut from the page that opened it is only seen by the first target:
+# the browser gate runs both.
+test-remote-browser: check-env test-remote-login
 	@$(REMOTE_CANDIDATE_GATE) REMOTE_TOOLS_IMAGE="$(REMOTE_BROWSER_IMAGE)" sh "$(REMOTE_PACKAGE_DIR)/scripts/candidate-gate.sh" browser
 
 # Interoperability gate: the published h2a workstation client, pinned with its

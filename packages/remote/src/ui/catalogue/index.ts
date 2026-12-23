@@ -1,6 +1,7 @@
 import type { CatalogueRow } from '../../catalogue/read-model.ts';
 import type { ConnStateHint } from './conn-state.ts';
 import type { StopIfIncarnation } from '../session-controls/view.ts';
+import { localeOf, localizeTexts, setText, t } from '../i18n/text.ts';
 import { action } from '../session-controls/view.ts';
 import type { RecoveryChallenge, StepUpClientPort } from '../step-up/port.ts';
 import { readRecoveryChallenge } from '../step-up/port.ts';
@@ -41,9 +42,11 @@ export interface RemoteOptions {
   onConnectionState?: (state: ConnectionState, detail?: ConnectionStateDetail) => void;
   /** r3: a recovery challenge arrived on this connection (`ctl.recover.state`). */
   onRecoverChallenge?: (challenge: RecoveryChallenge) => void;
+  /** The recovery asked for on this connection is refused: no ticket will come. */
+  onRecoverRefused?: (reason?: string) => void;
   /** r3: a restrictive latch was set on this connection; pending ceremonies are cleared. */
   onRestrictiveTransition?: (hint: ConnState) => void;
-  /** Called once when the authenticated view opens with no connected workstations. */
+  /** Called when the authenticated view opens with no connected workstation, and when the person checks again. */
   onUnlinked?: () => void;
 }
 
@@ -61,7 +64,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   const title = doc.createElement('h1');
   title.id = 'session-list-heading';
   title.className = 'st-panelSection__heading st-typography--h4';
-  title.textContent = 'Sessions';
+  setText(title, 'sessions.title');
   const header = Object.assign(doc.createElement('div'), { className: 'st-navShell__header' });
   header.append(title);
   if (options.connectionBadge) header.append(options.connectionBadge);
@@ -75,14 +78,13 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   const detail = doc.createElement('div');
   detail.id = 'terminal-panel';
   detail.hidden = true;
-  const reconnect = action(list, 'Reconnect', () => {
-    connectSocket(true, Boolean(options.autoReconnect && active));
-  });
+  const renew = () => { connectSocket(true, Boolean(options.autoReconnect && active)); };
+  const reconnect = action(list, 'link.reconnect', renew);
   reconnect.hidden = true;
   const notice = Object.assign(doc.createElement('div'), { className: 'st-filterBar' });
   notice.append(status, reconnect);
   list.append(header, notice, nodes);
-  const empty = sessionEmptyState(doc);
+  const empty = sessionEmptyState(doc, () => { options.onUnlinked?.(); });
   const bar = Object.assign(doc.createElement('div'), { slot: 'header-actions', className: 'st-filterBar', hidden: true });
   const caption = doc.createElement('strong');
   const toolbar = Object.assign(doc.createElement('div'), { className: 'st-filterBar' });
@@ -102,6 +104,8 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   root.replaceChildren(workspace);
 
   let connection: BrowserTransport | undefined;
+  // The recoveries asked for on this connection and not answered yet, oldest first.
+  let recoveryAsked: string[] = [];
   let active: ReturnType<typeof openTerminal> | undefined;
   let chat: ReturnType<typeof sessionChat> | undefined;
   let available = false;
@@ -124,7 +128,6 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   const wideQuery = typeof win?.matchMedia === 'function' ? win.matchMedia('(min-width: 48rem)') : undefined;
   const isWide = () => wideQuery ? wideQuery.matches : (win?.innerWidth ?? 0) >= 768;
   const syncPane = () => {
-    reconnect.textContent = doc.documentElement.lang === 'fr' ? 'Reconnecter' : 'Reconnect';
     const hint = lastConnState;
     const locked = hint && (hint.mode === 'restricted' || hasRestrictiveLatch(hint.latches) || hint.brokerFencePending)
       ? hasRestrictiveLatch(hint.latches) && hint.recoveryAvailable ? 'button' : 'waiting' : undefined;
@@ -133,41 +136,38 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
       unlinkedNotified = true;
       options.onUnlinked?.();
     }
-    if (ready) status.textContent = catalogue.linked ? '' :
-      doc.documentElement.lang === 'fr' ? 'Aucun poste connecté' : 'No workstations connected';
+    if (ready && catalogue.linked) status.textContent = '';
+    else if (ready) setText(status, 'sessions.noWorkstation');
     notice.className = status.textContent ? 'st-navShell__body st-filterBar' : 'st-filterBar';
     list.hidden = Boolean(active) && !isWide() && !drawer;
     bar.hidden = !active;
     const dual = isWide() && (win?.innerWidth ?? 0) >= 1200;
     const current = pane ?? (available ? 'conversation' : 'terminal');
-    const fr = doc.documentElement.lang === 'fr';
     conversation.hidden = !active || (!dual && current === 'terminal');
     detail.hidden = !active || (current === 'conversation' && (!dual || pane !== undefined));
     mainPanel.dataset.split = String(!detail.hidden && !conversation.hidden);
     mainPanel.inert = drawer && !isWide();
     sessions.hidden = isWide();
     dismiss.hidden = !drawer || isWide();
-    dismiss.textContent = fr ? 'Fermer' : 'Close';
     sessions.setAttribute('aria-expanded', String(drawer));
-    toggle.textContent = detail.hidden ? 'Terminal' : dual ? (fr ? 'Masquer le terminal' : 'Hide terminal') : 'Conversation';
+    setText(toggle, detail.hidden ? 'pane.terminal' : dual ? 'pane.hideTerminal' : 'pane.conversation');
     toggle.setAttribute('aria-controls', detail.hidden ? detail.id : conversation.id);
     const state = active?.snapshot();
-    const fallback = state?.mapped && !available && conversation.hidden
-      ? (fr ? ' · Terminal uniquement' : ' · Terminal only') : '';
-    feedback.textContent = (state?.status ?? '') + fallback + (pending ? ' · ' + pending + (fr ? ' en attente' : ' pending') : '');
+    const terminalOnly = state?.mapped && !available && conversation.hidden;
+    feedback.textContent = [state?.status, terminalOnly && t(doc, 'pane.terminalOnly'), pending && t(doc, 'pane.pending', { count: pending })]
+      .filter(Boolean).join(' · ');
     const { activeId = activeRow && 'view-' + activeRow.ch, groups } = nodes as HTMLElement & { activeId?: string; groups?: object[] };
     Object.assign(workspace, { activeId, groups, sessionActionDisabled: !state?.canAcquire && !state?.canRelease,
-      sessionActionLabel: state?.epoch ? (fr ? 'Rendre le contrôle' : 'Release control') :
-        (fr ? 'Prendre le contrôle' : 'Take control'), activePane: current, terminalOpen: !detail.hidden, sidePaneOpen: !list.hidden,
-      pendingCount: pending, locale: fr ? 'fr' : 'en', title: caption.textContent });
+      sessionActionLabel: t(doc, state?.epoch ? 'control.release' : 'control.take'), activePane: current, terminalOpen: !detail.hidden, sidePaneOpen: !list.hidden,
+      pendingCount: pending, locale: localeOf(doc), title: caption.textContent });
     active?.visibilityChanged();
   };
   function intent(type: string, detail: object) {
     workspace.dispatchEvent(new doc.defaultView!.CustomEvent(type, { detail, bubbles: true, composed: true }));
   }
-  const sessions = action(tabs, 'Sessions', () => intent('st-pane-change', { pane: 'sessions', open: true }));
-  const dismiss = action(header, '', () => intent('st-pane-change', { pane: 'sessions', open: false }), 'ghost');
-  const toggle = action(tabs, 'Terminal', () => intent('st-pane-change', { pane: 'terminal', open: detail.hidden }));
+  const sessions = action(tabs, 'sessions.title', () => intent('st-pane-change', { pane: 'sessions', open: true }));
+  const dismiss = action(header, 'sessions.close', () => intent('st-pane-change', { pane: 'sessions', open: false }), 'ghost');
+  const toggle = action(tabs, 'pane.terminal', () => intent('st-pane-change', { pane: 'terminal', open: detail.hidden }));
   workspace.addEventListener('st-pane-change', event => {
     const change = (event as CustomEvent).detail;
     if (!active || typeof change?.open !== 'boolean') return;
@@ -212,7 +212,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     caption.textContent = [row.cliHost, row.name].filter(Boolean).join(' · ');
     detail.hidden = false;
     active = openTerminal(detail, {
-      ch, nodeId, sid: row.sid, title: row.name || (doc.documentElement.lang === 'fr' ? 'Session sans nom' : 'Unnamed session'), send,
+      ch, nodeId, sid: row.sid, title: row.name, send,
       terminal: options.terminal ?? createXterm, stopIfIncarnation: options.stopIfIncarnation,
       stepUp: options.stepUp, close: closeTerminal,
       getConnState: () => lastConnState, toolbar,
@@ -258,7 +258,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   function scheduleReconnect() {
     if (disposed || !options.autoReconnect || cancelReconnect) return;
     const delay = RECONNECT_DELAYS_MS[Math.min(reconnectAttempt++, RECONNECT_DELAYS_MS.length - 1)];
-    status.textContent = `Connection closed — reconnecting in ${Math.round(delay / 1000)}s…`;
+    setText(status, 'link.retryIn', { seconds: Math.round(delay / 1000) });
     cancelReconnect = schedule(delay, () => { cancelReconnect = undefined; connectSocket(false, true); });
   }
 
@@ -278,13 +278,13 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     reconnect.hidden = false;
     if (preserveTerminal) {
       if (authClose) {
-        status.textContent = 'Vérification de la session…';
+        setText(status, 'session.checking');
       } else {
         scheduleReconnect();
       }
       options.onConnectionState?.('reconnecting', { closeCode, authClose });
     } else {
-      status.textContent = 'Connection closed';
+      setText(status, 'link.closed');
       options.onConnectionState?.('closed', { closeCode, authClose });
     }
   }
@@ -316,7 +316,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     nextChannel = preserveTerminal && activeRow ? Math.max(nextChannel, activeRow.ch + 1) : 2;
     reconnect.hidden = true;
     syncPane();
-    status.textContent = 'Connecting…';
+    setText(status, 'link.connecting');
     options.onConnectionState?.('connecting');
     const credit = receiveWindow(1, send);
     // Browser-like transports deliver lifecycle callbacks after connect returns.
@@ -325,6 +325,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
         open() {
           if (current !== scope || ready) return;
           ready = true;
+          recoveryAsked = [];
           unlinkedNotified = false;
           reconnectAttempt = 0;
           clearReconnect();
@@ -372,8 +373,13 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
             return;
           }
           if (frame.t === 'ctl.recover.state') {
-            const challenge = readRecoveryChallenge(frame);
+            // One answer for each request, in order: only the answer to the last one counts.
+            if (frame.op !== recoveryAsked[0]) return;
+            recoveryAsked.shift();
+            if (recoveryAsked.length > 0) return;
+            const challenge = frame.state === 'refused' ? null : readRecoveryChallenge(frame);
             if (challenge) options.onRecoverChallenge?.(challenge);
+            else options.onRecoverRefused?.(typeof frame.reason === 'string' ? frame.reason : undefined);
             return;
           }
           if (frame.ch !== 1) {
@@ -408,20 +414,25 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   switchTenant();
   return {
     switchTenant,
+    reconnect: renew,
     setSiteConnection(site: Partial<SiteConnection>) { empty.setSiteConnection(site); },
     setSiteConnectionFailed() { empty.setSiteConnectionFailed(); },
     localize() {
       catalogue.localize();
       active?.localize();
+      localizeTexts(root);
       syncPane();
     },
+    visibilityChanged() { active?.visibilityChanged(); },
     resumeReconnect() {
       if (!disposed && !ready && !connection) scheduleReconnect();
     },
     // §2.4 frozen recovery contract, phase 1: ask for a recovery challenge on the live socket.
     requestRecovery(op: RecoveryOp): boolean {
       if (!isRecoveryOp(op)) return false;
-      return send({ t: 'ctl.recover', ch: 0, op });
+      if (!send({ t: 'ctl.recover', ch: 0, op })) return false;
+      recoveryAsked.push(op);
+      return true;
     },
     dispose() {
       disposed = true;

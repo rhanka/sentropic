@@ -1,6 +1,6 @@
 import { action } from '../session-controls/view.ts';
 import type { MessageKey } from '../i18n/messages.ts';
-import { setText } from '../i18n/text.ts';
+import { setLabel, setText } from '../i18n/text.ts';
 
 export interface StepUpPromptPanel {
   show(message: MessageKey): void;
@@ -20,7 +20,7 @@ export function createStepUpPrompt(
   panel.className = 'st-card st-chatComposer__body remote-step-up';
   panel.hidden = true;
   panel.setAttribute('role', 'group');
-  setText(panel, 'stepUp.name', 'aria-label');
+  setLabel(panel, 'stepUp.name');
 
   const prompt = doc.createElement('p');
 
@@ -32,16 +32,15 @@ export function createStepUpPrompt(
 
   // r3: the popup normally opens synchronously on the first click; this button is the
   // second explicit gesture, used when the browser blocked the popup or the hint was stale.
-  const confirm = action(panel, '', () => {
+  const confirm = action(panel, 'stepUp.continue', () => {
     if (panel.hidden || confirm.disabled) return;
     onConfirm();
   }, 'primary');
-  setText(confirm, 'stepUp.continue');
 
-  setText(action(panel, '', () => {
+  action(panel, 'stepUp.cancel', () => {
     if (panel.hidden) return;
     onCancel();
-  }), 'stepUp.cancel');
+  });
 
   parent.append(panel);
 

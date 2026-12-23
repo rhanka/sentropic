@@ -12,10 +12,24 @@ import type { TestContext } from 'node:test';
 import { chromium } from 'playwright';
 import type { Page } from 'playwright';
 import type { MondayRuntimeDeps } from '../../../src/main.ts';
+import { InMemoryControlStateStore } from '../../../src/server/control-state-store.ts';
 import { createEdge } from '../../browser-gate/edge.ts';
 import { liveRuntime } from './runtime.ts';
 
 const certificates = fileURLToPath(new URL('../../browser-gate/certificates.sh', import.meta.url));
+
+// A locked state, on the row the claimed generation of the live runtime writes.
+export const locked = (latch: 'recoveryRequired' | 'killed' | 'quarantined') => new InMemoryControlStateStore({
+  initial: { brokerGeneration: 1, bootId: 'boot-test', runState: 'running', [latch]: true },
+});
+/** The wide and the phone width, in the folder the browser target mounts. */
+export const screenshots = async (page: Page, name: string) => {
+  for (const width of [1440, 412]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.screenshot({ path: `/shots/${name}-${width}.png` });
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+};
 
 export async function liveBrowser(t: TestContext, overrides: MondayRuntimeDeps = {}, locale = 'fr-CA') {
   const live = await liveRuntime(t, { REMOTE_PUBLIC_PORT: '8080' }, undefined, overrides);

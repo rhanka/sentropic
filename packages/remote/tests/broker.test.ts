@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { clockJumpLoss } from '../src/broker/protocol.ts';
-import { controlMessages } from '../src/ui/session-controls/view.ts';
+import { messages } from '../src/ui/i18n/messages.ts';
 import {
   address, attachment, b64, controlled, forwarded, origin, output, scenario, terminal, typed,
 } from './fixtures/broker/scenario.ts';
@@ -614,7 +614,7 @@ test('should release the leased epoch when the workstation reports a clock jump'
   assert.equal(browser.socket.last('term.in.ack').result, 'refused');
   assert.equal(node.socket.all('term.in').length, 0);
   assert.equal(node.socket.closed, undefined);
-  assert.equal((controlMessages as unknown as Record<string, string | undefined>)['clock-jump'], 'Control released: the workstation clock jumped');
+  assert.equal(messages['control.clock-jump'].en, 'Control released: the workstation clock jumped');
 });
 
 // Each end must be the first record on a still-parked mapping. Both channels

@@ -4,14 +4,13 @@ import type { ConnStateHint } from '../catalogue/conn-state.ts';
 import { inputBytes, inputRecords, recordBytes } from '../../broker/flow.ts';
 import { receiveWindow } from '../catalogue/transport.ts';
 import type { BrowserTransport } from '../catalogue/transport.ts';
-import { action, confirmation, controlMessages } from '../session-controls/view.ts';
+import { action, confirmation } from '../session-controls/view.ts';
 import type { StopIfIncarnation } from '../session-controls/view.ts';
-import { grantInvalidatedCopy, termClosedCopy } from '../catalogue/conn-state.ts';
 import { classifyStepUpRefusal, readStepUpChallenge, readStepUpPending } from '../step-up/port.ts';
 import type { StepUpCeremony, StepUpChallenge, StepUpClientPort, StepUpErrorCode, StepUpFlowOutcome } from '../step-up/port.ts';
 import { createStepUpPrompt } from '../step-up/prompt.ts';
 import type { MessageKey } from '../i18n/messages.ts';
-import { setText } from '../i18n/text.ts';
+import { localizeTexts, setLabel, setText } from '../i18n/text.ts';
 import { mountPromptBar } from './prompt-bar.ts';
 import type { MountTerminal } from './xterm.ts';
 
@@ -30,7 +29,8 @@ interface Options {
   ch: number;
   nodeId: string;
   sid: string;
-  title: string;
+  /** The name of the session, absent when it has none. */
+  title?: string;
   send: BrowserTransport['send'];
   terminal: MountTerminal;
   toolbar?: HTMLElement;
@@ -59,15 +59,18 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   const heading = doc.createElement('h2');
   heading.id = 'terminal-heading';
   heading.className = 'st-panelSection__heading st-typography--h4 st-navItem__title';
-  heading.textContent = options.title;
-  heading.title = options.title;
+  if (options.title) heading.textContent = heading.title = options.title;
+  else {
+    setText(heading, 'sessions.unnamed');
+    setLabel(heading, 'sessions.unnamed', 'title');
+  }
   const header = doc.createElement('header');
   header.className = 'st-panelSection__header';
   header.append(heading);
-  const close = action(options.toolbar ?? header, 'Close terminal', options.close, 'ghost');
+  const close = action(options.toolbar ?? header, 'terminal.close', options.close, 'ghost');
   const status = doc.createElement('p');
   status.setAttribute('role', 'status');
-  status.textContent = 'Opening terminal…';
+  setText(status, 'terminal.opening');
   const delivery = doc.createElement('p');
   delivery.setAttribute('role', 'status');
   const outputStatus = doc.createElement('p');
@@ -75,7 +78,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   const host = doc.createElement('div');
   host.id = 'terminal-output';
   host.setAttribute('role', 'region');
-  host.setAttribute('aria-label', 'Terminal output');
+  setLabel(host, 'terminal.output');
   const controls = doc.createElement('div');
   controls.className = 'st-filterBar';
   view.append(header, status, delivery, outputStatus, host, controls);
@@ -236,7 +239,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     if (outcome.status === 'cancelled') {
       challenge = undefined;
       stepUpPrompt.hide();
-      if (!ended && epoch === undefined) status.textContent = controlLabel('released');
+      if (!ended && epoch === undefined) setText(status, 'control.released');
       refresh();
       return;
     }
@@ -271,7 +274,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     if (host.closest('[hidden], [inert]') || !target || !canType() || epoch === undefined || !bytes.length || bytes.length > maxInput) return false;
     // Never keep the bytes of submitted input for a retry. These counters only bound in-flight input.
     if (pending.size >= inputRecords || pendingBytes + bytes.length > inputBytes) {
-      if (origin === 'user') delivery.textContent = 'Input buffer full. Wait for the terminal to catch up.';
+      if (origin === 'user') setText(delivery, 'terminal.inputFull');
       return false;
     }
     if (origin === 'terminal-reply' && pending.size) return false;
@@ -293,14 +296,14 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     pastePrompt.hide();
     const bytes = encoder.encode(data);
     if (bytes.length > maxInput || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/u.test(data)) {
-      delivery.textContent = 'Paste blocked. Use up to 4 KiB of text without terminal control characters.';
+      setText(delivery, 'terminal.pasteBlocked');
       return;
     }
     paste = bytes;
-    pastePrompt.show('Send ' + bytes.length + ' bytes from the clipboard to this terminal? Line breaks may run commands.');
+    pastePrompt.show('terminal.pasteExplain', { bytes: bytes.length });
   }
 
-  const take = action(options.toolbar ?? controls, 'Take control',
+  const take = action(options.toolbar ?? controls, 'control.take',
     () => options.sessionAction ? options.sessionAction('take') : acquire(), 'primary');
   function acquire() {
     const target = address();
@@ -309,7 +312,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     clearStepUpError();
     challenge = undefined;
     waiting = true;
-    status.textContent = 'Requesting control…';
+    setText(status, 'control.requesting');
     // r3: the blank popup opens synchronously inside this gesture, before any await and
     // before the acquire leaves the tab — the ticket arrives afterwards on the live socket.
     // A stale hint that says the grant is held is the only reason not to open it.
@@ -317,22 +320,22 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     refresh();
     send({ ...target, t: 'term.ctl', action: 'acquire' });
   }
-  const release = action(options.toolbar ?? controls, 'Release control',
+  const release = action(options.toolbar ?? controls, 'control.release',
     () => options.sessionAction ? options.sessionAction('release') : releaseControl());
   function releaseControl() {
     const target = address();
     if (!target || epoch === undefined || waiting) return;
     waiting = true;
-    status.textContent = 'Releasing control…';
+    setText(status, 'control.releasing');
     refresh();
     send({ ...target, t: 'term.ctl', action: 'release', epoch });
   }
 
-  const stop = action(controls, 'Stop session', () => {
+  const stop = action(controls, 'terminal.stop', () => {
     if (stop.disabled) return;
     paste = undefined;
     pastePrompt.hide();
-    stopPrompt.show('Stop this running session? Any work still running in it will end.');
+    stopPrompt.show('terminal.stopExplain');
   });
   function isTerminalPaneVisible(): boolean {
     if (!host.isConnected || host.hidden || host.closest('[hidden]')) return false;
@@ -348,36 +351,13 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     sendLine: key, sendKey: key, focusTerminal: () => { if (isTerminalPaneVisible()) surface.focus(); },
   });
 
-  function controlLabel(state: keyof typeof controlMessages) {
-    if (doc.documentElement.lang === 'fr') {
-      if (state === 'released') return 'Lecture seule';
-      if (state === 'granted') return 'Tu as le contrôle';
-    }
-    return controlMessages[state];
-  }
-  function localize() {
-    const fr = doc.documentElement.lang === 'fr';
-    close.textContent = fr ? 'Fermer le terminal' : 'Close terminal';
-    take.textContent = fr ? 'Prendre le contrôle' : 'Take control';
-    release.textContent = fr ? 'Rendre le contrôle' : 'Release control';
-    stop.textContent = fr ? 'Arrêter la session' : 'Stop session';
-    host.setAttribute('aria-label', fr ? 'Sortie du terminal' : 'Terminal output');
-    promptBar.localize(fr);
-    if (status.textContent === controlMessages.released || status.textContent === 'Lecture seule') {
-      status.textContent = controlLabel('released');
-    } else if (status.textContent === controlMessages.granted || status.textContent === 'Tu as le contrôle') {
-      status.textContent = controlLabel('granted');
-    }
-  }
-  localize();
-
-  const pastePrompt = confirmation(view, 'Send paste', 'Cancel paste', () => {
+  const pastePrompt = confirmation(view, 'terminal.pasteSend', 'terminal.pasteCancel', () => {
     const bytes = paste;
     paste = undefined;
     if (bytes) sendInput(bytes, 'user');
     surface.focus();
   }, () => { paste = undefined; surface.focus(); });
-  const stopPrompt = confirmation(view, 'Confirm stop', 'Keep running', () => { void confirmStop(); });
+  const stopPrompt = confirmation(view, 'terminal.stopConfirm', 'terminal.stopCancel', () => { void confirmStop(); });
   const stepUpPrompt = createStepUpPrompt(
     options.toolbar ?? view,
     () => { void confirmStepUp(); },
@@ -385,7 +365,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       cancelStepUp();
       clearStepUpError();
       challenge = undefined;
-      if (!ended && epoch === undefined) status.textContent = controlLabel('released');
+      if (!ended && epoch === undefined) setText(status, 'control.released');
       refresh();
       take.focus();
     },
@@ -470,13 +450,9 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     try {
       const result = await stopIfIncarnation({ ...target, nodeId }, request.signal);
       if (request.signal.aborted) return;
-      delivery.textContent = {
-        stopped: 'Session stopped',
-        stale: 'Session changed before it could be stopped',
-        refused: 'Stop request refused',
-      }[result];
+      setText(delivery, ({ stopped: 'terminal.stopped', stale: 'terminal.stopStale', refused: 'terminal.stopRefused' } as const)[result]);
     } catch {
-      if (!request.signal.aborted) delivery.textContent = 'Stop request failed';
+      if (!request.signal.aborted) setText(delivery, 'terminal.stopFailed');
     } finally {
       if (stopRequest === request) stopRequest = undefined;
       if (!disposed) refresh();
@@ -495,7 +471,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   function markUncertain() {
     uncertain = true;
     // r4: the outcome stays unknown — check the terminal; mutations are never resent automatically.
-    delivery.textContent = 'Input may have been delivered. Résultat indéterminé — vérifie le terminal ; aucun renvoi automatique.';
+    setText(delivery, 'terminal.inputUncertain');
   }
 
   function control(frame: ControlState) {
@@ -587,18 +563,18 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       stepUpPrompt.hide();
     }
     waiting = false;
-    status.textContent = controlLabel(frame.state);
+    setText(status, frame.state === 'refused-step-up-required' ? 'stepUp.step-up-required' : `control.${frame.state}`);
     refresh();
     if (frame.state === 'granted' && !options.focusChat?.() && isTerminalPaneVisible()) surface.focus();
   }
 
-  function finish(message: string) {
+  function finish(message: MessageKey) {
     ended = true;
     cancelGrantExpiry();
     clearPending();
     challenge = undefined;
     cancelStepUp();
-    status.textContent = message;
+    setText(status, message);
     stopRequest?.abort();
     refresh();
   }
@@ -619,7 +595,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       grantExpiryCancel = undefined;
       if (disposed || ended || epoch === undefined) return;
       fenceWrites();
-      status.textContent = grantInvalidatedCopy;
+      setText(status, 'control.revoked');
       refresh();
     }, Math.min(expiresAtMs - Date.now(), 2_147_483_647));
     (timer as unknown as { unref?: () => void }).unref?.();
@@ -642,7 +618,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   }
 
   return {
-    localize() { localize(); refresh(); },
+    localize() { localizeTexts(view); refresh(); },
     visibilityChanged() { surface.setInputEnabled(canType() && !host.closest('[hidden], [inert]')); },
     snapshot,
     subscribe(listener: (state: TerminalState) => void) {
@@ -667,7 +643,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
           resuming = false;
           if (!firstOpen && (mapped || wasResuming)) {
             syncing = epoch !== undefined;
-            if (syncing) status.textContent = 'Checking input delivery…';
+            if (syncing) setText(status, 'terminal.inputChecking');
             if (epoch === undefined) waiting = false;
           }
           revoked = false;
@@ -677,12 +653,11 @@ export function openTerminal(parent: HTMLElement, options: Options) {
           mapped = true;
           if (frame.gap || recovery) {
             recovery ??= { parts: [], length: 0 };
-            outputStatus.textContent = doc.documentElement.lang === 'fr'
-              ? 'Sortie antérieure incomplète.' : 'Some earlier output is unavailable.';
+            setText(outputStatus, 'terminal.outputGap');
             surface.hostSize?.(frame.size.cols, frame.size.rows);
           }
           if (epoch === undefined && !waiting && !stepUpRequest && !stepUpPrompt.isVisible()) {
-            status.textContent = controlLabel('released');
+            setText(status, 'control.released');
           }
           refresh();
           if (firstOpen || wasResuming) credit.grant();
@@ -700,7 +675,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
                 (pending.through !== undefined && frame.firstSeq !== pending.through + 1) ||
                 ((frame.seg || !frame.segLast) && frame.firstSeq !== frame.lastSeq) ||
                 (!frame.segLast && bytes.length !== recordBytes)) {
-              finish('Terminal recovery interrupted. Reopen this session.');
+              finish('terminal.interrupted');
               return;
             }
             pending.parts.push(bytes);
@@ -748,7 +723,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
           if (frame.inSeq === ackThrough + 1) ackThrough = frame.inSeq;
           if (frame.result === 'uncertain') markUncertain();
           if (frame.result === 'refused') {
-            if (!uncertain) delivery.textContent = 'Input refused. Take control again to continue.';
+            if (!uncertain) setText(delivery, 'terminal.inputRefused');
             releaseControl();
           }
           refresh();
@@ -760,7 +735,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
           if (frame.evicted) markUncertain();
           inSeq = ackThrough = frame.syncedThroughInSeq;
           syncing = false;
-          status.textContent = controlLabel('granted');
+          setText(status, 'control.granted');
           refresh();
           return;
         case 'term.gap':
@@ -770,7 +745,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
           afterSeq = frame.toSeq;
           receivedSegBytes = 0;
           cancelStepUp();
-          outputStatus.textContent = 'Some terminal output was lost.';
+          setText(outputStatus, 'terminal.outputLost');
           surface.reset();
           refresh();
           return;
@@ -784,10 +759,10 @@ export function openTerminal(parent: HTMLElement, options: Options) {
             surface.reset();
             close.focus();
           }
-          finish(frame.reason === 'opt-out' ? termClosedCopy['opt-out'] : 'Session ended');
+          finish(frame.reason === 'opt-out' ? 'terminal.optOut' : 'terminal.ended');
           return;
         case 'err':
-          finish('Terminal unavailable');
+          finish('terminal.unavailable');
       }
     },
     // A restrictive transition on this connection (kill, quarantine, revocation) clears any
@@ -806,7 +781,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     grantRevoked() {
       if (disposed || ended) return;
       fenceWrites();
-      status.textContent = grantInvalidatedCopy;
+      setText(status, 'control.revoked');
       refresh();
     },
     // A new conn.state hint arrived: re-evaluate the write controls (grant / lease expiry).
@@ -831,7 +806,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       dropConnectionCeremony();
       stopRequest?.abort();
       if (!stepUpRequest && !stepUpPrompt.isVisible()) {
-        status.textContent = 'Reconnexion en cours…';
+        setText(status, 'terminal.reconnecting');
       }
       refresh();
     },
@@ -845,7 +820,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       if (opened) {
         resuming = true;
         if (!stepUpRequest && !stepUpPrompt.isVisible()) {
-          status.textContent = 'Reprise du terminal…';
+          setText(status, 'terminal.resuming');
         }
         refresh();
         send({
@@ -869,7 +844,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
         });
       }
     },
-    disconnected() { finish('Connection closed'); },
+    disconnected() { finish('link.closed'); },
     dispose() {
       disposed = true;
       for (const listener of listeners) listener(snapshot());

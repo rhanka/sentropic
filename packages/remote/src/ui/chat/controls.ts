@@ -1,29 +1,13 @@
+import { messages } from '../i18n/messages.ts';
+import type { MessageKey } from '../i18n/messages.ts';
+import { setLabel, setText, t } from '../i18n/text.ts';
 import { action } from '../session-controls/view.ts';
 import type { Commands } from './commands.ts';
 import type { Permission } from './model.ts';
 
-const labels: Record<string, [string, string]> = {
-  reacquire: ['Release and take control again after an agent change.', 'Relâche puis reprends le contrôle après le changement d’agent.'],
-  observe: ['Take control to continue.', 'Prends le contrôle pour continuer.'],
-  unavailable: ['Chat unavailable. Use the terminal.', 'Chat indisponible. Utilise le terminal.'],
-  native: ['Answer on the workstation.', 'Réponds sur le poste.'],
-  literal: ['This agent accepts input in the terminal only.', 'Cet agent accepte les messages dans le terminal uniquement.'],
-  approval: ['A permission is pending.', 'Une autorisation est en attente.'],
-  busy: ['Waiting for the agent to accept input.', 'En attente de la saisie sur le poste.'],
-  pending: ['Waiting for workstation confirmation…', 'En attente de confirmation du poste…'],
-  oversize: ['Message too large for the connection. Shorten it and retry.', 'Message trop long pour la connexion. Raccourcis-le puis réessaie.'],
-  refused: ['Request refused. Check control and try again.', 'Demande refusée. Vérifie le contrôle et réessaie.'],
-  uncertain: ['Delivery unknown. Check the workstation before continuing.', 'Résultat inconnu. Vérifie le poste avant de continuer.'],
-  resolved: ['Resolved on the workstation.', 'Décision prise sur le poste.'],
-  applied: ['Confirmed by the workstation.', 'Confirmation reçue du poste.'],
-  invalid: ['Use one line of plain text up to 8 KiB.', 'Utilise une ligne de texte de 8 Kio maximum.'],
-  expired: ['Request expired.', 'Demande expirée.'],
-  cancelled: ['Cancelled', 'Annulée'],
-};
 export function controls(parent: HTMLElement, commands: Commands) {
   const doc = parent.ownerDocument;
-  const fr = () => doc.documentElement.lang === 'fr';
-  const label = (value: string) => labels[value]?.[fr() ? 1 : 0] ?? '';
+  const label = (value: string) => Object.hasOwn(messages, `chat.${value}`) ? t(doc, `chat.${value}` as MessageKey) : '';
   const composer = Object.assign(doc.createElement('st-chat-composer'), {
     slot: 'composer', preserveWhitespace: true, clearOnSubmit: false, stoppable: false,
   });
@@ -36,7 +20,7 @@ export function controls(parent: HTMLElement, commands: Commands) {
     node.dispatchEvent(new doc.defaultView!.CustomEvent(type, { bubbles: true, composed: true, detail }));
   }
   const submit = (source: 'submit' | 'keyboard') => emit(composer, 'st-submit', { message: input.value, source });
-  const send = action(composer, '', () => submit('submit'), 'primary');
+  const send = action(composer, 'chat.send', () => submit('submit'), 'primary');
   composer.append(hint);
   let composing = false;
   input.addEventListener('compositionstart', () => { composing = true; });
@@ -60,9 +44,9 @@ export function controls(parent: HTMLElement, commands: Commands) {
     const busy = commands.outcome === 'pending';
     input.readOnly = busy || commands.outcome === 'uncertain';
     if (input.value !== commands.draft) input.value = commands.draft;
-    input.placeholder = fr() ? 'Message à l’agent' : 'Message the agent';
-    input.setAttribute('aria-label', input.placeholder);
-    send.textContent = fr() ? 'Envoyer le message' : 'Send message';
+    setLabel(input, 'chat.message', 'placeholder');
+    setLabel(input, 'chat.message');
+    setText(send, 'chat.send');
     send.disabled = !!reason || !input.value.trim();
     hint.textContent = [...new Set([label(commands.outcome), label(reason)])].filter(Boolean).join(' ');
     Object.assign(composer, { value: input.value, busy, disabled: !!reason, sendLabel: send.textContent,
