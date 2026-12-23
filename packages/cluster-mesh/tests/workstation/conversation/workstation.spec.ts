@@ -33,6 +33,31 @@ const credit = { t: 'credit', ch: 2, receivedThroughSeq: 0, receivedThroughBytes
   sendLimitSeq: 8, sendLimitBytes: 131_072 };
 
 describe('read-only terminal dimensions', () => {
+  it('retries a blocked notice before its output even if another size is observed meanwhile', async () => {
+    const { broker, native, replay, client } = await shared(false);
+    const send = client.sendControl.bind(client);
+    let blocked = true;
+    client.sendControl = (ch, record) => {
+      if (record.t === 'x-term-size' && blocked) {
+        blocked = false;
+        native.rows = 41;
+        native.latestSeq = 2;
+        replay.chunks.push({ seq: 2, data: 'second' });
+        return false;
+      }
+      return send(ch, record);
+    };
+    native.rows = 33;
+    native.latestSeq = 1;
+    replay.chunks.push({ seq: 1, data: 'first' });
+    broker.say(credit);
+    await until(() => broker.of('term.out').at(-1)?.lastSeq === 2);
+    expect(broker.heard.map(e => e.record).filter(r => r.ch === 2).slice(1)
+      .map(r => [r.t, r.size?.rows ?? r.firstSeq]))
+      .toEqual([['x-term-size', 33], ['term.out', 1], ['x-term-size', 41], ['term.out', 2]]);
+    expect(replay.resizes).toBe(0);
+  });
+
   it('orders a change before the next output and uses the existing opened size after a gap', async () => {
     const { broker, native, replay, sid, client } = await shared(false);
     expect(broker.of('term.opened')[0]!.size).toEqual({ cols: 80, rows: 24 });

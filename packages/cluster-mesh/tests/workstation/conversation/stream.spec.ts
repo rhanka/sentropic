@@ -1,8 +1,31 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { ConversationJournal } from '../../../src/workstation/conversation/journal.js';
 import { answer, fakeClaude, toolResult, toolUse, turnEnd, user } from './fixtures.js';
 import { idle, Reader, start, until, wait } from './reader.js';
 
 describe('conversation of one shared session', () => {
+  it('signals a gap and recovers the rest of a consumed batch after an append failure', async () => {
+    const claude = fakeClaude([user('u1', 'go')]);
+    const reader = new Reader(start(claude), claude);
+    reader.grant();
+    await until(() => reader.events.length === 2);
+    const append = ConversationJournal.prototype.append;
+    const fail = vi.spyOn(ConversationJournal.prototype, 'append')
+      .mockImplementationOnce(append)
+      .mockImplementationOnce(() => { throw new Error('simulated append failure'); });
+    try {
+      claude.append(answer('a', 'first', null), answer('b', 'second'), turnEnd('e'));
+      await until(() => reader.kinds.includes('gap'));
+      await until(() => reader.kinds.at(-1) === 'done');
+      const first = reader.events[0]!.producer;
+      const resumed = reader.events.filter(e => e.producer !== first);
+      expect(resumed[0]!.payload.data).toMatchObject({ status: 'capabilities' });
+      expect(resumed.map(e => e.cliSeq)).toEqual([1, 2, 3, 4, 5]);
+      expect(resumed.map(e => e.kind === 'content_delta' && e.payload.data.delta).filter(Boolean))
+        .toEqual(['first', '\n\nsecond']);
+    } finally { fail.mockRestore(); }
+  });
+
   it('gives its last answer while idle, then the new text and tools, without loss or repeat', async () => {
     const claude = fakeClaude(idle);
     const reader = new Reader(start(claude), claude);
