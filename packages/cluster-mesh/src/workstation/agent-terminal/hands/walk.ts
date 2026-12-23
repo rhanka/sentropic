@@ -1,6 +1,6 @@
 import { readdirSync, realpathSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { inside, type Folder } from './folder.js';
+import { Refusal, inside, type Folder } from './folder.js';
 import { secretRule } from './secrets.js';
 
 /** Never entered by list and search unless the path asked for is inside: products of tools and scratch folders. */
@@ -55,24 +55,27 @@ export interface Hidden {
   readonly folders: readonly string[];
   /** Folders covered because they hold too many entries to be checked. */
   readonly unchecked: readonly string[];
+  /** The upper `node_modules` folders: programs start from there, and nobody reads them again. */
+  readonly modules: readonly string[];
 }
 
 /** With a working tree, or without one: `config` and `hooks` of both kinds can start programs. */
 const isRepository = (names: readonly string[]): boolean => names.includes('.git') || ['HEAD', 'objects', 'refs'].every((name) => names.includes(name));
 
 /** One folder at the top of the repository with more entries than this is covered whole. */
-const MAX_ENTRIES = 100_000;
+const MAX_ENTRIES = 100_000, MAX_MODULES = 1_000_000;
 
 /**
  * Finds the secret files, the secret folders and the other repositories of a folder. Whatever cannot be checked is
- * covered: an unreadable folder, a folder with too many entries. `node_modules` is left visible and is not checked.
+ * covered: an unreadable folder, a folder with too many entries. In `node_modules` only the names of secrets count: a
+ * package can hold its own git data.
  * `look` receives every entry on the way, a folder with a final slash.
  */
 export async function findHidden(folder: Folder, signal: AbortSignal, tooLarge: Set<string>, max = MAX_ENTRIES,
-  look: (rel: string) => void = () => undefined): Promise<Hidden> {
-  const files: string[] = [], folders: string[] = [], unchecked: string[] = [], breathe = breather(signal);
+  look?: (rel: string) => void): Promise<Hidden> {
+  const files: string[] = [], folders: string[] = [], unchecked: string[] = [], modules: string[] = [], breathe = breather(signal);
   const scan = async (top: string): Promise<void> => {
-    const found = { files: [] as string[], folders: [] as string[] }, waiting = [top];
+    const found = { files: [] as string[], folders: [] as string[], modules: [] as string[] }, waiting = [top];
     let entries = 0;
     while (waiting.length > 0) {
       await breathe();
@@ -89,14 +92,15 @@ export async function findHidden(folder: Folder, signal: AbortSignal, tooLarge: 
     }
     files.push(...found.files);
     folders.push(...found.folders);
+    modules.push(...found.modules);
   };
   const visit = (rel: string, entry: Parameters<typeof kindOf>[0] & { name: string },
-    found: { files: string[]; folders: string[] }, waiting: string[]): void => {
+    found: { files: string[]; folders: string[]; modules: string[] }, waiting: string[]): void => {
     const kind = kindOf(entry);
-    look(kind === 'folder' ? `${rel}/` : rel);
+    look?.(kind === 'folder' ? `${rel}/` : rel);
     if (kind === 'folder') {
       if (secretRule(rel, 'folder')) found.folders.push(rel);
-      else if (entry.name !== 'node_modules') waiting.push(rel);
+      else (entry.name === 'node_modules' ? found.modules : waiting).push(rel);
     } else if (kind === 'file' && secretRule(rel)) found.files.push(rel);
     else if (kind === 'link' && secretRule(rel)) {
       // A link named `.env` gives another file of the folder the role of a secret.
@@ -108,11 +112,25 @@ export async function findHidden(folder: Folder, signal: AbortSignal, tooLarge: 
   };
   const tops: string[] = [];
   for (const entry of readdirSync(folder.root, { withFileTypes: true })) {
-    if (entry.name !== '.git') visit(entry.name, entry, { files, folders }, tops);
+    if (entry.name !== '.git') visit(entry.name, entry, { files, folders, modules }, tops);
   }
   for (const top of tops) {
     if (tooLarge.has(top)) unchecked.push(top);
     else await scan(top);
   }
-  return { files, folders, unchecked };
+  // Nothing that a closed command writes there stays, so a list of changes does not need it.
+  if (look) return { files, folders, unchecked, modules };
+  let left = MAX_MODULES;
+  for (const top of modules) for (const waiting = [top]; waiting.length > 0;) {
+    await breathe();
+    const rel = waiting.pop()!;
+    let list: ReturnType<typeof entriesOf>;
+    try { list = entriesOf(folder, rel); } catch { continue; }
+    if ((left -= list.length) < 0) throw new Refusal('node_modules holds too many files to be checked for secrets: commands are refused');
+    for (const entry of list) {
+      if (entry.secret && entry.kind !== 'link') (entry.kind === 'folder' ? folders : files).push(entry.rel);
+      else if (entry.kind === 'folder') waiting.push(entry.rel);
+    }
+  }
+  return { files, folders, unchecked, modules };
 }

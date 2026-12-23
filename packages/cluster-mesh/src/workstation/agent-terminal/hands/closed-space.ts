@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -49,6 +50,8 @@ export interface MountPlan {
   readonly env: Readonly<Record<string, string | undefined>>; readonly git: GitPlaces | null;
   /** Covered places, relative to the folder or absolute. */
   readonly files: readonly string[]; readonly folders: readonly string[];
+  /** `node_modules` folders. What a command writes there is dropped with `overlay`, refused without it. */
+  readonly modules: readonly string[]; readonly overlay: boolean;
   readonly network: boolean; readonly gitWrite: boolean; readonly readOnly: boolean;
 }
 
@@ -68,6 +71,8 @@ export function compileClosedSpace(plan: MountPlan): { readonly args: string[]; 
   if (inside(home, node) !== null) args.push(...bind('--ro-bind', node));
   args.push(...bind('--ro-bind', join(state, 'gitconfig'), join(home, '.gitconfig')));
   args.push(...bind(plan.readOnly ? '--ro-bind' : '--bind', root));
+  // A program changed there would start later, outside, and no question could name it.
+  if (!plan.readOnly) for (const path of plan.modules.map((rel) => join(root, rel))) args.push(...(plan.overlay ? ['--overlay-src', path, '--tmp-overlay', path] : bind('--ro-bind', path)));
   if (git) args.push(...gitMounts(root, git, plan.gitWrite && !plan.readOnly, empty, emptyFolder));
   else if (existsSync(join(root, '.git'))) args.push(...bind('--ro-bind', join(root, '.git')));
   // Last, so that nothing above shows again what is covered here.
@@ -81,7 +86,7 @@ export function compileClosedSpace(plan: MountPlan): { readonly args: string[]; 
 export function createClosedSpace(folder: Folder, options: ClosedSpaceOptions = {}): ClosedSpace {
   const bwrap = options.bwrap ?? BWRAP, home = realHome(options.home ?? homedir()), env = options.env ?? process.env;
   const tooLarge = new Set<string>();
-  let works: Promise<string | null> | undefined;
+  let works: Promise<string | null> | undefined, overlay: boolean | undefined;
 
   const start = async (request: ClosedRequest): Promise<ClosedEnd> => {
     const loaded = options.policy ? { ok: true as const, policy: options.policy } : loadWorkstationPolicy({ env });
@@ -101,6 +106,7 @@ export function createClosedSpace(folder: Folder, options: ClosedSpaceOptions = 
       mkdirSync(join(state, 'empty-folder'), { mode: 0o500 });
       writeFileSync(join(state, 'gitconfig'), gitSettings(request.gitWrite ? identityOf(policy, env, home) : {}), { mode: 0o400 });
       const { args, env: inner } = compileClosedSpace({ folder, home, state, policy, env, git, files, folders,
+        modules: hidden.modules, overlay: overlay ??= canOverlay(bwrap),
         network: request.network, gitWrite: request.gitWrite, readOnly: request.readOnly === true });
       const before = git && request.gitWrite ? guardGit(git) : null;
       const end = await runProcess({ file: bwrap, args: [...args, ...request.argv], cwd: '/', env: inner, timeoutMs: request.timeoutMs, signal: request.signal, closed: true });
@@ -130,6 +136,9 @@ export function createClosedSpace(folder: Folder, options: ClosedSpaceOptions = 
       .then((reason) => { if (reason) works = undefined; return reason; })),
   };
 }
+
+/** From bwrap 0.11 on. */
+const canOverlay = (bwrap: string): boolean => (spawnSync(bwrap, ['--help'], { encoding: 'utf8', timeout: 5_000, env: {} }).stdout ?? '').includes('--tmp-overlay');
 
 const realHome = (home: string): string => { try { return realpathSync(home); } catch { return resolve(home); } };
 

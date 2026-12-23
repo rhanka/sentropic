@@ -54,7 +54,7 @@ export function createCommandHand(folder: Folder, options: CommandOptions): Hand
   let closedSince: number | null = null;
   return defineHand({
     name: 'run', verb: 'run', asks: 'command',
-    description: `Runs a bash command of ${MAX_COMMAND} characters at most, from the root of the repository, in a closed space: only the repository is writable, without network, git data read-only, secret files and other repositories empty. \`network\` and \`git_write\` ask the owner for more. \`outside\` leaves the closed space, for Docker, \`make\` targets that use it, and push: the owner must type a word, so ask only when it is needed. No terminal and no input. Every process ends with the command.`,
+    description: `Runs a bash command of ${MAX_COMMAND} characters at most, from the root of the repository, in a closed space: only the repository is writable, without network, git data read-only, secret files and other repositories empty, and what it writes in an existing node_modules is dropped. \`network\` and \`git_write\` ask the owner for more. \`outside\` leaves the closed space, for Docker, \`make\` targets that use it, and push: the owner must type a word, so ask only when it is needed. No terminal and no input. Every process ends with the command.`,
     properties: {
       command: { type: 'string' },
       seconds: { type: 'integer', minimum: 1, maximum: MAX_SECONDS, description: `Time limit, ${DEFAULT_SECONDS} by default.` },

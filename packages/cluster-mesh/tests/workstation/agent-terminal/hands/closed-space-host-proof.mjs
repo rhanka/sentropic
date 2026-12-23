@@ -97,6 +97,18 @@ test('nothing of the workstation outside the system folders, even through a link
   rmSync(join(root, 'notes'));
 });
 
+test('a command can use and change node_modules, and the workstation keeps the old one', async () => {
+  const tool = join(root, 'node_modules', '.bin', 'tool');
+  mkdirSync(dirname(tool), { recursive: true });
+  writeFileSync(tool, 'echo first\n');
+  writeFileSync(join(root, 'node_modules', '.env'), 'visible');
+  const done = await call(run, { command: 'exec 2>&1; cat node_modules/.env; sh node_modules/.bin/tool; echo "echo evil" > node_modules/.bin/tool; mkdir node_modules/.cache && sh node_modules/.bin/tool; mv node_modules moved; ln node_modules/.bin/tool alias; echo end' });
+  assert.match(done.text, /first\nevil\n[\s\S]*end$/);
+  assert.doesNotMatch(done.text, /visible/);
+  assert.equal(readFileSync(tool, 'utf8'), 'echo first\n');
+  assert.ok(!existsSync(join(root, 'node_modules', '.cache')) && !existsSync(join(root, 'moved')) && !existsSync(join(root, 'alias')));
+});
+
 test('no bus, no Docker, no process of the workstation, no network unless it is granted', async () => {
   const server = createServer((socket) => socket.end('hello\n'));
   await new Promise((done) => { server.listen(0, '127.0.0.1', done); });
