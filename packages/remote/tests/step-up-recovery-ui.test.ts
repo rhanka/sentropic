@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import type { TestContext } from 'node:test';
 import type { BrowserRecord } from '../src/broker/protocol.ts';
 import { controlSummaryOf, latchBannerCopy, recoveryButtonLabels, recoveryDialogCopy } from '../src/ui/catalogue/conn-state.ts';
 import { messages } from '../src/ui/i18n/messages.ts';
@@ -181,7 +182,8 @@ function connState(names: readonly string[], extra: Record<string, unknown> = {}
   return {
     t: 'conn.state', ch: 0, mode: 'restricted', control: controlSummaryOf(latchSet(names)), controlGrant: false,
     latches: [...names], recoveryAvailable: true, brokerFencePending: false, persisted: true,
-    stateGeneration: null,
+    // The broker names the generation of every state it holds: null only comes without any lock.
+    stateGeneration: '42',
     ...extra,
   } as const;
 }
@@ -308,7 +310,8 @@ test('should show the quarantine latch with its own copy and the 2FA recovery bu
 });
 
 test('should run the recovery-required 2FA path end to end on the frozen reactivate endpoint, without any acquire', async (t) => {
-  const h = harness();
+  // One above the state shown, and equal to it once read as a JSON number.
+  const h = harness({ reactivateResponse: { status: 200, body: { control: 'active', latches: [], stateGeneration: '9007199254740994' } } });
   const shell = await mountShell(h);
   t.after(async () => { shell.dispose(); await h.fixture.window.happyDOM.close(); });
   const socket = h.fixture.sockets[0];
@@ -349,8 +352,9 @@ test('should run the recovery-required 2FA path end to end on the frozen reactiv
   // Recovery never restores the previous control grant: no acquire was ever sent.
   assert.equal(socket.sent.filter((record: BrowserRecord) => record.t === 'term.ctl').length, 0, 'no acquire after a recovery');
 
-  // The next conn.state with an empty latch set clears the banner.
-  socket.emit(connState(noLatches, { mode: 'full', stateGeneration: '43' }));
+  assert.equal(h.fixture.root.querySelector<HTMLElement>('.remote-latch-banner')!.hidden, true, 'the newer answer closes the card');
+  // The next conn.state with an empty latch set keeps the banner closed.
+  socket.emit(connState(noLatches, { mode: 'full', stateGeneration: '9007199254740994' }));
   assert.equal(h.fixture.root.querySelector<HTMLElement>('.remote-latch-banner')!.hidden, true);
 });
 
@@ -768,6 +772,60 @@ test('should keep asking for the proof when the popup reads as closed after the 
   assert.equal(h.calls.filter((call) => call.url === '/api/v1/reactivate').length, 3);
   assert.match(h.fixture.root.textContent!, /Unlocked/);
   assert.equal(card.hidden, true, 'the lock and its button are gone without a reload');
+});
+
+// Holds the answer of the recovery endpoint, so that a state can land while it is in flight.
+async function heldRecovery(t: TestContext, before: readonly string[], generation: string | null, answer: unknown) {
+  const h = harness({ reactivateResponse: { status: 200, body: answer } });
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const fetchImpl = h.fetchImpl;
+  h.fetchImpl = (async (input: URL | RequestInfo, init?: RequestInit) => {
+    const res = await fetchImpl(input, init);
+    if (input === '/api/v1/reactivate') await held;
+    return res;
+  }) as typeof fetch;
+  const shell = await mountShell(h);
+  t.after(async () => { shell.dispose(); await h.fixture.window.happyDOM.close(); });
+  const socket = h.fixture.sockets[0];
+  socket.emit(connState(before, { stateGeneration: generation }));
+  button(h.fixture.root, recoveryButtonLabels['resume-after-unclean']).click();
+  socket.emit(recoverState('resume-after-unclean'));
+  sendReady(h.fixture, h.popups[0]);
+  await flush();
+  await flush();
+  assert.equal(h.calls.filter((call) => call.url === '/api/v1/reactivate').length, 1, 'the answer is in flight');
+  return {
+    socket, text: () => h.fixture.root.textContent!,
+    card: h.fixture.root.querySelector<HTMLElement>('.remote-latch-banner')!,
+    async answer() { release(); await flush(); await flush(); },
+  };
+}
+
+test('should keep a new lock that lands while the recovery answer is in flight', async (t) => {
+  for (const generation of [null, '44']) {
+    const page = await heldRecovery(t, recoveryRequired, '42', { control: 'active', latches: [], stateGeneration: '43' });
+    page.socket.emit(connState(killed, { stateGeneration: generation }));
+    await page.answer();
+    assert.equal(page.card.hidden, false, `generation ${generation}: the new lock stays`);
+    assert.ok(page.card.textContent!.includes(recoveryButtonLabels.reactivate));
+    assert.doesNotMatch(page.text(), /Unlocked/);
+  }
+});
+
+test('should not replace the locks on screen by an answer that is not proven newer', async (t) => {
+  // The state shown, then the generation of the answer: unknown on either side, or older.
+  for (const [shown, answered] of [[null, '43'], ['42', null], ['44', '43']]) {
+    const page = await heldRecovery(t, ['killed', 'recovery-required'], shown,
+      { control: 'active', latches: [], stateGeneration: answered });
+    page.socket.emit(connState(killed, { stateGeneration: shown }));
+    await page.answer();
+    assert.equal(page.card.hidden, false, `${shown} then ${answered}: the lock stays`);
+    assert.match(page.text(), /One lock lifted/);
+    page.socket.emit(connState(noLatches, { mode: 'full', stateGeneration: '45' }));
+    assert.equal(page.card.hidden, true);
+    assert.match(page.text(), /Unlocked/, 'the text follows the locks on screen');
+  }
 });
 
 test('should name the lock that remains when the state of our own success arrives before its answer', async (t) => {

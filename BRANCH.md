@@ -24,6 +24,7 @@
 - [x] `BRRSW-FL2` — `clarification`: the sign-in service of the browser gate did not send this header, so no gate could see the defect. It does now.
 - [ ] `BRRSW-FL3` — `attention`: one typecheck container started with 44,915 MiB free, under the floor of 45 GB. The floor is now checked by the command that starts the container.
 
+- [x] `BRRSW-FL7` — `clarification`: review MAJOR-1 and MINOR-1 fixed; an unlock answer replaces the locks on screen only when both generations are known and its own is newer; MINOR-2, 3 and 4 go to the language branch.
 - [x] `BRRSW-FL6` — `clarification`: the full suite and the CI of `7698a9e89` failed on tests 550 and 551 only, for the record of `BRRSW-EX1`; 689 passed, 97 skipped.
 - [x] `BRRSW-FL4` — `clarification`: the six tests of `unlock.browser.ts` fail on the page code of main and pass on this branch. Their screenshots go to `tmp/remote-login-shots`. `test-remote-login` is not a job of the CI: there, `test-remote-browser` covers taking control with the same header.
 - [ ] `BRRSW-FL5` — `attention`: the lock card itself stays in French only, and its long labels are unchanged. They belong to the branch of the languages.
