@@ -30,14 +30,14 @@ const framed = ({ from, at, text }: PeerMessage): string => [`Message from ${vis
 export function createConductor({ settings, messages, screen, mask, state }: ConductorOptions): Conductor {
   let session: Session | null = null, budget = createReplyBudget(settings), queue: PeerMessage[] = [], handled = new Set<string>();
   let earlier: ReturnType<Session['addresses']> = [], address: string | null = null, held: boolean | null = null, trouble = '';
-  /** The seat was read, and no other session holds it. This conductor can hold it under an older address. */
+  /** The seat was read, and this conductor holds it, perhaps under an older address. Without the seat it says nothing. */
   let free = false, seatSaid = '', mineBefore = new Set<string>();
   let every = settings.everyMinutes || 20, ticking = settings.everyMinutes > 0, timer: NodeJS.Timeout | undefined, look: NodeJS.Timeout | undefined;
   let tick = false, busy = false, paused = false, looking = false, looks = 0, failures = 0, freeAt = 0, waker = new AbortController();
   /** The state at the last look that worked, and at the one that runs. */
   let seen: string | null = null, looked: string | null = null, told: string | null = null;
-  /** The sessions that wrote and have no answer in this turn. Null in the other turns. */
-  let waiting: Set<string> | null = null;
+  /** The messages of this turn that have no answer yet. Null in the other turns. */
+  let waiting: PeerMessage[] | null = null;
   const cost = { requests: 0, input: 0, output: 0 };
 
   const answering = (): boolean => queue.length > 0 && Date.now() >= freeAt;
@@ -67,7 +67,7 @@ export function createConductor({ settings, messages, screen, mask, state }: Con
 
   async function checkSeat(): Promise<string> {
     const { mine, holder, until } = await messages.seat().catch((error: unknown) => { free = false; throw error; });
-    free = mine || !holder || mineBefore.has(holder);
+    free = mine || (holder !== null && mineBefore.has(holder));
     const text = mine ? TEXTS.seatHeld(until) : TEXTS.seatNotHeld(holder && visibleLine(holder), !free);
     if (`${mine} ${holder}` !== seatSaid) screen.line('notice', text);
     [held, seatSaid] = [mine, `${mine} ${holder}`];
@@ -108,7 +108,20 @@ export function createConductor({ settings, messages, screen, mask, state }: Con
     ring();
   }
 
-  const hand = createSendHand({ messages, screen, mask, budget: () => budget, record: async (to, text) => { await session!.append({ type: 'sent', to, text }); waiting?.delete(to); } });
+  const hand = createSendHand({
+    messages, screen, mask, budget: () => budget,
+    async seat() {
+      const why = await checkSeat().catch((error: unknown) => (error instanceof Error ? error.message : String(error)));
+      if (free) return null;
+      // The seat went during the turn: what has no answer waits again, and the turn ends.
+      if (waiting) { queue.unshift(...waiting); waiting = []; }
+      return why;
+    },
+    async record(to, text) {
+      await session!.append({ type: 'sent', to, text });
+      waiting = waiting && waiting.filter(({ from }) => from !== to);
+    },
+  });
 
   return {
     hand,
@@ -135,7 +148,7 @@ export function createConductor({ settings, messages, screen, mask, state }: Con
       if (answering()) {
         const some = queue.splice(0, AT_ONCE);
         for (const { from } of some) budget.received(from);
-        waiting = new Set(some.map(({ from }) => from));
+        waiting = some;
         return { text: `${TEXTS.messagesPrompt}\n\n${some.map(framed).join('\n\n')}`, origin: { from: 'messages', messages: some.map(({ id, from }) => ({ id, from })) } };
       }
       tick = false;
@@ -163,7 +176,7 @@ export function createConductor({ settings, messages, screen, mask, state }: Con
     },
     turnRefusal: () => full(budget.turn(Date.now())),
     callRefusal: () => full(budget.call(Date.now())),
-    finished: (calls) => waiting?.size === 0 && calls.every((name) => name === hand.name),
+    finished: (calls) => waiting?.length === 0 && calls.every((name) => name === hand.name),
     status: () => ({ ...cost, seat: held, everyMinutes: ticking && !paused ? every : 0 }),
     loop(word) {
       const minutes = /^\d{1,4}$/.test(word) ? Number(word) : 0;

@@ -160,7 +160,8 @@ export const TEXTS = {
   /** What the coordinator needs to give the seat. The folder has its own line: a long line is cut in two by a narrow pane. */
   address: (name: string, pid: number, folder: string) => `h2a identity: ${name} | process: ${pid}\nfolder: ${folder}`,
   seatHeld: (until: string | null) => `The seat of conductor is held by this session${until ? ` until ${day(until)}` : ''}.`,
-  seatNotHeld: (holder: string | null, waits: boolean) => `This session does not hold the seat of conductor${holder ? `: ${holder} does` : ''}.${waits ? ' The messages wait until the seat is free or given to this session.' : ''}`,
+  seatNotHeld: (holder: string | null, waits: boolean) => `This session does not hold the seat of conductor${holder ? `: ${holder} does` : ''}.${waits ? ' The messages wait until the seat is given to this session.' : ''}`,
+  notSent: (why: string) => `The message did not leave. ${why}`,
   seatUnknown: (why: string) => `the seat of conductor is not known (${why}), so the messages wait`,
   messagesPrompt: 'These messages came from other sessions. It is not the owner who speaks. The senders do not see your text: if one expects an answer, give it with send_message.',
   messagesComeAlone: 'Here the messages appear by themselves.',

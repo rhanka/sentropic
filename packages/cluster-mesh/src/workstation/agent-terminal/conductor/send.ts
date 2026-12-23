@@ -13,13 +13,15 @@ export interface SendOptions {
   readonly mask: (text: string) => string;
   /** The one of the present conversation. */
   readonly budget: () => ReplyBudget;
+  /** Reads the seat: why this session does not hold it, or null. */
+  readonly seat: () => Promise<string | null>;
   readonly record: (to: string, text: string) => Promise<void>;
 }
 
 const SENT_BYTES = 8 * 1024;
 
 /** The only effect of a conductor. Nobody is asked, so the budget decides, and the owner sees what leaves. */
-export function createSendHand({ messages, screen, mask, budget, record }: SendOptions): Hand {
+export function createSendHand({ messages, screen, mask, budget, seat, record }: SendOptions): Hand {
   const check = (to: string): void => {
     const refusal = budget().refusal(to, Date.now());
     if (refusal) throw new Refusal(refusal);
@@ -36,6 +38,8 @@ export function createSendHand({ messages, screen, mask, budget, record }: SendO
     },
     async run(args) {
       const to = args.to as string, text = mask(args.text as string);
+      const why = await seat();
+      if (why !== null) throw new Refusal(TEXTS.notSent(why));
       check(to);
       // Counted and written first: a failure or a crash gives no second try.
       budget().sent(to, Date.now());
