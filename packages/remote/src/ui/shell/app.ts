@@ -239,6 +239,7 @@ function mountRemoteShell(
   let enrollment: ReturnType<typeof enrollmentPage> | undefined;
   let remote: ReturnType<typeof mountRemote> | undefined;
   let connHint: ConnState | undefined;
+  const stopTexts = ['stop.fenced', 'stop.failed', 'stop.unconfirmed'] as const;
   // Recovery ceremony state: one pending recovery per connection, cleared by any restrictive latch.
   let recoveryRequest: AbortController | undefined;
   let recoveryCeremony: StepUpCeremony | undefined;
@@ -336,34 +337,47 @@ function mountRemoteShell(
     remote?.localize();
     localizeTexts(container);
   });
-  const killConfirm = confirmation(chrome, 'stop.confirm', 'stop.cancel', () => {
-    const revokeKey = killConfirm.dangerChecked();
-    // Never longer than the request: after a recovery, this button must stop again.
-    stopAll.disabled = true;
-    void fetchFn(KILL_PATH, {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ revokeKey }),
-    }).then(async (res) => {
-      stopAll.disabled = false;
+  const killConfirm = confirmation(chrome, 'stop.confirm', 'stop.cancel', () => { void stopEverything(killConfirm.dangerChecked()); },
+    undefined, { dangerLabel: 'stop.revokeKey' });
+
+  // The header and the two buttons of the recovery card send the same request: one at a time,
+  // until its answer is on screen. Never longer: after a recovery, the site must stop again.
+  let stopping = false;
+  let liftedStops = 0;
+  let stopChoices: HTMLButtonElement[] = [];
+  function holdStops(held: boolean) {
+    stopping = held;
+    for (const choice of [stopAll, ...stopChoices]) choice.disabled = held;
+  }
+
+  async function stopEverything(revokeKey: boolean): Promise<void> {
+    if (stopping) return;
+    holdStops(true);
+    killConfirm.hide();
+    const lifted = liftedStops;
+    try {
+      const res = await fetchFn(KILL_PATH, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ revokeKey }),
+      });
+      const result = res.ok ? readKillResult(await res.json().catch(() => null)) : null;
       if (disposed || signedOut) return;
-      if (!res.ok) { setText(status, 'stop.failed'); return; }
+      if (!result) { setText(status, res.ok ? 'stop.unconfirmed' : 'stop.failed'); return; }
+      // A lock lifted while the answer was read: the locks on screen are newer than these facts.
+      if (lifted !== liftedStops) return;
       // fenced / persisted / workstationAcked are three distinct facts: render them separately.
-      const result = readKillResult(await res.json().catch(() => null));
-      if (!result) {
-        setText(status, 'stop.unconfirmed');
-        return;
-      }
       renderKillFacts(result, revokeKey);
       updateBadge('stopped');
       // r4 three stop facts: the status line is derived from the facts only.
       setText(status, factsOf(result));
-    }, () => {
-      stopAll.disabled = false;
+    } catch {
       if (!disposed && !signedOut) setText(status, 'stop.failed');
-    });
-  }, undefined, { dangerLabel: 'stop.revokeKey' });
+    } finally {
+      holdStops(false);
+    }
+  }
 
   function renderKillFacts(result: ReturnType<typeof readKillResult>, revokeKey: boolean) {
     killFacts.replaceChildren();
@@ -387,13 +401,16 @@ function mountRemoteShell(
   // Renders the latch set of `conn.state` (display hint only, zero trust). r4: every effective
   // latch is listed separately, and the predecessor-barrier hint gets its own distinct state.
   function renderConnState(hint: ConnState) {
-    if (connHint?.latches.killed && !hint.latches.killed) {
+    const before = connHint?.latches;
+    if (before && ((before.killed && !hint.latches.killed) || (hasRestrictiveLatch(before) && !hasRestrictiveLatch(hint.latches)))) {
+      liftedStops += 1;
       killFacts.hidden = true;
-      if (shows(status, 'stop.fenced')) status.textContent = '';
+      if (stopTexts.some((key) => shows(status, key))) status.textContent = '';
     }
     connHint = hint;
     if (!notice.hidden && (noticeKey === 'recover.done' || noticeKey === 'recover.doneOne')) tellLifted();
     latchBanner.replaceChildren();
+    stopChoices = [];
     const latches = hint.latches;
     const anyLatch = hasRestrictiveLatch(latches);
     if (!anyLatch && hint.persisted && !hint.brokerFencePending) {
@@ -407,8 +424,11 @@ function mountRemoteShell(
     if (latches.recoveryRequired) {
       latchBanner.append(line('lock.recoveryRequired'));
       latchBanner.append(recoveryButton('resume-after-unclean'));
-      latchBanner.append(action(latchBanner, 'lock.keepStopped', () => { void postKill(false); }));
-      latchBanner.append(action(latchBanner, 'lock.revokeKey', () => { void postKill(true); }));
+      stopChoices = [
+        action(latchBanner, 'lock.keepStopped', () => { void stopEverything(false); }),
+        action(latchBanner, 'lock.revokeKey', () => { void stopEverything(true); }),
+      ];
+      holdStops(stopping);
     }
     // r4 §4.3.9: distinct « waiting for the previous broker authority to expire » state while the
     // predecessor-fencing barrier has not completed. Display hint, not client-side authorization.
@@ -432,32 +452,11 @@ function mountRemoteShell(
 
   function recoveryButton(op: RecoveryOp): HTMLButtonElement {
     const buttonEl = action(latchBanner, `recover.${op}`, () => { startRecovery(op); });
+    setLabel(buttonEl, 'recover.passkey', 'title');
     // r4: recovery controls stay disabled while recoveryAvailable is false (e.g. during the
     // predecessor barrier). The hint never authorizes anything; the server re-checks anyway.
     buttonEl.disabled = !(connHint?.recoveryAvailable ?? true);
     return buttonEl;
-  }
-
-  function postKill(revokeKey: boolean): Promise<void> {
-    return fetchFn(KILL_PATH, {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ revokeKey }),
-    }).then(async (res) => {
-      if (disposed || signedOut) return;
-      if (!res.ok) { setText(status, 'stop.failed'); return; }
-      const result = readKillResult(await res.json().catch(() => null));
-      if (!result) {
-        setText(status, 'stop.unconfirmed');
-        return;
-      }
-      renderKillFacts(result, revokeKey);
-      updateBadge('stopped');
-      setText(status, factsOf(result));
-    }, () => {
-      if (!disposed && !signedOut) setText(status, 'stop.failed');
-    });
   }
 
   // One place resetting the poll chain for every recovery ending: a stale flag, timer
