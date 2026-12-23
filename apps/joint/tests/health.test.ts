@@ -14,8 +14,9 @@ async function listen(t: TestContext, server: Server): Promise<number> {
 }
 const answering = (t: TestContext, listener: RequestListener) => listen(t, createServer(listener));
 
-test('the four addresses follow the supervisor', async (t) => {
-  const supervisor = { started: () => started, ready: () => ready, status: () => ({ pages: { state: 'serving', ready: true, restarts: 2 } as const }) };
+test('the addresses follow the supervisor', async (t) => {
+  const supervisor = { started: () => started, ready: () => ready, status: () => ({ pages: { state: 'serving', ready: true, restarts: 2 } as const }),
+    heap: () => ({ pages: { usedMb: 80, peakMb: 120, cutMb: 384 } }) };
   let started = false;
   let ready = false;
   const port = await listen(t, createHealthServer(supervisor));
@@ -27,6 +28,7 @@ test('the four addresses follow the supervisor', async (t) => {
   assert.deepEqual([await status('/other'), await status('/livez', 'POST')], [404, 405]);
   assert.deepEqual(await (await fetch(`http://127.0.0.1:${port}/functions`)).json(),
     { functions: { pages: { state: 'serving', ready: true, restarts: 2 } } });
+  assert.deepEqual(await (await fetch(`http://127.0.0.1:${port}/heap`)).json(), { functions: { pages: { usedMb: 80, peakMb: 120, cutMb: 384 } } });
 });
 
 test('one function is enough to be ready, a stop ends it, and no value is shown', { timeout: 20_000 }, async (t) => {

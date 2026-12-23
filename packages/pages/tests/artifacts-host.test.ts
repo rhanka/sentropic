@@ -175,10 +175,10 @@ test('Pages installs the artifacts database twice and commits a replayable S3 pu
     const route = createPagesArtifactRoutes({ ...host, actor: async () => actor });
     const endpoint = '/api/v1/mcp/apps/pages';
     const browser = (name: string, args: Record<string, unknown>) =>
-      route(new Request(site + '/api/artifacts_' + name, { method: 'POST', headers: sameOrigin(site) }), async () => args);
+      route(new Request(site + '/api/artifacts_' + name, { method: 'POST', headers: sameOrigin(site) }), async (take) => take(args, () => {}));
     const rpc = async (name: string, args: Record<string, unknown>) => {
       const response = await route(new Request(site + endpoint, { method: 'POST', headers: { Authorization: 'Bearer fixture' } }),
-        async () => ({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'artifacts_' + name, arguments: args } }));
+        async (take) => take({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'artifacts_' + name, arguments: args } }, () => {}));
       assert.equal(response?.status, 200);
       return (await response?.json()).result;
     };
@@ -220,7 +220,7 @@ test('Pages installs the artifacts database twice and commits a replayable S3 pu
     const { confirmationRef, managementUrl } = (await challenged?.json()).error.details;
     const premature = await rpc('delete', { ...deleteArgs, confirmationRef });
     assert.equal(premature.isError, true);
-    const confirm = (method: string) => route(new Request(managementUrl, { method, headers: sameOrigin(site) }), async () => ({}));
+    const confirm = (method: string) => route(new Request(managementUrl, { method, headers: sameOrigin(site) }), async (take) => take({}, () => {}));
     assert.equal((await confirm('GET'))?.status, 200);
     assert.equal((await confirm('POST'))?.status, 204);
     const deleted = await rpc('delete', { ...deleteArgs, confirmationRef });

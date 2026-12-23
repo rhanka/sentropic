@@ -91,7 +91,7 @@ function fixture(overrides: Partial<PagesArtifactHost> = {}, browserUpload = fal
   };
   const route = createPagesArtifactRoutes(host, false, browserUpload);
   const request = (path: string, args: Record<string, unknown> = {}, headers: Record<string, string> = sameOrigin(site)) =>
-    route(new Request(site + path, { method: 'POST', headers }), async () => args, turn);
+    route(new Request(site + path, { method: 'POST', headers }), async (take) => take(args, () => {}), turn);
   return { calls, artifactId, sessionId, signer, staged, request };
 }
 
