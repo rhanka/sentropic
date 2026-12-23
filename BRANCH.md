@@ -42,6 +42,7 @@ Join the session, the face and the hands of `stp` in one program, `cluster-mesh-
 - [ ] `STPA-FL6` — `attention`: `publish-cluster-mesh` does not wait for `publish-chat-core`, and cluster-mesh 0.50.0 asks for chat-core 0.3.6. The qualification after publication tries again while chat-core is not visible. To look at before the merge.
 
 - [ ] `STPA-FL7` — `attention`: h2a gives a new address to stp at each start, because it knows no provider session for this host. The seat is granted again after each start. A stable address needs about 3 lines in h2a, not written here.
+- [ ] `STPA-FL9` — `attention`: a `node_modules` that a closed command creates stays on the disk. A local clone shares its git objects by hard links, and a command with the git grant can write there: not covered.
 - [ ] `STPA-FL8` — `attention`: the model gateway of h2a gives a token without a credential to any program of the workstation (`POST /v1/session`, and `GET /v1/sessions` lists the open ones). To decide with h2a before a conductor keeps a gateway open for hours.
 
 ## AI Flaky tests
@@ -88,6 +89,7 @@ Join the session, the face and the hands of `stp` in one program, `cluster-mesh-
   - [ ] MAJOR-1, only the system folders are visible: written, proved on the workstation, not yet run in container.
   - [ ] MAJOR-3, no program named by the git settings: written, proved on the workstation, not yet run in container.
   - [ ] MAJOR-4, writes in node_modules are dropped: written, proved on the workstation, not yet run in container.
+  - [ ] A file with a second name (hard link) is read-only in the closed space, more than 500 of them or 500,000 files refuse the command: proved on the workstation, not yet run in container.
   - [ ] MAJOR-7, a control group holds a command outside: written, proved on the workstation, not yet run in container.
 - [ ] **Lot 4 — Final validation**
   - [x] Final head of `feat/stp-hands` merged (461d41f622).

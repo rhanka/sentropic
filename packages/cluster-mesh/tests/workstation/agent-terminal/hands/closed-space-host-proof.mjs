@@ -7,7 +7,7 @@
  */
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import { createServer } from 'node:net';
 import { homedir } from 'node:os';
@@ -148,6 +148,19 @@ test('a second name of the git settings cannot be made inside, and stops the com
     assert.match((await call(run, { command: 'echo "[x]" >> alias' })).text, /second name/);
     assert.equal(readFileSync(settings, 'utf8'), before);
   } finally { rmSync(alias); writeFileSync(settings, before); }
+});
+
+test('a file with a second name cannot be changed, in the folder or outside', async () => {
+  const outside = join(base, 'outside.txt'), kept = join(root, 'kept.txt'), names = ['twin.txt', 'far.txt'];
+  for (const path of [outside, kept]) writeFileSync(path, 'kept\n');
+  linkSync(kept, join(root, 'twin.txt'));
+  linkSync(outside, join(root, 'far.txt'));
+  try {
+    const done = await call(run, { command: `exec 2>&1; for f in ${names.join(' ')}; do echo evil >> $f; chmod 777 $f; ln $f $f.new && echo evil >> $f.new; mv $f $f.old && echo evil >> $f.old; cp /etc/hostname $f; done; echo free > a2.txt; cat a2.txt ${names.join(' ')}` });
+    assert.match(done.text, /second name \(hard link\): (?=.*twin\.txt)(?=.*far\.txt)/);
+    assert.match(done.text, /\nfree\nkept\nkept$/);
+    for (const path of [outside, kept]) { assert.equal(readFileSync(path, 'utf8'), 'kept\n'); assert.equal(statSync(path).mode & 0o111, 0); }
+  } finally { for (const path of ['kept.txt', 'a2.txt', ...names.flatMap((name) => [name, `${name}.new`, `${name}.old`])]) rmSync(join(root, path), { force: true }); }
 });
 
 test('a linked worktree reads its history, and writes it with the grant', async () => {
