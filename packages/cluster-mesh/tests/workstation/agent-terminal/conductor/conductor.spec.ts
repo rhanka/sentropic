@@ -27,7 +27,7 @@ const say = async (to: string, text = 'answer') => {
   const preview = await conductor.hand.preview({ to, text });
   return preview.refusal ?? (await conductor.hand.run({ to, text }, yes, new AbortController().signal)).text;
 };
-beforeEach(() => { vi.useFakeTimers(); seatFails = false; seat = { mine: false, holder: null, until: null }; [inbox, sent, lines, records, past, work] = [[], [], [], [], [], []]; });
+beforeEach(() => { vi.useFakeTimers(); seatFails = false; seat = { mine: true, holder: 'stp:me', until: null }; [inbox, sent, lines, records, past, work] = [[], [], [], [], [], []]; });
 afterEach(() => { conductor?.stop(); vi.useRealTimers(); });
 
 describe('the messages of a conductor', () => {
@@ -149,14 +149,14 @@ describe('the messages of a conductor', () => {
 });
 
 describe('the seat of a conductor', () => {
-  it('should answer nobody while another session holds the seat, and answer once it is free, given, or its own from before', async () => {
-    for (const next of [{ mine: false, holder: null }, { mine: true, holder: 'stp:me' }, { mine: false, holder: 'stp:before' }]) {
-      seat = { mine: false, holder: SWARM, until: null };
+  it('should answer nobody without the seat, say what it waits for, and answer once the seat is its own or its own from before', async () => {
+    for (const holder of [SWARM, null]) for (const next of [{ mine: true, holder: 'stp:me' }, { mine: false, holder: 'stp:before' }]) {
+      seat = { mine: false, holder, until: null };
       inbox = [message('m1')];
       start();
       await pass(21 * MINUTE);
       expect(conductor.take()).toBeNull();
-      expect(lines.filter((line) => line.includes(`${SWARM} does. The messages wait`))).toHaveLength(1);
+      expect(lines.filter((line) => line.includes(`${holder ? `: ${holder} does` : ''}. The messages wait until the seat is given to this session.`))).toHaveLength(1);
       seat = { ...next, until: null };
       await pass(MINUTE + 1_000);
       expect(conductor.take()?.origin.from).toBe('messages');
@@ -181,6 +181,28 @@ describe('the seat of a conductor', () => {
     inbox = [message('m2')];
     await pass(11_000);
     expect(conductor.take()).toBeNull();
+  });
+
+  it('should read the seat again just before a message leaves, and lose nothing when it is gone', async () => {
+    inbox = [message('m1'), message('m2', SWARM)];
+    start();
+    await pass(0);
+    conductor.take();
+    expect(await say(PEER)).toBe(`Sent to ${PEER}.`);
+    const recorded = records.length;
+    for (const lost of [() => { seat = { mine: false, holder: null, until: null }; }, () => { seatFails = true; }]) {
+      lost();
+      expect(await say(SWARM)).toContain('The message did not leave');
+    }
+    expect([sent.length, records.length]).toEqual([1, recorded]);
+    expect(conductor.finished(['send_message'])).toBe(true);
+    conductor.ended('done');
+    await pass(MINUTE);
+    expect(conductor.take()).toBeNull();
+    [seatFails, seat] = [false, { mine: true, holder: 'stp:me', until: null }];
+    await pass(11_000);
+    expect(conductor.take()?.origin).toEqual({ from: 'messages', messages: [{ id: 'm2', from: SWARM }] });
+    expect(await say(SWARM)).toBe(`Sent to ${SWARM}.`);
   });
 
   it('should keep a sender from writing outside of its frame', async () => {
