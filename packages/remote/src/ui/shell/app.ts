@@ -239,7 +239,7 @@ function mountRemoteShell(
   let enrollment: ReturnType<typeof enrollmentPage> | undefined;
   let remote: ReturnType<typeof mountRemote> | undefined;
   let connHint: ConnState | undefined;
-  const stopTexts = ['stop.fenced', 'stop.failed', 'stop.unconfirmed'] as const;
+  const stopTexts = ['stop.fenced', 'stop.unconfirmed', 'stop.signedOut'] as const;
   // Recovery ceremony state: one pending recovery per connection, cleared by any restrictive latch.
   let recoveryRequest: AbortController | undefined;
   let recoveryCeremony: StepUpCeremony | undefined;
@@ -293,7 +293,7 @@ function mountRemoteShell(
     signedOut = true;
     compact?.removeEventListener('change', placeActions);
     cancelAuthReprobe();
-    killConfirm.hide();
+    closeReviews();
     cancelRecovery();
     enrollment?.dispose();
     remote?.dispose();
@@ -302,6 +302,7 @@ function mountRemoteShell(
   }
   const stopAll = action(actions, 'stop.all', () => {
     if (compact?.matches) setDrawer(false);
+    closeReviews();
     killConfirm.show('stop.explain');
   }, 'danger');
   const signOut = action(actions, 'account.signOut', () => {
@@ -337,8 +338,22 @@ function mountRemoteShell(
     remote?.localize();
     localizeTexts(container);
   });
-  const killConfirm = confirmation(chrome, 'stop.confirm', 'stop.cancel', () => { void stopEverything(killConfirm.dangerChecked()); },
-    undefined, { dangerLabel: 'stop.revokeKey' });
+  // Two reviews, so that no choice goes from one to the other. While one is open, the page behind
+  // takes no key: neither the terminal nor the chat.
+  const reviewed = {
+    onToggle(open: boolean) {
+      workspace.inert = open;
+      remote?.visibilityChanged();
+    },
+  };
+  const killConfirm = confirmation(chrome, 'stop.confirm', 'stop.cancel', () => { void stopEverything(killConfirm.dangerChecked()); }, undefined, {
+    ...reviewed, danger: { label: 'stop.revokeKey', effect: 'stop.revokeEffect', confirm: 'stop.confirmRevoke' },
+  });
+  const revokeConfirm = confirmation(chrome, 'stop.confirmRevoke', 'stop.cancel', () => { void stopEverything(true); }, undefined, reviewed);
+  function closeReviews() {
+    killConfirm.hide();
+    revokeConfirm.hide();
+  }
 
   // The header and the two buttons of the recovery card send the same request: one at a time,
   // until its answer is on screen. Never longer: after a recovery, the site must stop again.
@@ -353,7 +368,7 @@ function mountRemoteShell(
   async function stopEverything(revokeKey: boolean): Promise<void> {
     if (stopping) return;
     holdStops(true);
-    killConfirm.hide();
+    closeReviews();
     const lifted = liftedStops;
     try {
       const res = await fetchFn(KILL_PATH, {
@@ -364,7 +379,8 @@ function mountRemoteShell(
       });
       const result = res.ok ? readKillResult(await res.json().catch(() => null)) : null;
       if (disposed || signedOut) return;
-      if (!result) { setText(status, res.ok ? 'stop.unconfirmed' : 'stop.failed'); return; }
+      // Only a clear answer says what happened: anything else may still have stopped the site.
+      if (!result) { setText(status, res.status === 401 ? 'stop.signedOut' : 'stop.unconfirmed'); return; }
       // A lock lifted while the answer was read: the locks on screen are newer than these facts.
       if (lifted !== liftedStops) return;
       // fenced / persisted / workstationAcked are three distinct facts: render them separately.
@@ -373,7 +389,7 @@ function mountRemoteShell(
       // r4 three stop facts: the status line is derived from the facts only.
       setText(status, factsOf(result));
     } catch {
-      if (!disposed && !signedOut) setText(status, 'stop.failed');
+      if (!disposed && !signedOut) setText(status, 'stop.unconfirmed');
     } finally {
       holdStops(false);
     }
@@ -424,10 +440,14 @@ function mountRemoteShell(
     if (latches.recoveryRequired) {
       latchBanner.append(line('lock.recoveryRequired'));
       latchBanner.append(recoveryButton('resume-after-unclean'));
-      stopChoices = [
-        action(latchBanner, 'lock.keepStopped', () => { void stopEverything(false); }),
-        action(latchBanner, 'lock.revokeKey', () => { void stopEverything(true); }),
-      ];
+      const keep = action(latchBanner, 'lock.keepStopped', () => { void stopEverything(false); });
+      latchBanner.append(line('lock.keepStoppedHelp'));
+      const revoke = action(latchBanner, 'lock.revokeKey', () => {
+        closeReviews();
+        revokeConfirm.show(['stop.explain', 'stop.revokeEffect']);
+      });
+      latchBanner.append(line('lock.revokeKeyHelp'));
+      stopChoices = [keep, revoke];
       holdStops(stopping);
     }
     // r4 §4.3.9: distinct « waiting for the previous broker authority to expire » state while the
@@ -833,7 +853,7 @@ function mountRemoteShell(
         renderConnState(detail.connState);
       }
       if (next === 'reconnecting' || next === 'closed') {
-        killConfirm.hide();
+        closeReviews();
       }
       if (next === 'live') cancelAuthReprobe();
       recoveryRestart.disabled = next !== 'live';
@@ -853,7 +873,7 @@ function mountRemoteShell(
       disposed = true;
       compact?.removeEventListener('change', placeActions);
       cancelAuthReprobe();
-      killConfirm.hide();
+      closeReviews();
       cancelRecovery();
       enrollment?.dispose();
       remote?.dispose();

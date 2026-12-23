@@ -413,6 +413,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
       localizeTexts(root);
       syncPane();
     },
+    visibilityChanged() { active?.visibilityChanged(); },
     resumeReconnect() {
       if (!disposed && !ready && !connection) scheduleReconnect();
     },

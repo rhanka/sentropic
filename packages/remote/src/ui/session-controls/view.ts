@@ -26,8 +26,10 @@ export function action(parent: HTMLElement, label: MessageKey | { readonly text:
 }
 
 export interface ConfirmationOptions {
-  /** Optional danger checkbox (e.g. « revoke the workstation key »); reported via `dangerChecked()`. */
-  readonly dangerLabel?: MessageKey;
+  /** Optional danger checkbox, reported via `dangerChecked()`. Ticked, it adds its effect to the text and names the button. */
+  readonly danger?: { readonly label: MessageKey; readonly effect: MessageKey; readonly confirm: MessageKey };
+  /** Called when the panel opens or closes. */
+  readonly onToggle?: (open: boolean) => void;
 }
 
 export function confirmation(
@@ -42,38 +44,52 @@ export function confirmation(
   panel.className = 'st-card st-chatComposer__body';
   panel.hidden = true;
   panel.setAttribute('role', 'group');
-  setLabel(panel, confirm);
   const prompt = parent.ownerDocument.createElement('p');
   panel.append(prompt);
   let danger: HTMLInputElement | undefined;
-  if (options.dangerLabel) {
+  let shown: { message: MessageKey | readonly MessageKey[]; values?: Values } | undefined;
+  if (options.danger) {
     const label = parent.ownerDocument.createElement('label');
     label.className = 'st-choice';
     danger = parent.ownerDocument.createElement('input');
     danger.type = 'checkbox';
     danger.checked = false;
     const caption = parent.ownerDocument.createElement('span');
-    setText(caption, options.dangerLabel);
+    setText(caption, options.danger.label);
+    danger.addEventListener('change', render);
     label.append(danger, caption);
     panel.append(label);
   }
-  action(panel, confirm, () => {
+  const accept = action(panel, confirm, () => {
     if (panel.hidden) return;
     // Read the danger checkbox before hide() resets it.
     run();
     hide();
   });
   const dismiss = action(panel, cancel, () => { hide(); onCancel?.(); });
+  render();
   parent.append(panel);
+  function render() {
+    const name = danger?.checked ? options.danger!.confirm : confirm;
+    setLabel(panel, name);
+    setText(accept, name);
+    if (shown) setText(prompt, danger?.checked ? [shown.message, options.danger!.effect].flat() : shown.message, shown.values);
+    else prompt.textContent = '';
+  }
   function hide() {
+    if (panel.hidden) return;
     panel.hidden = true;
-    prompt.textContent = '';
+    shown = undefined;
     if (danger) danger.checked = false;
+    render();
+    options.onToggle?.(false);
   }
   return {
-    show(message: MessageKey, values?: Values) {
-      setText(prompt, message, values);
+    show(message: MessageKey | readonly MessageKey[], values?: Values) {
+      shown = { message, values };
+      render();
       panel.hidden = false;
+      options.onToggle?.(true);
       dismiss.focus();
     },
     hide,
