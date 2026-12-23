@@ -9,6 +9,7 @@ import { terminal } from './fixtures/broker/scenario.ts';
 
 type Pages = ReturnType<typeof controlledPages>;
 type Node = ReturnType<Pages['workstation']>;
+type Page = ReturnType<Pages['page']>;
 
 /** What the broker said about control and closed channels on the trunk, in order. */
 function said(node: Node, from = 0): string[] {
@@ -36,6 +37,14 @@ async function left(options?: Parameters<typeof controlledPages>[0]) {
   return { h, node, owner, old, proof, next: await ready(h, node), from: node.socket.frames.length };
 }
 
+/** The page comes back on a terminal that the workstation reports under `epoch`. */
+function resume(page: Page, node: Node, epoch: number) {
+  page.send({ t: 'resume', ch: 2, nodeId: 'node', ...terminal, epoch: 1, lastAckedInSeq: 0, afterSeq: null, receivedSegBytes: 0 });
+  const { ch } = node.socket.last('term.open');
+  node.opened(ch, epoch);
+  node.receive({ t: 'term.in.synced', ch, sid: terminal.sid, epoch: 1, syncedThroughInSeq: 0, evicted: false });
+}
+
 test('a page opened again takes control back at once, after the workstation has ended the old lease', async () => {
   const { h, node, old, next, from } = await left();
   const at = h.clock.now();
@@ -55,6 +64,128 @@ test('a page opened again takes control back at once, after the workstation has 
     event: 'control-taken-over', count: 1, opId: intent.opId, reason: 'page-gone',
     nodeId: 'node', sid: terminal.sid, epoch: 1, connectionId: next.page.id,
   }]);
+});
+
+test('a request that is refused or abandoned leaves the old lease as it is', async () => {
+  const { h, node, owner, proof, next, from } = await left();
+  const { challenge } = next.page.confirm({ jti: proof.jti });
+  await next.page.take(challenge);
+  assert.equal(next.page.state().reason, 'step-up-already-consumed');
+  next.page.drop();
+  const back = h.page(owner.id);
+  resume(back, node, 1);
+  assert.deepEqual(back.socket.all('term.ctl.state'), [], 'the old page has lost nothing');
+  assert.deepEqual(said(node, from).filter((line) => !line.startsWith('close')), []);
+  const other = h.page();
+  other.open(node);
+  await other.take();
+  assert.equal(other.state().state, 'refused-held', 'its lease still counts');
+});
+
+test('without a takeover the lease ends 30 seconds after the page left', async () => {
+  const h = controlledPages();
+  const { node, owner, ch } = await h.inControl();
+  owner.drop();
+  // Nobody else sees this terminal, so nobody else can ask for it.
+  const stranger = h.page(undefined, { ...h.session, userId: 'somebody-else' });
+  stranger.send({ t: 'term.open', ch: 2, sid: terminal.sid, nodeId: 'node', mode: 'control', afterSeq: null, receivedSegBytes: 0, cols: 80, rows: 24 });
+  await stranger.take();
+  assert.equal(stranger.socket.last('err').code, 'not-available');
+  h.clock.advance(29_999);
+  assert.equal(h.releases(node), 0);
+  h.clock.advance(1);
+  assert.deepEqual(said(node).slice(-2), [`release ${ch} epoch 1`, `close ${ch}`]);
+  assert.deepEqual(stranger.socket.all('term.ctl.state'), []);
+});
+
+test('the old page that comes back learns that it lost control, and does not get it back by itself', async () => {
+  for (const answered of [false, true]) {
+    const { h, node, owner, old, next } = await left();
+    const answer = async () => { node.states(old, 'released', 1); await settle(); h.granted(node, 2); };
+    await next.page.take(next.challenge);
+    if (answered) await answer();
+    const back = h.page(owner.id);
+    resume(back, node, answered ? 2 : 1);
+    assert.deepEqual([back.state().state, back.state().epoch], ['released', 1]);
+    await back.take();
+    assert.equal(back.state().state, 'refused-held', answered ? 'the new page has control' : 'the new page is first');
+    if (!answered) await answer();
+    await back.type(1);
+    assert.equal(back.socket.last('term.in.ack').reason, 'stale-epoch');
+    assert.equal(h.typed(node), 0);
+    assert.equal(next.page.state().state, 'granted');
+  }
+});
+
+test('the old page that is back before the request is authorized keeps its lease', async () => {
+  let authorizing = () => {};
+  const { h, node, owner, next, from } = await left({ beforeAudit: (event) => { if (event === 'term-ctl-intent') authorizing(); } });
+  authorizing = () => { authorizing = () => {}; h.page(owner.id); };
+  await next.page.take(next.challenge);
+  assert.equal(next.page.state().state, 'refused-held');
+  assert.deepEqual(said(node, from), []);
+  const { opId } = h.receipts.filter(({ event }) => event === 'term-ctl-intent').at(-1)!;
+  assert.deepEqual(h.receipts.filter((receipt) => receipt.opId === opId).map(({ event, reason }) => [event, reason]),
+    [['term-ctl-intent', undefined], ['term-ctl-outcome', 'refused-held']]);
+});
+
+test('between two open pages nothing changes, and nothing tells the refused page that control is free', async () => {
+  for (const freed of ['release', 'page left'] as const) {
+    const h = controlledPages();
+    const { node, owner } = await h.inControl();
+    const other = h.page();
+    other.open(node);
+    await other.take();
+    assert.equal(other.state().state, 'refused-held');
+    assert.equal(h.releases(node), 0);
+    const seen = other.socket.frames.length;
+    if (freed === 'release') owner.send({ t: 'term.ctl', ch: 2, ...terminal, action: 'release', epoch: 1 });
+    else owner.drop();
+    h.clock.advance(30_000);
+    await settle();
+    assert.equal(h.releases(node), 1, 'control is free');
+    assert.equal(other.socket.frames.length, seen, 'the page has to ask again');
+    await other.take();
+    assert.equal(other.state().state, 'refused-step-up-required');
+  }
+});
+
+test('a workstation cut is not a page that is gone', async () => {
+  const h = controlledPages();
+  const { node, owner } = await h.inControl();
+  const other = h.page();
+  other.open(node);
+  node.drop();
+  const back = h.workstation();
+  const [owners, others] = back.socket.all('term.open').map(({ ch }) => ch);
+  back.opened(others, 1);
+  await other.take();
+  assert.equal(other.state().state, 'refused-held');
+  back.opened(owners, 1);
+  back.receive({ t: 'term.in.synced', ch: owners, sid: terminal.sid, epoch: 1, syncedThroughInSeq: 0, evicted: false });
+  await owner.type(1);
+  assert.equal(h.typed(back), 1, 'the lease goes on');
+
+  // Page gone and workstation cut: no channel is left to end the old lease on.
+  owner.drop();
+  back.drop();
+  const again = h.workstation();
+  again.opened(again.socket.last('term.open').ch, 1);
+  await other.take();
+  assert.equal(other.state().state, 'refused-held');
+  assert.equal(h.releases(again), 0);
+});
+
+test('the same user signed in on another device can take control over', async () => {
+  const h = controlledPages();
+  const { node, owner, ch: old } = await h.inControl();
+  owner.drop();
+  const phone = await ready(h, node, { ...h.session, siteSessionId: 'site-2' });
+  await phone.page.take(phone.challenge);
+  node.states(old, 'released', 1);
+  await settle();
+  h.granted(node, 2);
+  assert.equal(phone.page.state().state, 'granted');
 });
 
 test('a refusal or a loss that names only the channel reaches the page, and cuts nothing', async () => {

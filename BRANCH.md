@@ -44,8 +44,8 @@
 - The owner takes control on his phone, closes the page, opens Remote again and takes control.
 
 ## Plan / Todo (lot-based)
-- [ ] **Lot 0 — Baseline & constraints**
-  - [ ] Show the defect: the new tests fail on the broker of `origin/main`.
+- [x] **Lot 0 — Baseline & constraints**
+  - [x] Show the defect: the new tests fail on the broker of `origin/main`.
 - [ ] **Lot 1 — The takeover**
   - [x] The last checks of an acquire in one place, without change.
   - [x] The answers of the workstation that name only the channel are read.
