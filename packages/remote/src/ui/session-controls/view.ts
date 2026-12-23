@@ -47,7 +47,7 @@ export function confirmation(
   const prompt = parent.ownerDocument.createElement('p');
   panel.append(prompt);
   let danger: HTMLInputElement | undefined;
-  let shown: { message: MessageKey | readonly MessageKey[]; values?: Values } | undefined;
+  let shown: { messages: readonly MessageKey[]; values?: Values } | undefined;
   if (options.danger) {
     const label = parent.ownerDocument.createElement('label');
     label.className = 'st-choice';
@@ -73,7 +73,7 @@ export function confirmation(
     const name = danger?.checked ? options.danger!.confirm : confirm;
     setLabel(panel, name);
     setText(accept, name);
-    if (shown) setText(prompt, danger?.checked ? [shown.message, options.danger!.effect].flat() : shown.message, shown.values);
+    if (shown) setText(prompt, danger?.checked ? [...shown.messages, options.danger!.effect] : shown.messages, shown.values);
     else prompt.textContent = '';
   }
   function hide() {
@@ -86,7 +86,7 @@ export function confirmation(
   }
   return {
     show(message: MessageKey | readonly MessageKey[], values?: Values) {
-      shown = { message, values };
+      shown = { messages: typeof message === 'string' ? [message] : message, values };
       render();
       panel.hidden = false;
       options.onToggle?.(true);

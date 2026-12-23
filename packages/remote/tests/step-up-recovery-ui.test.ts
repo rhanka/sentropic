@@ -659,9 +659,10 @@ test('should offer to reconnect when the answer of a recovery is lost or unreada
     t.after(async () => { shell.dispose(); await h.fixture.window.happyDOM.close(); });
     const { root, sockets } = h.fixture;
     await driveRecoveryToExecution(h, 'reactivate');
-    const text = messages['recover.unconfirmed'].en;
-    assert.ok(root.textContent!.includes(text), JSON.stringify(response));
-    [...root.querySelectorAll<HTMLElement>('.st-alert__actions button')].find((item) => !item.hidden)!.click();
+    const [next, ...others] = [...root.querySelectorAll<HTMLElement>('.st-alert__actions button')].filter((item) => !item.hidden);
+    assert.deepEqual([next.textContent, others], [messages['link.reconnect'].en, []], JSON.stringify(response));
+    assert.ok(root.textContent!.includes(messages['recover.unconfirmed'].en));
+    next.click();
     assert.equal(sockets.length, 2, 'a new connection brings the live state');
     assert.equal(root.querySelector<HTMLElement>('.st-alert')!.hidden, true);
   }
@@ -923,13 +924,14 @@ test('should ask before it revokes, say what it does, and carry no choice to the
   const { root, window, sockets: [socket] } = h.fixture;
   const stops = () => h.calls.filter((call) => call.url === '/api/v1/kill').map((call) => call.body);
   const review = (label: string) => root.querySelector<HTMLElement>(`[role="group"][aria-label="${label}"]`);
-  const revocation = messages['stop.revokeEffect'].en;
   const page = root.querySelector('st-chat-code-workspace')!;
   socket.emit(connState(recoveryRequired));
-  assert.ok(root.textContent!.includes(messages['lock.keepStoppedHelp'].en), 'the direct stop says its effect beside it');
 
   // From the recovery card: the review says that the keys are lost, and has no box to tick.
   button(root, recoveryDialogCopy.revokeKey).click();
+  assert.deepEqual(stops(), [], 'the first tap only asks');
+  assert.ok(root.textContent!.includes(messages['lock.keepStoppedHelp'].en), 'the direct stop says its effect beside it');
+  const revocation = messages['stop.revokeEffect'].en;
   const revoke = review(messages['stop.confirmRevoke'].en)!;
   assert.equal(revoke.hidden, false);
   assert.ok(revoke.textContent!.includes(revocation));
