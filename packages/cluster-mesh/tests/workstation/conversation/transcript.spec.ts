@@ -106,12 +106,15 @@ describe('last complete turns', () => {
     expect(page!.partial).toBe(false);
   });
 
-  it('keeps the place of a result too large to load', async () => {
+  it('marks an oversized fragment without trusting its tool ID or consuming the real result', async () => {
     const output = 'z'.repeat(MAX_LINE_BYTES + 1);
+    const fragment = toolResult('r', 'toolu_1', output);
     const page = await readPage(await file([user('u', 'go'), toolUse('t', 'toolu_1', {}),
-      toolResult('r', 'toolu_1', output), answer('a', 'done')].join('')), SESSION);
-    expect(page!.events.find(event => event.kind === 'tool_call_result')!.data)
-      .toMatchObject({ toolCallId: 'toolu_1', output: '', truncated: true });
+      fragment, toolResult('real', 'toolu_1', 'verified'), answer('a', 'done')].join('')), SESSION);
+    expect(page!.events[2]).toEqual({ turnId: 'u', kind: 'content_delta',
+      data: { delta: '', truncated: true, originalBytes: Buffer.byteLength(fragment) } });
+    expect(page!.events.filter(event => event.kind === 'tool_call_result').map(event => event.data))
+      .toEqual([{ toolCallId: 'toolu_1', output: 'verified', isError: false }]);
     expect(text(page!.events)).toBe('done');
   });
 });
