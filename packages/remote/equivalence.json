@@ -107,6 +107,7 @@
     "src/ui/chat/reader.ts",
     "src/ui/chat/session.ts",
     "src/ui/chat/thread.ts",
+    "src/ui/ds/contract.ts",
     "src/ui/ds/controls.ts",
     "src/ui/ds/icons.ts",
     "src/ui/i18n/messages.ts",
