@@ -622,15 +622,13 @@ function mountRemoteShell(
     const challenge = recoveryChallenge;
     if (disposed || signedOut || !request || !challenge || request.signal.aborted) return;
     recoveryFallback.hidden = true;
-    status.textContent = stepUpMessages.inProgress;
+    tell('stepUp.inProgress');
     // A fresh blank popup, opened synchronously inside this second click gesture.
-    const ceremony = stepUp.openCeremony(request.signal, {
-      onWake: () => accelerateRecoveryPoll(request),
-    });
+    const ceremony = openRecoveryCeremony(request);
     recoveryCeremony = ceremony;
     void ceremony.done().then((outcome) => onRecoveryCeremonyDone(request, ceremony, currentRecoveryOp ?? 'reactivate', outcome));
     if (ceremony.popup === null) {
-      status.textContent = stepUpMessages.popupBlocked;
+      tell('stepUp.popupBlocked', 'error');
       offerRecoveryFallback(currentRecoveryOp ?? 'reactivate');
       return;
     }
@@ -642,7 +640,7 @@ function mountRemoteShell(
     recoveryChallenge = challenge;
     if (recoveryCeremony && recoveryCeremony.popup && !recoveryCeremony.started) {
       recoveryCeremony.start(challenge.startTicket, challenge.ticketExpiresAtMs, challenge.expiresAtMs);
-      status.textContent = stepUpMessages.inProgress;
+      tell('stepUp.inProgress');
     } else if (recoveryCeremony && recoveryCeremony.popup === null) {
       offerRecoveryFallback(currentRecoveryOp ?? 'reactivate');
     }
@@ -680,7 +678,7 @@ function mountRemoteShell(
     if (outcome.status === 'failed' && outcome.reason === 'popup-blocked') {
       // Blocked popup: hold the request and the challenge so the late ctl.recover.state is
       // kept; the persistent second-gesture button reopens a popup with the held ticket.
-      status.textContent = stepUpMessages.popupBlocked;
+      tell('stepUp.popupBlocked', 'error');
       offerRecoveryFallback(op);
       return;
     }
@@ -702,16 +700,16 @@ function mountRemoteShell(
     if (disposed || signedOut || request.signal.aborted) return;
     if (outcome.status === 'cancelled') {
       recoveryChallenge = undefined;
-      status.textContent = 'Viewing only';
+      notice.hidden = true;
       return;
     }
-    const message = outcome.status === 'failed'
-      ? (outcome.reason === 'ticket-expired' ? stepUpMessages.ticketExpired
-        : outcome.reason === 'unavailable' ? stepUpMessages.unavailable
-        : stepUpMessages.channelError)
-      : outcome.status === 'timeout' ? stepUpMessages.timeout
-      : stepUpMessages.popupClosed;
-    status.textContent = message;
+    const message: MessageKey = outcome.status === 'failed'
+      ? (outcome.reason === 'ticket-expired' ? 'stepUp.ticketExpired'
+        : outcome.reason === 'unavailable' ? 'stepUp.unavailable'
+        : 'stepUp.channelError')
+      : outcome.status === 'timeout' ? 'stepUp.timeout'
+      : 'stepUp.popupClosed';
+    tell(message, 'error', true);
   }
 
   // Executes on the frozen endpoint with the challenge id only; the op comes from the stored
@@ -751,7 +749,7 @@ function mountRemoteShell(
         recoveryFetchInFlight = false;
         // r4: a network failure is reported independently of finishing the request — the
         // status must not stay on the pending text forever.
-        status.textContent = recoveryErrorCopy.generic;
+        tell('recover.generic', 'error', true);
         finishRecovery(request);
         return;
       }
@@ -766,12 +764,12 @@ function mountRemoteShell(
         if (recoveryRequest !== request) return;
         const code = payload && typeof payload === 'object' ? (payload as { code?: unknown }).code : undefined;
         if (code !== 'step-up-pending') {
-          status.textContent = recoveryErrorCopy.generic;
+          tell('recover.generic', 'error', true);
           finishRecovery(request);
           return;
         }
         if (challenge.expiresAtMs !== undefined && Date.now() >= challenge.expiresAtMs) {
-          status.textContent = stepUpMessages['acquire-challenge-expired'];
+          tell('stepUp.acquire-challenge-expired', 'error', true);
           finishRecovery(request);
           return;
         }
@@ -779,7 +777,7 @@ function mountRemoteShell(
           Number.isSafeInteger((payload as { retryAfterMs?: unknown }).retryAfterMs)
           ? (payload as { retryAfterMs: number }).retryAfterMs
           : RECOVERY_RETRY_DEFAULT_MS;
-        status.textContent = stepUpMessages.pending;
+        tell(recoveryDetached ? 'stepUp.detached' : 'stepUp.pending', 'info', recoveryDetached);
         recoveryPollCancel = schedule(Math.max(RECOVERY_RETRY_FLOOR_MS, retryAfterMs), () => { void poll(); });
         // Released only once the next poll is scheduled: the wake-up accelerator stays
         // dropped until then instead of doubling the POST.
@@ -801,10 +799,19 @@ function mountRemoteShell(
         // `finishRecovery` releases the single-flight flag and aborts the signal only now.
         finishRecovery(request);
         if (!success) {
-          status.textContent = recoveryErrorCopy.generic;
+          tell('recover.generic', 'error', true);
           return;
         }
-        status.textContent = 'Verrou levé. Un seul verrou est levé par confirmation ; la prise de contrôle demande sa propre confirmation passkey.';
+        // The answer is enough to close the card: do not wait for the `conn.state` it triggers.
+        // A newer hint wins: a stop sent since the unlock must stay on screen.
+        const known = connHint?.stateGeneration;
+        if (connHint && (!known || !success.stateGeneration || BigInt(success.stateGeneration) > BigInt(known))) {
+          renderConnState({
+            ...connHint, control: success.control, latches: success.latches, stateGeneration: success.stateGeneration,
+            recoveryAvailable: hasRestrictiveLatch(success.latches) && connHint.recoveryAvailable,
+          });
+        }
+        tell(hasRestrictiveLatch(success.latches) ? 'recover.doneOne' : 'recover.done', 'success');
         return;
       }
       const payload: unknown = await res.json().catch(() => null);
@@ -812,12 +819,13 @@ function mountRemoteShell(
       // `finishRecovery` aborts the signal only after the error body was read above.
       finishRecovery(request);
       const code = payload && typeof payload === 'object' ? (payload as { code?: unknown }).code : undefined;
-      status.textContent = recoveryErrorCopy[code as keyof typeof recoveryErrorCopy] ?? recoveryErrorCopy.generic;
+      const reason = `recover.${code}`;
+      tell(Object.hasOwn(messages, reason) ? reason as MessageKey : 'recover.generic', 'error', code !== 'key-rotation-required');
     };
     await poll();
   }
 
-  chrome.append(status, latchBanner, killFacts);
+  chrome.append(status, notice, latchBanner, killFacts);
   container.append(workspace);
 
   const stepUp = options.stepUp ?? createBrowserStepUpClient({
@@ -850,18 +858,29 @@ function mountRemoteShell(
       }, () => { if (!disposed && !signedOut) remote?.setSiteConnectionFailed(); });
     },
     onRestrictiveTransition() {
-      // A restrictive transition clears any pending recovery ceremony on this connection.
+      // A restrictive transition clears any pending recovery on this connection, unless it is
+      // its own success: the answer follows, and says that another lock remains.
+      if (recoveryLift) return;
       cancelRecovery();
-      status.textContent = stepUpMessages.restricted;
+      if (noticeKey !== 'recover.connection-lost') tell('stepUp.restricted');
     },
     onConnectionState(next, detail) {
       updateBadge(next);
-      if (detail?.connState) renderConnState(detail.connState);
+      if (detail?.connState) {
+        recoveryLift = connHint !== undefined && isRecoveryLift(connHint, detail.connState);
+        renderConnState(detail.connState);
+      }
       if (next === 'reconnecting' || next === 'closed') {
         killConfirm.hide();
         if (!killInFlight && !killed) stopAll.disabled = false;
       }
       if (next === 'live') cancelAuthReprobe();
+      recoveryRestart.disabled = next !== 'live';
+      // The challenge belongs to the connection that asked for it: it died with it.
+      if (next !== 'live' && recoveryRequest) {
+        cancelRecovery();
+        tell('recover.connection-lost', 'error', true);
+      }
       if (next === 'reconnecting' || detail?.authClose) {
         cancelAuthReprobe();
         reprobeSession(Boolean(detail?.authClose), 0);
@@ -887,7 +906,8 @@ function mountRemoteShell(
 if (typeof document !== 'undefined') {
   const mountPoint = document.getElementById('remote-root');
   if (mountPoint) {
-    if (document.defaultView?.navigator.language.startsWith('fr')) document.documentElement.lang = 'fr';
+    const wanted = navigator.languages.map((tag) => tag.slice(0, 2).toLowerCase());
+    document.documentElement.lang = wanted.find((tag) => tag === 'fr' || tag === 'en') ?? 'en';
     void bootstrapRemoteShell(mountPoint);
   }
 }
