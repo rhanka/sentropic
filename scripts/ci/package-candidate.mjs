@@ -25,6 +25,9 @@ export function candidateClosure(root, roots) {
   // A root and what it requires bring their optional peers. An optional peer does not bring its own.
   const required = new Set(roots);
   for (const slug of required) for (const edge of edges(slug)) if (!edge.optional) required.add(edge.to);
+  // One that comes anyway still comes first.
+  const brought = new Set([...required].flatMap(slug => [slug, ...edges(slug).map(edge => edge.to)]));
+  for (const slug of brought) for (const edge of edges(slug)) if (!edge.optional) brought.add(edge.to);
   const order = [], active = new Set(), done = new Set();
   const visit = slug => {
     if (active.has(slug)) fail(`candidate dependency cycle: ${slug}`);
@@ -32,7 +35,7 @@ export function candidateClosure(root, roots) {
     const manifest = packages.get(slug);
     if (!manifest || manifest.private) fail(`missing public candidate: ${slug}`);
     active.add(slug);
-    for (const edge of edges(slug)) if (!edge.optional || required.has(slug)) visit(edge.to);
+    for (const edge of edges(slug)) if (brought.has(edge.to)) visit(edge.to);
     active.delete(slug); done.add(slug); order.push(slug);
   };
   roots.forEach(visit);

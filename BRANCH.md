@@ -117,8 +117,10 @@ Join the session, the face and the hands of `stp` in one program, `cluster-mesh-
   - [x] The address, the process and the full path of the folder are shown at the start and by `/seat`.
   - [x] Fourth review. MINOR-4R2: without the seat, free or not, the messages wait and one line says for what; the seat is read again just before a message leaves, and what has no answer waits again.
   - [x] MINOR-N7: each process is counted once; a process that took the number of a dead one gets no signal.
-  - [ ] MINOR-12: the proof with the real bwrap, on the exact build of the trial, before the trial; its first run on the sources of this lot passes, 16 of 16.
-  - [ ] On the exact build of the trial: `kill -9` then `-c`, and the seat held.
+  - [x] MINOR-12: the proof with the real bwrap, on the build of 542e453d3f installed for the trial: 16 of 16.
+  - [x] On the same build: `kill -9` then `-c`, the conversation stays and a signed message still waits without the seat.
+  - [ ] An answer with the seat held: not proven, to see in the trial, the seat is given by swarm only.
+  - [x] First CI of the lot: a package that comes anyway is built before those that name it (`STPA-EX2`), and the test of chat-core names 0.3.6.
   - [ ] Types, tests and lint in CI or in container on this head.
 - [ ] **Lot 4 — Final validation**
   - [x] Final head of `feat/stp-hands` merged (461d41f622).

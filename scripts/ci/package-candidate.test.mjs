@@ -108,6 +108,10 @@ test('should keep the packages of this repository in their order', () => {
   const root = path.resolve(import.meta.dirname, '../..');
   assert.deepEqual(candidateClosure(root, ['llm-mesh', 'llm-gateway', 'cluster-mesh']), ['llm-mesh', 'oauth-verify', 'auth-hono', 'mcp-auth',
     'llm-gateway', 'contracts', 'events', 'mcp-platform', 'artifacts', 'auth-ui', 'chat-core', 'comments', 'cluster-mesh']);
+  // Alone, as in CI: the types of llm-gateway need its optional peers, which cluster-mesh brings too.
+  const order = candidateClosure(root, ['cluster-mesh']);
+  for (const peer of ['mcp-auth', 'auth-hono', 'llm-mesh']) assert.ok(order.indexOf(peer) >= 0 && order.indexOf(peer) < order.indexOf('llm-gateway'), peer);
+  assert.ok(!order.includes('chat-ui'));
 });
 
 test('should reject unsealed, substituted and corrupted preparation before extraction', async t => {
