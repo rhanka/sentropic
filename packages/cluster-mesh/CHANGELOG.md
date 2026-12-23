@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.48.4
+
+- `cluster-mesh enroll` and `enrolOnSite` enrol this workstation on a Remote
+  site with the node key it already has. The owner compares the code and the
+  fingerprint, then approves on the site with a passkey. The command shows the
+  request first, sends nothing before a typed `yes`, never creates, moves or
+  prints a key, writes no file, and ends with the four settings of
+  `h2a remote up`. A mesh is accepted only with its own origin.
+- `openEnrolmentCeremony` and `pollEnrolmentCeremony` accept a key held by the
+  caller (`identity`), and a refusal keeps the short code of the site after the
+  HTTP status, for example `enrolment-http-400:invalid-request`.
+
 ## 0.48.3
 
 - The package now ships `dist/package.json`, written by the build:
