@@ -44,9 +44,9 @@
 - [ ] **Lot 1 — One catalogue**
   - [x] Every text, label and accessible name in `src/ui/i18n/messages.ts`, with short wording and no internal word.
   - [x] First language from the browser, then the remembered choice, in the passkey windows too.
-  - [ ] Tests: both languages for every key, no text written elsewhere, no mixed screen, stop after a recovery.
+  - [x] Tests: both languages for every key, no text written elsewhere, no mixed screen, stop after a recovery.
   - [ ] Lot gate:
-    - [ ] `make -f packages/remote/Makefile typecheck-remote lint-remote ENV=test-remote-header`
+    - [x] `make -f packages/remote/Makefile typecheck-remote lint-remote ENV=test-remote-header`
     - [ ] `make -f packages/remote/Makefile test-remote ENV=test-remote-header`
     - [ ] `make -f packages/remote/Makefile test-remote-login ENV=test-remote-header`
     - [ ] Screenshots in both languages, 1440 and 412 px, read

@@ -101,6 +101,8 @@ export const messages = {
   'control.taken-back': { en: 'Control taken back on the workstation', fr: 'Contrôle repris sur le poste' },
   'control.lost-link': { en: 'Control lost with the workstation connection', fr: 'Contrôle perdu avec la connexion du poste' },
   'control.idle-released': { en: 'Control released after inactivity', fr: 'Contrôle rendu après inactivité' },
+  // §4.3.2: the broker ended the lease at its deadline.
+  'control.lease-expired': { en: 'Control ended: its time limit was reached', fr: 'Contrôle terminé : durée maximale atteinte' },
   // Cond5 row 16: the workstation's own lease clock jumped and it released the lease.
   'control.clock-jump': { en: 'Control released: the workstation clock jumped', fr: 'Contrôle rendu : l’horloge du poste a sauté' },
   'control.refused-held': { en: 'Another connection holds control', fr: 'Une autre connexion a le contrôle' },

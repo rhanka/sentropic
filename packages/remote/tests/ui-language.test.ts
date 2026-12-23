@@ -5,7 +5,7 @@ import ts from 'typescript';
 import { messages } from '../src/ui/i18n/messages.ts';
 import { preferredLocale } from '../src/ui/i18n/text.ts';
 import { bootstrapRemoteShell } from '../src/ui/shell/app.ts';
-import { browserFixture, opened, snapshotEnd, snapshotPart, work } from './fixtures/ui/browser.ts';
+import { browserFixture, button, opened, snapshotEnd, snapshotPart, work } from './fixtures/ui/browser.ts';
 
 const entries = Object.entries(messages);
 const texts = (lang: 'en' | 'fr') => new Set<string>(entries.map(([, message]) => message[lang]));
@@ -132,16 +132,15 @@ test('a screen never mixes the two languages, before and after a change of langu
   for (const latch of ['killed', 'quarantined', 'recovery-required'] as const) { state([latch]); oneLanguage(latch); }
   state(['recovery-required'], { recoveryAvailable: false, brokerFencePending: true, persisted: false });
   oneLanguage('waiting for the previous server');
-  const press = (text: string) => [...root.querySelectorAll('button')].find((button) => button.textContent === text)!.click();
-  press(messages['stop.all'].fr);
-  press(messages['stop.confirm'].fr);
+  button(root, messages['stop.all'].fr).click();
+  button(root, messages['stop.confirm'].fr).click();
   await settle();
   oneLanguage('stopped');
   state([], { mode: 'full' });
   socket.emit(snapshotPart(1, 'desk', 's1', [work]));
   socket.emit(snapshotEnd(2, 'desk', 's1'));
   oneLanguage('sessions');
-  press(work.name!);
+  button(root, work.name!).click();
   socket.emit(opened);
   oneLanguage('terminal');
   socket.handlers.close({ code: 1006 });
