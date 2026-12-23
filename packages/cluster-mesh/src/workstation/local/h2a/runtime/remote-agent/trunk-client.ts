@@ -609,6 +609,7 @@ interface ActiveConnectionState {
   lastPongAt: number;
   pingTimer: unknown;
   pongTimer: unknown;
+  wakeTimeout?: "pong-timeout" | "sync-timeout";
   livenessTimer: unknown;
   killWatchdogTimer: unknown;
   syncDeadlineTimer: unknown;
@@ -950,6 +951,11 @@ export class TrunkClient {
     conn.authorityDeadlineTimer = this.#opts.clock.setTimeout(() => {
       conn.authorityDeadlineTimer = null;
       if (this.#activeConn !== conn || conn.closed) return;
+      // A liveness timeout cannot discard a queued stop, but it still
+      // precludes recovery and carries its original reconnect hold-off.
+      if (conn.wakeTimeout && this.getHardExpiryRemainingMs() !== 0) {
+        return this.#handleConnectionLoss(conn, conn.wakeTimeout, true);
+      }
       if (this.getHardExpiryRemainingMs() === 0) {
         return this.#handleTerminalCause(conn, "hard-expired", "hard-expired");
       }
@@ -1592,6 +1598,10 @@ export class TrunkClient {
     conn.syncDeadlineTimer = this.#opts.clock.setTimeout(() => {
       conn.syncDeadlineTimer = null;
       if (this.#activeConn !== conn || conn.closed || !conn.sync || conn.sync.state === "active") return;
+      if (this.#fenced(conn) && conn.draining) {
+        conn.wakeTimeout ??= "sync-timeout";
+        return;
+      }
       this.#handleConnectionLoss(conn, "sync-timeout", true);
     }, AUTHORITY_SYNC_DEADLINE_MS);
   }
@@ -2297,6 +2307,10 @@ export class TrunkClient {
     conn.pongTimer = this.#opts.clock.setTimeout(() => {
       if (this.#activeConn !== conn || conn.closed || (conn.phase !== "ready" && conn.phase !== "syncing")) return;
       conn.pongTimer = null;
+      if (this.#fenced(conn) && conn.draining) {
+        conn.wakeTimeout ??= "pong-timeout";
+        return;
+      }
       this.#handleConnectionLoss(conn, "pong-timeout", true);
     }, remaining);
   }

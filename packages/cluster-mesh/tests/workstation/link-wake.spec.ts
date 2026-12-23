@@ -38,3 +38,36 @@ it('records an instance revocation durably even behind an overdue renewal', asyn
   const entries = Object.values(readRevokedInstancesRegistry(box.root).entries);
   expect(entries).toEqual([{ stateRevision: 4, revoked: [instanceId] }]);
 });
+
+it.each([16_000, 46_000])('applies a queued stop before competing timeouts after %i ms', async freeze => {
+  const { advance, send, renew, box, sent, client, open } = await rollingLink();
+  if (freeze < 45_000) {
+    send('state.begin', { syncGeneration: 2, stateRevision: 2, partCount: 0, grantCount: 0, revocationCount: 0 });
+  }
+  advance(freeze);
+  renew(freeze + 2000);
+  send('kill', { killId: 'stop' });
+  advance(60_000);
+  expect(readRemoteControlKillFlag(box.root).kill).toBe(true);
+  expect(client.getState()).toBe('killed');
+  expect(open).toHaveBeenCalledTimes(1);
+  expect(sent).toEqual(['bye']);
+});
+
+it('a timed out pong still cuts after checking for stops and retains the hold-off', async () => {
+  const { advance, send, renew, client, open, sent } = await rollingLink();
+  advance(2000);
+  send('ping', { at: epoch + 2000 });
+  sent.length = 0;
+  advance(43_000);
+  renew(47000);
+  expect(client.getState()).toBe('ready');
+  expect(client.getAuthority()).toBeNull();
+  await Promise.resolve();
+  advance(50);
+  expect(client.getState()).toBe('disconnected');
+  expect(client.readLinkStatus()?.reason).toBe('pong-timeout');
+  expect(sent).toEqual([]);
+  advance(3949);
+  expect(open).toHaveBeenCalledTimes(1);
+});
