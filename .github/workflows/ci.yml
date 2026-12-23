@@ -986,6 +986,7 @@ jobs:
           ln -s "$tmp/tools/node_modules" "$tmp/pkg/node_modules"
           (
             cd "$tmp/pkg"
+            # agent-terminal needs the declared dependencies, absent here: test-cluster-mesh runs it later in this job (STPA-EX6).
             NODE_OPTIONS=--max-old-space-size=2048 NODE_PATH="$tmp/tools/node_modules" \
               "$tmp/tools/node_modules/.bin/vitest" run \
               tests/workstation \
@@ -998,6 +999,7 @@ jobs:
               tests/remote/trunk-records.spec.ts \
               tests/remote/trunk-vectors.spec.ts \
               tests/remote/enrolment-wire.spec.ts \
+              --exclude 'tests/workstation/agent-terminal/**' \
               --environment node --maxWorkers=1 --no-file-parallelism
           )
       - name: Setup Node 24.15 for published floor subpath import check
@@ -1048,6 +1050,7 @@ jobs:
           ln -s "$tmp/tools/node_modules" "$tmp/pkg/node_modules"
           (
             cd "$tmp/pkg"
+            # agent-terminal needs the declared dependencies, absent here: test-cluster-mesh runs it later in this job (STPA-EX6).
             NODE_OPTIONS=--max-old-space-size=2048 NODE_PATH="$tmp/tools/node_modules" \
               "$tmp/tools/node_modules/.bin/vitest" run \
               tests/workstation \
@@ -1060,6 +1063,7 @@ jobs:
               tests/remote/trunk-records.spec.ts \
               tests/remote/trunk-vectors.spec.ts \
               tests/remote/enrolment-wire.spec.ts \
+              --exclude 'tests/workstation/agent-terminal/**' \
               --environment node --maxWorkers=1 --no-file-parallelism
           )
       - name: Qualify the isolated package lane
