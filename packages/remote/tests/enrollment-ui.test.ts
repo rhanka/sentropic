@@ -55,7 +55,7 @@ for (const decision of ['approve', 'deny', 'expired', 'missing proof']) {
     const focused = window.document.activeElement as unknown as HTMLElement;
     assert.equal(focused.textContent, 'ABCD-EFGH-IJKL-MNOP');
     assert.equal(focused.closest('form, button, a'), null, 'Enter does nothing there');
-    assert.ok(focused.compareDocumentPosition(button(root, 'Approve with your passkey')) & window.Node.DOCUMENT_POSITION_FOLLOWING);
+    assert.ok(focused.compareDocumentPosition(button(root, 'Approve with passkey')) & window.Node.DOCUMENT_POSITION_FOLLOWING);
     assert.deepEqual(calls.filter((url) => !url.endsWith('/view')), []);
     assert.equal(root.querySelector('img[src=x], [style], style, script, [onclick], [onsubmit]') === null, true);
     const language = root.querySelector('select')!;
