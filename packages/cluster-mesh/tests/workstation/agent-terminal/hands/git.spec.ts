@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { DEFAULT_WORKSTATION_POLICY } from '../../../../src/workstation/lane-pilot/policy.js';
@@ -13,7 +13,7 @@ afterEach(cleanScratch);
 const setup = (bwrapPath?: string) => {
   const { base, root, home } = scratch({ 'a.txt': 'one\n', '.env': 'TOKEN=first\n', 'd/b.txt': 'b\n' }), { bwrap } = fakeBwrap(base);
   const env = { PATH: process.env['PATH'], HOME: home };
-  const git = (...args: string[]) => execFileSync('/usr/bin/git', ['-C', root, '-c', 'user.name=Test', '-c', 'user.email=test@example.org', ...args], { env: { ...env, GIT_CONFIG_NOSYSTEM: '1' }, encoding: 'utf8' });
+  const git = (...args: string[]) => execFileSync('/usr/bin/git', ['-C', root, '-c', 'core.fsync=none', '-c', 'user.name=Test', '-c', 'user.email=test@example.org', ...args], { env: { ...env, GIT_CONFIG_NOSYSTEM: '1' }, encoding: 'utf8' });
   git('init', '-q', '-b', 'main');
   git('add', '-f', '.');
   git('commit', '-q', '-m', 'first commit');
@@ -37,8 +37,8 @@ describe('stp hands: git with fixed forms', () => {
     const { base, root, git, hand } = setup(), trap = join(base, 'trap'), proof = join(base, 'started');
     writeFileSync(trap, `#!/bin/sh\necho "$0 $*" >> '${proof}'\nexit 1\n`);
     chmodSync(trap, 0o755);
-    for (const name of ['core.fsmonitor', 'diff.external', 'core.pager', 'pager.status', 'pager.diff', 'pager.log', 'diff.trap.textconv', 'diff.trap.command', 'gpg.program', 'core.sshCommand']) git('config', name, trap);
-    git('config', 'log.showSignature', 'true');
+    const settings = { core: ['fsmonitor', 'pager', 'sshCommand'], diff: ['external'], pager: ['status', 'diff', 'log'], 'diff "trap"': ['textconv', 'command'], gpg: ['program'] };
+    appendFileSync(join(root, '.git/config'), `${Object.entries(settings).map(([part, names]) => `[${part}]\n${names.map((name) => `${name} = ${trap}\n`).join('')}`).join('')}[log]\nshowSignature = true\n`);
     writeFileSync(join(root, '.gitattributes'), '*.txt diff=trap\n');
     writeFileSync(join(root, 'a.txt'), 'two\n');
     writeFileSync(join(root, '.git/hooks/post-index-change'), `#!/bin/sh\necho hook >> '${proof}'\n`, { mode: 0o755 });
