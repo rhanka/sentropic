@@ -10,7 +10,7 @@ let desk: ReturnType<typeof createDesk>;
 beforeEach(() => { desk = createDesk(); });
 afterEach(() => desk.remove());
 const configure = (id: string): void => { const file = userConfigFile({ HOME: desk.base }); mkdirSync(join(file, '..'), { recursive: true }); writeFileSync(file, JSON.stringify({ defaultModel: id })); };
-const saved = (id: string, busy = false): SessionRow => ({ id, folder: desk.folder, title: `about ${id}`, updatedAt: '2026-12-23T10:00:00Z', model: 'mistral-a', turns: 2, busy });
+const saved = (id: string, busy = false): SessionRow => ({ id, folder: desk.folder, title: `about ${id}`, updatedAt: '2026-12-23T10:00:00Z', model: 'mistral-a', turns: 2, busy, conductor: false });
 
 it('asks before it reads the instructions of a folder, once', async () => {
   writeFileSync(join(desk.folder, 'CLAUDE.md'), '# Rules\n@rules/MASTER.md\n@../outside.md\n');

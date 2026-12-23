@@ -110,9 +110,9 @@ export async function namedModel({ screen, models }: ChoosingParts, words: strin
 
 export type AskedSession = 'offer' | 'last' | 'choose' | { readonly id: string };
 /** The session to open: an identifier, nothing for a new one, or null when the owner leaves. */
-export async function chosenSession(asked: AskedSession, { store, keyboard, screen }: { readonly store: SessionStore; readonly keyboard: Keyboard | null; readonly screen: PlainScreen }): Promise<string | undefined | null> {
+export async function chosenSession(asked: AskedSession, { store, keyboard, screen, conductor }: { readonly conductor: boolean; readonly store: SessionStore; readonly keyboard: Keyboard | null; readonly screen: PlainScreen }): Promise<string | undefined | null> {
   if (typeof asked === 'object') return asked.id;
-  const rows = await store.list(), free = rows.filter(({ busy }) => !busy);
+  const rows = (await store.list()).filter((row) => row.conductor === conductor), free = rows.filter(({ busy }) => !busy);
   if (free.length === 0) {
     if (asked !== 'offer') screen.line('notice', rows.length > 0 ? TEXTS.sessionsBusy : TEXTS.noSession);
     return undefined;

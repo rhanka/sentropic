@@ -2,6 +2,9 @@ import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import { createApprover, ownerAbsent, presenceFacts } from './approval/index.js';
+import { createConductor, type Conductor } from './conductor/index.js';
+import { conductorSettings } from './conductor/settings.js';
+import { inside } from './hands/folder.js';
 import { gitPlaces } from './hands/git-data.js';
 import { createHands } from './hands/index.js';
 import { createMemory } from './memory/index.js';
@@ -61,20 +64,26 @@ export async function runStp(argv: readonly string[], options: ProgramOptions = 
   const env = options.env ?? process.env, request = readArguments(argv), script = request.do === 'answer';
   const screen = options.parts?.screen ?? createScreen({ out: script ? process.stderr : process.stdout, env, mask: masked, withoutAnswer: script });
   const absent = options.absent === undefined ? ownerAbsent(presenceFacts()) : options.absent;
-  const canAsk = absent === null && !script;
+  const conducts = request.do === 'talk' && request.conductor === true;
+  // Nothing asks the owner in a conductor: it gets the tools that read, and no other.
+  const canAsk = absent === null && !script && !conducts;
   let loop: Loop | null = null, leaving = false;
   const release: (() => void)[] = [];
   try {
     const folder = repositoryRoot(options.start ?? process.cwd());
     const home = env.HOME || homedir();
+    if (conducts) refuseConductor(folder, home);
     const base = env.XDG_STATE_HOME && isAbsolute(env.XDG_STATE_HOME) ? env.XDG_STATE_HOME : join(home, '.local', 'state');
     const stateDir = join(base, 'sentropic', 'stp');
     // The lists of models and accounts work in any folder; a conversation needs one that stp accepts.
     const works = script || request.do === 'talk';
-    const hands = works ? createHands({ folder, canAsk, closedSpace: { home, env }, command: { env } }) : null, store = works ? createSessionStore({ folder, env }) : null;
+    const hands = works ? createHands({ folder, canAsk, single: conducts, closedSpace: { home, env }, command: { env } }) : null, store = works ? createSessionStore({ folder, env }) : null;
     const createAgent = works ? options.createAgent ?? await loadAgent() : null;
     const models = options.models ?? createModels({ stateDir, folder, env });
-    const messages = options.parts?.messages === undefined ? createMessages({ folder, env }) : options.parts.messages;
+    const { settings, notices } = conductorSettings(env);
+    const messages = options.parts?.messages === undefined ? createMessages({ folder, env, ...(conducts && { conductor: { name: settings.name } }) }) : options.parts.messages;
+    const conductor: Conductor | null = conducts && messages ? createConductor({ settings, messages, screen, mask: masked }) : null;
+    if (conducts) for (const notice of notices) screen.line('notice', notice);
 
     // A closed terminal or a polite stop: the running command must not stay behind.
     const leave = (signal: keyof typeof EXIT_CODES): void => {
@@ -93,11 +102,13 @@ export async function runStp(argv: readonly string[], options: ProgramOptions = 
     return await runTerminal(argv, {
       version: version(), folder, env, stateDir, screen, mask: masked, answer: process.stdout, absent,
       keyboard: process.stdin.isTTY && process.stdout.isTTY ? createKeyboard({ input: process.stdin, output: process.stdout }) : null,
-      store: store!, models, branch: () => branchOf(folder),
+      store: store!, models, conductor, branch: () => branchOf(folder),
       memory: (provider) => createMemory({ folder, provider, env, notice: (text) => screen.line('notice', text) }),
-      commandsMissing: async () => (canAsk ? await hands!.commandsMissing() : absent ?? ''),
+      commandsMissing: async () => (canAsk ? await hands!.commandsMissing() : absent ?? TEXTS.conductorReads),
       openLoop: ({ session, model, memory, instructions }) => loop = createLoop({
-        createAgent: createAgent!, session, model, access: models, hands: hands!.hands, screen,
+        createAgent: createAgent!, session, model, access: models, screen,
+        hands: conductor ? [...hands!.hands, conductor.hand] : hands!.hands,
+        ...(conductor && { role: TEXTS.conductorRole(settings.coordinator), spent: conductor.spent }),
         approver: askingOn(screen, createApprover({ canAsk })),
         ...(memory ? { memory } : {}), ...(instructions === undefined ? {} : { instructions }) }),
       ...options.parts, messages,
@@ -106,6 +117,17 @@ export async function runStp(argv: readonly string[], options: ProgramOptions = 
     screen.line('error', error instanceof Error ? error.message : String(error));
     return 1;
   } finally { for (const free of release) free(); }
+}
+
+const CONVERSATIONS = ['.claude', '.codex', '.vibe', '.gemini'] as const;
+/** A conductor reads all day without a question. So it works in a whole clone only, never where conversations are kept. */
+function refuseConductor(folder: string, home: string): void {
+  for (const name of CONVERSATIONS) {
+    const kept = join(realpathSync(home), name);
+    if (inside(existsSync(kept) ? realpathSync(kept) : kept, folder) !== null) throw new Error(TEXTS.conductorNotHere(name));
+  }
+  const places = gitPlaces({ root: folder });
+  if (!places || inside(folder, places.common) === null) throw new Error(TEXTS.conductorNeedsClone);
 }
 
 function version(): string {
