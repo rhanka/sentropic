@@ -122,3 +122,41 @@ describe('stp approval', () => {
     expect((await owner(['y']).ask(command, AbortSignal.abort())).allow).toBe(false);
   });
 });
+
+describe('stp approval: the terminal of the owner', () => {
+  const keyboard = (raw: boolean) => {
+    const log: string[] = [];
+    return { log, isTTY: true, isRaw: raw, setRawMode: (on: boolean) => log.push(on ? 'raw' : 'line'), isPaused: () => false, pause: () => log.push('pause'), resume: () => log.push('resume') };
+  };
+
+  it('takes the keyboard for the question, drops a line without its Enter, and gives it back', async () => {
+    const keys = keyboard(true), lines = [null, 'y'];
+    const terminal = openOwnerTerminal(() => ({ write: () => undefined, flushTypeAhead: () => { keys.log.push('flush'); }, close: () => { keys.log.push('close'); },
+      readLine: async (ms) => { const line = lines.shift()!; if (line === null) await new Promise((done) => { setTimeout(done, ms); }); return line; } }), keys);
+    await terminal.forget();
+    expect(await terminal.readLine(new AbortController().signal)).toBe('y');
+    await terminal.close();
+    expect(keys.log).toEqual(['pause', 'line', 'raw', 'flush', 'line', 'close', 'raw', 'resume']);
+  });
+
+  it('ends at the end of the input and at a stop', async () => {
+    const open = (readLine: (ms: number) => Promise<string | null>) => openOwnerTerminal(() => ({ write: () => undefined, flushTypeAhead: () => undefined, readLine }), keyboard(false));
+    expect(await open(async () => null).readLine(new AbortController().signal)).toBeNull();
+    const stop = new AbortController();
+    setTimeout(() => stop.abort(), 50);
+    expect(await open((ms) => new Promise((done) => { setTimeout(() => done(null), ms); })).readLine(stop.signal)).toBeNull();
+  });
+});
+
+describe('stp approval: is the owner there', () => {
+  const here = { env: {}, inputIsTerminal: true, outputIsTerminal: true, parents: ['bash', 'tmux: server', 'systemd'] };
+  it('needs a terminal and no agent above', () => {
+    expect(ownerAbsent(here)).toBeNull();
+    expect(ownerAbsent({ ...here, inputIsTerminal: false })).toBe('no terminal');
+    expect(ownerAbsent({ ...here, outputIsTerminal: false })).toBe('no terminal');
+    expect(ownerAbsent({ ...here, env: { CLAUDECODE: '1' } })).toContain('CLAUDECODE is set');
+    expect(ownerAbsent({ ...here, parents: ['bash', 'node', 'codex'] })).toContain('another agent (codex)');
+    expect(ownerAbsent({ ...here, env: { H2A_SESSION_CLASS: 'shell' } })).toBeNull();
+    expect(parentsOf().length).toBeGreaterThan(0);
+  });
+});

@@ -121,3 +121,31 @@ describe('stp hands: edit', () => {
     expect(text('a.txt')).toBe('one\r\nmore\r\ntwo\r\n');
   });
 });
+
+describe('stp hands: create', () => {
+  it('creates a file with its folders and never replaces one', async () => {
+    const { root, text, create } = hands({ 'a.txt': 'one\n' });
+    expect(await call(create, { path: 'n/m/b.txt', content: 'new\n' })).toMatchObject({ status: 'ok' });
+    expect(text('n/m/b.txt')).toBe('new\n');
+    expect((await create.preview({ path: 'a.txt', content: 'x' })).refusal).toContain('exists: use edit');
+    const args = { path: 'late.txt', content: 'model' };
+    expect((await create.preview(args)).refusal).toBeUndefined();
+    writeFileSync(join(root, 'late.txt'), 'owner');
+    expect(await create.run(args, yes, never())).toMatchObject({ status: 'error', text: 'the system refused: EEXIST' });
+    expect(text('late.txt')).toBe('owner');
+  });
+
+  it('refuses git data, secret files and places outside, for create and edit', async () => {
+    const { base, root, create, edit } = hands({ '.git/config': 'x', '.env': 'A=1' });
+    symlinkSync(base, join(root, 'up'));
+    for (const hand of [create, edit]) {
+      const rest = hand === create ? { content: 'x' } : { old_text: 'x', new_text: 'y' };
+      for (const [path, cause] of [['.git/config', 'git data'], ['.git/hooks/pre-commit', 'git data'], ['.env', 'secret file'], ['.env.new', 'secret file'], ['../x', 'outside'], ['up/x', 'outside']]) {
+        const preview = await hand.preview({ path, ...rest });
+        expect(preview.refusal, path).toContain(cause);
+        expect(await hand.run({ path, ...rest }, yes, never())).toMatchObject({ status: 'error' });
+      }
+    }
+    expect(readFileSync(join(root, '.git/config'), 'utf8')).toBe('x');
+  });
+});
