@@ -25,7 +25,7 @@
  *
  * Two consequences shape the rest of this file:
  *
- * 1. It has to be durable and machine-global. The process enforcing the
+ * 1. It has to be shared for this boot. The process enforcing the
  *    deadline is the native host, which did not hold the handshake; it reads
  *    the anchor rather than sampling its own clock, because its own clock says
  *    nothing about when the deadline was matched to a UTC reading.
@@ -42,6 +42,7 @@
 import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
+import { bootRecordPath } from "../../../boot-record.js";
 
 import { isCanonicalDecimalString } from "./authority-ids.js";
 import { MAX_UTC_ERROR_MS, type QualifiedClockSample } from "./qualified-clock.js";
@@ -94,8 +95,8 @@ export type PublishedQualifiedClockRead =
   | { readonly state: "absent" }
   | { readonly state: "invalid"; readonly reason: "anchor-invalid" | "anchor-unavailable" };
 
-export function resolveQualifiedClockPath(root: string): string {
-  return join(root, "remote-control", REMOTE_QUALIFIED_CLOCK_FILENAME);
+export function resolveQualifiedClockPath(root: string, access: "read" | "write" = "read"): string {
+  return bootRecordPath(join(root, "remote-control", REMOTE_QUALIFIED_CLOCK_FILENAME), access);
 }
 
 function isSample(value: unknown): value is QualifiedClockSample {
@@ -191,12 +192,11 @@ export function publishQualifiedClockAnchor(
     return { ok: false, reason: "anchor-invalid" };
   }
   if (!isIdentity(anchor)) return { ok: false, reason: "anchor-invalid" };
-  const path = resolveQualifiedClockPath(options.root);
-  if (options.replace !== true && existsSync(path)) {
+  if (options.replace !== true && existsSync(resolveQualifiedClockPath(options.root))) {
     return { ok: false, reason: "anchor-already-published" };
   }
   try {
-    writeAnchor(path, anchor);
+    writeAnchor(resolveQualifiedClockPath(options.root, "write"), anchor);
     return { ok: true };
   } catch {
     return { ok: false, reason: "anchor-unavailable" };
