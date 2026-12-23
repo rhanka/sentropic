@@ -1,6 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, createHmac, randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 import { S3Client } from '@aws-sdk/client-s3';
 import {
   createPostgresArtifactStore, createPostgresLegacyArtifactRecords,
@@ -21,7 +20,7 @@ import { createPostgresClaimGuardedRefs, createUploadSweeper } from '@sentropic/
 import { createLifecycleService } from '@sentropic/artifacts/server/lifecycle';
 import { ArtifactOperationError, classifyArtifactFailure } from '@sentropic/artifacts/server/outcome-contract';
 import type { PrincipalDirectoryPort } from '@sentropic/artifacts/server/ports';
-import { createGuardedPublicationService, createPostgresPublicationUnitWriter, createPublicationService } from '@sentropic/artifacts/server/publication';
+import { DEFAULT_PUBLICATION_LIMITS, createGuardedPublicationService, createPostgresPublicationUnitWriter, createPublicationService } from '@sentropic/artifacts/server/publication';
 import pg from 'pg';
 import { normalizeEmail } from '../../core/src/email.ts';
 import { assetMime, maxFileBytes, maxFiles, maxReleaseBytes, reservedFirstSegments } from '../../core/src/ports/profile.ts';
@@ -85,12 +84,21 @@ export const artifactStorageEnv = {
   readerKey: 'PAGES_V1_S3_READER_ACCESS_KEY', readerSecret: 'PAGES_V1_S3_READER_SECRET_KEY',
 } as const;
 
-export function pagesBrowserUploadEnabled(value: string | undefined) {
-  if (value !== 'on') return false;
-  // Require the corrected renderer and the explicit switch. The pinned package
-  // version is also present in the runtime image's package.json.
-  const { dependencies } = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
-  return dependencies['@sentropic/artifacts'] === '0.2.34';
+/**
+ * Capability check, not a version string: browser upload needs the installed
+ * artifacts package to admit the per-file, per-release byte and file-count
+ * budgets Pages advertises to the browser (120 files, 32 MiB per file within
+ * 64 MiB). The limits are read from the package itself, so a compatible later
+ * release keeps the feature on.
+ */
+export function pagesBrowserUploadCapable(limits: { maxFiles?: unknown; maxFileBytes?: unknown; maxTotalBytes?: unknown } = DEFAULT_PUBLICATION_LIMITS) {
+  return typeof limits.maxFiles === 'number' && Number.isFinite(limits.maxFiles) && limits.maxFiles >= maxFiles
+    && typeof limits.maxFileBytes === 'number' && Number.isFinite(limits.maxFileBytes) && limits.maxFileBytes >= maxFileBytes
+    && typeof limits.maxTotalBytes === 'number' && Number.isFinite(limits.maxTotalBytes) && limits.maxTotalBytes >= maxReleaseBytes;
+}
+
+export function pagesBrowserUploadEnabled(value: string | undefined, limits?: Parameters<typeof pagesBrowserUploadCapable>[0]) {
+  return value === 'on' && pagesBrowserUploadCapable(limits);
 }
 
 export function openPagesArtifacts(env: Record<string, string | undefined>, log: (message: string) => void = console.error) {
@@ -138,6 +146,9 @@ export function openPagesArtifacts(env: Record<string, string | undefined>, log:
   const signer = createS3UploadSigner({ client: writer, bucket });
   const pool = new pg.Pool({ connectionString, max: 8, connectionTimeoutMillis: 2000 });
   pool.on('error', () => log('Pages Artifacts database connection failed'));
+  // The pool only listens to idle connections. One lost while checked out fails its next
+  // query; without its own listener, its 'error' event would also stop the process.
+  pool.on('connect', (client) => client.on('error', () => undefined));
   const db = finalizeClient(pool);
   const store = createPostgresArtifactStore(pool);
   const executor = createPostgresCommitExecutor(pool);

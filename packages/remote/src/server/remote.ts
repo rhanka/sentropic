@@ -1,6 +1,12 @@
+import { ChatViews } from '../chat/views.ts';
+import { createCommands } from '../chat/commands.ts';
+import { deliveries } from '../chat/delivery.ts';
+import { VolatileCommands } from '../chat/reservations.ts';
+import type { ChatView } from '../broker/broker.ts';
+import type { ChatFeed } from '../chat/feed.ts';
 import type { BrokerAudit } from '../audit/broker.ts';
 import { RemoteBroker } from '../broker/broker.ts';
-import type { RecoveryChallenge, WorkspaceVerifier } from '../broker/broker.ts';
+import type { PersonalWorkspaceResolver, RecoveryChallenge, WorkspaceVerifier } from '../broker/broker.ts';
 import { systemClock } from '../broker/protocol.ts';
 import type {
   BrowserFrame, BrowserRecord, BrowserSession, BrokerClock, BrokerSocket, TrunkFrame, TrunkRecord,
@@ -28,8 +34,8 @@ export type PrepareBrowserUpgrade = (request: Request) => Promise<BrowserUpgrade
 
 export interface TrunkConnection {
   // The trunk adapter owns its link-wide envelope sequencing and supplies the
-  // measured JCS byte length for catalogue records after wire validation.
-  receive(record: TrunkRecord, encodedCatalogueBytes?: number): void;
+  // measured JCS byte length for catalogue and structured records after wire validation.
+  receive(record: TrunkRecord, encodedBytes?: number): void;
   disconnect(): void;
 }
 export interface TrunkServer {
@@ -54,6 +60,7 @@ interface Options<Router> {
   durableAudit?: boolean;
   auditTimeoutMs?: number;
   termInBatchMs?: number;
+  chatDiscoveryMs?: number;
   v1ExpiresAtMs?: number;
   controlState?: ControlStateStore;
   onAuditUnavailable?: () => void;
@@ -73,8 +80,10 @@ interface Options<Router> {
   pinnedKeyFingerprint?: string;
   /** M8: auth-hono 0.19.0 `revokeStepUpAuthorizations`, called on restrictive transitions. */
   revokeStepUpAuthorizations?: (siteSessionId: string) => void;
-  /** S3 (Q3): authoritative Sentropic API verifier for catalogue row workspaceId. */
+  /** S3 (Q3): authoritative Cluster Mesh verifier for catalogue row workspaceId. */
   verifyWorkspace?: WorkspaceVerifier;
+  /** Workspace of the rows that name none, from the enrolment of their connection. */
+  personalWorkspace?: PersonalWorkspaceResolver;
 }
 
 function hasSessionCookie(request: Request, name: string): boolean {
@@ -100,6 +109,7 @@ export function createRemoteServer<Router>(options: Options<Router>) {
     durableAudit: options.durableAudit,
     auditTimeoutMs: options.auditTimeoutMs,
     termInBatchMs: options.termInBatchMs,
+    chatDiscoveryMs: options.chatDiscoveryMs,
     v1ExpiresAtMs: options.v1ExpiresAtMs,
     controlState: options.controlState,
     onAuditUnavailable: options.onAuditUnavailable,
@@ -112,6 +122,7 @@ export function createRemoteServer<Router>(options: Options<Router>) {
     pinnedKeyFingerprint: options.pinnedKeyFingerprint,
     revokeStepUpAuthorizations: options.revokeStepUpAuthorizations,
     verifyWorkspace: options.verifyWorkspace,
+    personalWorkspace: options.personalWorkspace,
   });
   siteLogin.mount(root, remoteMounts.siteLogin);
   const prepare: PrepareBrowserUpgrade = async (request) => {
@@ -142,10 +153,31 @@ export function createRemoteServer<Router>(options: Options<Router>) {
   }, prepare);
   trunk.install({ onAdmitted: (attachment, socket, mayOperate) => broker.connectTrunk(attachment, socket, mayOperate) },
     remoteMounts.trunk);
+  const chatViews = new ChatViews();
+  const clock = options.clock ?? systemClock;
+  const commands = new VolatileCommands();
   return {
+    submitChat: createCommands(clock, commands, broker, deliveries(clock, commands)),
+    chatReceipts: (view: ChatView) => commands.receipts(view, clock.now()),
     isAccepting: () => broker.isAccepting(),
+    resolveChatView: broker.resolveChatView.bind(broker),
+    watchChat: broker.watchChat.bind(broker),
+    chatViews,
+    startChat(session: BrowserSession, view: ChatView, feed: ChatFeed) {
+      feed.controllerEpoch = () => broker.chatControllerEpoch(view);
+      const { producer, cliSeq } = feed.store.head;
+      return broker.watchChat(view, {
+        authorized: () => !feed.closed && broker.resolveChatView(session, view.chatViewRef, view.sid) === view,
+        onEvent: event => feed.accept(event, clock.now()),
+        onUnavailable: () => feed.unavailable("unsupported"),
+        onClose(reason) {
+          if (reason === "parked") chatViews.park(view, clock.now());
+          else chatViews.remove(view);
+        },
+      }, producer ? { producer, afterCliSeq: cliSeq } : undefined);
+    },
     /** §4.3.2: the 1 s deadline sweep, driven by the composition root. */
-    sweep: () => broker.sweep(),
+    sweep: () => { broker.sweep(); chatViews.sweep(clock.now()); },
     isAuditHealthy: () => broker.isAuditHealthy(),
     resetAuditHealthy: () => broker.resetAuditHealthy(),
     releaseAllLeases: () => broker.releaseAllLeases(),

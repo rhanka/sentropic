@@ -18,9 +18,10 @@ import { assertSafeId, pagePrefix, userKeyFor } from './adapters/s3.ts';
 import { publishedIcon } from './favicon.ts';
 import { MAX_PREFIX, parseHeadPrefix } from './head-prefix.ts';
 import { ZIP_LIMITS } from './adapters/zip.ts';
+import { createBodyAdmission, type BodyAdmission, jsonExcess, largeBodyBytes, maxInlineBytes, maxJsonValues, maxTextBytes } from './body-admission.ts';
 import type { PagesComments } from './comments/comments.ts';
 import type { McpAuth } from '@sentropic/mcp-auth';
-import { createPagesArtifactRoutes, pagesMcpPath, type PagesArtifactHost } from './v1/artifact-routes.ts';
+import { createPagesArtifactRoutes, pagesMcpPath, type PagesArtifactHost, type ReadJson } from './v1/artifact-routes.ts';
 import type { createPagesReader, ReaderGrantResult } from './v1/reader.ts';
 import type { createPagesSharing } from './v1/sharing.ts';
 import type { openPagesArtifacts } from './v1/artifacts.ts';
@@ -39,6 +40,12 @@ const unsupportedRequestMethods = new Set(['CONNECT', 'TRACE', 'TRACK']);
 // JSON publication (MCP and API) keeps its previous envelope: raising it with
 // the form limit would let one JSON body take several hundred MiB of heap.
 const publicationJsonLimit = 65 * 1024 * 1024;
+
+/** The body limit of a route that accepts publications, or undefined for any other path. */
+export function publishBodyLimit(path: string) {
+  if (path === '/upload/publish') return ZIP_LIMITS.maxRequestBytes;
+  if (path === pagesMcpPath || /^\/api\/artifacts_publish(?:_bundle(?:_v2)?)?$/.test(path)) return publicationJsonLimit;
+}
 
 export const permissionsPolicy = 'publickey-credentials-get=(), publickey-credentials-create=()';
 export const rawCsp = (site: string) => `sandbox allow-scripts allow-same-origin; default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; media-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors ${site}`;
@@ -105,11 +112,14 @@ type ReaderNote = { pageId?: string; requestedReleaseId?: string; seenReleaseId?
 export class RequestError extends Error {
   readonly status: number;
   readonly code: string;
+  /** `retryAfter`: seconds the client should wait. `message`: what the caller can do instead. */
+  readonly advice: { retryAfter?: number; message?: string };
 
-  constructor(status: number, code: string) {
+  constructor(status: number, code: string, advice: { retryAfter?: number; message?: string } = {}) {
     super(code);
     this.status = status;
     this.code = code;
+    this.advice = advice;
   }
 }
 
@@ -120,7 +130,12 @@ const storeErrors = new Map<string, number>([
 ]);
 
 export function errorFor(cause: unknown): Response {
-  if (cause instanceof RequestError) return errorResponse(cause.status, cause.code);
+  if (cause instanceof RequestError) {
+    const { retryAfter, message } = cause.advice;
+    return Response.json({ code: cause.code, ...(message !== undefined && { message }) }, {
+      status: cause.status, ...(retryAfter !== undefined && { headers: { 'Retry-After': String(retryAfter) } }),
+    });
+  }
   if (cause instanceof Error && 'code' in cause && typeof cause.code === 'string') {
     const status = storeErrors.get(cause.code);
     if (status) return errorResponse(status, cause.code);
@@ -143,25 +158,73 @@ function webRequest({ req, origin, target }: Route, method = req.method) {
   return new Request(origin + target, { method, headers });
 }
 
+const declaresLargeBody = (req: IncomingMessage) => Number(req.headers['content-length']) > largeBodyBytes;
+
 function checkLength(req: IncomingMessage, limit: number) {
   if (Number(req.headers['content-length']) > limit) throw new RequestError(413, 'body_too_large');
 }
 
-async function body(req: IncomingMessage, limit: number) {
+/**
+ * `claim` takes the single place for a large body, or throws. It runs before more than
+ * `largeBodyBytes` are kept. A client that stops sending is cut by the HTTP server's
+ * `requestTimeout`, which ends this loop with an error.
+ */
+async function body(req: IncomingMessage, limit: number, claim?: () => void) {
   checkLength(req, limit);
+  if (declaresLargeBody(req)) claim?.();
   const chunks: Buffer[] = [];
   let length = 0;
-  // Keep the socket open long enough to send 413 when a chunk crosses the cap.
+  // Keep the socket open long enough to send a refusal when a chunk crosses a limit.
   for await (const chunk of req.iterator({ destroyOnReturn: false })) {
     length += chunk.length;
     if (length > limit) throw new RequestError(413, 'body_too_large');
+    if (length > largeBodyBytes) claim?.();
     chunks.push(chunk);
   }
   return Buffer.concat(chunks, length);
 }
 
-async function json(req: IncomingMessage, limit = jsonLimit): Promise<Record<string, unknown>> {
-  const bytes = await body(req, limit);
+// Read and drop what is left of a refused upload. Answering while the client is
+// still sending closes the socket and hides the refusal. Nothing is retained, so
+// an anonymous caller costs bandwidth, never memory. After `milliseconds` the answer
+// leaves anyway: before the HTTP server cuts the request, which it does after 30 s.
+export async function drainBody(req: IncomingMessage, limit: number, milliseconds = 25_000) {
+  if (req.complete || Number(req.headers['content-length']) > limit) return;
+  let length = 0;
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<void>((resolve) => { timer = setTimeout(resolve, milliseconds); });
+  const drained = (async () => {
+    try {
+      for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+        length += chunk.length;
+        if (length > limit) return;
+      }
+    } catch {
+      // The client went away: there is nobody left to answer.
+    }
+  })();
+  await Promise.race([drained, late]);
+  clearTimeout(timer);
+}
+
+// The text an API caller or an agent reads when its JSON is refused before it is parsed.
+const mebibytes = (bytes: number) => `${bytes / 1024 / 1024} MiB`;
+const jsonAdvice = {
+  json_content_too_large: `A JSON publication holds at most ${mebibytes(maxTextBytes)} of text or ${mebibytes(maxInlineBytes)} of inline "bytes", ` +
+    'for all its files. Send larger content with a signed upload (artifacts_create_upload) or with the publication form.',
+  too_many_values: `The JSON holds more than ${maxJsonValues} values. ` +
+    'Send large data files with a signed upload (artifacts_create_upload) or with the publication form.',
+};
+
+/** The bytes of a JSON body that JSON.parse may read. */
+async function jsonBody(req: IncomingMessage, limit = jsonLimit, claim?: () => void) {
+  const bytes = await body(req, limit, claim);
+  const excess = jsonExcess(bytes);
+  if (excess) throw new RequestError(413, excess, { message: jsonAdvice[excess] });
+  return bytes;
+}
+
+function parseJson(bytes: Buffer) {
   try {
     const value: unknown = JSON.parse(bytes.toString('utf8'));
     if (value && typeof value === 'object' && !Array.isArray(value)) return value as Record<string, unknown>;
@@ -169,6 +232,21 @@ async function json(req: IncomingMessage, limit = jsonLimit): Promise<Record<str
     // Malformed JSON and a body of the wrong shape have the same response.
   }
   throw new RequestError(400, 'invalid_json');
+}
+
+const json = async (req: IncomingMessage) => parseJson(await jsonBody(req));
+
+/** Reads the JSON of a request that may wait in line: until its turn it keeps its bytes, not the objects they make. */
+function jsonReader(req: IncomingMessage, limit: number, claim: () => void) {
+  let size = 0;
+  let kept: Buffer | undefined;
+  const read: ReadJson = async (take) => {
+    const bytes = kept ?? await jsonBody(req, limit, claim);
+    size = bytes.length;
+    kept = undefined;
+    return take(parseJson(bytes), () => { kept = bytes; });
+  };
+  return { read, size: () => size };
 }
 
 function query({ target, origin }: Route) {
@@ -404,6 +482,8 @@ type SiteOptions = {
   auth: OidcSessionPort;
   zip: ZipReaderPort;
   ready: () => Promise<unknown>;
+  /** The place for large bodies, given by the program that ends its line when the server closes. */
+  admission?: BodyAdmission;
   comments: PagesComments<SiteActor>;
   /** Structured log sink; reader-route refusals are logged here as one JSON line each. */
   log?: (message: string) => void;
@@ -469,6 +549,22 @@ export function createSiteRouter(options: SiteOptions) {
   const countLegacyLookup = hourlyBudget(legacy?.lookupAttemptsPerHour ?? 0);
   const artifactsRoute = v1 && createPagesArtifactRoutes(v1.artifacts, readOnly, v1.browserUpload, v1.mcpAuth ?? null, comments);
   const readOnlyResponse = () => errorResponse(503, 'pages_read_only');
+
+  // One large body at a time, whatever the route. Every caller is signed in before it claims the place.
+  const { admission = createBodyAdmission() } = options;
+  const busy = () => new RequestError(503, 'upload_busy', { retryAfter: 5,
+    message: 'Another large upload is in progress. Send the same request again after 5 seconds.' });
+  const claimFor = (req: IncomingMessage) => () => {
+    if (!admission.claim(req)) throw busy();
+  };
+  /** For a request that reads stored files: it waits for its turn instead of being refused. */
+  const turnFor = (req: IncomingMessage, size: () => number) => async (owner: string) => {
+    if (!await admission.wait(req, owner, size())) throw busy();
+  };
+  /** Ask before the hourly count: a busy server costs no attempt. A small ZIP may unpack to 64 MiB. */
+  const claimUpload = (req: IncomingMessage, format: string) => {
+    if (format === 'application/zip' || declaresLargeBody(req)) claimFor(req)();
+  };
 
   async function loadPage(id: string) {
     const page = await legacy?.pages.getPage(id);
@@ -564,13 +660,14 @@ export function createSiteRouter(options: SiteOptions) {
     // TEMPORARY (owner 30/11): interim page versioning, to be removed when Pages migrates to the cluster-mesh artifacts brick — see sentropic .tmp/cm-capitalize/OWNER-VERBATIM.md
     const existingId = params.get('pageId');
     if (existingId !== null) await requirePageOwner(existingId, actor);
-    countLegacyUpload(actor);
     checkLength(route.req, ZIP_LIMITS.maxRequestBytes);
     const title = params.get('title')?.trim() ?? '';
     if ((!title && existingId === null) || title.length > 200) return errorResponse(400, 'invalid_title');
     const format = route.req.headers['content-type']?.split(';', 1)[0].trim().toLowerCase();
     if (format !== 'text/html' && format !== 'application/zip') return errorResponse(415, 'unsupported_media_type');
-    const bytes = await body(route.req, ZIP_LIMITS.maxRequestBytes);
+    claimUpload(route.req, format);
+    countLegacyUpload(actor);
+    const bytes = await body(route.req, ZIP_LIMITS.maxRequestBytes, claimFor(route.req));
     let files: ReleaseFile[];
     try {
       files = format === 'application/zip'
@@ -619,8 +716,9 @@ export function createSiteRouter(options: SiteOptions) {
     if (format !== 'text/html' && format !== 'application/zip') return errorResponse(415, 'unsupported_media_type');
     const key = route.req.headers['idempotency-key'] ?? randomUUID();
     if (typeof key !== 'string' || !pageIdPattern.test(key)) return errorResponse(400, 'invalid_request');
+    claimUpload(route.req, format);
     await host.countUpload(actor);
-    const bytes = await body(route.req, ZIP_LIMITS.maxRequestBytes);
+    const bytes = await body(route.req, ZIP_LIMITS.maxRequestBytes, claimFor(route.req));
     let files: ReleaseFile[];
     try {
       files = format === 'application/zip'
@@ -863,7 +961,7 @@ export function createSiteRouter(options: SiteOptions) {
     }
   }
 
-  return async (route: Route) => {
+  const respond = async (route: Route) => {
     const method = route.req.method;
     const path = route.path;
     if (!method || unsupportedRequestMethods.has(method) || (!v1 && path === pagesMcpPath)) return notFound();
@@ -881,8 +979,8 @@ export function createSiteRouter(options: SiteOptions) {
       }
     }
     if (artifactsRoute) {
-      const canPublish = path === pagesMcpPath || /^\/api\/artifacts_publish(?:_bundle(?:_v2)?)?$/.test(path);
-      const result = await artifactsRoute(webRequest(route), () => json(route.req, canPublish ? publicationJsonLimit : jsonLimit));
+      const { read, size } = jsonReader(route.req, publishBodyLimit(path) ?? jsonLimit, claimFor(route.req));
+      const result = await artifactsRoute(webRequest(route), read, turnFor(route.req, size));
       if (result) return result;
     }
     if (isComments && !comments.enabled) return notFound();
@@ -957,6 +1055,15 @@ export function createSiteRouter(options: SiteOptions) {
     } catch (error) {
       if (error instanceof RequestError) logRefusal(endpoint, error.status, error.code, readerNote, actor);
       throw error;
+    }
+  };
+
+  return async (route: Route) => {
+    try {
+      return await respond(route);
+    } finally {
+      // Success, refusal, disconnect or timeout: once nothing uses the body, the place is free.
+      admission.release(route.req);
     }
   };
 }

@@ -31,6 +31,8 @@ export interface WorkstationOptions {
   readonly record: RecordEvent;
   readonly sessions: readonly { readonly sid: string; readonly name: string }[];
   readonly refusesAcquire: () => boolean;
+  /** What each opened terminal runs; an interactive bash when absent. */
+  readonly shell?: readonly [string, ...string[]];
 }
 
 const enrolmentRef = 'remote-pinned-node';
@@ -63,7 +65,9 @@ export function dialWorkstation(options: WorkstationOptions): Promise<void> {
     };
     const flush = (credit: Credit) => {
       while (credit.queue.length > 0) {
-        const bytes = canonicalBytes(credit.queue[0]).length;
+        // Remote counts the output itself for a terminal, and the whole frame for the catalogue.
+        const { dataB64 } = credit.queue[0];
+        const bytes = typeof dataB64 === 'string' ? Buffer.byteLength(dataB64, 'base64') : canonicalBytes(credit.queue[0]).length;
         if (credit.seq >= credit.limitSeq || credit.bytes + bytes > credit.limitBytes) return;
         credit.seq += 1;
         credit.bytes += bytes;
@@ -89,7 +93,8 @@ export function dialWorkstation(options: WorkstationOptions): Promise<void> {
     };
 
     const openTerminal = (frame: WireRecord) => {
-      const shell = spawn('/bin/bash', ['--norc', '--noediting', '-i'], { stdio: 'pipe' });
+      const [program, ...args] = options.shell ?? ['/bin/bash', '--norc', '--noediting', '-i'];
+      const shell = spawn(program, args, { stdio: 'pipe' });
       const channel: Channel = {
         ch: frame.ch as number, sid: frame.sid as string, generation: frame.generation, incarnation: frame.incarnation, shell, outSeq: 0,
       };

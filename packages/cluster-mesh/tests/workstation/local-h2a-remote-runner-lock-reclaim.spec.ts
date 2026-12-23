@@ -1,0 +1,177 @@
+/**
+ * `.runner.lock` left by a killed worker: the next `up` takes the slot back
+ * when the owner is PROVEN dead on this host, and only then. Owners here are
+ * real child processes of this spec.
+ */
+import { spawn, type ChildProcess } from 'node:child_process';
+import { once } from 'node:events';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { hostname } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { makeLockRec, me, procStartInfo } from '../../src/workstation/local/h2a/runtime/local-files/succession-lock.js';
+import { writeRemoteRunnerRecord } from '../../src/workstation/local/h2a/runtime/remote-agent/runner-control.js';
+import { resolveDetachedRunnerPid } from '../../src/workstation/local/h2a/runtime/remote-agent/runner-detached.js';
+import {
+  acquireRunnerLock,
+  readRunnerLockOwner,
+  resolveRunnerLockPath,
+} from '../../src/workstation/local/h2a/runtime/remote-agent/runner-lock.js';
+import { emitRemoteAgent } from './fixtures/emit-remote-agent.js';
+import { createRemoteAgentSandbox, type RemoteAgentSandbox } from './fixtures/remote-agent-sandbox.js';
+
+let sandbox: RemoteAgentSandbox;
+const children: ChildProcess[] = [];
+beforeEach(() => {
+  sandbox = createRemoteAgentSandbox();
+});
+afterEach(() => {
+  for (const child of children.splice(0)) child.kill('SIGKILL');
+  sandbox.dispose();
+});
+
+const address = () => ({ configDir: sandbox.configDir, env: sandbox.env });
+const claim = () => acquireRunnerLock({ ...address(), waitMs: 0 });
+
+async function liveChild(): Promise<number> {
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000); console.log("up")'], {
+    stdio: ['ignore', 'pipe', 'ignore'],
+  });
+  children.push(child);
+  await once(child.stdout!, 'data');
+  return child.pid!;
+}
+async function deadChild(): Promise<number> {
+  const child = spawn(process.execPath, ['-e', '']);
+  await once(child, 'exit');
+  return child.pid!;
+}
+
+const TOKEN = 'a'.repeat(32);
+/** What a version before 0.48.2 wrote. */
+const legacy = (pid: number, host = hostname()) => ({
+  pid, hostname: host, startedAt: new Date().toISOString(), token: TOKEN,
+});
+/** What this version writes, for a process that is or was `pid`. */
+const recorded = (pid: number, patch: Record<string, unknown> = {}) => ({
+  ...legacy(pid),
+  provenance: { ...makeLockRec(TOKEN), pid, start: procStartInfo(pid)?.start ?? 'proc:1', ...patch },
+});
+function leave(record: unknown): string {
+  const path = resolveRunnerLockPath(address());
+  mkdirSync(sandbox.configDir, { recursive: true });
+  writeFileSync(path, `${JSON.stringify(record)}\n`, { mode: 0o600 });
+  return path;
+}
+const residues = () => readdirSync(sandbox.configDir).filter((name) => name.startsWith('.runner.lock'));
+
+function expectReclaimed(): void {
+  const result = claim();
+  expect(result.ok, JSON.stringify(result)).toBe(true);
+  expect(readRunnerLockOwner(address())?.pid).toBe(process.pid);
+  if (result.ok) result.handle.release();
+  expect(residues()).toEqual([]);
+}
+function expectRefused(path: string): void {
+  const before = readFileSync(path, 'utf8');
+  expect(claim()).toMatchObject({ ok: false, reason: 'runner-lock-held' });
+  expect(readFileSync(path, 'utf8')).toBe(before);
+}
+
+describe('a runner lock whose owner is proven dead is reclaimed', () => {
+  it('dead pid on this host, record of an earlier version', async () => {
+    leave(legacy(await deadChild()));
+    expectReclaimed();
+  });
+
+  it('dead pid on this host, record of this version', async () => {
+    leave(recorded(await deadChild()));
+    expectReclaimed();
+  });
+
+  it('the pid was reused: a live process, but not the one that took the lock', async () => {
+    leave(recorded(await liveChild(), { start: 'proc:1' }));
+    expectReclaimed();
+  });
+
+  it.skipIf(me().hostKind !== 'machine-id')('the owner ran before the last reboot of this machine', async () => {
+    leave(recorded(await liveChild(), { boot: '00000000-0000-4000-8000-000000000000' }));
+    expectReclaimed();
+  });
+
+  it('several `up` racing on one dead record: exactly one wins', async () => {
+    const dist = emitRemoteAgent(join(sandbox.base, 'dist'));
+    leave(legacy(await deadChild()));
+    const script = join(sandbox.base, 'claim.mjs');
+    writeFileSync(
+      script,
+      `import { acquireRunnerLock } from ${JSON.stringify(pathToFileURL(join(dist, 'runner-lock.js')).href)};
+import { existsSync } from 'node:fs';
+process.stdout.write('ready\\n');
+while (!existsSync(${JSON.stringify(join(sandbox.base, 'go'))}));
+const r = acquireRunnerLock({ configDir: ${JSON.stringify(sandbox.configDir)}, env: process.env, waitMs: 300 });
+process.stdout.write(r.ok ? 'won\\n' : r.reason + '\\n');
+process.stdin.on('end', () => process.exit(0)).resume();`,
+    );
+    const racers = Array.from({ length: 4 }, () => {
+      const child = spawn(process.execPath, [script], { env: sandbox.env, stdio: ['pipe', 'pipe', 'inherit'] });
+      children.push(child);
+      let out = '';
+      child.stdout!.on('data', (chunk) => (out += String(chunk)));
+      return { child, lines: () => out.trim().split('\n') };
+    });
+    await expect.poll(() => racers.every((r) => r.lines()[0] === 'ready'), { timeout: 10_000 }).toBe(true);
+    writeFileSync(join(sandbox.base, 'go'), '');
+    await expect.poll(() => racers.every((r) => r.lines().length === 2), { timeout: 10_000 }).toBe(true);
+    const verdicts = racers.map((r) => r.lines()[1]).sort();
+    expect(verdicts).toEqual(['runner-lock-held', 'runner-lock-held', 'runner-lock-held', 'won']);
+    const winner = racers.find((r) => r.lines()[1] === 'won')!;
+    expect(readRunnerLockOwner(address())?.pid).toBe(winner.child.pid);
+  }, 60_000);
+});
+
+describe('any doubt about the owner keeps the refusal', () => {
+  it('a live pid is never displaced, whatever version wrote the record', async () => {
+    const pid = await liveChild();
+    expectRefused(leave(recorded(pid)));
+    expectRefused(leave(legacy(pid)));
+  });
+
+  it('a record of another host is never displaced, even when its pid is absent here', async () => {
+    const pid = await deadChild();
+    expectRefused(leave(legacy(pid, 'another-host.example')));
+    expectRefused(leave({ ...recorded(pid), hostname: 'another-host.example' }));
+  });
+
+  it('another machine or container under the same hostname is never displaced', async () => {
+    const pid = await deadChild();
+    const foreignBoot = '00000000-0000-4000-8000-000000000000';
+    expectRefused(leave(recorded(pid, { host: 'f'.repeat(32), boot: foreignBoot })));
+    expectRefused(leave(recorded(pid, { ns: 'pid:[1]' })));
+  });
+
+  it('a malformed provenance is never a death proof', async () => {
+    expectRefused(leave({ ...legacy(await deadChild()), provenance: { pid: 'x' } }));
+  });
+
+  it('the provenance never reaches the owner that `status` prints', () => {
+    const result = claim();
+    expect(result.ok).toBe(true);
+    expect(Object.keys(readRunnerLockOwner(address())!).sort()).toEqual(['hostname', 'pid', 'startedAt', 'token']);
+    expect(existsSync(resolveRunnerLockPath(address()))).toBe(true);
+    if (result.ok) result.handle.release();
+  });
+});
+
+describe('`down` never signals a reused pid', () => {
+  it('names the runner only while the lock is not proven stale', async () => {
+    const pid = await liveChild();
+    const options = { ...address(), root: sandbox.root };
+    writeRemoteRunnerRecord(options, { pid, runnerId: 'r', socketPath: join(sandbox.base, 'absent.sock') });
+    leave(recorded(pid));
+    expect(resolveDetachedRunnerPid(options)).toBe(pid);
+    leave(recorded(pid, { start: 'proc:1' }));
+    expect(resolveDetachedRunnerPid(options)).toBeUndefined();
+  });
+});

@@ -1,0 +1,12 @@
+# The Service that the Pages routes reach. It is the one of the pod `pages`
+# (sentropic-apps, apps/pages/deploy/k8s): only its selector changes.
+apiVersion: v1
+kind: Service
+metadata:
+  name: pages
+spec:
+  selector:
+    app.kubernetes.io/name: remote
+  ports:
+    - port: 8081
+      targetPort: pages

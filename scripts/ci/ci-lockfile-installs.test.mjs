@@ -36,6 +36,16 @@ test('should reject range resolution in CI, container, Make and script install p
   assert.deepEqual(violations('api/Dockerfile', 'RUN rm /usr/local/bin/npx /root/.npm && ! command -v npx && test -e /app'), []);
 });
 
+test('should allow only the exact verbatim h2a port files their npm payload strings', () => {
+  const portFile = 'packages/cluster-mesh/src/workstation/local/h2a/runtime/upgrade/index.ts';
+  assert.deepEqual(violations(portFile, 'spawnSync("npm", ["i", "-g", "pkg@latest"])'), []);
+  assert.deepEqual(violations(portFile, 'const s = `npm i -g @sentropic/h2a@1.0.0`'), []);
+  // A different file with the same text is still refused.
+  assert.equal(violations('packages/cluster-mesh/src/workstation/local/h2a/runtime/other.ts', 'spawnSync("npm", ["i", "-g", "pkg@latest"])').length, 1);
+  // Only the npm-resolution check is waived: guarded authoring stays refused.
+  assert.equal(violations(portFile, 'node scripts/ci/lock-authoring.mjs --write-locks').length, 1);
+});
+
 test('should install tool graphs with npm ci and refuse uncommitted profiles', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lock-guard-'));
   try {
@@ -77,13 +87,13 @@ test('should have exact versions and integrity for every frozen registry artifac
 test('should serve an optional peer exact pin absent from the workspace lock from the recorded universe', async () => {
   const root = new URL('../../', import.meta.url).pathname;
   const rootLock = JSON.parse(fs.readFileSync(path.join(root, 'package-lock.json'), 'utf8'));
-  // The qualified optional peer @sentropic/engram@0.33.0 (recorded in the workspace lock) pins
+  // The qualified optional peer @sentropic/engram@0.36.0 (recorded in the workspace lock) pins
   // @sentropic/mcp-platform exactly, while the workspace lock only links the 0.4.4 workspace.
-  // It nests under the cluster-mesh workspace: the published cluster-mesh 0.30.18 that
-  // packages/remote installs still declares the 0.29 engram peer, so the root slot is refused.
+  // It nests under the cluster-mesh workspace: the published cluster-mesh that
+  // packages/remote installs still declares an older engram peer, so the root slot is refused.
   const engram = rootLock.packages['packages/cluster-mesh/node_modules/@sentropic/engram'];
   assert.equal(rootLock.packages['node_modules/@sentropic/engram'], undefined);
-  assert.equal(engram.version, '0.33.0');
+  assert.equal(engram.version, '0.36.0');
   assert.equal(engram.peerDependencies['@sentropic/mcp-platform'], '0.4.4');
   assert.equal(rootLock.packages['node_modules/@sentropic/mcp-platform']?.link, true, 'workspace lock only links the workspace version');
   assert.ok(!Object.entries(rootLock.packages).some(([loc, r]) => loc.includes('node_modules/') && loc.includes('mcp-platform') && r.version === '0.4.4'), 'no installed mcp-platform 0.4.4 anywhere in the workspace lock');
@@ -262,7 +272,7 @@ test('should install the locked transitive version even when upstream publishes 
 test('should keep reviewed exemptions owned and unexpired', () => {
   const root = new URL('../../', import.meta.url);
   const policy = JSON.parse(fs.readFileSync(new URL('.security/ci-lockfile-policy.json', root)));
-  for (const id of ['shared-node-tag']) {
+  for (const id of ['shared-node-tag', 'h2a-verbatim-port-npm-strings']) {
     const entry = policy[id];
     assert.ok(entry?.owner, `${id} owner`);
     assert.match(entry.review_by, /^\d{4}-\d{2}-\d{2}T00:00:00Z$/, `${id} UTC expiry`);
@@ -297,7 +307,7 @@ test('should digest-pin the lock guard runtime and mock container base', () => {
 
 test('should not concatenate digests onto the shared node tag', () => {
   const root = new URL('../../', import.meta.url);
-  const pinned = /^node:24-bookworm-slim@sha256:[0-9a-f]{64}$/;
+  const pinned = /^(?:ghcr\.io\/rhanka\/base\/node-dev:26|node:24-bookworm-slim)@sha256:[0-9a-f]{64}$/;
   for (const file of ['Makefile', 'deploy/ci/artifact-content/tests.mk', 'deploy/ci/artifact-data-guard/targets.mk']) {
     const source = fs.readFileSync(new URL(file, root), 'utf8');
     assert.ok(!/\$\(LLM_MESH_NODE_IMAGE\)@sha256:[0-9a-f]{64}/.test(source), `${file}: shared-tag digest concatenation`);
@@ -636,4 +646,23 @@ test('should keep every locked-consumer call inside the permanent probe boundary
   const { checkConsumerBoundary } = await import('./install-bindings.mjs');
   const root = new URL('../../', import.meta.url).pathname;
   assert.deepEqual(checkConsumerBoundary(root), []);
+});
+
+test('should serve cluster-mesh runtime @sentropic/contracts from the mounted frozen registry universe', () => {
+  // LOCKED_INSTALL_MOUNTS mounts only scripts/ci and root package-lock.json; selected/package-lock.json
+  // is not mounted during qualify-published-install, so @sentropic/contracts must live in consumer-locks.json.
+  const root = new URL('../../', import.meta.url).pathname;
+  const stage = fs.mkdtempSync(path.join(os.tmpdir(), 'mounted-frozen-'));
+  try {
+    fs.mkdirSync(path.join(stage, 'scripts/ci'), { recursive: true });
+    for (const file of ['tool-locks.json', 'consumer-locks.json', 'optional-peer-pins.json']) {
+      fs.copyFileSync(path.join(root, 'scripts/ci', file), path.join(stage, 'scripts/ci', file));
+    }
+    fs.copyFileSync(path.join(root, 'package-lock.json'), path.join(stage, 'package-lock.json'));
+    const versions = lockedVersions(stage);
+    const mesh = JSON.parse(fs.readFileSync(path.join(root, 'packages/cluster-mesh/package.json'), 'utf8'));
+    const contracts = JSON.parse(fs.readFileSync(path.join(root, 'packages/contracts/package.json'), 'utf8'));
+    assert.ok(versions.get('@sentropic/contracts')?.has(contracts.version),
+      `mounted frozen registry universe lacks @sentropic/contracts@${contracts.version} (required by ${mesh.dependencies['@sentropic/contracts']})`);
+  } finally { fs.rmSync(stage, { recursive: true, force: true }); }
 });

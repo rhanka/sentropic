@@ -12,11 +12,11 @@ import {
 } from '../../node-enrolment/wire.js';
 import type { RemoteClientProfile } from '../profile/schema.js';
 import {
-  loadOrCreateNodeIdentity,
+  loadOrCreateKeyringNodeIdentity,
   nodePrivateKeyObject,
   saveEnrolmentRecord,
   type StoredEnrolmentRecord,
-} from './node-key.js';
+} from './enrolment-record.js';
 
 export interface RunCeremonyOptions {
   readonly stateRootDir: string;
@@ -70,7 +70,7 @@ async function postJson(
 export async function openEnrolmentCeremony(
   opts: RunCeremonyOptions,
 ): Promise<{ readonly open: CeremonyOpenOutcome; readonly approvalUrl: string; readonly nodeId: string; readonly fingerprint: string }> {
-  const identity = loadOrCreateNodeIdentity(opts.stateRootDir, (opts.nowIso ?? (() => new Date().toISOString()))());
+  const identity = loadOrCreateKeyringNodeIdentity(opts.stateRootDir);
   const signedOpen = signCeremonyOpenRequest(
     {
       meshId: opts.profile.meshId,
@@ -106,7 +106,7 @@ export async function openEnrolmentCeremony(
 export async function pollEnrolmentCeremony(
   opts: RunCeremonyOptions & { readonly ceremonyRef: string; readonly initialPollNonce: string },
 ): Promise<CeremonyPollOutcome> {
-  const identity = loadOrCreateNodeIdentity(opts.stateRootDir);
+  const identity = loadOrCreateKeyringNodeIdentity(opts.stateRootDir);
   const privKey = nodePrivateKeyObject(identity);
   const fetchImpl = opts.fetchImpl ?? globalThis.fetch;
   const sleep = opts.sleepImpl ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
@@ -160,6 +160,6 @@ export async function runEnrolmentCeremony(opts: RunCeremonyOptions): Promise<Ru
     refreshExpiresAt: outcome.refreshExpiresAt,
     enrolledAt: (opts.nowIso ?? (() => new Date().toISOString()))(),
   };
-  saveEnrolmentRecord(opts.stateRootDir, record);
+  saveEnrolmentRecord(opts.stateRootDir, record, opts.profile.clusterId);
   return { record, approvalUrl: opened.approvalUrl, code: opened.open.code };
 }

@@ -8,13 +8,10 @@ import { createMemoryCommitResultRecovery } from '../../src/engram-memory/commit
 import { createPostgresKernel } from '../../src/storage/postgres/index.js';
 
 const fence = { fenceId: 'recovery', epoch: '1' };
+const TS_LOADER_HOOK = new URL('./ts-loader-hook.mjs', import.meta.url).href;
 const child = (name: string, phase: 'commit' | 'recover') => new Promise<{ signal: string | null; output: string }>((resolve, reject) => {
-  const hooks = `import { registerHooks } from 'node:module';
-    registerHooks({ resolve(s,c,n) { try { return n(s,c); } catch(e) {
-      if (s.endsWith('.js') && s.startsWith('.')) return n(s.slice(0,-3)+'.ts',c); throw e;
-    } } });`;
-  const proc = spawn(process.execPath, ['--experimental-transform-types', '--import',
-    `data:text/javascript,${encodeURIComponent(hooks)}`, new URL('./commit-result-process.ts', import.meta.url).pathname, name, phase],
+  const proc = spawn(process.execPath, ['--import', TS_LOADER_HOOK,
+    new URL('./commit-result-process.ts', import.meta.url).pathname, name, phase],
   { env: process.env, stdio: ['ignore', 'pipe', 'pipe'] });
   let output = ''; let errors = '';
   proc.stdout.on('data', (data) => { output += String(data); });

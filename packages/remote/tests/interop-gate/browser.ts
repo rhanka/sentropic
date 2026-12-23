@@ -52,6 +52,18 @@ export class SiteBrowser {
     throw new Error(`the page saw no matching record in ${limitMs} ms: ${seen === '' ? 'nothing' : seen}`);
   }
 
+  /** Sends one record, then waits for the first later record that matches. */
+  async ask(record: BrowserRecord, answers: (record: BrowserRecord) => boolean): Promise<BrowserRecord> {
+    const from = this.received.length;
+    this.send(record);
+    return await this.waitFrom(from, answers);
+  }
+
+  /** The first record that matches at or after position `from` of what the page received. */
+  async waitFrom(from: number, matches: (record: BrowserRecord) => boolean): Promise<BrowserRecord> {
+    return await this.wait((candidate) => matches(candidate) && this.received.indexOf(candidate) >= from);
+  }
+
   get closeCode(): number | undefined { return this.#closeCode; }
 
   close(): void { this.#socket.terminate(); }

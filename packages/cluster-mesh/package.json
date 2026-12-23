@@ -1,6 +1,6 @@
 {
   "name": "@sentropic/cluster-mesh",
-  "version": "0.39.0",
+  "version": "0.48.3",
   "description": "Injectable Cluster Mesh control-plane contracts, namespace modules, and single-instance runtime.",
   "type": "module",
   "license": "MIT",
@@ -272,6 +272,10 @@
       "types": "./dist/compose/mcp.d.ts",
       "import": "./dist/compose/mcp.js"
     },
+    "./compose/pages": {
+      "types": "./dist/compose/pages.d.ts",
+      "import": "./dist/compose/pages.js"
+    },
     "./compose/remote": {
       "types": "./dist/compose/remote.d.ts",
       "import": "./dist/compose/remote.js"
@@ -328,6 +332,22 @@
       "types": "./dist/workstation/consent/index.d.ts",
       "import": "./dist/workstation/consent/index.js"
     },
+    "./workstation/consent/tty": {
+      "types": "./dist/workstation/consent/tty-posix.d.ts",
+      "import": "./dist/workstation/consent/tty-posix.js"
+    },
+    "./workstation/link": {
+      "types": "./dist/workstation/link/index.d.ts",
+      "import": "./dist/workstation/link/index.js"
+    },
+    "./workstation/run-proof": {
+      "types": "./dist/workstation/run-proof/index.d.ts",
+      "import": "./dist/workstation/run-proof/index.js"
+    },
+    "./workstation/runner": {
+      "types": "./dist/workstation/runner/index.d.ts",
+      "import": "./dist/workstation/runner/index.js"
+    },
     "./workstation/terminal": {
       "types": "./dist/workstation/terminal/index.d.ts",
       "import": "./dist/workstation/terminal/index.js"
@@ -335,6 +355,1006 @@
     "./workstation/process-pilot": {
       "types": "./dist/workstation/process-pilot/index.d.ts",
       "import": "./dist/workstation/process-pilot/index.js"
+    },
+    "./workstation/lane-pilot": {
+      "types": "./dist/workstation/lane-pilot/index.d.ts",
+      "import": "./dist/workstation/lane-pilot/index.js"
+    },
+    "./workstation/local/h2a": {
+      "types": "./dist/workstation/local/h2a/index.d.ts",
+      "import": "./dist/workstation/local/h2a/index.js"
+    },
+    "./workstation/local/h2a/registry/bridge-lock": {
+      "types": "./dist/workstation/local/h2a/registry/bridge-lock.d.ts",
+      "import": "./dist/workstation/local/h2a/registry/bridge-lock.js"
+    },
+    "./workstation/local/h2a/registry/cli-registry": {
+      "types": "./dist/workstation/local/h2a/registry/cli-registry.d.ts",
+      "import": "./dist/workstation/local/h2a/registry/cli-registry.js"
+    },
+    "./workstation/local/h2a/registry/definitions": {
+      "types": "./dist/workstation/local/h2a/registry/definitions.d.ts",
+      "import": "./dist/workstation/local/h2a/registry/definitions.js"
+    },
+    "./workstation/local/h2a/registry/descriptors": {
+      "types": "./dist/workstation/local/h2a/registry/descriptors.d.ts",
+      "import": "./dist/workstation/local/h2a/registry/descriptors.js"
+    },
+    "./workstation/local/h2a/registry/host-bootstrap": {
+      "types": "./dist/workstation/local/h2a/registry/host-bootstrap.d.ts",
+      "import": "./dist/workstation/local/h2a/registry/host-bootstrap.js"
+    },
+    "./workstation/local/h2a/registry/hosted": {
+      "types": "./dist/workstation/local/h2a/registry/hosted.d.ts",
+      "import": "./dist/workstation/local/h2a/registry/hosted.js"
+    },
+    "./workstation/local/h2a/registry/manifest": {
+      "types": "./dist/workstation/local/h2a/registry/manifest.d.ts",
+      "import": "./dist/workstation/local/h2a/registry/manifest.js"
+    },
+    "./workstation/local/h2a/registry/memory-provider": {
+      "types": "./dist/workstation/local/h2a/registry/memory-provider.d.ts",
+      "import": "./dist/workstation/local/h2a/registry/memory-provider.js"
+    },
+    "./workstation/local/h2a/registry/registry": {
+      "types": "./dist/workstation/local/h2a/registry/registry.d.ts",
+      "import": "./dist/workstation/local/h2a/registry/registry.js"
+    },
+    "./workstation/local/h2a/registry/sentropic-daemon": {
+      "types": "./dist/workstation/local/h2a/registry/sentropic-daemon.d.ts",
+      "import": "./dist/workstation/local/h2a/registry/sentropic-daemon.js"
+    },
+    "./workstation/local/h2a/runtime/agent-switch": {
+      "types": "./dist/workstation/local/h2a/runtime/agent-switch.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/agent-switch.js"
+    },
+    "./workstation/local/h2a/runtime/agy-claude": {
+      "types": "./dist/workstation/local/h2a/runtime/agy-claude.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/agy-claude.js"
+    },
+    "./workstation/local/h2a/runtime/blockage/index": {
+      "types": "./dist/workstation/local/h2a/runtime/blockage/index.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/blockage/index.js"
+    },
+    "./workstation/local/h2a/runtime/blockage/registry": {
+      "types": "./dist/workstation/local/h2a/runtime/blockage/registry.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/blockage/registry.js"
+    },
+    "./workstation/local/h2a/runtime/browser/cdp": {
+      "types": "./dist/workstation/local/h2a/runtime/browser/cdp.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/browser/cdp.js"
+    },
+    "./workstation/local/h2a/runtime/browser/driver": {
+      "types": "./dist/workstation/local/h2a/runtime/browser/driver.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/browser/driver.js"
+    },
+    "./workstation/local/h2a/runtime/browser/tools": {
+      "types": "./dist/workstation/local/h2a/runtime/browser/tools.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/browser/tools.js"
+    },
+    "./workstation/local/h2a/runtime/canevas/aggregate": {
+      "types": "./dist/workstation/local/h2a/runtime/canevas/aggregate.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/canevas/aggregate.js"
+    },
+    "./workstation/local/h2a/runtime/canevas/answer": {
+      "types": "./dist/workstation/local/h2a/runtime/canevas/answer.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/canevas/answer.js"
+    },
+    "./workstation/local/h2a/runtime/canevas/app": {
+      "types": "./dist/workstation/local/h2a/runtime/canevas/app.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/canevas/app.js"
+    },
+    "./workstation/local/h2a/runtime/canevas/gather": {
+      "types": "./dist/workstation/local/h2a/runtime/canevas/gather.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/canevas/gather.js"
+    },
+    "./workstation/local/h2a/runtime/canevas/reply": {
+      "types": "./dist/workstation/local/h2a/runtime/canevas/reply.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/canevas/reply.js"
+    },
+    "./workstation/local/h2a/runtime/canevas/serve": {
+      "types": "./dist/workstation/local/h2a/runtime/canevas/serve.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/canevas/serve.js"
+    },
+    "./workstation/local/h2a/runtime/central-call-drain": {
+      "types": "./dist/workstation/local/h2a/runtime/central-call-drain.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/central-call-drain.js"
+    },
+    "./workstation/local/h2a/runtime/central-progress": {
+      "types": "./dist/workstation/local/h2a/runtime/central-progress.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/central-progress.js"
+    },
+    "./workstation/local/h2a/runtime/cluster-mesh-messaging": {
+      "types": "./dist/workstation/local/h2a/runtime/cluster-mesh-messaging.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/cluster-mesh-messaging.js"
+    },
+    "./workstation/local/h2a/runtime/composer-draft": {
+      "types": "./dist/workstation/local/h2a/runtime/composer-draft.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/composer-draft.js"
+    },
+    "./workstation/local/h2a/runtime/deploy/k8s-sidecar": {
+      "types": "./dist/workstation/local/h2a/runtime/deploy/k8s-sidecar.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/deploy/k8s-sidecar.js"
+    },
+    "./workstation/local/h2a/runtime/deploy/k8s-tenant": {
+      "types": "./dist/workstation/local/h2a/runtime/deploy/k8s-tenant.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/deploy/k8s-tenant.js"
+    },
+    "./workstation/local/h2a/runtime/drive/cluster-mesh-outer": {
+      "types": "./dist/workstation/local/h2a/runtime/drive/cluster-mesh-outer.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/drive/cluster-mesh-outer.js"
+    },
+    "./workstation/local/h2a/runtime/drive/consent": {
+      "types": "./dist/workstation/local/h2a/runtime/drive/consent.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/drive/consent.js"
+    },
+    "./workstation/local/h2a/runtime/drive/consent-fence": {
+      "types": "./dist/workstation/local/h2a/runtime/drive/consent-fence.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/drive/consent-fence.js"
+    },
+    "./workstation/local/h2a/runtime/drive/consent-tools": {
+      "types": "./dist/workstation/local/h2a/runtime/drive/consent-tools.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/drive/consent-tools.js"
+    },
+    "./workstation/local/h2a/runtime/drive/inbox-wake": {
+      "types": "./dist/workstation/local/h2a/runtime/drive/inbox-wake.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/drive/inbox-wake.js"
+    },
+    "./workstation/local/h2a/runtime/drive/index": {
+      "types": "./dist/workstation/local/h2a/runtime/drive/index.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/drive/index.js"
+    },
+    "./workstation/local/h2a/runtime/drive/pty-actuator": {
+      "types": "./dist/workstation/local/h2a/runtime/drive/pty-actuator.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/drive/pty-actuator.js"
+    },
+    "./workstation/local/h2a/runtime/drumbeat/index": {
+      "types": "./dist/workstation/local/h2a/runtime/drumbeat/index.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/drumbeat/index.js"
+    },
+    "./workstation/local/h2a/runtime/drumbeat/injection-ledger": {
+      "types": "./dist/workstation/local/h2a/runtime/drumbeat/injection-ledger.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/drumbeat/injection-ledger.js"
+    },
+    "./workstation/local/h2a/runtime/drumbeat/registry": {
+      "types": "./dist/workstation/local/h2a/runtime/drumbeat/registry.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/drumbeat/registry.js"
+    },
+    "./workstation/local/h2a/runtime/drumbeat/relaunchers": {
+      "types": "./dist/workstation/local/h2a/runtime/drumbeat/relaunchers.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/drumbeat/relaunchers.js"
+    },
+    "./workstation/local/h2a/runtime/enrollment/index": {
+      "types": "./dist/workstation/local/h2a/runtime/enrollment/index.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/enrollment/index.js"
+    },
+    "./workstation/local/h2a/runtime/escalation/index": {
+      "types": "./dist/workstation/local/h2a/runtime/escalation/index.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/escalation/index.js"
+    },
+    "./workstation/local/h2a/runtime/feed/index": {
+      "types": "./dist/workstation/local/h2a/runtime/feed/index.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/feed/index.js"
+    },
+    "./workstation/local/h2a/runtime/focus/edit-receipts": {
+      "types": "./dist/workstation/local/h2a/runtime/focus/edit-receipts.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/focus/edit-receipts.js"
+    },
+    "./workstation/local/h2a/runtime/focus/serve": {
+      "types": "./dist/workstation/local/h2a/runtime/focus/serve.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/focus/serve.js"
+    },
+    "./workstation/local/h2a/runtime/governance/agent-launch-seam": {
+      "types": "./dist/workstation/local/h2a/runtime/governance/agent-launch-seam.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/governance/agent-launch-seam.js"
+    },
+    "./workstation/local/h2a/runtime/governance/authority-native": {
+      "types": "./dist/workstation/local/h2a/runtime/governance/authority-native.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/governance/authority-native.js"
+    },
+    "./workstation/local/h2a/runtime/governance/claims": {
+      "types": "./dist/workstation/local/h2a/runtime/governance/claims.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/governance/claims.js"
+    },
+    "./workstation/local/h2a/runtime/governance/conductor": {
+      "types": "./dist/workstation/local/h2a/runtime/governance/conductor.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/governance/conductor.js"
+    },
+    "./workstation/local/h2a/runtime/governance/index": {
+      "types": "./dist/workstation/local/h2a/runtime/governance/index.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/governance/index.js"
+    },
+    "./workstation/local/h2a/runtime/governance/launch-check": {
+      "types": "./dist/workstation/local/h2a/runtime/governance/launch-check.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/governance/launch-check.js"
+    },
+    "./workstation/local/h2a/runtime/governance/operator-seat-grant": {
+      "types": "./dist/workstation/local/h2a/runtime/governance/operator-seat-grant.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/governance/operator-seat-grant.js"
+    },
+    "./workstation/local/h2a/runtime/governance/reassert": {
+      "types": "./dist/workstation/local/h2a/runtime/governance/reassert.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/governance/reassert.js"
+    },
+    "./workstation/local/h2a/runtime/governance/reconcile": {
+      "types": "./dist/workstation/local/h2a/runtime/governance/reconcile.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/governance/reconcile.js"
+    },
+    "./workstation/local/h2a/runtime/governance/seat-conductor": {
+      "types": "./dist/workstation/local/h2a/runtime/governance/seat-conductor.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/governance/seat-conductor.js"
+    },
+    "./workstation/local/h2a/runtime/governance/seat-conductor-run": {
+      "types": "./dist/workstation/local/h2a/runtime/governance/seat-conductor-run.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/governance/seat-conductor-run.js"
+    },
+    "./workstation/local/h2a/runtime/governance/spawns": {
+      "types": "./dist/workstation/local/h2a/runtime/governance/spawns.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/governance/spawns.js"
+    },
+    "./workstation/local/h2a/runtime/governance/vibe-delegation": {
+      "types": "./dist/workstation/local/h2a/runtime/governance/vibe-delegation.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/governance/vibe-delegation.js"
+    },
+    "./workstation/local/h2a/runtime/handover/administration": {
+      "types": "./dist/workstation/local/h2a/runtime/handover/administration.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/handover/administration.js"
+    },
+    "./workstation/local/h2a/runtime/handover/admission": {
+      "types": "./dist/workstation/local/h2a/runtime/handover/admission.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/handover/admission.js"
+    },
+    "./workstation/local/h2a/runtime/handover/attachment-transports": {
+      "types": "./dist/workstation/local/h2a/runtime/handover/attachment-transports.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/handover/attachment-transports.js"
+    },
+    "./workstation/local/h2a/runtime/handover/authenticated-http": {
+      "types": "./dist/workstation/local/h2a/runtime/handover/authenticated-http.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/handover/authenticated-http.js"
+    },
+    "./workstation/local/h2a/runtime/handover/authentication": {
+      "types": "./dist/workstation/local/h2a/runtime/handover/authentication.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/handover/authentication.js"
+    },
+    "./workstation/local/h2a/runtime/handover/authority": {
+      "types": "./dist/workstation/local/h2a/runtime/handover/authority.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/handover/authority.js"
+    },
+    "./workstation/local/h2a/runtime/handover/catalogue": {
+      "types": "./dist/workstation/local/h2a/runtime/handover/catalogue.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/handover/catalogue.js"
+    },
+    "./workstation/local/h2a/runtime/handover/central-scope": {
+      "types": "./dist/workstation/local/h2a/runtime/handover/central-scope.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/handover/central-scope.js"
+    },
+    "./workstation/local/h2a/runtime/handover/compensation": {
+      "types": "./dist/workstation/local/h2a/runtime/handover/compensation.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/handover/compensation.js"
+    },
+    "./workstation/local/h2a/runtime/handover/entry": {
+      "types": "./dist/workstation/local/h2a/runtime/handover/entry.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/handover/entry.js"
+    },
+    "./workstation/local/h2a/runtime/handover/evidence": {
+      "types": "./dist/workstation/local/h2a/runtime/handover/evidence.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/handover/evidence.js"
+    },
+    "./workstation/local/h2a/runtime/handover/formats": {
+      "types": "./dist/workstation/local/h2a/runtime/handover/formats.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/handover/formats.js"
+    },
+    "./workstation/local/h2a/runtime/handover/generation-end": {
+      "types": "./dist/workstation/local/h2a/runtime/handover/generation-end.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/handover/generation-end.js"
+    },
+    "./workstation/local/h2a/runtime/handover/identity-worker-reap": {
+      "types": "./dist/workstation/local/h2a/runtime/handover/identity-worker-reap.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/handover/identity-worker-reap.js"
+    },
+    "./workstation/local/h2a/runtime/handover/image": {
+      "types": "./dist/workstation/local/h2a/runtime/handover/image.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/handover/image.js"
+    },
+    "./workstation/local/h2a/runtime/handover/launch": {
+      "types": "./dist/workstation/local/h2a/runtime/handover/launch.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/handover/launch.js"
+    },
+    "./workstation/local/h2a/runtime/handover/launch-memo": {
+      "types": "./dist/workstation/local/h2a/runtime/handover/launch-memo.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/handover/launch-memo.js"
+    },
+    "./workstation/local/h2a/runtime/handover/live-source": {
+      "types": "./dist/workstation/local/h2a/runtime/handover/live-source.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/handover/live-source.js"
+    },
+    "./workstation/local/h2a/runtime/handover/mutation": {
+      "types": "./dist/workstation/local/h2a/runtime/handover/mutation.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/handover/mutation.js"
+    },
+    "./workstation/local/h2a/runtime/handover/ownership": {
+      "types": "./dist/workstation/local/h2a/runtime/handover/ownership.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/handover/ownership.js"
+    },
+    "./workstation/local/h2a/runtime/handover/participants": {
+      "types": "./dist/workstation/local/h2a/runtime/handover/participants.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/handover/participants.js"
+    },
+    "./workstation/local/h2a/runtime/handover/precheck": {
+      "types": "./dist/workstation/local/h2a/runtime/handover/precheck.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/handover/precheck.js"
+    },
+    "./workstation/local/h2a/runtime/handover/proc-identity": {
+      "types": "./dist/workstation/local/h2a/runtime/handover/proc-identity.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/handover/proc-identity.js"
+    },
+    "./workstation/local/h2a/runtime/handover/request-mappings": {
+      "types": "./dist/workstation/local/h2a/runtime/handover/request-mappings.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/handover/request-mappings.js"
+    },
+    "./workstation/local/h2a/runtime/handover/request-retry": {
+      "types": "./dist/workstation/local/h2a/runtime/handover/request-retry.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/handover/request-retry.js"
+    },
+    "./workstation/local/h2a/runtime/handover/selection": {
+      "types": "./dist/workstation/local/h2a/runtime/handover/selection.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/handover/selection.js"
+    },
+    "./workstation/local/h2a/runtime/handover/shim-bridge": {
+      "types": "./dist/workstation/local/h2a/runtime/handover/shim-bridge.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/handover/shim-bridge.js"
+    },
+    "./workstation/local/h2a/runtime/handover/shim-evidence": {
+      "types": "./dist/workstation/local/h2a/runtime/handover/shim-evidence.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/handover/shim-evidence.js"
+    },
+    "./workstation/local/h2a/runtime/handover/state": {
+      "types": "./dist/workstation/local/h2a/runtime/handover/state.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/handover/state.js"
+    },
+    "./workstation/local/h2a/runtime/handover/successor": {
+      "types": "./dist/workstation/local/h2a/runtime/handover/successor.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/handover/successor.js"
+    },
+    "./workstation/local/h2a/runtime/handover/supervisor-watchdog": {
+      "types": "./dist/workstation/local/h2a/runtime/handover/supervisor-watchdog.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/handover/supervisor-watchdog.js"
+    },
+    "./workstation/local/h2a/runtime/handover/unmanaged-gate": {
+      "types": "./dist/workstation/local/h2a/runtime/handover/unmanaged-gate.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/handover/unmanaged-gate.js"
+    },
+    "./workstation/local/h2a/runtime/handover/unmanaged-install": {
+      "types": "./dist/workstation/local/h2a/runtime/handover/unmanaged-install.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/handover/unmanaged-install.js"
+    },
+    "./workstation/local/h2a/runtime/handover/upg-trust": {
+      "types": "./dist/workstation/local/h2a/runtime/handover/upg-trust.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/handover/upg-trust.js"
+    },
+    "./workstation/local/h2a/runtime/handover/wake": {
+      "types": "./dist/workstation/local/h2a/runtime/handover/wake.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/handover/wake.js"
+    },
+    "./workstation/local/h2a/runtime/handover/wire": {
+      "types": "./dist/workstation/local/h2a/runtime/handover/wire.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/handover/wire.js"
+    },
+    "./workstation/local/h2a/runtime/host-config-root": {
+      "types": "./dist/workstation/local/h2a/runtime/host-config-root.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/host-config-root.js"
+    },
+    "./workstation/local/h2a/runtime/human-output-loader": {
+      "types": "./dist/workstation/local/h2a/runtime/human-output-loader.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/human-output-loader.js"
+    },
+    "./workstation/local/h2a/runtime/identity/binding-commit": {
+      "types": "./dist/workstation/local/h2a/runtime/identity/binding-commit.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/identity/binding-commit.js"
+    },
+    "./workstation/local/h2a/runtime/identity/bindings": {
+      "types": "./dist/workstation/local/h2a/runtime/identity/bindings.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/identity/bindings.js"
+    },
+    "./workstation/local/h2a/runtime/identity/durable": {
+      "types": "./dist/workstation/local/h2a/runtime/identity/durable.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/identity/durable.js"
+    },
+    "./workstation/local/h2a/runtime/identity/index": {
+      "types": "./dist/workstation/local/h2a/runtime/identity/index.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/identity/index.js"
+    },
+    "./workstation/local/h2a/runtime/identity/live": {
+      "types": "./dist/workstation/local/h2a/runtime/identity/live.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/identity/live.js"
+    },
+    "./workstation/local/h2a/runtime/identity/migration": {
+      "types": "./dist/workstation/local/h2a/runtime/identity/migration.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/identity/migration.js"
+    },
+    "./workstation/local/h2a/runtime/identity/muse-addresses": {
+      "types": "./dist/workstation/local/h2a/runtime/identity/muse-addresses.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/identity/muse-addresses.js"
+    },
+    "./workstation/local/h2a/runtime/identity/operator-grant": {
+      "types": "./dist/workstation/local/h2a/runtime/identity/operator-grant.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/identity/operator-grant.js"
+    },
+    "./workstation/local/h2a/runtime/identity/possession": {
+      "types": "./dist/workstation/local/h2a/runtime/identity/possession.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/identity/possession.js"
+    },
+    "./workstation/local/h2a/runtime/identity/quarantine": {
+      "types": "./dist/workstation/local/h2a/runtime/identity/quarantine.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/identity/quarantine.js"
+    },
+    "./workstation/local/h2a/runtime/identity/quarantine-grant": {
+      "types": "./dist/workstation/local/h2a/runtime/identity/quarantine-grant.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/identity/quarantine-grant.js"
+    },
+    "./workstation/local/h2a/runtime/identity/readers": {
+      "types": "./dist/workstation/local/h2a/runtime/identity/readers.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/identity/readers.js"
+    },
+    "./workstation/local/h2a/runtime/identity/resolver": {
+      "types": "./dist/workstation/local/h2a/runtime/identity/resolver.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/identity/resolver.js"
+    },
+    "./workstation/local/h2a/runtime/identity/workspace-id": {
+      "types": "./dist/workstation/local/h2a/runtime/identity/workspace-id.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/identity/workspace-id.js"
+    },
+    "./workstation/local/h2a/runtime/live/contracts": {
+      "types": "./dist/workstation/local/h2a/runtime/live/contracts.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/live/contracts.js"
+    },
+    "./workstation/local/h2a/runtime/local-files/identity-fence": {
+      "types": "./dist/workstation/local/h2a/runtime/local-files/identity-fence.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/local-files/identity-fence.js"
+    },
+    "./workstation/local/h2a/runtime/local-files/index": {
+      "types": "./dist/workstation/local/h2a/runtime/local-files/index.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/local-files/index.js"
+    },
+    "./workstation/local/h2a/runtime/local-files/launch-index": {
+      "types": "./dist/workstation/local/h2a/runtime/local-files/launch-index.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/local-files/launch-index.js"
+    },
+    "./workstation/local/h2a/runtime/local-files/legacy-identity-evidence": {
+      "types": "./dist/workstation/local/h2a/runtime/local-files/legacy-identity-evidence.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/local-files/legacy-identity-evidence.js"
+    },
+    "./workstation/local/h2a/runtime/local-files/locks": {
+      "types": "./dist/workstation/local/h2a/runtime/local-files/locks.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/local-files/locks.js"
+    },
+    "./workstation/local/h2a/runtime/local-files/paths": {
+      "types": "./dist/workstation/local/h2a/runtime/local-files/paths.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/local-files/paths.js"
+    },
+    "./workstation/local/h2a/runtime/local-files/presence": {
+      "types": "./dist/workstation/local/h2a/runtime/local-files/presence.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/local-files/presence.js"
+    },
+    "./workstation/local/h2a/runtime/local-files/recipient-hints": {
+      "types": "./dist/workstation/local/h2a/runtime/local-files/recipient-hints.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/local-files/recipient-hints.js"
+    },
+    "./workstation/local/h2a/runtime/local-files/schema": {
+      "types": "./dist/workstation/local/h2a/runtime/local-files/schema.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/local-files/schema.js"
+    },
+    "./workstation/local/h2a/runtime/local-files/store": {
+      "types": "./dist/workstation/local/h2a/runtime/local-files/store.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/local-files/store.js"
+    },
+    "./workstation/local/h2a/runtime/local-files/succession-lock": {
+      "types": "./dist/workstation/local/h2a/runtime/local-files/succession-lock.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/local-files/succession-lock.js"
+    },
+    "./workstation/local/h2a/runtime/loop/engine/adapters": {
+      "types": "./dist/workstation/local/h2a/runtime/loop/engine/adapters.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/loop/engine/adapters.js"
+    },
+    "./workstation/local/h2a/runtime/loop/engine/decision": {
+      "types": "./dist/workstation/local/h2a/runtime/loop/engine/decision.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/loop/engine/decision.js"
+    },
+    "./workstation/local/h2a/runtime/loop/engine/execute": {
+      "types": "./dist/workstation/local/h2a/runtime/loop/engine/execute.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/loop/engine/execute.js"
+    },
+    "./workstation/local/h2a/runtime/loop/engine/tick": {
+      "types": "./dist/workstation/local/h2a/runtime/loop/engine/tick.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/loop/engine/tick.js"
+    },
+    "./workstation/local/h2a/runtime/loop/executor-lease": {
+      "types": "./dist/workstation/local/h2a/runtime/loop/executor-lease.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/loop/executor-lease.js"
+    },
+    "./workstation/local/h2a/runtime/loop/index": {
+      "types": "./dist/workstation/local/h2a/runtime/loop/index.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/loop/index.js"
+    },
+    "./workstation/local/h2a/runtime/loop/supervisor": {
+      "types": "./dist/workstation/local/h2a/runtime/loop/supervisor.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/loop/supervisor.js"
+    },
+    "./workstation/local/h2a/runtime/mcp-central": {
+      "types": "./dist/workstation/local/h2a/runtime/mcp-central.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/mcp-central.js"
+    },
+    "./workstation/local/h2a/runtime/mcp-central-attachment": {
+      "types": "./dist/workstation/local/h2a/runtime/mcp-central-attachment.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/mcp-central-attachment.js"
+    },
+    "./workstation/local/h2a/runtime/mcp-central-client": {
+      "types": "./dist/workstation/local/h2a/runtime/mcp-central-client.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/mcp-central-client.js"
+    },
+    "./workstation/local/h2a/runtime/mcp-central-context": {
+      "types": "./dist/workstation/local/h2a/runtime/mcp-central-context.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/mcp-central-context.js"
+    },
+    "./workstation/local/h2a/runtime/mcp-central-descriptor": {
+      "types": "./dist/workstation/local/h2a/runtime/mcp-central-descriptor.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/mcp-central-descriptor.js"
+    },
+    "./workstation/local/h2a/runtime/mcp-central-discovery": {
+      "types": "./dist/workstation/local/h2a/runtime/mcp-central-discovery.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/mcp-central-discovery.js"
+    },
+    "./workstation/local/h2a/runtime/mcp-central-initialize": {
+      "types": "./dist/workstation/local/h2a/runtime/mcp-central-initialize.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/mcp-central-initialize.js"
+    },
+    "./workstation/local/h2a/runtime/mcp-central-operator": {
+      "types": "./dist/workstation/local/h2a/runtime/mcp-central-operator.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/mcp-central-operator.js"
+    },
+    "./workstation/local/h2a/runtime/mcp-central-policy": {
+      "types": "./dist/workstation/local/h2a/runtime/mcp-central-policy.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/mcp-central-policy.js"
+    },
+    "./workstation/local/h2a/runtime/mcp-central-qualification": {
+      "types": "./dist/workstation/local/h2a/runtime/mcp-central-qualification.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/mcp-central-qualification.js"
+    },
+    "./workstation/local/h2a/runtime/mcp-central-shim": {
+      "types": "./dist/workstation/local/h2a/runtime/mcp-central-shim.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/mcp-central-shim.js"
+    },
+    "./workstation/local/h2a/runtime/mcp-central-start": {
+      "types": "./dist/workstation/local/h2a/runtime/mcp-central-start.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/mcp-central-start.js"
+    },
+    "./workstation/local/h2a/runtime/mcp-http/app": {
+      "types": "./dist/workstation/local/h2a/runtime/mcp-http/app.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/mcp-http/app.js"
+    },
+    "./workstation/local/h2a/runtime/mcp-http/hosted-mcp-server": {
+      "types": "./dist/workstation/local/h2a/runtime/mcp-http/hosted-mcp-server.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/mcp-http/hosted-mcp-server.js"
+    },
+    "./workstation/local/h2a/runtime/mcp-http/index": {
+      "types": "./dist/workstation/local/h2a/runtime/mcp-http/index.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/mcp-http/index.js"
+    },
+    "./workstation/local/h2a/runtime/mcp-http/oauth/config": {
+      "types": "./dist/workstation/local/h2a/runtime/mcp-http/oauth/config.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/mcp-http/oauth/config.js"
+    },
+    "./workstation/local/h2a/runtime/mcp-http/oauth/crypto": {
+      "types": "./dist/workstation/local/h2a/runtime/mcp-http/oauth/crypto.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/mcp-http/oauth/crypto.js"
+    },
+    "./workstation/local/h2a/runtime/mcp-http/oauth/file-store": {
+      "types": "./dist/workstation/local/h2a/runtime/mcp-http/oauth/file-store.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/mcp-http/oauth/file-store.js"
+    },
+    "./workstation/local/h2a/runtime/mcp-http/oauth/hono-oauth-router": {
+      "types": "./dist/workstation/local/h2a/runtime/mcp-http/oauth/hono-oauth-router.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/mcp-http/oauth/hono-oauth-router.js"
+    },
+    "./workstation/local/h2a/runtime/mcp-http/oauth/redirect-uri": {
+      "types": "./dist/workstation/local/h2a/runtime/mcp-http/oauth/redirect-uri.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/mcp-http/oauth/redirect-uri.js"
+    },
+    "./workstation/local/h2a/runtime/mcp-http/oauth/single-tenant-provider": {
+      "types": "./dist/workstation/local/h2a/runtime/mcp-http/oauth/single-tenant-provider.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/mcp-http/oauth/single-tenant-provider.js"
+    },
+    "./workstation/local/h2a/runtime/mcp-http/readonly-allowlist": {
+      "types": "./dist/workstation/local/h2a/runtime/mcp-http/readonly-allowlist.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/mcp-http/readonly-allowlist.js"
+    },
+    "./workstation/local/h2a/runtime/mcp-http/serve": {
+      "types": "./dist/workstation/local/h2a/runtime/mcp-http/serve.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/mcp-http/serve.js"
+    },
+    "./workstation/local/h2a/runtime/mcp-registry/broker": {
+      "types": "./dist/workstation/local/h2a/runtime/mcp-registry/broker.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/mcp-registry/broker.js"
+    },
+    "./workstation/local/h2a/runtime/mcp-version-alignment": {
+      "types": "./dist/workstation/local/h2a/runtime/mcp-version-alignment.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/mcp-version-alignment.js"
+    },
+    "./workstation/local/h2a/runtime/mcp/agent-launch": {
+      "types": "./dist/workstation/local/h2a/runtime/mcp/agent-launch.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/mcp/agent-launch.js"
+    },
+    "./workstation/local/h2a/runtime/mcp/diagnostic-log": {
+      "types": "./dist/workstation/local/h2a/runtime/mcp/diagnostic-log.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/mcp/diagnostic-log.js"
+    },
+    "./workstation/local/h2a/runtime/mcp/focus-dossier-relay": {
+      "types": "./dist/workstation/local/h2a/runtime/mcp/focus-dossier-relay.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/mcp/focus-dossier-relay.js"
+    },
+    "./workstation/local/h2a/runtime/mcp/focus-jobs": {
+      "types": "./dist/workstation/local/h2a/runtime/mcp/focus-jobs.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/mcp/focus-jobs.js"
+    },
+    "./workstation/local/h2a/runtime/mcp/focus-refusals": {
+      "types": "./dist/workstation/local/h2a/runtime/mcp/focus-refusals.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/mcp/focus-refusals.js"
+    },
+    "./workstation/local/h2a/runtime/mcp/focus-renderer-identity": {
+      "types": "./dist/workstation/local/h2a/runtime/mcp/focus-renderer-identity.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/mcp/focus-renderer-identity.js"
+    },
+    "./workstation/local/h2a/runtime/mcp/frame-budget": {
+      "types": "./dist/workstation/local/h2a/runtime/mcp/frame-budget.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/mcp/frame-budget.js"
+    },
+    "./workstation/local/h2a/runtime/mcp/handlers": {
+      "types": "./dist/workstation/local/h2a/runtime/mcp/handlers.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/mcp/handlers.js"
+    },
+    "./workstation/local/h2a/runtime/mcp/identity-state": {
+      "types": "./dist/workstation/local/h2a/runtime/mcp/identity-state.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/mcp/identity-state.js"
+    },
+    "./workstation/local/h2a/runtime/mcp/index": {
+      "types": "./dist/workstation/local/h2a/runtime/mcp/index.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/mcp/index.js"
+    },
+    "./workstation/local/h2a/runtime/mcp/notifications": {
+      "types": "./dist/workstation/local/h2a/runtime/mcp/notifications.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/mcp/notifications.js"
+    },
+    "./workstation/local/h2a/runtime/mcp/payload-store": {
+      "types": "./dist/workstation/local/h2a/runtime/mcp/payload-store.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/mcp/payload-store.js"
+    },
+    "./workstation/local/h2a/runtime/mcp/phase-trace": {
+      "types": "./dist/workstation/local/h2a/runtime/mcp/phase-trace.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/mcp/phase-trace.js"
+    },
+    "./workstation/local/h2a/runtime/mcp/server": {
+      "types": "./dist/workstation/local/h2a/runtime/mcp/server.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/mcp/server.js"
+    },
+    "./workstation/local/h2a/runtime/mcp/sessions": {
+      "types": "./dist/workstation/local/h2a/runtime/mcp/sessions.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/mcp/sessions.js"
+    },
+    "./workstation/local/h2a/runtime/mcp/stdio": {
+      "types": "./dist/workstation/local/h2a/runtime/mcp/stdio.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/mcp/stdio.js"
+    },
+    "./workstation/local/h2a/runtime/mcp/tools": {
+      "types": "./dist/workstation/local/h2a/runtime/mcp/tools.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/mcp/tools.js"
+    },
+    "./workstation/local/h2a/runtime/mcp/transport/streamable-http": {
+      "types": "./dist/workstation/local/h2a/runtime/mcp/transport/streamable-http.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/mcp/transport/streamable-http.js"
+    },
+    "./workstation/local/h2a/runtime/mcp/ui-render/assets": {
+      "types": "./dist/workstation/local/h2a/runtime/mcp/ui-render/assets.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/mcp/ui-render/assets.js"
+    },
+    "./workstation/local/h2a/runtime/mcp/ui-render/inline": {
+      "types": "./dist/workstation/local/h2a/runtime/mcp/ui-render/inline.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/mcp/ui-render/inline.js"
+    },
+    "./workstation/local/h2a/runtime/mcp/ui-render/resources": {
+      "types": "./dist/workstation/local/h2a/runtime/mcp/ui-render/resources.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/mcp/ui-render/resources.js"
+    },
+    "./workstation/local/h2a/runtime/mcp/ui-render/watermark": {
+      "types": "./dist/workstation/local/h2a/runtime/mcp/ui-render/watermark.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/mcp/ui-render/watermark.js"
+    },
+    "./workstation/local/h2a/runtime/mcp/wake-trace": {
+      "types": "./dist/workstation/local/h2a/runtime/mcp/wake-trace.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/mcp/wake-trace.js"
+    },
+    "./workstation/local/h2a/runtime/memory/admit-client": {
+      "types": "./dist/workstation/local/h2a/runtime/memory/admit-client.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/memory/admit-client.js"
+    },
+    "./workstation/local/h2a/runtime/memory/d11-ceremony": {
+      "types": "./dist/workstation/local/h2a/runtime/memory/d11-ceremony.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/memory/d11-ceremony.js"
+    },
+    "./workstation/local/h2a/runtime/memory/note-builder": {
+      "types": "./dist/workstation/local/h2a/runtime/memory/note-builder.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/memory/note-builder.js"
+    },
+    "./workstation/local/h2a/runtime/memory/port-v1": {
+      "types": "./dist/workstation/local/h2a/runtime/memory/port-v1.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/memory/port-v1.js"
+    },
+    "./workstation/local/h2a/runtime/memory/port-v2-adapter": {
+      "types": "./dist/workstation/local/h2a/runtime/memory/port-v2-adapter.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/memory/port-v2-adapter.js"
+    },
+    "./workstation/local/h2a/runtime/memory/port-v2-compat": {
+      "types": "./dist/workstation/local/h2a/runtime/memory/port-v2-compat.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/memory/port-v2-compat.js"
+    },
+    "./workstation/local/h2a/runtime/memory/preflight": {
+      "types": "./dist/workstation/local/h2a/runtime/memory/preflight.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/memory/preflight.js"
+    },
+    "./workstation/local/h2a/runtime/memory/promote-client": {
+      "types": "./dist/workstation/local/h2a/runtime/memory/promote-client.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/memory/promote-client.js"
+    },
+    "./workstation/local/h2a/runtime/memory/recall-client": {
+      "types": "./dist/workstation/local/h2a/runtime/memory/recall-client.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/memory/recall-client.js"
+    },
+    "./workstation/local/h2a/runtime/mirror/index": {
+      "types": "./dist/workstation/local/h2a/runtime/mirror/index.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/mirror/index.js"
+    },
+    "./workstation/local/h2a/runtime/nhi": {
+      "types": "./dist/workstation/local/h2a/runtime/nhi.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/nhi.js"
+    },
+    "./workstation/local/h2a/runtime/onboarding-core": {
+      "types": "./dist/workstation/local/h2a/runtime/onboarding-core.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/onboarding-core.js"
+    },
+    "./workstation/local/h2a/runtime/reliability-journal": {
+      "types": "./dist/workstation/local/h2a/runtime/reliability-journal.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/reliability-journal.js"
+    },
+    "./workstation/local/h2a/runtime/remote-agent/catalogue-watch": {
+      "types": "./dist/workstation/local/h2a/runtime/remote-agent/catalogue-watch.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/remote-agent/catalogue-watch.js"
+    },
+    "./workstation/local/h2a/runtime/remote-agent/cli-up-runner": {
+      "types": "./dist/workstation/local/h2a/runtime/remote-agent/cli-up-runner.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/remote-agent/cli-up-runner.js"
+    },
+    "./workstation/local/h2a/runtime/remote-agent/exclusions": {
+      "types": "./dist/workstation/local/h2a/runtime/remote-agent/exclusions.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/remote-agent/exclusions.js"
+    },
+    "./workstation/local/h2a/runtime/remote-agent/flag": {
+      "types": "./dist/workstation/local/h2a/runtime/remote-agent/flag.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/remote-agent/flag.js"
+    },
+    "./workstation/local/h2a/runtime/remote-agent/index": {
+      "types": "./dist/workstation/local/h2a/runtime/remote-agent/index.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/remote-agent/index.js"
+    },
+    "./workstation/local/h2a/runtime/remote-agent/keyring": {
+      "types": "./dist/workstation/local/h2a/runtime/remote-agent/keyring.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/remote-agent/keyring.js"
+    },
+    "./workstation/local/h2a/runtime/remote-agent/link-port": {
+      "types": "./dist/workstation/local/h2a/runtime/remote-agent/link-port.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/remote-agent/link-port.js"
+    },
+    "./workstation/local/h2a/runtime/remote-agent/node-key": {
+      "types": "./dist/workstation/local/h2a/runtime/remote-agent/node-key.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/remote-agent/node-key.js"
+    },
+    "./workstation/local/h2a/runtime/remote-agent/qualified-native-clock": {
+      "types": "./dist/workstation/local/h2a/runtime/remote-agent/qualified-native-clock.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/remote-agent/qualified-native-clock.js"
+    },
+    "./workstation/local/h2a/runtime/remote-agent/run-proof": {
+      "types": "./dist/workstation/local/h2a/runtime/remote-agent/run-proof.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/remote-agent/run-proof.js"
+    },
+    "./workstation/local/h2a/runtime/remote-agent/runner-authority-store": {
+      "types": "./dist/workstation/local/h2a/runtime/remote-agent/runner-authority-store.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/remote-agent/runner-authority-store.js"
+    },
+    "./workstation/local/h2a/runtime/remote-agent/runner-control": {
+      "types": "./dist/workstation/local/h2a/runtime/remote-agent/runner-control.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/remote-agent/runner-control.js"
+    },
+    "./workstation/local/h2a/runtime/remote-agent/runner-detached": {
+      "types": "./dist/workstation/local/h2a/runtime/remote-agent/runner-detached.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/remote-agent/runner-detached.js"
+    },
+    "./workstation/local/h2a/runtime/remote-agent/runner-lock": {
+      "types": "./dist/workstation/local/h2a/runtime/remote-agent/runner-lock.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/remote-agent/runner-lock.js"
+    },
+    "./workstation/local/h2a/runtime/remote-agent/runner-session": {
+      "types": "./dist/workstation/local/h2a/runtime/remote-agent/runner-session.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/remote-agent/runner-session.js"
+    },
+    "./workstation/local/h2a/runtime/remote-agent/runner-worker": {
+      "types": "./dist/workstation/local/h2a/runtime/remote-agent/runner-worker.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/remote-agent/runner-worker.js"
+    },
+    "./workstation/local/h2a/runtime/remote-agent/service": {
+      "types": "./dist/workstation/local/h2a/runtime/remote-agent/service.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/remote-agent/service.js"
+    },
+    "./workstation/local/h2a/runtime/remote-agent/serving-state": {
+      "types": "./dist/workstation/local/h2a/runtime/remote-agent/serving-state.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/remote-agent/serving-state.js"
+    },
+    "./workstation/local/h2a/runtime/remote-agent/share-allowlist": {
+      "types": "./dist/workstation/local/h2a/runtime/remote-agent/share-allowlist.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/remote-agent/share-allowlist.js"
+    },
+    "./workstation/local/h2a/runtime/remote-agent/terminal-bridge": {
+      "types": "./dist/workstation/local/h2a/runtime/remote-agent/terminal-bridge.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/remote-agent/terminal-bridge.js"
+    },
+    "./workstation/local/h2a/runtime/remote-agent/trunk-contract": {
+      "types": "./dist/workstation/local/h2a/runtime/remote-agent/trunk-contract.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/remote-agent/trunk-contract.js"
+    },
+    "./workstation/local/h2a/runtime/remote-agent/types": {
+      "types": "./dist/workstation/local/h2a/runtime/remote-agent/types.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/remote-agent/types.js"
+    },
+    "./workstation/local/h2a/runtime/remote-agent/wire-ids": {
+      "types": "./dist/workstation/local/h2a/runtime/remote-agent/wire-ids.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/remote-agent/wire-ids.js"
+    },
+    "./workstation/local/h2a/runtime/remote/index": {
+      "types": "./dist/workstation/local/h2a/runtime/remote/index.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/remote/index.js"
+    },
+    "./workstation/local/h2a/runtime/reporting/index": {
+      "types": "./dist/workstation/local/h2a/runtime/reporting/index.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/reporting/index.js"
+    },
+    "./workstation/local/h2a/runtime/send": {
+      "types": "./dist/workstation/local/h2a/runtime/send.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/send.js"
+    },
+    "./workstation/local/h2a/runtime/subcontractors/cli": {
+      "types": "./dist/workstation/local/h2a/runtime/subcontractors/cli.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/subcontractors/cli.js"
+    },
+    "./workstation/local/h2a/runtime/subcontractors/grants": {
+      "types": "./dist/workstation/local/h2a/runtime/subcontractors/grants.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/subcontractors/grants.js"
+    },
+    "./workstation/local/h2a/runtime/subcontractors/service": {
+      "types": "./dist/workstation/local/h2a/runtime/subcontractors/service.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/subcontractors/service.js"
+    },
+    "./workstation/local/h2a/runtime/subcontractors/webjobs-cli": {
+      "types": "./dist/workstation/local/h2a/runtime/subcontractors/webjobs-cli.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/subcontractors/webjobs-cli.js"
+    },
+    "./workstation/local/h2a/runtime/sysml/index": {
+      "types": "./dist/workstation/local/h2a/runtime/sysml/index.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/sysml/index.js"
+    },
+    "./workstation/local/h2a/runtime/temp-audit": {
+      "types": "./dist/workstation/local/h2a/runtime/temp-audit.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/temp-audit.js"
+    },
+    "./workstation/local/h2a/runtime/temp-usage": {
+      "types": "./dist/workstation/local/h2a/runtime/temp-usage.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/temp-usage.js"
+    },
+    "./workstation/local/h2a/runtime/trust/role-proof": {
+      "types": "./dist/workstation/local/h2a/runtime/trust/role-proof.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/trust/role-proof.js"
+    },
+    "./workstation/local/h2a/runtime/unmanaged-handover": {
+      "types": "./dist/workstation/local/h2a/runtime/unmanaged-handover.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/unmanaged-handover.js"
+    },
+    "./workstation/local/h2a/runtime/upgrade/adoption-execute": {
+      "types": "./dist/workstation/local/h2a/runtime/upgrade/adoption-execute.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/upgrade/adoption-execute.js"
+    },
+    "./workstation/local/h2a/runtime/upgrade/adoption-image": {
+      "types": "./dist/workstation/local/h2a/runtime/upgrade/adoption-image.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/upgrade/adoption-image.js"
+    },
+    "./workstation/local/h2a/runtime/upgrade/adoption-need": {
+      "types": "./dist/workstation/local/h2a/runtime/upgrade/adoption-need.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/upgrade/adoption-need.js"
+    },
+    "./workstation/local/h2a/runtime/upgrade/bootstrap-session": {
+      "types": "./dist/workstation/local/h2a/runtime/upgrade/bootstrap-session.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/upgrade/bootstrap-session.js"
+    },
+    "./workstation/local/h2a/runtime/upgrade/h4-store": {
+      "types": "./dist/workstation/local/h2a/runtime/upgrade/h4-store.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/upgrade/h4-store.js"
+    },
+    "./workstation/local/h2a/runtime/upgrade/image-policy": {
+      "types": "./dist/workstation/local/h2a/runtime/upgrade/image-policy.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/upgrade/image-policy.js"
+    },
+    "./workstation/local/h2a/runtime/upgrade/index": {
+      "types": "./dist/workstation/local/h2a/runtime/upgrade/index.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/upgrade/index.js"
+    },
+    "./workstation/local/h2a/runtime/upgrade/launcher-install": {
+      "types": "./dist/workstation/local/h2a/runtime/upgrade/launcher-install.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/upgrade/launcher-install.js"
+    },
+    "./workstation/local/h2a/runtime/upgrade/legacy-exclusion": {
+      "types": "./dist/workstation/local/h2a/runtime/upgrade/legacy-exclusion.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/upgrade/legacy-exclusion.js"
+    },
+    "./workstation/local/h2a/runtime/upgrade/legacy-observers": {
+      "types": "./dist/workstation/local/h2a/runtime/upgrade/legacy-observers.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/upgrade/legacy-observers.js"
+    },
+    "./workstation/local/h2a/runtime/upgrade/managed-launcher": {
+      "types": "./dist/workstation/local/h2a/runtime/upgrade/managed-launcher.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/upgrade/managed-launcher.js"
+    },
+    "./workstation/local/h2a/runtime/upgrade/npm-command": {
+      "types": "./dist/workstation/local/h2a/runtime/upgrade/npm-command.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/upgrade/npm-command.js"
+    },
+    "./workstation/local/h2a/runtime/upgrade/physical-installation": {
+      "types": "./dist/workstation/local/h2a/runtime/upgrade/physical-installation.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/upgrade/physical-installation.js"
+    },
+    "./workstation/local/h2a/runtime/upgrade/published-payload": {
+      "types": "./dist/workstation/local/h2a/runtime/upgrade/published-payload.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/upgrade/published-payload.js"
+    },
+    "./workstation/local/h2a/runtime/upgrade/status-report": {
+      "types": "./dist/workstation/local/h2a/runtime/upgrade/status-report.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/upgrade/status-report.js"
+    },
+    "./workstation/local/h2a/runtime/upgrade/unmanage": {
+      "types": "./dist/workstation/local/h2a/runtime/upgrade/unmanage.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/upgrade/unmanage.js"
+    },
+    "./workstation/local/h2a/runtime/upgrade/upgrade-authority": {
+      "types": "./dist/workstation/local/h2a/runtime/upgrade/upgrade-authority.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/upgrade/upgrade-authority.js"
+    },
+    "./workstation/local/h2a/runtime/upgrade/upgrade-cli": {
+      "types": "./dist/workstation/local/h2a/runtime/upgrade/upgrade-cli.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/upgrade/upgrade-cli.js"
+    },
+    "./workstation/local/h2a/runtime/upgrade/upgrade-delegate": {
+      "types": "./dist/workstation/local/h2a/runtime/upgrade/upgrade-delegate.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/upgrade/upgrade-delegate.js"
+    },
+    "./workstation/local/h2a/runtime/upgrade/upgrade-dispatch": {
+      "types": "./dist/workstation/local/h2a/runtime/upgrade/upgrade-dispatch.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/upgrade/upgrade-dispatch.js"
+    },
+    "./workstation/local/h2a/runtime/upgrade/upgrade-run": {
+      "types": "./dist/workstation/local/h2a/runtime/upgrade/upgrade-run.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/upgrade/upgrade-run.js"
+    },
+    "./workstation/local/h2a/runtime/version/agent-version": {
+      "types": "./dist/workstation/local/h2a/runtime/version/agent-version.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/version/agent-version.js"
+    },
+    "./workstation/local/h2a/runtime/vibe-gate": {
+      "types": "./dist/workstation/local/h2a/runtime/vibe-gate.d.ts",
+      "import": "./dist/workstation/local/h2a/runtime/vibe-gate.js"
     }
   },
   "files": [
@@ -343,17 +1363,24 @@
     "examples/memory-mcp-stdio.mjs",
     "docs/memory-mcp.md",
     "docs/memory-mcp-candidate.md",
+    "docs/memory-workstation.md",
+    "scripts/install-lane-pilot.sh",
     "contracts",
+    "assets/local",
+    "assets/memory-host",
     "assets/storage",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "THIRD-PARTY-NOTICES.md"
   ],
   "publishConfig": {
     "provenance": true,
     "access": "public"
   },
   "bin": {
-    "session-archive": "./dist/session-archive/bin.js"
+    "cluster-mesh": "./dist/workstation/local/cli.js",
+    "session-archive": "./dist/session-archive/bin.js",
+    "cluster-mesh-lane": "./dist/workstation/lane-pilot/cli.js"
   },
   "engines": {
     "node": ">=24.15.0 <25.0.0 || >=25.9.0"
@@ -370,23 +1397,28 @@
     "./dist/compose/**"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json && node scripts/dist-scope.mjs",
+    "prepack": "node scripts/dist-scope.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run tests"
   },
   "dependencies": {
-    "@sentropic/contracts": "^0.3.2",
+    "@hono/mcp": "0.3.2",
+    "@hono/node-server": "2.1.6",
+    "@sentropic/contracts": "^0.3.3",
     "@sentropic/engram-live": "0.2.0-pre.1",
     "@sentropic/events": "^0.2.0",
     "@sentropic/mcp-platform": ">=0.4.0 <0.5.0",
     "@stablelib/sha256": "2.0.1",
-    "hono": "^4.10.7"
+    "ajv": "8.20.0",
+    "hono": "^4.13.16",
+    "toml-eslint-parser": "0.10.1"
   },
   "peerDependencies": {
     "@sentropic/design-system-svelte": "^0.34.0",
     "@sentropic/auth-ui": "^0.9.0",
     "svelte": "^5.0.0",
-    "@sentropic/engram": ">=0.33.0 <0.34.0",
+    "@sentropic/engram": ">=0.36.0 <0.37.0",
     "@sentropic/comments": "^0.3.0 || ^0.4.0 || ^0.5.0",
     "@sentropic/llm-mesh": "0.19.2 || >=0.22.0 <0.39.0",
     "@sentropic/llm-gateway": ">=0.19.0 <0.28.0",
@@ -394,7 +1426,7 @@
     "@sentropic/auth-hono": "^0.15.0 || ^0.16.0 || ^0.17.0 || ^0.18.0 || ^0.19.0",
     "@sentropic/artifacts": ">=0.2.0 <0.3.0",
     "@modelcontextprotocol/sdk": "^1.31.0",
-    "jose": "^5.10.0"
+    "jose": "^5.10.0 || ^6.1.0"
   },
   "peerDependenciesMeta": {
     "@sentropic/design-system-svelte": { "optional": true },
@@ -411,7 +1443,7 @@
     "jose": { "optional": true }
   },
   "devDependencies": {
-    "@sentropic/engram": "0.33.0",
+    "@sentropic/engram": "0.36.0",
     "@types/node": "^22.10.10",
     "typescript": "5.4.5"
   }

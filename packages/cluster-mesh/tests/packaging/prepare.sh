@@ -122,7 +122,8 @@ if [ -n "$receipt" ]; then cp "$receipt" "$auth_ui_tgz"; fi
 
 # The candidate's @sentropic/contracts floor is a same-PR release, so no committed lock carries its
 # metadata yet. Authorize the packed contracts archive for every fixture that installs the candidate,
-# and prove which release the installed mesh resolves (tests/packaging/remote-consumer.spec.ts).
+# and prove which release the installed mesh resolves (tests/packaging/remote-consumer.spec.ts and
+# tests/packaging/pages-consumer.spec.ts).
 # Prefer a verified sibling receipt or candidate closure archive before requiring a local build.
 receipt="$(node "$here/siblings.mjs" candidate "$siblings" @sentropic/contracts "$(train_version contracts)")"
 if [ -n "${CLUSTER_MESH_CANDIDATES:-}" ] || [ -z "$receipt" ]; then
@@ -276,6 +277,11 @@ fixture bare
 consumer "$work/remote-consumer" "@sentropic/cluster-mesh=file:$tgz" "@sentropic/contracts=$contracts_spec"
 (cd "$work/remote-consumer" && node "$source_root/scripts/ci/locked-consumer.mjs" $quiet >/dev/null)
 tuple remote-consumer
+# Proves the contracts release the installed mesh resolves, the public compose/pages subpath and its
+# runtime export (pages-consumer.spec.ts).
+consumer "$work/pages-consumer" "@sentropic/cluster-mesh=file:$tgz" "@sentropic/contracts=$contracts_spec"
+(cd "$work/pages-consumer" && node "$source_root/scripts/ci/locked-consumer.mjs" $quiet >/dev/null)
+tuple pages-consumer
 fi
 
 # Selected consumer: start from E8's committed lock, substituting the local artifacts candidate.
@@ -374,6 +380,9 @@ fixture latest
 node -e 'const fs = require("fs"); const cm = JSON.parse(fs.readFileSync(process.argv[1] + "/package.json", "utf8"));
   const dir = process.argv[2]; const pkg = JSON.parse(fs.readFileSync(dir + "/package.json", "utf8"));
   pkg.dependencies = { "@sentropic/cluster-mesh": "file:" + process.argv[3], ...cm.peerDependencies, hono: cm.dependencies.hono };
+  // TEMPORARY (BRP5-EX2, GHSA-wp8c-jm64-5g84): engram 0.36.0 pins parse5 7.3.0, no longer served by the frozen registry.
+  // Remove once engram publishes a release on parse5 >= 8.1.1; real consumers still resolve 7.3.0 until then.
+  pkg.overrides = { "@sentropic/engram": { parse5: "8.1.1" } };
   fs.writeFileSync(dir + "/package.json", JSON.stringify(pkg, null, 2));' "$(pwd)" "$work/latest" "$tgz"
 latest_overrides=""
 for sib in llm-mesh llm-gateway auth-hono comments mcp-platform mcp-auth oauth-verify contracts events artifacts; do

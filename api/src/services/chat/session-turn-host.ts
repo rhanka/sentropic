@@ -98,7 +98,7 @@ export function createSessionTurnHost(
     const claimed = await owned(turn, authority);
     if (!claimed || (claimed.row && !claimed.owner)) throw new Error('session_turn_authority_refused');
     if (!claimed.row) throw new Error('session_turn_stream_unavailable');
-    for (let after = turn.afterSequence; !signal.aborted;) {
+    for (let after = turn.afterSequence, ended = false; !signal.aborted;) {
       const { rows } = await db.query<{ sequence: number; data: TurnEvent }>('SELECT sequence, data FROM chat_stream_events'
         + ' WHERE stream_id = $1 AND sequence > $2 ORDER BY sequence', [claimed.id, after]);
       for (const { sequence, data } of rows) {
@@ -106,8 +106,11 @@ export function createSessionTurnHost(
         if (data.type === 'terminal') return;
         after = sequence;
       }
-      if (rows.length === 0 && await closed(claimed.id)) return;
-      if (rows.length === 0) await sleep(pollMs, undefined, { signal }).catch(() => {});
+      if (rows.length > 0) continue;
+      if (ended) return;
+      // The turn may end after the empty read above: only an empty read that follows the end is the last one.
+      ended = await closed(claimed.id);
+      if (!ended) await sleep(pollMs, undefined, { signal }).catch(() => {});
     }
   }, async cancel(turn, authority) {
     const claimed = await owned(turn, authority);

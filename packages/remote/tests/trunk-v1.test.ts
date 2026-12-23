@@ -1,3 +1,4 @@
+import { sxWireVectors, trunkRecordJcsBytes } from '#cluster-mesh/trunk';
 import { approvedKey } from './fixtures/approved-key.ts';
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
@@ -394,6 +395,56 @@ test('should close a trunk link instead of renewing it under a drifted state gen
   assert.equal(h.adapter.activeLinkCount(), 0);
 });
 
+function chatPeer() {
+  const { adapter, admissions, received } = harness();
+  const { peer } = connected(adapter);
+  peer.send(auth(challenge(peer.last('hello'))));
+  peer.send(stateApplied(peer));
+  return { peer, socket: admissions[0]!.socket, received };
+}
+
+test('M4 vectors preserve both sequences, both decisions and exact encoded credit', () => {
+  const { peer, socket, received } = chatPeer();
+  const { appToNode, nodeToApp, invalid } = sxWireVectors();
+  let outbound = Number(peer.last('state.active').s);
+  for (const frame of [...invalid, ...nodeToApp]) assert.equal(socket.write(frame as TrunkFrame), false);
+  for (const { v, s, ...frame } of appToNode) {
+    assert.equal(socket.write(frame), true);
+    assert.deepEqual(peer.last(frame.t), { ...frame, v, s: ++outbound });
+  }
+  let s = 2;
+  for (const event of nodeToApp) {
+    const record = { ...event, s: ++s };
+    peer.send(record);
+    assert.deepEqual(received.at(-1), { record, bytes: trunkRecordJcsBytes(record).length });
+  }
+  const large = { ...nodeToApp[2], s: ++s,
+    payload: { turnId: 'a', sequence: 7, data: { delta: 'é'.repeat(12000) } } };
+  peer.send(large);
+  assert.equal(received.at(-1)?.bytes, trunkRecordJcsBytes(large).length);
+  assert.equal(peer.closes, 0);
+});
+
+test('a rejected UTF-8 command consumes no sequence or PTY traffic', () => {
+  const { peer, socket } = chatPeer();
+  const next = Number(peer.last('state.active').s) + 1;
+  const frame = { t: 'sx.input' as const, sid: 'session', ch: 2, inputId: '1-key', text: '🌐\n'.repeat(1500) };
+  assert.equal(socket.write(frame), false);
+  assert.equal(socket.write({ ...frame, text: 'hello' }), true);
+  assert.equal(peer.last('sx.input').s, next);
+});
+
+test('reject structured traffic in the wrong direction, on reserved channels or outside the profile', () => {
+  const { appToNode, nodeToApp, invalid } = sxWireVectors();
+  for (const bad of [...invalid, ...appToNode, { ...appToNode[0], ch: 0 },
+    { ...nodeToApp[0], ch: 1 }, { ...nodeToApp[0], t: 'sx.unknown' }]) {
+    const { peer, received } = chatPeer();
+    peer.send({ ...bad as object, s: 3 });
+    assert.equal(received.length, 0);
+    assert.equal(peer.closes, 1);
+  }
+});
+
 test('should enforce approval.operate in the admitted trunk write check', () => {
   for (const operate of [true, false]) {
     const h = harness(undefined, Infinity, operate);
@@ -403,4 +454,57 @@ test('should enforce approval.operate in the admitted trunk write check', () => 
     assert.equal(h.admissions.length, 1);
     assert.equal(h.admissions[0].mayOperate(), operate);
   }
+});
+
+test('should emit hard-expired instead of public-key-revoked when async revalidation finishes past v1ExpiresAtMs', async () => {
+  let now = timeboxEnd - 10;
+  const clock = {
+    now: () => now,
+    schedule: (_delay: number, _run: () => void) => () => {},
+  };
+  let resolveLookup: ((value: ReturnType<ReturnType<typeof approvedKey>>) => void) | undefined;
+  let defer = false;
+  const baseLookup = approvedKey({ nodeId: 'workstation-1', enrollmentRef: 'remote-pinned-node', publicKey: keys.publicKey });
+  const adapter = createTrunkAdapter({
+    meshId: 'remote-preprod',
+    endpoint: 'wss://preprod.remote.sent-tech.ca/trunk/v1',
+    tenantId: 'sentropic',
+    userId: 'owner',
+    lookup: (nodeId, ref) => {
+      const key = baseLookup(nodeId, ref);
+      const approved = key && { ...key, expiresAt: timeboxEnd, operate: true };
+      if (!defer) return approved;
+      return new Promise((resolve) => { resolveLookup = resolve; });
+    },
+    publicKey: keys.publicKey,
+    v1ExpiresAtMs: timeboxEnd,
+    clock,
+    audit: { record: () => {}, flush: () => Promise.resolve() } as unknown as BrokerAudit,
+    barrierComplete: () => true,
+    authority: () => ({
+      brokerGeneration: 1, bootId: 'boot-test', stateGeneration: 1, trunkId: '', authorityExpiresAtMs: timeboxEnd,
+    }),
+  });
+  adapter.install({
+    onAdmitted: () => ({ receive: () => {}, disconnect: () => {} }),
+  }, '/trunk/v1');
+  const { peer } = connected(adapter);
+  peer.send(auth(challenge(peer.last('hello'))));
+  peer.send(stateApplied(peer));
+  assert.equal(adapter.activeLinkCount(), 1);
+
+  // Start a sweep just before v1ExpiresAtMs, then let the clock cross the deadline
+  // before the async lookup settles (and before the timebox timer fires).
+  defer = true;
+  adapter.sweep();
+  assert.ok(resolveLookup, 'sweep started async revalidation');
+  now = timeboxEnd;
+  resolveLookup(undefined);
+  await new Promise((resolve) => setImmediate(resolve));
+
+  const lifecycle = peer.records().find((record) => record.t === 'enrol.lifecycle');
+  assert.equal(lifecycle?.kind, 'hard-expired', 'must emit hard-expired notice');
+  assert.equal(peer.records().find((record) => record.t === 'err' && record.code === 'public-key-revoked'), undefined);
+  assert.equal(peer.closeCodes.at(-1), 1008);
+  assert.equal(adapter.activeLinkCount(), 0);
 });

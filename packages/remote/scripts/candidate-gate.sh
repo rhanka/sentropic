@@ -91,6 +91,7 @@ docker run -d --name "$tools" --network "container:$pg" --init -u "$(id -u):$(id
   -e DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/postgres -e REMOTE_JOB_DATABASE=remote \
   -e REMOTE_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/remote -e REMOTE_JOB_RUN_DIR=/run-dir \
   --mount "type=bind,source=$REMOTE_PACKAGE_DIR,target=/pkg,readonly" \
+  --mount "type=bind,source=$CHAT_SERVER_DIR,target=/chat-server,readonly" \
   --mount "type=bind,source=$REMOTE_PACKAGE_DIR/../auth-hono,target=/auth-hono,readonly" \
   --mount "type=bind,source=$CLUSTER_MESH_DIR,target=/cluster-mesh,readonly" \
   --mount "type=bind,source=$run,target=/run-dir" "$REMOTE_TOOLS_IMAGE" \
@@ -152,9 +153,9 @@ image)
   ;;
 browser)
   in_tools sh tests/browser-gate/certificates.sh /run-dir/gate
+  docker exec -i "$pg" psql -U postgres -d remote -v ON_ERROR_STOP=1 -q < "$REMOTE_PACKAGE_DIR/tests/browser-gate/workspace.sql"
   # The one addition to the pod: trust in the gate's certificate authority.
   start_app "$credentials" -e NODE_EXTRA_CA_CERTS=/gate/ca.crt \
-    -e REMOTE_API_BASE_URL=http://127.0.0.1:7443 \
     --mount "type=bind,source=$run/gate/ca.crt,target=/gate/ca.crt,readonly"
   docker exec -d -w /work/pkg "$tools" sh -c 'exec node tests/browser-gate/gate-server.ts >/tmp/gate-server.log 2>&1'
   in_tools node tests/browser-gate/gate-driver.mjs || { in_tools tail -n 40 /tmp/gate-server.log >&2; exit 1; }

@@ -17,6 +17,300 @@
     server-minted opaque ids, close-with-purge, expired/quarantined health counters.
   - Notes the `purgeRegistration` trust boundary in the port contract.
 
+## 0.48.3
+
+- The package now ships `dist/package.json`, written by the build:
+  `{"type":"module","sideEffects":[…]}`, 243 bytes. Node reads the
+  nearest `package.json` again for each imported file, to find its
+  module format. That was the root one, 71 KB because of its exports
+  map: a program that loads the whole h2a runtime read it about 1,200
+  times (82 MB), and a central with 15,000 entries went over its
+  350 MiB limit. The exports map, the entry points and the root
+  `package.json` fields are unchanged.
+- The file repeats the root `sideEffects` for `dist`, because bundlers
+  read that field from the nearest `package.json`. The esbuild bundles
+  compared are byte-identical to those made with 0.48.2.
+- The memory registry entry reads its manifest relative to its own
+  module, no longer through `import.meta.resolve` of the package name.
+- An h2a image lists every `package.json` in its manifest and refuses
+  one that is not there: rebuild the image, do not add the file to an
+  existing one.
+
+## 0.48.2
+
+- `h2a_conductor_grant`, `h2a_conductor_revoke` and
+  `h2a_conductor_claim` no longer fail with
+  `mutation_lock_unavailable` when several run together on the
+  central. They waited for the writer lock synchronously, on the event
+  loop that also had to release the turns already queued by the same
+  process: the wait could only time out, and it froze the central for
+  up to 5 s, which made other processes time out behind it. The turn
+  is now awaited without blocking the loop, for up to 10 s and never
+  past the 8 s budget of a central call. The seat write starts only
+  once the lock is held, so it runs once or not at all. Exclusion, lock
+  order and the refusal returned when the wait expires are unchanged.
+  The synchronous functions used by the CLI are unchanged.
+- `h2a remote`: a handshake the broker refuses with a retryable `err`
+  (`recovery-required`, `broker-fence-pending`,
+  `broker-generation-unconfirmed`) is now written to
+  `link-status.json` as `disconnected` with its code, at every
+  attempt. Before, the file kept `stopped` / `up` and nothing showed
+  the refusal. The `status` line names the reason of a disconnected
+  link, and for `recovery-required` it says that the owner must
+  confirm the recovery on the site page (new field
+  `status.linkAdvice`, `null` otherwise).
+- `h2a remote up` takes `.runner.lock` back when its owner is proven
+  dead on this host; before, a killed worker blocked every later `up`
+  with `runner-lock-held`. A lock of another host, of a live process,
+  or with any doubt is still refused. The lock record gains a
+  `provenance` field (machine, boot, pid namespace, process start),
+  which exposes a reused pid; `readRunnerLockOwner` and `status` do
+  not return it. For a record written by an earlier version, only an
+  absent pid is a proof. `down` no longer signals a pid that was
+  reused.
+- `h2a remote up` returns once the detached worker has reported. It
+  kept the worker's stderr pipe open and waited as long as the worker
+  lived. The worker now also survives a write to that closed pipe.
+- `h2a remote up` no longer lets a started agent pass for an open
+  link: its result carries `linkEstablished`, and a `notice` saying
+  that the link is not established yet. While the worker dials,
+  `link-status.json` says `connecting` instead of `stopped`; it is
+  written before the start, so it no longer covers what the worker
+  reports, and a start that fails is recorded as `stopped` with its
+  reason.
+- `runRemoteControlVerb('up')` answers `agentRunning: true` only when
+  the start gives the pid of the agent. While the detached worker has
+  not answered, it says `false`, and the `notice` speaks of the link
+  only; before, a start the worker then refused had already been
+  announced as a running agent. The caller adds the worker's verdict,
+  as the `h2a remote up` command does.
+- `h2a remote down` no longer kills a slow worker inside its last
+  status write. After the unchanged 2 s bound it lets the worker finish
+  for up to 3 s more; `kill` and an unacknowledged revoke do not wait.
+  The signal is then sent while the command holds the state locks (1 s
+  at most for each), so the worker cannot be in a write. A worker
+  frozen inside one is still ended. Once the process is gone, the
+  command removes what it left: the state locks, `.runner.lock` and
+  the runner record. No `.lock.quarantine-*` file is created.
+- `handleConductorReleaseAsync` awaits the same turn for a release that carries a transfer; without one, `h2a_conductor_release` is still refused at once.
+
+## 0.48.1
+
+- Port the h2a post-rc.17 fixes (rhanka/h2a `v0.98.13-rc.17`..`b47841692`)
+  into `./workstation/local/h2a`, under the same import rewrites and
+  `PORT-EDGE` seams as the rc.17 port. An operator grant now survives a
+  reconnect of the same instance — new sessionId, same central
+  attachment, same live process launch — proven by an instance-key
+  session seal (new internal module `runtime/identity/session-seal`;
+  `H2ASession` gains the optional `attachmentSeal`, withheld as
+  process-identity at the mirror send boundary) against launch
+  evidence the grantor signs into the grant audit at grant time; the
+  session registry seals only its own instance's rows (`sealSigner`).
+  A launched session's two presences (the wrapper reader and the
+  agent's MCP server) now delegate as one: `launchedSession` /
+  `launchedTerminal` bind them by process parentage only, vibe
+  delegation accepts the seat or CONTROL held by either identity,
+  and stdio derives the delegation from the launch reader when the
+  host hides the launch environment from its MCP server. No deep
+  export is added (the new module is internal to the ported tree)
+  and no dependency changes.
+- Fix the lazy shim bridge ignoring a late Track registration while
+  its first central connection is still pending (P14-1): an empty
+  name list counts as unknown, and each request makes one local
+  attempt before it goes to central. Once the bridge has tried to
+  connect, Track reads go to central, as in h2a.
+- `h2a_session_open` no longer accepts a caller-declared `pid`, and
+  ignores a declared `pid` or `startTime` (rhanka/h2a #1264). The row
+  keeps the process observed by the bridge, so a session can no
+  longer borrow the seat of another launch.
+- The shipped registry-entry digest tables are now host-injected
+  (D3): new seam `registerShippedEntryDigests` (the 21st in
+  `INJECTION_MANIFEST`) supplies the current and prior tables that
+  `registry/bridge-lock` verifies against, replacing the copy
+  previously compiled into this package, which named an h2a version
+  and digest no published h2a carried. The bridge-lock checks are
+  unchanged, and without the registration every read of either
+  table throws, so verification refuses instead of accepting an
+  unproven descriptor. `registry/shipped-entry-digests` is removed;
+  `CURRENT_SHIPPED_ENTRY_DIGESTS` and `PRIOR_SHIPPED_ENTRY_DIGESTS`
+  remain available from `registry/bridge-lock` as live views over
+  the registered tables.
+- The bridge version is read from the registered h2a host package; no
+  h2a version is compiled into this package. `embeddedPackageVersion`
+  is no longer exported from `runtime/mcp-central-descriptor` (0.48.0
+  exported it). When the host version cannot be read, for example
+  while `npm i -g` replaces h2a, the bridge announces `unknown` in
+  `serverInfo.version` and in its registration instead of failing the
+  handshake; `unknown` is never reported as matching the installed
+  version.
+- Known limitation, already present in 0.48.0: in a managed image, the
+  image policy refuses the `--import` preload of the h2a workers.
+  Asynchronous Focus builds fail with `worker_spawn_failed`, and the
+  automatic upgrade at boot does not start (no message is shown). npm
+  installations are not affected.
+
+## 0.48.0
+
+(Main carried the `./trunk` changes below as its 0.45.0 candidate, the
+modal-detector help-text fix as its 0.45.1 candidate and the
+workstation-memory service as its 0.47.0 candidate (#1320), without this
+port; this branch carried the port as its 0.46.0 candidate. npm still
+lists 0.44.0 as latest, so all change sets first ship together in
+0.48.0.)
+
+- New public subpath `./workstation/local/h2a`: the verbatim h2a
+  local-workstation port with a typed host-injection API
+  (`INJECTION_MANIFEST`, 20 `registerX` seams, `assertInjected()`). Every
+  host edge (Track, Focus, `@sentropic/h2a-runtime` loaders, webjobs) and
+  host asset/entrypoint paths (`registerHostPaths`) are registered by the
+  embedding host at startup; no production path in the ported tree
+  loads `@sentropic/h2a-runtime` or `@sentropic/track` by name
+  (caller-supplied test seams excluded) (focus publish,
+  canevas and loop adapters, remote-agent catalogue/terminal,
+  human-output, the pty actuator, the Track package probe and the Focus
+  runtime-dependency list all go through `inject-ports.ts` seams,
+  enforced by a guard test), and neither package is a dependency of this
+  package. This package gains
+  the h2a runtime npm dependencies (`@hono/mcp`, `@hono/node-server`,
+  `ajv`, `toml-eslint-parser`, `hono ^4.13.16`) the ported tree imports.
+  Third-party licence notices for the inlined BPMN bundle and the
+  vendored h2a/engram sources ship in `THIRD-PARTY-NOTICES.md`. The port tracks h2a `0.98.13-rc.17` (`0f224e6c4`): the
+  rc.17 `runtime`/`registry` delta is applied verbatim under the same
+  import rewrites and `PORT-EDGE` seams, including the new
+  `runtime/governance/seat-conductor` modules (P10). Beside the index
+  entry, the 248 deep paths imported by h2a's thin consumer
+  (rhanka/h2a#1255) are exported explicitly as
+  `./workstation/local/h2a/<stem>` (dist `types` + `import`), generated by
+  `scripts/h2a-deep-exports.mjs`; there is still no wildcard export,
+  because the published-install qualification gate only admits enumerable
+  exports, each import-probed in a clean consumer (P8c, P10).
+- Restore two user-facing help texts in the workstation terminal modal
+  detectors that were lost versus the old h2a hints (h2a request « 0 nouveau
+  code spécifique h2a. Tout est cluster mesh »; source of truth:
+  h2a REVIEW-1229-r4-helium §2 and `onboarding-core.ts:375`/`:431-432` on h2a
+  origin/main). `cli-hooks-review-required` again documents the Codex option
+  '3. Continue without trusting (hooks won't run)' with the
+  '(persistence not verified)' caveat, and the Vibe `cli-update-modal-blocking`
+  hint again gives the runnable command `vibe update`, the env var
+  `VIBE_ENABLE_UPDATE_CHECKS=false`, and `enable_update_checks = false` in
+  ~/.vibe/config.toml. Detector codes and reasons are unchanged (no contract
+  change). Carried on main as the unpublished 0.45.1 candidate; first ships
+  here in 0.48.0.
+- Add the structured session profile, watch and conformance vectors to `./trunk` (resynced from the `0.32.0` Remote chat candidate onto `0.44.0`, reserving `0.43.0` for the modal-hints fix).
+- Accept only one-use `allow` or `deny` in `sx.permission`. Both framing and schema validation refuse `allow-once` and `allow-always`.
+
+## 0.47.0
+
+- New command `cluster-mesh` and its local service, `sentropic-mesh`: one systemd user unit (`assets/local`),
+  one process per module, private Unix sockets and no network listener. The `messaging` module, which runs the
+  installed h2a central, is delivered off.
+- Workstation memory, the first module: the CLIs of an enrolled folder record the owner's requests, the owner's
+  answers in dialogs and their own final answers, and receive a recall block when a session starts, whichever CLI
+  wrote the content. `cluster-mesh memory` gives `enrol`, `status`, `doctor`, `recall`, `attach`, `detach`,
+  `revoke`, `disable` and `hook`. Nothing is recorded before the owner enrols a folder in a terminal. See
+  `docs/memory-workstation.md`.
+- The SQLite storage keeps one row per record, so the cost of a write no longer grows with the journal. A file of
+  an earlier version is converted by its first write, and an earlier version then refuses it (`open-refused`).
+- The SQLite writer reads `/proc/locks` again before it declares its lock lost.
+- A session turn and its event are written in one transaction.
+- Skips `0.46.0`, claimed by #1311.
+
+## 0.44.0
+
+- The `@sentropic/engram` memory peer moves from `>=0.33.0 <0.34.0` to
+  `>=0.36.0 <0.37.0` (dev pin `0.33.0` -> `0.36.0`). The engram owner verified
+  the 0.36.0 `.d.ts` surface: `./memory-substrate` byte-identical,
+  `./mcp-memory` same exports plus an optional `sessionHistory` field,
+  `./session-front-contracts` same exports plus two additive types, export
+  paths unchanged, no `requiredMember` removed or renamed. The catalog
+  `requiredMembers` checks for `mcp/memory`, `engram-memory/substrate` and
+  `engram-memory/session-front` are proven against the installed 0.36.0 by the
+  existing contract tests. The duplicated peer pins in the root `Makefile`
+  (`CLUSTER_MESH_PEER_TOOLS`, install-lane `PEERS`), `.github/workflows/ci.yml`
+  qualification `PEERS` lists and `tests/storage/cold-workspace.sh` follow to
+  0.36.0 under scope exception `BR-ENGRAM-EX1`; the separate
+  `engram-substrate-receipt@npm:@sentropic/engram@0.21.3` alias is unchanged.
+  Skips `0.42.0` (taken by #1303) and `0.43.0` (reserved for the modal-hints fix).
+
+## 0.42.0
+
+- Lane pilot `createFileCapacityAdmission` (resynced on top of `0.41.0`,
+  keeping `0.43.0` reserved for the modal-hints fix): use POSIX/BusyBox-compatible
+  `flock -x -n 3` with a bounded 30s retry loop (injectable clock/sleep/spawn
+  for testing) instead of GNU-only `--exclusive --timeout 30` so capacity
+  locking keeps its 30s blocking-wait semantics on both util-linux and BusyBox
+  (Wolfi `base/node-dev:26`).
+
+## 0.41.0
+
+- `/pages` composition: the new `./compose/pages` export ships
+  `createPagesNamespaceModule`, which prepares the first-party in-process
+  `/pages` namespace without resolving any external provider. Preparation is
+  side-effect free: a disabled option returns the unmounted
+  `disabledNamespaceModule('/pages')` and never touches the host factory, and
+  an enabled one invokes it only when `createClusterMeshPlugin` builds
+  routers, so the dedicated Pages deployment mounts the result at `/` and keeps
+  its public URLs.
+- `compose/disabled` admits `/pages` beside `/llm-mesh`, `/gw`, `/memory`
+  and `/apps`, and keeps the existing unmounted 404 behavior for an
+  intentionally disabled preparation.
+- The `@sentropic/contracts` floor moves to `^0.3.3`, the release that appends
+  `/pages` to `CLUSTER_MESH_NAMESPACES` after `/code-git`.
+
+## 0.37.0
+
+- Remote V6 cluster-mesh takeover (PR-S-CM2; skips `0.33.1`-`0.36.0`, reserved by
+  open PRs):
+  - Replaced PR-S-CM1's thin rewrites in `./workstation/enrolment-client`
+    (`token-store.ts`, `pkce.ts`, old `refresh-lock.ts`, old `node-key.ts`) with
+    verbatim moves of the h2a auth stack (`auth-token`, `oauth-pkce` with
+    loopback receiver/refresh grant/ID-token validation, `refresh-lock`,
+    `enroll-flow`, `publish-errors`, `publish-config`, `remote-profile`,
+    `bind-decision`, `workspace-binding`, `keyring`, `node-key`) keyed per
+    issuer/federation/resource, plus per-cluster enrolment record storage.
+  - Added `./workstation/link` (node-role adapter over `createTrunkLinkOwner`
+    plus moved `catalogue-watch`, `catalogue`, `catalogue-plan`, `exclusions`,
+    `share-allowlist`, and `authority-ids`).
+  - Added `./workstation/run-proof` (10-field tuple verifier, HMAC `runId`,
+    Linux `/proc` and macOS `sysctl`/`ps` OS evidence readers, Claude V11 /
+    Muse V12 / generic CLI qualification manifests and drift verifiers).
+  - Extended `./workstation/consent` with D5-hardened physical-human consent
+    prompt engine (flush type-ahead, Enter/default deny, exact displayed-code
+    approval), V14 `/h2a:rc` physical-human line recognizer, V15 ANSI banner &
+    token-free session URL builder (no QR), and Sentropic workspace-link
+    resolver. Added `./workstation/consent/tty` for the POSIX `/dev/tty` opener.
+  - Added `./workstation/runner` (V8a record-driven and V8b consent-scoped
+    runner controller).
+  - Added committed remote-scope proof tooling (`scripts/remote-scope-count.mjs`,
+    `scripts/remote-scope-manifest.json`, `scripts/remote-scope-exceptions.json`,
+    `scripts/remote-scope-count.test.mjs`) with `isProductionPath` parity test.
+
+## 0.36.0
+
+- Headless workstation lane pilot (PR-1, `./workstation/lane-pilot`, bin
+  `cluster-mesh-lane`; skips `0.33.1`, `0.34.0`, and `0.35.0`, reserved by
+  `#1292`, `#1293`, and `#1282`):
+  - Native `agy` (Gemini Helium) and `vibe` (Mistral 5 Flash) headless lane
+    supervision with policy defaults, model allowlist, and owner-only `0600`
+    `workstation.json` loader.
+  - B1/M2 socket and device isolation: `--tmpfs /run` with read-only
+    `/run/systemd/resolve`, `--dev /dev`, strict env allowlist, and
+    policy-approved Docker socket opt-in recorded in receipts.
+  - B2/B4 git isolation: lane-private shared gitdir with read-only common dir,
+    out-of-cage audit via `GIT_ALTERNATE_OBJECT_DIRECTORIES` (never running git
+    through `<wt>/.git` or lane config), author/trailer checks, and Python
+    extension plus shebang rejection.
+  - B3/N1 home confinement: `--tmpfs $HOME` with read-only allowlist binds,
+    per-lane copy-in CLI state, and ephemeral caches discarded on exit.
+  - B5/M4/N3 lifecycle: child slice `h2a-agents-lanes.slice` (conductors in
+    `h2a-agents.slice` stay allowed), `SO_PEERCRED` caller verification port,
+    `reserveBeforeSpawn` at scope entry, transient user supervisor service,
+    orphan reaper, and worktree lock outside the lane-writable worktree.
+  - M3 pipe-only auth/ToS/denial parsing tripping `quota-block` and single
+    deduped notice; N2 Node `>=24.15.0` guard and `scripts/install-lane-pilot.sh`.
+  - Known residual (M1, deferred to PR-3 per owner 20/12): shared host TCP
+    loopback namespace (no `--unshare-net` relay in PR-1).
+
 ## 0.35.1
 
 - Accept `@sentropic/comments` 0.5.x as an optional peer (`^0.3.0 || ^0.4.0 || ^0.5.0`,
