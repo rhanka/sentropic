@@ -570,6 +570,11 @@ describe('RM-C §8 operational ownership closure', () => {
       `${reference.from} -> ${String(reference.target)}#${reference.names.join(',')} [${reference.form}]`)).toEqual([
       'workstation/catalogue-privacy/privacy.ts -> trunk/index.ts#sanitizeTrunkLabel,TrunkCatalogueSourceRow [static-import]',
       'workstation/catalogue-privacy/types.ts -> trunk/index.ts#TrunkCatalogueSourceRow [static-import]',
+      'workstation/conversation/claude-turns.ts -> trunk/index.ts#SxData [static-import]',
+      'workstation/conversation/history.ts -> trunk/index.ts#validateTrunkEnvelope,trunkRecordJcsBytes,TRUNK_DAY1_RECORD_MAX_BYTES [static-import]',
+      'workstation/conversation/index.ts -> trunk/index.ts#isSxWatch [static-import]',
+      'workstation/conversation/journal.ts -> trunk/index.ts#acceptsSxWatch,isSxRecord,SxWatch,TRUNK_DAY1_RECORD_MAX_BYTES,trunkRecordJcsBytes [static-import]',
+      'workstation/conversation/stream.ts -> trunk/index.ts#SxWatch [static-import]',
       'workstation/link/node-adapter.ts -> trunk/index.ts#createTrunkLinkOwner,TrunkAttachmentScope,TrunkInboundResult,TrunkLinkCapability,TrunkLinkOwner,TrunkLinkPhase,TrunkLinkTermination,TrunkOutboundResult,TrunkTransport [static-import]',
     ]);
     // A reference that looks operational must resolve; a broken one is a hole.
