@@ -130,7 +130,7 @@ export function connectWith(ports: ConnectPorts): Connect {
     const listeners = new Set<(message: Uint8Array) => void>();
     let state: State = 'opening';
     let place: Place | undefined;
-    let current: { readonly socket: WebSocket; ask(): void; end(code: number, reason: string): void } | undefined;
+    let current: { readonly socket: WebSocket; ask(): void; drop(): void; end(code: number, reason: string): void } | undefined;
     let cancelWait: (() => void) | undefined;
     let attempt = 0;
 
@@ -153,11 +153,14 @@ export function connectWith(ports: ConnectPorts): Connect {
       socket.binaryType = 'arraybuffer';
       let ended = false; let heard = ports.now(); let asked: number | undefined; let placed: number | undefined;
       const ask = (): void => { asked ??= ports.now(); socket.send('?'); };
-      const end = (code: number, reason: string): void => {
-        if (ended) return;
+      const drop = (): void => {
         ended = true; current = undefined; stopTimer();
         socket.onopen = socket.onmessage = socket.onclose = null;
         socket.close();
+      };
+      const end = (code: number, reason: string): void => {
+        if (ended) return;
+        drop();
         if (isFinal(code)) { turn('closed', { code, reason }); return; }
         // Only a connection that lasted counts as a success: a network that cuts just after the first answer would be tried without end.
         if (placed !== undefined && ports.now() - placed >= times.steady) attempt = 0;
@@ -174,7 +177,7 @@ export function connectWith(ports: ConnectPorts): Connect {
         stopTimer = ports.after(times.look, look);
       };
       let stopTimer = ports.after(times.open, () => end(1_006, 'late'));
-      current = { socket, ask, end };
+      current = { socket, ask, drop, end };
       socket.onopen = () => socket.send(JSON.stringify({ ticket, rules, device, ...(asks() ? { take: true } : {}), ...(life === undefined ? {} : { life }) } satisfies Hello));
       socket.onmessage = ({ data }: { data: unknown }) => {
         heard = ports.now(); asked = undefined;
@@ -203,6 +206,7 @@ export function connectWith(ports: ConnectPorts): Connect {
       retry() {
         attempt = 0;
         if (cancelWait) { cancelWait(); open(); } else if (state === 'open') current?.ask(); // or it looks open and is dead
+        else if (current) { current.drop(); open(); } // one that began before the network was back
       },
       close() {
         turn('closed', { code: 1_000, reason: '' });

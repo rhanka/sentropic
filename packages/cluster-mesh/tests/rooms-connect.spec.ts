@@ -126,6 +126,20 @@ describe('rooms contract: connect', () => {
     const before = sockets.length; sockets.at(-1)!.end(1006); channel.retry(); world.advance(0); expect(sockets.length).toBeGreaterThan(before);
   });
 
+  it('should make a fresh attempt at once when the page is back during an attempt, and hold one connection', () => {
+    const channel = open({ take: true }, false); world.advance(3_000); channel.retry(); channel.retry();
+    expect([sockets.length, live(), sockets.at(-1)!.closed, said]).toEqual([3, 1, false, []]);
+    const hello = sockets[0]!.onopen; expect(hello).toBeNull(); // nothing of the former attempt counts any more
+    world.advance(4_900); expect(sockets).toHaveLength(3); // it has its own five seconds
+    sockets[2]!.answer(); expect([sockets[2]!.hello().take, said]).toEqual([true, ['open']]);
+    world.advance(4_000); expect(live()).toBe(1); expect(sockets).toHaveLength(3);
+  });
+
+  it('should do the same during an attempt that follows a cut', () => {
+    const channel = open(); sockets[0]!.end(1006); world.advance(100); expect(sockets).toHaveLength(2);
+    channel.retry(); expect([sockets.length, sockets[1]!.closed, live()]).toEqual([3, true, 1]); sockets[2]!.answer(2); expect(said).toEqual(['open', 'lost 1006', 'open']);
+  });
+
   it('should not count a long stop of the page as a silence of the service', () => {
     open(); world.pause(60_000); world.advance(250); expect(said).toEqual(['open']);
   });
