@@ -4,21 +4,18 @@ import type { ConnectionState, ConnState } from '../catalogue/index.ts';
 import type { ConnectBrowser } from '../catalogue/transport.ts';
 import {
   hasRestrictiveLatch,
-  latchBannerCopy,
   readRecoverySuccessBody,
-  recoveryButtonLabels,
-  recoveryDialogCopy,
   recoveryExecutePath,
 } from '../catalogue/conn-state.ts';
 import type { RecoveryOp } from '../catalogue/conn-state.ts';
 import { action, confirmation } from '../session-controls/view.ts';
-import { KILL_PATH, killConfirmCopy, killFactCopy, killStatusCopy, killUnconfirmedCopy, readKillResult, revokeKeyLabel } from '../session-controls/kill.ts';
+import { KILL_PATH, killFacts as factsOf, readKillResult } from '../session-controls/kill.ts';
 import type { StopIfIncarnation } from '../session-controls/view.ts';
 import { createBrowserStepUpClient } from '../step-up/client.ts';
 import type { RecoveryChallenge, StepUpCeremony, StepUpClientPort, StepUpFlowOutcome } from '../step-up/port.ts';
 import type { MessageKey } from '../i18n/messages.ts';
 import { messages } from '../i18n/messages.ts';
-import { localizeTexts, setText } from '../i18n/text.ts';
+import { localeOf, localizeTexts, preferredLocale, rememberLocale, setLabel, setText, shows, t } from '../i18n/text.ts';
 import type { MountTerminal } from '../terminal/xterm.ts';
 
 export interface RemoteShellSessionInfo {
@@ -37,11 +34,6 @@ export interface BootstrapRemoteShellOptions {
   readonly stepUp?: StepUpClientPort;
   readonly schedule?: (delayMs: number, callback: () => void) => () => void;
 }
-
-const stateLabels = {
-  en: { connecting: 'Connecting…', live: '● live', reconnecting: 'Reconnecting…', closed: 'Disconnected', stopped: 'Stopped' },
-  fr: { connecting: 'Connexion…', live: '● en ligne', reconnecting: 'Reconnexion…', closed: 'Déconnecté', stopped: 'Arrêté' },
-};
 
 const defaultSchedule = (delayMs: number, callback: () => void) => {
   // Clamp like `systemClock`: a far-future `retryAfterMs` must wait, never overflow to an at-once fire.
@@ -76,15 +68,6 @@ function redirectToLogin(root: HTMLElement) {
   if (!win || loginRedirected.has(win)) return;
   loginRedirected.add(win);
   win.location.replace('/auth/login');
-}
-
-export const sessionUnavailableCopy = {
-  fr: { message: 'Impossible de vérifier ta session pour le moment. Réessaie dans un instant.', retry: 'Réessayer' },
-  en: { message: 'Your session cannot be verified right now. Try again in a moment.', retry: 'Try again' },
-} as const;
-
-function sessionUnavailableLabels(doc: Document) {
-  return sessionUnavailableCopy[doc.documentElement.lang === 'en' ? 'en' : 'fr'];
 }
 
 /**
@@ -128,13 +111,13 @@ export async function bootstrapRemoteShell(
       return;
     }
     // Transient failure: inert message plus a manual re-probe, never an automatic redirect.
-    const labels = sessionUnavailableLabels(doc);
     const container = Object.assign(doc.createElement('main'), { className: 'st-appShell' });
     const card = Object.assign(doc.createElement('section'), { className: 'st-empty-state' });
-    const message = Object.assign(doc.createElement('p'), { textContent: labels.message });
+    const message = doc.createElement('p');
+    setText(message, 'session.unavailable');
     message.setAttribute('role', 'alert');
     card.append(message);
-    const retry = action(card, labels.retry, () => {
+    const retry = action(card, 'session.retry', () => {
       retry.disabled = true;
       void probeSession(fetchFn).then((next) => settle(next, true));
     });
@@ -179,7 +162,7 @@ function mountRemoteShell(
   for (const code of ['en', 'fr']) {
     language.append(Object.assign(doc.createElement('option'), { value: code, textContent: code.toUpperCase() }));
   }
-  language.value = doc.documentElement.lang === 'fr' ? 'fr' : 'en';
+  language.value = localeOf(doc);
   const actions = Object.assign(doc.createElement('div'), { id: 'account-actions' });
   const account = Object.assign(doc.createElement('span'), { className: 'st-identityMenu__meta' });
   account.append(
@@ -187,7 +170,7 @@ function mountRemoteShell(
     Object.assign(doc.createElement('span'), { className: 'st-identityMenu__email', textContent: session.tenantId }),
   );
   account.title = session.email;
-  const pulse = Object.assign(doc.createElement('span'), { className: 'st-badge st-badge--neutral', textContent: stateLabels.en.connecting });
+  const pulse = Object.assign(doc.createElement('span'), { className: 'st-badge st-badge--neutral' });
   pulse.setAttribute('role', 'status');
   const status = doc.createElement('p');
   status.setAttribute('role', 'status');
@@ -208,7 +191,7 @@ function mountRemoteShell(
     noticeKey = key;
     notice.className = 'st-alert st-alert--' + tone;
     notice.hidden = false;
-    if (noticeText.textContent !== messages[key][doc.documentElement.lang === 'fr' ? 'fr' : 'en']) setText(noticeText, key);
+    if (noticeText.textContent !== t(doc, key)) setText(noticeText, key);
     recoveryRestart.hidden = !restart;
   }
   const workspace = doc.createElement('div');
@@ -218,7 +201,7 @@ function mountRemoteShell(
   header.append(bar);
   chrome.append(header);
   tools.append(language);
-  const menu = action(tools, '☰', () => setDrawer(actions.hidden));
+  const menu = action(tools, { text: '☰' }, () => setDrawer(actions.hidden));
   menu.className = 'st-appChrome__burgerTrigger';
   menu.setAttribute('aria-controls', actions.id);
   function setDrawer(expanded: boolean) {
@@ -251,8 +234,6 @@ function mountRemoteShell(
 
   let disposed = false;
   let signedOut = false;
-  let killInFlight = false;
-  let killed = false;
   let probeSeq = 0;
   let authReprobeCancel: (() => void) | undefined;
   let enrollment: ReturnType<typeof enrollmentPage> | undefined;
@@ -290,7 +271,7 @@ function mountRemoteShell(
       if (probe.kind === 'unavailable') {
         // Transient: keep the session and never redirect. After an auth close nothing else
         // reconnects, so re-probe on a bounded backoff; past it, manual Reconnect only.
-        status.textContent = sessionUnavailableLabels(doc).message;
+        setText(status, 'session.unavailable');
         if (authClose && seq === probeSeq && attempt < AUTH_REPROBE_DELAYS_MS.length) {
           authReprobeCancel = schedule(AUTH_REPROBE_DELAYS_MS[attempt], () => {
             authReprobeCancel = undefined;
@@ -300,7 +281,7 @@ function mountRemoteShell(
         return;
       }
       if (authClose && seq === probeSeq) {
-        if (status.textContent === sessionUnavailableLabels(doc).message) status.textContent = '';
+        if (shows(status, 'session.unavailable')) status.textContent = '';
         remote?.resumeReconnect();
       }
     });
@@ -318,50 +299,46 @@ function mountRemoteShell(
     remote = undefined;
     redirectToLogin(root);
   }
-  const stopAll = action(actions, 'Stop all remote control', () => {
+  const stopAll = action(actions, 'stop.all', () => {
     if (compact?.matches) setDrawer(false);
-    killConfirm.show(killConfirmCopy);
+    killConfirm.show('stop.explain');
   }, 'danger');
-  const signOut = action(actions, 'Sign out', () => {
+  const signOut = action(actions, 'account.signOut', () => {
     signOut.disabled = true;
     status.textContent = '';
     void fetchFn('/auth/logout', { method: 'POST', credentials: 'same-origin' }).then((res) => {
       if (disposed || signedOut) return;
       if (!res.ok) {
         signOut.disabled = false;
-        status.textContent = 'Échec de la déconnexion. Réessaie.';
+        setText(status, 'account.signOutFailed');
         return;
       }
       endSession();
     }, () => {
       if (disposed || signedOut) return;
       signOut.disabled = false;
-      status.textContent = 'Échec de la déconnexion. Réessaie.';
+      setText(status, 'account.signOutFailed');
     });
   });
   let connectionState: ConnectionState | 'stopped' = 'connecting';
   function updateBadge(next: typeof connectionState) {
     connectionState = next;
-    pulse.textContent = stateLabels[language.value === 'fr' ? 'fr' : 'en'][next];
+    setText(pulse, `link.${next}`);
     pulse.className = 'st-badge st-badge--' + (next === 'live' ? 'success' : 'neutral');
   }
-  function localizeShell() {
-    const fr = language.value === 'fr';
+  setLabel(language, 'language.label');
+  setLabel(menu, 'account.menu');
+  updateBadge(connectionState);
+  language.addEventListener('change', () => {
     doc.documentElement.lang = language.value;
-    language.setAttribute('aria-label', fr ? 'Langue' : 'Language');
-    menu.setAttribute('aria-label', fr ? 'Compte et commandes' : 'Account and controls');
-    stopAll.textContent = fr ? 'Arrêter tout contrôle à distance' : 'Stop all remote control';
-    signOut.textContent = fr ? 'Se déconnecter' : 'Sign out';
-    updateBadge(connectionState);
+    rememberLocale(doc.defaultView, localeOf(doc));
     enrollment?.localize();
     remote?.localize();
     localizeTexts(container);
-  }
-  language.addEventListener('change', localizeShell);
-  localizeShell();
-  const killConfirm = confirmation(chrome, 'Confirm stop all', 'Cancel', () => {
+  });
+  const killConfirm = confirmation(chrome, 'stop.confirm', 'stop.cancel', () => {
     const revokeKey = killConfirm.dangerChecked();
-    killInFlight = true;
+    // Never longer than the request: after a recovery, this button must stop again.
     stopAll.disabled = true;
     void fetchFn(KILL_PATH, {
       method: 'POST',
@@ -369,51 +346,34 @@ function mountRemoteShell(
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ revokeKey }),
     }).then(async (res) => {
-      killInFlight = false;
+      stopAll.disabled = false;
       if (disposed || signedOut) return;
-      if (!res.ok) { stopAll.disabled = false; status.textContent = 'Stop all request failed'; return; }
+      if (!res.ok) { setText(status, 'stop.failed'); return; }
       // fenced / persisted / workstationAcked are three distinct facts: render them separately.
       const result = readKillResult(await res.json().catch(() => null));
       if (!result) {
-        // An unparseable 200 body is a failed, unconfirmed stop: the one control that
-        // can retry it stays usable, exactly like the `!res.ok` path.
-        stopAll.disabled = false;
-        status.textContent = killUnconfirmedCopy;
+        setText(status, 'stop.unconfirmed');
         return;
       }
-      killed = true;
       renderKillFacts(result, revokeKey);
       updateBadge('stopped');
       // r4 three stop facts: the status line is derived from the facts only.
-      status.textContent = killStatusCopy(result);
+      setText(status, factsOf(result));
     }, () => {
-      killInFlight = false;
-      if (!disposed && !signedOut) { stopAll.disabled = false; status.textContent = 'Stop all request failed'; }
+      stopAll.disabled = false;
+      if (!disposed && !signedOut) setText(status, 'stop.failed');
     });
-  }, undefined, { dangerLabel: revokeKeyLabel });
+  }, undefined, { dangerLabel: 'stop.revokeKey' });
 
   function renderKillFacts(result: ReturnType<typeof readKillResult>, revokeKey: boolean) {
     killFacts.replaceChildren();
     if (!result) { killFacts.hidden = true; return; }
-    const lines: string[] = [
-      killFactCopy.fenced,
-      result.persisted ? killFactCopy.persistedYes : killFactCopy.persistedNo,
-      result.workstationAcked ? killFactCopy.ackedYes : killFactCopy.ackedNo,
-    ];
-    if (revokeKey) lines.push('Clé du poste révoquée.');
-    if (result.stateGeneration !== null) {
-      // Decimal string rendered as-is: never converted to a JS number.
-      lines.push(`Génération d'état : ${result.stateGeneration}`);
-    }
-    for (const line of lines) {
-      const p = doc.createElement('p');
-      p.textContent = line;
-      killFacts.append(p);
-    }
+    killFacts.append(...factsOf(result).map((fact) => line(fact)));
+    // The answer has no fact about the key: only the request is certain.
+    if (revokeKey) killFacts.append(line('stop.keyRequested'));
     if (!result.persisted) {
-      const danger = doc.createElement('p');
+      const danger = line('lock.notPersisted');
       danger.className = 'st-field__error';
-      danger.textContent = latchBannerCopy.persistedPending;
       killFacts.append(danger);
     }
     killFacts.hidden = false;
