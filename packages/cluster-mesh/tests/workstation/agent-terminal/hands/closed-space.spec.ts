@@ -120,6 +120,18 @@ describe('stp hands: what the closed space opens', () => {
     expect([...done.covered].sort()).toEqual(['.env', 'a/.env.local', 'a/.ssh', 'a/k.pem', 'bare', 'other', 'vars.txt']);
   });
 
+  it('keeps what a command writes in node_modules away from the disk, and covers the secrets there', async () => {
+    const files = { ...GIT, 'node_modules/a/index.js': '', 'node_modules/a/.env': 'A', 'node_modules/a/.git/x': '', 'node_modules/a/node_modules/b/k.pem': 'A', 'web/node_modules/c/x': '' };
+    const { run, root, base, folder, home } = setup(files), { args, end } = await run();
+    expect(args.join(' ')).toContain(`--overlay-src ${root}/node_modules --tmp-overlay ${root}/node_modules --overlay-src ${root}/web/node_modules`);
+    for (const path of ['a/.env', 'a/node_modules/b/k.pem']) expect(deciding(args, `${root}/node_modules/${path}`)).toContain('STATE/empty ');
+    expect([...end.covered].sort()).toEqual(['node_modules/a/.env', 'node_modules/a/node_modules/b/k.pem']);
+    expect((await run({ readOnly: true })).args).not.toContain('--tmp-overlay');
+    const old = fakeBwrap(base, false);
+    await createClosedSpace(folder, { bwrap: old.bwrap, home, policy: DEFAULT_WORKSTATION_POLICY, env: {} }).run({ argv: ['/bin/true'], network: false, gitWrite: false, timeoutMs: 10_000, signal: never() });
+    expect(deciding(readFileSync(old.argsFile, 'utf8').split('\n'), `${root}/node_modules/a/index.js`)).toBe(`--ro-bind ${root}/node_modules ${root}/node_modules`);
+  });
+
   it('covers what the policy of the workstation names', async () => {
     const place = scratch({ ...GIT, 'plan.txt': 'A' });
     mkdirSync(join(place.base, 'private'));

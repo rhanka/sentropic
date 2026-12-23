@@ -34,9 +34,10 @@ export async function call(hand: Hand, args: object, verdict: Verdict = yes, sig
  * Stands for bwrap where the kernel does not let a container make a closed space: it writes its arguments, then runs
  * the program. It protects nothing; the protections are proven by `closed-space-host-proof.mjs`.
  */
-export function fakeBwrap(base: string): { bwrap: string; argsFile: string } {
+export function fakeBwrap(base: string, overlay = true): { bwrap: string; argsFile: string } {
   const bwrap = join(base, 'bwrap'), argsFile = join(base, 'bwrap-args');
   writeFileSync(bwrap, `#!/bin/sh
+[ "$1" = --help ] && { echo '${overlay ? '--tmp-overlay DEST' : ''}'; exit; }
 for a in "$@"; do printf '%s\\n' "$a"; done > '${argsFile}'
 while [ "$1" != -- ]; do if [ "$1" = --chdir ]; then cd "$2"; shift; fi; shift; done
 shift
