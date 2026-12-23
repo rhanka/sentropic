@@ -34,7 +34,7 @@ export const messages = {
   'stop.persisted': { en: 'Stop recorded.', fr: 'Arrêt enregistré.' },
   'stop.notPersisted': { en: 'Stop not recorded yet.', fr: 'Arrêt pas encore enregistré.' },
   'stop.acked': { en: 'Workstation confirmed.', fr: 'Poste de travail confirmé.' },
-  'stop.notAcked': { en: 'Workstation not confirmed.', fr: 'Poste de travail non confirmé.' },
+  'stop.notAcked': { en: 'Workstation did not confirm this request.', fr: 'Le poste n’a pas confirmé cette demande.' },
   'stop.keyRequested': { en: 'Key revocation requested.', fr: 'Révocation de la clé demandée.' },
 
   // Locks

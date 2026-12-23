@@ -462,6 +462,9 @@ test('should keep the unconfirmed stop facts distinct and never infer workstatio
   assert.match(h.fixture.root.textContent!, /The stop is active on the server that answered, but not confirmed as recorded/);
   assert.match(h.fixture.root.textContent!, /After an abrupt restart, the site starts locked and needs a recovery/);
 
+  // After a stop without an answer, the workstation may have confirmed the first request.
+  assert.match(h.fixture.root.textContent!, /Workstation did not confirm this request\./);
+
   // EOF / socket closure is never an acknowledgement: the facts do not change on close.
   socket.handlers.close({ code: 1006 });
   await flush();
@@ -596,7 +599,11 @@ test('should clear a pending recovery ceremony when a restrictive latch lands on
   socket.emit(connState(killed, { persisted: false }));
   await flush();
   assert.equal(h.popups[0].closed, true, 'the restrictive transition closed the recovery popup');
-  assert.match(h.fixture.root.textContent!, new RegExp(messages['stepUp.restricted'].en.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  const notice = h.fixture.root.querySelector('.st-alert__message')!;
+  assert.equal(notice.textContent, `Resume. ${messages['stepUp.restricted'].en}`, 'it names the recovery that it ends');
+  // Nothing was being confirmed when the next lock lands: there is nothing to name.
+  socket.emit(connState(['killed', 'quarantined']));
+  assert.equal(notice.textContent, messages['stepUp.restricted'].en);
 
   // A late wake-up must not execute the frozen endpoint and must not retry anything.
   h.bus.done();
