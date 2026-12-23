@@ -1,8 +1,27 @@
 import { describe, expect, it } from 'vitest';
+import { ConversationJournal } from '../../../src/workstation/conversation/journal.js';
 import { answer, fakeClaude, turnEnd, user } from './fixtures.js';
 import { idle, Reader, start, until, wait } from './reader.js';
 
 describe('flow control and independent readers', () => {
+  it.each(['sendLimitSeq', 'sendLimitBytes'] as const)('checks %s again at the ledger with an accurate ACK', field => {
+    const sid = 'native:demo';
+    const journal = new ConversationJournal(sid);
+    const initial = { v: 1, t: 'x-sx-watch', ch: 2, s: 1, sid, producer: null, afterCliSeq: 0,
+      receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 1, sendLimitBytes: 8192 } as const;
+    expect(journal.attach(initial, false)).toBe(true);
+    journal.capabilities(1, false);
+    journal.append([{ turnId: 'one', kind: 'done', data: { finishReason: 'stop' } }]);
+    expect(journal.send({ ch: 2, sid, identity: sid, pid: 42, allowed: () => true, send: () => 321,
+      handoff: async send => send(() => true) }, () => true)).toBe(true);
+    const grant = { ...initial, s: 2, receivedThroughSeq: 1, receivedThroughBytes: 321,
+      sendLimitSeq: 9, sendLimitBytes: 131_393 };
+    expect(journal.grant({ ...grant, [field]: grant[field] + 1 })).toBe(false);
+    expect(journal.writable).toBe(false);
+    expect(journal.grant(grant)).toBe(true);
+    expect(journal.writable).toBe(true);
+  });
+
   it('refuses credit for bytes never sent, then drains a long answer over real windows', async () => {
     const long = '🌎"\n'.repeat(20_000);
     const claude = fakeClaude([user('u', 'go'), answer('a', long), turnEnd('e')]);
