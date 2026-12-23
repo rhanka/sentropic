@@ -21,8 +21,7 @@ const control = 'http://127.0.0.1:7443/';
 const artifacts = join(process.env.REMOTE_JOB_RUN_DIR, 'gate');
 const shells = { main: { sid: 'gate-shell', name: 'Gate shell' }, grant: { sid: 'gate-grant-shell', name: 'Gate grant shell' } };
 
-// Verified UI copy (src/ui/i18n/messages.ts, src/ui/session-controls/view.ts,
-// src/ui/catalogue/conn-state.ts).
+// Verified UI copy (src/ui/i18n/messages.ts).
 const copy = {
   prompt: 'Confirm with your passkey to take control',
   pending: 'Checking your passkey…',
