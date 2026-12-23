@@ -30,9 +30,18 @@ const EXPECTED_EXPORTS = [
   ['./workstation/lane-pilot', 'workstation/lane-pilot'],
 ] as const;
 
+// PR #1293 return-flow subpaths: flat dist files (not per-directory index).
+const EXPECTED_RETURN_FLOW_EXPORTS = [
+  ['./messaging/sqlite', './dist/messaging/sqlite'],
+  ['./messaging/postgres', './dist/messaging/postgres'],
+  ['./dossier-return', './dist/dossier-return/index'],
+  ['./dossier-return/sqlite', './dist/dossier-return/sqlite'],
+  ['./dossier-return/postgres', './dist/dossier-return/postgres'],
+] as const;
+
 describe('cluster-mesh workstation package surface', () => {
-  it('declares version 0.48.3 and preserves the node:sqlite engines floor', () => {
-    expect(manifest.version).toBe('0.48.3');
+  it('declares version 0.50.0 and preserves the node:sqlite engines floor', () => {
+    expect(manifest.version).toBe('0.50.0');
     expect(manifest.engines?.node).toBe('>=24.15.0 <25.0.0 || >=25.9.0');
   });
 
@@ -75,6 +84,15 @@ describe('cluster-mesh workstation package surface', () => {
       const hits = ['.ts', '.js', '.mjs'].filter((ext) =>
         existsSync(new URL(`../../src/workstation/local/h2a/${stem}${ext}`, import.meta.url)));
       expect(hits, stem).toHaveLength(1);
+    }
+  });
+
+  it('exports every PR #1293 return-flow subpath with dist import and types', () => {
+    for (const [subpath, distBase] of EXPECTED_RETURN_FLOW_EXPORTS) {
+      expect(manifest.exports[subpath]).toEqual({
+        types: `${distBase}.d.ts`,
+        import: `${distBase}.js`,
+      });
     }
   });
 });

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import {
   DeliveryActuationHandoffAdapter,
   type ActuationResult,
@@ -10,7 +10,11 @@ import {
   type PtyActuatorPort,
   type RegistrationFailureReason,
 } from '../src/index.js';
-import { messagingFixture, productContext, putRequest } from './messaging-fixture.js';
+import { productContext, putRequest } from './messaging-fixture.js';
+import {
+  activeMessagingBackends, closeAllMessagingFixtures, openMessagingFixture,
+  type OpenMessagingFixture,
+} from './messaging-durable-fixture.js';
 const intent: MessageActuationIntent = {
   kind: 'session-control', targetRegistrationId: 'registration-1',
   action: 'drive', commandRef: 'command-1',
@@ -26,9 +30,7 @@ const invocation = (overrides: Partial<DeliveryActuationHandoffRequest['invocati
   invocationId: intent.commandRef, correlationId: 'correlation-1',
   idempotencyKey: 'invoke-1', custodyToken: 'token-1', ...overrides,
 });
-const getDelivery = async (
-  fixture: ReturnType<typeof messagingFixture>,
-): Promise<MessageDelivery> => {
+const getDelivery = async (fixture: OpenMessagingFixture): Promise<MessageDelivery> => {
   await fixture.store.put(putRequest('handoff-1', { actuation: intent }));
   const popped = await fixture.store.pop({ context: productContext, mailboxId: 'mailbox-1' });
   if (!popped.ok || popped.outcome !== 'delivery') throw new Error('Expected delivery');
@@ -88,9 +90,11 @@ function handoffFixture(input: {
   };
   return { adapter: new DeliveryActuationHandoffAdapter(options), calls, result };
 }
-describe('delivery to actuation handoff', () => {
+afterEach(async () => { await closeAllMessagingFixtures(); });
+
+describe.each(activeMessagingBackends())('delivery to actuation handoff (%s)', (backend) => {
   it('preserves the actuator result and commandRef as the invocationId', async () => {
-    const delivery = await getDelivery(messagingFixture());
+    const delivery = await getDelivery(await openMessagingFixture(backend));
     const fixture = handoffFixture({ result: {
       effectRef: 'effect-acted', outcome: 'acted', actedTargets: ['target-1'],
     } });
@@ -101,7 +105,7 @@ describe('delivery to actuation handoff', () => {
     expect(fixture.calls).toEqual({ verified: 1, authorized: 1, resolved: 1, actuated: 1 });
   });
   it('fails closed on deferred actuation under custody without changing the non-custody result', async () => {
-    const delivery = await getDelivery(messagingFixture());
+    const delivery = await getDelivery(await openMessagingFixture(backend));
     const result = { effectRef: 'effect-deferred', outcome: 'deferred' as const };
     const nonCustody = handoffFixture({ result });
     await expect(nonCustody.adapter.handoff({ delivery, intent, invocation: invocation() }))
@@ -115,7 +119,7 @@ describe('delivery to actuation handoff', () => {
     expect(custody.calls.actuated).toBe(1);
   });
   it('rejects substituted intent, invocation mismatch, and garbage custody tokens', async () => {
-    const delivery = await getDelivery(messagingFixture());
+    const delivery = await getDelivery(await openMessagingFixture(backend));
     const fixture = handoffFixture();
     await expect(fixture.adapter.handoff({
       delivery, intent: { ...intent, action: 'wake' }, invocation: invocation(),
@@ -129,7 +133,7 @@ describe('delivery to actuation handoff', () => {
     expect(fixture.calls).toEqual({ verified: 1, authorized: 0, resolved: 0, actuated: 0 });
   });
   it('refuses custody/PDP and instruction failures before actuation', async () => {
-    const delivery = await getDelivery(messagingFixture());
+    const delivery = await getDelivery(await openMessagingFixture(backend));
     const denied = handoffFixture({ registrationFailure: 'custody_mismatch' });
     await expect(denied.adapter.handoff({ delivery, intent, invocation: invocation() }))
       .resolves.toMatchObject({ kind: 'refused', reason: 'custody_mismatch' });
@@ -139,7 +143,7 @@ describe('delivery to actuation handoff', () => {
     expect([denied.calls.actuated, unresolved.calls.actuated]).toEqual([0, 0]);
   });
   it('replay-fences an uncertain redelivery and terminates it with a quarantined ack', async () => {
-    const store = messagingFixture();
+    const store = await openMessagingFixture(backend);
     const first = await getDelivery(store);
     const fixture = handoffFixture({ actuatorThrows: true });
     await expect(fixture.adapter.handoff({ delivery: first, intent, invocation: invocation() }))

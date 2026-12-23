@@ -1,9 +1,14 @@
-import { describe, expect, it } from 'vitest';
-import { messagingFixture, productContext, putRequest } from './messaging-fixture.js';
+import { afterEach, describe, expect, it } from 'vitest';
+import { productContext, putRequest } from './messaging-fixture.js';
+import {
+  activeMessagingBackends, closeAllMessagingFixtures, openMessagingFixture,
+} from './messaging-durable-fixture.js';
 
-describe('bounded-local messaging capacity and freshness', () => {
+afterEach(async () => { await closeAllMessagingFixtures(); });
+
+describe.each(activeMessagingBackends())('messaging capacity and freshness (%s)', (backend) => {
   it('fails closed at capacity without evicting leased or visible unacked work', async () => {
-    const fixture = messagingFixture({ options: { maxMessages: 1 } });
+    const fixture = await openMessagingFixture(backend, { options: { maxMessages: 1 } });
     await fixture.store.put(putRequest('retained'));
     const first = await fixture.store.pop({ context: productContext, mailboxId: 'mailbox-1' });
     if (!first.ok || first.outcome !== 'delivery') throw new Error('Expected retained delivery');
@@ -21,7 +26,7 @@ describe('bounded-local messaging capacity and freshness', () => {
   });
 
   it('lets a pre-expiry lease ack but never redelivers an expired message', async () => {
-    const fixture = messagingFixture();
+    const fixture = await openMessagingFixture(backend);
     await fixture.store.put(putRequest('leased-expiry', {
       expiresAt: '2030-01-01T00:00:00.050Z',
     }));
@@ -47,7 +52,7 @@ describe('bounded-local messaging capacity and freshness', () => {
   });
 
   it('caps acknowledgement tombstones oldest-first', async () => {
-    const fixture = messagingFixture({ options: { maxAckTombstones: 1 } });
+    const fixture = await openMessagingFixture(backend, { options: { maxAckTombstones: 1 } });
     const acknowledgements: Array<Parameters<typeof fixture.store.ack>[0]> = [];
     for (const key of ['one', 'two']) {
       await fixture.store.put(putRequest(key));
@@ -72,7 +77,7 @@ describe('bounded-local messaging capacity and freshness', () => {
   });
 
   it('expires acknowledgement tombstones after their retention window', async () => {
-    const fixture = messagingFixture({ options: { ackTombstoneTtlMs: 50 } });
+    const fixture = await openMessagingFixture(backend, { options: { ackTombstoneTtlMs: 50 } });
     await fixture.store.put(putRequest('tombstone-ttl'));
     const popped = await fixture.store.pop({ context: productContext, mailboxId: 'mailbox-1' });
     if (!popped.ok || popped.outcome !== 'delivery') throw new Error('Expected delivery');
@@ -92,7 +97,9 @@ describe('bounded-local messaging capacity and freshness', () => {
   });
 
   it('leaves a delivery leased when acknowledgement storage cannot fit', async () => {
-    const fixture = messagingFixture({ options: { maxBytes: 700, maxMessageBytes: 500 } });
+    const fixture = await openMessagingFixture(backend, {
+      options: { maxBytes: 700, maxMessageBytes: 500 },
+    });
     await fixture.store.put(putRequest('ack-storage'));
     const popped = await fixture.store.pop({ context: productContext, mailboxId: 'mailbox-1' });
     if (!popped.ok || popped.outcome !== 'delivery') throw new Error('Expected delivery');
