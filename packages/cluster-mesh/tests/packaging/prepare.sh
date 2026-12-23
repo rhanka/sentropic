@@ -340,6 +340,14 @@ sources "$work/selected-session"
 tuple selected-session
 fi
 
+# stp beside a published chat-core that its peer range admits and that stp itself refuses.
+if [ "${CLUSTER_MESH_PREPARE_ONLY:-}" != artifacts ]; then
+npm pack --silent --pack-destination "$work" @sentropic/chat-core@0.3.5 >/dev/null
+consumer "$work/stp-old-chat-core" "@sentropic/cluster-mesh=file:$tgz" "@sentropic/contracts=$contracts_spec" \
+  "@sentropic/chat-core=file:$work/sentropic-chat-core-0.3.5.tgz"
+(cd "$work/stp-old-chat-core" && node "$source_root/scripts/ci/locked-consumer.mjs" $quiet >/dev/null)
+fi
+
 # MCP consumer: only mesh and its contracts release are declared; platform and SDK resolve transitively.
 if [ "${CLUSTER_MESH_PREPARE_ONLY:-}" != artifacts ]; then
 consumer "$work/mcp-consumer" "@sentropic/cluster-mesh=file:$tgz" "@sentropic/contracts=$contracts_spec"

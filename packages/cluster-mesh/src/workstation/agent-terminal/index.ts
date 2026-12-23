@@ -1,6 +1,8 @@
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { findPackageJSON } from 'node:module';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
+import { satisfiesRange } from '../../modules/semver.js';
 import { createApprover, ownerAbsent, presenceFacts } from './approval/index.js';
 import { createConductor, type Conductor } from './conductor/index.js';
 import { stateOf } from './conductor/changes.js';
@@ -53,12 +55,17 @@ export function branchOf(root: string): string | null {
   } catch { return null; }
 }
 
-/** chat-core is an optional peer, so the other users of cluster-mesh do not install it. */
-async function loadAgent(): Promise<CreateAgent> {
-  try { return (await import('@sentropic/chat-core/agent')).createAgentSession; } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ERR_MODULE_NOT_FOUND') throw new Error(TEXTS.agentMissing, { cause: error });
-    throw error;
-  }
+/** Before 0.3.6, `createAgentSession` ignores `maxRounds` and `maxTokens` without a word: the limits of stp would not hold. */
+const AGENT_RANGE = '^0.3.6';
+/** chat-core is an optional peer, so the other users of cluster-mesh do not install it, or keep an older one. */
+export async function loadAgent(): Promise<CreateAgent> {
+  // The number first: 0.3.4 has no `agent` entry at all.
+  let manifest: string | undefined;
+  try { manifest = findPackageJSON('@sentropic/chat-core', import.meta.url); } catch (error) { throw new Error(TEXTS.agentMissing, { cause: error }); }
+  if (!manifest) throw new Error(TEXTS.agentMissing);
+  const { version: found } = JSON.parse(readFileSync(manifest, 'utf8')) as { version: string };
+  if (!satisfiesRange(found, AGENT_RANGE)) throw new Error(TEXTS.agentTooOld(AGENT_RANGE, found));
+  return (await import('@sentropic/chat-core/agent')).createAgentSession;
 }
 
 /** The program `stp`: joins its parts on this workstation, then gives them to the terminal. Gives the exit code. */
