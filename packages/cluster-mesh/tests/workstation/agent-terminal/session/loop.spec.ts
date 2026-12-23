@@ -134,6 +134,13 @@ describe('stp loop: ordinary turns', () => {
   });
 });
 
+it('says that the gateway was used once for each call, also when it fails', async () => {
+  const ensure = vi.fn(async () => ({ endpoint: 'http://127.0.0.1:1', token: 'gate' })), used = vi.fn();
+  answers = [ask(use('a')), { status: 500, error: { message: 'no' } }];
+  await start({ access: { ensure, used, models: async () => [], stop: async () => {} } }).loop.turn('x');
+  expect([ensure.mock.calls.length, used.mock.calls.length]).toEqual([2, 2]);
+});
+
 describe('stp loop: limits of chat-core', () => {
   /** chat-core alone, as published in 0.3.5: what the loop host has to answer. */
   function bare(run: () => Promise<unknown>) {

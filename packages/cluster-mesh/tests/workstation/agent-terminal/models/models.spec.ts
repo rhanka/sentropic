@@ -23,7 +23,7 @@ let folder: string, log: string, server: Server, endpoint: string, accounts: Acc
 const make = (): Models => createModels({
   stateDir: folder, folder, env: {}, catalog: async () => catalog, accounts: async () => accounts,
   enrolSeat: async (seat) => { enrolled.push(seat); accounts = [...accounts, account(seat, 'active', '2026-12-24T00:00:00Z')]; return true; },
-  gateway: { ensure: async () => ({ endpoint, token: 'token' }), logFile: () => log, reload: async () => !shared, stop: async () => {} },
+  gateway: { ensure: async () => ({ endpoint, token: 'token' }), used: () => {}, logFile: () => log, reload: async () => !shared, stop: async () => {} },
 });
 beforeEach(async () => {
   folder = mkdtempSync(join(tmpdir(), 'stp-models-'));

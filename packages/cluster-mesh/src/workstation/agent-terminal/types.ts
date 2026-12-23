@@ -175,6 +175,8 @@ export type ModelRow = {
 export interface ModelAccess {
   /** Endpoint without a final slash; `/v1/messages` is added to it. The token goes in `x-api-key`. */
   ensure(): Promise<{ endpoint: string; token: string }>;
+  /** Said once after each `ensure`, when its call has ended: a gateway of stp rests when none runs for a while. */
+  used?(): void;
   models(): Promise<ModelRow[]>;
   stop(): Promise<void>;
 }

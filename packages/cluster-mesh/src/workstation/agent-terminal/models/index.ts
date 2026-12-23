@@ -51,7 +51,8 @@ export function createModels(options: ModelsOptions): Models {
     return seat?.tools === false ? { ...row, state: 'answers', note: TEXTS.answersOnly } : { ...row, state: 'ready' };
   }
 
-  async function listed(): Promise<readonly { id: string; provider: string }[]> {
+  const listed = (): Promise<readonly { id: string; provider: string }[]> => list().finally(() => gateway.used());
+  async function list(): Promise<readonly { id: string; provider: string }[]> {
     const { endpoint, token } = await gateway.ensure();
     const response = await fetch(`${endpoint}/v1/models`, { headers: { 'x-api-key': token }, redirect: 'error', signal: AbortSignal.timeout(10_000) }).catch(() => null);
     const data = response?.ok ? ((await response.json()) as { data?: unknown }).data : null;
@@ -62,6 +63,7 @@ export function createModels(options: ModelsOptions): Models {
 
   const models: Models = {
     ensure: () => gateway.ensure(),
+    used: () => gateway.used(),
     stop: () => gateway.stop(),
     async models() {
       const [list, mine, names] = await Promise.all([listed(), accounts(), catalog()]);

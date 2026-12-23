@@ -2,13 +2,21 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, wr
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
-import { chooseStart, configuredModel, keepModel, repositoryConfigFile, userConfigFile } from '../../../../src/workstation/agent-terminal/models/config.js';
+import { chooseStart, configuredModel, gatewayIdleMs, keepModel, repositoryConfigFile, userConfigFile } from '../../../../src/workstation/agent-terminal/models/config.js';
 import type { ModelRow } from '../../../../src/workstation/agent-terminal/types.js';
 
 let folder: string, root: string, env: { HOME: string };
 const write = (file: string, text: string): void => { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, text); };
 beforeEach(() => { folder = mkdtempSync(join(tmpdir(), 'stp-config-')); root = join(folder, 'work'); env = { HOME: folder }; });
 afterEach(() => rmSync(folder, { recursive: true, force: true }));
+
+it('closes an idle gateway after 5 minutes, or as the owner says', () => {
+  expect(gatewayIdleMs(env)).toBe(300_000);
+  for (const [value, expected] of [['12', 720_000], ['0', 0], ['-1', 300_000], ['"2"', 300_000]] as const) {
+    write(userConfigFile(env), `{"gatewayIdleMinutes":${value}}`);
+    expect(gatewayIdleMs(env)).toBe(expected);
+  }
+});
 
 it('reads the file of the owner, then the repository only when it is trusted', () => {
   expect(configuredModel({ env, root, trusted: true })).toEqual({ id: null, source: null, notices: [] });

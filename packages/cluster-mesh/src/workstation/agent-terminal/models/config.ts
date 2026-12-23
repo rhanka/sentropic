@@ -34,6 +34,11 @@ export function ownerValues(env: Env): Readonly<Record<string, unknown>> {
   const own = read(userConfigFile(env));
   return own && 'values' in own ? own.values : {};
 }
+/** `gatewayIdleMinutes`: how long the gateway of stp stays open without a call. 0: until stp ends. */
+export function gatewayIdleMs(env: Env): number {
+  const minutes = ownerValues(env)['gatewayIdleMinutes'];
+  return (Number.isSafeInteger(minutes) && (minutes as number) >= 0 && (minutes as number) <= 1440 ? minutes as number : 5) * 60_000;
+}
 const modelName = (value: unknown): string | null => (typeof value === 'string' && /^[\w.:/-]{1,128}$/.test(value.trim()) ? value.trim() : null);
 
 export interface StartModel { readonly id: string | null; readonly source: 'user' | 'repository' | null; readonly notices: readonly string[] }

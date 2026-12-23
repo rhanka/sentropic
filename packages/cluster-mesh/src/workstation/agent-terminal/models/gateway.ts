@@ -17,9 +17,13 @@ export interface GatewayOptions {
   readonly env: Env;
   /** Program and arguments of the gateway. By default, the one of the installed h2a. */
   readonly command?: () => readonly [string, ...string[]];
+  /** The private gateway stops after this time without a call, and starts again at the next one. 0: never. */
+  readonly idleMs: number;
 }
 export interface Gateway {
   ensure(): Promise<{ endpoint: string; token: string }>;
+  /** Once after each `ensure`, when its call has ended. */
+  used(): void;
   /** Log of the gateway in use, or null before `ensure`. */
   logFile(): string | null;
   /** The accounts are read when a gateway starts. False when the shared one is in use: stp does not restart it. */
@@ -31,7 +35,8 @@ const START_MS = 15_000, STOP_MS = 3_000, LOG_LIMIT = 1024 * 1024, LOG_KEPT = 25
 const sleep = (ms: number): Promise<void> => new Promise((done) => { setTimeout(done, ms); });
 /**
  * One gateway for every stp of the owner. The shared gateway of h2a is used when it runs: two programs must never renew
- * the same login. Otherwise stp starts its own, with its port, its folder and its tokens; the last stp stops it.
+ * the same login. Otherwise stp starts its own, with its port, its folder and its tokens; the last stp stops it. Any
+ * program of the workstation can ask it for a token, so it does not stay open while nobody calls a model.
  */
 export function createGateway(options: GatewayOptions): Gateway {
   const { env } = options;
@@ -100,6 +105,15 @@ export function createGateway(options: GatewayOptions): Gateway {
     for (const limit = Date.now() + STOP_MS; isAlive(running.pid) && Date.now() < limit;) await sleep(50);
   }
 
+  let calls = 0, timer: NodeJS.Timeout | undefined;
+  /** Leaves the gateway as at the end of stp. Another stp that works keeps it. */
+  const rest = (): Promise<void> => locked(async () => {
+    if (calls > 0 || !current || current.shared) return;
+    current = null;
+    rmSync(user, { force: true });
+    if (readdirSync(users).length === 0) await end();
+  });
+
   let pending: Promise<{ endpoint: string; token: string }> | null = null;
   async function connect(): Promise<{ endpoint: string; token: string }> {
     const theirs = readRunning(shared);
@@ -114,7 +128,16 @@ export function createGateway(options: GatewayOptions): Gateway {
   }
 
   return {
-    ensure: () => pending ??= connect().finally(() => { pending = null; }),
+    ensure() {
+      calls += 1;
+      clearTimeout(timer);
+      return pending ??= connect().finally(() => { pending = null; });
+    },
+    used() {
+      calls = Math.max(0, calls - 1);
+      clearTimeout(timer);
+      if (calls === 0 && options.idleMs) timer = setTimeout(() => { rest().catch(() => { /* it ends with stp */ }); }, options.idleMs).unref();
+    },
     logFile: () => (current === null ? (existsSync(log) ? log : null) : current.shared ? join(home, '.sentropic', 'llm-mesh.log') : log),
     async reload() {
       if (current?.shared || readRunning(shared)) return false;
@@ -123,6 +146,7 @@ export function createGateway(options: GatewayOptions): Gateway {
       return true;
     },
     async stop() {
+      clearTimeout(timer);
       current = null;
       rmSync(user, { force: true });
       // The keeper would end it alone a little later. This waits, so that the owner finds nothing running.
