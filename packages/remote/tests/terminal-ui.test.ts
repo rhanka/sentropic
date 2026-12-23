@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { inputRecords } from '../src/broker/flow.ts';
 import { clockJumpLoss, leaseExpiredLoss } from '../src/broker/protocol.ts';
+import type { BrowserRecord } from '../src/broker/protocol.ts';
 import { messages } from '../src/ui/i18n/messages.ts';
 import { localizeTexts } from '../src/ui/i18n/text.ts';
-import { openTerminal } from '../src/ui/terminal/view.ts';
+import { OPEN_TIMEOUT_MS, openTerminal } from '../src/ui/terminal/view.ts';
 import { mountRemote } from '../src/ui/catalogue/index.ts';
 import { mountPromptBar } from '../src/ui/terminal/prompt-bar.ts';
 import { createXterm, installOutputPolicy, type TerminalSurface } from '../src/ui/terminal/xterm.ts';
@@ -373,7 +374,7 @@ test('gap recovery credits fragments but paints only a complete host screen with
   socket.handlers.close();
   button(f.root, 'Reconnect').click();
   f.sockets[1].ready();
-  assert.deepEqual(f.sockets[1].sent.at(-1), {
+  assert.deepEqual(f.sockets[1].sent.at(-2), {
     t: 'term.open', ch: 2, nodeId: 'desk', sid: work.sid, mode: 'observe',
     afterSeq: null, receivedSegBytes: 0, cols: 42, rows: 18,
   });
@@ -432,4 +433,63 @@ test('should show raw key chips only and send single digits without Enter across
   for (const key of ['1', '2', '3', 'Enter', 'Esc']) button(fixture.root, key).click();
   assert.deepEqual(sent, ['1', '2', '3', '\r', '\x1b']);
   bar.dispose();
+});
+
+test('an open grants its window at once, survives a cut and offers a retry when nothing answers', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = browserFixture();
+  const reconnects: (() => void)[] = [];
+  const app = mountRemote(f.root, { ...f, autoReconnect: true, schedule(_delay, run) { reconnects.push(run); return () => {}; } });
+  t.after(async () => { app.dispose(); await f.window.happyDOM.close(); });
+  const channel = (index: number) => f.sockets[index].sent.filter(({ ch }) => ch === 2).map((record) => record.t);
+  const list = (index: number) => {
+    f.sockets[index].ready();
+    f.sockets[index].emit(snapshotPart(1, 'desk', 'a', [work]));
+    f.sockets[index].emit(snapshotEnd(2, 'desk', 'a'));
+  };
+  const text = () => f.root.querySelector('#terminal-panel [role="status"]')!.textContent;
+  list(0);
+  button(f.root, work.name!).click();
+  assert.deepEqual(channel(0), ['term.open', 'credit']);
+  f.sockets[0].handlers.close();
+  assert.equal(text(), 'Reconnecting…');
+  reconnects.at(-1)!();
+  list(1);
+  assert.deepEqual(channel(1), ['term.open', 'credit']);
+  assert.equal(text(), 'Opening terminal…');
+  assert.equal(button(f.root, 'Try again').hidden, true);
+
+  t.mock.timers.tick(OPEN_TIMEOUT_MS);
+  assert.equal(text(), 'The workstation did not open this terminal.');
+  assert.equal(button(f.root, 'Try again').hidden, false);
+  button(f.root, 'Try again').click();
+  assert.deepEqual(channel(1).slice(2), ['term.close', 'term.open', 'credit']);
+  assert.equal(text(), 'Opening terminal…');
+  f.sockets[1].emit(opened);
+  t.mock.timers.tick(OPEN_TIMEOUT_MS);
+  assert.equal(button(f.root, 'Try again').hidden, true);
+  assert.notEqual(text(), 'The workstation did not open this terminal.');
+  assert.equal(channel(1).length, 5, 'one window for each open');
+});
+
+test('a write finished after a cut credits nothing on the next connection', async t => {
+  const f = browserFixture();
+  const written: (() => void)[] = [];
+  const sent: BrowserRecord[] = [];
+  const view = openTerminal(f.root, {
+    ...address, nodeId: 'desk', title: 'Work', close() {},
+    terminal: (host, callbacks) => Object.assign(f.terminal(host, callbacks), {
+      write(_bytes: Uint8Array, _reply: unknown, done: () => void) { written.push(done); },
+    }),
+    send(record) { sent.push(record); return true; },
+  });
+  t.after(async () => { view.dispose(); await f.window.happyDOM.close(); });
+  view.start();
+  view.receive({ ...opened, v: 1, s: 1 });
+  view.receive({ ...address, v: 1, s: 2, t: 'term.out', firstSeq: 1, lastSeq: 1, seg: 0, segLast: true, dataB64: btoa('x') });
+  view.suspend();
+  view.resume();
+  const before = sent.length;
+  written[0]();
+  assert.equal(sent.length, before);
 });
