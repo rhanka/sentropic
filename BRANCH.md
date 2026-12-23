@@ -19,8 +19,7 @@
 - **Conditional Paths**: none.
 - **Exception process**: `BRRL-EXn`, reported to the conductor with rationale, impact and rollback before use.
   - `BRRL-EX1`, allowed by the conductor on 23 December 2026: `packages/remote/equivalence.json` records the changed pinned files and the new files. Reason: `relocation-equivalence.test.ts` refuses a change that is not recorded on purpose. Impact: none on the program. Rollback: revert the commit.
-  - `BRRL-EX2`, allowed by the conductor on 23 December 2026: one step in the `validate-remote` job of `.github/workflows/ci.yml` runs the existing target `test-remote-login`. Reason: no other gate cuts a real sign-in window from its page. Impact: a longer job, added duration to be read in the CI. Rollback: remove the step.
-  - `BRRL-EX3`, asked by the conductor on 23 December 2026: `apps/joint/image.mk`, `apps/joint/tests/image/fixtures/remote-source.sh` and `scripts/ci/publish-joint-image.test.mjs`, for the review of `60384da453`: a new directory for each run, the commit read back, one message for each refusal, no question at the terminal, and the missing tests. Impact: about 230 MB more under `tmp/` for each local run, removed by hand; the CI starts empty. Rollback: revert the commit.
+  - `BRRL-EX2`, reported to the conductor on 23 December 2026: two lines of `packages/remote/Makefile` make `test-remote-browser` run the existing target `test-remote-login` first. Reason: no other gate cuts a real sign-in window from its page, and a step of its own in `ci.yml` selects every job of the repository. Impact: the browser step of `validate-remote` is longer, and so will be the joint browser gate once its pin has this change. Rollback: revert the commit.
 
 ## Feedback Loop
 - [x] `BRRL-FL1` — `clarification`: the design of the header (`FINAL.md`, lots A8, B4 and B5) keeps these texts and replaces the look; sign-out inside the identity button belongs to lot A8.
@@ -34,7 +33,6 @@
 - [x] `BRRL-FL7` — `clarification`, review MAJOR-1: the header, "Stay stopped" and "Revoke the key" share one request at a time, until its answer is on screen. The facts and the failure text of a stop leave with the lock. A stop that fails is always said, even when a lock was lifted meanwhile.
 - [x] `BRRL-FL8` — `clarification`, review MINOR-1: the texts say again that the workstation is locked, that restricted mode concerns this connection, and that a recovery asks for the passkey. The quarantine text gives no recipe: a quarantine can happen without a revocation, and the steps then differ.
 - [x] `BRRL-FL9` — `clarification`, review MINOR-2 to MINOR-6: six French sentences; the name of an unnamed session and of the conversation follow the language; so does the title of the passkey windows; incomplete site values have their own text; the language tests read joined lines, tooltips and sentences kept in a constant.
-- [x] `BRRL-FL10` — `clarification`, review of `60384da453`, MINOR-6: the image and interop gates of the joint program stay those of this checkout. They read no page. They start the pinned image in the pod that this checkout renders, so a red one shows that today's manifests no longer fit the image they would deploy. Pairing them would hide that. To read again if a change of the pod has to wait for a new pin.
 
 ## AI Flaky tests
 - [x] N-A: no AI provider in this scope.
