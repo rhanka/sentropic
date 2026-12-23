@@ -108,3 +108,48 @@ it('explains how to confirm a local kill and cannot resurrect the prior share', 
   expect(runRemoteControlVerb('reactivate', { ...where, isInteractive: true, confirm: 'reactivate' }).ok).toBe(true);
   checkFence();
 });
+
+it.each(['drain', 'kill'])('finishes a real runner %s without waiting for a stalled conversation', async cause => {
+  const { where, root, share, checkFence } = setup();
+  const broker = new Broker();
+  const runner = createRemoteUpRunner({ ...where, contract: createStaticTrunkContractProvider(),
+    connector: { open: (_endpoint, handlers) => broker.open(handlers) } });
+  cleanups.push(() => runner.stop('cleanup'));
+  expect(runner.start()).toMatchObject({ ok: true });
+  await until(() => runner.client?.getState() === 'ready');
+  share();
+  await stalled(where, async () => {
+    const wait = vi.spyOn(Atomics, 'wait');
+    try {
+      if (cause === 'drain') {
+        const drained = await runner.drain();
+        expect(readRemoteControlServingState(root).serving).toBe(false);
+        expect(drained.drained).toBe(false);
+        expect(runner.lock).toBeNull();
+      } else {
+        broker.say({ t: 'kill', ch: 0 });
+        expect(readRemoteControlKillFlag(root).kill).toBe(true);
+        expect(broker.of('bye')).toHaveLength(0);
+        expect(runner.client?.getState()).toBe('killed');
+      }
+      expect(broker.closed).toBe(true);
+      checkFence();
+      expect(wait).not.toHaveBeenCalled();
+    } finally { wait.mockRestore(); }
+  });
+});
+
+it('fences an environment kill before dialing even with an unconfirmed sender', async () => {
+  const { where, root, nodeId, share, checkFence } = setup();
+  share();
+  await stalled(where, () => {
+    const client = new TrunkClient({ ...where, env: { ...where.env, H2A_REMOTE_OFF: '1' },
+      enrolment: { ...FAKE_ENROLMENT, nodeId }, catalogue: createEmptyCatalogueSource(),
+      connector: { open: () => { throw new Error('must not dial'); } },
+      clock: { now: Date.now, setTimeout: () => 0, clearTimeout: () => undefined } });
+    expect(client.start()).toMatchObject({ ok: false, reason: 'killed-by-env' });
+    expect(client.getState()).toBe('killed');
+    expect(readRemoteControlKillFlag(root).kill).toBe(true);
+    checkFence();
+  });
+});

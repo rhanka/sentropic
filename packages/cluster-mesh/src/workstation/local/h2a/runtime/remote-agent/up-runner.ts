@@ -16,10 +16,9 @@
 import { loadNodeKey } from "./node-key.js";
 import { acquireRunnerLock, type RunnerLockHandle } from "./runner-lock.js";
 import { invalidateRunnerAuthority } from "./runner-authority-store.js";
-import { clearQualifiedClockAnchor } from "./qualified-clock-anchor.js";
 import type { QualifiedClockSampler, QualifiedNativeClockOptions } from "./qualified-native-clock.js";
 import type { RunnerAuthorityCheck } from "./runner-authority.js";
-import { readRemoteControlKillFlag } from "./service.js";
+import { readRemoteControlKillFlag, retireRunnerAuthority } from "./service.js";
 import { disableRemoteControlServing } from "./serving-state.js";
 import { revokeAllShareOptIns, type ShareRevokeAllResult } from "./share-allowlist.js";
 import { createShareRevocationController, type ShareRevocationController } from "./share-revocation.js";
@@ -181,12 +180,12 @@ export function ownerAccessWarningLines(
   env: Readonly<Record<string, string | undefined>> = process.env
 ): readonly string[] {
   const names = productionEnvironmentVariableNames(env);
-  return names.length === 0
-    ? [OWNER_ACCESS_WARNING]
-    : [
-        OWNER_ACCESS_WARNING,
-        `note: this environment holds production-looking variables: ${names.join(", ")}`
-      ];
+  const warnings = [OWNER_ACCESS_WARNING];
+  if (env.SENTROPIC_WORKSTATION_NAME) {
+    warnings.push("The site can see SENTROPIC_WORKSTATION_NAME. Keep passwords and keys out of this name.");
+  }
+  if (names.length) warnings.push(`note: this environment holds production-looking variables: ${names.join(", ")}`);
+  return warnings;
 }
 
 export interface RemoteUpPathsOptions extends ExclusionsLocationOptions {
@@ -589,9 +588,8 @@ export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRu
     // authorize an effect that races the revocation write. The clock anchor
     // goes with it: a deadline matched to a sample of a dead authority must not
     // be reusable by the next one.
-    invalidateRunnerAuthority({ ...options });
-    clearQualifiedClockAnchor({ root: options.root });
-    revokeAllShareOptIns(options);
+    retireRunnerAuthority(options.root, options);
+    revokeAllShareOptIns(options, "immediate");
     lock?.release();
     lock = null;
     runnerIncarnation = null;
@@ -624,9 +622,8 @@ export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRu
 
     // 1. Synchronous local fence (Q7 step 1).
     disableRemoteControlServing(options.root);
-    invalidateRunnerAuthority({ ...options });
-    clearQualifiedClockAnchor({ root: options.root });
-    revokeAllShareOptIns(options);
+    const fenced = retireRunnerAuthority(options.root, options);
+    const denied = revokeAllShareOptIns(options, "immediate");
     stopAckController();
 
     // 2. Release every lease and wait for the host, while the trunk is open.
@@ -652,7 +649,7 @@ export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRu
 
     const elapsedMs = Date.now() - startedAt;
     return {
-      drained: timedOut.length === 0 && elapsedMs <= deadlineMs,
+      drained: fenced && denied.ok && timedOut.length === 0 && elapsedMs <= deadlineMs,
       leasesReleased: releases.released,
       byeFlushed: bye.byeSent,
       elapsedMs,
