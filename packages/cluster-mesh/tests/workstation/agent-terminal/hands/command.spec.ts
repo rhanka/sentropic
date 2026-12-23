@@ -131,4 +131,48 @@ describe('stp hands: commands', () => {
     expect((await done).status).toBe('interrupted');
     expect(pidsIn(join(root, 'pids')).filter(alive)).toEqual([]);
   });
+
+  it('asks politely first outside, so that docker can stop its container', async () => {
+    const { run, root } = setup(), stop = new AbortController(), args = { command: 'trap "echo bye; exit 9" TERM; touch ready; while :; do sleep 0.05; done', outside: true };
+    await run.preview(args);
+    const done = run.run(args, outside, stop.signal);
+    await until(() => existsSync(join(root, 'ready')));
+    stop.abort();
+    expect((await done).text).toContain('bye');
+  });
+
+  it('ends a process left behind by a finished command', async () => {
+    const { run, root } = setup();
+    const done = await call(run, { command: 'setsid sleep 65 & echo $! > pids; echo done', outside: true }, outside);
+    expect(done).toMatchObject({ status: 'ok', text: 'Exit code 0.\ndone' });
+    expect(pidsIn(join(root, 'pids')).filter(alive)).toEqual([]);
+  });
+
+  it('stops at the time limit', async () => {
+    const { run } = setup(), start = Date.now();
+    expect(await call(run, { command: 'echo before; sleep 60', seconds: 1 })).toMatchObject({ status: 'interrupted', text: expect.stringMatching(/^Stopped after 1 seconds\.[^]*before$/) });
+    expect(Date.now() - start).toBeLessThan(3500);
+  });
+
+  it('gives 64 KiB to the model and the rest in a private file, masked', async () => {
+    const { run, logs } = setup(), key = `AKIA${'A1B2C3D4E5F6G7H8'}`;
+    const done = await call(run, { command: `echo first; for i in $(seq 1 9000); do echo "line $i of the output"; done; echo ${key}; echo last` });
+    expect(done).toMatchObject({ status: 'ok', truncated: true });
+    expect(Buffer.byteLength(done.text)).toBeLessThanOrEqual(65_536);
+    expect(done.text).toMatch(/^Exit code 0\.\nfirst\n[^]*output cut here[^]*\[masked\]\nlast$/);
+    const log = readFileSync(done.logFile!, 'utf8');
+    expect(log).toContain('line 4500 of the output');
+    expect(log).not.toContain(key);
+    expect(statSync(done.logFile!).mode & 0o777).toBe(0o600);
+    expect(statSync(logs).mode & 0o777).toBe(0o700);
+    expect(readdirSync(logs)).toHaveLength(1);
+  });
+
+  it('survives an endless output', async () => {
+    const { run } = setup(), done = await call(run, { command: 'yes 0123456789', seconds: 2 });
+    expect(done).toMatchObject({ status: 'interrupted', truncated: true });
+    expect(done.text).toContain('Stopped after 2 seconds');
+    expect(Buffer.byteLength(done.text)).toBeLessThanOrEqual(65_536);
+    expect(statSync(done.logFile!).size).toBeLessThan(9 * 1024 * 1024);
+  });
 });
