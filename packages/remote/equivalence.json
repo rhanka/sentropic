@@ -200,6 +200,7 @@
     "tests/fixtures/pipeline/uv-command/Dockerfile",
     "tests/fixtures/role-names.ts",
     "tests/fixtures/ui/language.ts",
+    "tests/fixtures/ui/joined.ts",
     "tests/fixtures/workflows/kubectl-apply.yml",
     "tests/fixtures/workflows/missing-pages-prod.yml",
     "tests/fixtures/workflows/missing-remote-prod.yml",
@@ -263,6 +264,7 @@
     "tests/trunk-wire-interop.test.ts",
     "tests/ui-language.test.ts",
     "tests/workflow-contract.test.ts",
+    "tests/workstation-cut.test.ts",
     "tests/workspace-catalogue.test.ts",
     "tests/workspace-verifier.test.ts"
   ],
