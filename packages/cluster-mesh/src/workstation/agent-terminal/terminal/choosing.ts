@@ -117,6 +117,7 @@ export async function chosenSession(asked: AskedSession, { store, keyboard, scre
     if (asked !== 'offer') screen.line('notice', rows.length > 0 ? TEXTS.sessionsBusy : TEXTS.noSession);
     return undefined;
   }
+  if (asked !== 'last' && !keyboard && conductor) screen.line('notice', TEXTS.conductorNewSession);
   if (asked === 'last' || !keyboard) return asked === 'last' ? free[0]!.id : undefined;
   if (asked === 'offer') {
     const typed = await keyboard.read(TEXTS.continueOffer(free[0]!));

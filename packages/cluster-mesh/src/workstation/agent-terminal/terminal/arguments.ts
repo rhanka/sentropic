@@ -10,7 +10,7 @@ export type Request =
 export function readArguments(argv: readonly string[]): Request {
   if (argv[0] === '--conductor') {
     const request = readArguments(argv.slice(1));
-    if (request.do === 'talk' && !request.conductor) return { ...request, conductor: true };
+    if (request.do === 'talk' && !request.conductor && request.session !== 'choose') return { ...request, conductor: true };
     return request.do === 'wrong' ? request : { do: 'wrong', why: TEXTS.conductorAlone };
   }
   const [first, second, ...rest] = argv;

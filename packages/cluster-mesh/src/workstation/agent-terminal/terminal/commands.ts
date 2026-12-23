@@ -83,6 +83,6 @@ export function createCommands({ choosing, mask, memory, messages, conductor, mo
 }
 
 /** What is typed in the pane of a conductor can come from another program: only what sends nothing, spends nothing and forgets nothing. */
-export const IN_CONDUCTOR: ReadonlySet<string> = new Set(['help', 'exit', 'quit', 'loop', 'seat']);
+export const IN_CONDUCTOR: ReadonlySet<string> = new Set(['help', 'exit', 'loop', 'seat']);
 /** The commands that need the message service. */
 export const NEED_MESSAGES: ReadonlySet<string> = new Set(['sessions', 'inbox', 'send']);

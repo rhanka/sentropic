@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statfsSync,
-  statSync, symlinkSync, writeFileSync } from 'node:fs';
+  statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -134,13 +134,19 @@ describe('stp session on disk', () => {
     await write(first, prompt('one'), { type: 'spent', requests: 1, input: 0, output: 0 }, { type: 'spent', requests: 0, input: 700, output: 20 }, { type: 'sent', to: 'codex:peer', text: 'yes' });
     await write(plain, prompt('mine'));
     expect(work(first)).toEqual([1, 1, 720]);
+    await expect(store().open(undefined, true)).rejects.toThrow('Another conductor works in this folder');
+    await first.close();
     const second = await store().open(undefined, true);
     await write(second, prompt('two'));
     expect(work(second)).toEqual([2, 1, 720]);
-    for (const session of [first, second, plain]) await session.close();
+    for (const session of [second, plain]) await session.close();
     const file = fileOf(first.id);
     writeFileSync(file, readFileSync(file, 'utf8').replaceAll(/"at":"\d{4}/g, '"at":"2020'));
     const again = await store().open(second.id, true);
+    expect(work(again)).toEqual([1, 0, 0]);
+    writeFileSync(file, 'not a record\n');
+    expect(() => again.work()).toThrow(/budget of this hour is not known: .*damaged at line 1/);
+    utimesSync(file, 1, 1);
     expect(work(again)).toEqual([1, 0, 0]);
     await again.close();
   });

@@ -62,14 +62,14 @@ export function createSessionStore(options: SessionStoreOptions): SessionStore {
   const dir = sessionDirectory(folder, options.env ?? process.env);
 
   /** Takes the lock and gives the function that releases it. A lock left by a dead process is taken over. */
-  function hold(id: string, path: string): Promise<() => Promise<void>> {
+  function hold(path: string, busy: string): Promise<() => Promise<void>> {
     return new Promise((resolve, reject) => {
       const done = withLock(path + '.lock', () => new Promise<void>(release => resolve(async () => {
         release();
         await done;
       })), { timeoutMs: 500, pollMs: 50 });
       done.catch(error => reject(error instanceof LockTimeoutError
-        ? new Error(`Session ${id} is open in another stp`) : error));
+        ? new Error(busy) : error));
     });
   }
 
@@ -81,7 +81,10 @@ export function createSessionStore(options: SessionStoreOptions): SessionStore {
         if (lstatSync(join(dir, name)).mtimeMs < Date.now() - HOUR) return [];
         const { conversation } = read(fd = openSync(join(dir, name), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK));
         return conversation.conductor ? conversation.work : [];
-      } catch { return []; } finally { if (fd >= 0) closeSync(fd); }
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+        throw new Error(`The budget of this hour is not known: ${join(dir, name)}: ${(error as Error).message}. A conductor starts again one hour after the last change of this file`, { cause: error });
+      } finally { if (fd >= 0) closeSync(fd); }
     });
   }
 
@@ -89,9 +92,12 @@ export function createSessionStore(options: SessionStoreOptions): SessionStore {
     const id = wanted ?? `${new Date().toISOString().slice(0, 19).replace(/[-:]/g, '').replace('T', '-')}-${randomBytes(3).toString('hex')}`;
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(id)) throw new Error('Invalid session name');
     const path = join(dir, id + '.jsonl');
-    const release = await hold(id, path);
-    let fd = -1;
+    // One at a time: a conductor counts what the others did when it starts, not after.
+    const alone = conductor ? await hold(join(dir, 'conductor'), 'Another conductor works in this folder: only one at a time') : null;
+    let own: (() => Promise<void>) | null = null, fd = -1;
+    const release = async (): Promise<void> => { await own?.(); await alone?.(); };
     try {
+      own = await hold(path, `Session ${id} is open in another stp`);
       const flags = constants.O_RDWR | constants.O_APPEND | constants.O_NOFOLLOW | constants.O_NONBLOCK;
       try { fd = openSync(path, wanted ? flags : flags | constants.O_CREAT | constants.O_EXCL, 0o600); }
       catch (error) {

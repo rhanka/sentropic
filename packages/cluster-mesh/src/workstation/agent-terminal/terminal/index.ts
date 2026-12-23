@@ -143,7 +143,7 @@ export async function runTerminal(argv: readonly string[], parts: TerminalParts)
       if (left.length > 0) screen.line('notice', TEXTS.instructionsLeft(left));
     } else screen.line('notice', conductor ? TEXTS.notTrustedConductor : TEXTS.notTrusted);
 
-    const id = request.do === 'answer' ? undefined : await chosenSession(request.session, { store, keyboard, screen, conductor: conductor !== null });
+    const id = request.do === 'answer' ? undefined : await chosenSession(request.session, { store, keyboard: choosing.keyboard, screen, conductor: conductor !== null });
     if (id === null) return 0;
     const configured = configuredModel({ env, root: folder, trusted });
     for (const notice of configured.notices) screen.line('notice', notice);
