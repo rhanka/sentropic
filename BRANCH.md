@@ -1,12 +1,12 @@
-# Feature: Never lose a passkey confirmation of Remote (`fix/remote-stepup-wait`)
+# Feature: One language at a time in Remote (`fix/remote-language`)
 
 ## Objective
-- [x] After the passkey, the open page unlocks or gives control by itself, and says at every moment what it waits for, that it succeeded, or why it did not.
+- [x] Every text of Remote comes from one catalogue in French and English, the page speaks the language of the browser or the one chosen by hand, and the labels are short.
 
 ## Scope / Guardrails
-- [x] Branch created from `a93c1d44e6` (main after #1329); isolated worktree `tmp/remote-header`.
-- [x] Make-only; `ENV=test-remote-header` last. One container at a time; 45 GB of free disk read before each one.
-- [x] Not changed: the server, the routes, the CSP, the order and the conditions of the security steps. A challenge stays tied to its connection and is used once.
+- [x] Stacked on `fix/remote-stepup-wait` (#1337) at `8563a45f8`; isolated worktree `tmp/remote-language`.
+- [x] Make-only; `ENV=test-remote-header` last. One container at a time; 50 GB of free disk read before each one.
+- [x] Not changed: the server, the routes, the CSP, the database, the order and the conditions of the security steps, the order of the header.
 - [x] Commits of at most 150 changed lines; no attribution trailer; no force-push; no merge to main.
 
 ## Branch Scope Boundaries (MANDATORY)
@@ -15,19 +15,16 @@
   - `packages/remote/src/ui/**`
   - `packages/remote/tests/**`
 - **Forbidden Paths**: every other path, including `Makefile`, `docker-compose*.yml`, `.github/**` and `apps/**`.
-- **Conditional Paths**: `packages/remote/src/server/**`, for this defect only and with a test. Not used.
-- **Exception process**: `BRRSW-EXn`, reported to the conductor with rationale, impact and rollback before use.
-  - `BRRSW-EX1`, allowed by the conductor on 23 December 2026: `packages/remote/equivalence.json` records the two changed pinned files (`session-controls/view.ts`, `terminal/view.ts`) and the four new files. Reason: `relocation-equivalence.test.ts` refuses a change that is not recorded on purpose. Impact: none on the program; the test and the source commit are unchanged. Rollback: revert the commit.
+- **Conditional Paths**: none.
+- **Exception process**: `BRRL-EXn`, reported to the conductor with rationale, impact and rollback before use.
+  - `BRRL-EX1`, allowed by the conductor on 23 December 2026: `packages/remote/equivalence.json` records the changed pinned files and the new files. Reason: `relocation-equivalence.test.ts` refuses a change that is not recorded on purpose. Impact: none on the program. Rollback: revert the commit.
+  - `BRRL-EX2`, allowed by the conductor on 23 December 2026: one step in the `validate-remote` job of `.github/workflows/ci.yml` runs the existing target `test-remote-login`. Reason: no other gate cuts a real sign-in window from its page. Impact: a longer job, added duration to be read in the CI. Rollback: remove the step.
 
 ## Feedback Loop
-- [x] `BRRSW-FL1` — `clarification`, cause: the sign-in service answers with `Cross-Origin-Opener-Policy: same-origin` (`apps/auth-idp/idp-app.ts:156`), which cuts its window from the page. The page then read the window as closed, ended the wait after 250 ms and never asked for the proof again. Reproduced in Chromium for the four actions; for the three unlocks, one answer 202, then nothing.
-- [x] `BRRSW-FL2` — `clarification`: the sign-in service of the browser gate did not send this header, so no gate could see the defect. It does now.
-- [ ] `BRRSW-FL3` — `attention`: one typecheck container started with 44,915 MiB free, under the floor of 45 GB. The floor is now checked by the command that starts the container.
-
-- [x] `BRRSW-FL7` — `clarification`: review MAJOR-1 and MINOR-1 fixed; an unlock answer replaces the locks on screen only when both generations are known and its own is newer; MINOR-2, 3 and 4 go to the language branch.
-- [x] `BRRSW-FL6` — `clarification`: the full suite and the CI of `7698a9e89` failed on tests 550 and 551 only, for the record of `BRRSW-EX1`; 689 passed, 97 skipped.
-- [x] `BRRSW-FL4` — `clarification`: the six tests of `unlock.browser.ts` fail on the page code of main and pass on this branch. Their screenshots go to `tmp/remote-login-shots`. `test-remote-login` is not a job of the CI: there, `test-remote-browser` covers taking control with the same header.
-- [ ] `BRRSW-FL5` — `attention`: the lock card itself stays in French only, and its long labels are unchanged. They belong to the branch of the languages.
+- [x] `BRRL-FL1` — `clarification`: the design of the header (`FINAL.md`, lots A8, B4 and B5) keeps these texts and replaces the look; sign-out inside the identity button belongs to lot A8.
+- [x] `BRRL-FL2` — `clarification`: the stop button stayed disabled after a stop and a recovery until the page was reloaded. It is now disabled only while its request runs, and the facts of a stop leave with its lock.
+- [x] `BRRL-FL3` — `clarification`: the answer to a stop has no fact about the key, so the page says that its revocation was requested.
+- [ ] `BRRL-FL4` — `attention`: the browser of the owner showed English. The old page read only the first language of the browser; that his browser puts another language first is likely, not verified. If English comes before French there, the page starts in English until French is chosen once.
 
 ## AI Flaky tests
 - [x] N-A: no AI provider in this scope.
@@ -35,22 +32,22 @@
 ## Orchestration Mode (AI-selected)
 - [x] **Mono-branch + cherry-pick**
 - [ ] **Multi-branch**
-- Rationale: one defect, one test cycle. The languages and the labels follow in their own branch.
+- Rationale: one catalogue, one test cycle.
 
 ## UAT Management (in orchestration context)
-- The owner unlocks and takes control in preprod after the merge.
+- The owner opens Remote in preprod in French, stops everything, resumes, then stops again.
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**
-  - [x] Read the ceremony, the recovery poll, the retries of a terminal and the headers of the sign-in service.
-  - [x] Reproduce in a real browser before any correction.
+  - [x] Read every screen of `packages/remote/src/ui` and list the texts written in one language only.
 
-- [ ] **Lot 1 — Correct**
-  - [x] A window that reads as closed after the handoff no longer ends the wait.
-  - [x] Each step is visible in the language of the browser, with a way to start again.
-  - [x] A connection renewed during the wait is reported.
+- [ ] **Lot 1 — One catalogue**
+  - [x] Every text, label and accessible name in `src/ui/i18n/messages.ts`, with short wording and no internal word.
+  - [x] First language from the browser, then the remembered choice, in the passkey windows too.
+  - [ ] Tests: both languages for every key, no text written elsewhere, no mixed screen, stop after a recovery.
   - [ ] Lot gate:
-    - [x] `make -f packages/remote/Makefile typecheck-remote lint-remote ENV=test-remote-header`
+    - [ ] `make -f packages/remote/Makefile typecheck-remote lint-remote ENV=test-remote-header`
     - [ ] `make -f packages/remote/Makefile test-remote ENV=test-remote-header`
-    - [x] `make -f packages/remote/Makefile test-remote-login ENV=test-remote-header`
+    - [ ] `make -f packages/remote/Makefile test-remote-login ENV=test-remote-header`
+    - [ ] Screenshots in both languages, 1440 and 412 px, read
     - [ ] CI of the pull request
