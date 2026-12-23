@@ -47,9 +47,9 @@
 - [x] **Lot 2 — Journal**
   - [x] `packages/cluster-mesh/tests/workstation/agent-terminal/session/journal.spec.ts`
   - [x] Append, torn last line, repair, list, resume, one writer.
-- [ ] **Lot 3 — Loop host**
-  - [ ] `packages/cluster-mesh/tests/workstation/agent-terminal/session/loop.spec.ts`
-  - [ ] Calls, live lines, signatures, stop, model change, compaction.
+- [x] **Lot 3 — Loop host**
+  - [x] `packages/cluster-mesh/tests/workstation/agent-terminal/session/loop.spec.ts`
+  - [x] Calls, live lines, signatures, stop, model change, compaction.
 - [ ] **Lot 4 — Final validation**
   - [ ] `make typecheck-cluster-mesh`, `make lint-cluster-mesh`, scoped `make test-cluster-mesh`.
   - [ ] Version bump, exports and changelog: done by lane L4.
