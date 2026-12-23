@@ -223,10 +223,16 @@ export const messages = {
   'key.escape': { en: 'Esc', fr: 'Échap' },
   'key.enter': { en: 'Enter', fr: 'Entrée' },
 
-  // Chat
+  // Conversation
   'chat.message': { en: 'Message the agent', fr: 'Message à l’agent' },
   'chat.send': { en: 'Send message', fr: 'Envoyer le message' },
   'chat.new': { en: 'New messages', fr: 'Nouveaux messages' },
+  'chat.latest': { en: 'Go to the latest message', fr: 'Aller au dernier message' },
+  'chat.older': { en: 'Earlier messages', fr: 'Messages précédents' },
+  'chat.olderLoading': { en: 'Loading earlier messages…', fr: 'Chargement des messages précédents…' },
+  'chat.olderFailed': { en: 'Earlier messages did not load. Try again', fr: 'Messages précédents non chargés. Réessayer' },
+  'chat.olderNone': { en: 'Earlier messages cannot be read here.', fr: 'Les messages précédents ne peuvent pas être lus ici.' },
+  'chat.gap': { en: 'Messages are missing here.', fr: 'Des messages manquent ici.' },
   'chat.you': { en: 'You', fr: 'Toi' },
   'chat.assistant': { en: 'Assistant', fr: 'Assistant' },
   'chat.truncated': { en: 'Truncated preview. Check the workstation.', fr: 'Aperçu tronqué. Consulte le poste.' },
@@ -234,6 +240,22 @@ export const messages = {
   'chat.tool.running': { en: 'running', fr: 'en cours' },
   'chat.tool.failed': { en: 'failed', fr: 'échec' },
   'chat.tool.completed': { en: 'completed', fr: 'terminé' },
+  'chat.args': { en: 'Request', fr: 'Demande' },
+  'chat.result': { en: 'Result', fr: 'Résultat' },
+  // How a turn ended, when that needs a word
+  'chat.end.cancelled': { en: 'Answer stopped.', fr: 'Réponse arrêtée.' },
+  'chat.end.length': { en: 'Answer cut: its maximum length was reached.', fr: 'Réponse coupée : longueur maximale atteinte.' },
+  'chat.end.refused': { en: 'Answer refused by the model.', fr: 'Réponse refusée par le modèle.' },
+  'chat.end.failed': { en: 'Answer interrupted by an error.', fr: 'Réponse interrompue par une erreur.' },
+  // A permission: read here, answered elsewhere
+  'chat.permission': { en: 'Permission requested', fr: 'Autorisation demandée' },
+  'chat.target': { en: 'For', fr: 'Pour' },
+  'chat.decision': { en: 'Decision', fr: 'Décision' },
+  'chat.decided.there': { en: 'made on the workstation', fr: 'prise sur le poste' },
+  'chat.decided.expired': { en: 'too late, the request expired', fr: 'trop tard, la demande a expiré' },
+  'chat.decided.cancelled': { en: 'cancelled', fr: 'annulée' },
+  'chat.choicesUnknown': { en: 'Its choices do not reach this page.', fr: 'Ses choix n’arrivent pas jusqu’ici.' },
+  'chat.expired': { en: 'Request expired.', fr: 'Demande expirée.' },
   'chat.feed.offline': { en: 'Reconnecting chat…', fr: 'Reconnexion du chat…' },
   'chat.feed.connecting': { en: 'Connecting…', fr: 'Connexion…' },
   'chat.feed.unavailable': { en: 'Terminal only. Check live chat sharing on the workstation.', fr: 'Terminal uniquement. Vérifie le partage du chat sur le poste.' },
@@ -243,7 +265,7 @@ export const messages = {
   'chat.reacquire': { en: 'Release and take control again after an agent change.', fr: 'Relâche puis reprends le contrôle après le changement d’agent.' },
   'chat.observe': { en: 'Take control to continue.', fr: 'Prends le contrôle pour continuer.' },
   'chat.unavailable': { en: 'Chat unavailable. Use the terminal.', fr: 'Chat indisponible. Utilise le terminal.' },
-  'chat.native': { en: 'Answer on the workstation.', fr: 'Réponds sur le poste.' },
+  'chat.native': { en: 'Answer in the terminal or on the workstation.', fr: 'Réponds dans le terminal ou sur le poste.' },
   'chat.literal': { en: 'This agent accepts input in the terminal only.', fr: 'Cet agent accepte les messages dans le terminal uniquement.' },
   'chat.approval': { en: 'A permission is pending.', fr: 'Une autorisation est en attente.' },
   'chat.busy': { en: 'Waiting for the agent to accept input.', fr: 'En attente que l’agent accepte ta saisie.' },
@@ -254,7 +276,6 @@ export const messages = {
   'chat.resolved': { en: 'Resolved on the workstation.', fr: 'Décision prise sur le poste.' },
   'chat.applied': { en: 'Confirmed by the workstation.', fr: 'Confirmation reçue du poste.' },
   'chat.invalid': { en: 'Use one line of plain text up to 8 KiB.', fr: 'Utilise une ligne de texte de 8 Kio maximum.' },
-  'chat.expired': { en: 'Request expired.', fr: 'Demande expirée.' },
   'chat.cancelled': { en: 'Cancelled', fr: 'Annulée' },
 
   // Enrolment of a workstation
