@@ -51,3 +51,129 @@ test('a session withdrawn during the cut closes when the workstation returns', {
   assert.equal(j.shown().panels, 0);
   assert.equal(j.f.surfaces[0].disposed, true);
 });
+
+test('a stop during the cut empties the screen, and the wait says nothing over it', { timeout }, async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = browserFixture();
+  const app = mountRemote(f.root, f);
+  t.after(async () => { app.dispose(); await f.window.happyDOM.close(); });
+  const [socket] = f.sockets;
+  socket.ready();
+  socket.emit(snapshotPart(1, 'desk', 'a', [work]));
+  socket.emit(snapshotEnd(2, 'desk', 'a'));
+  button(f.root, work.name!).click();
+  socket.emit(opened);
+  socket.emit({ ...address, t: 'term.out', firstSeq: 1, lastSeq: 1, seg: 0, segLast: true, dataB64: btoa('secret') });
+  socket.emit(offline(3));
+  assert.equal(f.surfaces[0].chunks.length, 1);
+  socket.emit({ t: 'conn.state', ch: 0, mode: 'restricted', control: 'killed', controlGrant: false, latches: ['killed'],
+    recoveryAvailable: false, brokerFencePending: false, persisted: true, stateGeneration: '2' } as never);
+  const status = () => f.root.querySelector('#terminal-panel [role="status"]')?.textContent;
+  const stopped = status();
+  assert.equal(f.surfaces[0].chunks.length, 0);
+  assert.notEqual(stopped, 'Reconnecting…');
+  t.mock.timers.tick(AWAY_MS);
+  assert.equal(status(), stopped);
+});
+
+test('a control withdrawn during the cut does not come back with the workstation', { timeout }, async t => {
+  const j = await joined(t);
+  j.drop();
+  j.s.service.releaseAllLeases();
+  j.pump();
+  const back = j.s.node();
+  back.opened();
+  back.catalogue();
+  j.pump();
+  assert.equal(j.shown().status, 'Viewing only');
+  j.type();
+  assert.equal(back.socket.all('term.in').length, 0);
+});
+
+test('after 30 seconds the page says so, keeps the content, and still resumes, without control', { timeout }, async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const j = await joined(t);
+  j.drop();
+  j.s.clock.advance(AWAY_MS);
+  t.mock.timers.tick(AWAY_MS);
+  j.pump();
+  assert.deepEqual(j.shown(), { panels: 1, text: 'before the cut',
+    status: 'Workstation away. This terminal resumes when it returns.' });
+  const back = j.s.node();
+  back.opened();
+  back.catalogue();
+  j.output(back, 2, ', after it');
+  assert.deepEqual(j.shown(), { panels: 1, text: 'before the cut, after it', status: 'Viewing only' });
+  j.type();
+  assert.equal(back.socket.all('term.in').length, 0, 'the control ended with the 30 seconds');
+});
+
+test('a page that reconnects while the workstation is away waits for it too', { timeout }, async t => {
+  for (const listed of [false, true]) {
+    const j = await joined(t);
+    button(j.f.root, 'Release control').click();
+    j.pump();
+    j.drop();
+    if (listed) await j.s.browser();
+    j.pages[0].cut();
+    // Another page keeps the workstation known. Its link is back but its list is not: an empty
+    // list would close the terminal.
+    const early = listed ? j.s.node() : undefined;
+    j.retries.pop()!();
+    await j.pages[1].open();
+    assert.deepEqual(j.shown(), { panels: 1, text: 'before the cut', status: 'Reconnecting…' }, `listed ${listed}`);
+    const back = early ?? j.s.node();
+    back.catalogue();
+    j.pump();
+    back.opened();
+    j.output(back, 2, ', after it');
+    assert.deepEqual(j.shown(), { panels: 1, text: 'before the cut, after it', status: 'Viewing only' }, `listed ${listed}`);
+  }
+});
+
+test('a cut in the middle of a full repaint starts it over on another channel', { timeout }, async t => {
+  const f = browserFixture();
+  const app = mountRemote(f.root, f);
+  t.after(async () => { app.dispose(); await f.window.happyDOM.close(); });
+  const [socket] = f.sockets;
+  socket.ready();
+  socket.emit(snapshotPart(1, 'desk', 'a', [work]));
+  socket.emit(snapshotEnd(2, 'desk', 'a'));
+  button(f.root, work.name!).click();
+  socket.emit(opened);
+  socket.emit({ ...address, t: 'term.out', firstSeq: 1, lastSeq: 1, seg: 0, segLast: true, dataB64: btoa('old') });
+  socket.emit({ ...opened, gap: true });
+  socket.emit({ ...address, t: 'term.out', firstSeq: 9, lastSeq: 9, seg: 0, segLast: false,
+    dataB64: Buffer.alloc(16_384, 65).toString('base64') });
+  socket.emit(offline(3));
+  assert.equal(Buffer.concat(f.surfaces[0].chunks).toString(), 'old', 'the last whole screen stays');
+  socket.emit({ ...snapshotPart(4, 'desk', 'b', [work]) });
+  const before = socket.sent.length;
+  socket.emit(snapshotEnd(5, 'desk', 'b'));
+  const open = socket.sent.slice(before).find(record => record.t === 'term.open');
+  assert.deepEqual(open && [open.ch, open.afterSeq], [3, null]);
+  assert.equal(f.surfaces[0].chunks.length, 0);
+});
+
+test('returning to the page or to the network reconnects at once, and only a waiting page', { timeout }, async t => {
+  const f = browserFixture();
+  const waits: (() => void)[] = [];
+  const app = mountRemote(f.root, { ...f, autoReconnect: true, schedule(_ms, retry) { waits.push(retry); return () => {}; } });
+  t.after(async () => { await f.window.happyDOM.close(); });
+  const show = () => f.window.document.dispatchEvent(new f.window.Event('visibilitychange'));
+  f.sockets[0].ready();
+  show();
+  assert.equal(f.sockets.length, 1, 'a live page stays on its connection');
+  f.sockets[0].handlers.close();
+  show();
+  assert.equal(f.sockets.length, 2);
+  f.window.dispatchEvent(new f.window.Event('online'));
+  assert.equal(f.sockets.length, 2, 'an attempt in progress is left alone');
+  f.sockets[1].handlers.close();
+  f.window.dispatchEvent(new f.window.Event('online'));
+  assert.equal(f.sockets.length, 3);
+  f.sockets[2].handlers.close();
+  app.dispose();
+  show();
+  assert.equal(f.sockets.length, 3);
+});
