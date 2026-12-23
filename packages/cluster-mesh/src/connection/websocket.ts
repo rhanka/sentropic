@@ -81,3 +81,96 @@ export interface WebSocketEndpoint {
   /** Refuses new connections, closes the others, and settles when all have gone. */
   close(code: number, reason?: string): Promise<void>;
 }
+
+const one = (value: string | string[] | undefined): string | undefined => (typeof value === 'string' ? value : undefined);
+
+function isUpgrade({ method, headers }: IncomingMessage): boolean {
+  return method === 'GET'
+    && (one(headers.connection) ?? '').toLowerCase().split(',').some((token) => token.trim() === 'upgrade')
+    && (one(headers.upgrade) ?? '').toLowerCase() === 'websocket' && Boolean(one(headers['sec-websocket-key']));
+}
+
+function refuse(socket: Duplex, status: '400 Bad Request' | '503 Service Unavailable'): void {
+  if (!socket.destroyed) socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+}
+
+export function createWebSocketEndpoint(options: WebSocketEndpointOptions): WebSocketEndpoint {
+  const later = options.after ?? after;
+  const server = new options.WebSocketServer({ noServer: true, perMessageDeflate: false, maxPayload: options.maxPayloadBytes });
+  const peers = new Map<WebSocketPeer, { end(code: number, reason?: string): Promise<void> }>();
+  let waiting = 0;
+  let closing: Promise<void> | undefined;
+
+  function wire(peer: WebSocketPeer, origin: string | undefined, settled: () => void): void {
+    let closed = false;
+    let alive = true;
+    let failure: Error | undefined;
+    const inflight = new Set<Promise<void>>();
+    let gone = (): void => undefined;
+    const left = new Promise<void>((resolve) => { gone = resolve; });
+
+    const connection: WebSocketConnection = {
+      origin,
+      get closed() { return closed; },
+      write(data) {
+        if (closed || peer.readyState !== peer.OPEN) return false;
+        const size = typeof data === 'string' ? Buffer.byteLength(data) : data.byteLength;
+        if (peer.bufferedAmount + size > options.maxBufferedBytes) { connection.close(options.full.code, options.full.reason); return false; }
+        const written = new Promise<void>((resolve) => {
+          const done = (error?: Error): void => { if (error) failure ??= error; resolve(); };
+          // An exception never reaches the callback.
+          try { peer.send(data, { binary: typeof data !== 'string' }, done); } catch (error) { done(error instanceof Error ? error : new Error('write')); }
+        }).finally(() => { inflight.delete(written); });
+        inflight.add(written);
+        return true;
+      },
+      async flush() {
+        await Promise.all([...inflight]);
+        if (failure) throw failure;
+      },
+      close(code, reason) {
+        if (closed) return;
+        closed = true;
+        peer.close(code, reason);
+        cancel();
+        cancel = later(options.closeMs ?? 2_000, () => peer.terminate());
+      },
+    };
+    const beat = (): void => {
+      if (!alive) { peer.terminate(); return; }
+      alive = false;
+      peer.ping();
+      cancel = later(options.silenceMs / 2, beat);
+    };
+    let cancel = later(options.silenceMs / 2, beat);
+    const listener = options.accept(connection, settled);
+
+    peers.set(peer, { end: (code, reason) => { connection.close(code, reason); return left; } });
+    peer.on('pong', () => { alive = true; });
+    peer.on('message', (data, binary) => { alive = true; if (!closed) listener.message(data, binary); });
+    peer.on('error', () => undefined); // `close` follows
+    peer.on('close', () => { closed = true; cancel(); peers.delete(peer); settled(); listener.closed(); gone(); });
+  }
+
+  return {
+    handle(request, socket, head) {
+      if (closing) { refuse(socket, '503 Service Unavailable'); return; }
+      if (!isUpgrade(request) || !options.admit(request)) { refuse(socket, '400 Bad Request'); return; }
+      if (waiting >= options.maxWaiting) { refuse(socket, '503 Service Unavailable'); return; }
+      waiting += 1;
+      let held = true;
+      const settled = (): void => { if (held) { held = false; waiting -= 1; } };
+      socket.once('close', settled);
+      try { server.handleUpgrade(request, socket, head, (peer) => wire(peer, one(request.headers.origin), settled)); } catch (error) { settled(); throw error; }
+    },
+    measures() {
+      let bufferedBytes = 0;
+      for (const peer of peers.keys()) bufferedBytes += peer.bufferedAmount;
+      return { connections: peers.size, waiting, bufferedBytes };
+    },
+    close(code, reason) {
+      closing ??= Promise.all([...peers.values()].map(({ end }) => end(code, reason))).then(() => { server.close(); });
+      return closing;
+    },
+  };
+}
