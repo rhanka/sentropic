@@ -293,9 +293,9 @@ test('should render a broker-confirmed opt-out separately from a workstation dis
   // Broker-known opt-out: the broker relays the trunk `term.closed` as a `term.exit`
   // carrying the confirmed cause; distinct copy, never worded as a failed local revocation.
   socket.emit({ t: 'term.exit', ch: 2, sid: work.sid, reason: 'opt-out' });
-  assert.match(fixture.root.textContent!, /retirée du partage/);
-  assert.match(fixture.root.textContent!, /le broker confirme que le poste ne la partage plus/);
-  assert.doesNotMatch(fixture.root.textContent!, /révocation locale|échec de la révocation/i);
+  assert.match(fixture.root.textContent!, /no longer shared/);
+  assert.match(fixture.root.textContent!, /the site confirms that the workstation withdrew it/);
+  assert.doesNotMatch(fixture.root.textContent!, /local revocation|revocation failed/i);
 
   // Any other broker-side closure stays cause-less and gets the generic copy, not the opt-out one.
   const other = browserFixture();
@@ -308,7 +308,7 @@ test('should render a broker-confirmed opt-out separately from a workstation dis
   other.sockets[0].emit(opened);
   other.sockets[0].emit({ t: 'term.exit', ch: 2, sid: work.sid });
   assert.match(other.root.textContent!, /Session ended/);
-  assert.doesNotMatch(other.root.textContent!, /retirée du partage/);
+  assert.doesNotMatch(other.root.textContent!, /no longer shared/);
 });
 
 test('chat and terminal share one view, grant and revocation boundary', async (t) => {

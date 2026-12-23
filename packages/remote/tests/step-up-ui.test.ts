@@ -891,7 +891,7 @@ test('popup should accept exactly one checked start message, and be inert on any
     const noOpener = startStepUpPopup({ opener: null, submit: () => { throw new Error('must not submit'); } });
     assert.deepEqual(noOpener, { started: false, reason: 'no-opener' });
 
-    assert.match(status.textContent, /cannot start a passkey confirmation/);
+    assert.match(status.textContent, /Start the confirmation from the Remote tab/);
     fixture.window.document.documentElement.lang = 'fr';
     // A query string or a fragment on the blank page: inert refusal, no ceremony.
     for (const extra of [{ search: '?startTicket=' + ticketA }, { hash: '#startTicket=' + ticketA }]) {
@@ -938,7 +938,7 @@ test('the done page should post the bare wake-up on remote-step-up and close its
     postMessage(message: unknown) { posted.push(message); },
     close() { closed++; },
   };
-  const status = { textContent: '' } as unknown as HTMLElement;
+  const status = { textContent: '', ownerDocument: { documentElement: { lang: 'fr' } } } as unknown as HTMLElement;
   const message = announceStepUpDone({
     createChannel: () => channel,
     closeWindow: () => { closed++; },
