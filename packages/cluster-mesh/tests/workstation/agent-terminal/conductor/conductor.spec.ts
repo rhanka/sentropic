@@ -20,7 +20,7 @@ const start = (extra: Partial<typeof settings> = {}, state = () => String(Date.n
     messages: { name: () => 'stp:me', count: async () => 0, read: async () => inbox.splice(0), sessions: async () => [], close: async () => {},
       send: async (to, text) => { sent.push(`${to}: ${text}`); }, seat: async () => { if (seatFails) throw new Error("no answer"); return seat; } },
   });
-  conductor.serve({ exchanges: () => past, work: () => work, addresses: () => [{ instance: 'stp:before', since: 0 }], append: async (record) => { records.push(record); } } as Partial<Session> as Session);
+  conductor.serve({ folder: '/work/copy', exchanges: () => past, work: () => work, addresses: () => [{ instance: 'stp:before', since: 0 }], append: async (record) => { records.push(record); } } as Partial<Session> as Session);
 };
 const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms);
 const say = async (to: string, text = 'answer') => {
@@ -36,7 +36,8 @@ describe('the messages of a conductor', () => {
     start();
     const wake = conductor.wake();
     await pass(0);
-    expect(lines[0]).toBe(`notice: h2a identity: stp:me | process: ${process.pid}`);
+    expect(lines[0]).toBe(`notice: h2a identity: stp:me | process: ${process.pid}\nfolder: /work/copy`);
+    expect(await conductor.seat()).toContain('folder: /work/copy');
     expect(wake.aborted).toBe(true);
     const turn = conductor.take()!;
     expect(turn.origin).toEqual({ from: 'messages', messages: [{ id: 'm1', from: PEER }] });
