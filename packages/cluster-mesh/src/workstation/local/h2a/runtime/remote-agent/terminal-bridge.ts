@@ -256,7 +256,6 @@ interface ChannelState {
   openedSent: boolean;
   attachedToInput: boolean;
   exitSent: boolean;
-  awaitingInitialReplay: boolean;
   readInFlight: boolean;
   capture?: { threadId: string; originAgentSessionId: string };
   pid?: number;
@@ -701,7 +700,6 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
       }
       chState.openedSent = true;
       chState.lastShareCheckAtMs = clock.now();
-      chState.awaitingInitialReplay = false;
       attachChannelToInput(chState);
     } else if (replay.gap !== null) {
       rangeIndex.pruneBefore(chState.sid, chState.generation!, chState.incarnation!, replay.gap.toSeq + 1);
@@ -871,7 +869,6 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
       return;
     }
 
-    chState.awaitingInitialReplay = true;
     await performReadAndEmit(chState);
   }
 
@@ -986,7 +983,6 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
         openedSent: false,
         attachedToInput: false,
         exitSent: false,
-        awaitingInitialReplay: false,
         readInFlight: false,
         client: null,
         assembler: null,
@@ -1002,11 +998,6 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
       if (disposed) return;
       const chState = channels.get(ch);
       if (!chState || chState.closed || !hasUsableCredit(available)) return;
-
-      if (chState.awaitingInitialReplay && chState.assembler && !chState.openedSent && !chState.readInFlight) {
-        void performReadAndEmit(chState);
-        return;
-      }
 
       if (chState.openedSent && chState.assembler) {
         if (chState.assembler.hasPendingData()) {
