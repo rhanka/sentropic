@@ -26,6 +26,8 @@ for (const [locale, lang] of [['fr-CA', 'fr'], ['en-US', 'en']] as const) {
     await workstation(t, live, ['shell-1']);
     await page.getByRole('button', { name: 'shell-1', exact: true }).click();
     await page.getByRole('button', { name: messages['control.take'][lang], exact: true }).waitFor();
+    assert.equal(await page.locator('#terminal-panel').isVisible(), true);
+    await page.getByText(messages['work.idle'][lang], { exact: true }).waitFor();
     await check('session');
   });
 
