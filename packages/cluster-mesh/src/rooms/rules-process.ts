@@ -1,5 +1,6 @@
 import { writeSync } from 'node:fs';
 import { types } from 'node:util';
+import v8 from 'node:v8';
 import vm from 'node:vm';
 
 // The rules process. It gets a script and numbered rooms; never a person, an address, a ticket, a key or a socket.
@@ -124,3 +125,31 @@ export function createRules(): Rules {
     },
   };
 }
+
+function main(send: (message: unknown) => void): void {
+  const rules = createRules();
+  // Two rooms, on a pipe that the other side can still read once this process has ended: the one whose call begins (0: none), and
+  // the one at fault if the memory runs out from now on. At fault: the room during whose call the memory in use grew by more than
+  // half of what the process may have. Nobody if it grew little by little: the call that runs at the end is only the last one.
+  const mark = new Uint32Array(2);
+  const half = 32 * 1_048_576;
+  let before = Infinity;
+  let greedy = 0;
+  const begins = (room: number): void => {
+    const { used_heap_size: heap, external_memory: outside } = v8.getHeapStatistics();
+    const now = heap + outside;
+    if (now - before > half) greedy = mark[0]!; else if (now < half) greedy = 0;
+    before = now; mark[0] = room; mark[1] = greedy || (now < half ? room : 0);
+    writeSync(1, mark);
+  };
+  process.on('message', (calls: readonly RulesCall[]) => {
+    const answers = calls.map((call) => { begins(call.op === 'load' ? 0 : call.room); return rules.run(call); });
+    begins(0);
+    send(answers);
+  });
+  process.on('unhandledRejection', () => undefined); // an `async` method that throws: its room is already closed, the others go on
+  process.on('disconnect', () => process.exit(0));
+  send('ready');
+}
+
+if (process.argv[2] === 'rooms-rules' && process.send) main(process.send.bind(process));
