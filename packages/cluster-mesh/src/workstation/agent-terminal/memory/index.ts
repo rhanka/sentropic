@@ -1,3 +1,5 @@
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { answerHook, type HookHost } from '../../../memory-host/hook/index.js';
 import { resolveHookAccess } from '../../../memory-host/registry.js';
 import { callLocal } from '../../local/client.js';
@@ -6,6 +8,7 @@ import { TEXTS } from '../terminal/texts.js';
 import type { MemoryClient } from '../types.js';
 
 type Env = Readonly<Record<string, string | undefined>>;
+const SERVICE = '.local/share/sentropic/mesh';
 /**
  * One name per provider: the owner accepts, provider by provider, who receives the recalled text. The first word is
  * the provider of the gateway, `cli` the name to enrol, `provider` the word that the enrolment of the memory uses.
@@ -81,9 +84,10 @@ export function createMemory(options: MemoryOptions): Memory {
     },
     recalled: () => recalled,
     joinCommand: () => {
-      const all = [NAMES.muse!, NAMES.gemini!, NAMES.mistral!], mine = name();
-      const names = mine && !all.includes(mine) ? [...all, mine] : all;
-      return `cluster-mesh memory enrol --workspace ${quoted(folder)} --cli ${names.map(({ cli, provider }) => `${cli}=${provider}`).join(',')} --share-text`;
+      // Only the present provider: the owner accepts each one when he uses it. The program is the one of the local service.
+      const mine = name() ?? { cli: '<name>', provider: '<provider>' };
+      const program = env.HOME && existsSync(join(env.HOME, SERVICE, 'bin', 'cluster-mesh')) ? `~/${SERVICE}/node ~/${SERVICE}/bin/cluster-mesh` : 'cluster-mesh';
+      return `${program} memory enrol --workspace ${quoted(folder)} --cli ${mine.cli}=${mine.provider} --share-text`;
     },
   };
 }
