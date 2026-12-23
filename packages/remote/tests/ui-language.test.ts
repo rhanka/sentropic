@@ -47,7 +47,7 @@ function writtenTexts(path: string, source: string): string[] {
   };
   const visit = (node: ts.Node): void => {
     // An error for the developer is not on the screen.
-    if (ts.isNewExpression(node) && /Error$/.test(node.expression.getText())) return;
+    if ((ts.isNewExpression(node) || ts.isCallExpression(node)) && /Error$/.test(node.expression.getText())) return;
     if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
       ts.isPropertyAccessExpression(node.left) && textSinks.has(node.left.name.text)) literals(node.right);
     if (ts.isPropertyAssignment(node) && ts.isIdentifier(node.name) && textSinks.has(node.name.text)) literals(node.initializer);
@@ -73,7 +73,7 @@ test('the scan finds a text written outside the catalogue', () => {
     "Object.assign(p, { textContent: 'Send' });", "action(bar, { text: 'Stop all' }, run);", "p.append('Waiting');", "const copy = { a: 'Arrêté' };",
     "const text = 'Stop failed'; status.textContent = text;", "tell('No session is open');",
   ]) assert.equal(writtenTexts('sample.ts', line).length, 1, line);
-  assert.deepEqual(writtenTexts('sample.ts', "setText(p, 'stop.unconfirmed'); p.textContent = t(doc, 'stop.unconfirmed'); p.className = 'st-alert st-alert--error'; throw new TypeError('Not a node');"), []);
+  assert.deepEqual(writtenTexts('sample.ts', "setText(p, 'stop.unconfirmed'); p.textContent = t(doc, 'stop.unconfirmed'); p.className = 'st-alert st-alert--error'; throw new TypeError('Not a node'); throw Error('Invalid frame');"), []);
 });
 
 test('no visible text is written outside the catalogue', () => {
@@ -149,7 +149,7 @@ test('a screen never mixes the two languages, before and after a change of langu
   button(root, work.name!).click();
   socket.emit(opened);
   oneLanguage('terminal');
-  socket.emit(snapshotPart(3, 'desk', 's2', [{ ...work, name: '' }]));
+  socket.emit(snapshotPart(3, 'desk', 's2', [{ ...work, sid: 'session-2', name: '' }]));
   socket.emit(snapshotEnd(4, 'desk', 's2'));
   button(root, messages['sessions.unnamed'].fr).click();
   oneLanguage('session without a name');

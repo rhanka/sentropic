@@ -361,7 +361,7 @@ function mountRemoteShell(
     },
   };
   const killConfirm = confirmation(chrome, 'stop.confirm', 'stop.cancel', () => { void stopEverything(killConfirm.dangerChecked()); }, undefined, {
-    ...reviewed, danger: { label: 'stop.revokeKey', effect: 'stop.revokeEffect', confirm: 'stop.confirmRevoke' },
+    ...reviewed, danger: { caption: 'stop.revokeKey', effect: 'stop.revokeEffect', confirm: 'stop.confirmRevoke' },
   });
   const revokeConfirm = confirmation(chrome, 'stop.confirmRevoke', 'stop.cancel', () => { void stopEverything(true); }, undefined, reviewed);
   function closeReviews() {
@@ -441,6 +441,7 @@ function mountRemoteShell(
     if (before && ((before.killed && !hint.latches.killed) || (hasRestrictiveLatch(before) && !hasRestrictiveLatch(hint.latches)))) {
       liftedStops += 1;
       killFacts.hidden = true;
+      killFacts.replaceChildren();
       if (stopTexts.some((key) => shows(status, key))) status.textContent = '';
     }
     connHint = hint;
