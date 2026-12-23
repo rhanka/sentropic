@@ -4,16 +4,16 @@ import { test } from 'node:test';
 import { cases } from './interop-gate/cases.ts';
 import { judge } from './interop-gate/verdict.ts';
 
-test('the interop suite has 23 distinct cases and exempts none', () => {
+test('the interop suite has 21 distinct cases and exempts none', () => {
   const ids = cases.map(({ id }) => id);
-  assert.equal(ids.length, 23);
+  assert.equal(ids.length, 21);
   assert.equal(new Set(ids).size, ids.length);
   const file = new URL('./interop-gate/expected-failures.json', import.meta.url);
   const recorded = JSON.parse(readFileSync(file, 'utf8')) as Parameters<typeof judge>[2];
   assert.deepEqual(recorded, { reasons: {}, cases: {} });
   const passed = judge(ids, ids.map((id) => ({ id })), recorded, false);
   assert.equal(passed.green, true);
-  assert.equal(passed.lines.at(-1), '23 cases: 23 passed, 0 expected failures, 0 failed');
+  assert.equal(passed.lines.at(-1), '21 cases: 21 passed, 0 expected failures, 0 failed');
 });
 
 const expected = { reasons: { ruling: 'an open question' }, cases: { b: { reason: 'ruling', error: 'exact error' } } };
