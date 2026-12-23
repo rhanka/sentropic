@@ -308,13 +308,13 @@ test('should boot dual listeners with AuditPgSink fail-closed, strict UI CSP, po
     assert.match(html, /<html lang="fr" data-st-theme="entropic">/);
     assert.match(html, /<meta name="viewport"/);
     assert.match(html, /<link rel="stylesheet" href="\/assets\/entropic.css">/);
-    assert.match(html, path.endsWith('blank') ? /Préparation de la confirmation/ : /confirmation passkey est enregistrée/);
+    assert.match(html, path.endsWith('blank') ? /Préparation de la confirmation/ : /Confirmation enregistrée/);
     const english = await fetch(`http://127.0.0.1:${ports.publicPort}${path}`, {
       headers: { 'Accept-Language': 'fr;q=0.4, en-CA' },
     });
     const body = await english.text();
     assert.match(body, /<html lang="en" data-st-theme="entropic">/);
-    assert.match(body, path.endsWith('blank') ? /Preparing confirmation/ : /passkey confirmation was recorded/);
+    assert.match(body, path.endsWith('blank') ? /Preparing confirmation/ : /Confirmation recorded/);
     assert.doesNotMatch(body + html, /\{\{|<style| style=/iu);
     assert.doesNotMatch(html, /<script(?![^>]*\bsrc=)[^>]*>/iu);
   }

@@ -1,0 +1,177 @@
+import assert from 'node:assert/strict';
+import { readdirSync, readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import ts from 'typescript';
+import { messages } from '../src/ui/i18n/messages.ts';
+import { preferredLocale } from '../src/ui/i18n/text.ts';
+import { bootstrapRemoteShell } from '../src/ui/shell/app.ts';
+import { browserFixture, button, opened, snapshotEnd, snapshotPart, work } from './fixtures/ui/browser.ts';
+import { foreignTexts } from './fixtures/ui/language.ts';
+
+const entries = Object.entries(messages);
+const texts = (lang: 'en' | 'fr') => new Set<string>(entries.map(([, message]) => message[lang]));
+
+test('every message has both languages, with the same values', () => {
+  for (const [key, message] of entries) {
+    const values = (text: string) => (text.match(/\{\w+\}/g) ?? []).sort();
+    for (const lang of ['en', 'fr'] as const) assert.ok(message[lang]?.trim(), `${key} has no ${lang}`);
+    assert.deepEqual(values(message.fr), values(message.en), key);
+  }
+});
+
+test('no message uses an internal word or a setting name', () => {
+  for (const [key, message] of entries) {
+    // SESSION_NAME is the place to fill in the command, not a setting.
+    assert.doesNotMatch(`${message.en} ${message.fr}`.replaceAll('SESSION_NAME', ''), /broker|\bSecret\b|[Gg][eé]n[eé]ration|[A-Z]_[A-Z]/, key);
+  }
+});
+
+const uiRoot = new URL('../src/ui/', import.meta.url);
+const textSinks = new Set(['textContent', 'innerText', 'placeholder', 'title', 'label', 'text', 'alt', 'ariaLabel']);
+// Not a text to translate: the names of the product, and two symbols of the keyboard.
+const names = new Set(['Sentropic', 'Remote', ' — Sentropic Remote', 'Tab', 'Ctrl-C']);
+
+// The words written in the code that reach the screen or a screen reader.
+function writtenTexts(path: string, source: string): string[] {
+  const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
+  const found = new Map<number, string>();
+  const report = (node: ts.LiteralLikeNode) =>
+    found.set(node.pos, `${path}:${file.getLineAndCharacterOfPosition(node.pos).line + 1} ${node.text}`);
+  // A name that reaches the screen is read where it is declared.
+  const declared = new Map<string, ts.Expression[]>();
+  const declare = (node: ts.Node): void => {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
+      declared.set(node.name.text, [...declared.get(node.name.text) ?? [], node.initializer]);
+    }
+    ts.forEachChild(node, declare);
+  };
+  declare(file);
+  // A key of the catalogue is not a text: calls, indexes and properties are not followed.
+  const literals = (node: ts.Node): void => {
+    if (ts.isCallExpression(node) || ts.isElementAccessExpression(node) || ts.isPropertyAccessExpression(node)) return;
+    if (ts.isIdentifier(node)) {
+      const values = declared.get(node.text) ?? [];
+      declared.delete(node.text);
+      return values.forEach(literals);
+    }
+    if (ts.isBinaryExpression(node) && /^[=!]==$/.test(node.operatorToken.getText())) return;
+    if ((ts.isStringLiteralLike(node) || ts.isTemplateHead(node) || ts.isTemplateMiddleOrTemplateTail(node)) &&
+      /\p{L}{2,}/u.test(node.text) && !names.has(node.text)) report(node);
+    ts.forEachChild(node, literals);
+  };
+  const visit = (node: ts.Node): void => {
+    // An error for the developer is not on the screen.
+    if ((ts.isNewExpression(node) || ts.isCallExpression(node)) && /Error$/.test(node.expression.getText())) return;
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+      ts.isPropertyAccessExpression(node.left) && textSinks.has(node.left.name.text)) literals(node.right);
+    if (ts.isPropertyAssignment(node) && ts.isIdentifier(node.name) && textSinks.has(node.name.text)) literals(node.initializer);
+    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
+      const [first, second] = node.arguments;
+      const method = node.expression.name.text;
+      if (method === 'setAttribute' && ts.isStringLiteral(first) && /^(aria-label|title|placeholder|alt)$/.test(first.text)) literals(second);
+      if (/^(append|prepend|replaceChildren|createTextNode)$/.test(method)) {
+        for (const argument of node.arguments) if (!ts.isIdentifier(argument)) literals(argument);
+      }
+    }
+    // Any word in French and any sentence, wherever it is written: a constant can reach the screen later.
+    if (ts.isStringLiteralLike(node) && (/[àâçéèêëîïôûùœ]/i.test(node.text) || /^\p{Lu}\p{Ll}*[’']?\p{L}* .*\p{L}{2}/u.test(node.text))) report(node);
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  return [...found.values()];
+}
+
+test('the scan finds a text written outside the catalogue', () => {
+  for (const line of [
+    "status.textContent = 'Stop failed';", "x.textContent = ok ? t(doc, 'a') : 'No sessions';", "b.setAttribute('aria-label', `Close ${name}`);",
+    "Object.assign(p, { textContent: 'Send' });", "action(bar, { text: 'Stop all' }, run);", "p.append('Waiting');", "const copy = { a: 'Arrêté' };",
+    "const text = 'Stop failed'; status.textContent = text;", "tell('No session is open');",
+    "const ended = 'session ended'; status.textContent = ended;",
+  ]) assert.equal(writtenTexts('sample.ts', line).length, 1, line);
+  assert.deepEqual(writtenTexts('sample.ts', "setText(p, 'stop.unconfirmed'); p.textContent = t(doc, 'stop.unconfirmed'); p.className = 'st-alert st-alert--error'; throw new TypeError('Not a node'); throw Error('Invalid frame');"), []);
+});
+
+test('no visible text is written outside the catalogue', () => {
+  const files = readdirSync(uiRoot, { recursive: true, encoding: 'utf8' }).filter((path) => /(?<!\.d)\.ts$/.test(path) && !path.startsWith('i18n/'));
+  assert.ok(files.length > 15, 'the scan reads the page');
+  assert.deepEqual(files.flatMap((path) => writtenTexts(path, readFileSync(new URL(path, uiRoot), 'utf8'))), []);
+});
+
+test('the page starts in the remembered language, else in the first of the browser that it speaks, else in French', () => {
+  const start = (languages: string[], stored: string | null = null) =>
+    preferredLocale({ navigator: { languages }, localStorage: { getItem: () => stored } } as unknown as Window);
+  assert.equal(start(['fr-CA', 'en-CA']), 'fr');
+  assert.equal(start(['en-US', 'fr']), 'en');
+  assert.equal(start(['de-DE', 'en-GB', 'fr']), 'en');
+  assert.equal(start(['de-DE']), 'fr');
+  assert.equal(start(['en-US'], 'fr'), 'fr');
+  assert.equal(start(['en-US'], 'de'), 'en', 'an unknown stored value is ignored');
+  assert.equal(preferredLocale({ navigator: { languages: ['en'] }, get localStorage() { throw new Error('refused'); } } as unknown as Window), 'en');
+});
+
+test('a screen never mixes the two languages, before and after a change of language', async (t) => {
+  const fixture = browserFixture();
+  const { root, window } = fixture;
+  window.document.documentElement.lang = 'fr';
+  const answer = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
+  const shell = await bootstrapRemoteShell(root, {
+    connect: fixture.connect, terminal: fixture.terminal,
+    fetchImpl: (async (url) => String(url) === '/auth/session'
+      ? answer({ userId: 'owner-1', email: 'owner@sent-tech.ca', tenantId: 'sentropic', expiresAt: 1_900_000_000_000 })
+      : answer({ fenced: true, persisted: false, workstationAcked: false, stateGeneration: '42' })) as typeof fetch,
+  });
+  t.after(async () => { shell.dispose(); await window.happyDOM.close(); });
+  const select = root.querySelector('select')!;
+  const [socket] = fixture.sockets;
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+  const spoken = () => [...root.querySelectorAll('*')].flatMap((node) => [
+    ...[...node.childNodes].filter((child) => child.nodeType === 3).map((child) => child.textContent ?? ''),
+    ...['aria-label', 'placeholder', 'title'].map((name) => node.getAttribute(name) ?? ''),
+  ]).filter(Boolean);
+  const foreign = { en: foreignTexts('en'), fr: foreignTexts('fr') };
+  assert.deepEqual(foreign.fr(['Poste prêt. Stop recorded.', 'Arrêt enregistré.', 'shell-1']), ['Poste prêt. Stop recorded.'], 'a joined line counts');
+  let checked = 0;
+  const oneLanguage = (screen: string) => {
+    for (const lang of ['en', 'fr'] as const) {
+      select.value = lang;
+      select.dispatchEvent(new window.Event('change') as unknown as Event);
+      const own = texts(lang);
+      const seen = spoken();
+      checked += seen.filter((text) => own.has(text)).length;
+      assert.deepEqual(foreign[lang](seen), [], `${screen} in ${lang}`);
+    }
+  };
+  const state = (latches: readonly ('killed' | 'quarantined' | 'recovery-required')[], extra = {}) => socket.emit({
+    t: 'conn.state', ch: 0, mode: 'restricted', control: latches[0] ?? 'active', controlGrant: false, latches,
+    recoveryAvailable: true, brokerFencePending: false, persisted: true, stateGeneration: '42', ...extra,
+  });
+
+  oneLanguage('connecting');
+  socket.ready();
+  oneLanguage('empty');
+  for (const latch of ['killed', 'quarantined', 'recovery-required'] as const) { state([latch]); oneLanguage(latch); }
+  state(['recovery-required'], { recoveryAvailable: false, brokerFencePending: true, persisted: false });
+  oneLanguage('waiting for the previous server');
+  button(root, messages['stop.all'].fr).click();
+  button(root, messages['stop.confirm'].fr).click();
+  await settle();
+  oneLanguage('stopped');
+  state([], { mode: 'full' });
+  socket.emit(snapshotPart(1, 'desk', 's1', [work]));
+  socket.emit(snapshotEnd(2, 'desk', 's1'));
+  oneLanguage('sessions');
+  button(root, work.name!).click();
+  socket.emit(opened);
+  oneLanguage('terminal');
+  socket.emit(snapshotPart(3, 'desk', 's2', [{ ...work, sid: 'session-2', name: '' }]));
+  socket.emit(snapshotEnd(4, 'desk', 's2'));
+  button(root, messages['sessions.unnamed'].fr).click();
+  oneLanguage('session without a name');
+  assert.equal(root.querySelector('#terminal-heading')!.textContent, messages['sessions.unnamed'].fr);
+  assert.equal((root.querySelector('st-chat-thread') as unknown as { label: string }).label, messages['pane.conversation'].fr);
+  socket.handlers.close({ code: 1006 });
+  oneLanguage('disconnected');
+  assert.ok(checked > 200, `${checked} texts of the catalogue were on screen`);
+  assert.equal(window.localStorage.getItem('locale'), 'fr', 'the last choice is remembered');
+});

@@ -1,4 +1,5 @@
 import { isDecimalStateGeneration } from '../catalogue/conn-state.ts';
+import type { MessageKey } from '../i18n/messages.ts';
 
 // `POST /api/v1/kill` answers `200 { fenced, persisted, workstationAcked, stateGeneration }`
 // within ≤ 2 s whatever the state of PostgreSQL (§4.3.3). The three facts are reported
@@ -33,26 +34,11 @@ export function readKillResult(payload: unknown): KillResult | null {
   };
 }
 
-// Each fact renders on its own line; the UI never collapses them into one status.
-export const killFactCopy = {
-  fenced: 'Arrêt actif sur ce broker.',
-  persistedYes: 'Arrêt enregistré.',
-  persistedNo: 'Arrêt pas encore enregistré.',
-  ackedYes: 'Poste de travail confirmé.',
-  ackedNo: 'Poste de travail non confirmé.',
-} as const;
-
-// The status line is derived from the three facts only — never an absolute claim.
-export function killStatusCopy(result: KillResult): string {
-  return killFactCopy.fenced + ' ' +
-    (result.persisted ? killFactCopy.persistedYes : killFactCopy.persistedNo) + ' ' +
-    (result.workstationAcked ? killFactCopy.ackedYes : killFactCopy.ackedNo);
+// Each fact renders on its own line, and the status line joins them: never an absolute claim.
+export function killFacts(result: KillResult): readonly MessageKey[] {
+  return [
+    'stop.fenced',
+    result.persisted ? 'stop.persisted' : 'stop.notPersisted',
+    result.workstationAcked ? 'stop.acked' : 'stop.notAcked',
+  ];
 }
-
-// An unparseable 200 body is a failed, unconfirmed stop.
-export const killUnconfirmedCopy = 'Arrêt non confirmé : la réponse du service est illisible. Réessaie.';
-
-export const killConfirmCopy =
-  'Arrête l’accès distant et pose le verrou d’arrêt sur le poste. ' +
-  'Les processus locaux continuent de tourner sur ton poste.';
-export const revokeKeyLabel = 'Révoquer définitivement la clé du poste (à utiliser si elle est compromise)';

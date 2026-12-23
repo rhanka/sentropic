@@ -496,7 +496,7 @@ test('should disable write controls immediately when the grant is invalidated on
   // controlGrant drops to false (e.g. predecessor barrier with no durable latch): immediate M8 cut.
   socket.emit(full({ controlGrant: false }));
   assert.equal(input.disabled, true, 'write controls disabled immediately on controlGrant=false');
-  assert.match(fixture.root.textContent!, /Autorisation de contrôle révoquée/);
+  assert.match(fixture.root.textContent!, /Control revoked/);
   input.value = 'x';
   input.form!.dispatchEvent(new fixture.window.Event('submit', { bubbles: true, cancelable: true }));
   assert.equal(socket.sent.filter((record) => record.t === 'term.in').length, 0, 'no mutation is sent while fenced');
@@ -680,7 +680,7 @@ test('should fence writes when the grant lease lapses with no fresh hint', async
   assert.equal(input.disabled, false, 'still enabled before the lease lapses');
   await new Promise((resolve) => setTimeout(resolve, 120));
   assert.equal(input.disabled, true, 'write controls fenced at the lease expiry');
-  assert.match(fixture.root.textContent!, /Autorisation de contrôle révoquée/);
+  assert.match(fixture.root.textContent!, /Control revoked/);
   assert.equal(socket.sent.filter((record) => record.t === 'term.in').length, 0, 'no mutation is sent past expiry');
 });
 
