@@ -26,6 +26,7 @@ import type {
   TerminalInputModule,
   TerminalLeaseReleaseReport
 } from "./terminal-input.js";
+import type { ConversationModule } from "../../../../conversation/index.js";
 import type { ShareRevocationController } from "./share-revocation.js";
 import type {
   TrunkChannelContext,
@@ -37,6 +38,7 @@ import type {
   TermExit,
   TermOpen,
   TermOpened,
+  TrunkExtensionRecord,
   TrunkTerminalRecord
 } from "./types.js";
 
@@ -105,7 +107,7 @@ export interface TerminalBridgeOptions {
   readonly catalogue: Pick<
     CatalogueProjector,
     "resolveOpen" | "withShareAllowed" | "onUnavailable"
-  > & Partial<Pick<CatalogueProjector, "withLiveChatAllowed">>;
+  > & Partial<Pick<CatalogueProjector, "withLiveChatAllowed" | "conversationAllowed">>;
   readonly clock?: TerminalBridgeClock;
   readonly rangeIndex?: CoalescedRangeIndex;
   readonly connectNativeClient?: (
@@ -117,6 +119,8 @@ export interface TerminalBridgeOptions {
   readonly coalesceMs?: number;
   readonly onAudit?: (event: TerminalBridgeAuditEvent) => void;
   readonly input?: TerminalInputModule;
+  /** Sends the conversation of a shared session. Absent: a watch is left unanswered. */
+  readonly conversation?: ConversationModule;
   /**
    * The agent's own closure, asked before a channel opens and told about every
    * one that does.
@@ -293,6 +297,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
   const coalesceMs = options.coalesceMs ?? TERMINAL_OUTPUT_COALESCE_MS;
   const onAudit = options.onAudit;
   const input = options.input;
+  const conversation = options.conversation;
   const shareRevocation = options.shareRevocation;
 
   const channels = new Map<number, ChannelState>();
@@ -353,6 +358,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
     if (chState.attachedToInput) {
       input?.onChannelClose(chState.ch, reason);
     }
+    conversation?.detach(chState.ch);
     if (channels.get(chState.ch) === chState) {
       channels.delete(chState.ch);
     }
@@ -1091,6 +1097,24 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
       }
     },
 
+    onConversationWatch(ch: number, record: TrunkExtensionRecord): void {
+      const chState = channels.get(ch);
+      const shareRevision = chState?.open.shareRevision;
+      if (disposed || !conversation || !chState?.openedSent || chState.closed || !shareRevision ||
+          !chState.generation || !chState.incarnation || !isSafePosInt(chState.pid)) return;
+      const { generation, incarnation } = chState;
+      conversation.watch({
+        ch,
+        sid: chState.sid,
+        pid: chState.pid,
+        identity: JSON.stringify([chState.sid, chState.generation, chState.incarnation, shareRevision]),
+        allowed: async () => !chState.closed &&
+          await catalogue.conversationAllowed?.(chState.sid, shareRevision, generation, incarnation) === true &&
+          await chState.ctx.authorized() && !chState.closed,
+        send: (event) => (chState.closed ? 0 : chState.ctx.sendMeasured(event))
+      }, record);
+    },
+
     onClose(ch: number, reason: "peer-close" | "link"): void {
       const chState = channels.get(ch);
       if (chState) {
@@ -1117,6 +1141,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
         teardownChannelLocal(chState, "dispose");
       }
       input?.dispose();
+      conversation?.dispose();
       rangeIndex.clear();
     }
   };
