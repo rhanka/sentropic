@@ -26,6 +26,7 @@
  *    rather than keeping the function it saw at construction.
  */
 
+import { createConversationModule } from "../../../../conversation/index.js";
 import type { CatalogueProjector } from "./catalogue-watch.js";
 import { createLeaseDeadlineClock, readProcUptime, type LeaseDeadlineClock } from "./lease-deadline.js";
 import type { QualifiedClockSample } from "./qualified-clock.js";
@@ -46,7 +47,7 @@ import type { TrunkTerminalConsumer } from "./trunk-client.js";
 export type RemoteUpCatalogue = Pick<
   CatalogueProjector,
   "resolveOpen" | "withShareAllowed" | "onUnavailable"
-> & Partial<Pick<CatalogueProjector, "withLiveChatAllowed">>;
+> & Partial<Pick<CatalogueProjector, "withLiveChatAllowed" | "conversationAllowed">>;
 
 export interface RemoteUpNativeEffectsOptions extends RunnerAuthorityStoreOptions {
   /** The store root: link status, kill flag, serving latch, clock anchor. */
@@ -215,6 +216,7 @@ export function createRemoteUpNativeEffects(
   const bridge: TerminalBridge = createTerminalBridge({
     ...(options.bridge ?? {}),
     catalogue: options.catalogue,
+    conversation: options.bridge?.conversation ?? createConversationModule({ env: options.env ?? process.env }),
     input
   });
 
