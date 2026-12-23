@@ -36,17 +36,20 @@ export const CLUSTER_MESH_NAMESPACES_V0_3_0 = Object.freeze([
 export const CODE_GIT_NAMESPACE = '/code-git' as const;
 export const MEMORY_NAMESPACE = '/memory' as const;
 export const PAGES_NAMESPACE = '/pages' as const;
+export const ROOMS_NAMESPACE = '/rooms' as const;
 
 /**
  * Frozen at 0.3.1, unlike the unfrozen readonly-typed 0.3.0 export: third-party
  * mutation that worked at 0.3.0 now throws. Recorded in the R-C release evidence.
  * `/pages` (contracts 0.3.3) is appended after `/code-git`, so every earlier index
- * keeps its position and the frozen 0.3.0 tuple is unchanged.
+ * keeps its position and the frozen 0.3.0 tuple is unchanged. `/rooms` (contracts 0.3.4)
+ * is appended after `/pages` for the same reason.
  */
 export const CLUSTER_MESH_NAMESPACES = Object.freeze([
   ...CLUSTER_MESH_NAMESPACES_V0_3_0,
   CODE_GIT_NAMESPACE,
   PAGES_NAMESPACE,
+  ROOMS_NAMESPACE,
 ] as const);
 
 /**
@@ -705,7 +708,7 @@ export const CODE_GIT_N_N1_FIXTURE_DIGEST =
 
 export interface CodeGitNamespaceContractManifest {
   readonly packageName: '@sentropic/contracts';
-  readonly packageVersion: '0.3.3';
+  readonly packageVersion: '0.3.4';
   readonly namespace: typeof CODE_GIT_NAMESPACE;
   readonly namespaceContractVersion: typeof CLUSTER_MESH_NAMESPACE_CONTRACT_VERSION;
   readonly legacyNamespaceContractVersion: typeof CLUSTER_MESH_NAMESPACE_LEGACY_CONTRACT_VERSION;
@@ -721,7 +724,7 @@ export interface CodeGitNamespaceContractManifest {
 /** Public frozen R-C contract metadata and fixture digest manifest. */
 export const CODE_GIT_NAMESPACE_CONTRACT_MANIFEST: CodeGitNamespaceContractManifest = Object.freeze({
   packageName: '@sentropic/contracts',
-  packageVersion: '0.3.3',
+  packageVersion: '0.3.4',
   namespace: CODE_GIT_NAMESPACE,
   namespaceContractVersion: CLUSTER_MESH_NAMESPACE_CONTRACT_VERSION,
   legacyNamespaceContractVersion: CLUSTER_MESH_NAMESPACE_LEGACY_CONTRACT_VERSION,

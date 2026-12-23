@@ -76,6 +76,47 @@ test('should hide later registry publications and reject unknown packages', asyn
   } finally { await registry.close(); }
 });
 
+test('should not offer a locked version of ours that npm does not have yet, unless its candidate is given', async () => {
+  const upstream = http.createServer((req, res) => { res.writeHead({ '/1.0.0.tgz': 200, '/1.0.1.tgz': 404, '/2.0.0.tgz': 503 }[req.url] ?? 404); res.end(); });
+  await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve));
+  const entry = version => [version, { version, dist: { tarball: `http://127.0.0.1:${upstream.address().port}/${version}.tgz`, integrity: 'sha512-fixed' } }];
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'unpublished-'));
+  fs.mkdirSync(path.join(dir, 'package'));
+  fs.writeFileSync(path.join(dir, 'package/package.json'), JSON.stringify({ name: '@sentropic/ours', version: '1.0.1' }));
+  const archive = path.join(dir, 'ours.tgz');
+  execFileSync('tar', ['-czf', archive, '-C', dir, 'package']);
+  const versions = new Map([['@sentropic/ours', new Map([entry('1.0.0'), entry('1.0.1')])], ['@sentropic/down', new Map([entry('2.0.0')])], ['theirs', new Map([entry('1.0.1')])]]);
+  const offered = async (registry, name) => { const doc = await (await fetch(`${registry.url}/${encodeURIComponent(name)}`)).json(); return [doc['dist-tags'].latest, Object.keys(doc.versions)]; };
+  const registry = await frozenRegistry(versions); const withCandidate = await frozenRegistry(versions, [archive]);
+  try {
+    assert.deepEqual(await offered(registry, '@sentropic/ours'), ['1.0.0', ['1.0.0']]);
+    assert.deepEqual(await offered(withCandidate, '@sentropic/ours'), ['1.0.1', ['1.0.0', '1.0.1']]);
+    assert.deepEqual(await offered(registry, '@sentropic/down'), ['2.0.0', ['2.0.0']]); // an outage is not an absence
+    assert.deepEqual(await offered(registry, 'theirs'), ['1.0.1', ['1.0.1']]); // never for a package of others
+  } finally { await registry.close(); await withCandidate.close(); await new Promise(resolve => upstream.close(resolve)); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('should say which locked version is not offered, and keep it after any other answer or none', { timeout: 20_000 }, async t => {
+  const said = t.mock.method(console, 'error', () => undefined).mock;
+  const upstream = http.createServer((req, res) => {
+    const status = Number(req.url.slice(1));
+    if (status) { res.writeHead(status); res.end(); } // 0: it never answers
+  });
+  await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve));
+  const statuses = [404, 401, 403, 429, 500, 503, 0];
+  const entry = (version, status) => [version, { version, dist: { tarball: `http://127.0.0.1:${upstream.address().port}/${status}`, integrity: 'sha512-fixed' } }];
+  const versions = new Map(statuses.map(status => [`@sentropic/s${status}`, new Map([entry('1.0.0', 200), entry('1.0.1', status)])]));
+  versions.set('@sentropic/refused', new Map([['1.0.1', { version: '1.0.1', dist: { tarball: 'http://127.0.0.1:1/x.tgz', integrity: 'sha512-fixed' } }]]));
+  const registry = await frozenRegistry(versions, [], { headMs: 200 });
+  const latest = async name => (await (await fetch(`${registry.url}/${encodeURIComponent(name)}`)).json())['dist-tags'].latest;
+  try {
+    for (const status of statuses) assert.equal(await latest(`@sentropic/s${status}`), status === 404 ? '1.0.0' : '1.0.1', `HEAD ${status}`);
+    assert.equal(await latest('@sentropic/refused'), '1.0.1');
+    await latest('@sentropic/s404'); // asked again: said once
+    assert.deepEqual(said.calls.map(call => call.arguments), [['frozen-registry: @sentropic/s404@1.0.1 HEAD 404, not offered']]);
+  } finally { await registry.close(); upstream.closeAllConnections(); await new Promise(resolve => upstream.close(resolve)); }
+});
+
 test('should have exact versions and integrity for every frozen registry artifact', () => {
   const root = new URL('../../', import.meta.url);
   for (const [name, entries] of lockedVersions(root.pathname)) for (const [version, entry] of entries) {

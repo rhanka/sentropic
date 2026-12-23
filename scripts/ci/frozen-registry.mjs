@@ -72,7 +72,22 @@ export function candidateArchives(args, cwd) {
   return [...archives];
 }
 
-export async function frozenRegistry(versions, archives = []) {
+// The commit that publishes one of our packages locks its version before npm has it: until then a consumer without the archive of
+// that candidate resolves the former version, as it does on npm: the job must say so. Any answer but 404, an error or no answer in time keeps the
+// version, and its tarball decides.
+async function dropUnpublished(name, entries, { headMs, dropped }) {
+  for (const version of [...entries.keys()].sort((a, b) => b.localeCompare(a, 'en', { numeric: true }))) {
+    const status = await fetch(entries.get(version).dist.tarball, { method: 'HEAD', signal: AbortSignal.timeout(headMs) }).then(response => response.status, () => 0);
+    if (status !== 404) return;
+    entries.delete(version);
+    const spec = `${name}@${version}`;
+    if (!dropped.has(spec)) console.error(`frozen-registry: ${spec} HEAD 404, not offered`);
+    dropped.add(spec);
+  }
+}
+
+export async function frozenRegistry(versions, archives = [], { headMs = 10_000 } = {}) {
+  const dropped = new Set();
   const candidates = archives.map(file => {
     const bytes = fs.readFileSync(file);
     const manifest = JSON.parse(execFileSync('tar', ['-xOf', file, 'package/package.json'], { maxBuffer: 8 * 1024 * 1024 }));
@@ -98,6 +113,7 @@ export async function frozenRegistry(versions, archives = []) {
       return;
     }
     const entries = new Map(versions.get(name) ?? []);
+    if (name.startsWith('@sentropic/')) await dropUnpublished(name, entries, { headMs, dropped });
     for (const c of candidates.filter(c => c.manifest.name === name)) entries.set(c.manifest.version, {
       ...c.manifest, dist: { integrity: c.integrity, tarball: `${url}/__candidate/${encodeURIComponent(c.integrity)}` },
     });
