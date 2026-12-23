@@ -36,6 +36,9 @@ import {
 } from "./exclusions.js";
 import { readRemoteControlServingState } from "./serving-state.js";
 import { readShareAllowlist, readShareOptIn, withShareGateDecision } from "./share-allowlist.js";
+import { isConversationAllowed } from "./conversation-consent.js";
+import { findClaudeSession, type ClaudeSession } from "../../../../conversation/claude-session.js";
+import { SummaryPublisher, type SummarySink } from "../../../../conversation/summary.js";
 
 export const CATALOGUE_DEFAULT_POLL_INTERVAL_MS = 2_000 as const;
 export const CATALOGUE_DEFAULT_COALESCE_WINDOW_MS = 250 as const;
@@ -114,6 +117,7 @@ export interface RefusedOpenTarget {
 export type ResolveOpenResult = ResolvedOpenTarget | RefusedOpenTarget;
 
 export interface CatalogueProjectorOptions {
+  readonly findConversation?: (pid: number) => Promise<ClaudeSession | null>;
   readonly root: string;
   readonly configDir?: string;
   readonly env?: Readonly<Record<string, string | undefined>>;
@@ -128,7 +132,7 @@ export interface CatalogueProjectorOptions {
 }
 
 export interface CatalogueProjector {
-  startWatch(emit: (message: CatalogueEmitMessage) => void): void;
+  startWatch(emit: (message: CatalogueEmitMessage) => void, summary?: SummarySink, authorized?: () => Promise<boolean>): void;
   stopWatch(): void;
   applyRevokedInstances(ids: Iterable<string>): void;
   setInstanceStatus(instanceId: string, status: CatalogueInstanceStatus): void;
@@ -140,6 +144,8 @@ export interface CatalogueProjector {
   ): ShareAllowedResult;
   /** Check the current live grant at each synchronous read or enqueue. */
   withLiveChatAllowed(sid: string, shareRevision: string, enqueue: () => void): ShareAllowedResult;
+  /** Check the still-open identity and the current on-disk consent revision. */
+  conversationAllowed(sid: string, shareRevision: string, generation: string, incarnation: string): Promise<boolean>;
   onUnavailable(callback: (event: CatalogueUnavailableEvent) => void): () => void;
   getProjection(): CatalogueProjection | null;
 }
@@ -246,6 +252,7 @@ export function createCatalogueProjector(
   const ch = options.ch ?? 1;
 
   let watching = false;
+  let summaries: SummaryPublisher | undefined;
   let watchCycleId = 0;
   let emitFn: ((message: CatalogueEmitMessage) => void) | null = null;
   let activeAbort: AbortController | null = null;
@@ -729,6 +736,22 @@ export function createCatalogueProjector(
     });
     const projection = projectBoundedCatalogue(visibleRows);
     publishOrSchedule(projection, now, cycleId);
+    if (summaries && isNativePoll) {
+      void summaries.refresh(projection.rows.flatMap(row => {
+        const { sessionId: sid, shareRevision, generation, incarnation } = row;
+        const target = privateIndex.get(sid);
+        if (!row.operable || !shareRevision || !generation || !incarnation ||
+            !target || target.ambiguous || row.instanceStatus === "revoked") return [];
+        const pid = nativesById.get(target.nativeId)?.[0]?.pid;
+        if (!pid || pid < 2) return [];
+        return [{ sid, pid, shareRevision, allowed: async () =>
+          watching && cycleId === watchCycleId &&
+          await conversationAllowed(sid, shareRevision, generation, incarnation) &&
+          watching && cycleId === watchCycleId && latestProjection?.rows.some(item =>
+            item.sessionId === sid && item.shareRevision === shareRevision && item.operable &&
+            item.instanceStatus !== "revoked") === true }];
+      }));
+    }
 
     // 8. Schedule exact expiry timer for the soonest fresh heartbeat.
     scheduleNextExpiryTimer(evaluatedAll, now, cycleId);
@@ -788,8 +811,10 @@ export function createCatalogueProjector(
     }
   }
 
-  function startWatch(emit: (message: CatalogueEmitMessage) => void): void {
+  function startWatch(emit: (message: CatalogueEmitMessage) => void, summary?: SummarySink, authorized?: () => Promise<boolean>): void {
     if (watching) return;
+    if (summary && authorized) summaries = new SummaryPublisher(options.findConversation ??
+      (pid => findClaudeSession(pid, { env: env ?? process.env })), summary, authorized);
     watching = true;
     watchCycleId += 1;
     const cycleId = watchCycleId;
@@ -803,6 +828,8 @@ export function createCatalogueProjector(
   }
 
   function stopWatch(): void {
+    summaries?.stop();
+    summaries = undefined;
     watchCycleId += 1;
     watching = false;
     emitFn = null;
@@ -966,6 +993,18 @@ export function createCatalogueProjector(
     return latestProjection;
   }
 
+  async function conversationAllowed(sid: string, shareRevision: string, generation: string, incarnation: string) {
+    const current = () => {
+      const target = privateIndex.get(sid);
+      return !!target && !target.ambiguous && target.status === "running" &&
+        target.generation === generation && target.incarnation === incarnation;
+    };
+    return current() && await isConversationAllowed({
+      root, sid, shareRevision, configDir, env, aliases: sidAliases.get(sid) ?? [],
+      hostGeneration: generation, incarnation
+    }) && current();
+  }
+
   return {
     startWatch,
     stopWatch,
@@ -983,6 +1022,7 @@ export function createCatalogueProjector(
         hostGeneration: target.generation, incarnation: target.incarnation
       }, enqueue);
     },
+    conversationAllowed,
     onUnavailable,
     getProjection
   };
