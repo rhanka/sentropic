@@ -8,7 +8,6 @@ import {
   readRecoverySuccessBody,
   recoveryButtonLabels,
   recoveryDialogCopy,
-  recoveryErrorCopy,
   recoveryExecutePath,
 } from '../catalogue/conn-state.ts';
 import type { RecoveryOp } from '../catalogue/conn-state.ts';
@@ -17,7 +16,9 @@ import { KILL_PATH, killConfirmCopy, killFactCopy, killStatusCopy, killUnconfirm
 import type { StopIfIncarnation } from '../session-controls/view.ts';
 import { createBrowserStepUpClient } from '../step-up/client.ts';
 import type { RecoveryChallenge, StepUpCeremony, StepUpClientPort, StepUpFlowOutcome } from '../step-up/port.ts';
-import { STEP_UP_CONTINUE_LABEL, stepUpMessages } from '../step-up/port.ts';
+import type { MessageKey } from '../i18n/messages.ts';
+import { messages } from '../i18n/messages.ts';
+import { localizeTexts, setText } from '../i18n/text.ts';
 import type { MountTerminal } from '../terminal/xterm.ts';
 
 export interface RemoteShellSessionInfo {
@@ -196,6 +197,20 @@ function mountRemoteShell(
   // The three kill facts (fenced / persisted / workstationAcked) render separately.
   const killFacts = Object.assign(doc.createElement('div'), { className: 'st-card remote-kill-facts' });
   killFacts.hidden = true;
+  // Every step of a recovery, next to the lock it lifts: in progress, lifted, or why not.
+  const notice = Object.assign(doc.createElement('section'), { className: 'st-alert', hidden: true });
+  const noticeText = Object.assign(doc.createElement('p'), { className: 'st-alert__message' });
+  noticeText.setAttribute('role', 'status');
+  const noticeActions = Object.assign(doc.createElement('div'), { className: 'st-alert__actions' });
+  notice.append(noticeText, noticeActions);
+  let noticeKey: MessageKey | undefined;
+  function tell(key: MessageKey, tone: 'info' | 'success' | 'error' = 'info', restart = false) {
+    noticeKey = key;
+    notice.className = 'st-alert st-alert--' + tone;
+    notice.hidden = false;
+    if (noticeText.textContent !== messages[key][doc.documentElement.lang === 'fr' ? 'fr' : 'en']) setText(noticeText, key);
+    recoveryRestart.hidden = !restart;
+  }
   const workspace = doc.createElement('div');
   const utility = Object.assign(doc.createElement('div'), { className: 'st-appHeader__burger' });
   utility.append(tools);
@@ -249,6 +264,9 @@ function mountRemoteShell(
   let recoveryChallenge: RecoveryChallenge | undefined;
   let currentRecoveryOp: RecoveryOp | undefined;
   let recoveryPollStarted = false;
+  // The popup reads as closed after the handoff: the poll goes on, and the lock's button starts over.
+  let recoveryDetached = false;
+  let recoveryLift = false;
   // r4 (M2): one scheduled recovery poll per pending challenge; cancelled on any terminal
   // answer, connection loss or restrictive transition.
   let recoveryPollCancel: (() => void) | undefined;
@@ -337,6 +355,7 @@ function mountRemoteShell(
     updateBadge(connectionState);
     enrollment?.localize();
     remote?.localize();
+    localizeTexts(container);
   }
   language.addEventListener('change', localizeShell);
   localizeShell();
@@ -409,6 +428,7 @@ function mountRemoteShell(
     const anyLatch = hasRestrictiveLatch(latches);
     if (!anyLatch && hint.persisted && !hint.brokerFencePending) {
       latchBanner.hidden = true;
+      if (!recoveryRequest && !notice.classList.contains('st-alert--success')) notice.hidden = true;
       return;
     }
     latchBanner.hidden = false;
@@ -527,46 +547,69 @@ function mountRemoteShell(
   // The recovery path is explicit 2FA: same blank popup + start ticket + /auth/step-up/start,
   // then the frozen endpoint. A recovery never retries an acquire and never restores a grant.
   function startRecovery(op: RecoveryOp) {
-    if (disposed || signedOut || recoveryRequest) return;
+    if (disposed || signedOut || (recoveryRequest && !recoveryDetached)) return;
     // r4 display hint: while recoveryAvailable is false (predecessor barrier pending) no
     // recovery ceremony starts. The server independently refuses with recovery-unavailable.
     if (connHint && !connHint.recoveryAvailable) {
-      status.textContent = latchBannerCopy.recoveryUnavailable;
+      tell('recover.barrier', 'error');
       return;
     }
     // A previous ceremony ending may have left a stale poll flag behind: reset the
-    // chain so this attempt's own poll starts (R2-MINOR-2). No attempt is running here —
-    // `recoveryRequest` is unset per the guard above — so the reset cannot clobber one.
-    recoveryPollCancel?.();
-    recoveryPollCancel = undefined;
-    recoveryPollStarted = false;
-    recoveryFetchInFlight = false;
+    // chain so this attempt's own poll starts (R2-MINOR-2). The only attempt that can still
+    // run here is a detached one, which this gesture replaces.
+    cancelRecovery();
+    recoveryDetached = false;
     const request = new AbortController();
     recoveryRequest = request;
     currentRecoveryOp = op;
     recoveryChallenge = undefined;
     recoveryFallback.hidden = true;
-    status.textContent = stepUpMessages.inProgress;
+    tell('stepUp.inProgress');
     // The blank popup opens synchronously inside this click, before any await and before
     // ctl.recover leaves the tab. The wake-up is an execution accelerator: an immediate
     // execution POST once the challenge is held. The 2 s acquire tick never drives
     // recovery, so the endpoint's `retryAfterMs` paces the poll (R2-MINOR-1).
-    recoveryCeremony = stepUp.openCeremony(request.signal, {
-      onWake: () => accelerateRecoveryPoll(request),
-    });
+    recoveryCeremony = openRecoveryCeremony(request);
     const ceremony = recoveryCeremony;
     void ceremony.done().then((outcome) => onRecoveryCeremonyDone(request, ceremony, op, outcome));
     if (recoveryCeremony.popup === null) {
-      status.textContent = stepUpMessages.popupBlocked;
+      tell('stepUp.popupBlocked', 'error');
       offerRecoveryFallback(op);
     }
-    remote?.requestRecovery(op);
+    if (!remote?.requestRecovery(op)) {
+      cancelRecovery();
+      tell('recover.connection-lost', 'error', true);
+    }
+  }
+
+  // The `conn.state` of our own success, published before the answer: the lock this recovery
+  // lifts is gone and no other one was set.
+  function isRecoveryLift({ latches: before }: ConnState, { latches: after }: ConnState): boolean {
+    const target = currentRecoveryOp === 'unquarantine' ? 'quarantined'
+      : currentRecoveryOp === 'reactivate' ? 'killed' : 'recoveryRequired';
+    return recoveryRequest !== undefined && before[target] && !after[target] &&
+      (['killed', 'quarantined', 'recoveryRequired'] as const).every((latch) => before[latch] || !after[latch]);
+  }
+
+  function openRecoveryCeremony(request: AbortController): StepUpCeremony {
+    return stepUp.openCeremony(request.signal, {
+      onWake: () => accelerateRecoveryPoll(request),
+      onDetached() {
+        if (recoveryRequest !== request) return;
+        recoveryDetached = true;
+        tell('stepUp.detached', 'info', true);
+      },
+    });
   }
 
   // One persistent second-gesture button, rendered outside the replaced banner children so a
   // conn.state re-render never wipes it. The gesture reopens a fresh popup with the held
   // ticket — it never mints a second challenge.
-  const recoveryFallback = action(chrome, STEP_UP_CONTINUE_LABEL, () => { reopenRecovery(); });
+  const recoveryFallback = action(noticeActions, '', () => { reopenRecovery(); }, 'primary');
+  setText(recoveryFallback, 'stepUp.continue');
+  const recoveryRestart = action(noticeActions, '', () => { if (currentRecoveryOp) startRecovery(currentRecoveryOp); }, 'primary');
+  setText(recoveryRestart, 'recover.restart');
+  recoveryRestart.hidden = true;
   recoveryFallback.hidden = true;
 
   function offerRecoveryFallback(_op: RecoveryOp) {
