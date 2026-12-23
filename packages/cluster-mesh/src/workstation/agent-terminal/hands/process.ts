@@ -7,7 +7,7 @@ import { cleanOutput, maskText } from './text.js';
 /** Kept in memory for the file of a long output. Beyond, only the end of the output is kept. */
 const MAX_KEPT = 8 * 1024 * 1024, TAIL = 128 * 1024;
 /** `docker run` gives a stop to its container only when it is asked politely first. */
-const POLITE_MS = 1_200, SETTLE_MS = 1_800, DRAIN_MS = 150;
+const POLITE_MS = 1_200, SETTLE_MS = 1_800, DRAIN_MS = 150, LAST_MS = 100, LOOK_MS = 10;
 
 const MARK = 'STP_COMMAND_ID';
 
@@ -15,7 +15,7 @@ export interface ProcessRequest {
   readonly file: string; readonly args: readonly string[]; readonly cwd: string;
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly timeoutMs: number; readonly signal: AbortSignal;
-  /** The kernel ends every process of the closed space with its first one. Outside, a control group holds them. */
+  /** The kernel ends every process of the closed space with its first one, and that one last. Outside, a control group holds them. */
   readonly closed: boolean;
 }
 
@@ -51,8 +51,14 @@ function processesOf(id: string, session: number): number[] {
   return found;
 }
 
-/** The kernel needs a moment to end a group. */
-const pause = (ms: number): void => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); };
+const pause = (ms: number): Promise<void> => new Promise((done) => { setTimeout(done, ms); });
+/** State and start of a process, or null when it is gone. A dead one that nobody has read yet is gone. */
+function startOf(pid: number): string | null {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, 'latin1').split(') ').at(-1)!.split(' ');
+    return /[ZX]/.test(stat[0]!) ? null : stat[19]!;
+  } catch { return null; }
+}
 const signalTo = (pid: number, signal: NodeJS.Signals): void => { try { process.kill(pid, signal); } catch { /* gone */ } };
 
 class Output {
@@ -89,27 +95,32 @@ export function runProcess(request: ProcessRequest): Promise<ProcessEnd> {
     let how: ProcessEnd['how'] = 'ended', code: number | null = null, status = '', gone = false, settled = false, stopping = false;
     const names: Buffer[] = [], timers: NodeJS.Timeout[] = [], session = child.pid ?? 0;
     const after = (ms: number, act: () => void): void => { timers.push(setTimeout(act, ms)); };
+    let first: { readonly pid: number; readonly start: string } | null = null, limit = 0;
+    /** What must be dead before the answer. bwrap tells the first process of the closed space. */
+    const living = (): number[] => (request.closed ? [...(session > 1 ? processesOf(id, session) : []), ...(first && startOf(first.pid) === first.start ? [first.pid] : [])] : others());
     const others = (): number[] => (request.closed || session <= 1 ? [] : [...new Set([...group?.members() ?? [], ...processesOf(id, session)])]);
     const kill = (signal: NodeJS.Signals): void => {
       if (session > 1 && !gone) signalTo(-session, signal);
       for (const pid of others()) signalTo(pid, signal);
     };
-    const settle = (): void => {
+    const settle = async (): Promise<void> => {
       if (settled) return;
       settled = true;
+      limit = Math.max(limit || Date.now() + SETTLE_MS, Date.now() + LAST_MS);
       for (const timer of timers) clearTimeout(timer);
       request.signal.removeEventListener('abort', onAbort);
-      let left = others();
-      for (let round = 0; round < 5 && left.length > 0; round += 1) { group?.kill(); for (const pid of left) signalTo(pid, 'SIGKILL'); pause(5 * round); left = others(); }
+      let left = living();
+      // The kernel needs a moment to end them.
+      while (left.length > 0 && Date.now() < limit) { group?.kill(); for (const pid of left) signalTo(pid, 'SIGKILL'); await pause(LOOK_MS); left = living(); }
       group?.remove();
       for (const stream of child.stdio) stream?.destroy();
-      const unfinished = request.closed && how !== 'not-started' && !gone ? 1 : left.length;
-      resolve({ how, code, output: output.text(), raw: () => Buffer.concat(names), dropped: output.dropped, left: unfinished, followed,
+      resolve({ how, code, output: output.text(), raw: () => Buffer.concat(names), dropped: output.dropped, left: left.length, followed,
         entered: how !== 'not-started' && (how !== 'ended' || !request.closed || status.includes('"exit-code"')) });
     };
     const stop = (cause: 'stopped' | 'timeout'): void => {
       if (stopping || settled) return;
       stopping = true;
+      limit = Date.now() + SETTLE_MS;
       how = cause;
       kill(request.closed ? 'SIGKILL' : 'SIGTERM');
       if (!request.closed) after(POLITE_MS, () => { kill('SIGKILL'); after(DRAIN_MS, settle); });
@@ -118,7 +129,11 @@ export function runProcess(request: ProcessRequest): Promise<ProcessEnd> {
     const onAbort = (): void => stop('stopped');
     child.stdout?.on('data', (part: Buffer) => { output.push(part); if (output.dropped === 0) names.push(part); });
     child.stderr?.on('data', (part: Buffer) => output.push(part));
-    child.stdio[3]?.on('data', (part: Buffer) => { if (status.length < 4096) status += part.toString('utf8'); });
+    child.stdio[3]?.on('data', (part: Buffer) => { 
+      if (status.length < 4096) status += part.toString('utf8');
+      const pid = first ? 0 : Number(/"child-pid"\s*:\s*(\d+)/.exec(status)?.[1] ?? 0), start = pid > 1 ? startOf(pid) : null;
+      if (start) first = { pid, start };
+    });
     for (const stream of child.stdio) stream?.on('error', () => { /* closed by the end of the program */ });
     child.once('error', () => { if (child.pid === undefined) { how = 'not-started'; settle(); } });
     child.once('exit', (exitCode) => {
