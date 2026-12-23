@@ -30,7 +30,7 @@
 - [x] `BRRM-FL1` — `clarification`: contracts 0.3.3 packed from this base with `make pack-contracts` is byte-identical to the archive on npm (SHA-256 `ad87e624820a745149fad00643792d6ad3834c0d6fb5f83c5c767ce36e98bd7a`). Nothing has to be published before 0.3.4.
 - [x] `BRRM-EX1` — exception: the versions of cluster-mesh and contracts, and the optional peer `ws`, in the two workspace locks. Reason: each version is recorded there, as in 0.48.3. Impact: no new package, `ws` is already locked in both. Rollback: revert the lines.
 - [x] `BRRM-EX2` — exception: one version in `tests/modules/registry.spec.ts`. Reason: the test takes the next minor as the first one that the `comments` range refuses, and 0.49.0 is now inside the range. Impact: the same check, on 0.50.0. Rollback: revert the line.
-- [x] `BRRM-EX3` — exception: `scripts/ci/frozen-registry.mjs` and its test. Reason: `ci-lockfile-installs.test.mjs` wants contracts 0.3.4 in `consumer-locks.json` in the commit that publishes it, and the consumers without its archive (chat-core, chat-ui) then ask npm for a version that it does not have: HTTP 502, so no pull request that raises contracts can be green, nor main until the publication ends. This is the first version of contracts since that rule. Impact: a version of ours that npm answers 404 for is not offered, so they resolve 0.3.3 as they do on npm; one request more for each of our packages. An outage changes nothing. Rollback: revert the commit.
+- [x] `BRRM-EX3` — exception: `scripts/ci/frozen-registry.mjs`, one line of output in `scripts/ci/qualify-published-install.mjs`, and their tests. Reason: `ci-lockfile-installs.test.mjs` wants contracts 0.3.4 in `consumer-locks.json` in the commit that publishes it, and the consumers without its archive (chat-core, chat-ui) then ask npm for a version that it does not have: HTTP 502, so no pull request that raises contracts can be green, nor main until the publication ends. This is the first version of contracts since that rule. Impact: a version of ours that npm answers 404 for is not offered, so they resolve 0.3.3 as they do on npm; one request of 10 s at most for each of our packages. Each version left out is named in the output of the job, also by `scripts/ci/qualify-published-install.mjs`. Any other answer changes nothing. Rollback: revert the commit.
 - [x] `BRRM-FL2` — `attention`: the locked tools of `test-cluster-mesh` do not hold `ws` at their first level, and adding it needs the `Makefile` and `scripts/ci/tool-locks.json`, which this branch does not touch. So `connection/websocket.ts` receives the `WebSocketServer` class from its host and never imports `ws`; the tests over real sockets take the copy that comes with `@sentropic/engram`.
 
 ## AI Flaky tests
@@ -55,3 +55,9 @@
   - [ ] `make typecheck-contracts`, `make pack-contracts`, `make lint-cluster-mesh`, `make typecheck-cluster-mesh`, scoped tests.
   - [ ] Draft pull request; its CI is read and the red jobs caused by the branch are corrected, with `validate-remote` and `validate-joint` whole.
   - [ ] Merge: not by this branch owner.
+- [ ] **Lot 5 — Corrections after the independent review**
+  - [x] `BRRM-EX3`: each version left out is named in the job, the request is bounded, any other answer keeps the version.
+  - [ ] Engine: 60 messages and 16,384 bytes in any second, not in those of the clock.
+  - [ ] WebSocket endpoint: a handshake that throws refuses its socket only.
+  - [ ] `connect`: `retry()` during an attempt makes a fresh one; the frozen block is unchanged; new integrity of contracts 0.3.4.
+  - [ ] Runner: loaded only by an answer without an error; a script that does not load ends its rooms at once.

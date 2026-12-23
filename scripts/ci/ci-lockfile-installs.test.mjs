@@ -96,6 +96,27 @@ test('should not offer a locked version of ours that npm does not have yet, unle
   } finally { await registry.close(); await withCandidate.close(); await new Promise(resolve => upstream.close(resolve)); fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('should say which locked version is not offered, and keep it after any other answer or none', { timeout: 20_000 }, async t => {
+  const said = t.mock.method(console, 'error', () => undefined).mock;
+  const upstream = http.createServer((req, res) => {
+    const status = Number(req.url.slice(1));
+    if (status) { res.writeHead(status); res.end(); } // 0: it never answers
+  });
+  await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve));
+  const statuses = [404, 401, 403, 429, 500, 503, 0];
+  const entry = (version, status) => [version, { version, dist: { tarball: `http://127.0.0.1:${upstream.address().port}/${status}`, integrity: 'sha512-fixed' } }];
+  const versions = new Map(statuses.map(status => [`@sentropic/s${status}`, new Map([entry('1.0.0', 200), entry('1.0.1', status)])]));
+  versions.set('@sentropic/refused', new Map([['1.0.1', { version: '1.0.1', dist: { tarball: 'http://127.0.0.1:1/x.tgz', integrity: 'sha512-fixed' } }]]));
+  const registry = await frozenRegistry(versions, [], { headMs: 200 });
+  const latest = async name => (await (await fetch(`${registry.url}/${encodeURIComponent(name)}`)).json())['dist-tags'].latest;
+  try {
+    for (const status of statuses) assert.equal(await latest(`@sentropic/s${status}`), status === 404 ? '1.0.0' : '1.0.1', `HEAD ${status}`);
+    assert.equal(await latest('@sentropic/refused'), '1.0.1');
+    await latest('@sentropic/s404'); // asked again: said once
+    assert.deepEqual(said.calls.map(call => call.arguments), [['frozen-registry: @sentropic/s404@1.0.1 HEAD 404, not offered']]);
+  } finally { await registry.close(); upstream.closeAllConnections(); await new Promise(resolve => upstream.close(resolve)); }
+});
+
 test('should have exact versions and integrity for every frozen registry artifact', () => {
   const root = new URL('../../', import.meta.url);
   for (const [name, entries] of lockedVersions(root.pathname)) for (const [version, entry] of entries) {
