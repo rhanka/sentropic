@@ -1,10 +1,11 @@
 import { action } from '../session-controls/view.ts';
-import { STEP_UP_CANCEL_LABEL, STEP_UP_CONTINUE_LABEL } from './port.ts';
+import type { MessageKey } from '../i18n/messages.ts';
+import { setText } from '../i18n/text.ts';
 
 export interface StepUpPromptPanel {
-  show(message: string): void;
+  show(message: MessageKey): void;
   setBusy(busy: boolean): void;
-  setError(message: string): void;
+  setError(message: MessageKey): void;
   hide(): void;
   isVisible(): boolean;
 }
@@ -19,7 +20,7 @@ export function createStepUpPrompt(
   panel.className = 'st-card st-chatComposer__body remote-step-up';
   panel.hidden = true;
   panel.setAttribute('role', 'group');
-  panel.setAttribute('aria-label', 'Confirmation passkey');
+  setText(panel, 'stepUp.name', 'aria-label');
 
   const prompt = doc.createElement('p');
 
@@ -31,21 +32,22 @@ export function createStepUpPrompt(
 
   // r3: the popup normally opens synchronously on the first click; this button is the
   // second explicit gesture, used when the browser blocked the popup or the hint was stale.
-  const confirm = action(panel, STEP_UP_CONTINUE_LABEL, () => {
+  const confirm = action(panel, '', () => {
     if (panel.hidden || confirm.disabled) return;
     onConfirm();
   }, 'primary');
+  setText(confirm, 'stepUp.continue');
 
-  action(panel, STEP_UP_CANCEL_LABEL, () => {
+  setText(action(panel, '', () => {
     if (panel.hidden) return;
     onCancel();
-  });
+  }), 'stepUp.cancel');
 
   parent.append(panel);
 
   return {
-    show(message: string) {
-      prompt.textContent = message;
+    show(message: MessageKey) {
+      setText(prompt, message);
       detail.textContent = '';
       // Not re-enabled here: only `setBusy(false)` proves there is something to confirm.
       panel.hidden = false;
@@ -55,8 +57,8 @@ export function createStepUpPrompt(
       confirm.disabled = busy;
       if (busy) detail.textContent = '';
     },
-    setError(message: string) {
-      detail.textContent = message;
+    setError(message: MessageKey) {
+      setText(detail, message);
       confirm.disabled = false;
     },
     hide() {
