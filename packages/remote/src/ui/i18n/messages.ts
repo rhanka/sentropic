@@ -138,7 +138,6 @@ export const messages = {
   'sessions.startedAt': { en: '{agent}, {time}', fr: '{agent}, {time}' },
   'sessions.needsYou': { en: 'Your answer is needed', fr: 'À toi de répondre' },
   'sessions.others': { en: 'Other sessions', fr: 'Autres sessions' },
-  'sessions.workstation': { en: 'Workstation {n}', fr: 'Poste {n}' },
   'sessions.unread': { en: 'New activity', fr: 'Nouvelle activité' },
   'sessions.requestsOne': { en: '{count} request', fr: '{count} demande' },
   'sessions.requests': { en: '{count} requests', fr: '{count} demandes' },

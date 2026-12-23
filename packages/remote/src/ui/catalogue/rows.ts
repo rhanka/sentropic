@@ -61,22 +61,18 @@ export function nameOf(doc: Document, { row, named }: Pick<Entry, 'row' | 'named
  * The rows of the list: the sessions that wait for the person, then the others. A row that is under
  * a finger or has the focus must not move: `held` is then the list on screen, which keeps the places.
  */
-export function sessionGroups(doc: Document, entries: readonly Entry[], omitted: number,
-  workstation: (nodeId: string) => string, held: readonly ChatSessionGroup[] = []): ChatSessionGroup[] {
+export function sessionGroups(doc: Document, entries: readonly Entry[], omitted: number, held: readonly ChatSessionGroup[] = []): ChatSessionGroup[] {
   const titles = entries.map((entry) => nameOf(doc, entry));
-  const several = (values: readonly string[]) => new Set(values.filter(Boolean)).size > 1;
-  const workspaces = several(entries.map(({ row }) => workspaceOf(row)));
-  const workstations = several(entries.map(({ nodeId }) => nodeId));
+  const several = new Set(entries.map(({ row }) => workspaceOf(row)).filter(Boolean)).size > 1;
   const places = new Map(held.flatMap((group) => group.sessions.map(({ id }, index) => [id, { group: group.id, index }] as const)));
   const groups = { 'needs-you': [] as ChatSession[], others: [] as ChatSession[] };
   entries.forEach((entry, index) => {
-    const { id, nodeId, row, away, unread, pending } = entry;
+    const { id, row, away, unread, pending } = entry;
     const title = titles[index];
     const workspace = workspaceOf(row);
-    const detail = [
-      workspaces && workspace !== title && workspace, workstations && workstation(nodeId),
-      titles.indexOf(title) !== titles.lastIndexOf(title) && startOf(doc, row),
-    ].filter(Boolean).join(' · ');
+    // A workstation has no name yet that a person chose, and its identifier is never one.
+    const detail = [several && workspace !== title && workspace, titles.indexOf(title) !== titles.lastIndexOf(title) && startOf(doc, row)]
+      .filter(Boolean).join(' · ');
     const place = places.get(id)?.group ?? (needsYou(entry) ? 'needs-you' : 'others');
     groups[place as keyof typeof groups].push({
       id, title, agent: agentOf(row) || undefined, status: stateOf(entry) || undefined, disabled: !openable(row), detail: detail || undefined,
