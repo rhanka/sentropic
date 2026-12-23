@@ -168,15 +168,17 @@ export function createEngine({ apps, clock, random, startRules, log }: EngineOpt
     attach(link, settled = nothing) {
       const arrived = arrivals += 1;
       let place: ReturnType<typeof enter>;
-      let asked = false; let second = -1; let count = 0; let size = 0;
+      let asked = false;
+      // What came in the last second, whichever it is: never more than the limit, so 60 at most.
+      const recent: { readonly at: number; readonly size: number }[] = []; let size = 0;
       const stopHello = clock.after(limits.helloMs, () => link.close(ends.slow, 'slow'));
       return {
         message(data, binary) {
           if (link.closed || (place && place.seat.link !== link)) return; // closed or replaced: what still arrives counts for nothing
-          const now = Math.floor(clock.mono() / 1_000);
-          if (now !== second) { second = now; count = 0; size = 0; }
-          count += 1; size += data.length;
-          if (count > limits.messagesPerSecond || size > limits.bytesPerSecond) { link.close(ends.limit, 'limit'); return; }
+          const at = clock.mono();
+          while (recent[0] && at - recent[0].at >= 1_000) size -= recent.shift()!.size;
+          recent.push({ at, size: data.length }); size += data.length;
+          if (recent.length > limits.messagesPerSecond || size > limits.bytesPerSecond) { link.close(ends.limit, 'limit'); return; }
           if (!asked) {
             asked = true; stopHello();
             if (binary || data.length > limits.helloBytes) link.close(ends.refused, 'ticket'); else place = enter(link, text(data), arrived);

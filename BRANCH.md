@@ -57,7 +57,7 @@
   - [ ] Merge: not by this branch owner.
 - [ ] **Lot 5 — Corrections after the independent review**
   - [x] `BRRM-EX3`: each version left out is named in the job, the request is bounded, any other answer keeps the version.
-  - [ ] Engine: 60 messages and 16,384 bytes in any second, not in those of the clock.
+  - [x] Engine: 60 messages and 16,384 bytes in any second, not in those of the clock.
   - [ ] WebSocket endpoint: a handshake that throws refuses its socket only.
   - [ ] `connect`: `retry()` during an attempt makes a fresh one; the frozen block is unchanged; new integrity of contracts 0.3.4.
   - [ ] Runner: loaded only by an answer without an error; a script that does not load ends its rooms at once.
