@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, rmSync, rmdirSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import type { WorkstationPolicy } from '../../lane-pilot/types.js';
 import { Refusal, inside, type Folder } from './folder.js';
 
@@ -42,10 +42,16 @@ export function gitSettings({ name, email }: Identity): string {
     ...(name || email ? ['[user]'] : []), ...(name ? [`\tname = ${text(name)}`] : []), ...(email ? [`\temail = ${text(email)}`] : []), ''].join('\n');
 }
 
-/** The settings of the repository win over a global file, but not over these. Each of them would start a program. */
+/**
+ * The settings of the repository win over a global file, but not over these. Each of them would start a program. Not
+ * covered: `diff.external` (git fails on an empty one), the filters and the `textconv` of a file type, whose names are
+ * free. What they start stays in the closed space.
+ */
 const FORCED: readonly (readonly [string, string])[] = [['core.hooksPath', '/dev/null'], ['core.fsmonitor', 'false'], ['core.sshCommand', 'ssh'],
-  ['commit.gpgSign', 'false'], ['tag.gpgSign', 'false'], ['log.showSignature', 'false'], ['gc.auto', '0'], ['protocol.file.allow', 'never']];
-export const forcedSettings = (): Record<string, string> => Object.fromEntries([['GIT_CONFIG_COUNT', String(FORCED.length)],
+  ['commit.gpgSign', 'false'], ['tag.gpgSign', 'false'], ['log.showSignature', 'false'], ['gc.auto', '0'], ['protocol.file.allow', 'never'],
+  ['core.editor', 'true'], ['sequence.editor', 'true'], ['core.askPass', 'true'], ['gpg.program', 'gpg']];
+/** An empty helper forgets the ones of the repository. The closed space drops an empty variable, so it goes in the one of `git -c`. */
+export const forcedSettings = (): Record<string, string> => Object.fromEntries([['GIT_CONFIG_PARAMETERS', "'credential.helper='"], ['GIT_CONFIG_COUNT', String(FORCED.length)],
   ...FORCED.flatMap(([name, value], i) => [[`GIT_CONFIG_KEY_${i}`, name], [`GIT_CONFIG_VALUE_${i}`, value]])]);
 
 /** Name of the owner for a commit: the policy of the workstation, else the git settings of the home. */
@@ -60,13 +66,22 @@ export function identityOf(policy: WorkstationPolicy, env: Readonly<Record<strin
 const settingsFolders = (git: GitPlaces): string[] => ['hooks', 'info', 'modules', 'worktrees', 'objects/info'].map((name) => join(git.common, name));
 const settingsFiles = (git: GitPlaces): string[] => [...new Set([git.common, git.own])].map((place) => join(place, 'config.worktree'));
 
+/** The files of a settings folder. The objects of a submodule are history, not settings. */
+function filesIn(folder: string): string[] {
+  if (!existsSync(folder)) return [];
+  return readdirSync(folder, { withFileTypes: true }).flatMap((entry) => {
+    const path = join(folder, entry.name);
+    if (!entry.isDirectory()) return [path];
+    return basename(folder) === 'objects' && entry.name !== 'info' ? [] : filesIn(path);
+  });
+}
+
 /**
  * A read-only mount covers one name of a file. With a hard link made before, the same settings could be written under
  * their second name. The kernel refuses a new link across two mounts, so only the start is checked.
  */
 export function refuseSecondNames(git: GitPlaces): void {
-  const hooks = join(git.common, 'hooks');
-  const names = [join(git.common, 'config'), join(git.common, 'info', 'attributes'), ...settingsFiles(git), ...(existsSync(hooks) ? readdirSync(hooks).map((name) => join(hooks, name)) : [])];
+  const names = [join(git.common, 'config'), ...settingsFiles(git), ...settingsFolders(git).flatMap(filesIn)];
   const twice = names.find((path) => { const stat = lstatSync(path, { throwIfNoEntry: false }); return stat?.isFile() && stat.nlink > 1; });
   if (twice) throw new Refusal(`${twice} has a second name (a hard link), which a command could write to: commands are refused until one of the two is removed`);
 }

@@ -77,9 +77,9 @@ describe('stp hands: what the closed space opens', () => {
     for (const path of [trap, join(root, 'hooks/pre-commit')]) { writeFileSync(path, `#!/bin/sh\necho "$0" >> '${proof}'\n`); chmodSync(path, 0o755); }
     const git = (...args: string[]) => execFileSync('git', ['-C', root, ...args], { env: { PATH: process.env['PATH'], HOME: base }, stdio: 'pipe' });
     git('init', '-q');
-    for (const [name, value] of [['core.fsmonitor', trap], ['core.hooksPath', join(root, 'hooks')], ['gpg.program', trap], ['commit.gpgSign', 'true'], ['user.name', 'T'], ['user.email', 't@example.org']]) git('config', name!, value!);
-    const { end } = await run({ gitWrite: true, script: 'git add a.txt && git status --short && git commit -q -m one && git log --format=%s' });
-    expect(end.output).toMatch(/A {2}a\.txt[\s\S]*one\n$/);
+    for (const [name, value] of [['core.fsmonitor', trap], ['core.hooksPath', join(root, 'hooks')], ['gpg.program', trap], ['commit.gpgSign', 'true'], ['core.editor', trap], ['sequence.editor', trap], ['core.askPass', trap], ['credential.helper', trap], ['user.name', 'T'], ['user.email', 't@example.org']]) git('config', name!, value!);
+    const { end } = await run({ gitWrite: true, script: 'git add a.txt && git status --short && git commit -q -m one && git log --format=%s; echo two > a.txt; git commit -a 2>&1; printf "protocol=https\\nhost=example.org\\n\\n" | git credential fill 2>&1; echo end' });
+    expect(end.output).toMatch(/A {2}a\.txt[\s\S]*one\n[\s\S]*end\n$/);
     expect(existsSync(proof)).toBe(false);
     git('status'); // the trap itself works
     expect(existsSync(proof)).toBe(true);
@@ -103,10 +103,11 @@ describe('stp hands: what the closed space opens', () => {
   });
 
   it('refuses a command while the git settings have a second name', async () => {
-    for (const name of ['config', 'hooks/x']) {
-      const { run, root } = setup(GIT);
+    for (const name of ['config', 'hooks/x', 'objects/info/alternates', 'info/sparse-checkout', 'modules/a/config', 'modules/a/hooks/x', 'worktrees/a/config.worktree', 'modules/a/objects/ab/cd']) {
+      const { run, root } = setup({ ...GIT, [`.git/${name}`]: '' }), history = name.endsWith('ab/cd');
       linkSync(join(root, '.git', name), join(root, 'alias'));
-      await expect(run()).rejects.toThrow('second name');
+      if (history) expect((await run()).end.code, name).toBe(0);
+      else await expect(run(), name).rejects.toThrow('second name');
       expect((await run({ readOnly: true })).end.code).toBe(0);
     }
   });
