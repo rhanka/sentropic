@@ -1,28 +1,8 @@
-const labels = {
-  en: {
-    title: 'Enroll this workstation', code: '10-character code from h2a', check: 'Review request',
-    details: ['Workstation', 'Site', 'Key fingerprint', 'Permissions'], home: 'Back to Remote',
-    review: 'Compare the fingerprint with your terminal. Approve Remote for this workstation only. It can view and control sessions you choose to share.',
-    usages: { 'sessions.observe': 'view', 'sessions.operate': 'control' } as Record<string, string>,
-    and: ' and ',
-    approve: 'Approve with passkey', deny: 'Deny with passkey', waiting: 'Complete authentication in the new tab.',
-    invalid: 'Check the code in your terminal and try again.', failed: 'Request failed. Try again.',
-    expired: 'Request expired or unavailable. Start enrollment again.', approved: 'Workstation enrolled.',
-    denied: 'Request denied.', retry: 'Authentication timed out. Try again.',
-  },
-  fr: {
-    title: 'Inscrire ce poste', code: 'Code à 10 caractères affiché par h2a', check: 'Examiner la demande',
-    details: ['Poste', 'Site', 'Empreinte de la clé', 'Autorisations'], home: 'Retour à Remote',
-    review: 'Compare l’empreinte avec celle du terminal. Autorise Remote pour ce poste uniquement. Il pourra voir et contrôler les sessions que tu choisis de partager.',
-    usages: { 'sessions.observe': 'voir', 'sessions.operate': 'contrôler' } as Record<string, string>,
-    and: ' et ',
-    approve: 'Approuver avec une clé d’accès', deny: 'Refuser avec une clé d’accès',
-    waiting: 'Termine l’authentification dans le nouvel onglet.',
-    invalid: 'Vérifie le code dans le terminal et réessaie.', failed: 'Échec de la demande. Réessaie.',
-    expired: 'Demande expirée ou indisponible. Relance l’inscription.', approved: 'Poste inscrit.',
-    denied: 'Demande refusée.', retry: 'Délai d’authentification écoulé. Réessaie.',
-  },
-};
+import { messages } from '../i18n/messages.ts';
+import type { MessageKey } from '../i18n/messages.ts';
+import { setText, t } from '../i18n/text.ts';
+
+const detailNames = ['enrol.workstation', 'enrol.site', 'enrol.fingerprint', 'enrol.usages'] as const;
 
 export function enrollmentPage(root: HTMLElement, ceremonyRef: string, send: typeof fetch) {
   const doc = root.ownerDocument;
@@ -67,23 +47,24 @@ export function enrollmentPage(root: HTMLElement, ceremonyRef: string, send: typ
   let state: 'waiting' | 'invalid' | 'failed' | 'expired' | 'approved' | 'denied' | 'retry' | undefined;
   let requestedUsages: string[] = [];
   let timer: ReturnType<typeof setTimeout> | undefined;
-  function formatUsages(text: (typeof labels)['en']) {
-    const words = requestedUsages.map(usage => text.usages[usage] ?? usage);
-    const joined = words.length > 1 ? words.slice(0, -1).join(', ') + text.and + words.at(-1) : (words[0] ?? '');
+  function formatUsages() {
+    const words = requestedUsages.map(usage => Object.hasOwn(messages, `enrol.usage.${usage}`)
+      ? t(doc, `enrol.usage.${usage}` as MessageKey) : usage);
+    const joined = words.length > 1 ? words.slice(0, -1).join(', ') + t(doc, 'enrol.and') + words.at(-1) : (words[0] ?? '');
     return joined ? joined[0].toUpperCase() + joined.slice(1) : '';
   }
   function localize() {
-    const text = labels[doc.documentElement.lang === 'fr' ? 'fr' : 'en'];
-    title.textContent = text.title;
-    label.textContent = text.code;
-    check.textContent = text.check;
-    names.forEach((name, i) => { name.textContent = text.details[i]; });
-    if (requestedUsages.length > 0) values[3].textContent = formatUsages(text);
-    message.textContent = text.review;
-    approve.textContent = text.approve;
-    deny.textContent = text.deny;
-    home.textContent = text.home;
-    status.textContent = state ? text[state] : '';
+    setText(title, 'enrol.title');
+    setText(label, 'enrol.code');
+    setText(check, 'enrol.check');
+    names.forEach((name, i) => { setText(name, detailNames[i]); });
+    if (requestedUsages.length > 0) values[3].textContent = formatUsages();
+    setText(message, 'enrol.review');
+    setText(approve, 'enrol.approve');
+    setText(deny, 'enrol.deny');
+    setText(home, 'enrol.home');
+    if (state) setText(status, `enrol.${state}`);
+    else status.textContent = '';
   }
   function update(next: typeof state) {
     state = next;

@@ -1,14 +1,15 @@
+import { localeOf, setLabel, setText, t } from '../i18n/text.ts';
 import { action } from '../session-controls/view.ts';
 import type { controls } from './controls.ts';
 import type { Block, Message, Projection, Tool } from './model.ts';
 
 export function thread(parent: HTMLElement, permission: ReturnType<typeof controls>['permission']) {
   const doc = parent.ownerDocument;
-  const log = Object.assign(doc.createElement('st-chat-thread'), { slot: 'thread', autoScroll: true, label: 'Conversation', tabIndex: 0 });
+  const log = Object.assign(doc.createElement('st-chat-thread'), { slot: 'thread', autoScroll: true, label: t(doc, 'pane.conversation'), tabIndex: 0 });
   log.setAttribute('role', 'log');
-  log.setAttribute('aria-label', 'Conversation');
+  setLabel(log, 'pane.conversation');
   parent.append(log);
-  const jump = action(parent, '', () => {
+  const jump = action(parent, 'chat.new', () => {
     log.scrollTop = log.scrollHeight;
     jump.hidden = true;
     log.autoScroll = true;
@@ -23,9 +24,9 @@ export function thread(parent: HTMLElement, permission: ReturnType<typeof contro
   let nextId = 0;
   const nodes = new Map<string, { node: HTMLElement; message: Message }>();
   const cards = new WeakMap<Block, HTMLElement>();
-  function tool(node: HTMLElement, block: Tool, fr: boolean) {
+  function tool(node: HTMLElement, block: Tool) {
     if (!node.childElementCount) {
-      const toggle = action(node, '', () => {
+      const toggle = action(node, null, () => {
         const expanded = toggle.getAttribute('aria-expanded') !== 'true';
         toggle.setAttribute('aria-expanded', String(expanded));
         body.hidden = !expanded;
@@ -40,22 +41,16 @@ export function thread(parent: HTMLElement, permission: ReturnType<typeof contro
       node.append(body, doc.createElement('small'));
     }
     const [toggle, body, note] = node.children;
-    const status = fr ? { running: 'En cours', failed: 'Échec', completed: 'Terminé' }[block.status] : block.status;
-    toggle.textContent = (block.toolName || (fr ? 'Outil' : 'Tool')) + ' · ' + status;
+    toggle.textContent = (block.toolName || t(doc, 'chat.tool')) + ' · ' + t(doc, `chat.tool.${block.status}`);
     body.firstElementChild!.textContent = block.args;
     const output = body.lastElementChild! as HTMLElement;
     output.hidden = block.result === undefined;
-    Object.assign(output, { output: block.result, copyable: false, truncated: !!block.truncated, locale: fr ? 'fr' : 'en', textContent: block.result ?? '' });
-    note.textContent = block.truncated ? preview(fr) : '';
+    Object.assign(output, { output: block.result, copyable: false, truncated: !!block.truncated, locale: localeOf(doc), textContent: block.result ?? '' });
+    note.textContent = block.truncated ? t(doc, 'chat.truncated') : '';
     Object.assign(node, block);
   }
 
-  function preview(fr: boolean) {
-    return fr ? 'Aperçu tronqué. Consulte le poste.' : 'Truncated preview. Check the workstation.';
-  }
   function render(model: Projection, changed: boolean) {
-    const fr = doc.documentElement.lang === 'fr';
-    jump.textContent = fr ? 'Nouveaux messages' : 'New messages';
     for (const [id, { node, message }] of nodes) if (model.messages.get(id) !== message) {
       node.remove();
       nodes.delete(id);
@@ -78,7 +73,7 @@ export function thread(parent: HTMLElement, permission: ReturnType<typeof contro
         message.status ? 'failed' : 'processing';
       const blocks = [];
       node.dataset.author = message.role;
-      node.firstElementChild!.textContent = message.role === 'user' ? (fr ? 'Toi' : 'You') : 'Assistant';
+      setText(node.firstElementChild!, message.role === 'user' ? 'chat.you' : 'chat.assistant');
       node.lastElementChild!.textContent = message.status && message.status !== 'stop' ? message.status : '';
       for (const block of message.blocks) {
         let card = cards.get(block);
@@ -93,9 +88,9 @@ export function thread(parent: HTMLElement, permission: ReturnType<typeof contro
           continue;
         }
         blocks.push(block);
-        if (block.type === 'tool-call') tool(card, block, fr);
+        if (block.type === 'tool-call') tool(card, block);
         else {
-          const text = block.text + (block.truncated ? '\n' + preview(fr) : '');
+          const text = block.text + (block.truncated ? '\n' + t(doc, 'chat.truncated') : '');
           if (card.textContent !== text) card.textContent = text;
         }
       }
