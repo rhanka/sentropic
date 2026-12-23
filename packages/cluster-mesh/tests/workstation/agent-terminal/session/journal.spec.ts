@@ -150,6 +150,20 @@ describe('stp session on disk', () => {
     await session.close();
   });
 
+  it('opens in a state folder shared with the group, as other programs create it, and refuses one open to all', async () => {
+    const shared = join(root, 'state', 'sentropic');
+    mkdirSync(shared, { recursive: true });
+    chmodSync(shared, 0o775);
+    const session = await store().open();
+    expect(statSync(join(shared, 'stp')).mode & 0o777).toBe(0o700);
+    await session.close();
+    chmodSync(shared, 0o777);
+    expect(store).toThrow('Unsafe session folder');
+    chmodSync(shared, 0o775);
+    chmodSync(join(shared, 'stp'), 0o750);
+    expect(store).toThrow('Unsafe session folder');
+  });
+
   it('refuses a damaged, linked, open to others, unknown or badly named file, and changes none', async () => {
     const session = await store().open();
     await write(session, prompt('x'), said('y'), { type: 'end', status: 'done' });

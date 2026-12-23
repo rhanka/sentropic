@@ -24,6 +24,9 @@
 ## Feedback Loop
 - [x] `BRSTP1-FL1` — `attention`: `types.ts` adds to section 4.4 of the design what the lanes need to compile alone: `Hand.description`, `Loop`, `MessageClient.sessions()` for `/sessions`, and the journal records.
 - [x] `BRSTP1-FL2` — `attention`: on this workstation a container may not signal its own child processes (`kill EACCES`), so vitest ends in error after every test has passed. Worker threads avoid it; no file changes.
+- [x] `BRSTP1-FL3` — `attention`: `~/.local/state/sentropic` is 0775 on the workstation, so the shared parent may be writable by the group; the folders of `stp` below it must be 0700.
+- [x] `BRSTP1-FL4` — `attention`: the journal is flushed before an effect and at the end of a turn, not at each record: under load a flush took up to a second.
+- [x] `BRSTP1-FL5` — `attention`: outside section 4.3, Gemini and Mistral may name two calls the same, which chat-core refuses. The loop host gives each call its own name.
 
 ## AI Flaky tests
 - [x] None: every model reply is a fake.
