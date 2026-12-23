@@ -275,7 +275,7 @@ test('should treat an unparseable 200 kill body as a failed, unconfirmed stop', 
   assert.ok(h.calls.some((call) => call.url === '/api/v1/kill'), 'the kill was posted');
   // No fact lines and no absolute claim: the stop is unconfirmed.
   assert.equal(h.fixture.root.querySelector('.remote-kill-facts')!.hidden, true, 'no facts are rendered for an unparseable body');
-  assert.match(h.fixture.root.textContent!, /Stop not confirmed/);
+  assert.match(h.fixture.root.textContent!, /Stop unconfirmed/);
   assert.doesNotMatch(h.fixture.root.textContent!, /Remote control stopped/i);
   // MAJOR-2: the stop was never confirmed, so the one control that can retry it stays usable.
   assert.equal(button(h.fixture.root, 'Stop all').disabled, false, 'Stop all is re-enabled for a retry');
@@ -332,6 +332,7 @@ test('should send one stop at a time, from the header or the recovery card, unti
   press(keep);
   press(keep);
   press(revoke);
+  press(button(root, messages['stop.confirmRevoke'].en));
   press(button(root, 'Confirm stop all'));
   await flush();
   assert.deepEqual(stops(), [{ revokeKey: false }], 'the first choice alone reaches the server');
@@ -342,11 +343,13 @@ test('should send one stop at a time, from the header or the recovery card, unti
   socket.emit(connState(recoveryRequired));
   assert.deepEqual(choices().map((node) => node.disabled), [true, true, true]);
   press(button(root, recoveryDialogCopy.revokeKey));
+  press(button(root, messages['stop.confirmRevoke'].en));
   release();
   await flush();
   assert.match(root.textContent!, /Stop active/);
   assert.deepEqual(choices().map((node) => node.disabled), [false, false, false]);
   button(root, recoveryDialogCopy.revokeKey).click();
+  button(root, messages['stop.confirmRevoke'].en).click();
   await flush();
   assert.deepEqual(stops(), [{ revokeKey: false }, { revokeKey: true }]);
 
@@ -366,15 +369,15 @@ test('should drop the text of a failed stop with the lock, and never hide a new 
   socket.emit(connState(recoveryRequired));
   button(root, recoveryDialogCopy.keepStopped).click();
   await flush();
-  assert.match(root.textContent!, /Stop failed/);
+  assert.match(root.textContent!, /Stop unconfirmed/);
   socket.emit(connState([]));
-  assert.doesNotMatch(root.textContent!, /Stop failed/);
+  assert.doesNotMatch(root.textContent!, /Stop unconfirmed/);
 
   socket.emit(connState(recoveryRequired));
   button(root, recoveryDialogCopy.keepStopped).click();
   socket.emit(connState([]));
   await flush();
-  assert.match(root.textContent!, /Stop failed/, 'this stop did not reach the site, whatever lock was lifted');
+  assert.match(root.textContent!, /Stop unconfirmed/, 'this stop did not reach the site, whatever lock was lifted');
 });
 
 test('should keep the unconfirmed stop facts distinct and never infer workstation ack from socket closure', async (t) => {
@@ -826,10 +829,76 @@ test('should post keep-stopped and revoke-key from the recovery-required dialog'
   socket.emit(connState(recoveryRequired));
   button(h.fixture.root, recoveryDialogCopy.revokeKey).click();
   await flush();
+  assert.equal(h.calls.filter((call) => call.url === '/api/v1/kill').length, 1, 'the first tap only asks');
+  button(h.fixture.root, messages['stop.confirmRevoke'].en).click();
+  await flush();
   await flush();
   killCalls = h.calls.filter((call) => call.url === '/api/v1/kill');
   assert.equal(killCalls.length, 2);
   assert.deepEqual(killCalls[1].body, { revokeKey: true });
+});
+
+test('should ask before it revokes, say what it does, and carry no choice to the next review', async (t) => {
+  const h = harness();
+  const shell = await mountShell(h);
+  t.after(async () => { shell.dispose(); await h.fixture.window.happyDOM.close(); });
+  const { root, window, sockets: [socket] } = h.fixture;
+  const stops = () => h.calls.filter((call) => call.url === '/api/v1/kill').map((call) => call.body);
+  const review = (label: string) => root.querySelector<HTMLElement>(`[role="group"][aria-label="${label}"]`);
+  const revocation = messages['stop.revokeEffect'].en;
+  const page = root.querySelector('st-chat-code-workspace')!;
+  socket.emit(connState(recoveryRequired));
+  assert.ok(root.textContent!.includes(messages['lock.keepStoppedHelp'].en), 'the direct stop says its effect beside it');
+
+  // From the recovery card: the review says that the keys are lost, and has no box to tick.
+  button(root, recoveryDialogCopy.revokeKey).click();
+  const revoke = review(messages['stop.confirmRevoke'].en)!;
+  assert.equal(revoke.hidden, false);
+  assert.ok(revoke.textContent!.includes(revocation));
+  assert.equal(revoke.querySelector('input'), null);
+  assert.equal(window.document.activeElement?.textContent, messages['stop.cancel'].en, 'Enter cancels');
+  assert.ok(page.closest('[inert]'), 'the terminal and the chat receive no key');
+  [...revoke.querySelectorAll('button')].at(-1)!.click();
+  assert.equal(revoke.hidden, true);
+  assert.equal(page.closest('[inert]'), null);
+
+  // From the header: the box starts empty, and changes the text and the button.
+  button(root, 'Stop all').click();
+  const stop = review('Confirm stop all')!;
+  const box = stop.querySelector('input')!;
+  assert.equal(box.checked, false);
+  assert.equal(stop.textContent!.includes(revocation), false);
+  box.checked = true;
+  box.dispatchEvent(new window.Event('change') as unknown as Event);
+  assert.ok(stop.textContent!.includes(revocation));
+  assert.equal(stop.getAttribute('aria-label'), messages['stop.confirmRevoke'].en);
+
+  // A lost connection closes it. The next review starts from nothing, and an old button is dead.
+  const old = [...stop.querySelectorAll('button')][0];
+  socket.handlers.close({ code: 1006 });
+  assert.deepEqual([stop.hidden, page.closest('[inert]')], [true, null]);
+  old.click();
+  button(root, 'Stop all').click();
+  assert.deepEqual([box.checked, stop.getAttribute('aria-label')], [false, 'Confirm stop all']);
+  assert.deepEqual(stops(), [], 'nothing is sent on opening, changing, closing or an old button');
+  button(root, 'Confirm stop all').click();
+  await flush();
+  assert.deepEqual(stops(), [{ revokeKey: false }]);
+});
+
+test('should never say that a stop failed when it may have worked, nor keep it for later', async (t) => {
+  for (const [killResponse, text] of [[{ status: 503 }, 'stop.unconfirmed'], [{ status: 401 }, 'stop.signedOut']] as const) {
+    const h = harness({ killResponse });
+    const shell = await mountShell(h);
+    t.after(async () => { shell.dispose(); await h.fixture.window.happyDOM.close(); });
+    button(h.fixture.root, 'Stop all').click();
+    button(h.fixture.root, 'Confirm stop all').click();
+    await flush();
+    assert.ok(h.fixture.root.textContent!.includes(messages[text].en), text);
+    await flush();
+    assert.equal(h.calls.filter((call) => call.url === '/api/v1/kill').length, 1, 'it is not sent again by itself');
+    assert.equal(button(h.fixture.root, 'Stop all').disabled, false);
+  }
 });
 
 test('should lift the latch when the terminal 200 body is bound to the fetch signal', async (t) => {

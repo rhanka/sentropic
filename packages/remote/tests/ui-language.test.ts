@@ -73,7 +73,7 @@ test('the scan finds a text written outside the catalogue', () => {
     "Object.assign(p, { textContent: 'Send' });", "action(bar, { text: 'Stop all' }, run);", "p.append('Waiting');", "const copy = { a: 'Arrêté' };",
     "const text = 'Stop failed'; status.textContent = text;", "tell('No session is open');",
   ]) assert.equal(writtenTexts('sample.ts', line).length, 1, line);
-  assert.deepEqual(writtenTexts('sample.ts', "setText(p, 'stop.failed'); p.textContent = t(doc, 'stop.failed'); p.className = 'st-alert st-alert--error'; throw new TypeError('Not a node');"), []);
+  assert.deepEqual(writtenTexts('sample.ts', "setText(p, 'stop.unconfirmed'); p.textContent = t(doc, 'stop.unconfirmed'); p.className = 'st-alert st-alert--error'; throw new TypeError('Not a node');"), []);
 });
 
 test('no visible text is written outside the catalogue', () => {
