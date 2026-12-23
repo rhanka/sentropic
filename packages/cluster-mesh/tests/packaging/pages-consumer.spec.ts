@@ -98,10 +98,10 @@ describe.skipIf(!enabled)('packed candidate pages consumer', () => {
     const probe = nodeJson<PagesProbe>(fixtureDir(FIXTURE), PROBE);
     expect(probe.contracts.version).toBe(CONTRACTS_VERSION);
     expect(probe.contracts.resolved).toBe(packageDir(CONTRACTS));
-    // Nothing nests a second copy under the mesh, so its `^0.3.3` edge resolves this one.
+    // Nothing nests a second copy under the mesh, so its `^0.3.4` edge resolves this one.
     expect(existsSync(join(packageDir(MESH), 'node_modules', '@sentropic', 'contracts'))).toBe(false);
     // The packed contracts bytes, not a registry predecessor: /pages is the additive declaration.
-    expect(probe.namespaces).toHaveLength(31);
+    expect(probe.namespaces).toHaveLength(32);
     expect(probe.namespaces).toContain('/pages');
   });
 

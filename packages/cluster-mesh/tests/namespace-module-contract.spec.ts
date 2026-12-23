@@ -20,6 +20,7 @@ import {
   MEMORY_NAMESPACE,
   negotiateNamespaceCapabilities,
   PAGES_NAMESPACE,
+  ROOMS_NAMESPACE,
   serializeCodeGitNegotiationFixtures,
   type ClusterMeshNamespaceModule,
   type VerifiedInvocationContextPort,
@@ -27,8 +28,8 @@ import {
 import type { InvocationReceiptPort } from '../../events/src/index.js';
 import { disabledNamespaceModule } from '../src/compose/disabled.js';
 
-// The five namespaces a composition may intentionally prepare as unmounted.
-const DISABLEABLE_NAMESPACES = ['/llm-mesh', '/gw', '/memory', '/apps', '/pages'] as const;
+// The six namespaces a composition may intentionally prepare as unmounted.
+const DISABLEABLE_NAMESPACES = ['/llm-mesh', '/gw', '/memory', '/apps', '/pages', '/rooms'] as const;
 
 // API registrations are mounted namespaces. Read as source text: importing `api/src/app.ts`
 // would pull the product service graph into a package test.
@@ -146,8 +147,8 @@ describe('cluster mesh namespace module contract', () => {
 
   it('code Git is in the closed namespace contract and N-1 clients explicitly reject unsupported capabilities', () => {
     expect(CODE_GIT_NAMESPACE).toBe('/code-git');
-    expect(CLUSTER_MESH_NAMESPACES).toHaveLength(31);
-    expect(new Set(CLUSTER_MESH_NAMESPACES).size).toBe(31);
+    expect(CLUSTER_MESH_NAMESPACES).toHaveLength(32);
+    expect(new Set(CLUSTER_MESH_NAMESPACES).size).toBe(32);
     expect(CLUSTER_MESH_NAMESPACES).toContain('/code-git');
     expect(isClusterMeshNamespace('/code-git')).toBe(true);
     expect(CODE_GIT_NAMESPACE).not.toBe(MEMORY_NAMESPACE);
@@ -395,7 +396,7 @@ describe('cluster mesh namespace module contract', () => {
       namespaceContractVersion: CLUSTER_MESH_NAMESPACE_CONTRACT_VERSION,
       legacyNamespaceContractVersion: CLUSTER_MESH_NAMESPACE_LEGACY_CONTRACT_VERSION,
       codeGitContractVersion: CODE_GIT_CONTRACT_VERSION,
-      namespaceCount: 31,
+      namespaceCount: 32,
       legacyNamespaceCount: 29,
       fixtureCount: CODE_GIT_N_N1_NEGOTIATION_FIXTURES.length,
       fixtureDigest: digest,
@@ -422,6 +423,16 @@ describe('cluster mesh namespace module contract', () => {
     ).toMatchObject({ ok: true, status: 'compatible', namespace: '/pages', contractVersion: CLUSTER_MESH_NAMESPACE_CONTRACT_VERSION });
   });
 
+  it('should append /rooms after /pages without moving an earlier key', () => {
+    expect(ROOMS_NAMESPACE).toBe('/rooms');
+    expect(CLUSTER_MESH_NAMESPACES.slice(30)).toEqual([PAGES_NAMESPACE, ROOMS_NAMESPACE]);
+    expect(isClusterMeshNamespace('/rooms')).toBe(true);
+    // A client of contracts 0.3.3 refuses it explicitly.
+    expect(
+      negotiateNamespaceCapabilities({ namespace: '/rooms', supportedNamespaces: CLUSTER_MESH_NAMESPACES.slice(0, 31) }),
+    ).toMatchObject({ ok: false, status: 'incompatible', reason: 'unsupported_namespace', namespace: '/rooms' });
+  });
+
   it.each(DISABLEABLE_NAMESPACES)('should prepare %s as an unmounted contract namespace', (namespace) => {
     expect(CLUSTER_MESH_NAMESPACES).toContain(namespace);
     const module: ClusterMeshNamespaceModule = disabledNamespaceModule(namespace);
@@ -433,16 +444,17 @@ describe('cluster mesh namespace module contract', () => {
     })).toThrow(`Cluster Mesh namespace ${namespace} is disabled`);
   });
 
-  it('should mount only contract keys and keep /pages unmounted in the API registry', () => {
+  it('should mount only contract keys and keep /pages and /rooms unmounted in the API registry', () => {
     const mounted = mountedNamespaces();
     // Guard the source scan itself: the API registry declares 28 namespace registrations.
     expect(mounted).toHaveLength(28);
     for (const namespace of mounted) expect(CLUSTER_MESH_NAMESPACES).toContain(namespace);
-    // Pages boundary registration is deferred: the contract declares it, the registry does not mount it.
+    // Pages boundary registration is deferred, and another program hosts the rooms: the registry mounts neither.
     expect(mounted).not.toContain('/pages');
+    expect(mounted).not.toContain('/rooms');
     const unmounted = CLUSTER_MESH_NAMESPACES.filter((namespace) => !mounted.includes(namespace));
-    expect([...unmounted]).toEqual(['/focus', '/code-git', '/pages']);
-    for (const namespace of DISABLEABLE_NAMESPACES.filter((entry) => entry !== '/pages')) {
+    expect([...unmounted]).toEqual(['/focus', '/code-git', '/pages', '/rooms']);
+    for (const namespace of DISABLEABLE_NAMESPACES.filter((entry) => entry !== '/pages' && entry !== '/rooms')) {
       expect(mounted).toContain(namespace);
     }
   });
