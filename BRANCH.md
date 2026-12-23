@@ -43,6 +43,11 @@ Join the session, the face and the hands of `stp` in one program, `cluster-mesh-
 
 - [ ] `STPA-FL7` — `attention`: h2a gives a new address to stp at each start, because it knows no provider session for this host. The seat is granted again after each start. A stable address needs about 3 lines in h2a, not written here.
 - [ ] `STPA-FL9` — `attention`: a `node_modules` that a closed command creates stays on the disk. A local clone shares its git objects by hard links, and a command with the git grant can write there: not covered.
+- [ ] `STPA-FL10` — `attention`: MINOR-1, a closed command has no limit of disk, memory or processes in the folder. Opinion: not for a conductor, which runs nothing; a control group before daily use of `run`.
+- [ ] `STPA-FL11` — `attention`: MINOR-2, a stalled terminal can hold a question of approval and Ctrl-C. Opinion: not for a conductor, which asks nothing; to correct in the shared `consent/tty-posix.ts`.
+- [ ] `STPA-FL12` — `attention`: MINOR-9, a cycle that exists only through the optional peers of an optional peer is not seen, and the `PEERS=` lists name an exact version. Opinion: accepted; look at the three lists at each chat-core release.
+- [ ] `STPA-FL13` — `attention`: MINOR-10, an answer is written before it is sent, so a crash between the two loses it, and a power cut can give one answer twice. Opinion: accepted, the sender asks again.
+- [ ] `STPA-FL14` — `attention`: MINOR-11, a link with a secret name inside `node_modules` is not covered. Opinion: small, to correct with `STPA-FL9`, before daily use of `run`.
 - [ ] `STPA-FL8` — `attention`: the model gateway of h2a gives a token without a credential to any program of the workstation (`POST /v1/session`, and `GET /v1/sessions` lists the open ones). To decide with h2a before a conductor keeps a gateway open for hours.
 
 ## AI Flaky tests
@@ -91,6 +96,17 @@ Join the session, the face and the hands of `stp` in one program, `cluster-mesh-
   - [ ] MAJOR-4, writes in node_modules are dropped: written, proved on the workstation, not yet run in container.
   - [ ] A file with a second name (hard link) is read-only in the closed space, more than 500 of them or 500,000 files refuse the command: proved on the workstation, not yet run in container.
   - [ ] MAJOR-7, a control group holds a command outside: written, proved on the workstation, not yet run in container.
+- [ ] **Lot 7 — Second review, before the trial** (each proof fails without its correction; run on the workstation, not yet in container)
+  - [x] MAJOR-8: in the pane of a conductor, only /help, /exit, /loop and /seat; no question, the trust of the folder included.
+  - [x] MAJOR-9: budget of one hour, 30 turns and 600,000 tokens by default, from the journals of all the conductors of the folder; typed text counts.
+  - [x] MINOR-4: no answer while another session holds the seat. MINOR-5: the root of the keys comes from the rule of h2a.
+  - [x] MINOR-6: header of a message on one line. MINOR-7: every settings file is checked for a second name.
+  - [x] MINOR-8: editor, password, helper and signature programs forced; `diff.external` is not, git fails on an empty one.
+  - [x] Less spending: a long result is sent in one turn only; a regular look calls the model after a change only; a turn ends once the senders have their answer.
+  - [x] The private gateway stops after 5 minutes without a call (`gatewayIdleMinutes`).
+  - [x] Live on a private h2a root, Mistral, sources with their types removed: budget kept in a new conversation, signed answer in 2 calls.
+  - [ ] MINOR-12: the proof with the real bwrap, on the exact build of the trial, before the trial; its first run on the sources of this lot passes, 16 of 16.
+  - [ ] Types, tests and lint in CI or in container on this head.
 - [ ] **Lot 4 — Final validation**
   - [x] Final head of `feat/stp-hands` merged (461d41f622).
   - [x] `make test-cluster-mesh ENV=test-stp-trial` on a159f7dc96: 4395 passed, 2 failed, 1 file stopped in its set-up; the 2 are corrected and pass (20 of 20 in their file).
