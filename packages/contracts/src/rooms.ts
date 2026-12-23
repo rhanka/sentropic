@@ -98,3 +98,125 @@ export interface ConnectOptions {
   readonly base?: string; // address of the service, `https://…`; without it, the one of the page
 }
 export type Connect = (ticket: string, options: ConnectOptions) => Connection;
+
+// End of the contract. What follows is `connect` for the browser, over WebSocket; a second way, for the networks that refuse it, comes later.
+
+/** What `connect` takes from the browser. A test gives its own network, clock and chance. */
+export interface ConnectPorts {
+  readonly socket: (address: string) => WebSocket;
+  readonly now: () => number;
+  readonly after: (ms: number, run: () => void) => () => void; // returns how to cancel it
+  readonly random: () => number; // from 0 to 1
+  readonly bytes: (length: number) => Uint8Array; // drawn at random
+  readonly page: () => string; // the address of the page, without its path
+}
+
+const maxBytes = 8_192;
+/** In ms. `open`: to get a place; `ask`: silence before a question; `answer`: to answer it; `steady`: a connection that lasted. */
+const times = { open: 5_000, ask: 5_000, answer: 2_500, look: 250, wait: 2_000, first: 50, steady: 10_000, take: 30_000 } as const;
+const isFinal = (code: number): boolean => code >= 4_000 && code < 4_010;
+const isPlace = (value: unknown): value is Place => {
+  const place = value as Partial<Place> | null;
+  return typeof place?.life === 'string' && typeof place.seat === 'number' && typeof place.connection === 'number';
+};
+
+export function connectWith(ports: ConnectPorts): Connect {
+  return (ticket, { rules, life: kept, take = false, base }) => {
+    const address = `${(base ?? ports.page()).replace(/\/+$/, '').replace(/^http/, 'ws')}/rooms/ws`;
+    // A storage can give anything back. The name of this device is the end of `life`: a page loaded again is the same device.
+    let life = kept !== undefined && /^[\w-]{28}$/.test(kept) ? kept : undefined;
+    const device = life?.slice(-16) ?? btoa(String.fromCharCode(...ports.bytes(12))).replace(/\+/g, '-').replace(/\//g, '_');
+    const states = new Set<Parameters<Connection['onState']>[0]>();
+    const listeners = new Set<(message: Uint8Array) => void>();
+    let state: State = 'opening';
+    let place: Place | undefined;
+    let current: { readonly socket: WebSocket; ask(): void; end(code: number, reason: string): void } | undefined;
+    let cancelWait: (() => void) | undefined;
+    let attempt = 0;
+
+    /** A fault of the app is told to its page, and stops neither the other listeners nor the connection. */
+    const each = <T>(all: Set<T>, tell: (one: T) => void): void => {
+      for (const one of [...all]) try { tell(one); } catch (error) { ports.after(0, () => { throw error; }); }
+    };
+    const turn = (next: State, end?: { readonly code: number; readonly reason: string }): void => {
+      if (state === next || state === 'closed') return;
+      state = next;
+      each(states, (tell) => tell(next, end));
+    };
+    // What the player asked for lapses: a phone that finds its network much later must not take the seat from the device in use now.
+    const started = ports.now();
+    const asks = (): boolean => { const age = ports.now() - started; return take && !place && age >= 0 && age < times.take; };
+
+    function open(): void {
+      cancelWait = undefined;
+      const socket = ports.socket(address);
+      socket.binaryType = 'arraybuffer';
+      let ended = false; let heard = ports.now(); let asked: number | undefined; let placed: number | undefined;
+      const ask = (): void => { asked ??= ports.now(); socket.send('?'); };
+      const end = (code: number, reason: string): void => {
+        if (ended) return;
+        ended = true; current = undefined; stopTimer();
+        socket.onopen = socket.onmessage = socket.onclose = null;
+        socket.close();
+        if (isFinal(code)) { turn('closed', { code, reason }); return; }
+        // Only a connection that lasted counts as a success: a network that cuts just after the first answer would be tried without end.
+        if (placed !== undefined && ports.now() - placed >= times.steady) attempt = 0;
+        turn('lost', { code, reason });
+        if (state === 'closed') return;
+        cancelWait = ports.after(Math.min(times.wait, times.first * 2 ** attempt) * (0.5 + ports.random() / 2), open);
+        attempt = Math.min(attempt + 1, 10);
+      };
+      // A phone that changes network often keeps a dead connection open: ask, and leave it if nothing comes back.
+      const look = (): void => {
+        const now = ports.now();
+        if (asked !== undefined && now - asked >= times.answer) { end(1_006, 'silent'); return; }
+        if (asked === undefined && now - heard >= times.ask) ask();
+        stopTimer = ports.after(times.look, look);
+      };
+      let stopTimer = ports.after(times.open, () => end(1_006, 'late'));
+      current = { socket, ask, end };
+      socket.onopen = () => socket.send(JSON.stringify({ ticket, rules, device, ...(asks() ? { take: true } : {}), ...(life === undefined ? {} : { life }) } satisfies Hello));
+      socket.onmessage = ({ data }: { data: unknown }) => {
+        heard = ports.now(); asked = undefined;
+        if (typeof data !== 'string') { if (placed !== undefined) each(listeners, (listen) => listen(new Uint8Array(data as ArrayBuffer))); return; }
+        if (placed !== undefined) return; // an answer to `?`, or a text that this version does not know
+        let first: unknown; try { first = JSON.parse(data); } catch { return; }
+        if (!isPlace(first)) return;
+        place = first; life = first.life; placed = heard;
+        stopTimer(); stopTimer = ports.after(times.look, look);
+        turn('open');
+      };
+      socket.onclose = ({ code, reason }) => end(code, String(reason));
+      socket.onerror = () => undefined; // `onclose` follows
+    }
+    open();
+
+    return {
+      get state() { return state; },
+      get place() { return place; },
+      onState(tell) { states.add(tell); return () => { states.delete(tell); }; },
+      receive(listen) { listeners.add(listen); return () => { listeners.delete(listen); }; },
+      send(message) {
+        if (message.length > maxBytes) throw new RangeError('8,192 bytes at most');
+        if (state === 'open') current?.socket.send(message);
+      },
+      retry() {
+        attempt = 0;
+        if (cancelWait) { cancelWait(); open(); } else if (state === 'open') current?.ask(); // or it looks open and is dead
+      },
+      close() {
+        turn('closed', { code: 1_000, reason: '' });
+        current?.end(1_000, ''); cancelWait?.(); cancelWait = undefined;
+      },
+    };
+  };
+}
+
+export const connect: Connect = connectWith({
+  socket: (address) => new WebSocket(address),
+  now: () => Date.now(),
+  after: (ms, run) => { const timer = setTimeout(run, ms); return () => { clearTimeout(timer); }; },
+  random: () => Math.random(),
+  bytes: (length) => crypto.getRandomValues(new Uint8Array(length)),
+  page: () => location.origin,
+});
