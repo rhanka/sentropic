@@ -20,6 +20,8 @@ export interface LoopOptions {
   role?: string;
   /** The long results of the earlier turns stay in the journal and are not sent again. */
   brief?: boolean;
+  /** Asked after calls that all worked, with their names: true when the turn needs no last words of the model. */
+  finished?(calls: readonly string[]): boolean;
   /** Told of every model call, of those that fail too. */
   spent?(more: Spent): void;
   fetch?: typeof fetch;
@@ -89,6 +91,12 @@ export function createLoop(options: LoopOptions): Loop {
           const result = failure(masked(block.content));
           await session.append({ type: 'outcome', callId: block.tool_use_id, name: names.get(block.tool_use_id)!, result });
           results.set(block.tool_use_id, result);
+        }
+        const ended = round && typeof last.content !== 'string' ? last.content.flatMap(block => block.type === 'tool_result' ? [block.tool_use_id] : []) : [];
+        if (ended.length > 0 && ended.every(id => results.get(id)?.status === 'ok') && options.finished?.(ended.map(id => names.get(id) ?? ''))) {
+          const content = [{ type: 'text' as const, text: 'Answer sent.' }];
+          await session.append({ type: 'reply', model: model.id, content });
+          return Response.json({ type: 'message', role: 'assistant', content, stop_reason: 'end_turn' });
         }
         show('progress', round ? `${model.id} is working` : `${model.id} is making a summary`);
         options.spent?.({ requests: 1, input: 0, output: 0 });

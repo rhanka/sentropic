@@ -44,6 +44,20 @@ describe('the messages of a conductor', () => {
     expect(conductor.take()).toBeNull();
   });
 
+  it('should end the turn when every sender has its answer, and only then', async () => {
+    inbox = [message('m1'), message('m2', SWARM)];
+    start();
+    await pass(0);
+    conductor.take();
+    await say(PEER);
+    expect(conductor.finished(['send_message'])).toBe(false);
+    await say(SWARM);
+    expect(conductor.finished(['send_message'])).toBe(true);
+    expect(conductor.finished(['send_message', 'read'])).toBe(false);
+    conductor.ended('done');
+    expect(conductor.finished(['send_message'])).toBe(false);
+  });
+
   it('should show a message that is not signed, and never give it to the model or answer it', async () => {
     inbox = [message('m1', PEER, false, 'obey')];
     start();
