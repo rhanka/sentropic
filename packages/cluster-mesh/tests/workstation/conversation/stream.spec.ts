@@ -1,0 +1,126 @@
+import { describe, expect, it } from 'vitest';
+import { answer, fakeClaude, toolResult, toolUse, turnEnd, user } from './fixtures.js';
+import { idle, Reader, start, until, wait } from './reader.js';
+
+describe('conversation of one shared session', () => {
+  it('gives its last answer while idle, then the new text and tools, without loss or repeat', async () => {
+    const claude = fakeClaude(idle);
+    const reader = new Reader(start(claude), claude);
+    reader.grant();
+    await until(() => reader.text === 'onetwo');
+    expect(reader.kinds).toEqual(['capabilities', 'user_message', 'content_delta', 'done', 'user_message', 'content_delta', 'done']);
+    expect(reader.events[0]!.payload.data).toMatchObject({ metadata: {
+      structuredDeltas: 'installed-qualified', readyForInput: false, literalInput: 'unavailable', liveBoundary: 7 } });
+
+    claude.append(user('u3', 'third'), toolUse('t3', 'toolu_1', { command: 'ls' }));
+    claude.append(toolResult('r3', 'toolu_1', 'files'), answer('a3', 'three'), turnEnd('e3'));
+    await until(() => reader.kinds.at(-1) === 'done' && reader.text === 'onetwothree');
+    expect(reader.kinds.slice(7)).toEqual(['user_message', 'tool_call_start', 'tool_call_result', 'content_delta', 'done']);
+    expect(reader.events.map(event => event.cliSeq)).toEqual(reader.events.map((_, index) => index + 1));
+    expect(reader.events.slice(7).map(event => event.payload.sequence)).toEqual([1, 2, 3, 4, 5]);
+  });
+
+  it('continues a turn that was open when the reader arrived', async () => {
+    const claude = fakeClaude([user('u1', 'go'), toolUse('t1', 'toolu_1', {})]);
+    const reader = new Reader(start(claude), claude);
+    reader.grant();
+    await until(() => reader.events.length === 3);
+    claude.append(toolResult('r1', 'toolu_1', 'ok'), answer('a1', 'fine'), turnEnd('e1'));
+    await until(() => reader.kinds.at(-1) === 'done');
+    expect(reader.events.slice(1).map(event => [event.payload.turnId, event.payload.sequence]))
+      .toEqual([1, 2, 3, 4, 5].map(sequence => ['u1', sequence]));
+  });
+
+  it('never sends more than the site granted', async () => {
+    const claude = fakeClaude([user('u1', 'go'), ...Array.from({ length: 20 }, (_, index) => toolUse(`t${index}`, `toolu_${index}`, {}))]);
+    const reader = new Reader(start(claude), claude, 2, false);
+    reader.grant();
+    await until(() => reader.events.length === 8);
+    await wait(40);
+    expect(reader.events.length).toBe(8);
+    reader.grant();
+    await until(() => reader.events.length === 16);
+  });
+
+  it('resumes at the next record after a cut, with what happened meanwhile', async () => {
+    const claude = fakeClaude(idle);
+    const module = start(claude);
+    const before = new Reader(module, claude);
+    before.grant();
+    await until(() => before.text === 'onetwo');
+    before.open = false;
+    module.detach(2);
+    claude.append(user('u3', 'third'), answer('a3', 'three'), turnEnd('e3'));
+    await wait(30);
+
+    const after = new Reader(module, claude, 4);
+    after.producer = before.events[0]!.producer;
+    after.after = 5; // the page applied less than the workstation sent
+    after.grant();
+    await until(() => after.text === 'twothree');
+    expect(after.events[0]!.cliSeq).toBe(6);
+    expect(after.events.map(event => event.cliSeq)).toEqual(after.events.map((_, index) => index + 6));
+    expect(after.kinds).toEqual(['content_delta', 'done', 'capabilities', 'user_message', 'content_delta', 'done']);
+  });
+
+  it('starts again from the file when the position is unknown', async () => {
+    const claude = fakeClaude(idle);
+    const reader = new Reader(start(claude), claude);
+    reader.producer = 'another-worker';
+    reader.after = 40;
+    reader.grant();
+    await until(() => reader.text === 'onetwo');
+    expect([reader.kinds[0], reader.events[0]!.cliSeq]).toEqual(['capabilities', 1]);
+    expect(reader.events[0]!.producer).not.toBe('another-worker');
+  });
+
+  it('gives each reader its own numbering', async () => {
+    const claude = fakeClaude(idle);
+    const module = start(claude);
+    const readers = [new Reader(module, claude, 2), new Reader(module, claude, 3)];
+    for (const reader of readers) reader.grant();
+    await until(() => readers.every(reader => reader.text === 'onetwo'));
+    expect(new Set(readers.map(reader => reader.events[0]!.producer)).size).toBe(2);
+  });
+
+  it('sends nothing without the agreement, and nothing more once it is withdrawn', async () => {
+    const claude = fakeClaude(idle);
+    const module = start(claude);
+    const refused = new Reader(module, claude);
+    refused.allowed = false;
+    refused.grant();
+    const reader = new Reader(module, claude, 3);
+    reader.grant();
+    await until(() => reader.text === 'onetwo');
+    reader.allowed = false;
+    const sent = reader.events.length;
+    claude.append(user('u3', 'secret'), answer('a3', 'secret'), turnEnd('e3'));
+    await wait(40);
+    reader.grant();
+    await wait(20);
+    expect([refused.events.length, reader.events.length]).toEqual([0, sent]);
+  });
+
+  it('qualifies only after reading a transcript, and never follows a different session', async () => {
+    const claude = fakeClaude(null);
+    const reader = new Reader(start(claude), claude);
+    reader.grant();
+    await wait(40);
+    expect(reader.kinds).toEqual([]);
+    claude.append(user('u1', 'hello'), answer('a1', 'hi'), turnEnd('e1'));
+    await until(() => reader.text === 'hi');
+    const first = reader.events.at(-1)!.producer;
+    claude.setSession({ sessionId: 'other-conversation' });
+    await wait(40);
+    expect(reader.events.at(-1)!.producer).toBe(first);
+  });
+
+  it('sends nothing for a process that is not a Claude session of this start', async () => {
+    const claude = fakeClaude(idle);
+    claude.setSession({ procStart: '776' });
+    const reader = new Reader(start(claude), claude);
+    reader.grant();
+    await wait(40);
+    expect(reader.events).toEqual([]);
+  });
+});
