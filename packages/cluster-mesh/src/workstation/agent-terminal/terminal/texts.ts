@@ -41,6 +41,7 @@ export const TEXTS = {
   stopped: 'Stopped.',
   failed: 'The turn failed.',
   agentMissing: 'stp needs @sentropic/chat-core, which is not installed beside cluster-mesh.',
+  agentTooOld: (range: string, found: string) => `stp needs @sentropic/chat-core ${range}, but ${found} is installed beside cluster-mesh.`,
   commandsRefused: (why: string) => `No command can run: ${why}. Reading and editing work.`,
   compacted: 'The start of the conversation is a summary now.',
   cleared: 'New conversation. The previous one stays in: stp -r',
