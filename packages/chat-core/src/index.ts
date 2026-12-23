@@ -12,4 +12,6 @@ export * from './history.js';
 export * from './steer.js';
 export * from './context-budget.js';
 export * from './runtime.js';
+export * from './live-document-port.js';
+export * from './assistant-rounds.js';
 export * as InMemory from './in-memory/index.js';

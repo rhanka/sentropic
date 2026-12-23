@@ -1,6 +1,6 @@
 {
   "name": "@sentropic/cowork-desktop",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "Sentropic Cowork desktop binary: device-code enrollment client, presence registry registration, and desktop tool executors (screen_capture = eyes, input_action = hands) behind an injectable capability provider with a per-tool consent model. Consumes @sentropic/cowork-bridge.",
   "type": "module",
   "license": "MIT",
@@ -39,7 +39,7 @@
     "test": "vitest run tests"
   },
   "dependencies": {
-    "@sentropic/chat-core": "^0.3.0",
+    "@sentropic/chat-core": "^0.3.0 || ^0.4.0",
     "@sentropic/cowork-bridge": "^0.2.0"
   },
   "optionalDependencies": {
