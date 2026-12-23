@@ -54,7 +54,7 @@ export function createCommandHand(folder: Folder, options: CommandOptions): Hand
   let closedSince: number | null = null;
   return defineHand({
     name: 'run', verb: 'run', asks: 'command',
-    description: `Runs a bash command of ${MAX_COMMAND} characters at most, from the root of the repository, in a closed space: only the repository is writable, without network, git data read-only, secret files and other repositories empty, and what it writes in an existing node_modules is dropped. \`network\` and \`git_write\` ask the owner for more. \`outside\` leaves the closed space, for Docker, \`make\` targets that use it, and push: the owner must type a word, so ask only when it is needed. No terminal and no input. Every process ends with the command.`,
+    description: `Runs a bash command of ${MAX_COMMAND} characters at most, from the root of the repository, in a closed space: only the repository is writable, without network, git data read-only, secret files and other repositories empty, and what it writes in an existing node_modules is dropped. \`network\` and \`git_write\` ask the owner for more. \`outside\` leaves the closed space, for Docker, \`make\` targets that use it, and push: the owner must type a word, so ask only when it is needed. No terminal and no input. Every process ends with the command, except containers and services started outside.`,
     properties: {
       command: { type: 'string' },
       seconds: { type: 'integer', minimum: 1, maximum: MAX_SECONDS, description: `Time limit, ${DEFAULT_SECONDS} by default.` },
@@ -89,7 +89,8 @@ export function createCommandHand(folder: Folder, options: CommandOptions): Hand
       closedSince = null;
       const [file, ...rest] = argv;
       const end = await runProcess({ file, args: rest, cwd: folder.root, env, timeoutMs, signal, closed: false });
-      return report(end, plan, end.how === 'ended' ? [] : ['A container started by this command may still run.'], logs);
+      // Docker and the services of the system start programs for others: no group of stp holds those.
+      return report(end, plan, ['A container or a service that this command started may still run.', ...(end.followed ? [] : ['Here, a program that left the terminal of this command could not be seen: it may still run.'])], logs);
     },
   });
 }

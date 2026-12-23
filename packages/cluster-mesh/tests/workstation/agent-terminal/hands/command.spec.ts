@@ -91,7 +91,7 @@ describe('stp hands: commands', () => {
 
   it('says it when the changes cannot be listed', async () => {
     const { root, home } = scratch(), folder = openFolder(root, home);
-    const end = { how: 'ended', code: 0, dropped: 0, output: '', raw: () => Buffer.alloc(0), left: 0, entered: true, notes: [], covered: [] } as const;
+    const end = { how: 'ended', code: 0, dropped: 0, output: '', raw: () => Buffer.alloc(0), left: 0, followed: true, entered: true, notes: [], covered: [] } as const;
     const run = createCommandHand(folder, { closedSpace: { run: async () => end, missing: async () => null, changed: async () => null } });
     await call(run, { command: 'true' });
     expect((await run.preview({ command: 'true', outside: true })).detail).toContain('could not be listed: check the Makefile');
@@ -144,7 +144,7 @@ describe('stp hands: commands', () => {
     stop.abort();
     const { status, text } = await done;
     expect(status).toBe('interrupted');
-    expect(text).toContain('A container started by this command may still run.');
+    expect(text).toContain('A container or a service that this command started may still run.');
     expect(Date.now() - start).toBeLessThan(2000);
     expect(pidsIn(join(root, 'pids')).filter(alive)).toEqual([]);
   });
@@ -172,7 +172,8 @@ describe('stp hands: commands', () => {
   it('ends a process left behind by a finished command', async () => {
     const { run, root } = setup();
     const done = await call(run, { command: 'setsid sleep 65 & echo $! > pids; echo done', outside: true }, outside);
-    expect(done).toMatchObject({ status: 'ok', text: 'Exit code 0.\ndone' });
+    // Said after a normal end too.
+    expect(done).toMatchObject({ status: 'ok', text: expect.stringMatching(/^Exit code 0\.\nA container or a service that this command started may still run\.\n[\s\S]*done$/) });
     expect(pidsIn(join(root, 'pids')).filter(alive)).toEqual([]);
   });
 
