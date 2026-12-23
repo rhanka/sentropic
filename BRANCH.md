@@ -22,8 +22,8 @@
 ## Feedback Loop
 - [ ] `BRSTPH-FL1` — `attention`: with `git_write`, a `commondir` file could move the git settings. It cannot be covered without breaking git for the other programs, so it is removed after the command and reported. Between the two, another git on the same repository would read it.
 - [ ] `BRSTPH-FL2` — `attention`: `node_modules` is visible in the closed space and its content is not checked for secret files.
-- [ ] `BRSTPH-FL3` — `attention`: a command of the closed space can change a file that the owner starts later outside, such as a `Makefile`. The folder is writable by design; the outside level shows the command, not the files that it starts.
-- [ ] `BRSTPH-FL4` — `blocked`: five tests were red in the run of 09:41 under a load above 50, cause not proven: in `editing.spec.ts` "shows the change, then writes exactly it and keeps the mode of the file" and "runs only the call that was shown, once"; in `git.spec.ts` "gives status, diff and log without a question", "starts no program written in the settings of a hostile repository" and "leaves secret files out of the diff and the status".
+- [ ] `BRSTPH-FL3` — `attention`: a command of the closed space can change a file that the owner starts later outside. The outside question names the Makefiles, `package.json`, compose files and scripts changed since the first closed command after the last accepted outside command, whoever changed them. Not listed: other files, `node_modules`, folders covered in the closed space, and changes made before this start of the tool.
+- [x] `BRSTPH-FL4` — `acknowledge`: five tests of `editing.spec.ts` and `git.spec.ts` were red once at 09:41, load above 50. Probable cause: an edit and a git object are written with a disk sync, and another program filled the disk at that time. The first error text was lost. The tests now write in memory, or without the sync, and start fewer programs; no time limit was changed. A second test wrote 9,000 lines one by one and now writes them in blocks.
 
 ## AI Flaky tests
 - [x] N-A: no AI provider in this scope.

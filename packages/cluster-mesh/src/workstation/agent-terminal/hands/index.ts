@@ -27,6 +27,8 @@ export interface Hands {
 export function createHands(options: HandsOptions): Hands {
   const folder = openFolder(options.folder, options.closedSpace?.home), ledger: ReadLedger = new Map();
   const closedSpace = createClosedSpace(folder, options.closedSpace);
+  // Known before the first question: the first look at a large folder takes seconds.
+  void closedSpace.missing();
   const reading = [createListHand(folder), createReadHand(folder, ledger), createSearchHand(folder), createGitHand(folder, closedSpace)];
   const acting = options.canAsk
     ? [createEditHand(folder, ledger), createCreateHand(folder, ledger), createCommandHand(folder, { ...options.command, closedSpace })] : [];
