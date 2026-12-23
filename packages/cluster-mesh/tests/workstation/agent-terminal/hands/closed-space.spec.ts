@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, linkSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { DEFAULT_WORKSTATION_POLICY } from '../../../../src/workstation/lane-pilot/policy.js';
 import { createClosedSpace, type ClosedSpaceOptions } from '../../../../src/workstation/agent-terminal/hands/closed-space.js';
@@ -30,10 +30,10 @@ const mounts = (args: readonly string[]): string[] => args.flatMap((arg, i) =>
   (arg === '--bind' || arg === '--ro-bind' ? [`${arg} ${args[i + 1]!.replace(/.*\/closed-[^/]+/, 'STATE')} ${args[i + 2]}`] : arg === '--tmpfs' ? [`--tmpfs ${args[i + 1]}`] : []));
 
 /** The mount that decides for a path: the last one that holds it. */
-const deciding = (args: readonly string[], path: string): string | undefined => mounts(args).filter((mount) => {
+const deciding = (args: readonly string[], path: string): string => String(mounts(args).filter((mount) => {
   const to = mount.split(' ').at(-1)!;
   return to === '/' || path === to || path.startsWith(`${to}/`);
-}).at(-1);
+}).at(-1));
 
 describe('stp hands: what the closed space opens', () => {
   it('opens one writable folder, without network, with an empty home and its own processes', async () => {
@@ -43,7 +43,9 @@ describe('stp hands: what the closed space opens', () => {
     expect(deciding(args, `${home}/.ssh/id_ed25519`)).toBe(`--tmpfs ${home}`);
     expect(deciding(args, '/run/docker.sock')).toBe('--tmpfs /run');
     expect(deciding(args, '/tmp/x')).toBe('--tmpfs /tmp');
-    expect(deciding(args, '/etc/passwd')).toBe('--ro-bind / /');
+    expect(deciding(args, '/etc/passwd')).toBe('--ro-bind /etc /etc');
+    for (const path of ['/', '/opt/keys', '/srv/private', '/var/lib/x', '/mnt/disk', `${dirname(home)}/other/x`]) expect(deciding(args, path), path).toMatch(/^undefined$|^--tmpfs \/tmp$/);
+    expect(args[args.indexOf('--remount-ro') + 1]).toBe('/');
     expect(deciding(args, `${root}/a.txt`)).toBe(`--bind ${root} ${root}`);
     expect(deciding(args, `${root}/.git/config`)).toBe(`--ro-bind ${root}/.git ${root}/.git`);
     expect(end.output).not.toMatch(/DOCKER_HOST|DBUS|GH_TOKEN/);

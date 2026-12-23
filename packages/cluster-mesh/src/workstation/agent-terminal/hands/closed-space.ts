@@ -15,6 +15,8 @@ const MAX_COVERED = 2_500;
 /** Files that a command outside can start without naming them: make, npm, compose, scripts. */
 const STARTS = /(?:^|\/)(?:(?:gnu)?makefile|package\.json|(?:docker-)?compose[^/]*\.ya?ml)$|\.(?:mk|sh)$|(?:^|\/)scripts\//i;
 const CHANGED_MS = 5_000;
+/** What programs need of the workstation. Everything else is absent: other disks, /opt, /srv, /var, other homes. */
+const SYSTEM = ['/usr', '/bin', '/sbin', '/lib', '/lib32', '/lib64', '/libx32', '/etc'];
 const TMP_BYTES = 1024 * 1024 * 1024;
 
 export interface ClosedSpaceOptions {
@@ -61,7 +63,7 @@ export function compileClosedSpace(plan: MountPlan): { readonly args: string[]; 
   });
   if (!cage.ok) throw new Refusal(cage.reason);
   const args = ['--unshare-user', '--disable-userns', '--unshare-uts', '--unshare-cgroup-try', ...(plan.network ? [] : ['--unshare-net']),
-    ...bind('--ro-bind', '/'), '--size', String(TMP_BYTES), '--tmpfs', '/tmp', '--tmpfs', '/var/tmp', ...cage.bwrapArgs, '--tmpfs', home];
+    ...SYSTEM.filter((path) => existsSync(path)).flatMap((path) => bind('--ro-bind', path)), '--size', String(TMP_BYTES), '--tmpfs', '/tmp', '--tmpfs', '/var/tmp', ...cage.bwrapArgs, '--tmpfs', home];
   const node = realpathSync(process.execPath);
   if (inside(home, node) !== null) args.push(...bind('--ro-bind', node));
   args.push(...bind('--ro-bind', join(state, 'gitconfig'), join(home, '.gitconfig')));
@@ -71,7 +73,8 @@ export function compileClosedSpace(plan: MountPlan): { readonly args: string[]; 
   // Last, so that nothing above shows again what is covered here.
   for (const rel of plan.folders) args.push(...bind('--ro-bind', emptyFolder, resolve(root, rel)));
   for (const rel of plan.files) args.push(...bind('--ro-bind', empty, resolve(root, rel)));
-  return { args: [...args, '--json-status-fd', '3', '--chdir', root, '--'], env: cage.env };
+  // The root was made for these mounts only.
+  return { args: [...args, '--remount-ro', '/', '--json-status-fd', '3', '--chdir', root, '--'], env: cage.env };
 }
 
 /** One closed space per command, so that a file made secret a second ago is covered too. */
