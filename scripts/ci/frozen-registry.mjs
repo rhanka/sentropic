@@ -72,6 +72,16 @@ export function candidateArchives(args, cwd) {
   return [...archives];
 }
 
+// The commit that publishes one of our packages locks its version before npm has it: until then a consumer without the archive of
+// that candidate resolves the former version, as it does on npm. Any answer but 404 keeps the version, and its tarball decides.
+async function dropUnpublished(entries) {
+  for (const version of [...entries.keys()].sort((a, b) => b.localeCompare(a, 'en', { numeric: true }))) {
+    const status = await fetch(entries.get(version).dist.tarball, { method: 'HEAD' }).then(response => response.status, () => 0);
+    if (status !== 404) return;
+    entries.delete(version);
+  }
+}
+
 export async function frozenRegistry(versions, archives = []) {
   const candidates = archives.map(file => {
     const bytes = fs.readFileSync(file);
@@ -98,6 +108,7 @@ export async function frozenRegistry(versions, archives = []) {
       return;
     }
     const entries = new Map(versions.get(name) ?? []);
+    if (name.startsWith('@sentropic/')) await dropUnpublished(entries);
     for (const c of candidates.filter(c => c.manifest.name === name)) entries.set(c.manifest.version, {
       ...c.manifest, dist: { integrity: c.integrity, tarball: `${url}/__candidate/${encodeURIComponent(c.integrity)}` },
     });
