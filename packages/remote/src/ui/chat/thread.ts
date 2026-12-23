@@ -5,7 +5,7 @@ import type { Block, Message, Projection, Tool } from './model.ts';
 
 export function thread(parent: HTMLElement, permission: ReturnType<typeof controls>['permission']) {
   const doc = parent.ownerDocument;
-  const log = Object.assign(doc.createElement('st-chat-thread'), { slot: 'thread', autoScroll: true, label: t(doc, 'pane.conversation'), tabIndex: 0 });
+  const log = Object.assign(doc.createElement('st-chat-thread'), { slot: 'thread', autoScroll: true, label: '', tabIndex: 0 });
   log.setAttribute('role', 'log');
   setLabel(log, 'pane.conversation');
   parent.append(log);
@@ -51,6 +51,7 @@ export function thread(parent: HTMLElement, permission: ReturnType<typeof contro
   }
 
   function render(model: Projection, changed: boolean) {
+    log.label = t(doc, 'pane.conversation');
     for (const [id, { node, message }] of nodes) if (model.messages.get(id) !== message) {
       node.remove();
       nodes.delete(id);

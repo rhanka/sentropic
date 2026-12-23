@@ -763,11 +763,14 @@ test('should name no setting and show no command when the site connection is inc
   const root = fixture.root;
   assert.equal(root.querySelector('.st-codeSnippet code'), null);
   assert.deepEqual([...root.querySelectorAll('button')].filter(b => /copy|Copier/i.test(b.textContent ?? '')), []);
-  assert.match(root.querySelector('.st-empty-state__message')?.textContent!, /not open on this site yet/);
+  assert.match(root.querySelector('.st-empty-state__message')?.textContent!, /connection values of this site are incomplete/);
   assert.doesNotMatch(root.textContent!, /H2A_/);
   assert.doesNotMatch(root.textContent!, /cluster enroll/);
   fixture.window.document.documentElement.lang = 'fr';
   app.localize();
+  assert.match(root.querySelector('.st-empty-state__message')?.textContent!, /valeurs de connexion de ce site sont incomplètes/);
+  // Only the enrolment reference is missing: the site is complete, and closed to a new workstation.
+  app.setSiteConnection({ ...siteConnection, enrolmentRef: undefined });
   assert.match(root.querySelector('.st-empty-state__message')?.textContent!, /pas encore ouvert sur ce site/);
   assert.doesNotMatch(root.textContent!, /H2A_/);
   assert.equal(root.querySelector('.st-codeSnippet code'), null);

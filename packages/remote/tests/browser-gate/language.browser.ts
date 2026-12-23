@@ -1,19 +1,25 @@
 // The language of the page in a real browser: its own by default, then the one chosen by hand.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import type { Locator } from 'playwright';
 import { messages } from '../../src/ui/i18n/messages.ts';
+import { foreignTexts } from '../fixtures/ui/language.ts';
 import { liveBrowser, locked, screenshots } from '../fixtures/live/chromium.ts';
 import { workstation } from '../fixtures/live/peers.ts';
 
 for (const [locale, lang] of [['fr-CA', 'fr'], ['en-US', 'en']] as const) {
-  const other = lang === 'fr' ? 'en' : 'fr';
-  const foreign = Object.values(messages).filter((message) => message.fr !== message.en).map((message) => message[other]);
+  const foreign = foreignTexts(lang);
+  // What a person reads, and what a screen reader or a tooltip says.
+  const spoken = async (part: Locator) => [
+    ...(await part.innerText()).split('\n').map((line) => line.trim()),
+    ...await part.locator('[aria-label], [title], [placeholder]').evaluateAll((nodes) => nodes.flatMap((node) =>
+      ['aria-label', 'title', 'placeholder'].map((name) => node.getAttribute(name) ?? ''))),
+  ].filter(Boolean);
 
   test(`should speak ${lang} from the first screen in a ${locale} browser`, async (t) => {
     const { live, page } = await liveBrowser(t, {}, locale);
     const check = async (screen: string) => {
-      const lines = (await page.locator('body').innerText()).split('\n').map((line) => line.trim());
-      assert.deepEqual(lines.filter((line) => foreign.includes(line as never)), [], screen);
+      assert.deepEqual(foreign(await spoken(page.locator('body'))), [], screen);
       await screenshots(page, `language-${lang}-${screen}`);
     };
     assert.equal(await page.locator('html').getAttribute('lang'), lang);
@@ -35,7 +41,9 @@ for (const [locale, lang] of [['fr-CA', 'fr'], ['en-US', 'en']] as const) {
     const { page } = await liveBrowser(t, { controlStateStore: locked('recoveryRequired') }, locale);
     const card = page.locator('.remote-latch-banner');
     await card.getByText(messages['lock.recoveryRequired'][lang], { exact: true }).waitFor();
-    assert.equal((await card.innerText()).split('\n').some((line) => foreign.includes(line as never)), false);
+    assert.deepEqual(foreign(await spoken(card)), []);
+    const resume = card.getByRole('button', { name: messages['recover.resume-after-unclean'][lang], exact: true });
+    assert.equal(await resume.getAttribute('title'), messages['recover.passkey'][lang]);
     await screenshots(page, `language-${lang}-locked`);
   });
 }
@@ -51,4 +59,5 @@ test('should keep the language chosen by hand, in the passkey window too', async
   await confirmation.goto(origin + '/auth/step-up/blank');
   await confirmation.getByText(messages['stepUp.page.noOpener'].fr, { exact: true }).waitFor();
   assert.equal(await confirmation.getByRole('heading').innerText(), messages['stepUp.blank.title'].fr);
+  assert.equal(await confirmation.title(), messages['stepUp.blank.title'].fr + ' — Sentropic Remote');
 });

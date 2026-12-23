@@ -27,6 +27,9 @@
 - [ ] `BRRL-FL4` — `attention`: the browser of the owner showed English. The old page read only the first language of the browser; that his browser puts another language first is likely, not verified. If English comes before French there, the page starts in English until French is chosen once.
 - [x] `BRRL-FL5` — `clarification`: on `a25823f18` plus the words of the session states, 701 tests passed, none failed, 97 skipped for lack of a database; the browser target passed 12 of 12 in 42 seconds on the workstation.
 - [ ] `BRRL-FL6` — `attention`: on a locked page, the notice and the card both say that only passkey confirmations are allowed. The locked page of lot B4 replaces both.
+- [x] `BRRL-FL7` — `clarification`, review MAJOR-1: the header, "Stay stopped" and "Revoke the key" share one request at a time, until its answer is on screen. The facts and the failure text of a stop leave with the lock. A stop that fails is always said, even when a lock was lifted meanwhile.
+- [x] `BRRL-FL8` — `clarification`, review MINOR-1: the texts say again that the workstation is locked, that restricted mode concerns this connection, and that a recovery asks for the passkey. The quarantine text gives no recipe: a quarantine can happen without a revocation, and the steps then differ.
+- [x] `BRRL-FL9` — `clarification`, review MINOR-2 to MINOR-6: six French sentences; the name of an unnamed session and of the conversation follow the language; so does the title of the passkey windows; incomplete site values have their own text; the language tests read joined lines, tooltips and sentences kept in a constant.
 
 ## AI Flaky tests
 - [x] N-A: no AI provider in this scope.
@@ -45,7 +48,7 @@
 
 - [ ] **Lot 1 — One catalogue**
   - [x] Every text, label and accessible name in `src/ui/i18n/messages.ts`, with short wording and no internal word.
-  - [x] First language from the browser, then the remembered choice, in the passkey windows too.
+  - [x] The choice remembered on this browser, else its first language that the page speaks, else French, in the passkey windows too.
   - [x] Tests: both languages for every key, no text written elsewhere, no mixed screen, stop after a recovery.
   - [ ] Lot gate:
     - [x] `make -f packages/remote/Makefile typecheck-remote lint-remote ENV=test-remote-header`

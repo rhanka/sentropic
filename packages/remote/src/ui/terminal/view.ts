@@ -29,7 +29,8 @@ interface Options {
   ch: number;
   nodeId: string;
   sid: string;
-  title: string;
+  /** The name of the session, absent when it has none. */
+  title?: string;
   send: BrowserTransport['send'];
   terminal: MountTerminal;
   toolbar?: HTMLElement;
@@ -58,8 +59,11 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   const heading = doc.createElement('h2');
   heading.id = 'terminal-heading';
   heading.className = 'st-panelSection__heading st-typography--h4 st-navItem__title';
-  heading.textContent = options.title;
-  heading.title = options.title;
+  if (options.title) heading.textContent = heading.title = options.title;
+  else {
+    setText(heading, 'sessions.unnamed');
+    setLabel(heading, 'sessions.unnamed', 'title');
+  }
   const header = doc.createElement('header');
   header.className = 'st-panelSection__header';
   header.append(heading);

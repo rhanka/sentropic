@@ -209,7 +209,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     caption.textContent = [row.cliHost, row.name].filter(Boolean).join(' · ');
     detail.hidden = false;
     active = openTerminal(detail, {
-      ch, nodeId, sid: row.sid, title: row.name || t(doc, 'sessions.unnamed'), send,
+      ch, nodeId, sid: row.sid, title: row.name, send,
       terminal: options.terminal ?? createXterm, stopIfIncarnation: options.stopIfIncarnation,
       stepUp: options.stepUp, close: closeTerminal,
       getConnState: () => lastConnState, toolbar,
