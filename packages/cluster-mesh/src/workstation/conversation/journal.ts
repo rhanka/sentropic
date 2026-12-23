@@ -1,0 +1,131 @@
+import { randomBytes } from 'node:crypto';
+import {
+  acceptsSxWatch, isSxRecord, type SxWatch, TRUNK_DAY1_RECORD_MAX_BYTES, trunkRecordJcsBytes,
+} from '../../trunk/index.js';
+import type { TurnEvent } from './claude-turns.js';
+
+export interface ConversationChannel {
+  readonly ch: number;
+  readonly sid: string;
+  readonly pid: number;
+  /** Session, generation, incarnation and revision. */
+  readonly identity: string;
+  allowed(): boolean | Promise<boolean>;
+  /** Return actual encoded body size, or zero on a retired channel. */
+  send(record: Record<string, unknown>): number;
+}
+
+interface Entry {
+  cliSeq: number;
+  bytes: number;
+  record: Record<string, unknown>;
+}
+
+export function bounded(watch: SxWatch): boolean {
+  return watch.sendLimitSeq - watch.receivedThroughSeq <= 8 &&
+    watch.sendLimitBytes - watch.receivedThroughBytes <= 131_072;
+}
+
+/** The stream sequence survives detach. Hop counters and ACKs never do. */
+export class ConversationJournal {
+  #producer = randomBytes(8).toString('hex');
+  get producer(): string { return this.#producer; }
+  #watch: SxWatch | null = null;
+  #records = 0;
+  #bytes = 0;
+  #acks = new Map<number, number>();
+  #last = 0;
+  #sent = 0;
+  #revision = 0;
+  #partial = false;
+  readonly #positions = new Map<string, number>();
+  readonly #pending: Entry[] = [];
+  readonly #journal: Entry[] = [];
+  #journalBytes = 0;
+
+  constructor(readonly sid: string) {}
+
+  get pending() { return this.#pending.length > 0; }
+
+  /** After a delivered gap, take a new snapshot without replenishing hop credit. */
+  restart(): void {
+    this.#producer = randomBytes(8).toString('hex');
+    this.#journal.length = this.#journalBytes = 0;
+    this.#last = this.#sent = 0;
+    this.#positions.clear();
+  }
+
+  attach(watch: SxWatch, resume: boolean): boolean {
+    if (resume) {
+      const first = this.#journal[0]?.cliSeq ?? this.#sent + 1;
+      if (watch.producer !== this.producer || watch.afterCliSeq > this.#sent || watch.afterCliSeq < first - 1) return false;
+      const replay = this.#journal.splice(watch.afterCliSeq - first + 1);
+      for (const entry of replay) this.#journalBytes -= entry.bytes;
+      this.#pending.unshift(...replay);
+      this.#sent = watch.afterCliSeq;
+      this.capabilities(0, this.#partial);
+    }
+    this.#records = this.#bytes = 0;
+    this.#acks = new Map([[0, 0]]);
+    this.#watch = watch;
+    return true;
+  }
+
+  grant(watch: SxWatch): boolean {
+    if (!this.#watch || !acceptsSxWatch(watch, { ...this.#watch, producer: this.#watch.producer ?? undefined }, this.#watch) ||
+        this.#acks.get(watch.receivedThroughSeq) !== watch.receivedThroughBytes) return false;
+    for (const seq of this.#acks.keys()) if (seq < watch.receivedThroughSeq) this.#acks.delete(seq);
+    this.#watch = watch;
+    return true;
+  }
+
+  capabilities(count: number, partial: boolean): void {
+    this.#partial = partial;
+    this.#revision++;
+    this.append([{ turnId: `view:${this.#revision}`, kind: 'status', data: { status: 'capabilities', metadata: {
+      revision: this.#revision, readyForInput: false, liveBoundary: this.#last + 1 + count,
+      ...(partial ? { reason: 'partial-history' } : {}),
+      ptyBytes: 'unavailable', structuredDeltas: 'installed-qualified', completePermissionContext: 'unavailable',
+      literalInput: 'unavailable', permissionResponse: 'unavailable',
+    } } }]);
+  }
+
+  append(events: readonly TurnEvent[]): void {
+    for (const { turnId, kind, data } of events) {
+      const sequence = (this.#positions.get(turnId) ?? 0) + 1;
+      const cliSeq = this.#last + 1;
+      const record = { v: 1, t: 'sx.event', sid: this.sid, producer: this.producer,
+        cliSeq, kind, payload: { turnId, sequence, data } };
+      const wire = { ...record, ch: Number.MAX_SAFE_INTEGER, s: Number.MAX_SAFE_INTEGER };
+      if (!isSxRecord(wire)) throw new Error('invalid conversation record');
+      const bytes = trunkRecordJcsBytes(wire).byteLength;
+      if (bytes > TRUNK_DAY1_RECORD_MAX_BYTES) throw new Error('conversation record too large');
+      if (kind === 'done' || turnId.startsWith('view:')) this.#positions.delete(turnId);
+      else this.#positions.set(turnId, sequence);
+      this.#last = cliSeq;
+      this.#pending.push({ cliSeq, bytes, record });
+    }
+  }
+
+  get writable(): boolean {
+    return !!this.#watch && !!this.#pending[0] && this.#records < this.#watch.sendLimitSeq &&
+      this.#bytes + this.#pending[0].bytes <= this.#watch.sendLimitBytes;
+  }
+
+  /** Synchronous dispatch immediately after the last consent check. */
+  send(channel: ConversationChannel): boolean {
+    const entry = this.#pending[0]!;
+    const bytes = channel.send(entry.record);
+    if (bytes === 0) return false;
+    this.#bytes += bytes;
+    this.#acks.set(++this.#records, this.#bytes);
+    this.#pending.shift();
+    this.#sent = entry.cliSeq;
+    this.#journal.push(entry);
+    this.#journalBytes += entry.bytes;
+    while (this.#journal.length > 512 || this.#journalBytes > 1024 * 1024) {
+      this.#journalBytes -= this.#journal.shift()!.bytes;
+    }
+    return true;
+  }
+}
