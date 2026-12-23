@@ -366,6 +366,61 @@ test('should send one stop at a time, from the header or the recovery card, unti
   assert.equal(button(root, 'Stop all').disabled, false);
 });
 
+test('should let the site be stopped again when a stop never answers, and say that its state is unknown', async (t) => {
+  for (const silent of ['answer', 'body'] as const) {
+    const releases: (() => void)[] = [];
+    const hold = () => new Promise<void>((resolve) => { releases.push(resolve); });
+    const h = harness(silent === 'body' ? { killBody: hold } : {});
+    const signals: (AbortSignal | null | undefined)[] = [];
+    const fetchImpl = h.fetchImpl;
+    // It answers even after an abort: the page must not count on the browser to drop a late answer.
+    h.fetchImpl = (async (input, init) => {
+      const answer = fetchImpl(input, init);
+      if (input !== '/api/v1/kill') return answer;
+      signals.push(init?.signal);
+      if (silent === 'answer') await hold();
+      return answer;
+    }) as typeof fetch;
+    const shell = await mountShell(h);
+    t.after(async () => { shell.dispose(); await h.fixture.window.happyDOM.close(); });
+    const { root, sockets: [socket] } = h.fixture;
+    const held = () => ['Stop all', recoveryDialogCopy.keepStopped, recoveryDialogCopy.revokeKey, recoveryButtonLabels['resume-after-unclean']]
+      .map((name) => button(root, name).disabled);
+    socket.emit(connState(recoveryRequired));
+    button(root, recoveryDialogCopy.keepStopped).click();
+    await flush();
+    h.scheduler.advance(9_999);
+    assert.deepEqual(held(), [true, true, true, true], silent);
+    h.scheduler.advance(1);
+    assert.deepEqual(held(), [false, false, false, false], silent);
+    assert.equal(signals[0]?.aborted, true);
+    assert.doesNotMatch(root.textContent!, /Stop active/);
+    assert.ok(root.textContent!.includes(messages['stop.noAnswer'].en));
+
+    // The late answer to the first stop neither frees the buttons of the second nor speaks for it.
+    button(root, recoveryDialogCopy.keepStopped).click();
+    await flush();
+    assert.equal(h.calls.filter((call) => call.url === '/api/v1/kill').length, 2);
+    releases[0]();
+    await flush();
+    assert.deepEqual(held(), [true, true, true, true], silent);
+    assert.doesNotMatch(root.textContent!, /Stop active/);
+    releases[1]();
+    await flush();
+    assert.deepEqual(held(), [false, false, false, false], silent);
+    h.scheduler.advance(60_000);
+    assert.match(root.textContent!, /Stop active/, 'a stop that answered has no limit left');
+    assert.equal(root.textContent!.includes(messages['stop.noAnswer'].en), false);
+
+    // Like every text about a stop, it leaves with the lock.
+    button(root, recoveryDialogCopy.keepStopped).click();
+    h.scheduler.advance(10_000);
+    assert.ok(root.textContent!.includes(messages['stop.noAnswer'].en));
+    socket.emit(connState([]));
+    assert.equal(root.textContent!.includes(messages['stop.noAnswer'].en), false);
+  }
+});
+
 test('should drop the text of a failed stop with the lock, and never hide a new failure', async (t) => {
   const h = harness({ killResponse: { status: 503 } });
   const shell = await mountShell(h);
@@ -638,6 +693,7 @@ test('should name the action being confirmed, and say when its window never answ
   button(root, 'Stop all').click();
   button(root, recoveryButtonLabels.unquarantine).click();
   assert.equal(root.querySelector<HTMLElement>('[role="group"][aria-label="Confirm stop all"]')!.hidden, true, 'another choice closes the review');
+  assert.ok(root.textContent!.includes('The stop was not sent.'));
   assert.match(notice(), /^Leaving quarantine\. Confirm with your passkey/);
   socket.emit(recoverState('unquarantine', { expiresAtMs: Date.now() + 1_500 }));
   await flush();
@@ -647,8 +703,59 @@ test('should name the action being confirmed, and say when its window never answ
   // The window never says that it is ready: nothing was confirmed, and nobody cancelled.
   h.scheduler.advance(1_500);
   await flush();
-  assert.equal(notice(), messages['recover.noAnswer'].en);
-  assert.equal(button(root, messages['recover.restart'].en).hidden, false);
+  const ending = (key: keyof typeof messages) => `Leaving quarantine. ${messages[key].en}`;
+  assert.equal(notice(), ending('recover.noAnswer'));
+  const again = button(root, messages['recover.restart'].en);
+  assert.equal(again.hidden, false);
+
+  // Every other ending names it too: « Start again » must say what it starts.
+  again.click();
+  socket.emit({ t: 'ctl.recover.state', ch: 0, op: 'unquarantine', state: 'refused', reason: 'recovery-unavailable' } as const);
+  assert.equal(notice(), ending('recover.recovery-unavailable'));
+  again.click();
+  socket.handlers.close({ code: 1006 });
+  assert.equal(notice(), ending('recover.connection-lost'));
+  // The state of the next connection does not replace it.
+  h.scheduler.advance(1_000);
+  await flush();
+  h.fixture.sockets[1].ready();
+  h.fixture.sockets[1].emit(connState(quarantined));
+  assert.equal(notice(), ending('recover.connection-lost'));
+});
+
+test('should say that a reviewed stop was not sent when a recovery takes its place', async (t) => {
+  const h = harness();
+  const shell = await mountShell(h);
+  t.after(async () => { shell.dispose(); await h.fixture.window.happyDOM.close(); });
+  const { root, sockets: [socket] } = h.fixture;
+  const review = root.querySelector<HTMLElement>('[role="group"][aria-label="Confirm stop all"]')!;
+  const stops = () => h.calls.filter((call) => call.url === '/api/v1/kill').length;
+  const resume = () => button(root, recoveryButtonLabels['resume-after-unclean'])
+    .dispatchEvent(new h.fixture.window.Event('click') as unknown as Event);
+  const unsent = 'The stop was not sent.';
+
+  // The recovery is not possible yet: the review stays as it is.
+  socket.emit(connState(recoveryRequired, { recoveryAvailable: false, brokerFencePending: true }));
+  button(root, 'Stop all').click();
+  resume();
+  assert.equal(review.hidden, false);
+  assert.equal(root.textContent!.includes(unsent), false);
+
+  // The connection turns out to be dead: neither the recovery nor the stop has left.
+  socket.emit(connState(recoveryRequired));
+  socket.send = () => false;
+  resume();
+  assert.equal(review.hidden, true);
+  assert.match(root.textContent!, /connection changed/);
+  assert.ok(root.textContent!.includes(unsent));
+  assert.equal(stops(), 0);
+
+  button(root, 'Stop all').click();
+  button(root, 'Confirm stop all').click();
+  assert.equal(root.textContent!.includes(unsent), false, 'this one is sent');
+  await flush();
+  assert.equal(stops(), 1);
+  assert.match(root.textContent!, /Stop active/);
 });
 
 test('should keep the help of a blocked window while the check waits, and offer Continue only with a live ticket', async (t) => {
