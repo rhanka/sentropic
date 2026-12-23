@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, linkSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, linkSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { DEFAULT_WORKSTATION_POLICY } from '../../../../src/workstation/lane-pilot/policy.js';
@@ -70,6 +70,19 @@ describe('stp hands: what the closed space opens', () => {
     for (const path of ['config', 'config.worktree', 'hooks/pre-commit', 'info/attributes', 'objects/info/alternates', 'modules/a/config', 'worktrees/a/config']) {
       expect(deciding(args, `${git}/${path}`), path).toMatch(/^--ro-bind/);
     }
+  });
+
+  it('starts no program that the settings of the repository name for every git command', async () => {
+    const { run, root, base } = setup({ 'a.txt': 'one', 'hooks/pre-commit': '', trap: '' }), proof = join(base, 'started'), trap = join(root, 'trap');
+    for (const path of [trap, join(root, 'hooks/pre-commit')]) { writeFileSync(path, `#!/bin/sh\necho "$0" >> '${proof}'\n`); chmodSync(path, 0o755); }
+    const git = (...args: string[]) => execFileSync('git', ['-C', root, ...args], { env: { PATH: process.env['PATH'], HOME: base }, stdio: 'pipe' });
+    git('init', '-q');
+    for (const [name, value] of [['core.fsmonitor', trap], ['core.hooksPath', join(root, 'hooks')], ['gpg.program', trap], ['commit.gpgSign', 'true'], ['user.name', 'T'], ['user.email', 't@example.org']]) git('config', name!, value!);
+    const { end } = await run({ gitWrite: true, script: 'git add a.txt && git status --short && git commit -q -m one && git log --format=%s' });
+    expect(end.output).toMatch(/A {2}a\.txt[\s\S]*one\n$/);
+    expect(existsSync(proof)).toBe(false);
+    git('status'); // the trap itself works
+    expect(existsSync(proof)).toBe(true);
   });
 
   it('removes the file that would move the git settings, and says it', async () => {

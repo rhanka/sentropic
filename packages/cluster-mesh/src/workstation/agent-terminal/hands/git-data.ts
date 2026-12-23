@@ -42,6 +42,12 @@ export function gitSettings({ name, email }: Identity): string {
     ...(name || email ? ['[user]'] : []), ...(name ? [`\tname = ${text(name)}`] : []), ...(email ? [`\temail = ${text(email)}`] : []), ''].join('\n');
 }
 
+/** The settings of the repository win over a global file, but not over these. Each of them would start a program. */
+const FORCED: readonly (readonly [string, string])[] = [['core.hooksPath', '/dev/null'], ['core.fsmonitor', 'false'], ['core.sshCommand', 'ssh'],
+  ['commit.gpgSign', 'false'], ['tag.gpgSign', 'false'], ['log.showSignature', 'false'], ['gc.auto', '0'], ['protocol.file.allow', 'never']];
+export const forcedSettings = (): Record<string, string> => Object.fromEntries([['GIT_CONFIG_COUNT', String(FORCED.length)],
+  ...FORCED.flatMap(([name, value], i) => [[`GIT_CONFIG_KEY_${i}`, name], [`GIT_CONFIG_VALUE_${i}`, value]])]);
+
 /** Name of the owner for a commit: the policy of the workstation, else the git settings of the home. */
 export function identityOf(policy: WorkstationPolicy, env: Readonly<Record<string, string | undefined>>, home: string): Identity {
   const read = (key: string): string | undefined => {
