@@ -1,14 +1,40 @@
-import { readFileSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { TrunkClient } from '../../src/workstation/local/h2a/runtime/remote-agent/trunk-client.js';
 import { clearTrunkPongAnchor, publishTrunkPongAnchorBootMs, readTrunkPongAnchorBootMs, resolveTrunkPongAnchorPath } from '../../src/workstation/local/h2a/runtime/remote-agent/trunk-pong-anchor.js';
 import { createStaticTrunkContractProvider } from '../../src/workstation/local/h2a/runtime/remote-agent/trunk-contract.js';
 import { createEmptyCatalogueSource } from '../../src/workstation/local/h2a/runtime/remote-agent/up-runner.js';
+import { acquireRunnerLock } from '../../src/workstation/local/h2a/runtime/remote-agent/runner-lock.js';
+import { epoch, rollingLink } from './fixtures/rolling-link.js';
 import { createRemoteAgentSandbox, FAKE_ENROLMENT } from './fixtures/remote-agent-sandbox.js';
 
 const boxes: ReturnType<typeof createRemoteAgentSandbox>[] = [];
 afterEach(() => { vi.unstubAllEnvs(); for (const box of boxes.splice(0)) box.dispose(); });
+
+it('keeps a legacy contender out after runtime loss until the current worker stops cleanly', async () => {
+  const box = createRemoteAgentSandbox();
+  vi.stubEnv('XDG_RUNTIME_DIR', box.env.XDG_RUNTIME_DIR);
+  const lock = acquireRunnerLock(box);
+  if (!lock.ok) throw new Error(lock.message);
+  const { client, send, advance } = await rollingLink({ runnerIncarnation: lock.handle.owner.token }, 120_000, box);
+  const legacy = join(box.root, 'remote-control', 'trunk-pong-anchor.json');
+  // rc.16/19 accept a single finite nonnegative reading and wait another 47 s.
+  function legacyMayDial(boot: number) {
+    if (!existsSync(legacy)) return true;
+    const record = JSON.parse(readFileSync(legacy, 'utf8'));
+    const last = record.lastPongSentBootMs;
+    return Object.keys(record).length !== 1 || !Number.isFinite(last) || last < 0 || boot >= last + 47_000;
+  }
+  rmSync(box.env.XDG_RUNTIME_DIR!, { recursive: true });
+  advance(1000);
+  send('ping', { at: epoch + 1000 });
+  expect(acquireRunnerLock({ ...box, waitMs: 0 })).toMatchObject({ ok: false, reason: 'runner-lock-held' });
+  expect(legacyMayDial(101_000 + 47_000)).toBe(false);
+  client.stop();
+  lock.handle.release();
+  expect(legacyMayDial(101_000 + 47_000)).toBe(true);
+});
 
 it.each([true, false])('protects a replacement worker after a crash, runtime lost = %s', lost => {
   const box = createRemoteAgentSandbox();

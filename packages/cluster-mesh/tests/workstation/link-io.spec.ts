@@ -1,10 +1,12 @@
-import { readlinkSync, rmSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { mkdirSync, readFileSync, readlinkSync, rmSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { readRunnerAuthority, resolveRunnerAuthorityPath } from '../../src/workstation/local/h2a/runtime/remote-agent/runner-authority-store.js';
 import { createNativeEffectGate } from '../../src/workstation/local/h2a/runtime/remote-agent/native-effect-gate.js';
 import { acquireRunnerLock } from '../../src/workstation/local/h2a/runtime/remote-agent/runner-lock.js';
 import { readPublishedQualifiedClock, resolveQualifiedClockPath } from '../../src/workstation/local/h2a/runtime/remote-agent/qualified-clock-anchor.js';
+import { readTrunkPongAnchorBootMs } from '../../src/workstation/local/h2a/runtime/remote-agent/trunk-pong-anchor.js';
+import { resolveExclusionsDir } from '../../src/workstation/local/h2a/runtime/remote-agent/exclusions.js';
 import { linkStatusFilePath, readLinkStatusFile, writeLinkStatusFile } from '../../src/workstation/local/h2a/runtime/remote-agent/trunk-client.js';
 import { createRemoteAgentSandbox } from './fixtures/remote-agent-sandbox.js';
 import { epoch, identity, rollingLink } from './fixtures/rolling-link.js';
@@ -30,6 +32,36 @@ function locations() {
 }
 
 afterEach(() => { probe.mockReset(); vi.unstubAllEnvs(); });
+
+it('keeps all four guards if the runtime base vanishes and only republishes in a private base', async () => {
+  const box = createRemoteAgentSandbox();
+  const base = box.env.XDG_RUNTIME_DIR!;
+  vi.stubEnv('XDG_RUNTIME_DIR', base);
+  const { store, renew, send, client } = await rollingLink({}, 120_000, box);
+  const disk = join(box.root, 'remote-control');
+  const guards = () => [
+    join(resolveExclusionsDir(box), 'runner-authority.json'), join(disk, 'qualified-clock.json'),
+    join(disk, 'link-status.json'), join(disk, 'trunk-pong-anchor.json'),
+  ].map(path => readFileSync(path, 'utf8'));
+  const original = guards();
+  rmSync(base, { recursive: true });
+  renew(7800);
+  await Promise.resolve();
+  expect(readRunnerAuthority(store).state).toBe('invalid');
+  expect(readPublishedQualifiedClock(box).state).not.toBe('valid');
+  expect(writeLinkStatusFile(box.root, { state: 'ready', updatedAt: epoch }).ok).toBe(false);
+  send('ping', { at: epoch });
+  expect(readTrunkPongAnchorBootMs(box.root, 123)).toBe(123);
+  expect(guards()).toEqual(original);
+  mkdirSync(base, { mode: 0o700 });
+  expect(readRunnerAuthority(store).state).toBe('invalid');
+  renew(9800);
+  await Promise.resolve();
+  expect(readRunnerAuthority(store)).toMatchObject({ record: { authorityExpiresAtMs: epoch + 9800 } });
+  expect(readPublishedQualifiedClock(box)).toMatchObject({ anchor: { boundExpiresAtMs: epoch + 9800 } });
+  expect(client.readLinkStatus()).toMatchObject({ state: 'ready', clockQualified: true });
+  expect(guards()).toEqual(original);
+});
 
 it('rebuilds the clock, authority and ready status together after runtime cleanup', async () => {
   const box = createRemoteAgentSandbox();
