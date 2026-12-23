@@ -1,6 +1,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as localTty from '../../../src/workstation/consent/tty-posix.js';
 import { askConversationConsent, CONVERSATION_TERMS_TEXT, HISTORY_CONSENT } from '../../../src/workstation/conversation/consent.js';
 import { isConversationAllowed } from '../../../src/workstation/local/h2a/runtime/remote-agent/conversation-consent.js';
 import { disableRemoteControlServing } from '../../../src/workstation/local/h2a/runtime/remote-agent/serving-state.js';
@@ -90,6 +91,26 @@ describe('conversation agreement', () => {
     expect(shown).not.toContain('VIEW AND CONTROL');
     expect(await askConversationConsent('demo', tty(() => ''))).toBe('refused');
     expect(await askConversationConsent('demo', () => { throw new Error('no tty'); })).toBe('no-terminal');
+  });
+
+  it('asks on the controlling terminal even when the caller checked interactivity', async () => {
+    const { sandbox, where, share, allowed } = setup();
+    let shown = '';
+    const open = vi.spyOn(localTty, 'openPosixControllingTty').mockImplementation(() => ({
+      flushTypeAhead() {}, write(text) { shown += text; },
+      readLine: async () => /exactly: (\w+)/.exec(shown)?.[1] ?? '',
+    }));
+    try {
+      const options = { ...where, root: sandbox.root, session: share.sid, confirm: 'on', liveChat: true,
+        readNativeInventory: async () => ({ complete: true, sessions: [{ id: 'demo', generation: 'g1',
+          incarnation: 'i1', status: 'running' as const, socketPath: '/nowhere' }] }) };
+      expect((await runRemoteControlVerbAsync('on', { ...options, isInteractive: false })).ok).toBe(false);
+      expect(open).not.toHaveBeenCalled();
+      expect((await runRemoteControlVerbAsync('on', { ...options, isInteractive: true })).ok).toBe(true);
+      expect(open).toHaveBeenCalledOnce();
+      expect(shown).toContain(CONVERSATION_TERMS_TEXT);
+      expect(await allowed(readShareOptIn({ ...where, sid: share.sid })!.shareRevision)).toBe(true);
+    } finally { open.mockRestore(); }
   });
 
   it('is asked by `remote on` with live chat only, and a refusal changes nothing', async () => {
