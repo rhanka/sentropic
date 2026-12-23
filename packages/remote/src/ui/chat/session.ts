@@ -22,6 +22,7 @@ export function sessionChat(parent: HTMLElement, terminal: ReturnType<typeof ope
   let expiry: ReturnType<typeof setTimeout>;
   let waiting: ReturnType<typeof setTimeout>;
   let lost = false;
+  let shown = false;
   const actions = commands(sid, fetcher, () => ({
     model, controller: terminal.snapshot(), live: state === 'live',
   }), () => render(false));
@@ -45,7 +46,11 @@ export function sessionChat(parent: HTMLElement, terminal: ReturnType<typeof ope
     ].filter(Boolean).join(' ');
     panel.render(state === 'revoked');
     log.render(model, changed);
-    panes(supported && state !== 'unavailable' && state !== 'revoked', model.pending.size);
+    // A cut does not take the conversation off the screen; only an answer does.
+    if (supported || (state !== 'offline' && state !== 'connecting')) {
+      shown = supported && state !== 'unavailable' && state !== 'revoked';
+    }
+    panes(shown, model.pending.size);
     clearTimeout(expiry);
     const next = Math.min(...[...model.pending.values()].map(p => p.expiresAt).filter(at => at > Date.now()));
     if (Number.isFinite(next)) expiry = setTimeout(() => render(false), Math.min(next - Date.now() + 1, 2147483647));

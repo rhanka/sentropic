@@ -294,3 +294,29 @@ test('discovery timeout shows terminal only until a qualified live snapshot arri
   assert.equal(f.surfaces.length, 1);
   assert.equal(f.posts.length, 0);
 });
+
+test('a cut of the workstation leaves the conversation on screen, closed to input', async t => {
+  const f = await fixture(t);
+  f.grant();
+  await f.paint();
+  const conversation = f.root.querySelector<HTMLElement>('#conversation')!;
+  assert.equal(conversation.hidden, false);
+  f.edit('draft');
+  f.socket.emit({ t: 'cat.snapshot.end', ch: 1, catSeq: 3, nodeId: 'desk', snapId: 'cut', partCount: 0, totalRows: 0,
+    truncatedRows: 0, offline: true });
+  await f.paint();
+  assert.equal(conversation.hidden, false);
+  assert.match(conversation.textContent!, /Reconnecting chat/);
+  assert.equal(f.input.value, 'draft');
+  assert.equal(button(f.root, 'Send message').disabled, true);
+  assert.equal(f.posts.length, 0);
+  f.socket.emit({ ...opened, chatViewRef: 'w'.repeat(32) });
+  await f.paint();
+  assert.match(conversation.textContent!, /Reconnecting chat/, 'the site refuses a view before the list is back');
+  f.socket.emit(snapshotPart(4, 'desk', 'b', [work]));
+  f.socket.emit(snapshotEnd(5, 'desk', 'b'));
+  await f.paint();
+  await f.paint();
+  assert.equal(conversation.hidden, false);
+  assert.doesNotMatch(conversation.textContent!, /Reconnecting chat/);
+});
