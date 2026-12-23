@@ -5,14 +5,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { stateOf } from '../../../../src/workstation/agent-terminal/conductor/changes.js';
 import { createReplyBudget } from '../../../../src/workstation/agent-terminal/conductor/budget.js';
 import { createConductor, type Conductor } from '../../../../src/workstation/agent-terminal/conductor/index.js';
-import type { Exchange, PeerMessage, Session, SessionRecord, Verdict } from '../../../../src/workstation/agent-terminal/types.js';
+import type { Exchange, PeerMessage, Session, SessionRecord, Verdict, Work } from '../../../../src/workstation/agent-terminal/types.js';
 
 const SWARM = 'claude:swarm', PEER = 'codex:peer', MINUTE = 60_000;
-const settings = { name: null, coordinator: null, everyMinutes: 20, repliesPerHour: 12, repliesInARow: 1 };
+const settings = { name: null, coordinator: null, everyMinutes: 20, repliesPerHour: 12, repliesInARow: 1, turnsPerHour: 30, tokensPerHour: 1_000 };
 const yes: Verdict = { allow: true, space: 'closed', network: false, gitWrite: false };
 const message = (id: string, from = PEER, verified = true, text = 'hello'): PeerMessage => ({ id, from, at: 'noon', text, verified });
 
-let inbox: PeerMessage[], sent: string[], lines: string[], records: SessionRecord[], past: Exchange[], conductor: Conductor;
+let inbox: PeerMessage[], sent: string[], lines: string[], records: SessionRecord[], past: Exchange[], work: Work[], conductor: Conductor;
 const start = (extra: Partial<typeof settings> = {}, state = () => String(Date.now())): void => {
   conductor = createConductor({
     state,
@@ -20,14 +20,14 @@ const start = (extra: Partial<typeof settings> = {}, state = () => String(Date.n
     messages: { name: () => 'stp:me', count: async () => 0, read: async () => inbox.splice(0), sessions: async () => [], close: async () => {},
       send: async (to, text) => { sent.push(`${to}: ${text}`); }, seat: async () => ({ mine: false, holder: SWARM, until: null }) },
   });
-  conductor.serve({ exchanges: () => past, addresses: () => [], append: async (record) => { records.push(record); } } as Partial<Session> as Session);
+  conductor.serve({ exchanges: () => past, work: () => work, addresses: () => [], append: async (record) => { records.push(record); } } as Partial<Session> as Session);
 };
 const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms);
 const say = async (to: string, text = 'answer') => {
   const preview = await conductor.hand.preview({ to, text });
   return preview.refusal ?? (await conductor.hand.run({ to, text }, yes, new AbortController().signal)).text;
 };
-beforeEach(() => { vi.useFakeTimers(); [inbox, sent, lines, records, past] = [[], [], [], [], []]; });
+beforeEach(() => { vi.useFakeTimers(); [inbox, sent, lines, records, past, work] = [[], [], [], [], [], []]; });
 afterEach(() => { conductor?.stop(); vi.useRealTimers(); });
 
 describe('the messages of a conductor', () => {
@@ -89,6 +89,53 @@ describe('the messages of a conductor', () => {
     await pass(0);
     expect(conductor.take()).toBeNull();
     expect(await say(PEER)).toContain('has not written since');
+    work = [{ at: Date.now(), turns: 0, sent: 12, tokens: 0 }];
+    inbox = [message('m2', 'codex:third')];
+    start();
+    await pass(0);
+    expect(await say('codex:third')).toContain('only these sessions');
+    conductor.take();
+    expect(await say('codex:third')).toContain('limit of 12 messages');
+  });
+
+  it('should stop its turns at the budget of one hour, say so once, and keep it after a restart', async () => {
+    let turns = 0;
+    const flood = async (from: number) => {
+      for (let n = from; n < from + 30; n += 1) {
+        inbox = [message(`m${n}`, `codex:p${n}`)];
+        await pass(40_000);
+        if (!conductor.take()) continue;
+        turns += 1;
+        conductor.began();
+        conductor.ended('done');
+      }
+    };
+    start({ turnsPerHour: 3, everyMinutes: 0 });
+    await flood(0);
+    conductor.stop();
+    expect(turns).toBe(3);
+    expect(lines.filter((line) => line.includes('budget of one hour is reached (3 turns)'))).toHaveLength(1);
+    expect(conductor.turnRefusal()).toContain('3 turns');
+    work = [{ at: Date.now(), turns: 3, sent: 0, tokens: 0 }];
+    start({ turnsPerHour: 3, everyMinutes: 0 });
+    await flood(100);
+    expect(turns).toBe(3);
+    await pass(60 * MINUTE);
+    expect(conductor.take()?.origin.from).toBe('messages');
+  });
+
+  it('should count the tokens too, and stop inside a turn', async () => {
+    inbox = [message('m1')];
+    start();
+    await pass(0);
+    conductor.began();
+    conductor.spent({ requests: 1, input: 900, output: 99 });
+    expect(conductor.callRefusal()).toBeNull();
+    conductor.spent({ requests: 1, input: 1, output: 0 });
+    expect(conductor.callRefusal()).toContain('1000 tokens');
+    conductor.ended('failed');
+    await pass(MINUTE);
+    expect(conductor.take()).toBeNull();
   });
 
   it('should limit the messages of one hour', () => {

@@ -2,7 +2,7 @@ import type { Approver, Hand, HandResult, LineKind, Loop, MemoryClient, ModelAcc
   Spent, TurnEnd } from '../types.js';
 import { dressed, forAgent, signatures, systemText, tokens, withoutOldResults, type CreateAgent } from './agent.js';
 import { createCalls, failure } from './calls.js';
-import { askModel, explain } from './gateway.js';
+import { askModel, explain, TurnProblem } from './gateway.js';
 import { masked } from './mask.js';
 
 export interface LoopOptions {
@@ -24,6 +24,8 @@ export interface LoopOptions {
   finished?(calls: readonly string[]): boolean;
   /** Told of every model call, of those that fail too. */
   spent?(more: Spent): void;
+  /** Asked before every model call: why none can start now, or null. */
+  refused?(): string | null;
   fetch?: typeof fetch;
   limits?: { maxTokens?: number; maxRounds?: number; callTimeoutMs?: number; stopMs?: number };
 }
@@ -42,6 +44,11 @@ export function createLoop(options: LoopOptions): Loop {
   let turns = 0, recalled: string | null | undefined;
 
   const remember = (work: Promise<string | null>) => work.catch(() => null);
+  const note = async (more: Spent): Promise<void> => {
+    if (!options.spent) return;
+    await session.append({ type: 'spent', ...more });
+    options.spent(more);
+  };
   const show = (kind: LineKind, text: string) => screen.line(quiet && kind === 'tool' ? 'progress' : kind, masked(text));
   const call = createCalls({ session, approver, show, stopMs });
 
@@ -99,10 +106,12 @@ export function createLoop(options: LoopOptions): Loop {
           return Response.json({ type: 'message', role: 'assistant', content, stop_reason: 'end_turn' });
         }
         show('progress', round ? `${model.id} is working` : `${model.id} is making a summary`);
-        options.spent?.({ requests: 1, input: 0, output: 0 });
+        const refused = options.refused?.();
+        if (refused) throw new TurnProblem(refused);
+        await note({ requests: 1, input: 0, output: 0 });
         const { content, input, output } = await askModel({ access, model, taken, signal, timeoutMs: callTimeoutMs,
           fetch: options.fetch ?? fetch, body: { ...body, max_tokens: maxTokens, messages: dressed(body.messages, signed, results) } as typeof body });
-        options.spent?.({ requests: 0, input, output });
+        await note({ requests: 0, input, output });
         const plain = content.filter(block => block.type !== 'thinking');
         const silent = quiet && (plain.some(block => block.type === 'tool_use') || plain.every(block => block.type !== 'text' || saysNothing(block.text)));
         if (round) {

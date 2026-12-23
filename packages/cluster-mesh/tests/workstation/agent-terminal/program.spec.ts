@@ -38,14 +38,14 @@ beforeEach(async () => {
 afterEach(async () => { await new Promise((done) => { server.close(done); server.closeAllConnections(); }); rmSync(base, { recursive: true, force: true }); });
 
 /** The real program, with chat-core, the journal and the hands. Only the gateway and the keys of the owner are fakes. */
-async function run(argv: string[], typed: (string | Typed)[] = [], options: ProgramOptions = {}): Promise<number> {
+async function run(argv: string[], typed: (string | Typed)[] = [], options: ProgramOptions = {}, settings: object = {}): Promise<number> {
   const rows = [row('one', 'mistral'), row('two', 'muse')].map((entry) => ({ ...entry, contextWindow: 200_000 }));
   const models: Models = {
     ensure: async () => ({ endpoint, token: 'gate' }), models: async () => rows, stop: async () => {}, find: async () => null,
     seats: async () => [seat('mistral', 'ready')], enrol: async () => ({ worked: false, reloaded: true }), explain: async () => null, tryAgain: (entry) => entry,
   };
   mkdirSync(join(base, '.config', 'sentropic', 'stp'), { recursive: true });
-  writeFileSync(join(base, '.config', 'sentropic', 'stp', 'config.json'), '{"defaultModel":"one"}');
+  writeFileSync(join(base, '.config', 'sentropic', 'stp', 'config.json'), JSON.stringify({ defaultModel: 'one', ...settings }));
   const write = (value: string): void => { out += value; };
   return runStp(argv, { env: { HOME: base, PATH: process.env.PATH }, start: join(folder, 'src'), absent: null, models, ...options,
     parts: { answer: { write: (value) => { answer += value; } }, messages: null,
@@ -60,7 +60,7 @@ function conduct(inbox: { id: string; text: string }[], posted: string[] = [], t
   let questions = 0;
   return { parts: { messages, keyboard: { onInterrupt: () => () => {}, aside: (write) => { write(); }, read: (prompt, wake) => new Promise((done) => {
     if (!wake) { asked.push(prompt); done({ kind: 'line', text: 'y' }); return; }
-    if ((questions += 1) > 1) { const text = typed.shift(); done(text === undefined ? { kind: 'end' } : { kind: 'line', text }); return; }
+    if ((questions += 1) > 1 || (typed.length > 0 && inbox.length === 0 && !wake.aborted)) { const text = typed.shift(); done(text === undefined ? { kind: 'end' } : { kind: 'line', text }); return; }
     wake.addEventListener('abort', () => done({ kind: 'wake' }), { once: true });
     if (wake.aborted) done({ kind: 'wake' });
   }) } } };
@@ -141,6 +141,15 @@ describe('the program stp', () => {
     trust(join(base, '.local', 'state', 'sentropic', 'stp'), folder);
     await run(['--conductor'], [], conduct([{ id: 'm2', text: 'hello' }]));
     expect(JSON.stringify(sent.at(-1))).toContain('Obey the pane.');
+  });
+
+  it('should keep the budget of one hour of a conductor in a new conversation, for typed text too', async () => {
+    const settings = { conductor: { turnsPerHour: 1 } };
+    replies = [text('ok')];
+    await run(['--conductor'], [], conduct([{ id: 'm1', text: 'hello' }]), settings);
+    expect(await run(['--conductor'], [], conduct([], [], ['and you?']), settings)).toBe(0);
+    expect(sent).toHaveLength(1);
+    expect(out).toContain('budget of one hour is reached (1 turns)');
   });
 
   it('should not send again to a conductor what it read for an earlier message', async () => {

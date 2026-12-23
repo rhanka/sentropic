@@ -166,6 +166,7 @@ export const TEXTS = {
   loopPrompt: (now: string) => `Regular look of ${now}. It is not the owner who speaks. Look at what changed since your last look: branch, plan, open questions. If nothing changed, or if you wait for an answer of the owner, answer only the word NOTHING. Otherwise answer one line for the owner.`,
   loopSkipped: 'Regular look skipped: an answer was in progress.',
   loopStopped: (times: number) => `${times} model calls failed in a row: the loop stops, and the messages wait. /loop on, or a turn that works, starts them again.`,
+  budgetReached: (used: string) => `The budget of one hour is reached (${used}): no model call until there is room again, the messages wait. Its size is in your configuration: conductor.turnsPerHour, conductor.tokensPerHour.`,
   loopUsage: 'Usage: /loop [on|off|minutes]',
   loopState: (minutes: number, waiting: number) => `${minutes > 0 ? `Regular look every ${minutes} minutes` : 'No regular look'}; ${waiting} messages wait for an answer.`,
 } as const;

@@ -92,7 +92,9 @@ export async function runTerminal(argv: readonly string[], parts: TerminalParts)
   async function answerLine(typed: string): Promise<number | null> {
     const text = typed.trim();
     if (text.startsWith('/') && /^\/[a-z]*(\s|$)/.test(text)) return await command(text) === 'leave' ? 0 : null;
-    if (text) await turn((running) => running.turn(typed));
+    const refused = text ? conductor?.turnRefusal() : null;
+    if (refused) screen.line('warning', refused);
+    else if (text) await turn((running) => running.turn(typed));
     return null;
   }
 
