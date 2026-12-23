@@ -48,6 +48,11 @@ Join the session, the face and the hands of `stp` in one program, `cluster-mesh-
 - [ ] `STPA-FL12` — `attention`: MINOR-9, a cycle that exists only through the optional peers of an optional peer is not seen, and the `PEERS=` lists name an exact version. Opinion: accepted; look at the three lists at each chat-core release.
 - [ ] `STPA-FL13` — `attention`: MINOR-10, an answer is written before it is sent, so a crash between the two loses it, and a power cut can give one answer twice. Opinion: accepted, the sender asks again.
 - [ ] `STPA-FL14` — `attention`: MINOR-11, a link with a secret name inside `node_modules` is not covered. Opinion: small, to correct with `STPA-FL9`, before daily use of `run`.
+- [x] `STPA-FL15` — `closed`: the test "stops within 2 seconds and leaves no process, in the closed space" failed at times under load: it looked before the kernel had ended a killed process. Corrected in the code, no longer limit; 8 runs of its file pass at load 70.
+- [ ] `STPA-FL16` — `attention`: to correct before daily use. A message sent to the address of an stp that was killed is not delivered. The sender sees the refusal of h2a (`recipient_not_live`, "has no live presence"), not a silence. With `STPA-FL7`, the sender needs the new address.
+- [ ] `STPA-FL17` — `attention`: MINOR-8R, `diff.external`, the filters and the drivers named by a repository still start inside the closed space. Opinion: not for a conductor; warn before daily use of `run`.
+- [ ] `STPA-FL18` — `attention`: MINOR-N4, the last call can pass the budget of tokens and a failed call counts none; deleting a journal or moving the clock forward empties the hour. Opinion: accepted, the 30 turns stay a hard limit.
+- [ ] `STPA-FL19` — `attention`: MINOR-N5, the private gateway stays open while another stp uses it, and outlives its keeper if that one is killed. Opinion: check at the end of the trial; compare the start time in `readRunning` before any use without a person.
 - [ ] `STPA-FL8` — `attention`: the model gateway of h2a gives a token without a credential to any program of the workstation (`POST /v1/session`, and `GET /v1/sessions` lists the open ones). To decide with h2a before a conductor keeps a gateway open for hours.
 
 ## AI Flaky tests
@@ -105,7 +110,13 @@ Join the session, the face and the hands of `stp` in one program, `cluster-mesh-
   - [x] Less spending: a long result is sent in one turn only; a regular look calls the model after a change only; a turn ends once the senders have their answer.
   - [x] The private gateway stops after 5 minutes without a call (`gatewayIdleMinutes`).
   - [x] Live on a private h2a root, Mistral, sources with their types removed: budget kept in a new conversation, signed answer in 2 calls.
+  - [x] Third review. A stop: the code and the test wait for the real death of the processes inside the same 2 seconds, and stp says how many are left. Before: still visible 36 and 23 times in 150 stops, 8 ms at most, none survived. After: 0 and 0, load 80.
+  - [x] MINOR-4R: the messages wait while the seat is not known, or while h2a gives a reason instead of a holder; the seat is read before each answer.
+  - [x] MINOR-N1: the start of a conductor asks nothing, a new conversation without `-c`; `/quit` is refused. MINOR-N2: a second live conductor in the same folder does not start.
+  - [x] MINOR-N3: a damaged journal of the last hour stops the start of a conductor, and its name is told. MINOR-N4 and N6: texts of the trial page.
+  - [x] The address, the process and the full path of the folder are shown at the start and by `/seat`.
   - [ ] MINOR-12: the proof with the real bwrap, on the exact build of the trial, before the trial; its first run on the sources of this lot passes, 16 of 16.
+  - [ ] On the exact build of the trial: `kill -9` then `-c`, and the seat held.
   - [ ] Types, tests and lint in CI or in container on this head.
 - [ ] **Lot 4 — Final validation**
   - [x] Final head of `feat/stp-hands` merged (461d41f622).
