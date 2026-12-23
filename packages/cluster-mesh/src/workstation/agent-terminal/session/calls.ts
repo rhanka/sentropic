@@ -9,6 +9,13 @@ function cut(result: HandResult, bytes: number): HandResult {
   return { ...result, truncated: true, text: Buffer.from(text).subarray(0, bytes).toString('utf8').replace(/\uFFFD+$/, '') };
 }
 
+/** What the owner sees of a command that ran: its first line, then the end of its output. The model can report it wrongly. */
+const SHOWN_LINES = 12;
+function seen(text: string): string {
+  const [head = '', ...rest] = text.trimEnd().split('\n'), left = rest.length - SHOWN_LINES;
+  return [head, ...(left > 0 ? [`... ${left} lines above`] : []), ...rest.slice(-SHOWN_LINES)].map(line => '  ' + line.slice(0, 400)).join('\n');
+}
+
 export interface CallHost {
   session: Session;
   approver: Approver;
@@ -35,7 +42,8 @@ export function createCalls({ session, approver, show, stopMs }: CallHost) {
     if (preview.asks !== 'nothing') await session.append({ type: 'intent', callId: id, name: hand.name });
     if (signal.aborted) return failure('Not done: the owner stopped the turn.', 'interrupted');
     const result = await hand.run(args, verdict, signal);
-    if (result.status !== 'ok') show('warning', `${hand.name}: ${result.text.split('\n', 1)[0].slice(0, 200)}`);
+    if (preview.asks === 'command') show(result.status === 'ok' ? 'tool' : 'warning', seen(result.text));
+    else if (result.status !== 'ok') show('warning', `${hand.name}: ${result.text.split('\n', 1)[0].slice(0, 200)}`);
     return result;
   }
 

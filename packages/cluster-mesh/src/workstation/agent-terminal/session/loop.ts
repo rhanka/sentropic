@@ -149,6 +149,8 @@ export function createLoop(options: LoopOptions): Loop {
     model: () => model,
     useModel(row) {
       if (active) throw new Error('The model changes between two turns only');
+      // The owner accepts the memory provider by provider: what was recalled for one is not given to another.
+      if (row.provider !== model.provider) recalled = undefined;
       model = row;
     },
     async close() {

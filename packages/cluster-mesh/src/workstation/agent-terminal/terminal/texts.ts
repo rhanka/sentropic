@@ -5,7 +5,12 @@ type SeatText = { readonly name: string; readonly state: 'ready' | 'refused' | '
 const PROGRAM_REFUSED = 'refused by the provider for this program';
 const programRefused = (code: string): string => `${PROGRAM_REFUSED}${code ? ` (${code})` : ''}. A new login does not change that.`;
 const LOGIN_UNSURE = 'h2a asks for a new login (expired, or program refused: not known)';
-const day = (iso: string): string => iso.slice(0, 16).replace('T', ' ');
+/** Date and time of this workstation. */
+const day = (iso: string): string => {
+  const date = new Date(iso), two = (value: number): string => String(value).padStart(2, '0');
+  return Number.isNaN(date.getTime()) ? iso
+    : `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())} ${two(date.getHours())}:${two(date.getMinutes())}`;
+};
 const STATES: Readonly<Record<ModelRow['state'], string>> = { ready: 'Ready', answers: 'Answers only, no tools', login: 'Needs a login', down: 'Cannot serve' };
 const seatState = (seat: SeatText): string => ({
   ready: `${seat.tools ? 'ready' : 'ready, answers only'}${seat.accounts > 1 ? `, ${seat.accounts} accounts` : ''}`,
@@ -31,6 +36,8 @@ export const TEXTS = {
   interruptAgain: 'Ctrl-C again to leave.',
   stopped: 'Stopped.',
   failed: 'The turn failed.',
+  agentMissing: 'stp needs @sentropic/chat-core, which is not installed beside cluster-mesh.',
+  commandsRefused: (why: string) => `No command can run: ${why}. Reading and editing work.`,
   compacted: 'The start of the conversation is a summary now.',
   cleared: 'New conversation. The previous one stays in: stp -r',
   unknownCommand: (name: string) => `Unknown command: /${name}. /help shows the commands.`,
@@ -119,7 +126,7 @@ export const TEXTS = {
   messagesLate: (ms: number) => `the message service did not answer in ${Math.round(ms / 1000)} seconds`,
   messageWithoutText: (type: string) => `(no text; type ${type || 'unknown'})`,
   unknownSender: 'unknown',
-  messageFrom: (from: string, at: string) => `From another agent, ${from}, ${at}:`,
+  messageFrom: (from: string, at: string) => `From another agent, ${from}, ${day(at)}:`,
   noMessage: 'No new message.',
   noPeer: 'No other running session.',
   peersTitle: 'Running sessions:',

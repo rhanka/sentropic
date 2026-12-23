@@ -200,6 +200,14 @@ describe('stp loop: stop, failures, resume', () => {
     expect(run.run).toHaveBeenCalledOnce();
   });
 
+  it('shows the owner what a command really wrote, whatever the model says of it', async () => {
+    answers = [ask(use('a', 'run')), text('it wrote nothing')];
+    const output = ['Exit code 0.', ...Array.from({ length: 20 }, (_, n) => `line ${n}`)].join('\n');
+    await start({ hands: [hand('run', 'command', async () => done(output))] }).loop.turn('go');
+    const shown = lines.find(([kind]) => kind === 'tool')![1];
+    expect(shown.split('\n').map(line => line.trim())).toEqual(['Exit code 0.', '... 8 lines above', ...Array.from({ length: 12 }, (_, n) => `line ${n + 8}`)]);
+  });
+
   it('stops at the question: nothing runs, even with a late yes', async () => {
     answers = [ask(use('a', 'run'))];
     let accept!: (verdict: Verdict) => void;
@@ -224,6 +232,21 @@ describe('stp loop: stop, failures, resume', () => {
     expect(await loop.turn('explain')).toMatchObject({ status: 'done' });
     expect(sent.at(-1)!.tools).toBeUndefined();
     expect(sent.at(-1)!.messages.map(message => message.content)).toEqual(['check', '[call read {"path":"a.ts"}]', '[result code]', 'fine', 'explain']);
+  });
+
+  it('asks the memory again for another provider, and gives it nothing that was recalled for the first', async () => {
+    let provider = 'fake';
+    const starts: string[] = [];
+    const { loop } = start({ memory: { start: async () => { starts.push(provider); return `recalled for ${provider}`; }, said: async () => null } });
+    await loop.turn('one');
+    loop.useModel(row('same'));
+    await loop.turn('two');
+    provider = 'other';
+    loop.useModel(row('far', { provider }));
+    await loop.turn('three');
+    expect(starts).toEqual(['fake', 'other']);
+    expect(sent.map(({ system }) => /recalled for (\w+)/.exec(system!)?.[1])).toEqual(['fake', 'fake', 'other']);
+    expect(sent[2]!.system).not.toContain('recalled for fake');
   });
 
   it.each([
