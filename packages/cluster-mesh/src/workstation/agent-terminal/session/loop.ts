@@ -1,5 +1,5 @@
 import type { Approver, Hand, HandResult, LineKind, Loop, MemoryClient, ModelAccess, ModelRow, Screen, Session,
-  TurnEnd } from '../types.js';
+  Spent, TurnEnd } from '../types.js';
 import { dressed, forAgent, signatures, systemText, tokens, type CreateAgent } from './agent.js';
 import { createCalls, failure } from './calls.js';
 import { askModel, explain } from './gateway.js';
@@ -16,21 +16,29 @@ export interface LoopOptions {
   memory?: MemoryClient;
   /** Project instructions of a trusted folder. */
   instructions?: string;
+  /** What the model is told of its place, when it does not only answer the owner. */
+  role?: string;
+  /** Told of every model call, of those that fail too. */
+  spent?(more: Spent): void;
   fetch?: typeof fetch;
   limits?: { maxTokens?: number; maxRounds?: number; callTimeoutMs?: number; stopMs?: number };
 }
 
 const DAY = 86_400_000;
+/** The word that the prompt of the loop asks for when nothing changed. */
+export const saysNothing = (text: string): boolean => /^\W*NOTHING\W*$/.test(text);
 
 export function createLoop(options: LoopOptions): Loop {
   const { session, screen, access, approver, memory } = options;
   const { maxRounds = 40, callTimeoutMs = 300_000, stopMs = 3000 } = options.limits ?? {};
   let model = options.model;
   let active: { controller: AbortController; done: Promise<TurnEnd> } | undefined;
+  /** A look of the loop shows its last words only, and nothing when there is nothing new. */
+  let quiet = false;
   let turns = 0, recalled: string | null | undefined;
 
   const remember = (work: Promise<string | null>) => work.catch(() => null);
-  const show = (kind: LineKind, text: string) => screen.line(kind, masked(text));
+  const show = (kind: LineKind, text: string) => screen.line(quiet && kind === 'tool' ? 'progress' : kind, masked(text));
   const call = createCalls({ session, approver, show, stopMs });
 
   function agentFor(prompt: string | null, turn: string, system: string) {
@@ -80,15 +88,18 @@ export function createLoop(options: LoopOptions): Loop {
           results.set(block.tool_use_id, result);
         }
         show('progress', round ? `${model.id} is working` : `${model.id} is making a summary`);
-        const { content } = await askModel({ access, model, taken, signal, timeoutMs: callTimeoutMs,
+        options.spent?.({ requests: 1, input: 0, output: 0 });
+        const { content, input, output } = await askModel({ access, model, taken, signal, timeoutMs: callTimeoutMs,
           fetch: options.fetch ?? fetch, body: { ...body, max_tokens: maxTokens, messages: dressed(body.messages, signed, results) } as typeof body });
+        options.spent?.({ requests: 0, input, output });
         const plain = content.filter(block => block.type !== 'thinking');
+        const silent = quiet && (plain.some(block => block.type === 'tool_use') || plain.every(block => block.type !== 'text' || saysNothing(block.text)));
         if (round) {
           await session.append({ type: 'reply', model: model.id, content });
           for (const [id, blocks] of signatures([{ role: 'assistant', content, model: model.id }], model.id)) signed.set(id, blocks);
           for (const block of plain) {
             if (block.type === 'tool_use') names.set(block.id, block.name);
-            if (block.type === 'text' && block.text.trim()) show('assistant', block.text);
+            if (block.type === 'text' && block.text.trim() && !silent) show('assistant', block.text);
           }
         }
         return Response.json({ type: 'message', role: 'assistant', content: plain,
@@ -105,7 +116,7 @@ export function createLoop(options: LoopOptions): Loop {
       catch (error) {
         return controller.signal.aborted ? { status: 'stopped', text: '', cause: 'Stopped by the owner.' }
           : { status: 'failed', text: '', cause: explain(error, model, maxRounds) };
-      } finally { active = undefined; }
+      } finally { active = undefined; quiet = false; }
     };
     const done = Promise.resolve().then(run);
     active = { controller, done };
@@ -121,18 +132,19 @@ export function createLoop(options: LoopOptions): Loop {
   }
 
   const loop: Loop = {
-    turn(input) {
-      const command = /^\s*\/compact\b\s*([\s\S]*)$/.exec(input);
+    turn(input, origin) {
+      const command = origin ? null : /^\s*\/compact\b\s*([\s\S]*)$/.exec(input);
       if (command) return loop.compact(command[1]);
       if (!input.trim()) return Promise.resolve({ status: 'failed', text: '', cause: 'The message is empty.' });
       return start(async signal => {
+        quiet = origin?.from === 'loop';
         const text = masked(input), turn = `${session.id}/${turns += 1}`;
         if (text !== input) show('warning', 'A secret in your message was masked before it was sent.');
         if (recalled === undefined) recalled = memory ? await remember(memory.start(session.id)) : null;
-        const now = memory ? await remember(memory.said(session.id, 'owner', text)) : null;
-        const system = systemText(session.folder, options.instructions, masked([recalled, now].filter(Boolean).join('\n\n')));
+        const now = memory && !origin ? await remember(memory.said(session.id, 'owner', text)) : null;
+        const system = systemText(session.folder, options.instructions, masked([recalled, now].filter(Boolean).join('\n\n')), options.role);
         const agent = agentFor(text, turn, system);
-        await session.append({ type: 'prompt', turn, text });
+        await session.append({ type: 'prompt', turn, text, ...(origin && { origin }) });
         let end: Omit<TurnEnd, 'text'> = { status: 'done' };
         try {
           const answer = masked(await drive(text, agent, signal));
