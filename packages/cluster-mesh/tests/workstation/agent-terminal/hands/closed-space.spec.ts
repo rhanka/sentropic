@@ -132,6 +132,29 @@ describe('stp hands: what the closed space opens', () => {
     expect(deciding(readFileSync(old.argsFile, 'utf8').split('\n'), `${root}/node_modules/a/index.js`)).toBe(`--ro-bind ${root}/node_modules ${root}/node_modules`);
   });
 
+  it('keeps a file with a second name read-only, and says so', async () => {
+    const { run, root, base } = setup({ ...GIT, 'src/one.txt': '1', 'plain.txt': '', 'node_modules/a/x.js': '' });
+    writeFileSync(join(base, 'outside.txt'), '');
+    linkSync(join(root, 'src/one.txt'), join(root, 'two.txt'));
+    linkSync(join(base, 'outside.txt'), join(root, 'src/out.txt'));
+    linkSync(join(root, 'node_modules/a/x.js'), join(root, 'copy.js'));
+    const { args, end } = await run();
+    for (const name of ['src/one.txt', 'two.txt', 'src/out.txt', 'copy.js']) expect(deciding(args, join(root, name)), name).toBe(`--ro-bind ${root}/${name} ${root}/${name}`);
+    expect(deciding(args, join(root, 'plain.txt'))).toBe(`--bind ${root} ${root}`);
+    expect(end.notes.join()).toMatch(/second name \(hard link\): (?=.*two\.txt)(?=.*src\/out\.txt)/);
+    expect((await run({ readOnly: true })).end.notes).toEqual([]);
+  });
+
+  it('refuses a folder with too many second names, or too many files to look at', async () => {
+    const { run, root } = setup({ 'store/0': '' });
+    for (let i = 1; i < 500; i += 1) linkSync(join(root, 'store/0'), join(root, `store/${i}`));
+    expect((await run()).end.notes.join()).toContain('and 490 more');
+    linkSync(join(root, 'store/0'), join(root, 'store/500'));
+    await expect(run()).rejects.toThrow(/more than 500 files of the folder have a second name/);
+    const few = setup({ 'a': '', 'b/c': '', 'b/d': '' }, { maxFiles: 2 });
+    await expect(few.run()).rejects.toThrow(/holds 3 files, too many/);
+  });
+
   it('covers what the policy of the workstation names', async () => {
     const place = scratch({ ...GIT, 'plan.txt': 'A' });
     mkdirSync(join(place.base, 'private'));
