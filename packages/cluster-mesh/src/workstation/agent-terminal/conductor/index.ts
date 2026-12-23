@@ -1,0 +1,147 @@
+import type { Messages } from '../messages/index.js';
+import type { PlainScreen } from '../terminal/screen.js';
+import { TEXTS } from '../terminal/texts.js';
+import { visibleLine } from '../terminal/visible.js';
+import type { PeerMessage, Session } from '../types.js';
+import { createReplyBudget } from './budget.js';
+import { createSendHand } from './send.js';
+import type { ConductorSettings } from './settings.js';
+import type { Conductor } from './types.js';
+
+export type { Conductor } from './types.js';
+
+export interface ConductorOptions {
+  readonly settings: ConductorSettings;
+  readonly messages: Messages;
+  readonly screen: Pick<PlainScreen, 'line'>;
+  readonly mask: (text: string) => string;
+}
+
+const LOOK_MS = 10_000, SEAT_EVERY = 6, GAP_MS = 30_000, FAILURES = 3, AT_ONCE = 10, MINUTE = 60_000;
+const MESSAGE_BYTES = 16 * 1024;
+
+/** Each line of the text is marked, so that a message cannot write the end of its own frame. */
+const framed = ({ from, at, text }: PeerMessage): string => [`Message from ${from}, ${at}, signature verified:`,
+  ...Buffer.from(text).subarray(0, MESSAGE_BYTES).toString('utf8').split('\n').map((line) => `| ${line}`)].join('\n');
+
+/** The part of stp that works while nobody types: the messages, a regular look, the seat. It reads and answers, nothing else. */
+export function createConductor({ settings, messages, screen, mask }: ConductorOptions): Conductor {
+  let session: Session | null = null, budget = createReplyBudget(settings), queue: PeerMessage[] = [], handled = new Set<string>();
+  let earlier: ReturnType<Session['addresses']> = [], address: string | null = null, held: boolean | null = null, trouble = '';
+  let every = settings.everyMinutes || 20, ticking = settings.everyMinutes > 0, timer: NodeJS.Timeout | undefined, look: NodeJS.Timeout | undefined;
+  let tick = false, busy = false, paused = false, looking = false, looks = 0, failures = 0, freeAt = 0, waker = new AbortController();
+  const cost = { requests: 0, input: 0, output: 0 };
+
+  const answering = (): boolean => queue.length > 0 && Date.now() >= freeAt;
+  const due = (): boolean => !paused && !busy && (tick || answering());
+  const ring = (): void => { if (due()) waker.abort(); };
+
+  function plan(): void {
+    clearInterval(timer);
+    timer = ticking ? setInterval(() => {
+      if (paused) return;
+      // A look that comes during an answer is dropped, not kept for later.
+      if (busy) return screen.line('notice', TEXTS.loopSkipped);
+      tick = true;
+      ring();
+    }, every * MINUTE) : undefined;
+  }
+
+  async function checkSeat(): Promise<string> {
+    const { mine, holder, until } = await messages.seat(), text = mine ? TEXTS.seatHeld(until) : TEXTS.seatNotHeld(holder);
+    if (mine !== held) screen.line('notice', text);
+    held = mine;
+    return text;
+  }
+
+  async function lookNow(): Promise<void> {
+    const mine = session;
+    if (looking || !mine) return;
+    looking = true;
+    try {
+      const found = await messages.read(earlier);
+      if (session !== mine) return;
+      earlier = [];
+      const name = messages.name();
+      if (name && name !== address) {
+        address = name;
+        screen.line('notice', TEXTS.address(name, process.pid));
+        await mine.append({ type: 'address', instance: name });
+      }
+      for (const message of found) {
+        if (handled.has(message.id)) continue;
+        handled.add(message.id);
+        screen.line(message.verified ? 'notice' : 'warning', TEXTS.messageFrom(visibleLine(message.from), visibleLine(message.at), message.verified));
+        screen.line('message', message.text);
+        if (message.verified) queue.push(message);
+      }
+      if (looks % SEAT_EVERY === 0) await checkSeat();
+      looks += 1;
+      trouble = '';
+    } catch (error) {
+      const cause = error instanceof Error ? error.message : String(error);
+      if (cause !== trouble) screen.line('warning', TEXTS.messagesTrouble(cause));
+      trouble = cause;
+    } finally { looking = false; }
+    ring();
+  }
+
+  const hand = createSendHand({ messages, screen, mask, budget: () => budget, record: (to, text) => session!.append({ type: 'sent', to, text }) });
+
+  return {
+    hand,
+    serve(next) {
+      const past = next.exchanges();
+      [session, budget, queue, address] = [next, createReplyBudget(settings, past), [], null];
+      handled = new Set(past.flatMap((one) => (one.way === 'in' ? [one.id] : [])));
+      // A message can wait under the address of the run that ended.
+      earlier = next.addresses();
+      clearInterval(look);
+      look = setInterval(() => { void lookNow(); }, LOOK_MS);
+      plan();
+      void lookNow();
+    },
+    wake() {
+      if (waker.signal.aborted) waker = new AbortController();
+      ring();
+      return waker.signal;
+    },
+    take() {
+      if (!due()) return null;
+      if (answering()) {
+        const some = queue.splice(0, AT_ONCE);
+        for (const { from } of some) budget.received(from);
+        return { text: `${TEXTS.messagesPrompt}\n\n${some.map(framed).join('\n\n')}`, origin: { from: 'messages', messages: some.map(({ id, from }) => ({ id, from })) } };
+      }
+      tick = false;
+      return { text: TEXTS.loopPrompt(new Date().toISOString()), origin: { from: 'loop' } };
+    },
+    began() { busy = true; },
+    ended(status) {
+      busy = false;
+      freeAt = Date.now() + GAP_MS;
+      if (status === 'done') { failures = 0; paused = false; }
+      if (status !== 'failed' || (failures += 1) < FAILURES || paused) return;
+      paused = true;
+      tick = false;
+      screen.line('warning', TEXTS.loopStopped(FAILURES));
+    },
+    spent(more) { for (const name of ['requests', 'input', 'output'] as const) cost[name] += more[name]; },
+    status: () => ({ ...cost, seat: held, everyMinutes: ticking && !paused ? every : 0 }),
+    loop(word) {
+      const minutes = /^\d{1,4}$/.test(word) ? Number(word) : 0;
+      if (minutes > 0) every = minutes;
+      else if (word !== '' && word !== 'on' && word !== 'off') return TEXTS.loopUsage;
+      if (word !== '') {
+        [ticking, paused, tick, failures] = [word !== 'off', false, false, 0];
+        plan();
+      }
+      return TEXTS.loopState(ticking && !paused ? every : 0, queue.length);
+    },
+    async seat() {
+      const text = await checkSeat();
+      return `${TEXTS.address(messages.name() ?? TEXTS.unknownSender, process.pid)}\n${text}`;
+    },
+    stop() { clearInterval(timer); clearInterval(look); session = null; },
+  };
+}
