@@ -88,10 +88,12 @@ function cleanEnv(consumer, registry) {
 export const registryNotVisible = (output) =>
   /\b(?:ETARGET|E404)\b|\bnotarget\b|No matching version found|is not in this registry|404 Not Found/i.test(output);
 
-function run(cmd, args, { cwd, env, log, timeout = 600_000 }) {
+export function run(cmd, args, { cwd, env, log, timeout = 600_000 }) {
   const result = spawnSync(cmd, args, { cwd, env, encoding: 'utf8', timeout, maxBuffer: 64 * 1024 * 1024 });
   const text = `$ ${cmd} ${args.join(' ')}\n${result.stdout ?? ''}${result.stderr ?? ''}\n[exit ${result.status}${result.signal ? ` signal ${result.signal}` : ''}]\n`;
   if (log) fs.appendFileSync(log, text);
+  // A green job must show which version it did not test (frozen-registry.mjs).
+  for (const line of text.match(/^frozen-registry: .*$/gm) ?? []) process.stderr.write(`${line}\n`);
   return { status: result.error ? 1 : result.status, output: `${result.stdout ?? ''}${result.stderr ?? ''}`, error: result.error?.message };
 }
 

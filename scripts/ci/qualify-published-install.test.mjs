@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { GuardError, createRegistry, readPackedManifest, runNpmPack, sha256File } from './publishable-manifests.mjs';
-import { SLSA_V1, applyEngramParse5Override, checkProvenance, checkSiblingRanges, entryPoints, loadSiblings, missingSibling, parseExactSpec, qualify, registryNotVisible, vulnerableParse5 } from './qualify-published-install.mjs';
+import { SLSA_V1, applyEngramParse5Override, checkProvenance, checkSiblingRanges, entryPoints, loadSiblings, missingSibling, parseExactSpec, qualify, registryNotVisible, run, vulnerableParse5 } from './qualify-published-install.mjs';
 
 const tmp = (p) => fs.mkdtempSync(path.join(os.tmpdir(), p));
 function build(manifest, files) {
@@ -151,6 +151,16 @@ test('sibling hash, head, identity, unlisted archive and range mismatches block'
   assert.throws(() => loadSiblings(extra, {}), /unlisted archive/);
   assert.throws(() => checkSiblingRanges([{ name: 'x', version: '1', dependencies: { '@sentropic/fx-b': '^2.0.0' } }], [{ name: '@sentropic/fx-b', version: '1.1.0' }]), /does not accept/);
   assert.equal(await probe({ tarball: a, siblingsDir: siblingDir([b, c], (r) => ({ ...r, sha256: '0'.repeat(64) })) }), 1);
+});
+
+test('should show in the job, and not only in its log file, which version was not offered', (t) => {
+  const line = 'frozen-registry: @sentropic/fx-b@1.0.1 HEAD 404, not offered';
+  const shown = t.mock.method(process.stderr, 'write', () => true).mock;
+  const { output } = run(process.execPath, ['-e', `console.error(${JSON.stringify(line)}); console.error('npm notice')`], { cwd: os.tmpdir(), env: process.env });
+  t.mock.restoreAll();
+  assert.deepEqual(shown.calls.map((call) => call.arguments[0]), [`${line}\n`]);
+  assert.equal(missingSibling(output), null);
+  assert.equal(registryNotVisible(output), false); // nothing to wait for
 });
 
 test('confirmed missing sibling: pending (non-blocking) in PR candidates, blocking after publication', async () => {
