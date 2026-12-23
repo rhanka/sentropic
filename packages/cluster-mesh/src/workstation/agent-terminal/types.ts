@@ -76,3 +76,107 @@ export type SessionBlock =
   | { type: 'tool_result'; tool_use_id: string; content: string; is_error: boolean };
 /** `model` is the author of an assistant message. */
 export type SessionMessage = { role: 'user' | 'assistant'; content: string | readonly SessionBlock[]; model?: string };
+
+/** One line of the journal. */
+export type SessionRecord =
+  | { type: 'open'; id: string; folder: string }
+  | { type: 'prompt'; turn: string; text: string }
+  | { type: 'reply'; model: string; content: readonly SessionBlock[] }
+  | { type: 'intent'; callId: string; name: string }
+  | { type: 'outcome'; callId: string; name: string; result: HandResult }
+  | { type: 'end'; status: TurnEnd['status']; cause?: string }
+  | { type: 'compact'; summary: string; covered: number };
+
+export interface Session {
+  readonly id: string;
+  /** Real path of the repository root. */
+  readonly folder: string;
+  /** Calls whose effects are unknown after a crash. They are shown, never run again. */
+  readonly unknownEffects: readonly { callId: string; name: string }[];
+  /** Conversation rebuilt from the journal. Roles alternate and every tool call has its result. */
+  history(): readonly SessionMessage[];
+  /** Model of the last reply, null when there is none. */
+  lastModel(): string | null;
+  /** On disk when it settles. A rejection means that no further effect may start. */
+  append(record: SessionRecord): Promise<void>;
+  /** Releases the writer lock. */
+  close(): Promise<void>;
+}
+
+export type SessionRow = {
+  id: string;
+  folder: string;
+  /** First words of the first prompt. */
+  title: string;
+  /** ISO 8601. */
+  updatedAt: string;
+  model: string | null;
+  turns: number;
+  /** Another stp writes in it now. */
+  busy: boolean;
+};
+
+export interface SessionStore {
+  /** Without `id`: a new session. With `id`: that session, repaired, with this process as its only writer. */
+  open(id?: string): Promise<Session>;
+  /** Sessions of the current folder, latest first. */
+  list(): Promise<SessionRow[]>;
+}
+
+/** `text` is the final answer. `cause` is a sentence for the owner when the status is not `done`. */
+export type TurnEnd = { status: 'done' | 'stopped' | 'failed'; text: string; cause?: string };
+
+/** Loop host: what the terminal drives. */
+export interface Loop {
+  /** Never rejects. After `stopped` or `failed`, the next turn continues the same conversation. */
+  turn(text: string): Promise<TurnEnd>;
+  /** Stops the reply, the question or the command. */
+  stop(): void;
+  model(): ModelRow;
+  /** Between two turns only. Keeps the conversation. */
+  useModel(row: ModelRow): void;
+  compact(focus?: string): Promise<TurnEnd>;
+  /** Stops the turn, then closes the session. */
+  close(): Promise<void>;
+}
+
+export type ModelRow = {
+  /** Name sent to the gateway and typed after `/model`. */
+  id: string;
+  provider: string;
+  /** `answers`: the seat refuses tools, so no hand is offered. `login`: the account needs a new login. */
+  state: 'ready' | 'answers' | 'login' | 'down';
+  /** Tokens, from the catalog. */
+  contextWindow: number;
+  /** Tokens, from the catalog; null when unknown. */
+  maxOutput: number | null;
+  /** Cause shown to the owner when the state is not `ready`. */
+  note?: string;
+};
+
+export interface ModelAccess {
+  /** Endpoint without a final slash; `/v1/messages` is added to it. The token goes in `x-api-key`. */
+  ensure(): Promise<{ endpoint: string; token: string }>;
+  models(): Promise<ModelRow[]>;
+  stop(): Promise<void>;
+}
+
+export interface MemoryClient {
+  /** Memory recalled for a session that opens, or null. Untrusted text. */
+  start(id: string): Promise<string | null>;
+  /** Records an owner text or a final answer. Gives the memory recalled for an owner text, or null. */
+  said(id: string, who: 'owner' | 'final', text: string): Promise<string | null>;
+}
+
+/** Shown as coming from another agent, never as the owner. */
+export type PeerMessage = { id: string; from: string; at: string; text: string };
+
+/** A running session of any CLI, for `/sessions`. `name` is what `/send` accepts. */
+export type PeerSession = { name: string; cli: string; folder: string | null };
+
+export interface MessageClient {
+  count(): Promise<number>;
+  read(): Promise<PeerMessage[]>;
+  send(to: string, text: string): Promise<void>;
+  sessions(): Promise<PeerSession[]>;
+}
