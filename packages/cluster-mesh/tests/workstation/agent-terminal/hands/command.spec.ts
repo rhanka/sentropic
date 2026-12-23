@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { DEFAULT_WORKSTATION_POLICY } from '../../../../src/workstation/lane-pilot/policy.js';
@@ -131,6 +131,24 @@ describe('stp hands: commands', () => {
     expect(await done).toMatchObject({ status: 'interrupted', text: expect.stringContaining('Stopped by the owner. Its effects are unknown.') });
     expect(Date.now() - start).toBeLessThan(2000);
     expect(pidsIn(join(root, 'pids')).filter(alive)).toEqual([]);
+  });
+
+  it('gives its answer once the first process of the closed space is dead, wherever it is', async () => {
+    const { base, root, home } = scratch({}), folder = openFolder(root, home), first = join(base, 'first'), env = { ...process.env, HOME: home };
+    const { bwrap } = fakeBwrap(base, true, `setsid sleep 65 3>&- >/dev/null 2>&1 & first=$!; echo $first > '${first}'`);
+    const run = createCommandHand(folder, { closedSpace: createClosedSpace(folder, { bwrap, home, env, policy: DEFAULT_WORKSTATION_POLICY }), env, logs: join(base, 'logs') });
+    for (const command of ['sleep 60', 'echo done']) {
+      const stop = new AbortController(), args = { command };
+      await run.preview(args);
+      const done = run.run(args, yes, stop.signal);
+      if (command === 'sleep 60') {
+        await until(() => pidsIn(first).length === 1);
+        setTimeout(() => stop.abort(), 100);
+      }
+      expect((await done).text).not.toContain('could not be stopped');
+      expect(pidsIn(first).filter(alive)).toEqual([]);
+      rmSync(first);
+    }
   });
 
   it('stops within 2 seconds and leaves no process, outside, whatever the processes do to stay', async () => {
