@@ -45,7 +45,7 @@ export function createModels(options: ModelsOptions): Models {
     const row = { id, provider, contextWindow: capabilities.contextWindowTokens ?? CONTEXT_WINDOW, maxOutput: capabilities.maxOutputTokens ?? null };
     const seat = seats.find((entry) => entry.provider === provider);
     if (seat?.state === 'refused') return { ...row, state: 'down', note: TEXTS.programRefused(seat.code ?? '') };
-    if (seat?.state === 'login') return { ...row, state: 'login', note: TEXTS.loginNeeded };
+    if (seat?.state === 'login') return { ...row, state: 'login', note: TEXTS.loginAsked };
     if (seat?.state === 'none') return { ...row, state: 'login', note: TEXTS.noSeat };
     if (calls.filter(({ model }) => model === id).at(-1)?.kind === 'unknown-model') return { ...row, state: 'down', note: TEXTS.notOffered };
     return seat?.tools === false ? { ...row, state: 'answers', note: TEXTS.answersOnly } : { ...row, state: 'ready' };

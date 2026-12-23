@@ -74,6 +74,8 @@ it('tells a real expired login, a missing account and a model that is not offere
   accounts = [account('mistral-vibe', 'reauth_required')];
   const models = make();
   expect(await models.find('mistral-a')).toMatchObject({ state: 'login', note: expect.stringContaining('/seats') });
+  // h2a gives the same state to an account whose program was refused: stp does not promise that a login is enough.
+  expect((await models.find('mistral-a'))!.note).toContain('not known');
   expect(await models.find('muse-a')).toMatchObject({ state: 'login', note: expect.stringContaining('no account') });
   expect(await models.find('nothing')).toBeNull();
   accounts = [account('mistral-vibe')];
