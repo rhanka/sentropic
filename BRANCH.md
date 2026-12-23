@@ -44,9 +44,9 @@
   - [x] Failing cases on the present code: a real edit needs more than 1,024 tokens; a task needs more than ten rounds.
   - [x] Settings `maxTokens` and `maxRounds`; chat-core keeps 1,024 and 10, because its default context is 8,192; `stp` sets 16,000 and 40.
   - [x] Gate: `make typecheck-chat-core`, `make test-pkg-chat-core SCOPE="tests --pool=threads" ENV=test-stp-session` (805 passed).
-- [ ] **Lot 2 — Journal**
-  - [ ] `packages/cluster-mesh/tests/workstation/agent-terminal/session/journal.spec.ts`
-  - [ ] Append, torn last line, repair, list, resume, one writer.
+- [x] **Lot 2 — Journal**
+  - [x] `packages/cluster-mesh/tests/workstation/agent-terminal/session/journal.spec.ts`
+  - [x] Append, torn last line, repair, list, resume, one writer.
 - [ ] **Lot 3 — Loop host**
   - [ ] `packages/cluster-mesh/tests/workstation/agent-terminal/session/loop.spec.ts`
   - [ ] Calls, live lines, signatures, stop, model change, compaction.
