@@ -3,6 +3,7 @@ import { readRemoteControlKillFlag } from '../../src/workstation/local/h2a/runti
 import { readRunnerAuthority } from '../../src/workstation/local/h2a/runtime/remote-agent/runner-authority-store.js';
 import { readPublishedQualifiedClock } from '../../src/workstation/local/h2a/runtime/remote-agent/qualified-clock-anchor.js';
 import { readRevokedInstancesRegistry } from '../../src/workstation/local/h2a/runtime/remote-agent/trunk-instance.js';
+import { readLinkStatusFile } from '../../src/workstation/local/h2a/runtime/remote-agent/trunk-client.js';
 import { epoch, rollingLink } from './fixtures/rolling-link.js';
 
 for (const timersFirst of [true, false]) {
@@ -61,7 +62,7 @@ it('a timed out pong still cuts after checking for stops and retains the hold-of
   sent.length = 0;
   advance(43_000);
   renew(47000);
-  expect(client.getState()).toBe('ready');
+  expect(client.getState()).toBe('disconnected');
   expect(client.getAuthority()).toBeNull();
   await Promise.resolve();
   advance(50);
@@ -70,4 +71,51 @@ it('a timed out pong still cuts after checking for stops and retains the hold-of
   expect(sent).toEqual([]);
   advance(3949);
   expect(open).toHaveBeenCalledTimes(1);
+});
+
+it.each([1, 100])('finds a stop behind a first frame just %i ms late', async late => {
+  const onOpen = vi.fn();
+  const { advance, send, renew, box, sent, client, open } = await rollingLink({ terminalConsumer: { onOpen } });
+  advance(5800 + late, false);
+  renew(7800);
+  advance(0);
+  send('term.open', { ch: 2, mode: 'observe', sid: 'test', afterSeq: null, receivedSegBytes: 0 });
+  send('ping', { at: epoch + 5000 });
+  send('kill', { killId: 'stop' });
+  advance(60_000);
+  expect(readRemoteControlKillFlag(box.root).kill).toBe(true);
+  expect(client.getState()).toBe('killed');
+  expect(onOpen).not.toHaveBeenCalled();
+  expect(sent).toEqual(['bye']);
+  expect(open).toHaveBeenCalledTimes(1);
+});
+
+it('honours the site broker-superseded error during the scan', async () => {
+  const { advance, renew, send, client, open, sent } = await rollingLink();
+  advance(8000);
+  renew(9800);
+  send('err', { code: 'broker-superseded', retryable: false });
+  advance(50);
+  advance(60_000);
+  expect(client.getState()).toBe('superseded');
+  expect(client.readLinkStatus()?.reason).toBe('broker-superseded');
+  expect(open).toHaveBeenCalledTimes(1);
+  expect(sent).toEqual([]);
+});
+
+it('denies expired reads without letting a getter start the scan or remove records', async () => {
+  const { advance, store, box, client } = await rollingLink();
+  const status = readLinkStatusFile(box.root);
+  advance(8000, false);
+  expect(client.getAuthority()).toBeNull();
+  expect(client.availableOutput(1)).toEqual({ records: 0, bytes: 0 });
+  expect(readRunnerAuthority(store).state).toBe('valid'); // Raw record, already past its deadline.
+  expect(readPublishedQualifiedClock(box).state).toBe('valid');
+  expect(readLinkStatusFile(box.root)).toEqual(status);
+  expect(client.getState()).toBe('disconnected');
+  expect(client.readLinkStatus()?.state).toBe('disconnected');
+  advance(0);
+  expect(readRunnerAuthority(store).state).toBe('invalid');
+  expect(readPublishedQualifiedClock(box).state).toBe('absent');
+  expect(readLinkStatusFile(box.root)).toMatchObject({ state: 'disconnected', reason: 'authority-expired' });
 });
