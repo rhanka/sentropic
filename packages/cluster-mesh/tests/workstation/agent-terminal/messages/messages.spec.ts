@@ -22,7 +22,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   if (name === 'h2a_identity_status') return reply(id, (asked += 1) < 2 ? { state: 'identity_pending' } : { state: 'identity_ready', instance: 'stp:me' });
   if (name === 'h2a_discover_sessions') return reply(id, { sessions: [{ instance: 'stp:me', host: 'stp' }, { instance: 'codex:peer', host: 'codex', workspace: { path: '/work' } }, { host: 'broken' }] });
   if (name === 'h2a_inbox') return reply(id, { envelopes: args.instance === 'stp:me' ? box : args.instance === 'stp:before' ? old : [] });
-  if (name === 'h2a_conductor') return reply(id, args.workspacePath === process.cwd() ? { conductor: 'stp:me', expiresAt: 'later' } : { conductor: null });
+  if (name === 'h2a_conductor') return reply(id, args.workspacePath === process.cwd() ? { conductor: 'stp:me', expiresAt: 'later' } : { conductor: null, ...(args.workspacePath === '/unknown' && { reason: 'claim-dormant' }) });
   if (args.to === 'die') process.exit(3);
   if (args.to !== 'codex:peer') return reply(id, { error: 'unknown recipient ' + args.to }, true);
   box.push({ id: 'm' + (box.length + 1), type: 'message', createdAt: '', actor: { instance: args.to }, body: { text: 'echo ' + args.message } });
@@ -55,6 +55,15 @@ it('reads what waits under an older address of the session, from its start only,
   expect((await messages.read([{ instance: 'stp:before', since }, { instance: 'stp:me', since: 0 }])).map(({ id }) => id)).toEqual(['o13', 'm1']);
   expect(await messages.read([{ instance: 'stp:before', since }])).toEqual([]);
   expect(await messages.seat()).toEqual({ mine: true, holder: 'stp:me', until: 'later' });
+});
+
+it('does not take a seat that h2a cannot tell for a free one', async () => {
+  const at = (path: string) => createMessages({ folder: path, open: () => openBridge({ command: process.execPath, args: [join(folder, 'server.mjs'), log], cwd: folder, env: {} }) });
+  const [free, unknown] = [at('/free'), at('/unknown')];
+  try {
+    expect(await free.seat()).toEqual({ mine: false, holder: null, until: null });
+    await expect(unknown.seat()).rejects.toThrow('the seat of conductor is not known (claim-dormant), so the messages wait');
+  } finally { await Promise.all([free.close(), unknown.close()]); }
 });
 
 it('gives the cause of a refusal and keeps the same child', async () => {

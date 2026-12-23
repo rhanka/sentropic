@@ -12,13 +12,13 @@ const settings = { name: null, coordinator: null, everyMinutes: 20, repliesPerHo
 const yes: Verdict = { allow: true, space: 'closed', network: false, gitWrite: false };
 const message = (id: string, from = PEER, verified = true, text = 'hello'): PeerMessage => ({ id, from, at: 'noon', text, verified });
 
-let inbox: PeerMessage[], sent: string[], lines: string[], records: SessionRecord[], past: Exchange[], work: Work[], seat: Seat, conductor: Conductor;
+let inbox: PeerMessage[], sent: string[], lines: string[], records: SessionRecord[], past: Exchange[], work: Work[], seat: Seat, seatFails: boolean, conductor: Conductor;
 const start = (extra: Partial<typeof settings> = {}, state = () => String(Date.now())): void => {
   conductor = createConductor({
     state,
     settings: { ...settings, ...extra }, mask: (text) => text.replace('sk-secret', '[masked]'), screen: { line: (kind, text) => { lines.push(`${kind}: ${text}`); } },
     messages: { name: () => 'stp:me', count: async () => 0, read: async () => inbox.splice(0), sessions: async () => [], close: async () => {},
-      send: async (to, text) => { sent.push(`${to}: ${text}`); }, seat: async () => seat },
+      send: async (to, text) => { sent.push(`${to}: ${text}`); }, seat: async () => { if (seatFails) throw new Error("no answer"); return seat; } },
   });
   conductor.serve({ exchanges: () => past, work: () => work, addresses: () => [{ instance: 'stp:before', since: 0 }], append: async (record) => { records.push(record); } } as Partial<Session> as Session);
 };
@@ -27,7 +27,7 @@ const say = async (to: string, text = 'answer') => {
   const preview = await conductor.hand.preview({ to, text });
   return preview.refusal ?? (await conductor.hand.run({ to, text }, yes, new AbortController().signal)).text;
 };
-beforeEach(() => { vi.useFakeTimers(); seat = { mine: false, holder: null, until: null }; [inbox, sent, lines, records, past, work] = [[], [], [], [], [], []]; });
+beforeEach(() => { vi.useFakeTimers(); seatFails = false; seat = { mine: false, holder: null, until: null }; [inbox, sent, lines, records, past, work] = [[], [], [], [], [], []]; });
 afterEach(() => { conductor?.stop(); vi.useRealTimers(); });
 
 describe('the messages of a conductor', () => {
@@ -162,6 +162,24 @@ describe('the seat of a conductor', () => {
       conductor.stop();
       lines = [];
     }
+  });
+
+  it('should keep the messages while the seat cannot be read, and look at it again before each answer', async () => {
+    seatFails = true;
+    inbox = [message('m1')];
+    start();
+    await pass(21 * MINUTE);
+    expect(conductor.take()).toBeNull();
+    expect(lines.join()).toContain('no answer');
+    seatFails = false;
+    await pass(11_000);
+    expect(conductor.take()?.origin.from).toBe('messages');
+    conductor.ended('done');
+    await pass(31_000);
+    seat = { mine: false, holder: SWARM, until: null };
+    inbox = [message('m2')];
+    await pass(11_000);
+    expect(conductor.take()).toBeNull();
   });
 
   it('should keep a sender from writing outside of its frame', async () => {

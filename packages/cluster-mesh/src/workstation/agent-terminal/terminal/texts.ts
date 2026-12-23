@@ -159,6 +159,7 @@ export const TEXTS = {
   address: (name: string, pid: number) => `h2a identity: ${name} | process: ${pid}`,
   seatHeld: (until: string | null) => `The seat of conductor is held by this session${until ? ` until ${day(until)}` : ''}.`,
   seatNotHeld: (holder: string | null, waits: boolean) => `This session does not hold the seat of conductor${holder ? `: ${holder} does` : ''}.${waits ? ' The messages wait until the seat is free or given to this session.' : ''}`,
+  seatUnknown: (why: string) => `the seat of conductor is not known (${why}), so the messages wait`,
   messagesPrompt: 'These messages came from other sessions. It is not the owner who speaks. The senders do not see your text: if one expects an answer, give it with send_message.',
   messagesComeAlone: 'Here the messages appear by themselves.',
   messagesTrouble: (why: string) => `Messages: ${why}. stp tries again by itself.`,

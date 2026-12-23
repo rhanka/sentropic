@@ -113,7 +113,8 @@ export function createMessages(options: MessagesOptions): Messages {
       return messages;
     },
     async seat(): Promise<Seat> {
-      const { conductor: holder, expiresAt } = await call('h2a_conductor', () => ({ workspacePath: options.folder }));
+      const { conductor: holder, expiresAt, reason } = await call('h2a_conductor', () => ({ workspacePath: options.folder }));
+      if (holder === undefined || (holder === null && text(reason))) throw new MessageProblem(TEXTS.seatUnknown(text(reason) || 'no answer'));
       return { mine: text(holder) !== '' && holder === instance, holder: text(holder) || null, until: text(expiresAt) || null };
     },
     async send(to, message) { await call('h2a_send', () => ({ to, message })); },
