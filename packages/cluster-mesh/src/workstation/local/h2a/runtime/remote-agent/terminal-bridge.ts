@@ -273,6 +273,7 @@ interface ChannelState {
   assembler: TerminalOutputAssembler | null;
   /** Last observed geometry and the last native chunk observed at that size. */
   geometry?: { cols: number; rows: number; through: number };
+  pendingSize?: ChannelState["geometry"];
   pollTimer: unknown;
   coalesceTimer: unknown;
   lastShareCheckAtMs: number;
@@ -506,6 +507,30 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
     chState.assembler?.releaseBufferForCreditPause();
   }
 
+  function announceSize(chState: ChannelState): boolean {
+    const size = chState.pendingSize;
+    if (!size) return true;
+    let sent = false;
+    const gate = catalogue.withShareAllowed(chState.sid, () => {
+      if (!chState.closed) sent = chState.ctx.sendControl({
+        t: "x-term-size", sid: chState.sid, incarnation: chState.incarnation,
+        size: { cols: size.cols, rows: size.rows }
+      });
+    }, shareFrame(chState.open));
+    if (!gate.allowed) abortChannelWithErr(chState, gate.reason, false, true);
+    if (chState.closed) return false;
+    if (!sent) {
+      // Keep only the batch boundary. Reread its output after the notice
+      // succeeds, even if the native terminal has changed size again.
+      pauseForCredit(chState);
+      schedulePoll(chState);
+      return false;
+    }
+    chState.geometry = size;
+    chState.pendingSize = undefined;
+    return true;
+  }
+
   function pumpSend(chState: ChannelState, flushTail: boolean): boolean {
     if (chState.closed || !chState.assembler) return false;
     const assembler = chState.assembler;
@@ -622,6 +647,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
       return;
     }
 
+    if (!announceSize(chState)) return;
     chState.readInFlight = true;
     let replay: NativeObserverReplay;
     try {
@@ -736,6 +762,9 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
     // chunk read back after a credit pause) before changing the reader's grid.
     const previous = chState.geometry;
     const { cols, rows } = validState;
+    const geometry = { cols, rows, through: Math.max(
+      replay.gap ? 0 : previous?.through ?? 0, chState.assembler.lastSentSeq, replay.chunks.at(-1)?.seq ?? 0
+    ) };
     if (previous && !replay.gap && (previous.cols !== cols || previous.rows !== rows)) {
       if (previous.through > chState.assembler.lastSentSeq) {
         chState.assembler.pushChunks(replay.chunks.filter(chunk => chunk.seq <= previous.through), clock.now());
@@ -748,18 +777,9 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
           return;
         }
       }
-      let sent = false;
-      const gate = catalogue.withShareAllowed(chState.sid, () => {
-        if (!chState.closed) sent = chState.ctx.sendControl({
-          t: "x-term-size", sid: chState.sid, incarnation: chState.incarnation, size: { cols, rows }
-        });
-      }, shareFrame(chState.open));
-      if (!gate.allowed) return abortChannelWithErr(chState, gate.reason, false, true);
-      if (!sent || chState.closed) return teardownChannelLocal(chState, "link");
-    }
-    chState.geometry = { cols, rows, through: Math.max(
-      replay.gap ? 0 : previous?.through ?? 0, chState.assembler.lastSentSeq, replay.chunks.at(-1)?.seq ?? 0
-    ) };
+      chState.pendingSize = geometry;
+      if (!announceSize(chState)) return;
+    } else chState.geometry = geometry;
     chState.assembler.pushChunks(replay.chunks, clock.now());
 
     const isExited = validState.status === "exited";

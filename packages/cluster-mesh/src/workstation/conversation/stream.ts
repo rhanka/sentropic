@@ -125,7 +125,16 @@ export class ConversationStream {
         // A detach during I/O must not lose lines already consumed by the follower.
         for (const line of result.lines) {
           const events = this.#turns.read(line);
-          this.#log.append(events);
+          try {
+            this.#log.append(events);
+          } catch {
+            // poll already consumed the entire batch. Deliver the gap under
+            // the old producer, then recover from the authoritative snapshot.
+            this.#resync = true;
+            this.#log.append([{ turnId: 'view:journal-gap', kind: 'status',
+              data: { status: 'gap', metadata: { reason: 'journal-append-failed', liveBoundary: 0 } } }]);
+            break;
+          }
           if (events.some(event => event.kind === 'status' && event.data.status === 'gap')) {
             this.#resync = true;
             break;
