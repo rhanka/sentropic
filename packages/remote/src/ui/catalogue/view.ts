@@ -1,4 +1,6 @@
 import type { CatalogueRecord, CatalogueRow } from '../../catalogue/read-model.ts';
+import { messages } from '../i18n/messages.ts';
+import type { MessageKey } from '../i18n/messages.ts';
 import { localeOf, setText, t } from '../i18n/text.ts';
 import { action } from '../session-controls/view.ts';
 
@@ -66,10 +68,11 @@ export function catalogueView(parent: HTMLElement, open: (nodeId: string, row: C
         }
         const content = Object.assign(document.createElement('span'), { className: 'st-selectableRow__content' });
         const wsCaption = row.workspaceName ?? row.workspaceLabel;
-        const caption = [row.cliHost, hasWorkspaces && !isPersonal(row) ? undefined : wsCaption, enabled ? undefined : row.workStatus].filter(Boolean).join(' · ');
-        const state = enabled ? row.workStatus : t(document, row.excluded ? 'sessions.sharingOff' : 'terminal.unavailable');
+        const work = Object.hasOwn(messages, `work.${row.workStatus}`) ? t(document, `work.${row.workStatus}` as MessageKey) : row.workStatus;
+        const caption = [row.cliHost, hasWorkspaces && !isPersonal(row) ? undefined : wsCaption, enabled ? undefined : work].filter(Boolean).join(' · ');
+        const state = enabled ? work : t(document, row.excluded ? 'sessions.sharingOff' : 'terminal.unavailable');
         group.sessions.push({ id, title: name, agent: row.cliHost, status: state, disabled: !enabled });
-        const tone = enabled && /^(working|running|busy|active|au travail)$/i.test(state) ? 'info' : 'neutral';
+        const tone = enabled && /^(working|running|busy|active|au travail)$/i.test(row.workStatus) ? 'info' : 'neutral';
         content.append(
           Object.assign(document.createElement('span'), { className: 'st-navItem__title', textContent: name }),
           Object.assign(document.createElement('span'), { className: 'st-navItem__caption st-selectableRow__caption', textContent: caption }),

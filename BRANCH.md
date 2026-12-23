@@ -25,6 +25,8 @@
 - [x] `BRRL-FL2` — `clarification`: the stop button stayed disabled after a stop and a recovery until the page was reloaded. It is now disabled only while its request runs, and the facts of a stop leave with its lock.
 - [x] `BRRL-FL3` — `clarification`: the answer to a stop has no fact about the key, so the page says that its revocation was requested.
 - [ ] `BRRL-FL4` — `attention`: the browser of the owner showed English. The old page read only the first language of the browser; that his browser puts another language first is likely, not verified. If English comes before French there, the page starts in English until French is chosen once.
+- [x] `BRRL-FL5` — `clarification`: on `a25823f18` plus the words of the session states, 701 tests passed, none failed, 97 skipped for lack of a database; the browser target passed 12 of 12 in 42 seconds on the workstation.
+- [ ] `BRRL-FL6` — `attention`: on a locked page, the notice and the card both say that only passkey confirmations are allowed. The locked page of lot B4 replaces both.
 
 ## AI Flaky tests
 - [x] N-A: no AI provider in this scope.
@@ -47,7 +49,7 @@
   - [x] Tests: both languages for every key, no text written elsewhere, no mixed screen, stop after a recovery.
   - [ ] Lot gate:
     - [x] `make -f packages/remote/Makefile typecheck-remote lint-remote ENV=test-remote-header`
-    - [ ] `make -f packages/remote/Makefile test-remote ENV=test-remote-header`
-    - [ ] `make -f packages/remote/Makefile test-remote-login ENV=test-remote-header`
-    - [ ] Screenshots in both languages, 1440 and 412 px, read
+    - [x] `make -f packages/remote/Makefile test-remote ENV=test-remote-header`
+    - [x] `make -f packages/remote/Makefile test-remote-login ENV=test-remote-header`
+    - [x] Screenshots in both languages, 1440 and 412 px, read
     - [ ] CI of the pull request
