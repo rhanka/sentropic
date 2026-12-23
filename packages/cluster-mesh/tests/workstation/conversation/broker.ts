@@ -28,6 +28,7 @@ export async function until(ready: () => boolean): Promise<void> {
 
 /** What the site's broker says and hears, frame by frame. */
 class Broker {
+  beforeSend?: (record: Fields) => void;
   readonly heard: { readonly record: Fields; readonly body: Uint8Array }[] = [];
   #handlers!: TrunkConnectionHandlers;
   #s = 0;
@@ -67,12 +68,13 @@ class Broker {
   }
 }
 
-export async function shared(agreed: boolean, label = 'demo', readBootMs?: () => number) {
+export async function shared(agreed: boolean, label = 'demo', readBootMs?: () => number, workstation?: string) {
   const claude = fakeClaude([user('u1', 'question'), answer('a1', 'answer'), turnEnd('e1')]);
   claude.setSession({ name: label });
   const sandbox = createRemoteAgentSandbox();
   cleanups.push(() => sandbox.dispose());
   const where = { configDir: sandbox.configDir, env: sandbox.env };
+  if (workstation !== undefined) sandbox.env.SENTROPIC_WORKSTATION_NAME = workstation;
   const native = { id: 'demo', generation: 'g1', incarnation: 'i1', status: 'running' as const, socketPath: '/nowhere',
     pid: claude.pid, startedAt: 1, cols: 80, rows: 24, holderKind: 'none' as const, controllerEpoch: 0, latestSeq: 0,
     exit: null, stopSignal: null, controlled: false };
@@ -80,20 +82,35 @@ export async function shared(agreed: boolean, label = 'demo', readBootMs?: () =>
   const share = setShareOptIn({ ...where, sid, hostGeneration: 'g1', incarnation: 'i1', liveChat: true,
     ...(agreed ? { historyConsent: 'unmasked-history-v1' as const } : {}) });
   if (!share.ok) throw new Error(share.message);
-  const catalogue = createCatalogueProjector({ root: sandbox.root, ...where, readPresences: () => [],
+  const presences: Fields[] = [];
+  const catalogue = createCatalogueProjector({ root: sandbox.root, ...where, readPresences: () => presences as never,
     pollIntervalMs: 25, findConversation: pid => findClaudeSession(pid, claude),
     readNativeInventory: async () => ({ complete: true, sessions: [native] }) as never });
+  const replay = {
+    chunks: [] as { seq: number; data: string }[],
+    gap: null as null | { fromSeq: number; toSeq: number },
+    reads: 0, resizes: 0,
+  };
   const effects = createRemoteUpNativeEffects({ root: sandbox.root, ...where, scope: sandbox.root, catalogue,
     bridge: {
       connectNativeClient: async () => ({ attachObserver: async () => ({ ...native, role: 'observer' }), state: async () => native,
-        readOutput: async () => ({ ...native, chunks: [], gap: null }), close: () => undefined }) as never,
+        readOutput: async (_id: string, after: number) => {
+          replay.reads++;
+          const gap = replay.gap && replay.gap.toSeq > after ? replay.gap : null;
+          return { ...native, state: { ...native }, chunks: replay.chunks.filter(c => c.seq > after), gap };
+        }, resize: () => { replay.resizes++; }, close: () => undefined }) as never,
       conversation: createConversationModule({ env: claude.env, intervalMs: 5, findSession: pid => findClaudeSession(pid, claude) }),
     },
   } as never);
   const broker = new Broker();
+  const contract = createStaticTrunkContractProvider();
   const client = new TrunkClient({ root: sandbox.root, env: sandbox.env, enrolment: { ...FAKE_ENROLMENT, nodeId: sandbox.nodeId },
     nodeKeyOptions: where, authorityStore: { ...where, readBootMs }, connector: { open: (_endpoint, handlers) => broker.open(handlers) },
-    contract: createStaticTrunkContractProvider(), catalogue, terminalConsumer: effects.terminalConsumer,
+    contract: { ...contract, encodeFrame(record) {
+      const frame = contract.encodeFrame(record);
+      broker.beforeSend?.(record);
+      return frame;
+    } }, catalogue, terminalConsumer: effects.terminalConsumer,
     clock: { now: Date.now, setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: handle => clearTimeout(handle as never) } });
   cleanups.push(() => { client.stop('test'); effects.dispose(); });
   client.start();
@@ -106,5 +123,6 @@ export async function shared(agreed: boolean, label = 'demo', readBootMs?: () =>
   await until(() => broker.of('term.opened').length === 1);
   const watch = () => broker.say({ t: 'x-sx-watch', ch: 2, sid, producer: null, afterCliSeq: 0,
     receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131_072 });
-  return { broker, claude, client, sid, where, watch, revision: share.entry.shareRevision };
+  return { broker, claude, client, sid, where, watch, native, replay, presences, catalogue,
+    root: sandbox.root, revision: share.entry.shareRevision };
 }
