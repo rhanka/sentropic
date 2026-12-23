@@ -25,8 +25,8 @@ interface GateFiles {
   kill: string;
 }
 
-/** Writers publish by rename under one lock. A changed directory or an active
- * writer invalidates the read. Never take the durable writer lock on output. */
+/** A snapshot may authorize a read. For delivery, callers register with
+ * withHandoff before this read and stay registered through socket.send. */
 export async function checkStores(files: GateFiles, accepts: (share: string, exclusion: string | null) => boolean) {
   const stamp = async () => {
     const dir = await lstat(dirname(files.share), { bigint: true });
