@@ -42,6 +42,8 @@ export interface EngineOptions {
   readonly log: (message: string) => void;
 }
 export interface Engine {
+  /** `settled` once the connection has shown its ticket, or has ended. */
+  attach(link: Link, settled?: () => void): LinkListener;
   measures(): { readonly rooms: number; readonly processes: number };
   /** Ends every room; the devices come back, and learn it from the next service. */
   stop(): void;
@@ -120,7 +122,84 @@ export function createEngine({ apps, clock, random, startRules, log }: EngineOpt
     return room;
   }
 
+  /** Decides at once, in the order of arrival: nothing can change while a device enters. */
+  function enter(link: Link, first: string, arrived: number): { readonly room: Room; readonly number: number; readonly seat: Seat } | undefined {
+    const refuse = (code: keyof typeof ends, reason: string = code): undefined => { link.close(ends[code], reason); return undefined; };
+    let hello: Partial<Record<keyof Hello, unknown>> | null;
+    try { hello = JSON.parse(first); } catch { return refuse('refused', 'ticket'); }
+    const now = clock.now();
+    const ticket = readTicket(hello?.ticket, apps, now);
+    const device = hello?.device;
+    if (!hello || !ticket || typeof device !== 'string' || !/^[\w-]{16}$/.test(device)) return refuse('refused', 'ticket');
+    const app = apps[ticket.app]!;
+    if (link.origin === undefined || !app.origins.includes(link.origin)) return refuse('refused', 'origin');
+    if (ticket.from > now + limits.skewMs) return refuse('refused', 'early');
+    if (hello.rules !== app.rules) return refuse('version', app.rules);
+
+    const id = `${ticket.app}/${ticket.room}`;
+    let room = rooms.get(id);
+    if (!room) {
+      // Nobody opens a room by coming back to one that has ended, or with a ticket that is no longer valid.
+      if (hello.life !== undefined) return refuse('over');
+      if (ticket.until <= now) return refuse('refused', 'late');
+      if (stopping) return refuse('moved');
+      if (roomsOf(ticket.app).length >= app.rooms || (runners.get(ticket.app)?.restarts() ?? 0) > runnerLimits.restartsPerMinute) return refuse('full');
+      room = open(id, ticket);
+    }
+    if (hello.life !== undefined && String(hello.life).slice(0, 12) !== room.life) return refuse('over'); // then comes the name of the device
+    if (room.ticket.game !== ticket.game || room.ticket.seats !== ticket.seats || room.ticket.options !== ticket.options) return refuse('refused', 'room');
+    let seat = room.seats.get(ticket.seat);
+    if (!seat && ticket.until <= now) return refuse('refused', 'late');
+    if (seat && ticket.serial < seat.serial) return refuse('refused', 'serial');
+    // The seat belongs to the device on which its player asked for it last; the others come back by themselves for nothing. And an
+    // attempt that a device gave up can speak after its next one.
+    if (seat && (arrived < seat.newest || (seat.device !== device && hello.take !== true))) return refuse('replaced');
+    if (!seat) { seat = { serial: 0, connection: 0, newest: 0, device, link: undefined }; room.seats.set(ticket.seat, seat); }
+    const before = seat.link;
+    seat.serial = ticket.serial; seat.connection += 1; seat.newest = arrived; seat.device = device; seat.link = link;
+    before?.close(ends.replaced, 'replaced');
+    room.stopEmpty();
+    link.write(JSON.stringify({ seat: ticket.seat, life: room.life + device, connection: seat.connection } satisfies Place));
+    call(room, { op: 'present', room: room.number, seat: ticket.seat, here: true });
+    return { room, number: ticket.seat, seat };
+  }
+
   return {
+    attach(link, settled = nothing) {
+      const arrived = arrivals += 1;
+      let place: ReturnType<typeof enter>;
+      let asked = false; let second = -1; let count = 0; let size = 0;
+      const stopHello = clock.after(limits.helloMs, () => link.close(ends.slow, 'slow'));
+      return {
+        message(data, binary) {
+          if (link.closed || (place && place.seat.link !== link)) return; // closed or replaced: what still arrives counts for nothing
+          const now = Math.floor(clock.mono() / 1_000);
+          if (now !== second) { second = now; count = 0; size = 0; }
+          count += 1; size += data.length;
+          if (count > limits.messagesPerSecond || size > limits.bytesPerSecond) { link.close(ends.limit, 'limit'); return; }
+          if (!asked) {
+            asked = true; stopHello();
+            if (binary || data.length > limits.helloBytes) link.close(ends.refused, 'ticket'); else place = enter(link, text(data), arrived);
+            settled();
+          } else if (!binary) link.write(text(data) === '?' ? '!' : 'unknown'); // text belongs to the service: a sign of life today, voice later
+          else if (place && data.length > 0) {
+            const { room, number } = place;
+            if (room.waiting >= limits.waitingPerRoom) { link.close(ends.slow, 'slow'); return; } // the rules do not follow
+            room.waiting += 1; awake(room);
+            call(room, { op: 'receive', room: room.number, seat: number, bytes: data });
+          }
+        },
+        closed() {
+          stopHello(); settled();
+          if (!place || place.seat.link !== link) return; // replaced: the seat is still held
+          const { room, number } = place;
+          place.seat.link = undefined;
+          if (rooms.get(room.id) !== room) return;
+          call(room, { op: 'present', room: room.number, seat: number, here: false });
+          if (![...room.seats.values()].some((other) => other.link)) room.stopEmpty = clock.after(limits.emptyMs, () => end(room, 'over', 'empty'));
+        },
+      };
+    },
     measures: () => ({ rooms: rooms.size, processes: runners.size }),
     stop() {
       stopping = true;
