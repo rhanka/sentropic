@@ -1,7 +1,8 @@
-# Feature: One language at a time in Remote (`fix/remote-language`)
+# Feature: One language and clear answers in Remote (`fix/remote-language`)
 
 ## Objective
 - [x] Every text of Remote comes from one catalogue in French and English, the page speaks the language of the browser or the one chosen by hand, and the labels are short.
+- [x] A stop works again after a recovery, asks before it revokes, and never says that it failed when it may have worked; a refused or lost recovery says so at once; the page without a workstation gives the next step; no workstation is approved by a key pressed too early.
 
 ## Scope / Guardrails
 - [x] Stacked on `fix/remote-stepup-wait` (#1337) at `8563a45f8`; isolated worktree `tmp/remote-language`.
@@ -19,6 +20,7 @@
 - **Exception process**: `BRRL-EXn`, reported to the conductor with rationale, impact and rollback before use.
   - `BRRL-EX1`, allowed by the conductor on 23 December 2026: `packages/remote/equivalence.json` records the changed pinned files and the new files. Reason: `relocation-equivalence.test.ts` refuses a change that is not recorded on purpose. Impact: none on the program. Rollback: revert the commit.
   - `BRRL-EX2`, allowed by the conductor on 23 December 2026: one step in the `validate-remote` job of `.github/workflows/ci.yml` runs the existing target `test-remote-login`. Reason: no other gate cuts a real sign-in window from its page. Impact: a longer job, added duration to be read in the CI. Rollback: remove the step.
+  - `BRRL-EX3`, asked by the conductor on 23 December 2026: `apps/joint/image.mk`, `apps/joint/tests/image/fixtures/remote-source.sh` and `scripts/ci/publish-joint-image.test.mjs`, for the review of `60384da453`: a new directory for each run, the commit read back, one message for each refusal, no question at the terminal, and the missing tests. Impact: about 230 MB more under `tmp/` for each local run, removed by hand; the CI starts empty. Rollback: revert the commit.
 
 ## Feedback Loop
 - [x] `BRRL-FL1` — `clarification`: the design of the header (`FINAL.md`, lots A8, B4 and B5) keeps these texts and replaces the look; sign-out inside the identity button belongs to lot A8.
@@ -26,10 +28,13 @@
 - [x] `BRRL-FL3` — `clarification`: the answer to a stop has no fact about the key, so the page says that its revocation was requested.
 - [ ] `BRRL-FL4` — `attention`: the browser of the owner showed English. The old page read only the first language of the browser; that his browser puts another language first is likely, not verified. If English comes before French there, the page starts in English until French is chosen once.
 - [x] `BRRL-FL5` — `clarification`: on `a25823f18` plus the words of the session states, 701 tests passed, none failed, 97 skipped for lack of a database; the browser target passed 12 of 12 in 42 seconds on the workstation.
+- [ ] `BRRL-FL11` — `attention`: the repairs of Lot 2 were written test first, each test in the commit before its code. The workstation has less than the 50,000 MiB of free disk that its rule asks for, so the failure of these tests on the old code was read, not run; the CI is the first run of every commit since `e97f6777dc`.
+- [x] `BRRL-FL12` — `clarification`, decided by the conductor on 23 December 2026: on the qualification profile, a test profile, the commands to copy keep their setting names. Production never sends the enrolment reference, so its page shows only `h2a remote status`.
 - [ ] `BRRL-FL6` — `attention`: on a locked page, the notice and the card both say that only passkey confirmations are allowed. The locked page of lot B4 replaces both.
 - [x] `BRRL-FL7` — `clarification`, review MAJOR-1: the header, "Stay stopped" and "Revoke the key" share one request at a time, until its answer is on screen. The facts and the failure text of a stop leave with the lock. A stop that fails is always said, even when a lock was lifted meanwhile.
 - [x] `BRRL-FL8` — `clarification`, review MINOR-1: the texts say again that the workstation is locked, that restricted mode concerns this connection, and that a recovery asks for the passkey. The quarantine text gives no recipe: a quarantine can happen without a revocation, and the steps then differ.
 - [x] `BRRL-FL9` — `clarification`, review MINOR-2 to MINOR-6: six French sentences; the name of an unnamed session and of the conversation follow the language; so does the title of the passkey windows; incomplete site values have their own text; the language tests read joined lines, tooltips and sentences kept in a constant.
+- [x] `BRRL-FL10` — `clarification`, review of `60384da453`, MINOR-6: the image and interop gates of the joint program stay those of this checkout. They read no page. They start the pinned image in the pod that this checkout renders, so a red one shows that today's manifests no longer fit the image they would deploy. Pairing them would hide that. To read again if a change of the pod has to wait for a new pin.
 
 ## AI Flaky tests
 - [x] N-A: no AI provider in this scope.
@@ -40,7 +45,7 @@
 - Rationale: one catalogue, one test cycle.
 
 ## UAT Management (in orchestration context)
-- The owner opens Remote in preprod in French, stops everything, resumes, then stops again.
+- The owner opens Remote in preprod in French, stops everything, resumes, then stops again; then reads the page without a workstation.
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**
@@ -55,4 +60,14 @@
     - [x] `make -f packages/remote/Makefile test-remote ENV=test-remote-header`
     - [x] `make -f packages/remote/Makefile test-remote-login ENV=test-remote-header`
     - [x] Screenshots in both languages, 1440 and 412 px, read
+    - [ ] CI of the pull request
+
+- [ ] **Lot 2 — Four repairs (B3a to B3d of the approved design)**
+  - [x] Stop: the recovery card asks before it revokes; the header changes its text and its button when the box is ticked; an unclear answer is "unconfirmed"; an ended session is said; nothing is kept for later.
+  - [x] Recovery: a refusal without a ticket is shown at once and the empty window closes; the help of a blocked window stays, and Continue shows only with a ticket; a lost answer offers to reconnect; the remaining lock is named.
+  - [x] No workstation: the page of production says what to do; a failed read removes older commands.
+  - [x] Approval: after the code, the focus goes to the fingerprint; Enter approves nothing.
+  - [ ] Lot gate:
+    - [ ] `make -f packages/remote/Makefile typecheck-remote lint-remote test-remote ENV=test-remote-header`
+    - [ ] `make -f packages/remote/Makefile test-remote-login ENV=test-remote-header`
     - [ ] CI of the pull request
