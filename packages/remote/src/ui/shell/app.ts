@@ -200,7 +200,7 @@ function mountRemoteShell(
   let noticeKey: MessageKey | undefined;
   let noticeLifted = false;
   function tell(keys: MessageKey | readonly MessageKey[], tone: 'info' | 'success' | 'error' = 'info', next?: boolean | 'reconnect') {
-    noticeKey = [keys].flat()[0];
+    noticeKey = typeof keys === 'string' ? keys : keys[0];
     noticeLifted = false;
     notice.className = 'st-alert st-alert--' + tone;
     notice.hidden = false;
@@ -430,7 +430,7 @@ function mountRemoteShell(
     const left = LATCHES.filter((latch) => connHint?.latches[latch]);
     // Name the locks: "one of two" says neither what was opened nor what is next.
     tell(left.length === 0 ? 'recover.done'
-      : [`recover.cleared.${lifted}`, ...left.filter((latch) => latch !== lifted).map((latch) => `recover.left.${latch}` as const)], 'success');
+      : [`recover.cleared.${lifted}` as const, ...left.filter((latch) => latch !== lifted).map((latch) => `recover.left.${latch}` as const)], 'success');
     noticeLifted = true;
   }
 
