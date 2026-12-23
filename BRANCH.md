@@ -13,7 +13,7 @@
 - **Allowed Paths**:
   - `BRANCH.md`
   - `packages/cluster-mesh/**`
-  - `packages/remote/tests/**`, `packages/remote/package.json`
+  - `packages/remote/tests/**`, `packages/remote/package.json`, `packages/remote/equivalence.json`
   - `package-lock.json`, `api/package-lock.json`, for the package version only
 - **Forbidden Paths**: every other path, including `Makefile`, `docker-compose*.yml`, `.cursor/rules/**` and `packages/remote/src/**`.
 - **Conditional Paths**:
