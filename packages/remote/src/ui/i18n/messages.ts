@@ -176,6 +176,8 @@ export const messages = {
   // Terminal
   'terminal.close': { en: 'Close terminal', fr: 'Fermer le terminal' },
   'terminal.opening': { en: 'Opening terminal…', fr: 'Ouverture du terminal…' },
+  'terminal.noAnswer': { en: 'The workstation did not open this terminal.', fr: 'Le poste n’a pas ouvert ce terminal.' },
+  'terminal.retry': { en: 'Try again', fr: 'Réessayer' },
   'terminal.output': { en: 'Terminal output', fr: 'Sortie du terminal' },
   'terminal.keyboard': { en: 'Terminal keyboard', fr: 'Clavier du terminal' },
   'terminal.keys': { en: 'Terminal keys', fr: 'Touches du terminal' },
