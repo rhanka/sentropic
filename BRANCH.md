@@ -36,6 +36,9 @@ Join the session, the face and the hands of `stp` in one program, `cluster-mesh-
 - [ ] `STPA-FL5` — `blocked`: `candidateClosure` of `scripts/ci/package-candidate.mjs` refuses the new peer: chat-core and chat-ui name each other as peers, `candidate dependency cycle: chat-core`. Also, `make test-publishable-manifests` is 161/162: the qualification lists `PEERS=` of `Makefile` and `.github/workflows/ci.yml` must name chat-core, and both files are forbidden here. To settle before the pull request.
 - [ ] `STPA-FL6` — `attention`: the publication guard asks for a version bump, so the private archives are packed without it. At the merge the peer range of chat-core must start at its new version: `maxTokens` and `maxRounds` are not in the published 0.3.5.
 
+- [ ] `STPA-FL7` — `attention`: h2a gives a new address to stp at each start, because it knows no provider session for this host. The seat is granted again after each start. A stable address needs about 3 lines in h2a, not written here.
+- [ ] `STPA-FL8` — `attention`: the model gateway of h2a gives a token without a credential to any program of the workstation (`POST /v1/session`, and `GET /v1/sessions` lists the open ones). To decide with h2a before a conductor keeps a gateway open for hours.
+
 ## AI Flaky tests
 - N-A: no automatic test calls a model. The proof on Mistral is done by hand and written below.
 
@@ -65,6 +68,18 @@ Join the session, the face and the hands of `stp` in one program, `cluster-mesh-
   - [x] Point 8, messages between two stp sessions on a private root.
   - [ ] Point 8, shared memory and a Claude session: the owner joins the memory.
   - [ ] Point 9, Remote: commands ready, not run.
+- [ ] **Lot 5 — stp as a conductor through h2a, first step: read only** (criteria a, b, c, d, h of swarm)
+  - [ ] Not yet re-tested: the last run of the stp tests gave 190 passed and 3 failed; the 3 tests are corrected and wait for a run (disk under its limit).
+  - [x] `stp --conductor`: name in h2a, link with the pane, address and process on one line, seat shown.
+  - [x] Messages: signature verified before the model reads one; answers to the sender and to the coordinator only, 12 an hour, one for each message.
+  - [x] Loop of 20 minutes, stopped after three failed calls; calls and tokens in the status line.
+  - [x] Resume with `--conductor -c`: conversation, handled messages and allowance from the journal.
+  - [x] No hand that runs or edits, no memory, no folder of conversations, whole clone only.
+  - [ ] Live proof on a private h2a root, clone of agent-stats, Mistral.
+  - [ ] Run on the real h2a root: started by the owner's coordinator with swarm.
+- [ ] **Lot 6 — Findings of the review before any write by a conductor**
+  - [ ] MAJOR-2: hard link to the git settings.
+  - [ ] MAJOR-1, MAJOR-3, MAJOR-4, MAJOR-7.
 - [ ] **Lot 4 — Final validation**
   - [x] Final head of `feat/stp-hands` merged (461d41f622).
   - [x] `make test-cluster-mesh ENV=test-stp-trial` on a159f7dc96: 4395 passed, 2 failed, 1 file stopped in its set-up; the 2 are corrected and pass (20 of 20 in their file).
