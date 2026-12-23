@@ -26,6 +26,7 @@ export class ClaudeTurns {
 
   preview(id: string, text: string): TurnEvent[] {
     if (!this.#turn || this.#ending || this.#finished.has(id) || this.#tools.size) return [];
+    if (hasInlineImage(text)) return [];
     if (this.#preview && (this.#preview.id !== id || !text.startsWith(this.#preview.text))) return [];
     const delta = this.#preview ? text.slice(this.#preview.text.length) : (this.#afterText ? '\n\n' : '') + text;
     this.#preview = { id, text };
@@ -131,11 +132,6 @@ export class ClaudeTurns {
   #oversized(line: Line): TurnEvent[] {
     // Never forward any text from a fragment, including an unverified identifier.
     const cut = { truncated: true as const, originalBytes: line.bytes };
-    const id = /"tool_use_id"\s*:\s*"([^"\\]+)"/.exec(line.text)?.[1];
-    if (this.#turn && id && this.#tools.delete(wireId(id))) {
-      return [{ turnId: this.#turn, kind: 'tool_call_result',
-        data: { toolCallId: wireId(id), output: '', isError: false, ...cut } }];
-    }
     this.#turn ??= `at:${line.start}`;
     return [{ turnId: this.#turn, kind: 'content_delta', data: { delta: '', ...cut } }];
   }

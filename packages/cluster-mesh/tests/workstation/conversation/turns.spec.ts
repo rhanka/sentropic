@@ -20,6 +20,14 @@ describe('Claude records to conversation events', () => {
     expect(events.length).toBeGreaterThan(5);
   });
 
+  it('checks cumulative live text for image URIs even across preview boundaries', () => {
+    const turns = new ClaudeTurns(SESSION);
+    turns.read({ text: user('u', 'go'), oversized: false, bytes: 100, start: 0 });
+    expect(text(turns.preview('msg_1', 'part DaTa:im'))).toBe('part DaTa:im');
+    expect(turns.preview('msg_1', 'part DaTa:im\nage/png;base64,PRIVATE')).toEqual([]);
+    expect(text(turns.preview('msg_1', 'part DaTa:important'))).toBe('portant');
+  });
+
   it('never gives reasoning, hook or system context, sub-agents, images or another session', () => {
     const secret = 'NEVER';
     const events = read(
