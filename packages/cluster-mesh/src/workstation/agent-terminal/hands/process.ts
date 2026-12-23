@@ -34,31 +34,35 @@ export interface ProcessEnd {
   readonly entered: boolean;
 }
 
+/** The system gives the number of a dead process to a new one. The start time tells them apart. */
+export interface Started { readonly pid: number; readonly start: string }
+
+/** Null when the process is gone. A dead one that nobody has read yet still has its number. */
+export function statOf(pid: number): { readonly dead: boolean; readonly session: number; readonly start: string } | null {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, 'latin1'), parts = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+    return { dead: /[ZX]/.test(parts[0]!), session: Number(parts[3]), start: parts[19]! };
+  } catch { return null; }
+}
+
 /**
- * Living processes of one command: those of its session, and those that carry its mark after they left the session
- * or lost their parent. No other process is ever signalled.
+ * Living processes of one command, each one once: those of its group and of its session, those that carry its mark after they
+ * left the session or lost their parent, and the first one of a closed space. No other process is ever signalled.
  */
-function processesOf(id: string, session: number): number[] {
-  const needle = `${MARK}=${id}`, found: number[] = [];
+export function livingOf(id: string, leader: Started, first: Started | null, group: readonly number[] = []): number[] {
+  const needle = `${MARK}=${id}`, found = new Set(group), now = statOf(leader.pid);
+  // The number of a session is free only once nobody is left in it. A leader with another start is the one of another program.
+  const ours = leader.pid > 1 && (now === null || now.start === leader.start);
   for (const name of readdirSync('/proc')) {
-    if (!/^\d+$/.test(name) || Number(name) === process.pid) continue;
-    try {
-      const stat = readFileSync(`/proc/${name}/stat`, 'latin1'), [state, , , its] = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
-      if (state === 'Z') continue;
-      if (Number(its) === session || readFileSync(`/proc/${name}/environ`, 'latin1').split('\0').includes(needle)) found.push(Number(name));
-    } catch { /* gone, or the process of another user */ }
+    const pid = Number(name), stat = /^\d+$/.test(name) && pid !== process.pid ? statOf(pid) : null;
+    if (!stat || stat.dead) continue;
+    if ((ours && stat.session === leader.pid) || (first?.pid === pid && first.start === stat.start)) found.add(pid);
+    else try { if (readFileSync(`/proc/${name}/environ`, 'latin1').split('\0').includes(needle)) found.add(pid); } catch { /* gone, or the process of another user */ }
   }
-  return found;
+  return [...found];
 }
 
 const pause = (ms: number): Promise<void> => new Promise((done) => { setTimeout(done, ms); });
-/** State and start of a process, or null when it is gone. A dead one that nobody has read yet is gone. */
-function startOf(pid: number): string | null {
-  try {
-    const stat = readFileSync(`/proc/${pid}/stat`, 'latin1').split(') ').at(-1)!.split(' ');
-    return /[ZX]/.test(stat[0]!) ? null : stat[19]!;
-  } catch { return null; }
-}
 const signalTo = (pid: number, signal: NodeJS.Signals): void => { try { process.kill(pid, signal); } catch { /* gone */ } };
 
 class Output {
@@ -93,12 +97,12 @@ export function runProcess(request: ProcessRequest): Promise<ProcessEnd> {
       });
     } catch { group?.remove(); resolve({ how: 'not-started', code: null, output: '', raw: () => Buffer.alloc(0), dropped: 0, left: 0, followed, entered: false }); return; }
     let how: ProcessEnd['how'] = 'ended', code: number | null = null, status = '', gone = false, settled = false, stopping = false;
-    const names: Buffer[] = [], timers: NodeJS.Timeout[] = [], session = child.pid ?? 0;
+    const names: Buffer[] = [], timers: NodeJS.Timeout[] = [], session = child.pid ?? 0, leader: Started = { pid: session, start: statOf(session)?.start ?? '' };
     const after = (ms: number, act: () => void): void => { timers.push(setTimeout(act, ms)); };
-    let first: { readonly pid: number; readonly start: string } | null = null, limit = 0;
+    let first: Started | null = null, limit = 0;
     /** What must be dead before the answer. bwrap tells the first process of the closed space. */
-    const living = (): number[] => (request.closed ? [...(session > 1 ? processesOf(id, session) : []), ...(first && startOf(first.pid) === first.start ? [first.pid] : [])] : others());
-    const others = (): number[] => (request.closed || session <= 1 ? [] : [...new Set([...group?.members() ?? [], ...processesOf(id, session)])]);
+    const living = (): number[] => (request.closed ? livingOf(id, leader, first) : others());
+    const others = (): number[] => (request.closed || session <= 1 ? [] : livingOf(id, leader, null, group?.members()));
     const kill = (signal: NodeJS.Signals): void => {
       if (session > 1 && !gone) signalTo(-session, signal);
       for (const pid of others()) signalTo(pid, signal);
@@ -131,8 +135,8 @@ export function runProcess(request: ProcessRequest): Promise<ProcessEnd> {
     child.stderr?.on('data', (part: Buffer) => output.push(part));
     child.stdio[3]?.on('data', (part: Buffer) => { 
       if (status.length < 4096) status += part.toString('utf8');
-      const pid = first ? 0 : Number(/"child-pid"\s*:\s*(\d+)/.exec(status)?.[1] ?? 0), start = pid > 1 ? startOf(pid) : null;
-      if (start) first = { pid, start };
+      const pid = first ? 0 : Number(/"child-pid"\s*:\s*(\d+)/.exec(status)?.[1] ?? 0), stat = pid > 1 ? statOf(pid) : null;
+      if (stat && !stat.dead) first = { pid, start: stat.start };
     });
     for (const stream of child.stdio) stream?.on('error', () => { /* closed by the end of the program */ });
     child.once('error', () => { if (child.pid === undefined) { how = 'not-started'; settle(); } });

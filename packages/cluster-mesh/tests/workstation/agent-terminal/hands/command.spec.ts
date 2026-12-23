@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -5,6 +6,7 @@ import { DEFAULT_WORKSTATION_POLICY } from '../../../../src/workstation/lane-pil
 import { createClosedSpace } from '../../../../src/workstation/agent-terminal/hands/closed-space.js';
 import { createCommandHand } from '../../../../src/workstation/agent-terminal/hands/command.js';
 import { openFolder } from '../../../../src/workstation/agent-terminal/hands/folder.js';
+import { livingOf, statOf } from '../../../../src/workstation/agent-terminal/hands/process.js';
 import type { Verdict } from '../../../../src/workstation/agent-terminal/types.js';
 import { call, cleanScratch, fakeBwrap, never, scratch, yes } from './scratch.js';
 
@@ -149,6 +151,16 @@ describe('stp hands: commands', () => {
       expect(pidsIn(first).filter(alive)).toEqual([]);
       rmSync(first);
     }
+  });
+
+  it('counts a process once, and leaves out one that took the number of a dead one', async () => {
+    const child = spawn('sleep', ['67'], { detached: true, stdio: 'ignore' }), pid = child.pid!, { start } = statOf(pid)!;
+    try {
+      expect(livingOf('none', { pid, start }, { pid, start })).toEqual([pid]);
+      expect(livingOf('none', { pid, start }, null, [pid])).toEqual([pid]);
+      // The session and the first process of the command had this number before.
+      expect(livingOf('none', { pid, start: `${start}0` }, { pid, start: `${start}0` })).toEqual([]);
+    } finally { child.kill('SIGKILL'); }
   });
 
   it('stops within 2 seconds and leaves no process, outside, whatever the processes do to stay', async () => {
