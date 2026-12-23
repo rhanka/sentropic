@@ -50,11 +50,11 @@
   - [x] The last checks of an acquire in one place, without change.
   - [x] The answers of the workstation that name only the channel are read.
   - [x] The takeover, its order, its bounded wait and its audit event.
-  - [ ] The refusals: two open pages, another user, a workstation cut, a refused or abandoned request, two requests at once.
+  - [x] The refusals: two open pages, another user, a workstation cut, a refused or abandoned request, two requests at once.
   - [ ] Lot gate:
-    - [ ] `make -f packages/remote/Makefile typecheck-remote ENV=test-remote-retake`
-    - [ ] `make -f packages/remote/Makefile lint-remote ENV=test-remote-retake`
-    - [ ] `make -f packages/remote/Makefile test-remote SCOPE="<files>" ENV=test-remote-retake`
+    - [x] `make -f packages/remote/Makefile typecheck-remote ENV=test-remote-retake`
+    - [x] `make -f packages/remote/Makefile lint-remote ENV=test-remote-retake`
+    - [x] `make -f packages/remote/Makefile test-remote SCOPE="<files>" ENV=test-remote-retake`
     - [ ] Full suite and the unchanged interoperability gate, in the CI.
 - [ ] **Lot 2 — Review and acceptance**
   - [ ] Security review by another model family.
