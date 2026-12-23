@@ -183,12 +183,12 @@ test('should replace the offline catalogue slice and allow opens after re-enrolm
 test('should keep control for the original browser during 30 seconds of grace and release at expiry', { timeout }, async (t) => {
   const s = scenario(t);
   const { browser, node, ch } = await controlled(s);
-  browser.drop();
   const stranger = await s.browser();
   stranger.open();
   node.opened(node.socket.last('term.open').ch, 7);
   stranger.acquire();
   assert.equal(stranger.socket.last('term.ctl.state').state, 'refused-held');
+  browser.drop();
 
   s.clock.advance(29_999);
   const restored = await s.browser(browser.id);
