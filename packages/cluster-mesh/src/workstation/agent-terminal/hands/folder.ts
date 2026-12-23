@@ -13,6 +13,8 @@ const { O_CREAT, O_DIRECTORY, O_EXCL, O_NOFOLLOW, O_NONBLOCK, O_RDONLY, O_WRONLY
 export interface Folder {
   /** Real path of the repository root. */
   readonly root: string;
+  /** Refuses a file that has a second name (a hard link): the other one can be anywhere on the disk. */
+  readonly single?: boolean;
 }
 
 /** Relative path from `parent`, or null when `child` is not inside. */
@@ -22,14 +24,14 @@ export function inside(parent: string, child: string): string | null {
 }
 
 /** Real path of the folder. A folder that holds the home of the owner is refused: it would open every account file. */
-export function openFolder(path: string, home: string = homedir()): Folder {
+export function openFolder(path: string, home: string = homedir(), single = false): Folder {
   const root = realpathSync(path);
   let realHome = home;
   try { realHome = realpathSync(home); } catch { /* a missing home holds nothing */ }
   if (dirname(root) === root || inside(root, realHome) !== null) {
     throw new Refusal(`${root} holds the home folder: open stp inside a repository`);
   }
-  return { root };
+  return { root, single };
 }
 
 export interface Place {
@@ -107,14 +109,15 @@ export interface FileBytes { readonly bytes: Buffer; readonly mode: number }
 /** Reads a regular file of the folder without following a link and without waiting on a pipe. */
 export function readInside(folder: Folder, rel: string, max = MAX_FILE_BYTES): FileBytes {
   const [parent, name] = split(rel);
-  return withDirectory(folder, parent, false, (dir) => readAt(dir, name, rel, max));
+  return withDirectory(folder, parent, false, (dir) => readAt(dir, name, rel, max, folder.single));
 }
 
-export function readAt(dir: number, name: string, shown: string, max = MAX_FILE_BYTES): FileBytes {
+export function readAt(dir: number, name: string, shown: string, max = MAX_FILE_BYTES, single = false): FileBytes {
   const fd = openSync(at(dir, name), O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
   try {
     const stat = fstatSync(fd);
     if (!stat.isFile()) throw new Refusal(`${shown} is not a regular file`);
+    if (single && stat.nlink > 1) throw new Refusal(`${shown} is a hard link: its other name can be outside the folder`);
     if (stat.size > max) throw new Refusal(`${shown} is larger than ${max / 1024 / 1024} MiB`);
     return { bytes: readFileSync(fd), mode: stat.mode & 0o777 };
   } finally { closeSync(fd); }
