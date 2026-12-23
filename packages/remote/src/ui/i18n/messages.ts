@@ -4,6 +4,11 @@
 export const messages = {
   // Header and connection
   'language.label': { en: 'Language', fr: 'Langue' },
+  'language.current': { en: 'Language: {code}', fr: 'Langue : {code}' },
+  // Each language names itself, so that a person who reads only one of them finds it.
+  'language.fr': { en: 'Français', fr: 'Français' },
+  'language.en': { en: 'English', fr: 'English' },
+  'language.browser': { en: 'Browser language', fr: 'Langue du navigateur' },
   'account.menu': { en: 'Account and controls', fr: 'Compte et commandes' },
   'account.signOut': { en: 'Sign out', fr: 'Se déconnecter' },
   'account.signOutFailed': { en: 'Sign-out failed. Try again.', fr: 'Échec de la déconnexion. Réessaie.' },
@@ -20,6 +25,8 @@ export const messages = {
 
   // Stop everything
   'stop.all': { en: 'Stop all', fr: 'Tout arrêter' },
+  'stop.allName': { en: 'Stop all remote control', fr: 'Tout arrêter : contrôle à distance' },
+  'stop.sent': { en: 'Stop requested. Waiting for the answer…', fr: 'Arrêt demandé. En attente de la réponse…' },
   'stop.confirm': { en: 'Confirm stop all', fr: 'Confirmer l’arrêt' },
   'stop.confirmRevoke': { en: 'Confirm stop and revoke', fr: 'Confirmer l’arrêt et la révocation' },
   'stop.cancel': { en: 'Cancel', fr: 'Annuler' },
