@@ -346,7 +346,7 @@ test-remote-browser: check-env test-remote-login
 
 # Interoperability gate: the published h2a workstation client, pinned with its
 # integrity in tests/interop-gate/h2a-client/package-lock.json, holds the trunk of
-# the same candidate pod. Require all 23 cases for release with INTEROP_STRICT=1.
+# the same candidate pod. Require all 21 cases for release with INTEROP_STRICT=1.
 # The browser image only lends openssl.
 INTEROP_STRICT ?= 1
 .PHONY: test-remote-interop
