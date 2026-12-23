@@ -19,7 +19,7 @@
 - **Conditional Paths**: none.
 - **Exception process**: `BRRL-EXn`, reported to the conductor with rationale, impact and rollback before use.
   - `BRRL-EX1`, allowed by the conductor on 23 December 2026: `packages/remote/equivalence.json` records the changed pinned files and the new files. Reason: `relocation-equivalence.test.ts` refuses a change that is not recorded on purpose. Impact: none on the program. Rollback: revert the commit.
-  - `BRRL-EX2`, reported to the conductor on 23 December 2026: two lines of `packages/remote/Makefile` make `test-remote-browser` run the existing target `test-remote-login` first. Reason: no other gate cuts a real sign-in window from its page, and a step of its own in `ci.yml` selects every job of the repository. Impact: the browser step of `validate-remote` is longer, and so will be the joint browser gate once its pin has this change. Rollback: revert the commit.
+  - `BRRL-EX2`, allowed by the conductor on 23 December 2026: two lines of `packages/remote/Makefile` make `test-remote-browser` run the existing target `test-remote-login` first. Reason: no other gate cuts a real sign-in window from its page, and a step of its own in `ci.yml` selects every job of the repository. Impact: the browser step of `validate-remote` is longer, and so will be the joint browser gate once its pin has this change. Rollback: revert the commit.
 
 ## Feedback Loop
 - [x] `BRRL-FL1` — `clarification`: the design of the header (`FINAL.md`, lots A8, B4 and B5) keeps these texts and replaces the look; sign-out inside the identity button belongs to lot A8.
