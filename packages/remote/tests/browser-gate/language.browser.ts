@@ -23,7 +23,7 @@ for (const [locale, lang] of [['fr-CA', 'fr'], ['en-US', 'en']] as const) {
       await screenshots(page, `language-${lang}-${screen}`);
     };
     assert.equal(await page.locator('html').getAttribute('lang'), lang);
-    await page.getByRole('heading', { name: messages['empty.connect'][lang], exact: true }).waitFor();
+    await page.getByRole('heading', { name: messages['empty.none'][lang], exact: true }).waitFor();
     await check('empty');
     await page.getByRole('button', { name: messages['stop.all'][lang], exact: true }).click();
     await page.getByRole('button', { name: messages['stop.confirm'][lang], exact: true }).waitFor();
@@ -51,9 +51,9 @@ for (const [locale, lang] of [['fr-CA', 'fr'], ['en-US', 'en']] as const) {
 test('should keep the language chosen by hand, in the passkey window too', async (t) => {
   const { page, context, origin } = await liveBrowser(t, {}, 'en-US');
   await page.locator('header select').selectOption('fr');
-  await page.getByRole('heading', { name: messages['empty.connect'].fr, exact: true }).waitFor();
+  await page.getByRole('heading', { name: messages['empty.none'].fr, exact: true }).waitFor();
   await page.reload();
-  await page.getByRole('heading', { name: messages['empty.connect'].fr, exact: true }).waitFor();
+  await page.getByRole('heading', { name: messages['empty.none'].fr, exact: true }).waitFor();
   assert.equal(await page.locator('html').getAttribute('lang'), 'fr');
   const confirmation = await context.newPage();
   await confirmation.goto(origin + '/auth/step-up/blank');
