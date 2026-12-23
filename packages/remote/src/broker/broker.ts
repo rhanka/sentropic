@@ -238,6 +238,8 @@ interface Link {
   catalogue: CatalogueLink;
   credit: CreditLedger;
   channels: Map<number, Channel>;
+  /** Channels of pages that are gone, kept until the workstation has ended their lease. */
+  ending: Map<number, (record?: TrunkRecord) => void>;
   nextCh: number;
   watching: boolean;
   /** Undefined until the first list of this link, false once the workstation withdrew its list. */
@@ -631,7 +633,7 @@ export class RemoteBroker {
     this.#nodes.set(key, node);
     const link: Link = {
       node, socket, mayOperate, catalogue: this.#catalogue.onAdmitted(node.attachment),
-      credit: new CreditLedger(), channels: new Map(), nextCh: 2, watching: false,
+      credit: new CreditLedger(), channels: new Map(), ending: new Map(), nextCh: 2, watching: false,
     };
     node.link = link;
     this.#audit.record('trunk-connected', 1, { nodeId });
@@ -1487,6 +1489,8 @@ export class RemoteBroker {
     }
     const channel = link.channels.get(record.ch);
     if (!channel) {
+      const ending = link.ending.get(record.ch);
+      if (ending) return ending(record);
       if (!ordinal(record.ch, 2) || record.ch >= link.nextCh) this.#dropLink(link, 'protocol-error');
       return;
     }
@@ -1786,13 +1790,15 @@ export class RemoteBroker {
     const mapping = channel.mapping;
     const browser = channel.browser;
     if (!mapping?.opened || !channel.browserReady || !browser.socket || channel.sync) return;
-    if (this.#controller(channel) || [...channel.node.channels].some((peer) =>
+    const holder = this.#controller(channel);
+    if ((holder && !this.#leftBehind(holder, browser)) || [...channel.node.channels].some((peer) =>
       (peer.acquireUntil !== undefined || peer.acquireChecking) && sameTerminal(peer, record))) {
       this.#refuseControl(channel, 'refused-held');
       return;
     }
     // §4.3.7 acquire: BASE + opted in and operable for the exact
-    // (sid, generation, incarnation) + no lease held by another connection.
+    // (sid, generation, incarnation) + no lease held by another connection,
+    // except the one that this person left behind: `#authorizeAcquire` ends it.
     const base = this.#base(browser);
     if (!base.ok) {
       this.#refuseControl(channel, 'refused-step-up-required', this.#refusalReason(base));
@@ -1918,7 +1924,7 @@ export class RemoteBroker {
     // right after the proof is consumed.
     channel.acquireGrantSource = grant;
 
-    if (!needsStepUp && this.#canMutate === undefined && !this.#durableAudit) {
+    if (!holder && !needsStepUp && this.#canMutate === undefined && !this.#durableAudit) {
       channel.acquireUntil = this.#clock.now() + graceMs;
       // MAJOR-2: capture the fence here too — the `granted` path rechecks it.
       channel.pendingCtlFence = this.#authorizationFence;
@@ -2281,8 +2287,26 @@ export class RemoteBroker {
       }
       return deadline;
     };
-    const leaseExpiresAtMs = lastChecks();
+    let leaseExpiresAtMs = lastChecks();
     if (leaseExpiresAtMs === undefined) return;
+    const holder = this.#controller(channel);
+    if (holder) {
+      // Authorized: now, and not before, the lease left behind ends. Its page can
+      // be back since the request, and the workstation can fail to answer.
+      if (!this.#leftBehind(holder, browser) || !await this.#endLeftBehind(holder, browser, ctlOpId)) {
+        closeIntent('refused-held');
+        channel.acquireChecking = undefined;
+        channel.acquireGrantSource = undefined;
+        if (this.#accepting && browser.socket === socket && browser.channels.get(channel.ch) === channel) {
+          this.#refuseControl(channel, 'refused-held');
+        }
+        this.#schedule();
+        return;
+      }
+      // Everything can have changed during that wait.
+      leaseExpiresAtMs = lastChecks();
+      if (leaseExpiresAtMs === undefined) return;
+    }
 
     channel.acquireChecking = undefined;
     channel.acquireGrantSource = undefined;
@@ -2306,6 +2330,60 @@ export class RemoteBroker {
       leaseExpiresAtMs,
     });
     this.#schedule();
+  }
+
+  /**
+   * The page of `holder` is gone, `browser` belongs to the same person, and the
+   * workstation can be told on the channel of that page. When only the
+   * workstation is cut, the page still has its socket: its lease is not left behind.
+   */
+  #leftBehind(holder: Channel, browser: Browser): boolean {
+    return holder.browser.socket === undefined && holder.lease?.graceAt !== undefined &&
+      sameScope(holder.browser.session, browser.session) && (holder.parked ?? holder.mapping)?.opened === true;
+  }
+
+  /**
+   * Ends a lease left behind, for the request of `browser`: here first, then on the
+   * workstation. The workstation refuses every acquire while it holds the old
+   * lease, so the new one waits for its answer on the old channel, at most as
+   * long as for the answer to an acquire. Resolves `false` without that answer.
+   */
+  #endLeftBehind(holder: Channel, browser: Browser, opId?: string): Promise<boolean> {
+    const { epoch } = holder.lease!;
+    const { link, ch } = (holder.parked ?? holder.mapping)!;
+    const { sid } = holder;
+    const identity = holder.identity!;
+    this.#audit.record('control-taken-over', 1, {
+      ...(opId ? { opId } : {}),
+      nodeId: holder.node.attachment.nodeId, sid, epoch, connectionId: browser.id, reason: 'page-gone',
+    });
+    this.#forgetLease(holder, 'released', false);
+    // The old channel stays open for the answer, without its page: if the page
+    // comes back it opens another channel and reads `released`, as after the grace.
+    if (holder.parked) holder.parked = undefined;
+    else holder.mapping = undefined;
+    link.channels.delete(ch);
+    this.#remove(holder);
+    return new Promise((resolve) => {
+      const end = (ended: boolean, close: boolean) => {
+        cancel();
+        link.ending.delete(ch);
+        if (close) this.#sendTrunk(link, { t: 'term.close', ch, sid });
+        resolve(ended);
+      };
+      const cancel = this.#clock.schedule(graceMs, () => end(false, true));
+      link.ending.set(ch, (record) => {
+        if (!record) return end(false, false);
+        if (record.t === 'term.ctl.state') {
+          if (record.sid === sid && record.epoch === epoch && record.state !== 'granted') end(true, true);
+        } else if (record.t === 'err' || record.t === 'term.exit' || record.t === 'term.closed' || record.t === 'term.close') {
+          // No such lease, or no such channel any more: the workstation judges the
+          // acquire itself. It has retired the channel, so no close goes back.
+          end(true, false);
+        }
+      });
+      this.#sendTrunk(link, { t: 'term.ctl', action: 'release', ch, sid, ...identity, epoch });
+    });
   }
 
   #controlState(channel: Channel, record: ControlState): void {
@@ -3283,6 +3361,7 @@ export class RemoteBroker {
       }
     }
     link.channels.clear();
+    for (const ending of [...link.ending.values()]) ending();
     link.socket.close(reason);
     this.#audit.record(reason === 'protocol-error' ? reason : 'link-disconnected', 1, {
       nodeId: link.node.attachment.nodeId,

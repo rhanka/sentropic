@@ -2,7 +2,7 @@ import type { AuditSinkPort } from '../ports/remote.ts';
 
 export type BrokerEvent =
   | 'upgrade-refused' | 'browser-connected' | 'trunk-connected' | 'link-disconnected'
-  | 'control-granted' | 'control-refused' | 'taken-back' | 'lost-link' | 'idle-released'
+  | 'control-granted' | 'control-refused' | 'control-taken-over' | 'taken-back' | 'lost-link' | 'idle-released'
   | 'released' | 'uncertain' | 'protocol-error' | 'catalogue-omitted' | 'draining' | 'audit-unavailable'
   // Monday Option B admission, kill, quarantine, step-up & write-ahead op audit.
   | 'auth-refused' | 'timebox-expired' | 'site-kill-all' | 'duplicate-key-quarantined'
