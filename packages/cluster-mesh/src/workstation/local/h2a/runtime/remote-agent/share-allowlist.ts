@@ -19,13 +19,11 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
-  renameSync,
-  rmSync,
-  statSync,
-  writeFileSync
+  statSync
 } from "node:fs";
 import { join } from "node:path";
 
+import { replaceDurably } from "../identity/durable.js";
 import { LockTimeoutError, withLockSync } from "../local-files/locks.js";
 import {
   isSidExcluded,
@@ -162,17 +160,7 @@ function atomicWriteJson0600(dir: string, targetPath: string, payload: unknown):
   ensurePrivateDir(dir);
   const tmpPath = join(dir, `.tmp-${process.pid}-${randomUUID()}.json`);
   const body = `${JSON.stringify(payload, null, 2)}\n`;
-  try {
-    writeFileSync(tmpPath, body, { encoding: "utf8", mode: 0o600 });
-    renameSync(tmpPath, targetPath);
-  } catch (err) {
-    try {
-      rmSync(tmpPath, { force: true });
-    } catch {
-      // ignore cleanup failure
-    }
-    throw err;
-  }
+  replaceDurably(tmpPath, targetPath, body);
 }
 
 function isNonEmptyString(value: unknown): value is string {

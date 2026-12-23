@@ -10,9 +10,10 @@
  */
 
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
+import { replaceDurably } from "../identity/durable.js";
 import { preparePossession } from "../identity/possession.js";
 import { LockTimeoutError, withLockSync } from "../local-files/locks.js";
 import { extractRawEd25519PublicKeyBase64, formatWET2Fingerprint } from "./key-fingerprint.js";
@@ -214,13 +215,7 @@ export function persistRevokedInstancesRegistry(
         const file = revokedInstancesFilePath(root);
         const tmp = join(dir, `.revoked-instances.${process.pid}.${randomBytes(6).toString("hex")}.tmp`);
         const body = JSON.stringify({ version: 2, entries: nextEntries }, null, 2) + "\n";
-        writeFileSync(tmp, body, { mode: 0o600 });
-        try {
-          chmodSync(tmp, 0o600);
-        } catch {
-          // ignore
-        }
-        renameSync(tmp, file);
+        replaceDurably(tmp, file, body);
         return { ok: true };
       },
       { timeoutMs: options?.timeoutMs ?? 250 }
