@@ -115,6 +115,8 @@ Join the session, the face and the hands of `stp` in one program, `cluster-mesh-
   - [x] MINOR-N1: the start of a conductor asks nothing, a new conversation without `-c`; `/quit` is refused. MINOR-N2: a second live conductor in the same folder does not start.
   - [x] MINOR-N3: a damaged journal of the last hour stops the start of a conductor, and its name is told. MINOR-N4 and N6: texts of the trial page.
   - [x] The address, the process and the full path of the folder are shown at the start and by `/seat`.
+  - [x] Fourth review. MINOR-4R2: without the seat, free or not, the messages wait and one line says for what; the seat is read again just before a message leaves, and what has no answer waits again.
+  - [x] MINOR-N7: each process is counted once; a process that took the number of a dead one gets no signal.
   - [ ] MINOR-12: the proof with the real bwrap, on the exact build of the trial, before the trial; its first run on the sources of this lot passes, 16 of 16.
   - [ ] On the exact build of the trial: `kill -9` then `-c`, and the seat held.
   - [ ] Types, tests and lint in CI or in container on this head.
