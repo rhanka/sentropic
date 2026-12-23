@@ -207,17 +207,18 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     if (activeRow?.nodeId === nodeId && activeRow.sid === row.sid) { sessions.focus(); return; }
     const ch = nextChannel++;
     if (active) closeTerminal();
-    activeRow = { row, ch, nodeId, sid: row.sid };
+    const current = activeRow = { row, ch, nodeId, sid: row.sid };
     catalogue.setActive({ nodeId, sid: row.sid });
     caption.textContent = [row.cliHost, row.name].filter(Boolean).join(' · ');
     detail.hidden = false;
     active = openTerminal(detail, {
       ch, nodeId, sid: row.sid, title: row.name, send,
+      nextChannel: () => current.ch = nextChannel++,
       terminal: options.terminal ?? createXterm, stopIfIncarnation: options.stopIfIncarnation,
       stepUp: options.stepUp, close: closeTerminal,
       getConnState: () => lastConnState, toolbar,
       sessionAction(action) {
-        if (activeRow?.ch !== ch || drawer) return;
+        if (activeRow !== current || drawer) return;
         intent('st-session-action', { id: (workspace as HTMLElement & { activeId?: string }).activeId, action });
       },
       focusChat() {
