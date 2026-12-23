@@ -18,18 +18,27 @@
 import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
+import { bootRecordPath } from "../../../../link/boot-record.js";
 
 export const REMOTE_TRUNK_PONG_ANCHOR_FILENAME = "trunk-pong-anchor.json" as const;
 
-export function resolveTrunkPongAnchorPath(root: string): string {
+// Legacy readers treat a missing or unknown record as permission to dial.
+// While runtime storage is in use, leave a guard they understand instead.
+const GUARDED = Number.MAX_SAFE_INTEGER;
+const marker = JSON.stringify({ lastPongSentBootMs: GUARDED });
+
+function legacyPath(root: string): string {
   return join(root, "remote-control", REMOTE_TRUNK_PONG_ANCHOR_FILENAME);
 }
 
-/** The last `CLOCK_BOOTTIME` reading this node proved liveness at, or `null`. */
-export function readTrunkPongAnchorBootMs(root: string): number | null {
+export function resolveTrunkPongAnchorPath(root: string): string {
+  return bootRecordPath(legacyPath(root), "read", process.env, marker);
+}
+
+function readAnchor(path: string): number | null {
   let raw: string;
   try {
-    raw = readFileSync(resolveTrunkPongAnchorPath(root), "utf8");
+    raw = readFileSync(path, "utf8");
   } catch {
     return null;
   }
@@ -47,6 +56,14 @@ export function readTrunkPongAnchorBootMs(root: string): number | null {
   return bootMs;
 }
 
+/** A lost runtime record owes the entire original window from restart. */
+export function readTrunkPongAnchorBootMs(root: string, restartBootMs?: number | null): number | null {
+  const path = resolveTrunkPongAnchorPath(root);
+  const bootMs = readAnchor(path);
+  if (bootMs === GUARDED || (bootMs === null && path !== legacyPath(root))) return restartBootMs ?? GUARDED;
+  return bootMs;
+}
+
 /**
  * Record a newer reading. Written through a temporary file and renamed, so a
  * crash mid-write leaves the previous anchor rather than half a number -- the
@@ -55,8 +72,8 @@ export function readTrunkPongAnchorBootMs(root: string): number | null {
 export function publishTrunkPongAnchorBootMs(root: string, bootMs: number): void {
   if (!Number.isFinite(bootMs) || bootMs < 0) return;
   const previous = readTrunkPongAnchorBootMs(root);
-  if (previous !== null && previous >= bootMs) return;
-  const path = resolveTrunkPongAnchorPath(root);
+  if (previous !== null && previous !== GUARDED && previous >= bootMs) return;
+  const path = bootRecordPath(legacyPath(root), "write", process.env, marker);
   const dir = dirname(path);
   const tmp = `${path}.${randomUUID()}.tmp`;
   try {
@@ -79,6 +96,7 @@ export function publishTrunkPongAnchorBootMs(root: string, bootMs: number): void
 export function clearTrunkPongAnchor(root: string): void {
   try {
     rmSync(resolveTrunkPongAnchorPath(root), { force: true });
+    rmSync(legacyPath(root), { force: true });
   } catch {
     // absent is the goal
   }

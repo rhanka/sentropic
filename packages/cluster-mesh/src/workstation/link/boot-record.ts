@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 
 function privateDirectory(path: string, uid: number): boolean {
@@ -7,7 +7,7 @@ function privateDirectory(path: string, uid: number): boolean {
   return st.isDirectory() && st.uid === uid && (st.mode & 0o7777) === 0o700 && realpathSync(path) === path;
 }
 
-// Publish a non-granting marker *before* switching stores. An old writer
+// Publish a marker granting no access before switching stores. An old writer
 // replacing or deleting it takes precedence, even if the runtime copy survives.
 // Bind each runtime slot to that particular marker, never just to a filename.
 export function bootRecordPath(
@@ -29,8 +29,12 @@ export function bootRecordPath(
       if (access === 'read') return disk;
       mkdirSync(dirname(disk), { recursive: true, mode: 0o700 });
       const tmp = disk + '.' + randomUUID();
-      writeFileSync(tmp, marker, { mode: 0o600, flag: 'wx', flush: true });
-      try { renameSync(tmp, disk); } finally { rmSync(tmp, { force: true }); }
+      try {
+        writeFileSync(tmp, marker, { mode: 0o600, flag: 'wx', flush: true });
+        renameSync(tmp, disk);
+        const fd = openSync(dirname(disk), 'r');
+        try { fsyncSync(fd); } finally { closeSync(fd); }
+      } finally { rmSync(tmp, { force: true }); }
       slot = lstatSync(disk, { bigint: true });
     }
     const id = hash([resolve(disk), slot.dev, slot.ino, slot.ctimeNs].join('/'));

@@ -24,7 +24,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, wri
 import { randomUUID } from "node:crypto";
 import { hostname } from "node:os";
 import { dirname, join } from "node:path";
-import { bootRecordPath } from "../../../boot-record.js";
+import { bootRecordPath } from "../../../../link/boot-record.js";
 
 import {
   isAbsoluteDeadlineMs,

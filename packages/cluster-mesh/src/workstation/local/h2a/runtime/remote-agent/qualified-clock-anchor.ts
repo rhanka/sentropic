@@ -42,7 +42,7 @@
 import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
-import { bootRecordPath } from "../../../boot-record.js";
+import { bootRecordPath } from "../../../../link/boot-record.js";
 
 import { isCanonicalDecimalString } from "./authority-ids.js";
 import { MAX_UTC_ERROR_MS, type QualifiedClockSample } from "./qualified-clock.js";
