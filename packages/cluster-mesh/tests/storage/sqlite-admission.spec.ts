@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'vitest';
 import type { RootScopedRuntime } from '../../src/storage/root-facade.js';
-import { createSqliteFixture } from './sqlite-fixture.js';
+import { createSqliteFixture, persistedText } from './sqlite-fixture.js';
 
 const record = (id: string) => ({ id, bytes: '{"n":1}', hash: `hash-${id}` });
 const absent = { kind: 'absent' as const, allocation: '0' };
@@ -23,7 +23,7 @@ describe('SQLite independent admission and persistence rollback', () => {
       assert.equal(result.value.receipt.effectiveAppends, 0);
       assert.equal(await b.readHead('outer'), 'hash-outer');
       assert.equal(await b.readHead('inner'), 'hash-inner');
-      const disk = f.kernel.engine.db.prepare('SELECT state FROM cm_scopes').all() as { state: string }[];
+      const disk = persistedText(f.kernel.engine.db);
       assert.ok(disk.some(row => row.state.includes('hash-outer') && row.state.includes('hash-inner')));
     } finally { f.close(); }
   });
@@ -46,7 +46,7 @@ describe('SQLite independent admission and persistence rollback', () => {
       await other.appendChain('accepted', record('accepted'), absent);
       assert.equal(await b.readHead('accepted'), 'hash-accepted');
       assert.equal(await b.readHead('rejected'), null);
-      const disk = f.kernel.engine.db.prepare('SELECT state FROM cm_scopes').all() as { state: string }[];
+      const disk = persistedText(f.kernel.engine.db);
       assert.ok(disk.some(row => row.state.includes('hash-accepted')));
       assert.ok(disk.every(row => !row.state.includes('hash-rejected')));
     } finally { f.close(); }

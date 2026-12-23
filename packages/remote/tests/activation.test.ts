@@ -1,6 +1,13 @@
 import { createHash } from 'node:crypto';
-import { exportClientProfile, verifyClientProfileBytes } from '../src/config/client-profile.ts';
+import { Hono } from 'hono';
+import {
+  exportClientProfile, siteConnection, siteConnectionPath, verifyClientProfileBytes,
+  type SiteConnection,
+} from '../src/config/client-profile.ts';
+import { mountEnrollment } from '../src/server/enrollment-routes.ts';
+import type { Enrollment } from '../src/server/enrollment-store.ts';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { readRemoteConfig } from '../src/config/startup.ts';
 import { createRemoteHealth, RemoteMutationUnavailable } from '../src/health/probes.ts';
@@ -396,4 +403,92 @@ test('should distinguish binding and schema startup checks from database and bro
     await assert.rejects(health.runMutation(() => assert.fail('mutation admitted')), RemoteMutationUnavailable);
     state[key] = true;
   }
+});
+
+const siteConnectionValues: SiteConnection = {
+  endpoint: 'wss://remote.example/trunk/v1',
+  meshId: 'site-test',
+  tenantId: 'tenant-test',
+  enrolmentRef: 'enrol-test',
+};
+
+test('should build the typed site connection without any secret or owner id', () => {
+  const built = siteConnection(siteConnectionValues);
+  assert.deepEqual(built, siteConnectionValues);
+  assert.deepEqual(Object.keys(built).sort(), ['endpoint', 'enrolmentRef', 'meshId', 'tenantId']);
+});
+
+function appWithOwner(owner: boolean, live = true, profile: 'production' | 'enterprise' | 'qualification' = 'qualification') {
+  const app = new Hono();
+  const enrollment = {
+    authority: {
+      binding: { meshId: siteConnectionValues.meshId, endpoint: siteConnectionValues.endpoint },
+      nowIso: () => '2026-01-01T00:00:00.000Z',
+      start: async () => {},
+      stop: () => {},
+    },
+    ownerUserId: 'owner-secret-id',
+    enrolmentRef: siteConnectionValues.enrolmentRef,
+    serialized: (_ref: string, act: (tx: unknown) => unknown) => act({}),
+    initialize: async () => {},
+    lookup: async () => undefined,
+  } as unknown as Enrollment;
+  const siteLogin = {
+    verifyOwnerSession: async () => owner ? {
+      siteSessionId: 'site-session-1', meshId: siteConnectionValues.meshId, tenantId: siteConnectionValues.tenantId,
+      userId: 'owner-secret-id', expiresAt: Date.now() + 60_000,
+    } : null,
+  };
+  const auth = {
+    claims: new Map(live ? [['site-session-1', { userId: 'owner-secret-id' }]] : []),
+    handle: { policy: { tenantId: siteConnectionValues.tenantId } },
+  };
+  mountEnrollment(app, enrollment, 'https://remote.example',
+    siteLogin as never, auth as never, {} as never, undefined, profile);
+  return app;
+}
+
+test('should serve the site connection to the signed-in owner without a client profile', async () => {
+  const app = appWithOwner(true);
+  const res = await app.request(siteConnectionPath);
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('cache-control'), 'no-store');
+  const body = await res.json() as Record<string, unknown>;
+  assert.deepEqual(body, siteConnectionValues);
+  assert.equal('command' in body, false);
+  assert.equal('ownerUserId' in body, false);
+  assert.equal('userId' in body, false);
+  assert.equal(JSON.stringify(body).includes('owner-secret-id'), false);
+});
+
+test('should cover the site connection path with an edge rule', () => {
+  const rules = readFileSync(new URL('../deploy/requests/sentropic-remote.md', import.meta.url), 'utf8');
+  const covered = [...rules.matchAll(/Path(Prefix)?\(`([^`]+)`\)/gu)].some(([, prefix, rule]) =>
+    prefix ? siteConnectionPath.startsWith(rule) : siteConnectionPath === rule);
+  assert.equal(covered, true, siteConnectionPath + ' is covered by an edge rule');
+});
+
+test('should refuse the site connection without an owner session', async () => {
+  const app = appWithOwner(false);
+  const res = await app.request(siteConnectionPath);
+  assert.equal(res.status, 401);
+});
+
+test('should refuse the site connection when the owner session has no live claims', async () => {
+  const app = appWithOwner(true, false);
+  const res = await app.request(siteConnectionPath);
+  assert.equal(res.status, 401);
+});
+
+test('should omit the enrolment reference outside the qualification profile', async () => {
+  const app = appWithOwner(true, true, 'production');
+  const res = await app.request(siteConnectionPath);
+  assert.equal(res.status, 200);
+  const body = await res.json() as Record<string, unknown>;
+  assert.equal('enrolmentRef' in body, false);
+  assert.deepEqual(body, {
+    endpoint: siteConnectionValues.endpoint,
+    meshId: siteConnectionValues.meshId,
+    tenantId: siteConnectionValues.tenantId,
+  });
 });

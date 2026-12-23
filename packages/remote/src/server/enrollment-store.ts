@@ -9,6 +9,7 @@ import {
   type EnrolmentSqlSession as Session, type ReplayDecision,
 } from '@sentropic/cluster-mesh/node-enrolment';
 import type { MondayServerConfig } from '../main.ts';
+import type { CatalogueAttachment } from '../catalogue/read-model.ts';
 import type { AuditSinkPort } from '../ports/remote.ts';
 import type { BrokerReceipt } from '../audit/broker.ts';
 
@@ -16,6 +17,7 @@ export interface ApprovedKey {
   publicKey: KeyObject;
   expiresAt: number;
   operate: boolean;
+  workspaceScope?: string;
 }
 
 export function createEnrollmentStore(config: MondayServerConfig, connectionString: string,
@@ -124,7 +126,7 @@ export function createEnrollmentStore(config: MondayServerConfig, connectionStri
   async function approvedKey(nodeId: string, ref: string, renewing: boolean): Promise<ApprovedKey | undefined> {
     const [row] = await (context.getStore() ?? adapter).all(
       `select public_key, fingerprint, jsonb_exists(usages::jsonb,'sessions.operate') as operate,
-          approved_at, hard_expires_at, refresh_expires_at, link_auth_expires_at
+          workspace_scope, approved_at, hard_expires_at, refresh_expires_at, link_auth_expires_at
        from remote.cme_enrolments e where enrolment_ref=? and node_id=?
          and mesh_id=? and endpoint=? and tenant_id=? and user_id=?
          and (? or approval::jsonb->>'acr' <> 'provisioned')
@@ -140,11 +142,23 @@ export function createEnrollmentStore(config: MondayServerConfig, connectionStri
       renewing ? Infinity : Date.parse(row.link_auth_expires_at));
     const raw = Buffer.from(row.public_key, 'base64');
     if (now() < expiresAt && raw.length === 32 && fingerprint(raw) === row.fingerprint) {
-      return { publicKey: publicKeyObject(raw), expiresAt, operate: row.operate === true };
+      return { publicKey: publicKeyObject(raw), expiresAt, operate: row.operate === true,
+        workspaceScope: String(row.workspace_scope) };
     }
   }
 
   const lookup = (nodeId: string, ref: string) => approvedKey(nodeId, ref, false);
+
+  // The workspace of a session that names none. The scope comes from the live
+  // enrolment that admitted the connection, and the mesh store must confirm that
+  // this user owns the personal workspace. The row itself has no say.
+  async function personalWorkspace(of: CatalogueAttachment): Promise<string | null> {
+    if (of.meshId !== meshId || of.tenantId !== tenantId || of.userId !== userId) return null;
+    const approved = await lookup(of.nodeId, of.enrolmentRef);
+    if (approved?.workspaceScope !== 'personal') return null;
+    const workspaceId = 'personal:' + userId;
+    return await store.findWorkspaceOwner(meshId, tenantId, workspaceId) === userId ? workspaceId : null;
+  }
 
   // Only the link deadline may lapse before a refresh. Lock service acceptance
   // across the check and the mesh transaction that consumes the signed nonce.
@@ -165,7 +179,7 @@ export function createEnrollmentStore(config: MondayServerConfig, connectionStri
     });
   }
 
-  return { authority, ownerUserId: userId, withRenewableKey, acceptRemote, initialize, schemaCompatible, lookup, serialized,
+  return { authority, ownerUserId: userId, enrolmentRef: config.enrollmentRef, withRenewableKey, acceptRemote, initialize, schemaCompatible, lookup, personalWorkspace, serialized,
     async close() { authority.stop(); await pool.end(); } };
 }
 

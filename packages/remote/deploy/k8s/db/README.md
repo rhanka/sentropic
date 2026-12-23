@@ -242,7 +242,7 @@ The run fails closed at each step:
   archive back with `pg_restore -f /dev/null` — every data block, not just the
   table of contents — before handing the file over;
 - it records the byte size, the sha256 and a manifest of the exact `count(*)` of
-  every table in schemas `remote` and `audit`, and those counts come from the
+  every table of the three Remote schemas and the five Pages schemas, and those counts come from the
   dump's own snapshot: a `psql` session runs `BEGIN ISOLATION LEVEL REPEATABLE
   READ` and exports its snapshot with `pg_export_snapshot()`, `pg_dump
   --snapshot=` pins the archive to that snapshot, and the count query then runs
@@ -332,7 +332,7 @@ major: a newer `pg_restore` reading the dump says nothing about a v17 server.
 The receipt asks for two things, and they are proved differently:
 
 - **the rows**: the dump's own `<key>.manifest` holds the exact `count(*)` of
-  every table in schemas `remote` and `audit`, taken in the snapshot the archive
+  every table of the three Remote schemas and the five Pages schemas, taken in the snapshot the archive
   was made from (`pg_export_snapshot()` and `pg_dump --snapshot=`, step e), so the
   manifest and the dump describe the same rows. The restore recomputes the same
   list and the two must be identical — every table, `audit.events` included, with
@@ -417,7 +417,7 @@ select format('%I.%I|%s', n.nspname, c.relname,
   from pg_class c
   join pg_namespace n on n.oid = c.relnamespace
  where c.relkind = 'r'
-   and n.nspname in ('remote', 'audit')
+   and n.nspname in ('remote', 'audit', 'cm_identity', 'artifacts', 'artifact_host', 'pages_app', 'cluster_mesh', 'cluster_mesh_outbox')
  order by n.nspname, c.relname;
 SQL
 grep -v '^#' "$DIR/restore/latest.manifest" | sort > "$DIR/restore/expected.txt"
@@ -445,14 +445,14 @@ cat > "$DIR/restore/acl.sql" <<'SQL'
 -- pg_dump omits explicit owner-default ACLs. Compare effective grants.
 select format('schema|%s|%s|%s', n.nspname, pg_get_userbyid(n.nspowner), coalesce(n.nspacl, acldefault('n', n.nspowner)))
   from pg_namespace n
- where n.nspname in ('remote', 'audit')
+ where n.nspname in ('remote', 'audit', 'cm_identity', 'artifacts', 'artifact_host', 'pages_app', 'cluster_mesh', 'cluster_mesh_outbox')
 union all
 select format('relation|%s.%s|%s|%s', n.nspname, c.relname, pg_get_userbyid(c.relowner),
               coalesce(c.relacl, acldefault((case when c.relkind = 'S' then 's' else 'r' end)::"char", c.relowner)))
   from pg_class c
   join pg_namespace n on n.oid = c.relnamespace
  where c.relkind in ('r', 'p', 'S', 'v', 'm')
-   and n.nspname in ('remote', 'audit')
+   and n.nspname in ('remote', 'audit', 'cm_identity', 'artifacts', 'artifact_host', 'pages_app', 'cluster_mesh', 'cluster_mesh_outbox')
  order by 1;
 SQL
 for db in remote "$scratch"; do

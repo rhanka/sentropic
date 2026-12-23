@@ -4,8 +4,9 @@
 
 import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, existsSync, fsyncSync, openSync, statSync, unlinkSync, writeSync } from 'node:fs';
-import { backendScopeKey, type BackendChainRecord } from '../backend.js';
+import { backendScopeKey, forkBackendScope, lockBackendScope, type BackendChainRecord, type BackendScopeState } from '../backend.js';
 import { IndexedHistory } from '../indexed-history.js';
+import type { AtomicUnit } from '../atomic.js';
 import type { QualifiedAuthorityCommitContext, StorageScope } from '../contracts.js';
 import { StorageIdempotencyConflictError, StorageInvalidCommandError, StorageUnavailableError } from '../errors.js';
 import { CanonicalOwnershipError } from '../instance-ownership.js';
@@ -158,6 +159,32 @@ interface PurgeJobDbRow {
   createdAt: string;
   completedAt: string | null;
 }
+
+const PURGED_INPUT = 'purged';
+
+/** A commit made with an idempotency key keeps its whole input, to recognise a
+ * replay. Where that input wrote to a purged target it holds the payload too:
+ * forget it, with the module result. A replay then conflicts, so it neither
+ * runs again nor answers. An input that cannot be read cannot be proven free
+ * of the payload: refuse. Returns whether anything was forgotten. */
+const forgetPurgedInputs = (state: BackendScopeState, targets: ReadonlySet<string>): boolean => {
+  const holdsTarget = (input: string): boolean => {
+    try {
+      return (JSON.parse(input) as readonly AtomicUnit[]).some((unit) =>
+        unit.appends.some(({ chainId }) => targets.has(chainId)) || unit.records.some((record) => targets.has(record.key)));
+    } catch {
+      throw Object.assign(new StorageUnavailableError('a stored commit input is unreadable'), { condition: 'corruption' });
+    }
+  };
+  let forgotten = false;
+  for (const [key, commit] of [...state.commits]) {
+    if (commit.unitHash === PURGED_INPUT || !holdsTarget(commit.unitHash)) continue;
+    const { moduleResult: _erased, ...receipt } = commit.receipt;
+    state.commits.set(key, { receipt, unitHash: PURGED_INPUT });
+    forgotten = true;
+  }
+  return forgotten;
+};
 
 export class SqlitePurgeStore {
   private journal?: SqliteJournalStore;
@@ -563,6 +590,17 @@ export class SqlitePurgeStore {
       return state.chains.has(chainId) || state.records.has(chainId);
     };
 
+    const publishScope = (state: BackendScopeState): void => {
+      const previous = input.backend.snapshotScope(input.scope);
+      try {
+        input.backend.scopes.set(scopeKey, lockBackendScope(state));
+        input.backend.flushScope(input.scope);
+      } catch (error) {
+        input.backend.restoreScope(input.scope, previous);
+        throw error;
+      }
+    };
+
     // Phase 1: erasing_data (runs on first attempt and on resume)
     if (phase === 'pending' || phase === 'erasing_data') {
       if (!evidence.some((e) => e.startsWith('present:'))) {
@@ -609,14 +647,14 @@ export class SqlitePurgeStore {
       }
 
       if (normChains.length > 0) {
-        const state = input.backend.scopeState(input.scope);
+        // The flush compares roots by identity: an edit in place would leave
+        // the payload on disk, so the disposal is published as a new root.
+        const state = forkBackendScope(input.backend.scopeState(input.scope));
         let modifiedScope = false;
         for (const chainId of normChains) {
           const existing = state.chains.get(chainId);
           if (existing && (!existing.disposed || existing.records.length > 0 || existing.head !== null)) {
-            existing.records = new IndexedHistory<BackendChainRecord>();
-            existing.disposed = true;
-            existing.head = null;
+            state.chains.set(chainId, { ...existing, records: new IndexedHistory<BackendChainRecord>(), disposed: true, head: null });
             modifiedScope = true;
             pushEvidence(`chain:${chainId}`);
           } else if (state.records.has(chainId)) {
@@ -625,8 +663,11 @@ export class SqlitePurgeStore {
             pushEvidence(`record:${chainId}`);
           }
         }
+        // On every attempt: an earlier one, by a version that kept these
+        // inputs, may already have emptied the targets.
+        if (forgetPurgedInputs(state, new Set(normChains))) modifiedScope = true;
         if (modifiedScope) {
-          input.backend.flushScope(input.scope);
+          publishScope(state);
           persistEvidence(evidence);
         }
       }
@@ -668,6 +709,20 @@ export class SqlitePurgeStore {
 
       phase = 'erasing_data';
       this.phaseHook?.('erasing_data');
+    } else if (normChains.length > 0) {
+      // Same, when that earlier attempt went further: compact once more. The
+      // phase goes back on disk first, so a death after the erasure cannot
+      // let the next attempt skip the compaction.
+      const state = forkBackendScope(input.backend.scopeState(input.scope));
+      if (forgetPurgedInputs(state, new Set(normChains))) {
+        this.#withImmediateTx(() => {
+          this.engine.db
+            .prepare("UPDATE cm_purge_jobs SET phase = 'scrubbing_temp' WHERE scope_key = ? AND intent_id = ?")
+            .run(scopeKey, input.intentId);
+        });
+        phase = 'scrubbing_temp';
+        publishScope(state);
+      }
     }
 
     // Phase 2: scrubbing_temp (and redacting private view names before VACUUM)

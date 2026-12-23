@@ -1383,6 +1383,13 @@ typecheck-api: prepare-node-workspace ## Run API type checks
 typecheck-llm-mesh: ## Run @sentropic/llm-mesh type checks
 	@docker run --rm $(DOCKER_RUN_USER) -v "$(CURDIR):/workspace" -w /workspace/packages/llm-mesh $(LLM_MESH_NODE_IMAGE) sh -lc 'set -eu; tool_dir="$$(mktemp -d)"; npm_config_cache=/tmp/npm-cache node /workspace/scripts/ci/locked-tools.mjs --prefix "$$tool_dir" --no-save --no-audit --no-fund typescript@5.4.5 @types/node >/dev/null; "$$tool_dir/node_modules/.bin/tsc" --noEmit -p tsconfig.json'
 
+# P8c: the generated eslint config carries one narrow override for the verbatim
+# h2a subtree (cluster-mesh src/workstation/local/h2a/** only): prefer-const,
+# no-unused-expressions and no-this-alias are off there because the copied
+# files (incl. generated minified bpmn-port.js) are kept byte-close to h2a.
+# Removal condition: delete the override once the subtree is re-synced from a
+# lint-clean h2a source (or the verbatim subtree is deleted/rewritten), then
+# prove lint-cluster-mesh green without it. No rule is relaxed elsewhere.
 .PHONY: lint-llm-mesh lint-llm-gateway lint-cluster-mesh
 lint-llm-mesh lint-llm-gateway lint-cluster-mesh: lint-%: ## Lint a root-owned mesh/gateway package
 	@$(if $(filter test-e2-int test-mem-batch1 test-mem-e11 test-mem-e11b test-mem-release test-memory-mcp,$(ENV)),$(CM_RUN),docker run --rm) -u "$$(id -u):$$(id -g)" -e HOME=/tmp -v "$(CURDIR):/workspace" \
@@ -1390,7 +1397,7 @@ lint-llm-mesh lint-llm-gateway lint-cluster-mesh: lint-%: ## Lint a root-owned m
 		tool_dir="$$(mktemp -d)"; npm_config_cache=/tmp/npm-cache node /workspace/scripts/ci/locked-tools.mjs --prefix "$$tool_dir" \
 			--no-save --no-audit --no-fund eslint@10.0.2 typescript-eslint@8.56.1 >/dev/null; \
 		printf "%s\n" "import tseslint from '\''typescript-eslint'\'';" \
-			"export default tseslint.config(...tseslint.configs.recommended, { rules: { '\''@typescript-eslint/no-empty-object-type'\'': '\''off'\'', '\''@typescript-eslint/no-explicit-any'\'': '\''off'\'', '\''@typescript-eslint/no-unused-vars'\'': '\''off'\'' } });" \
+			"export default tseslint.config(...tseslint.configs.recommended, { rules: { '\''@typescript-eslint/no-empty-object-type'\'': '\''off'\'', '\''@typescript-eslint/no-explicit-any'\'': '\''off'\'', '\''@typescript-eslint/no-unused-vars'\'': '\''off'\'' } }, { files: ['\''**/src/workstation/local/h2a/**'\''], rules: { '\''prefer-const'\'': '\''off'\'', '\''@typescript-eslint/no-unused-expressions'\'': '\''off'\'', '\''@typescript-eslint/no-this-alias'\'': '\''off'\'' } });" \
 			> "$$tool_dir/eslint.config.mjs"; \
 		"$$tool_dir/node_modules/.bin/eslint" --config "$$tool_dir/eslint.config.mjs" src tests'
 
@@ -2285,7 +2292,7 @@ test-artifacts-integration: build-artifacts ## Run @sentropic/artifacts integrat
 	@$(ARTIFACTS_RUN) -u "$$(id -u):$$(id -g)" -v "$(CURDIR):/workspace" -w /workspace/packages/artifacts $(ARTIFACTS_RUN_IMAGE) sh -lc 'rm -rf node_modules'
 
 .PHONY: lint-artifacts
-lint-artifacts: ## Lint @sentropic/artifacts sources and tests (same generated config as lint-cluster-mesh)
+lint-artifacts: ## Lint @sentropic/artifacts sources and tests (same generated base config as lint-cluster-mesh, without its h2a-subtree override)
 	@$(ARTIFACTS_RUN) -u "$$(id -u):$$(id -g)" -e HOME=/tmp -v "$(CURDIR):/workspace" \
 		-w /workspace/packages/artifacts $(ARTIFACTS_RUN_IMAGE) sh -lc 'set -eu; \
 		tool_dir="$$(mktemp -d)"; npm_config_cache=/tmp/npm-cache node /workspace/scripts/ci/locked-tools.mjs --prefix "$$tool_dir" \
@@ -2301,10 +2308,11 @@ PAGES_NODE_IMAGE ?= node:22.22.1-alpine3.23@sha256:8094c002d08262dba12645a3b4a15
 # packages/pages/scripts/run-pages-tests.mjs (M1c harness folded into PR03);
 # PAGES_TEST_CHROMIUM only injects a path already visible in the container.
 PAGES_CHROMIUM_ENV = $(if $(PAGES_TEST_CHROMIUM),-e PAGES_TEST_CHROMIUM="$(PAGES_TEST_CHROMIUM)")
-PAGES_INSTALL = rm -rf /tmp/pages-app; cp -a /work /tmp/pages-app; rm -rf /tmp/pages-app/dist; cd /tmp/pages-app; npm ci --no-audit --no-fund; (cd server/comments && npm ci --no-audit --no-fund)
+PAGES_INSTALL = rm -rf /tmp/pages-app; cp -a /work /tmp/pages-app; rm -rf /tmp/pages-app/dist; cd /tmp/pages-app; npm ci --no-audit --no-fund
 # Test layout keeps the packages/pages sibling shape: comments-dependencies
-# reads ../../../Makefile (the mounted root Makefile) for server/comments.
-PAGES_TEST_INSTALL = mkdir -p /tmp/ws/packages; cp -a /work /tmp/ws/packages/pages; rm -rf /tmp/ws/packages/pages/dist; cd /tmp/ws/packages/pages; npm ci --no-audit --no-fund; (cd server/comments && npm ci --no-audit --no-fund)
+# reads ../../../Makefile (the mounted root Makefile) to prove that no gate
+# installs a second comments tree.
+PAGES_TEST_INSTALL = mkdir -p /tmp/ws/packages; cp -a /work /tmp/ws/packages/pages; rm -rf /tmp/ws/packages/pages/dist; cd /tmp/ws/packages/pages; npm ci --no-audit --no-fund
 
 .PHONY: build-pages
 build-pages: ## Build @sentropic/pages shell bundle (standalone lock, container scratch copy; ENV inert, no compose stack)

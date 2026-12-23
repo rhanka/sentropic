@@ -5,7 +5,7 @@ import {
   isClusterMeshModuleUnavailableError,
 } from '../../src/modules/errors.js';
 import { createModuleRegistry } from '../../src/modules/registry.js';
-import { AUTH_HONO_RANGE } from '../../src/modules/catalog.js';
+import { AUTH_HONO_RANGE, JOSE_RANGE } from '../../src/modules/catalog.js';
 import { satisfiesRange } from '../../src/modules/semver.js';
 import { isPrerelease, RESERVED_NEXT } from '../fixtures/reserved-versions.js';
 import { evaluations, fakeAuthHono, fakeGateway, fakeMesh, moduleSource, PackageTree } from '../fixtures/package-tree.js';
@@ -53,6 +53,18 @@ describe('module registry', () => {
     expect(satisfiesRange('0.20.0', AUTH_HONO_RANGE)).toBe(false);
   });
 
+  it('should admit jose 5 and 6 in the catalog range, matching the npm peer (N5)', () => {
+    // The peer allows `^5.10.0 || ^6.1.0`; the runtime gateway/auth
+    // preflight must not refuse a jose 6 the installer accepted.
+    expect(satisfiesRange('5.10.0', JOSE_RANGE)).toBe(true);
+    expect(satisfiesRange('5.10.1', JOSE_RANGE)).toBe(true);
+    expect(satisfiesRange('6.1.0', JOSE_RANGE)).toBe(true);
+    expect(satisfiesRange('6.2.3', JOSE_RANGE)).toBe(true);
+    expect(satisfiesRange('6.3.1', JOSE_RANGE)).toBe(true);
+    expect(satisfiesRange('5.9.9', JOSE_RANGE)).toBe(false);
+    expect(satisfiesRange('7.0.0', JOSE_RANGE)).toBe(false);
+  });
+
   it('should load Rs 0.19.2 mesh, facade and a gateway sharing that mesh', async () => {
     tree.install('app', fakeMesh('rs', '0.19.2'));
     tree.install('app', fakeGateway('gw'));
@@ -96,7 +108,7 @@ describe('module registry', () => {
   });
 
   it('should refuse the next unqualified comments leaf minor before evaluation', async () => {
-    tree.install('app', { name: '@sentropic/cluster-mesh', version: '0.45.0', exports: {
+    tree.install('app', { name: '@sentropic/cluster-mesh', version: '0.49.0', exports: {
       './comments': { source: moduleSource('comments', ['createCommentsModule', 'createCommentsPostgresStorage']) },
     } });
     await expect(registry().load('comments')).rejects.toMatchObject({
@@ -268,7 +280,7 @@ describe('module registry', () => {
       status: 'delivered', entry: '@sentropic/llm-gateway/auth', requiredRange: '>=0.19.0 <0.28.0',
       peers: [
         { packageName: '@sentropic/mcp-auth', entry: '@sentropic/mcp-auth/hono', requiredRange: '>=0.2.1 <0.3.0' },
-        { packageName: 'jose', entry: 'jose', requiredRange: '^5.10.0' },
+        { packageName: 'jose', entry: 'jose', requiredRange: '>=5.10.0 <7.0.0' },
       ],
     });
     expect(catalog.find((entry) => entry.id === 'mcp/track')).toMatchObject({ status: 'source_unavailable', namespace: '/mcp' });

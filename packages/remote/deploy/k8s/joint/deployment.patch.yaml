@@ -1,0 +1,66 @@
+# One replica and Recreate come from the base and must stay: Remote's broker holds a
+# fence, and Pages accepts one writer at a time.
+- op: add
+  path: /spec/template/spec/containers/0/ports/-
+  value: { name: pages, containerPort: 8081 }
+- op: add
+  path: /spec/template/spec/containers/0/ports/-
+  value: { name: joint-health, containerPort: 9091 }
+# The settings of Pages, as its own pod has them. The joint program gives them to the
+# Pages thread alone, and REMOTE_* to the Remote thread alone.
+- op: add
+  path: /spec/template/spec/containers/0/envFrom/-
+  value: { configMapRef: { name: pages-v0 } }
+- op: add
+  path: /spec/template/spec/containers/0/envFrom/-
+  value: { secretRef: { name: pages-session } }
+- op: add
+  path: /spec/template/spec/containers/0/envFrom/-
+  value: { secretRef: { name: pages-admin } }
+- op: add
+  path: /spec/template/spec/containers/0/envFrom/-
+  value: { secretRef: { name: pages-v1-s3, optional: true } }
+- op: add
+  path: /spec/template/spec/containers/0/envFrom/-
+  value: { secretRef: { name: pages-db, optional: true } }
+- op: add
+  path: /spec/template/spec/containers/0/envFrom/-
+  value: { secretRef: { name: pages-comments } }
+- op: add
+  path: /spec/template/spec/containers/0/env/-
+  value:
+    name: PAGES_SESSION_DATABASE_URL
+    valueFrom: { secretKeyRef: { name: pages-db, key: DATABASE_URL, optional: true } }
+- op: add
+  path: /spec/template/spec/containers/0/env/-
+  value: { name: JOINT_FUNCTIONS, value: "pages,remote" }
+# Heap of each thread, in MB: 704 of the 1280 MiB below. The rest is for upload
+# buffers, stacks and native code, which these limits do not count.
+- op: add
+  path: /spec/template/spec/containers/0/env/-
+  value: { name: JOINT_PAGES_MEMORY_MB, value: "448" }
+- op: add
+  path: /spec/template/spec/containers/0/env/-
+  value: { name: JOINT_REMOTE_MEMORY_MB, value: "256" }
+# Both threads share this pool.
+- op: add
+  path: /spec/template/spec/containers/0/env/-
+  value: { name: UV_THREADPOOL_SIZE, value: "8" }
+- op: replace
+  path: /spec/template/spec/containers/0/resources
+  value:
+    requests: { cpu: 150m, memory: 256Mi }
+    limits: { cpu: 1500m, memory: 1280Mi }
+# The supervisor answers for the pod. /livez: the process answers. /startupz: each
+# function started, refused or failed once. /readyz: at least one function is ready.
+# So a function that fails or is locked never restarts the other one, and a ready pod
+# does not prove that both serve: read /functions.
+- op: replace
+  path: /spec/template/spec/containers/0/startupProbe/httpGet/port
+  value: joint-health
+- op: replace
+  path: /spec/template/spec/containers/0/readinessProbe/httpGet/port
+  value: joint-health
+- op: replace
+  path: /spec/template/spec/containers/0/livenessProbe/httpGet/port
+  value: joint-health

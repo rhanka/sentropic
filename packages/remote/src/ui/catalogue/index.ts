@@ -12,7 +12,9 @@ import type { RecoveryOp } from './conn-state.ts';
 import { AUTH_CLOSE_CODES, connectBrowser, receiveWindow } from './transport.ts';
 import type { BrowserTransport, ConnectBrowser } from './transport.ts';
 import { catalogueView } from './view.ts';
+import { sessionChat } from '../chat/session.ts';
 import { sessionEmptyState } from './empty.ts';
+import type { SiteConnection } from './empty.ts';
 
 export const RECONNECT_DELAYS_MS = [1000, 2000, 4000, 8000, 15000] as const;
 export type ConnectionState = 'connecting' | 'live' | 'reconnecting' | 'closed';
@@ -28,6 +30,7 @@ export interface ConnectionStateDetail {
 export type ConnState = ConnStateHint;
 
 export interface RemoteOptions {
+  fetchImpl?: typeof fetch;
   connectionBadge?: HTMLElement;
   connect?: ConnectBrowser;
   terminal?: MountTerminal;
@@ -64,7 +67,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   if (options.connectionBadge) header.append(options.connectionBadge);
   const status = Object.assign(doc.createElement('p'), { className: 'st-navShell__subtitle' });
   status.setAttribute('role', 'status');
-  const nodes = doc.createElement('div');
+  const nodes = doc.createElement('st-chat-session-list');
   nodes.className = 'st-navShell__body st-appShell__panelRegion';
   const mainPanel = doc.createElement('main');
   mainPanel.className = 'st-appShell__main st-navShell__body';
@@ -80,13 +83,32 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   notice.append(status, reconnect);
   list.append(header, notice, nodes);
   const empty = sessionEmptyState(doc);
-  mainPanel.append(empty.panel, detail);
+  const bar = Object.assign(doc.createElement('div'), { slot: 'header-actions', className: 'st-filterBar', hidden: true });
+  const caption = doc.createElement('strong');
+  const toolbar = Object.assign(doc.createElement('div'), { className: 'st-filterBar' });
+  const feedback = doc.createElement('small');
+  const conversation = Object.assign(doc.createElement('section'), { id: 'conversation', hidden: true });
+  const tabs = doc.createElement('div');
+  bar.append(caption, feedback, toolbar, tabs);
+  mainPanel.append(empty.panel, bar, conversation, detail);
+  const workspace = Object.assign(doc.createElement('st-chat-code-workspace'), {
+    layout: 'embedded', controlled: true, mainId: mainPanel.id, compactBreakpoint: 768, className: 'st-appShell__body',
+  });
+  list.slot = 'side-pane';
+  empty.panel.slot = 'empty';
+  detail.slot = 'terminal';
+  workspace.append(list, mainPanel);
   root.classList.add('st-appShell__body');
-  root.replaceChildren(list, mainPanel);
+  root.replaceChildren(workspace);
 
   let connection: BrowserTransport | undefined;
   let active: ReturnType<typeof openTerminal> | undefined;
-  let activeRow: { ch: number; nodeId: string; sid: string } | undefined;
+  let chat: ReturnType<typeof sessionChat> | undefined;
+  let available = false;
+  let pending = 0;
+  let pane: 'conversation' | 'terminal' | undefined;
+  let drawer = false;
+  let activeRow: { row: CatalogueRow; ch: number; nodeId: string; sid: string } | undefined;
   // Latest validated `conn.state` hint of the live connection (display hint only).
   let lastConnState: ConnState | undefined;
   let nextChannel = 2;
@@ -103,7 +125,10 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   const isWide = () => wideQuery ? wideQuery.matches : (win?.innerWidth ?? 0) >= 768;
   const syncPane = () => {
     reconnect.textContent = doc.documentElement.lang === 'fr' ? 'Reconnecter' : 'Reconnect';
-    empty.update(ready && !activeRow, catalogue.linked, catalogue.available);
+    const hint = lastConnState;
+    const locked = hint && (hint.mode === 'restricted' || hasRestrictiveLatch(hint.latches) || hint.brokerFencePending)
+      ? hasRestrictiveLatch(hint.latches) && hint.recoveryAvailable ? 'button' : 'waiting' : undefined;
+    empty.update(ready && !activeRow, catalogue.linked, catalogue.available, locked);
     if (ready && !activeRow && !catalogue.linked && !unlinkedNotified) {
       unlinkedNotified = true;
       options.onUnlinked?.();
@@ -111,8 +136,60 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     if (ready) status.textContent = catalogue.linked ? '' :
       doc.documentElement.lang === 'fr' ? 'Aucun poste connecté' : 'No workstations connected';
     notice.className = status.textContent ? 'st-navShell__body st-filterBar' : 'st-filterBar';
-    list.hidden = Boolean(active) && !isWide();
+    list.hidden = Boolean(active) && !isWide() && !drawer;
+    bar.hidden = !active;
+    const dual = isWide() && (win?.innerWidth ?? 0) >= 1200;
+    const current = pane ?? (available ? 'conversation' : 'terminal');
+    const fr = doc.documentElement.lang === 'fr';
+    conversation.hidden = !active || (!dual && current === 'terminal');
+    detail.hidden = !active || (current === 'conversation' && (!dual || pane !== undefined));
+    mainPanel.dataset.split = String(!detail.hidden && !conversation.hidden);
+    mainPanel.inert = drawer && !isWide();
+    sessions.hidden = isWide();
+    dismiss.hidden = !drawer || isWide();
+    dismiss.textContent = fr ? 'Fermer' : 'Close';
+    sessions.setAttribute('aria-expanded', String(drawer));
+    toggle.textContent = detail.hidden ? 'Terminal' : dual ? (fr ? 'Masquer le terminal' : 'Hide terminal') : 'Conversation';
+    toggle.setAttribute('aria-controls', detail.hidden ? detail.id : conversation.id);
+    const state = active?.snapshot();
+    const fallback = state?.mapped && !available && conversation.hidden
+      ? (fr ? ' · Terminal uniquement' : ' · Terminal only') : '';
+    feedback.textContent = (state?.status ?? '') + fallback + (pending ? ' · ' + pending + (fr ? ' en attente' : ' pending') : '');
+    const { activeId = activeRow && 'view-' + activeRow.ch, groups } = nodes as HTMLElement & { activeId?: string; groups?: object[] };
+    Object.assign(workspace, { activeId, groups, sessionActionDisabled: !state?.canAcquire && !state?.canRelease,
+      sessionActionLabel: state?.epoch ? (fr ? 'Rendre le contrôle' : 'Release control') :
+        (fr ? 'Prendre le contrôle' : 'Take control'), activePane: current, terminalOpen: !detail.hidden, sidePaneOpen: !list.hidden,
+      pendingCount: pending, locale: fr ? 'fr' : 'en', title: caption.textContent });
+    active?.visibilityChanged();
   };
+  function intent(type: string, detail: object) {
+    workspace.dispatchEvent(new doc.defaultView!.CustomEvent(type, { detail, bubbles: true, composed: true }));
+  }
+  const sessions = action(tabs, 'Sessions', () => intent('st-pane-change', { pane: 'sessions', open: true }));
+  const dismiss = action(header, '', () => intent('st-pane-change', { pane: 'sessions', open: false }), 'ghost');
+  const toggle = action(tabs, 'Terminal', () => intent('st-pane-change', { pane: 'terminal', open: detail.hidden }));
+  workspace.addEventListener('st-pane-change', event => {
+    const change = (event as CustomEvent).detail;
+    if (!active || typeof change?.open !== 'boolean') return;
+    if (change.pane === 'sessions') {
+      drawer = change.open;
+      syncPane();
+      (drawer ? list.querySelector<HTMLElement>('[aria-current]') ?? dismiss : sessions).focus();
+    } else if (change.pane === 'terminal' || change.pane === 'conversation') {
+      const show = change.pane === 'terminal' ? change.open : !change.open;
+      pane = show ? isWide() && (win?.innerWidth ?? 0) >= 1200 ? undefined : 'terminal' : 'conversation';
+      syncPane();
+    }
+  });
+  workspace.addEventListener('st-session-action', event => {
+    const { id, action } = (event as CustomEvent).detail ?? {};
+    if (!id || id !== (workspace as HTMLElement & { activeId?: string }).activeId) return;
+    if (action === 'take') active?.acquire();
+    if (action === 'release') active?.release();
+  });
+  list.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && drawer) { drawer = false; syncPane(); sessions.focus(); }
+  });
   wideQuery?.addEventListener('change', syncPane);
   win?.addEventListener('resize', syncPane);
   const clearReconnect = () => { cancelReconnect?.(); cancelReconnect = undefined; };
@@ -124,26 +201,49 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   };
 
   function open(nodeId: string, row: CatalogueRow) {
-    if (!ready || !row.operable) return;
+    if (!ready || !row.operable || row.excluded || row.instanceStatus === 'revoked') return;
+    drawer = false;
+    syncPane();
+    if (activeRow?.nodeId === nodeId && activeRow.sid === row.sid) { sessions.focus(); return; }
     const ch = nextChannel++;
     if (active) closeTerminal();
-    activeRow = { ch, nodeId, sid: row.sid };
+    activeRow = { row, ch, nodeId, sid: row.sid };
     catalogue.setActive({ nodeId, sid: row.sid });
+    caption.textContent = [row.cliHost, row.name].filter(Boolean).join(' · ');
     detail.hidden = false;
     active = openTerminal(detail, {
       ch, nodeId, sid: row.sid, title: row.name || (doc.documentElement.lang === 'fr' ? 'Session sans nom' : 'Unnamed session'), send,
       terminal: options.terminal ?? createXterm, stopIfIncarnation: options.stopIfIncarnation,
       stepUp: options.stepUp, close: closeTerminal,
-      getConnState: () => lastConnState,
+      getConnState: () => lastConnState, toolbar,
+      sessionAction(action) {
+        if (activeRow?.ch !== ch || drawer) return;
+        intent('st-session-action', { id: (workspace as HTMLElement & { activeId?: string }).activeId, action });
+      },
+      focusChat() {
+        if (conversation.hidden || !available || !chat) return false;
+        chat.focus();
+        return true;
+      },
     });
+    chat = sessionChat(conversation, active, row.sid, options.fetchImpl ?? globalThis.fetch.bind(globalThis),
+      (supported, count) => { available = supported; pending = count; syncPane(); });
     syncPane();
-    detail.querySelector('button')?.focus();
+    toolbar.querySelector('button')?.focus();
     active.start();
   }
 
   function closeTerminal() {
     const row = activeRow;
     activeRow = undefined;
+    chat?.dispose();
+    chat = undefined;
+    pane = undefined;
+    available = drawer = false;
+    pending = 0;
+    caption.textContent = '';
+    toolbar.replaceChildren();
+    if (ready) active?.release();
     active?.dispose();
     active = undefined;
     catalogue.setActive(undefined);
@@ -152,7 +252,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     if (ready && row) send({ t: 'term.close', ch: row.ch, sid: row.sid });
     const opener = row && catalogue.button(row.nodeId, row.sid);
     if (opener) opener.focus();
-    else if (row) title.focus();
+    else if (row) (nodes.querySelector('button') ?? title).focus();
   }
 
   function scheduleReconnect() {
@@ -225,6 +325,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
         open() {
           if (current !== scope || ready) return;
           ready = true;
+          unlinkedNotified = false;
           reconnectAttempt = 0;
           clearReconnect();
           status.textContent = '';
@@ -241,6 +342,9 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
             if (!hint) return;
             const previous = lastConnState;
             lastConnState = hint;
+            // The credit granted at open was discarded while restricted; grant again so the broker publishes.
+            if (previous?.mode === 'restricted' && hint.mode === 'full') credit.grant();
+            syncPane();
             options.onConnectionState?.('live', { connState: hint });
             // Every hint re-evaluates the write controls (grant held / lease expiry).
             active?.hintUpdated();
@@ -276,7 +380,16 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
             active?.receive(frame);
           } else if (frame.t === 'cat.snapshot.part' || frame.t === 'cat.snapshot.end' || frame.t === 'cat.delta') {
             if (!catalogue.receive(frame)) return disconnect();
-            if (frame.t !== 'cat.snapshot.part') syncPane();
+            if (frame.t !== 'cat.snapshot.part') {
+              if (activeRow?.nodeId === frame.nodeId) {
+                const currentRow = catalogue.row(frame.nodeId, activeRow.sid);
+                const { row } = activeRow;
+                if (!currentRow?.operable || currentRow.excluded || currentRow.instanceStatus === 'revoked' ||
+                    currentRow.generation !== row.generation || currentRow.incarnation !== row.incarnation ||
+                    currentRow.shareRevision !== row.shareRevision) closeTerminal();
+              }
+              syncPane();
+            }
             credit.consumed(bytes);
           } else {
             disconnect();
@@ -295,7 +408,8 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   switchTenant();
   return {
     switchTenant,
-    setEnrollmentCommand(command: string) { empty.setCommand(command); },
+    setSiteConnection(site: Partial<SiteConnection>) { empty.setSiteConnection(site); },
+    setSiteConnectionFailed() { empty.setSiteConnectionFailed(); },
     localize() {
       catalogue.localize();
       active?.localize();

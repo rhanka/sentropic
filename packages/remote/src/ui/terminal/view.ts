@@ -13,6 +13,17 @@ import { createStepUpPrompt } from '../step-up/prompt.ts';
 import { mountPromptBar } from './prompt-bar.ts';
 import type { MountTerminal } from './xterm.ts';
 
+export interface TerminalState {
+  readonly mapped: boolean;
+  readonly ended: boolean;
+  readonly view?: string;
+  readonly epoch?: number;
+  readonly writable: boolean;
+  readonly canAcquire: boolean;
+  readonly canRelease: boolean;
+  readonly status: string;
+}
+
 interface Options {
   ch: number;
   nodeId: string;
@@ -20,6 +31,9 @@ interface Options {
   title: string;
   send: BrowserTransport['send'];
   terminal: MountTerminal;
+  toolbar?: HTMLElement;
+  sessionAction?(action: 'take' | 'release'): void;
+  focusChat?(): boolean;
   stopIfIncarnation?: StopIfIncarnation;
   stepUp?: StepUpClientPort;
   /** r3 hint (`conn.state`): decides whether the click must open the popup. Display hint only. */
@@ -48,7 +62,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   const header = doc.createElement('header');
   header.className = 'st-panelSection__header';
   header.append(heading);
-  const close = action(header, 'Close terminal', options.close, 'ghost');
+  const close = action(options.toolbar ?? header, 'Close terminal', options.close, 'ghost');
   const status = doc.createElement('p');
   status.setAttribute('role', 'status');
   status.textContent = 'Opening terminal…';
@@ -66,6 +80,9 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   parent.append(view);
 
   let opened: Opened | undefined;
+  let viewRef: string | undefined;
+  let revoked = false;
+  const listeners = new Set<(state: TerminalState) => void>();
   let mapped = false;
   let resuming = false;
   let epoch: number | undefined;
@@ -90,6 +107,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   let ceremony: StepUpCeremony | undefined;
   let afterSeq: number | null = null;
   let receivedSegBytes = 0;
+  let recovery: { parts: Uint8Array[]; length: number; through?: number } | undefined;
+  let applying = false;
   let inSeq = 0;
   let ackThrough = 0;
   const pending = new Map<number, number>();
@@ -110,19 +129,31 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   }
 
   function canType() {
-    return mapped && epoch !== undefined && !waiting && !syncing && !uncertain && !ended &&
+    return !recovery && !applying && mapped && epoch !== undefined && !waiting && !syncing && !uncertain && !ended &&
       !disposed && !writeFenced && !grantHintOff();
+  }
+
+  function snapshot(): TerminalState {
+    const live = mapped && !disposed && !ended;
+    return Object.freeze({
+      mapped: live, ended: ended || disposed || revoked, view: live && !revoked ? viewRef : undefined,
+      epoch: live ? epoch : undefined, writable: canType(), status: status.textContent ?? '',
+      canAcquire: live && !take.disabled, canRelease: live && !release.disabled,
+    });
   }
 
   function refresh() {
     // A click that starts a flow keeps the button disabled until the flow releases the popup.
-    take.disabled = !mapped || epoch !== undefined || waiting || syncing || ended || !!stepUpRequest;
+    take.disabled = !!recovery || applying || !mapped || epoch !== undefined || waiting || syncing || ended || !!stepUpRequest;
     release.disabled = epoch === undefined || waiting || ended;
+    if (options.toolbar) { take.hidden = epoch !== undefined; release.hidden = epoch === undefined; }
     stop.disabled = !stopIfIncarnation || !canType() || !!stopRequest;
     const enabled = canType();
-    surface.setInputEnabled(enabled);
+    const visible = !host.closest('[hidden], [inert]');
+    surface.setInputEnabled(enabled && visible);
     promptBar.setEnabled(enabled);
     if (!enabled) clearConfirmations();
+    for (const listener of listeners) listener(snapshot());
   }
 
   function clearStepUpError() {
@@ -210,7 +241,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
 
   function sendInput(bytes: Uint8Array, origin: 'user' | 'terminal-reply'): boolean {
     const target = address();
-    if (!target || !canType() || epoch === undefined || !bytes.length || bytes.length > maxInput) return false;
+    if (host.closest('[hidden], [inert]') || !target || !canType() || epoch === undefined || !bytes.length || bytes.length > maxInput) return false;
     // Never keep the bytes of submitted input for a retry. These counters only bound in-flight input.
     if (pending.size >= inputRecords || pendingBytes + bytes.length > inputBytes) {
       if (origin === 'user') delivery.textContent = 'Input buffer full. Wait for the terminal to catch up.';
@@ -229,7 +260,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
 
   function key(data: string) { return sendInput(encoder.encode(data), 'user'); }
   function stagePaste(data: string) {
-    if (!canType() || !data) return;
+    if (host.closest('[hidden], [inert]') || !canType() || !data) return;
     paste = undefined;
     stopPrompt.hide();
     pastePrompt.hide();
@@ -242,9 +273,11 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     pastePrompt.show('Send ' + bytes.length + ' bytes from the clipboard to this terminal? Line breaks may run commands.');
   }
 
-  const take = action(controls, 'Take control', () => {
+  const take = action(options.toolbar ?? controls, 'Take control',
+    () => options.sessionAction ? options.sessionAction('take') : acquire(), 'primary');
+  function acquire() {
     const target = address();
-    if (!target || take.disabled) return;
+    if (!target || !snapshot().canAcquire) return;
     cancelStepUp();
     clearStepUpError();
     waiting = true;
@@ -255,8 +288,9 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     if (stepUp && options.getConnState?.()?.controlGrant !== true) startCeremony();
     refresh();
     send({ ...target, t: 'term.ctl', action: 'acquire' });
-  }, 'primary');
-  const release = action(controls, 'Release control', releaseControl);
+  }
+  const release = action(options.toolbar ?? controls, 'Release control',
+    () => options.sessionAction ? options.sessionAction('release') : releaseControl());
   function releaseControl() {
     const target = address();
     if (!target || epoch === undefined || waiting) return;
@@ -317,7 +351,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   }, () => { paste = undefined; surface.focus(); });
   const stopPrompt = confirmation(view, 'Confirm stop', 'Keep running', () => { void confirmStop(); });
   const stepUpPrompt = createStepUpPrompt(
-    view,
+    options.toolbar ?? view,
     () => { void confirmStepUp(); },
     () => {
       cancelStepUp();
@@ -527,7 +561,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     waiting = false;
     status.textContent = controlLabel(frame.state);
     refresh();
-    if (frame.state === 'granted') surface.focus();
+    if (frame.state === 'granted' && !options.focusChat?.() && isTerminalPaneVisible()) surface.focus();
   }
 
   function finish(message: string) {
@@ -580,7 +614,16 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   }
 
   return {
-    localize,
+    localize() { localize(); refresh(); },
+    visibilityChanged() { surface.setInputEnabled(canType() && !host.closest('[hidden], [inert]')); },
+    snapshot,
+    subscribe(listener: (state: TerminalState) => void) {
+      listeners.add(listener);
+      listener(snapshot());
+      return () => { listeners.delete(listener); };
+    },
+    acquire,
+    release() { if (snapshot().canRelease) releaseControl(); },
     start() {
       send({ t: 'term.open', ch, nodeId, sid, mode: 'observe', afterSeq: null, receivedSegBytes: 0,
         cols: surface.cols, rows: surface.rows });
@@ -599,9 +642,17 @@ export function openTerminal(parent: HTMLElement, options: Options) {
             if (syncing) status.textContent = 'Checking input delivery…';
             if (epoch === undefined) waiting = false;
           }
+          revoked = false;
           opened = frame;
+          viewRef = typeof frame.chatViewRef === 'string' && /^[A-Za-z0-9_-]{32}$/.test(frame.chatViewRef)
+            ? frame.chatViewRef : undefined;
           mapped = true;
-          if (frame.gap) outputStatus.textContent = 'Some earlier output is unavailable.';
+          if (frame.gap || recovery) {
+            recovery ??= { parts: [], length: 0 };
+            outputStatus.textContent = doc.documentElement.lang === 'fr'
+              ? 'Sortie antérieure incomplète.' : 'Some earlier output is unavailable.';
+            surface.hostSize?.(frame.size.cols, frame.size.rows);
+          }
           if (epoch === undefined && !waiting && !stepUpRequest && !stepUpPrompt.isVisible()) {
             status.textContent = controlLabel('released');
           }
@@ -615,6 +666,33 @@ export function openTerminal(parent: HTMLElement, options: Options) {
           let data: string;
           try { data = atob(frame.dataB64); } catch { return; }
           const bytes = Uint8Array.from(data, (char) => char.charCodeAt(0));
+          if (recovery) {
+            const pending = recovery;
+            if (frame.seg !== pending.parts.length || pending.length + bytes.length > 4194304 ||
+                (pending.through !== undefined && frame.firstSeq !== pending.through + 1) ||
+                ((frame.seg || !frame.segLast) && frame.firstSeq !== frame.lastSeq) ||
+                (!frame.segLast && bytes.length !== recordBytes)) {
+              finish('Terminal recovery interrupted. Reopen this session.');
+              return;
+            }
+            pending.parts.push(bytes);
+            pending.length += bytes.length;
+            if (!frame.segLast) { credit.consumed(bytes.length); return; }
+            const paint = new Uint8Array(pending.length);
+            let offset = 0;
+            for (const part of pending.parts) { paint.set(part, offset); offset += part.length; }
+            recovery = undefined;
+            applying = true;
+            const window = credit;
+            surface.write(paint, undefined, () => {
+              if (disposed || ended || !mapped || recovery || credit !== window) return;
+              if (afterSeq === null || afterSeq < frame.lastSeq) afterSeq = frame.lastSeq;
+              applying = false;
+              refresh();
+              window.consumed(bytes.length);
+            });
+            return;
+          }
           if (frame.segLast) {
             afterSeq = frame.lastSeq;
             receivedSegBytes = 0;
@@ -658,6 +736,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
           refresh();
           return;
         case 'term.gap':
+          recovery = { parts: [], length: 0, through: frame.toSeq };
+          applying = false;
           mapped = false;
           afterSeq = frame.toSeq;
           receivedSegBytes = 0;
@@ -672,6 +752,10 @@ export function openTerminal(parent: HTMLElement, options: Options) {
           // cause and is rendered distinctly from a disconnected or unavailable
           // workstation; a delayed broker notification is never reported as a
           // failed local revocation. Any other closure stays cause-less.
+          if (frame.reason === 'opt-out') {
+            surface.reset();
+            close.focus();
+          }
           finish(frame.reason === 'opt-out' ? termClosedCopy['opt-out'] : 'Session ended');
           return;
         case 'err':
@@ -683,6 +767,9 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     restrict() {
       if (disposed || ended) return;
       fenceWrites();
+      revoked = true;
+      surface.reset();
+      close.focus();
       status.textContent = stepUpMessages.restricted;
       refresh();
     },
@@ -705,6 +792,14 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       mapped = false;
       waiting = false;
       syncing = false;
+      if (recovery || applying) {
+        recovery = opened = undefined;
+        applying = false;
+        afterSeq = null;
+        receivedSegBytes = 0;
+        surface.reset();
+        fenceWrites();
+      }
       // A dropped socket is a new connection: its challenge died with the old one.
       challenge = undefined;
       cancelStepUp();
@@ -754,6 +849,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     disconnected() { finish('Connection closed'); },
     dispose() {
       disposed = true;
+      for (const listener of listeners) listener(snapshot());
+      listeners.clear();
       cancelGrantExpiry();
       challenge = undefined;
       clearConfirmations();

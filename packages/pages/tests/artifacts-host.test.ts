@@ -11,17 +11,36 @@ import { sameOrigin, site } from './fixtures/v0/server-http.ts';
 
 const testDatabaseUrl = process.env.DATABASE_URL;
 
-test('Pages pins artifacts 0.2.34', () => {
+test('Pages pins artifacts 0.2.34 and detects browser upload by capability, not by version string', async () => {
   const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
   assert.equal(manifest.dependencies['@sentropic/artifacts'], '0.2.34');
+  const { pagesBrowserUploadCapable, pagesBrowserUploadEnabled } = await import('../server/v1/artifacts.ts');
+  const { maxFileBytes, maxFiles, maxReleaseBytes } = await import('../core/src/ports/profile.ts');
+  // The installed package admits the advertised budgets.
+  assert.equal(pagesBrowserUploadCapable(), true);
+  assert.equal(pagesBrowserUploadEnabled('on'), true);
+  for (const value of [undefined, '', 'off', 'true', 'ON']) assert.equal(pagesBrowserUploadEnabled(value), false);
+  // A later release that keeps or raises the budgets stays enabled.
+  assert.equal(pagesBrowserUploadEnabled('on', { maxFiles: maxFiles * 2, maxFileBytes: maxFileBytes * 2, maxTotalBytes: maxReleaseBytes * 2 }), true);
+  // A release with smaller budgets or no limits export disables it.
+  assert.equal(pagesBrowserUploadEnabled('on', { maxFiles: maxFiles - 1, maxFileBytes, maxTotalBytes: maxReleaseBytes }), false);
+  assert.equal(pagesBrowserUploadEnabled('on', { maxFiles, maxFileBytes: maxFileBytes - 1, maxTotalBytes: maxReleaseBytes }), false);
+  assert.equal(pagesBrowserUploadEnabled('on', { maxFiles, maxFileBytes, maxTotalBytes: maxReleaseBytes - 1 }), false);
+  assert.equal(pagesBrowserUploadEnabled('on', {}), false);
+  assert.equal(pagesBrowserUploadEnabled('on', { maxFiles: '120', maxFileBytes, maxTotalBytes: maxReleaseBytes }), false);
+  assert.equal(pagesBrowserUploadEnabled('on', { maxFiles, maxFileBytes: '33554432', maxTotalBytes: maxReleaseBytes }), false);
+  // Non-finite numbers are not admissible budgets.
+  assert.equal(pagesBrowserUploadEnabled('on', { maxFiles: Number.POSITIVE_INFINITY, maxFileBytes, maxTotalBytes: maxReleaseBytes }), false);
+  assert.equal(pagesBrowserUploadEnabled('on', { maxFiles, maxFileBytes: Number.NaN, maxTotalBytes: maxReleaseBytes }), false);
+  assert.equal(pagesBrowserUploadEnabled('on', { maxFiles, maxFileBytes, maxTotalBytes: Number.POSITIVE_INFINITY }), false);
 });
 
 test('Pages installs the artifacts database twice and commits a replayable S3 publication receipt', {
   skip: !testDatabaseUrl && 'needs the pinned Pages PostgreSQL runner',
 }, async (t) => {
   const { openPagesArtifacts } = await import('../server/v1/artifacts.ts');
-  const { Pool } = createRequire(new URL('../server/comments/package.json', import.meta.url))('pg') as
-    typeof import('../server/comments/node_modules/@types/pg/index.d.ts');
+  const { Pool } = createRequire(new URL('../package.json', import.meta.url))('pg') as
+    typeof import('pg');
   const admin = new Pool({ connectionString: testDatabaseUrl });
   try {
     await admin.query('CREATE DATABASE pages_pa1');
@@ -156,10 +175,10 @@ test('Pages installs the artifacts database twice and commits a replayable S3 pu
     const route = createPagesArtifactRoutes({ ...host, actor: async () => actor });
     const endpoint = '/api/v1/mcp/apps/pages';
     const browser = (name: string, args: Record<string, unknown>) =>
-      route(new Request(site + '/api/artifacts_' + name, { method: 'POST', headers: sameOrigin(site) }), async () => args);
+      route(new Request(site + '/api/artifacts_' + name, { method: 'POST', headers: sameOrigin(site) }), async (take) => take(args, () => {}));
     const rpc = async (name: string, args: Record<string, unknown>) => {
       const response = await route(new Request(site + endpoint, { method: 'POST', headers: { Authorization: 'Bearer fixture' } }),
-        async () => ({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'artifacts_' + name, arguments: args } }));
+        async (take) => take({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'artifacts_' + name, arguments: args } }, () => {}));
       assert.equal(response?.status, 200);
       return (await response?.json()).result;
     };
@@ -201,7 +220,7 @@ test('Pages installs the artifacts database twice and commits a replayable S3 pu
     const { confirmationRef, managementUrl } = (await challenged?.json()).error.details;
     const premature = await rpc('delete', { ...deleteArgs, confirmationRef });
     assert.equal(premature.isError, true);
-    const confirm = (method: string) => route(new Request(managementUrl, { method, headers: sameOrigin(site) }), async () => ({}));
+    const confirm = (method: string) => route(new Request(managementUrl, { method, headers: sameOrigin(site) }), async (take) => take({}, () => {}));
     assert.equal((await confirm('GET'))?.status, 200);
     assert.equal((await confirm('POST'))?.status, 204);
     const deleted = await rpc('delete', { ...deleteArgs, confirmationRef });

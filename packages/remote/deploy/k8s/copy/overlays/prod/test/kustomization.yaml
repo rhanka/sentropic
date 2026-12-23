@@ -1,0 +1,53 @@
+# Production, test copy: Pages stays open, and the copy is removed once compared.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: sentropic-apps-remote-prod
+resources:
+  - ../../../base
+patches:
+  - patch: |-
+      apiVersion: batch/v1
+      kind: Job
+      metadata:
+        name: pages-data-copy
+      spec:
+        template:
+          spec:
+            containers:
+              - name: copy
+                env:
+                  - name: EXPECTED_SOURCE
+                    value: postgres.sentropic.svc/pages
+                  - name: EXPECTED_TARGET
+                    value: remote-postgres.sentropic-apps-remote-prod.svc/remote
+                  - name: EXPECTED_SOURCE_LOGIN
+                    value: pages_copy_reader
+                  - name: EXPECTED_TARGET_LOGIN
+                    value: pages_migration
+                  - name: COPY_KEEP
+                    value: "no"
+                  - name: SOURCE_DATABASE_URL
+                    valueFrom:
+                      secretKeyRef: { name: pages-copy-source, key: SOURCE_DATABASE_URL }
+                  - name: TARGET_DATABASE_URL
+                    valueFrom:
+                      secretKeyRef: { name: pages-db, key: DATABASE_URL }
+  # The old server, in the namespace of the legacy product.
+  - target:
+      kind: NetworkPolicy
+      name: pages-data-copy
+    patch: |-
+      - op: add
+        path: /spec/egress/-
+        value:
+          to:
+            - namespaceSelector:
+                matchLabels:
+                  kubernetes.io/metadata.name: sentropic
+              podSelector:
+                matchLabels:
+                  app.kubernetes.io/name: sentropic
+                  app.kubernetes.io/component: postgres
+          ports:
+            - protocol: TCP
+              port: 5432
