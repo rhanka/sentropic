@@ -10,6 +10,7 @@ import { gitPlaces } from './hands/git-data.js';
 import { createHands } from './hands/index.js';
 import { createMemory } from './memory/index.js';
 import { createMessages } from './messages/index.js';
+import { gatewayIdleMs } from './models/config.js';
 import { createModels, type Models } from './models/index.js';
 import type { CreateAgent } from './session/agent.js';
 import { createLoop } from './session/loop.js';
@@ -80,7 +81,7 @@ export async function runStp(argv: readonly string[], options: ProgramOptions = 
     const works = script || request.do === 'talk';
     const hands = works ? createHands({ folder, canAsk, single: conducts, closedSpace: { home, env }, command: { env } }) : null, store = works ? createSessionStore({ folder, env }) : null;
     const createAgent = works ? options.createAgent ?? await loadAgent() : null;
-    const models = options.models ?? createModels({ stateDir, folder, env });
+    const models = options.models ?? createModels({ stateDir, folder, env, idleMs: gatewayIdleMs(env) });
     const { settings, notices } = conductorSettings(env);
     const messages = options.parts?.messages === undefined ? createMessages({ folder, env, ...(conducts && { conductor: { name: settings.name } }) }) : options.parts.messages;
     const keyboard = options.parts?.keyboard ?? (process.stdin.isTTY && process.stdout.isTTY ? createKeyboard({ input: process.stdin, output: process.stdout }) : null);

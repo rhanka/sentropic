@@ -30,11 +30,12 @@ export async function askModel(options: {
   const { access, model, body, taken, signal, timeoutMs } = options;
   // A stop of the owner or the end of the wait, whichever comes first.
   const either = new AbortController(), stop = () => either.abort(signal.reason);
-  let late = false, answer: unknown;
+  let late = false, asked = false, answer: unknown;
   const timer = setTimeout(() => { late = true; either.abort(); }, timeoutMs);
   signal.addEventListener('abort', stop, { once: true });
   try {
     signal.throwIfAborted();
+    asked = true;
     const { endpoint, token } = await access.ensure();
     const response = await options.fetch(`${endpoint}/v1/messages`, {
       method: 'POST', redirect: 'error', signal: either.signal,
@@ -51,6 +52,7 @@ export async function askModel(options: {
   } finally {
     clearTimeout(timer);
     signal.removeEventListener('abort', stop);
+    if (asked) access.used?.();
   }
   if (!isObject(answer) || !Array.isArray(answer.content)) throw new TurnProblem(`${model.id} gave an unreadable answer.`);
   if (answer.stop_reason === 'max_tokens')

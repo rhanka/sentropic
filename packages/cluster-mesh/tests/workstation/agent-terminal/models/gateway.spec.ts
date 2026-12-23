@@ -23,8 +23,8 @@ createServer((request, response) => {
 let home: string, stateDir: string;
 const open: Gateway[] = [];
 const servers: Server[] = [];
-const make = (command = [process.execPath, join(home, 'host.mjs')] as const, env = {}): Gateway => {
-  const gateway = createGateway({ stateDir, folder: '/work', env: { PATH: process.env.PATH, HOME: home, H2A_INSTANCE: 'someone', CLAUDE_CODE_SESSION: 'x', ...env }, command: () => command });
+const make = (command = [process.execPath, join(home, 'host.mjs')] as const, env = {}, idleMs = 0): Gateway => {
+  const gateway = createGateway({ stateDir, folder: '/work', env: { PATH: process.env.PATH, HOME: home, H2A_INSTANCE: 'someone', CLAUDE_CODE_SESSION: 'x', ...env }, command: () => command, idleMs });
   open.push(gateway);
   return gateway;
 };
@@ -86,6 +86,22 @@ it('ends alone when its stp was killed, and stays while another one lives', asyn
   expect(gone(keeper)).toBe(false);
   other.kill('SIGKILL');
   await vi.waitFor(() => expect(gone(keeper)).toBe(true), 5_000);
+});
+
+it('rests after a time without a call, not during one, and starts again with another token', async () => {
+  const gateway = make(undefined, {}, 200), pause = () => new Promise((done) => { setTimeout(done, 700); });
+  const first = await gateway.ensure(), keeper = pid();
+  await gateway.ensure();
+  gateway.used();
+  await pause();
+  expect(gone(keeper)).toBe(false);
+  gateway.used();
+  await vi.waitFor(() => expect(gone(keeper)).toBe(true), 4_000);
+  expect(readdirSync(join(stateDir, 'gateway', 'users'))).toEqual([]);
+  expect((await gateway.ensure()).token).not.toBe(first.token);
+  const again = pid();
+  await pause();
+  expect(gone(again)).toBe(false);
 });
 
 it('uses the shared gateway when it runs, and never restarts it', async () => {
