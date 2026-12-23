@@ -1,13 +1,18 @@
 import { TEXTS } from './texts.js';
 
 export type Request =
-  | { readonly do: 'talk'; readonly session: 'offer' | 'last' | 'choose' | { readonly id: string } }
+  | { readonly do: 'talk'; readonly session: 'offer' | 'last' | 'choose' | { readonly id: string }; readonly conductor?: true }
   | { readonly do: 'answer'; readonly text: string }
   | { readonly do: 'models' | 'seats' | 'help' | 'version' }
   | { readonly do: 'wrong'; readonly why: string };
 
 /** The command line of section 3.1 of the design. */
 export function readArguments(argv: readonly string[]): Request {
+  if (argv[0] === '--conductor') {
+    const request = readArguments(argv.slice(1));
+    if (request.do === 'talk' && !request.conductor) return { ...request, conductor: true };
+    return request.do === 'wrong' ? request : { do: 'wrong', why: TEXTS.conductorAlone };
+  }
   const [first, second, ...rest] = argv;
   const alone = (request: Request): Request => (second === undefined ? request : { do: 'wrong', why: TEXTS.tooManyWords(second) });
   switch (first) {

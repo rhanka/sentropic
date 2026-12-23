@@ -29,6 +29,11 @@ function read(file: string): Read {
     return typeof values === 'object' && values !== null && !Array.isArray(values) ? { values: values as Record<string, unknown> } : { problem: TEXTS.configUnreadable(file) };
   } catch { return { problem: TEXTS.configUnreadable(file) }; } finally { closeSync(fd); }
 }
+/** Every value of the file of the owner; nothing when it cannot be read. */
+export function ownerValues(env: Env): Readonly<Record<string, unknown>> {
+  const own = read(userConfigFile(env));
+  return own && 'values' in own ? own.values : {};
+}
 const modelName = (value: unknown): string | null => (typeof value === 'string' && /^[\w.:/-]{1,128}$/.test(value.trim()) ? value.trim() : null);
 
 export interface StartModel { readonly id: string | null; readonly source: 'user' | 'repository' | null; readonly notices: readonly string[] }
