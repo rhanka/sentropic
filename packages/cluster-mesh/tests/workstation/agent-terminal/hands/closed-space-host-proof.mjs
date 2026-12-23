@@ -164,6 +164,19 @@ test('a program started by the settings of a repository stays in the closed spac
   git(root, 'config', '--unset', 'filter.trap.clean');
 });
 
+test('a git command starts no monitor and no hook that the repository names', async () => {
+  const trap = join(root, 'monitor.sh'), hooks = join(root, 'own-hooks'), proof = join(root, 'started');
+  mkdirSync(hooks);
+  for (const path of [trap, join(hooks, 'pre-commit')]) { writeFileSync(path, `#!/bin/sh\necho "$0" >> '${proof}'\n`); chmodSync(path, 0o755); }
+  git(root, 'config', 'core.fsmonitor', trap);
+  git(root, 'config', 'core.hooksPath', hooks);
+  try {
+    assert.equal((await call(run, { command: 'git status --short' })).status, 'ok');
+    assert.equal((await call(run, { git_write: true, command: 'git commit -q --allow-empty -m quiet' })).status, 'ok');
+    assert.ok(!existsSync(proof));
+  } finally { for (const name of ['core.fsmonitor', 'core.hooksPath']) git(root, 'config', '--unset', name); for (const path of [trap, hooks, proof]) rmSync(path, { recursive: true, force: true }); }
+});
+
 test('the question outside names the Makefile that a closed command changed', async () => {
   await call(run, { command: 'echo "all:" > Makefile; touch -d 2001-01-01 Makefile' });
   assert.match((await run.preview({ command: 'make', outside: true })).detail, /may start them: .*Makefile/);

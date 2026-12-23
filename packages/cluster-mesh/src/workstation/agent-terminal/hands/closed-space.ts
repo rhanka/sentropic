@@ -5,7 +5,7 @@ import { compileCageSocketArgs } from '../../lane-pilot/cage-sockets.js';
 import { loadWorkstationPolicy } from '../../lane-pilot/policy.js';
 import type { WorkstationPolicy } from '../../lane-pilot/types.js';
 import { Refusal, inside, type Folder } from './folder.js';
-import { bind, gitMounts, gitPlaces, gitSettings, guardGit, identityOf, refuseSecondNames, type GitPlaces } from './git-data.js';
+import { bind, forcedSettings, gitMounts, gitPlaces, gitSettings, guardGit, identityOf, refuseSecondNames, type GitPlaces } from './git-data.js';
 import { runProcess, type ProcessEnd } from './process.js';
 import { findHidden } from './walk.js';
 
@@ -59,7 +59,7 @@ export function compileClosedSpace(plan: MountPlan): { readonly args: string[]; 
   const cage = compileCageSocketArgs({
     policy: plan.policy, authorizedRepoRoot: root, hostEnv: plan.env,
     envAdditions: { HOME: home, TERM: 'dumb', NO_COLOR: '1', GIT_CONFIG_GLOBAL: join(home, '.gitconfig'), GIT_CONFIG_NOSYSTEM: '1',
-      GIT_TERMINAL_PROMPT: '0', GIT_PAGER: 'cat', PAGER: 'cat', ...(plan.readOnly || !plan.gitWrite ? { GIT_OPTIONAL_LOCKS: '0' } : {}) },
+      GIT_TERMINAL_PROMPT: '0', GIT_PAGER: 'cat', PAGER: 'cat', ...forcedSettings(), ...(plan.readOnly || !plan.gitWrite ? { GIT_OPTIONAL_LOCKS: '0' } : {}) },
   });
   if (!cage.ok) throw new Refusal(cage.reason);
   const args = ['--unshare-user', '--disable-userns', '--unshare-uts', '--unshare-cgroup-try', ...(plan.network ? [] : ['--unshare-net']),

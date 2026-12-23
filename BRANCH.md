@@ -81,7 +81,8 @@ Join the session, the face and the hands of `stp` in one program, `cluster-mesh-
 - [ ] **Lot 6 — Findings of the review before any write by a conductor**
   - [ ] MAJOR-2, hard link to the git settings: written, proved on the workstation, not yet run in container.
   - [ ] MAJOR-1, only the system folders are visible: written, proved on the workstation, not yet run in container.
-  - [ ] MAJOR-3, MAJOR-4, MAJOR-7.
+  - [ ] MAJOR-3, no program named by the git settings: written, proved on the workstation, not yet run in container.
+  - [ ] MAJOR-4, MAJOR-7.
 - [ ] **Lot 4 — Final validation**
   - [x] Final head of `feat/stp-hands` merged (461d41f622).
   - [x] `make test-cluster-mesh ENV=test-stp-trial` on a159f7dc96: 4395 passed, 2 failed, 1 file stopped in its set-up; the 2 are corrected and pass (20 of 20 in their file).
