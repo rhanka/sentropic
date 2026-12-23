@@ -1,3 +1,5 @@
+import type { MessageKey } from '../i18n/messages.ts';
+import { setLabel, setText } from '../i18n/text.ts';
 import { action } from '../session-controls/view.ts';
 
 export interface PromptBarOptions {
@@ -6,9 +8,11 @@ export interface PromptBarOptions {
   focusTerminal(): void;
 }
 
-const quickChips: readonly (readonly [string, string, string?])[] = [
-  ['1', '1'], ['2', '2'], ['3', '3'], ['Esc', '\x1b', 'Échap'], ['Tab', '\t'],
-  ['↑', '\x1b[A'], ['↓', '\x1b[B'], ['←', '\x1b[D'], ['→', '\x1b[C'], ['Ctrl-C', '\x03'], ['Enter', '\r', 'Entrée'],
+// The label of a key is its symbol, or a message when its name depends on the language.
+const quickChips: readonly (readonly [MessageKey | { readonly text: string }, string])[] = [
+  [{ text: '1' }, '1'], [{ text: '2' }, '2'], [{ text: '3' }, '3'], ['key.escape', '\x1b'], [{ text: 'Tab' }, '\t'],
+  [{ text: '↑' }, '\x1b[A'], [{ text: '↓' }, '\x1b[B'], [{ text: '←' }, '\x1b[D'], [{ text: '→' }, '\x1b[C'],
+  [{ text: 'Ctrl-C' }, '\x03'], ['key.enter', '\r'],
 ];
 
 export function mountPromptBar(parent: HTMLElement, options: PromptBarOptions) {
@@ -18,16 +22,18 @@ export function mountPromptBar(parent: HTMLElement, options: PromptBarOptions) {
   const form = doc.createElement('form');
   form.className = 'st-chatComposer__actions';
   const input = Object.assign(doc.createElement('input'), {
-    type: 'text', className: 'st-control st-control--md', placeholder: 'Type a terminal command…',
+    type: 'text', className: 'st-control st-control--md',
     autocomplete: 'off', spellcheck: false,
   });
-  input.setAttribute('aria-label', 'Send line to terminal');
-  const sendButton = Object.assign(doc.createElement('button'), { type: 'submit', className: 'st-button st-button--primary st-button--md', textContent: 'Send' });
+  setLabel(input, 'terminal.command', 'placeholder');
+  setLabel(input, 'terminal.sendLine');
+  const sendButton = Object.assign(doc.createElement('button'), { type: 'submit', className: 'st-button st-button--primary st-button--md' });
+  setText(sendButton, 'terminal.send');
   form.append(input, sendButton);
   const chips = doc.createElement('div');
   chips.className = 'st-filterBar';
   chips.setAttribute('role', 'group');
-  chips.setAttribute('aria-label', 'Terminal keys');
+  setLabel(chips, 'terminal.keys');
   let enabled = false;
   form.addEventListener('submit', (event) => {
     event.preventDefault();
@@ -48,12 +54,5 @@ export function mountPromptBar(parent: HTMLElement, options: PromptBarOptions) {
     for (const chip of chipButtons) chip.disabled = !next;
   }
   setEnabled(false);
-  function localize(fr: boolean) {
-    input.placeholder = fr ? 'Écris une commande de terminal…' : 'Type a terminal command…';
-    input.setAttribute('aria-label', fr ? 'Envoyer une ligne au terminal' : 'Send line to terminal');
-    sendButton.textContent = fr ? 'Envoyer' : 'Send';
-    chips.setAttribute('aria-label', fr ? 'Touches du terminal' : 'Terminal keys');
-    quickChips.forEach(([label, , french], i) => { chipButtons[i].textContent = fr && french ? french : label; });
-  }
-  return { setEnabled, localize, dispose() { setEnabled(false); input.value = ''; bar.remove(); } };
+  return { setEnabled, dispose() { setEnabled(false); input.value = ''; bar.remove(); } };
 }

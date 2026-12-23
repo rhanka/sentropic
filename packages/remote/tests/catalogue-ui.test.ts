@@ -48,7 +48,7 @@ test('should purge old rows, staged data, terminal and late socket callbacks whe
   previous.handlers.close();
   next.emit(snapshotPart(1, 'desk', 'a', [{ ...work, name: 'Other tenant' }]));
   next.emit(snapshotEnd(2, 'desk', 'a'));
-  assert.doesNotMatch(fixture.root.textContent!, /Build review|Old staged title|Connection closed/);
+  assert.doesNotMatch(fixture.root.textContent!, /Build review|Old staged title|Disconnected/);
   assert.match(fixture.root.textContent!, /Other tenant/);
   assert.equal(fixture.root.querySelector('[aria-label="Terminal output"]'), null);
   assert.equal(fixture.window.localStorage.length + fixture.window.sessionStorage.length, 0);

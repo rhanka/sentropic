@@ -1,5 +1,7 @@
 import type { Generation } from '../../broker/protocol.ts';
-import { messages } from '../i18n/messages.ts';
+import type { MessageKey } from '../i18n/messages.ts';
+import { setLabel, setText } from '../i18n/text.ts';
+import type { Values } from '../i18n/text.ts';
 
 export interface StoppableTerminal {
   ch: number;
@@ -11,39 +13,29 @@ export interface StoppableTerminal {
 
 export type StopIfIncarnation = (target: StoppableTerminal, signal: AbortSignal) => Promise<'stopped' | 'stale' | 'refused'>;
 
-export const controlMessages = {
-  granted: 'You have control',
-  released: 'Viewing only',
-  'taken-back': 'Control taken back on the workstation',
-  'lost-link': 'Control lost with the workstation connection',
-  'idle-released': 'Control released after inactivity',
-  // Cond5 row 16: the workstation's own lease clock jumped and it released
-  // the lease; the page must not show a bare or stale control indicator.
-  'clock-jump': 'Control released: the workstation clock jumped',
-  'refused-held': 'Another connection holds control',
-  'refused-recent-human': 'Someone recently used this terminal locally',
-  'refused-step-up-required': messages['stepUp.step-up-required'].en,
-};
-
-export function action(parent: HTMLElement, label: string, run: () => void, variant: 'secondary' | 'primary' | 'danger' | 'ghost' = 'secondary'): HTMLButtonElement {
+/** `label` is a message, or a text that is not ours to translate; `null` when the caller writes it. */
+export function action(parent: HTMLElement, label: MessageKey | { readonly text: string } | null, run: () => void, variant: 'secondary' | 'primary' | 'danger' | 'ghost' = 'secondary'): HTMLButtonElement {
   const button = parent.ownerDocument.createElement('button');
   button.type = 'button';
   button.className = 'st-button st-button--sm st-button--' + variant;
-  button.textContent = label;
+  if (typeof label === 'string') setText(button, label);
+  else if (label) button.textContent = label.text;
   button.addEventListener('click', run);
   parent.append(button);
   return button;
 }
 
 export interface ConfirmationOptions {
-  /** Optional danger checkbox (e.g. « revoke the workstation key »); reported via `dangerChecked()`. */
-  readonly dangerLabel?: string;
+  /** Optional danger checkbox, reported via `dangerChecked()`. Ticked, it adds its effect to the text and names the button. */
+  readonly danger?: { readonly caption: MessageKey; readonly effect: MessageKey; readonly confirm: MessageKey };
+  /** Called when the panel opens or closes. */
+  readonly onToggle?: (open: boolean) => void;
 }
 
 export function confirmation(
   parent: HTMLElement,
-  confirm: string,
-  cancel: string,
+  confirm: MessageKey,
+  cancel: MessageKey,
   run: () => void,
   onCancel?: () => void,
   options: ConfirmationOptions = {},
@@ -52,36 +44,52 @@ export function confirmation(
   panel.className = 'st-card st-chatComposer__body';
   panel.hidden = true;
   panel.setAttribute('role', 'group');
-  panel.setAttribute('aria-label', confirm);
   const prompt = parent.ownerDocument.createElement('p');
   panel.append(prompt);
   let danger: HTMLInputElement | undefined;
-  if (options.dangerLabel) {
+  let shown: { messages: readonly MessageKey[]; values?: Values } | undefined;
+  if (options.danger) {
     const label = parent.ownerDocument.createElement('label');
     label.className = 'st-choice';
     danger = parent.ownerDocument.createElement('input');
     danger.type = 'checkbox';
     danger.checked = false;
-    label.append(danger, options.dangerLabel);
+    const caption = parent.ownerDocument.createElement('span');
+    setText(caption, options.danger.caption);
+    danger.addEventListener('change', render);
+    label.append(danger, caption);
     panel.append(label);
   }
-  action(panel, confirm, () => {
+  const accept = action(panel, confirm, () => {
     if (panel.hidden) return;
     // Read the danger checkbox before hide() resets it.
     run();
     hide();
   });
   const dismiss = action(panel, cancel, () => { hide(); onCancel?.(); });
+  render();
   parent.append(panel);
+  function render() {
+    const name = danger?.checked ? options.danger!.confirm : confirm;
+    setLabel(panel, name);
+    setText(accept, name);
+    if (shown) setText(prompt, danger?.checked ? [...shown.messages, options.danger!.effect] : shown.messages, shown.values);
+    else prompt.textContent = '';
+  }
   function hide() {
+    if (panel.hidden) return;
     panel.hidden = true;
-    prompt.textContent = '';
+    shown = undefined;
     if (danger) danger.checked = false;
+    render();
+    options.onToggle?.(false);
   }
   return {
-    show(message: string) {
-      prompt.textContent = message;
+    show(message: MessageKey | readonly MessageKey[], values?: Values) {
+      shown = { messages: typeof message === 'string' ? [message] : message, values };
+      render();
       panel.hidden = false;
+      options.onToggle?.(true);
       dismiss.focus();
     },
     hide,

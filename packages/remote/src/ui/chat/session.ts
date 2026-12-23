@@ -1,3 +1,4 @@
+import { t } from '../i18n/text.ts';
 import type { openTerminal } from '../terminal/view.ts';
 import { commands } from './commands.ts';
 import { controls } from './controls.ts';
@@ -29,7 +30,6 @@ export function sessionChat(parent: HTMLElement, terminal: ReturnType<typeof ope
   parent.append(parent.querySelector('[slot=composer]')!);
 
   function render(changed: boolean) {
-    const fr = doc.documentElement.lang === 'fr';
     for (const [id, card] of model.pending) {
       if (card.expiresAt <= Date.now()) {
         card.value = 'expired';
@@ -38,17 +38,11 @@ export function sessionChat(parent: HTMLElement, terminal: ReturnType<typeof ope
       }
     }
     const supported = model.capabilities?.structuredDeltas === 'installed-qualified';
-    const labels = {
-      connecting: fr ? 'Connexion…' : 'Connecting…',
-      offline: fr ? 'Reconnexion du chat…' : 'Reconnecting chat…',
-      unavailable: fr ? 'Terminal uniquement. Vérifie le partage du chat sur le poste.' :
-        'Terminal only. Check live chat sharing on the workstation.',
-      revoked: fr ? 'Accès au chat fermé.' : 'Chat access closed.',
-      gap: fr ? 'Des messages antérieurs manquent.' : 'Earlier messages are missing.',
-      live: model.messages.size ? '' : fr ? 'En attente du prochain message' : 'Waiting for the next message',
-    };
     const status = state === 'live' && !supported ? 'unavailable' : state;
-    banner.textContent = [lost || model.gap ? labels.gap : '', labels[status]].filter(Boolean).join(' ');
+    banner.textContent = [
+      lost || model.gap ? t(doc, 'chat.feed.gap') : '',
+      status === 'gap' || (status === 'live' && model.messages.size) ? '' : t(doc, `chat.feed.${status}`),
+    ].filter(Boolean).join(' ');
     panel.render(state === 'revoked');
     log.render(model, changed);
     panes(supported && state !== 'unavailable' && state !== 'revoked', model.pending.size);

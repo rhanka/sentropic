@@ -377,6 +377,8 @@ function detach(channel: StepUpBroadcastChannel | null) {
   try { channel?.close(); } catch { /* ignore */ }
 }
 
+// A popup cut from this page by its provider reads as closed and cannot be closed from here:
+// the message of the detached wait tells the person to start again.
 function closeQuietly(popup: PopupWindow | null) {
   if (!popup) return;
   try {

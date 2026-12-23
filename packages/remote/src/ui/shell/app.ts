@@ -2,23 +2,21 @@ import { enrollmentPage } from './enrollment.ts';
 import { mountRemote } from '../catalogue/index.ts';
 import type { ConnectionState, ConnState } from '../catalogue/index.ts';
 import type { ConnectBrowser } from '../catalogue/transport.ts';
+import { REQUEST_LIMIT_MS } from '../chat/reader.ts';
 import {
   hasRestrictiveLatch,
-  latchBannerCopy,
   readRecoverySuccessBody,
-  recoveryButtonLabels,
-  recoveryDialogCopy,
   recoveryExecutePath,
 } from '../catalogue/conn-state.ts';
 import type { RecoveryOp } from '../catalogue/conn-state.ts';
 import { action, confirmation } from '../session-controls/view.ts';
-import { KILL_PATH, killConfirmCopy, killFactCopy, killStatusCopy, killUnconfirmedCopy, readKillResult, revokeKeyLabel } from '../session-controls/kill.ts';
+import { KILL_PATH, killFacts as factsOf, readKillResult } from '../session-controls/kill.ts';
 import type { StopIfIncarnation } from '../session-controls/view.ts';
 import { createBrowserStepUpClient } from '../step-up/client.ts';
 import type { RecoveryChallenge, StepUpCeremony, StepUpClientPort, StepUpFlowOutcome } from '../step-up/port.ts';
 import type { MessageKey } from '../i18n/messages.ts';
 import { messages } from '../i18n/messages.ts';
-import { localizeTexts, setText } from '../i18n/text.ts';
+import { localeOf, localizeTexts, preferredLocale, rememberLocale, setLabel, setText, shows, t } from '../i18n/text.ts';
 import type { MountTerminal } from '../terminal/xterm.ts';
 
 export interface RemoteShellSessionInfo {
@@ -37,11 +35,6 @@ export interface BootstrapRemoteShellOptions {
   readonly stepUp?: StepUpClientPort;
   readonly schedule?: (delayMs: number, callback: () => void) => () => void;
 }
-
-const stateLabels = {
-  en: { connecting: 'Connecting…', live: '● live', reconnecting: 'Reconnecting…', closed: 'Disconnected', stopped: 'Stopped' },
-  fr: { connecting: 'Connexion…', live: '● en ligne', reconnecting: 'Reconnexion…', closed: 'Déconnecté', stopped: 'Arrêté' },
-};
 
 const defaultSchedule = (delayMs: number, callback: () => void) => {
   // Clamp like `systemClock`: a far-future `retryAfterMs` must wait, never overflow to an at-once fire.
@@ -78,15 +71,6 @@ function redirectToLogin(root: HTMLElement) {
   win.location.replace('/auth/login');
 }
 
-export const sessionUnavailableCopy = {
-  fr: { message: 'Impossible de vérifier ta session pour le moment. Réessaie dans un instant.', retry: 'Réessayer' },
-  en: { message: 'Your session cannot be verified right now. Try again in a moment.', retry: 'Try again' },
-} as const;
-
-function sessionUnavailableLabels(doc: Document) {
-  return sessionUnavailableCopy[doc.documentElement.lang === 'en' ? 'en' : 'fr'];
-}
-
 /**
  * `unauthenticated` only on a definite 401 from `/auth/session`; any network error, 5xx or
  * malformed answer is `unavailable` and must never trigger a login redirect: the server serves
@@ -109,6 +93,17 @@ async function probeSession(fetchFn: typeof fetch): Promise<SessionProbe> {
   return { kind: 'unavailable' };
 }
 
+const LATCHES = ['killed', 'quarantined', 'recoveryRequired'] as const;
+
+const isTicketExpired = ({ ticketExpiresAtMs }: RecoveryChallenge) => ticketExpiresAtMs !== undefined && Date.now() >= ticketExpiresAtMs;
+
+/** Why the site refused a recovery. Nothing was unlocked. */
+function recoveryRefusal(code: unknown): MessageKey {
+  if (code === undefined || code === 'audit-unavailable' || code === 'broker-generation-unconfirmed') return 'recover.recovery-unavailable';
+  const key = `recover.${code}`;
+  return Object.hasOwn(messages, key) ? key as MessageKey : 'recover.generic';
+}
+
 export async function bootstrapRemoteShell(
   root: HTMLElement,
   options: BootstrapRemoteShellOptions = {},
@@ -128,13 +123,13 @@ export async function bootstrapRemoteShell(
       return;
     }
     // Transient failure: inert message plus a manual re-probe, never an automatic redirect.
-    const labels = sessionUnavailableLabels(doc);
     const container = Object.assign(doc.createElement('main'), { className: 'st-appShell' });
     const card = Object.assign(doc.createElement('section'), { className: 'st-empty-state' });
-    const message = Object.assign(doc.createElement('p'), { textContent: labels.message });
+    const message = doc.createElement('p');
+    setText(message, 'session.unavailable');
     message.setAttribute('role', 'alert');
     card.append(message);
-    const retry = action(card, labels.retry, () => {
+    const retry = action(card, 'session.retry', () => {
       retry.disabled = true;
       void probeSession(fetchFn).then((next) => settle(next, true));
     });
@@ -179,7 +174,7 @@ function mountRemoteShell(
   for (const code of ['en', 'fr']) {
     language.append(Object.assign(doc.createElement('option'), { value: code, textContent: code.toUpperCase() }));
   }
-  language.value = doc.documentElement.lang === 'fr' ? 'fr' : 'en';
+  language.value = localeOf(doc);
   const actions = Object.assign(doc.createElement('div'), { id: 'account-actions' });
   const account = Object.assign(doc.createElement('span'), { className: 'st-identityMenu__meta' });
   account.append(
@@ -187,7 +182,7 @@ function mountRemoteShell(
     Object.assign(doc.createElement('span'), { className: 'st-identityMenu__email', textContent: session.tenantId }),
   );
   account.title = session.email;
-  const pulse = Object.assign(doc.createElement('span'), { className: 'st-badge st-badge--neutral', textContent: stateLabels.en.connecting });
+  const pulse = Object.assign(doc.createElement('span'), { className: 'st-badge st-badge--neutral' });
   pulse.setAttribute('role', 'status');
   const status = doc.createElement('p');
   status.setAttribute('role', 'status');
@@ -204,12 +199,15 @@ function mountRemoteShell(
   const noticeActions = Object.assign(doc.createElement('div'), { className: 'st-alert__actions' });
   notice.append(noticeText, noticeActions);
   let noticeKey: MessageKey | undefined;
-  function tell(key: MessageKey, tone: 'info' | 'success' | 'error' = 'info', restart = false) {
-    noticeKey = key;
+  let noticeLifted = false;
+  function tell(keys: MessageKey | readonly MessageKey[], tone: 'info' | 'success' | 'error' = 'info', next?: boolean | 'reconnect') {
+    noticeKey = typeof keys === 'string' ? keys : keys.at(-1);
+    noticeLifted = false;
     notice.className = 'st-alert st-alert--' + tone;
     notice.hidden = false;
-    if (noticeText.textContent !== messages[key][doc.documentElement.lang === 'fr' ? 'fr' : 'en']) setText(noticeText, key);
-    recoveryRestart.hidden = !restart;
+    if (noticeText.textContent !== t(doc, keys)) setText(noticeText, keys);
+    recoveryRestart.hidden = next !== true;
+    recoveryReconnect.hidden = next !== 'reconnect';
   }
   const workspace = doc.createElement('div');
   const utility = Object.assign(doc.createElement('div'), { className: 'st-appHeader__burger' });
@@ -218,7 +216,7 @@ function mountRemoteShell(
   header.append(bar);
   chrome.append(header);
   tools.append(language);
-  const menu = action(tools, '☰', () => setDrawer(actions.hidden));
+  const menu = action(tools, { text: '☰' }, () => setDrawer(actions.hidden));
   menu.className = 'st-appChrome__burgerTrigger';
   menu.setAttribute('aria-controls', actions.id);
   function setDrawer(expanded: boolean) {
@@ -251,13 +249,12 @@ function mountRemoteShell(
 
   let disposed = false;
   let signedOut = false;
-  let killInFlight = false;
-  let killed = false;
   let probeSeq = 0;
   let authReprobeCancel: (() => void) | undefined;
   let enrollment: ReturnType<typeof enrollmentPage> | undefined;
   let remote: ReturnType<typeof mountRemote> | undefined;
   let connHint: ConnState | undefined;
+  const stopTexts = ['stop.fenced', 'stop.unconfirmed', 'stop.noAnswer', 'stop.notSent', 'stop.signedOut'] as const;
   // Recovery ceremony state: one pending recovery per connection, cleared by any restrictive latch.
   let recoveryRequest: AbortController | undefined;
   let recoveryCeremony: StepUpCeremony | undefined;
@@ -290,7 +287,7 @@ function mountRemoteShell(
       if (probe.kind === 'unavailable') {
         // Transient: keep the session and never redirect. After an auth close nothing else
         // reconnects, so re-probe on a bounded backoff; past it, manual Reconnect only.
-        status.textContent = sessionUnavailableLabels(doc).message;
+        setText(status, 'session.unavailable');
         if (authClose && seq === probeSeq && attempt < AUTH_REPROBE_DELAYS_MS.length) {
           authReprobeCancel = schedule(AUTH_REPROBE_DELAYS_MS[attempt], () => {
             authReprobeCancel = undefined;
@@ -300,7 +297,7 @@ function mountRemoteShell(
         return;
       }
       if (authClose && seq === probeSeq) {
-        if (status.textContent === sessionUnavailableLabels(doc).message) status.textContent = '';
+        if (shows(status, 'session.unavailable')) status.textContent = '';
         remote?.resumeReconnect();
       }
     });
@@ -311,109 +308,149 @@ function mountRemoteShell(
     signedOut = true;
     compact?.removeEventListener('change', placeActions);
     cancelAuthReprobe();
-    killConfirm.hide();
+    closeReviews();
     cancelRecovery();
     enrollment?.dispose();
     remote?.dispose();
     remote = undefined;
     redirectToLogin(root);
   }
-  const stopAll = action(actions, 'Stop all remote control', () => {
+  const stopAll = action(actions, 'stop.all', () => {
     if (compact?.matches) setDrawer(false);
-    killConfirm.show(killConfirmCopy);
+    closeReviews();
+    killConfirm.show('stop.explain');
   }, 'danger');
-  const signOut = action(actions, 'Sign out', () => {
+  const signOut = action(actions, 'account.signOut', () => {
     signOut.disabled = true;
     status.textContent = '';
     void fetchFn('/auth/logout', { method: 'POST', credentials: 'same-origin' }).then((res) => {
       if (disposed || signedOut) return;
       if (!res.ok) {
         signOut.disabled = false;
-        status.textContent = 'Échec de la déconnexion. Réessaie.';
+        setText(status, 'account.signOutFailed');
         return;
       }
       endSession();
     }, () => {
       if (disposed || signedOut) return;
       signOut.disabled = false;
-      status.textContent = 'Échec de la déconnexion. Réessaie.';
+      setText(status, 'account.signOutFailed');
     });
   });
   let connectionState: ConnectionState | 'stopped' = 'connecting';
   function updateBadge(next: typeof connectionState) {
     connectionState = next;
-    pulse.textContent = stateLabels[language.value === 'fr' ? 'fr' : 'en'][next];
+    setText(pulse, `link.${next}`);
     pulse.className = 'st-badge st-badge--' + (next === 'live' ? 'success' : 'neutral');
   }
-  function localizeShell() {
-    const fr = language.value === 'fr';
+  setLabel(language, 'language.label');
+  setLabel(menu, 'account.menu');
+  updateBadge(connectionState);
+  language.addEventListener('change', () => {
     doc.documentElement.lang = language.value;
-    language.setAttribute('aria-label', fr ? 'Langue' : 'Language');
-    menu.setAttribute('aria-label', fr ? 'Compte et commandes' : 'Account and controls');
-    stopAll.textContent = fr ? 'Arrêter tout contrôle à distance' : 'Stop all remote control';
-    signOut.textContent = fr ? 'Se déconnecter' : 'Sign out';
-    updateBadge(connectionState);
+    rememberLocale(doc.defaultView, localeOf(doc));
     enrollment?.localize();
     remote?.localize();
     localizeTexts(container);
+  });
+  // Two reviews, so that no choice goes from one to the other. While one is open, the page behind
+  // takes no key: neither the terminal nor the chat.
+  let reviewing = false;
+  const reviewed = {
+    onToggle(open: boolean) {
+      reviewing = open;
+      workspace.inert = open;
+      remote?.visibilityChanged();
+    },
+  };
+  const killConfirm = confirmation(chrome, 'stop.confirm', 'stop.cancel', () => { void stopEverything(killConfirm.dangerChecked()); }, undefined, {
+    ...reviewed, danger: { caption: 'stop.revokeKey', effect: 'stop.revokeEffect', confirm: 'stop.confirmRevoke' },
+  });
+  const revokeConfirm = confirmation(chrome, 'stop.confirmRevoke', 'stop.cancel', () => { void stopEverything(true); }, undefined, reviewed);
+  function closeReviews() {
+    killConfirm.hide();
+    revokeConfirm.hide();
   }
-  language.addEventListener('change', localizeShell);
-  localizeShell();
-  const killConfirm = confirmation(chrome, 'Confirm stop all', 'Cancel', () => {
-    const revokeKey = killConfirm.dangerChecked();
-    killInFlight = true;
-    stopAll.disabled = true;
-    void fetchFn(KILL_PATH, {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ revokeKey }),
-    }).then(async (res) => {
-      killInFlight = false;
+  // The person was about to stop the site, and something else closes the review.
+  function dropReview() {
+    if (!reviewing) return;
+    closeReviews();
+    setText(status, 'stop.notSent');
+  }
+  function clearStopText() {
+    if (stopTexts.some((key) => shows(status, key))) status.textContent = '';
+  }
+
+  // The header and the two buttons of the recovery card send the same request: one at a time,
+  // until its answer is on screen. Never longer: after a recovery, the site must stop again.
+  let stopping = false;
+  let siteRead = 0;
+  let liftedStops = 0;
+  let stopChoices: HTMLButtonElement[] = [];
+  let recoveryChoices: HTMLButtonElement[] = [];
+  let live = false;
+  function holdStops(held: boolean) {
+    stopping = held;
+    for (const choice of [stopAll, ...stopChoices]) choice.disabled = held;
+    // No recovery starts while a stop is sent: their two answers would contradict each other.
+    // The recovery controls also stay disabled while recoveryAvailable is false (e.g. during the
+    // predecessor barrier). The hint never authorizes anything; the server re-checks anyway.
+    for (const choice of recoveryChoices) choice.disabled = held || !(connHint?.recoveryAvailable ?? true);
+    recoveryFallback.disabled = held;
+    recoveryRestart.disabled = held || !live;
+  }
+
+  async function stopEverything(revokeKey: boolean): Promise<void> {
+    if (stopping) return;
+    holdStops(true);
+    closeReviews();
+    clearStopText();
+    const lifted = liftedStops;
+    // An emergency stop never waits for ever: past the limit it can be sent again. A second stop
+    // only sets the same locks again, and a late answer to this one is ignored.
+    const request = new AbortController();
+    const cancelLimit = schedule(REQUEST_LIMIT_MS, () => {
+      request.abort();
       if (disposed || signedOut) return;
-      if (!res.ok) { stopAll.disabled = false; status.textContent = 'Stop all request failed'; return; }
+      setText(status, 'stop.noAnswer');
+      holdStops(false);
+    });
+    try {
+      const res = await fetchFn(KILL_PATH, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ revokeKey }),
+        signal: request.signal,
+      });
+      const result = res.ok ? readKillResult(await res.json().catch(() => null)) : null;
+      if (disposed || signedOut || request.signal.aborted) return;
+      // Only a clear answer says what happened: anything else may still have stopped the site.
+      if (!result) { setText(status, res.status === 401 ? 'stop.signedOut' : 'stop.unconfirmed'); return; }
+      // A lock lifted while the answer was read: the locks on screen are newer than these facts.
+      if (lifted !== liftedStops) return;
       // fenced / persisted / workstationAcked are three distinct facts: render them separately.
-      const result = readKillResult(await res.json().catch(() => null));
-      if (!result) {
-        // An unparseable 200 body is a failed, unconfirmed stop: the one control that
-        // can retry it stays usable, exactly like the `!res.ok` path.
-        stopAll.disabled = false;
-        status.textContent = killUnconfirmedCopy;
-        return;
-      }
-      killed = true;
       renderKillFacts(result, revokeKey);
       updateBadge('stopped');
       // r4 three stop facts: the status line is derived from the facts only.
-      status.textContent = killStatusCopy(result);
-    }, () => {
-      killInFlight = false;
-      if (!disposed && !signedOut) { stopAll.disabled = false; status.textContent = 'Stop all request failed'; }
-    });
-  }, undefined, { dangerLabel: revokeKeyLabel });
+      setText(status, factsOf(result));
+    } catch {
+      if (!disposed && !signedOut && !request.signal.aborted) setText(status, 'stop.unconfirmed');
+    } finally {
+      cancelLimit();
+      if (!request.signal.aborted) holdStops(false);
+    }
+  }
 
   function renderKillFacts(result: ReturnType<typeof readKillResult>, revokeKey: boolean) {
     killFacts.replaceChildren();
     if (!result) { killFacts.hidden = true; return; }
-    const lines: string[] = [
-      killFactCopy.fenced,
-      result.persisted ? killFactCopy.persistedYes : killFactCopy.persistedNo,
-      result.workstationAcked ? killFactCopy.ackedYes : killFactCopy.ackedNo,
-    ];
-    if (revokeKey) lines.push('Clé du poste révoquée.');
-    if (result.stateGeneration !== null) {
-      // Decimal string rendered as-is: never converted to a JS number.
-      lines.push(`Génération d'état : ${result.stateGeneration}`);
-    }
-    for (const line of lines) {
-      const p = doc.createElement('p');
-      p.textContent = line;
-      killFacts.append(p);
-    }
+    killFacts.append(...factsOf(result).map((fact) => line(fact)));
+    // The answer has no fact about the key: only the request is certain.
+    if (revokeKey) killFacts.append(line('stop.keyRequested'));
     if (!result.persisted) {
-      const danger = doc.createElement('p');
+      const danger = line('lock.notPersisted');
       danger.className = 'st-field__error';
-      danger.textContent = latchBannerCopy.persistedPending;
       killFacts.append(danger);
     }
     killFacts.hidden = false;
@@ -421,15 +458,29 @@ function mountRemoteShell(
 
   // The success text follows the locks on screen, never the answer alone.
   function tellLifted() {
-    tell(connHint && hasRestrictiveLatch(connHint.latches) ? 'recover.doneOne' : 'recover.done', 'success');
+    const lifted = recoveryTarget();
+    const left = LATCHES.filter((latch) => connHint?.latches[latch]);
+    // Name the locks: "one of two" says neither what was opened nor what is next.
+    tell(left.length === 0 ? 'recover.done'
+      : [`recover.cleared.${lifted}` as const, ...left.filter((latch) => latch !== lifted).map((latch) => `recover.left.${latch}` as const)], 'success');
+    noticeLifted = true;
   }
 
   // Renders the latch set of `conn.state` (display hint only, zero trust). r4: every effective
   // latch is listed separately, and the predecessor-barrier hint gets its own distinct state.
   function renderConnState(hint: ConnState) {
+    const before = connHint?.latches;
+    if (before && ((before.killed && !hint.latches.killed) || (hasRestrictiveLatch(before) && !hasRestrictiveLatch(hint.latches)))) {
+      liftedStops += 1;
+      killFacts.hidden = true;
+      killFacts.replaceChildren();
+      clearStopText();
+    }
     connHint = hint;
-    if (!notice.hidden && (noticeKey === 'recover.done' || noticeKey === 'recover.doneOne')) tellLifted();
+    if (!notice.hidden && noticeLifted) tellLifted();
     latchBanner.replaceChildren();
+    stopChoices = [];
+    recoveryChoices = [];
     const latches = hint.latches;
     const anyLatch = hasRestrictiveLatch(latches);
     if (!anyLatch && hint.persisted && !hint.brokerFencePending) {
@@ -438,70 +489,46 @@ function mountRemoteShell(
       return;
     }
     latchBanner.hidden = false;
-    if (latches.killed) latchBanner.append(latchLine(latchBannerCopy.killed), recoveryButton('reactivate'));
-    if (latches.quarantined) latchBanner.append(latchLine(latchBannerCopy.quarantined), recoveryButton('unquarantine'));
+    if (latches.killed) latchBanner.append(line('lock.killed'), recoveryButton('reactivate'));
+    if (latches.quarantined) latchBanner.append(line('lock.quarantined'), recoveryButton('unquarantine'));
     if (latches.recoveryRequired) {
-      latchBanner.append(latchLine(latchBannerCopy.recoveryRequired));
+      latchBanner.append(line('lock.recoveryRequired'));
       latchBanner.append(recoveryButton('resume-after-unclean'));
-      latchBanner.append(action(latchBanner, recoveryDialogCopy.keepStopped, () => { void postKill(false); }));
-      latchBanner.append(action(latchBanner, recoveryDialogCopy.revokeKey, () => { void postKill(true); }));
+      const keep = action(latchBanner, 'lock.keepStopped', () => { void stopEverything(false); });
+      latchBanner.append(line('lock.keepStoppedHelp'));
+      const revoke = action(latchBanner, 'lock.revokeKey', () => {
+        closeReviews();
+        revokeConfirm.show(['stop.explain', 'stop.revokeEffect']);
+      });
+      latchBanner.append(line('lock.revokeKeyHelp'));
+      stopChoices = [keep, revoke];
     }
+    holdStops(stopping);
     // r4 §4.3.9: distinct « waiting for the previous broker authority to expire » state while the
     // predecessor-fencing barrier has not completed. Display hint, not client-side authorization.
     if (hint.brokerFencePending) {
-      latchBanner.append(latchLine(latchBannerCopy.brokerFencePending));
-      if (!hint.recoveryAvailable) latchBanner.append(latchLine(latchBannerCopy.recoveryUnavailable));
+      latchBanner.append(line('lock.barrier'));
+      if (!hint.recoveryAvailable) latchBanner.append(line('recover.barrier'));
     }
     if (!hint.persisted) {
-      const danger = doc.createElement('p');
+      const danger = line('lock.notPersisted');
       danger.className = 'st-field__error';
-      danger.textContent = latchBannerCopy.persistedPending;
       latchBanner.append(danger);
     }
-    if (hint.mode === 'restricted') latchBanner.append(latchLine(latchBannerCopy.restrictedMode));
-    if (hint.stateGeneration !== undefined) {
-      // Decimal string, displayed verbatim — never a JS number.
-      latchBanner.append(latchLine(`Génération d'état : ${hint.stateGeneration}`));
-    }
+    if (hint.mode === 'restricted') latchBanner.append(line('lock.restricted'));
   }
 
-  function latchLine(copy: string): HTMLElement {
+  function line(key: MessageKey): HTMLElement {
     const p = doc.createElement('p');
-    p.textContent = copy;
+    setText(p, key);
     return p;
   }
 
   function recoveryButton(op: RecoveryOp): HTMLButtonElement {
-    const buttonEl = action(latchBanner, recoveryButtonLabels[op], () => { startRecovery(op); });
-    // r4: recovery controls stay disabled while recoveryAvailable is false (e.g. during the
-    // predecessor barrier). The hint never authorizes anything; the server re-checks anyway.
-    buttonEl.disabled = !(connHint?.recoveryAvailable ?? true);
+    const buttonEl = action(latchBanner, `recover.${op}`, () => { startRecovery(op); });
+    setLabel(buttonEl, 'recover.passkey', 'title');
+    recoveryChoices.push(buttonEl);
     return buttonEl;
-  }
-
-  function postKill(revokeKey: boolean): Promise<void> {
-    return fetchFn(KILL_PATH, {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ revokeKey }),
-    }).then(async (res) => {
-      if (disposed || signedOut) return;
-      if (!res.ok) { status.textContent = 'Stop all request failed'; return; }
-      const result = readKillResult(await res.json().catch(() => null));
-      if (!result) {
-        // Same fail-closed rule as the banner path: an unparseable 200 never latches
-        // `killed`, so a reconnect still re-enables the stop control for a retry.
-        status.textContent = killUnconfirmedCopy;
-        return;
-      }
-      killed = true;
-      renderKillFacts(result, revokeKey);
-      updateBadge('stopped');
-      status.textContent = killStatusCopy(result);
-    }, () => {
-      if (!disposed && !signedOut) status.textContent = 'Stop all request failed';
-    });
   }
 
   // One place resetting the poll chain for every recovery ending: a stale flag, timer
@@ -555,13 +582,14 @@ function mountRemoteShell(
   // The recovery path is explicit 2FA: same blank popup + start ticket + /auth/step-up/start,
   // then the frozen endpoint. A recovery never retries an acquire and never restores a grant.
   function startRecovery(op: RecoveryOp) {
-    if (disposed || signedOut || (recoveryRequest && !recoveryDetached)) return;
+    if (disposed || signedOut || stopping || (recoveryRequest && !recoveryDetached)) return;
     // r4 display hint: while recoveryAvailable is false (predecessor barrier pending) no
     // recovery ceremony starts. The server independently refuses with recovery-unavailable.
     if (connHint && !connHint.recoveryAvailable) {
       tell('recover.barrier', 'error');
       return;
     }
+    dropReview();
     // A previous ceremony ending may have left a stale poll flag behind: reset the
     // chain so this attempt's own poll starts (R2-MINOR-2). The only attempt that can still
     // run here is a detached one, which this gesture replaces.
@@ -572,7 +600,7 @@ function mountRemoteShell(
     currentRecoveryOp = op;
     recoveryChallenge = undefined;
     recoveryFallback.hidden = true;
-    tell('stepUp.inProgress');
+    tell(confirming('stepUp.inProgress'));
     // The blank popup opens synchronously inside this click, before any await and before
     // ctl.recover leaves the tab. The wake-up is an execution accelerator: an immediate
     // execution POST once the challenge is held. The 2 s acquire tick never drives
@@ -581,22 +609,31 @@ function mountRemoteShell(
     const ceremony = recoveryCeremony;
     void ceremony.done().then((outcome) => onRecoveryCeremonyDone(request, ceremony, op, outcome));
     if (recoveryCeremony.popup === null) {
-      tell('stepUp.popupBlocked', 'error');
-      offerRecoveryFallback(op);
+      tell(confirming('stepUp.popupBlocked'), 'error');
     }
     if (!remote?.requestRecovery(op)) {
       cancelRecovery();
-      tell('recover.connection-lost', 'error', true);
+      tell(confirming('recover.connection-lost'), 'error', true);
     }
+  }
+
+  // The button that was pressed is out of sight behind the passkey window, and « Start again »
+  // does not say what it starts.
+  function confirming(key: MessageKey): readonly MessageKey[] {
+    return [`recover.now.${currentRecoveryOp ?? 'reactivate'}` as const, key];
+  }
+
+  function recoveryTarget(): typeof LATCHES[number] {
+    return currentRecoveryOp === 'unquarantine' ? 'quarantined'
+      : currentRecoveryOp === 'reactivate' ? 'killed' : 'recoveryRequired';
   }
 
   // The `conn.state` of our own success, published before the answer: the lock this recovery
   // lifts is gone and no other one was set.
   function isRecoveryLift({ latches: before }: ConnState, { latches: after }: ConnState): boolean {
-    const target = currentRecoveryOp === 'unquarantine' ? 'quarantined'
-      : currentRecoveryOp === 'reactivate' ? 'killed' : 'recoveryRequired';
+    const target = recoveryTarget();
     return recoveryRequest !== undefined && before[target] && !after[target] &&
-      (['killed', 'quarantined', 'recoveryRequired'] as const).every((latch) => before[latch] || !after[latch]);
+      LATCHES.every((latch) => before[latch] || !after[latch]);
   }
 
   function openRecoveryCeremony(request: AbortController): StepUpCeremony {
@@ -605,7 +642,7 @@ function mountRemoteShell(
       onDetached() {
         if (recoveryRequest !== request) return;
         recoveryDetached = true;
-        tell('stepUp.detached', 'info', true);
+        tell(confirming('stepUp.detached'), 'info', true);
       },
     });
   }
@@ -613,16 +650,24 @@ function mountRemoteShell(
   // One persistent second-gesture button, rendered outside the replaced banner children so a
   // conn.state re-render never wipes it. The gesture reopens a fresh popup with the held
   // ticket — it never mints a second challenge.
-  const recoveryFallback = action(noticeActions, '', () => { reopenRecovery(); }, 'primary');
-  setText(recoveryFallback, 'stepUp.continue');
-  const recoveryRestart = action(noticeActions, '', () => { if (currentRecoveryOp) startRecovery(currentRecoveryOp); }, 'primary');
-  setText(recoveryRestart, 'recover.restart');
+  const recoveryFallback = action(noticeActions, 'stepUp.continue', () => { reopenRecovery(); }, 'primary');
+  const recoveryRestart = action(noticeActions, 'recover.restart', () => { if (currentRecoveryOp) startRecovery(currentRecoveryOp); }, 'primary');
+  // The answer is unknown: a new connection brings the live state, which tells the truth.
+  const recoveryReconnect = action(noticeActions, 'link.reconnect', () => { notice.hidden = true; remote?.reconnect(); }, 'primary');
   recoveryRestart.hidden = true;
+  recoveryReconnect.hidden = true;
   recoveryFallback.hidden = true;
 
-  function offerRecoveryFallback(_op: RecoveryOp) {
+  // Without a live ticket, « Continue » would do nothing.
+  function offerRecoveryFallback() {
     if (disposed || signedOut) return;
-    recoveryFallback.hidden = false;
+    recoveryFallback.hidden = !recoveryChallenge || isTicketExpired(recoveryChallenge);
+  }
+
+  function onRecoverRefused(reason = 'recovery-unavailable') {
+    if (disposed || signedOut || !recoveryRequest) return;
+    cancelRecovery();
+    tell(confirming(recoveryRefusal(reason)), 'error', true);
   }
 
   function reopenRecovery() {
@@ -630,14 +675,14 @@ function mountRemoteShell(
     const challenge = recoveryChallenge;
     if (disposed || signedOut || !request || !challenge || request.signal.aborted) return;
     recoveryFallback.hidden = true;
-    tell('stepUp.inProgress');
+    tell(confirming('stepUp.inProgress'));
     // A fresh blank popup, opened synchronously inside this second click gesture.
     const ceremony = openRecoveryCeremony(request);
     recoveryCeremony = ceremony;
     void ceremony.done().then((outcome) => onRecoveryCeremonyDone(request, ceremony, currentRecoveryOp ?? 'reactivate', outcome));
     if (ceremony.popup === null) {
-      tell('stepUp.popupBlocked', 'error');
-      offerRecoveryFallback(currentRecoveryOp ?? 'reactivate');
+      tell(confirming('stepUp.popupBlocked'), 'error');
+      offerRecoveryFallback();
       return;
     }
     if (!ceremony.started) ceremony.start(challenge.startTicket, challenge.ticketExpiresAtMs, challenge.expiresAtMs);
@@ -648,9 +693,9 @@ function mountRemoteShell(
     recoveryChallenge = challenge;
     if (recoveryCeremony && recoveryCeremony.popup && !recoveryCeremony.started) {
       recoveryCeremony.start(challenge.startTicket, challenge.ticketExpiresAtMs, challenge.expiresAtMs);
-      tell('stepUp.inProgress');
+      tell(confirming('stepUp.inProgress'));
     } else if (recoveryCeremony && recoveryCeremony.popup === null) {
-      offerRecoveryFallback(currentRecoveryOp ?? 'reactivate');
+      offerRecoveryFallback();
     }
     // r4 (M1/M2): the frozen execution endpoint is polled as soon as the challenge is held —
     // independent of the untrusted BroadcastChannel wake-up, which stays an accelerator only.
@@ -686,8 +731,8 @@ function mountRemoteShell(
     if (outcome.status === 'failed' && outcome.reason === 'popup-blocked') {
       // Blocked popup: hold the request and the challenge so the late ctl.recover.state is
       // kept; the persistent second-gesture button reopens a popup with the held ticket.
-      tell('stepUp.popupBlocked', 'error');
-      offerRecoveryFallback(op);
+      tell(confirming('stepUp.popupBlocked'), 'error');
+      offerRecoveryFallback();
       return;
     }
     // MAJOR-1: a handed-off single-use ticket may already be spent by the popup's POST.
@@ -711,13 +756,15 @@ function mountRemoteShell(
       notice.hidden = true;
       return;
     }
-    const message: MessageKey = outcome.status === 'failed'
-      ? (outcome.reason === 'ticket-expired' ? 'stepUp.ticketExpired'
+    // The ticket was there, and the window never took it.
+    const noAnswer = outcome.status === 'timeout' && !ceremony.handedOff && recoveryChallenge !== undefined;
+    const message: MessageKey = noAnswer ? 'recover.noAnswer' : outcome.status === 'failed'
+      ? (outcome.reason === 'handoff-failed' ? 'recover.noAnswer' : outcome.reason === 'ticket-expired' ? 'stepUp.ticketExpired'
         : outcome.reason === 'unavailable' ? 'stepUp.unavailable'
         : 'stepUp.channelError')
       : outcome.status === 'timeout' ? 'stepUp.timeout'
       : 'stepUp.popupClosed';
-    tell(message, 'error', true);
+    tell(confirming(message), 'error', true);
   }
 
   // Executes on the frozen endpoint with the challenge id only; the op comes from the stored
@@ -757,7 +804,7 @@ function mountRemoteShell(
         recoveryFetchInFlight = false;
         // r4: a network failure is reported independently of finishing the request — the
         // status must not stay on the pending text forever.
-        tell('recover.generic', 'error', true);
+        tell(confirming('recover.unconfirmed'), 'error', 'reconnect');
         finishRecovery(request);
         return;
       }
@@ -772,12 +819,18 @@ function mountRemoteShell(
         if (recoveryRequest !== request) return;
         const code = payload && typeof payload === 'object' ? (payload as { code?: unknown }).code : undefined;
         if (code !== 'step-up-pending') {
-          tell('recover.generic', 'error', true);
+          tell(confirming('recover.unconfirmed'), 'error', 'reconnect');
+          finishRecovery(request);
+          return;
+        }
+        const blocked = recoveryCeremony?.popup === null;
+        if (blocked && isTicketExpired(challenge)) {
+          tell(confirming('stepUp.ticketExpired'), 'error', true);
           finishRecovery(request);
           return;
         }
         if (challenge.expiresAtMs !== undefined && Date.now() >= challenge.expiresAtMs) {
-          tell('stepUp.acquire-challenge-expired', 'error', true);
+          tell(confirming('stepUp.acquire-challenge-expired'), 'error', true);
           finishRecovery(request);
           return;
         }
@@ -785,7 +838,8 @@ function mountRemoteShell(
           Number.isSafeInteger((payload as { retryAfterMs?: unknown }).retryAfterMs)
           ? (payload as { retryAfterMs: number }).retryAfterMs
           : RECOVERY_RETRY_DEFAULT_MS;
-        tell(recoveryDetached ? 'stepUp.detached' : 'stepUp.pending', 'info', recoveryDetached);
+        // The help of a blocked window stays until the person has opened it.
+        if (!blocked) tell(confirming(recoveryDetached ? 'stepUp.detached' : 'stepUp.pending'), 'info', recoveryDetached);
         recoveryPollCancel = schedule(Math.max(RECOVERY_RETRY_FLOOR_MS, retryAfterMs), () => { void poll(); });
         // Released only once the next poll is scheduled: the wake-up accelerator stays
         // dropped until then instead of doubling the POST.
@@ -807,7 +861,7 @@ function mountRemoteShell(
         // `finishRecovery` releases the single-flight flag and aborts the signal only now.
         finishRecovery(request);
         if (!success) {
-          tell('recover.generic', 'error', true);
+          tell(confirming('recover.unconfirmed'), 'error', 'reconnect');
           return;
         }
         // The answer is enough to close the card: do not wait for the `conn.state` it triggers.
@@ -828,8 +882,8 @@ function mountRemoteShell(
       // `finishRecovery` aborts the signal only after the error body was read above.
       finishRecovery(request);
       const code = payload && typeof payload === 'object' ? (payload as { code?: unknown }).code : undefined;
-      const reason = `recover.${code}`;
-      tell(Object.hasOwn(messages, reason) ? reason as MessageKey : 'recover.generic', 'error', code !== 'key-rotation-required');
+      if (typeof code === 'string' || res.status === 503) tell(confirming(recoveryRefusal(code)), 'error', code !== 'key-rotation-required');
+      else tell(confirming('recover.unconfirmed'), 'error', 'reconnect');
     };
     await poll();
   }
@@ -849,11 +903,14 @@ function mountRemoteShell(
     connectionBadge: pulse, connect: options.connect, terminal: options.terminal, stopIfIncarnation: options.stopIfIncarnation,
     fetchImpl: fetchFn, stepUp, autoReconnect: true, schedule: options.schedule,
     onRecoverChallenge,
+    onRecoverRefused,
     onUnlinked() {
+      const read = ++siteRead;
+      // Only the last read counts: an older answer never replaces it.
+      const current = () => !disposed && !signedOut && read === siteRead;
       void fetchFn('/api/v1/enrollment/site-connection', { credentials: 'same-origin' }).then(async (res) => {
-        if (disposed || signedOut) return;
-        if (!res.ok) { remote?.setSiteConnectionFailed(); return; }
-        const body: unknown = await res.json().catch(() => null);
+        const body: unknown = res.ok ? await res.json().catch(() => null) : null;
+        if (!current()) return;
         if (!body || typeof body !== 'object') { remote?.setSiteConnectionFailed(); return; }
         const record = body as Record<string, unknown>;
         const pick = (key: string) => {
@@ -864,7 +921,7 @@ function mountRemoteShell(
           endpoint: pick('endpoint'), meshId: pick('meshId'),
           tenantId: pick('tenantId'), enrolmentRef: pick('enrolmentRef'),
         });
-      }, () => { if (!disposed && !signedOut) remote?.setSiteConnectionFailed(); });
+      }, () => { if (current()) remote?.setSiteConnectionFailed(); });
     },
     onRestrictiveTransition() {
       // A restrictive transition clears any pending recovery on this connection, unless it is
@@ -879,16 +936,14 @@ function mountRemoteShell(
         recoveryLift = connHint !== undefined && isRecoveryLift(connHint, detail.connState);
         renderConnState(detail.connState);
       }
-      if (next === 'reconnecting' || next === 'closed') {
-        killConfirm.hide();
-        if (!killInFlight && !killed) stopAll.disabled = false;
-      }
+      if (next === 'reconnecting' || next === 'closed') dropReview();
       if (next === 'live') cancelAuthReprobe();
-      recoveryRestart.disabled = next !== 'live';
+      live = next === 'live';
+      holdStops(stopping);
       // The challenge belongs to the connection that asked for it: it died with it.
       if (next !== 'live' && recoveryRequest) {
         cancelRecovery();
-        tell('recover.connection-lost', 'error', true);
+        tell(confirming('recover.connection-lost'), 'error', true);
       }
       if (next === 'reconnecting' || detail?.authClose) {
         cancelAuthReprobe();
@@ -901,7 +956,7 @@ function mountRemoteShell(
       disposed = true;
       compact?.removeEventListener('change', placeActions);
       cancelAuthReprobe();
-      killConfirm.hide();
+      closeReviews();
       cancelRecovery();
       enrollment?.dispose();
       remote?.dispose();
@@ -915,8 +970,7 @@ function mountRemoteShell(
 if (typeof document !== 'undefined') {
   const mountPoint = document.getElementById('remote-root');
   if (mountPoint) {
-    const wanted = navigator.languages.map((tag) => tag.slice(0, 2).toLowerCase());
-    document.documentElement.lang = wanted.find((tag) => tag === 'fr' || tag === 'en') ?? 'en';
+    document.documentElement.lang = preferredLocale(window);
     void bootstrapRemoteShell(mountPoint);
   }
 }
