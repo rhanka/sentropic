@@ -1,6 +1,6 @@
 {
   "name": "@sentropic/contracts",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "description": "Transverse contracts shared across @sentropic/* packages (tenant, authz, cost, idempotency, checkpoint version, event envelope).",
   "type": "module",
   "license": "MIT",
@@ -15,6 +15,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./rooms": {
+      "types": "./dist/rooms.d.ts",
+      "import": "./dist/rooms.js"
     }
   },
   "files": [
