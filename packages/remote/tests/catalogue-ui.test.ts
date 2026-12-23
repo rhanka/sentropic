@@ -62,12 +62,15 @@ test('session navigation retains focus and marks only the selected workstation a
   socket.ready();
   socket.emit(snapshotPart(1, 'desk', 'a', [work]));
   socket.emit(snapshotEnd(2, 'desk', 'a'));
-  socket.emit(snapshotPart(3, 'studio', 'b', [work]));
+  // The same session identifier on two workstations: two sessions.
+  const other = { ...work, name: 'Nightly run' };
+  socket.emit(snapshotPart(3, 'studio', 'b', [other]));
   socket.emit(snapshotEnd(4, 'studio', 'b'));
-  const updated = () => [...fixture.root.querySelectorAll<HTMLButtonElement>('aside li button')].find((row) => row.textContent!.includes('studio'))!;
-  assert.match(updated().textContent!, /^Build review.*working.*Codex.*studio$/);
+  const updated = () => button(fixture.root, other.name);
+  assert.match(updated().textContent!, /^Nightly run.*working.*Codex$/);
+  assert.doesNotMatch(fixture.root.innerHTML, /desk|studio/, 'the identifier of a workstation is not its name');
   updated().focus();
-  socket.emit({ t: 'cat.delta', ch: 1, catSeq: 5, nodeId: 'studio', upserts: [{ ...work, workStatus: 'idle' }], removes: [] });
+  socket.emit({ t: 'cat.delta', ch: 1, catSeq: 5, nodeId: 'studio', upserts: [{ ...other, workStatus: 'idle' }], removes: [] });
   assert.equal(fixture.root.ownerDocument.activeElement, updated());
   assert.doesNotMatch(updated().textContent!, /working|idle/, 'a quiet session says nothing of its state');
   updated().click();

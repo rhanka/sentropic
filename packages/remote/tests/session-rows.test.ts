@@ -8,7 +8,7 @@ const doc = { documentElement: { lang: 'fr' } } as unknown as Document;
 const entry = (id: string, row: Partial<SessionRow> = {}, more: Partial<Entry> = {}): Entry => ({
   id, nodeId: 'desk', away: false, row: { sid: 'sid-' + id, operable: true, workStatus: 'idle', cliHost: 'claude', name: 'Session ' + id, ...row }, ...more,
 });
-const groups = (entries: Entry[], omitted = 0, held?: ReturnType<typeof sessionGroups>) => sessionGroups(doc, entries, omitted, (nodeId) => nodeId, held);
+const groups = (entries: Entry[], omitted = 0, held?: ReturnType<typeof sessionGroups>) => sessionGroups(doc, entries, omitted, held);
 const shape = (all: ReturnType<typeof groups>) => all.map(({ label, sessions }) => [label, ...sessions.map(({ id }) => id)]);
 
 test('a state is shown only when it helps', () => {
@@ -49,7 +49,7 @@ test('the second line says only what tells two sessions apart', () => {
   const alpha = { workspaceName: 'Alpha' };
   assert.deepEqual(detail(entry('a', alpha), entry('b', alpha)), [undefined, undefined]);
   assert.deepEqual(detail(entry('a', alpha), entry('b', { workspaceName: 'Beta', name: 'Beta' })), ['Alpha', undefined], 'nor twice the same word');
-  assert.deepEqual(detail(entry('a'), entry('b', {}, { nodeId: 'studio' })), ['desk', 'studio']);
+  assert.deepEqual(detail(entry('a'), entry('b', {}, { nodeId: 'studio' })), [undefined, undefined], 'the identifier of a workstation is not its name');
   const [first, second] = detail(entry('a', { name: 'Revue', startedAt: '2026-01-02T10:00:00Z' }), entry('b', { name: 'Revue', startedAt: '2026-01-03T11:00:00Z' }));
   assert.ok(first && second && first !== second, 'two sessions of the same name show their start');
 });

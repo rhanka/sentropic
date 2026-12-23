@@ -2,7 +2,7 @@ import type { CatalogueRecord, CatalogueRow } from '../../catalogue/read-model.t
 import type { ChatSessionGroup, Elements } from '../ds/contract.ts';
 import { listen } from '../ds/contract.ts';
 import { localeOf, t } from '../i18n/text.ts';
-import { agentOf, lineOf, readable } from './naming.ts';
+import { agentOf, lineOf } from './naming.ts';
 import type { SessionRow } from './naming.ts';
 import { nameOf, needsYou, openable, sessionGroups, stateOf, statusLabels, statusTones } from './rows.ts';
 import type { Entry } from './rows.ts';
@@ -19,7 +19,6 @@ export function catalogueView(list: Elements['st-chat-session-list'], open: (nod
   // change with the share: an old tap never reaches another process behind the same identifier.
   const ids = new Map<string, Map<string, string>>();
   const read = new Map<string, string>();
-  const workstations: string[] = [];
   let entries: Entry[] = [];
   let groups: ChatSessionGroup[] = [];
   let active: { readonly nodeId: string; readonly sid: string; row: SessionRow; named: SessionRow; requests: number } | undefined;
@@ -27,11 +26,6 @@ export function catalogueView(list: Elements['st-chat-session-list'], open: (nod
   const share = (row: SessionRow) => JSON.stringify([row.sid, row.generation, row.incarnation, row.shareRevision]);
   const isActive = (nodeId: string, sid: string) => active?.nodeId === nodeId && active.sid === sid;
   const idOf = (nodeId: string, sid: string) => entries.find((entry) => entry.nodeId === nodeId && entry.row.sid === sid)?.id;
-  function workstation(nodeId: string) {
-    const name = readable(nodeId);
-    const alone = workstations.filter((other) => readable(other) === name).length === 1;
-    return name && alone ? name : t(doc, 'sessions.workstation', { n: workstations.indexOf(nodeId) + 1 });
-  }
 
   // A row under a finger or with the focus does not move.
   let under = false;
@@ -55,8 +49,8 @@ export function catalogueView(list: Elements['st-chat-session-list'], open: (nod
     }));
     const omitted = [...published.values()].reduce((sum, slice) => sum + slice.omitted, 0);
     const held = under || list === doc.activeElement || list.contains(doc.activeElement);
-    const free = sessionGroups(doc, entries, omitted, workstation);
-    groups = held ? sessionGroups(doc, entries, omitted, workstation, groups) : free;
+    const free = sessionGroups(doc, entries, omitted);
+    groups = held ? sessionGroups(doc, entries, omitted, groups) : free;
     const order = (all: readonly ChatSessionGroup[]) => all.flatMap(({ sessions }) => sessions.map(({ id }) => id)).join();
     moved = held && order(groups) !== order(free);
     list.assign({
@@ -76,7 +70,6 @@ export function catalogueView(list: Elements['st-chat-session-list'], open: (nod
     const kept = new Set(now.values());
     for (const id of before?.values() ?? []) if (!kept.has(id)) read.delete(id);
     ids.set(nodeId, now);
-    if (!workstations.includes(nodeId)) workstations.push(nodeId);
     published.set(nodeId, slice);
     if (active?.nodeId === nodeId) active.row = slice.rows.get(active.sid) ?? active.row;
     draw();
@@ -156,7 +149,6 @@ export function catalogueView(list: Elements['st-chat-session-list'], open: (nod
         active = undefined;
         ids.clear();
         read.clear();
-        workstations.length = 0;
       }
       published.clear();
       pending.clear();
