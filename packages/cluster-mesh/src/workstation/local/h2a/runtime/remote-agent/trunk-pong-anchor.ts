@@ -73,10 +73,11 @@ export function publishTrunkPongAnchorBootMs(root: string, bootMs: number): void
   if (!Number.isFinite(bootMs) || bootMs < 0) return;
   const previous = readTrunkPongAnchorBootMs(root);
   if (previous !== null && previous !== GUARDED && previous >= bootMs) return;
-  const path = bootRecordPath(legacyPath(root), "write", process.env, marker);
-  const dir = dirname(path);
-  const tmp = `${path}.${randomUUID()}.tmp`;
+  let tmp: string | undefined;
   try {
+    const path = bootRecordPath(legacyPath(root), "write", process.env, marker);
+    const dir = dirname(path);
+    tmp = `${path}.${randomUUID()}.tmp`;
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     writeFileSync(tmp, `${JSON.stringify({ lastPongSentBootMs: bootMs })}\n`, { mode: 0o600 });
     chmodSync(tmp, 0o600);
@@ -85,7 +86,7 @@ export function publishTrunkPongAnchorBootMs(root: string, bootMs: number): void
     // A hold-off this workstation cannot record is one the next worker cannot
     // honour; it is not a reason to fail the link that is working right now.
     try {
-      rmSync(tmp, { force: true });
+      if (tmp) rmSync(tmp, { force: true });
     } catch {
       // nothing else to clean
     }

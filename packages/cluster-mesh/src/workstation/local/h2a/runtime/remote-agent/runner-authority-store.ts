@@ -24,7 +24,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, wri
 import { randomUUID } from "node:crypto";
 import { hostname } from "node:os";
 import { dirname, join } from "node:path";
-import { bootRecordPath } from "../../../../link/boot-record.js";
+import { bootRecordPath, clearBootRecord } from "../../../../link/boot-record.js";
 
 import {
   isAbsoluteDeadlineMs,
@@ -346,7 +346,7 @@ export function isRunnerAuthorityCurrent(
  * grant behind.
  */
 export function invalidateRunnerAuthority(options: RunnerAuthorityStoreOptions = {}): void {
-  rmSync(resolveRunnerAuthorityPath(options), { force: true });
+  clearBootRecord(join(resolveExclusionsDir(options), RUNNER_AUTHORITY_FILENAME), options.env);
 }
 
 /** Host identity of this machine, for the status line only. */
