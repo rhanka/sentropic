@@ -4,11 +4,12 @@ import type { ModelRow, PeerSession, SessionRow, Status } from '../types.js';
 type SeatText = { readonly name: string; readonly state: 'ready' | 'refused' | 'login' | 'none'; readonly accounts: number; readonly tools: boolean; readonly code?: string };
 const PROGRAM_REFUSED = 'refused by the provider for this program';
 const programRefused = (code: string): string => `${PROGRAM_REFUSED}${code ? ` (${code})` : ''}. A new login does not change that.`;
+const LOGIN_UNSURE = 'h2a asks for a new login (expired, or program refused: not known)';
 const day = (iso: string): string => iso.slice(0, 16).replace('T', ' ');
 const STATES: Readonly<Record<ModelRow['state'], string>> = { ready: 'Ready', answers: 'Answers only, no tools', login: 'Needs a login', down: 'Cannot serve' };
 const seatState = (seat: SeatText): string => ({
   ready: `${seat.tools ? 'ready' : 'ready, answers only'}${seat.accounts > 1 ? `, ${seat.accounts} accounts` : ''}`,
-  refused: programRefused(seat.code ?? ''), login: 'needs a new login', none: 'no account',
+  refused: programRefused(seat.code ?? ''), login: LOGIN_UNSURE, none: 'no account',
 }[seat.state]);
 
 export const TEXTS = {
@@ -51,7 +52,9 @@ export const TEXTS = {
   unknownEffect: (name: string) => `${name}: interrupted, effects unknown. It is not run again.`,
 
   programRefused,
-  loginNeeded: 'the account needs a new login: /seats',
+  // h2a gives one state to an expired login and to a refused program: without a call in the log, stp cannot tell them apart.
+  loginAsked: `${LOGIN_UNSURE}: /seats`,
+  loginNeeded: 'the provider refused the login of the account. /seats enrols it again.',
   noSeat: 'no account for this provider: /seats',
   notOffered: 'the provider does not offer this model to the account',
   answersOnly: 'answers only: its seat refuses tools',
