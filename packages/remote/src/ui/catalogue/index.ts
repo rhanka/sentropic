@@ -1,6 +1,7 @@
 import type { CatalogueRow } from '../../catalogue/read-model.ts';
 import type { ConnStateHint } from './conn-state.ts';
 import type { StopIfIncarnation } from '../session-controls/view.ts';
+import { element } from '../ds/contract.ts';
 import { localeOf, localizeTexts, setText, t } from '../i18n/text.ts';
 import { action } from '../session-controls/view.ts';
 import type { RecoveryChallenge, StepUpClientPort } from '../step-up/port.ts';
@@ -68,8 +69,6 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   header.append(title);
   const status = Object.assign(doc.createElement('p'), { className: 'st-navShell__subtitle' });
   status.setAttribute('role', 'status');
-  const nodes = doc.createElement('st-chat-session-list');
-  nodes.className = 'st-navShell__body st-appShell__panelRegion';
   const mainPanel = doc.createElement('main');
   mainPanel.className = 'st-appShell__main st-navShell__body';
   mainPanel.id = 'main-panel';
@@ -81,7 +80,9 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   reconnect.hidden = true;
   const notice = Object.assign(doc.createElement('div'), { className: 'st-filterBar' });
   notice.append(status, reconnect);
-  list.append(header, notice, nodes);
+  list.append(header, notice);
+  const nodes = element(list, 'st-chat-session-list');
+  nodes.className = 'st-navShell__body st-appShell__panelRegion';
   const empty = sessionEmptyState(doc, () => { options.onUnlinked?.(); });
   const bar = Object.assign(doc.createElement('div'), { slot: 'header-actions', className: 'st-filterBar', hidden: true });
   const caption = doc.createElement('strong');
@@ -154,8 +155,8 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     const terminalOnly = state?.mapped && !available && conversation.hidden;
     feedback.textContent = [state?.status, terminalOnly && t(doc, 'pane.terminalOnly'), pending && t(doc, 'pane.pending', { count: pending })]
       .filter(Boolean).join(' · ');
-    const { activeId = activeRow && 'view-' + activeRow.ch, groups } = nodes as HTMLElement & { activeId?: string; groups?: object[] };
-    Object.assign(workspace, { activeId, groups, sessionActionDisabled: !state?.canAcquire && !state?.canRelease,
+    caption.textContent = catalogue.current()?.title ?? '';
+    Object.assign(workspace, { activeId: activeRow && 'view-' + activeRow.ch, sessionActionDisabled: !state?.canAcquire && !state?.canRelease,
       sessionActionLabel: t(doc, state?.epoch ? 'control.release' : 'control.take'), activePane: current, terminalOpen: !detail.hidden, sidePaneOpen: !list.hidden,
       pendingCount: pending, locale: localeOf(doc), title: caption.textContent });
     active?.visibilityChanged();
@@ -212,8 +213,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     const ch = nextChannel++;
     if (active) closeTerminal();
     const current = activeRow = { row, ch, nodeId, sid: row.sid };
-    catalogue.setActive({ nodeId, sid: row.sid });
-    caption.textContent = [row.cliHost, row.name].filter(Boolean).join(' · ');
+    catalogue.setActive({ nodeId, row });
     detail.hidden = false;
     active = openTerminal(detail, {
       ch, nodeId, sid: row.sid, title: row.name, send,
@@ -246,7 +246,6 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     pane = undefined;
     available = drawer = false;
     pending = 0;
-    caption.textContent = '';
     toolbar.replaceChildren();
     if (ready) active?.release();
     active?.dispose();
@@ -255,9 +254,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     detail.hidden = true;
     syncPane();
     if (ready && row) send({ t: 'term.close', ch: row.ch, sid: row.sid });
-    const opener = row && catalogue.button(row.nodeId, row.sid);
-    if (opener) opener.focus();
-    else if (row) (nodes.querySelector('button') ?? title).focus();
+    if (row && !catalogue.focus(row.nodeId, row.sid)) title.focus();
   }
 
   function scheduleReconnect() {

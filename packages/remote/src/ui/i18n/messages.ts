@@ -136,8 +136,6 @@ export const messages = {
   'sessions.unnamed': { en: 'Unnamed session', fr: 'Session sans nom' },
   // The name of last resort, « Claude, 14:51 ».
   'sessions.startedAt': { en: '{agent}, {time}', fr: '{agent}, {time}' },
-  'sessions.personal': { en: 'Personal', fr: 'Personnel' },
-  'sessions.unknownWorkspace': { en: 'Unknown workspace', fr: 'Espace inconnu' },
   'sessions.needsYou': { en: 'Your answer is needed', fr: 'À toi de répondre' },
   'sessions.others': { en: 'Other sessions', fr: 'Autres sessions' },
   'sessions.workstation': { en: 'Workstation {n}', fr: 'Poste {n}' },
@@ -151,13 +149,11 @@ export const messages = {
   // What a person has to know of a session. A quiet one says nothing.
   'work.waiting': { en: 'waiting for your answer', fr: 'attend ta réponse' },
   'work.working': { en: 'working', fr: 'au travail' },
-  'work.idle': { en: 'idle', fr: 'inactif' },
   'work.paused': { en: 'paused', fr: 'en pause' },
   'work.blocked': { en: 'blocked', fr: 'bloqué' },
   'work.done': { en: 'done', fr: 'terminé' },
   'work.failed': { en: 'failed', fr: 'en échec' },
   'work.out-of-tokens': { en: 'out of tokens', fr: 'jetons épuisés' },
-  'work.unknown': { en: 'unknown', fr: 'état inconnu' },
   'work.away': { en: 'workstation away', fr: 'poste absent' },
   'pane.conversation': { en: 'Conversation', fr: 'Conversation' },
   'pane.terminal': { en: 'Terminal', fr: 'Terminal' },
