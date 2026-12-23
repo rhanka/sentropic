@@ -78,6 +78,14 @@ export async function runTerminal(argv: readonly string[], parts: TerminalParts)
     try { return await action(rest.trim()); } catch (error) { screen.line('error', TEXTS.commandFailed(name, cause(error))); } finally { free(); }
   }
 
+  /** One line of the owner. Gives the exit code when he leaves. */
+  async function answerLine(typed: string): Promise<number | null> {
+    const text = typed.trim();
+    if (text.startsWith('/') && /^\/[a-z]*(\s|$)/.test(text)) return await command(text) === 'leave' ? 0 : null;
+    if (text) await turn((running) => running.turn(typed));
+    return null;
+  }
+
   async function talk(): Promise<number> {
     let interruptedAt = 0;
     for (;;) {
@@ -91,8 +99,8 @@ export async function runTerminal(argv: readonly string[], parts: TerminalParts)
         continue;
       }
       interruptedAt = 0;
-      const text = typed.text.trim();
-      if (text.startsWith('/') && /^\/[a-z]*(\s|$)/.test(text)) { if (await command(text) === 'leave') return 0; } else if (text) await turn((running) => running.turn(typed.text));
+      const code = await answerLine(typed.text);
+      if (code !== null) return code;
     }
   }
 
@@ -130,10 +138,16 @@ export async function runTerminal(argv: readonly string[], parts: TerminalParts)
       return ok ? 0 : 1;
     }
     if (parts.absent !== null) screen.line('warning', TEXTS.readOnly(parts.absent));
+    else {
+      const missing = await parts.commandsMissing();
+      if (missing !== null) screen.line('warning', TEXTS.commandsRefused(missing));
+    }
     screen.line('notice', TEXTS.helpHint);
     const recording = memory?.state();
     if (recording?.on === false) screen.line('notice', TEXTS.memoryOff(recording.why));
-    return await talk();
+    // Between a turn and the next question, a second Ctrl-C must not end stp.
+    const free = keyboard!.onInterrupt(() => {});
+    try { return await talk(); } finally { free(); }
   } catch (error) {
     screen.line('error', cause(error));
     return 1;
