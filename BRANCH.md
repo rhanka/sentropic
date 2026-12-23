@@ -75,7 +75,8 @@ Join the session, the face and the hands of `stp` in one program, `cluster-mesh-
   - [x] Loop of 20 minutes, stopped after three failed calls; calls and tokens in the status line.
   - [x] Resume with `--conductor -c`: conversation, handled messages and allowance from the journal.
   - [x] No hand that runs or edits, no memory, no folder of conversations, whole clone only.
-  - [ ] Live proof on a private h2a root, clone of agent-stats, Mistral.
+  - [x] Live proof on a private h2a root, clone of agent-stats, Mistral, on the sources with their types removed (not the built archive): pane, address, signed message and answer, message without signature shown and not answered, regular look, kill then `-c`.
+  - [ ] The seat held: not tried, a grant needs the CONTROL role of swarm.
   - [ ] Run on the real h2a root: started by the owner's coordinator with swarm.
 - [ ] **Lot 6 — Findings of the review before any write by a conductor**
   - [ ] MAJOR-2: hard link to the git settings.
