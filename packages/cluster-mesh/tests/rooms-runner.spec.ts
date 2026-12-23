@@ -68,7 +68,15 @@ describe('rooms: the watchdog, on the clock of the test', () => {
 
   it('should give up on a script that never loads', () => {
     local.loads = false; local.end(); world.advance(30_000);
-    expect(lost.length).toBeGreaterThan(4); expect(lost.slice(0, 1)).toEqual([[0, false]]); expect(lost.at(-1)).toEqual([0, true]);
+    expect(lost).toEqual([[0, false], [0, false], [0, false], [0, true]]);
+    const { starts } = local; world.advance(120_000); expect(local.starts).toBe(starts); // it does not try for ever
+  });
+
+  it('should be loaded only by an answer without an error: no room is asked to a script that does not load', () => {
+    runner.stop(); lost = []; logs = []; answers = []; local = new LocalRules(world); make(local.start, 'var rooms = (');
+    runner.call(open(1, 'line')); runner.call(open(2, 'echo')); world.advance(120_000);
+    expect(answers).toEqual([]); expect(lost).toEqual([[0, true]]); expect(local.starts).toBe(1);
+    expect(logs).toEqual(['the script does not load: SyntaxError', 'rules process ended, load, at fault: nobody']);
   });
 
   it('should stop for good', () => {
@@ -113,6 +121,11 @@ describe('rooms: a real rules process', () => {
     for (let i = 0; i < 100; i += 1) runner.call(receive(4, 4));
     await until(() => { if (!lost.length) world.advance(100); return lost.length; });
     expect(lost).toEqual([[0, false]]); expect(logs.at(-1)).toMatch(/^rules process ended, (memory|by itself), at fault: nobody$/);
+  });
+
+  it('should give up at once on a script that does not load', async () => {
+    runner.stop(); lost = []; make(real, 'throw new Error("no")'); runner.call(open(1, 'line')); answers = [];
+    await until(() => lost.length); expect(lost).toEqual([[0, true]]); expect(answers).toEqual([]);
   });
 
   it('should survive a method that is not finished and fails later (found in this lot)', async () => {

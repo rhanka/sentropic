@@ -74,6 +74,7 @@ export function createEngine({ apps, clock, random, startRules, log }: EngineOpt
           if (caught) room.caught = clock.mono();
           begin(room);
         }
+        if (hopeless) runners.delete(app); // it has stopped; the next room tries again
       },
     });
     runners.set(app, runner);
