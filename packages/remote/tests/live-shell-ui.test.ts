@@ -11,7 +11,7 @@ import { messages } from '../src/ui/i18n/messages.ts';
 import { AUTH_REPROBE_DELAYS_MS, bootstrapRemoteShell } from '../src/ui/shell/app.ts';
 import type { RemoteShellSessionInfo } from '../src/ui/shell/app.ts';
 import {
-  address, assertCspCleanHtml, assertNoDomHtmlSinks, browserFixture, button, opened, snapshotEnd, snapshotPart, work,
+  address, assertCspCleanHtml, assertNoDomHtmlSinks, browserFixture, button, opened, snapshotEnd, snapshotPart, speak, work,
 } from './fixtures/ui/browser.ts';
 
 const sessionOk: RemoteShellSessionInfo = {
@@ -590,7 +590,7 @@ test('should keep session mounted on failed Sign out and return to sign-in only 
   button(fixture.root, 'Sign out').click();
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.deepEqual(fixture.redirects, []);
-  assert.equal(button(fixture.root, 'Sign out').disabled, false);
+  assert.equal(button(fixture.root, 'Sign out').getAttribute('aria-busy'), 'false');
   assert.match(fixture.root.textContent!, /Sign-out failed/);
 
   // Network rejection -> keep session mounted and report the error.
@@ -598,7 +598,7 @@ test('should keep session mounted on failed Sign out and return to sign-in only 
   button(fixture.root, 'Sign out').click();
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.deepEqual(fixture.redirects, []);
-  assert.equal(button(fixture.root, 'Sign out').disabled, false);
+  assert.equal(button(fixture.root, 'Sign out').getAttribute('aria-busy'), 'false');
   assert.match(fixture.root.textContent!, /Sign-out failed/);
 
   // HTTP 204 -> dispose remote and redirect to login.
@@ -653,15 +653,12 @@ test('AppChrome switches the setup instructions and copies each confirmed workst
   t.after(async () => { shell.dispose(); await window.happyDOM.close(); });
   const header = root.querySelector<HTMLElement>('.st-appShell--workspace header.st-appChrome')!;
   assert.match(header.textContent!, /SentropicRemote/);
-  assert.match(header.textContent!, /owner@sent-tech.ca/);
-  const menu = header.querySelector<HTMLButtonElement>('button[aria-controls="account-actions"]')!;
-  assert.equal(menu.getAttribute('aria-expanded'), 'false');
-  menu.click();
-  assert.equal(menu.getAttribute('aria-expanded'), 'true');
-  for (const label of ['Stop all', 'Sign out']) {
-    assert.ok(button(header, label).classList.contains('st-button'));
-  }
-  menu.click();
+  const account = header.querySelector<HTMLElement>('#account-actions')!;
+  assert.equal(account.hidden, true);
+  button(header, 'Account').click();
+  assert.equal(account.hidden, false);
+  assert.match(account.textContent!, /owner@sent-tech\.ca.*Sign out/);
+  button(header, 'Account').click();
   assert.ok(root.querySelector('aside.st-appShell__navigationPanel.st-navShell'));
   const main = root.querySelector<HTMLElement>('main#main-panel.st-appShell__main')!;
   assert.equal(main.querySelector('code'), null);
@@ -674,9 +671,7 @@ test('AppChrome switches the setup instructions and copies each confirmed workst
   assert.doesNotMatch(main.textContent!, /cluster enroll/);
   assert.equal(main.querySelector('.st-empty-state__title')?.textContent, 'No workstation connected.');
   assert.doesNotMatch(root.textContent!, /Waiting for sessions/);
-  const select = header.querySelector('select')!;
-  select.value = 'fr';
-  select.dispatchEvent(new window.Event('change'));
+  speak(root, 'fr');
   assert.equal(window.document.documentElement.lang, 'fr');
   assert.equal(main.querySelector('h2')?.textContent, 'Aucun poste connecté.');
   const copied: string[] = [];
@@ -699,8 +694,7 @@ test('AppChrome switches the setup instructions and copies each confirmed workst
   button(root, work.name!).click();
   socket.emit(opened);
   assert.ok(button(main, 'Prendre le contrôle').classList.contains('st-button--primary'));
-  select.value = 'en';
-  select.dispatchEvent(new window.Event('change'));
+  speak(root, 'en');
   assert.equal(fixture.surfaces.length, 1);
   assert.equal(fixture.surfaces[0].disposed, false);
   assert.equal(button(main, 'Take control').disabled, false);

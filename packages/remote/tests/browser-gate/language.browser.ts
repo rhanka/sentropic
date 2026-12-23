@@ -29,7 +29,7 @@ for (const [locale, lang, theme] of [
     assert.equal(await page.locator('html').getAttribute('lang'), lang);
     await page.getByRole('heading', { name: messages['empty.none'][lang], exact: true }).waitFor();
     await check('empty');
-    await page.getByRole('button', { name: messages['stop.all'][lang], exact: true }).click();
+    await page.getByRole('button', { name: messages['stop.allName'][lang], exact: true }).click();
     await page.getByRole('button', { name: messages['stop.confirm'][lang], exact: true }).waitFor();
     await check('stop');
     await page.getByRole('button', { name: messages['stop.cancel'][lang], exact: true }).click();
@@ -40,7 +40,7 @@ for (const [locale, lang, theme] of [
     await page.getByText(messages['work.idle'][lang], { exact: true }).waitFor();
     await check('session');
     // The stop that was just sent: its facts, then the lock that the next connection shows.
-    await page.getByRole('button', { name: messages['stop.all'][lang], exact: true }).click();
+    await page.getByRole('button', { name: messages['stop.allName'][lang], exact: true }).click();
     await page.getByRole('button', { name: messages['stop.confirm'][lang], exact: true }).click();
     await page.locator('.remote-kill-facts').getByText(messages['stop.fenced'][lang], { exact: true }).waitFor();
     await page.locator('.remote-latch-banner').getByText(messages['lock.killed'][lang], { exact: true }).waitFor();
@@ -60,9 +60,13 @@ for (const [locale, lang, theme] of [
   }
 }
 
-test('should keep the language chosen by hand, in the passkey window too', async (t) => {
+test('should keep the language chosen by hand, in the passkey window too, then follow the browser again', async (t) => {
   const { page, context, origin } = await liveBrowser(t, {}, 'en-US');
-  await page.locator('header select').selectOption('fr');
+  const choose = async (line: string) => {
+    await page.locator('header [aria-controls=language-choices]').click();
+    await page.locator('#language-choices').getByText(line, { exact: true }).click();
+  };
+  await choose(messages['language.fr'].en);
   await page.getByRole('heading', { name: messages['empty.none'].fr, exact: true }).waitFor();
   await page.reload();
   await page.getByRole('heading', { name: messages['empty.none'].fr, exact: true }).waitFor();
@@ -72,4 +76,8 @@ test('should keep the language chosen by hand, in the passkey window too', async
   await confirmation.getByText(messages['stepUp.page.noOpener'].fr, { exact: true }).waitFor();
   assert.equal(await confirmation.getByRole('heading').innerText(), messages['stepUp.blank.title'].fr);
   assert.equal(await confirmation.title(), messages['stepUp.blank.title'].fr + ' — Sentropic Remote');
+  await choose(messages['language.browser'].fr);
+  await page.getByRole('heading', { name: messages['empty.none'].en, exact: true }).waitFor();
+  await page.reload();
+  await page.getByRole('heading', { name: messages['empty.none'].en, exact: true }).waitFor();
 });

@@ -5,7 +5,7 @@ import ts from 'typescript';
 import { messages } from '../src/ui/i18n/messages.ts';
 import { chosenLocale, preferredLocale, rememberLocale } from '../src/ui/i18n/text.ts';
 import { bootstrapRemoteShell } from '../src/ui/shell/app.ts';
-import { browserFixture, button, opened, snapshotEnd, snapshotPart, work } from './fixtures/ui/browser.ts';
+import { browserFixture, button, opened, snapshotEnd, snapshotPart, speak, work } from './fixtures/ui/browser.ts';
 import { foreignTexts } from './fixtures/ui/language.ts';
 
 const entries = Object.entries(messages);
@@ -140,7 +140,6 @@ test('a screen never mixes the two languages, before and after a change of langu
       : answer({ fenced: true, persisted: false, workstationAcked: false, stateGeneration: '42' })) as typeof fetch,
   });
   t.after(async () => { shell.dispose(); await window.happyDOM.close(); });
-  const select = root.querySelector('select')!;
   const [socket] = fixture.sockets;
   const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -153,8 +152,7 @@ test('a screen never mixes the two languages, before and after a change of langu
   let checked = 0;
   const oneLanguage = (screen: string) => {
     for (const lang of ['en', 'fr'] as const) {
-      select.value = lang;
-      select.dispatchEvent(new window.Event('change') as unknown as Event);
+      speak(root, lang);
       const own = texts(lang);
       const seen = spoken();
       checked += seen.filter((text) => own.has(text)).length;
