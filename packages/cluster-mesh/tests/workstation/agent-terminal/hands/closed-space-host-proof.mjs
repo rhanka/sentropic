@@ -7,7 +7,7 @@
  */
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import { createServer } from 'node:net';
 import { homedir } from 'node:os';
@@ -85,6 +85,16 @@ test('secret files and other repositories are empty and stay so', async () => {
   assert.equal(readFileSync(join(root, '.env'), 'utf8'), 'PROOF=visible\n');
   const home = await call(run, { command: 'for p in .ssh .sentropic .config .docker .codex .claude .local; do test -e ~/$p && echo "seen $p"; done; echo end' });
   assert.equal(home.text, 'Exit code 0.\nend');
+});
+
+test('nothing of the workstation outside the system folders, even through a link', async () => {
+  const outside = ['/opt', '/srv', '/mnt', '/media', '/var/lib', '/var/log', '/snap', '/boot', '/root', '/sys'].filter((path) => existsSync(path));
+  assert.ok(outside.length > 3);
+  symlinkSync('/var', join(root, 'notes'));
+  const done = await call(run, { command: `exec 2>&1; for p in ${outside.join(' ')} notes/lib notes/log; do test -e $p && echo "seen $p"; done; ls -A /; touch /stp-proof || echo refused; node --version && make --version | head -1; echo end` });
+  assert.doesNotMatch(done.text, /seen/);
+  assert.match(done.text, /refused\nv\d+[\s\S]*GNU Make[\s\S]*end$/);
+  rmSync(join(root, 'notes'));
 });
 
 test('no bus, no Docker, no process of the workstation, no network unless it is granted', async () => {
