@@ -28,7 +28,9 @@ export async function startUploadSite(publish: (args: unknown) => Promise<void>,
     scopes: ['pages:artifacts:read', 'pages:artifacts:write'] };
   const attempts = { count: 0 };
   /** What the storage holds: a release as artifacts_list_assets describes it, one file per page, or a staged file. */
-  const stored = { releaseId: '22222222-2222-4222-8222-222222222222', mimeType: 'text/html', size: 0, others: [] as { mimeType: string; size: number }[] };
+  const stored = { releaseId: '22222222-2222-4222-8222-222222222222', mimeType: 'text/html', size: 0, others: [] as { mimeType: string; size: number }[],
+    /** Runs before the storage describes a release. */
+    list: async () => {} };
   const v1 = {
     artifacts: {
       profile: compileArtifactsProfile({ ...RADAR_ARTIFACTS_PROFILE, profileRevisionId: 'pages-artifacts.v2', resultEnvelopeVersion: 2,
@@ -44,6 +46,7 @@ export async function startUploadSite(publish: (args: unknown) => Promise<void>,
       actor: async (request: Request) => request.headers.has('authorization') ? actor : null,
       invoke: async (tool: string, args: unknown) => {
         if (tool === 'artifacts_list_assets') {
+          await stored.list();
           const { releaseId = stored.releaseId, cursor = '0' } = args as { releaseId?: string; cursor?: string };
           const files = [{ mimeType: stored.mimeType, size: stored.size }, ...stored.others];
           const next = Number(cursor) + 1;

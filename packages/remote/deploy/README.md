@@ -101,10 +101,14 @@ make -f packages/remote/Makefile export-remote-profile DOCKER_CONTEXT=kiri API_P
 
 On success, mount the file at `REMOTE_CLIENT_PROFILE_PATH`. The site verifies its
 binding fields at startup and serves the exact bytes unchanged (including the
-trailing newline) at `GET /enrolment/v1/profile`. The passkey-authenticated
-Remote empty state fetches `GET /api/v1/enrollment/command` and serves as the
-separate trusted channel carrying the SHA-256 pin (WebAuthn binds the session to
-the site origin):
+trailing newline) at `GET /enrolment/v1/profile`.
+
+The Remote empty page does not fetch or display the profile SHA-256 pin: no
+running code shows that value in the page, so the pin currently has no channel
+there and must be obtained out of band. The page instead fetches the
+authenticated `GET /api/v1/enrollment/site-connection` for the non-secret site
+values (`endpoint`, `meshId`, `tenantId`, and on the qualification profile
+only, `enrolmentRef`). The enrolment commands keep their form:
 
 - Qualification (`--preprod`): `h2a cluster enroll --preprod <clusterId> --profile <publicOrigin>/enrolment/v1/profile --sha256 <64 hex>`
 - Production or enterprise: `h2a cluster enroll --profile <publicOrigin>/enrolment/v1/profile --sha256 <64 hex>`

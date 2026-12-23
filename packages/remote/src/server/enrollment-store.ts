@@ -179,7 +179,7 @@ export function createEnrollmentStore(config: MondayServerConfig, connectionStri
     });
   }
 
-  return { authority, ownerUserId: userId, withRenewableKey, acceptRemote, initialize, schemaCompatible, lookup, personalWorkspace, serialized,
+  return { authority, ownerUserId: userId, enrolmentRef: config.enrollmentRef, withRenewableKey, acceptRemote, initialize, schemaCompatible, lookup, personalWorkspace, serialized,
     async close() { authority.stop(); await pool.end(); } };
 }
 

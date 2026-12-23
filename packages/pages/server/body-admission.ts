@@ -11,8 +11,8 @@ export const maxWaiting = 32;
 /** The upload page commits four files at a time, and an account has at most eight uploads open. */
 export const maxWaitingPerOwner = 8;
 export const maxWaitMs = 45_000;
-/** JSON that the requests in line may hold together, for all and for one account: each keeps its own, already parsed.
- * 32 of 0.5 MiB, made of small objects, ended Pages beside the largest text. */
+/** JSON that the requests in line may hold together, for all and for one account. Each keeps its bytes,
+ * outside the heap, and parses them again when its turn comes: the objects they make can weigh fifteen times more. */
 export const maxWaitingBytes = 4 * 1024 * 1024;
 export const maxWaitingBytesPerOwner = 1024 * 1024;
 /** Values one JSON text may hold: a publication of 40 files has about a hundred. */
