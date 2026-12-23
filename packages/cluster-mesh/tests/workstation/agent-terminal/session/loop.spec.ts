@@ -166,3 +166,109 @@ describe('stp loop: limits of chat-core', () => {
     expect(JSON.stringify(sent.at(-1))).not.toContain('signature');
   });
 });
+
+describe('stp loop: stop, failures, resume', () => {
+  it('stops a model call, then continues', async () => {
+    answers = [untilStop, text('hello')];
+    const { loop } = start(), pending = loop.turn('one');
+    expect(await loop.turn('two')).toMatchObject({ status: 'failed', cause: 'A turn is already running.' });
+    expect(() => loop.useModel(row('m2'))).toThrow('between two turns');
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    loop.stop();
+    expect(await pending).toMatchObject({ status: 'stopped' });
+    expect(await loop.turn('three')).toMatchObject({ status: 'done', text: 'hello' });
+    expect(sent[1].messages.map(message => message.role)).toEqual(['user', 'assistant', 'user']);
+  });
+
+  it('ends a model call that takes too long, with the cause', async () => {
+    answers = [untilStop, text('hello')];
+    const { loop } = start({ limits: { callTimeoutMs: 20 } });
+    expect(await loop.turn('one')).toMatchObject({ status: 'failed', cause: expect.stringContaining('no answer in') });
+    expect(await loop.turn('two')).toMatchObject({ status: 'done' });
+  });
+
+  it('stops a hand that ignores the stop, with unknown effects, and never runs it again', async () => {
+    answers = [ask(use('a', 'run'), use('b', 'run')), text('I check first.')];
+    const run = hand('run', 'command', () => new Promise(() => {}));
+    const { loop } = start({ hands: [run], limits: { stopMs: 20 } }), pending = loop.turn('go');
+    await vi.waitFor(() => expect(run.run).toHaveBeenCalled());
+    loop.stop();
+    expect(await pending).toMatchObject({ status: 'stopped' });
+    await loop.turn('continue');
+    expect(sent[1].messages[2].content).toMatchObject([{ is_error: true, content: expect.stringContaining('unknown') },
+      { is_error: true, content: expect.stringContaining('Not done') }]);
+    expect(run.run).toHaveBeenCalledOnce();
+  });
+
+  it('stops at the question: nothing runs, even with a late yes', async () => {
+    answers = [ask(use('a', 'run'))];
+    let accept!: (verdict: Verdict) => void;
+    const run = hand('run', 'command', async () => done('ran'));
+    const { loop, ask: question } = start({ hands: [run], limits: { stopMs: 20 } });
+    question.mockReturnValueOnce(new Promise(resolve => { accept = resolve; }));
+    const pending = loop.turn('go');
+    await vi.waitFor(() => expect(question).toHaveBeenCalled());
+    loop.stop();
+    expect(await pending).toMatchObject({ status: 'stopped' });
+    accept(yes);
+    await new Promise(resolve => setTimeout(resolve, 10));
+    expect(run.run).not.toHaveBeenCalled();
+  });
+
+  it('continues in another process, and with a model that refuses tools', async () => {
+    answers = [ask(use('a')), text('fine')];
+    await start().loop.turn('check');
+    await session.close();
+    session = await store.open(session.id);
+    const { loop } = start({ model: row('claude', { state: 'answers' }) });
+    expect(await loop.turn('explain')).toMatchObject({ status: 'done' });
+    expect(sent.at(-1)!.tools).toBeUndefined();
+    expect(sent.at(-1)!.messages.map(message => message.content)).toEqual(['check', '[call read {"path":"a.ts"}]', '[result code]', 'fine', 'explain']);
+  });
+
+  it.each([
+    [{ status: 429, error: { message: 'weekly limit' } }, /allowance.*429.*weekly limit.*\/model/],
+    [{ status: 401, error: { message: 'expired' } }, /account of fake is refused.*expired/],
+    [{ content: [], stop_reason: 'refusal' }, /refusal/],
+    [async () => { throw new TypeError('fetch failed'); }, /gateway does not answer: fetch failed/],
+  ] as [Answer, RegExp][])('tells the cause of a failed call %#', async (answer, cause) => {
+    answers = [answer];
+    expect(await start().loop.turn('x')).toMatchObject({ status: 'failed', cause: expect.stringMatching(cause) });
+  });
+
+  it('runs no effect when the session file cannot be written', async () => {
+    answers = [ask(use('a', 'edit')), text('ok')];
+    const edit = hand('edit', 'edit', async () => done('saved')), append = session.append;
+    session.append = async record => record.type === 'intent' || record.type === 'outcome' || record.type === 'end'
+      ? Promise.reject(new Error('The session file cannot be written')) : append(record);
+    const { loop } = start({ hands: [edit] });
+    expect(await loop.turn('x')).toMatchObject({ status: 'failed', cause: 'The session file cannot be written' });
+    expect(edit.run).not.toHaveBeenCalled();
+  });
+
+  it('gives an unusable or unknown call back to the model, and accepts an empty end', async () => {
+    answers = [ask(use('a', 'read', {}), use('b', 'read', 'half {'), use('c', 'fly')), { content: [], stop_reason: 'end_turn' }];
+    const reader = read(), { loop } = start({ hands: [reader] });
+    expect(await loop.turn('x')).toMatchObject({ status: 'done' });
+    expect(sent[1].messages[2].content.map((block: { is_error: boolean }) => block.is_error)).toEqual([true, true, true]);
+    expect(reader.run).not.toHaveBeenCalled();
+  });
+
+  it('makes a summary on request and when the model is nearly full, and resumes from it', async () => {
+    const { loop } = start();
+    for (const word of ['one', 'two', 'three']) { answers = [text(word)]; await loop.turn(word.toUpperCase()); }
+    answers = [text('they counted')];
+    expect(await loop.compact('numbers')).toMatchObject({ status: 'done', text: 'they counted' });
+    const summary = session.history();
+    expect(summary).toHaveLength(4);
+    expect(summary[0].content).toContain('they counted');
+    await loop.turn('x'.repeat(60_000));
+    loop.useModel(row('small', { contextWindow: 40_000 }));
+    answers = [text('short again'), text('ok')];
+    expect(await loop.turn('go')).toMatchObject({ status: 'done', text: 'ok' });
+    await session.close();
+    session = await store.open(session.id);
+    expect(session.history()[0].content).toContain('short again');
+    expect(roles()).toMatch(/^(user assistant ?)+$/);
+  });
+});
