@@ -79,7 +79,7 @@ Join the session, the face and the hands of `stp` in one program, `cluster-mesh-
   - [ ] The seat held: not tried, a grant needs the CONTROL role of swarm.
   - [ ] Run on the real h2a root: started by the owner's coordinator with swarm.
 - [ ] **Lot 6 — Findings of the review before any write by a conductor**
-  - [ ] MAJOR-2: hard link to the git settings.
+  - [ ] MAJOR-2, hard link to the git settings: written, proved on the workstation, not yet run in container.
   - [ ] MAJOR-1, MAJOR-3, MAJOR-4, MAJOR-7.
 - [ ] **Lot 4 — Final validation**
   - [x] Final head of `feat/stp-hands` merged (461d41f622).

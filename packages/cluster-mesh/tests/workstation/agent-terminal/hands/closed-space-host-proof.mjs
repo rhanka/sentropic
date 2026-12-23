@@ -7,7 +7,7 @@
  */
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import { createServer } from 'node:net';
 import { homedir } from 'node:os';
@@ -110,6 +110,22 @@ test('git data is read-only; with the grant the history is writable, not the set
   assert.equal(readFileSync(join(root, '.git/config'), 'utf8'), before);
   assert.ok(!existsSync(join(root, '.git/hooks/pre-commit')) && !existsSync(join(root, '.git/commondir')) && !existsSync(join(root, '.git/config.worktree')));
   git(root, 'fsck');
+});
+
+test('a second name of the git settings cannot be made inside, and stops the commands when it is there before', async () => {
+  const settings = join(root, '.git/config'), before = readFileSync(settings, 'utf8'), alias = join(root, 'alias');
+  for (const git_write of [false, true]) {
+    const done = await call(run, { git_write, command: 'exec 2>&1; ln .git/config alias; ln .git/hooks/pre-commit.sample alias; cp -l .git/config alias; ln -L /proc/self/cwd/.git/config alias; ls alias; echo x >> .git/config; echo end' });
+    assert.match(done.text, /cross-device|inter-périphérique/i);
+    assert.match(done.text, /\nend$/);
+    assert.ok(!existsSync(alias));
+    assert.equal(readFileSync(settings, 'utf8'), before);
+  }
+  linkSync(settings, alias);
+  try {
+    assert.match((await call(run, { command: 'echo "[x]" >> alias' })).text, /second name/);
+    assert.equal(readFileSync(settings, 'utf8'), before);
+  } finally { rmSync(alias); writeFileSync(settings, before); }
 });
 
 test('a linked worktree reads its history, and writes it with the grant', async () => {

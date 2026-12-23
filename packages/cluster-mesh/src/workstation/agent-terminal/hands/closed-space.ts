@@ -5,7 +5,7 @@ import { compileCageSocketArgs } from '../../lane-pilot/cage-sockets.js';
 import { loadWorkstationPolicy } from '../../lane-pilot/policy.js';
 import type { WorkstationPolicy } from '../../lane-pilot/types.js';
 import { Refusal, inside, type Folder } from './folder.js';
-import { bind, gitMounts, gitPlaces, gitSettings, guardGit, identityOf, type GitPlaces } from './git-data.js';
+import { bind, gitMounts, gitPlaces, gitSettings, guardGit, identityOf, refuseSecondNames, type GitPlaces } from './git-data.js';
 import { runProcess, type ProcessEnd } from './process.js';
 import { findHidden } from './walk.js';
 
@@ -87,6 +87,7 @@ export function createClosedSpace(folder: Folder, options: ClosedSpaceOptions = 
     const dotGit = join(folder.root, '.git'), stat = lstatSync(dotGit, { throwIfNoEntry: false });
     if (stat?.isSymbolicLink()) throw new Refusal('.git is a link: commands are refused in this folder');
     if (request.gitWrite && !git) throw new Refusal('the git data of this folder is not in a form that can be opened for writing');
+    if (git && !request.readOnly) refuseSecondNames(git);
     const hidden = await findHidden(folder, request.signal, tooLarge, options.maxEntries);
     const masks = masksOf(policy, folder, home);
     const folders = [...new Set([...hidden.folders, ...hidden.unchecked, ...masks.folders])], files = [...new Set([...hidden.files, ...masks.files])];

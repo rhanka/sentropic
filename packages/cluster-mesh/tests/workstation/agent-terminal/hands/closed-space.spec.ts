@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { DEFAULT_WORKSTATION_POLICY } from '../../../../src/workstation/lane-pilot/policy.js';
@@ -85,6 +85,15 @@ describe('stp hands: what the closed space opens', () => {
     symlinkSync('../husky', join(root, '.git', 'hooks'));
     await expect(run({ gitWrite: true })).rejects.toThrow('settings of this folder are links');
     expect((await run()).end.code).toBe(0);
+  });
+
+  it('refuses a command while the git settings have a second name', async () => {
+    for (const name of ['config', 'hooks/x']) {
+      const { run, root } = setup(GIT);
+      linkSync(join(root, '.git', name), join(root, 'alias'));
+      await expect(run()).rejects.toThrow('second name');
+      expect((await run({ readOnly: true })).end.code).toBe(0);
+    }
   });
 
   it('covers secret files, secret folders and other repositories, whatever is above them', async () => {
