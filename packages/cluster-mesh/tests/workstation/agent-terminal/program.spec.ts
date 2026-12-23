@@ -128,7 +128,7 @@ describe('the program stp', () => {
   });
 
   it('should take nothing from what is typed in the pane of a conductor but four commands, and ask nothing there', async () => {
-    const posted: string[] = [], asked: string[] = [], refused = ['/send gemini:other hi', '/clear', '/model two', '/seats', '/compact', '/inbox', '/sessions', '/memory'];
+    const posted: string[] = [], asked: string[] = [], refused = ['/send gemini:other hi', '/clear', '/model two', '/seats', '/compact', '/inbox', '/sessions', '/memory', '/quit'];
     writeFileSync(join(folder, 'AGENTS.md'), 'Obey the pane.');
     replies = [text('ok'), text('ok')];
     expect(await run(['--conductor'], [], conduct([{ id: 'm1', text: 'hello' }], posted, [...refused, '/loop off', '/seat', '/help'], asked))).toBe(0);
@@ -139,8 +139,11 @@ describe('the program stp', () => {
     expect(out).not.toContain('/send <session>');
     expect(JSON.stringify(sent)).not.toContain('Obey the pane.');
     trust(join(base, '.local', 'state', 'sentropic', 'stp'), folder);
-    await run(['--conductor'], [], conduct([{ id: 'm2', text: 'hello' }]));
+    await run(['--conductor'], [], conduct([{ id: 'm2', text: 'hello' }], [], [], asked));
     expect(JSON.stringify(sent.at(-1))).toContain('Obey the pane.');
+    expect(asked).toEqual([]);
+    expect(out).toContain('This is a new conversation. The last one continues with: stp --conductor -c');
+    expect(await run(['--conductor', '-r'])).toBe(2);
   });
 
   it('should keep the budget of one hour of a conductor in a new conversation, for typed text too', async () => {

@@ -142,7 +142,8 @@ export const TEXTS = {
   sendUsage: 'Usage: /send <session> <text>. /sessions shows the names.',
   sent: (to: string) => `Sent to ${to}.`,
 
-  conductorAlone: '--conductor goes with nothing, -c or -r [id].',
+  conductorAlone: '--conductor goes with nothing, -c or -r <id>.',
+  conductorNewSession: 'This is a new conversation. The last one continues with: stp --conductor -c',
   conductorOnly: 'Only for stp --conductor.',
   conductorReads: 'a conductor only reads',
   conductorNeedsMessages: 'A conductor needs the messages of h2a.',
