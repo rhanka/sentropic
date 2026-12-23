@@ -13,6 +13,7 @@
  * - `bind-decision.ts`, `workspace-binding.ts`, `durable-workspace-id.ts`
  * - `keyring.ts`, `node-key.ts`: clause-24 keyring and LH-01 takeover
  * - `enrolment-record.ts`, `ceremony.ts`, `status-gate.ts`: per-cluster enrolment record & wire ceremony
+ * - `site-enrolment.ts`: enrolment of the existing node key on a known Remote site
  */
 
 export * from './auth-token.js';
@@ -29,4 +30,5 @@ export * from './keyring.js';
 export * from './node-key.js';
 export * from './enrolment-record.js';
 export * from './ceremony.js';
+export * from './site-enrolment.js';
 export * from './status-gate.js';
