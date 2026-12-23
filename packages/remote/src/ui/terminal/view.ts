@@ -45,6 +45,8 @@ interface Options {
 
 const encoder = new TextEncoder();
 const maxInput = 4096;
+/** An open the workstation leaves unanswered this long ends in a message and a retry. */
+export const OPEN_TIMEOUT_MS = 10_000;
 
 function encode(bytes: Uint8Array): string {
   return btoa(String.fromCharCode(...bytes));
@@ -121,6 +123,46 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   const pending = new Map<number, number>();
   let pendingBytes = 0;
   let credit = receiveWindow(ch, send);
+  let cancelOpenTimeout: (() => void) | undefined;
+  const reopen = action(view, 'terminal.retry', () => {
+    if (mapped || ended || disposed) return;
+    // The broker holds one open per channel: retire the unanswered one first.
+    if (epoch !== undefined) fenceWrites();
+    send({ t: 'term.close', ch, sid });
+    request();
+  });
+  reopen.hidden = true;
+  status.after(reopen);
+
+  function settleOpen() {
+    cancelOpenTimeout?.();
+    cancelOpenTimeout = undefined;
+    reopen.hidden = true;
+  }
+
+  // The window leaves right behind the open: a workstation with output to replay
+  // waits for it before it answers.
+  function request() {
+    settleOpen();
+    credit = receiveWindow(ch, send);
+    resuming = !!opened;
+    if (!stepUpRequest && !stepUpPrompt.isVisible()) setText(status, opened ? 'terminal.resuming' : 'terminal.opening');
+    refresh();
+    const timer = setTimeout(() => {
+      if (mapped || ended || disposed) return;
+      setText(status, 'terminal.noAnswer');
+      reopen.hidden = false;
+      refresh();
+    }, OPEN_TIMEOUT_MS);
+    (timer as unknown as { unref?: () => void }).unref?.();
+    cancelOpenTimeout = () => clearTimeout(timer);
+    if (send(opened ? {
+      t: 'resume', ch, nodeId, sid, generation: opened.generation, incarnation: opened.incarnation,
+      afterSeq, receivedSegBytes, epoch: epoch ?? null, lastAckedInSeq: epoch === undefined ? 0 : ackThrough,
+    } : {
+      t: 'term.open', ch, nodeId, sid, mode: 'observe', afterSeq, receivedSegBytes, cols: surface.cols, rows: surface.rows,
+    })) credit.grant();
+  }
 
   function address() {
     return opened && { ch, sid, generation: opened.generation, incarnation: opened.incarnation };
@@ -570,6 +612,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
 
   function finish(message: MessageKey) {
     ended = true;
+    settleOpen();
     cancelGrantExpiry();
     clearPending();
     challenge = undefined;
@@ -628,10 +671,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     },
     acquire,
     release() { if (snapshot().canRelease) releaseControl(); },
-    start() {
-      send({ t: 'term.open', ch, nodeId, sid, mode: 'observe', afterSeq: null, receivedSegBytes: 0,
-        cols: surface.cols, rows: surface.rows });
-    },
+    start: request,
     receive(frame: BrowserFrame) {
       if (frame.ch !== ch || disposed || ended) return;
       switch (frame.t) {
@@ -641,6 +681,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
           const firstOpen = !opened;
           const wasResuming = resuming;
           resuming = false;
+          settleOpen();
           if (!firstOpen && (mapped || wasResuming)) {
             syncing = epoch !== undefined;
             if (syncing) setText(status, 'terminal.inputChecking');
@@ -660,7 +701,6 @@ export function openTerminal(parent: HTMLElement, options: Options) {
             setText(status, 'control.released');
           }
           refresh();
-          if (firstOpen || wasResuming) credit.grant();
           return;
         }
         case 'term.out': {
@@ -707,8 +747,10 @@ export function openTerminal(parent: HTMLElement, options: Options) {
           const reply = canType() && frame.firstSeq > opened.latestSeq ? (value: string) => {
             if (lease === epoch) sendInput(encoder.encode(value), 'terminal-reply');
           } : undefined;
+          const window = credit;
           surface.write(bytes, reply, () => {
-            if (!disposed && !ended) credit.consumed(bytes.length);
+            // A write finished after a cut belongs to the window of the old connection.
+            if (!disposed && !ended && credit === window) window.consumed(bytes.length);
           });
           return;
         }
@@ -803,6 +845,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
         surface.reset();
         fenceWrites();
       }
+      settleOpen();
+      credit = receiveWindow(ch, () => false);
       dropConnectionCeremony();
       stopRequest?.abort();
       if (!stepUpRequest && !stepUpPrompt.isVisible()) {
@@ -812,43 +856,18 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     },
     resume() {
       if (disposed || ended) return;
-      credit = receiveWindow(ch, send);
       mapped = false;
       waiting = false;
       syncing = false;
       dropConnectionCeremony();
-      if (opened) {
-        resuming = true;
-        if (!stepUpRequest && !stepUpPrompt.isVisible()) {
-          setText(status, 'terminal.resuming');
-        }
-        refresh();
-        send({
-          t: 'resume',
-          ch,
-          nodeId,
-          sid,
-          generation: opened.generation,
-          incarnation: opened.incarnation,
-          afterSeq,
-          receivedSegBytes,
-          epoch: epoch ?? null,
-          lastAckedInSeq: epoch === undefined ? 0 : ackThrough,
-        });
-      } else {
-        resuming = false;
-        refresh();
-        send({
-          t: 'term.open', ch, nodeId, sid, mode: 'observe',
-          afterSeq, receivedSegBytes, cols: surface.cols, rows: surface.rows,
-        });
-      }
+      request();
     },
     disconnected() { finish('link.closed'); },
     dispose() {
       disposed = true;
       for (const listener of listeners) listener(snapshot());
       listeners.clear();
+      settleOpen();
       cancelGrantExpiry();
       challenge = undefined;
       clearConfirmations();

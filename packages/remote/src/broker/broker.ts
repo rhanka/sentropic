@@ -1078,7 +1078,9 @@ export class RemoteBroker {
         this.#open(browser, record, channel);
         return;
       case 'credit':
-        if (!channel || !channel.credit.accept(record)) this.#dropBrowser(browser, 'protocol-error');
+        // The page grants its window right behind the open: the open may be refused already.
+        if (!channel) return;
+        if (!channel.credit.accept(record)) this.#dropBrowser(browser, 'protocol-error');
         else this.#grantTerminal(channel);
         return;
       case 'term.close':
@@ -1454,6 +1456,9 @@ export class RemoteBroker {
         ...(channel.identity.shareRevision === undefined ? {} : { shareRevision: channel.identity.shareRevision }),
       }),
     });
+    // No delay: the workstation drops its link on credit for a channel it has already
+    // refused, so the credit has to follow the open before a refusal can be ready.
+    this.#grantTerminal(channel);
   }
 
   #fromTrunk(link: Link, record: TrunkRecord, encodedBytes?: number): void {
@@ -1689,7 +1694,9 @@ export class RemoteBroker {
 
   #grantTerminal(channel: Channel): void {
     const mapping = channel.mapping;
-    if (!mapping?.opened || !channel.browserReady || !channel.browser.socket) return;
+    // Also before `term.opened`: a workstation with output to replay answers an open only
+    // once it holds credit. Nothing reaches the page before the checks of `#opened`.
+    if (!mapping || !channel.browserReady || !channel.browser.socket) return;
     const credit = mapping.credit.grant(mapping.ch,
       channel.credit.limitSeq - channel.credit.seq,
       Math.min(recordBytes, channel.credit.limitBytes - channel.credit.bytes));

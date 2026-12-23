@@ -705,3 +705,57 @@ test('should refuse a terminal-addressed browser record without a usable generat
   assert.equal(legacy.generation, 42, 'the decoded record is not mutated');
   assert.equal(browser.socket.closed, undefined, 'a legacy decimal is still served');
 });
+
+// The workstation answers an open of a terminal that already has output only once
+// it holds credit, and drops its link on credit for a channel it has refused.
+test('should relay one bounded credit right behind an open, also after a page cut or a new link', { timeout }, async (t) => {
+  const s = scenario(t);
+  const first = s.node();
+  const cut = await s.browser();
+  const browser = await s.browser();
+  first.catalogue();
+  const after = (node: typeof first) => {
+    const at = node.socket.frames.findLastIndex((frame) => frame.t === 'term.open');
+    return node.socket.frames.slice(at + 1).filter(({ ch }) => ch !== 1);
+  };
+  const window = (ch: number) => ({
+    t: 'credit', ch, receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 16_384,
+  });
+  cut.open();
+  assert.deepEqual(after(first), [], 'no window from the page, no credit');
+  cut.credit();
+  const abandoned = first.socket.last('term.open').ch;
+  assert.deepEqual(after(first), [window(abandoned)]);
+  cut.drop();
+  assert.equal(first.socket.last('term.close').ch, abandoned);
+
+  browser.open();
+  browser.credit();
+  browser.credit();
+  assert.deepEqual(after(first), [window(first.socket.last('term.open').ch)], 'one first credit');
+  first.drop();
+  const node = s.node();
+  const { ch } = node.socket.last('term.open');
+  assert.deepEqual(after(node), [window(ch)], 'the new link gets the window the page already gave');
+  assert.deepEqual(browser.socket.all('term.out'), []);
+  node.opened(ch);
+  node.receive({ t: 'term.out', ch, ...terminal, firstSeq: 1, lastSeq: 78, seg: 0, segLast: true, dataB64: b64(output) });
+  assert.equal(browser.socket.last('term.out').dataB64, b64(output));
+  assert.equal(node.socket.closed, undefined);
+});
+
+test('should keep the page whose window arrives after its open was refused', { timeout }, async (t) => {
+  const s = scenario(t);
+  const node = s.node();
+  const browser = await s.browser();
+  node.catalogue();
+  browser.open();
+  node.receive({ t: 'err', ch: node.socket.last('term.open').ch, code: 'excluded', retryable: false });
+  assert.equal(browser.socket.last('err').ch, 2);
+  browser.credit();
+  browser.open(3, { ...terminal, sid: 'absent' });
+  browser.credit(3);
+  assert.equal(browser.socket.last('err').ch, 3);
+  assert.equal(browser.socket.closed, undefined);
+  assert.deepEqual(node.socket.all('credit').filter(({ ch }) => ch !== 1), []);
+});
