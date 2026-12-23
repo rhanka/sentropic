@@ -33,7 +33,7 @@ Join the session, the face and the hands of `stp` in one program, `cluster-mesh-
 - [ ] `STPA-FL2` — `attention`: Muse and Google refuse the program itself; llm-gateway records it as `reauth_required` (from `feat/stp-face`, not corrected here).
 - [ ] `STPA-FL3` — `attention`: the shared gateway of h2a is used when it runs; stp does not restart it after an enrolment.
 - [ ] `STPA-FL4` — `attention`: limits of the closed space told by `feat/stp-hands`: `commondir` during a granted git write, `node_modules` not searched for secrets, files such as a `Makefile` changed inside and started later outside.
-- [ ] `STPA-FL5` — `blocked`: `candidateClosure` of `scripts/ci/package-candidate.mjs` refuses the new peer: chat-core and chat-ui name each other as peers, `candidate dependency cycle: chat-core`. The candidate job of a pull request will fail. Owner of the CI scripts to decide; not changed here.
+- [ ] `STPA-FL5` — `blocked`: `candidateClosure` of `scripts/ci/package-candidate.mjs` refuses the new peer: chat-core and chat-ui name each other as peers, `candidate dependency cycle: chat-core`. Also, `make test-publishable-manifests` is 161/162: the qualification lists `PEERS=` of `Makefile` and `.github/workflows/ci.yml` must name chat-core, and both files are forbidden here. To settle before the pull request.
 - [ ] `STPA-FL6` — `attention`: the publication guard asks for a version bump, so the private archives are packed without it. At the merge the peer range of chat-core must start at its new version: `maxTokens` and `maxRounds` are not in the published 0.3.5.
 
 ## AI Flaky tests
@@ -50,17 +50,23 @@ Join the session, the face and the hands of `stp` in one program, `cluster-mesh-
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline**
   - [x] Worktree `tmp/stp-cli` from `origin/main`; design, types and the three lanes read.
-- [ ] **Lot 1 — Join**
-  - [ ] Merge the three branches.
-  - [ ] Program `cluster-mesh-stp`: parts, stop, `/clear`, unknown effects, model change, read-only mode.
-  - [ ] Manifest: bin, export, optional peer, lock; chat-core built in the cold workspace.
-  - [ ] Lot gate:
-    - [ ] `make typecheck-cluster-mesh lint-cluster-mesh ENV=test-stp-trial`
-    - [ ] `make test-cluster-mesh SCOPE=tests/workstation/agent-terminal ENV=test-stp-trial`
-    - [ ] `make typecheck-chat-core test-pkg-chat-core SCOPE="tests --pool=threads" ENV=test-stp-trial`
-- [ ] **Lot 2 — Trial folder**
-  - [ ] Archives built by make, installed apart, run by Node 24.18.
+- [x] **Lot 1 — Join**
+  - [x] Merge the three branches.
+  - [x] Program `cluster-mesh-stp`: parts, stop, `/clear`, unknown effects, model change, read-only mode.
+  - [x] Manifest: bin, export, optional peer, lock; chat-core built in the cold workspace.
+  - [x] Lot gate:
+    - [x] `make typecheck-cluster-mesh lint-cluster-mesh ENV=test-stp-trial`: 0 errors.
+    - [x] `make test-cluster-mesh SCOPE=tests/workstation/agent-terminal ENV=test-stp-trial`: 176 passed.
+    - [x] `make typecheck-chat-core test-pkg-chat-core SCOPE="tests --pool=threads" ENV=test-stp-trial`: 805 passed.
+- [x] **Lot 2 — Trial folder**
+  - [x] Archives built by make, installed apart, run by Node 24.18: build `4af3438681-105404`.
 - [ ] **Lot 3 — Proof on Mistral, on a scratch clone**
-  - [ ] The nine points of section 7 of the design.
+  - [x] Points 1 to 7 of section 7 of the design; point 7 from one Mistral model to another.
+  - [x] Point 8, messages between two stp sessions on a private root.
+  - [ ] Point 8, shared memory and a Claude session: the owner joins the memory.
+  - [ ] Point 9, Remote: commands ready, not run.
 - [ ] **Lot 4 — Final validation**
-  - [ ] Final head of `feat/stp-hands` merged; gates of lot 1 again.
+  - [x] Final head of `feat/stp-hands` merged (461d41f622).
+  - [x] `make test-cluster-mesh ENV=test-stp-trial` on a159f7dc96: 4395 passed, 2 failed, 1 file stopped in its set-up; the 2 are corrected and pass (20 of 20 in their file).
+  - [ ] `tests/decision-compose.spec.ts`: its set-up compiles the package and passes its 10 s limit on this loaded machine; same result on the base a93c1d4 the same hour. To see in CI.
+  - [ ] `STPA-FL5` settled, then `make test-publishable-manifests ENV=test-stp-trial` again.
