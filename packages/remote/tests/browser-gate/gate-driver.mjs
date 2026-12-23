@@ -21,14 +21,14 @@ const control = 'http://127.0.0.1:7443/';
 const artifacts = join(process.env.REMOTE_JOB_RUN_DIR, 'gate');
 const shells = { main: { sid: 'gate-shell', name: 'Gate shell' }, grant: { sid: 'gate-grant-shell', name: 'Gate grant shell' } };
 
-// Verified UI copy (src/ui/step-up/port.ts, src/ui/session-controls/view.ts,
+// Verified UI copy (src/ui/i18n/messages.ts, src/ui/session-controls/view.ts,
 // src/ui/catalogue/conn-state.ts).
 const copy = {
-  prompt: 'Confirme avec ta passkey pour prendre le contrôle',
-  pending: 'Confirmation en cours de vérification…',
-  expired: 'Ta confirmation passkey a expiré. Confirme avec ta passkey pour prendre le contrôle',
-  timeout: 'La confirmation passkey a expiré. Réessaie.',
-  popupClosed: 'La fenêtre de confirmation a été fermée avant la fin. Réessaie.',
+  prompt: 'Confirm with your passkey to take control',
+  pending: 'Checking your passkey…',
+  expired: 'Your confirmation expired. Confirm with your passkey to take control',
+  timeout: 'Passkey confirmation timed out. Start again.',
+  detached: 'Checking your passkey… Closed the window? Start again.',
   granted: 'You have control',
   released: 'Viewing only',
   refused: 'Someone recently used this terminal locally',
@@ -92,8 +92,9 @@ async function takeControl(page) {
   // handoff, then leaves for the identity provider.
   await popup.getByRole('button', { name: 'Sign in with passkey' }).waitFor({ timeout: 30_000 });
   assert.equal(new URL(popup.url()).origin, issuerOrigin, 'the passkey is confirmed on the provider origin');
-  // The prompt stands until the first retry, 2 s in, learns the challenge is pending.
-  await waitStatus(page, [copy.prompt, copy.pending], 15_000);
+  // The prompt stands until the first retry, 2 s in, learns the challenge is pending, or
+  // until the provider cuts the popup from this page, which then reads it as closed.
+  await waitStatus(page, [copy.prompt, copy.pending, copy.detached], 15_000);
   return popup;
 }
 
@@ -334,7 +335,7 @@ async function cancellation(page) {
   const acquires = (await eventsOf('term-ctl', shells.main.sid)).length;
   const popup = await takeControl(page);
   await popup.close();
-  await waitStatus(page, copy.popupClosed, 15_000);
+  await waitStatus(page, copy.detached, 15_000);
   await assertNoInput(page, shells.main);
   assert.equal((await eventsOf('term-ctl', shells.main.sid)).length, acquires, 'a cancelled ceremony never asks the workstation');
   await closeTerminal(page);
@@ -358,7 +359,7 @@ async function concurrentTabs(replaced, current) {
   assert.equal(popup.isClosed(), false, 'a refusal never closes as a done page does');
   await assertNoInput(replaced, shells.main);
   await popup.close();
-  await waitStatus(replaced, copy.popupClosed, 15_000);
+  await waitStatus(replaced, copy.detached, 15_000);
   assert.equal((await eventsOf('term-ctl', shells.main.sid)).length, acquires, 'a refused ceremony never asks the workstation');
 
   await confirmPasskey(await takeControl(replaced));
