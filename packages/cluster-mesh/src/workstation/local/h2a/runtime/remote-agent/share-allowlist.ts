@@ -25,7 +25,7 @@ import {
   writeFileSync
 } from "node:fs";
 import { join } from "node:path";
-import { drainHandoffs } from "../../../../conversation/handoff.js";
+import { drainHandoffs, WITHDRAWAL_PENDING } from "../../../../conversation/handoff.js";
 
 import { LockTimeoutError, withLockSync } from "../local-files/locks.js";
 import {
@@ -104,7 +104,7 @@ export type ShareOptInResult =
 
 export type ShareOptOutResult =
   | { readonly ok: true; readonly sessionId: string; readonly removed: boolean; readonly entries: readonly StoredShareOptInEntry[] }
-  | { readonly ok: false; readonly reason: "invalid-session" | "share-allowlist-unavailable"; readonly message: string };
+  | { readonly ok: false; readonly reason: "invalid-session" | "share-allowlist-unavailable" | "deny-unconfirmed"; readonly message: string };
 
 export type ShareRevokeAllResult =
   | { readonly ok: true; readonly revoked: number; readonly entries: readonly StoredShareOptInEntry[] }
@@ -161,14 +161,17 @@ function ensurePrivateDir(dir: string): void {
   }
 }
 
-function atomicWriteJson0600(dir: string, targetPath: string, payload: unknown): void {
+function atomicWriteJson0600(
+  dir: string, targetPath: string, payload: unknown, confirmation: "wait" | "immediate"
+): boolean {
   ensurePrivateDir(dir);
   const tmpPath = join(dir, `.tmp-${process.pid}-${randomUUID()}.json`);
   const body = `${JSON.stringify(payload, null, 2)}\n`;
   try {
     writeFileSync(tmpPath, body, { encoding: "utf8", mode: 0o600 });
+    drainHandoffs(dir, "immediate");
     renameSync(tmpPath, targetPath);
-    drainHandoffs(dir);
+    return drainHandoffs(dir, confirmation);
   } catch (err) {
     try {
       rmSync(tmpPath, { force: true });
@@ -547,7 +550,9 @@ export function setShareOptIn(
           a.sid < b.sid ? -1 : a.sid > b.sid ? 1 : 0
         )
       );
-      atomicWriteJson0600(pre.dir, pre.filePath, next);
+      // A new revision invalidates earlier sends. Their confirmation does
+      // not determine whether this grant was published.
+      atomicWriteJson0600(pre.dir, pre.filePath, next, "immediate");
       return { ok: true, entry, replaced };
     });
   } catch (err) {
@@ -569,7 +574,9 @@ export function clearShareOptIn(target: string, options: ShareAllowlistOptions):
       if (!current.ok) return current;
       const remaining = current.file.entries.filter((e) => e.sid !== pre.sid);
       const removed = remaining.length !== current.file.entries.length;
-      atomicWriteJson0600(pre.dir, pre.filePath, shareFile(remaining));
+      if (!atomicWriteJson0600(pre.dir, pre.filePath, shareFile(remaining), "wait")) {
+        return { ok: false, reason: "deny-unconfirmed", message: WITHDRAWAL_PENDING };
+      }
       return { ok: true, sessionId: pre.sid, removed, entries: remaining };
     });
   } catch (err) {
@@ -578,7 +585,9 @@ export function clearShareOptIn(target: string, options: ShareAllowlistOptions):
 }
 
 /** `h2a remote down` / `h2a remote kill` revoke every entry. */
-export function revokeAllShareOptIns(options: ShareAllowlistOptions): ShareRevokeAllResult {
+export function revokeAllShareOptIns(
+  options: ShareAllowlistOptions, confirmation: "wait" | "immediate" = "wait"
+): ShareRevokeAllResult {
   const dir = resolveExclusionsDir(options);
   const filePath = resolveShareAllowlistFilePath(options);
   const lockPath = join(dir, ".exclusions.lock");
@@ -587,7 +596,9 @@ export function revokeAllShareOptIns(options: ShareAllowlistOptions): ShareRevok
     return withLockSync(lockPath, (): ShareRevokeAllResult => {
       const current = readShareAllowlistUnlocked(filePath);
       if (!current.ok) return current;
-      atomicWriteJson0600(dir, filePath, { version: 1, entries: [] });
+      if (!atomicWriteJson0600(dir, filePath, { version: 1, entries: [] }, confirmation)) {
+        return { ok: false, reason: "share-allowlist-unavailable", message: WITHDRAWAL_PENDING };
+      }
       return { ok: true, revoked: current.file.entries.length, entries: [] };
     });
   } catch (err) {
