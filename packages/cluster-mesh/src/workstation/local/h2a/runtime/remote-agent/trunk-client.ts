@@ -148,8 +148,9 @@ const RESUME_HOLD_OFF_LOST_LIVENESS: ReadonlySet<string> = new Set([
 ]);
 const IDLE_LIVENESS_INTERVAL_MS = 5_000;
 const KILL_WATCHDOG_INTERVAL_MS = 500;
-const LATE_WAKE_MS = 100;
-const WAKE_DRAIN_MS = 50;
+const WAKE_QUIET_MS = 50;
+// The broker waits 1.5 s for the kill acknowledgement before closing.
+const WAKE_SCAN_LIMIT_MS = 2_000;
 const BACKOFF_BASE_MS = [1_000, 2_000, 4_000, 8_000, 16_000, 30_000] as const;
 const BACKOFF_MIN_MS = 1_000;
 const BACKOFF_MAX_MS = 30_000;
@@ -604,7 +605,7 @@ interface ActiveConnectionState {
   syncDeadlineTimer: unknown;
   /** Fires at the authority deadline this link is bound to (BRIEF §4, §7). */
   authorityDeadlineTimer: unknown;
-  draining?: boolean;
+  draining?: { readonly untilBootMs: number };
   sync: SyncConnectionState | null;
   /** Retain the deadline even after refusal so it can never be projected twice. */
   clockDeadlineMs?: number;
@@ -685,6 +686,7 @@ export class TrunkClient {
   }
 
   getState(): string {
+    if (this.#state === "ready" && this.#activeConn && this.#fenced(this.#activeConn)) return "disconnected";
     return this.#state;
   }
 
@@ -747,7 +749,11 @@ export class TrunkClient {
   }
 
   readLinkStatus(): TrunkLinkStatus | undefined {
-    return readLinkStatusFile(this.#opts.root);
+    const status = readLinkStatusFile(this.#opts.root);
+    if (status?.state === "ready" && this.#activeConn && this.#fenced(this.#activeConn)) {
+      return { ...status, state: "disconnected", reason: "authority-expired" };
+    }
+    return status;
   }
 
   start(): { readonly ok: boolean; readonly reason?: string; readonly requiresEnrolment?: boolean } {
@@ -921,36 +927,44 @@ export class TrunkClient {
     clearQualifiedClockAnchor({ root: this.#opts.root });
   }
 
-  // Timers, socket callbacks and clock samples can each run first after a
-  // stall. Withdraw access synchronously at whichever boundary we reach first.
+  // A read can deny access immediately without starting a timer or writing
+  // records. Only an event on the link may start the terminal scan.
   #fenced(conn: ActiveConnectionState): boolean {
     if (conn.closed || conn.draining) return true;
     if (!conn.authority) return false;
     const server = this.#serverClock(conn);
-    if (!server) return true;
-    const late = server.serverNowMs - conn.authority.authorityExpiresAtMs;
-    if (late < 0 && this.#hardDeadlineBootMs !== null && server.bootMs < this.#hardDeadlineBootMs) return false;
-    if (late <= LATE_WAKE_MS) return true;
-    conn.draining = true;
+    return !server || server.serverNowMs >= conn.authority.authorityExpiresAtMs ||
+      this.#hardDeadlineBootMs === null || server.bootMs >= this.#hardDeadlineBootMs;
+  }
+
+  #fenceIfExpired(conn: ActiveConnectionState): boolean {
+    if (!this.#fenced(conn)) return false;
+    if (!conn.closed && !conn.draining) this.#beginDrain(conn);
+    return true;
+  }
+
+  #beginDrain(conn: ActiveConnectionState): void {
+    conn.draining = { untilBootMs: (this.#bootNowMs() ?? 0) + WAKE_SCAN_LIMIT_MS };
     conn.clockSeq++;
     this.#clearAuthorityDeadline(conn);
+    this.#state = "disconnected";
+    this.#activeAuthority = null;
     this.#fenceRunnerAuthority();
-    // Only restrictive orders are actionable. A new connection is the only
-    // way to obtain authority once this link has expired.
+    this.#persistStatus({ state: this.#state, reason: "authority-expired", updatedAt: this.#opts.clock.now() });
+    this.#waitForStop(conn, WAKE_QUIET_MS);
+  }
+
+  #waitForStop(conn: ActiveConnectionState, delayMs: number): void {
+    this.#clearAuthorityDeadline(conn);
     conn.authorityDeadlineTimer = this.#opts.clock.setTimeout(() => {
       conn.authorityDeadlineTimer = null;
       if (this.#activeConn !== conn || conn.closed) return;
-      // A liveness timeout cannot discard a queued stop, but it still
-      // carries its original reconnect hold-off.
-      if (conn.wakeTimeout && this.getHardExpiryRemainingMs() !== 0) {
-        return this.#handleConnectionLoss(conn, conn.wakeTimeout, true);
-      }
       if (this.getHardExpiryRemainingMs() === 0) {
         return this.#handleTerminalCause(conn, "hard-expired", "hard-expired");
       }
-      this.#handleConnectionLoss(conn, "authority-expired", true);
-    }, WAKE_DRAIN_MS);
-    return true;
+      // A liveness timeout retains its original reconnect hold-off.
+      this.#handleConnectionLoss(conn, conn.wakeTimeout ?? "authority-expired", true);
+    }, delayMs);
   }
 
   /** Stop serving when the authority this link was bound to has passed. */
@@ -962,8 +976,8 @@ export class TrunkClient {
       conn.authorityDeadlineTimer = null;
       if (this.#activeConn !== conn || conn.closed) return;
       if (delayMs > 2_147_483_647) return this.#armAuthorityDeadline(conn, expiresAtMs);
-      this.#fenced(conn);
-      if (conn.draining) return;
+      const server = this.#serverClock(conn);
+      if (server && server.serverNowMs > expiresAtMs) return this.#beginDrain(conn);
       // A rolling lease fences this link. Only the hard deadline ends the worker.
       if (this.getHardExpiryRemainingMs() === 0) {
         return this.#handleTerminalCause(conn, "hard-expired", "hard-expired");
@@ -1168,7 +1182,7 @@ export class TrunkClient {
     if (conn.closed || this.#activeConn !== conn || !this.#opts.contract) {
       return false;
     }
-    if (!killAck && this.#fenced(conn)) return false;
+    if (!killAck && this.#fenceIfExpired(conn)) return false;
     const nextSeq = conn.outboundSeq + 1;
     // `partial` may carry an `s` (a prepared record, or a caller that copied a
     // wire template): the stream counter is owned by the connection, so it
@@ -1224,19 +1238,27 @@ export class TrunkClient {
     }
     conn.expectedInboundSeq += 1;
 
-    if (this.#fenced(conn)) {
+    if (this.#fenceIfExpired(conn)) {
       if (rec.t === "kill") return this.#handleTerminalCause(conn, "killed", rec.reason ?? "kill", rec.killId);
       if (rec.t === "revoked") return this.#handleTerminalCause(conn, "revoked", rec.reason ?? "revoked");
+      if (rec.t === "err" && rec.ch === 0 && rec.code === "broker-superseded") {
+        return this.#handleTerminalCause(conn, "superseded", rec.code);
+      }
       if (rec.t === "superseded") return this.#handleTerminalCause(conn, "superseded", rec.reason ?? "superseded");
       if (rec.t === "bye") return this.#handleTerminalCause(conn, "stopped", "bye");
       if (rec.t === "enrol.lifecycle" && rec.kind === "hard-expired") {
         return this.#handleTerminalCause(conn, "hard-expired", "hard-expired");
       }
+      // Budget on entry, arm on return. An fsync can itself outlast the
+      // budget. In that case the next poll still gets one quiet interval,
+      // and frames arriving past the cap can no longer reset the timer.
+      const now = this.#bootNowMs();
+      const remaining = conn.draining && now !== null ? conn.draining.untilBootMs - now : 0;
       if (rec.t === "instance.revoked" && conn.phase === "ready") {
         this.#instanceManager?.onInstanceRevoked(rec);
         this.#invalidateAuthoritySyncByFloor(conn);
       }
-      if (!conn.draining) this.#handleConnectionLoss(conn, "authority-expired", true);
+      if (remaining > 0 && !conn.closed) this.#waitForStop(conn, Math.min(WAKE_QUIET_MS, remaining));
       return;
     }
 
@@ -1528,7 +1550,7 @@ export class TrunkClient {
     conn.syncDeadlineTimer = this.#opts.clock.setTimeout(() => {
       conn.syncDeadlineTimer = null;
       if (this.#activeConn !== conn || conn.closed || !conn.sync || conn.sync.state === "active") return;
-      if (this.#fenced(conn) && conn.draining) {
+      if (this.#fenceIfExpired(conn)) {
         conn.wakeTimeout ??= "sync-timeout";
         return;
       }
@@ -1919,7 +1941,7 @@ export class TrunkClient {
     } catch {
       result = { ok: false, reason: "clock-invalid" };
     }
-    if (conn.closed || this.#activeConn !== conn || conn.clockSeq !== seq || !conn.authority || this.#fenced(conn)) return;
+    if (conn.closed || this.#activeConn !== conn || conn.clockSeq !== seq || !conn.authority || this.#fenceIfExpired(conn)) return;
     this.#publishClock(conn, expiresAtMs, result);
   }
 
@@ -2237,7 +2259,7 @@ export class TrunkClient {
     conn.pongTimer = this.#opts.clock.setTimeout(() => {
       if (this.#activeConn !== conn || conn.closed || (conn.phase !== "ready" && conn.phase !== "syncing")) return;
       conn.pongTimer = null;
-      if (this.#fenced(conn) && conn.draining) {
+      if (this.#fenceIfExpired(conn)) {
         conn.wakeTimeout ??= "pong-timeout";
         return;
       }
