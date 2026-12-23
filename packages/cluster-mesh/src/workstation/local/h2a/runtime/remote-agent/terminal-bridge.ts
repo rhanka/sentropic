@@ -609,7 +609,9 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
         return;
       }
     }
-    if (!hasUsableCredit(chState.ctx.availableOutput())) {
+    // The initial replay validates resume and gap metadata for term.opened.
+    // Only pumpSend may emit its output, and it still requires credit.
+    if (chState.openedSent && !hasUsableCredit(chState.ctx.availableOutput())) {
       pauseForCredit(chState);
       return;
     }
@@ -870,9 +872,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
     }
 
     chState.awaitingInitialReplay = true;
-    if (hasUsableCredit(chState.ctx.availableOutput())) {
-      await performReadAndEmit(chState);
-    }
+    await performReadAndEmit(chState);
   }
 
   return {
