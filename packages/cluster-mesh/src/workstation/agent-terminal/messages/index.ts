@@ -2,8 +2,9 @@ import { basename } from 'node:path';
 import { findProgram } from '../../local/module-process.js';
 import { ownEnvironment, type Env } from '../models/h2a.js';
 import { TEXTS } from '../terminal/texts.js';
-import type { MessageClient, PeerMessage, PeerSession } from '../types.js';
+import type { MessageClient, PeerMessage, PeerSession, Seat } from '../types.js';
 import { MessageProblem, openBridge, type Bridge } from './bridge.js';
+import { createVerify, type Verify } from './verify.js';
 
 export interface Messages extends MessageClient {
   /** Name under which the other sessions reach this one, or null before the first answer. */
@@ -13,12 +14,18 @@ export interface Messages extends MessageClient {
 export interface MessagesOptions {
   readonly folder: string;
   readonly env?: Env;
+  /** For a conductor: its name in the lists of h2a, and the pane of h2a where it runs, if any. */
+  readonly conductor?: { readonly name: string | null };
   readonly open?: () => Bridge;
+  readonly verify?: Verify;
 }
 
 const CALL_MS = 10_000, IDENTITY_MS = 20_000, POLL_MS = 250, REST_MS = 5_000, SHOWN_LIMIT = 1000;
 const record = (value: unknown): Record<string, unknown> => (typeof value === 'object' && value !== null ? value as Record<string, unknown> : {});
 const list = (value: unknown): readonly Record<string, unknown>[] => (Array.isArray(value) ? value.map(record) : []);
+/** Ties the session to its pane, so that h2a shows both as one. */
+const paneOf = (env: Env): NodeJS.ProcessEnv => (env.H2A_NATIVE_PTY_SESSION ? { H2A_NATIVE_PTY_SESSION: env.H2A_NATIVE_PTY_SESSION,
+  ...(env.H2A_SESSION_CLASS && { H2A_SESSION_CLASS: env.H2A_SESSION_CLASS }), H2A_NATIVE_PRESENCE_PID: String(process.pid) } : {});
 const text = (value: unknown): string => (typeof value === 'string' ? value : '');
 
 /**
@@ -26,13 +33,15 @@ const text = (value: unknown): string => (typeof value === 'string' ? value : ''
  * need. When it ends, the call says so, and the next call starts another one; no call is sent twice by itself.
  */
 export function createMessages(options: MessagesOptions): Messages {
-  const env = options.env ?? process.env;
+  const env = options.env ?? process.env, { conductor } = options, verify = options.verify ?? createVerify(env);
   // Without `ownEnvironment`, a session started from another one would speak in its name.
   const open = options.open ?? ((): Bridge => {
     const command = findProgram('h2a', env.PATH);
     if (!command) throw new MessageProblem(TEXTS.messagesWithoutH2a);
     const label = basename(options.folder).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'folder';
-    return openBridge({ command, args: ['mcp-serve', '--host', 'stp', '--auto-open', '--name', `stp-${label}`], cwd: options.folder, env: ownEnvironment(env) });
+    const name = conductor ? conductor.name ?? `${label}-stp` : `stp-${label}`;
+    return openBridge({ command, args: ['mcp-serve', '--host', 'stp', '--auto-open', '--name', name], cwd: options.folder,
+      env: { ...ownEnvironment(env), ...(conductor && paneOf(env)) } });
   });
   let bridge: Bridge | null = null, opening: Promise<{ bridge: Bridge; instance: string }> | null = null;
   let instance: string | null = null, failedAt = -Infinity, failure = '', closed = false;
@@ -78,24 +87,34 @@ export function createMessages(options: MessagesOptions): Messages {
     }
   }
 
-  async function unread(): Promise<readonly PeerMessage[]> {
-    const { envelopes } = await call('h2a_inbox', (me) => ({ action: 'read', instance: me }));
-    return list(envelopes).flatMap((envelope): PeerMessage[] => {
-      const id = text(envelope.id), body = record(envelope.body);
-      if (!id || seen.has(id)) return [];
-      return [{ id, from: text(record(envelope.actor).instance) || TEXTS.unknownSender, at: text(envelope.createdAt),
-        text: text(body.text) || TEXTS.messageWithoutText(text(envelope.type)) }];
-    }).slice(0, SHOWN_LIMIT);
+  async function unread(box?: string): Promise<readonly Record<string, unknown>[]> {
+    const { envelopes } = await call('h2a_inbox', (me) => ({ action: 'read', instance: box ?? me }));
+    return list(envelopes).filter(({ id }) => text(id) && !seen.has(text(id))).slice(0, SHOWN_LIMIT);
+  }
+  async function shown(envelope: Record<string, unknown>, box: string): Promise<PeerMessage> {
+    const from = text(record(envelope.actor).instance);
+    return { id: text(envelope.id), from: from || TEXTS.unknownSender, at: text(envelope.createdAt),
+      text: text(record(envelope.body).text) || TEXTS.messageWithoutText(text(envelope.type)), verified: from !== '' && await verify(envelope, from, box) };
   }
 
   return {
     name: () => instance,
     async count() { return (await unread()).length; },
     // The messages stay in the box of h2a: what was read is remembered here, for this session only.
-    async read() {
-      const messages = [...await unread()];
+    async read(earlier = []) {
+      const found = (await unread()).map((envelope) => [envelope, instance!] as const);
+      for (const { instance: box, since } of earlier) {
+        // h2a forgets an old address after a while. The present box counts more.
+        const old = box === instance ? [] : await unread(box).catch(() => []);
+        found.unshift(...old.filter(({ createdAt }) => Date.parse(text(createdAt)) >= since).map((envelope) => [envelope, box] as const));
+      }
+      const messages = await Promise.all(found.map(([envelope, box]) => shown(envelope, box)));
       for (const { id } of messages) seen.add(id);
       return messages;
+    },
+    async seat(): Promise<Seat> {
+      const { conductor: holder, expiresAt } = await call('h2a_conductor', () => ({ workspacePath: options.folder }));
+      return { mine: text(holder) !== '' && holder === instance, holder: text(holder) || null, until: text(expiresAt) || null };
     },
     async send(to, message) { await call('h2a_send', () => ({ to, message })); },
     async sessions() {
