@@ -59,7 +59,7 @@ for (const decision of ['approve', 'deny', 'expired', 'missing proof']) {
     assert.match(root.textContent!, /Empreinte de la clé/u);
     assert.match(root.textContent!, /Voir et contrôler/u);
     assert.match(root.textContent!, /voir et contrôler les sessions que tu choisis de partager/u);
-    const submitter = button(root, decision === 'deny' ? 'Refuser avec une clé d’accès' : 'Approuver avec une clé d’accès');
+    const submitter = button(root, decision === 'deny' ? 'Refuser avec ta passkey' : 'Approuver avec ta passkey');
     const form = submitter.form!;
     form.addEventListener('submit', e => e.preventDefault());
     form.dispatchEvent(new window.SubmitEvent('submit', { submitter, cancelable: true }));

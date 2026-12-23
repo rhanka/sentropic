@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import type { BrowserRecord } from '../src/broker/protocol.ts';
-import { controlSummaryOf, latchBannerCopy, recoveryButtonLabels, recoveryDialogCopy } from '../src/ui/catalogue/conn-state.ts';
+import { controlSummaryOf } from '../src/ui/catalogue/conn-state.ts';
 import { messages } from '../src/ui/i18n/messages.ts';
 import { bootstrapRemoteShell } from '../src/ui/shell/app.ts';
 import type { RemoteShellSessionInfo } from '../src/ui/shell/app.ts';
@@ -14,8 +14,20 @@ import {
   STEP_UP_START_MESSAGE,
 } from '../src/ui/step-up/port.ts';
 import type { StepUpBroadcastChannel, StepUpPopupWindow } from '../src/ui/step-up/port.ts';
-import { killFactCopy } from '../src/ui/session-controls/kill.ts';
 import { browserFixture, button } from './fixtures/ui/browser.ts';
+
+const recoveryButtonLabels = {
+  'resume-after-unclean': messages['recover.resume-after-unclean'].en,
+  reactivate: messages['recover.reactivate'].en,
+  unquarantine: messages['recover.unquarantine'].en,
+};
+const recoveryDialogCopy = { keepStopped: messages['lock.keepStopped'].en, revokeKey: messages['lock.revokeKey'].en };
+const killFactCopy = {
+  fenced: messages['stop.fenced'].en,
+  persistedNo: messages['stop.notPersisted'].en,
+  ackedYes: messages['stop.acked'].en,
+  ackedNo: messages['stop.notAcked'].en,
+};
 
 const sessionOk: RemoteShellSessionInfo = {
   userId: 'owner-1', email: 'owner@sent-tech.ca', tenantId: 'sentropic', expiresAt: 1_900_000_000_000,
@@ -219,7 +231,7 @@ test('should render fenced, persisted and workstationAcked as three distinct fac
   const shell = await mountShell(h);
   t.after(async () => { shell.dispose(); await h.fixture.window.happyDOM.close(); });
 
-  button(h.fixture.root, 'Stop all remote control').click();
+  button(h.fixture.root, 'Stop all').click();
   const panel = h.fixture.root.querySelector<HTMLElement>('[role="group"][aria-label="Confirm stop all"]')!;
   assert.equal(panel.hidden, false);
   const checkbox = panel.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
@@ -237,13 +249,12 @@ test('should render fenced, persisted and workstationAcked as three distinct fac
   assert.ok(facts.includes(killFactCopy.fenced), 'fenced fact rendered');
   assert.ok(facts.includes(killFactCopy.persistedNo), 'persisted fact rendered separately');
   assert.ok(facts.includes(killFactCopy.ackedYes), 'workstationAcked fact rendered separately');
-  assert.ok(facts.includes('Clé du poste révoquée.'), 'revocation fact rendered');
-  // The generation is a decimal string, rendered verbatim — never a JS number.
-  assert.ok(facts.some((line) => line === "Génération d'état : 9007199254740993"), 'stateGeneration stays an exact decimal string');
-  assert.match(h.fixture.root.textContent!, new RegExp(latchBannerCopy.persistedPending.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')),
+  assert.ok(facts.includes('Key revocation requested.'), 'the answer proves the request only, never the revocation');
+  assert.doesNotMatch(h.fixture.root.textContent!, /9007199254740993/, 'the state generation is not a text for a person');
+  assert.ok(h.fixture.root.textContent!.includes(messages['lock.notPersisted'].en),
     'a red banner while the stop is not yet persisted');
   // The status line derives from the three facts: unpersisted stop is not announced as saved.
-  assert.match(h.fixture.root.textContent!, /Arrêt actif sur ce broker\. Arrêt pas encore enregistré\. Poste de travail confirmé\./);
+  assert.match(h.fixture.root.textContent!, /Stop active on the server that answered\. Stop not recorded yet\. Workstation confirmed\./);
 });
 
 test('should treat an unparseable 200 kill body as a failed, unconfirmed stop', async (t) => {
@@ -251,17 +262,51 @@ test('should treat an unparseable 200 kill body as a failed, unconfirmed stop', 
   const shell = await mountShell(h);
   t.after(async () => { shell.dispose(); await h.fixture.window.happyDOM.close(); });
 
-  button(h.fixture.root, 'Stop all remote control').click();
+  button(h.fixture.root, 'Stop all').click();
   button(h.fixture.root, 'Confirm stop all').click();
   await flush();
   await flush();
   assert.ok(h.calls.some((call) => call.url === '/api/v1/kill'), 'the kill was posted');
   // No fact lines and no absolute claim: the stop is unconfirmed.
   assert.equal(h.fixture.root.querySelector('.remote-kill-facts')!.hidden, true, 'no facts are rendered for an unparseable body');
-  assert.match(h.fixture.root.textContent!, /Arrêt non confirmé/);
+  assert.match(h.fixture.root.textContent!, /Stop not confirmed/);
   assert.doesNotMatch(h.fixture.root.textContent!, /Remote control stopped/i);
   // MAJOR-2: the stop was never confirmed, so the one control that can retry it stays usable.
-  assert.equal(button(h.fixture.root, 'Stop all remote control').disabled, false, 'Stop all is re-enabled for a retry');
+  assert.equal(button(h.fixture.root, 'Stop all').disabled, false, 'Stop all is re-enabled for a retry');
+});
+
+test('should stop again after a stop and a recovery, without a reload', async (t) => {
+  const h = harness();
+  const shell = await mountShell(h);
+  t.after(async () => { shell.dispose(); await h.fixture.window.happyDOM.close(); });
+  const socket = h.fixture.sockets[0];
+  const stops = () => h.calls.filter((call) => call.url === '/api/v1/kill').length;
+  const facts = h.fixture.root.querySelector<HTMLElement>('.remote-kill-facts')!;
+  const stop = async () => {
+    button(h.fixture.root, 'Stop all').click();
+    button(h.fixture.root, 'Confirm stop all').click();
+    assert.equal(button(h.fixture.root, 'Stop all').disabled, true, 'one request at a time');
+    await flush();
+    await flush();
+  };
+
+  await stop();
+  socket.emit(connState(killed));
+  assert.equal(facts.hidden, false);
+  assert.match(h.fixture.root.textContent!, /Stop active/);
+
+  button(h.fixture.root, recoveryButtonLabels.reactivate).click();
+  socket.emit(recoverState('reactivate'));
+  sendReady(h.fixture, h.popups[0]);
+  await flush();
+  await flush();
+  assert.match(h.fixture.root.textContent!, /Unlocked/);
+  assert.equal(facts.hidden, true, 'the facts of a lifted stop leave with it');
+  assert.equal([...h.fixture.root.querySelectorAll('[role=status]')].some((node) => /Stop active/.test(node.textContent!)), false);
+
+  assert.equal(button(h.fixture.root, 'Stop all').disabled, false);
+  await stop();
+  assert.equal(stops(), 2, 'the second stop reaches the server');
 });
 
 test('should keep the unconfirmed stop facts distinct and never infer workstation ack from socket closure', async (t) => {
@@ -272,7 +317,7 @@ test('should keep the unconfirmed stop facts distinct and never infer workstatio
   t.after(async () => { shell.dispose(); await h.fixture.window.happyDOM.close(); });
   const socket = h.fixture.sockets[0];
 
-  button(h.fixture.root, 'Stop all remote control').click();
+  button(h.fixture.root, 'Stop all').click();
   button(h.fixture.root, 'Confirm stop all').click();
   await flush();
   await flush();
@@ -282,9 +327,9 @@ test('should keep the unconfirmed stop facts distinct and never infer workstatio
   assert.ok(facts().includes(killFactCopy.persistedNo), 'persistence unconfirmed is its own fact');
   assert.ok(facts().includes(killFactCopy.ackedNo), 'workstation acknowledgement unconfirmed is its own fact');
   assert.ok(!facts().includes(killFactCopy.ackedYes));
-  // r4 copy: local fence on the responding broker only; unclean replacement starts locked.
-  assert.match(h.fixture.root.textContent!, /L’arrêt est actif sur le broker qui répond, mais il n’est pas encore confirmé comme enregistré/);
-  assert.match(h.fixture.root.textContent!, /Un remplacement non propre démarre verrouillé et exige une récupération/);
+  // r4 copy: local fence on the server that answered only; an abrupt restart starts locked.
+  assert.match(h.fixture.root.textContent!, /The stop is active on the server that answered, but not confirmed as recorded/);
+  assert.match(h.fixture.root.textContent!, /After an abrupt restart, the site starts locked and needs a recovery/);
 
   // EOF / socket closure is never an acknowledgement: the facts do not change on close.
   socket.handlers.close({ code: 1006 });
@@ -301,8 +346,7 @@ test('should show the quarantine latch with its own copy and the 2FA recovery bu
   h.fixture.sockets[0].emit(connState(quarantined, { stateGeneration: '42' }));
   const banner = h.fixture.root.querySelector<HTMLElement>('.remote-latch-banner')!;
   assert.equal(banner.hidden, false);
-  assert.match(banner.textContent!, /Deux connexions avec la clé du poste/);
-  assert.match(banner.textContent!, /Génération d'état : 42/);
+  assert.match(banner.textContent!, /Two connections used the workstation key/);
   assert.ok(button(h.fixture.root, recoveryButtonLabels.unquarantine), 'the 2FA recovery path is explicit');
 
   h.fixture.sockets[0].emit(connState(noLatches, { mode: 'full', stateGeneration: '43' }));
@@ -318,12 +362,10 @@ test('should run the recovery-required 2FA path end to end on the frozen reactiv
 
   // Unclean server restart: the recovery-required latch shows the explicit 2FA path.
   socket.emit(connState(recoveryRequired, { stateGeneration: '9007199254740993' }));
-  assert.match(h.fixture.root.textContent!, /peut ne pas avoir été enregistré/);
+  assert.match(h.fixture.root.textContent!, /may not have been recorded/);
   assert.ok(button(h.fixture.root, recoveryButtonLabels['resume-after-unclean']));
   assert.ok(button(h.fixture.root, recoveryDialogCopy.keepStopped));
   assert.ok(button(h.fixture.root, recoveryDialogCopy.revokeKey));
-  // stateGeneration rendered verbatim, above 2^53.
-  assert.match(h.fixture.root.textContent!, /Génération d'état : 9007199254740993/);
 
   button(h.fixture.root, recoveryButtonLabels['resume-after-unclean']).click();
   // The blank popup opened synchronously in the click, before any await...
@@ -489,15 +531,15 @@ test('should show the predecessor-barrier state and keep recovery controls disab
   }));
   let banner = h.fixture.root.querySelector<HTMLElement>('.remote-latch-banner')!;
   assert.equal(banner.hidden, false, 'the barrier state renders even without a latch');
-  assert.match(banner.textContent!, /Attente de l’expiration de l’autorité du broker précédent/);
-  assert.match(banner.textContent!, /Récupération indisponible/);
+  assert.match(banner.textContent!, /Waiting for the previous server’s authority to expire/);
+  assert.match(banner.textContent!, /No recovery yet/);
 
   // Barrier pending on top of the recovery-required latch: recovery buttons are disabled...
   socket.emit(connState(recoveryRequired, {
     control: 'recovery-required', recoveryAvailable: false, brokerFencePending: true,
   }));
   banner = h.fixture.root.querySelector<HTMLElement>('.remote-latch-banner')!;
-  assert.match(banner.textContent!, /Attente de l’expiration de l’autorité du broker précédent/);
+  assert.match(banner.textContent!, /Waiting for the previous server’s authority to expire/);
   const resume = button(h.fixture.root, recoveryButtonLabels['resume-after-unclean']);
   assert.equal(resume.disabled, true, 'recovery control disabled while recoveryAvailable is false');
   // ...while the emergency keep-stopped / revoke-key controls stay available.
@@ -513,7 +555,7 @@ test('should show the predecessor-barrier state and keep recovery controls disab
   }));
   banner = h.fixture.root.querySelector<HTMLElement>('.remote-latch-banner')!;
   assert.equal(banner.hidden, false, 'the latch banner is still up');
-  assert.equal(banner.textContent!.includes('broker précédent'), false, 'the barrier state cleared');
+  assert.equal(banner.textContent!.includes('previous server'), false, 'the barrier state cleared');
   assert.equal(button(h.fixture.root, recoveryButtonLabels['resume-after-unclean']).disabled, false);
 });
 
