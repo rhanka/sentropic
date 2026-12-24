@@ -11,6 +11,7 @@ import { createConversationModule } from '../../../src/workstation/conversation/
 import { nativeCatalogueSid } from '../../../src/workstation/local/h2a/runtime/remote-agent/catalogue.js';
 import { createCatalogueProjector, type RemoteNativeInventoryReader } from '../../../src/workstation/local/h2a/runtime/remote-agent/catalogue-watch.js';
 import { setShareOptIn } from '../../../src/workstation/local/h2a/runtime/remote-agent/share-allowlist.js';
+import type { TerminalControlPort } from '../../../src/workstation/local/h2a/runtime/remote-agent/terminal-input.js';
 import { TrunkClient, type TrunkClientOptions, type TrunkConnectionHandlers } from '../../../src/workstation/local/h2a/runtime/remote-agent/trunk-client.js';
 import { createStaticTrunkContractProvider } from '../../../src/workstation/local/h2a/runtime/remote-agent/trunk-contract.js';
 import { createRemoteUpNativeEffects } from '../../../src/workstation/local/h2a/runtime/remote-agent/up-native-effects.js';
@@ -82,7 +83,9 @@ export class Broker {
   }
 }
 
-export async function shared(agreed: boolean, label = 'demo', readBootMs?: () => number, workstation?: string, withRunner = false) {
+export async function shared(agreed: boolean, label = 'demo', readBootMs?: () => number, workstation?: string,
+  withRunner: boolean | TerminalControlPort = false) {
+  const port = typeof withRunner === 'object' ? withRunner : undefined;
   const claude = fakeClaude([user('u1', 'question'), answer('a1', 'answer'), turnEnd('e1')]);
   claude.setSession({ name: label });
   const sandbox = createRemoteAgentSandbox();
@@ -95,7 +98,9 @@ export async function shared(agreed: boolean, label = 'demo', readBootMs?: () =>
   const sid = nativeCatalogueSid('demo');
   const presences: Fields[] = [];
   const readNativeInventory = vi.fn<RemoteNativeInventoryReader>(async () => ({ complete: true, sessions: [native] }));
+  const catalogueNow = vi.fn(() => Date.now());
   const catalogue = createCatalogueProjector({ root: sandbox.root, ...where, readPresences: () => presences as never,
+    clock: { now: catalogueNow, setTimeout, clearTimeout: timer => clearTimeout(timer as NodeJS.Timeout) },
     pollIntervalMs: 25, findConversation: pid => findClaudeSession(pid, claude), readNativeInventory });
   const replay = {
     chunks: [] as { seq: number; data: string }[],
@@ -103,6 +108,8 @@ export async function shared(agreed: boolean, label = 'demo', readBootMs?: () =>
     reads: 0, resizes: 0,
   };
   const effects = createRemoteUpNativeEffects({ root: sandbox.root, ...where, scope: sandbox.root, catalogue,
+    ...(port ? { input: { connectControlPort: async () => port }, readBootMs,
+      readRunnerAuthority: () => runner?.client?.getRunnerAuthority() } : {}),
     bridge: {
       connectNativeClient: async () => ({ attachObserver: async () => ({ ...native, role: 'observer' }), state: async () => native,
         readOutput: async (_id: string, after: number) => {
@@ -114,7 +121,7 @@ export async function shared(agreed: boolean, label = 'demo', readBootMs?: () =>
         findSession: pid => findClaudeSession(pid, claude) }),
     },
   } as never);
-  const broker = new Broker(withRunner);
+  const broker = new Broker(!!withRunner);
   const contract = createStaticTrunkContractProvider();
   const onAudit = vi.fn<NonNullable<TrunkClientOptions['onAudit']>>();
   const options: TrunkClientOptions = { root: sandbox.root, env: sandbox.env, onAudit, enrolment: { ...FAKE_ENROLMENT, nodeId: sandbox.nodeId },
@@ -126,7 +133,9 @@ export async function shared(agreed: boolean, label = 'demo', readBootMs?: () =>
     } }, catalogue, terminalConsumer: effects.terminalConsumer,
     clock: { now: Date.now, setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: handle => clearTimeout(handle as never) } };
   const runner = withRunner ? createRemoteUpRunner({ ...options, ...where, terminalBridge: effects.bridge,
-    clockSampler: { sample: async () => ({ ok: false, reason: 'clock-unqualified' }) } }) : undefined;
+    ...(port && readBootMs ? { readBootMs, runnerAuthority: effects.runnerAuthority,
+      qualifiedClockSources: { bootTimeMs: readBootMs, utcMs: Date.now, utcErrorBoundMs: () => 10 } }
+      : { clockSampler: { sample: async () => ({ ok: false as const, reason: 'clock-unqualified' as const }) } }) }) : undefined;
   if (runner) expect(runner.start().ok).toBe(true);
   const client = runner?.client ?? new TrunkClient(options);
   cleanups.push(() => { (runner ?? client).stop('test'); effects.dispose(); });
@@ -148,6 +157,6 @@ export async function shared(agreed: boolean, label = 'demo', readBootMs?: () =>
   await attach();
   const watch = (producer: string | null = null, afterCliSeq = 0) => broker.say({ t: 'x-sx-watch', ch: 2, sid, producer, afterCliSeq,
     receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131_072 });
-  return { broker, claude, client, sid, where, watch, native, replay, presences, catalogue, readNativeInventory, runner, attach, bridge: effects.bridge,
+  return { broker, claude, client, sid, where, watch, native, replay, presences, catalogue, catalogueNow, readNativeInventory, runner, attach, bridge: effects.bridge,
     root: sandbox.root, revision: share.entry.shareRevision, contract: options.contract!, onAudit };
 }
