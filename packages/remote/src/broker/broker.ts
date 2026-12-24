@@ -25,6 +25,7 @@ import type { ControlStateStore } from '../server/control-state-store.ts';
 import { ChatWatch } from './chat-watch.ts';
 import type { ChatSink, ChatCheckpoint } from './chat-watch.ts';
 import { BrowserCatalogue } from './catalogue.ts';
+import { Notices } from './notices.ts';
 import { base64Bytes, CreditLedger, inputBytes, inputRecords, ordinal, recordBytes, windowBytes, windowRecords } from './flow.ts';
 import { BrokerOperationAuthorizer, WriteAheadAuditGate } from './operation-authorizer.ts';
 import {
@@ -242,6 +243,8 @@ interface Link {
   watching: boolean;
   /** Undefined until the first list of this link, false once the workstation withdrew its list. */
   catalogueReady?: boolean;
+  /** What the workstation said beside its list during this watch. */
+  notices?: Notices;
 }
 
 /** Server-internal snapshot. Re-resolve the reference before each delivery or effect. */
@@ -1471,6 +1474,11 @@ export class RemoteBroker {
   }
 
   #fromTrunk(link: Link, record: TrunkRecord, encodedBytes?: number): void {
+    if (record.ch === 0 && (record.t === 'x-sx-summary' || record.t === 'x-workstation-name')) {
+      // Said during a watch only, for the pages that watch. It grants nothing and ends nothing.
+      if (link.watching) (link.notices ??= new Notices(link.node.attachment, this.#clock, () => this.#notice(link))).receive(record);
+      return;
+    }
     if (record.ch === 1) {
       if (record.t === 'cat.snapshot.part' || record.t === 'cat.snapshot.end' || record.t === 'cat.delta') {
         this.#fromCatalogue(link, record, encodedBytes);
@@ -3404,8 +3412,20 @@ export class RemoteBroker {
     const watching = [...this.#browsers.values()].some((browser) => browser.socket && sameScope(browser.session, node.attachment));
     if (watching === link.watching) return;
     link.watching = watching;
+    // The workstation says its name and each summary again after its next `watch.start`.
+    link.notices = undefined;
     if (this.#sendTrunk(link, { t: watching ? 'watch.start' : 'watch.stop', ch: 1 }) && watching) {
       this.#grantCatalogue(link);
+    }
+  }
+
+  /** Only what is said beside the rows changed: no share is compared or revoked here. */
+  #notice(link: Link): void {
+    const node = link.node;
+    if (node.link !== link || !link.catalogueReady) return;
+    node.revision = ++this.#catalogueRevision;
+    for (const browser of this.#browsers.values()) {
+      if (sameScope(browser.session, node.attachment)) this.#publish(browser);
     }
   }
 
@@ -3537,7 +3557,9 @@ export class RemoteBroker {
     if (node.link?.catalogueReady) {
       const sids = new Set((slice?.rows ?? []).map((row) => row.sid));
       for (const removed of node.lastSids ?? []) {
-        if (!sids.has(removed)) this.revokeShare(removed);
+        if (sids.has(removed)) continue;
+        this.revokeShare(removed);
+        node.link?.notices?.forget(removed);
       }
       node.lastSids = sids;
       for (const channel of node.channels) {
@@ -3562,6 +3584,7 @@ export class RemoteBroker {
     if (!this.#base(browser).ok) return;
     const entries = [];
     const offlineNodes = new Set<string>();
+    const names = new Map<string, string>();
     for (const node of this.#nodes.values()) {
       if (!node.revision || !sameScope(browser.session, node.attachment)) continue;
       // A dropped link is marked offline until the first list of the next one; a link up
@@ -3570,16 +3593,20 @@ export class RemoteBroker {
         : node.link?.catalogueReady === false ? emptyCatalogue
         : offlineCatalogue;
       if (slice) {
-        entries.push({ nodeId: node.attachment.nodeId, revision: node.revision, slice });
+        const notices = node.link?.catalogueReady ? node.link.notices : undefined;
+        entries.push({ nodeId: node.attachment.nodeId, revision: node.revision, slice: notices?.beside(slice) ?? slice });
         if (slice.offline) offlineNodes.add(node.attachment.nodeId);
+        if (notices?.name) names.set(node.attachment.nodeId, notices.name);
       }
     }
-    // Browser-bound only: the marker never enters a trunk (h2a) record.
+    // Browser-bound only: the markers never enter a trunk (h2a) record.
     const write = (record: CatalogueRecord) => {
-      if (record.t !== 'cat.snapshot.end' || !offlineNodes.has(record.nodeId)) {
+      const offline = offlineNodes.has(record.nodeId);
+      const name = names.get(record.nodeId);
+      if (record.t !== 'cat.snapshot.end' || (!offline && !name)) {
         return this.#sendBrowser(browser, record);
       }
-      const marked = { ...record, offline: true };
+      const marked = { ...record, ...(offline ? { offline: true } : {}), ...(name ? { workstationName: name } : {}) };
       if (!this.#sendBrowser(browser, marked)) return false;
       // The catalogue counts the unmarked record; the page acknowledges the wire bytes.
       browser.catalogue.credit.bytes +=
