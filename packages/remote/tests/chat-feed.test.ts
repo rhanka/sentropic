@@ -213,6 +213,40 @@ test('an answer that went on for too long says where a part of it is missing, un
   assert.deepEqual(namesOf(feed.messages[3]).slice(0, before.length), before);
 });
 
+test('older pages bring the whole of an answer once, wherever each of them begins', async (t) => {
+  const { site, feed, wait, shown } = await opened(t);
+  for (const [view, from, to] of [['v2', 5, 15], ['v3', 33, 40]] as const) {
+    feed.open(view);
+    await flow();
+    await site.say(capabilities);
+    await site.tell(part(from, to, 'from-' + from));
+    await wait(LONGEST_MS);
+  }
+  assert.deepEqual(feed.messages.map(({ gap }) => gap === true), [false, true]);
+  // The last but one begins a few words after the first of the screen.
+  site.next.pages = [[28, 32], [23, 27], [18, 22], [13, 17], [10, 12], [6, 9]].map(([from, to]) => ({ events: pageOf(part(from, to, 'part-' + from)), before: place(from), partial: false }));
+  site.next.pages.push({ events: pageOf(long.events.slice(0, upTo(5))), before: null, partial: false });
+  await feed.askOlder();
+  assert.deepEqual([shown(), feed.messages.length, feed.older], ['long', 2, 'none']);
+  assert.deepEqual(readable(feed.messages[1]), answerOf(long.events.slice(0, upTo(40))));
+});
+
+test('older pages that are asked for again after a cut take no word away, and tell none twice', async (t) => {
+  const { site, feed, wait } = await opened(t);
+  await site.say(capabilities);
+  await site.tell(part(33, 40));
+  await wait(QUIET_MS);
+  // They do not begin at the same places any more.
+  for (const [from, top] of [[32, 32], [28, 28], [31, 28]]) {
+    site.next.pages = [{ events: pageOf(part(from, 32, 'from-' + from)), before: place(from), partial: false }, 504];
+    await feed.askOlder();
+    assert.deepEqual(feed.messages.map((message) => [message.gap === true, ...readable(message)]), [[false, ...answerOf(part(top, 40))]], 'from day ' + from);
+    site.next.bootstrap = { continued: true, events: [] };
+    feed.open('after-' + from);
+    await flow();
+  }
+});
+
 test('the text that follows a request keeps its name once the request is over, and is not told again', async (t) => {
   const { site, feed, wait } = await opened(t, 'a');
   const written = (asks: boolean) => {

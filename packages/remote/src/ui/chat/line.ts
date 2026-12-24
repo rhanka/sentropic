@@ -39,6 +39,9 @@ function meeting(line: string, newer: string) {
   return best;
 }
 
+/** Whether all of this line is in a longer one, for sure. */
+export const holds = (longer: string, line: string) => line.length >= HEAD && longer.includes(line);
+
 /** Whether a newer line has come back to the end of this one. */
 export function reaches(line: string, newer: string): boolean {
   const met = meeting(line, newer);
