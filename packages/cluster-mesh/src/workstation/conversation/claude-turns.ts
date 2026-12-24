@@ -27,7 +27,8 @@ export class ClaudeTurns {
   readonly #tools = new Map<string, boolean>();
   #prompt = '';
   #lastFinished = '';
-  #confirmed?: Pick<LiveText, 'step' | 'block'>;
+  #step = 0;
+  #nextBlock = 0;
   #preview: Pick<LiveText, 'step' | 'attempt' | 'block' | 'text'> | null = null;
 
   constructor(readonly sessionId: string, readonly cwd?: string) {}
@@ -42,12 +43,10 @@ export class ClaudeTurns {
     if (!this.#turn || !this.#prompt || this.#ending || this.#tools.size ||
         update.session !== this.sessionId || update.prompt !== this.#prompt) return [];
     const { step, attempt, block, text } = update;
+    // Ignore late files even when a later block already has a preview.
+    if (step < this.#step || (step === this.#step && block < this.#nextBlock)) return [];
     const prior = this.#preview;
     if (prior && (prior.step !== step || prior.attempt !== attempt || prior.block !== block)) return this.#gap();
-    // The plugin's last write can arrive after the corresponding transcript
-    // record, even after the following tool result. Message ids do not match.
-    if (!prior && this.#confirmed && (step < this.#confirmed.step ||
-        (step === this.#confirmed.step && block <= this.#confirmed.block))) return [];
     const prefix = livePrefix(text, this.#sourceTail, this.#textTail ?? '');
     if (prefix === null || (!prior && this.#lastFinished.startsWith(prefix))) return [];
     const value = (this.#textTail === null ? '' : '\n\n') + prefix;
@@ -74,7 +73,7 @@ export class ClaudeTurns {
     this.#textTail = null;
     this.#sourceTail = '';
     this.#tools.clear();
-    this.#confirmed = undefined;
+    this.#step = this.#nextBlock = 0;
     this.#prompt = this.#lastFinished = '';
     return turnId === null ? [] : [{ turnId, kind: 'done', data: { finishReason: reason } }];
   }
@@ -121,6 +120,9 @@ export class ClaudeTurns {
       }
       this.#turn ??= id;
     }
+    // The engine numbers all content blocks within a step, including
+    // thinking and hidden tools. A transcript row can hold several.
+    this.#nextBlock += blocks.length;
     if (!this.#turn) return events;
     const turnId = this.#turn;
     for (const block of blocks) {
@@ -139,7 +141,9 @@ export class ClaudeTurns {
         if (this.#preview) {
           if (!text.startsWith(this.#preview.text)) return this.#gap();
           text = text.slice(this.#preview.text.length);
-          this.#confirmed = { step: this.#preview.step, block: this.#preview.block };
+          // The live coordinates also anchor a turn read from a partial page.
+          this.#step = this.#preview.step;
+          this.#nextBlock = this.#preview.block + blocks.length - blocks.indexOf(block);
           this.#preview = null;
         }
         for (const delta of splitText(text)) events.push({ turnId, kind: 'content_delta', data: { delta } });
@@ -176,7 +180,10 @@ export class ClaudeTurns {
   #result(block: Fields): TurnEvent[] {
     const toolCallId = wireId(string(block.tool_use_id));
     const visible = this.#tools.get(toolCallId);
-    this.#tools.delete(toolCallId);
+    if (this.#tools.delete(toolCallId) && !this.#tools.size) {
+      this.#step++;
+      this.#nextBlock = 0;
+    }
     if (!this.#turn || !visible) return [];
     this.#textTail = null;
     this.#sourceTail = '';

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ClaudeTurns, type TurnEvent } from '../../../src/workstation/conversation/claude-turns.js';
-import { answer, sample, SESSION, toolResult, toolUse, turnEnd, user } from './fixtures.js';
+import { answer, sample, SESSION, thinking, toolResult, toolUse, turnEnd, user } from './fixtures.js';
 import { answers } from './lab-answers.js';
 
 const prompt = user('u', 'go', { promptId: 'prompt-1' });
@@ -76,7 +76,37 @@ describe('live prefixes of Claude blocks', () => {
     const { read, peek } = open('');
     read(answer('a', 'background', null, { promptId: 'prompt-1' }));
     expect(peek('PRIVATE ', { prompt: 'other' })).toEqual([]);
-    expect(text(peek('follows here'))).toBe('\n\nfollows ');
+    expect(peek('stale attempt ', { attempt: 1 })).toEqual([]);
+    expect(text(peek('follows here', { block: 1 }))).toBe('\n\nfollows ');
+  });
+
+  it('never repeats either finished block when the transcript won both races', () => {
+    const { read, peek } = open();
+    expect(text(read(answer('a', 'alpha block ', null)))).toBe('alpha block ');
+    expect(text(read(answer('b', 'beta block ', null)))).toBe('\n\nbeta block ');
+    expect(peek('alpha block ')).toEqual([]);
+    expect(peek('dropped attempt ', { block: 1, attempt: 1 })).toEqual([]);
+    expect(text(peek('third ', { block: 2 }))).toBe('\n\nthird ');
+    expect(peek('alpha block ')).toEqual([]);
+    expect(text(read(answer('c', 'third block')))).toBe('block');
+  });
+
+  it('counts hidden and grouped blocks and advances once after parallel tool results', () => {
+    const { read, peek } = open();
+    read(thinking('t', 'PRIVATE'));
+    read(answer('a', 'first ', null));
+    expect(peek('earlier attempt ', { block: 1 })).toEqual([]);
+    read(toolUse('c', 'one', {}));
+    read(toolUse('d', 'two', {}));
+    read(toolResult('r', 'one', '1'));
+    read(toolResult('s', 'two', '2'));
+    read(answer('b', '', null, { message: { role: 'assistant', content: [
+      { type: 'text', text: 'second ' }, { type: 'text', text: 'third ' },
+    ] } }));
+    expect(peek('first ', { block: 1 })).toEqual([]);
+    expect(peek('second ', { step: 1 })).toEqual([]);
+    expect(peek('superseded ', { step: 1, block: 1 })).toEqual([]);
+    expect(text(peek('fourth ', { step: 1, block: 2 }))).toBe('\n\nfourth ');
   });
 
   it('ignores a late version even after a tool result, but keeps repeated words in another step', () => {
