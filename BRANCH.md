@@ -109,7 +109,7 @@
   - [x] A request writes out the control, format and bidirectional characters that an eye does not see; line breaks and tabs stay, and the name of a tool is bounded.
   - [x] A request without its tool, its reason or its content is read as unknown: its detail is in the terminal.
   - [x] A request of a session that was closed acts on no other one.
-- [ ] **Lot 5g — The small lot after the card** (one test seen failing first for each)
+- [x] **Lot 5g — The small lot after the card** (one test seen failing first for each)
   - [x] A terminal shows once the output of now is there, never the lines of the past before it; an opening that lasts says how far it is and shows its lines to who asks.
   - [x] A text that waited for control answers no question that came meanwhile, nor does its return: it stays in its field, and the page says so there.
   - [x] The line of a tool call and what it asks for write out what an eye cannot see, as the card of a request does.
@@ -117,6 +117,7 @@
   - [x] A page whose link was cut tries again within four seconds while the person looks at it.
   - [x] Control is offered as soon as the terminal is back; a request made at once is not lost, and the page says when the site still keeps the control from before the cut.
   - [x] When the open session leaves the list, the list says which one, and whether it can be opened again.
+  - [x] No empty place stays above the first message once the last older page came.
 - [ ] **Lot 6 — Gate**
   - [ ] `make -f packages/remote/Makefile typecheck-remote` and `test-remote`.
   - [x] Captures of the browser gate at 1440, 768 and 412 px, in a light and in a dark browser.
