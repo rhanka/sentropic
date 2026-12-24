@@ -41,18 +41,71 @@ function singleTarget(input: Fields, cwd: string, toolName: string): string {
   return key === 'notebook_path' ? pathTarget(cwd, value) : value;
 }
 
+const only = (obj: Fields, ...names: string[]) => Object.keys(obj).every(key => names.includes(key));
+
+function promptLabel(raw: unknown): string {
+  const item = fields(raw);
+  const tool = string(item.tool);
+  return only(item, 'tool', 'prompt') && identifier.test(tool) && typeof item.prompt === 'string'
+    ? tool + ' ' + JSON.stringify(item.prompt) : JSON.stringify(raw);
+}
+
+// Summarize only known fields. Put additional grants ahead of any prose,
+// so a long description or plan cannot push them beyond the cut.
+function qualifiers(input: Fields, tool: string): string[] {
+  const extra = { ...input };
+  const notes: string[] = [];
+  const omit = (...names: string[]) => { for (const name of names) delete extra[name]; };
+  const flag = (name: string, text: string) => {
+    if (typeof input[name] !== 'boolean') return;
+    if (input[name]) notes.push(text);
+    omit(name);
+  };
+  switch (tool) {
+    case 'Bash':
+      omit('command', 'description');
+      flag('dangerouslyDisableSandbox', 'Outside sandbox');
+      flag('run_in_background', 'Run in background');
+      break;
+    case 'Edit':
+      omit('file_path', 'old_string', 'new_string');
+      flag('replace_all', 'Replace all');
+      break;
+    case 'Write': omit('file_path', 'content'); break;
+    case 'WebFetch': omit('url', 'prompt'); break;
+    case 'ExitPlanMode':
+      omit('plan', 'description');
+      if (Array.isArray(input.allowedPrompts)) {
+        if (input.allowedPrompts.length) notes.push('Allowed prompts · ' + input.allowedPrompts.map(promptLabel).join(' · '));
+        omit('allowedPrompts');
+      }
+      break;
+    case 'AskUserQuestion':
+      if (Array.isArray(input.questions) && input.questions.map(fields).every(q =>
+        only(q, 'header', 'question', 'multiSelect', 'options') && Array.isArray(q.options) &&
+        q.options.map(fields).every(o => only(o, 'label', 'description')))) omit('questions');
+      break;
+    default: return []; // The target already includes the entire input.
+  }
+  if (Object.keys(extra).length) notes.push(JSON.stringify(extra));
+  return notes;
+}
+
 function describe(input: Fields, cwd: string, toolName: string, json: string) {
   const questions = Array.isArray(input.questions) ? input.questions.map(fields) : [];
   const labels = questions.flatMap(q => Array.isArray(q.options) ? q.options.map(o => string(fields(o).label)) : []);
   const question = questions.map(q => string(q.question)).filter(Boolean).join(' ');
-  const path = string(input.file_path) || string(input.path);
   const plan = toolName === 'ExitPlanMode' ? string(input.plan) : '';
-  const target = string(input.command) || pathTarget(cwd, path) || string(input.url) ||
-    labels.filter(Boolean).join(', ') || singleTarget(input, cwd, toolName);
+  let target = singleTarget(input, cwd, toolName);
+  if (toolName === 'Bash') target = string(input.command);
+  if (toolName === 'Edit' || toolName === 'Write') target = pathTarget(cwd, string(input.file_path));
+  if (toolName === 'WebFetch') target = string(input.url);
+  if (toolName === 'AskUserQuestion') target = labels.filter(Boolean).join(', ');
   const detail = string(input.description) || question || string(input.question);
+  const summary = detail.trim() ? detail : toolName;
   return {
     target: plan.trim() ? literal(plan, true) : literal(target.trim() ? target : json),
-    detail: literal(detail.trim() ? detail : toolName),
+    detail: literal([...qualifiers(input, toolName), summary].join(' · ')),
   };
 }
 
