@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { isAbsolute, relative } from 'node:path';
-import type { SxApproval } from '../../trunk/sx.js';
+import type { SxApproval } from '../../trunk/index.js';
 import { fields, string, visibleTool, type Fields } from './claude-record.js';
 import { extractText } from './wire-text.js';
 

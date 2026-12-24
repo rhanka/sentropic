@@ -4,7 +4,7 @@
 - [ ] From Remote, a person reads the conversation of a shared Claude session running on their workstation, sees what it writes and what it waits for, and opens its terminal at the present; the workstation decides what may leave.
 
 ## Scope / Guardrails
-- [x] Scope limited to `packages/cluster-mesh`, plus the version strings of the release (`BRCV-EX1`).
+- [x] Scope limited to `packages/cluster-mesh`, the release versions (`BRCV-EX1`) and the Remote unlock test (`BRCV-EX3`).
 - [x] No migration, no route, no new runtime dependency.
 - [x] Make-only workflow; `ENV=test-cm-conversation` as the last argument; heavy gates run in the CI.
 - [x] Isolated worktree `tmp/cm-integration`; the root workspace stays untouched.
@@ -15,12 +15,13 @@
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
   - `packages/cluster-mesh/**`
+  - `packages/remote/tests/browser-gate/unlock.browser.ts`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`
   - `.cursor/rules/**`
   - `plan/NN-BRANCH_*.md`
-  - `api/**`, `ui/**`, `apps/**` and `packages/remote/**`, except under `BRCV-EX1`
+  - `api/**`, `ui/**`, `apps/**` and `packages/remote/**`, except under `BRCV-EX1` and `BRCV-EX3`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
   - `package-lock.json`
   - `api/package-lock.json`
@@ -31,6 +32,7 @@
   - Include reason, impact, and rollback strategy.
 
 ## Feedback Loop
+- [x] `BRCV-EX3` — `attention` (CM-CI-3) — `packages/remote/tests/browser-gate/unlock.browser.ts`. The socket can hide the banner before the recovery POST completes. Wait for the reply and its visible confirmation within the same deadline. Test only. Revert this patch to restore the banner-only wait.
 - [x] `BRCV-EX1` — `attention`: `package-lock.json`, `api/package-lock.json`, `packages/remote/package.json` (`clusterMeshCandidate`). Reason: the CI asks for a version bump of cluster-mesh and these files mirror that number. Impact: version strings only, no dependency change. Rollback: restore `0.48.3` in the three files.
 - [x] `BRCV-EX2` — `attention`: the comments leaf accepts cluster-mesh below `0.52.0` (`packages/cluster-mesh/src/modules/catalog.ts`, `packages/cluster-mesh/tests/modules/registry.spec.ts`), as each release raised it before. Reason: `validate-cluster-mesh (comments installed)` refused `0.51.0`. Both files are already in the allowed paths; this line records the change of an accepted range. Impact: one range and its test. Rollback: revert the commit.
 - [ ] `BRCV-FL1` — `attention` (review, minor): a `down` that joins a `killed` stop now keeps 1,500 ms for its private cleanup; `down` then `lifetime-exceeded` still loses the hard-expiry scan.
