@@ -24,7 +24,7 @@ async function ready(path: 'grant' | 'passkey') {
   const page = h.page();
   const node = h.workstation();
   const ch = page.open(node);
-  // Sharing of another terminal can end too: it takes every grant of the person with it.
+  // A second terminal lets us distinguish a connection grant from a lease on the first.
   page.open(node, second, 3);
   await page.take();
   let { challenge } = page.confirm();
@@ -194,12 +194,17 @@ test('a challenge, also one given again after a failed passkey, holds only for t
 
 for (const wait of ['step-up-consume-intent', 'proof', 'step-up-consumed']) {
   test(`a changed share during ${wait} cannot give the connection a grant`, async () => {
-    for (const shareRevision of ['revision-2', undefined]) {
+    for (const change of [
+      { shareRevision: 'revision-2' }, { shareRevision: undefined }, { generation: 'new' },
+      { incarnation: 'another' }, { operable: false },
+    ]) {
       const { h, node, page, click } = await ready('passkey');
+      const original = page.state();
+      assert.ok(original.state === 'refused-step-up-required' && original.acquireChallengeId);
       const gate = h.hold(wait);
       const before = page.socket.all('term.ctl.state').length;
       await click();
-      node.changes({ upserts: [h.row(terminal, { shareRevision })] });
+      node.changes({ upserts: [h.row(terminal, change)] });
       await gate.go();
       if (wait === 'step-up-consume-intent') assert.equal(h.spent.size, 0);
       assert.equal(page.socket.all('conn.state').some(({ controlGrant }) => controlGrant), false);
@@ -207,8 +212,14 @@ for (const wait of ['step-up-consume-intent', 'proof', 'step-up-consumed']) {
       page.send({ t: 'term.ctl', ch: 3, ...second, action: 'acquire' });
       await settle();
       assert.equal(asked(node).length, 0);
-      assert.equal(page.state().ch, 3);
-      page.confirm();
+      const next = page.state();
+      assert.equal(next.ch, 3);
+      assert.ok(next.state === 'refused-step-up-required' && next.startTicket);
+      assert.notEqual(next.acquireChallengeId, original.acquireChallengeId);
+      assert.equal(h.broker.redeemStartTicket(next.startTicket).ok, true);
+      page.send({ t: 'term.ctl', ch: 3, ...second, action: 'acquire', acquireChallengeId: page.confirm().challenge });
+      await settle();
+      assert.deepEqual(asked(node).map(({ sid }) => sid), [second.sid]);
     }
   });
 }
