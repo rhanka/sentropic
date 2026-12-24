@@ -109,6 +109,8 @@
   - [x] A request writes out the control, format and bidirectional characters that an eye does not see; line breaks and tabs stay, and the name of a tool is bounded.
   - [x] A request without its tool, its reason or its content is read as unknown: its detail is in the terminal.
   - [x] A request of a session that was closed acts on no other one.
+- [ ] **Lot 5g — The small lot after the card** (one test seen failing first for each)
+  - [x] A terminal shows once the output of now is there, never the lines of the past before it; an opening that lasts says how far it is and shows its lines to who asks.
 - [ ] **Lot 6 — Gate**
   - [ ] `make -f packages/remote/Makefile typecheck-remote` and `test-remote`.
   - [x] Captures of the browser gate at 1440, 768 and 412 px, in a light and in a dark browser.

@@ -84,8 +84,9 @@ export function snapshotEnd(catSeq: number, nodeId: string, snapId: string, trun
 }
 
 export const address = { ch: 2, sid: work.sid, incarnation: 'fixture-instance', generation: 3 };
+/** A program that has written nothing yet. */
 export const opened = {
-  ...address, t: 'term.opened', status: 'live', latestSeq: 1, gap: false, modePrefix: '',
+  ...address, t: 'term.opened', status: 'live', latestSeq: 0, gap: false, modePrefix: '',
   controllerEpoch: 0, holderKind: 'none', size: { cols: 80, rows: 24 },
 } as const;
 
