@@ -16,7 +16,7 @@ import { filterCatalogueForWire } from "../../../../catalogue-privacy/index.js";
 import type { H2ASession } from "../../session.js";
 import { listPresenceWithDiagnostics } from "../local-files/presence.js";
 import { classifyLaunchHost } from "./fleet-inventory.js";
-import type { CatalogueInstanceStatus, CatalogueSessionRow } from "./types.js";
+import { CATALOGUE_MAX_ROWS, type CatalogueInstanceStatus, type CatalogueSessionRow } from "./types.js";
 import {
   isCanonicalCatalogueSid,
   isInternalCompanionNativeId,
@@ -306,6 +306,9 @@ export function createCatalogueProjector(
     const key = `${nativeId}\0${generation}\0${incarnation}`;
     if (notifiedExitIncarnations.has(key)) return;
     notifiedExitIncarnations.add(key);
+    if (notifiedExitIncarnations.size > 2 * CATALOGUE_MAX_ROWS) {
+      notifiedExitIncarnations.delete(notifiedExitIncarnations.values().next().value!);
+    }
     finished.exit(nativeCatalogueSid(nativeId), generation, incarnation, clock.now());
     revokedSessions.delete(nativeCatalogueSid(nativeId));
     emitUnavailable({
@@ -729,11 +732,17 @@ export function createCatalogueProjector(
     const shareRes = readShareAllowlist({ configDir, env });
     const serving = readRemoteControlServingState(root);
     rows.push(...finished.candidates(now, (sid, row) => {
-      const grant = shareRes.ok && shareRes.file.entries.find(entry => entry.sid === sid);
-      return !grant || grant.shareRevision !== row.shareRevision || !serving.serving || !exclRes.ok ||
-        isSidExcluded(exclRes.file, sid, [...finished.aliases(sid), ...(sidAliases.get(sid) ?? [])]) ||
-        !!(row.instanceId && revokedInstances.has(row.instanceId)) ||
-        privateIndex.has(sid) || rows.some(candidate => candidate.sessionId === sid);
+      if (row.instanceId && revokedInstances.has(row.instanceId)) return true;
+      const owner = privateIndex.get(sid);
+      if (owner && !owner.ambiguous && !owner.missingRevision) return true;
+      if (shareRes.ok) {
+        const grant = shareRes.file.entries.find(entry => entry.sid === sid);
+        if (!grant || grant.shareRevision !== row.shareRevision || grant.hostGeneration !== row.generation ||
+            grant.incarnation !== row.incarnation) return true;
+      }
+      if (exclRes.ok && isSidExcluded(exclRes.file, sid, [...finished.aliases(sid), ...(sidAliases.get(sid) ?? [])])) return true;
+      return !shareRes.ok || !serving.serving || !exclRes.ok || owner || rows.some(candidate => candidate.sessionId === sid)
+        ? "hide" : false;
     }));
     const privacy = filterCatalogueForWire({
       candidates: rows.map((row) => ({
@@ -798,11 +807,12 @@ export function createCatalogueProjector(
           return [{ sid, pid: 0, shareRevision, finished: true, allowed, handoff }];
         }
         const target = privateIndex.get(sid);
-        if (!row.operable || !shareRevision || !generation || !incarnation ||
+        if (target?.missingRevision || !row.operable || !shareRevision || !generation || !incarnation ||
             !target || target.ambiguous || row.instanceStatus === "revoked") return [];
         const pid = nativesById.get(target.nativeId)?.[0]?.pid;
         if (!pid || pid < 2) return [];
-        const visible = () => watching && cycleId === watchCycleId && latestProjection?.rows.some(item =>
+        const visible = () => watching && cycleId === watchCycleId && !privateIndex.get(sid)?.missingRevision &&
+          latestProjection?.rows.some(item =>
           item.sessionId === sid && item.shareRevision === shareRevision && item.operable &&
           item.instanceStatus !== "revoked") === true;
         return [{ sid, pid, shareRevision,
