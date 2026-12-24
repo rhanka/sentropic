@@ -62,11 +62,45 @@ describe.each([['link', link], ['local', local]] as const)('%s session list', (_
     read.mockImplementationOnce(() => new Promise(resolve => { reply = resolve; }));
     await advance(1);
     expect(row()).toMatchObject({ operable: false, state: 'unknown' });
-    expect(watch.withLiveChatAllowed(sid, revision, vi.fn()).allowed).toBe(false);
-    expect(unavailable).not.toHaveBeenCalled();
+    const send = vi.fn();
+    const stale = { allowed: false, reason: 'catalogue-stale' };
+    expect(watch.withLiveChatAllowed(sid, revision, send)).toEqual(stale);
+    expect(watch.withShareAllowed(sid, send, { shareRevision: revision })).toEqual(stale);
+    expect(await watch.resolveOpen(sid)).toEqual({ ok: false, sid, reason: 'catalogue-stale' });
+    expect(send).not.toHaveBeenCalled();
+    expect(unavailable).toHaveBeenCalledExactlyOnceWith({ sid, reason: 'catalogue-stale' });
     reply(good);
     await advance(0);
     expect(row()?.operable).toBe(true);
+    expect(watch.withShareAllowed(sid, send, { shareRevision: revision }).allowed).toBe(true);
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  it('checks age before the timer runs, even when the very first follow-up poll hangs', async () => {
+    const { watch, read, revision } = await watching();
+    read.mockImplementation(() => new Promise(() => {}));
+    await advance(2_000);
+    vi.setSystemTime(Date.now() + 8_000);
+    const send = vi.fn();
+    expect(watch.withShareAllowed(sid, send)).toEqual({ allowed: false, reason: 'catalogue-stale' });
+    expect(watch.withLiveChatAllowed(sid, revision, send)).toEqual({ allowed: false, reason: 'catalogue-stale' });
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('distinguishes expiry, a changed revision, withdrawal and a different incarnation', async () => {
+    const { watch, revision, box } = await watching();
+    await advance(10_000);
+    const send = vi.fn();
+    const gate = () => watch.withShareAllowed(sid, send, { shareRevision: revision });
+    expect(gate()).toEqual({ allowed: false, reason: 'catalogue-stale' });
+    expect(clearShareOptIn(sid, box).ok).toBe(true);
+    expect(gate()).toEqual({ allowed: false, reason: 'excluded' });
+    for (const [incarnation, reason] of [['i1', 'stale-share-revision'], ['i2', 'stale-incarnation']] as const) {
+      expect(setShareOptIn({ ...box, sid, hostGeneration: 'g1', incarnation }).ok).toBe(true);
+      expect(gate()).toEqual({ allowed: false, reason });
+      expect(watch.withLiveChatAllowed(sid, revision, send)).toEqual({ allowed: false, reason });
+    }
+    expect(send).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -101,11 +135,12 @@ describe.each([['link', link], ['local', local]] as const)('%s session list', (_
   });
 
   it('loses the old grant on withdrawal and cannot activate a new one on a missed poll', async () => {
-    const { box, watch, row, revision, grant, read } = await watching();
+    const { box, watch, row, revision, grant, read, unavailable } = await watching();
     await advance(2_000);
     expect(row()?.operable).toBe(true);
     expect(clearShareOptIn(sid, box).ok).toBe(true);
     await advance(2_000);
+    expect(unavailable).toHaveBeenCalledExactlyOnceWith({ sid, reason: 'excluded' });
     expect(row()?.operable).not.toBe(true);
     const next = grant();
     await advance(2_000);
@@ -120,6 +155,29 @@ describe.each([['link', link], ['local', local]] as const)('%s session list', (_
     read.mockResolvedValue(good);
     await advance(2_000);
     expect(row()).toMatchObject({ operable: true, shareRevision: next });
+  });
+
+  it('closes on withdrawal even if the partial inventory still contains the session', async () => {
+    const { box, read, unavailable } = await watching();
+    read.mockResolvedValue({ complete: false, sessions: [native] });
+    await advance(2_000);
+    expect(clearShareOptIn(sid, box).ok).toBe(true);
+    await advance(2_000);
+    expect(unavailable).toHaveBeenCalledExactlyOnceWith({ sid, reason: 'excluded' });
+  });
+
+  it('does not renew a list with a partial result that still contains the session', async () => {
+    const { watch, read, row, revision, unavailable } = await watching();
+    read.mockResolvedValue({ complete: false, sessions: [native] });
+    await advance(9_999);
+    expect(row()?.operable).toBe(true);
+    await advance(1);
+    expect(row()).toMatchObject({ operable: false, state: 'unknown' });
+    expect(unavailable).toHaveBeenCalledExactlyOnceWith({ sid, reason: 'catalogue-stale' });
+    expect(watch.withShareAllowed(sid, vi.fn(), { shareRevision: revision })).toEqual({ allowed: false, reason: 'catalogue-stale' });
+    read.mockResolvedValue(good);
+    await advance(2_000);
+    expect(row()?.operable).toBe(true);
   });
 
   it.each(['sync', 'event'])('honours revocation by %s after losing the owner and its presence', async via => {
@@ -180,8 +238,8 @@ describe.each([['link', link], ['local', local]] as const)('%s session list', (_
     expect(row()).toMatchObject({ operable: false, state: 'unknown' });
     await advance(6_000);
     expect(row()).toMatchObject({ operable: false, state: 'unknown' });
-    expect(watch.withShareAllowed(sid, vi.fn(), { shareRevision: revision }).allowed).toBe(false);
-    expect(unavailable).not.toHaveBeenCalled();
+    expect(watch.withShareAllowed(sid, vi.fn(), { shareRevision: revision })).toEqual({ allowed: false, reason: 'catalogue-stale' });
+    expect(unavailable).toHaveBeenCalledExactlyOnceWith({ sid, reason: 'catalogue-stale' });
   });
 
   it.each(['sync', 'event'])('blocks a revoked instance immediately via %s while a poll hangs', async via => {

@@ -36,7 +36,7 @@ import {
   type ShareAllowedResult
 } from "./exclusions.js";
 import { readRemoteControlServingState } from "./serving-state.js";
-import { readShareAllowlist, readShareOptIn, withShareGateDecision } from "./share-allowlist.js";
+import { readShareAllowlist, withShareGateDecision } from "./share-allowlist.js";
 import { isConversationAllowed } from "./conversation-consent.js";
 import { findClaudeSession, type ClaudeSession } from "../../../../conversation/claude-session.js";
 import { SummaryPublisher, type SummarySink } from "../../../../conversation/summary.js";
@@ -89,7 +89,7 @@ export interface CatalogueAuditEvent {
   readonly at: number;
 }
 
-export type CatalogueUnavailableReason = "exit" | "excluded";
+export type CatalogueUnavailableReason = "exit" | "excluded" | "catalogue-stale";
 
 export interface CatalogueUnavailableEvent {
   readonly sid: string;
@@ -115,7 +115,7 @@ export interface ResolvedOpenTarget {
 export interface RefusedOpenTarget {
   readonly ok: false;
   readonly sid: string;
-  readonly reason: "unknown-session" | "excluded" | "not-operable" | "exclusion-state-unavailable";
+  readonly reason: "unknown-session" | "excluded" | "not-operable" | "exclusion-state-unavailable" | "catalogue-stale";
 }
 
 export type ResolveOpenResult = ResolvedOpenTarget | RefusedOpenTarget;
@@ -138,6 +138,7 @@ export interface CatalogueProjectorOptions {
 export interface CatalogueProjector {
   startWatch(emit: (message: CatalogueEmitMessage) => void, summary?: SummarySink, authorized?: () => Promise<boolean>): void;
   stopWatch(): void;
+  catalogueStale?(): boolean;
   applyRevokedInstances(ids: Iterable<string>): void;
   setInstanceStatus(instanceId: string, status: CatalogueInstanceStatus): void;
   resolveOpen(sid: string): Promise<ResolveOpenResult>;
@@ -345,6 +346,9 @@ export function createCatalogueProjector(
       if (lastNativeInventory.complete) lastNativeInventory = { complete: false, sessions: [] };
       reprojectFromPresences(cycleId);
     });
+    for (const sid of continuity.expiredSessions(latestProjection?.rows ?? [], projection.rows)) {
+      emitUnavailable({ sid, reason: "catalogue-stale" });
+    }
     latestProjection = projection;
 
     if (lastPublishedProjection === null) {
@@ -524,6 +528,7 @@ export function createCatalogueProjector(
     knownNonNativeSids.clear();
     sidAliases.clear();
 
+    const stale = !(isNativePoll && inventory.complete) && continuity.stale();
     const rows: CatalogueSessionRow[] = [];
     const admissibleSids: string[] = [];
     const candidateNativeIds = new Set<string>([
@@ -594,8 +599,9 @@ export function createCatalogueProjector(
         });
         if (instanceStatus === "revoked") revokedSessions.set(nSid, privateIndex.get(nSid)!);
         admissibleSids.push(nSid);
-        const operable = cur.status === "running" && exclRes.ok && !isRevoked(nSid, cur);
+        const operable = !stale && cur.status === "running" && exclRes.ok && !isRevoked(nSid, cur);
         const state =
+          stale ? "unknown" :
           cur.status === "stopping"
             ? "stopping"
             : winner && winner.fresh
@@ -725,6 +731,14 @@ export function createCatalogueProjector(
     // 7. V9 private-by-default projection via @sentropic/cluster-mesh/workstation/catalogue-privacy.
     const nowIso = new Date(now).toISOString();
     const shareRes = readShareAllowlist({ configDir, env });
+    if (shareRes.ok && !inventory.complete) {
+      const shared = new Set(shareRes.file.entries.map(entry => entry.sid));
+      for (const { sessionId: sid, shareRevision } of latestProjection?.rows ?? []) {
+        if (shareRevision && privateIndex.has(sid) && !knownExcludedSids.has(sid) && !shared.has(sid)) {
+          emitUnavailable({ sid, reason: "excluded" });
+        }
+      }
+    }
     const serving = readRemoteControlServingState(root);
     const privacy = filterCatalogueForWire({
       candidates: rows.map((row) => ({
@@ -939,9 +953,11 @@ export function createCatalogueProjector(
       return { ok: false, sid, reason: "not-operable" };
     }
 
+    if (continuity.stale()) return { ok: false, sid, reason: "catalogue-stale" };
     const cycle = watchCycleId;
     const owner = await readOpenOwner(readNativeInventory, target, clock, env, activeAbort?.signal);
     const current = privateIndex.get(sid);
+    if (cycle === watchCycleId && continuity.stale()) return { ok: false, sid, reason: "catalogue-stale" };
     if (!owner || cycle !== watchCycleId || !current || current.ambiguous || current.status !== "running" ||
         isRevoked(sid, current) || current.generation !== owner.generation || current.incarnation !== owner.incarnation) {
       return { ok: false, sid, reason: "not-operable" };
@@ -975,28 +991,24 @@ export function createCatalogueProjector(
   function withShareAllowed(
     sid: string,
     enqueue: () => void,
-    frame: { readonly shareRevision?: string } = {}
+    frame: { readonly shareRevision?: string } = {},
+    liveChat = false
   ): ShareAllowedResult {
     const aliases = sidAliases.get(sid) ?? [];
     const identity = privateIndex.get(sid);
-    const entry = readShareOptIn({ sid, configDir, env });
-    const revision = frame.shareRevision ?? identity?.missingRevision;
-    if (!identity || identity.ambiguous || isRevoked(sid, identity) ||
-        (identity.missingRevision && !continuity.keeps(sid, identity, revision))) {
-      return { allowed: false, reason: "stale-incarnation" };
+    if (!identity || identity.ambiguous || (liveChat && identity.status !== "running")) {
+      return { allowed: false, reason: "not-operable" };
     }
-    // An entry that exists but names another generation or incarnation is
-    // stale; no entry at all is simply not shared.
-    if (entry !== undefined && identity.generation && identity.incarnation) {
-      if (entry.hostGeneration !== identity.generation || entry.incarnation !== identity.incarnation) {
-        return { allowed: false, reason: "stale-incarnation" };
-      }
-    }
+    if (isRevoked(sid, identity)) return { allowed: false, reason: "excluded" };
+    const revision = frame.shareRevision ?? identity.missingRevision;
     return withShareGateDecision(
       {
         sid,
-        hostGeneration: entry?.hostGeneration ?? "",
-        incarnation: entry?.incarnation ?? "",
+        hostGeneration: identity.generation,
+        incarnation: identity.incarnation,
+        ...(liveChat ? { liveChat: true } : {}),
+        catalogueStale: () => identity.missingRevision
+          ? !continuity.keeps(sid, identity, revision) : continuity.stale(),
         aliases,
         ...(revision !== undefined ? { shareRevision: revision } : {}),
         configDir,
@@ -1030,7 +1042,7 @@ export function createCatalogueProjector(
 
   function currentSession(sid: string, generation: string, incarnation: string, shareRevision: string): boolean {
     const target = privateIndex.get(sid);
-    return !!target && !target.ambiguous && target.status === "running" &&
+    return !continuity.stale() && !!target && !target.ambiguous && target.status === "running" &&
       (!target.missingRevision || continuity.keeps(sid, target, shareRevision)) &&
       !isRevoked(sid, target) &&
       target.generation === generation && target.incarnation === incarnation;
@@ -1056,20 +1068,13 @@ export function createCatalogueProjector(
   return {
     startWatch,
     stopWatch,
+    catalogueStale: () => continuity.stale(),
     applyRevokedInstances,
     setInstanceStatus,
     resolveOpen,
     withShareAllowed,
     withLiveChatAllowed(sid, shareRevision, enqueue) {
-      const target = privateIndex.get(sid);
-      if (!target || target.ambiguous || target.status !== "running" || isRevoked(sid, target) ||
-          (target.missingRevision && !continuity.keeps(sid, target, shareRevision))) {
-        return { allowed: false, reason: "stale-incarnation" };
-      }
-      return withShareGateDecision({
-        sid, shareRevision, liveChat: true, configDir, env, aliases: sidAliases.get(sid) ?? [],
-        hostGeneration: target.generation, incarnation: target.incarnation
-      }, enqueue);
+      return withShareAllowed(sid, enqueue, { shareRevision }, true);
     },
     conversationAllowed,
     conversationHandoff,
