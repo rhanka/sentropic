@@ -108,7 +108,7 @@ export type ShareOptOutResult =
 
 export type ShareRevokeAllResult =
   | { readonly ok: true; readonly revoked: number; readonly entries: readonly StoredShareOptInEntry[] }
-  | { readonly ok: false; readonly reason: "share-allowlist-unavailable"; readonly message: string };
+  | { readonly ok: false; readonly reason: "share-allowlist-unavailable" | "deny-unconfirmed"; readonly message: string };
 
 export type ShareGateFailureReason =
   | "excluded"
@@ -597,7 +597,7 @@ export function revokeAllShareOptIns(
       const current = readShareAllowlistUnlocked(filePath);
       if (!current.ok) return current;
       if (!atomicWriteJson0600(dir, filePath, { version: 1, entries: [] }, confirmation)) {
-        return { ok: false, reason: "share-allowlist-unavailable", message: WITHDRAWAL_PENDING };
+        return { ok: false, reason: "deny-unconfirmed", message: WITHDRAWAL_PENDING };
       }
       return { ok: true, revoked: current.file.entries.length, entries: [] };
     });

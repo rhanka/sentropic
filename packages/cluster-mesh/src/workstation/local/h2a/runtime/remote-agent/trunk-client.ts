@@ -512,13 +512,13 @@ export function writeLinkStatusFile(
   options?: { readonly timeoutMs?: number }
 ): { readonly ok: boolean; readonly busy?: boolean; readonly status?: TrunkLinkStatus } {
   const dir = join(root, "remote-control");
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
   try {
-    chmodSync(dir, 0o700);
-  } catch {
-    // ignore
-  }
-  try {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    try {
+      chmodSync(dir, 0o700);
+    } catch {
+      // ignore
+    }
     const status = withLockSync(
       remoteControlLockPath(root),
       () => {
@@ -1159,12 +1159,12 @@ export class TrunkClient {
     }
     // The last test and socket handoff run in one turn, inside the registered
     // send. Never queue a protected frame or spend its sequence on cancellation.
+    if (current && this.#instanceManager?.isRegistryCorrupt()) return false;
     if (partial.t === "x-workstation-name" && (partial.ch !== 0 || !conn.watching ||
         typeof partial.name !== "string" ||
         partial.name !== workstationName(this.#resolveEnv().SENTROPIC_WORKSTATION_NAME, this.#opts.enrolment))) return false;
     if (current && (!conn.handle || conn.closed || this.#activeConn !== conn ||
-        this.#terminalStopped || this.#instanceManager?.isRegistryCorrupt() ||
-        conn.phase !== "ready" || conn.outboundSeq + 1 !== nextSeq || !current())) return false;
+        this.#terminalStopped || conn.phase !== "ready" || conn.outboundSeq + 1 !== nextSeq || !current())) return false;
     // Reserve `s` at actual dispatch.
     conn.outboundSeq = nextSeq;
     conn.lastBodyBytes = frame.byteLength - 4;
