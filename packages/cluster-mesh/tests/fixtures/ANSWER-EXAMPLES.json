@@ -82,9 +82,9 @@
       "noAnswerBecause": "workstation: sandbox_policy is not in the list",
       "ask": {"v":1,"source":"claude-code","session":"0f8b2c1e-5d3a-4b7c-9e21-6a4d8c0b1f35","pid":41234,"since":1798135200000,"at":1798135200040,"asks":[{"id":"00000009-1111-4222-8333-444444444449","prompt":"prompt-1","agent":null,"tool":"Bash","input":{"command":"ls","description":"Liste","sandbox_policy":"none"}}]},
       "started": {"v":1,"t":"sx.event","ch":2,"s":157,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":57,"kind":"status","payload":{"turnId":"ask:1798135200000:9009","sequence":1,"data":{"status":"started","metadata":{}}}},
-      "record": {"v":1,"t":"sx.event","ch":2,"s":158,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":58,"kind":"status","payload":{"turnId":"ask:1798135200000:9009","sequence":2,"data":{"status":"approval_required","metadata":{"displayId":"ask:1798135200000:9009","toolCallId":"ask:1798135200000:9009","toolName":"Bash","target":"ls","detail":"Liste","scope":"ls","argsDigest":"ea4bfd2a9777c398f4703e7e66b7f5f0ad4c8a5c9f9ba659a8da7a22f01945c5","expiresAt":1800727200000}}}},
-      "page": {"event":"status","data":{"streamId":"ask:1798135200000:9009","sequence":2,"data":{"state":"approval_required","displayId":"ask:1798135200000:9009","toolCallId":"ask:1798135200000:9009","toolName":"Bash","target":"ls","detail":"Liste","scope":"ls","argsDigest":"ea4bfd2a9777c398f4703e7e66b7f5f0ad4c8a5c9f9ba659a8da7a22f01945c5","expiresAt":1800727200000,"reason":"choices-unavailable"}}},
-      "bytes": 501
+      "record": {"v":1,"t":"sx.event","ch":2,"s":158,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":58,"kind":"status","payload":{"turnId":"ask:1798135200000:9009","sequence":2,"data":{"status":"approval_required","metadata":{"displayId":"ask:1798135200000:9009","toolCallId":"ask:1798135200000:9009","toolName":"Bash","target":"ls","detail":"{\"sandbox_policy\":\"none\"} · Liste","scope":"ls","argsDigest":"ea4bfd2a9777c398f4703e7e66b7f5f0ad4c8a5c9f9ba659a8da7a22f01945c5","expiresAt":1800727200000}}}},
+      "page": {"event":"status","data":{"streamId":"ask:1798135200000:9009","sequence":2,"data":{"state":"approval_required","displayId":"ask:1798135200000:9009","toolCallId":"ask:1798135200000:9009","toolName":"Bash","target":"ls","detail":"{\"sandbox_policy\":\"none\"} · Liste","scope":"ls","argsDigest":"ea4bfd2a9777c398f4703e7e66b7f5f0ad4c8a5c9f9ba659a8da7a22f01945c5","expiresAt":1800727200000,"reason":"choices-unavailable"}}},
+      "bytes": 534
     },
     "toolOutsideTheList": {
       "noAnswerBecause": "workstation: the tool is not in the list",
@@ -418,7 +418,7 @@
       "record": {"v":1,"t":"sx.permission","ch":2,"s":39,"sid":"remote-session-1","requestId":"00000099-1111-4222-8333-444444444499","argsDigest":"74bb8fe3163ce3343200d08fdfd0aee617692a4bd8fa5819f6cb297af08ee03c","decision":"allow","epoch":7,"grantExpiresAtMs":1798137000000},
       "fileWritten": false,
       "receipt": {
-        "record": {"v":1,"t":"sx.event","ch":2,"s":191,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":91,"kind":"status","payload":{"turnId":"view:receipt-9","sequence":1,"data":{"status":"delivery","metadata":{"disposition":"refused","reason":"stale-request","requestId":"00000001-1111-4222-8333-444444444441"}}}},
+        "record": {"v":1,"t":"sx.event","ch":2,"s":191,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":91,"kind":"status","payload":{"turnId":"view:receipt-9","sequence":1,"data":{"status":"delivery","metadata":{"disposition":"refused","reason":"stale-request","requestId":"00000099-1111-4222-8333-444444444499"}}}},
         "page": {"event":"status","data":{"streamId":"view:receipt-9","sequence":1,"data":{"state":"delivery","disposition":"refused","reason":"stale-request","approvalId":"AgICAgICAgICAgICAgICAgICAgICAgIC"}}},
         "bootstrap": {"approvalId":"AgICAgICAgICAgICAgICAgICAgICAgIC","disposition":"refused","reason":"native-refusal"}
       }
