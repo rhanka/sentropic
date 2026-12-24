@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import type { TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { mountRemote } from '../src/ui/catalogue/index.ts';
 import { connectCommands, missingSiteValues, shellQuoted } from '../src/ui/catalogue/empty.ts';
@@ -15,6 +16,7 @@ import {
   address, assertCspCleanHtml, assertNoDomHtmlSinks, browserFixture, button, opened, snapshotEnd, snapshotPart, speak, work,
 } from './fixtures/ui/browser.ts';
 import { same } from './fixtures/ui/same.ts';
+import { flow } from './fixtures/ui/site.ts';
 
 const sessionOk: RemoteShellSessionInfo = {
   userId: 'owner-1', email: 'owner@sent-tech.ca', tenantId: 'sentropic', expiresAt: 1_900_000_000_000,
@@ -180,22 +182,33 @@ function scheduledTimers() {
   const timers: { delayMs: number; fn: () => void }[] = [];
   return { timers, schedule(delayMs: number, fn: () => void) { timers.push({ delayMs, fn }); return () => {}; } };
 }
-test('should take back its doubt about the session as soon as something proves that it works', async (t) => {
+const ok = () => new Response(JSON.stringify(sessionOk), { status: 200 });
+const unavailable = () => new Response(null, { status: 503 });
+/** A page that is loaded, then cut. Each of its questions about the session waits for the answer that the test gives. */
+async function questioned(t: TestContext) {
   const fixture = desktopFixture();
-  let answer = (_response: Response) => {};
-  let probes = 0;
-  const ok = () => new Response(JSON.stringify(sessionOk), { status: 200 });
-  const fetchImpl = (async () => probes++ ? new Promise<Response>((resolve) => { answer = resolve; }) : ok()) as typeof fetch;
+  const questions: ((response: Response) => void)[] = [];
+  let loaded = false;
+  const fetchImpl = (async (url: string) => {
+    if (url !== '/auth/session') return new Response(null, { status: 404 });
+    if (loaded) return new Promise<Response>((resolve) => { questions.push(resolve); });
+    loaded = true;
+    return ok();
+  }) as unknown as typeof fetch;
   const { timers, schedule } = scheduledTimers();
   const shell = await bootstrapRemoteShell(fixture.root, { fetchImpl, connect: fixture.connect, terminal: fixture.terminal, schedule });
   t.after(async () => { shell.dispose(); await fixture.window.happyDOM.close(); });
-  const doubted = async (response?: Response) => {
-    if (response) answer(response);
-    await settleProbe();
+  /** Whether the page doubts the session, after this answer to its last question, or to an older one. */
+  const doubted = async (answer?: Response, question = questions.length - 1) => {
+    if (answer) questions[question](answer);
+    await flow();
     return fixture.root.textContent!.includes(unavailableCopy(fixture.root).message);
   };
-  const unavailable = () => new Response(null, { status: 503 });
   fixture.sockets[0].ready();
+  return { fixture, timers, doubted };
+}
+test('should take back its doubt about the session as soon as something proves that it works', async (t) => {
+  const { fixture, timers, doubted } = await questioned(t);
   fixture.sockets[0].handlers.close();
   assert.equal(await doubted(unavailable()), true);
   timers.at(-1)!.fn();
@@ -210,6 +223,21 @@ test('should take back its doubt about the session as soon as something proves t
   timers.at(-1)!.fn();
   fixture.sockets[3].handlers.close();
   assert.equal(await doubted(ok()), false, 'the site knows the session, its link is not back yet');
+});
+test('should believe the newest question about the session that has an answer, whatever comes late', async (t) => {
+  const { fixture, timers, doubted } = await questioned(t);
+  // Each try that fails asks again, before the former question has its answer.
+  fixture.sockets[0].handlers.close();
+  for (let socket = 1; socket < 6; socket++) {
+    timers.at(-1)!.fn();
+    fixture.sockets[socket].handlers.close();
+  }
+  assert.equal(await doubted(unavailable(), 1), true);
+  assert.equal(await doubted(ok(), 0), true, 'it worked before this doubt');
+  assert.equal(await doubted(ok(), 3), false, 'it works since');
+  assert.equal(await doubted(unavailable(), 2), false, 'it did not work before');
+  assert.equal(await doubted(unavailable(), 4), true);
+  assert.equal(await doubted(ok(), 5), false);
 });
 test('should re-probe on a bounded backoff after an auth close probe fails transiently and resume on 200', async (t) => {
   const fixture = desktopFixture();

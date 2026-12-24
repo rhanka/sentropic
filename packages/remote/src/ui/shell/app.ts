@@ -208,6 +208,7 @@ function mountRemoteShell(
   let disposed = false;
   let signedOut = false;
   let probeSeq = 0;
+  let probeAnswered = 0;
   let authReprobeCancel: (() => void) | undefined;
   let enrollment: ReturnType<typeof enrollmentPage> | undefined;
   let remote: ReturnType<typeof mountRemote> | undefined;
@@ -246,6 +247,9 @@ function mountRemoteShell(
         endSession();
         return;
       }
+      // Two questions can cross: the answer to the older one says nothing of now.
+      if (seq < probeAnswered) return;
+      probeAnswered = seq;
       if (probe.kind === 'unavailable') {
         // The site has accepted this session again since the question left.
         if (live) return;
