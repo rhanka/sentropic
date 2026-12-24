@@ -82,7 +82,7 @@
   - [x] A change shows its old and new lines, a written file its lines, every request the whole path of its file; never the JSON.
   - [x] Older messages are on offer only once the site says that there are some; what does not come is said, and what cannot be read here is said once.
   - [x] A session without a message yet says that its conversation opens with the first one, and asks to check nothing.
-- [ ] **Lot 5c — Findings of the review of lot 5b** (one test seen failing first for each)
+- [x] **Lot 5c — Findings of the review of lot 5b** (one test seen failing first for each)
   - [x] Older messages that did not come are still said after a cut, with the way to ask for them again.
   - [x] A late answer to an old question about the session neither hides a newer doubt nor brings one back.
   - [x] Only a conversation that begins with its first question has nothing before it: one that is shared late says that what came before cannot be read.
