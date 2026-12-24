@@ -27,6 +27,16 @@ async function opened(t: TestContext, events?: readonly ChatEvent[], ready: (pag
   return { ...browser, desk, conversation, thread, call, open: (tool: string) => call(tool).getByRole('button').tap() };
 }
 
+/** The phone is without a network for the time of `during`, then the page has its conversation back. */
+async function cut({ page, context, dropConnections }: Awaited<ReturnType<typeof opened>>, during: () => Promise<unknown>) {
+  await context.setOffline(true);
+  dropConnections();
+  await during();
+  const back = page.waitForResponse((response) => response.url().endsWith('/bootstrap') && response.ok(), { timeout: 15_000 });
+  await context.setOffline(false);
+  await back;
+}
+
 /** Whether each letter of a text is on the screen without a scroll sideways, in the first place that shows it whole. */
 const shows = (page: Page, text: string) => page.evaluate((words) => {
   const walker = document.createTreeWalker(document.querySelector('#conversation')!, NodeFilter.SHOW_TEXT);
@@ -112,16 +122,11 @@ test('should open the line under the finger, also when it is the last one in sig
 });
 
 test('should take back its doubt about the session once it works again after a cut of the phone', async (t) => {
-  const { page, context, dropConnections } = await opened(t, weeklyReport());
-  const answer = page.getByText('All three checks passed.');
+  const session = await opened(t, weeklyReport());
+  const answer = session.page.getByText('All three checks passed.');
   await answer.waitFor();
-  const doubt = page.getByText(fr('session.unavailable'));
-  await context.setOffline(true);
-  dropConnections();
-  await doubt.waitFor({ timeout: 5_000 });
-  const back = page.waitForEvent('websocket', { timeout: 15_000 });
-  await context.setOffline(false);
-  await (await back).waitForEvent('framereceived');
+  const doubt = session.page.getByText(fr('session.unavailable'));
+  await cut(session, () => doubt.waitFor({ timeout: 5_000 }));
   await doubt.waitFor({ state: 'hidden', timeout: 5_000 });
   assert.equal(await answer.isVisible(), true);
 });
@@ -167,15 +172,18 @@ test('should offer no older messages when nothing came before', async (t) => {
   assert.doesNotMatch(await conversation.innerText(), /ne peuvent pas être lus/);
 });
 
-test('should show that older messages did not come, and load them on a tap', async (t) => {
+test('should show that older messages did not come, also after a cut, and load them on a tap', async (t) => {
   const past = tape('friday');
   past.user('Which report goes out on Friday?');
   past.words('The weekly sales, with one chart.');
   past.done();
   let down = true;
-  const { conversation } = await opened(t, weeklyReport(), (page) => page.route('**/api/v1/chat/sessions/*/history*',
+  const session = await opened(t, weeklyReport(), (page) => page.route('**/api/v1/chat/sessions/*/history*',
     (route) => route.fulfill(down ? { status: 503 } : { json: { events: pageOf(past.events), before: null, partial: false } })));
+  const { conversation } = session;
   const again = conversation.getByRole('button', { name: fr('chat.olderFailed'), exact: true });
+  await again.waitFor({ timeout: 5_000 });
+  await cut(session, () => conversation.getByText(fr('chat.feed.offline')).waitFor({ timeout: 5_000 }));
   await again.waitFor({ timeout: 5_000 });
   down = false;
   await again.tap();

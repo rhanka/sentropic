@@ -191,6 +191,27 @@ test('older turns that do not come can be asked for again, or say that they cann
   assert.equal(site.asked('history').length, 3);
 });
 
+test('older turns that did not come before a cut are still said after it, and can be asked for again', async (t) => {
+  const { site, feed, wait, shown } = await opened(t, 'b');
+  const cut = async (view: string) => {
+    feed.open(undefined);
+    feed.open(view);
+    await flow();
+    await site.say(capabilities);
+    await site.tell(turns('b', 'c'));
+    await wait(QUIET_MS);
+  };
+  site.next.pages = [504, new Promise(() => {}), { events: pageOf(turn('a')), before: null, partial: false }];
+  await feed.askOlder(false);
+  await cut('v2');
+  assert.deepEqual([shown(), feed.older], ['b c', 'failed'], 'the site had refused');
+  void feed.askOlder();
+  await cut('v3');
+  assert.deepEqual([shown(), feed.older], ['b c', 'failed'], 'the site had not answered yet');
+  await feed.askOlder();
+  assert.deepEqual([shown(), feed.older], ['a b c', 'none']);
+});
+
 test('without a gesture nothing is said before the answer, and what does not come is said', async (t) => {
   const { site, feed, shown } = await opened(t, 'c');
   site.next.pages = [504, { events: pageOf(turn('b')), before: place(1), partial: false }, { events: [], before: null, partial: false }];
