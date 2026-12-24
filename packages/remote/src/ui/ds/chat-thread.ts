@@ -85,7 +85,7 @@ export function chatThread(win: Win) {
       const held = this.contains(doc.activeElement) ? doc.activeElement : null;
       const before = this.#views;
       this.#views = new Map(messages.map((message) => {
-        const view = before.get(message.id) ?? messageView(doc, (detail, line) => this.#toggle(detail, line));
+        const view = before.get(message.id) ?? messageView(doc, (detail, line) => this.#toggle(detail, line), (detail) => this.emit('st-permission-fallback', detail));
         view.draw(message);
         return [message.id, view];
       }));

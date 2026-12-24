@@ -21,6 +21,8 @@ interface Options {
   agent(): string;
   /** The list says that this session waits for the person. */
   waiting(): boolean;
+  /** The person goes to the terminal, to answer what the agent asks. */
+  answer(): void;
   /** Whether a conversation can be read here, and how many requests wait in it. */
   panes(available: boolean, requests: number): void;
 }
@@ -31,7 +33,7 @@ const requestsOf = (message?: Message) =>
   (message?.blocks ?? []).filter((block): block is Permission => block.type === 'permission' && !block.outcome && block.expiresAt > Date.now());
 
 /** The conversation of the open session, and the field to answer. A cut takes nothing off the screen. */
-export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft, agent, waiting, panes }: Options) {
+export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft, agent, waiting, answer, panes }: Options) {
   const doc = parent.ownerDocument;
   const win = doc.defaultView!;
   const banner = Object.assign(doc.createElement('p'), { slot: 'status' });
@@ -48,7 +50,7 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
   // Many events of one moment make one drawing.
   const changed = () => { frame ||= win.requestAnimationFrame(draw); };
   const feed = conversationFeed({ sid, fetcher, changed, receipt: heard });
-  const log = threadView(parent, (byHand) => void feed.askOlder(byHand));
+  const log = threadView(parent, (byHand) => void feed.askOlder(byHand), answer);
   const actions = commands(sid, fetcher, terminal, draft, () => {
     const turn = current(feed.messages);
     // Nobody answers what the screen does not show yet.
@@ -88,12 +90,13 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     const { messages, older } = feed;
     const state = stateNow(!messages.length);
     const turn = current(messages);
-    const requests = requestsOf(turn);
+    // Of what was asked before a cut, nobody knows whether it still waits.
+    const requests = state === 'live' && !feed.reading ? requestsOf(turn) : [];
     if (state !== 'live') actions.freeze();
     // A cut is not an answer: what is on screen stays there.
     if (state !== 'connecting' && state !== 'offline') available = state === 'live';
     say(state, !messages.length);
-    log.keep(undefined, () => log.render({ messages, agent: agent(), working: turn !== undefined, older }));
+    log.keep(undefined, () => log.render({ messages, agent: agent(), working: turn !== undefined, older, requests }));
     panel.render(state === 'closed');
     panes(available, requests.length);
     clearTimeout(expiry);

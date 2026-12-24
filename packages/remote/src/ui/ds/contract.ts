@@ -68,14 +68,13 @@ export type ChatBlock =
     readonly labels: { readonly args: string; readonly result: string; readonly truncated: string };
   }
   | {
-    /** Read only: no choice, no answer, and where the person answers. */
+    /** Read only: no choice, and no answer here. It is in the thread as long as it waits for the person. */
     readonly type: 'permission'; readonly id: string; readonly toolCallId: string; readonly toolName: string;
     readonly choices: readonly []; readonly controlled: true; readonly cancelValue: null; readonly disabled: true;
-    readonly target: string; readonly detail: string; readonly scope: string; readonly expiresAt: number;
-    /** Said after `labels.decision`: the request is over. */
-    readonly value?: string;
-    readonly fallbackReason: string;
-    readonly labels: { readonly title: string; readonly tool: string; readonly decision: string; readonly target: string; readonly expired: string; readonly fallbackAction: string };
+    /** Ask: `target` is whole, in fixed width, in a frame of its own: the button stays in reach under it. Empty: no frame. */
+    readonly detail: string; readonly target: string;
+    /** Ask: `fallbackAction` names a button, which sends `st-permission-fallback`. */
+    readonly labels: { readonly title: string; readonly fallbackAction: string };
   };
 export interface ChatMessage {
   readonly id: string;
@@ -130,6 +129,8 @@ export interface ThreadMethods {
 export interface ElementEvents {
   'st-session-select': { readonly id: string };
   'st-tool-toggle': { readonly toolCallId: string; readonly expanded: boolean };
+  /** The person goes where the request is answered. */
+  'st-permission-fallback': { readonly toolCallId: string };
   /** `byHand`: the person used the control or went up. Otherwise the top was in sight without a gesture. */
   'st-thread-older': { readonly byHand: boolean };
 }

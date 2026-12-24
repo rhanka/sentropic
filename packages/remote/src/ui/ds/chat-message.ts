@@ -7,6 +7,7 @@ type BlockOf<Type extends Kind> = Extract<ChatBlock, { type: Type }>;
 interface Part<Type extends Kind = Kind> { readonly node: HTMLElement; update(block: BlockOf<Type>): void }
 /** `line`: what the person touched. */
 type Toggle = (detail: ElementEvents['st-tool-toggle'], line: HTMLElement) => void;
+type Answer = (detail: ElementEvents['st-permission-fallback']) => void;
 
 function text(doc: Document): Part<'text'> {
   const node = make(doc, 'div', 'st-chatMessage__part');
@@ -137,31 +138,35 @@ function tool(doc: Document, toggle: Toggle): Part<'tool-call'> {
   };
 }
 
-/** A request that is read here and answered elsewhere: it has no button. */
-function permission(doc: Document): Part<'permission'> {
+/** A request that is read here and answered elsewhere: its button leads there. */
+function permission(doc: Document, answer: Answer): Part<'permission'> {
   const node = make(doc, 'section', 'st-chatPermission');
+  const title = make(doc, 'p', 'st-chatPermission__title');
+  const reason = make(doc, 'p', 'st-chatPermission__reason');
+  const target = code(doc, ' st-chatPermission__target');
+  const button = make(doc, 'button', 'st-button st-button--sm st-button--primary st-chatPermission__fallbackAction');
+  let shown: BlockOf<'permission'>;
+  node.setAttribute('role', 'group');
+  button.type = 'button';
+  button.addEventListener('click', () => answer({ toolCallId: shown.toolCallId }));
   return {
     node,
-    update({ labels, toolName, target, detail, scope, value, fallbackReason }) {
-      const line = (part: string, content: string) => make(doc, 'p', `st-chatPermission__${part}`, content);
-      const term = (label: string, content: string) => {
-        const row = make(doc, 'div');
-        row.append(make(doc, 'dt', '', label), make(doc, 'dd', '', content));
-        return row;
-      };
-      const terms = make(doc, 'dl', 'st-chatPermission__terms');
-      // The scope adds nothing when the target already says it.
-      terms.append(term(labels.tool, toolName), term(labels.target, target.includes(scope) ? target : `${target} (${scope})`));
-      node.className = `st-chatPermission st-chatPermission--${value ? 'resolved' : 'pending'}`;
-      node.replaceChildren(line('title', labels.title), line('reason', detail), terms, ...(value
-        ? [line('status', `${labels.decision} ${value}`)]
-        : [line('fallbackReason', fallbackReason), line('fallbackAction', labels.fallbackAction)]));
+    update(block) {
+      shown = block;
+      const { labels } = block;
+      node.setAttribute('aria-label', labels.title);
+      title.textContent = labels.title;
+      write(reason, block.detail);
+      target.setAttribute('aria-label', block.toolName);
+      write(target, block.target);
+      button.textContent = labels.fallbackAction;
+      place(node, [title, ...(block.detail ? [reason] : []), ...(block.target ? [target] : []), button]);
     },
   };
 }
 
 /** One turn of one side. A part that stays is never replaced: its focus and its scroll stay with it. */
-export function messageView(doc: Document, toggle: Toggle) {
+export function messageView(doc: Document, toggle: Toggle, answer: Answer) {
   const node = make(doc, 'article');
   const above = make(doc, 'p', 'st-chatMessage__notice');
   const bubble = make(doc, 'div', 'st-chatMessage__bubble');
@@ -188,7 +193,7 @@ export function messageView(doc: Document, toggle: Toggle) {
       node.setAttribute('aria-label', message.authorLabel);
       node.setAttribute('aria-busy', String(working));
       parts = new Map(message.blocks.map((block) => {
-        const part = parts.get(block.id) ?? (block.type === 'text' ? text(doc) : block.type === 'tool-call' ? tool(doc, toggle) : permission(doc)) as Part;
+        const part = parts.get(block.id) ?? (block.type === 'text' ? text(doc) : block.type === 'tool-call' ? tool(doc, toggle) : permission(doc, answer)) as Part;
         part.update(block);
         return [block.id, part];
       }));
