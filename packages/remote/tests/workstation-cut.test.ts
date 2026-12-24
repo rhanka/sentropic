@@ -234,3 +234,23 @@ test('a page back from a cut offers control as soon as its terminal is back, and
   j.pump();
   assert.equal(j.shown().status, 'You have control');
 });
+
+test('a request for control is not lost either when the workstation leaves before it has confirmed the last keys', { timeout }, async t => {
+  const j = await joined(t);
+  j.pages[0].cut();
+  j.retries.pop()!();
+  await j.pages[1].open();
+  j.node.opened(undefined, 7);
+  j.pump();
+  j.drop();
+  const back = j.s.node();
+  back.opened(undefined, 7);
+  back.catalogue();
+  j.pump();
+  button(j.f.root, 'Take control again').click();
+  j.pump();
+  assert.equal(j.shown().status, messages['control.requesting'].en);
+  back.receive({ t: 'term.in.synced', ch: back.socket.last('term.in.sync').ch, sid: terminal.sid, epoch: 7, syncedThroughInSeq: 0, evicted: false });
+  j.pump();
+  assert.notEqual(j.shown().status, messages['control.requesting'].en, 'the site has answered');
+});

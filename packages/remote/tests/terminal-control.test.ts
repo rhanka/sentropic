@@ -140,3 +140,20 @@ test('should say after a cut that the site still keeps the control of this page,
   cut(control('lost-link', 2), { ...synced(0), epoch: 2 });
   assert.equal(refused(), says('control.refused-held'), 'it ended during the cut');
 });
+
+test('should hold a request for control until the site answers one, whatever comes meanwhile', (t) => {
+  const { receive, view, asked } = terminal(t);
+  view.suspend();
+  view.resume();
+  receive(opened, control('released', 1));
+  const before = asked();
+  // The workstation has not confirmed the last keys yet: some output is lost, then its link is cut.
+  receive({ t: 'term.gap', ch: 2, fromSeq: 1, toSeq: 8 }, { ...opened, gap: true }, out(9));
+  view.hold();
+  receive(opened);
+  view.back();
+  view.acquire();
+  assert.equal(asked(), before);
+  receive(synced(0));
+  assert.equal(asked(), before + 1);
+});
