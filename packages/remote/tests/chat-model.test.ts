@@ -103,6 +103,24 @@ test('a long conversation loses its oldest blocks first, and says so', () => {
   assert.ok(block.type === 'text' && block.text.length < LIMIT && block.text.endsWith('x300'), 'one text too long by itself keeps its end');
 });
 
+test('a request that is too long keeps its start, which names its file, and says that it is cut', () => {
+  const start = '{"file_path":"/home/zoe/report/weekly.ts","content":"';
+  const asking = (pieces: number) => {
+    const turn = tape('t');
+    turn.emit('tool_call_start', { tool_call_id: 'w', name: 'Write', args: start });
+    for (let at = 0; at < pieces; at++) turn.emit('tool_call_delta', { tool_call_id: 'w', delta: at + 'x'.repeat(4096) });
+    return turn.events;
+  };
+  const callOf = ([{ blocks: [call], gap }]: readonly Message[]) => { assert.ok(call.type === 'tool-call'); return { ...call, gap }; };
+  const { args, cut, gap } = callOf(read(asking(400)).messages);
+  assert.ok(args.startsWith(start + '0x') && args.length < LIMIT / 8, 'its start stays, and not much more');
+  assert.deepEqual([cut, gap], [true, undefined], 'the end is missing, not what came before');
+  assert.equal(callOf(read(asking(4)).messages).cut, false);
+  const events = asking(400);
+  assert.equal(callOf(joined([turnsOf(events.slice(0, 200)), turnsOf(events.slice(200))])).args, args, 'what follows a cut is not glued to it');
+  assert.equal(callOf(joined([turnsOf(events.slice(0, 3)), turnsOf(events.slice(3, 9))])).args, callOf(turnsOf(events.slice(0, 9))).args);
+});
+
 test('a page that ends inside a turn is one turn with what follows, and the text on screen keeps its name', () => {
   const events = weeklyReport();
   const cut = events.findIndex(({ type, data }) => type === 'tool_call_result' && data.tool_call_id === 'test');

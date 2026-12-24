@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
-import { projection, turnsOf } from '../src/ui/chat/model.ts';
+import { joined, projection, turnsOf } from '../src/ui/chat/model.ts';
 import type { Message } from '../src/ui/chat/model.ts';
 import type { ChatEvent } from '../src/ui/chat/reader.ts';
 import { subjectOf, threadView } from '../src/ui/chat/thread.ts';
@@ -43,6 +43,21 @@ test('a tool is one line, opens under the finger and keeps its focus while it ru
   assert.match(root.textContent!, /Expected 6 points, received 7.*One test still expects six points/s);
   tool.click();
   assert.doesNotMatch(root.textContent!, /Expected 6 points/);
+});
+
+test('a call whose start is not there shows what came back, and its request once it is whole', (t) => {
+  const { root, render, line } = mounted(t);
+  const turn = tape('t');
+  turn.emit('tool_call_start', { tool_call_id: 'w', name: 'Write', args: '{"file_path":"data/day.csv","con' });
+  turn.emit('tool_call_delta', { tool_call_id: 'w', delta: 'tent":"monday\\ntuesday"}' });
+  turn.emit('tool_call_result', { tool_call_id: 'w', result: { status: 'completed', output: 'File created.' } });
+  const [head, tail] = [turnsOf(turn.events.slice(0, 1)), turnsOf(turn.events.slice(1))];
+  render(tail);
+  line('Tool · completed').click();
+  const body = () => root.querySelector('.st-chatToolCall__body')!.textContent;
+  assert.equal(body(), 'ResultFile created.', 'the end of a request says nothing to a person');
+  render(joined([head, tail]));
+  assert.equal(body(), 'RequestFiledata/day.csvcontentmondaytuesdayResultFile created.');
 });
 
 test('the line of a tool says what it is about, without the rest of its path', () => {

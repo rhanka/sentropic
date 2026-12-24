@@ -3,7 +3,7 @@ import type { ChatArgument, ChatBlock, ChatMessage, ThreadAnchor } from '../ds/c
 import type { MessageKey } from '../i18n/messages.ts';
 import { localeOf, t } from '../i18n/text.ts';
 import type { OlderState } from './history.ts';
-import type { Block, Message } from './model.ts';
+import type { Block, Message, Tool } from './model.ts';
 import { requestOf } from './request.ts';
 
 export interface Reading {
@@ -56,7 +56,9 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
   listen(thread, 'st-thread-older', ({ byHand }) => older(byHand));
 
   /** The same list as long as nothing is added to it: what the person reads in it keeps its place. */
-  function argsOf(id: string, json: string) {
+  function argsOf(id: string, { name, args: json }: Tool) {
+    // A call without its start gives the end of a request, which says nothing to a person.
+    if (!name) return [];
     const from = localeOf(doc) + json;
     if (asked.get(id)?.from !== from) asked.set(id, { from, args: requestOf(json, t(doc, 'chat.file')) });
     return asked.get(id)!.args;
@@ -69,7 +71,7 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
       type: 'tool-call', id, toolCallId: id, toolName: block.name || t(doc, 'chat.tool'), summary: subjectOf(block.args),
       // A call can lack its result once its turn is over: it does not run any more.
       status: block.status === 'running' && !active ? 'completed' : block.status,
-      args: argsOf(id, block.args), result: block.result || undefined, truncated: block.cut, expanded: unfolded.has(id),
+      args: argsOf(id, block), result: block.result || undefined, truncated: block.cut, expanded: unfolded.has(id),
       statusLabels: { running: t(doc, 'chat.tool.running'), completed: t(doc, 'chat.tool.completed'), failed: t(doc, 'chat.tool.failed') },
       labels: { args: t(doc, 'chat.args'), result: t(doc, 'chat.result'), truncated: t(doc, 'chat.truncated') },
     };

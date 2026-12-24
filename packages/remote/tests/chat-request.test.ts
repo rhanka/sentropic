@@ -48,5 +48,21 @@ test('a request whose end is missing shows what came', () => {
   assert.deepEqual(read('{"command":"C:\\\\'), ['command: C:\\']);
   assert.deepEqual(read('{"command":"ls","descr'), ['command: ls']);
   assert.deepEqual(read('{"command":"ls","timeout":'), ['command: ls']);
+  for (const number of ['5', '50', '-1.5', '2e3', '1e']) assert.deepEqual(read('{"command":"ls","timeout":' + number), ['command: ls'], number + ' can go on');
+  assert.deepEqual([read('{"timeout":50,'), read('{"timeout":50 '), read('{"all":true'), read('{"list":[10,2')], [['timeout: 50'], ['timeout: 50'], ['all: true'], ['list: - 10']]);
   assert.deepEqual(read('{"edits":[{"old_string":"a","new_string":"b"},{"old_st'), ['- a\n+ b']);
+});
+
+test('a request of any depth and of any shape can be read, at once', () => {
+  const start = performance.now();
+  for (const levels of [5_000, 100_000]) for (const [open, close] of [['[', ']'], ['{"a":', '}'], ['{"edits":[', ']}']]) {
+    for (const end of [close.repeat(levels), '']) {
+      const [shown, ...others] = read(open.repeat(levels) + '"x"' + end);
+      assert.deepEqual(others, []);
+      assert.match(shown, /^[^{}[\]"]{1,400}…$/, `${levels} times ${open}`);
+    }
+  }
+  assert.ok(performance.now() - start < 2_000, 'a person who opens it does not wait');
+  assert.deepEqual(read('{"old_string":{"toString":1},"new_string":[{"a":1}]}'), ['- toString: 1\n+ -\n+   a: 1']);
+  assert.deepEqual(read('{"file_path":{"toString":null},"edits":[null,{"edits":"b"}]}'), ['File: toString: null', 'edit: null', 'edits: b']);
 });
