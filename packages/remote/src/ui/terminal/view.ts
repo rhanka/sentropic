@@ -1407,7 +1407,11 @@ export function openTerminal(parent: HTMLElement, options: Options) {
             settling = undefined;
             mapped = false;
             resuming = !!opened;
-            note('terminal.resuming');
+            if (!opened && frame.code === 'capacity') {
+              note('refused.capacity');
+              setText(reopen, 'terminal.retry');
+              reopen.hidden = false;
+            } else note('terminal.resuming');
             refresh();
             return;
           }

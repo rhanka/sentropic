@@ -143,7 +143,8 @@ test('a fenced relay pauses through further output and reopens at the last deliv
   assert.equal(h.trunkFrames.some(f => f.t === 'term.close'), false);
   assert.equal(h.trunkFrames.filter(f => f.t === 'credit').length, credits);
   h.setBarrier(true);
-  h.broker.refreshConnState();
+  h.broker.sweep();
+  assert.equal(h.frames.findLast(f => f.t === 'conn.state')?.mode, 'full');
   const rech = h.trunkFrames.findLast(f => f.t === 'term.open');
   assert.ok(rech && rech.ch !== ch.ch, 'the reopen forwards on a new trunk channel');
   assert.equal(rech.afterSeq, 1);
