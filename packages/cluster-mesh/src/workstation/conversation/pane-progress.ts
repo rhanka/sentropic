@@ -22,7 +22,6 @@ export async function agentProgress(transcript: string) {
   }
 }
 
-
 type Summary = Record<string, unknown>;
 const measures = ['contextUsed', 'quota', 'lastProgressAt'];
 
@@ -35,12 +34,10 @@ export function minuteUpdate(previous: Summary | undefined, next: Summary, elaps
   const result = { ...next };
   for (const key of measures) {
     if (!(key in next)) continue; // loss of evidence clears the figure immediately
-    if (!(key in previous)) delete result[key];
-    else if (key === 'quota' && Array.isArray(previous.quota) && Array.isArray(next.quota)) {
-      const fresh = next.quota;
-      const kept = previous.quota.filter(old => fresh.some(w => w.kind === old.kind && w.reset === old.reset));
-      if (kept.length) result.quota = kept;
-      else delete result.quota;
+    if (!(key in previous)) continue;
+    if (key === 'quota' && Array.isArray(previous.quota) && Array.isArray(next.quota)) {
+      const old = previous.quota;
+      result.quota = next.quota.map(w => old.find(item => item.kind === w.kind && item.reset === w.reset) ?? w);
     } else result[key] = previous[key];
   }
   return result;

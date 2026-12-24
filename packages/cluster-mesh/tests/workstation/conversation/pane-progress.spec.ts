@@ -24,3 +24,13 @@ it('groups moving figures while immediately clearing missing context and publish
   expect(minuteUpdate(previous, next, 60000)).toEqual(next);
   expect(minuteUpdate(previous, { activity: 'idle' }, 1)).toEqual({ activity: 'idle' });
 });
+it('publishes first and returning figures immediately, including a single weekly window', () => {
+  const weekly = { kind: 'seven_day', used: 57, reset: 600000 };
+  const first = { contextUsed: 38, quota: [weekly] };
+  expect(minuteUpdate({}, first, 10)).toEqual(first);
+  const absent = minuteUpdate(first, {}, 10);
+  expect(minuteUpdate(absent, first, 10)).toEqual(first);
+  const added = { kind: 'five_hour', used: 2, reset: 120000 };
+  expect(minuteUpdate(first, { quota: [{ ...weekly, used: 58 }, added] }, 10))
+    .toEqual({ quota: [weekly, added] });
+});
