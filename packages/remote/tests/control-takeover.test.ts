@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { controlledPages, second, settle } from './fixtures/broker/controlled-pages.ts';
-import { terminal } from './fixtures/broker/scenario.ts';
+import { controlled, scenario, terminal } from './fixtures/broker/scenario.ts';
 
 // A page that closes while it holds control leaves its lease behind for 30 seconds. The same
 // person asks again from another page: once that request is authorized, the old channel closes
@@ -343,4 +343,39 @@ test('a refusal or a loss that names only the channel reaches the page, and cuts
   await owner.take();
   node.receive({ t: 'term.ctl.state', ch, ...terminal, incarnation: 'host-0', state: 'refused-recent-human' });
   assert.equal(owner.state().state, 'taken-back');
+});
+
+test('a close of the page left behind that cannot be written ends the request once, and tells the page', async () => {
+  for (const failing of ['parked', 'current'] as const) {
+    const { h, node, owner, old } = await left();
+    const back = h.page(owner.id);
+    back.send({ t: 'resume', ch: 2, nodeId: 'node', ...terminal, epoch: 1, lastAckedInSeq: 0, afterSeq: null, receivedSegBytes: 0 });
+    const { ch: current } = node.socket.last('term.open');
+    node.opened(current, 1);
+    back.drop();
+    const next = await ready(h, node);
+    // The socket of the link is gone, or its queue is full: that close is not written.
+    const { write } = node.socket;
+    const refused = failing === 'parked' ? old : current;
+    node.socket.write = (frame) => frame.t === 'term.close' && frame.ch === refused ? false : write(frame);
+    await next.page.take(next.challenge);
+    assert.equal(node.socket.closed, 'disconnected', failing);
+    const { opId } = h.receipts.filter(({ event }) => event === 'term-ctl-intent').at(-1)!;
+    assert.deepEqual(h.receipts.filter((receipt) => receipt.opId === opId && receipt.event === 'term-ctl-outcome')
+      .map(({ outcome, reason }) => [outcome, reason]), [['refused', 'link-lost']], failing);
+    assert.equal(next.page.state().state, 'refused-held', `${failing}: the page is told`);
+  }
+});
+
+test('without an audit, a close of the page left behind that cannot be written ends the request too', async (t) => {
+  const s = scenario(t);
+  const { browser, node, ch } = await controlled(s);
+  browser.drop();
+  const next = await s.browser();
+  next.open();
+  node.opened(node.socket.last('term.open').ch, 7);
+  const { write } = node.socket;
+  node.socket.write = (frame) => frame.t === 'term.close' && frame.ch === ch ? false : write(frame);
+  next.acquire();
+  assert.deepEqual([node.socket.closed, next.socket.last('term.ctl.state').state], ['disconnected', 'refused-held']);
 });
