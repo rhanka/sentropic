@@ -1097,18 +1097,40 @@ export function createMondayRemoteRuntime(
         // invalidate grants and ceremonies → cancel queued forwards and release
         // leases → close browser/trunk sockets → persist admitted restrictive
         // transitions → close the HTTP listener → conditional clean-stop marker.
-        host.stopAccepting();
-        server.invalidateAuthorizations('drain');
-        await server.drain();
-        trunk.close();
-        await controlState.flushPending().catch(() => false);
-        await host.close();
-        // The clean-stop marker is written only with zero pending or ambiguous
-        // restrictive persistence and after irrevocable surrender of authority —
-        // a superseded broker never writes one. Otherwise run_state stays
-        // 'running' and the replacement starts locked (fail-closed).
-        if (!superseded && !controlState.pendingRestrictive()) {
-          await brokerGeneration.markCleanStop().catch(() => false);
+        let reported = false;
+        const report = (outcome: 'applied' | 'refused' | 'uncertain', reason?: string) => {
+          if (reported) return;
+          reported = true;
+          // Keep the reason available even when the audit database itself is down.
+          if (reason) log(`Remote clean-stop ${outcome} (${reason})`);
+          return audit.record('clean-stop', 1, { outcome, reason });
+        };
+        // Leave the writer one second before the CLI's forced exit.
+        const deadline = setTimeout(() => { void report('uncertain', 'drain-timeout'); }, shutdownTimeoutMs - 1_000);
+        deadline.unref();
+        try {
+          host.stopAccepting();
+          server.invalidateAuthorizations('drain');
+          await server.drain();
+          trunk.close();
+          const flushed = await controlState.flushPending().catch(() => false);
+          await host.close();
+          brokerGeneration.stop();
+          // Never mark a pending or ambiguous restrictive write as clean.
+          if (superseded) await report('refused', 'superseded');
+          else if (brokerGeneration.state().brokerGeneration === null) await report('refused', 'generation-unclaimed');
+          else if (controlState.pendingRestrictive()) await report('refused', 'pending-restriction');
+          else if (!flushed) await report('uncertain', 'flush-unconfirmed');
+          else if (!reported) {
+            const marked = await brokerGeneration.markCleanStop().catch(() => false);
+            if (marked) await report('applied');
+            else await report('uncertain', 'marker-unconfirmed');
+          }
+        } catch (error) {
+          await report('uncertain', 'drain-failed');
+          throw error;
+        } finally {
+          clearTimeout(deadline);
         }
         reconciler.stop();
         await reconciler.close().catch(() => undefined);
