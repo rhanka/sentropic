@@ -136,6 +136,7 @@
   - [x] Tests: failed dials across a site installation keep ordinary retries; a lost reply still waits.
   - [x] Tests: the duplicate link wait survives a worker stop before the site replies.
   - [x] After a clean site close, a dial failing before the greeting follows ordinary delays; a lost reply waits 47 s.
+  - [x] Tests: the complete terminal line stream is bound to its sequence.
   - [ ] Lot gate: as Lot 1.
 
 - [ ] **Lot N-2 — UAT**
