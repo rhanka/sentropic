@@ -233,6 +233,7 @@
     "tests/fixtures/pipeline/uv-command/Dockerfile",
     "tests/fixtures/role-names.ts",
     "tests/fixtures/ui/language.ts",
+    "tests/fixtures/ui/conversation.ts",
     "tests/fixtures/ui/joined.ts",
     "tests/fixtures/ui/same.ts",
     "tests/fixtures/ui/site.ts",
