@@ -1,4 +1,4 @@
-import type { ChatBlock, ChatMessage, ElementEvents } from './contract.ts';
+import type { ChatArgument, ChatBlock, ChatMessage, ElementEvents } from './contract.ts';
 import { make, mark, place, write } from './drawn.ts';
 import { icon } from './icons.ts';
 
@@ -22,6 +22,29 @@ function text(doc: Document): Part<'text'> {
   };
 }
 
+/** A place that scrolls, also from the keyboard. */
+function code(doc: Document, kind = '') {
+  const node = make(doc, 'pre', 'st-chatCode' + kind);
+  node.tabIndex = 0;
+  node.setAttribute('role', 'group');
+  return node;
+}
+
+/** One argument of a call: its name, then its text, or its lines in a frame. */
+function argument(doc: Document, arg: ChatArgument, title: string) {
+  const node = make(doc, 'div', 'st-chatArgument');
+  if (arg.name) node.append(make(doc, 'span', 'st-chatArgument__name', arg.name));
+  if ('text' in arg) node.append(make(doc, 'span', 'st-chatArgument__text', arg.text));
+  else {
+    const frame = code(doc, ' st-chatCode--lines');
+    frame.setAttribute('aria-label', arg.name ?? title);
+    frame.append(...arg.lines.map(({ text, change }) =>
+      make(doc, change === 'removed' ? 'del' : change === 'added' ? 'ins' : 'span', 'st-chatCode__line', text)));
+    node.append(frame);
+  }
+  return node;
+}
+
 const TONES = { running: 'info', completed: 'success', failed: 'error' } as const;
 
 /** One line for a call. What was asked and what came back open under it. */
@@ -36,17 +59,15 @@ function tool(doc: Document, toggle: Toggle): Part<'tool-call'> {
   const word = make(doc, 'span', 'st-statusDot__label');
   const body = make(doc, 'div', 'st-chatToolCall__body');
   const cut = make(doc, 'p', 'st-chatToolCall__notice');
-  const section = () => {
+  const section = (content: HTMLElement) => {
     const root = make(doc, 'div', 'st-chatToolCall__section');
     const label = make(doc, 'p', 'st-chatToolCall__sectionLabel');
-    const code = make(doc, 'pre', 'st-chatCode');
-    // A long line scrolls, also from the keyboard.
-    code.tabIndex = 0;
-    code.setAttribute('role', 'group');
-    root.append(label, code);
-    return { root, show(title: string, content: string) { label.textContent = title; code.setAttribute('aria-label', title); write(code, content); } };
+    root.append(label, content);
+    return { root, name(title: string) { label.textContent = title; } };
   };
-  const [args, result] = [section(), section()];
+  const [list, output] = [make(doc, 'div', 'st-chatToolCall__args'), code(doc)];
+  const [args, result] = [section(list), section(output)];
+  let asked: readonly ChatArgument[] = [];
   let shown: BlockOf<'tool-call'>;
   line.type = 'button';
   line.addEventListener('click', () => toggle({ toolCallId: shown.toolCallId, expanded: !shown.expanded }, line));
@@ -68,10 +89,14 @@ function tool(doc: Document, toggle: Toggle): Part<'tool-call'> {
       line.setAttribute('aria-label', [block.toolName, block.summary, said].filter(Boolean).join(' · '));
       line.setAttribute('aria-expanded', String(expanded));
       chevron.classList.toggle('st-chatToolCall__chevron--open', expanded);
-      if (block.args) args.show(labels.args, block.args);
-      if (block.result) result.show(labels.result, block.result);
+      args.name(labels.args);
+      if (block.args !== asked) list.replaceChildren(...block.args.map((arg) => argument(doc, arg, labels.args)));
+      asked = block.args;
+      result.name(labels.result);
+      output.setAttribute('aria-label', labels.result);
+      write(output, block.result ?? '');
       cut.textContent = truncated ? labels.truncated : '';
-      const sections = [...(block.args ? [args.root] : []), ...(block.result ? [result.root] : [])];
+      const sections = [...(asked.length ? [args.root] : []), ...(block.result ? [result.root] : [])];
       place(body, sections);
       place(node, [line, ...(expanded && sections.length ? [body] : []), ...(truncated ? [cut] : [])]);
     },

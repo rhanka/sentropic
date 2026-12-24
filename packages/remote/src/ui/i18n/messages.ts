@@ -301,6 +301,7 @@ export const messages = {
   'chat.tool.failed': { en: 'failed', fr: 'échec' },
   'chat.tool.completed': { en: 'completed', fr: 'terminé' },
   'chat.args': { en: 'Request', fr: 'Demande' },
+  'chat.file': { en: 'File', fr: 'Fichier' },
   'chat.result': { en: 'Result', fr: 'Résultat' },
   // How a turn ended, when that needs a word
   'chat.end.cancelled': { en: 'Answer stopped.', fr: 'Réponse arrêtée.' },
