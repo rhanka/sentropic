@@ -287,6 +287,11 @@ st-chat-thread > .st-chatThread {
 .st-chatArgument__name { color: var(--st-semantic-text-secondary); font-size: .75rem; }
 .st-chatArgument__text { font-family: var(--st-font-mono, monospace); font-size: .8125rem; min-inline-size: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
 .st-chatArgument > .st-chatCode { flex: 1 0 100%; min-inline-size: 0; }
+/* A sign that no one sees, written out. The same letters in the text have no such frame, also where the page has no colours. */
+.st-chatSign {
+  background: color-mix(in srgb, var(--st-semantic-feedback-warning) 20%, transparent); border: 1px solid currentColor; border-radius: .25em;
+  font-family: var(--st-font-mono, monospace); font-size: .85em; margin-inline: 1px; padding-inline: .2em; white-space: nowrap;
+}
 
 .st-chatPermission {
   border: 1px solid var(--st-semantic-feedback-warning); border-radius: var(--st-radius-md, .5rem); display: grid; font-size: .875rem;

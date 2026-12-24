@@ -375,6 +375,7 @@ export const messages = {
   'chat.ask.cut': { en: 'The rest is in the terminal.', fr: 'La suite est dans le terminal.' },
   'chat.ask.terminal': { en: 'Answer in the terminal', fr: 'Répondre dans le terminal' },
   // Answered here, with one tap
+  'chat.unseen': { en: 'unseen character {code}', fr: 'caractère invisible {code}' },
   'chat.answer.once': { en: 'Yes, this time', fr: 'Oui, cette fois' },
   'chat.answer.no': { en: 'No', fr: 'Non' },
   'chat.answer.none': { en: 'Do not answer', fr: 'Ne pas répondre' },

@@ -1,5 +1,5 @@
 import type { ChatArgument, ChatBlock, ChatChoice, ChatMessage, ElementEvents } from './contract.ts';
-import { make, mark, place, write } from './drawn.ts';
+import { aloud, make, mark, place, spell, write } from './drawn.ts';
 import { icon } from './icons.ts';
 
 type Kind = ChatBlock['type'];
@@ -41,14 +41,14 @@ function argument(doc: Document) {
   return {
     node,
     update(arg: ChatArgument, title: string) {
-      write(name, arg.name ?? '');
-      if ('text' in arg) write(words, arg.text);
+      spell(name, arg.name ?? '');
+      if ('text' in arg) spell(words, arg.text);
       else {
-        frame.setAttribute('aria-label', arg.name ?? title);
+        frame.setAttribute('aria-label', aloud(arg.name ?? title));
         lines = arg.lines.map(({ text, change }, at) => {
           const tag = change === 'removed' ? 'del' : change === 'added' ? 'ins' : 'span';
           const line = lines[at]?.localName === tag ? lines[at] : make(doc, tag, 'st-chatCode__line');
-          write(line, text);
+          spell(line, text);
           return line;
         });
         place(frame, lines);
@@ -70,7 +70,7 @@ function request(doc: Document) {
       asked = args;
       const ranks = new Map<string, number>();
       parts = new Map(args.map((arg) => {
-        const { name = '' } = arg;
+        const name = aloud(arg.name ?? '');
         ranks.set(name, (ranks.get(name) ?? 0) + 1);
         const key = ranks.get(name) + ' ' + name;
         const part = parts.get(key) ?? argument(doc);
@@ -191,7 +191,7 @@ function answerForm(doc: Document, choose: (value: string) => void) {
     const node = buttons.get(value) ?? build(value, part);
     buttons.set(value, node);
     node.className = `st-button st-button--sm st-button--${kind}`;
-    write(node, label);
+    spell(node, label);
     mark(node, 'aria-disabled', shown!.disabled && 'true');
     mark(node, 'aria-pressed', shown!.chosen === value && 'true');
     return node;
@@ -205,7 +205,11 @@ function answerForm(doc: Document, choose: (value: string) => void) {
       const { args = [], options = [], choices, labels, toolName } = block;
       frame.setAttribute('aria-label', toolName);
       asked.update(args, toolName);
-      const list = options.flatMap((choice) => [button(choice, frame, 'secondary'), ...(choice.description ? [make(doc, 'p', '', choice.description)] : [])]);
+      const list = options.flatMap((choice) => {
+        const under = make(doc, 'p');
+        spell(under, choice.description ?? '');
+        return [button(choice, frame, 'secondary'), ...(choice.description ? [under] : [])];
+      });
       place(frame, [asked.node, ...list, end]);
       write(below, labels.more ?? '');
       const row = choices.map((choice, at) => button(choice, actions, at < choices.length - 1 ? 'primary' : 'secondary'));
