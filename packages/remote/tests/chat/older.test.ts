@@ -220,6 +220,45 @@ test('a page that breaks the rules is refused, and the live conversation goes on
   }
 });
 
+test('a frame given twice changes nothing', async (t) => {
+  const deltas = async (answer: Response) => ((await answer.json()) as { events?: { data: Fields }[] }).events?.map(({ data }) => data.delta);
+  {
+    const { older, asked, frame } = await started(t);
+    const wait = older();
+    await flow();
+    for (const [index, delta] of [[0, 'a'], [1, 'b'], [0, 'a']] as const) frame(asked()[0], { index, last: false, partial: false, event: words('t', delta) });
+    frame(asked()[0], { index: 2, last: true, partial: false, event: words('t', 'c'), before: null });
+    assert.deepEqual(await deltas(await wait), ['a', 'b', 'c']);
+  }
+});
+
+test('without a new request, a page does not start again, and another frame in the place of one breaks it', async (t) => {
+  {
+    const { older, said, asked, frame, goesOn } = await started(t);
+    const wait = older();
+    await flow();
+    for (const [index, delta] of [[0, 'a'], [1, 'b'], [0, 'x']] as const) frame(asked()[0], { index, last: false, partial: false, event: words('t', delta) });
+    frame(asked()[0], { index: 1, last: true, partial: false, event: words('t', 'y'), before: null });
+    assert.deepEqual(await said(wait), [502, 'invalid-reply']);
+    await goesOn();
+  }
+});
+
+test('a place that was read, or the one being read, cannot come next', async (t) => {
+  for (const loop of [[first], [second, first]]) {
+    const { older, said, asked, send } = await started(t);
+    let place: string | undefined;
+    for (const [i, before] of [first, ...loop].entries()) {
+      const wait = older(place);
+      await flow();
+      send(asked()[i], [words('t', String(i))], before);
+      if (i === loop.length) assert.deepEqual(await said(wait), [502, 'invalid-reply'], JSON.stringify(loop));
+      else assert.equal((await wait).status, 200);
+      place = before;
+    }
+  }
+});
+
 test('a page has 48 events and 48 KiB at most', async (t) => {
   for (const events of [Array.from({ length: 49 }, (_, i) => words('t', String(i))), Array.from({ length: 8 }, () => words('t', 'z'.repeat(6_800)))]) {
     const { older, said, asked, send, goesOn } = await started(t);
