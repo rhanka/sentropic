@@ -84,15 +84,17 @@ export type RemoteRunnerWorkerResult =
   | { readonly ok: true; readonly pid: number; readonly runnerId: string; readonly socketPath: string; readonly cleanup: () => void }
   | { readonly ok: false; readonly reason: string; readonly message?: string };
 
-// The first stop clears the active runner synchronously. Keep its report and
-// deadline here for every later caller, including stops on the control socket.
+// The first stop clears the active runner synchronously. Share its result
+// and let a joining socket stop wait for the same file cleanup.
 function workerShutdown() {
   let stopping: ReturnType<typeof drainRemoteUpRunnerForCli> | undefined;
   let replies = 0;
   let flushed: (() => void) | undefined;
   function drain(reason: string) {
     const deadlineMs = reason === "killed" ? REMOTE_KILL_DRAIN_MAX_MS : REMOTE_DRAIN_MAX_MS;
-    return stopping ??= drainRemoteUpRunnerForCli(reason, { deadlineMs });
+    return stopping ??= drainRemoteUpRunnerForCli(reason, {
+      deadlineMs, ...(reason === "killed" && { downPending: () => replies > 0 })
+    });
   }
   return {
     stop() {

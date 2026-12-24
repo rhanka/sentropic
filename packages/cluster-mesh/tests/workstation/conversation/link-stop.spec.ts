@@ -123,12 +123,16 @@ it.each([true, false])('reports private file cleanup on down and exits even if i
   }
 });
 
-it.each(['killed', 'SIGTERM', 'lifetime-exceeded', 'down'])('flushes both down replies with the %s drain result before exiting', async cause => {
+const stops = ['killed', 'SIGTERM', 'lifetime-exceeded', 'down', 'killed with cleanup at 1200 ms'];
+it.each(stops)('flushes both down replies before exit after %s', async scenario => {
+  const finishes = scenario === 'killed with cleanup at 1200 ms';
+  const cause = finishes ? 'killed' : scenario;
   const box = createRemoteAgentSandbox();
   const catalogue = createCatalogueProjector(box);
   const broker = new Broker();
   const conversation = start(fakeClaude(idle));
-  const cleanup = vi.spyOn(conversation, 'dispose').mockReturnValue(new Promise<void>(() => {}));
+  let cleaned!: () => void;
+  const cleanup = vi.spyOn(conversation, 'dispose').mockReturnValue(new Promise<void>(resolve => { cleaned = resolve; }));
   const events: string[] = [];
   const signals = new EventEmitter();
   const stderr = Object.assign(new EventEmitter(), { write: vi.fn() });
@@ -157,12 +161,14 @@ it.each(['killed', 'SIGTERM', 'lifetime-exceeded', 'down'])('flushes both down r
     const drain = vi.spyOn(activeRemoteUpRunner()!, 'drain');
     const down = () => stopDetachedRunner({ ...box, reason: 'down' });
     const first = cause === 'down' ? down() : undefined;
+    if (finishes) setTimeout(cleaned, 1_200);
     if (cause === 'killed') broker.say({ t: 'kill', ch: 0, killId: 'stop' });
     else if (cause === 'SIGTERM') {
       signals.emit(cause, cause);
       expect.soft(signals.emit(cause, cause)).toBe(true);
     } else if (cause === 'lifetime-exceeded') expire();
     await until(() => drain.mock.calls.length > 0);
+    if (finishes) expect(broker.of('bye')).toMatchObject([{ reason: 'killed', killId: 'stop' }]);
     if (first) signals.emit('SIGINT', 'SIGINT');
     const replies = await Promise.all([first ?? down(), down()]);
     await drain.mock.results[0]!.value;
@@ -170,11 +176,11 @@ it.each(['killed', 'SIGTERM', 'lifetime-exceeded', 'down'])('flushes both down r
     // Signal and lifetime handlers exit in a finally callback after the drain.
     await new Promise(resolve => setImmediate(resolve));
     const deadlineMs = cause === 'killed' ? REMOTE_KILL_DRAIN_MAX_MS : REMOTE_DRAIN_MAX_MS;
-    expect(drain).toHaveBeenCalledExactlyOnceWith(cause, { deadlineMs });
+    expect(drain).toHaveBeenCalledExactlyOnceWith(cause, expect.objectContaining({ deadlineMs }));
     for (const result of replies) expect.soft(result.response).toMatchObject({
-      ok: true, op: 'stop', drained: false, timedOut: ['conversation'],
+      ok: true, op: 'stop', drained: finishes, ...(!finishes && { timedOut: ['conversation'] }),
     });
-    expect.soft(stderr.write).toHaveBeenCalledTimes(2);
+    expect.soft(stderr.write).toHaveBeenCalledTimes(finishes ? 0 : 2);
     expect(events).toEqual(['flushed', 'flushed', 'exit']);
   } finally {
     lifetime.mockRestore();
