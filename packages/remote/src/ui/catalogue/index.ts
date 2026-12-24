@@ -250,6 +250,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
         chat.focus();
         return true;
       },
+      questions: () => chat?.questions() ?? [],
     });
     chat = sessionChat(conversation, {
       terminal: active, sid: row.sid, fetcher: options.fetchImpl ?? globalThis.fetch.bind(globalThis), draft: draft.conversation,

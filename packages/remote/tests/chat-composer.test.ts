@@ -47,6 +47,9 @@ async function conversation(t: TestContext, { says = readOnly, story = [], phone
       return event.defaultPrevented;
     },
     grant: (epoch = 7) => socket.emit({ ...address, t: 'term.ctl.state', state: 'granted', epoch }),
+    /** The list says something else of this session. */
+    list: (catSeq: number, state: string) => socket.emit({ t: 'cat.delta', ch: 1, catSeq, nodeId: 'desk', removes: [],
+      upserts: [{ ...work, summary: { state } } as unknown as typeof work] }),
     typed: () => socket.sent.filter((record) => record.t === 'term.in').map(({ dataB64 }) => Buffer.from(dataB64, 'base64').toString()),
     async applied(inSeq: number) { socket.emit({ t: 'term.in.ack', ch: 2, inSeq, result: 'applied' }); await wait(RETURN_PAUSE_MS); },
   };
@@ -103,24 +106,73 @@ test('the return key of a phone writes a new line', async (t) => {
 });
 
 test('nothing leaves for a session that waits for an answer, even when it starts to wait after the tap', async (t) => {
-  const { main, write, hint, grant, typed, socket, site, wait, field } = await conversation(t);
-  const list = (catSeq: number, state: string) => socket.emit({ t: 'cat.delta', ch: 1, catSeq, nodeId: 'desk', removes: [],
-    upserts: [{ ...work, summary: { state } } as unknown as typeof work] });
+  const { main, write, hint, grant, typed, list, site, wait, field } = await conversation(t);
   write('Yes');
   main().click();
   list(3, 'waiting');
   grant();
   await wait();
-  assert.deepEqual([typed(), field.value, main().disabled, hint()], [[], 'Yes', true, says('chat.waiting')]);
+  const kept = says('terminal.send.refused');
+  assert.deepEqual([typed(), field.value, main().disabled, hint()], [[], 'Yes', true, kept + ' ' + says('chat.waiting')]);
   list(4, 'idle');
   await wait();
-  assert.deepEqual([main().disabled, hint()], [false, '']);
+  assert.deepEqual([main().disabled, hint()], [false, kept], 'it does not leave by itself later');
   await site.tell(saveReport());
   main().click();
   assert.deepEqual(typed(), [], 'a permission has come, and the screen does not show it yet');
   await wait(QUIET_MS);
-  assert.equal(hint(), says('chat.approval'));
+  assert.equal(hint(), kept + ' ' + says('chat.approval'));
   assert.deepEqual([typed(), field.value, main().dataset.icon], [[], 'Yes', 'stop']);
+});
+
+/** A text in the field of the terminal: its tap has asked for control. */
+async function line(t: TestContext, story: readonly ChatEvent[] = []) {
+  const page = await conversation(t, { story });
+  button(page.root, says('pane.terminal')).click();
+  const input = page.root.querySelector<HTMLInputElement>(`input[aria-label="${says('terminal.sendLine')}"]`)!;
+  const tap = () => input.form!.querySelector('button')!.click();
+  input.value = 'In the other folder';
+  tap();
+  assert.deepEqual(page.typed(), []);
+  return { ...page, input, tap, beside: () => input.closest('.st-chatComposer')!.previousElementSibling!.textContent };
+}
+/** The first request has its answer, and another one comes. */
+function another(): ChatEvent[] {
+  const asked = saveReport();
+  const { data, ...row } = asked.at(-1)!;
+  return [{ state: 'approval_resolved', displayId: data.displayId, outcome: 'allow' }, { ...data, displayId: 'other', target: 'reports/monthly.svg' }]
+    .map((said, at) => ({ ...row, sequence: asked.length + 1 + at, data: said }) as ChatEvent);
+}
+const questions: readonly [string, (page: Awaited<ReturnType<typeof line>>) => unknown, (readonly ChatEvent[])?][] = [
+  ['the list tells', ({ list }) => list(3, 'waiting')],
+  ['the screen does not show yet', ({ site }) => site.tell(saveReport())],
+  ['takes the place of the one that was there', ({ site }) => site.tell(another()), saveReport()],
+];
+for (const [name, ask, story] of questions) {
+  test(`a text that waits for control never answers a question that ${name}: it stays, and the page says so`, async (t) => {
+    const page = await line(t, story);
+    const { input, tap, beside, grant, typed } = page;
+    await ask(page);
+    grant();
+    assert.deepEqual([typed(), input.value, beside()], [[], 'In the other folder', says('terminal.send.asked')]);
+    tap();
+    assert.deepEqual([typed(), beside()], [['In the other folder'], ''], 'whoever sends it now has seen the question');
+  });
+}
+
+test('a text leaves with control when it answers the question that was already there', async (t) => {
+  const { list, grant, typed } = await line(t, saveReport());
+  list(3, 'waiting');
+  grant();
+  assert.deepEqual(typed(), ['In the other folder'], 'the list tells the same question, later');
+});
+
+test('a question that comes between a text and its return is not answered by this return', async (t) => {
+  const { list, grant, applied, typed, input, beside } = await line(t);
+  grant();
+  list(3, 'waiting');
+  await applied(1);
+  assert.deepEqual([typed(), input.value, beside()], [['In the other folder'], 'In the other folder', says('terminal.send.uncertain')]);
 });
 
 test('while the agent works a square takes the place of the arrow: it stops the answer and leaves the draft', async (t) => {

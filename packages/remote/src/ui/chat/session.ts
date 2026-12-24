@@ -28,7 +28,7 @@ interface Options {
 }
 
 /** The turn that goes on: its end has not been told, also while nothing comes. */
-const current = (messages: readonly Message[]) => messages.at(-1)?.end === undefined ? messages.at(-1) : undefined;
+const current = (last?: Message) => last?.end === undefined ? last : undefined;
 const requestsOf = (message?: Message) =>
   (message?.blocks ?? []).filter((block): block is Permission => block.type === 'permission' && !block.outcome && block.expiresAt > Date.now());
 
@@ -52,7 +52,7 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
   const feed = conversationFeed({ sid, fetcher, changed, receipt: heard });
   const log = threadView(parent, (byHand) => void feed.askOlder(byHand), answer);
   const actions = commands(sid, fetcher, terminal, draft, () => {
-    const turn = current(feed.messages);
+    const turn = current(feed.messages.at(-1));
     // Nobody answers what the screen does not show yet.
     const state = feed.unseen ? 'connecting' : stateNow(!feed.messages.length);
     return { state, capabilities: feed.capabilities, requests: requestsOf(turn).length, waiting: waiting(), turn };
@@ -89,7 +89,7 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     frame = 0;
     const { messages, older } = feed;
     const state = stateNow(!messages.length);
-    const turn = current(messages);
+    const turn = current(messages.at(-1));
     // Of what was asked before a cut, nobody knows whether it still waits.
     const requests = state === 'live' && !feed.reading ? requestsOf(turn) : [];
     if (state !== 'live') actions.freeze();
@@ -121,6 +121,11 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
   });
   return {
     focus: panel.focus,
+    /** What waits for the person now, shown or not: the requests, or without them the word of the list. */
+    questions(): readonly string[] {
+      const keys = requestsOf(current(feed.last)).map(({ key }) => key);
+      return keys.length || !waiting() ? keys : ['waiting'];
+    },
     /** The list says something else of this session. */
     changed,
     dispose() {
