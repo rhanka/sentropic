@@ -72,6 +72,7 @@ import { syncDirectory } from "../identity/durable.js";
 import type { ExclusionsLocationOptions } from "./exclusions.js";
 import { resolveNodeKeyDir, type NodeKeyOptions } from "./keyring.js";
 import { readRunnerLockOwner, resolveRunnerLockPath } from "./runner-lock.js";
+import type { RemoteDrainReport } from "./up-runner.js";
 import { writableSocketRuntimePath } from "../scoped-temp.mjs";
 
 export const REMOTE_RUNNER_RECORD_FILENAME = "remote-runner.json" as const;
@@ -419,7 +420,18 @@ export type RemoteRunnerControlRequest =
   | { readonly op: "revoke-session"; readonly sid: string; readonly shareRevision?: string };
 
 export type RemoteRunnerControlResponse =
-  | { readonly ok: true; readonly op: string; readonly running: boolean; readonly runnerId?: string; readonly pid?: number; readonly state?: string; readonly ack?: boolean }
+  | {
+      readonly ok: true;
+      readonly op: string;
+      readonly running: boolean;
+      readonly runnerId?: string;
+      readonly pid?: number;
+      readonly state?: string;
+      readonly ack?: boolean;
+      /** On stop, ok confirms shutdown. Older workers omit the cleanup result. */
+      readonly drained?: boolean;
+      readonly timedOut?: RemoteDrainReport["timedOut"];
+    }
   | { readonly ok: false; readonly op: string; readonly reason: string; readonly message?: string };
 
 /** One request/response document per connection, newline-terminated JSON. */

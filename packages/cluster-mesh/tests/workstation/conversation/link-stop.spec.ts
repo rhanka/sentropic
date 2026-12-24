@@ -2,14 +2,17 @@ import { existsSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { createCatalogueProjector } from '../../../src/workstation/local/h2a/runtime/remote-agent/catalogue-watch.js';
+import { activeRemoteUpRunner } from '../../../src/workstation/local/h2a/runtime/remote-agent/cli-up-runner.js';
 import { sendRemoteRunnerControl } from '../../../src/workstation/local/h2a/runtime/remote-agent/runner-control.js';
+import { stopDetachedRunner } from '../../../src/workstation/local/h2a/runtime/remote-agent/runner-detached.js';
 import { startRemoteRunnerWorker } from '../../../src/workstation/local/h2a/runtime/remote-agent/runner-worker.js';
-import { disableRemoteControlServing } from '../../../src/workstation/local/h2a/runtime/remote-agent/serving-state.js';
+import { disableRemoteControlServing, readRemoteControlServingState } from '../../../src/workstation/local/h2a/runtime/remote-agent/serving-state.js';
 import { clearShareOptIn } from '../../../src/workstation/local/h2a/runtime/remote-agent/share-allowlist.js';
 import { revokeSessionShare } from '../../../src/workstation/local/h2a/runtime/remote-agent/share-revocation.js';
 import { createStaticTrunkContractProvider } from '../../../src/workstation/local/h2a/runtime/remote-agent/trunk-contract.js';
+import { REMOTE_DRAIN_MAX_MS } from '../../../src/workstation/local/h2a/runtime/remote-agent/up-runner.js';
 import { createRemoteAgentSandbox } from '../fixtures/remote-agent-sandbox.js';
-import { shared, until } from './broker.js';
+import { Broker, shared, until } from './broker.js';
 import { fakeClaude, SESSION, user } from './fixtures.js';
 import { idle, Reader, start } from './reader.js';
 
@@ -65,6 +68,59 @@ async function interrupted() {
   await until(() => broker.of('link.query').length === 2 && readdirSync(folder).length === 0);
   return { ...link, folder };
 }
+
+it.each([true, false])('reports private file cleanup on down and exits even if it stalls (stalled=%s)', async stalled => {
+  const box = createRemoteAgentSandbox();
+  const claude = fakeClaude(idle);
+  const conversation = start(claude);
+  const catalogue = createCatalogueProjector(box);
+  const broker = new Broker();
+  let elapsed = 0;
+  const worker = await startRemoteRunnerWorker({ ...box, wiring: {
+    connector: { open: (_, handlers) => broker.open(handlers) },
+    contract: createStaticTrunkContractProvider(), catalogue, catalogueSource: catalogue,
+    bridge: { conversation },
+    clock: { now: Date.now, monotonicNow: () => elapsed, setTimeout, clearTimeout: handle => clearTimeout(handle as never) },
+  } });
+  const exit = vi.spyOn(process, 'exit').mockImplementation(() => { throw new Error('simulated exit'); });
+  const printed = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+  const cleanup = vi.spyOn(conversation, 'dispose');
+  if (stalled) cleanup.mockImplementation(() => {
+    elapsed = REMOTE_DRAIN_MAX_MS;
+    return new Promise<void>(() => {});
+  });
+  try {
+    expect(worker.ok).toBe(true);
+    await until(() => activeRemoteUpRunner()?.client?.getState() === 'ready');
+    const reader = new Reader(conversation, claude);
+    reader.grant();
+    await until(() => reader.text === 'onetwo');
+    const folder = privateFiles(claude.env.HOME);
+    const result = await stopDetachedRunner({ ...box, reason: 'down' });
+    expect(result).toMatchObject({ stopped: true, via: 'socket', response: { op: 'stop', ok: true, running: false } });
+    expect(readRemoteControlServingState(box.root).serving).toBe(false);
+    expect(broker.of('bye')).toHaveLength(1);
+    expect(broker.closed).toBe(true);
+    expect(exit).toHaveBeenCalledExactlyOnceWith(0);
+    expect.soft(result.response).toMatchObject(stalled ? { drained: false, timedOut: ['conversation'] } : { drained: true });
+    if (stalled) {
+      expect(readdirSync(folder)).toContain(SESSION + '.want');
+      expect(printed).toHaveBeenCalledWith(expect.stringMatching(
+        /sharing stopped.*could not confirm.*private.*\.want.*\.live.*\.ask.*\.part.*may remain.*sentropic\/live-text/i
+      ));
+    } else {
+      expect(readdirSync(folder)).toEqual([]);
+      expect(printed).not.toHaveBeenCalled();
+    }
+  } finally {
+    cleanup.mockRestore();
+    printed.mockRestore();
+    exit.mockRestore();
+    if (worker.ok) worker.cleanup();
+    await conversation.dispose();
+    box.dispose();
+  }
+});
 
 it('applies a socket withdrawal to parked readers before the worker answers', async () => {
   const box = createRemoteAgentSandbox();

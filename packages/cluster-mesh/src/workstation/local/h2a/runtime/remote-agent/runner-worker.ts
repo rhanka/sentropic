@@ -143,6 +143,8 @@ export async function startRemoteRunnerWorker(
     const socketPath = remoteRunnerSocketPath(options);
     const prepared = prepareRemoteRunnerSocketDir(socketPath);
     if (!prepared.ok) return { ok: false, reason: prepared.reason };
+    // A second stop can arrive after the first has cleared the active slot.
+    let stopping: ReturnType<typeof drainRemoteUpRunnerForCli> | undefined;
     const started = await startRemoteRunnerControlServer({
       ...options,
       runnerId,
@@ -156,9 +158,12 @@ export async function startRemoteRunnerWorker(
         // A `down` that answered while the old worker still held either would
         // let the next `up` be told a runner is active -- or be refused the lock
         // -- for a worker that is already leaving.
-        await drainRemoteUpRunnerForCli("down", { deadlineMs: REMOTE_DRAIN_MAX_MS });
+        const report = await (stopping ??= drainRemoteUpRunnerForCli("down", { deadlineMs: REMOTE_DRAIN_MAX_MS }));
         clearRemoteRunnerRecord(options, runnerId);
-        return { ok: true, op: "stop", running: false, runnerId, pid: process.pid };
+        return {
+          ok: true, op: "stop", running: false, runnerId, pid: process.pid,
+          ...(report && { drained: report.drained, timedOut: report.timedOut })
+        };
       },
       // The process leaves only AFTER its answer is flushed: a worker that exits
       // first makes `down` report a stop it never heard back from (audit G18).
@@ -215,7 +220,7 @@ export async function startRemoteRunnerWorker(
 }
 
 function handleWorkerControl(
-  request: RemoteRunnerControlRequest,
+  request: Exclude<RemoteRunnerControlRequest, { op: "stop" }>,
   runnerId: string
 ): RemoteRunnerControlResponse {
   if (request.op === "status") {
@@ -228,11 +233,6 @@ function handleWorkerControl(
       pid: process.pid,
       state: runner?.status().state ?? "idle"
     };
-  }
-  if (request.op === "stop") {
-    // The answer only. The drain that follows it is the worker's exit path
-    // (`onAnswered`), so the reply leaves before the releases are awaited.
-    return { ok: true, op: "stop", running: false, runnerId, pid: process.pid };
   }
   // `revoke-session` is answered by the runner's own revocation path; a worker
   // with no runner has nothing to revoke and says so instead of acking.
