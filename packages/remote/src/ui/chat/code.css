@@ -112,6 +112,10 @@ st-chat-code-workspace #terminal-panel #terminal-output[data-host-grid=true] { b
 st-chat-composer:focus-within { outline: 2px solid var(--st-semantic-text-link, currentColor); }
 st-chat-composer textarea:focus { outline: none; }
 
+/* The field keeps its width on a phone: the words of its button go under it. */
+#terminal-panel form { flex-wrap: wrap; }
+#terminal-panel form > input { flex: 1000 1 12rem; }
+#terminal-panel form > button { flex: 1 0 auto; min-block-size: 2.75rem; }
 #terminal-output[data-host-grid=true] { overflow: auto; }
 #terminal-output[data-host-grid=true] .xterm { inline-size: max-content; min-inline-size: 100%; }
 

@@ -12,6 +12,7 @@ import { createStepUpPrompt } from '../step-up/prompt.ts';
 import type { MessageKey } from '../i18n/messages.ts';
 import { localizeTexts, setLabel, setText, shows } from '../i18n/text.ts';
 import { mountPromptBar } from './prompt-bar.ts';
+import type { SendState } from './prompt-bar.ts';
 import { createSubmission, records } from './submission.ts';
 import type { Outcome } from './submission.ts';
 import type { MountTerminal } from './xterm.ts';
@@ -24,6 +25,8 @@ export interface TerminalState {
   readonly writable: boolean;
   readonly canAcquire: boolean;
   readonly canRelease: boolean;
+  /** What one tap on « Send » does now, here and in the conversation. */
+  readonly send: SendState;
   readonly status: string;
 }
 
@@ -124,6 +127,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   let ceremony: StepUpCeremony | undefined;
   // Its popup reads as closed after the handoff: the retries go on, and « Take control » starts over.
   let detached = false;
+  // What one tap asked for, to do once control is there: taking control and sending is one gesture.
+  let wish: { run(): void; dropped(): void } | undefined;
   let afterSeq: number | null = null;
   let receivedSegBytes = 0;
   let recovery: { parts: Uint8Array[]; length: number; through?: number } | undefined;
@@ -231,11 +236,46 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     return Object.freeze({
       mapped: live, ended: ended || disposed || revoked, view: live && !revoked ? viewRef : undefined,
       epoch: live ? epoch : undefined, writable: canType(), status: status.textContent ?? '',
-      canAcquire: live && !take.disabled, canRelease: live && !release.disabled,
+      canAcquire: live && !take.disabled, canRelease: live && !release.disabled, send: sendState(),
     });
   }
 
+  /** A request for control goes on: it waits for the site, for the workstation or for the passkey of the person. */
+  function acquiring() {
+    return mapped && !onHold && (waiting || stepUpRequest !== undefined || (epoch !== undefined && !uncertain) ||
+      (stepUpPrompt.isVisible() && challenge?.startTicket !== undefined));
+  }
+
+  function sendState(): SendState {
+    if (ended || disposed) return 'over';
+    if (submission.active) return 'sending';
+    if (wish && !detached) return 'asking';
+    if (canType()) return 'send';
+    return !revoked && (!take.disabled || acquiring()) ? 'take' : 'off';
+  }
+
+  /** Runs now, or as soon as control is there. A refusal, a cut or a change of mind drops it. */
+  function withControl(run: () => void, dropped: () => void) {
+    if (canType()) { run(); return; }
+    const free = snapshot().canAcquire;
+    if (!free && !acquiring()) { dropped(); return; }
+    wish = { run, dropped };
+    delivery.textContent = '';
+    if (free) acquire();
+    else refresh();
+  }
+
+  function settleWish() {
+    const ready = canType();
+    if (!wish || (!ready && acquiring())) return;
+    const { run, dropped } = wish;
+    wish = undefined;
+    if (ready) run();
+    else dropped();
+  }
+
   function refresh() {
+    settleWish();
     // A click that starts a flow keeps the button disabled until the flow releases the popup.
     take.disabled = !!recovery || applying || !mapped || onHold || epoch !== undefined || waiting || syncing || ended || (!!stepUpRequest && !detached);
     release.disabled = epoch === undefined || waiting || ended || onHold;
@@ -244,7 +284,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     const enabled = canType();
     const visible = !host.closest('[hidden], [inert]');
     surface.setInputEnabled(enabled && visible);
-    promptBar.setEnabled(enabled);
+    promptBar.show(sendState(), enabled);
     if (!enabled) clearConfirmations();
     for (const listener of listeners) listener(snapshot());
   }
@@ -381,7 +421,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
 
   function key(data: string) { return sendInput(encoder.encode(data), 'user'); }
   function submit(text: string, done: (outcome: Outcome) => void) {
-    if (!canType() || submission.active) return;
+    if (!text || !canType() || submission.active) return;
     const parts = records(text, maxInput);
     const bytes = parts.reduce((sum, { length }) => sum + length, 0);
     if (bytes >= inputBytes) { setText(delivery, 'terminal.tooLong'); return; }
@@ -391,6 +431,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       if (outcome !== 'sent') setText(delivery, `terminal.send.${outcome}`);
       done(outcome);
     });
+    refresh();
   }
   function stagePaste(data: string) {
     if (host.closest('[hidden], [inert]') || !canType() || !data) return;
@@ -451,6 +492,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   }
 
   const promptBar = mountPromptBar(view, {
+    withControl: (run) => withControl(run, () => setText(delivery, 'terminal.send.refused')),
     submit, sendKey: key, focusTerminal: () => { if (isTerminalPaneVisible()) surface.focus(); },
   });
 
@@ -670,8 +712,10 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     }
     waiting = false;
     note(frame.state === 'refused-step-up-required' ? 'stepUp.step-up-required' : `control.${frame.state}`);
+    // Who took control by sending stays in the field.
+    const stays = wish !== undefined;
     refresh();
-    if (frame.state === 'granted' && !options.focusChat?.() && isTerminalPaneVisible()) surface.focus();
+    if (frame.state === 'granted' && !stays && !options.focusChat?.() && isTerminalPaneVisible()) surface.focus();
   }
 
   function finish(message: MessageKey) {
