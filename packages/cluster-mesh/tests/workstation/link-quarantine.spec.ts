@@ -1,0 +1,174 @@
+import { createPublicKey } from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import { expect, it, onTestFinished, vi } from 'vitest';
+import { computeKeyFingerprint, InMemoryControlStateStore } from '../../../remote/src/server/control-state-store.ts';
+import { createTrunkAdapter } from '../../../remote/src/server/trunk-v1.ts';
+import { loadNodeKey } from '../../src/workstation/local/h2a/runtime/remote-agent/node-key.js';
+import { TrunkClient } from '../../src/workstation/local/h2a/runtime/remote-agent/trunk-client.js';
+import { createStaticTrunkContractProvider } from '../../src/workstation/local/h2a/runtime/remote-agent/trunk-contract.js';
+import { createWebSocketTrunkConnector } from '../../src/workstation/local/h2a/runtime/remote-agent/trunk-websocket.js';
+import { createEmptyCatalogueSource } from '../../src/workstation/local/h2a/runtime/remote-agent/up-runner.js';
+import { createRemoteAgentSandbox, FAKE_ENROLMENT } from './fixtures/remote-agent-sandbox.js';
+import { epoch } from './fixtures/rolling-link.js';
+
+// Remote normally imports the published trunk codec. Exercise the source under test.
+vi.mock('#cluster-mesh/trunk', () => import('../../src/trunk/index.js'));
+
+function pair(first: 'normal' | 'lost' | 'late and lost' | 'quarantine at activation' = 'normal') {
+  const dropActivation = first === 'lost' || first === 'late and lost';
+  const box = createRemoteAgentSandbox();
+  onTestFinished(() => box.dispose());
+  const key = loadNodeKey(box);
+  if (key.state !== 'present') throw new Error(key.state);
+  const publicKey = createPublicKey(key.publicKeyPem);
+  let elapsed = 0;
+  const now = () => epoch + elapsed;
+  const boot = () => 100_000 + elapsed;
+  const timers = new Map<() => void, number>();
+  const clock = {
+    now, setTimeout(fn: () => void, ms: number) { timers.set(fn, elapsed + ms); return fn; },
+    clearTimeout(fn: unknown) { timers.delete(fn as () => void); },
+    schedule(ms: number, fn: () => void) { clock.setTimeout(fn, ms); return () => timers.delete(fn); },
+  };
+  const controlState = new InMemoryControlStateStore({ now });
+  const authority = () => ({ brokerGeneration: 1, stateGeneration: 1, bootId: 'b', trunkId: '', authorityExpiresAtMs: now() + 5800 });
+  const site = createTrunkAdapter({
+    ...FAKE_ENROLMENT, userId: 'owner', publicKey, clock, controlState, authority,
+    lookup: () => ({ publicKey, operate: true, expiresAt: epoch + 120_000 }),
+    v1ExpiresAtMs: epoch + 120_000, audit: { record: vi.fn() } as never,
+  });
+  site.install({ onAdmitted: () => ({ receive() {}, disconnect() {} }) }, '/trunk/v1');
+  const wire: (() => void)[] = [];
+  const sockets: { reachable: boolean }[] = [];
+  const connector = createWebSocketTrunkConnector({ createSocket() {
+    const route = { reachable: true };
+    sockets.push(route);
+    const events = new EventEmitter();
+    let send!: (data: Uint8Array) => void;
+    let close: (() => void) | undefined;
+    const headers = { connection: 'upgrade', upgrade: 'websocket', 'sec-websocket-key': 'sample' };
+    site.dial(new Request('https://example.invalid/trunk/v1', { headers }), {
+      onMessage(fn) { send = fn; }, onClose(fn) { close = fn; }, async flush() {},
+      write(data) {
+        if (dropActivation && sockets.length === 1 && Buffer.from(data).includes('"state.active"')) route.reachable = false;
+        if (route.reachable) wire.push(() => events.emit('message', { data }));
+        return true;
+      },
+      close(code) { if (route.reachable) wire.push(() => events.emit('close', { code })); },
+    });
+    return {
+      binaryType: '', readyState: 1,
+      addEventListener: events.on.bind(events), removeEventListener: events.off.bind(events),
+      send(data) {
+        if (!route.reachable) return;
+        wire.push(() => {
+          if (sockets.length === 1 && Buffer.from(data as Uint8Array).includes('"state.applied"')) {
+            if (first === 'late and lost') elapsed += 3000;
+            if (first === 'quarantine at activation') void controlState.restrict('quarantined');
+          }
+          send(data as Uint8Array);
+        });
+      },
+      close() { if (route.reachable && close) wire.push(close); },
+    };
+  } });
+  const client = new TrunkClient({
+    ...box, connector, clock, random: () => 0.5, enrolment: { ...FAKE_ENROLMENT, nodeId: box.nodeId },
+    authorityStore: { ...box, readBootMs: boot }, nodeKeyOptions: box, contract: createStaticTrunkContractProvider(),
+    catalogue: createEmptyCatalogueSource(), qualifiedClockSources: { bootTimeMs: boot, utcMs: now, utcErrorBoundMs: () => 10 },
+  });
+  function tick(ms: number) {
+    elapsed += ms;
+    for (const [fn, at] of [...timers].sort((a, b) => a[1] - b[1])) if (at <= elapsed && timers.delete(fn)) fn();
+    while (wire.length) wire.shift()!();
+  }
+  const ended = vi.fn();
+  client.watchWorkerLifetime(vi.fn(), ended);
+  client.start();
+  tick(0);
+  if (first !== 'quarantine at activation') expect(client.getState()).toBe(dropActivation ? 'syncing' : 'ready');
+  return { client, sockets, site, tick, controlState, ended, until: (ms: number) => tick(ms - elapsed),
+    unlock: () => controlState.permit('unquarantine', controlState.snapshot().stateGeneration, computeKeyFingerprint(publicKey)),
+    buffer() { elapsed += 2000; expect(site.renewAuthority(authority())).toBe(1); } };
+}
+
+it('protects the first link when the broker activated but its state.active never arrived', () => {
+  const { site, sockets, controlState, client, until } = pair('lost');
+  expect(site.activeLinkCount()).toBe(1);
+  until(5800);
+  until(5850);
+  until(7000);
+  expect(controlState.snapshot().quarantined).toBe(false);
+  expect(sockets).toHaveLength(1);
+  until(45_000);
+  expect(site.activeLinkCount()).toBe(0);
+  until(47_000);
+  expect(client.getState()).toBe('ready');
+  client.stop();
+});
+
+it('retries a real duplicate at most once per 30 s and recovers only after the owner unlocks', async () => {
+  const { client, sockets, site, controlState, until, tick, unlock, ended } = pair('late and lost');
+  until(5800);
+  until(5850);
+  // Activation reached the site 3 s late. Its pong window lasts until t=48 s.
+  until(47_000);
+  expect(controlState.snapshot().quarantined).toBe(true);
+  expect(client.readLinkStatus()?.reason).toBe('node-quarantined');
+  for (const count of [2, 3]) {
+    expect(client.getAuthority()).toBeNull();
+    expect(site.activeLinkCount()).toBe(0);
+    tick(29_999);
+    expect(sockets).toHaveLength(count);
+    expect(ended).not.toHaveBeenCalled();
+    if (count === 3) expect((await unlock()).ok).toBe(true);
+    tick(1);
+  }
+  expect(sockets).toHaveLength(4);
+  expect(client.getState()).toBe('ready');
+  expect(client.readLinkStatus()?.reason).toBeUndefined();
+  expect(site.activeLinkCount()).toBe(1);
+  client.stop();
+});
+
+it('also rate limits quarantine at activation and stops on a subsequent definitive refusal', async () => {
+  const { client, sockets, controlState, tick, ended } = pair('quarantine at activation');
+  expect(client.readLinkStatus()?.reason).toBe('node-quarantined');
+  tick(29_999);
+  expect(sockets).toHaveLength(1);
+  expect(ended).not.toHaveBeenCalled();
+  await controlState.restrict('killed');
+  tick(1);
+  expect(ended).toHaveBeenCalledWith('auth-refused');
+  expect(client.readLinkStatus()?.reason).toBe('killed');
+  tick(30_000);
+  expect(sockets).toHaveLength(2);
+  expect(client.getAuthority()).toBeNull();
+});
+
+it.each(['on time', 'blocked', 'address changed after a buffered renewal'])(
+  'avoids duplicate quarantine when the peer keeps the old socket (%s)', scenario => {
+    for (const reachable of [true, false]) {
+      const { client, sockets, site, tick, controlState, until, buffer } = pair();
+      if (scenario.startsWith('address')) buffer();
+      sockets[0].reachable = reachable;
+      until(scenario === 'on time' ? 5800 : 8000);
+      tick(50);
+      expect(client.getAuthority()).toBeNull();
+      expect(site.activeLinkCount()).toBe(reachable ? 0 : 1);
+      tick(1000);
+      expect(controlState.snapshot().quarantined).toBe(false);
+      if (!reachable) {
+        expect(sockets).toHaveLength(1);
+        until(45_000);
+        expect(site.activeLinkCount()).toBe(0);
+        until(46_999);
+        expect(sockets).toHaveLength(1);
+        until(47_000);
+      }
+      expect(sockets).toHaveLength(2);
+      expect(client.getState()).toBe('ready');
+      expect(controlState.snapshot().quarantined).toBe(false);
+      client.stop();
+    }
+  });

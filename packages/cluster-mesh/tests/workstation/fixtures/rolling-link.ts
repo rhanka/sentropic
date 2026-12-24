@@ -41,7 +41,7 @@ export async function rollingLink(options: Partial<TrunkClientOptions> = {}, har
     root, configDir, env, enrolment: { ...FAKE_ENROLMENT, nodeId }, contract,
     connector: { open }, nodeKeyOptions: store, authorityStore: store,
     qualifiedClockSources: { bootTimeMs: boot, utcMs: now, utcErrorBoundMs: () => 10 },
-    clock: { now, setTimeout(fn, ms) { timers.set(fn, elapsed + ms); return fn; },
+    clock: { now, monotonicNow: () => elapsed, setTimeout(fn, ms) { timers.set(fn, elapsed + ms); return fn; },
       clearTimeout(fn) { timers.delete(fn as () => void); } },
     catalogue: createEmptyCatalogueSource(), random: () => 0.5, ...options,
   });
