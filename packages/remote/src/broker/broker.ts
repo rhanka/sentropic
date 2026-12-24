@@ -838,13 +838,19 @@ export class RemoteBroker {
    */
   #withdraw(link: Link, sids: readonly string[], reason: 'opt-out' | null): void {
     const node = link.node;
+    // A failed page write drops the whole browser synchronously. Detach the entire batch
+    // before that can close any of these channels back to the workstation.
+    const detached = new Map<Channel, Lease | undefined>();
     for (const channel of [...node.channels]) {
       if (!sids.includes(channel.sid)) continue;
-      this.#retire(channel);
-      // Closed later, unless the workstation closes it first or ends its open with an error.
+      detached.set(channel, this.#forgetLease(channel, 'released', false));
+      this.#closeParked(channel, true);
       this.#unmap(channel, true, true);
-      this.#sendChannel(channel, { t: 'term.exit', ch: channel.ch, sid: channel.sid, ...(reason ? { reason } : {}) });
       this.#remove(channel);
+    }
+    for (const [channel, lease] of detached) {
+      if (lease) this.#notifyLoss(channel, lease.epoch, 'released');
+      this.#sendChannel(channel, { t: 'term.exit', ch: channel.ch, sid: channel.sid, ...(reason ? { reason } : {}) });
     }
     const marks = new Map(node.withdrawn);
     const fresh = sids.filter((sid) => !marks.has(sid));

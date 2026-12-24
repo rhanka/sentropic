@@ -351,3 +351,27 @@ test('a withdrawal of the whole workstation, an emergency stop and a change of i
     assert.ok(invalidations(h) >= 1, what);
   }
 });
+
+test('a failed first loss write cannot close either removed channel early', async () => {
+  const h = controlledPages();
+  const page = h.page();
+  const node = h.workstation([h.row(terminal), h.row(second), h.row(third)]);
+  const a = await controlling(h, node, terminal, 2, page);
+  open(page, second.sid, 3);
+  const b = node.socket.last('term.open').ch;
+  const c = await controlling(h, node, third, 4);
+  const from = node.socket.frames.length;
+  const send = page.socket.write;
+  page.socket.write = (frame) => frame.t !== 'term.ctl.state' && send(frame);
+  node.changes({ removes: [terminal.sid, second.sid] });
+  assert.equal(page.socket.closed, 'disconnected');
+  const replies = () => node.socket.frames.slice(from).filter(({ ch }) => ch === a.ch || ch === b);
+  h.clock.advance(4_999);
+  assert.deepEqual(replies(), []);
+  h.clock.advance(1);
+  assert.deepEqual(replies().map(({ t, ch }) => [t, ch]), [['term.close', a.ch], ['term.close', b]]);
+  assert.deepEqual([revoked(h, terminal.sid), revoked(h, second.sid), invalidations(h)], [1, 1, 0]);
+  c.page.send({ t: 'term.in', ch: 4, ...third, epoch: 1, inSeq: 1, ackThrough: 0, origin: 'user', dataB64: 'YQ==' });
+  await settle();
+  assert.deepEqual([node.socket.last('term.in').ch, c.page.grant(), node.socket.closed], [c.ch, true, undefined]);
+});

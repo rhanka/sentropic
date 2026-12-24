@@ -87,6 +87,7 @@ One per session of a workstation, held on its node (`#withdraw` in `packages/rem
   - [x] Review `REVIEW-1343-r3`: B1, M1 to M4, m1 to m4 and the four partial items, each with a test seen failing on the broker before its fix (table below).
   - [x] Round 5, FL12 reversed: a session that leaves the list takes only what is its own (section « Round 5 » below).
   - [x] Round 6, B2 and R1 M1. Check the live share before consuming the proof and before giving the connection a grant.
+  - [x] Round 6, M2 and R1 M4. Detach the full batch before writing the first loss to a page.
   - [ ] Lot gate:
     - [x] `make -f packages/remote/Makefile typecheck-remote ENV=test-remote-retake`
     - [x] `make -f packages/remote/Makefile lint-remote ENV=test-remote-retake`
