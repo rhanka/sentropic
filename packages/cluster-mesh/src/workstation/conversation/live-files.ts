@@ -44,7 +44,7 @@ export async function openFolder(path: string): Promise<FileHandle> {
   } catch (error) { await parent.close(); throw error; }
 }
 
-async function removePrivate(path: string, expected?: Stats, links = 1): Promise<boolean> {
+export async function removePrivate(path: string, expected?: Stats, links = 1): Promise<boolean> {
   try {
     const entry = await lstat(path);
     if (!privateFile(entry, links) || (expected && (!same(entry, expected) || entry.mtimeMs !== expected.mtimeMs))) return false;
