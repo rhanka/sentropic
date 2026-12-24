@@ -15,11 +15,12 @@
 - [x] Run the application queries from main at `956133ccc4` on the migrated singleton in `tests/control-state-schema-pg.test.ts`. Check the old permit CAS and the survival of both quarantine and stop history through a clean drain.
 - [x] Block the actual PostgreSQL renewal in `tests/migration-job-pg.test.ts`. Accept input and output at 5,899 ms and refuse both at 5,900 ms with the sockets still open. Confirm the terminal stop, structured input and permission paths before the cut and reject them afterwards. The v1 feed cannot issue a permission handle, so test the broker with the authenticated view as well as the HTTP refusal.
 - [x] Keep the same browser through the cut. It reads terminal output after a signed redial but cannot type until a new request, step-up and a higher epoch.
-- [x] Check the first returning row after another login writes an owner stop with all latches, quarantine, recovery or a pinned key revocation. Each blocks a fresh open and workstation admission. A boot clock jump with the retry already in flight stays restricted and the sweep persists recovery.
+- [x] Check the first returning row after another session writes an owner stop with all latches, quarantine, recovery or a pinned key revocation. Each blocks a fresh open and workstation admission.
 - [x] At `3140a50` the retry could reopen control before the sweep after a clock jump (HTTP 200). Sleep also advances UTC and BOOTTIME together. Compare with Linux monotonic elapsed time in `server/broker-generation.ts`, check continuity on every returning row in `main.ts` and latch recovery before publishing. Nine focused tests passed including all three clock orders.
 - [x] At `5f4f51e` an old heartbeat committed just before a successor claimed the lease could reopen control (HTTP 200) if the reply was still inside 1.5 s. On reconfirmation, read the running owner and full state again under a PostgreSQL share lock. Keep the original timeout through this read and release the lock after applying the row. The four takeover orders passed together with the other nine heartbeat cases.
 - [x] Exercise the new lock in PostgreSQL. After 900 ms for the update and another 599 ms waiting for the read, a competing writer gets `55P03`. At 1,500 ms the socket is discarded. The successor claims and the late answer cannot reopen the old broker. All 14 focused heartbeat cases passed.
-- [ ] Run all four serial gates.
+- [x] Run the four gates at `9078e0d967` under `nice -n 19` with one worker, pinned local images, pulls disabled and `ENV=test-remote-dboutage`. Typecheck and lint passed. Remote ran 1,555 tests with 1,433 passed, 0 failed and 122 skipped (41 copy, 76 database, 5 rendered manifests).
+- [x] The dedicated copy suite passed 41/41 and PostgreSQL passed 82/82 including all 15 new tests. Neither suite skipped a test. The migration Job applied and replayed successfully. No test container or copy network remains. Harness C1 and C2 passed.
 
 ## Round 2
 - [x] Reproduce the isolated backend stall. At `46c5cbde1c`, `server/broker-generation.ts:212,226-232,350,514-522` allows five seconds for the one socket after two seconds of waiting, past the request's 5.9 s cap. The PostgreSQL test saw 503 at six seconds, and the late-result test saw no discarded client.
@@ -65,7 +66,7 @@
 - [x] Record conditional clean drain outcomes in `main-startup.test.ts`. Check the database receipt after UPDATE is revoked. All 68 focused tests passed, including a kill over an earlier recovery latch.
 - [x] Run typecheck, lint, Remote and database gates serially. Check the full diff with the harness and prepare the draft for the requested base.
 
-## Verification
+## Round 2 verification
 - Typecheck and lint passed. The package suite passed 1,433 of 1,540 tests with zero failures. It skipped 41 copy cases, 61 database cases and five cases requiring rendered manifests. The dedicated two-server copy suite passed 41/41 and the PostgreSQL suite passed 67/67. Neither skipped any cases. The migration Job script ran twice against the same database.
 - Used local pinned images and `nice -n 19 make -f packages/remote/Makefile typecheck-remote lint-remote test-remote test-remote-db` with `ENV=test-remote-dboutage` last. The `REMOTE_SUITE` override keeps the same test glob and sets `--test-concurrency=1`. Both database suites already use one worker.
 - The harness passed C1 and C2. Independent peer review is outstanding because the h2a connection is unavailable. No production changes or merge.
