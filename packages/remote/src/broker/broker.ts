@@ -2086,27 +2086,13 @@ export class RemoteBroker {
         (attempt.grant === undefined || !this.#hasValidControlGrant(browser) || browser.controlGrant !== attempt.grant))) {
       return { ok: false, reason: 'step-up-required' };
     }
-    if (!leaseNeeded) return base;
-    return evaluateMutate(base, {
-      holdsLease: channel.lease !== undefined,
-      lease: channel.lease
-        ? {
-            connectionId: browser.id,
-            sid: channel.sid,
-            epoch: channel.lease.epoch,
-            leaseExpiresAtMs: channel.lease.leaseExpiresAtMs,
-          }
-        : undefined,
-      currentConnectionId: browser.id,
-      nowMs: now,
-      payloadOk: true,
-    });
+    return base;
   }
 
   async #authorizeAcquire(
     channel: Channel,
     mapping: Mapping,
-    record: Extract<Control, { action: 'acquire' }>,
+    attempt: Attempt,
     ceremony?: CeremonyRecord,
   ): Promise<void> {
     const browser = channel.browser;
@@ -2114,31 +2100,44 @@ export class RemoteBroker {
     const { siteSessionId, userId, meshId, tenantId, loginJti } = browser.session;
     // r4 M3: stale-completion protection — the ceremony's captured fence and
     // identity must still be current after every await, or nothing applies.
-    const fenceValid = () =>
+    const ceremonyValid = () =>
       ceremony === undefined ||
       (browser.ceremony === ceremony && this.#authorizationFence === ceremony.authorizationFence &&
+        (ceremony.state === 'checking' || ceremony.state === 'consumed') &&
         (this.#brokerIdentity?.()?.brokerGeneration ?? ceremony.brokerGeneration) === ceremony.brokerGeneration &&
         (this.#brokerIdentity?.()?.bootId ?? ceremony.bootId) === ceremony.bootId &&
         // r4 §2.4: the captured share revision must still be the current one —
         // an off/on of the same incarnation issues a fresh revision and
         // invalidates the ceremony captured under the old one.
         (ceremony.shareRevision === undefined || channel.identity?.shareRevision === ceremony.shareRevision));
-    const reservationValid = () =>
-      ceremony === undefined ||
-      (browser.ceremony === ceremony && (ceremony.state === 'checking' || ceremony.state === 'consumed'));
     const isStillLive = () =>
-      this.#accepting && channel.mapping === mapping && mapping.opened && channel.browserReady &&
-      browser.socket === socket && !channel.sync && channel.acquireChecking === true &&
-      browser.channels.get(channel.ch) === channel && fenceValid() && reservationValid();
+      this.#accepting && channel.attempt === attempt && attempt.fence === this.#authorizationFence &&
+      channel.mapping === mapping && mapping.opened && channel.browserReady &&
+      browser.socket === socket && !channel.sync &&
+      browser.channels.get(channel.ch) === channel && ceremonyValid();
+    // Every way out goes through here: the request is over, a later one is left alone.
+    const end = () => {
+      if (channel.attempt === attempt) channel.attempt = undefined;
+      if (ceremony?.state === 'checking') ceremony.state = 'cancelled';
+    };
+    // The site cannot write what it does. That failure also moves the fence, which ends the
+    // request, so the page is told as long as no later request speaks for this channel.
+    const unavailable = () => {
+      const waits = this.#accepting && browser.socket === socket && channel.browserReady &&
+        browser.channels.get(channel.ch) === channel && (channel.attempt ?? attempt) === attempt;
+      end();
+      if (!waits) return;
+      this.#refuseControl(channel, 'refused-step-up-required', 'audit-unavailable');
+      this.#schedule();
+    };
 
     const pending = () => {
       // r4 M2: proof not yet available — restore `started`, retain the SAME
       // challenge, reply `step-up-pending`; nothing was consumed. Liveness is
-      // captured BEFORE the reservation is released, because `isStillLive`
-      // reads the very flags cleared below.
+      // captured BEFORE the attempt ends, because `isStillLive` reads it.
       const live = isStillLive();
       if (ceremony && browser.ceremony === ceremony && ceremony.state === 'checking') ceremony.state = 'started';
-      channel.acquireChecking = undefined;
+      end();
       if (live && ceremony) {
         this.#sendChannel(channel, {
           t: 'term.ctl.state', ch: channel.ch, sid: channel.sid, ...channel.identity!,
@@ -2153,16 +2152,13 @@ export class RemoteBroker {
     };
 
     const fail = (reason: ControlRefusalReason, includeFreshChallenge = false) => {
-      // Capture liveness BEFORE cancelling the reservation — `isStillLive`
-      // requires the reservation to still be held.
+      // Capture liveness BEFORE the attempt ends: `isStillLive` reads it.
       const live = isStillLive();
-      if (ceremony && browser.ceremony === ceremony && ceremony.state === 'checking') ceremony.state = 'cancelled';
-      channel.acquireChecking = undefined;
+      end();
       if (live) {
+        const { generation, incarnation } = channel.identity!;
         const fresh = includeFreshChallenge
-          ? this.#issueAcquireCeremony(browser, {
-            sid: channel.sid, generation: recordGeneration(record), incarnation: record.incarnation,
-          })
+          ? this.#issueAcquireCeremony(browser, { sid: channel.sid, generation, incarnation })
           : undefined;
         this.#refuseControl(channel, 'refused-step-up-required', reason, fresh);
         this.#schedule();
@@ -2172,15 +2168,7 @@ export class RemoteBroker {
     if (this.#canMutate) {
       let healthy = false;
       try { healthy = await this.#canMutate(); } catch { healthy = false; }
-      if (!healthy) {
-        channel.acquireChecking = undefined;
-        if (ceremony && browser.ceremony === ceremony && ceremony.state === 'checking') ceremony.state = 'cancelled';
-        if (this.#accepting && browser.socket === socket && channel.browserReady) {
-          this.#refuseControl(channel, 'refused-step-up-required', 'audit-unavailable');
-          this.#schedule();
-        }
-        return;
-      }
+      if (!healthy) return unavailable();
     }
 
     if (ceremony && this.#stepUpGate && !this.#hasValidControlGrant(browser)) {
@@ -2210,8 +2198,7 @@ export class RemoteBroker {
               connectionId: browser.id,
             });
           }
-          channel.acquireChecking = undefined;
-          return;
+          return end();
         }
       }
       let result: StepUpConsumeResult;
@@ -2283,10 +2270,7 @@ export class RemoteBroker {
           ...(fallbackIdentity ? { brokerGeneration: fallbackIdentity.brokerGeneration, bootId: fallbackIdentity.bootId } : {}),
         });
       }
-      if (!isStillLive()) {
-        channel.acquireChecking = undefined;
-        return;
-      }
+      if (!isStillLive()) return end();
       // The proof only opens control: it must still hold here, after the audit
       // waits. How long the grant then lasts is the session's bound, while each
       // lease ends on its own idle, grace and deadline rules (spec 5.4, 8.1).
@@ -2306,45 +2290,34 @@ export class RemoteBroker {
         bootId: identity?.bootId ?? ceremony.bootId,
         authorizationFence: this.#authorizationFence,
       };
-      // The challenge path now holds a grant: the recheck compares identity.
-      channel.acquireGrantSource = browser.controlGrant;
+      // The challenge path now holds a grant: the last checks compare identity.
+      attempt.grant = browser.controlGrant;
       // §2.4 step 0: push `conn.state` (`controlGrant: true`) so the live UI lifts its write-fence hint.
       this.#publishConnState(browser);
     }
 
-    if (!isStillLive()) {
-      channel.acquireChecking = undefined;
-      return;
-    }
+    if (!isStillLive()) return end();
     const lateBase = this.#base(browser);
     if (!lateBase.ok) return fail(this.#refusalReason(lateBase));
 
     // S5 / Review #4: write-ahead durable audit before forwarding term.ctl acquire.
-    let ctlOpId: string | undefined;
     if (this.#auditGate) {
-      ctlOpId = this.#auditGate.newOpId();
+      attempt.opId = this.#auditGate.newOpId();
       const committed = await this.#auditGate.commitIntent('term-ctl-intent', {
-        opId: ctlOpId,
+        opId: attempt.opId,
         nodeId: channel.node.attachment.nodeId,
         sid: channel.sid,
         connectionId: browser.id,
       });
-      if (!committed) {
-        channel.acquireChecking = undefined;
-        if (this.#accepting && browser.socket === socket && channel.browserReady) {
-          this.#refuseControl(channel, 'refused-step-up-required', 'audit-unavailable');
-          this.#schedule();
-        }
-        return;
-      }
+      if (!committed) return unavailable();
     }
 
     // MAJOR-4 / SAT-16: an acquire that is not forwarded closes its intent, so
     // that reconciliation never appends `uncertain` for it.
     const closeIntent = (reason: string) => {
-      if (!ctlOpId || !this.#auditGate) return;
+      if (!attempt.opId || !this.#auditGate) return;
       this.#auditGate.recordOutcome('term-ctl-outcome', {
-        opId: ctlOpId,
+        opId: attempt.opId,
         outcome: 'refused',
         reason,
         nodeId: channel.node.attachment.nodeId,
