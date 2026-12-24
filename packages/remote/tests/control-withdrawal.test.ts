@@ -785,3 +785,47 @@ for (const how of ['withdrawal', 'removal']) {
     assert.deepEqual([acquires(node), other.grant()], [1, true]);
   });
 }
+
+test('continuous lists cannot outrun unanswered workspace checks', async () => {
+  const { h, node, owner, check } = await verifying();
+  await controlling(h, node, terminal, 2, owner);
+  for (let i = 0; i < 12; i++) {
+    await check('timeout');
+    h.clock.advance(1_000);
+    await settle();
+    if (i === 1) denied(h.page());
+    if (i < 11) assert.equal(held(owner, 2), 'granted');
+  }
+  assert.deepEqual([revoked(h, terminal.sid), held(owner, 2)], [1, 'released']);
+});
+
+test('a catalogue error cannot erase a workspace deadline or revive an expired lease', async () => {
+  const { h, node, owner, check } = await verifying();
+  await controlling(h, node, terminal, 2, owner);
+  await check('miss');
+  node.receive({ t: 'err', ch: 1, code: 'catalogue-too-large', retryable: false });
+  h.clock.advance(10_000);
+  assert.deepEqual([revoked(h, terminal.sid), held(owner, 2)], [1, 'released']);
+  denied(owner);
+});
+
+test('a newer verification supersedes an unanswered check', async () => {
+  const { h, node, owner, check } = await verifying();
+  await controlling(h, node, terminal, 2, owner);
+  await check('timeout');
+  await check('yes');
+  h.clock.advance(12_000);
+  await owner.type(1);
+  assert.deepEqual([h.typed(node), revoked(h, terminal.sid)], [1, 0]);
+});
+
+test('a workspace refusal schedules its delayed close without further traffic', async () => {
+  const { h, node, owner, check } = await verifying();
+  const { ch } = await controlling(h, node, terminal, 2, owner);
+  await check('no');
+  assert.deepEqual([held(owner, 2), revoked(h, terminal.sid)], ['released', 1]);
+  h.clock.advance(4_999);
+  assert.deepEqual(node.socket.all('term.close'), []);
+  h.clock.advance(1);
+  assert.deepEqual(node.socket.all('term.close').map(frame => frame.ch), [ch]);
+});
