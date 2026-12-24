@@ -1,4 +1,8 @@
-import { constants, type Dir, type Stats } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import {
+  closeSync, constants, fstatSync, linkSync, lstatSync, openSync, readSync, renameSync, unlinkSync, writeFileSync,
+  type Dir, type Stats,
+} from 'node:fs';
 import { lstat, mkdir, open, opendir, unlink, type FileHandle } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 import { LIVE_BYTES, parseLiveAsk, parseLiveText, type LiveAsk, type LiveText } from './live-text.js';
@@ -12,7 +16,8 @@ const pinned = (dir: FileHandle) => '/proc/self/fd/' + dir.fd;
 const LEASE_MS = 10_000;
 const expired = (info: Stats) => Date.now() - info.mtimeMs > LEASE_MS;
 const sessionId = /^[a-z0-9][a-z0-9-]{7,63}$/i;
-const liveName = /^(want|live|ask|(?:[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\.)?part)$/;
+const answerId = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+const liveName = /^(want|live|ask|part)$/;
 const same = (a: Stats, b: Stats) => a.dev === b.dev && a.ino === b.ino;
 
 function lookup(path: string): Promise<Stats | undefined> {
@@ -81,13 +86,15 @@ async function expireEntry(folder: string, name: string): Promise<void> {
   const dot = name.indexOf('.');
   const session = name.slice(0, dot);
   const suffix = name.slice(dot + 1);
-  if (dot < 0 || !sessionId.test(session) || !liveName.test(suffix)) return;
+  const [id, kind, extra] = suffix.split('.');
+  const named = extra === undefined && answerId.test(id) && ['part', 'answer', 'taken', 'back'].includes(kind);
+  if (dot < 0 || !sessionId.test(session) || (!liveName.test(suffix) && !named)) return;
   const path = folder + '/' + name;
   const entry = await lookup(path);
   if (!entry || !privateFile(entry) || !expired(entry)) return;
   if (suffix === 'want') {
     if (!await requestMode(path, entry)) return;
-  } else {
+  } else if (!named || kind === 'part') {
     const request = folder + '/' + session + '.want';
     const want = await lookup(request);
     if (want && !expired(want)) {
@@ -98,6 +105,65 @@ async function expireEntry(folder: string, name: string): Promise<void> {
   await removePrivate(path, entry);
 }
 
+export type AnswerFile = { check(retract: boolean): 'taken' | 'back' | 'unproved' | null };
+type Publication = AnswerFile | 'already-answered' | 'stale-request';
+
+function close(fd: number) { try { closeSync(fd); } catch { /* The result stands. */ } }
+
+/** A hard link publishes all bytes at once and cannot replace a prior answer.
+ * Pin both the directory and the inode until one of the two renames wins. */
+function publish(dir: FileHandle, session: string, id: string, body: string): Publication {
+  const folder = openSync(pinned(dir) + '/.', directory);
+  const base = '/proc/self/fd/' + folder + '/' + session + '.';
+  const part = base + randomUUID() + '.part';
+  const answer = base + id + '.answer';
+  const taken = base + id + '.taken';
+  const back = base + id + '.back';
+  let fd: number | undefined;
+  let published = false;
+  try {
+    const exists = (path: string) => !!lstatSync(path, { throwIfNoEntry: false });
+    if (exists(answer) || exists(taken) || exists(back)) return 'already-answered';
+    fd = openSync(part, file | constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600);
+    writeFileSync(fd, body);
+    const original = fstatSync(fd);
+    if (!privateFile(original)) return 'stale-request';
+    const ours = (path: string) => {
+      const entry = lstatSync(path, { throwIfNoEntry: false });
+      return entry && same(entry, original) && privateFile(entry);
+    };
+    const receipt: AnswerFile = {
+      check(retract) {
+        let pending = false;
+        try {
+          if (ours(answer)) {
+            if (!retract) { pending = true; return null; }
+            try { if (!exists(back)) renameSync(answer, back); } catch { /* Check the winning name below. */ }
+          }
+          const winner = ours(taken) ? taken : ours(back) ? back : undefined;
+          if (!winner) return 'unproved';
+          try { unlinkSync(winner); } catch { /* The sweep retries cleanup. */ }
+          return winner === taken ? 'taken' : 'back';
+        } catch { return 'unproved'; }
+        finally { if (!pending) { close(fd!); close(folder); } }
+      },
+    };
+    if (!ours(part)) return 'stale-request';
+    linkSync(part, answer);
+    published = true;
+    return receipt;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EEXIST' ? 'already-answered' : 'stale-request';
+  } finally {
+    // A throw after publication would make the lease report a false refusal.
+    if (fd !== undefined) {
+      try { unlinkSync(part); } catch { /* Sweep expired parts. */ }
+      if (!published) close(fd);
+    }
+    if (!published) close(folder);
+  }
+}
+
 /** One request for all local readers. Serialize creation, renewal and removal,
  * including a reopen while the last reader is still detaching. */
 class Request {
@@ -106,6 +172,7 @@ class Request {
   pending = Promise.resolve();
   #dir?: FileHandle;
   #want?: FileHandle;
+  readonly #readings = new WeakMap<object, Stats>();
   #first = true;
   #issued = false;
   #scan?: Dir;
@@ -196,11 +263,26 @@ class Request {
         const entry = await lookup(path);
         if (!entry || !privateFile(entry) || !same(entry, info) || entry.mtimeMs !== info.mtimeMs) return null;
         const current = await this.current();
-        return data.length === info.size && current && same(current, want) && !expired(current) &&
+        const value = data.length === info.size && current && same(current, want) && !expired(current) &&
           (suffix !== '.ask' || current.size === 1)
           ? parse(data, this.session) : null;
+        if (suffix === '.ask' && value && typeof value === 'object') this.#readings.set(value, info);
+        return value;
       } finally { await handle.close(); }
     } catch { return null; }
+  }
+
+  publish(ask: LiveAsk, id: string, body: string): Publication {
+    const reading = this.#readings.get(ask);
+    if (!reading || !this.#want || !this.#dir || !this.notices || !answerId.test(id)) return 'stale-request';
+    const marker = Buffer.alloc(1);
+    const want = lstatSync(this.path + '.want');
+    const latest = lstatSync(this.path + '.ask');
+    if (!privateFile(want) || expired(want) || !same(want, fstatSync(this.#want.fd)) || want.size !== 1 ||
+        readSync(this.#want.fd, marker, 0, 1, 0) !== 1 || marker.toString() !== '?' ||
+        !privateFile(latest) || !same(reading, latest) || latest.ctimeMs !== reading.ctimeMs ||
+        latest.size !== reading.size || !owned(fstatSync(this.#dir.fd), 0o700)) return 'stale-request';
+    return publish(this.#dir, this.session, id, body);
   }
 
   async stop(): Promise<void> {
@@ -228,6 +310,7 @@ export interface LiveReader {
   renew(): Promise<void>;
   read(): Promise<LiveText | null>;
   readAsk(): Promise<LiveAsk | null>;
+  publish(ask: LiveAsk, id: string, body: string): Publication;
   close(): Promise<void>;
 }
 
@@ -265,6 +348,7 @@ export class LiveTextFiles {
         const value = closed || !notices ? null : await request.read('.ask', parseLiveAsk);
         return closed ? null : value;
       },
+      publish: (ask, id, body) => closed || !notices ? 'stale-request' : request.publish(ask, id, body),
       close: () => {
         if (closed) return request.pending;
         closed = true;
