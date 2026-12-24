@@ -2045,6 +2045,7 @@ export class RemoteBroker {
     channel.attempt = attempt;
     if (this.#canMutate === undefined && !this.#durableAudit) {
       if (holder) this.#endLeftBehind(holder, browser);
+      if (this.#closedWithLink(channel, mapping, attempt)) return this.#refuseControl(channel, 'refused-held');
       this.#ask(channel, mapping, attempt, leaseExpiresAtMs);
       return;
     }
@@ -2384,8 +2385,20 @@ export class RemoteBroker {
       }
       // Authorized: now, and not before, the lease left behind ends.
       this.#endLeftBehind(holder!, browser, attempt.opId);
+      if (this.#closedWithLink(channel, mapping, attempt)) {
+        closeIntent('link-lost');
+        if (browser.socket === socket) this.#refuseControl(channel, 'refused-held');
+        return this.#schedule();
+      }
     }
     this.#ask(channel, mapping, attempt, leaseExpiresAtMs);
+  }
+
+  /** A close that cannot be written ends its link, and the request that was to follow it. */
+  #closedWithLink(channel: Channel, mapping: Mapping, attempt: Attempt): boolean {
+    if (channel.attempt === attempt && channel.mapping === mapping && mapping.link.node.link === mapping.link) return false;
+    if (channel.attempt === attempt) channel.attempt = undefined;
+    return true;
   }
 
   /**
