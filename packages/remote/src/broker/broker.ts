@@ -46,7 +46,7 @@ import {
 import type {
   BrowserErrorCode, BrowserFrame, BrowserMessage, BrowserRecord, BrowserSession, BrokerClock, BrokerSocket,
   ConnLatch, ConnState, Control, ControlRefusalReason, ControlState, Err, Generation, Input, InputAck, InputSync,
-  Loss, LossOrLeaseExpired, OlderRequest, Open, Opened, Output,
+  Loss, LossOrLeaseExpired, OlderRecord, OlderRequest, Open, Opened, Output,
   RecoverRequest, RecoveryOpWire, Resize, Resume, Stop, TrunkFrame, TrunkRecord,
 } from './protocol.ts';
 import { leaseExpiredLoss, stepUpPendingState } from './protocol.ts';
@@ -80,6 +80,8 @@ export interface RemoteBrokerOptions {
   readonly verifyWorkspace?: WorkspaceVerifier;
   /** Workspace of the rows that name none. Absent, those rows are refused. */
   readonly personalWorkspace?: PersonalWorkspaceResolver;
+  /** One frame of older turns for the view of its mapping, live or not: the view that asked judges it. */
+  readonly olderPage?: (view: ChatView, record: OlderRecord, bytes: number) => void;
   readonly stepUpGate?: StepUpGatePort;
   readonly canMutate?: () => boolean | Promise<boolean>;
   readonly durableAudit?: boolean;
@@ -441,6 +443,7 @@ export class RemoteBroker {
   readonly #revokeStepUp?: (siteSessionId: string) => void;
   readonly #verifyWorkspace?: WorkspaceVerifier;
   readonly #personalWorkspace?: PersonalWorkspaceResolver;
+  readonly #olderPage?: RemoteBrokerOptions['olderPage'];
   readonly #tickets: ReturnType<typeof createStartTicketRegistry>;
   /** Recovery challenges minted over `/ws/v1`, redeemed by the HTTP routes (§2.4). */
   readonly #recoveryChallenges = new Map<string, RecoveryChallenge>();
@@ -482,6 +485,7 @@ export class RemoteBroker {
     this.#revokeStepUp = options?.revokeStepUpAuthorizations;
     this.#verifyWorkspace = options?.verifyWorkspace;
     this.#personalWorkspace = options?.personalWorkspace;
+    this.#olderPage = options?.olderPage;
     this.#tickets = options?.stepUpTickets ?? createStartTicketRegistry({ clock });
     this.#auditGate = this.#durableAudit
       ? new WriteAheadAuditGate({
@@ -1314,7 +1318,12 @@ export class RemoteBroker {
     return watch.start(this.#clock, this.#chatDiscoveryMs);
   }
 
-  /** Asks the workstation for older turns while the watch of this view is live. The frames come back to its sink. */
+  /** The view still names the mapping of its terminal, live or not. */
+  chatMapped(view: ChatView): boolean {
+    return this.#browsers.get(view.connectionId)?.channels.get(view.ch)?.mapping?.chat?.view === view;
+  }
+
+  /** Asks the workstation for older turns while the watch of this view is live. The frames go to `olderPage`. */
   askOlder(view: ChatView, request: OlderRequest): boolean {
     const channel = this.#browsers.get(view.connectionId)?.channels.get(view.ch);
     const mapping = channel?.mapping;
@@ -1532,7 +1541,11 @@ export class RemoteBroker {
       }
       return;
     }
-    if (record.t === 'x-sx-page') return mapping.chat?.watch?.page(record, encodedBytes);
+    // Older turns belong to the view of this mapping, whatever happens to its watch.
+    if (record.t === 'x-sx-page') {
+      if (mapping.chat && record.sid === channel.sid) this.#olderPage?.(mapping.chat.view, record, encodedBytes ?? Infinity);
+      return;
+    }
     if (record.t === 'term.opened') return this.#opened(channel, mapping, record);
     if (record.t === 'term.gap') {
       mapping.opened = false;

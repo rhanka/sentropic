@@ -22,7 +22,16 @@ interface Asked { ch: number; sid: string; producer: string; requestId: string; 
 async function conversation(t: TestContext) {
   const s = scenario(t);
   const host = s.node(), tab = await s.browser();
-  host.catalogue();
+  let catSeq = 0;
+  /** A whole list of the workstation, as it sends one after a failure too. */
+  const list = (rows: object[] = [{ sid: terminal.sid, operable: true, workStatus: 'working', generation: terminal.generation, incarnation: terminal.incarnation }]) => {
+    const snapId = 'list-' + catSeq;
+    if (rows.length) host.receive({ v: 1, ch: 1, s: 1, catSeq: ++catSeq, t: 'cat.snapshot.part', nodeId: attachment.nodeId, snapId, part: 0, rows } as TrunkRecord, 300);
+    host.receive({ v: 1, ch: 1, s: 2, catSeq: ++catSeq, t: 'cat.snapshot.end', nodeId: attachment.nodeId, snapId, partCount: rows.length ? 1 : 0,
+      totalRows: rows.length, truncatedRows: 0 } as TrunkRecord, 180);
+  };
+  const fail = () => host.receive({ v: 1, t: 'err', ch: 1, s: 3, code: 'catalogue-too-large', retryable: false } as unknown as TrunkRecord);
+  list();
   tab.open(9);
   const ch = host.socket.last('term.open').ch;
   host.opened(ch);
@@ -67,7 +76,12 @@ async function conversation(t: TestContext) {
     live(snapshot.producer, { ...sxWireVectors().nodeToApp[3], payload: { turnId: 'now-' + ++now, sequence: 1, data: { delta: 'still here' } } });
     assert.deepEqual([feed().reason, feed().store.head.cliSeq], ['live', cliSeq], 'the live conversation goes on');
   };
-  return { ...s, host, tab, ch, ref, owner, get, older, said, feed, live, asked, frame, send, goesOn };
+  /** The same conversation from its snapshot, as a workstation answers a new watch. */
+  const again = (channel = ch) => {
+    const event = { ...snapshot, cliSeq: 1, sid: terminal.sid, ch: channel } as typeof snapshot;
+    host.receive(event, trunkRecordJcsBytes(event).length);
+  };
+  return { ...s, host, tab, ch, ref, owner, get, older, said, feed, live, asked, frame, send, goesOn, list, fail, again };
 }
 
 async function started(t: TestContext) {
@@ -319,6 +333,48 @@ test('an empty page is paid for too: one view keeps 256 pages at most', async (t
     place = next;
   }
   assert.fail('no limit');
+});
+
+test('a new feed on the same terminal reads on from what its view kept, an answer in flight included', async (t) => {
+  const { older, asked, send, get, list, fail, again } = await started(t);
+  const wait = older();
+  await flow();
+  send(asked()[0], [words('t8', 'Kept.')], first);
+  assert.equal((await wait).status, 200);
+  const next = older(first);
+  await flow();
+  // The list fails: the watch and its feed end, the terminal stays. The answer comes meanwhile.
+  fail();
+  assert.equal((await next).status, 403);
+  send(asked()[1], [words('t7', 'In flight.')], second);
+  list();
+  assert.equal((await get('bootstrap')).status, 200);
+  again();
+  const kept = older();
+  assert.equal(await soon(kept), 200, 'served from what the view kept');
+  assert.equal((await (await kept).json()).events[0].data.delta, 'Kept.');
+  assert.equal((await (await older(first)).json()).events[0].data.delta, 'In flight.');
+  assert.equal(asked().length, 2, 'nothing asked again of the workstation');
+  void older(second);
+  await flow();
+  assert.deepEqual([asked().length, asked()[2].before], [3, second], 'and the next place goes on from there');
+});
+
+test('a terminal opened again starts its older turns from the live conversation', async (t) => {
+  const { older, asked, send, get, tab, host, again } = await started(t);
+  const wait = older();
+  await flow();
+  send(asked()[0], [words('t8', 'Of the first terminal.')], first);
+  assert.equal((await wait).status, 200);
+  tab.open(10);
+  const ch = host.socket.last('term.open').ch;
+  host.opened(ch);
+  const view = { 'X-Remote-View': tab.socket.last('term.opened').chatViewRef };
+  assert.equal((await get('bootstrap', view)).status, 200);
+  again(ch);
+  void older(undefined, view);
+  await flow();
+  assert.deepEqual([asked().length, asked()[1].ch, asked()[1].before], [2, ch, null]);
 });
 
 test('a page that nobody asked for, foreign or late, changes nothing', async (t) => {
