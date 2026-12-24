@@ -100,8 +100,8 @@ const isInterrupt = (bytes: Uint8Array) => bytes.length === 1 && bytes[0] === 0x
 const WAYS = { retry: 'terminal.retry', take: 'terminal.retry', reconnect: 'link.reconnect', reload: 'refused.reload' } as const;
 /** What the status can say while the person has control. */
 const HELD: readonly MessageKey[] = ['control.granted', 'control.unsure', 'control.requesting', 'terminal.inputChecking', 'terminal.resuming', 'terminal.opening'];
-/** What the workstation did not take while it repaired the terminal, until the line is over. */
-const MISSED: readonly MessageKey[] = ['terminal.inputMissed', 'terminal.interruptRefused'];
+/** What did not arrive, as the workstation repaired the terminal or as a text was on its way, until the line is over. */
+const MISSED: readonly MessageKey[] = ['terminal.inputMissed', 'terminal.interruptRefused', 'terminal.interruptBehind'];
 /** What closes the keys, said next to them. */
 const CLOSED: readonly MessageKey[] = ['terminal.keys.check', 'terminal.keys.take', 'terminal.keys.wait'];
 /** An open the workstation leaves unanswered this long ends in a message and a retry. */
@@ -735,7 +735,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     if (left) {
       if (/[\r\x03]/.test(data) && MISSED.some((message) => shows(delivery, message))) delivery.textContent = '';
       options.acted?.(ANSWER.test(data));
-    }
+    } else if (data === '\x03' && submission.active) setText(delivery, 'terminal.interruptBehind');
     return left;
   }
   // Until then the end of what a person wrote at once comes in sight, however long its line is. A finger that moves the lines ends it.
@@ -1365,11 +1365,11 @@ export function openTerminal(parent: HTMLElement, options: Options) {
             receivedSegBytes += bytes.length;
           }
           const lease = epoch;
+          const before = emptied;
           const reply = canType() && frame.firstSeq > opened.latestSeq ? (value: string) => {
-            if (lease === epoch) sendInput(encoder.encode(value), 'terminal-reply');
+            if (lease === epoch && before === emptied) sendInput(encoder.encode(value), 'terminal-reply');
           } : undefined;
           const window = credit;
-          const before = emptied;
           surface.write(bytes, reply, () => {
             if (!disposed && before === emptied) {
               arrived(frame);

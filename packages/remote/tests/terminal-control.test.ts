@@ -365,6 +365,18 @@ test('a key refused while the terminal opens again closes the keys until the out
   }
 });
 
+test('what the terminal answers to an output of before a repair does not reach the program after it', (t) => {
+  const { receive, typed, surfaces: [surface] } = terminal(t);
+  const replies: ((data: string) => void)[] = [];
+  Object.assign(surface, { write(_bytes: Uint8Array, reply: ((data: string) => void) | undefined, done: () => void) { if (reply) replies.push(reply); done(); } });
+  receive(out(1), ...repair(8), out(9), out(10));
+  const [before, now] = replies;
+  before('\x1b[1;1R');
+  assert.deepEqual(typed(), []);
+  now('\x1b[2;1R');
+  assert.deepEqual(typed(), [[1, '\x1b[2;1R']]);
+});
+
 test('a text that a repair refuses stays here without its return, and what the terminal answers by itself is not told', (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const { receive, typed, status, said, view, surfaces: [surface] } = terminal(t);

@@ -277,6 +277,7 @@ export const messages = {
     fr: 'Une partie de ta saisie n’est pas arrivée : le terminal rattrape son retard. Vérifie la ligne avant de continuer.',
   },
   'terminal.interruptRefused': { en: 'Ctrl-C did not arrive: the terminal is catching up. Try again in a moment.', fr: 'Ctrl-C n’est pas arrivé : le terminal rattrape son retard. Réessaie dans un moment.' },
+  'terminal.interruptBehind': { en: 'Ctrl-C was not sent: what you sent before was still leaving. Try again.', fr: 'Ctrl-C n’est pas parti : ton envoi d’avant n’était pas fini. Réessaie.' },
   'terminal.inputUncertain': { en: 'Input may have been delivered. Check the terminal: nothing is resent automatically.', fr: 'Saisie peut-être reçue. Vérifie le terminal : rien n’est renvoyé automatiquement.' },
   'terminal.inputChecking': { en: 'Checking input delivery…', fr: 'Vérification de la saisie…' },
   'terminal.outputGap': { en: 'Some earlier output is unavailable.', fr: 'Sortie antérieure incomplète.' },
