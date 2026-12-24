@@ -209,6 +209,7 @@ export const messages = {
   // A text that did not go stays in its field, and nothing goes again by itself.
   'terminal.send.refused': { en: 'Your text was not sent. It is still in the field.', fr: 'Ton texte n’est pas parti. Il est resté dans le champ.' },
   'terminal.send.uncertain': { en: 'Your text is not confirmed. Check the terminal before you send it again.', fr: 'Ton texte n’est pas confirmé. Vérifie le terminal avant de le renvoyer.' },
+  'terminal.send.blocked': { en: 'This text carries terminal keys. Remove them to send it.', fr: 'Ce texte contient des touches de terminal. Retire-les pour l’envoyer.' },
   'terminal.tooLong': { en: 'This text is too long. Shorten it, or send it in parts.', fr: 'Ce texte est trop long. Raccourcis-le, ou envoie-le en plusieurs fois.' },
   'terminal.stop': { en: 'Stop session', fr: 'Arrêter la session' },
   'terminal.stopExplain': { en: 'Stop this running session? Its unfinished work will end.', fr: 'Arrêter cette session ? Son travail en cours s’interrompra.' },

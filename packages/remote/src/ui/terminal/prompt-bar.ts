@@ -14,7 +14,7 @@ export interface PromptBarOptions {
   /** Runs now, or once control is there: taking control and sending is one gesture. */
   withControl(run: () => void): void;
   /** Sends a text and its return, then says once what became of it. */
-  submit(text: string, done: (outcome: Outcome) => void): void;
+  submit(text: string, done: (outcome: Outcome) => void): boolean;
   sendKey(data: string): boolean;
   focusTerminal(): void;
 }

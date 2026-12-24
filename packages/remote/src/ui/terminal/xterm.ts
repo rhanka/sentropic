@@ -10,6 +10,8 @@ export interface TerminalCallbacks {
 export interface TerminalSurface {
   readonly cols: number;
   readonly rows: number;
+  /** The program asked to be told where a paste begins and ends. */
+  readonly pasteMode?: boolean;
   write(bytes: Uint8Array, reply: ((data: string) => void) | undefined, done: () => void): void;
   reset(): void;
   hostSize?(cols: number, rows: number): void;
@@ -110,6 +112,7 @@ export const createXterm: MountTerminal = (host, callbacks) => {
   return {
     get cols() { return terminal.cols; },
     get rows() { return terminal.rows; },
+    get pasteMode() { return terminal.modes.bracketedPasteMode; },
     write(bytes, reply, done) { queue.push({ bytes, reply, done }); drain(); },
     hostSize(cols, rows) {
       if (cols < 1 || rows < 1 || cols > 1000 || rows > 1000) return;

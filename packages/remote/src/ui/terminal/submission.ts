@@ -1,8 +1,10 @@
-/** What became of a text: `refused` when nothing of it arrived, `uncertain` when some of it may have. */
+/** What became of what was sent: `refused` when nothing arrived, `uncertain` when some of it may have. */
 export type Outcome = 'sent' | 'refused' | 'uncertain';
 
 /** A program takes what follows within about 100 ms for the same paste: the return waits longer. */
 export const RETURN_PAUSE_MS = 150;
+export const RETURN = Uint8Array.of(0x0d);
+export const ESCAPE = Uint8Array.of(0x1b);
 
 const encoder = new TextEncoder();
 
@@ -20,20 +22,20 @@ export function records(text: string, max: number): Uint8Array[] {
 }
 
 /**
- * One text on its way to the program of a terminal, one at a time. In one block, a text and its
- * return read as a paste, and the text waits in the input area of the program. So the return goes
- * alone, and only once the workstation has written the text, whatever the link takes.
+ * What one tap sends to the program of a terminal, in steps, one tap at a time. In one block, a text
+ * and its return read as a paste, and the text waits in the input area of the program. So the return
+ * is a step of its own: it leaves once the workstation has written the text, whatever the link takes.
  *
  * `write` sends one record and gives its number, or nothing when it did not leave. `changed` follows
- * what happens by itself: the return.
+ * what happens by itself: the next step.
  */
 export function createSubmission(write: (bytes: Uint8Array) => number | undefined, changed: () => void) {
   let sending: {
     readonly waits: Set<number>;
     done(outcome: Outcome): void;
+    readonly steps: (readonly Uint8Array[])[];
     arrived: boolean;
     failed: boolean;
-    returned: boolean;
     pause?: ReturnType<typeof setTimeout>;
   } | undefined;
 
@@ -44,8 +46,8 @@ export function createSubmission(write: (bytes: Uint8Array) => number | undefine
     done(outcome);
   }
 
-  function put(parts: readonly Uint8Array[]) {
-    for (const part of parts) {
+  function next() {
+    for (const part of sending!.steps.shift()!) {
       const number = write(part);
       if (number === undefined) { lose(); return; }
       sending!.waits.add(number);
@@ -59,9 +61,9 @@ export function createSubmission(write: (bytes: Uint8Array) => number | undefine
 
   return {
     get active() { return sending !== undefined; },
-    start(parts: readonly Uint8Array[], done: (outcome: Outcome) => void) {
-      sending = { waits: new Set(), done, arrived: false, failed: false, returned: false };
-      put(parts);
+    start(steps: readonly (readonly Uint8Array[])[], done: (outcome: Outcome) => void) {
+      sending = { waits: new Set(), done, steps: [...steps], arrived: false, failed: false };
+      next();
     },
     answered(number: number, result: 'applied' | 'refused' | 'uncertain') {
       if (!sending?.waits.delete(number)) return;
@@ -69,14 +71,8 @@ export function createSubmission(write: (bytes: Uint8Array) => number | undefine
       if (result !== 'applied') sending.failed = true;
       if (sending.waits.size) return;
       if (sending.failed) lose();
-      else if (sending.returned) settle('sent');
-      else {
-        sending.pause = setTimeout(() => {
-          sending!.returned = true;
-          put([Uint8Array.of(0x0d)]);
-          changed();
-        }, RETURN_PAUSE_MS);
-      }
+      else if (!sending.steps.length) settle('sent');
+      else sending.pause = setTimeout(() => { next(); changed(); }, RETURN_PAUSE_MS);
     },
     lose,
   };
