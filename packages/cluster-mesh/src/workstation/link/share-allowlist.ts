@@ -14,26 +14,17 @@
  */
 
 import {
-  chmodSync,
   existsSync,
-  mkdirSync,
   readFileSync,
 } from "node:fs";
 import { join } from "node:path";
-
-import { withLockSync } from "../shared/locks.js";
-import {
-  isSidExcluded,
-  readExclusions,
-  resolveExclusionsDir,
-  type ExclusionsLocationOptions
-} from "./exclusions.js";
+import { resolveExclusionsDir, type ExclusionsLocationOptions } from "./exclusions.js";
 import { parseShareAllowlistFile } from '../local/h2a/runtime/remote-agent/share-allowlist.js';
-import { nativeCatalogueSid } from "../shared/wire-ids.js";
 
 export { mintShareRevision, setShareOptIn, shareStoreStamp, type ShareOptInResult } from '../local/h2a/runtime/remote-agent/share-allowlist.js';
 export { clearShareOptIn, revokeAllShareOptIns, type ShareAllowlistOptions,
   type ShareOptOutResult, type ShareRevokeAllResult } from '../local/h2a/runtime/remote-agent/share-allowlist.js';
+export { withShareGateDecision, readShareOptInTuple } from '../local/h2a/runtime/remote-agent/share-allowlist.js';
 
 export const SHARE_MODE_OPT_IN = "opt-in" as const;
 export const SHARE_ALLOWLIST_FILENAME = "share-allowlist.json";
@@ -103,15 +94,6 @@ export function resolveShareAllowlistFilePath(options: ExclusionsLocationOptions
   return join(resolveExclusionsDir(options), SHARE_ALLOWLIST_FILENAME);
 }
 
-function ensurePrivateDir(dir: string): void {
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  try {
-    chmodSync(dir, 0o700);
-  } catch {
-    // mode already requested on creation
-  }
-}
-
 function readShareAllowlistUnlocked(filePath: string): ShareAllowlistReadResult {
   if (!existsSync(filePath)) {
     return { ok: true, file: { version: 1, entries: [] } };
@@ -163,89 +145,6 @@ export function isShareEntryOptedIn(file: StoredShareAllowlistFile, triple: Shar
 }
 
 /**
- * The share gate for ONE session, run under the shared remote-control lock.
- *
- * The effect runs inside the critical section (`enqueue`) rather than after it,
- * so a revocation that commits meanwhile cannot be followed by an unchecked
- * PTY mutation. Exclusions stay an additional deny; the allowlist is the
- * authorization the gate reads -- a missing entry refuses.
- */
-export function withShareGateDecision(
-  input: ExclusionsLocationOptions & {
-    readonly sid: string;
-    readonly hostGeneration: string;
-    readonly incarnation: string;
-    readonly aliases?: readonly string[];
-    /**
-     * The revision the arriving frame names. When present it must equal the
-     * entry's current revision: a frame issued for a superseded share is
-     * refused here, inside the critical section, before any PTY effect.
-     */
-    readonly shareRevision?: string;
-    readonly liveChat?: true;
-  },
-  enqueue: () => void,
-  /**
-   * The mode resolver, injectable so a test can pin that the gate reads it at
-   * all. Production never passes one: `resolveShareMode` is total.
-   */
-  mode: { readonly resolveMode?: (env: Readonly<Record<string, string | undefined>>) => string } = {}
-): ShareGateDecision {
-  // The mode is read by the gate, not by whoever configured the process: a
-  // build that only implements `opt-in` must refuse rather than serve when it
-  // is asked for a mode it does not have.
-  const resolveMode = mode.resolveMode ?? resolveShareMode;
-  if (resolveMode(input.env ?? process.env) !== SHARE_MODE_OPT_IN) {
-    return { allowed: false, reason: "share-mode-not-opt-in" };
-  }
-  const dir = resolveExclusionsDir(input);
-  const filePath = resolveShareAllowlistFilePath(input);
-  const lockPath = join(dir, ".exclusions.lock");
-  const triple: ShareTriple = {
-    sid: input.sid,
-    hostGeneration: input.hostGeneration,
-    incarnation: input.incarnation
-  };
-  try {
-    ensurePrivateDir(dir);
-    return withLockSync(lockPath, (): ShareGateDecision => {
-      const exclusions = readExclusions(input);
-      if (!exclusions.ok) {
-        return { allowed: false, reason: "share-allowlist-unavailable" };
-      }
-      if (isSidExcluded(exclusions.file, input.sid, input.aliases ?? [])) {
-        return { allowed: false, reason: "excluded" };
-      }
-      const current = readShareAllowlistUnlocked(filePath);
-      if (!current.ok) {
-        return { allowed: false, reason: "share-allowlist-unavailable" };
-      }
-      const entry = current.file.entries.find(
-        (e) =>
-          e.sid === triple.sid &&
-          e.hostGeneration === triple.hostGeneration &&
-          e.incarnation === triple.incarnation
-      );
-      if (entry === undefined) {
-        return { allowed: false, reason: "stale-incarnation" };
-      }
-      // A new revision invalidates every channel, lease and frame bound to the
-      // previous one: the frame in hand names a share that no longer exists.
-      if (input.shareRevision !== undefined && input.shareRevision !== entry.shareRevision) {
-        return { allowed: false, reason: "stale-share-revision" };
-      }
-      if (input.liveChat && (!Object.hasOwn(entry, "liveChatRevision") || entry.liveChatRevision !== input.shareRevision)) {
-        return { allowed: false, reason: "share-mode-not-opt-in" };
-      }
-      enqueue();
-      return { allowed: true };
-    });
-  } catch {
-    return { allowed: false, reason: "share-allowlist-unavailable" };
-  }
-}
-
-/**
  * The `sid` and the exact native identity of its current opt-in, read under
  * the shared lock. A `sid` that is not opted in answers `undefined`.
  */
@@ -255,42 +154,6 @@ export function readShareOptIn(
   const current = readShareAllowlistUnlocked(resolveShareAllowlistFilePath(input));
   if (!current.ok) return undefined;
   return current.file.entries.find((e) => e.sid === input.sid);
-}
-
-/**
- * Project the current H2A-RA opt-in entry for a native `sessionId` into the
- * R5 eligibility tuple `(sessionId, hostGeneration, incarnation)`. Fails closed
- * (`null`) if the session is excluded or either store is unavailable.
- *
- * Exclusions and the allowlist are ONE critical section, read under the shared
- * `.exclusions.lock` that every `off` / `on` and `setSessionExcluded` /
- * `clearSessionExcluded` commit already takes, so a concurrent commit can no
- * longer land between the two reads (step-4 review minor 2). A lock timeout or
- * an unreadable store answers `null`: never an unverified tuple.
- */
-export function readShareOptInTuple(
-  input: ExclusionsLocationOptions & { readonly sessionId: string }
-): { readonly sessionId: string; readonly hostGeneration: string; readonly incarnation: string } | null {
-  if (typeof input?.sessionId !== "string" || input.sessionId.length === 0 || /^\s|\s$/.test(input.sessionId) || input.sessionId.includes("\0")) {
-    return null;
-  }
-  const { sessionId } = input;
-  const sid = nativeCatalogueSid(sessionId);
-  const dir = resolveExclusionsDir(input);
-  try {
-    ensurePrivateDir(dir);
-    return withLockSync(join(dir, ".exclusions.lock"), () => {
-      const exclusions = readExclusions(input);
-      if (!exclusions.ok || isSidExcluded(exclusions.file, sid)) return null;
-      const current = readShareAllowlistUnlocked(resolveShareAllowlistFilePath(input));
-      if (!current.ok) return null;
-      const entry = current.file.entries.find((e) => e.sid === sid);
-      if (!entry) return null;
-      return Object.freeze({ sessionId, hostGeneration: entry.hostGeneration, incarnation: entry.incarnation });
-    });
-  } catch {
-    return null;
-  }
 }
 
 /**
