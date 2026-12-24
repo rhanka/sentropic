@@ -56,6 +56,7 @@ export const TERMINAL_BRIDGE_ABOVE_LINES = 1_000 as const;
 const SCREEN_RESET = "\x18\x1bc\x1b[?2026h";
 const MAX_SCREEN_BYTES = 512 * 1024;
 const MIN_SCREEN_SEQ = 3;
+const GAP_PROBE_MS = 150;
 
 export interface NativeObserverSessionState {
   readonly id: string;
@@ -290,6 +291,8 @@ interface ChannelState {
   attachedToInput: boolean;
   /** Input waits for the last segment at this head. Null while choosing a repair. */
   inputAfterSeq: number | null;
+  lastBurstOutputAt?: number;
+  gapProbe?: { seq: number; unchanged: boolean };
   exitSent: boolean;
   readInFlight: boolean;
   capture?: { threadId: string; originAgentSessionId: string };
@@ -557,7 +560,16 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
       chState.pollTimer = null;
       if (chState.closed) return;
       void performReadAndEmit(chState);
-    }, pollIntervalMs);
+    }, chState.gapProbe ? GAP_PROBE_MS : pollIntervalMs);
+  }
+
+  // The first live eviction repaints immediately. On another, discard the
+  // stale ring and sample only the head until it settles, even with eager
+  // credit. Two quiet intervals cover even bursts arriving four times a second.
+  function waitForQuiet(channel: ChannelState, seq: number, unchanged = false): void {
+    channel.gapProbe = { seq, unchanged };
+    channel.readInFlight = false;
+    schedulePoll(channel);
   }
 
   function pauseForCredit(chState: ChannelState): void {
@@ -785,6 +797,20 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
     chState.readInFlight = true;
     let replay: NativeObserverReplay;
     try {
+      const probe = chState.gapProbe;
+      if (probe) {
+        const state = await chState.client.state(chState.nativeId);
+        if (chState.closed) return;
+        if (state.generation !== chState.generation || state.incarnation !== chState.incarnation) {
+          return emitExitOnceAndClose(chState, null);
+        }
+        const unchanged = state.latestSeq === probe.seq;
+        if (state.status !== "exited" && !(unchanged && probe.unchanged)) {
+          return waitForQuiet(chState, state.latestSeq, unchanged);
+        }
+        chState.gapProbe = undefined;
+        chState.lastBurstOutputAt = undefined;
+      }
       replay = screen ?? await chState.client.readOutput(
         chState.nativeId,
         chState.assembler.nextReadAfterSeq,
@@ -846,12 +872,20 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
       rangeIndex.pruneBefore(chState.sid, initial.generation, initial.incarnation, replay.gap.toSeq + 1);
     }
     if (chState.openedSent && replay.gap !== null) {
+      if (chState.lastBurstOutputAt !== undefined && initial.status !== "exited") {
+        return waitForQuiet(chState, initial.latestSeq);
+      }
       const after = chState.assembler.lastSentSeq;
       screen = await presentScreen(chState, initial, Math.max(
         MIN_SCREEN_SEQ, after + 1, replay.latestSeq, replay.gap.toSeq, replay.chunks.at(-1)?.seq ?? 0
       ));
       if (chState.closed) return;
       if (screen) replay = screen;
+      chState.lastBurstOutputAt = clock.now();
+    } else if (chState.lastBurstOutputAt !== undefined) {
+      // A caught-up reader gets another immediate repair on the next burst.
+      if (initial.latestSeq > chState.assembler.lastSentSeq) chState.lastBurstOutputAt = clock.now();
+      else if (clock.now() - chState.lastBurstOutputAt >= 2 * GAP_PROBE_MS) chState.lastBurstOutputAt = undefined;
     }
     const validState = screen ? validateLh04State(screen.state)! : initial;
     if (!chState.openedSent || replay.gap !== null) {
@@ -1206,6 +1240,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
       if (!chState || chState.closed || !hasUsableCredit(available)) return;
 
       if (chState.openedSent && chState.assembler) {
+        if (chState.gapProbe) return schedulePoll(chState);
         if (chState.exitAfterScreen !== undefined) {
           pumpSend(chState, true);
           if (!chState.closed && !chState.assembler.hasPendingData()) emitExitOnceAndClose(chState, chState.exitAfterScreen);
