@@ -37,6 +37,8 @@ export interface TerminalState {
   readonly take: MessageKey;
   /** Some input is not confirmed: nothing more leaves before the person has looked at the terminal. */
   readonly unsure: boolean;
+  /** Control is there, and the terminal catches up with its program: a Ctrl-C alone would arrive, and nothing else waits for the end. */
+  readonly catchingUp: boolean;
   /** What one tap on « Send » does now, here and in the conversation. */
   readonly send: SendState;
   readonly status: string;
@@ -482,7 +484,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     return Object.freeze({
       mapped: live, ended: ended || disposed || revoked, refused: refused !== undefined, view: live && !revoked ? viewRef : undefined,
       epoch: live ? epoch : undefined, writable: canType(), status: status.textContent ?? '',
-      canAcquire: live && !take.disabled, canRelease: live && !release.disabled, take: takeName(), unsure: uncertain, send: sendState(),
+      canAcquire: live && !take.disabled, canRelease: live && !release.disabled, take: takeName(), unsure: uncertain, catchingUp: catchingUp(), send: sendState(),
     });
   }
 

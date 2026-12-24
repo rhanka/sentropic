@@ -5,7 +5,7 @@ import { STOP_MS } from '../src/ui/chat/commands.ts';
 import { LONGEST_MS, QUIET_MS } from '../src/ui/chat/feed.ts';
 import type { ChatEvent } from '../src/ui/chat/reader.ts';
 import { messages } from '../src/ui/i18n/messages.ts';
-import { address, button } from './fixtures/ui/browser.ts';
+import { address, button, opened } from './fixtures/ui/browser.ts';
 import { conversation, readOnly } from './fixtures/ui/conversation.ts';
 import { same } from './fixtures/ui/same.ts';
 import { capabilities } from './fixtures/ui/site.ts';
@@ -281,6 +281,29 @@ test('a stop that meets a text on its way says that this text kept it here', asy
   assert.equal(main().dataset.icon, 'stop');
   main().click();
   assert.deepEqual([hint(), typed()], [says('chat.stopBehind'), ['Now the month']], 'its return waits, and the stop did not leave');
+});
+
+test('while the terminal catches up a text stays and says what it waits for, a stop says that it did not leave, and nothing leaves by itself', async (t) => {
+  const { main, write, enter, grant, typed, hint, field, socket, site, wait } = await conversation(t, { story: weeklyReport() });
+  const out = (seq: number) => ({ ...address, t: 'term.out', firstSeq: seq, lastSeq: seq, seg: 0, segLast: true, dataB64: 'eA==' }) as const;
+  write('Now the month');
+  main().click();
+  grant();
+  socket.emit({ t: 'term.in.ack', ch: 2, inSeq: 1, result: 'refused', reason: 'channel-not-ready' });
+  enter();
+  assert.deepEqual([main().disabled, hint(), typed()], [true, says('terminal.send.refused') + ' ' + says('chat.late'), ['Now the month']]);
+  await site.tell(working().events);
+  await wait();
+  main().click();
+  assert.equal(hint(), says('chat.stopLate'));
+  // The program writes on, then its whole screen comes.
+  socket.emit(out(1));
+  socket.emit({ t: 'term.gap', ch: 2, fromSeq: 8, toSeq: 8 });
+  socket.emit({ ...opened, chatViewRef: 'v'.repeat(32), gap: true, latestSeq: 9 });
+  socket.emit(out(9));
+  assert.deepEqual([typed().length, field.value], [1, 'Now the month']);
+  main().click();
+  assert.deepEqual([typed().slice(1), hint()], [[' \x1b'], ''], 'asked for again, it goes');
 });
 
 test('a text that may have arrived is checked first, and one gesture opens the field again', async (t) => {

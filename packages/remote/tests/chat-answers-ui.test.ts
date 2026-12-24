@@ -267,6 +267,20 @@ test('nothing leaves for a card that is not there any more, nor after control wa
   });
 });
 
+test('an answer given while the terminal catches up does not leave, then or later, and says what to wait for', async (t) => {
+  const f = await reading(t, cards.bash);
+  f.take();
+  button(f.root, 'Terminal').click();
+  f.surfaces[0].callbacks.key('l');
+  button(f.root, 'Conversation').click();
+  f.socket.emit({ t: 'term.in.ack', ch: 2, inSeq: 1, result: 'refused', reason: 'channel-not-ready' });
+  await f.tap(YES);
+  assert.deepEqual([f.said(), f.buttons()], [NOTHING + ' Attends que le terminal rattrape son retard.', [YES, 'Non', OTHERS]]);
+  f.socket.emit({ ...address, t: 'term.out', firstSeq: 1, lastSeq: 1, seg: 0, segLast: true, dataB64: 'eA==' });
+  await f.wait(250);
+  assert.deepEqual(f.posts(), []);
+});
+
 test('a card has its buttons only while the workstation says that it takes an answer, and with a whole handle', async (t) => {
   const { completePermissionContext, permissionResponse, ...unsaid } = able;
   const drawn = (f: Awaited<ReturnType<typeof reading>>) => f.root.querySelector('.st-chatPermission')!.outerHTML;
