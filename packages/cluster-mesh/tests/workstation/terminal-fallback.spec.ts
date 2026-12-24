@@ -98,6 +98,41 @@ it('uses the complete screen if a retry to align history stalls', async () => {
   expect(p.text()).toBe(reset + composeScreenPaint(frame));
 });
 
+it.each(['identity', 'partial', 'oversize', 'throws', 'rewind'])(
+  'keeps the first valid screen when the next history alignment attempt fails (%s)', async fault => {
+    const { page, history, client, shot, frame, state } = observer();
+    history.seq--;
+    const retry = { ...shot };
+    if (fault === 'identity') retry.incarnation = 'other';
+    if (fault === 'partial') retry.frame = { ...frame, coverage: 'partial' };
+    if (fault === 'oversize') retry.frame = { ...frame, pen: 'x'.repeat(512 * 1024) };
+    if (fault === 'throws') Object.defineProperty(retry, 'frame', { get() { throw new Error('bad frame'); } });
+    if (fault === 'rewind') {
+      client.state = async () => ({ ...state, latestSeq: 7 });
+      retry.frame = { ...frame, seq: 7 };
+    }
+    client.snapshot.mockResolvedValueOnce(shot).mockResolvedValueOnce(retry);
+    const p = await page(2, 8, 4);
+    expect(client.snapshot).toHaveBeenCalledTimes(2);
+    expect(p.types()).toEqual(['term.gap', 'term.opened', 'term.out']);
+    expect(p.out()[0]).toMatchObject({ firstSeq: 8, lastSeq: 8, segLast: true });
+    expect(p.text()).toBe(reset + composeScreenPaint(frame));
+    expect(client.readOutput).not.toHaveBeenCalled();
+  });
+
+it('uses the frame to verify a whole cursor ahead of a stale state reply', async () => {
+  const { page, client, state, shot, frame } = observer();
+  client.state = async () => ({ ...state, latestSeq: 6, cols: 40 });
+  const current = await page(2, 8, 8);
+  expect(current.heard).toMatchObject([{ t: 'term.opened', latestSeq: 8, size: { cols: 80 }, gap: null }]);
+  expect((await page(3, 8, 7)).text()).toContain(composeScreenPaint(frame));
+  expect((await page(4, 8, 9)).heard).toMatchObject([{ t: 'err', code: 'resume-unavailable' }]);
+  expect((await page(5, 8, 8, segment)).heard).toMatchObject([{ t: 'err', code: 'resume-unavailable' }]);
+  shot.frame = { ...frame, coverage: 'partial' };
+  expect((await page(6, 8, 8)).heard).toMatchObject([{ t: 'err', code: 'resume-unavailable' }]);
+  expect(client.readOutput).not.toHaveBeenCalled();
+});
+
 it.each([false, true])('finishes the paused screen before exit, with a final live chunk %s', async tail => {
   const { page, shot, state, client, chunks } = observer();
   shot.frame = { ...shot.frame, normal: ['x'.repeat(segment), 'last'] };
