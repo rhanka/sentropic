@@ -4,10 +4,10 @@ import { join } from 'node:path';
 import * as control from '../../../src/workstation/local/h2a/runtime/remote-agent/terminal-input.js';
 import { shared, until } from './broker.js';
 import { type FakeClaude, temporaryFolder, user } from './fixtures.js';
-import { checkRegistration, host } from './plugin-host.js';
+import { checkRegistration, host, modulePath } from './plugin-host.js';
 
 const examples = JSON.parse(readFileSync(new URL('../../fixtures/ANSWER-EXAMPLES.json', import.meta.url), 'utf8'));
-const source = readFileSync(new URL('../../../assets/claude-live-text/hooks/register.js', import.meta.url), 'utf8');
+const source = readFileSync(modulePath, 'utf8');
 const enabled = source.replace('const SEND_ANSWERS = false', 'const SEND_ANSWERS = true');
 checkRegistration(enabled);
 const plugin = await import(/* @vite-ignore */ 'data:text/javascript;base64,' + Buffer.from(enabled).toString('base64'));
