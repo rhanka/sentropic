@@ -440,9 +440,10 @@ test('older turns are asked only once the opening snapshot is read', async (t) =
 });
 
 test('older turns need a share revision of the shape the workstation gives', async (t) => {
-  for (const shareRevision of [undefined, 'r', 'a'.repeat(21) + '=']) {
+  // Also a revision that is not a string on the wire, though its string form has the shape (review r2 m4).
+  for (const shareRevision of [undefined, 'r', 'a'.repeat(21) + '=', [share], { toString: () => share }]) {
     const c = await started(t, { ...row, shareRevision });
-    assert.equal(await soon(c.older()), 403, String(shareRevision));
+    assert.equal(await soon(c.older()), 403, JSON.stringify(shareRevision));
     assert.deepEqual(c.asked(), []);
   }
 });

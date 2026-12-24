@@ -20,8 +20,8 @@ const UNFIT = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u;
 const isLine = (value: unknown, longest: number): value is string =>
   typeof value === 'string' && value.length <= 2 * longest && [...value].length <= longest && !UNFIT.test(value);
 const isKey = (value: unknown): value is string => typeof value === 'string' && /^[\x21-\x7e]{1,64}$/.test(value);
-/** A share revision as the workstation makes it: 128 bits in base64url. */
-const isShare = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9_-]{22}$/.test(value);
+/** A share revision as the workstation makes it: 128 bits in base64url, and a string, never a value that coerces to one. */
+export const isShareRevision = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9_-]{22}$/.test(value);
 
 /**
  * What a workstation says beside its list, for one link and one watch: the state of its sessions and its own
@@ -59,7 +59,7 @@ export class Notices {
       this.#name = name;
     } else {
       const { sid, shareRevision, name, state, lastLine } = record;
-      if (!isKey(sid) || !isShare(shareRevision) || !isLine(name, 80) || !name.trim() || !isLine(lastLine, 160) ||
+      if (!isKey(sid) || !isShareRevision(shareRevision) || !isLine(name, 80) || !name.trim() || !isLine(lastLine, 160) ||
           !STATES.includes(state)) return;
       // It can come before its row: it waits here, and only a row of the same share takes it.
       this.#summaries.delete(sid);
