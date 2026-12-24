@@ -84,13 +84,49 @@ export type RemoteRunnerWorkerResult =
   | { readonly ok: true; readonly pid: number; readonly runnerId: string; readonly socketPath: string; readonly cleanup: () => void }
   | { readonly ok: false; readonly reason: string; readonly message?: string };
 
+// The first stop clears the active runner synchronously. Keep its report and
+// deadline here for every later caller, including stops on the control socket.
+function workerShutdown() {
+  let stopping: ReturnType<typeof drainRemoteUpRunnerForCli> | undefined;
+  let replies = 0;
+  let flushed: (() => void) | undefined;
+  function drain(reason: string) {
+    const deadlineMs = reason === "killed" ? REMOTE_KILL_DRAIN_MAX_MS : REMOTE_DRAIN_MAX_MS;
+    return stopping ??= drainRemoteUpRunnerForCli(reason, { deadlineMs });
+  }
+  return {
+    stop() {
+      replies++;
+      return drain("down");
+    },
+    answered(exit: () => void) {
+      if (--replies === 0) (flushed ?? exit)();
+    },
+    async finish(reason: string) {
+      try {
+        await drain(reason);
+      } finally {
+        // Resuming the CLI before socket.end's callback can lose the report.
+        if (replies) await new Promise<void>(resolve => { flushed = resolve; });
+      }
+    }
+  };
+}
+
 /**
  * Start the worker. Every refusal is RETURNED, not exited, so a test can drive
  * this function directly; `runRemoteRunnerWorkerCli` is what turns a verdict
  * into a process.
  */
-export async function startRemoteRunnerWorker(
+export function startRemoteRunnerWorker(
   options: RemoteRunnerWorkerOptions
+): Promise<RemoteRunnerWorkerResult> {
+  return startWorker(options, workerShutdown());
+}
+
+async function startWorker(
+  options: RemoteRunnerWorkerOptions,
+  shutdown: ReturnType<typeof workerShutdown>
 ): Promise<RemoteRunnerWorkerResult> {
   let control: RemoteRunnerControlServer | null = null;
   const runnerId = randomBytes(16).toString("base64url");
@@ -143,8 +179,6 @@ export async function startRemoteRunnerWorker(
     const socketPath = remoteRunnerSocketPath(options);
     const prepared = prepareRemoteRunnerSocketDir(socketPath);
     if (!prepared.ok) return { ok: false, reason: prepared.reason };
-    // A second stop can arrive after the first has cleared the active slot.
-    let stopping: ReturnType<typeof drainRemoteUpRunnerForCli> | undefined;
     const started = await startRemoteRunnerControlServer({
       ...options,
       runnerId,
@@ -158,7 +192,7 @@ export async function startRemoteRunnerWorker(
         // A `down` that answered while the old worker still held either would
         // let the next `up` be told a runner is active -- or be refused the lock
         // -- for a worker that is already leaving.
-        const report = await (stopping ??= drainRemoteUpRunnerForCli("down", { deadlineMs: REMOTE_DRAIN_MAX_MS }));
+        const report = await shutdown.stop();
         clearRemoteRunnerRecord(options, runnerId);
         return {
           ok: true, op: "stop", running: false, runnerId, pid: process.pid,
@@ -168,9 +202,11 @@ export async function startRemoteRunnerWorker(
       // The process leaves only AFTER its answer is flushed: a worker that exits
       // first makes `down` report a stop it never heard back from (audit G18).
       onAnswered: (response: RemoteRunnerControlResponse): void => {
-        if (response.op !== "stop" || response.ok !== true) return;
-        cleanup();
-        process.exit(0);
+        if (response.op !== "stop" || (!response.ok && response.reason !== "handler-failed")) return;
+        shutdown.answered(() => {
+          cleanup();
+          process.exit(0);
+        });
       }
     });
     if (!started.ok) {
@@ -301,7 +337,8 @@ export async function runRemoteRunnerWorkerCli(
     return 1;
   }
   tolerateClosedStderr();
-  const result = await startRemoteRunnerWorker(options);
+  const shutdown = workerShutdown();
+  const result = await startWorker(options, shutdown);
   // Armed BEFORE the verdict is reported, and on BOTH outcomes. A worker that
   // refused still holds the whole module graph: leaving it alive until the
   // parent kills it is precisely how a refused `up` leaked a process per run.
@@ -311,16 +348,16 @@ export async function runRemoteRunnerWorkerCli(
   if (options.parentPid !== undefined) {
     installRunnerWorkerParentDeathHandler({ parentPid: options.parentPid, onDie, testOnly: true });
   }
-  // The same bounded drain handles signals, lifetime expiry and terminal
-  // broker events. A local control stop owns its reply and exits in onAnswered.
-  let draining: Promise<void> | undefined;
-  const drain = (reason: string): Promise<void> => {
-    const deadlineMs = reason === "killed" ? REMOTE_KILL_DRAIN_MAX_MS : REMOTE_DRAIN_MAX_MS;
-    return draining ??= drainRemoteUpRunnerForCli(reason, { deadlineMs }).then(onDie, onDie);
-  };
+  let finishing: Promise<void> | undefined;
+  const drain = (reason: string) => finishing ??= shutdown.finish(reason).then(onDie, onDie);
   const exit = (): never => process.exit(0);
-  process.once("SIGTERM", () => void drain("SIGTERM").finally(exit));
-  process.once("SIGINT", () => void drain("SIGINT").finally(exit));
+  // Keep handling repeats until exit. A second signal must not restore the
+  // default action and interrupt an in-flight drain.
+  const onSignal = (reason: string) => {
+    if (!finishing) void drain(reason).finally(exit);
+  };
+  process.on("SIGTERM", onSignal);
+  process.on("SIGINT", onSignal);
   const injectedLifetime = options.maxLifetimeMs !== undefined;
   let disarmLifetime = installRunnerWorkerLifetimeDeadline({
     ...(options.maxLifetimeMs !== undefined ? { maxLifetimeMs: options.maxLifetimeMs } : {}),
