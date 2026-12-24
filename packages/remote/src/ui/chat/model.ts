@@ -1,4 +1,4 @@
-import { lineOf, placeOf, reaches, upTo } from './line.ts';
+import { holds, lineOf, placeOf, reaches, upTo } from './line.ts';
 import type { ChatEvent, Fields } from './reader.ts';
 
 // A `key` holds an identifier of the workstation. It stays inside the page: `thread.ts` gives the
@@ -207,9 +207,9 @@ const without = (block: Block, again: Block | undefined): Block => block.type ==
 /**
  * What stays on screen above a newer reading: everything before the first thing that it tells again. It can begin inside an answer.
  * This one then goes on under the names that are on screen: the line that a person reads stays where it is.
- * `near`: the two follow each other, nothing is missing between them.
+ * `near`: the two follow each other, nothing is missing between them. `shown`: what was on screen, as older pages can go further back.
  */
-export function above(shown: readonly Message[], newer: readonly Message[]): { messages: readonly Message[]; near: boolean } {
+export function above(shown: readonly Message[], newer: readonly Message[]): { messages: readonly Message[]; near: boolean; shown: readonly Message[] } {
   const [first] = newer;
   const inside = first?.role === 'assistant';
   const told = new Set(newer.map(({ key }) => key));
@@ -218,15 +218,17 @@ export function above(shown: readonly Message[], newer: readonly Message[]): { m
   const messages = at < 0 ? [...shown] : shown.slice(0, at);
   const met = at >= 0 && shown[at].key === first.key;
   let near = met && !shown[at].gap;
-  for (let index = messages.length - 1; inside && !met && messages[index]?.role === 'assistant'; index--) {
+  for (let index = messages.length - 1; !met && messages[index]?.role === 'assistant'; index--) {
     const last = messages[index];
     const line = lineOf(last.blocks);
     // A request can have a turn of its own. It is told again as long as it waits, and then found by its name.
     if (!line) continue;
-    const place = placeOf(line, lineOf(first.blocks), last.key === first.key);
-    if (place === undefined) break;
+    const place = inside ? placeOf(line, lineOf(first.blocks), last.key === first.key) : undefined;
+    // What was read without its question can be told again with it, under another name.
+    const alone = !index || last.gap;
+    if (place === undefined && !(alone && newer.some(({ role, blocks }) => role === 'assistant' && holds(lineOf(blocks), line)))) break;
     messages.length = index;
-    if (place < 0) continue;
+    if (place === undefined || place < 0) continue;
     const begin = first.blocks.find(placed);
     const { kept, text } = upTo(last.blocks, place, begin?.type === 'text' ? begin.text.length - begin.text.trimStart().length : 0);
     const blocks = kept.map((block) => without(block, first.blocks.find(({ key }) => key === block.key)));
@@ -240,7 +242,7 @@ export function above(shown: readonly Message[], newer: readonly Message[]): { m
   if (messages.length) first.gap = undefined;
   // The oldest ones leave first: they can be asked for again.
   for (let size = weigh(messages); size > LIMIT;) size -= weigh([messages.shift()!]);
-  return { messages, near };
+  return { messages, near, shown };
 }
 
 /**

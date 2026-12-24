@@ -262,6 +262,19 @@ test('a reading that begins before a missing part brings it, and one that begins
   assert.deepEqual([told(messages), near], [told(head), true]);
 });
 
+test('what was read without its question leaves once it is told with it, and nothing else does', () => {
+  const turn = (id: string, question: string, ...words: string[]) => reading((one) => { one.user(question); say(...words)(one); }, id);
+  const [before, whole, next] = [turn('before', 'Is it there?', 'Yes.'), turn('week', 'What about the week?', 'First the numbers. ', LOOK, ' Yes.'), turn('next', 'And then?', 'Nothing.')];
+  const kept = (shown: readonly Message[], newer: readonly Message[]) => { const { messages, near } = above(shown, newer); return [keysOf(messages), near]; };
+  const part = reading(say(LOOK));
+  assert.deepEqual(kept([...part, ...next], [...before, ...whole, ...next]), [[], false]);
+  assert.deepEqual(kept([...before, { ...part[0], gap: true }, ...next], [...whole, ...next]), [keysOf(before), false]);
+  assert.deepEqual(kept(part, turn('quote', LOOK, 'Yes.')), [keysOf(part), false], 'a question can have the words of an answer');
+  assert.deepEqual(kept(reading(say('Yes.')), whole), [['assistant:t'], false], 'a few words prove nothing');
+  const same = turn('same', 'Where are you?', LOOK);
+  assert.deepEqual(kept(same, whole), [keysOf(same), false], 'the same words can answer another question');
+});
+
 test('an answer that took the names on screen gives each of them once, and still loses its oldest blocks once it is too long', () => {
   const model = read(events(say(LOOK, ' Monday is right.'), 'other'));
   assert.equal(above(reading(say('Before that. ', LOOK)), model.messages).near, true);
