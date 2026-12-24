@@ -135,4 +135,55 @@ describe.each([['link', link], ['local', local]] as const)('%s session list', (_
     expect(row()?.operable).not.toBe(true);
     expect(watch.withLiveChatAllowed(sid, revision, vi.fn()).allowed).toBe(false);
   });
+
+  it('requires a new complete list after restarting the watch', async () => {
+    const { watch, emit, row, revision } = await watching();
+    await advance(2_000);
+    expect(row()?.operable).toBe(true);
+    watch.stopWatch();
+    watch.startWatch(emit);
+    await advance(0);
+    expect(row()?.operable).not.toBe(true);
+    expect(watch.withLiveChatAllowed(sid, revision, vi.fn()).allowed).toBe(false);
+  });
+
+  it('opens on the third fresh attempt after a failure and an incomplete reply', async () => {
+    const { watch, read } = await watching();
+    read.mockClear().mockRejectedValueOnce(new Error('timeout')).mockResolvedValueOnce(miss).mockResolvedValueOnce(good);
+    expect(await watch.resolveOpen(sid)).toMatchObject({ ok: true, incarnation: 'i1' });
+    expect(read).toHaveBeenCalledTimes(3);
+  });
+
+  it('bounds the whole open even if the reader hangs', async () => {
+    const { watch, read } = await watching();
+    read.mockClear().mockImplementationOnce(() => new Promise(() => {}));
+    const done = vi.fn();
+    void watch.resolveOpen(sid).then(done);
+    await advance(1_500);
+    expect(done).toHaveBeenCalledWith({ sid, ok: false, reason: 'not-operable' });
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects a late open across a restart', async () => {
+    const { watch, read, emit } = await watching();
+    read.mockResolvedValue(good);
+    const opening = watch.resolveOpen(sid);
+    watch.stopWatch();
+    watch.startWatch(emit);
+    expect((await opening).ok).toBe(false);
+  });
+
+  it('never substitutes the last good list for a fresh open or retries a definitive absence', async () => {
+    const { watch, read } = await watching();
+    read.mockClear();
+    expect((await watch.resolveOpen(sid)).ok).toBe(false);
+    expect(read).toHaveBeenCalledTimes(3);
+    for (const reply of [{ complete: true, sessions: [] },
+      { complete: false, sessions: [{ ...native, id: 'sibling' }] },
+      { complete: false, sessions: [{ ...native, generation: 'new' }] }]) {
+      read.mockClear().mockResolvedValueOnce(reply).mockResolvedValue(good);
+      expect((await watch.resolveOpen(sid)).ok).toBe(false);
+      expect(read).toHaveBeenCalledTimes(1);
+    }
+  });
 });
