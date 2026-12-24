@@ -21,7 +21,12 @@ function laidOut(t: TestContext) {
   t.after(() => window.happyDOM.close());
   const win = root.ownerDocument.defaultView!;
   let resized = () => {};
-  Object.assign(win, { ResizeObserver: class { constructor(run: () => void) { resized = run; } observe() {} disconnect() {} } });
+  const watched = new Set<Element>();
+  Object.assign(win, { ResizeObserver: class {
+    constructor(run: () => void) { resized = () => { if (watched.size) run(); }; }
+    observe(node: Element) { watched.add(node); }
+    disconnect() { watched.clear(); }
+  } });
   defineElements(win);
   const thread = element(root, 'st-chat-thread');
   const draw = (messages: readonly ChatMessage[], more: Partial<ThreadProperties> = {}) => thread.assign({
@@ -48,7 +53,10 @@ function laidOut(t: TestContext) {
   for (const type of ['st-thread-older', 'st-tool-toggle']) thread.addEventListener(type, () => asked.push(type));
   const scroll = (to: number) => { log.scrollTop = to; log.dispatchEvent(new win.Event('scroll')); };
   const jump = () => thread.querySelector<HTMLButtonElement>('.st-chatThread__newMessages');
-  return { doc: root.ownerDocument, thread, log, draw, scroll, jump, asked, resize: (to: number) => { height = to; top = to && top; resized(); }, at: () => top };
+  return {
+    root, doc: root.ownerDocument, thread, log, draw, scroll, jump, asked, watched,
+    resize: (to: number) => { height = to; top = to && top; resized(); }, at: () => top,
+  };
 }
 
 test('the thread follows its end while the person reads there, and only then', (t) => {
@@ -125,4 +133,19 @@ test('a thread out of sight comes back to its place, or to its end', (t) => {
   assert.equal(at(), 900);
   resize(200);
   assert.equal(at(), 1000, 'a keyboard that opens does not hide the last line');
+});
+
+test('a closed thread is watched by nothing, and one put back in the page finds its place again', (t) => {
+  const { root, thread, draw, scroll, resize, watched, at } = laidOut(t);
+  draw(many(8));
+  assert.equal(watched.size, 2);
+  scroll(120);
+  thread.remove();
+  assert.equal(watched.size, 0, 'the window does not keep the conversation of a closed session');
+  scroll(0); // A browser forgets the place of what leaves the page.
+  root.append(thread);
+  assert.deepEqual([watched.size, at()], [2, 120]);
+  scroll(500);
+  resize(200);
+  assert.equal(at(), 600, 'and follows its size again');
 });
