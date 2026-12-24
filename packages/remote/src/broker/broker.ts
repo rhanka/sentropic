@@ -3961,13 +3961,20 @@ export class RemoteBroker {
         if (node.verifySeq !== seq) return;
         continue;
       }
-      if (node.verifySeq !== seq) return;
-      for (const { sid } of group) node.workspaceGrace?.delete(sid);
       if (!answer || (typeof answer !== 'string' && answer.workspaceId !== workspaceId)) {
-        // A refusal applies to this workspace now, even if the next one never answers.
-        this.#omitVerified(node, new Set(group.map(row => row.sid)));
+        // A newer request alone cannot supersede a refusal of the still-verified row.
+        // A newer verdict replaces that row, so the old refusal no longer applies.
+        const refused = new Set(group.map(row => row.sid));
+        if (node.verifySeq !== seq) {
+          for (const row of node.verifiedSlice?.rows ?? []) if (!prior.has(row)) refused.delete(row.sid);
+          if (node.verifiedSlice) this.#omitVerified(node, refused);
+          return;
+        }
+        this.#omitVerified(node, refused);
         continue;
       }
+      if (node.verifySeq !== seq) return;
+      for (const { sid } of group) node.workspaceGrace?.delete(sid);
       const fields = typeof answer === 'string' ? { workspaceId: answer }
         : { workspaceId: answer.workspaceId, workspaceName: answer.name };
       for (const row of group) checked.set(row.sid, Object.freeze({ ...row, ...fields }));
