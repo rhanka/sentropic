@@ -99,6 +99,7 @@ One per session of a workstation, held on its node (`#withdraw` in `packages/rem
   - [x] Round 6, m3. Process a workspace refusal as soon as it arrives, independently of pending checks and other sessions.
   - [x] Round 6, Keep existing terminal control for at most 10 s after the first unanswered check, including offline. Block new control, chat views, approvals and previews.
   - [x] Round 6, Workspace grace races. Exercise each passkey wait, late workstation grants, approval after audit and preview admission.
+  - [x] Round 6, R1 B2 and B1. A returning row waits for verification. An omission still counts after a failed catalogue.
   - [ ] Lot gate:
     - [x] `make -f packages/remote/Makefile typecheck-remote ENV=test-remote-retake`
     - [x] `make -f packages/remote/Makefile lint-remote ENV=test-remote-retake`

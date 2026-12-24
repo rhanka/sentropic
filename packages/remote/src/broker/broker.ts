@@ -3830,8 +3830,13 @@ export class RemoteBroker {
     if (result.kind === 'published' && marked) {
       const named = new Set((record.t === 'cat.delta' ? record.upserts : this.#readModel.read(link.node.attachment)?.rows ?? [])
         .map(({ sid }) => sid));
-      const kept = [...marked].filter(([sid]) => !named.has(sid) || link.snapshotWithdrawals?.has(sid));
-      if (kept.length < marked.size) link.node.withdrawn = kept.length ? new Map(kept) : undefined;
+      // Naming permits verification. Only publication of a checked row clears the
+      // list mark, so the previous verified row cannot reopen during the check.
+      const pending = new Map(marked);
+      for (const sid of named) {
+        if (marked.get(sid) === 'channel' && !link.snapshotWithdrawals?.has(sid)) pending.set(sid, 'list');
+      }
+      link.node.withdrawn = pending;
     }
     // Even after watch.stop, an already credited removal is authoritative. Apply it
     // before a failed credit write can take the link offline and skip the diff.
@@ -3867,13 +3872,19 @@ export class RemoteBroker {
    */
   #withholdWithdrawn(node: Node, raw: CatalogueSlice): void {
     const checked = node.verifiedSlice;
-    if (!checked) return;
     const now = new Map(raw.rows.map((row) => [row.sid, row]));
+    if (!checked) {
+      // A channel-1 failure clears the cache but retains the last shown SIDs.
+      const gone = [...node.lastSids ?? []].filter(sid => !now.has(sid));
+      for (const sid of gone) node.lastSids?.delete(sid);
+      if (gone.length) this.#withdraw(node, gone, null);
+      return;
+    }
     let changed = false;
     const rows: CatalogueRow[] = [];
     for (const row of checked.rows) {
       const next = now.get(row.sid);
-      if (!next) {
+      if (!next || node.withdrawn?.get(row.sid) === 'list') {
         changed = true;
         continue;
       }
