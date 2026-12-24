@@ -1,5 +1,6 @@
 import { setText } from '../i18n/text.ts';
 import type { Questions, openTerminal } from '../terminal/view.ts';
+import { answers } from './answers.ts';
 import { commands } from './commands.ts';
 import { controls } from './controls.ts';
 import type { Draft } from './drafts.ts';
@@ -50,7 +51,12 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
   // Many events of one moment make one drawing.
   const changed = () => { frame ||= win.requestAnimationFrame(draw); };
   const feed = conversationFeed({ sid, fetcher, changed, receipt: heard });
-  const log = threadView(parent, (byHand) => void feed.askOlder(byHand), answer);
+  /** The requests that wait. Of what was asked before a cut, nobody knows whether it still does. */
+  const asking = (messages: readonly Message[]) => stateNow(!messages.length) === 'live' && !feed.reading ? requestsOf(current(messages.at(-1))) : [];
+  const given = answers(sid, fetcher, terminal, () => ({
+    requests: parent.closest('[hidden], [inert]') ? [] : asking(feed.messages), revision: feed.capabilities?.revision,
+  }), draw);
+  const log = threadView(parent, (byHand) => void feed.askOlder(byHand), answer, given.choose);
   const actions = commands(sid, fetcher, terminal, draft, () => {
     const turn = current(feed.messages.at(-1));
     // Nobody answers what the screen does not show yet.
@@ -72,6 +78,7 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
       revision = data.revision;
     }
     actions.reconcile(data);
+    given.reconcile(data);
     changed();
   }
 
@@ -97,13 +104,13 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     const { messages, older } = feed;
     const state = stateNow(!messages.length);
     const turn = current(messages.at(-1));
-    // Of what was asked before a cut, nobody knows whether it still waits.
-    const requests = state === 'live' && !feed.reading ? requestsOf(turn) : [];
+    const requests = asking(messages);
+    given.keep(requests);
     if (state !== 'live') actions.freeze();
     // A cut is not an answer: what is on screen stays there.
     if (state !== 'connecting' && state !== 'offline') available = state === 'live';
     say(state, !messages.length);
-    log.keep(undefined, () => log.render({ messages, agent: agent(), working: turn !== undefined, older, requests }));
+    log.keep(undefined, () => log.render({ messages, agent: agent(), working: turn !== undefined, older, requests, given: given.of }));
     panel.render(state === 'closed');
     panes(available, requests.length);
     clearTimeout(expiry);
@@ -123,6 +130,7 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     if (snapshot.ended) {
       feed.close();
       actions.dispose();
+      given.dispose();
     } else feed.open(view);
     draw();
   });
@@ -145,6 +153,7 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
       clearTimeout(discovery);
       clearTimeout(expiry);
       actions.dispose();
+      given.dispose();
       parent.replaceChildren();
     },
   };
