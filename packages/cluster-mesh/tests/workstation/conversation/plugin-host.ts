@@ -74,7 +74,7 @@ afterEach(async () => {
 });
 
 /** Detect work before yield independently of exceptions: the mod swallows its own failures. */
-export function host(failAt = -1, reject = false, root = temporaryFolder()) {
+export function host(failAt = -1, reject = false, root = temporaryFolder(), registerPlugin = register) {
   if (!checked) {
     checkRegistration(readFileSync(modulePath, 'utf8'));
     checked = true;
@@ -181,12 +181,13 @@ export function host(failAt = -1, reject = false, root = temporaryFolder()) {
   const events: string[] = [];
   let step!: Hook;
   const observers = new Map<string, Observer>();
-  register((name: string, hook: Hook & Observer) => {
+  registerPlugin((name: string, hook: Hook & Observer) => {
     events.push(name);
     if (name === 'turn.step') step = hook;
     else observers.set(name, hook);
   });
 
+  let reply: unknown;
   function fire(name: string, fields: object, answer: Promise<unknown> = Promise.resolve({})) {
     const event = new Proxy(Object.freeze(fields), {
       get(target, field, receiver) {
@@ -201,6 +202,7 @@ export function host(failAt = -1, reject = false, root = temporaryFolder()) {
       return answer;
     });
     passed = true;
+    if (name === 'classic.PermissionRequest') reply = result;
     return { received, unchanged: result === answer };
   }
   const state = (status = 'waiting', waitingFor = 'permission prompt') =>
@@ -260,7 +262,10 @@ export function host(failAt = -1, reject = false, root = temporaryFolder()) {
     await setImmediate();
   }
   return { dir, file, ask, withdraw, read, calls, early, events, requests, run, advance, timers, faults,
-    permission, state, now: () => now,
+    permission, state, engine, reply: () => reply, now: () => now,
+    start: (cwd: string, interactive: boolean) => fire('session.start', {
+      cwd, isInteractive: interactive, surface: interactive ? 'terminal' : null,
+    }),
     end: () => end(), abort: () => abort(), afterRename(fn: () => void) { onRename = fn; },
     beforePiece(fn: typeof beforePiece) { beforePiece = fn; },
     beforeList(fn: () => void) { beforeList = fn; }, afterWrite(fn: typeof onWrite) { onWrite = fn; } };
