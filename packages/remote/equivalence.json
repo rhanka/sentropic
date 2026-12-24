@@ -309,6 +309,7 @@
     "tests/ui-language.test.ts",
     "tests/workflow-contract.test.ts",
     "tests/workstation-cut.test.ts",
+    "tests/workstation-notices.test.ts",
     "tests/workstation-size-relay.test.ts",
     "tests/workspace-catalogue.test.ts",
     "tests/workspace-verifier.test.ts"

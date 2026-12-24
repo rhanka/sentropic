@@ -508,3 +508,22 @@ test('should emit hard-expired instead of public-key-revoked when async revalida
   assert.equal(peer.closeCodes.at(-1), 1008);
   assert.equal(adapter.activeLinkCount(), 0);
 });
+
+test('the two notices of the workstation reach the broker once the link serves, and no other extension does', () => {
+  const early = harness();
+  const waiting = connected(early.adapter);
+  waiting.peer.send({ v: 1, t: 'x-sx-summary', ch: 0, s: 1, sid: 'a' });
+  assert.deepEqual([waiting.peer.closes, early.received.length], [0, 0]);
+  const { adapter, received } = harness();
+  const { peer } = connected(adapter);
+  peer.send(auth(challenge(peer.last('hello'))));
+  peer.send(stateApplied(peer));
+  const summary = { v: 1, t: 'x-sx-summary', ch: 0, s: 3, sid: 'a', shareRevision: 'r', name: 'n', state: 'waiting', lastLine: 'l' };
+  peer.send(summary);
+  peer.send({ v: 1, t: 'x-workstation-name', ch: 0, s: 4, name: 'Bureau' });
+  peer.send({ v: 1, t: 'x-liveness', ch: 0, s: 5 });
+  peer.send({ v: 1, t: 'x-later', ch: 0, s: 6 });
+  assert.deepEqual(received.map(({ record }) => (record as { t: string }).t), ['x-sx-summary', 'x-workstation-name']);
+  assert.deepEqual(received[0].record, summary);
+  assert.equal(peer.closes, 0);
+});
