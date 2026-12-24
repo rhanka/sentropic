@@ -470,3 +470,27 @@ test('a request that the workstation never answers ends for its page only, and a
   assert.equal(asked(), 1, 'the terminal asks nothing more until the workstation answers (FL10)');
   assert.deepEqual([node.socket.closed, other.socket.last('term.ctl.state').state], [undefined, 'granted']);
 });
+
+// m1 (r3): the site remembers 256 channels. One whose close still waits is not forgotten among them,
+// and when all of them wait, the oldest close goes at once.
+test('a close that waits goes in time, whatever number of channels end meanwhile', async () => {
+  const h = controlledPages();
+  const { node, owner, ch } = await h.inControl();
+  // The error of one operation: the site closes that channel 5 s later, unless the workstation does.
+  node.receive({ t: 'err', ch, code: 'host-unavailable', retryable: false });
+  for (let i = 0; i < 256; i++) {
+    owner.send({ t: 'term.open', ch: 3, sid: second.sid, nodeId: 'node', mode: 'observe', afterSeq: null, receivedSegBytes: 0, cols: 80, rows: 24 });
+    owner.send({ t: 'term.close', ch: 3, sid: second.sid });
+  }
+  const closes = (number: number) => node.socket.all('term.close').filter((frame) => frame.ch === number).length;
+  assert.equal(closes(ch), 0, 'not at once');
+  h.clock.advance(5_000);
+  assert.equal(closes(ch), 1, 'the close that waited goes');
+  const waiting = Array.from({ length: 257 }, () => {
+    const number = owner.open(node, second, 3);
+    node.receive({ t: 'err', ch: number, code: 'host-unavailable', retryable: false });
+    return number;
+  });
+  assert.deepEqual(waiting.map(closes).slice(0, 2), [1, 0], 'all of them wait: the oldest goes now');
+  assert.equal(node.socket.closed, undefined);
+});
