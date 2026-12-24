@@ -180,6 +180,8 @@ export const messages = {
   'pane.terminal': { en: 'Terminal', fr: 'Terminal' },
   'pane.hideTerminal': { en: 'Hide terminal', fr: 'Masquer le terminal' },
   'pane.terminalOnly': { en: 'Terminal only', fr: 'Terminal uniquement' },
+  // The person stayed in the terminal when the conversation came.
+  'pane.chatReady': { en: 'Conversation ready', fr: 'Conversation prête' },
   'pane.pending': { en: '{count} pending', fr: '{count} en attente' },
 
   // Empty page
