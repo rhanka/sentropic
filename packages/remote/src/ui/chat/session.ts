@@ -61,7 +61,8 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
 
   /** What waits for the person when this message is the last one: its requests, or without them the word of the list. */
   function asked(last?: Message): readonly string[] {
-    const keys = requestsOf(current(last)).map(({ key }) => key);
+    // Another request can bear the name of the one before: its end tells them apart.
+    const keys = requestsOf(current(last)).map(({ key, expiresAt }) => key + ':' + expiresAt);
     return keys.length || !waiting() ? keys : ['waiting'];
   }
 

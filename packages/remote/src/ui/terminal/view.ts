@@ -479,8 +479,11 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     if (canType()) { run(); return; }
     const free = snapshot().canAcquire;
     if (uncertain || (!free && !acquiring())) { dropped(); return; }
+    const before = wish;
     wish = { run, dropped };
     delivery.textContent = '';
+    // Another gesture takes the place of the one that waited, and what it waited for does not leave.
+    if (before && before.dropped !== dropped) before.dropped();
     if (free) acquire();
     else refresh();
   }
@@ -806,6 +809,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     return win.getComputedStyle(host).display !== 'none';
   }
 
+  const unsent = () => setText(delivery, 'terminal.send.refused');
   const promptBar = mountPromptBar(view, {
     draft: options.draft,
     edited: elsewhere,
@@ -821,7 +825,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
         setText(delivery, asked() ? 'terminal.send.asked' : 'terminal.send.unread');
         // These words push the field down. Who comes back from the passkey sees both, under the question.
         doc.defaultView!.requestAnimationFrame(() => promptBar.reveal());
-      }, () => setText(delivery, 'terminal.send.refused'));
+      }, unsent);
     },
     submit, sendKey: key, focusTerminal: () => { if (isTerminalPaneVisible()) surface.focus(); },
   });
