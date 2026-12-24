@@ -7,45 +7,76 @@ import type { BrowserContextOptions, Page } from 'playwright';
 import { windowRecords } from '../../src/broker/flow.ts';
 import type { ChatEvent } from '../../src/ui/chat/reader.ts';
 import { messages } from '../../src/ui/i18n/messages.ts';
+import type { MessageKey } from '../../src/ui/i18n/messages.ts';
+import type { Grid } from '../../src/ui/terminal/size.ts';
 import { PHONE, liveBrowser, swipe } from '../fixtures/live/chromium.ts';
 import { workstation } from '../fixtures/live/peers.ts';
 import { tape } from '../fixtures/ui/tape.ts';
 
-const name = 'Weekly report';
-const GRID = { cols: 150, rows: 45 };
+const fr = (key: MessageKey) => messages[key].fr;
+const GRID: Grid = { cols: 150, rows: 45 };
 const mark = (at: number) => 'end-' + String(at).padStart(4, '0');
 const line = (at: number) => `${String(at).padStart(4, '0')} The total of the day, from its first hour to its last one `.padEnd(138, '. ') + mark(at);
 const lines = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, at) => line(from + at));
 
-/** The open terminal of a session: what a program draws there, and what the page shows of it. */
-async function terminal(t: TestContext, screen?: BrowserContextOptions, conversation?: readonly ChatEvent[]) {
-  const { live, page, confirmPasskey } = await liveBrowser(t, {}, 'fr-CA', 'light', screen);
-  const desk = await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name }, conversation, GRID);
-  await page.getByRole('button', { name, exact: true }).click();
-  await desk.next('term.open');
+/** The open terminal of a session: what a program draws there, and what the page shows of it. `size`: the one of a session when it opens. */
+async function terminal(t: TestContext, screen?: BrowserContextOptions, conversation?: readonly ChatEvent[], size = (_sid: string) => GRID) {
+  const { live, page, context, dropConnections, confirmPasskey } = await liveBrowser(t, {}, 'fr-CA', 'light', screen);
+  const desk = await workstation(t, live, ['shell-1', 'shell-2'], 'state.active', undefined, conversation, size);
+  let sid = '';
+  /** Another session, by its name in the list. */
+  async function open(next: string) {
+    sid = next;
+    await page.getByRole('button', { name: 'Work in ' + sid, exact: true }).click();
+    await desk.opening();
+  }
+  await open('shell-1');
   const frame = page.locator('#terminal-output');
   const rows = () => frame.locator('.xterm-rows > div').evaluateAll((all) => all.map((row) => (row.textContent ?? '').trimEnd()));
   /** The next drawing of the page. */
   const drawn = () => page.evaluate(() => new Promise((done) => { requestAnimationFrame(() => requestAnimationFrame(done)); }));
-  let written = 0;
-  /** The program writes this, and the page has drawn it: it gives the place of each record back once it is on screen. */
-  async function write(text: string) {
-    desk.output(text);
-    written++;
-    await desk.next('credit', ({ ch, sendLimitSeq }) => ch !== 1 && Number(sendLimitSeq) >= written + windowRecords);
+  const bar = page.locator('[slot=header-actions]');
+  /** The page has drawn this record: it gives its place back once it is on screen. */
+  async function shown({ ch, count }: ReturnType<typeof desk.output>) {
+    await desk.next('credit', (credit) => credit.ch === ch && Number(credit.sendLimitSeq) >= count + windowRecords);
     await drawn();
   }
+  const write = (text: string) => shown(desk.output(text));
   return {
-    page, desk, frame, rows, drawn, write, confirmPasskey,
+    page, desk, open, frame, rows, drawn, write,
+    /** The way back to the last line. */
+    end: page.locator('.remote-screen-end'),
+    /** The workstation has lost a part of what the program wrote: the terminal starts over with this. */
+    startOver: (text: string) => shown(desk.lose(40, text)),
+    /** The phone is without a network for a moment. The page asks for its terminal again by itself. */
+    async cut() {
+      await context.setOffline(true);
+      dropConnections();
+      await bar.getByText(fr('terminal.offline')).waitFor({ timeout: 5_000 });
+      await context.setOffline(false);
+      await desk.opening();
+    },
+    async takeControl() {
+      const popup = page.waitForEvent('popup', { timeout: 5_000 });
+      await page.getByRole('button', { name: fr('control.take'), exact: true }).click();
+      await confirmPasskey(await popup);
+      await bar.getByText(fr('control.granted')).waitFor({ timeout: 5_000 });
+    },
+    /** One finger pulls the terminal by this much, from the first third of its frame. */
+    async pull(by: { readonly x?: number; readonly y?: number }) {
+      const { x, y, width, height } = (await frame.boundingBox())!;
+      await swipe(page, { x: x + width / 2, y: y + height / 3 }, by);
+    },
     /** Once the buttons have their last colour. */
     shot: (file: string) => page.screenshot({ path: `/shots/${file}.png`, animations: 'disabled' }),
     /** These lines, one under the other. */
     async tell(from: number, to: number) {
       for (let at = from; at <= to; at += 60) await write(lines(at, Math.min(at + 59, to)).map((text) => text + '\r\n').join(''));
     },
-    /** The rows that the frame shows whole, and whether it shows each letter of `words`. */
-    seen: (words = '') => frame.evaluate((node, text) => {
-      const edge = node.getBoundingClientRect();
+    /** The rows that the frame shows whole on the screen, and whether it shows each letter of `words`. */
+    seen: (words = '') => frame.evaluate((node, { text, cols }) => {
+      const [{ top, bottom, left, right }, panel] = [node, node.closest('#terminal-panel')!].map((box) => box.getBoundingClientRect());
+      const edge = { top: Math.max(top, panel.top), bottom: Math.min(bottom, panel.bottom, innerHeight), left, right };
       const shown = [...node.querySelectorAll('.xterm-rows > div')].filter((row) => {
         const { top, bottom } = row.getBoundingClientRect();
         return top >= edge.top - 1 && bottom <= edge.bottom + 1;
@@ -53,11 +84,11 @@ async function terminal(t: TestContext, screen?: BrowserContextOptions, conversa
       const whole = shown.some((row) => {
         const at = row.textContent!.indexOf(text);
         const { left, width } = row.getBoundingClientRect();
-        const letter = width / 150;
+        const letter = width / cols;
         return at >= 0 && left + at * letter >= edge.left - 1 && left + (at + text.length) * letter <= edge.right + 1;
       });
       return { rows: shown.map((row) => (row.textContent ?? '').trimEnd()), whole };
-    }, words),
+    }, { text: words, cols: size(sid).cols }),
   };
 }
 
@@ -181,12 +212,10 @@ test('should show the place where the program writes, and find again the lines o
 });
 
 test('should follow the keyboard: a page up, a page down, and the column where the next letter goes', async (t) => {
-  const { page, frame, drawn, seen, tell, write, confirmPasskey, shot } = await terminal(t);
+  const { page, frame, drawn, seen, tell, write, takeControl, shot } = await terminal(t);
   await tell(1, 120);
   await write('> ' + 'word '.repeat(26));
-  const popup = page.waitForEvent('popup', { timeout: 5_000 });
-  await page.getByRole('button', { name: messages['control.take'].fr, exact: true }).click();
-  await confirmPasskey(await popup);
+  await takeControl();
   await frame.click();
   const first = async () => (await seen()).rows[0].slice(0, 4);
   const [before, count] = [await first(), (await seen()).rows.length];
