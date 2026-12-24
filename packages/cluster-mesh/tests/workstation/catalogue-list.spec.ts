@@ -1,5 +1,8 @@
+import { writeFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { clearShareOptIn, nativeCatalogueSid, setSessionExcluded, setShareOptIn } from '../../src/workstation/link/index.js';
+import {
+  clearShareOptIn, nativeCatalogueSid, resolveShareAllowlistFilePath, setSessionExcluded, setShareOptIn,
+} from '../../src/workstation/link/index.js';
 import { createCatalogueProjector as link, type RemoteNativeInventory } from '../../src/workstation/link/catalogue-watch.js';
 import { createCatalogueProjector as local } from '../../src/workstation/local/h2a/runtime/remote-agent/catalogue-watch.js';
 import { createRemoteAgentSandbox } from './fixtures/remote-agent-sandbox.js';
@@ -134,6 +137,25 @@ describe.each([['link', link], ['local', local]] as const)('%s session list', (_
     expect(row()?.operable).not.toBe(true);
   });
 
+  it('keeps the withdrawal reason after missed polls drop the owner from the private index', async () => {
+    const { box, watch, revision } = await watching();
+    const send = vi.fn();
+    function denied(reason: string) {
+      expect(watch.withShareAllowed(sid, send, { shareRevision: revision })).toEqual({ allowed: false, reason });
+      expect(watch.withLiveChatAllowed(sid, revision, send)).toEqual({ allowed: false, reason });
+    }
+    await advance(2_000);
+    expect(clearShareOptIn(sid, box).ok).toBe(true);
+    denied('excluded');
+    await advance(2_000);
+    denied('excluded');
+    await advance(2_000);
+    denied('excluded');
+    writeFileSync(resolveShareAllowlistFilePath(box), 'broken');
+    denied('share-allowlist-unavailable');
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it('loses the old grant on withdrawal and cannot activate a new one on a missed poll', async () => {
     const { box, watch, row, revision, grant, read, unavailable } = await watching();
     await advance(2_000);
@@ -147,9 +169,10 @@ describe.each([['link', link], ['local', local]] as const)('%s session list', (_
     expect(row()?.operable).not.toBe(true);
     expect(row()?.shareRevision).not.toBe(next);
     const send = vi.fn();
+    const missing = { allowed: false, reason: 'not-operable' };
     for (const shareRevision of [revision, next]) {
-      expect(watch.withLiveChatAllowed(sid, shareRevision, send).allowed).toBe(false);
-      expect(watch.withShareAllowed(sid, send, { shareRevision }).allowed).toBe(false);
+      expect(watch.withLiveChatAllowed(sid, shareRevision, send)).toEqual(missing);
+      expect(watch.withShareAllowed(sid, send, { shareRevision })).toEqual(missing);
     }
     expect(send).not.toHaveBeenCalled();
     read.mockResolvedValue(good);

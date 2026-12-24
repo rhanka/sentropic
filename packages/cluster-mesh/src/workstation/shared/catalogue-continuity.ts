@@ -1,7 +1,16 @@
 import type { CatalogueClock, CatalogueTimerHandle } from '../link/catalogue-watch.js';
 import type { CatalogueSessionRow } from '../link/catalogue-types.js';
+import type { ShareAllowlistReadResult } from '../link/share-allowlist.js';
 
 const MAX_AGE_MS = 10_000;
+
+// A missed poll can discard the private owner after withdrawal. This read
+// only explains the denial. A new grant still needs a confirmed owner.
+export function denyMissingOwner(sid: string, shares: ShareAllowlistReadResult) {
+  if (!shares.ok) return { allowed: false, reason: shares.reason } as const;
+  const listed = shares.file.entries.some(entry => entry.sid === sid);
+  return { allowed: false, reason: listed ? 'not-operable' : 'excluded' } as const;
+}
 
 /** Only a complete native poll can add an operable identity or extend its lifetime. */
 export class CatalogueContinuity {
