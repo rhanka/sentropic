@@ -39,7 +39,9 @@ it('checks expiry again after encoding and keeps the scan open for a kill', asyn
   watch();
   await until(() => crossed && client.getState() === 'killed');
   expect(broker.of('sx.event').map(r => r.cliSeq)).toEqual([1]);
-  expect(broker.of('bye')).toMatchObject([{ reason: 'killed', killId: 'queued' }]);
+  // The queued kill lands before the cancelled sender has released its pin.
+  expect(broker.of('bye')).toEqual([]);
+  expect(broker.closed).toBe(true);
   expect(broker.heard.map(({ record }) => record.s)).toEqual(broker.heard.map((_, i) => i + 1));
   expect(catalogue.getProjection()).toBeNull();
   await until(() => readdirSync(folder).length === 0);
