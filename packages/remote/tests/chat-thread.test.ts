@@ -34,7 +34,8 @@ test('a tool is one line, opens under the finger and keeps its focus while it ru
   assert.doesNotMatch(root.textContent!, /"command"/, 'its arguments are not shown first');
   tool.click();
   tool.focus();
-  assert.ok(root.textContent!.includes(JSON.stringify({ command })));
+  assert.equal(root.querySelector('.st-chatArgument')!.textContent, 'command' + command);
+  assert.doesNotMatch(root.textContent!, /"command"/, 'nor once it is open');
   read(started + 2, all.length - 1);
   same(line(`Bash · ${command} · failed`), tool, 'the same button');
   same(root.ownerDocument.activeElement, tool);

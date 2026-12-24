@@ -79,6 +79,7 @@
 - [ ] **Lot 5b — Usable after a real conversation** (trial of 23 December on a phone, one browser test at 412 px for each defect)
   - [x] The doubt about the session goes away as soon as something proves that it works.
   - [x] The way back to the end has its own place under the thread: no line to open is ever behind it.
+  - [x] A change shows its old and new lines, a written file its lines, every request the whole path of its file; never the JSON.
 - [ ] **Lot 6 — Gate**
   - [ ] `make -f packages/remote/Makefile typecheck-remote` and `test-remote`.
   - [x] Captures of the browser gate at 1440, 768 and 412 px, in a light and in a dark browser.

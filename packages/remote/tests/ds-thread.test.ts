@@ -11,7 +11,7 @@ const PART = 100;
 const said = (id: string, text = 'Words of ' + id): ChatMessage =>
   ({ id, role: 'assistant', status: 'completed', variant: 'code', authorLabel: 'Claude', blocks: [{ type: 'text', id: id + '-text', text }] });
 const tool = (id: string, expanded: boolean): ChatMessage => ({ ...said(id), blocks: [{
-  type: 'tool-call', id: id + '-tool', toolCallId: id, toolName: 'Bash', status: 'completed', args: 'make test', result: 'ok', truncated: false, expanded,
+  type: 'tool-call', id: id + '-tool', toolCallId: id, toolName: 'Bash', status: 'completed', args: [{ name: 'command', text: 'make test' }], result: 'ok', truncated: false, expanded,
   statusLabels: { completed: 'done' }, labels: { args: 'Request', result: 'Result', truncated: 'Cut' },
 }] });
 const many = (count: number, from = 1) => Array.from({ length: count }, (_, index) => said('m' + (from + index)));

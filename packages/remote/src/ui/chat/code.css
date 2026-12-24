@@ -235,6 +235,20 @@ st-chat-thread > .st-chatThread {
   font-family: var(--st-font-mono, monospace); font-size: .8125rem; margin: 0; max-block-size: 24rem; overflow: auto; padding: var(--st-spacing-2, .5rem);
 }
 #main-panel .st-chatCode { overflow-wrap: normal; white-space: pre; }
+/* A long line of a file goes on under itself, a little further in: all of it is read without a scroll sideways. */
+#main-panel .st-chatCode--lines { overflow-wrap: anywhere; tab-size: 2; white-space: pre-wrap; }
+.st-chatCode__line { display: block; min-block-size: 1lh; padding-inline-start: 1em; text-decoration: none; text-indent: -1em; }
+.st-chatCode--lines:has(> del, > ins) > .st-chatCode__line { padding-inline-start: 2.5em; text-indent: -2.5em; }
+.st-chatCode--lines:has(> del, > ins) > .st-chatCode__line::before { content: ""; display: inline-block; inline-size: 1.5em; text-indent: 0; }
+.st-chatCode__line:is(del) { background: color-mix(in srgb, var(--st-semantic-feedback-error) 14%, transparent); }
+.st-chatCode__line:is(ins) { background: color-mix(in srgb, var(--st-semantic-feedback-success) 16%, transparent); }
+.st-chatCode--lines:has(> del, > ins) > del.st-chatCode__line::before { content: "−"; }
+.st-chatCode--lines:has(> del, > ins) > ins.st-chatCode__line::before { content: "+"; }
+.st-chatToolCall__args { display: grid; gap: var(--st-spacing-1, .25rem); grid-template-columns: minmax(0, 1fr); }
+.st-chatArgument { align-items: baseline; display: flex; flex-wrap: wrap; gap: 0 var(--st-spacing-2, .5rem); }
+.st-chatArgument__name { color: var(--st-semantic-text-secondary); font-size: .75rem; }
+.st-chatArgument__text { font-family: var(--st-font-mono, monospace); font-size: .8125rem; min-inline-size: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.st-chatArgument > .st-chatCode { flex: 1 0 100%; min-inline-size: 0; }
 
 .st-chatPermission {
   border: 1px solid var(--st-semantic-feedback-warning); border-radius: var(--st-radius-md, .5rem); display: grid; font-size: .875rem;

@@ -27,6 +27,59 @@ async function opened(t: TestContext, events?: readonly ChatEvent[], ready: (pag
   return { ...browser, desk, conversation, thread, call, open: (tool: string) => call(tool).getByRole('button').tap() };
 }
 
+/** Whether each letter of a text is on the screen without a scroll sideways, in the first place that shows it whole. */
+const shows = (page: Page, text: string) => page.evaluate((words) => {
+  const walker = document.createTreeWalker(document.querySelector('#conversation')!, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const at = node.textContent!.indexOf(words);
+    if (at < 0 || !node.parentElement!.checkVisibility()) continue;
+    const range = document.createRange();
+    range.setStart(node, at);
+    range.setEnd(node, at + words.length);
+    let [left, right] = [0, innerWidth];
+    for (let box = node.parentElement; box; box = box.parentElement) {
+      const edge = box.getBoundingClientRect();
+      if (getComputedStyle(box).overflowX !== 'visible') [left, right] = [Math.max(left, edge.left), Math.min(right, edge.right)];
+    }
+    if ([...range.getClientRects()].every((line) => line.left >= left - 1 && line.right <= right + 1)) return true;
+  }
+  return false;
+}, text);
+
+test('should show the lines of a change and of a written file, and the whole path of each request', async (t) => {
+  const folder = '/home/zoe/projects/weekly-report/packages/charts/src/components/legend/';
+  const before = ['const days = rows.slice(-6);', "const title = 'The six days before the one that the person has chosen';", 'return draw(days, title);'];
+  const after = ['const days = rows.slice(-7);', "const title = 'The seven days that end with the one that the person has chosen';", 'return draw(days, title);'];
+  const written = ['# Legend', '', 'It shows "seven" days, and the name of each one in the language of the person who reads.', '\tnpm run legend'];
+  const turn = tape('changes');
+  turn.user('Show seven days in the legend.');
+  turn.tool('edit', 'Edit', { replace_all: false, file_path: folder + 'legend-of-the-week.ts', old_string: before.join('\n'), new_string: after.join('\n') }, 'File updated.');
+  turn.tool('write', 'Write', { file_path: folder + 'README.md', content: written.join('\n') }, 'File created.');
+  turn.tool('read', 'Read', { file_path: folder + 'legend.css', offset: 10, limit: 5 }, '10→.legend');
+  turn.done();
+  const { page, conversation, call, open } = await opened(t, turn.events);
+
+  await open('Edit');
+  assert.equal(await shows(page, folder + 'legend-of-the-week.ts'), true, 'the whole path of the changed file');
+  assert.deepEqual(await call('Edit').getByRole('deletion').allInnerTexts(), before.slice(0, 2), 'the old lines');
+  assert.deepEqual(await call('Edit').getByRole('insertion').allInnerTexts(), after.slice(0, 2), 'the new lines');
+  for (const line of [...before, ...after]) assert.equal(await shows(page, line), true, line);
+  await page.screenshot({ path: '/shots/phone-change.png' });
+  await open('Edit');
+
+  await open('Write');
+  assert.equal(await shows(page, folder + 'README.md'), true, 'the whole path of the written file');
+  for (const line of written) assert.equal(await shows(page, line), true, line);
+  await page.screenshot({ path: '/shots/phone-written.png' });
+  await open('Write');
+
+  await open('Read');
+  assert.equal(await shows(page, folder + 'legend.css'), true, 'the whole path of the file that was read');
+  await open('Edit');
+  await open('Write');
+  assert.doesNotMatch(await conversation.innerText(), /\\n|\{"|"(?:file_path|old_string|new_string|content)"/, 'nothing that only a program reads');
+});
+
 test('should open the line under the finger, also when it is the last one in sight', async (t) => {
   const turn = tape('files');
   turn.user('Read each file of the report.');
