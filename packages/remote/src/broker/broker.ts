@@ -1595,6 +1595,11 @@ export class RemoteBroker {
     }
     const mapping = channel.mapping;
     if (mapping?.link !== link || mapping.ch !== record.ch) return;
+    // The workstation refuses one operation, not the terminal: its channel stays open.
+    if (record.t === 'err' && record.code === 'not-controller' && mapping.opened) {
+      channel.sync = undefined;
+      return this.#release(channel, 'released');
+    }
     if (record.t === 'err' || record.t === 'term.close') {
       if (record.t === 'term.close' && record.sid !== channel.sid) return this.#dropLink(link, 'protocol-error');
       // The peer already retired this channel, or it is about to say so: an error of an
