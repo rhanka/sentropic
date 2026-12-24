@@ -551,3 +551,25 @@ test('a workstation that shares no conversation is asked for no older turn', asy
   assert.deepEqual(c.asked(), []);
   assert.equal(c.host.socket.closed, undefined);
 });
+
+test('a frame given again is judged as any frame first: one with a place or a field more breaks the page', async (t) => {
+  const once = { index: 0, last: false, partial: false, event: words('t', 'a') };
+  for (const again of [{ ...once, before: null }, { ...once, extra: 1 }, { ...once, before: first }]) {
+    const { older, said, asked, frame, goesOn } = await started(t);
+    const wait = older();
+    await flow();
+    frame(asked()[0], once);
+    frame(asked()[0], again);
+    frame(asked()[0], { index: 1, last: true, partial: false, event: words('t', 'b'), before: null });
+    assert.deepEqual(await said(wait), [502, 'invalid-reply'], JSON.stringify(again));
+    await goesOn();
+  }
+  // The same frame many times is paid for once: a page of 48 KiB at most still fits.
+  const { older, asked, frame } = await started(t);
+  const wait = older();
+  await flow();
+  const big = { index: 0, last: false, partial: false, event: words('t', 'z'.repeat(6_800)) };
+  for (let i = 0; i < 10; i++) frame(asked()[0], big);
+  frame(asked()[0], { index: 1, last: true, partial: false, event: words('t', 'end'), before: null });
+  assert.equal((await wait).status, 200);
+});
