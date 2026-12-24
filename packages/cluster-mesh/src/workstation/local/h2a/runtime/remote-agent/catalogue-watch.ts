@@ -38,6 +38,7 @@ import { readRemoteControlServingState } from "./serving-state.js";
 import { readShareAllowlist, readShareOptIn, withShareGateDecision } from "./share-allowlist.js";
 import { isConversationAllowed } from "./conversation-consent.js";
 import { findClaudeSession, type ClaudeSession } from "../../../../conversation/claude-session.js";
+import { messages } from "../../../../conversation/pane-messages.js";
 import { readLoops } from "../../../../conversation/pane-loops.js";
 import { preparePane, sweepPane } from "../../../../conversation/pane-file.js";
 import { FinishedRows } from "./finished-rows.js";
@@ -825,6 +826,11 @@ export function createCatalogueProjector(
         return [{ sid, pid, shareRevision,
           env: env ?? process.env,
           sampledAt: now,
+          waiting: async () => {
+            const owners = presencesByNativeId.get(target.nativeId)?.filter(item => item.fresh);
+            const owner = owners?.length === 1 && owners[0]?.session.instance;
+            return owner ? messages(root, owner) : undefined;
+          },
           loop: () => loops(winnerByNativeId.get(target.nativeId)?.session.instance),
           allowed: async () => visible() && await conversationAllowed(sid, shareRevision, generation, incarnation) && visible(),
           handoff: conversationHandoff(sid, shareRevision, generation, incarnation,
