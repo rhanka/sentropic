@@ -192,6 +192,11 @@ test('the buttons come back for three reasons only', async (t) => {
     const f = await after(t, reply);
     assert.deepEqual([f.first, f.posts().length], [UNCERTAIN, 1]);
   });
+  const noWay = [404, 400, new Response('Not found', { status: 404 }), new Response('<p>Bad request</p>', { status: 400 }), Response.json({}, { status: 404 }), Response.json({ error: 'invalid' }, { status: 400 })];
+  for (const reply of noWay) await t.test('the site has no way for it, or cannot read it', async (t) => {
+    const f = await after(t, reply);
+    assert.deepEqual([f.first, f.buttons().at(-1), f.posts().length], [REFUSED, THERE, 1]);
+  });
   await t.test('nothing comes back', async (t) => {
     const f = await after(t, new Promise<Response>(() => {}));
     assert.equal(f.first, SENT);
