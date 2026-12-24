@@ -819,3 +819,82 @@ test('should send nothing when B replaces A under the finger: pressed at 260 ms,
   await page.getByText(fr('chat.answer.sent'), { exact: true }).waitFor({ timeout: 5_000 });
   assert.deepEqual(sent.map(({ approvalId }) => approvalId), ['handle-d'], 'at the same place, a moment later');
 });
+
+for (const step of ['the passkey', 'control']) test(`should send nothing when B replaces A during ${step}`, async (t) => {
+  const { page, desk, conversation, request, yes, sent, next, control, granted } = await answering(t);
+  desk.says.control = 'later';
+  const confirm = await control(yes);
+  await request.getByText(fr('control.requesting'), { exact: true }).waitFor({ timeout: 5_000 });
+  await page.screenshot({ path: '/shots/phone-answer-asking.png', animations: 'disabled' });
+  if (step === 'the passkey') await next('b');
+  await confirm();
+  await desk.next('term.ctl');
+  if (step === 'control') await next('b');
+  desk.grant();
+  await granted();
+  await page.waitForTimeout(READ_MS);
+  await page.screenshot({ path: '/shots/phone-answer-replaced.png', animations: 'disabled' });
+  assert.equal(await inSight(conversation.getByText(fr('chat.answer.unsent'), { exact: true })), true);
+  assert.deepEqual(sent, []);
+  await yes.tap();
+  await conversation.getByText(fr('chat.answer.sent'), { exact: true }).waitFor({ timeout: 5_000 });
+  assert.deepEqual(sent.map(({ approvalId }) => approvalId), ['handle-b']);
+});
+
+test('should send nothing later when control is refused', async (t) => {
+  const { page, desk, request, yes, sent, take, control, granted } = await answering(t);
+  desk.says.control = 'refused-held';
+  await (await control(yes))();
+  await request.getByText(fr('chat.answer.unsent'), { exact: true }).waitFor({ timeout: 5_000 });
+  await page.screenshot({ path: '/shots/phone-answer-refused.png', animations: 'disabled' });
+  desk.says.control = 'granted';
+  await take.tap({ timeout: 5_000 });
+  await granted();
+  await page.waitForTimeout(READ_MS);
+  assert.deepEqual(sent, []);
+  await yes.tap();
+  await request.getByText(fr('chat.answer.sent'), { exact: true }).waitFor({ timeout: 5_000 });
+  assert.equal(sent.length, 1, 'another tap is needed');
+});
+
+test('should send nothing when the key typed first: the card goes', async (t) => {
+  const { page, conversation, request, yes, sent, end, control, granted } = await answering(t);
+  const confirm = await control(yes);
+  end();
+  await request.waitFor({ state: 'detached', timeout: 5_000 });
+  await confirm();
+  await granted();
+  await page.waitForTimeout(READ_MS);
+  assert.deepEqual(sent, []);
+  assert.equal(await conversation.getByText(fr('chat.answer.unsent'), { exact: true }).isVisible(), true);
+});
+
+test('should say that a long request goes on, next to its answer, until its end was seen', async (t) => {
+  const { page, request, yes } = await answering(t, command('make chart DAY=1 && '.repeat(200) + 'echo LAST'));
+  const more = request.getByText(fr('chat.answer.more'), { exact: true });
+  const frame = request.getByRole('group', { name: 'Bash', exact: true }).first();
+  await more.waitFor({ timeout: 5_000 });
+  await page.screenshot({ path: '/shots/phone-answer-long.png', animations: 'disabled' });
+  assert.deepEqual([await inSight(request), await yes.getAttribute('aria-disabled')], [true, null]);
+  const place = await yes.boundingBox();
+  const { x, y, width, height } = (await frame.boundingBox())!;
+  for (let pull = 0; pull < 30 && await more.isVisible(); pull++) await swipe(page, { x: x + width / 2, y: y + height - 10 }, { y: 20 - height });
+  await page.screenshot({ path: '/shots/phone-answer-long-end.png', animations: 'disabled' });
+  assert.equal(await more.isVisible(), false);
+  assert.ok(await frame.evaluate((node) => node.scrollHeight - node.clientHeight - node.scrollTop) < 24, 'only its end takes the words away');
+  assert.deepEqual(await yes.boundingBox(), place, 'and no button moves');
+});
+
+test('should answer a question with one tap on an option, as the place that it has in the list', async (t) => {
+  const options = [
+    { label: 'PostgreSQL (Recommended)', description: 'The one of the site: the tests take two minutes more.' }, { label: 'SQLite', description: 'Nothing to install.' }, { label: 'None' },
+  ];
+  const target = JSON.stringify({ questions: [{ question: 'Which base do the tests use?', header: 'Base', multiSelect: false, options }] });
+  const { page, request, sent, control } = await answering(t, { toolName: 'AskUserQuestion', target, detail: 'Which base do the tests use?' }, 'Claude te pose une question');
+  await page.screenshot({ path: '/shots/phone-answer-question.png', animations: 'disabled' });
+  assert.equal(await inSight(request), true);
+  await (await control(request.getByRole('button', { name: 'SQLite', exact: true })))();
+  await request.getByText(fr('chat.answer.sent'), { exact: true }).waitFor({ timeout: 5_000 });
+  await page.screenshot({ path: '/shots/phone-answer-question-sent.png', animations: 'disabled' });
+  assert.deepEqual(sent.map(({ approvalId, argsDigest, ...answer }) => answer), [{ decision: 'allow-once', answers: [{ options: [1] }] }]);
+});
