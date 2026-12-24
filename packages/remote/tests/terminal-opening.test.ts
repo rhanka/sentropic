@@ -121,3 +121,38 @@ test('a cut during an opening says the cut alone, then the opening goes on from 
   receive(kept(61, 80));
   assert.deepEqual([status(), blank(), far()], [en('control.released'), false, undefined]);
 });
+
+test('a session that ends during its opening shows what came of it, and one that is withdrawn shows nothing', (t) => {
+  for (const reason of [undefined, 'opt-out']) {
+    const { opens, receive, status, blank, far, lasts } = opening(t);
+    opens();
+    receive(kept(1, 20));
+    lasts();
+    receive({ ...address, t: 'term.exit', reason });
+    assert.deepEqual([status(), blank(), far()], [en(reason ? 'terminal.optOut' : 'terminal.ended'), !!reason, undefined]);
+    t.mock.timers.reset();
+  }
+});
+
+test('what comes last is on its way to the terminal when the session ends: it shows, unless the session is withdrawn', (t) => {
+  for (const reason of [undefined, 'opt-out']) {
+    const writes: (() => void)[] = [];
+    const { opens, receive, blank } = opening(t, 40, writes);
+    opens();
+    receive(kept(1, 40), { ...address, t: 'term.exit', reason });
+    writes.forEach((done) => done());
+    assert.equal(blank(), !!reason);
+    t.mock.timers.reset();
+  }
+});
+
+test('a cut takes nothing off a screen that is there: what came meanwhile is written on it', (t) => {
+  const { receive, opens, status, blank, view } = opening(t, 0);
+  opens();
+  assert.deepEqual([status(), blank()], [en('control.released'), true], 'a program that has written nothing is open at once');
+  receive(kept(1, 1));
+  view.suspend();
+  view.resume();
+  opens({ latestSeq: 9 });
+  assert.deepEqual([status(), blank()], [en('control.released'), false]);
+});
