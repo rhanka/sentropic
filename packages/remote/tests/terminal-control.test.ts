@@ -116,3 +116,58 @@ test('should say why control went during a cut, and offer to take it again', (t)
   receive(control('released', 2));
   assert.deepEqual([status(), button(root, says('control.take')).disabled], [says('control.released'), false], 'who gives it back knows why');
 });
+
+test('should say after a cut that the site still keeps the control of this page, as long as it can', (t) => {
+  t.mock.timers.enable({ apis: ['Date'] });
+  const { receive, status, view, asked } = terminal(t);
+  const refused = () => { view.acquire(); receive(control('refused-held')); return status(); };
+  const cut = (...said: object[]) => { view.suspend(); view.resume(); receive(opened, ...said); };
+  cut(control('released', 1));
+  const before = asked();
+  view.acquire();
+  assert.equal(asked(), before, 'the site would not answer yet');
+  receive(synced(0));
+  assert.equal(asked(), before + 1);
+  receive(control('refused-held'));
+  assert.equal(status(), says('control.refused-kept'));
+  assert.equal(asked(), before + 1, 'a request leaves once');
+  cut();
+  assert.equal(refused(), says('control.refused-kept'), 'a second cut changes nothing');
+  t.mock.timers.tick(30_000);
+  assert.equal(refused(), says('control.refused-held'), 'another page has it by now');
+  view.acquire();
+  receive(control('granted', 2));
+  cut(control('lost-link', 2), { ...synced(0), epoch: 2 });
+  assert.equal(refused(), says('control.refused-held'), 'it ended during the cut');
+});
+
+test('should hold a request for control until the site answers one, whatever comes meanwhile', (t) => {
+  const { receive, view, asked } = terminal(t);
+  view.suspend();
+  view.resume();
+  receive(opened, control('released', 1));
+  const before = asked();
+  // The workstation has not confirmed the last keys yet: some output is lost, then its link is cut.
+  receive({ t: 'term.gap', ch: 2, fromSeq: 1, toSeq: 8 }, { ...opened, gap: true }, out(9));
+  view.hold();
+  receive(opened);
+  view.back();
+  view.acquire();
+  assert.equal(asked(), before);
+  receive(synced(0));
+  assert.equal(asked(), before + 1);
+});
+
+test('should tell a gesture that another one took its place, and nothing to the same one made again', (t) => {
+  const { view, receive } = terminal(t);
+  receive(control('released', 1));
+  const said: string[] = [];
+  const [run, first, second] = ['run', 'first', 'second'].map((word) => () => { said.push(word); });
+  view.withControl(run, first);
+  view.withControl(run, first);
+  assert.deepEqual(said, []);
+  view.withControl(run, second);
+  assert.deepEqual(said, ['first']);
+  receive(control('granted', 2));
+  assert.deepEqual(said, ['first', 'run']);
+});

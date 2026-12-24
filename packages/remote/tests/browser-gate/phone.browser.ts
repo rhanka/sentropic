@@ -10,6 +10,7 @@ import type { MessageKey } from '../../src/ui/i18n/messages.ts';
 import { REST_MS } from '../../src/ui/ds/chat-thread.ts';
 import { PHONE, liveBrowser, swipe } from '../fixtures/live/chromium.ts';
 import { workstation } from '../fixtures/live/peers.ts';
+import { capabilities } from '../fixtures/ui/site.ts';
 import { pageOf, saveReport, tape, weeklyReport } from '../fixtures/ui/tape.ts';
 
 const name = 'Weekly report';
@@ -96,6 +97,18 @@ test('should show the lines of a change and of a written file, and the whole pat
   await open('Edit');
   await open('Write');
   assert.doesNotMatch(await conversation.innerText(), /\\n|\{"|"(?:file_path|old_string|new_string|content)"/, 'nothing that only a program reads');
+});
+
+test('should write out what an eye cannot see in a call, on its line and in what it asks for', async (t) => {
+  const turn = tape('hidden');
+  turn.user('Remove the old chart.');
+  turn.tool('clean', 'Bash', { command: 'rm \u202egvs.dlo\u202c # chart', description: 'Remove\u200b the chart' }, 'done');
+  turn.done();
+  const { page, conversation } = await opened(t, turn.events);
+  const command = 'rm \\u202egvs.dlo\\u202c # chart';
+  await conversation.getByRole('button', { name: ['Bash', command, fr('chat.tool.completed')].join(' · '), exact: true }).tap({ timeout: 5_000 });
+  for (const text of [command, 'Remove\\u200b the chart']) assert.equal(await shows(page, text), true, text);
+  await page.screenshot({ path: '/shots/phone-unseen.png' });
 });
 
 test('should keep the place of who reads the lines of a file while it is written', async (t) => {
@@ -250,10 +263,14 @@ test('should say what Claude asks, lead to the terminal with control in one tap,
   const { dataB64 } = await desk.next('term.in');
   assert.equal(Buffer.from(String(dataB64), 'base64').toString(), '1', 'then one key answers');
 
+  assert.equal(await conversation.isVisible(), false);
   desk.goOn([answeredThere(events)]);
-  await page.getByRole('button', { name: fr('pane.conversation'), exact: true }).tap();
-  await request.waitFor({ state: 'detached', timeout: 5_000 });
+  await conversation.waitFor({ timeout: 5_000 });
+  await page.screenshot({ path: '/shots/phone-request-answered.png', animations: 'disabled' });
+  assert.equal(await page.locator('#terminal-output').isVisible(), false, 'the conversation is back by itself');
+  assert.equal(await request.count(), 0);
   assert.doesNotMatch(await conversation.innerText(), /Décision|annulée|reports\/weekly\.svg/, 'nothing stays in its place');
+  assert.equal(await conversation.getByRole('textbox').evaluate((node) => node === document.activeElement), false, 'nor opens the keyboard');
 });
 
 test('should lead to the question also from the lines that a person went to above it', async (t) => {
@@ -318,6 +335,22 @@ async function asking(t: TestContext) {
   };
 }
 
+test('should leave the person in the terminal when their finger moved its lines after the answer', async (t) => {
+  const { page, desk, conversation, key, answer, confirmPasskey } = await asking(t);
+  await confirmPasskey(await answer());
+  await key.and(page.locator(':enabled')).tap({ timeout: 5_000 });
+  await desk.next('term.in');
+  const screen = page.locator('#terminal-output');
+  const { x, y, width } = (await screen.boundingBox())!;
+  desk.goOn([answeredThere(saveReport())]);
+  await swipe(page, { x: x + 0.8 * width, y: y + 60 }, { x: -160 });
+  // Longer than the page waits before it goes back by itself.
+  await page.waitForTimeout(1_500);
+  assert.deepEqual([await screen.isVisible(), await conversation.isVisible()], [true, false]);
+  await page.getByRole('button', { name: fr('pane.conversation'), exact: true }).tap();
+  assert.equal(await conversation.getByRole('group', { name: ASKS, exact: true }).count(), 0, 'the request was over');
+});
+
 test('should say in doubt what comes before an answer, next to the keys, and which button opens them', async (t) => {
   const { page, desk, request, offer, answer, closed, open, confirmPasskey } = await asking(t);
   await confirmPasskey(await answer());
@@ -343,11 +376,90 @@ test('should say that another one has control, next to the keys, and which butto
   await open();
 });
 
+test('should offer control again as soon as the link of the phone is back, and say that the site still keeps the one from before', async (t) => {
+  const session = await asking(t);
+  const { page, key, offer, answer, confirmPasskey } = session;
+  await confirmPasskey(await answer());
+  await key.and(page.locator(':enabled')).waitFor({ timeout: 5_000 });
+  const bar = page.locator('[slot=header-actions]');
+  await cut(session, () => bar.getByText(fr('terminal.offline')).waitFor({ timeout: 5_000 }));
+  await offer('control.takeAgain').and(page.locator(':enabled')).tap({ timeout: 2_000 });
+  await bar.getByText(fr('control.refused-kept')).waitFor({ timeout: 5_000 });
+  await page.screenshot({ path: '/shots/phone-control-kept.png', animations: 'disabled' });
+  assert.equal(await offer('control.takeAgain').isEnabled(), true);
+});
+
 test('should say that the keys wait for the terminal, next to them, when the workstation leaves during the passkey step', async (t) => {
   const { desk, answer, closed } = await asking(t);
   await answer();
   desk.drop();
   await closed('terminal.keys.wait');
+});
+
+test('should keep the text of the terminal when a question comes before control, and say so', async (t) => {
+  const events = saveReport();
+  const { page, desk, confirmPasskey } = await opened(t, events.slice(0, -1), short);
+  await page.getByRole('button', { name: fr('pane.terminal'), exact: true }).tap();
+  desk.output('Saving the chart.\r\n'.repeat(30));
+  await written(page, 'Saving the chart.').first().waitFor({ timeout: 2_000 });
+  const panel = page.locator('#terminal-panel');
+  const field = panel.getByRole('textbox', { name: fr('terminal.sendLine'), exact: true });
+  await field.fill('Then send it to the team');
+  const popup = page.waitForEvent('popup', { timeout: 5_000 });
+  await panel.getByRole('button', { name: fr('terminal.takeSend'), exact: true }).tap();
+  desk.output(QUESTION);
+  desk.goOn(events.slice(-1));
+  await page.locator('#main-panel').getByText(/1 en attente/).waitFor({ timeout: 5_000 });
+  await confirmPasskey(await popup);
+  const said = panel.getByText(fr('terminal.send.asked'), { exact: true });
+  await said.waitFor({ timeout: 5_000 });
+  await page.screenshot({ path: '/shots/phone-question-first.png', animations: 'disabled' });
+  assert.deepEqual([desk.count('term.in'), await field.inputValue()], [0, 'Then send it to the team']);
+  for (const [what, part] of Object.entries({ words: said, field, 'first choice': written(page, '1. Yes'), 'last choice': written(page, '3. No') })) {
+    assert.equal(await inSight(part), true, what + ' in sight');
+  }
+  await panel.getByRole('button', { name: fr('terminal.send'), exact: true }).tap();
+  const { dataB64 } = await desk.next('term.in');
+  assert.equal(Buffer.from(String(dataB64), 'base64').toString(), 'Then send it to the team', 'who sends it now has seen the question');
+});
+
+test('should keep the text of the terminal when the site tells a question that the screen does not show yet', async (t) => {
+  const session = await opened(t, weeklyReport(), short);
+  const { page, desk, conversation, confirmPasskey } = session;
+  await conversation.getByText('All three checks passed.').waitFor({ timeout: 5_000 });
+  await page.getByRole('button', { name: fr('pane.terminal'), exact: true }).tap();
+  desk.output('Ready.\r\n');
+  await written(page, 'Ready.').waitFor({ timeout: 2_000 });
+  const panel = page.locator('#terminal-panel');
+  const field = panel.getByRole('textbox', { name: fr('terminal.sendLine'), exact: true });
+  const send = (name: MessageKey) => panel.getByRole('button', { name: fr(name), exact: true }).and(page.locator(':enabled')).tap({ timeout: 5_000 });
+  await field.fill('Then send it to the team');
+  // After a cut the site tells the turn of the question first: the page waits for the turn that its screen ends with.
+  const said = (...stories: (readonly ChatEvent[])[]) => ({ cursor: 'c1', events: [
+    { streamId: 'view:1', eventType: 'status', sequence: 1, data: capabilities },
+    ...stories.flatMap((story) => pageOf(story).map((event, at) => ({ ...event, sequence: at + 1 }))),
+  ] });
+  const tellings = [said(saveReport()), said(weeklyReport(), saveReport())];
+  let again = () => {};
+  await page.route('**/bootstrap*', (route) => route.fulfill({ json: tellings.shift() }));
+  await page.route('**/stream*', async (route) => {
+    await new Promise<void>((resolve) => { again = resolve; });
+    await route.fulfill({ contentType: 'text/event-stream', body: 'event: stream_ready\ndata: {"data":{"resync":true}}\n\n' });
+  });
+  await cut(session, () => page.locator('[slot=header-actions]').getByText(fr('terminal.offline')).waitFor({ timeout: 5_000 }));
+  const popup = page.waitForEvent('popup', { timeout: 5_000 });
+  await send('terminal.takeSend');
+  await confirmPasskey(await popup);
+  await page.locator('[slot=header-actions]').getByText(fr('control.granted')).waitFor({ timeout: 5_000 });
+  const kept = panel.getByText(fr('terminal.send.asked'), { exact: true });
+  await page.screenshot({ path: '/shots/phone-question-unseen.png', animations: 'disabled' });
+  assert.deepEqual([desk.count('term.in'), await field.inputValue()], [0, 'Then send it to the team']);
+  assert.equal(await inSight(kept), true);
+  again();
+  await conversation.getByText('Save the chart in the reports folder.').waitFor({ state: 'attached', timeout: 5_000 });
+  await send('terminal.send');
+  const { dataB64 } = await desk.next('term.in');
+  assert.equal(Buffer.from(String(dataB64), 'base64').toString(), 'Then send it to the team', 'the page shows the question now');
 });
 
 test('should keep the answer to a long request in reach, and all of its text', async (t) => {
@@ -417,7 +529,7 @@ test('should show that older messages did not come, also after a cut, and load t
     await answered;
     await route.fulfill(down ? { status: 503 } : { json: { events: pageOf(friday.events), before: null, partial: false } });
   }));
-  const { conversation, desk } = session;
+  const { page, thread, conversation, desk } = session;
   const asked = conversation.getByText('Fix the weekly total and show me the chart.');
   await asked.waitFor();
   const reading = await asked.boundingBox();
@@ -433,6 +545,21 @@ test('should show that older messages did not come, also after a cut, and load t
   await again.tap();
   await conversation.getByText('Which report goes out on Friday?').waitFor({ timeout: 5_000 });
   assert.equal(await conversation.getByRole('button', { name: /[Mm]essages précédents/ }).count(), 0, 'its first message is on screen');
+  const empty = await thread.evaluate((log) => {
+    log.scrollTop = 0;
+    return log.querySelector('article')!.getBoundingClientRect().top - log.getBoundingClientRect().top;
+  });
+  await page.screenshot({ path: '/shots/phone-first-of-all.png', animations: 'disabled' });
+  assert.ok(empty < 20, `nothing empty above it: ${empty} px`);
+});
+
+test('should say which session is not shared any more when the phone goes back to the list', async (t) => {
+  const { page, desk, conversation } = await opened(t, weeklyReport(), short);
+  await conversation.getByText('All three checks passed.').waitFor({ timeout: 5_000 });
+  desk.withdraw('shell-1');
+  await page.getByText(fr('sessions.gone').replace('{name}', name), { exact: true }).waitFor({ timeout: 5_000 });
+  await page.screenshot({ path: '/shots/phone-session-gone.png', animations: 'disabled' });
+  assert.equal(await conversation.isVisible(), false);
 });
 
 /** A session on the phone whose workstation tells no conversation. */

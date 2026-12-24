@@ -153,6 +153,10 @@ st-chat-code-workspace #terminal-panel #terminal-output[data-host-grid=true] {
 .remote-screen-end { inset-block-end: var(--st-spacing-2); position: absolute; transform: translateX(-50%); }
 /* Nothing dark on the page before something is written on it. The place stays, so that its size can be measured. */
 .remote-screen-blank { visibility: hidden; }
+/* An opening that lasts says how far it is on that empty place: nothing moves when it comes or goes. */
+.remote-screen { position: relative; }
+.remote-screen-wait { inset: 0 0 auto; position: absolute; visibility: visible; }
+.remote-screen-wait > p { margin: 0 0 var(--st-spacing-2); }
 .remote-screen > #terminal-output { isolation: isolate; }
 .remote-screen-end:not([hidden]) { align-items: center; display: flex; gap: var(--st-spacing-1); inline-size: max-content; justify-content: center; }
 [slot=header-actions] small { color: var(--st-semantic-text-secondary); }

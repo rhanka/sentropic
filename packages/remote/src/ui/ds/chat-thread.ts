@@ -95,8 +95,10 @@ export function chatThread(win: Win) {
       notice.textContent = olderNotice;
       place(past, hasOlder ? [older] : olderNotice ? [notice] : []);
       place(list, [...this.#views.values()].map(({ node }) => node));
-      // The place is there before the word: the line under a finger does not move when it comes.
-      this.#past = messages.length > 0 && (this.#past || hasOlder !== false || olderNotice !== '');
+      // The place is there before the word: the line under a finger does not move when it comes. The last older messages take it.
+      const [first] = before.keys();
+      const above = messages.findIndex(({ id }) => id === first) > 0;
+      this.#past = messages.length > 0 && (hasOlder !== false || olderNotice !== '' || (this.#past && !above));
       place(log, this.#past ? [past, list] : [list]);
       const last = messages.at(-1);
       if (last !== this.#last && !this.#byHand) this.#news = true;

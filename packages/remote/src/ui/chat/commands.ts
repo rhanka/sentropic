@@ -105,7 +105,8 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
   function leave() {
     // Control can take a while: what was true at the tap is read again.
     const content = draft.text;
-    if (blocked() || !content.trim()) { changed(); return; }
+    if (blocked()) { outcome = 'kept'; changed(); return; }
+    if (!content.trim()) { changed(); return; }
     // Who writes reads the answer.
     follow();
     if (direct()) {
@@ -118,6 +119,10 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
     if (!left) finish('kept');
     changed();
   }
+
+  // A gesture whose control did not come. The view tells it once, by this same function.
+  const kept = () => { outcome = 'kept'; changed(); };
+  const late = () => { outcome = 'unstopped'; changed(); };
 
   function forgetHalt() {
     clearTimeout(halt?.timer);
@@ -150,7 +155,7 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
         return;
       }
       outcome = '';
-      terminal.withControl(leave, () => { outcome = 'kept'; changed(); });
+      terminal.withControl(leave, kept);
       changed();
     },
     /** Stops the answer that goes on, and leaves the draft alone. */
@@ -158,7 +163,6 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
       const turn = running();
       if (!turn || this.stopping) return;
       forgetHalt();
-      const late = () => { outcome = 'unstopped'; changed(); };
       outcome = '';
       terminal.withControl(() => {
         // The answer can be over by now: this key would then act on something else.
