@@ -1,7 +1,7 @@
 # Feature: Remote recovery after an owner stop (`fix/remote-reopen-after-stop`)
 
 ## Objective
-- [ ] Keep a pending recovery valid across unchanged heartbeats until its own deadline.
+- [x] Keep a pending recovery valid across unchanged heartbeats until its own deadline.
 
 ## Scope / Guardrails
 - [x] One branch, `ENV=test-remote-reopen`, local pinned images only. Preserve the latches, audit policy and approval for production.
@@ -14,8 +14,10 @@
 ## Plan / Todo
 - [x] **Lot 1 — Reproduce with the server heartbeat and an injected clock**
   - [x] Cover 4, 10 and 60 seconds, another restriction and expiry in `main-startup.test.ts`. All seven new cases failed before the fix.
-- [ ] **Lot 2 — Invalidate on a newly discovered restriction**
-  - [ ] Check the page's kill reason and run Remote typecheck, lint, server and PostgreSQL tests.
+- [x] **Lot 2 — Invalidate on a newly discovered restriction**
+  - [x] Check the page's kill reason. The page receives the current latches, and the workstation receives `owner-kill`.
+  - [x] Typecheck and lint passed. Remote passed 980 tests with 97 skipped. All 97 passed in the dedicated suites (41 copy, 57 database and 122 manifest tests passed).
+  - [x] A separate PostgreSQL 17 replay passed all seven cases with the test identity provider and the real control, proof and audit stores.
 
 ## Feedback Loop
 - [x] The owner authorized a draft PR. Production needs owner approval.
