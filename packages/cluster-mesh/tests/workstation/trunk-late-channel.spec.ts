@@ -11,11 +11,12 @@ const credit = { t: 'credit', receivedThroughSeq: 0, receivedThroughBytes: 0, se
 const identity = { sid: 'withdrawn', generation: '1', incarnation: 'i' };
 const watch = { ...credit, t: 'x-sx-watch', sid: identity.sid, producer: null, afterCliSeq: 0 };
 
-function readyLink() {
+function readyLink(onWrite?: (record: Record<string, unknown>) => void) {
   const sandbox = createRemoteAgentSandbox();
   const { root, configDir, env, nodeId } = sandbox;
   const contract = createStaticTrunkContractProvider();
   const dispatch = vi.fn();
+  const replies: Record<string, unknown>[] = [];
   const channels = new Map<number, TrunkChannelContext>();
   let receive!: TrunkConnectionHandlers['onMessage'];
   let boot = 0;
@@ -29,7 +30,11 @@ function readyLink() {
     catalogue: createEmptyCatalogueSource(),
     connector: { open(_, handlers) {
       receive = handlers.onMessage;
-      return { send() {}, close() {} };
+      return { send(frame) {
+        const record = JSON.parse(Buffer.from(frame.subarray(4)).toString());
+        replies.push(record);
+        onWrite?.(record);
+      }, close() {} };
     } },
     terminalConsumer: {
       onOpen({ ch, sid }, ctx) {
@@ -61,8 +66,74 @@ function readyLink() {
   function open(ch: number, sid = identity.sid) {
     send(ch, { t: 'term.open', sid, mode: 'observe', afterSeq: null, receivedSegBytes: 0 });
   }
-  return { client, send, dispatch, channels, open, advance(ms: number) { boot += ms; } };
+  return { client, send, dispatch, channels, open, replies, advance(ms: number) { boot += ms; } };
 }
+
+it('charges the conversation for its own frame when the socket answers a ping inline', () => {
+  const { channels, open, send, replies } = readyLink(record => {
+    if (record.t === 'x-sx-page') send(0, { t: 'ping', at: 8 });
+  });
+  open(2);
+  const bytes = channels.get(2)!.sendMeasured({ t: 'x-sx-page', text: 'x'.repeat(120) }, () => true);
+  expect(replies.slice(-2).map(r => r.t)).toEqual(['x-sx-page', 'pong']);
+  expect(bytes).toBe(Buffer.byteLength(JSON.stringify(replies.at(-2))));
+});
+
+it('refuses to reallocate a retired number before its ordered peer close', () => {
+  const { channels, client, open, replies } = readyLink();
+  open(2);
+  channels.get(2)!.close();
+  open(2, 'new');
+  expect(client.readLinkStatus()?.reason).toBe('unallocated-channel');
+  expect(replies.filter(record => record.t === 'term.opened')).toHaveLength(1);
+});
+
+it('isolates an old context from a later allocation on the same link', async () => {
+  const { channels, open, send, replies } = readyLink();
+  open(2);
+  const old = channels.get(2)!;
+  const checking = old.authorized();
+  old.close();
+  send(2, { t: 'term.close', sid: identity.sid });
+  open(2, 'new');
+  expect(await checking).toBe(false);
+  expect(await old.authorized()).toBe(false);
+  expect(old.sendMeasured({ t: 'x-sx-page', text: 'private' }, () => true)).toBe(0);
+  old.close();
+  expect(await channels.get(2)!.authorized()).toBe(true);
+  expect(replies.at(-1)).toMatchObject({ t: 'term.opened', sid: 'new' });
+});
+
+it('answers crossing control requests with the closed attachment identity and never operates on it', () => {
+  const { client, send, open, channels, replies, dispatch } = readyLink();
+  open(2);
+  open(3, 'sibling');
+  channels.get(2)!.close();
+  const before = replies.length;
+  const stale = { ...identity, generation: 'wrong', incarnation: 'wrong' };
+  send(2, { t: 'term.ctl', ...stale, action: 'acquire' });
+  send(2, { t: 'term.ctl', ...identity, action: 'release', epoch: 1 });
+  send(2, { t: 'term.in.sync', ...identity, epoch: 1, lastAckedInSeq: 0 });
+  expect(replies.slice(before)).toEqual([1, 2, 3].map(offset => ({
+    v: 1, ch: 2, s: before + offset, t: 'err', ...identity, code: 'channel-not-ready', retryable: false,
+  })));
+  expect(dispatch).not.toHaveBeenCalled();
+  send(3, { t: 'term.ctl', ...identity, sid: 'sibling', action: 'acquire' });
+  expect(dispatch).toHaveBeenCalledExactlyOnceWith(3, expect.objectContaining({ t: 'term.ctl' }));
+  expect(client.getState()).toBe('ready');
+});
+
+it('keeps the longer credit ledger separate from the short watch window and retires both on close', () => {
+  const { open, send, client, advance } = readyLink();
+  for (let ch = 2; ch <= 66; ch++) open(ch, 'excluded');
+  advance(5_000);
+  send(2, credit);
+  send(2, { t: 'term.close', sid: 'excluded' });
+  expect(client.getState()).toBe('ready');
+  expect(client.getDroppedLateRecordCount()).toBe(2);
+  send(2, credit);
+  expect(client.readLinkStatus()?.reason).toBe('unallocated-channel');
+});
 
 it('keeps the sibling terminal live and never dispatches records crossing a local withdrawal', () => {
   const { client, send, dispatch, channels, open, advance } = readyLink();
