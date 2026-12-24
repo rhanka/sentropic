@@ -194,7 +194,7 @@ export const messages = {
   'empty.copied': { en: 'Commands copied', fr: 'Commandes copiées' },
   'empty.copyFailed': { en: 'Select the commands and copy them manually.', fr: 'Sélectionne les commandes et copie-les manuellement.' },
   'empty.select': { en: 'Select a session', fr: 'Sélectionner une session' },
-  'empty.open': { en: 'Choose a session from the list to view its live terminal.', fr: 'Choisis une session dans la liste pour afficher son terminal en direct.' },
+  'empty.open': { en: 'Choose a session from the list to open it.', fr: 'Choisis une session dans la liste pour l’ouvrir.' },
   'empty.waiting': { en: 'No sessions available', fr: 'Aucune session disponible' },
   'empty.share': { en: 'On the workstation, run this command for each session, with its native name instead of SESSION_NAME.', fr: 'Sur le poste, lance cette commande pour chaque session, avec son nom natif à la place de SESSION_NAME.' },
 
@@ -237,7 +237,13 @@ export const messages = {
   'terminal.outputGap': { en: 'Some earlier output is unavailable.', fr: 'Sortie antérieure incomplète.' },
   'terminal.outputLost': { en: 'Some terminal output was lost.', fr: 'Une partie de la sortie est perdue.' },
   'terminal.interrupted': { en: 'Terminal recovery interrupted. Reopen this session.', fr: 'Reprise du terminal interrompue. Rouvre cette session.' },
-  'terminal.reconnecting': { en: 'Reconnecting…', fr: 'Reconnexion en cours…' },
+  'terminal.cut': {
+    en: 'Link with your workstation lost. It reconnects by itself, within 47 seconds. Typing is closed.',
+    fr: 'Liaison avec ton poste perdue. Reconnexion automatique, jusqu’à 47 secondes. Frappe fermée.',
+  },
+  'terminal.offline': { en: 'This page lost its link. It reconnects by itself. Typing is closed.', fr: 'Cette page a perdu sa liaison. Reconnexion automatique. Frappe fermée.' },
+  'terminal.seconds': { en: 'for {count} s', fr: 'depuis {count} s' },
+  'terminal.minutes': { en: 'for {count} min', fr: 'depuis {count} min' },
   'terminal.away': { en: 'Workstation away. This terminal resumes when it returns.', fr: 'Poste absent. Ce terminal reprendra à son retour.' },
   'terminal.resuming': { en: 'Resuming terminal…', fr: 'Reprise du terminal…' },
   'terminal.ended': { en: 'Session ended', fr: 'Session terminée' },

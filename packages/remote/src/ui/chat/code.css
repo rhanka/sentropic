@@ -122,6 +122,8 @@ st-chat-code-workspace #terminal-panel #terminal-output { block-size: clamp(12re
 st-chat-code-workspace #terminal-panel #terminal-output[data-host-grid=true] { block-size: 50dvh; }
 /* The way back to the last line lies over the terminal: nothing moves when it shows. */
 .remote-screen { position: relative; }
+/* Nothing dark on the page before something is written on it. The place stays, so that its size can be measured. */
+.remote-screen-blank { visibility: hidden; }
 .remote-screen > #terminal-output { isolation: isolate; }
 .remote-screen-end { inset-block-end: var(--st-spacing-2); inset-inline-start: 50%; max-inline-size: 100%; position: absolute; transform: translateX(-50%); }
 .remote-screen-end:not([hidden]) { align-items: center; display: flex; gap: var(--st-spacing-1); inline-size: max-content; justify-content: center; }

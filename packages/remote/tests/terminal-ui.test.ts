@@ -452,7 +452,7 @@ test('an open grants its window at once, survives a cut and offers a retry when 
   button(f.root, work.name!).click();
   assert.deepEqual(channel(0), ['term.open', 'credit']);
   f.sockets[0].handlers.close();
-  assert.equal(text(), 'Reconnecting…');
+  assert.equal(text(), messages['terminal.offline'].en);
   reconnects.at(-1)!();
   list(1);
   assert.deepEqual(channel(1), ['term.open', 'credit']);
