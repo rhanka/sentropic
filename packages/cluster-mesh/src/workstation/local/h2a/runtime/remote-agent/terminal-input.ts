@@ -1323,9 +1323,11 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
       return;
     }
 
-    // A queued key can outlive a complete repaint. Record the refusal in
-    // sequence so a retry cannot type it later or block the next key.
-    if (boundary === null || chState.outputBoundary?.() !== boundary) {
+    // A flood can prevent a repaint from finishing. Only a single user Ctrl-C
+    // may interrupt it. Check the original byte (UTF-8 decoding strips a BOM).
+    const interrupt = rec.origin === "user" && rec.dataB64 === "Aw==";
+    if (!interrupt && (boundary === null || chState.outputBoundary?.() !== boundary)) {
+      // A queued key can outlive a repaint. Never type it on a later retry.
       log.recordRefusal(rec.epoch, rec.inSeq, "channel-not-ready");
       sendTermInAck(chState, rec.inSeq, "refused", "channel-not-ready");
       return;
