@@ -208,6 +208,19 @@ export const messages = {
   'terminal.newOutput': { en: 'New output, back to the bottom', fr: 'Nouveau contenu, revenir en bas' },
   'terminal.keyboard': { en: 'Terminal keyboard', fr: 'Clavier du terminal' },
   'terminal.keys': { en: 'Terminal keys', fr: 'Touches du terminal' },
+  // Next to the keys, for who came to answer the program: what closes them, and the button that opens them.
+  'terminal.keys.check': {
+    en: 'The keys are closed: your last input is not confirmed. Check it in the terminal, then select “{button}” at the top of this page.',
+    fr: 'Touches fermées : ta dernière saisie n’est pas confirmée. Vérifie-la dans le terminal, puis choisis «\u00a0{button}\u00a0» en haut de cette page.',
+  },
+  'terminal.keys.take': {
+    en: 'The keys are closed: you do not have control. Select “{button}” at the top of this page.',
+    fr: 'Touches fermées : tu n’as pas le contrôle. Choisis «\u00a0{button}\u00a0» en haut de cette page.',
+  },
+  'terminal.keys.wait': {
+    en: 'The keys are closed until the terminal is back. It comes back by itself: there is nothing to press here.',
+    fr: 'Touches fermées jusqu’au retour du terminal. Il revient tout seul : rien à choisir ici.',
+  },
   'terminal.command': { en: 'Type a command…', fr: 'Écris une commande…' },
   'terminal.sendLine': { en: 'Send line to terminal', fr: 'Envoyer une ligne au terminal' },
   'terminal.send': { en: 'Send', fr: 'Envoyer' },
