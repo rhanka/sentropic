@@ -119,8 +119,16 @@ export function host(failAt = -1, reject = false, root = temporaryFolder(), regi
       }
     })();
   };
+  let percentage: number | undefined;
   const engine = {
-    session: { id: api('id', () => SESSION), info: api('info', () => ({ promptId: 'prompt-1' })) },
+    process: { hookEnv: api('env', () => ({ CLAUDE_PID: '4242' })) },
+    session: {
+      id: api('id', () => SESSION), info: api('info', () => ({ promptId: 'prompt-1' })),
+      usage: api('usage', (options: { breakdown: string }) => {
+        if (options.breakdown !== 'summary') throw new Error('unexpected breakdown');
+        return { context: { breakdown: { percentage } } };
+      }),
+    },
     env: { get: api('env', (name: string) => name === 'XDG_CONFIG_HOME' ? root : undefined) },
     clock: {
       now: api('now', () => now),
@@ -152,7 +160,8 @@ export function host(failAt = -1, reject = false, root = temporaryFolder(), regi
         });
       }),
       write: api('write', async (path: string, raw: string, options: { ifVersion: number }) => {
-        if (options?.ifVersion !== 0 || (path !== file('part') &&
+        const pane = path === join(root, 'sentropic', 'pane', SESSION + '.part');
+        if (options?.ifVersion !== 0 || (!pane && path !== file('part') &&
             !(path.startsWith(file('')) && /^[a-f0-9-]{36}\.part$/.test(path.slice(file('').length))))) {
           throw new Error('expected exclusive creation');
         }
@@ -267,7 +276,8 @@ export function host(failAt = -1, reject = false, root = temporaryFolder(), regi
     while (timers.length && timers[0]!.at <= now) timers.shift()!.run();
     await setImmediate();
   }
-  return { dir, file, ask, withdraw, read, calls, early, events, requests, run, advance, timers, faults,
+  return { fire, dir, file, ask, withdraw, read, calls, early, events, requests, run, advance, timers, faults,
+    setUsage: (value?: number) => { percentage = value; },
     permission, state, engine, reply: () => reply, now: () => now,
     start: (cwd: string, interactive: boolean) => fire('session.start', {
       cwd, isInteractive: interactive, surface: interactive ? 'terminal' : null,
