@@ -1,16 +1,17 @@
+import { EventEmitter } from 'node:events';
 import { existsSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { createCatalogueProjector } from '../../../src/workstation/local/h2a/runtime/remote-agent/catalogue-watch.js';
 import { activeRemoteUpRunner } from '../../../src/workstation/local/h2a/runtime/remote-agent/cli-up-runner.js';
-import { sendRemoteRunnerControl } from '../../../src/workstation/local/h2a/runtime/remote-agent/runner-control.js';
+import * as control from '../../../src/workstation/local/h2a/runtime/remote-agent/runner-control.js';
 import { stopDetachedRunner } from '../../../src/workstation/local/h2a/runtime/remote-agent/runner-detached.js';
-import { startRemoteRunnerWorker } from '../../../src/workstation/local/h2a/runtime/remote-agent/runner-worker.js';
+import { runRemoteRunnerWorkerCli, startRemoteRunnerWorker } from '../../../src/workstation/local/h2a/runtime/remote-agent/runner-worker.js';
 import { disableRemoteControlServing, readRemoteControlServingState } from '../../../src/workstation/local/h2a/runtime/remote-agent/serving-state.js';
 import { clearShareOptIn } from '../../../src/workstation/local/h2a/runtime/remote-agent/share-allowlist.js';
 import { revokeSessionShare } from '../../../src/workstation/local/h2a/runtime/remote-agent/share-revocation.js';
 import { createStaticTrunkContractProvider } from '../../../src/workstation/local/h2a/runtime/remote-agent/trunk-contract.js';
-import { REMOTE_DRAIN_MAX_MS } from '../../../src/workstation/local/h2a/runtime/remote-agent/up-runner.js';
+import { REMOTE_DRAIN_MAX_MS, REMOTE_KILL_DRAIN_MAX_MS } from '../../../src/workstation/local/h2a/runtime/remote-agent/up-runner.js';
 import { createRemoteAgentSandbox } from '../fixtures/remote-agent-sandbox.js';
 import { Broker, shared, until } from './broker.js';
 import { fakeClaude, SESSION, user } from './fixtures.js';
@@ -122,6 +123,69 @@ it.each([true, false])('reports private file cleanup on down and exits even if i
   }
 });
 
+it.each(['killed', 'SIGTERM', 'lifetime-exceeded', 'down'])('flushes both down replies with the %s drain result before exiting', async cause => {
+  const box = createRemoteAgentSandbox();
+  const catalogue = createCatalogueProjector(box);
+  const broker = new Broker();
+  const conversation = start(fakeClaude(idle));
+  const cleanup = vi.spyOn(conversation, 'dispose').mockReturnValue(new Promise<void>(() => {}));
+  const events: string[] = [];
+  const signals = new EventEmitter();
+  const stderr = Object.assign(new EventEmitter(), { write: vi.fn() });
+  // Simulate process events without replacing the control socket or the runner.
+  vi.stubGlobal('process', Object.create(process, {
+    send: { value: (_msg: unknown, flushed: () => void) => flushed() },
+    disconnect: { value: () => {} }, once: { value: signals.once.bind(signals) }, on: { value: signals.on.bind(signals) },
+    stderr: { value: stderr }, exit: { value: () => { events.push('exit'); } },
+  }));
+  const listen = control.startRemoteRunnerControlServer;
+  let expire!: () => void;
+  const install = control.installRunnerWorkerLifetimeDeadline;
+  const lifetime = vi.spyOn(control, 'installRunnerWorkerLifetimeDeadline').mockImplementation(options =>
+    install({ ...options, setTimeout(fn) { expire = fn; }, clearTimeout() {} }));
+  const server = vi.spyOn(control, 'startRemoteRunnerControlServer').mockImplementation(options =>
+    listen({ ...options, onAnswered(response) {
+      events.push('flushed');
+      options.onAnswered?.(response);
+    } }));
+  try {
+    const worker = runRemoteRunnerWorkerCli({ ...box, wiring: {
+      connector: { open: (_, handlers) => broker.open(handlers) },
+      contract: createStaticTrunkContractProvider(), catalogue, catalogueSource: catalogue, bridge: { conversation },
+    } });
+    await until(() => activeRemoteUpRunner()?.client?.getState() === 'ready');
+    const drain = vi.spyOn(activeRemoteUpRunner()!, 'drain');
+    const down = () => stopDetachedRunner({ ...box, reason: 'down' });
+    const first = cause === 'down' ? down() : undefined;
+    if (cause === 'killed') broker.say({ t: 'kill', ch: 0, killId: 'stop' });
+    else if (cause === 'SIGTERM') {
+      signals.emit(cause, cause);
+      expect.soft(signals.emit(cause, cause)).toBe(true);
+    } else if (cause === 'lifetime-exceeded') expire();
+    await until(() => drain.mock.calls.length > 0);
+    if (first) signals.emit('SIGINT', 'SIGINT');
+    const replies = await Promise.all([first ?? down(), down()]);
+    await drain.mock.results[0]!.value;
+    if (cause === 'killed') await worker;
+    // Signal and lifetime handlers exit in a finally callback after the drain.
+    await new Promise(resolve => setImmediate(resolve));
+    const deadlineMs = cause === 'killed' ? REMOTE_KILL_DRAIN_MAX_MS : REMOTE_DRAIN_MAX_MS;
+    expect(drain).toHaveBeenCalledExactlyOnceWith(cause, { deadlineMs });
+    for (const result of replies) expect.soft(result.response).toMatchObject({
+      ok: true, op: 'stop', drained: false, timedOut: ['conversation'],
+    });
+    expect.soft(stderr.write).toHaveBeenCalledTimes(2);
+    expect(events).toEqual(['flushed', 'flushed', 'exit']);
+  } finally {
+    lifetime.mockRestore();
+    server.mockRestore();
+    vi.unstubAllGlobals();
+    cleanup.mockRestore();
+    await conversation.dispose();
+    box.dispose();
+  }
+});
+
 it('applies a socket withdrawal to parked readers before the worker answers', async () => {
   const box = createRemoteAgentSandbox();
   const claude = fakeClaude(idle);
@@ -141,7 +205,7 @@ it('applies a socket withdrawal to parked readers before the worker answers', as
     conversation.detach(reader.ch);
     const sid = reader.channel.sid;
     expect(conversation.parkedSids()).toEqual([sid]);
-    expect(await sendRemoteRunnerControl({ ...box, timeoutMs: 500 }, { op: 'revoke-session', sid }))
+    expect(await control.sendRemoteRunnerControl({ ...box, timeoutMs: 500 }, { op: 'revoke-session', sid }))
       .toMatchObject({ ok: true, ack: true });
     expect(conversation.parkedSids()).toEqual([]);
   } finally {
