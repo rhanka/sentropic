@@ -896,6 +896,55 @@ test('a silent enrollment read during entry permits a retry, a missing enrollmen
   assert.equal(revoked.retryable, false);
 });
 
+test('30 seconds of idle PostgreSQL silence: the first list resumes one tab and ends only the withdrawn share', { skip }, async t => {
+  await setup();
+  const live = await site(t);
+  const { tenantId, ownerUserId: userId } = live.config;
+  await asMigration(client => seedWorkspace(client, { tenantId, userId, workspaceId: 'ws-live', name: 'Live' }));
+  const shared = ['s1', 's2'];
+  const desk = await workstation(t, live, shared);
+  const removed = await tab(t, live, 's2');
+  removed.credit();
+  await desk.opening();
+  const kept = await tab(t, live, 's1');
+  kept.credit();
+  await desk.opening();
+  desk.output('before');
+  await kept.received.next('term.out');
+  await silence(30, async client => {
+    desk.recheck();
+    await eventually(async () => {
+      await client.query('select pg_stat_clear_snapshot()');
+      return !!(await client.query(`select 1 from pg_stat_activity where datname = current_database()
+        and wait_event_type = 'Lock' and query like '%cm_workspaces%'`)).rowCount;
+    }, 'no workspace check blocked on PostgreSQL');
+    await eventually(async () => (await health(live, 'readyz/control')).status === 503, 'authority was not fenced');
+    await desk.next('err', frame => frame.code === 'broker-generation-unconfirmed');
+    shared.pop(); // The disconnected workstation records an opt-out during the cut.
+  });
+  for (const page of [kept, removed]) {
+    assert.deepEqual(page.received.all('term.exit'), []);
+    assert.ok(page.received.all('conn.state').some(frame => frame.reason === 'broker-generation-unconfirmed'));
+  }
+  await eventually(async () => (await health(live, 'readyz/control')).status === 200, 'no recovery after silence');
+  const next = await workstation(t, live, null);
+  await next.next('credit', frame => frame.ch === 1);
+  await next.next('authority.renew');
+  assert.deepEqual(next.all('term.open'), []);
+  assert.deepEqual(next.all('credit').filter(frame => frame.ch !== 1), []);
+  next.list(shared);
+  assert.equal((await removed.received.next('term.exit')).ch, 2);
+  const request = await next.opening();
+  assert.deepEqual([request.sid, request.afterSeq, request.receivedSegBytes], ['s1', 1, 0]);
+  next.keep('s1', ['before', 'after']);
+  next.replay(2);
+  await kept.received.next('term.out', frame => frame.lastSeq === 2);
+  assert.deepEqual(kept.received.all('term.exit'), []);
+  assert.deepEqual(kept.received.all('term.out').map(frame => [frame.ch, frame.firstSeq]), [[2, 1], [2, 2]]);
+  assert.deepEqual(next.all('term.open').map(frame => frame.sid), ['s1']);
+  assert.deepEqual(removed.received.all('term.out'), []);
+});
+
 for (const seconds of [3, 5, 10]) {
   test(`a controlled workstation survives ${seconds} seconds of PostgreSQL silence without replaying input`, { skip }, async t => {
     await setup();
