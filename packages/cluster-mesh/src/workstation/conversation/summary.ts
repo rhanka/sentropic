@@ -1,3 +1,4 @@
+import { seats } from './pane-seat.js';
 import { changedMeasures, minuteUpdate, QuietPolls } from './pane-progress.js';
 import { readPane } from './pane-file.js';
 import { fields } from './claude-record.js';
@@ -74,6 +75,11 @@ async function summary(session: ClaudeSession, target: SummaryTarget, polls: Qui
   facts.plugin = await readPane(target.env ?? {}, session.sessionId, session.pid, session.procStart);
   facts.now = target.sampledAt;
   const projection = pane(facts);
+  if (session.externalQuota) delete projection.quota;
+  if (session.seatDir) {
+    const seat = await seats.rank(session.seatDir);
+    if (seat !== undefined) Object.assign(projection, { seat });
+  }
   const now = target.sampledAt ?? Date.now();
   const plugin = freshPlugin(facts);
   const working = projection.activity === 'working';
