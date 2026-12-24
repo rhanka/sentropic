@@ -17,8 +17,10 @@ export interface Reading {
   readonly older: OlderState;
   /** What the agent asks and still waits for. Any other request of these messages is over, or may be: it is nothing to read. */
   readonly requests: readonly Permission[];
-  /** What became of an answer that was given here. `waits`: the request is still on screen. */
-  readonly given?: (request: Permission, waits: boolean) => Given | undefined;
+  /** Those of them that can be answered here. Any other one is read here, and answered in the terminal. */
+  readonly answerable?: readonly Permission[];
+  /** What became of an answer that was given here. */
+  readonly given?: (request: Permission) => Given | undefined;
 }
 
 // How a turn ended, when that needs a word.
@@ -100,7 +102,7 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
     const waits = reading!.requests.includes(block);
     // Told again, a request has another card: it is a new one, also under the finger.
     const id = number([message.key, block.key, block.card?.approvalId].join(' '));
-    const { value: chosen, said = [], open = true, lost = false } = reading!.given?.(block, waits) ?? {};
+    const { value: chosen, said = [], open = true, lost = false } = reading!.given?.(block) ?? {};
     const who = agent || t(doc, 'chat.agent');
     const shown = {
       type: 'permission', id, toolCallId: id, toolName: block.tool, choices: [], controlled: true, cancelValue: null, disabled: true,
@@ -111,7 +113,7 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
     const known = block.tool !== 'unknown';
     const asks = ASKS.get(block.tool);
     const title = t(doc, asks ?? (known || block.detail !== 'input needed' ? 'chat.ask.permission' : 'chat.ask.answer'), { agent: who });
-    const asked = block.card && askedOf(block.tool, block.card.request, t(doc, 'chat.file'), (code) => t(doc, 'chat.unseen', { code }));
+    const asked = reading!.answerable?.includes(block) && block.card && askedOf(block.tool, block.card.request, t(doc, 'chat.file'), (code) => t(doc, 'chat.unseen', { code }));
     if (asked) {
       cards.set(id, block);
       const choices = asked.options ? [{ value: 'deny', label: t(doc, 'chat.answer.none') }]
@@ -139,11 +141,11 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
 
   function render(next: Reading) {
     reading = next;
-    const { messages, agent, working, requests, given } = next;
+    const { messages, agent, working, requests, answerable, given } = next;
     const kept: typeof drawn = new Map();
     const shown = messages.flatMap((message, index) => {
       const active = working && index === messages.length - 1;
-      const asks = (block: Permission) => { const waits = requests.includes(block); return [waits, given?.(block, waits)] as const; };
+      const asks = (block: Permission) => { const waits = requests.includes(block); return [waits, given?.(block), answerable?.includes(block)] as const; };
       const blocks = message.blocks.filter((block) => block.type !== 'permission' || asks(block).some(Boolean));
       // The answer that has not begun is the pulse of the agent. A silent turn is nothing to read.
       if (!blocks.length && !active && !message.gap && !ENDS.has(message.end ?? '')) return [];

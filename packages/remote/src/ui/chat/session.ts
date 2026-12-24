@@ -54,7 +54,7 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
   /** The requests that wait. Of what was asked before a cut, nobody knows whether it still does. */
   const asking = (messages: readonly Message[]) => stateNow(!messages.length) === 'live' && !feed.reading ? requestsOf(current(messages.at(-1))) : [];
   const given = answers(sid, fetcher, terminal, () => ({
-    requests: parent.closest('[hidden], [inert]') ? [] : asking(feed.messages), revision: feed.capabilities?.revision,
+    requests: parent.closest('[hidden], [inert]') ? [] : asking(feed.messages).filter(feed.takes), revision: feed.capabilities?.revision,
   }), draw);
   const log = threadView(parent, (byHand) => void feed.askOlder(byHand), answer, given.choose);
   const actions = commands(sid, fetcher, terminal, draft, () => {
@@ -105,12 +105,13 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     const state = stateNow(!messages.length);
     const turn = current(messages.at(-1));
     const requests = asking(messages);
-    given.keep(requests);
+    const answerable = requests.filter(feed.takes);
+    given.keep(answerable);
     if (state !== 'live') actions.freeze();
     // A cut is not an answer: what is on screen stays there.
     if (state !== 'connecting' && state !== 'offline') available = state === 'live';
     say(state, !messages.length);
-    log.keep(undefined, () => log.render({ messages, agent: agent(), working: turn !== undefined, older, requests, given: given.of }));
+    log.keep(undefined, () => log.render({ messages, agent: agent(), working: turn !== undefined, older, requests, answerable, given: given.of }));
     panel.render(state === 'closed');
     panes(available, requests.length);
     clearTimeout(expiry);

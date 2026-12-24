@@ -39,13 +39,10 @@ const decisionOf = (value: string) => value === 'allow-once' || value === 'deny'
   : { decision: 'allow-once', answers: [{ options: [Number(value)] }] };
 const isHere = ({ approvalId, argsDigest }: Card, requests: readonly Permission[]) =>
   requests.some(({ card }) => card?.approvalId === approvalId && card.argsDigest === argsDigest);
-/** A request that is told again has another card. Another one can bear its name: its end tells them apart. */
-const nameOf = ({ key, expiresAt }: Permission) => key + ':' + expiresAt;
 
 /** The answers given on the cards of the conversation: each one leaves once, for the card that was tapped, or never. */
 export function answers(sid: string, fetcher: typeof fetch, terminal: Pick<Reach, 'snapshot' | 'withControl'>, context: () => Context, changed: () => void) {
   const cards = new Map<string, Answer>();
-  const requests = new Map<string, Answer>();
 
   function turn(answer: Answer, step: Step, why: readonly MessageKey[] = []) {
     answer.step = step;
@@ -100,12 +97,10 @@ export function answers(sid: string, fetcher: typeof fetch, terminal: Pick<Reach
   return {
     reconcile,
     /** One tap. Everything after it speaks of this card, also when another one takes its place on screen. */
-    choose(request: Permission, value: string) {
-      const { card } = request;
+    choose({ card }: Permission, value: string) {
       if (!card || !isHere(card, context().requests) || (cards.get(card.approvalId)?.step ?? 'unsent') !== 'unsent') return;
       const answer: Answer = { card, value, step: 'asking', why: [] };
       cards.set(card.approvalId, answer);
-      requests.set(nameOf(request), answer);
       terminal.withControl(() => leave(answer), () => { if (answer.step === 'asking') { turn(answer, 'unsent'); changed(); } });
       changed();
     },
@@ -113,9 +108,9 @@ export function answers(sid: string, fetcher: typeof fetch, terminal: Pick<Reach
     keep(waiting: readonly Permission[]) {
       for (const answer of cards.values()) if (answer.step === 'asking' && !isHere(answer.card, waiting)) turn(answer, 'unsent');
     },
-    /** `waits`: the person can still answer. A request that is told again is then a new card, and keeps no word of the one before. */
-    of(request: Permission, waits: boolean): Given | undefined {
-      const answer = cards.get(request.card?.approvalId ?? '') ?? (waits && request.card ? undefined : requests.get(nameOf(request)));
+    /** Only the answer given on this very card. A request that is told again has another card, or none, and keeps no word of the one before. */
+    of({ card }: Permission): Given | undefined {
+      const answer = card && cards.get(card.approvalId);
       if (!answer) return undefined;
       const { value, step, why } = answer;
       return { value, said: [SAID[step], ...why], open: step === 'unsent', lost: step === 'refused' || step === 'uncertain' };
@@ -123,7 +118,6 @@ export function answers(sid: string, fetcher: typeof fetch, terminal: Pick<Reach
     dispose() {
       for (const answer of cards.values()) { clearTimeout(answer.deadline); answer.post?.abort(); }
       cards.clear();
-      requests.clear();
     },
   };
 }

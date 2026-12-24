@@ -106,7 +106,7 @@ function reduce(turns: Turns, { type, streamId, data }: Piece): void {
         tool: name && target && detail ? named(name) : 'unknown',
         target: plain(target), detail: plain(detail), scope: String(scope), expiresAt: Number(expiresAt),
         cut: shortened(target) || shortened(detail),
-        ...(typeof approvalId === 'string' && typeof argsDigest === 'string' ? { card: { approvalId, argsDigest, request: target } } : {}),
+        ...(typeof approvalId === 'string' && approvalId && typeof argsDigest === 'string' && argsDigest ? { card: { approvalId, argsDigest, request: target } } : {}),
       });
     } else if (data.state === 'approval_resolved') {
       for (const message of turns.values()) for (const block of message.blocks) {
