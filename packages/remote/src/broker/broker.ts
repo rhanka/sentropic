@@ -831,9 +831,8 @@ export class RemoteBroker {
    * it on one of its channels, open, opening, left behind or retired (`opt-out`), or its list
    * names it no more (`null`: no cause is confirmed, m2). Every page of these sessions leaves
    * first, and their channels with no frame back: the workstation retires them itself, and a
-   * frame for one it has retired cuts its link (M4, FL8). A withdrawal then takes every grant,
-   * once for all of them (M2); a list takes only what is theirs, also when no channel of them is
-   * left (B1, r5): the other sessions keep their grant and lease. A session is withdrawn once
+   * frame for one it has retired cuts its link (M4, FL8). Both events take only the session's
+   * own rights (FL13), even after the last page leaves. A session is withdrawn once
    * until a list names it again (M1); the mark is on the node, which a new link keeps (M3).
    */
   #withdraw(link: Link, sids: readonly string[], reason: 'opt-out' | null): void {
@@ -859,8 +858,7 @@ export class RemoteBroker {
     for (const sid of marked) marks.set(sid, reason ? 'channel' : 'list');
     if (marked.length) node.withdrawn = new Map([...marks].slice(-maxWithdrawn));
     if (!fresh.length) return;
-    if (reason) this.#shareRevoked(fresh);
-    else this.#left(fresh);
+    this.#left(fresh);
     if (!node.revision || node.link !== link) return;
     node.revision = ++this.#catalogueRevision;
     for (const browser of this.#browsers.values()) {
@@ -869,7 +867,7 @@ export class RemoteBroker {
   }
 
   /**
-   * Sessions that a list left (r5): each takes only what is its own. Their pages and channels have
+   * Sessions withdrawn on a channel or by the list take only their own rights. Their channels have
    * ended (`#withdraw`), and with them their leases and the requests they held; their passkey
    * steps end here. No grant covers them any more until a passkey on each, and the grants, leases
    * and steps of every other session stay as they are: no passkey is asked again on those.

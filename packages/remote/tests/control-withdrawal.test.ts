@@ -4,8 +4,7 @@ import { controlledPages, second, settle } from './fixtures/broker/controlled-pa
 import { terminal } from './fixtures/broker/scenario.ts';
 
 // One state machine for a session that stops being shared (BRANCH.md, « Withdrawal and removal »):
-// the workstation withdraws it on a channel, and every grant goes once; or its list names it no
-// more, and it takes only what is its own (r5). It is not shared again until a list names it.
+// A channel withdrawal or a list departure takes only that session's rights.
 
 type Harness = ReturnType<typeof controlledPages>;
 type Workstation = ReturnType<Harness['workstation']>;
@@ -79,12 +78,9 @@ for (const [state, events] of Object.entries(table) as [State, Partial<Record<Ev
       const h = controlledPages();
       const { node, owner, ch } = await h.inControl();
       const b = await controlling(h, node, second, 3);
-      // The page of `second` takes control again after the invalidation: a second one would end it (M1).
-      // A session that the list left takes nothing of it (r5).
       if (state === 'withdrawn') node.receive({ t: 'term.closed', ch, sid: terminal.sid, reason: 'opt-out' });
       if (state === 'left out') node.changes({ removes: [terminal.sid] });
-      if (state === 'withdrawn') await b.regain(2);
-      const before = invalidated(h);
+      const before = h.broker.authorizationFence();
       const from = node.socket.frames.length;
       const late = h.page();
       let link = node;
@@ -102,11 +98,9 @@ for (const [state, events] of Object.entries(table) as [State, Partial<Record<Ev
         assert.equal(opens(link, second.sid), 1, `${cell}: the other terminal resumes`);
       }
       const leaves = state === 'shared' && ['withdrawal', 'removal', 'omission'].includes(event);
-      // r5: only a withdrawal takes every grant; a list takes the session's own.
-      const revokes = state === 'shared' && event === 'withdrawal';
-      assert.equal(invalidated(h) - before, revokes ? 1 : 0, `${cell}: invalidations`);
-      assert.equal(b.page.grant(), !revokes, `${cell}: the grant of the other page`);
-      assert.equal(b.page.state().state === 'granted', !revokes, `${cell}: the lease of the other page`);
+      assert.equal(h.broker.authorizationFence(), before, cell);
+      assert.equal(invalidated(h), 0, cell);
+      assert.deepEqual([b.page.grant(), b.page.state().state], [true, 'granted'], cell);
       if (link === node) assert.deepEqual(node.socket.frames.slice(from).filter((frame) => frame.ch === ch), [], `${cell}: nothing back at once`);
       if (state === 'shared' && (event === 'removal' || event === 'omission')) {
         // m2: the list confirms no cause: the page reads a plain end, not a confirmed opt-out.
@@ -245,8 +239,7 @@ test('withdrawal table: a check of its workspace that passes again shares only a
     await check(true);
     if (story === 'the check, then the workstation') node.receive({ t: 'err', ch, code: 'excluded', retryable: false });
     await check(false);
-    // A withdrawal of a session still shared takes every grant, once; the check takes the session's own only (r5).
-    assert.equal(invalidated(h), story === 'the workstation, then the check' ? 1 : 0, `${story}: once`);
+    assert.deepEqual([invalidated(h), revoked(h, terminal.sid)], [0, 1], story);
     const late = h.page();
     const before = opens(node, terminal.sid);
     open(late, terminal.sid, 2);
@@ -270,7 +263,7 @@ async function both(h: Harness, node: Workstation, page: Page) {
 // r5, FL12 reversed: a session that leaves the list takes only its own grant, lease, request and
 // channels. The other session keeps its grant and lease, and no passkey is asked on it.
 test('a session that leaves the list takes only what is its own: the other keeps its grant and lease, with no passkey', async () => {
-  for (const how of ['removal', 'omission', 'failed workspace check'] as const) {
+  for (const how of ['removal', 'omission', 'failed workspace check', 'excluded', 'opt-out'] as const) {
     let refusing = false;
     const h = controlledPages({
       verifyWorkspace: async ({ workspaceId }) => refusing && workspaceId === 'w-a' ? null : { workspaceId, name: 'Work' },
@@ -279,8 +272,16 @@ test('a session that leaves the list takes only what is its own: the other keeps
     const page = h.page();
     const node = h.workstation([h.row(terminal, { workspaceId: 'w-a' }), h.row(second)]);
     await settle();
-    await both(h, node, page);
+    const { chA } = await both(h, node, page);
     const before = invalidations(h);
+    if (how === 'excluded' || how === 'opt-out') {
+      if (how === 'excluded') node.receive({ t: 'err', ch: chA, code: how, retryable: false });
+      else node.receive({ t: 'term.closed', ch: chA, sid: terminal.sid, reason: how });
+      h.clock.advance(how === 'excluded' ? 400 : 1_200);
+      assert.deepEqual([page.grant(), held(page, 3), revoked(h, terminal.sid)], [true, 'granted', 1], how);
+      node.changes({ removes: [terminal.sid] });
+      assert.equal(revoked(h, terminal.sid), 1);
+    }
     if (how === 'removal') node.changes({ removes: [terminal.sid] });
     if (how === 'omission') node.snapshot([h.row(second)]);
     if (how === 'failed workspace check') {
@@ -315,7 +316,7 @@ test('a session that leaves the list takes only what is its own: the other keeps
 // r5: everything goes only when the whole workstation goes, on an emergency stop, or when the
 // workstation comes back under another identity (its key or owner), with or without its link.
 test('a withdrawal of the whole workstation, an emergency stop and a change of its identity each take every grant and lease', async () => {
-  for (const what of ['whole withdrawal', 'emergency stop', 'another key', 'another owner', 'another key, link live'] as const) {
+  for (const what of ['whole withdrawal', 'explicit withdrawal', 'emergency stop', 'another key', 'another owner', 'another key, link live'] as const) {
     const h = controlledPages();
     const page = h.page();
     const node = h.workstation();
@@ -327,8 +328,9 @@ test('a withdrawal of the whole workstation, an emergency stop and a change of i
       node.receive({ t: 'term.closed', ch: chA, sid: terminal.sid, reason: 'opt-out' });
       node.receive({ t: 'term.closed', ch: chB, sid: second.sid, reason: 'opt-out' });
     }
-    if (what === 'emergency stop') h.broker.killAll();
-    if (what !== 'whole withdrawal' && what !== 'emergency stop') {
+    else if (what === 'explicit withdrawal') h.broker.invalidateAuthorizations('workstation-withdrawn');
+    else if (what === 'emergency stop') h.broker.killAll();
+    else {
       if (what !== 'another key, link live') node.drop();
       h.workstation(undefined, what === 'another owner' ? { userId: 'someone-else' } : { enrolmentRef: 'enrolled-again' });
     }

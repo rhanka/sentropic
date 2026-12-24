@@ -106,7 +106,7 @@ test('a channel that ends names its own session, or the link ends', async () => 
   }
 });
 
-test('a session withdrawn on a channel that closes leaves every page and takes every grant, with no frame back', async () => {
+test('a session withdrawn on a channel that closes leaves every page and keeps the connection grant, with no frame back', async () => {
   for (const withdrawal of [
     { t: 'err', code: 'excluded', retryable: false }, { t: 'term.closed', sid: terminal.sid, reason: 'opt-out' },
   ] as const) {
@@ -120,7 +120,7 @@ test('a session withdrawn on a channel that closes leaves every page and takes e
     const from = node.socket.frames.length;
     node.receive({ ...withdrawal, ch });
     assert.deepEqual(viewer.socket.all('term.exit').map(({ reason }) => reason), ['opt-out'], withdrawal.t);
-    assert.equal(owner.grant(), false, 'every grant goes');
+    assert.equal(owner.grant(), true);
     assert.deepEqual(node.socket.frames.slice(from), [], 'nothing goes back at once');
     h.clock.advance(5_000);
     assert.equal(node.socket.closed, undefined);
@@ -334,7 +334,7 @@ async function holding(h: ReturnType<typeof controlledPages>, node: ReturnType<R
 }
 
 // B1 (r2): the workstation withdraws a session as cluster-mesh does, after the last page of it left.
-test('a session withdrawn after its last page left still takes every grant, and a request held meanwhile asks nothing', async () => {
+test('a session withdrawn after its last page left preserves a held request on another session', async () => {
   const h = controlledPages();
   const { node, owner, ch } = await h.inControl();
   const { other, intent } = await holding(h, node);
@@ -344,8 +344,8 @@ test('a session withdrawn after its last page left still takes every grant, and 
   node.receive({ t: 'err', ch, code: 'excluded', retryable: false });
   node.receive({ t: 'term.close', ch, sid: terminal.sid });
   await intent.go();
-  assert.equal(other.grant(), false, 'every grant goes');
-  assert.equal(node.socket.all('term.ctl').filter(({ action }) => action === 'acquire').length, asked, 'nothing is asked');
+  assert.equal(other.grant(), true);
+  assert.equal(node.socket.all('term.ctl').filter(({ action }) => action === 'acquire').length, asked + 1);
   // Until the list of the workstation says it again, the session is not shared.
   const late = h.page();
   late.send({ t: 'term.open', ch: 2, sid: terminal.sid, nodeId: 'node', mode: 'observe', afterSeq: null, receivedSegBytes: 0, cols: 80, rows: 24 });
@@ -372,8 +372,12 @@ test('after a close of the site, a record that ends the channel names its sessio
     if (record.t === 'err') {
       assert.equal(node.socket.closed, undefined, name);
       assert.equal(viewer.socket.all('term.exit').length, 0, `${name}: the other session stays`);
-      assert.equal(viewer.grant(), false, `${name}: every grant goes`);
-      assert.equal(owner.grant(), false, `${name}: the grant the owner held goes too`);
+      assert.equal(viewer.grant(), false, name);
+      assert.equal(owner.grant(), true, name);
+      node.changes({ upserts: [h.row(terminal)] });
+      owner.open(node);
+      await owner.take();
+      assert.equal(owner.state().state, 'refused-step-up-required');
     } else assert.equal(node.socket.closed, 'protocol-error', name);
   }
 });
@@ -386,7 +390,7 @@ test('a withdrawal on an open channel sends nothing back and tells its page once
   const from = node.socket.frames.length;
   node.receive({ t: 'term.closed', ch, sid: terminal.sid, reason: 'opt-out' });
   assert.deepEqual(owner.socket.all('term.exit').map(({ reason }) => reason), ['opt-out']);
-  assert.equal(owner.grant(), false);
+  assert.equal(owner.grant(), true);
   h.clock.advance(5_000);
   assert.deepEqual([node.socket.frames.slice(from), node.socket.closed], [[], undefined]);
 });
