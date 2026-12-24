@@ -1,55 +1,16 @@
 import { existsSync, readdirSync, renameSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { isSxRecord } from '../../../src/trunk/sx.js';
 import { Follower } from '../../../src/workstation/conversation/follower.js';
 import { History } from '../../../src/workstation/conversation/history.js';
 import { CONVERSATION_POLL_MS } from '../../../src/workstation/conversation/index.js';
-import { ConversationJournal, type ConversationChannel } from '../../../src/workstation/conversation/journal.js';
-import { LiveTextFiles } from '../../../src/workstation/conversation/live-files.js';
-import { findClaudeSession, type ClaudeSession } from '../../../src/workstation/conversation/claude-session.js';
+import { ConversationJournal } from '../../../src/workstation/conversation/journal.js';
+import { findClaudeSession } from '../../../src/workstation/conversation/claude-session.js';
 import { ShareUpdateInProgress } from '../../../src/workstation/conversation/read-gate.js';
 import { ConversationStream } from '../../../src/workstation/conversation/stream.js';
 import { answer, fakeClaude, sample, SESSION, toolResult, toolUse, turnEnd, user } from './fixtures.js';
 import { idle, Reader, start, until, wait } from './reader.js';
-
-// Drive exactly one poll per step, without real waits or a running CLI.
-async function opened(limit = 8, first: string | null = user('u', 'go'), live = false) {
-  const claude = fakeClaude(first === null ? null : [first]);
-  const closed = vi.fn();
-  const lookup = vi.fn((pid: number, prior?: ClaudeSession | null) => findClaudeSession(pid, claude, prior));
-  const allowed = vi.fn(() => true);
-  const now = vi.fn(Date.now);
-  const stream = new ConversationStream('share', 'native:demo', {
-    now, findSession: lookup, onWithdrawn: closed, liveText: live ? new LiveTextFiles(claude.env) : undefined,
-  });
-  const sent: Record<string, any>[] = [];
-  const pages: Record<string, any>[] = [];
-  const sid = 'native:demo';
-  const watch = { v: 1, t: 'x-sx-watch', s: 1, ch: 2, sid, producer: null, afterCliSeq: 0,
-    receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: limit, sendLimitBytes: 131072 } as const;
-  const handoff = vi.fn(() => true);
-  const channel: ConversationChannel = {
-    ch: 2, sid, pid: claude.pid, identity: stream.identity, allowed,
-    handoff: async send => { if (handoff() && allowed()) send(() => allowed()); },
-    send(record) {
-      if (record.t === 'x-sx-page') {
-        pages.push(record);
-        return Buffer.byteLength(JSON.stringify(record));
-      }
-      expect(isSxRecord({ ...record, ch: 2, s: sent.length + 1 })).toBe(true);
-      sent.push(record);
-      return Buffer.byteLength(JSON.stringify(record));
-    },
-  };
-  expect(stream.attach(channel, watch, false)).toBe(true);
-  await stream.tick();
-  expect(sent).toHaveLength(first?.endsWith('\n') ? 2 : 0);
-  const older = (requestId = 'older') => stream.history({
-    v: 1, t: 'x-sx-history', ch: 2, sid, s: 2, producer: stream.producer, requestId, before: null,
-  });
-  return { claude, closed, lookup, allowed, handoff, stream, sent, producer: stream.producer, watch, pages, older, now, channel };
-}
+import { opened } from './poll.js';
 
 function updating(): never { throw new ShareUpdateInProgress('writing'); }
 
