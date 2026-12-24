@@ -157,6 +157,9 @@ st-chat-code-workspace #terminal-panel #terminal-output[data-host-grid=true] {
 .remote-screen { position: relative; }
 .remote-screen-wait { inset: 0 0 auto; position: absolute; visibility: visible; }
 .remote-screen-wait > p { margin: 0 0 var(--st-spacing-2); }
+/* Over the lines of who did not wait, for as long as they are not the ones of now. A finger goes through it to them. */
+.remote-screen-wait.st-alert { font-size: .875rem; padding: var(--st-spacing-2); pointer-events: none; }
+.remote-screen-wait.st-alert > p { margin: 0; }
 .remote-screen > #terminal-output { isolation: isolate; }
 .remote-screen-end:not([hidden]) { align-items: center; display: flex; gap: var(--st-spacing-1); inline-size: max-content; justify-content: center; }
 [slot=header-actions] small { color: var(--st-semantic-text-secondary); }

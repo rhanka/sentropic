@@ -125,6 +125,8 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   let available = false;
   let pending = 0;
   let pane: 'conversation' | 'terminal' | undefined;
+  // The person did something in the terminal before any conversation was known: it stays on screen.
+  let kept = false;
   let drawer = false;
   // The card of a request opened the terminal, and the person did nothing there but answer.
   let visit: 'opened' | 'answered' | undefined;
@@ -182,8 +184,9 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     toggle.setAttribute('aria-controls', detail.hidden ? detail.id : conversation.id);
     const state = active?.snapshot();
     const terminalOnly = state?.mapped && !available && conversation.hidden;
-    const said = [state?.status, terminalOnly && t(doc, 'pane.terminalOnly'), pending && t(doc, 'pane.pending', { count: pending })]
-      .filter(Boolean).join(' · ');
+    const came = kept && available && conversation.hidden;
+    const said = [state?.status, terminalOnly && t(doc, 'pane.terminalOnly'), came && t(doc, 'pane.chatReady'),
+      pending && t(doc, 'pane.pending', { count: pending })].filter(Boolean).join(' · ');
     if (feedback.textContent !== said) feedback.textContent = said;
     caption.textContent = catalogue.current()?.title ?? '';
     active?.renamed();
@@ -208,6 +211,13 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
       if (held) chat?.read();
     }, BACK_MS);
   }
+  /** Whoever began something in the terminal goes on there: a conversation that is known later says so, and takes nothing away. */
+  function stay() {
+    if (!active || available || pane) return;
+    pane = 'terminal';
+    kept = true;
+  }
+  for (const sign of ['pointerdown', 'wheel', 'keydown', 'input', 'click']) detail.addEventListener(sign, stay, { capture: true, passive: true });
   const sessions = action(tabs, 'sessions.title', () => intent('st-pane-change', { pane: 'sessions', open: true }));
   const dismiss = action(header, 'sessions.close', () => intent('st-pane-change', { pane: 'sessions', open: false }), 'ghost');
   const toggle = action(tabs, 'pane.terminal', () => intent('st-pane-change', { pane: 'terminal', open: detail.hidden }));
@@ -222,6 +232,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
       (drawer ? list.querySelector<HTMLElement>('[aria-current]') ?? dismiss : sessions).focus();
     } else if (change.pane === 'terminal' || change.pane === 'conversation') {
       const show = change.pane === 'terminal' ? change.open : !change.open;
+      kept = false;
       pane = show ? isWide() && (win?.innerWidth ?? 0) >= 1200 ? undefined : 'terminal' : 'conversation';
       syncPane();
     }
@@ -229,7 +240,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   workspace.addEventListener('st-session-action', event => {
     const { id, action } = (event as CustomEvent).detail ?? {};
     if (!id || id !== (workspace as HTMLElement & { activeId?: string }).activeId) return;
-    if (action === 'take') active?.acquire();
+    if (action === 'take') { stay(); active?.acquire(); }
     if (action === 'release') active?.release();
   });
   list.addEventListener('keydown', event => {
@@ -315,7 +326,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     chat?.dispose();
     chat = undefined;
     pane = undefined;
-    available = drawer = false;
+    available = drawer = kept = false;
     pending = 0;
     visit = undefined;
     turnBack();
