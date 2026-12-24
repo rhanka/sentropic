@@ -13,13 +13,16 @@ import { conversation } from './fixtures/ui/conversation.ts';
 const file = readFileSync(new URL('./fixtures/ANSWER-EXAMPLES.json', import.meta.url));
 assert.equal(createHash('sha256').update(file).digest('hex'), 'f6f1277b31662d693d532c8fadcbf925c7c71a0910d6860c9a48df62c3a44358');
 const examples = JSON.parse(String(file));
-const { cards, limits } = examples;
+const { cards, limits, unconfirmed } = examples;
 
 const YES = 'Oui, cette fois';
 const OTHERS = 'Autres choix dans le terminal';
 const THERE = 'Répondre dans le terminal';
+const NOTHING = 'Rien n’est parti.';
 const SENT = 'Envoyé…';
 const APPLIED = 'Réponse remise à Codex.';
+const REFUSED = 'Cette réponse n’a pas été prise. Réponds au terminal.';
+const UNCERTAIN = 'Envoyée, sans confirmation. Regarde le terminal.';
 
 const told = ({ event, data }: any): ChatEvent => ({ type: event, ...data });
 /** The turn of a card. The two cards of 8 KiB have a record only: the site gives the first one a handle. */
@@ -118,5 +121,122 @@ test('one tap sends one answer, as the examples write it, and it keeps its line 
     await f.tell(told(resolved.page));
     assert.deepEqual([f.text('.st-chatPermission'), f.buttons()], [[APPLIED], []]);
     assert.doesNotMatch(f.root.innerHTML, new RegExp([body.approvalId, body.argsDigest, 'ask:'].join('|')), 'what names the request stays out of the page');
+  });
+});
+
+const orders = <T>(all: readonly T[]): T[][] => all.length < 2 ? [[...all]] : all.flatMap((one, at) => orders(all.toSpliced(at, 1)).map((rest) => [one, ...rest]));
+
+test('each reply and receipt, in any order, ends on the same words', async (t) => {
+  const [{ replies, receipt }] = examples.answers;
+  const { receipt: refused } = examples.refusedByWorkstation.find(({ card, receipt }: any) => card === 'bash' && receipt.bootstrap);
+  const pending = replies[0].body;
+  const { workstation, siteTimeout, lostLink } = unconfirmed;
+  type Said = { reply?: object; page?: object; bootstrap?: object };
+  const ends: [string, string, Said[]][] = [
+    ['handed over', APPLIED, [{ reply: pending }, { page: receipt.page }, { bootstrap: receipt.bootstrap }]],
+    ['handed over before the reply', APPLIED, [{ reply: replies[1].body }, { page: receipt.page }, { bootstrap: pending }]],
+    ['refused', REFUSED, [{ reply: pending }, { page: refused.page }, { bootstrap: refused.bootstrap }]],
+    ['without a proof', UNCERTAIN, [{ reply: pending }, { page: workstation.page }, { bootstrap: workstation.bootstrap }]],
+    ['the link fell', UNCERTAIN, [{ reply: pending }, { page: siteTimeout }, { bootstrap: lostLink.bootstrap }]],
+    ['without a proof, then handed over', APPLIED, [{ page: siteTimeout }, { page: receipt.page }, { bootstrap: lostLink.bootstrap }]],
+  ];
+  for (const [name, words, steps] of ends) for (const order of orders(steps)) await t.test(name + ': ' + order.map((step) => Object.keys(step)[0]).join(', '), async (t) => {
+    const f = await reading(t, cards.bash);
+    f.take();
+    const { promise, resolve } = Promise.withResolvers<Response>();
+    f.site.next.writes.push(promise);
+    await f.tap(YES);
+    assert.equal(f.said(), SENT);
+    for (const { reply, page, bootstrap } of order) {
+      if (reply) { resolve(Response.json(reply)); await f.wait(); }
+      if (page) await f.tell(told(page));
+      if (bootstrap) await f.back(bootstrap);
+    }
+    assert.deepEqual([f.said(), f.buttons()], [words, ['(' + YES + ')', '(Non)', words === APPLIED ? OTHERS : THERE]]);
+    await f.tap(YES);
+    assert.equal(f.posts().length, 1);
+  });
+});
+
+test('the buttons come back for three reasons only', async (t) => {
+  const after = async (t: TestContext, reply: object | number) => {
+    const f = await reading(t, cards.bash);
+    f.take();
+    f.site.next.writes.push(reply);
+    await f.tap(YES);
+    const said = f.said();
+    await f.tap(YES);
+    return { ...f, first: said };
+  };
+  const open: string[] = [];
+  for (const { name, reply, button: end } of examples.refusedBySite) await t.test(name, async (t) => {
+    const f = await after(t, Response.json(reply.body, { status: reply.status }));
+    if (end === 'back') open.push(reply.body.reason);
+    assert.equal(f.first.startsWith(end === 'back' ? NOTHING : REFUSED), true, f.first);
+    assert.equal(f.posts().length, end === 'back' ? 2 : 1);
+    assert.equal(new Set(f.posts().map(({ headers }) => headers.get('Idempotency-Key'))).size, f.posts().length, 'another tap is another answer');
+  });
+  assert.deepEqual(open, ['not-controller', 'reacquire-control', 'not-ready']);
+  for (const { name, card, receipt } of examples.refusedByWorkstation) await t.test(name, async (t) => {
+    const f = await reading(t, cards[card]);
+    f.take();
+    await f.tap(card === 'question' ? 'SQLite' : YES);
+    await f.tell(told(receipt.page));
+    assert.deepEqual([f.said(), f.buttons().at(-1), f.buttons().at(-2)!.startsWith('(')], [REFUSED, THERE, true]);
+  });
+  const cut = { then: (_: unknown, fail: (error: Error) => void) => fail(new Error('cut')) };
+  for (const reply of [500, 413, Response.json({}, { status: 409 }), Response.json(null, { status: 503 }), cut]) await t.test('without a reason', async (t) => {
+    const f = await after(t, reply);
+    assert.deepEqual([f.first, f.posts().length], [UNCERTAIN, 1]);
+  });
+  await t.test('nothing comes back', async (t) => {
+    const f = await after(t, new Promise<Response>(() => {}));
+    assert.equal(f.first, SENT);
+    await f.wait(limits.siteWaitMs);
+    assert.deepEqual([f.said(), f.posts().length], [UNCERTAIN, 1]);
+  });
+});
+
+test('a new card takes no press, nor one that began before it or on what was there before', async (t) => {
+  const f = await reading(t, cards.bash);
+  f.take();
+  f.pass(limits.pageGuardMs);
+  await f.tell(...turnOf(cards.edit));
+  for (const [down, up] of [['pointerdown', 1], ['keydown', 0]] as const) {
+    f.pass(10);
+    f.fire(YES, down);
+    f.fire(YES, 'click', up);
+  }
+  f.pass(240);
+  f.fire(YES, 'pointerdown');
+  f.pass(640);
+  f.fire(YES, 'click', 1);
+  f.fire(YES, 'click', 1);
+  await f.wait();
+  assert.deepEqual([f.posts(), f.said()], [[], ''], 'pressed at 260 ms and released at 900, then a finger that began elsewhere');
+  f.fire(YES, 'click');
+  await f.wait();
+  assert.deepEqual(f.posts().map(({ body }) => body.approvalId), [cards.edit.page.data.data.approvalId], 'a screen reader taps without a finger');
+});
+
+test('nothing leaves for a card that is not there any more, nor after control was refused', async (t) => {
+  const { data } = examples.answers[0].resolved.page;
+  const ways: Record<string, (f: Awaited<ReturnType<typeof reading>>) => unknown> = {
+    'another card takes its place': (f) => f.tell(...turnOf(cards.edit)),
+    'it is over': (f) => f.tell({ type: 'status', ...data }),
+    'the terminal is on screen': (f) => button(f.root, 'Terminal').click(),
+    'the terminal answers': (f) => button(f.root, OTHERS).click(),
+    'control is refused': (f) => f.socket.emit({ ...address, t: 'term.ctl.state', state: 'refused-held' }),
+    'the link falls': (f) => f.site.cut(),
+  };
+  for (const [name, happens] of Object.entries(ways)) await t.test(name, async (t) => {
+    const f = await reading(t, cards.bash);
+    await f.tap(YES);
+    assert.deepEqual([f.said(), f.buttons()], ['Demande de contrôle…', ['(' + YES + ')', '(Non)', OTHERS]]);
+    await happens(f);
+    await f.wait();
+    f.grant();
+    await f.wait(250);
+    assert.deepEqual([f.posts(), f.text('.st-chatPermission__status')[0]], [[], NOTHING]);
   });
 });
