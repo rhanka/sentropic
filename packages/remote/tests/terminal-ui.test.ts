@@ -16,6 +16,14 @@ import {
   address, ansiOutput, browserFixture, button, hostileOutput, mobileViewport, opened, snapshotEnd, snapshotPart, work,
 } from './fixtures/ui/browser.ts';
 
+/** What the library looks for around it, for the time of a test. */
+function around(t: TestContext, window: ReturnType<typeof browserFixture>['window']) {
+  for (const [name, value] of Object.entries({ window, document: window.document, ResizeObserver: window.ResizeObserver })) {
+    Object.defineProperty(globalThis, name, { configurable: true, value });
+    t.after(() => { Reflect.deleteProperty(globalThis, name); });
+  }
+}
+
 /** The library itself, in a page that gives no place to anything. */
 function library(t: TestContext, callbacks: Partial<TerminalCallbacks> = {}) {
   const { window, root } = browserFixture();
@@ -24,10 +32,7 @@ function library(t: TestContext, callbacks: Partial<TerminalCallbacks> = {}) {
     surface?.dispose();
     await window.happyDOM.close();
   });
-  for (const [name, value] of Object.entries({ window, document: window.document, ResizeObserver: window.ResizeObserver })) {
-    Object.defineProperty(globalThis, name, { configurable: true, value });
-    t.after(() => { Reflect.deleteProperty(globalThis, name); });
-  }
+  around(t, window);
   surface = createXterm(root, { key() {}, paste() {}, scrolled() {}, ...callbacks });
   return { window, surface };
 }
@@ -187,35 +192,67 @@ test('should emit each keystroke and IME commit once and intercept native paste'
   assert.deepEqual(keys, [...capitals, '€', 'à', '漢']);
 });
 
-test('should draw each opening with the size of the workstation: the first one, the next one and after a gap', async (t) => {
+/** A session that the test opens as often as it wants, on the terminal that the page is given. */
+function openings(t: TestContext, terminal: MountTerminal) {
   const f = browserFixture();
-  const drawn: unknown[] = [];
-  const terminal: MountTerminal = (host, callbacks) => {
-    const surface = f.terminal(host, callbacks);
-    const write = surface.write.bind(surface);
-    return Object.assign(surface, {
-      hostSize(cols: number, rows: number) { drawn.push([cols, rows]); },
-      write(...[bytes, reply, done]: Parameters<typeof write>) { drawn.push(new TextDecoder().decode(bytes)); write(bytes, reply, done); },
-    });
-  };
+  around(t, f.window);
   const app = mountRemote(f.root, { ...f, terminal, autoReconnect: true });
   t.after(async () => { app.dispose(); await f.window.happyDOM.close(); });
-  const out = (at: number, text: string) => ({ ...address, t: 'term.out', firstSeq: at, lastSeq: at, seg: 0, segLast: true, dataB64: btoa(text) }) as const;
   f.sockets[0].ready();
   f.sockets[0].emit(snapshotPart(1, 'desk', 'a', [work]));
   f.sockets[0].emit(snapshotEnd(2, 'desk', 'a'));
   button(f.root, work.name!).click();
-  f.sockets[0].emit(opened);
-  f.sockets[0].emit(out(1, 'first'));
-  f.sockets[0].handlers.close();
-  button(f.root, 'Reconnect').click();
-  f.sockets[1].ready();
-  f.sockets[1].emit({ ...opened, size: { cols: 100, rows: 30 } });
-  f.sockets[1].emit(out(2, 'next'));
-  f.sockets[1].emit({ t: 'term.gap', ch: 2, fromSeq: 3, toSeq: 8 });
-  f.sockets[1].emit({ ...opened, gap: true, latestSeq: 9, size: { cols: 120, rows: 40 } });
-  f.sockets[1].emit(out(9, 'whole'));
-  assert.deepEqual(drawn, [[80, 24], 'first', [100, 30], 'next', [120, 40], 'whole']);
+  return {
+    root: f.root,
+    emit: (...[frame]: Parameters<typeof f.sockets[0]['emit']>) => f.sockets.at(-1)!.emit(frame),
+    cut() {
+      f.sockets.at(-1)!.handlers.close();
+      button(f.root, 'Reconnect').click();
+      f.sockets.at(-1)!.ready();
+    },
+  };
+}
+
+test('should draw each opening with the size of the workstation: the first one, the next one and after a gap', async (t) => {
+  const mount = Terminal.prototype.open;
+  let terminal!: Terminal;
+  t.mock.method(Terminal.prototype, 'open', function (this: Terminal, host: HTMLElement) { terminal = this; mount.call(this, host); });
+  const { emit, cut } = openings(t, createXterm);
+  /** The program writes in the last corner of its screen. On any other size the word would land elsewhere. */
+  async function write(at: number, word: string, { cols, rows }: { cols: number; rows: number }) {
+    const text = `\x1b[${rows};${cols - word.length + 1}H${word}`;
+    emit({ ...address, t: 'term.out', firstSeq: at, lastSeq: at, seg: 0, segLast: true, dataB64: btoa(text) });
+    const corner = () => terminal.buffer.active.getLine(terminal.buffer.active.baseY + rows - 1)?.translateToString() ?? '';
+    for (let wait = 0; wait < 200 && !corner().trimEnd().endsWith(word); wait++) await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.deepEqual([terminal.cols, terminal.rows, corner()], [cols, rows, word.padStart(cols)]);
+  }
+  emit(opened);
+  await write(1, 'first', opened.size);
+  cut();
+  emit({ ...opened, size: { cols: 100, rows: 30 } });
+  await write(2, 'next', { cols: 100, rows: 30 });
+  emit({ t: 'term.gap', ch: 2, fromSeq: 3, toSeq: 8 });
+  emit({ ...opened, gap: true, latestSeq: 9, size: { cols: 120, rows: 40 } });
+  await write(9, 'whole', { cols: 120, rows: 40 });
+  assert.equal(terminal.buffer.active.length, 40, 'after a gap, nothing is left of what came before');
+});
+
+test('should say that a size of the workstation is of no use here, until it gives a good one', (t) => {
+  const sizes: number[][] = [];
+  const { root, emit, cut } = openings(t, (host, callbacks) => Object.assign(browserFixture().terminal(host, callbacks), {
+    hostSize(cols: number, rows: number) { sizes.push([cols, rows]); },
+  }));
+  const said = () => [...root.querySelectorAll('p')].some((line) => !line.hidden && /cannot use the size/.test(line.textContent!));
+  // A terminal that nobody sized, one larger than any screen, and what no workstation should send.
+  for (const size of [{ cols: 65_535, rows: 65_535 }, { cols: 100, rows: 501 }, { cols: 80.5, rows: 24 }, { cols: 80 }, undefined]) {
+    emit({ ...opened, size } as typeof opened);
+    assert.equal(said(), true, JSON.stringify(size));
+    cut();
+    emit(opened);
+    assert.equal(said(), false);
+    cut();
+  }
+  assert.deepEqual(sizes, Array(5).fill([80, 24]));
 });
 
 test('should keep the former size for what came before the size of the workstation, and refuse a size out of reach', async (t) => {
@@ -227,9 +264,20 @@ test('should keep the former size for what came before the size of the workstati
   const before = write();
   surface.hostSize!(100, 40);
   await Promise.all([before, write()]);
-  for (const [cols, rows] of [[0, 40], [1_001, 40], [100, 0], [100, 1_001]]) surface.hostSize!(cols, rows);
+  for (const [cols, rows] of [[0, 40], [1_001, 40], [100, 0], [100, 501], [NaN, 40], [100, 40.5], [65_535, 65_535]]) surface.hostSize!(cols, rows);
   await write();
   assert.deepEqual(sizes, [[40, 18], [100, 40], [100, 40]]);
+});
+
+test('should leave alone a terminal that closes while something is on its way in', async (t) => {
+  const { surface } = library(t);
+  const resize = t.mock.method(Terminal.prototype, 'resize');
+  let written = 0;
+  surface.hostSize!(100, 40);
+  surface.write(new TextEncoder().encode('late'), undefined, () => { written++; });
+  surface.dispose();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual([resize.mock.callCount(), written], [0, 0]);
 });
 
 test('should wait for input reconciliation after a remap and never send pending input again', async (t) => {
