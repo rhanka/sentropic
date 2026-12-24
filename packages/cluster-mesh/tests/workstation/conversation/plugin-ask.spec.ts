@@ -1,11 +1,47 @@
 import { existsSync, lstatSync, readdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { sample, SESSION } from './fixtures.js';
 import { host, piece } from './plugin-host.js';
 
 const passed = { received: [true], unchanged: true };
 const request = { prompt: 'prompt-1', agent: null, tool: 'Bash', input: { command: 'ls' } };
 const tool = { kind: 'tool', index: 1 };
+
+it.each(['write', 'rename', 'busy parts'])('retries the sentence immediately under a text-only lease (%s)', async fault => {
+  const h = host();
+  await h.run([piece('Check'), tool], undefined, 'end');
+  h.ask();
+  if (fault === 'busy parts') {
+    // Both exclusive names of the first attempt are still in use.
+    const id = crypto.randomUUID();
+    writeFileSync(h.file('part'), 'busy');
+    writeFileSync(h.file(id + '.part'), 'busy');
+    vi.spyOn(crypto, 'randomUUID').mockReturnValueOnce(id);
+  } else h.faults.add(fault);
+  try {
+    expect(h.permission()).toEqual(passed);
+    expect(h.state()).toEqual(passed);
+    await h.advance(0);
+    expect(h.early).toEqual([]);
+    expect(existsSync(h.file('ask'))).toBe(false);
+    expect(existsSync(h.file('live'))).toBe(true);
+    expect(h.read()).toEqual(sample('Check', { end: true }));
+  } finally { vi.restoreAllMocks(); }
+});
+
+it('bounds a retry of an oversized sentence without publishing any of it', async () => {
+  const h = host();
+  await h.run([piece('🌱'.repeat(16_384)), tool], undefined, 'end');
+  h.ask();
+  const encode = vi.spyOn(TextEncoder.prototype, 'encode');
+  try {
+    h.permission();
+    h.state();
+    await h.advance(0);
+    expect(encode.mock.calls.filter(([raw]) => raw?.includes('🌱'))).toHaveLength(2);
+    expect(h.calls).not.toContain('write');
+  } finally { encode.mockRestore(); }
+});
 
 it.each(['late lease', 'write', 'rename'])('publishes the sentence before the notice after a missed replay (%s)', async fault => {
   const h = host();

@@ -104,9 +104,9 @@ export function register(on) {
     if (requests.length === 1 && requests[0].ask.agent === null) {
       const sentence = current
       if (await sentence?.again(requests[0], active) === false) {
-        // The reader can arrive between the two lease checks. Retry once
-        // before the notice, without holding it up on a broken text file.
-        if (!active() || !await item.file.wanted()) return item.file.clear()
+        // The replay checks the text lease again, even for a text-only
+        // reader. The notice below still requires its own explicit request.
+        if (!active()) return item.file.clear()
         await sentence.again(requests[0], active)
       }
     }
@@ -185,7 +185,7 @@ function publication($, suffix, displaced) {
     const fields = value(session)
     if (!fields) return
     const raw = JSON.stringify({ v: 1, source: 'claude-code', session, ...fields })
-    if (new TextEncoder().encode(raw).length > LIMIT) return
+    if (new TextEncoder().encode(raw).length > LIMIT) return false
     const path = base + '/' + session
     // Conditional creation never writes an existing file or follows a link.
     let temp = path + '.part'
@@ -195,7 +195,7 @@ function publication($, suffix, displaced) {
       temp = path + '.' + crypto.randomUUID() + '.part'
       part = await $.fs.write(temp, raw, { ifVersion: 0 })
     }
-    if (!part.isSet || !Number.isInteger(part.version) || part.version <= 0) return
+    if (!part.isSet || !Number.isInteger(part.version) || part.version <= 0) return false
     let renamed = false
     try {
       // Detach may have removed the part and a new writer reused its name.
@@ -220,7 +220,7 @@ function publication($, suffix, displaced) {
     else await $.fs.remove(temp, { ifVersion: part.version })
     return false
   }
-  return { put, clear, wanted }
+  return { put, clear }
 }
 
 function follow($, step, signal) {
