@@ -164,6 +164,27 @@ test('the workstation stops sharing a terminal that a page controls: every page 
   }
 });
 
+// B1 (r2): the last page of the terminal has left, and another page of the person holds a grant.
+// The workstation withdraws the terminal with its own records, in its order: every grant goes.
+test('the workstation stops sharing a terminal after its last page left: every grant goes, and the link stays', async (t) => {
+  const { h, ws, page, inControl, kept } = await desk(t);
+  // Another page of the person took control, gave it back and left the terminal: its grant stays.
+  const other = await page();
+  await other.take(other.confirm().challenge);
+  await until('control', () => other.state().state === 'granted');
+  other.send({ t: 'term.ctl', ch: 2, ...terminal, action: 'release', epoch: 1 });
+  await until('released', () => other.state().state === 'released');
+  other.send({ t: 'term.close', ch: 2, sid: terminal.sid });
+  const owner = await inControl();
+  assert.equal(other.grant(), true, 'the grant of the other page');
+  owner.drop();
+  await pass(h, 1_000);
+  ws.exclude();
+  await pass(h, 6_000);
+  kept();
+  assert.equal(other.grant(), false, 'every grant goes');
+});
+
 // Server need 1: the workstation refuses one operation with `err not-controller` and keeps the channel.
 test('a page in control that comes back after a short cut keeps its terminal, and one press gives control back', async (t) => {
   const { h, ws, native, inControl, kept } = await desk(t);
