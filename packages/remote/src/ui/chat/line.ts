@@ -1,6 +1,7 @@
-import type { Block } from './model.ts';
+import type { Block, Text } from './model.ts';
 
 // Two readings of one answer can begin at two places of it, and name it otherwise. What a person reads in both tells where they meet.
+const SPACE = /\s/;
 const CALL = '\0';
 /** A place is looked for by so many letters, and among so many places. Fewer letters prove nothing: « Let me check » comes often. */
 const HEAD = 64;
@@ -42,4 +43,34 @@ function meeting(line: string, newer: string) {
 export function reaches(line: string, newer: string): boolean {
   const met = meeting(line, newer);
   return met !== undefined && met.same === line.length - Math.max(met.at, 0);
+}
+
+/** Where a newer line begins in this one, when that is sure. `named`: both bear one name. Fewer letters are then enough, up to the end of this one. */
+export function placeOf(line: string, newer: string, named: boolean): number | undefined {
+  const met = meeting(line, newer);
+  if (!met) return undefined;
+  const end = Math.max(met.at, 0) + met.same;
+  if (met.same < HEAD && !(named && end === line.length)) return undefined;
+  // Words that were shown while they were written can have been taken back: the end of an answer can differ, but not a call of it.
+  return met.whole || !line.includes(CALL, end) ? met.at : undefined;
+}
+
+/** These blocks up to a place of their line, and the text that goes on there. That one brings so many `spaces` itself. */
+export function upTo(blocks: readonly Block[], place: number, spaces: number): { readonly kept: Block[]; readonly text?: Text } {
+  const kept: Block[] = [];
+  for (const block of blocks) {
+    const { length } = lineOf([block]);
+    if (length <= place) {
+      place -= length;
+      // Nobody will say any more how a request ended that was asked before this place.
+      if (block.type !== 'permission' || block.outcome) kept.push(block);
+    } else {
+      if (block.type !== 'text') break;
+      let at = 0;
+      for (; place > 0 || SPACE.test(block.text[at]); at++) if (!SPACE.test(block.text[at])) place--;
+      const text = block.text.slice(0, Math.max(block.text.slice(0, at).trimEnd().length, at - spaces));
+      return { kept: text ? [...kept, { ...block, text }] : kept, text: block };
+    }
+  }
+  return { kept };
 }

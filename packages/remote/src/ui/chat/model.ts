@@ -1,9 +1,9 @@
-import { lineOf, reaches } from './line.ts';
+import { lineOf, placeOf, reaches, upTo } from './line.ts';
 import type { ChatEvent, Fields } from './reader.ts';
 
 // A `key` holds an identifier of the workstation. It stays inside the page: `thread.ts` gives the
-// elements a number of its own.
-export interface Text { readonly type: 'text'; readonly key: string; text: string; cut: boolean }
+// elements a number of its own. One that is on screen stays there, also when a newer reading names the same thing otherwise.
+export interface Text { readonly type: 'text'; key: string; text: string; cut: boolean }
 export interface Tool {
   readonly type: 'tool-call'; readonly key: string; name: string; args: string;
   status: 'running' | 'completed' | 'failed'; result?: string; cut: boolean;
@@ -20,7 +20,7 @@ export type Block = Text | Tool | Permission;
 
 /** One side of a turn. */
 export interface Message {
-  readonly key: string;
+  key: string;
   readonly role: 'user' | 'assistant';
   readonly blocks: Block[];
   /** How the turn ended: `stop`, or a failure. */
@@ -195,19 +195,42 @@ const weight = (block: Block) => BLOCK + (block.type === 'text' ? block.text.len
 const weigh = (messages: Iterable<Message>) =>
   [...messages].reduce((sum, { blocks }) => blocks.reduce((total, block) => total + weight(block), sum), 0);
 
-const turnOf = ({ key }: Message) => key.slice(key.indexOf(':') + 1);
-
 /**
- * What stays on screen above a newer reading: everything before the first message that it tells again.
+ * What stays on screen above a newer reading: everything before the first thing that it tells again. It can begin inside an answer.
+ * This one then goes on under the names that are on screen: the line that a person reads stays where it is.
  * `near`: the two follow each other, nothing is missing between them.
  */
 export function above(shown: readonly Message[], newer: readonly Message[]): { messages: readonly Message[]; near: boolean } {
+  const [first] = newer;
+  const inside = first?.role === 'assistant';
   const told = new Set(newer.map(({ key }) => key));
-  const at = shown.findIndex(({ key }) => told.has(key));
+  // The name says nothing of the place where an answer begins. Its words do, if it has some.
+  const at = shown.findIndex(({ key, blocks }) => told.has(key) && !(inside && key === first.key && lineOf(blocks)));
   const messages = at < 0 ? [...shown] : shown.slice(0, at);
+  const met = at >= 0 && shown[at].key === first.key;
+  let near = met && !shown[at].gap;
+  for (let index = messages.length - 1; inside && !met && messages[index]?.role === 'assistant'; index--) {
+    const last = messages[index];
+    const line = lineOf(last.blocks);
+    // A request can have a turn of its own. It is told again as long as it waits, and then found by its name.
+    if (!line) continue;
+    const place = placeOf(line, lineOf(first.blocks), last.key === first.key);
+    if (place === undefined) break;
+    messages.length = index;
+    if (place < 0) continue;
+    const begin = first.blocks.find((block) => lineOf([block]));
+    const { kept, text } = upTo(last.blocks, place, begin?.type === 'text' ? begin.text.search(/\S/) : 0);
+    if (kept.length) messages.push(touch({ ...last, blocks: kept }));
+    if (text && begin?.type === 'text' && !first.blocks.some(({ key }) => key === text.key)) begin.key = text.key;
+    first.key = last.key;
+    near = kept.length > 0 || !last.gap;
+    break;
+  }
+  // What the site has lost can still be here. `near` says whether something is missing.
+  if (messages.length) first.gap = undefined;
   // The oldest ones leave first: they can be asked for again.
   for (let size = weigh(messages); size > LIMIT;) size -= weigh([messages.shift()!]);
-  return { messages, near: at >= 0 && turnOf(shown[at]) === turnOf(newer[0]) };
+  return { messages, near };
 }
 
 /**
@@ -241,12 +264,12 @@ export function projection(gap = false) {
     size = weigh(turns.values());
     if (size <= LIMIT) return;
     while (size > KEPT) {
-      const [first, ...others] = turns.values();
+      const [[name, first], ...others] = turns;
       const [block] = first.blocks;
       if (others.length || first.blocks.length > 1) {
         first.blocks.shift();
         size -= block ? weight(block) : 0;
-        if (!first.blocks.length && others.length) turns.delete(first.key);
+        if (!first.blocks.length && others.length) turns.delete(name);
       } else {
         if (block.type === 'text') block.text = block.text.slice(-KEPT);
         size = KEPT;
