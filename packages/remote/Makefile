@@ -59,7 +59,8 @@ REMOTE_BRIDGE_SOURCES = mkdir -p .cm/hono .cm/runtime; \
 	sed -i "s/\.js'\''/\.ts'\''/g; s/\.js\"/\.ts\"/g" .cm/hono/*.ts .cm/runtime/*.ts; \
 	test "$$(node -p "require(\"./package.json\").config.clusterMeshCandidate")" = "$$(node -p "require(\"$$mesh/package.json\").version")"; \
 	node "$$(node -p "require.resolve(\"typescript/bin/tsc\")")" --target ES2022 --module ESNext --declaration --noCheck \
-		--rootDir "$$mesh/src" --outDir .cm "$$mesh/src/trunk/index.ts"; \
+		--allowJs --rootDir "$$mesh/src" --outDir .cm "$$mesh/src/trunk/index.ts" \
+		"$$mesh/src/workstation/local/h2a/runtime/remote-agent/index.ts"; \
 	export NODE_OPTIONS=--conditions=cluster-mesh-sources
 REMOTE_SUITE = if [ -n "$$SCOPE" ]; then set -f; set -- $$SCOPE; set +f; \
 	node --disable-warning=ExperimentalWarning --test --test-concurrency=2 -- "$$@"; else npm run test; fi
