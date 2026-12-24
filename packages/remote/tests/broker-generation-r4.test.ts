@@ -144,6 +144,32 @@ test('r4 §4.3.9 M3: a delayed heartbeat response cannot renew authority from it
   await gen.close();
 });
 
+test('the heartbeat budget expires on monotonic time even if UTC steps back before the timer fires', async () => {
+  const clock = new Clock();
+  clock.advance(startMs);
+  let elapsed = 0;
+  const fake = createPool();
+  const gen = createBrokerGeneration({
+    pool: fake.pool, clock: Object.assign(clock, { monotonicMs: () => elapsed }),
+    qualifiedClock: { sample: () => sample(elapsed, clock.now()) }, v1ExpiresAtMs,
+  });
+  await gen.claim();
+  gen.start();
+  fake.holdNextHeartbeat();
+  elapsed = 2_000;
+  clock.advance(2_000);
+  await new Promise(r => setImmediate(r));
+  // The overdue socket callback wins the event loop race with the timer.
+  elapsed += 1_500;
+  clock.advance(-500);
+  fake.setFail(true);
+  fake.releaseHeartbeat();
+  await new Promise(r => setImmediate(r));
+  assert.equal(fake.queries.filter(q => q.sql === brokerHeartbeatSql).length, 2);
+  assert.equal(gen.isConfirmed(), false);
+  await gen.close();
+});
+
 test('two full heartbeat attempts fit even after a slow renewal at maximum clock uncertainty', async () => {
   const clock = new Clock();
   clock.advance(startMs);
