@@ -111,6 +111,11 @@ export function chatThread(win: Win) {
       return this.#end;
     }
 
+    get atTop(): boolean {
+      const { log } = this.#dom;
+      return log.clientHeight > 0 && log.scrollTop <= 0;
+    }
+
     scrollToLatest(options?: { readonly focus?: boolean }) {
       this.#follow();
       this.#offerEnd();
@@ -192,7 +197,7 @@ export function chatThread(win: Win) {
 
     #askOlder(byHand: boolean) {
       const { hasOlder, loadingOlder, messages } = this.props;
-      if (!hasOlder || loadingOlder) return;
+      if (hasOlder === false || loadingOlder) return;
       this.#asked = messages[0]?.id;
       this.emit('st-thread-older', { byHand });
     }
@@ -200,7 +205,7 @@ export function chatThread(win: Win) {
     get #topInSight(): boolean {
       const { log } = this.#dom;
       const { hasOlder, messages } = this.props;
-      return hasOlder && messages[0]?.id !== this.#asked && log.clientHeight > 0 && log.scrollTop <= TOP;
+      return hasOlder !== false && messages[0]?.id !== this.#asked && log.clientHeight > 0 && log.scrollTop <= TOP;
     }
 
     /** A conversation shorter than its place cannot be scrolled: its top asks too, once for each first message. */
