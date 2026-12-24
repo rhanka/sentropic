@@ -155,11 +155,13 @@ async function privateForSession($, workspace, base, prompt) {
       !(await $.session.surfaces()).includes('terminal')) return false
   const { value } = await $.state.get({ plugin: 'engine', key: 'rules' })
   if (!Array.isArray(value?.directories)) return false
+  const folder = await $.fs.stat(base, { resolve: true })
+  if (folder.kind !== 'dir' || folder.isLink || folder.realPath !== base) return false
   for (const path of [workspace, await $.session.cwd(), ...value.directories.map(d => d.path)]) {
     if (!path?.startsWith('/')) return false
     const dir = await $.fs.stat(path, { resolve: true })
     if (dir.kind !== 'dir' || !dir.realPath?.startsWith('/') || dir.realPath === '/' ||
-        base === dir.realPath || base.startsWith(dir.realPath + '/')) return false
+        folder.realPath === dir.realPath || folder.realPath.startsWith(dir.realPath + '/')) return false
   }
   const sandbox = await $.settings.read({ key: 'sandbox' })
   if (sandbox === undefined || sandbox?.enabled === false) return true
