@@ -377,6 +377,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
           continue;
         }
         if (chState.openedSent) {
+          // The catalogue removes the identity as soon as this callback returns.
           pumpSend(chState, true);
           emitExitOnceAndClose(chState, ev.exit ?? null);
         } else {
@@ -785,13 +786,15 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
         readTimeoutMs
       );
     } catch {
-      chState.readInFlight = false;
       await handleReadFailure(chState);
       return;
     }
-    chState.readInFlight = false;
     if (chState.closed) return;
 
+    if (chState.openedSent && replay.gap !== null) {
+      clearChannelTimers(chState);
+      chState.assembler.resetForGap(chState.assembler.lastSentSeq);
+    }
     let rawState = replay.state;
     if (!rawState) {
       try {
@@ -827,19 +830,17 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
       return;
     }
 
-    if (!chState.openedSent) {
-      if (chState.open.receivedSegBytes > 0 && !screen) {
-        if (replay.gap !== null || !chState.assembler.validateResumeFirstChunk(replay.chunks[0])) {
-          abortChannelWithErr(chState, "resume-unavailable", false, false);
-          return;
-        }
-      }
-
-      if (replay.gap !== null) {
-        // Another reader can still resume from the output covered by this screen.
-        if (!screen) rangeIndex.pruneBefore(chState.sid, chState.generation!, chState.incarnation!, replay.gap.toSeq + 1);
-        chState.assembler.resetForGap(replay.gap.toSeq);
-      }
+    if (!chState.openedSent && chState.open.receivedSegBytes > 0 && !screen &&
+        (replay.gap !== null || !chState.assembler.validateResumeFirstChunk(replay.chunks[0]))) {
+      abortChannelWithErr(chState, "resume-unavailable", false, false);
+      return;
+    }
+    if (!screen && replay.gap) {
+      // The K-1 reset marker cannot prune another reader's coalesced ranges.
+      rangeIndex.pruneBefore(chState.sid, validState.generation, validState.incarnation, replay.gap.toSeq + 1);
+    }
+    if (!chState.openedSent || replay.gap !== null) {
+      if (replay.gap !== null) chState.assembler.resetForGap(replay.gap.toSeq);
 
       let opened = false;
       const shareRes = catalogue.withShareAllowed(chState.sid, () => {
@@ -859,7 +860,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
         });
       }, shareFrame(chState.open));
       if (!shareRes.allowed) {
-        abortChannelWithErr(chState, shareRes.reason, false, false);
+        abortChannelWithErr(chState, shareRes.reason, false, chState.openedSent);
         return;
       }
       if (chState.closed) return;
@@ -871,27 +872,8 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
       chState.openedSent = true;
       chState.lastShareCheckAtMs = clock.now();
       attachChannelToInput(chState);
-    } else if (replay.gap !== null) {
-      rangeIndex.pruneBefore(chState.sid, chState.generation!, chState.incarnation!, replay.gap.toSeq + 1);
-      chState.assembler.resetForGap(replay.gap.toSeq);
-      const shareRes = catalogue.withShareAllowed(chState.sid, () => {
-        if (chState.closed) return;
-        chState.ctx.sendControl({
-          t: "term.gap",
-          sid: chState.sid,
-          fromSeq: replay.gap!.fromSeq,
-          toSeq: replay.gap!.toSeq
-        });
-        chState.ctx.sendControl({
-          t: "term.opened",
-          ...buildTermOpened(chState, validState, replay.gap, replay.terminalModePrefix)
-        });
-      }, shareFrame(chState.open));
-      if (!shareRes.allowed) {
-        abortChannelWithErr(chState, shareRes.reason, false, true);
-        return;
-      }
     }
+    chState.readInFlight = false;
 
     // A native replay gives one size for the batch. A gap already supplied it
     // in term.opened. Otherwise finish old output (including a partially sent
