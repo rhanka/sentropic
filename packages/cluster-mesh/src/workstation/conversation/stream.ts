@@ -1,4 +1,6 @@
-import type { SxWatch } from '../../trunk/index.js';
+import { randomUUID } from 'node:crypto';
+import type { SxPermission, SxWatch } from '../../trunk/index.js';
+import { deliver } from './answers.js';
 import type { ClaudeSession } from './claude-session.js';
 import type { ClaudeTurns, TurnEvent } from './claude-turns.js';
 import { readPage } from './snapshot.js';
@@ -46,6 +48,8 @@ export class ConversationStream {
   #lastLineAt = 0;
   #running = false;
   #closed = false;
+  #answer?: AbortController;
+  readonly #receipts: TurnEvent[] = [];
 
   constructor(readonly identity: string, sid: string, readonly options: StreamOptions) {
     this.#log = new ConversationJournal(sid);
@@ -128,7 +132,26 @@ export class ConversationStream {
     if (history.request(record, channel) && !this.#updating) void this.tick().catch(() => undefined);
   }
 
+  async answer(record: SxPermission): Promise<void> {
+    const channel = this.#channel;
+    if (!channel || record.sid !== channel.sid || record.ch !== channel.ch || this.#receipts.length >= 8) return;
+    const { requestId } = record;
+    const pending = this.#answer;
+    const controller = pending ?? (this.#answer = new AbortController());
+    const outcome = pending ? { disposition: 'refused' as const, reason: 'already-answered' } :
+      await deliver(record, channel, controller.signal, this.#live, this.#notices, this.#session,
+        this.options.findSession, this.options.now).catch(() => ({ disposition: 'refused' as const, reason: 'stale-request' }));
+    if (controller.signal.aborted || this.#channel !== channel) return;
+    if (!pending) this.#answer = undefined;
+    this.#receipts.push({ turnId: 'view:' + randomUUID(), kind: 'status',
+      data: { status: 'delivery', metadata: { requestId, ...outcome } } });
+    await this.tick();
+  }
+
   detach(): void {
+    this.#answer?.abort();
+    this.#answer = undefined;
+    this.#receipts.length = 0;
     this.#channel = null;
     this.#history = null;
     this.#stopLive();
@@ -255,7 +278,7 @@ export class ConversationStream {
       if (!this.#sameSession(session, latest) || latest.transcript?.ino !== session.transcript?.ino ||
           !await this.#observe(channel, latest, false) || !this.#turns) return;
       if (latest.statusUpdatedAt !== session.statusUpdatedAt || latest.waitingFor !== session.waitingFor) return;
-      const event = notices.next(this.#turns.turnId, this.options.now());
+      const event = notices.next(this.#turns.turnId, this.options.now(), candidate => this.#log.encodable(candidate));
       if (!event || !this.#log.fits(event)) return;
       if (!await this.#handoff(channel, current => {
         if (!notices.fresh(this.options.now())) return true; // granted, but the evidence aged out
@@ -275,6 +298,9 @@ export class ConversationStream {
     this.#updating = false;
     try {
       if (!await this.#permitted(channel)) return;
+      // Only the poll numbers receipts. A reply cannot interrupt the final
+      // consent check between measuring and sending a provisional card.
+      if (this.#log.canSample && this.#receipts.length) this.#append(this.#receipts.splice(0), null);
       const prior = this.#session;
       let next: ClaudeSession | null;
       try { next = await this.options.findSession(channel.pid, prior); }
