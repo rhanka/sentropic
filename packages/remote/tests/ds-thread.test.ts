@@ -3,15 +3,16 @@ import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { REST_MS } from '../src/ui/ds/chat-thread.ts';
 import { element, listen } from '../src/ui/ds/contract.ts';
-import type { ChatMessage, ThreadProperties } from '../src/ui/ds/contract.ts';
+import type { ChatArgument, ChatMessage, ThreadProperties } from '../src/ui/ds/contract.ts';
 import { defineElements } from '../src/ui/ds/elements.ts';
 import { browserFixture, button } from './fixtures/ui/browser.ts';
+import { same } from './fixtures/ui/same.ts';
 
 const PART = 100;
 const said = (id: string, text = 'Words of ' + id): ChatMessage =>
   ({ id, role: 'assistant', status: 'completed', variant: 'code', authorLabel: 'Claude', blocks: [{ type: 'text', id: id + '-text', text }] });
-const tool = (id: string, expanded: boolean): ChatMessage => ({ ...said(id), blocks: [{
-  type: 'tool-call', id: id + '-tool', toolCallId: id, toolName: 'Bash', status: 'completed', args: [{ name: 'command', text: 'make test' }], result: 'ok', truncated: false, expanded,
+const tool = (id: string, expanded: boolean, args: readonly ChatArgument[] = [{ name: 'command', text: 'make test' }]): ChatMessage => ({ ...said(id), blocks: [{
+  type: 'tool-call', id: id + '-tool', toolCallId: id, toolName: 'Bash', status: 'completed', args, result: 'ok', truncated: false, expanded,
   statusLabels: { completed: 'done' }, labels: { args: 'Request', result: 'Result', truncated: 'Cut' },
 }] });
 const many = (count: number, from = 1) => Array.from({ length: count }, (_, index) => said('m' + (from + index)));
@@ -87,6 +88,32 @@ test('what a person opens stays under their eyes', (t) => {
   button(thread, 'Bash · done').click();
   assert.deepEqual([asked, at(), thread.atBottom], [['st-tool-toggle'], 200, false]);
   assert.match(thread.textContent!, /Request.*make test.*Result.*ok/s);
+});
+
+test('what a person reads of a request stays while the rest of it comes', (t) => {
+  const { doc, thread, draw } = laidOut(t);
+  const ask = (...args: ChatArgument[]) => draw([tool('call', true, args)]);
+  const frames = () => [...thread.querySelectorAll('.st-chatArgument [role=group]')];
+  const told = () => frames().map(({ children }) => [...children].map((line) => line.localName + ' ' + line.textContent));
+  ask({ name: 'content', lines: [{ text: 'Monday' }, { text: 'Tue' }] });
+  const [frame] = frames();
+  const [monday, tuesday] = frame.children;
+  (frame as HTMLElement).focus();
+  ask({ name: 'File', text: 'week.txt' }, { name: 'content', lines: [{ text: 'Monday' }, { text: 'Tuesday' }, { text: '' }, { text: 'Friday' }] });
+  same(frames()[0], frame, 'the same frame, with its scroll and its focus');
+  same(doc.activeElement, frame);
+  same(frame.children[0], monday);
+  same(frame.children[1], tuesday);
+  assert.deepEqual(told(), [['span Monday', 'span Tuesday', 'span ', 'span Friday']]);
+  const [old, now, stays] = [{ text: 'six', change: 'removed' }, { text: 'seven', change: 'added' }, { text: 'days' }] as const;
+  ask({ lines: [old, now] }, { name: 'replace_all', text: 'true' }, { lines: [old] });
+  const changes = frames();
+  ask({ lines: [stays, old, now] }, { name: 'replace_all', text: 'true' }, { lines: [now] });
+  assert.deepEqual(told(), [['span days', 'del six', 'ins seven'], ['ins seven']]);
+  changes.forEach((change, at) => same(frames()[at], change));
+  ask({ lines: [now] });
+  assert.deepEqual(told(), [['ins seven']]);
+  assert.equal(thread.querySelector('.st-chatToolCall__args')!.textContent, 'seven');
 });
 
 test('a line keeps its place when older messages come above it', (t) => {
