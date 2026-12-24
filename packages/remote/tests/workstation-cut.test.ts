@@ -87,6 +87,24 @@ test('a session withdrawn during the cut closes when the workstation returns', {
   assert.equal(j.f.surfaces[0].disposed, true);
 });
 
+test('a first capacity refusal still offers a retry while the original channel can open itself', { timeout }, async t => {
+  const f = browserFixture();
+  const app = mountRemote(f.root, f);
+  t.after(async () => { app.dispose(); await f.window.happyDOM.close(); });
+  const [socket] = f.sockets;
+  socket.ready();
+  socket.emit(snapshotPart(1, 'desk', 'a', [work]));
+  socket.emit(snapshotEnd(2, 'desk', 'a'));
+  button(f.root, work.name!).click();
+  socket.emit({ t: 'err', ch: 2, code: 'capacity', retryable: true, resuming: true });
+  assert.equal(button(f.root, 'Try again').hidden, false);
+  assert.equal(f.root.querySelector('#terminal-panel [role="status"]')?.textContent, messages['refused.capacity'].en);
+  socket.emit(opened);
+  assert.equal(button(f.root, 'Try again').hidden, true);
+  assert.equal(socket.sent.some(r => r.t === 'term.close'), false);
+  assert.equal(button(f.root, 'Take control').disabled, false);
+});
+
 test('a stop during the cut empties the screen, and the wait says nothing over it', { timeout }, async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const f = browserFixture();

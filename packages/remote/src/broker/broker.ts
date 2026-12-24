@@ -374,8 +374,6 @@ interface Channel {
   delivered: Cursor;
   /** The workstation may be ahead. Reopen from delivered before relaying any more output. */
   waitingForObserve?: boolean;
-  /** A refusal of the first open can require a gesture. An established view resumes itself. */
-  observed?: boolean;
   credit: CreditLedger;
   browserReady: boolean;
   epochFloor: number;
@@ -608,7 +606,7 @@ export class RemoteBroker {
    */
   sweep(): void {
     this.#expire();
-    this.#retryObservations();
+    this.#retryObservations(true);
     this.#schedule();
   }
 
@@ -1695,11 +1693,14 @@ export class RemoteBroker {
     return true;
   }
 
-  #retryObservations(): void {
+  #retryObservations(fromSweep = false): void {
     if (!this.#accepting) return;
     for (const node of this.#nodes.values()) {
       for (const channel of node.channels) {
-        if (channel.waitingForObserve) this.#openMapping(channel);
+        if (!channel.waitingForObserve) continue;
+        this.#openMapping(channel);
+        // A sweep can win the race with the heartbeat or audit notification.
+        if (fromSweep && !channel.waitingForObserve) this.#publishConnState(channel.browser);
       }
     }
   }
@@ -1711,7 +1712,7 @@ export class RemoteBroker {
         this.#sendChannel(channel, { t: 'term.exit', ch: channel.ch, sid: channel.sid });
       } else {
         const code = this.#observeErrorCode(observe);
-        this.#sendChannel(channel, { t: 'err', ch: channel.ch, code, retryable: code === 'not-available' });
+        this.#sendChannel(channel, { t: 'err', ch: channel.ch, code, retryable: false });
       }
       this.#remove(channel);
       return false;
@@ -1965,7 +1966,6 @@ export class RemoteBroker {
       status, latestSeq, gap, modePrefix, controllerEpoch, holderKind, size: { ...channel.size },
       chatViewRef: mapping.chat.view.chatViewRef,
     })) return;
-    channel.observed = true;
     const lease = channel.lease;
     const resume = channel.resume;
     channel.resume = undefined;
@@ -3917,7 +3917,7 @@ export class RemoteBroker {
     if (withdrawn(record)) return this.#withdraw(link.node, [channel.sid], 'opt-out');
     // The peer may already have freed this mapping. Retry on the next sweep
     // or link, never in the peer's error handler or with the old lease.
-    if (temporaryRefusal(record.code) || (channel.observed && retryableTerminalError(record))) {
+    if (temporaryRefusal(record.code) || retryableTerminalError(record)) {
       this.#retire(channel);
       return this.#retryChannel(channel, browserErrorCode(record.code));
     }
@@ -3925,7 +3925,7 @@ export class RemoteBroker {
       t: 'err',
       ch: channel.ch,
       code: browserErrorCode(record.code),
-      retryable: record.retryable,
+      retryable: false,
     });
     // M4: the workstation can be retiring every channel of this terminal in this turn.
     this.#retire(channel);

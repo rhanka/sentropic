@@ -555,9 +555,8 @@ test('should invalidate the catalogue on a channel-1 error instead of dropping t
 });
 
 // Rows 12-13 (R2 B1): a workstation `err` on a terminal channel is a refusal of
-// that channel only. Before `term.opened` it is how a locally refused open comes
-// back; after `term.opened` it is a runtime failure. Both relay to the browser and
-// free the channel, and neither may drop the trunk.
+// that mapping only. A retryable refusal before or after `term.opened` keeps
+// both the browser subscription and the trunk.
 test('should relay a workstation terminal error on the same browser channel and keep the trunk', { timeout }, async (t) => {
   const s = scenario(t);
   const { browser, node } = await controlled(s);
@@ -567,16 +566,19 @@ test('should relay a workstation terminal error on the same browser channel and 
   assert.deepEqual(node.socket.all('term.close'), [], 'the workstation has already freed the refused channel');
   assert.equal(browser.socket.last('err').ch, 3, 'the refusal is answered on the browser channel');
   assert.equal(browser.socket.last('err').code, 'not-available');
+  assert.equal(browser.socket.last('err').resuming, true);
   assert.equal(node.socket.closed, undefined);
 
   // The other channel of the same trunk is untouched.
   browser.type(7, 1);
   assert.equal(node.socket.last('term.in').ch, 2);
 
-  // After `term.opened` the same error is a runtime failure of that channel.
-  browser.open(3);
+  // The broker retries the first open without a second browser request.
+  s.service.sweep();
   const failed = node.socket.last('term.open').ch;
+  assert.notEqual(failed, refused);
   node.opened(failed);
+  assert.equal(browser.socket.last('term.opened').ch, 3);
   node.receive({ t: 'err', ch: failed, code: 'audit-unavailable', retryable: false });
   assert.deepEqual(node.socket.all('term.close'), []);
   assert.equal(browser.socket.last('err').code, 'audit-unavailable');
