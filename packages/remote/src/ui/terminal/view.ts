@@ -119,6 +119,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   const heading = doc.createElement('h2');
   heading.id = 'terminal-heading';
   heading.className = 'st-panelSection__heading st-typography--h4 st-navItem__title';
+  // It has the focus of the terminal while its screen is blank.
+  heading.tabIndex = -1;
   const entitle = () => {
     const title = options.title();
     if (heading.textContent !== title) heading.textContent = heading.title = title;
@@ -259,19 +261,19 @@ export function openTerminal(parent: HTMLElement, options: Options) {
 
   /** Nothing is left on the terminal, nor of its opening. */
   function empty() {
+    if (host.contains(doc.activeElement)) heading.focus({ preventScroll: true });
     surface.reset();
     emptied++;
     opening.stop();
     uncover(false);
   }
 
-  /** The end of an opening: its screen shows, and has the focus that nothing holds any more. */
+  /** The end of an opening: its screen shows, and has the focus that waited for it. Who went elsewhere meanwhile stays there. */
   function showNow() {
     uncover(true);
     if (shows(status, 'terminal.opening')) note(standing());
     refresh();
-    // Its holder went meanwhile: the button of the control, or the card that led here.
-    if (doc.activeElement === doc.body) focusScreen();
+    if (doc.activeElement === heading) focusScreen();
   }
 
   /** Nothing more of an opening comes, and its end is missing: what came is all that there is to see. */
@@ -521,8 +523,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     close.classList.toggle('st-button--primary', shut && reopen.hidden);
     close.classList.toggle('st-button--ghost', !shut || !reopen.hidden);
     screen.hidden = shut && !painted;
-    // A blank screen takes no focus.
-    if (opening.offer(!painted && mapped && !onHold)) { if (painted) focusScreen(); else close.focus(); }
+    if (opening.offer(!painted && mapped && !onHold)) focusScreen();
     stop.disabled = !stopIfIncarnation || !canType() || !!stopRequest;
     const enabled = keysOpen();
     const visible = !host.closest('[hidden], [inert]');
@@ -766,12 +767,13 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     focusInput();
   }
   function focusInput() {
-    if (!options.focusChat?.() && isTerminalPaneVisible()) surface.focus();
+    if (options.focusChat?.() || !isTerminalPaneVisible()) return;
+    if (unseen()) focusScreen(); else surface.focus();
   }
-  /** The keys go to the program if one would arrive there, and to the lines on screen otherwise. */
+  /** The keys go to the program if one would arrive there, and to the lines on screen otherwise. A blank screen takes no focus. */
   function focusScreen() {
     if (keysOpen() && isTerminalPaneVisible()) surface.focus();
-    else host.focus({ preventScroll: true });
+    else (painted ? host : heading).focus({ preventScroll: true });
   }
   function goToEnd() {
     surface.toEnd?.();
