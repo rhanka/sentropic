@@ -108,6 +108,7 @@
   - [x] Proved by touch in a real browser of 412 x 740 px: the reason, the question and the button are in sight together, then one tap opens the keys.
   - [x] A request writes out the control, format and bidirectional characters that an eye does not see; line breaks and tabs stay, and the name of a tool is bounded.
   - [x] A request without its tool, its reason or its content is read as unknown: its detail is in the terminal.
+  - [x] A request of a session that was closed acts on no other one.
 - [ ] **Lot 6 — Gate**
   - [ ] `make -f packages/remote/Makefile typecheck-remote` and `test-remote`.
   - [x] Captures of the browser gate at 1440, 768 and 412 px, in a light and in a dark browser.
