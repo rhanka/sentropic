@@ -2326,116 +2326,72 @@ export class RemoteBroker {
       });
     };
     // §4.3.2 / SAT-16: the full acquire predicate is evaluated a second time
-    // here, and the forward follows in the SAME synchronous turn: there is
-    // deliberately no `await` between these checks and `#sendTrunk`. Returns the
-    // lease deadline to forward, or nothing when the request ends here.
-    const lastChecks = (): number | undefined => {
-      if (!isStillLive()) {
-        closeIntent('revoked-during-audit-wait');
-        channel.acquireChecking = undefined;
-        return undefined;
-      }
-      const lateDecision = this.#recheck(channel, browser, channel.acquireGrantSource, false);
-      if (!lateDecision.ok) {
-        // A kill, lease deadline, opt-out or logout during the audit wait
-        // forwards zero bytes, and the refused outcome records exactly that.
-        const decisionReason = lateDecision.reason;
-        closeIntent(
-          decisionReason === 'killed' || decisionReason === 'node-quarantined' ||
-          decisionReason === 'recovery-required' || decisionReason === 'not-controller' ||
-          decisionReason === 'stale-incarnation' || decisionReason === 'not-opted-in' ||
-          decisionReason === 'step-up-required'
-            ? 'revoked-during-audit-wait'
-            : this.#refusalReason(lateDecision),
-        );
-        channel.acquireGrantSource = undefined;
-        fail(this.#refusalReason(lateDecision));
-        return undefined;
-      }
-      const deadline = this.#lateLeaseDeadline(browser);
-      if (deadline === undefined) {
-        closeIntent('lease-too-short');
-        channel.acquireGrantSource = undefined;
-        fail('lease-too-short');
-      }
-      return deadline;
-    };
-    let leaseExpiresAtMs = lastChecks();
-    if (leaseExpiresAtMs === undefined) return;
+    // here, and everything below follows in the SAME synchronous turn: there is
+    // deliberately no `await` between these checks and `#sendTrunk`.
+    if (!isStillLive()) {
+      closeIntent('revoked-during-audit-wait');
+      return end();
+    }
+    const decision = this.#mayAcquire(channel, attempt);
+    if (!decision.ok) {
+      // A kill, lease deadline, opt-out or logout during the audit wait
+      // forwards zero bytes, and the refused outcome records exactly that.
+      closeIntent(
+        decision.reason === 'killed' || decision.reason === 'node-quarantined' ||
+        decision.reason === 'recovery-required' || decision.reason === 'not-controller' ||
+        decision.reason === 'stale-incarnation' || decision.reason === 'not-opted-in' ||
+        decision.reason === 'step-up-required'
+          ? 'revoked-during-audit-wait'
+          : this.#refusalReason(decision),
+      );
+      return fail(this.#refusalReason(decision));
+    }
+    const leaseExpiresAtMs = this.#lateLeaseDeadline(browser);
+    if (leaseExpiresAtMs === undefined) {
+      closeIntent('lease-too-short');
+      return fail('lease-too-short');
+    }
     const holder = this.#controller(channel);
     if (holder) {
-      // Authorized: now, and not before, the lease left behind ends. Its page can
-      // be back since the request, and the workstation can fail to answer.
-      if (!this.#leftBehind(holder, browser) || !await this.#endLeftBehind(holder, browser, ctlOpId)) {
+      // The page that left this lease behind can be back since the request.
+      if (!this.#leftBehind(holder, channel)) {
         closeIntent('refused-held');
-        channel.acquireChecking = undefined;
-        channel.acquireGrantSource = undefined;
-        if (this.#accepting && browser.socket === socket && browser.channels.get(channel.ch) === channel) {
-          this.#refuseControl(channel, 'refused-held');
-        }
-        this.#schedule();
-        return;
+        end();
+        this.#refuseControl(channel, 'refused-held');
+        return this.#schedule();
       }
-      // Everything can have changed during that wait.
-      leaseExpiresAtMs = lastChecks();
-      if (leaseExpiresAtMs === undefined) return;
+      // Authorized: now, and not before, the lease left behind ends.
+      this.#endLeftBehind(holder, browser, attempt.opId);
     }
-
-    channel.acquireChecking = undefined;
-    channel.acquireGrantSource = undefined;
-    channel.acquireUntil = this.#clock.now() + graceMs;
-    channel.pendingCtlOpId = ctlOpId;
-    // MAJOR-2: capture the fence (and grant identity) with the forward, so a
-    // `granted` that arrives after an invalidation cannot install a lease.
-    channel.pendingCtlFence = this.#authorizationFence;
-    channel.pendingLeaseExpiresAtMs = leaseExpiresAtMs;
-    // Review #12: construct clean outbound object (strip acquireChallengeId & any extra keys).
-    // §4.3.2: the forwarded acquire carries the per-lease deadline in server time,
-    // so the end of the browser session ends each workstation lease.
-    this.#sendTrunk(mapping.link, {
-      t: 'term.ctl',
-      ch: mapping.ch,
-      sid: record.sid,
-      generation: channel.identity?.generation ?? recordGeneration(record),
-      incarnation: channel.identity?.incarnation ?? record.incarnation,
-      ...(channel.identity?.shareRevision !== undefined ? { shareRevision: channel.identity.shareRevision } : {}),
-      action: 'acquire',
-      leaseExpiresAtMs,
-    });
-    this.#schedule();
+    this.#ask(channel, mapping, attempt, leaseExpiresAtMs);
   }
 
   /**
-   * The page of `holder` is gone, `browser` belongs to the same person, and the
-   * workstation can be told on the channel of that page. When only the
-   * workstation is cut, the page still has its socket: its lease is not left behind.
+   * The page of `holder` is gone, the page of `channel` belongs to the same person, and the
+   * channel of the old page is still open on the same link. When only the workstation
+   * is cut, the page still has its socket: its lease is not left behind.
    */
-  #leftBehind(holder: Channel, browser: Browser): boolean {
+  #leftBehind(holder: Channel, channel: Channel): boolean {
+    const old = holder.parked ?? holder.mapping;
     return holder.browser.socket === undefined && holder.lease?.graceAt !== undefined &&
-      sameScope(holder.browser.session, browser.session) && (holder.parked ?? holder.mapping)?.opened === true;
+      sameScope(holder.browser.session, channel.browser.session) &&
+      old?.opened === true && old.link === channel.mapping?.link;
   }
 
   /**
-   * Ends a lease left behind, for the request of `browser`: here first, then on the
-   * workstation. The workstation refuses every acquire while it holds the old
-   * lease, so the new one waits for its answer on the old channel, at most as
-   * long as for the answer to an acquire. Resolves `false` without that answer.
+   * Ends a lease left behind, for the authorized request of `browser`, which follows on the same
+   * ordered link. The workstation ends the old lease as it reads the close, before it reads the
+   * request, and grants only when its terminal has no controller: there are never two.
    */
-  #endLeftBehind(holder: Channel, browser: Browser, opId?: string): Promise<boolean> {
-    const { epoch } = holder.lease!;
-    const { link, ch } = (holder.parked ?? holder.mapping)!;
-    const { sid } = holder;
-    const identity = holder.identity!;
+  #endLeftBehind(holder: Channel, browser: Browser, opId?: string): void {
     this.#audit.record('control-taken-over', 1, {
       ...(opId ? { opId } : {}),
-      nodeId: holder.node.attachment.nodeId, sid, epoch, connectionId: browser.id, reason: 'page-gone',
+      nodeId: holder.node.attachment.nodeId, sid: holder.sid, epoch: holder.lease!.epoch,
+      connectionId: browser.id, reason: 'page-gone',
     });
+    // If the old page comes back, it opens another channel and reads `released`, as after the grace.
     this.#forgetLease(holder, 'released', false);
-    // The old channel stays open for the answer, without its page: if the page
-    // comes back it opens another channel and reads `released`, as after the grace.
-    if (holder.parked) holder.parked = undefined;
-    else holder.mapping = undefined;
-    link.channels.delete(ch);
+    this.#closeParked(holder);
     this.#remove(holder);
     return new Promise((resolve) => {
       const end = (ended: boolean, close: boolean) => {
