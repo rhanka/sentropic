@@ -1,9 +1,14 @@
-import { readlinkSync, readFileSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readlinkSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
+import { nativeCatalogueSid } from '../../src/workstation/local/h2a/runtime/remote-agent/catalogue.js';
+import {
+  createShareRevocationController, resolveShareRevocationAckPath, resolveShareRevocationSignalPath, revokeSessionShare,
+} from '../../src/workstation/local/h2a/runtime/remote-agent/share-revocation.js';
 import { persistRevokedInstancesRegistry, readRevokedInstancesRegistry } from '../../src/workstation/local/h2a/runtime/remote-agent/trunk-instance.js';
 import { readRemoteControlKillFlag } from '../../src/workstation/local/h2a/runtime/remote-agent/service.js';
 import { resolveShareAllowlistFilePath, revokeAllShareOptIns } from '../../src/workstation/local/h2a/runtime/remote-agent/share-allowlist.js';
+import { createRemoteAgentSandbox } from './fixtures/remote-agent-sandbox.js';
 import { epoch, rollingLink } from './fixtures/rolling-link.js';
 
 const io = vi.hoisted(() => ({ sync: vi.fn<(path: string) => void>() }));
@@ -15,6 +20,49 @@ vi.mock('node:fs', async (original) => {
   } };
 });
 afterEach(() => io.sync.mockReset());
+
+it.each(['single', 'all', 'failed sig', 'failed ack'])('syncs the signal and acknowledgement around closure (%s)', async mode => {
+  const box = createRemoteAgentSandbox();
+  const sid = nativeCatalogueSid('demo');
+  const paths = { sig: resolveShareRevocationSignalPath(box), ack: resolveShareRevocationAckPath(box) };
+  const steps: string[] = [];
+  const controller = createShareRevocationController({
+    root: box.root, getServedSids: () => [sid], getTermChannels: () => [2],
+    onLeaseRelease() {}, onCatalogueRemove() {}, onTermClosed() {},
+    onTermChannelClose() { steps.push('closed'); },
+  });
+  io.sync.mockImplementation(path => {
+    if (!path.startsWith(dirname(paths.sig))) return;
+    if (statSync(path).isFile()) {
+      const { sys }: { sys: unknown } = JSON.parse(readFileSync(path, 'utf8'));
+      if (sys !== 'sig' && sys !== 'ack') return;
+      if (!existsSync(paths[sys])) steps.push(sys);
+      if (mode === 'failed ' + sys) throw new Error('simulated file sync failure');
+    } else {
+      for (const [sys, target] of Object.entries(paths)) {
+        if (path === dirname(target) && existsSync(target) && steps.at(-1) === sys) steps.push(sys + ' directory');
+      }
+    }
+  });
+  try {
+    const result = await revokeSessionShare({ ...box, sid, all: mode === 'all', ackTimeoutMs: 0 });
+    expect(result).toMatchObject({ ok: true, acked: false });
+    controller.start();
+    if (mode === 'failed sig') {
+      expect(steps).toEqual(['sig']);
+      expect(existsSync(paths.sig)).toBe(false);
+      return;
+    }
+    const order = ['sig', 'sig directory', 'closed', 'ack'];
+    expect(steps).toEqual(mode === 'failed ack' ? order : [...order, 'ack directory']);
+    expect(controller.isRevoked(sid)).toBe(true);
+    expect(existsSync(paths.ack)).toBe(mode !== 'failed ack');
+    for (const path of Object.values(paths)) if (existsSync(path)) expect(statSync(path).mode & 0o777).toBe(0o600);
+  } finally {
+    controller.stop();
+    box.dispose();
+  }
+});
 
 it.each(['quiet', 'kill'])('coalesces revocations past the cap and keeps every denial through %s', async end => {
   const { box, advance, send, sent, client } = await rollingLink();
