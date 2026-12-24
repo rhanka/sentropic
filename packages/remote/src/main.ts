@@ -29,7 +29,7 @@ import { createBrokerGeneration } from './server/broker-generation.ts';
 import type { BrokerGeneration, BrokerGenerationPool } from './server/broker-generation.ts';
 import { mountControlRoutes, stepUpDonePath } from './server/control-routes.ts';
 import { PgControlStateStore } from './server/control-state-store.ts';
-import type { ControlStateStore } from './server/control-state-store.ts';
+import type { ControlStateStore, DurableControlRow } from './server/control-state-store.ts';
 import { createRemoteMeshHost, healthPort as defaultHealthPort, publicPort as defaultPublicPort } from './server/mesh-host.ts';
 import type { RemoteMeshHost } from './server/mesh-host.ts';
 import { createLinuxQualifiedClock } from './server/qualified-clock.ts';
@@ -595,6 +595,36 @@ export function createMondayRemoteRuntime(
   let superseded = false;
   let generationLost = false;
   let clockFenced = false;
+  // The last generation this broker handled, independent of which query
+  // populated the store. Recovery reads and CAS reloads can beat the heartbeat.
+  let lastDiscovered = controlState.snapshot();
+  function discover(source: 'local' | DurableControlRow) {
+    const before = lastDiscovered;
+    const snap = controlState.snapshot();
+    lastDiscovered = snap;
+    if (source === 'local') return;
+    if (!before.killed && snap.killed) {
+      // Deliver a newly discovered durable kill before refresh closes the link.
+      void trunk.killAll({ reason: 'killed', persist: false }).catch(() => undefined);
+    }
+    const revoked = snap.revokedNodeFingerprints.length !== before.revokedNodeFingerprints.length;
+    const added = (!before.killed && snap.killed) || (!before.quarantined && snap.quarantined) ||
+      (!before.recoveryRequired && snap.recoveryRequired);
+    // Only a permit can lower a durable latch. Its committed row can arrive
+    // while the guarded local union still shows the old latch. A restriction
+    // in addition to that CAS advances the generation at least twice.
+    const permit = snap.stateGeneration === before.stateGeneration + 1 &&
+      Number(source.state_generation) === snap.stateGeneration &&
+      Number(source.broker_generation) === before.brokerGeneration && source.boot_id === before.bootId &&
+      ((before.killed && source.killed === false) || (before.quarantined && source.quarantined === false) ||
+        (before.recoveryRequired && source.recovery_required === false));
+    if (added || revoked || (snap.mode !== 'active' && !permit && snap.stateGeneration > before.stateGeneration)) {
+      server.invalidateAuthorizations('durable-restriction-discovered');
+      server.releaseAllLeases();
+      server.refreshConnState();
+    }
+  }
+  controlState.observeChanges?.(discover);
   const brokerGeneration = deps.brokerGeneration ?? createBrokerGeneration({
     connectionString: dbConnectionString,
     pool: deps.brokerGenerationPool,
@@ -650,33 +680,12 @@ export function createMondayRemoteRuntime(
         // §4.3.9: merge the full durable row. A restrictive transition written
         // by another broker immediately invalidates authorization, stops
         // renewals, releases leases and republishes conn.state.
-        // M1-r2: compare the pre-merge snapshot, not a stale boolean. A local
-        // kill latched `killed` synchronously (0 ms fence) before any
-        // heartbeat can arrive, so `before.killed` is already true there; at boot
-        // the claim merge finds no trunk links yet, so the local-only kill
-        // below no-ops instead of re-writing the durable latch.
-        const before = controlState.snapshot();
         controlState.mergeRow?.(row);
+        discover(row);
         const snap = controlState.snapshot();
         const resumed = generationLost && brokerGeneration.authorityValid();
         if (resumed) generationLost = false;
-        if (!before.killed && snap.killed) {
-          // m3 + M1-r2: another broker killed the node and the latch is
-          // already durable in PostgreSQL. Run the LOCAL-ONLY trunk kill
-          // before refreshConnState below can drop the link: the workstation
-          // gets the `kill` record and its bye wait, not a bare close 1000,
-          // and no second restrictive write or audit receipt is issued.
-          void trunk.killAll({ reason: 'killed', persist: false }).catch(() => undefined);
-        }
         if (snap.killed || snap.quarantined || snap.recoveryRequired) {
-          // Recovery targets the existing restriction. A repeated stop advances
-          // the generation even when the set of latches stays the same.
-          if (snap.stateGeneration !== before.stateGeneration ||
-              snap.killed !== before.killed || snap.quarantined !== before.quarantined ||
-              snap.recoveryRequired !== before.recoveryRequired ||
-              snap.revokedNodeFingerprints.length !== before.revokedNodeFingerprints.length) {
-            server.invalidateAuthorizations('durable-restriction-discovered');
-          }
           server.releaseAllLeases();
           server.refreshConnState();
           return;

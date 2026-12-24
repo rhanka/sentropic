@@ -23,7 +23,9 @@ import {
   brokerHeartbeatSql,
 } from '../src/server/broker-generation.ts';
 import type { BrokerGenerationPool } from '../src/server/broker-generation.ts';
-import { InMemoryControlStateStore } from '../src/server/control-state-store.ts';
+import {
+  InMemoryControlStateStore, PgControlStateStore, controlStateRestrictSql, controlStatePermitSql,
+} from '../src/server/control-state-store.ts';
 import { canonicalBytes, encodeRecord, FrameDecoder } from '../src/server/jcs-wire.ts';
 import type { SiteLoginBackend } from '../src/server/site-login-adapter.ts';
 import { PgStepUpJtiStore, stepUpJtiConsumeSql, stepUpJtiSchemaCheckSql } from '../src/server/step-up.ts';
@@ -836,16 +838,37 @@ function fakeGenerationPool(initial: Partial<RuntimeGenRow> = {}) {
   return { pool, row, heartbeatFailure };
 }
 
-for (const scenario of [4, 10, 60, 'quarantine', 'another stop', 'recovery required', 'expired'] as const) {
-  const reopens = typeof scenario === 'number';
-  test(reopens ? `should reopen after an owner stop and a ${scenario} s passkey wait`
+for (const scenario of [4, 10, 60, 'quarantine', 'another stop', 'recovery required', 'expired',
+  'revocation', 'refresh', 'heartbeat failure', 'superseded', 'permit race', 'permit conflict'] as const) {
+  const reopens = typeof scenario === 'number' || scenario === 'permit race';
+  test(scenario === 'permit race' ? 'a heartbeat observing the committed permit does not invalidate its own challenge'
+    : reopens ? `should reopen after an owner stop and a ${scenario} s passkey wait`
     : `should refuse the pending recovery after an owner stop: ${scenario}`, async (t) => {
     t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
-    const { pool, row } = fakeGenerationPool();
+    const { pool, row, heartbeatFailure } = fakeGenerationPool();
     const queries = t.mock.method(pool, 'query');
     const heartbeats = () => queries.mock.calls.filter(({ arguments: args }) => args[0] === brokerHeartbeatSql).length;
     const receipts: BrokerReceipt[] = [];
-    const controlStateStore = new InMemoryControlStateStore({ now: Date.now });
+    const controlStateStore = ['refresh', 'permit race', 'permit conflict'].includes(String(scenario))
+      ? new PgControlStateStore({ now: Date.now, pool: {
+        query: (async (sql: string) => {
+          if (sql === controlStateRestrictSql) {
+            row.killed = true;
+            row.state_generation++;
+          }
+          if (sql === controlStatePermitSql('killed')) {
+            row.state_generation++;
+            if (scenario === 'permit conflict') {
+              row.quarantined = true;
+              return { rows: [] }; // The CAS lost. Its own reload observes the new restriction.
+            }
+            row.killed = false;
+            await advance(brokerHeartbeatMs); // Commit is visible before the CAS response.
+          }
+          return { rows: [{ ...row }] };
+        }) as BrokerGenerationPool['query'],
+      } })
+      : new InMemoryControlStateStore({ now: Date.now });
     const live = await liveRuntime(t, {}, undefined, {
       // Run the production claim, barrier and heartbeat against the fixture's row.
       brokerGeneration: undefined, brokerGenerationPool: pool, controlStateStore,
@@ -887,9 +910,23 @@ for (const scenario of [4, 10, 60, 'quarantine', 'another stop', 'recovery requi
     if (scenario === 'quarantine' || scenario === 'another stop') row.state_generation++;
     // A newly merged latch must also fence independently of the generation check.
     if (scenario === 'recovery required') row.recovery_required = true;
-    const wait = scenario === 'expired' ? challenge.expiresAtMs - live.clock.now() + 1 : (reopens ? scenario : 4) * 1_000;
+    if (scenario === 'revocation') row.revoked_node_fingerprints = ['revoked-only'];
+    if (scenario === 'refresh') {
+      row.state_generation++;
+      assert.equal(await controlStateStore.refresh(), true);
+    }
+    if (scenario === 'heartbeat failure') {
+      heartbeatFailure.fail = true;
+      await advance(brokerHeartbeatMs);
+      heartbeatFailure.fail = false;
+      row.state_generation++;
+    }
+    if (scenario === 'superseded') row.boot_id = 'other-boot';
+    const wait = scenario === 'expired' ? challenge.expiresAtMs - live.clock.now() + 1 :
+      (typeof scenario === 'number' ? scenario : 4) * 1_000;
     await advance(wait);
-    assert.equal(heartbeats() - before, Math.floor(wait / brokerHeartbeatMs));
+    const expected = scenario === 'superseded' ? 1 : Math.floor(wait / brokerHeartbeatMs) + Number(scenario === 'heartbeat failure');
+    assert.equal(heartbeats() - before, expected);
     assert.equal(controlStateStore.snapshot().killed, true);
     const callback = live.provider.approve(start.headers.get('location')!, live.clock.now());
     const confirmation = await live.request(callback);
@@ -908,7 +945,8 @@ for (const scenario of [4, 10, 60, 'quarantine', 'another stop', 'recovery requi
     }
     const discoveries = receipts.filter((r) =>
       r.event === 'authorizations-invalidated' && r.reason === 'durable-restriction-discovered');
-    assert.equal(discoveries.length, reopens || scenario === 'expired' ? 0 : 1);
+    assert.equal(discoveries.length, reopens || scenario === 'expired' || scenario === 'superseded' ? 0 : 1);
+    if (scenario === 'superseded') assert.ok(receipts.some(r => r.event === 'broker-superseded'));
   });
 }
 
