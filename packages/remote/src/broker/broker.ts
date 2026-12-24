@@ -369,6 +369,12 @@ function sameScope(left: BrowserSession | CatalogueAttachment, right: BrowserSes
   return left.meshId === right.meshId && left.tenantId === right.tenantId && left.userId === right.userId;
 }
 
+/** M4 (r3): the challenge names the same terminal and the same share, a revision absent on both sides included. */
+function sameShare(ceremony: CeremonyRecord, terminal: { sid: string } & Identity): boolean {
+  return ceremony.sid === terminal.sid && ceremony.generation === terminal.generation &&
+    ceremony.incarnation === terminal.incarnation && ceremony.shareRevision === terminal.shareRevision;
+}
+
 function sameTerminal(channel: Channel, record: { sid: string; generation?: Generation | number; incarnation: string }): boolean {
   return channel.sid === record.sid && channel.identity?.generation === recordGeneration(record) &&
     channel.identity.incarnation === record.incarnation;
@@ -2025,7 +2031,10 @@ export class RemoteBroker {
     let ceremony: CeremonyRecord | undefined;
     if (suppliedId !== undefined) {
       const live = browser.ceremony;
-      if (!live || live.id !== suppliedId || live.state === 'consumed' || live.state === 'cancelled') {
+      // M4 (r3): a challenge proves the share it was given for, and no other: after a change of
+      // share and a fresh open, the page is given a new challenge, and its passkey is not spent.
+      if (!live || live.id !== suppliedId || live.state === 'consumed' || live.state === 'cancelled' ||
+          !sameShare(live, terminal)) {
         const fresh = this.#issueAcquireCeremony(browser, terminal);
         this.#refuseControl(
           channel, 'refused-step-up-required',
@@ -2167,7 +2176,7 @@ export class RemoteBroker {
         // r4 §2.4: the captured share revision must still be the current one —
         // an off/on of the same incarnation issues a fresh revision and
         // invalidates the ceremony captured under the old one.
-        (ceremony.shareRevision === undefined || channel.identity?.shareRevision === ceremony.shareRevision));
+        channel.identity !== undefined && sameShare(ceremony, { sid: channel.sid, ...channel.identity }));
     const isStillLive = () =>
       this.#accepting && channel.attempt === attempt && attempt.fence === this.#authorizationFence &&
       channel.mapping === mapping && mapping.opened && channel.browserReady &&
@@ -2214,9 +2223,10 @@ export class RemoteBroker {
       const live = isStillLive();
       end();
       if (live) {
-        const { generation, incarnation } = channel.identity!;
+        // M4 (r3): the new challenge is for the whole identity of the channel, share included.
+        const { generation, incarnation, shareRevision } = channel.identity!;
         const fresh = includeFreshChallenge
-          ? this.#issueAcquireCeremony(browser, { sid: channel.sid, generation, incarnation })
+          ? this.#issueAcquireCeremony(browser, { sid: channel.sid, generation, incarnation, shareRevision })
           : undefined;
         this.#refuseControl(channel, 'refused-step-up-required', reason, fresh);
         this.#schedule();
