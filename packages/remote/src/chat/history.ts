@@ -12,7 +12,7 @@ export interface OlderPage {
   readonly before: string | null;
   readonly partial: boolean;
 }
-export type OlderRefusal = 'stale-cursor' | 'replaced' | 'not-live' | 'timeout' | 'invalid-reply' | 'limit';
+export type OlderRefusal = 'stale-cursor' | 'replaced' | 'not-live' | 'timeout' | 'invalid-reply' | 'limit' | 'busy';
 
 /** The opaque place of a page: 16 lowercase hexadecimal digits. */
 export const isPlace = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{16}$/.test(value);
@@ -25,6 +25,8 @@ const KEPT_BYTES = 1024 * 1024;
 const PAGE_BYTES = 256;
 const PAGES = 256;
 const WAIT_MS = 8_000;
+/** Calls that may wait for one place: another one is told to come back. */
+const WAITING = 4;
 const KEYS = new Set(['v', 't', 'ch', 's', 'sid', 'producer', 'requestId', 'index', 'last', 'partial', 'before', 'event']);
 const EVENT_KEYS = 'data,kind,turnId';
 // Nothing of the past asks for an approval, answers a sending, or says what the conversation can do now.
@@ -39,6 +41,8 @@ interface Asked {
   events: OlderEvent[];
   bytes: number;
   partial?: boolean;
+  /** When the request last went to the workstation. It goes again after a silence, whoever waits. */
+  sentAt: number;
   readonly waiting: Set<Answer>;
 }
 
@@ -56,22 +60,33 @@ export class OlderTurns {
   #over?: Over;
   #asked?: Asked;
 
-  async read(place: string, producer: string, ask: (request: OlderRequest) => boolean, clock: BrokerClock): Promise<OlderPage | OlderRefusal> {
+  async read(place: string, producer: string, ask: (request: OlderRequest) => boolean, clock: BrokerClock,
+    signal?: AbortSignal): Promise<OlderPage | OlderRefusal> {
     if (producer !== this.#producer) this.#restart(producer);
     const kept = this.#pages.get(place);
     if (kept) return kept;
     if (place !== this.#next) return 'stale-cursor';
     if (this.#over) return this.#over;
-    const asked = this.#asked ??= { requestId: randomBytes(12).toString('base64url'), events: [], bytes: 0, waiting: new Set() };
+    const asked = this.#asked ??=
+      { requestId: randomBytes(12).toString('base64url'), events: [], bytes: 0, sentAt: -Infinity, waiting: new Set() };
     // A second call for the same place joins the first one. After a silence, the same request goes again.
-    if (!asked.waiting.size && !ask({ requestId: asked.requestId, producer, before: place || null })) return 'not-live';
+    if (clock.now() - asked.sentAt >= WAIT_MS) {
+      if (!ask({ requestId: asked.requestId, producer, before: place || null })) return 'not-live';
+      asked.sentAt = clock.now();
+    }
+    if (asked.waiting.size >= WAITING) return 'busy';
+    if (signal?.aborted) return 'timeout';
     return new Promise((resolve) => {
       const answer: Answer = (value) => {
         cancel();
+        signal?.removeEventListener('abort', leave);
         asked.waiting.delete(answer);
         resolve(value);
       };
-      const cancel = clock.schedule(WAIT_MS, () => answer('timeout'));
+      // A call that stops leaves at once, and its place goes to another one.
+      const leave = () => answer('timeout');
+      const cancel = clock.schedule(WAIT_MS, leave);
+      signal?.addEventListener('abort', leave, { once: true });
       asked.waiting.add(answer);
     });
   }
