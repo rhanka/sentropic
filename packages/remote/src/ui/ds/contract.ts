@@ -46,10 +46,12 @@ export interface SessionListProperties {
   readonly controlled: true;
   readonly statusLabels: Words;
   readonly statusTones: Readonly<Record<string, Tone>>;
+  /** Ask. */
+  readonly statusSigns: Readonly<Record<string, Shape>>;
   readonly locale: string;
   readonly emptyLabel: string;
   /** Ask. */
-  readonly labels: { readonly unread: string; pending(count: number): string; omitted(count: number): string };
+  readonly labels: { readonly unread: string; readonly progress: string; pending(count: number): string; omitted(count: number): string };
 }
 /** Ask: the focus follows its row, also when the row goes to another group. */
 export interface SessionListMethods {
