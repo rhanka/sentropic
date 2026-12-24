@@ -26,8 +26,9 @@ export interface ConversationOptions {
   /** Local reason even when permission or credit forbids sending a gap. */
   readonly onClose?: (ch: number, reason: CloseReason) => void;
   readonly now?: () => number;
-  /** Suspend-aware link clock and its fallback, both in milliseconds. */
+  /** Parking requires a continuous suspend-aware link clock, in milliseconds. */
   readonly readBootMs?: () => number | null;
+  /** Can shorten parking, but stops in suspend and cannot establish a safe resume alone. */
   readonly monotonicNow?: () => number;
   readonly intervalMs?: number;
 }
@@ -44,31 +45,34 @@ export function createConversationModule(options: ConversationOptions): Conversa
   const findSession: StreamOptions['findSession'] = options.findSession ??
     ((pid, prior) => findClaudeSession(pid, { env: options.env }, prior));
   const live = new Map<number, ConversationStream>();
-  const stamp = () => ({
-    boot: options.readBootMs?.() ?? null,
-    mono: options.monotonicNow?.() ?? performance.now(),
-  });
-  const parked = new Map<ConversationStream, ReturnType<typeof stamp>>();
+  type Stamp = { boot: number; mono: number };
+  const parked = new Map<ConversationStream, Stamp>();
+  let lastBoot = 0;
   let timer: NodeJS.Timeout | null = null;
   const liveText = new LiveTextFiles(options.env);
 
-  function expireParked(): void {
-    if (!parked.size) return;
-    const current = stamp();
+  function checkParking(): Stamp | null {
+    let current: Stamp | null = null;
+    try {
+      const boot = options.readBootMs?.();
+      const mono = options.monotonicNow?.() ?? performance.now();
+      if (boot != null && Number.isFinite(boot) && boot >= lastBoot && Number.isFinite(mono)) {
+        current = { boot, mono };
+      }
+    } catch { /* A failed reading invalidates every parked reader. */ }
+    lastBoot = current?.boot ?? 0;
     for (const [stream, since] of parked) {
-      // A missing or regressing boot reading must never mix the two time origins.
-      const elapsed = current.boot !== null && since.boot !== null && current.boot >= since.boot
-        ? current.boot - since.boot
-        : current.mono - since.mono;
-      if (elapsed >= PARK_MS) drop(stream);
+      if (!current || current.boot - since.boot >= PARK_MS ||
+          current.mono < since.mono || current.mono - since.mono >= PARK_MS) drop(stream);
     }
+    return current;
   }
 
   function schedule(): void {
     if (timer !== null || (live.size === 0 && parked.size === 0)) return;
     timer = setTimeout(() => {
       timer = null;
-      expireParked();
+      if (parked.size) checkParking();
       // Each stream serializes its own reads. A busy store must not delay other channels.
       for (const stream of live.values()) void stream.tick().catch(() => undefined);
       schedule();
@@ -92,12 +96,13 @@ export function createConversationModule(options: ConversationOptions): Conversa
     const stream = live.get(ch);
     if (!stream) return;
     live.delete(ch);
-    if (!resumable) {
+    const since = resumable ? checkParking() : null;
+    if (!since) {
       stream.close();
       return stopIfIdle();
     }
     stream.detach();
-    parked.set(stream, stamp());
+    parked.set(stream, since);
     if (parked.size > MAX_PARKED) drop(parked.keys().next().value!);
   }
 
@@ -127,7 +132,7 @@ export function createConversationModule(options: ConversationOptions): Conversa
       }
       if (record.receivedThroughSeq !== 0 || record.receivedThroughBytes !== 0) return;
       // A reconnect may precede the first scheduled poll after waking.
-      expireParked();
+      if (parked.size) checkParking();
       // An unknown producer starts again from the file. The site clears its old copy.
       let stream = [...parked.keys()].find(item => item.attach(channel, record, true));
       if (stream) parked.delete(stream);

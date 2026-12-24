@@ -68,7 +68,7 @@ export class Reader {
 }
 
 export function start(claude: FakeClaude): ConversationModule {
-  const module = createConversationModule({ env: claude.env, intervalMs: 5,
+  const module = createConversationModule({ env: claude.env, intervalMs: 5, readBootMs: () => 100_000,
     findSession: pid => findClaudeSession(pid, claude) });
   modules.push(module);
   return module;
