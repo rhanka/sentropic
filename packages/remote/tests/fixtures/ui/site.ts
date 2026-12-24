@@ -6,7 +6,7 @@ export const capabilities: Fields = { state: 'capabilities', revision: 4, struct
 /** Lets the streams and the promises go on. Time does not move. */
 export async function flow() { for (let turn = 0; turn < 30; turn++) await new Promise((resolve) => setImmediate(resolve)); }
 
-/** The site side of one conversation: a test says what each request receives. A number is a refusal. */
+/** The site side of one conversation: a test says what each request receives. A number is a refusal, a promise that never ends a silence. */
 export function conversationSite() {
   /** `bootstrap` completes each answer. After the last page comes the start of the conversation. */
   const next: { bootstrap: object | number; pages: (object | number)[]; writes: (object | number)[] } = { bootstrap: {}, pages: [], writes: [] };
@@ -24,7 +24,7 @@ export function conversationSite() {
     const path = url.pathname.split('/').at(-1)!;
     calls.push({ path, query: url.search, headers: new Headers(init?.headers), body: init?.body ? JSON.parse(String(init.body)) : undefined });
     if (path === 'bootstrap') return answer(typeof next.bootstrap === 'number' ? next.bootstrap : { cursor: 'start', events: [], ...next.bootstrap });
-    if (path === 'history') return answer(next.pages.shift() ?? { events: [], before: null, partial: false });
+    if (path === 'history') return answer(await next.pages.shift() ?? { events: [], before: null, partial: false });
     if (path !== 'stream') return answer(next.writes.shift() ?? { disposition: 'pending' }, 202);
     return new Response(new ReadableStream({
       start(controller) {

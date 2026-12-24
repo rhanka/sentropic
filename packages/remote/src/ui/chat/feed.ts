@@ -63,11 +63,11 @@ export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
   }
   const messages = () => under(live.messages);
 
+  /** What a cut leaves unanswered did not come. That stays said, with the way to ask again, and so does what the site cannot give. */
   function forgetPages() {
+    if (asking) answer = 'failed';
     asking?.abort();
     asking = before = undefined;
-    // A site that cannot give them says it once, not after each cut.
-    if (answer === 'failed') answer = undefined;
     pages = [];
   }
 
