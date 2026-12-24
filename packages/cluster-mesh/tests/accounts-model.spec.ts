@@ -35,12 +35,24 @@ describe('accounts: the relations in the language of engram', () => {
 
   it('should refuse what the relations do not allow, even from a rule that is wrong', () => {
     const add = (sql: string) => () => { base.exec(sql); };
-    const person = "insert into person (id, kind, guardian, sign_in, wishes) values"; const line = 'insert into may_play_with (id, a, b, yes_a, yes_b, back, until) values';
-    base.exec(`${person} ('a', 'adult', null, 'sign-in-a', '[]'), ('b', 'child', 'a', null, '[]')`); base.exec(`${line} ('1', 'a', 'b', 0, 0, null, null)`);
-    for (const wrong of [`${person} ('c', 'child', null, null, '[]')`, `${person} ('c', 'adult', 'a', 'sign-in-c', '[]')`, `${person} ('c', 'child', 'nobody', null, '[]')`, `${person} ('c', 'robot', 'a', null, '[]')`, `${person} ('c', 'adult', null, 'sign-in-a', '[]')`]) expect(add(wrong), wrong).toThrow();
+    const person = "insert into person (wishes, id, kind, guardian, nickname, declared_at, sign_in, number) values ('[]',"; const line = 'insert into may_play_with (id, a, b, yes_a, yes_b, back, until) values';
+    base.exec(`${person} 'a', 'adult', null, null, null, 'sign-in-a', '1'); ${person} 'b', 'child', 'a', '[0,0]', 0, null, null)`); base.exec(`${line} ('1', 'a', 'b', 0, 0, null, null)`);
+    for (const wrong of [
+      "'c', 'child', null, '[0,0]', 0, null, null", "'c', 'child', 'c', '[0,0]', 0, null, null", "'c', 'child', 'nobody', '[0,0]', 0, null, null", "'c', 'child', 'a', null, 0, null, null", "'c', 'child', 'a', '[0,0]', null, null, null",
+      "'c', 'child', 'a', '[0,0]', 0, 'sign-in-c', null", "'c', 'child', 'a', '[0,0]', 0, null, '2'", "'c', 'robot', 'a', '[0,0]', 0, null, null",
+      "'c', 'adult', 'a', null, null, 'sign-in-c', '2'", "'c', 'adult', null, null, null, null, '2'", "'c', 'adult', null, null, null, 'sign-in-c', null", "'c', 'adult', null, null, null, 'sign-in-a', '2'", "'c', 'adult', null, null, null, 'sign-in-c', '1'",
+    ]) expect(add(`${person} ${wrong})`), wrong).toThrow();
     for (const wrong of ["'2', 'a', 'b', 0, 0, null, null", "'2', 'b', 'a', 0, 0, null, null", "'2', 'a', 'nobody', 0, 0, null, null"]) expect(add(`${line} (${wrong})`), wrong).toThrow();
     base.exec('delete from may_play_with');
     for (const wrong of ["'2', 'a', 'b', 0, null, null, null", "'2', 'a', 'b', 0, null, 42, null", "'2', 'a', 'b', 0, 0, 42, 9"]) expect(add(`${line} (${wrong})`), wrong).toThrow(); // an exchange has its digits and its end, an agreement has neither
     base.exec(`${line} ('2', 'a', 'b', 0, null, 42, 9)`);
+  });
+
+  it('should keep the version of the tables in the base, change nothing twice, and refuse a base that a later version has written', () => {
+    const version = (one: DatabaseSync): unknown => one.prepare('pragma user_version').get(); const own = new DatabaseSync(':memory:');
+    createTables(own); createTables(own); expect(version(own)).toEqual({ user_version: 1 });
+    own.exec('pragma user_version = 2'); expect(() => { createTables(own); }).toThrow('later version');
+    const half = new DatabaseSync(':memory:'); half.exec('create table session (id text)'); expect(() => { createTables(half); }).toThrow(); // one part of the step fails
+    expect([version(half), half.prepare('select name from sqlite_schema').all()]).toEqual([{ user_version: 0 }, [{ name: 'session' }]]);
   });
 });
