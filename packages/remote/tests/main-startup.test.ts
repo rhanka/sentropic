@@ -1,9 +1,11 @@
 import { approvedKey } from './fixtures/approved-key.ts';
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
+import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { setImmediate } from 'node:timers/promises';
 import { WebSocket } from 'ws';
 import { AuditHttpSink } from '../src/audit/http-sink.ts';
 import { AuditPgSink, auditReadinessProbeSql } from '../src/audit/pg-sink.ts';
@@ -17,6 +19,7 @@ import type { MondayRuntimeDeps } from '../src/main.ts';
 import {
   brokerAdvanceWatermarkSql,
   brokerClaimSql,
+  brokerHeartbeatMs,
   brokerHeartbeatSql,
 } from '../src/server/broker-generation.ts';
 import type { BrokerGenerationPool } from '../src/server/broker-generation.ts';
@@ -29,6 +32,7 @@ import { passkeyFreshAcr } from '../src/ports/remote.ts';
 import { fakeClaimedBrokerGeneration } from './fixtures/broker/claimed-generation.ts';
 import { Clock } from './fixtures/broker/scenario.ts';
 import { preprodConfig } from './fixtures/config/activation.ts';
+import { liveRuntime } from './fixtures/live/runtime.ts';
 
 const ed25519 = generateKeyPairSync('ed25519');
 const publicPem = ed25519.publicKey.export({ type: 'spki', format: 'pem' }).toString();
@@ -830,6 +834,82 @@ function fakeGenerationPool(initial: Partial<RuntimeGenRow> = {}) {
     }) as BrokerGenerationPool['query'],
   };
   return { pool, row, heartbeatFailure };
+}
+
+for (const scenario of [4, 10, 60, 'quarantine', 'another stop', 'recovery required', 'expired'] as const) {
+  const reopens = typeof scenario === 'number';
+  test(reopens ? `should reopen after an owner stop and a ${scenario} s passkey wait`
+    : `should refuse the pending recovery after an owner stop: ${scenario}`, async (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+    const { pool, row } = fakeGenerationPool();
+    const queries = t.mock.method(pool, 'query');
+    const heartbeats = () => queries.mock.calls.filter(({ arguments: args }) => args[0] === brokerHeartbeatSql).length;
+    const receipts: BrokerReceipt[] = [];
+    const controlStateStore = new InMemoryControlStateStore({ now: Date.now });
+    const live = await liveRuntime(t, {}, undefined, {
+      // Run the production claim, barrier and heartbeat against the fixture's row.
+      brokerGeneration: undefined, brokerGenerationPool: pool, controlStateStore,
+      qualifiedClock: { sample: () => ({ bootTimeMs: Date.now(), utcMs: Date.now(), utcErrorBoundMs: 10 }) },
+      auditSink: { isReady: () => true, append: async (receipt) => { receipts.push(receipt); } },
+    });
+    const advance = async (ms: number) => {
+      for (let left = ms; left > 0; left -= brokerHeartbeatMs) {
+        const step = Math.min(left, brokerHeartbeatMs);
+        t.mock.timers.tick(step);
+        live.clock.advance(step);
+        await setImmediate(); // Let the asynchronous heartbeat merge and rearm.
+      }
+    };
+    await advance(8_000); // Cross the predecessor barrier.
+    const stop = await live.request('/api/v1/kill', { method: 'POST' });
+    assert.equal(stop.status, 200);
+    row.killed = true;
+    row.state_generation = Number((await stop.json() as { stateGeneration: string }).stateGeneration);
+
+    const socket = new WebSocket(`ws://127.0.0.1:${live.publicPort}/ws/v1`, { headers: live.headers() });
+    t.after(() => socket.terminate());
+    const receive = async () => {
+      const [data] = await once(socket, 'message', { signal: AbortSignal.timeout(5_000) });
+      return JSON.parse(String(data));
+    };
+    assert.deepEqual((await receive()).latches, ['killed']);
+    socket.send(JSON.stringify({ v: 1, s: 1, t: 'ctl.recover', ch: 0, op: 'reactivate' }));
+    const challenge = await receive();
+    assert.equal(challenge.t, 'ctl.recover.state');
+    assert.equal(challenge.state, 'step-up-required');
+    const start = await live.request('/auth/step-up/start', {
+      method: 'POST', body: new URLSearchParams({ startTicket: challenge.startTicket }),
+    });
+    assert.equal(start.status, 303);
+
+    const before = heartbeats();
+    if (scenario === 'quarantine') row.quarantined = true;
+    if (scenario === 'quarantine' || scenario === 'another stop') row.state_generation++;
+    // A newly merged latch must also fence independently of the generation check.
+    if (scenario === 'recovery required') row.recovery_required = true;
+    const wait = scenario === 'expired' ? challenge.expiresAtMs - live.clock.now() + 1 : (reopens ? scenario : 4) * 1_000;
+    await advance(wait);
+    assert.equal(heartbeats() - before, Math.floor(wait / brokerHeartbeatMs));
+    assert.equal(controlStateStore.snapshot().killed, true);
+    const callback = live.provider.approve(start.headers.get('location')!, live.clock.now());
+    const confirmation = await live.request(callback);
+    assert.equal(confirmation.status, 303);
+    const response = await live.request('/api/v1/reactivate', {
+      method: 'POST', body: JSON.stringify({ recoveryChallengeId: challenge.recoveryChallengeId }),
+    });
+    assert.equal(response.status, reopens ? 200 : 409);
+    assert.equal(controlStateStore.snapshot().killed, !reopens);
+    const body = await response.json() as { control?: string; latches?: string[]; code?: string };
+    if (reopens) {
+      assert.equal(body.control, 'active');
+      assert.deepEqual(body.latches, []);
+    } else {
+      assert.equal(body.code, 'refused-state-changed');
+    }
+    const discoveries = receipts.filter((r) =>
+      r.event === 'authorizations-invalidated' && r.reason === 'durable-restriction-discovered');
+    assert.equal(discoveries.length, reopens || scenario === 'expired' ? 0 : 1);
+  });
 }
 
 class RuntimePeer {
