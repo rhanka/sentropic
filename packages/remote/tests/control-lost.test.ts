@@ -125,3 +125,23 @@ test('should keep the terminal when the page gives control back while it is take
   answer();
   goesOn(node, browser, ch);
 });
+
+// Server need 1: until the workstation answers the sync of a page that comes back, the site cannot
+// ask for it. A press meanwhile is answered, never dropped: the page can press again.
+test('should answer a press made while the workstation has not answered the sync of the page', { timeout }, async (t) => {
+  const s = scenario(t);
+  const { browser, node, ch } = await controlled(s);
+  node.receive(takenBack(ch));
+  browser.drop();
+  const back = await s.browser();
+  back.resume(7);
+  const next = node.socket.last('term.open').ch;
+  node.opened(next);
+  assert.equal(back.socket.last('term.ctl.state').state, 'taken-back', 'the site knows the loss already');
+  const asked = () => node.socket.all('term.ctl').filter(({ action }) => action === 'acquire').length;
+  back.acquire();
+  assert.deepEqual([asked(), back.socket.last('term.ctl.state').state], [1, 'refused-held']);
+  node.receive({ t: 'term.in.synced', ch: next, sid: terminal.sid, epoch: 7, syncedThroughInSeq: 0, evicted: false });
+  back.acquire();
+  assert.deepEqual([asked(), node.socket.last('term.ctl').ch], [2, next]);
+});
