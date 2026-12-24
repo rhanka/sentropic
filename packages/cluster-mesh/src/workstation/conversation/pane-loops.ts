@@ -12,18 +12,18 @@ export function readLoops(root: string, env: NodeJS.ProcessEnv, now: number) {
       scanned = true;
       try {
         const { loops, warnings } = listObjectiveLoopsWithDiagnostics(root);
+        complete = !warnings.length;
         for (const loop of loops) {
-          if (!loop.id) return;
+          if (!loop.id) { complete = false; continue; }
           const attendance = loopAttendance(root, loop, env, now);
-          const suspended = ['stalled', 'degraded'].includes(loop.status) || attendance === 'unattended';
+          const suspended = ['blocked', 'stalled', 'degraded'].includes(loop.status) || attendance === 'unattended';
           if (!suspended && attendance !== 'attended') continue;
           for (const { h2aInstance: id, status } of loop.agents) {
             if (typeof id !== 'string' || !id || ['done', 'dead', 'failed', 'cancelled'].includes(status)) continue;
             if (byInstance.get(id) !== 'suspended') byInstance.set(id, suspended ? 'suspended' : 'armed');
           }
         }
-        complete = !warnings.length;
-      } catch { /* No negative evidence from an unreadable store. */ }
+      } catch { complete = false; /* No negative evidence from an unreadable store. */ }
     }
     if (!instance) return complete && !byInstance.size ? 'none' : undefined;
     return byInstance.get(instance) ?? (complete ? 'none' : undefined);
