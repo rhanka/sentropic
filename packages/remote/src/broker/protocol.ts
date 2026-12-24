@@ -224,7 +224,7 @@ export interface ConnState {
   ch: 0;
   mode: 'full' | 'restricted';
   reason?: 'killed' | 'node-quarantined' | 'recovery-required' | 'broker-generation-unconfirmed' |
-    'broker-fence-pending' | 'audit-unavailable';
+    'broker-superseded' | 'broker-fence-pending' | 'audit-unavailable';
   lastStop?: LastStop;
   controlGrant: boolean;
   grantExpiresAtMs?: number;

@@ -97,7 +97,8 @@ export function readConnStateHint(frame: {
   const lastStop = readLastStop(frame.lastStop);
   const reason = frame.reason;
   if (reason !== undefined && reason !== 'killed' && reason !== 'node-quarantined' && reason !== 'recovery-required' &&
-      reason !== 'broker-generation-unconfirmed' && reason !== 'broker-fence-pending' && reason !== 'audit-unavailable') return null;
+      reason !== 'broker-generation-unconfirmed' && reason !== 'broker-superseded' &&
+      reason !== 'broker-fence-pending' && reason !== 'audit-unavailable') return null;
   return {
     t: 'conn.state',
     ch: 0,

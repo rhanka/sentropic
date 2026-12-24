@@ -231,7 +231,8 @@ async function take(t: TestContext, live: LiveRuntime) {
   assert.equal((await live.request(live.provider.approve(challenge.location, Date.now()))).status, 303);
   const grant = await phone.retry(challenge.id);
   assert.equal(grant.state, 'granted');
-  return () => phone.type(Number(grant.epoch), 1);
+  let sequence = 0;
+  return () => phone.type(Number(grant.epoch), ++sequence);
 }
 
 async function recover(t: TestContext, live: LiveRuntime, op: 'resume-after-unclean' | 'reactivate') {
@@ -358,6 +359,7 @@ for (const seconds of [3, 5, 10]) {
     const desk = await workstation(t, live, ['s1']);
     const key = await take(t, live);
     await silence(seconds, async client => {
+      const start = Date.now();
       await sleep(2_000);
       key();
       await sleep(700);
@@ -365,6 +367,14 @@ for (const seconds of [3, 5, 10]) {
         where datname = current_database() and wait_event_type = 'Lock'`);
       assert.ok(waiting.rows[0].n > 0);
       assert.equal(desk.typed(), '');
+      if (seconds === 10) {
+        for (const offset of [6_000, 9_000]) {
+          await sleep(Math.max(0, start + offset - Date.now()));
+          key();
+        }
+        assert.equal((await health(live, 'readyz/control')).status, 503);
+        assert.equal((await health(live, 'livez')).status, 200);
+      }
     });
     await eventually(async () => {
       const status = await (await health(live, 'healthz/control')).json();
@@ -383,6 +393,7 @@ for (const seconds of [3, 5, 10]) {
     // lost epoch, which the broker quite deliberately refuses to reuse.
     const next = await workstation(t, live, ['s1'], 'state.active', undefined, undefined, undefined, 1);
     const freshKey = await take(t, live);
+    assert.equal(next.typed(), '', 'no input from the old grant reaches the new lease');
     freshKey();
     await next.next('term.in');
     assert.equal(next.typed(), 'a');

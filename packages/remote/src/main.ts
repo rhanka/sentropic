@@ -971,6 +971,7 @@ export function createMondayRemoteRuntime(
     verifyWorkspace,
     personalWorkspace: enrollment?.personalWorkspace,
     isGenerationConfirmed: () => generationConfirmed(),
+    isSuperseded: () => superseded,
     clockQualified,
     authorityValid: () => brokerGeneration.authorityValid(),
     authorityExpiresAtMs: () => brokerGeneration.state().authorityExpiresAtMs,

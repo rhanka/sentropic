@@ -969,10 +969,12 @@ for (const scenario of [4, 10, 60, 'quarantine', 'another stop', 'recovery requi
       heartbeatFailure.fail = false;
       row.state_generation++;
     }
+    const replacement = scenario === 'superseded' ? receive() : undefined;
     if (scenario === 'superseded') row.boot_id = 'other-boot';
     const wait = scenario === 'expired' ? challenge.expiresAtMs - live.clock.now() + 1 :
       (typeof scenario === 'number' ? scenario : 4) * 1_000;
     await advance(wait);
+    if (replacement) assert.equal((await replacement).reason, 'broker-superseded');
     const expected = scenario === 'superseded' ? 1 : Math.floor(wait / brokerHeartbeatMs) + Number(scenario === 'heartbeat failure');
     assert.equal(heartbeats() - before, expected);
     assert.equal(controlStateStore.snapshot().killed, true);

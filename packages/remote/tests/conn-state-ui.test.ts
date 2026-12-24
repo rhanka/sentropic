@@ -34,6 +34,7 @@ test('should keep only the stop reason and epoch time, independently of a tempor
   const frame = connStateFrame([], { reason: 'broker-generation-unconfirmed', brokerFencePending: true });
   const empty = readConnStateHint(frame)!;
   assert.equal(empty.reason, 'broker-generation-unconfirmed');
+  assert.equal(readConnStateHint({ ...frame, reason: 'broker-superseded' })?.reason, 'broker-superseded');
   assert.equal(Object.hasOwn(empty, 'lastStop'), false);
   for (const reason of ['owner-kill', 'recovery']) {
     const lastStop = { reason, at: 1_798_087_250_000 };

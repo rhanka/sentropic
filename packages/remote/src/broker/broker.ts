@@ -90,6 +90,7 @@ export interface RemoteBrokerOptions {
   readonly onAuditUnavailable?: () => void;
   /** MONDAY.md §4.3.9: `false` while the broker generation is unconfirmed. */
   readonly isGenerationConfirmed?: () => boolean;
+  readonly isSuperseded?: () => boolean;
   /** r4 §4.3.9: `false` until the predecessor barrier completed and the watermark committed. */
   readonly barrierComplete?: () => boolean;
   /** r4 §4.3.9: `false` while the request-anchored generation-authority window is expired. */
@@ -428,6 +429,7 @@ export class RemoteBroker {
   readonly #v1ExpiresAtMs?: number;
   readonly #controlStateStore?: ControlStateStore;
   readonly #isGenerationConfirmed?: () => boolean;
+  readonly #isSuperseded?: () => boolean;
   readonly #barrierComplete?: () => boolean;
   readonly #authorityValid?: () => boolean;
   readonly #authorityExpiresAtMs?: () => number | null;
@@ -469,6 +471,7 @@ export class RemoteBroker {
     this.#v1ExpiresAtMs = options?.v1ExpiresAtMs;
     this.#controlStateStore = options?.controlState;
     this.#isGenerationConfirmed = options?.isGenerationConfirmed;
+    this.#isSuperseded = options?.isSuperseded;
     this.#barrierComplete = options?.barrierComplete;
     this.#authorityValid = options?.authorityValid;
     this.#authorityExpiresAtMs = options?.authorityExpiresAtMs;
@@ -850,7 +853,9 @@ export class RemoteBroker {
   }
 
   #connState(browser: Browser): ConnState {
-    const restricted = this.restrictedReason();
+    // The final hint before disconnect distinguishes an actual takeover
+    // from temporary loss of confirmation without changing terminal errors.
+    const restricted = this.#isSuperseded?.() ? 'broker-superseded' : this.restrictedReason();
     const fencePending = this.brokerFencePending();
     const reason = restricted ?? (fencePending ? 'broker-fence-pending' : !this.isAuditHealthy() ? 'audit-unavailable' : undefined);
     const grant = !reason && this.#hasValidControlGrant(browser) ? browser.controlGrant : undefined;
