@@ -157,3 +157,17 @@ test('should hold a request for control until the site answers one, whatever com
   receive(synced(0));
   assert.equal(asked(), before + 1);
 });
+
+test('should tell a gesture that another one took its place, and nothing to the same one made again', (t) => {
+  const { view, receive } = terminal(t);
+  receive(control('released', 1));
+  const said: string[] = [];
+  const [run, first, second] = ['run', 'first', 'second'].map((word) => () => { said.push(word); });
+  view.withControl(run, first);
+  view.withControl(run, first);
+  assert.deepEqual(said, []);
+  view.withControl(run, second);
+  assert.deepEqual(said, ['first']);
+  receive(control('granted', 2));
+  assert.deepEqual(said, ['first', 'run']);
+});

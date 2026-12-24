@@ -96,16 +96,17 @@ async function line(t: TestContext, story: readonly ChatEvent[] = []) {
   return { ...page, input, tap, beside: () => input.closest('.st-chatComposer')!.previousElementSibling!.textContent };
 }
 /** The first request has its answer, and another one comes. */
-function another(): ChatEvent[] {
+function another(displayId = 'other'): ChatEvent[] {
   const asked = saveReport();
   const { data, ...row } = asked.at(-1)!;
-  return [{ state: 'approval_resolved', displayId: data.displayId, outcome: 'allow' }, { ...data, displayId: 'other', target: 'reports/monthly.svg' }]
+  return [{ state: 'approval_resolved', displayId: data.displayId, outcome: 'allow' }, { ...data, displayId, target: 'reports/monthly.svg', expiresAt: Number(data.expiresAt) + 1 }]
     .map((said, at) => ({ ...row, sequence: asked.length + 1 + at, data: said }) as ChatEvent);
 }
 const questions: readonly [string, (page: Awaited<ReturnType<typeof line>>) => unknown, (readonly ChatEvent[])?][] = [
   ['the list tells', ({ list }) => list(3, 'waiting')],
   ['the screen does not show yet', ({ site }) => site.tell(saveReport())],
   ['takes the place of the one that was there', ({ site }) => site.tell(another()), saveReport()],
+  ['bears the name of the one that was there', ({ site }) => site.tell(another('save')), saveReport()],
 ];
 for (const [name, ask, story] of questions) {
   test(`a text that waits for control never answers a question that ${name}: it stays, and the page says so`, async (t) => {
@@ -203,6 +204,14 @@ test('while the agent works a square takes the place of the arrow: it stops the 
   await wait(STOP_MS);
   assert.deepEqual([main().dataset.icon, main().getAttribute('aria-label'), main().disabled], ['send', says('chat.send'), false]);
   assert.deepEqual([field.value, hint(), typed().length], ['Only the last week', '', 2]);
+});
+
+test('a text that waits for control says that it stays when another gesture takes its place', async (t) => {
+  const { main, beside, input, grant, typed } = await line(t, working().events);
+  main().click();
+  assert.deepEqual([beside(), input.value], [says('terminal.send.refused'), 'In the other folder']);
+  grant();
+  assert.deepEqual(typed(), [' \x1b'], 'the stop alone');
 });
 
 test('an answer that ended before control came is not stopped', async (t) => {
