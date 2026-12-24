@@ -251,6 +251,24 @@ test('as many other words do not take the ones on screen away', async (t) => {
   assert.deepEqual([readable(feed.messages.at(-1)!), feed.reading], [['None of it is there'], false], 'a source that says no more is believed');
 });
 
+test('something is missing where nothing was read, and nowhere else', async (t) => {
+  const { site, feed, wait, shown } = await opened(t, 'a', 'b');
+  /** The same words can come in one piece. */
+  const whole = (id: string) => { const one = tape(id); one.user('Ask ' + id); one.emit('content_delta', { delta: 'Say ' + id }); one.done(); return one.events; };
+  const read = async (view: string, truncated: boolean, events: readonly ChatEvent[]) => {
+    site.next.bootstrap = { truncated, events: events.map(({ type, ...event }) => ({ ...event, eventType: type })) };
+    feed.open(view);
+    await flow();
+    await wait(LONGEST_MS);
+  };
+  await read('v2', true, ['b', 'c'].flatMap(whole));
+  assert.equal(shown(), 'a b c', 'the site has lost what the page still has');
+  await read('v3', true, ['x', 'y'].flatMap(whole));
+  assert.equal(shown(), 'a b c ?x y');
+  await read('v4', false, turns('x', 'y', 'z'));
+  assert.equal(shown(), 'a b c ?x y z', 'nothing came to fill it meanwhile');
+});
+
 test('turns that do not meet the former ones say that something is missing', async (t) => {
   const { site, feed, wait, shown } = await opened(t, 'a', 'b');
   feed.open('v2');
