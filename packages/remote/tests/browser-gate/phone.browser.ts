@@ -401,6 +401,33 @@ test('should say that another one has control, next to the keys, and which butto
   await open();
 });
 
+test('should offer to start over to who comes back to the page while the window of the passkey is still open', async (t) => {
+  const { page, provider, confirmPasskey } = await opened(t, weeklyReport(), short);
+  // A window that shows something else than the pages of the provider stays bound to this one, which waits for it.
+  provider.cuts = false;
+  const bar = page.locator('[slot=header-actions]');
+  const take = bar.getByRole('button', { name: fr('control.take'), exact: true });
+  const passkey = async () => {
+    const popup = page.waitForEvent('popup', { timeout: 5_000 });
+    await take.tap({ timeout: 2_000 });
+    return popup;
+  };
+  const left = await passkey();
+  await left.getByRole('button', { name: 'Passkey', exact: true }).waitFor({ timeout: 5_000 });
+  await bar.getByText(fr('stepUp.pending'), { exact: true }).waitFor({ timeout: 5_000 });
+  assert.equal(await take.isDisabled(), true, 'the person is at the passkey');
+  // What the browser of a phone says of a tab that comes to the front: here, each page always has it.
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange', { bubbles: true })));
+  const said = bar.getByText(fr('stepUp.detached'), { exact: true });
+  await said.waitFor({ timeout: 2_000 });
+  await page.screenshot({ path: '/shots/phone-passkey-back.png', animations: 'disabled' });
+  assert.deepEqual([await inSight(said), await inSight(take)], [true, true]);
+  const again = await passkey();
+  assert.equal(left.isClosed(), true);
+  await confirmPasskey(again);
+  await bar.getByText(fr('control.granted')).waitFor({ timeout: 5_000 });
+});
+
 test('should offer control again as soon as the link of the phone is back, and say that the site still keeps the one from before', async (t) => {
   const session = await asking(t);
   const { page, key, offer, answer, confirmPasskey } = session;
