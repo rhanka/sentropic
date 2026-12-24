@@ -5,7 +5,7 @@ import { STOP_MS } from '../src/ui/chat/commands.ts';
 import { LONGEST_MS, QUIET_MS } from '../src/ui/chat/feed.ts';
 import type { ChatEvent } from '../src/ui/chat/reader.ts';
 import { messages } from '../src/ui/i18n/messages.ts';
-import { button } from './fixtures/ui/browser.ts';
+import { address, button } from './fixtures/ui/browser.ts';
 import { conversation, readOnly } from './fixtures/ui/conversation.ts';
 import { same } from './fixtures/ui/same.ts';
 import { capabilities } from './fixtures/ui/site.ts';
@@ -247,6 +247,40 @@ test('a stop without effect says so, and gives the field back', async (t) => {
   await applied(4);
   await wait(STOP_MS);
   assert.equal(hint(), says('chat.unstopped'));
+});
+
+const givenUp: Readonly<Record<string, (page: Awaited<ReturnType<typeof conversation>>) => void | Promise<void>>> = {
+  'somebody else has control': ({ socket }) => socket.emit({ ...address, t: 'term.ctl.state', state: 'refused-held' }),
+  'the person goes and answers Claude': async ({ root, site, wait }) => {
+    await site.tell(saveReport());
+    await wait();
+    button(root, says('chat.ask.terminal')).click();
+  },
+  'the link is cut': ({ socket }) => socket.handlers.close(),
+  'the workstation takes no key': ({ grant, socket }) => { grant(); socket.emit({ t: 'term.in.ack', ch: 2, inSeq: 1, result: 'refused' }); },
+};
+for (const [why, happens] of Object.entries(givenUp)) test(`a stop says that it never left when ${why}`, async (t) => {
+  const page = await conversation(t, { story: working().events });
+  const { main, hint, wait } = page;
+  main().click();
+  assert.equal(hint(), '', 'it waits for control');
+  await happens(page);
+  await wait();
+  assert.ok(hint()!.startsWith(says('chat.stopUnsent')), hint()!);
+  await wait(STOP_MS);
+  assert.equal(hint()!.includes(says('chat.unstopped')), false, 'there is nothing to check');
+});
+
+test('a stop that meets a text on its way says that this text kept it here', async (t) => {
+  const { main, write, grant, typed, hint, site, wait } = await conversation(t, { story: weeklyReport() });
+  write('Now the month');
+  main().click();
+  grant();
+  await site.tell(working().events);
+  await wait();
+  assert.equal(main().dataset.icon, 'stop');
+  main().click();
+  assert.deepEqual([hint(), typed()], [says('chat.stopBehind'), ['Now the month']], 'its return waits, and the stop did not leave');
 });
 
 test('a text that may have arrived is checked first, and one gesture opens the field again', async (t) => {

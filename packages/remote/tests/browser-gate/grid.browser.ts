@@ -359,6 +359,31 @@ test('should follow the keyboard: a page up, a page down, and the column where t
   assert.ok(await frame.evaluate((node) => node.scrollLeft > 100), 'the end of the line is in sight');
 });
 
+test('should show the end of a line that a person says at once, and leave the lines where their finger has put them', async (t) => {
+  const { page, desk, frame, seen, tell, write, takeControl, pull, shot } = await terminal(t, PHONE);
+  await tell(1, 80);
+  await write('> ');
+  await takeControl();
+  await frame.tap();
+  const says = async (words: string) => {
+    await page.keyboard.insertText(words);
+    assert.equal(Buffer.from(String((await desk.next('term.in')).dataB64), 'base64').toString(), words);
+  };
+  /** What the program writes, once it rests. */
+  const draws = async (text: string) => { await write(text); await page.waitForTimeout(150); };
+  const said = 'Count the sales of each day of the week, then draw them on one chart';
+  await says(said);
+  await draws(said);
+  assert.equal((await seen('on one chart')).whole, true, 'the program has written it, and its end is in sight');
+  await shot('phone-terminal-said');
+
+  await says(' for me');
+  await pull({ x: 200 });
+  const place = await frame.evaluate((node) => node.scrollLeft);
+  await draws(' for me');
+  assert.equal(await frame.evaluate((node) => node.scrollLeft), place, 'who goes back to its beginning stays there');
+});
+
 test('should show a terminal once the output of now is there, say how far a long opening is, and show its lines to who asks', async (t) => {
   const { page, desk, open, frame, rows, seen, replay, shot } = await terminal(t, SHORT);
   const says = (key: MessageKey) => page.locator('[slot=header-actions]').getByText(fr(key));
@@ -381,6 +406,17 @@ test('should show a terminal once the output of now is there, say how far a long
   await far(50).waitFor({ timeout: 5_000 });
   const keys = page.getByRole('group', { name: fr('terminal.keys') });
   const place = await keys.boundingBox();
+  const together = await far(50).evaluate(({ firstChild }) => {
+    const text = firstChild as Text;
+    const top = (at: number) => {
+      const range = document.createRange();
+      range.setStart(text, at);
+      range.setEnd(text, at + 1);
+      return range.getBoundingClientRect().top;
+    };
+    return [...text.data.matchAll(/\s[:%]/g)].map(({ index = 0 }) => top(index + 1) === top(index - 1));
+  });
+  assert.deepEqual(together, [true, true], 'no sign goes alone to the next line');
   await shot('phone-terminal-opening');
   await replay(8);
   await far(80).waitFor({ timeout: 1_000 });

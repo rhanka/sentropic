@@ -123,6 +123,8 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
   // A gesture whose control did not come. The view tells it once, by this same function.
   const kept = () => { outcome = 'kept'; changed(); };
   const late = () => { outcome = 'unstopped'; changed(); };
+  /** The stop never left: control did not come for it. */
+  const unsent = () => { outcome = 'stopUnsent'; changed(); };
 
   function forgetHalt() {
     clearTimeout(halt?.timer);
@@ -170,14 +172,15 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
         const stop: typeof halt = halt = { turn: turn.key };
         const left = terminal.interrupt((result) => {
           if (halt !== stop) return;
-          if (result !== 'sent') { forgetHalt(); late(); return; }
+          if (result !== 'sent') { forgetHalt(); (result === 'refused' ? unsent : late)(); return; }
           stop.timer = setTimeout(() => {
             if (context().turn?.key === stop.turn) { stop.silent = context().turn!.version; late(); }
           }, STOP_MS);
         });
-        if (!left) { forgetHalt(); late(); }
+        // With control, only a text that is still leaving keeps it here.
+        if (!left) { forgetHalt(); outcome = 'stopBehind'; }
         changed();
-      }, late);
+      }, unsent);
       changed();
     },
     freeze() { if (current?.key && outcome === 'pending') finish('uncertain'); },
