@@ -30,19 +30,55 @@ function code(doc: Document, kind = '') {
   return node;
 }
 
-/** One argument of a call: its name, then its text, or its lines in a frame. */
-function argument(doc: Document, arg: ChatArgument, title: string) {
+/** One argument of a call: its name, then its text, or its lines in a frame. A line that is there stays when others come. */
+function argument(doc: Document) {
   const node = make(doc, 'div', 'st-chatArgument');
-  if (arg.name) node.append(make(doc, 'span', 'st-chatArgument__name', arg.name));
-  if ('text' in arg) node.append(make(doc, 'span', 'st-chatArgument__text', arg.text));
-  else {
-    const frame = code(doc, ' st-chatCode--lines');
-    frame.setAttribute('aria-label', arg.name ?? title);
-    frame.append(...arg.lines.map(({ text, change }) =>
-      make(doc, change === 'removed' ? 'del' : change === 'added' ? 'ins' : 'span', 'st-chatCode__line', text)));
-    node.append(frame);
-  }
-  return node;
+  const name = make(doc, 'span', 'st-chatArgument__name');
+  const words = make(doc, 'span', 'st-chatArgument__text');
+  const frame = code(doc, ' st-chatCode--lines');
+  let lines: HTMLElement[] = [];
+  return {
+    node,
+    update(arg: ChatArgument, title: string) {
+      write(name, arg.name ?? '');
+      if ('text' in arg) write(words, arg.text);
+      else {
+        frame.setAttribute('aria-label', arg.name ?? title);
+        lines = arg.lines.map(({ text, change }, at) => {
+          const tag = change === 'removed' ? 'del' : change === 'added' ? 'ins' : 'span';
+          const line = lines[at]?.localName === tag ? lines[at] : make(doc, tag, 'st-chatCode__line');
+          write(line, text);
+          return line;
+        });
+        place(frame, lines);
+      }
+      place(node, [...(arg.name ? [name] : []), 'text' in arg ? words : frame]);
+    },
+  };
+}
+
+/** What a call asks. Each argument is found again by its name, and by its rank among those that have the same one. */
+function request(doc: Document) {
+  const node = make(doc, 'div', 'st-chatToolCall__args');
+  let parts = new Map<string, ReturnType<typeof argument>>();
+  let asked: readonly ChatArgument[] = [];
+  return {
+    node,
+    update(args: readonly ChatArgument[], title: string) {
+      if (args === asked) return;
+      asked = args;
+      const ranks = new Map<string, number>();
+      parts = new Map(args.map((arg) => {
+        const { name = '' } = arg;
+        ranks.set(name, (ranks.get(name) ?? 0) + 1);
+        const key = ranks.get(name) + ' ' + name;
+        const part = parts.get(key) ?? argument(doc);
+        part.update(arg, title);
+        return [key, part];
+      }));
+      place(node, [...parts.values()].map((part) => part.node));
+    },
+  };
 }
 
 const TONES = { running: 'info', completed: 'success', failed: 'error' } as const;
@@ -65,9 +101,8 @@ function tool(doc: Document, toggle: Toggle): Part<'tool-call'> {
     root.append(label, content);
     return { root, name(title: string) { label.textContent = title; } };
   };
-  const [list, output] = [make(doc, 'div', 'st-chatToolCall__args'), code(doc)];
-  const [args, result] = [section(list), section(output)];
-  let asked: readonly ChatArgument[] = [];
+  const [asked, output] = [request(doc), code(doc)];
+  const [args, result] = [section(asked.node), section(output)];
   let shown: BlockOf<'tool-call'>;
   line.type = 'button';
   line.addEventListener('click', () => toggle({ toolCallId: shown.toolCallId, expanded: !shown.expanded }, line));
@@ -90,13 +125,12 @@ function tool(doc: Document, toggle: Toggle): Part<'tool-call'> {
       line.setAttribute('aria-expanded', String(expanded));
       chevron.classList.toggle('st-chatToolCall__chevron--open', expanded);
       args.name(labels.args);
-      if (block.args !== asked) list.replaceChildren(...block.args.map((arg) => argument(doc, arg, labels.args)));
-      asked = block.args;
+      asked.update(block.args, labels.args);
       result.name(labels.result);
       output.setAttribute('aria-label', labels.result);
       write(output, block.result ?? '');
       cut.textContent = truncated ? labels.truncated : '';
-      const sections = [...(asked.length ? [args.root] : []), ...(block.result ? [result.root] : [])];
+      const sections = [...(block.args.length ? [args.root] : []), ...(block.result ? [result.root] : [])];
       place(body, sections);
       place(node, [line, ...(expanded && sections.length ? [body] : []), ...(truncated ? [cut] : [])]);
     },
