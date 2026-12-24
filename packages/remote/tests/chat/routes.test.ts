@@ -18,6 +18,8 @@ function setup() {
     resolveChatView: (_, ref, sid) => ref === view.chatViewRef && sid === view.sid ? view : undefined,
     start: (_, __, feed) => { starts++; feed.unavailable('unsupported'); return true; },
     stream: () => new Response('stream'),
+    // No workstation behind these routes: older turns are refused, as when no conversation is live.
+    older: async () => 'not-live',
   });
   return { app, starts: () => starts };
 }
@@ -34,6 +36,12 @@ test('both routes reject anonymous, cross-site and wrong-view requests without s
     }
   }
   assert.equal(starts(), 0);
+});
+
+test('an authorized history GET is answered, never a 500', async () => {
+  const { app } = setup();
+  const response = await app.request(path + 'history', { headers });
+  assert.deepEqual([response.status, (await response.json()).reason], [409, 'not-live']);
 });
 
 test('a terminal-only bootstrap is explicit and repeated GETs share one watch', async () => {
@@ -68,10 +76,14 @@ test('a real broker watch feeds bootstrap and the stream, then revocation purges
   mountChatRoutes(app, {
     origin, now: clock.now, views: service.chatViews, verifyOwnerSession: async () => owner,
     resolveChatView: service.resolveChatView, start: service.startChat, stream: reader => chatStream(reader, clock),
+    older: service.olderChat, moved: service.chatMoved,
   });
   const get = (action: string, extra = {}) => app.request(path + action, { headers: { 'X-Remote-View': ref, ...extra } });
   const bootstrap = await (await get('bootstrap')).json();
   assert.equal(bootstrap.reason, 'connecting');
+  const older = await get('history');
+  // These rows carry no share revision: the workstation reads none of its conversation.
+  assert.deepEqual([older.status, (await older.json()).reason], [403, 'forbidden'], 'no older turn without a share of the right shape');
   assert.equal(host.socket.last('x-sx-watch').producer, null);
   const view = service.resolveChatView(owner, ref)!;
   const feed = service.chatViews.get(view)!;

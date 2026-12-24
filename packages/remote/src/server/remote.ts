@@ -4,6 +4,7 @@ import { deliveries } from '../chat/delivery.ts';
 import { VolatileCommands } from '../chat/reservations.ts';
 import type { ChatView } from '../broker/broker.ts';
 import type { ChatFeed } from '../chat/feed.ts';
+import type { OlderPage, OlderRefusal } from '../chat/history.ts';
 import type { BrokerAudit } from '../audit/broker.ts';
 import { RemoteBroker } from '../broker/broker.ts';
 import type { PersonalWorkspaceResolver, RecoveryChallenge, WorkspaceVerifier } from '../broker/broker.ts';
@@ -123,6 +124,7 @@ export function createRemoteServer<Router>(options: Options<Router>) {
     revokeStepUpAuthorizations: options.revokeStepUpAuthorizations,
     verifyWorkspace: options.verifyWorkspace,
     personalWorkspace: options.personalWorkspace,
+    olderPage: (view, record, bytes) => chatViews.older(view)?.receive(record, bytes),
   });
   siteLogin.mount(root, remoteMounts.siteLogin);
   const prepare: PrepareBrowserUpgrade = async (request) => {
@@ -161,10 +163,12 @@ export function createRemoteServer<Router>(options: Options<Router>) {
     chatReceipts: (view: ChatView) => commands.receipts(view, clock.now()),
     isAccepting: () => broker.isAccepting(),
     resolveChatView: broker.resolveChatView.bind(broker),
+    chatMoved: broker.chatMoved.bind(broker),
     watchChat: broker.watchChat.bind(broker),
     chatViews,
     startChat(session: BrowserSession, view: ChatView, feed: ChatFeed) {
       feed.controllerEpoch = () => broker.chatControllerEpoch(view);
+      feed.older = chatViews.openOlder(view);
       const { producer, cliSeq } = feed.store.head;
       return broker.watchChat(view, {
         authorized: () => !feed.closed && broker.resolveChatView(session, view.chatViewRef, view.sid) === view,
@@ -176,8 +180,24 @@ export function createRemoteServer<Router>(options: Options<Router>) {
         },
       }, producer ? { producer, afterCliSeq: cliSeq } : undefined);
     },
+    /** Older turns of a live conversation, from `place`: '' for the first page, else the `before` of the last one. */
+    async olderChat(view: ChatView, place: string, signal?: AbortSignal): Promise<OlderPage | OlderRefusal> {
+      // The workstation reads a share of its own shape only (22 base64url characters).
+      if (!/^[A-Za-z0-9_-]{22}$/.test(view.shareRevision ?? '')) return 'forbidden';
+      const feed = chatViews.get(view);
+      const { producer, cliSeq } = feed?.store.head ?? {};
+      // Only once the opening snapshot is read, up to its boundary (CM-RECORDS.md).
+      if (!feed?.older || feed.reason !== 'live' || !producer || !(Number(cliSeq) >= Number(feed.capabilities?.liveBoundary))) return 'not-live';
+      const answer = await feed.older.read(place, producer, (request) => broker.askOlder(view, request), clock, signal);
+      // The conversation can change hands during the wait, even in the batch that brought the page.
+      return chatViews.get(view) === feed && feed.reason === 'live' && feed.store.head.producer === producer ? answer : 'replaced';
+    },
     /** §4.3.2: the 1 s deadline sweep, driven by the composition root. */
-    sweep: () => { broker.sweep(); chatViews.sweep(clock.now()); },
+    sweep: () => {
+      broker.sweep();
+      chatViews.sweep(clock.now());
+      chatViews.keepOlder((view) => broker.chatMapped(view));
+    },
     isAuditHealthy: () => broker.isAuditHealthy(),
     resetAuditHealthy: () => broker.resetAuditHealthy(),
     releaseAllLeases: () => broker.releaseAllLeases(),

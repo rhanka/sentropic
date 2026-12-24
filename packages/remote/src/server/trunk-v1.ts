@@ -1,3 +1,4 @@
+import { isUtf8 } from 'node:buffer';
 import { createHash, createPublicKey, randomBytes, verify } from 'node:crypto';
 import { encodeTrunkFrame, isSxRecord, isSxWatch, trunkRecordDirection, trunkRecordJcsBytes } from '#cluster-mesh/trunk';
 import type { KeyObject } from 'node:crypto';
@@ -388,8 +389,41 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
     return typeof type === 'string' && (type.startsWith('sx.') || type === 'x-sx-watch');
   }
 
+  /** The extensions of the conversation workstation (CM-RECORDS.md): at most 8,192 bytes of JSON each. */
+  const extensionTypes: ReadonlySet<unknown> = new Set(['x-sx-summary', 'x-workstation-name', 'x-term-size', 'x-sx-page']);
+  /** Each one keeps the bytes it came in, and is judged once its sequence is consumed. */
+  const extensions = new WeakMap<Record<string, unknown>, { bytes: number; text: boolean }>();
+
+  /** Deeper than any extension (a page holds a status with its metadata), or a number that is not finite. */
+  function bounded(value: unknown, depth = 8): boolean {
+    if (value === null || typeof value === 'string' || typeof value === 'boolean') return true;
+    if (typeof value === 'number') return Number.isFinite(value);
+    return typeof value === 'object' && depth > 0 && Object.values(value).every((item) => bounded(item, depth - 1));
+  }
+
+  /**
+   * An extension within 8,192 bytes as it came, in strict UTF-8 and bounded, goes to the broker with that length.
+   * Another one is ignored; a page that still names its request is told malformed, so that the view that asked
+   * answers 502 invalid-reply. None ends the link, nor escapes the adapter.
+   */
+  function deliverExtension(link: Link, record: Record<string, unknown>, raw: { bytes: number; text: boolean }): void {
+    const { t, ch, s, sid, producer, requestId } = record;
+    const named = [sid, producer, requestId].every((value) => typeof value === 'string' && value.length <= 64);
+    const delivered = raw.bytes <= 8_192 && raw.text && bounded(record) ? record
+      : t === 'x-sx-page' && named ? { v: 1, t, ch, s, sid, producer, requestId, malformed: true } : undefined;
+    try {
+      if (delivered) link.connection?.receive(delivered as unknown as TrunkRecord, raw.bytes);
+    } catch {
+      // An extension grants nothing and ends nothing.
+    }
+  }
+
   // Check before x-* extension handling, casts and recursive canonicalization.
   function acceptInbound(frame: Record<string, unknown>, bytes: Buffer): boolean {
+    if (extensionTypes.has(frame.t)) {
+      extensions.set(frame, { bytes: bytes.length, text: isUtf8(bytes) });
+      return true;
+    }
     if (!structured(frame.t)) return true;
     return trunkRecordDirection(frame.t) === 'node-to-app' && isSxRecord(frame) &&
       bytes.equals(trunkRecordJcsBytes(frame));
@@ -643,6 +677,8 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
   function handleChannel0(link: Link, record: Record<string, unknown>): boolean {
     if (record.ch !== 0) return false;
     const t = record.t;
+    // What the workstation says beside its list goes to the broker, from a link that serves only.
+    if ((t === 'x-sx-summary' || t === 'x-workstation-name') && link.live && link.connection && !link.probing) return false;
     if (typeof t === 'string' && t.startsWith('x-')) {
       // SPEC §7.2 / h2a idle `x-liveness` extension record on ch:0.
       return true;
@@ -963,8 +999,16 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
     if (!link.live || !link.connection || !Number.isSafeInteger(record.ch)) {
       return refuse(link, 'protocol-error', 'protocol-error');
     }
+    const extension = extensions.get(record);
+    if (extension) return deliverExtension(link, record, extension);
     // Measure raw encoded JCS bytes on the inbound record before local translation.
-    const wireBytes = canonicalBytes(record).length;
+    let wireBytes: number;
+    try {
+      wireBytes = canonicalBytes(record).length;
+    } catch {
+      // Too deep, or a number that is not finite: a record without canonical form ends its link, not the server.
+      return refuse(link, 'protocol-error', 'invalid-record');
+    }
     const translated = translateInbound(record);
     link.connection.receive(translated as unknown as TrunkRecord, wireBytes);
   }

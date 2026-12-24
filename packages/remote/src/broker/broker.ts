@@ -25,6 +25,7 @@ import type { ControlStateStore } from '../server/control-state-store.ts';
 import { ChatWatch } from './chat-watch.ts';
 import type { ChatSink, ChatCheckpoint } from './chat-watch.ts';
 import { BrowserCatalogue } from './catalogue.ts';
+import { Notices } from './notices.ts';
 import { base64Bytes, CreditLedger, inputBytes, inputRecords, ordinal, recordBytes, windowBytes, windowRecords } from './flow.ts';
 import { BrokerOperationAuthorizer, WriteAheadAuditGate } from './operation-authorizer.ts';
 import {
@@ -45,8 +46,8 @@ import {
 import type {
   BrowserErrorCode, BrowserFrame, BrowserMessage, BrowserRecord, BrowserSession, BrokerClock, BrokerSocket,
   ConnLatch, ConnState, Control, ControlRefusalReason, ControlState, Err, Generation, Input, InputAck, InputSync,
-  Loss, LossOrLeaseExpired, Open, Opened, Output,
-  RecoverRequest, RecoveryOpWire, Resize, Resume, Stop, TrunkFrame, TrunkRecord,
+  Loss, LossOrLeaseExpired, OlderRecord, OlderRequest, Open, Opened, Output,
+  RecoverRequest, RecoveryOpWire, Resize, Resized, Resume, Stop, TrunkFrame, TrunkRecord,
 } from './protocol.ts';
 import { leaseExpiredLoss, stepUpPendingState } from './protocol.ts';
 
@@ -79,6 +80,8 @@ export interface RemoteBrokerOptions {
   readonly verifyWorkspace?: WorkspaceVerifier;
   /** Workspace of the rows that name none. Absent, those rows are refused. */
   readonly personalWorkspace?: PersonalWorkspaceResolver;
+  /** One frame of older turns for the view of its mapping, live or not: the view that asked judges it. */
+  readonly olderPage?: (view: ChatView, record: OlderRecord, bytes: number) => void;
   readonly stepUpGate?: StepUpGatePort;
   readonly canMutate?: () => boolean | Promise<boolean>;
   readonly durableAudit?: boolean;
@@ -167,6 +170,27 @@ const maxBrowserChannels = 32;
 const maxTrunkChannels = 24;
 const maxSegmentBytes = 4 * 1024 * 1024;
 const offlineCatalogue = { rows: [], truncatedRows: 0, offline: true };
+
+/**
+ * Browser-bound only: the markers and the summaries never enter a trunk (h2a) record. They are added before the
+ * record is measured and paid for, and a summary that may not be read any more is taken out of a waiting list.
+ */
+function shapeCatalogue(
+  record: CatalogueRecord, offline: boolean, notices: Notices | undefined, readable: (row: CatalogueRow) => boolean,
+): CatalogueRecord {
+  if (record.t === 'cat.snapshot.part') {
+    const told = (row: CatalogueRow) => 'summary' in row;
+    if (!record.rows.some(told)) return record;
+    return { ...record, rows: record.rows.map((row) => {
+      if (!told(row) || (notices && readable(row))) return row;
+      const { summary: _, ...rest } = row as CatalogueRow & { summary: unknown };
+      return rest;
+    }) };
+  }
+  const name = record.t === 'cat.snapshot.end' ? notices?.name : undefined;
+  if (record.t !== 'cat.snapshot.end' || (!offline && !name)) return record;
+  return { ...record, ...(offline ? { offline: true } : {}), ...(name ? { workstationName: name } : {}) };
+}
 const emptyCatalogue: CatalogueSlice = { rows: [], truncatedRows: 0 };
 
 interface Identity {
@@ -239,6 +263,8 @@ interface Link {
   credit: CreditLedger;
   channels: Map<number, Channel>;
   nextCh: number;
+  /** What the workstation said beside its list during this watch, since its last list failure. */
+  notices?: Notices;
   watching: boolean;
   /** Undefined until the first list of this link, false once the workstation withdrew its list. */
   catalogueReady?: boolean;
@@ -438,6 +464,9 @@ export class RemoteBroker {
   readonly #revokeStepUp?: (siteSessionId: string) => void;
   readonly #verifyWorkspace?: WorkspaceVerifier;
   readonly #personalWorkspace?: PersonalWorkspaceResolver;
+  readonly #olderPage?: RemoteBrokerOptions['olderPage'];
+  /** The list of the workstation that the last checked list of each node came from. */
+  readonly #verifiedFrom = new WeakMap<Node, CatalogueSlice>();
   readonly #tickets: ReturnType<typeof createStartTicketRegistry>;
   /** Recovery challenges minted over `/ws/v1`, redeemed by the HTTP routes (§2.4). */
   readonly #recoveryChallenges = new Map<string, RecoveryChallenge>();
@@ -479,6 +508,7 @@ export class RemoteBroker {
     this.#revokeStepUp = options?.revokeStepUpAuthorizations;
     this.#verifyWorkspace = options?.verifyWorkspace;
     this.#personalWorkspace = options?.personalWorkspace;
+    this.#olderPage = options?.olderPage;
     this.#tickets = options?.stepUpTickets ?? createStartTicketRegistry({ clock });
     this.#auditGate = this.#durableAudit
       ? new WriteAheadAuditGate({
@@ -942,6 +972,21 @@ export class RemoteBroker {
     return this.#nodes.get(key)?.verifiedSlice;
   }
 
+  /**
+   * What a conversation may read of a share: its exact row, operable, neither excluded nor revoked. While the
+   * workspaces of a new list are checked, the current list of the workstation must still give the same row.
+   */
+  #readable(node: Node, sid: string, view: Pick<CatalogueRow, 'generation' | 'incarnation' | 'shareRevision'>): boolean {
+    const same = (row: CatalogueRow | undefined): row is CatalogueRow => !!row?.operable && !row.excluded &&
+      row.instanceStatus !== 'revoked' && String(row.generation ?? '') === String(view.generation) &&
+      (row.incarnation ?? '') === (view.incarnation ?? '') && row.shareRevision === view.shareRevision;
+    if (!same(this.#visibleSlice(node.attachment)?.rows.find((row) => row.sid === sid))) return false;
+    if (!this.#verifyWorkspace) return true;
+    const raw = this.#readModel.read(node.attachment)?.rows.find((row) => row.sid === sid);
+    const from = this.#verifiedFrom.get(node)?.rows.find((row) => row.sid === sid);
+    return same(raw) && !!from && raw.workspaceId === from.workspaceId;
+  }
+
   #shareRevisionOf(
     attachment: CatalogueAttachment, sid: string, generation: Generation, incarnation: string,
   ): string | undefined {
@@ -1311,16 +1356,64 @@ export class RemoteBroker {
     return watch.start(this.#clock, this.#chatDiscoveryMs);
   }
 
-  #chatLive(channel: Channel, view: ChatView): boolean {
+  /**
+   * The owner still holds the terminal of this view and every right to it, but the view is gone: the terminal
+   * moved to another mapping, or lost its workstation. A share, session or fence that ended is not that.
+   */
+  chatMoved(session: BrowserSession, view: ChatView): boolean {
+    const browser = this.#browsers.get(view.connectionId);
+    const channel = browser?.channels.get(view.ch);
+    return !!browser && channel?.channelId === view.channelId && this.isConnectionLive(browser.id, session.siteSessionId) &&
+      sameScope(session, browser.session) && session.expiresAt > this.#clock.now() && this.#base(browser).ok &&
+      channel.mapping?.chat?.view !== view;
+  }
+
+  /** The view still names the mapping of its terminal, live or not. */
+  chatMapped(view: ChatView): boolean {
+    return this.#browsers.get(view.connectionId)?.channels.get(view.ch)?.mapping?.chat?.view === view;
+  }
+
+  /** Asks the workstation for older turns while the watch of this view is live. The frames go to `olderPage`. */
+  askOlder(view: ChatView, request: OlderRequest): boolean {
+    const channel = this.#browsers.get(view.connectionId)?.channels.get(view.ch);
+    const mapping = channel?.mapping;
+    if (!channel || !mapping?.chat?.watch || mapping.chat.watch.closed || !this.#chatLive(channel, view)) return false;
+    return this.#sendTrunk(mapping.link, { t: 'x-sx-history', ch: mapping.ch, sid: channel.sid, ...request });
+  }
+
+  /** The current mapping of this terminal, on a share that its page may still observe. */
+  #observing(channel: Channel): boolean {
     const { browser, mapping, node, identity, sid } = channel;
-    return this.#accepting && channel.browserReady && !!browser.socket && !!identity &&
-      !!mapping?.opened && mapping.chat?.view === view && mapping.chat.socket === browser.socket &&
+    return this.#accepting && channel.browserReady && !!browser.socket && !!identity && !!mapping?.opened &&
       node.link === mapping.link && mapping.link.catalogueReady === true && mapping.link.channels.get(mapping.ch) === channel &&
-      browser.channels.get(view.ch) === channel && browser.id === view.connectionId &&
-      sameScope(browser.session, node.attachment) && sameTerminal(channel, view) &&
-      identity.shareRevision === view.shareRevision &&
-      this.#shareRevisionOf(node.attachment, sid, view.generation, view.incarnation) === view.shareRevision &&
+      browser.channels.get(channel.ch) === channel && sameScope(browser.session, node.attachment) &&
       this.#observeOpen(browser, node.attachment, sid, identity).ok;
+  }
+
+  #chatLive(channel: Channel, view: ChatView): boolean {
+    const { browser, mapping, identity } = channel;
+    return this.#observing(channel) && mapping?.chat?.view === view && mapping.chat.socket === browser.socket &&
+      browser.channels.get(view.ch) === channel && browser.id === view.connectionId && sameTerminal(channel, view) &&
+      identity?.shareRevision === view.shareRevision && this.#readable(channel.node, channel.sid, view);
+  }
+
+  /** A size or a page of older turns, on the current mapping of its own terminal only. */
+  #fromTerminal(link: Link, record: Resized | OlderRecord, encodedBytes?: number): void {
+    const channel = link.channels.get(record.ch);
+    const mapping = channel?.mapping;
+    if (!channel || mapping?.link !== link || mapping.ch !== record.ch || record.sid !== channel.sid) return;
+    if (record.t === 'x-sx-page') {
+      // Older turns belong to the view of this mapping, whatever happens to its watch.
+      if (mapping.chat) this.#olderPage?.(mapping.chat.view, record, encodedBytes ?? Infinity);
+      return;
+    }
+    // A size and nothing else: no credit, no control, never a `term.resize`. Any other one is ignored.
+    const { cols, rows } = { ...record.size };
+    if (this.#observing(channel) && record.incarnation === channel.identity?.incarnation &&
+        [cols, rows].every((value) => ordinal(value, 1) && value <= 65_535)) {
+      channel.size = { cols, rows };
+      this.#sendChannel(channel, { t: 'x-term-size', ch: channel.ch, sid: channel.sid, incarnation: record.incarnation, size: { ...channel.size } });
+    }
   }
 
   /** Redeems a start ticket (§2.4 phase 2). */
@@ -1463,6 +1556,13 @@ export class RemoteBroker {
   }
 
   #fromTrunk(link: Link, record: TrunkRecord, encodedBytes?: number): void {
+    // An extension (CM-RECORDS.md) grants nothing and ends nothing: one on a channel that is not its own is ignored.
+    if (record.t === 'x-sx-summary' || record.t === 'x-workstation-name') {
+      // Said on channel zero during a watch only, for the pages that watch.
+      if (record.ch === 0 && link.watching) this.#noticesOf(link).receive(record);
+      return;
+    }
+    if (record.t === 'x-term-size' || record.t === 'x-sx-page') return this.#fromTerminal(link, record, encodedBytes);
     if (record.ch === 1) {
       if (record.t === 'cat.snapshot.part' || record.t === 'cat.snapshot.end' || record.t === 'cat.delta') {
         this.#fromCatalogue(link, record, encodedBytes);
@@ -3385,8 +3485,28 @@ export class RemoteBroker {
     const watching = [...this.#browsers.values()].some((browser) => browser.socket && sameScope(browser.session, node.attachment));
     if (watching === link.watching) return;
     link.watching = watching;
+    // The workstation says its name and each summary again after its next `watch.start`.
+    link.notices = undefined;
     if (this.#sendTrunk(link, { t: watching ? 'watch.start' : 'watch.stop', ch: 1 }) && watching) {
       this.#grantCatalogue(link);
+    }
+  }
+
+  /** A notice of a retired watch or list changes nothing. */
+  #noticesOf(link: Link): Notices {
+    const notices: Notices = link.notices ?? new Notices(link.node.attachment, this.#clock, () => {
+      if (link.notices === notices) this.#notice(link);
+    });
+    return link.notices = notices;
+  }
+
+  /** Only what is said beside the rows changed: no share is compared or revoked here. */
+  #notice(link: Link): void {
+    const node = link.node;
+    if (node.link !== link || !link.catalogueReady) return;
+    node.revision = ++this.#catalogueRevision;
+    for (const browser of this.#browsers.values()) {
+      if (sameScope(browser.session, node.attachment)) this.#publish(browser);
     }
   }
 
@@ -3404,6 +3524,8 @@ export class RemoteBroker {
     node.verifiedSlice = undefined;
     node.verifySeq = (node.verifySeq ?? 0) + 1;
     link.catalogueReady = false;
+    // Nothing proves that what was said before still holds: the workstation says it again (FL3 rejected).
+    link.notices = undefined;
     for (const channel of node.channels) channel.mapping?.chat?.watch?.close('closed');
     this.#audit.record('catalogue-invalidated', 1, {
       nodeId: node.attachment.nodeId,
@@ -3451,6 +3573,11 @@ export class RemoteBroker {
 
   #broadcastCatalogue(node: Node): void {
     const link = node.link;
+    // What this list ended stops now, not once the workspaces are checked.
+    if (link?.catalogueReady) {
+      link.notices?.retire(this.#readModel.read(node.attachment)?.rows ?? []);
+      this.#retireChats(node);
+    }
     if (this.#verifyWorkspace && link?.catalogueReady) {
       const raw = this.#readModel.read(node.attachment);
       if (!raw) return;
@@ -3506,6 +3633,7 @@ export class RemoteBroker {
     if (refused > 0) this.#audit.record('catalogue-omitted', refused, { nodeId: node.attachment.nodeId, reason: 'workspace-refused' });
     const slice = Object.freeze({ rows: Object.freeze(verified), truncatedRows: raw.truncatedRows + refused });
     node.verifiedSlice = slice;
+    this.#verifiedFrom.set(node, raw);
     this.#commitCatalogue(node, slice);
   }
 
@@ -3518,16 +3646,22 @@ export class RemoteBroker {
     if (node.link?.catalogueReady) {
       const sids = new Set((slice?.rows ?? []).map((row) => row.sid));
       for (const removed of node.lastSids ?? []) {
-        if (!sids.has(removed)) this.revokeShare(removed);
+        if (sids.has(removed)) continue;
+        this.revokeShare(removed);
+        node.link?.notices?.forget(removed);
       }
       node.lastSids = sids;
-      for (const channel of node.channels) {
-        const chat = channel.mapping?.chat;
-        if (chat?.watch && !this.#chatLive(channel, chat.view)) chat.watch.close('closed');
-      }
+      this.#retireChats(node);
     }
     for (const browser of this.#browsers.values()) {
       if (sameScope(browser.session, node.attachment)) this.#publish(browser);
+    }
+  }
+
+  #retireChats(node: Node): void {
+    for (const channel of node.channels) {
+      const chat = channel.mapping?.chat;
+      if (chat?.watch && !this.#chatLive(channel, chat.view)) chat.watch.close('closed');
     }
   }
 
@@ -3542,31 +3676,26 @@ export class RemoteBroker {
     // and the `ctl.recover` exchange only — no catalogue.
     if (!this.#base(browser).ok) return;
     const entries = [];
-    const offlineNodes = new Set<string>();
     for (const node of this.#nodes.values()) {
       if (!node.revision || !sameScope(browser.session, node.attachment)) continue;
+      const link = node.link;
       // A dropped link is marked offline until the first list of the next one; a link up
       // with a failed catalogue clears the rows without proposing a reconnect `up`.
       const slice = node.link?.catalogueReady ? this.#visibleSlice(node.attachment)
         : node.link?.catalogueReady === false ? emptyCatalogue
         : offlineCatalogue;
-      if (slice) {
-        entries.push({ nodeId: node.attachment.nodeId, revision: node.revision, slice });
-        if (slice.offline) offlineNodes.add(node.attachment.nodeId);
-      }
+      if (!slice) continue;
+      const notices = link?.catalogueReady ? link.notices : undefined;
+      const readable = (row: CatalogueRow) => this.#readable(node, row.sid, row);
+      // A list that waits for room says, as each record goes, only what the same watch of the same link says.
+      const said = () => notices && node.link === link && link?.notices === notices && link.catalogueReady ? notices : undefined;
+      entries.push({
+        nodeId: node.attachment.nodeId, revision: node.revision,
+        slice: notices?.beside(slice, readable, this.#readModel.read(node.attachment)) ?? slice,
+        shape: (record: CatalogueRecord) => shapeCatalogue(record, slice.offline === true, said(), readable),
+      });
     }
-    // Browser-bound only: the marker never enters a trunk (h2a) record.
-    const write = (record: CatalogueRecord) => {
-      if (record.t !== 'cat.snapshot.end' || !offlineNodes.has(record.nodeId)) {
-        return this.#sendBrowser(browser, record);
-      }
-      const marked = { ...record, offline: true };
-      if (!this.#sendBrowser(browser, marked)) return false;
-      // The catalogue counts the unmarked record; the page acknowledges the wire bytes.
-      browser.catalogue.credit.bytes +=
-        Buffer.byteLength(JSON.stringify(marked)) - Buffer.byteLength(JSON.stringify(record));
-      return true;
-    };
+    const write = (record: CatalogueRecord) => this.#sendBrowser(browser, record);
     const nextSequence = () => browser.sent + 1;
     if (!browser.catalogue.publish(entries, write, nextSequence) && browser.socket) {
       this.#dropBrowser(browser, 'protocol-error');

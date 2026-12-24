@@ -102,6 +102,12 @@ export interface Opened extends TerminalAddress {
   holderKind: 'remote' | 'local' | 'automation' | 'none';
   size: { cols: number; rows: number };
 }
+/** The terminal of the workstation changed size. Sent once, before its first output at that size; it grants nothing. */
+export interface Resized extends ChannelAddress {
+  t: 'x-term-size';
+  incarnation: string;
+  size: { cols: number; rows: number };
+}
 export interface Output extends ChannelAddress {
   t: 'term.out';
   incarnation: string;
@@ -357,6 +363,7 @@ export type BrowserMessage =
   | RecoverState
   | (Opened & { chatViewRef: string })
   | Output
+  | Resized
   | InputAck
   | InputSynced
   | ControlState
@@ -364,11 +371,25 @@ export type BrowserMessage =
   | Exit
   | { t: 'err'; ch: number; code: BrowserErrorCode; retryable: boolean };
 export type BrowserFrame = BrowserMessage & { v: 1; s: number };
+/** The site asks for the older turns of a live conversation (`x-sx-history`): `before` null for the first page. */
+export interface OlderRequest { requestId: string; producer: string; before: string | null }
+/** One frame of a page of older turns, as it comes: `chat/history.ts` checks every field. */
+export interface OlderRecord extends ChannelAddress {
+  t: 'x-sx-page';
+  producer: unknown; requestId: unknown; index: unknown; last: unknown; partial: unknown; before?: unknown; event?: unknown;
+}
+/** What a workstation says beside its list, on channel 0, as it comes: `broker/notices.ts` checks every field. */
+export type Notice =
+  | { t: 'x-sx-summary'; ch: 0; sid: unknown; shareRevision: unknown; name: unknown; state: unknown; lastLine: unknown }
+  | { t: 'x-workstation-name'; ch: 0; name: unknown };
 export type TrunkRecord =
   | SxEvent
+  | OlderRecord
+  | Notice
   | CatalogueRecord
   | Opened
   | Output
+  | Resized
   | InputAck
   | InputSynced
   | ControlState
@@ -382,6 +403,7 @@ export type ChatCommand = Omit<SxInput, 's' | 'v'> | Omit<SxPermission, 's' | 'v
 export type TrunkFrame =
   | ChatCommand
   | Omit<SxWatch, 's' | 'v'>
+  | (OlderRequest & { t: 'x-sx-history'; ch: number; sid: string })
   | Open
   | Input
   | InputSync
