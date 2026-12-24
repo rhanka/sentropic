@@ -789,7 +789,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
     chState.readInFlight = true;
     let replay: NativeObserverReplay;
     try {
-      replay = await chState.client.readOutput(
+      replay = screen ?? await chState.client.readOutput(
         chState.nativeId,
         chState.assembler.nextReadAfterSeq,
         readTimeoutMs
@@ -838,7 +838,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
     }
 
     if (!chState.openedSent) {
-      if (chState.open.receivedSegBytes > 0) {
+      if (chState.open.receivedSegBytes > 0 && !screen) {
         if (replay.gap !== null || !chState.assembler.validateResumeFirstChunk(replay.chunks[0])) {
           abortChannelWithErr(chState, "resume-unavailable", false, false);
           return;
@@ -846,27 +846,38 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
       }
 
       if (replay.gap !== null) {
-        rangeIndex.pruneBefore(chState.sid, chState.generation!, chState.incarnation!, replay.gap.toSeq + 1);
+        // Another reader can still resume from the output covered by this screen.
+        if (!screen) rangeIndex.pruneBefore(chState.sid, chState.generation!, chState.incarnation!, replay.gap.toSeq + 1);
         chState.assembler.resetForGap(replay.gap.toSeq);
       }
 
+      let opened = false;
       const shareRes = catalogue.withShareAllowed(chState.sid, () => {
         if (chState.closed) return;
         if (replay.gap !== null) {
-          chState.ctx.sendControl({
+          if (screen) chState.pendingGap = replay.gap.toSeq;
+          const sent = chState.ctx.sendControl({
             t: "term.gap",
             sid: chState.sid,
             fromSeq: replay.gap.fromSeq,
             toSeq: replay.gap.toSeq
           });
+          if (!sent) chState.pendingGap = undefined;
+          if (!sent || chState.closed) return;
         }
-        chState.ctx.sendControl({
+        opened = chState.ctx.sendControl({
           t: "term.opened",
           ...buildTermOpened(chState, validState, replay.gap, replay.terminalModePrefix)
         });
       }, shareFrame(chState.open));
       if (!shareRes.allowed) {
         abortChannelWithErr(chState, shareRes.reason, false, false);
+        return;
+      }
+      if (chState.closed) return;
+      if (!opened) {
+        teardownChannelLocal(chState, "link");
+        chState.ctx.close();
         return;
       }
       chState.openedSent = true;
@@ -917,14 +928,16 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
       chState.pendingSize = geometry;
       if (!announceSize(chState)) return;
     } else chState.geometry = geometry;
-    chState.assembler.pushChunks(replay.chunks, clock.now());
+    if (screen) chState.assembler.pushScreen(screen.chunks[0]!);
+    else chState.assembler.pushChunks(replay.chunks, clock.now());
 
     const isExited = validState.status === "exited";
     const drained = pumpSend(chState, isExited);
     if (chState.closed) return;
 
     if (isExited) {
-      emitExitOnceAndClose(chState, validState.exit);
+      if (screen && chState.assembler.hasPendingData()) chState.exitAfterScreen = validState.exit;
+      else emitExitOnceAndClose(chState, validState.exit);
       return;
     }
 
@@ -1022,27 +1035,35 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
 
     chState.pid = rawState.pid;
     chState.startedAt = rawState.startedAt;
-    const effectiveAfterSeq = chState.open.afterSeq ?? 0;
-    if (chState.open.afterSeq !== null && chState.open.afterSeq > validState.latestSeq) {
+    const { afterSeq, receivedSegBytes } = chState.open;
+    if (afterSeq !== null && (afterSeq > validState.latestSeq ||
+        (afterSeq === validState.latestSeq && receivedSegBytes > 0))) {
       abortChannelWithErr(chState, "resume-unavailable", false, false);
       return;
     }
-    if (effectiveAfterSeq === validState.latestSeq && chState.open.receivedSegBytes > 0) {
-      abortChannelWithErr(chState, "resume-unavailable", false, false);
-      return;
+    const beforeScreen = afterSeq !== null && unshown.has(cursorKey(chState, afterSeq));
+    let screen: NativeObserverReplay | undefined;
+    if (afterSeq === null || receivedSegBytes > 0 || beforeScreen) {
+      screen = await presentScreen(chState, validState);
+      if (chState.closed) return;
+      // A gap cursor or a partial first screen cannot identify a retained chunk.
+      if (!screen && (beforeScreen || (afterSeq === null && receivedSegBytes > 0))) {
+        abortChannelWithErr(chState, "resume-unavailable", false, false);
+        return;
+      }
     }
-
+    const effectiveAfterSeq = afterSeq ?? 0;
     chState.assembler = new TerminalOutputAssembler({
       sid: chState.sid,
       generation: validState.generation,
       incarnation: validState.incarnation,
       afterSeq: effectiveAfterSeq,
-      receivedSegBytes: chState.open.receivedSegBytes,
+      receivedSegBytes: screen ? 0 : receivedSegBytes,
       rangeIndex,
       coalesceMs
     });
 
-    if (effectiveAfterSeq === validState.latestSeq && chState.open.receivedSegBytes === 0) {
+    if (effectiveAfterSeq === validState.latestSeq && receivedSegBytes === 0) {
       chState.geometry = { cols: validState.cols, rows: validState.rows, through: effectiveAfterSeq };
       const shareRes = catalogue.withShareAllowed(chState.sid, () => {
         if (chState.closed) return;
@@ -1064,7 +1085,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
       return;
     }
 
-    await performReadAndEmit(chState);
+    await performReadAndEmit(chState, screen);
   }
 
   return {
@@ -1163,9 +1184,6 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
       if (!isSafeNonNegInt(open.receivedSegBytes)) {
         return { ok: false, code: "invalid-open", retryable: false };
       }
-      if (open.afterSeq === null && open.receivedSegBytes > 0) {
-        return { ok: false, code: "resume-unavailable", retryable: false };
-      }
       if (open.cols !== undefined && !isSafePosInt(open.cols)) {
         return { ok: false, code: "invalid-open", retryable: false };
       }
@@ -1199,9 +1217,18 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
       if (!chState || chState.closed || !hasUsableCredit(available)) return;
 
       if (chState.openedSent && chState.assembler) {
-        if (chState.assembler.hasPendingData()) {
-          pumpSend(chState, false);
+        // A full window after the last segment proves the broker has acknowledged it.
+        if (chState.pendingGap !== undefined && chState.assembler.lastSentSeq > chState.pendingGap &&
+            available.records === MAX_CREDIT_WINDOW_RECORDS) {
+          if (chState.open.afterSeq !== null) unshown.delete(cursorKey(chState, chState.open.afterSeq));
+          chState.pendingGap = undefined;
         }
+        if (chState.exitAfterScreen !== undefined) {
+          pumpSend(chState, true);
+          if (!chState.closed && !chState.assembler.hasPendingData()) emitExitOnceAndClose(chState, chState.exitAfterScreen);
+          return;
+        }
+        if (chState.assembler.hasPendingData() && !pumpSend(chState, false)) return;
         if (!chState.closed && !chState.readInFlight && hasUsableCredit(chState.ctx.availableOutput())) {
           void performReadAndEmit(chState);
         }
