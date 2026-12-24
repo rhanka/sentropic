@@ -1,5 +1,5 @@
 import { setText } from '../i18n/text.ts';
-import type { openTerminal } from '../terminal/view.ts';
+import type { Questions, openTerminal } from '../terminal/view.ts';
 import { commands } from './commands.ts';
 import { controls } from './controls.ts';
 import type { Draft } from './drafts.ts';
@@ -28,7 +28,7 @@ interface Options {
 }
 
 /** The turn that goes on: its end has not been told, also while nothing comes. */
-const current = (messages: readonly Message[]) => messages.at(-1)?.end === undefined ? messages.at(-1) : undefined;
+const current = (last?: Message) => last?.end === undefined ? last : undefined;
 const requestsOf = (message?: Message) =>
   (message?.blocks ?? []).filter((block): block is Permission => block.type === 'permission' && !block.outcome && block.expiresAt > Date.now());
 
@@ -52,12 +52,19 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
   const feed = conversationFeed({ sid, fetcher, changed, receipt: heard });
   const log = threadView(parent, (byHand) => void feed.askOlder(byHand), answer);
   const actions = commands(sid, fetcher, terminal, draft, () => {
-    const turn = current(feed.messages);
+    const turn = current(feed.messages.at(-1));
     // Nobody answers what the screen does not show yet.
     const state = feed.unseen ? 'connecting' : stateNow(!feed.messages.length);
     return { state, capabilities: feed.capabilities, requests: requestsOf(turn).length, waiting: waiting(), turn };
   }, draw, () => log.latest());
   const panel = controls(parent, actions);
+
+  /** What waits for the person when this message is the last one: its requests, or without them the word of the list. */
+  function asked(last?: Message): readonly string[] {
+    // Another request can bear the name of the one before: its end tells them apart.
+    const keys = requestsOf(current(last)).map(({ key, expiresAt }) => key + ':' + expiresAt);
+    return keys.length || !waiting() ? keys : ['waiting'];
+  }
 
   function heard(data: Fields) {
     if (data.state === 'capabilities') {
@@ -89,7 +96,7 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     frame = 0;
     const { messages, older } = feed;
     const state = stateNow(!messages.length);
-    const turn = current(messages);
+    const turn = current(messages.at(-1));
     // Of what was asked before a cut, nobody knows whether it still waits.
     const requests = state === 'live' && !feed.reading ? requestsOf(turn) : [];
     if (state !== 'live') actions.freeze();
@@ -121,6 +128,14 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
   });
   return {
     focus: panel.focus,
+    /** The person comes back to read: no field opens the keyboard of a phone. */
+    read: log.focus,
+    get questions(): Questions {
+      const cut = available && (feed.state === 'connecting' || feed.state === 'offline');
+      return { shown: asked(feed.messages.at(-1)), all: asked(feed.last), coming: feed.coming, cut };
+    },
+    /** The page knows that nothing waits for the person. A cut says nothing of it. */
+    get settled() { return feed.state === 'live' && !feed.reading && !asked(feed.last).length; },
     /** The list says something else of this session. */
     changed,
     dispose() {

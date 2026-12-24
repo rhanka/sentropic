@@ -110,6 +110,34 @@ One per session of a workstation, held on its node (`#withdraw` in `packages/rem
 - [ ] **Lot 2 — Review and acceptance**
   - [ ] Security review by another model family.
   - [ ] Phone screen in preprod, real workstation: take control, close the page, open it again, take control.
+- [x] **Lot 5g — The small lot after the card** (one test seen failing first for each)
+  - [x] A terminal shows once the output of now is there, never the lines of the past before it; an opening that lasts says how far it is and shows its lines to who asks.
+  - [x] A text that waited for control answers no question that came meanwhile, nor does its return: it stays in its field, and the page says so there.
+  - [x] The line of a tool call and what it asks for write out what an eye cannot see, as the card of a request does.
+  - [x] What the card of a request opened closes by itself once the person has answered there, did nothing else there, and nothing is asked any more.
+  - [x] A page whose link was cut tries again within four seconds while the person looks at it.
+  - [x] Control is offered as soon as the terminal is back; a request made at once is not lost, and the page says when the site still keeps the control from before the cut.
+  - [x] When the open session leaves the list, the list says which one, and whether it can be opened again.
+  - [x] No empty place stays above the first message once the last older page came.
+- [x] **Lot 5h — After the review of the small lot** (one test seen failing first for each defect)
+  - [x] Nothing typed in the terminal leaves while an opening shows nothing yet, whoever has control, unless the person asks to see it.
+  - [x] An opening whose last record never ends shows what came once nothing more comes, and says that its end can be missing.
+  - [x] A text of the terminal answers no question that the screen does not show yet, and stays while the conversation is told again.
+  - [x] A long opening is heard once, its share stays between 0 and 100, and the focus has a place at a cut and at its end; without the place of the output of now the page says so.
+  - [x] A name and a line of a call are cut between two letters, never inside one that is written out.
+  - [x] A request that bears the name of the one before is another question, and a gesture says that it stays when another one takes its place.
+  - [x] A terminal that lost all of its output shows, empty, and says so.
+  - [x] The keys stay in their place when the screen of an opening shows; read at 412 × 740.
+  - [x] The title of a terminal has the focus while its screen is blank; the keyboard comes back with the screen, except from who went elsewhere.
+- [x] **Lot 5i — After the trials of the small lot** (one test seen failing first for each defect)
+  - [x] The lines of the past that a person asks to see let nothing in, by any way, until the output of now is there: the page says so over them, and what closes the keys ends by itself.
+  - [x] Whoever takes control or types in the terminal before a conversation is known stays there: the page says that the conversation is ready, and one tap shows it.
+  - [x] Nor does a text of the terminal that waited for control leave once the terminal opened again, or the terminal answer its program by itself. A message of the conversation and a stop do not wait for the lines of the terminal, and a message never answers a question of Claude.
+  - [x] Who comes back to the page while the window of the passkey is still open can start over at once, and a proof that comes after all is still taken.
+  - [x] A stop that never left says so, and what kept it: no control, or a text that was still leaving.
+  - [x] A plan or another request that the workstation cut says that its rest is in the terminal; no name of a tool stands above a plan in place of a reason.
+  - [x] The end of a line written at once, by a dictation or a paste, is in sight once the program has written it, unless a finger moved the lines.
+  - [x] No sign of the French words of a long opening goes alone to the next line.
 
 ## `REVIEW-1343-r3`: finding, commit, test
 Each test was run on the broker before its fix and failed there, then passed with it (targeted runs of `tests/control-withdrawal.test.ts`, `tests/control-records.test.ts`, `tests/control-requests.test.ts`).

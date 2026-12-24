@@ -73,6 +73,8 @@ export type ChatBlock =
     readonly choices: readonly []; readonly controlled: true; readonly cancelValue: null; readonly disabled: true;
     /** Ask: `target` is whole, in fixed width, in a frame of its own: the button stays in reach under it. Empty: no frame. */
     readonly detail: string; readonly target: string;
+    /** Ask: a line under both: the workstation cut them. */
+    readonly notice?: string;
     /** Ask: `fallbackAction` names a button, which sends `st-permission-fallback`. */
     readonly labels: { readonly title: string; readonly fallbackAction: string };
   };

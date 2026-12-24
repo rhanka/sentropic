@@ -387,7 +387,7 @@ test('should reconnect with bounded backoff, confirm Stop all, and build CSP-cle
   t.after(async () => { shell.dispose(); await fixture.window.happyDOM.close(); });
   fixture.sockets[0].ready();
   for (let i = 0; i < 6; i++) { fixture.sockets.at(-1)!.handlers.close(); callbacks.at(-1)!(); }
-  assert.deepEqual(delays, [1000, 2000, 4000, 8000, 15000, 15000]);
+  assert.deepEqual(delays, [1000, 2000, 4000, 4000, 4000, 4000]);
   fixture.sockets.at(-1)!.ready();
   fixture.sockets.at(-1)!.handlers.close();
   assert.equal(delays.at(-1), 1000);

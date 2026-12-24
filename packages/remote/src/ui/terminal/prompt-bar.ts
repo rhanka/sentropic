@@ -19,6 +19,8 @@ export interface PromptBarOptions {
   /** Sends a text and its return, then says once what became of it. */
   submit(text: string, done: (outcome: Outcome) => void): boolean;
   sendKey(data: string): boolean;
+  /** The person writes a text. */
+  edited?(): void;
   focusTerminal(): void;
 }
 
@@ -41,7 +43,7 @@ export function mountPromptBar(parent: HTMLElement, options: PromptBarOptions) {
   });
   const draft = options.draft ?? { text: '' };
   input.value = draft.text;
-  input.addEventListener('input', () => { draft.text = input.value; });
+  input.addEventListener('input', () => { draft.text = input.value; options.edited?.(); });
   setLabel(input, 'terminal.command', 'placeholder');
   setLabel(input, 'terminal.sendLine');
   const sendButton = Object.assign(doc.createElement('button'), { type: 'submit', className: 'st-button st-button--primary st-button--md' });
@@ -54,7 +56,7 @@ export function mountPromptBar(parent: HTMLElement, options: PromptBarOptions) {
   let keys: boolean;
   form.addEventListener('submit', (event) => {
     event.preventDefault();
-    if (state !== 'send' && state !== 'take') return;
+    if (sendButton.disabled || (state !== 'send' && state !== 'take')) return;
     if (input.value) options.withControl(send);
     else input.focus();
   });
@@ -73,12 +75,15 @@ export function mountPromptBar(parent: HTMLElement, options: PromptBarOptions) {
   );
   bar.append(form, chips);
   parent.append(bar);
-  /** The field is always open: a text can wait in it for control, or for the workstation. The keys need control. */
-  function show(next: SendState, control: boolean) {
+  /**
+   * The field is always open: a text can wait in it for control, or for the workstation. The keys need control.
+   * `early`: nothing leaves before the output of now is there. The button has its words already: nothing moves then.
+   */
+  function show(next: SendState, control: boolean, early = false) {
     state = next;
     keys = control;
     setText(sendButton, sendLabels[next]);
-    sendButton.disabled = next === 'off' || next === 'over';
+    sendButton.disabled = early || next === 'off' || next === 'over';
     input.readOnly = next === 'over';
     chips.setAttribute('aria-disabled', String(!control));
     for (const chip of chipButtons) chip.disabled = !control;

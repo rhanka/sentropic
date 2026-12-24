@@ -3,6 +3,7 @@ import type { ChatArgument, ChatBlock, ChatMessage, ThreadAnchor } from '../ds/c
 import type { MessageKey } from '../i18n/messages.ts';
 import { localeOf, t } from '../i18n/text.ts';
 import type { OlderState } from './history.ts';
+import { plain } from './model.ts';
 import type { Block, Message, Permission, Tool } from './model.ts';
 import { requestOf } from './request.ts';
 
@@ -24,6 +25,8 @@ const ENDS = new Map<string, MessageKey>([
 ]);
 // What an agent waits for, by the name of its tool. Any other tool waits for a permission.
 const ASKS = new Map<string, MessageKey>([['AskUserQuestion', 'chat.ask.question'], ['ExitPlanMode', 'chat.ask.plan']]);
+/** A line is as long as this at most. */
+const LINE = 120;
 // The argument that says what a call is about. Its text can be cut before the end.
 const SUBJECT = /"(command|file_path|notebook_path|path|pattern|query|url|description)"\s*:\s*("(?:[^"\\]|\\.)*)/;
 
@@ -34,8 +37,9 @@ export function subjectOf(args: string): string | undefined {
   let text = '';
   try { text = JSON.parse(literal.replace(/\\u[0-9a-f]{0,3}$/i, '') + '"'); } catch { return undefined; }
   if (name.endsWith('path')) text = text.split(/[/\\]/).filter(Boolean).at(-1) ?? '';
-  const line = text.trim().split('\n', 1)[0];
-  return line ? [...line].slice(0, 120).join('') : undefined;
+  const line = [...plain(text).trim().split('\n', 1)[0]];
+  // The cut leaves no part of a letter that is written out.
+  return (line.length > LINE ? line.slice(0, LINE).join('').replace(/\\(?:u[0-9a-f]{0,3})?$/, '') : line.join('')) || undefined;
 }
 
 /** The conversation on the ds thread. It hands over numbers of this page, never an identifier. */
@@ -81,10 +85,14 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
     };
     // The workstation knows that the agent waits, and not for what. It then gives the reason of the agent as it is.
     const known = block.tool !== 'unknown';
-    const title = ASKS.get(block.tool) ?? (known || block.detail !== 'input needed' ? 'chat.ask.permission' : 'chat.ask.answer');
+    const asks = ASKS.get(block.tool);
+    const title = asks ?? (known || block.detail !== 'input needed' ? 'chat.ask.permission' : 'chat.ask.answer');
+    // Without a reason of the agent, it gives the name of the tool: the title says this one in plain words.
+    const detail = asks && block.detail === block.tool ? '' : block.detail;
     return {
       type: 'permission', id, toolCallId: id, toolName: block.tool, choices: [], controlled: true, cancelValue: null, disabled: true,
-      detail: known ? block.detail : t(doc, 'chat.ask.unknown'), target: known ? block.target : '',
+      detail: known ? detail : t(doc, 'chat.ask.unknown'), target: known ? block.target : '',
+      ...(known && block.cut ? { notice: t(doc, 'chat.ask.cut') } : {}),
       labels: { title: t(doc, title, { agent: agent || t(doc, 'chat.agent') }), fallbackAction: t(doc, 'chat.ask.terminal') },
     };
   }
