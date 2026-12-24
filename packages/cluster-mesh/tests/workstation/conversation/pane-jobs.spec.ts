@@ -1,4 +1,5 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import { mkdirSync, truncateSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import * as ports from '../../../src/workstation/local/h2a/inject-ports.js';
@@ -19,13 +20,16 @@ function setup(root = temporaryFolder()) {
   mkdirSync(join(root, 'registry'), { recursive: true });
   const save = (entries: unknown[], unreadable: unknown[] = []) =>
     writeFileSync(path, JSON.stringify({ state: 'ok', entries, unreadable }));
-  const read = vi.fn(() => JSON.parse(readFileSync(path, 'utf8')));
-  vi.spyOn(ports, 'loadH2aRuntime').mockResolvedValue({ resolveRegistryPath: () => path, readTempAuditRegistry: read });
+  const read = vi.fn(async () => JSON.parse(await readFile(path, 'utf8')));
+  vi.spyOn(ports, 'loadH2aRuntime').mockResolvedValue({ resolveRegistryPath: () => path, readTempAuditRegistryAsync: read });
   const attest = vi.spyOn(ports, 'readMcpDelegationAttestations').mockReturnValue({ known: true, values: [] });
-  const queue = new JobQueue(root, {});
-  const poll = async (pid = 123) =>
-    (await queue.snapshot(new Map([['worker', [{ pid, status: 'running' }]]])))?.('demo', owner);
-  return { save, poll, read, attest, sidecar: join(root, 'registry', 'mcp-delegations.jsonl') };
+  let now = 0;
+  const queue = new JobQueue(root, {}, () => now);
+  const poll = async (pid = 123, advance = 10000) => {
+    now += advance;
+    return (await queue.snapshot(new Map([['worker', [{ pid, status: 'running' }]]])))?.('demo', owner);
+  };
+  return { path, save, poll, read, attest, sidecar: join(root, 'registry', 'mcp-delegations.jsonl') };
 }
 
 it('indexes exact parents and rejects incomplete or ambiguous evidence', async () => {
@@ -104,4 +108,53 @@ it('keeps a proven unrelated CLI owner separate even without live pane evidence'
   expect(await poll()).toBeUndefined();
   save([{ ...tmux, delegatorInstance: 'other' }]);
   expect(await poll()).toEqual({ open: 0, attention: 0 });
+});
+
+it('invalidates changed inputs immediately but limits decoding to once in ten seconds', async () => {
+  const { save, poll, read } = setup();
+  save([cli]);
+  expect(await poll()).toEqual({ open: 1, attention: 1 });
+  save([]);
+  expect(await poll(123, 9999)).toBeUndefined();
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(await poll(123, 1)).toEqual({ open: 0, attention: 0 });
+  save([{ id: 'future', kind: 'local-native', role: 'new' }]);
+  expect(await poll()).toBeUndefined();
+});
+
+it('warns once without disclosing registry data and bounds a stalled port', async () => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const { save, poll, read, path } = setup();
+  await poll();
+  await poll();
+  expect(warn).toHaveBeenCalledTimes(1);
+  expect(JSON.stringify(warn.mock.calls)).not.toContain(path);
+  save([cli]);
+  read.mockImplementationOnce(() => new Promise(() => {}));
+  expect(await poll()).toBeUndefined();
+  expect(warn).toHaveBeenCalledTimes(1);
+});
+
+it('rejects oversized authority before decoding and recovers after replacement', async () => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const { save, poll, read, path } = setup();
+  save([]);
+  truncateSync(path, 16777217);
+  await poll();
+  await poll();
+  expect(read).not.toHaveBeenCalled();
+  expect(warn).toHaveBeenCalledTimes(1);
+  save([{ id: 'human', kind: 'local-native', sessionClass: 'human' }]);
+  expect(await poll()).toEqual({ open: 0, attention: 0 });
+  save([{ id: 'legacy', kind: 'local-native', callbackTo: owner }]);
+  expect(await poll()).toBeUndefined();
+});
+
+it('does not invoke the synchronous registry port on the publisher thread', async () => {
+  const { path, save, poll } = setup();
+  const sync = vi.fn();
+  vi.spyOn(ports, 'loadH2aRuntime').mockResolvedValue({ resolveRegistryPath: () => path, readTempAuditRegistry: sync });
+  save([]);
+  expect(await poll()).toBeUndefined();
+  expect(sync).not.toHaveBeenCalled();
 });
