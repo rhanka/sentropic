@@ -2,15 +2,19 @@ import type { ChatArgument, ChatLine } from '../ds/contract.ts';
 import type { Fields } from './reader.ts';
 
 const FILES = ['file_path', 'notebook_path'];
+/** The margin of the last level that is listed, at two signs for each. A person reads no further down. */
+const DEEPEST = 16;
 const isObject = (value: unknown): value is Fields => typeof value === 'object' && value !== null;
 
 /**
- * The arguments of a call. Their end can be missing, because the workstation cut it or because it is on
- * its way: an unfinished text stops there, and a name without its value goes away.
+ * The arguments of a call. Their end can be missing, because it was cut or because it is on its way: an
+ * unfinished text stops there. A name without its value goes away, and so does a number that can go on.
  */
 function read(json: string): unknown {
   const ends: string[] = [];
-  let whole = { to: 0, ends: '' };
+  let depth = 0;
+  // The last place after which nothing opens. What closes below it is still in `ends`.
+  let whole = { to: 0, depth };
   let to = json.length;
   let quoted = false;
   for (let at = 0; at < json.length; at++) {
@@ -21,14 +25,17 @@ function read(json: string): unknown {
       at = last;
     } else if (sign === '"') quoted = !quoted;
     else if (quoted) continue;
-    else if (sign === '}' || sign === ']') ends.shift();
-    else if (sign === ',') whole = { to: at, ends: ends.join('') };
+    else if (sign === '}' || sign === ']') depth = Math.max(0, depth - 1);
+    else if (sign === ',') whole = { to: at, depth };
     else if (sign === '{' || sign === '[') {
-      ends.unshift(sign === '{' ? '}' : ']');
-      whole = { to: at + 1, ends: ends.join('') };
+      ends[depth++] = sign === '{' ? '}' : ']';
+      whole = { to: at + 1, depth };
     }
   }
-  for (const text of [json.slice(0, to) + (quoted ? '"' : '') + ends.join(''), json.slice(0, whole.to) + whole.ends]) {
+  const closed = (text: string, levels: number) => text + ends.slice(0, levels).reverse().join('');
+  const texts = [closed(json.slice(0, whole.to), whole.depth)];
+  if (quoted || !/\d$/.test(json)) texts.unshift(closed(json.slice(0, to) + (quoted ? '"' : ''), depth));
+  for (const text of texts) {
     try { return JSON.parse(text); } catch { /* the last name has no value */ }
   }
   return undefined;
@@ -53,7 +60,8 @@ function changeOf(before: string, after: string): ChatLine[] {
 
 /** A value inside another one, as a person writes a list: no brace, no quote. */
 const listed = (value: unknown, margin = ''): string => !isObject(value) ? String(value) : Object.entries(value).map(([name, inner]) =>
-  margin + (Array.isArray(value) ? '-' : name + ':') + (isObject(inner) ? '\n' + listed(inner, margin + '  ') : ' ' + String(inner))).join('\n');
+  margin + (Array.isArray(value) ? '-' : name + ':') + (!isObject(inner) ? ' ' + String(inner)
+    : margin.length < DEEPEST ? '\n' + listed(inner, margin + '  ') : ' …')).join('\n');
 
 /** What a call asks for, made to be read: its file first, a change line by line. `file` names the file in the language of the page. */
 export function requestOf(json: string, file: string): readonly ChatArgument[] {
@@ -62,15 +70,17 @@ export function requestOf(json: string, file: string): readonly ChatArgument[] {
     const text = listed(value);
     parts.push({ ...(name ? { name } : {}), ...(text.includes('\n') ? { lines: linesOf(text) } : { text }) });
   };
-  function tell({ old_string: before, new_string: after, edits, replace_all: everywhere, ...others }: Fields) {
+  function tell({ old_string: before, new_string: after, replace_all: everywhere, ...others }: Fields) {
     for (const name of FILES) if (others[name] !== undefined) add(others[name], file);
     for (const [name, value] of Object.entries(others)) if (!FILES.includes(name)) add(value, name);
     if (everywhere) add(everywhere, 'replace_all');
-    if (before !== undefined || after !== undefined) parts.push({ lines: changeOf(String(before ?? ''), String(after ?? '')) });
-    if (Array.isArray(edits)) for (const edit of edits) tell(isObject(edit) ? edit : { edit });
-    else if (edits !== undefined) add(edits, 'edits');
+    if (before !== undefined || after !== undefined) parts.push({ lines: changeOf(listed(before ?? ''), listed(after ?? '')) });
   }
   const args = read(json);
-  if (isObject(args)) tell(args); else if (json) add(json);
+  if (isObject(args)) {
+    const { edits, ...call } = args;
+    if (Array.isArray(edits)) for (const edit of [call, ...edits]) tell(isObject(edit) ? edit : { edit });
+    else tell(args);
+  } else if (json) add(json);
   return parts;
 }
