@@ -100,6 +100,7 @@
     "src/ui/catalogue/index.ts",
     "src/ui/catalogue/naming.ts",
     "src/ui/catalogue/rows.ts",
+    "src/ui/catalogue/status.ts",
     "src/ui/catalogue/view.ts",
     "src/ui/chat/answers.ts",
     "src/ui/chat/code.css",
