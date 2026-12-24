@@ -118,14 +118,42 @@ st-chat-composer p { flex: 1 0 100%; }
   position: relative;
 }
 #remote-root st-chat-code-workspace > #main-panel { inline-size: 100%; }
-st-chat-code-workspace #terminal-panel #terminal-output { block-size: clamp(12rem, 44dvh, 42rem); }
-st-chat-code-workspace #terminal-panel #terminal-output[data-host-grid=true] { block-size: 50dvh; }
-/* The way back to the last line lies over the terminal: nothing moves when it shows. */
-.remote-screen { position: relative; }
+#terminal-panel { --remote-share: 44dvh; --remote-frame: clamp(12rem, var(--remote-share), 42rem); overscroll-behavior: contain; }
+@media (min-width: 48rem) { #terminal-panel { --remote-share: 56dvh; } }
+/* With a part of a pixel in its height, the frame would never be at its very end: the first pull of a finger there would
+   do nothing, instead of moving the page on to the field. */
+@supports (block-size: round(down, 1dvh, 1px)) {
+  #terminal-panel { --remote-frame: round(down, clamp(12rem, var(--remote-share), 42rem), 1px); }
+}
+st-chat-code-workspace #terminal-panel #terminal-output { block-size: var(--remote-frame); }
+/* A small grid leaves nothing empty under it but the place of a scrollbar. */
+st-chat-code-workspace #terminal-panel #terminal-output[data-host-grid=true] {
+  block-size: min(var(--remote-grid, 100dvh) + 2 * var(--st-spacing-2) + 1rem, var(--remote-frame));
+}
+/* The grid of the workstation, in a frame that a finger moves both ways. Its rows stay at the top of the frame while
+   the lines above them pass: these ones only take their height, and `scroll.ts` writes them in the rows. */
+.remote-grid { block-size: 100%; }
+#terminal-output[data-host-grid=true] {
+  overflow: auto;
+  overflow-anchor: none;
+  overscroll-behavior-inline: contain;
+  scrollbar-color: color-mix(in srgb, currentColor 45%, transparent) transparent;
+}
+#terminal-output[data-host-grid=true] > .remote-grid {
+  block-size: calc(max(100%, var(--remote-grid, 0px) + 2 * var(--st-spacing-2)) + var(--remote-older, 0px));
+  inline-size: max-content;
+  min-inline-size: 100%;
+}
+#terminal-output[data-host-grid=true] .xterm { height: auto; inset-block-start: 0; position: sticky; }
+#terminal-output[data-host-grid=true] .xterm-viewport { overflow: hidden; }
+#terminal-output[data-host-grid=true] .xterm-scrollable-element > .scrollbar { display: none; }
+/* The way back to the last line lies over the terminal: nothing moves when it shows. It is part of what scrolls: a
+   finger that starts on it moves the terminal all the same. */
+.remote-screen-foot { block-size: 0; inline-size: 0; inset-block-start: 100%; inset-inline-start: 50%; position: sticky; z-index: 1; }
+.remote-screen-end { inset-block-end: var(--st-spacing-2); position: absolute; transform: translateX(-50%); }
 /* Nothing dark on the page before something is written on it. The place stays, so that its size can be measured. */
 .remote-screen-blank { visibility: hidden; }
 .remote-screen > #terminal-output { isolation: isolate; }
-.remote-screen-end { inset-block-end: var(--st-spacing-2); inset-inline-start: 50%; max-inline-size: 100%; position: absolute; transform: translateX(-50%); }
 .remote-screen-end:not([hidden]) { align-items: center; display: flex; gap: var(--st-spacing-1); inline-size: max-content; justify-content: center; }
 [slot=header-actions] small { color: var(--st-semantic-text-secondary); }
 st-chat-composer:focus-within { outline: 2px solid var(--st-semantic-text-link, currentColor); outline-offset: -2px; }
@@ -135,8 +163,6 @@ st-chat-composer textarea:focus { outline: none; }
 #terminal-panel form { flex-wrap: wrap; }
 #terminal-panel form > input { flex: 1000 1 12rem; }
 #terminal-panel form > button { flex: 1 0 auto; min-block-size: 2.75rem; }
-#terminal-output[data-host-grid=true] { overflow: auto; }
-#terminal-output[data-host-grid=true] .xterm { inline-size: max-content; min-inline-size: 100%; }
 
 /* TEMPORARY: the rules of the two elements of `../ds/elements.ts`. They leave this file with those elements, once the
    design system publishes both. A line is at least 44 px high, and its text never pushes the page. */

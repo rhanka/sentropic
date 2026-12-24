@@ -76,12 +76,13 @@
 - [ ] **Lot 5 — Terminal as the second view**
   - [x] A cut says what happens from its first second, for how long, and that the typing is closed; the last content stays. The page tells its own lost link from the one of the workstation.
   - [x] Nothing dark is on the page before something is written in the terminal; a session that does not open leaves no empty frame.
-- [ ] **Lot 5b — Usable after a real conversation** (trial of 23 December on a phone, one browser test at 412 px for each defect)
+- [x] **Lot 5b — Usable after a real conversation** (trial of 23 December on a phone, one browser test at 412 px for each defect)
   - [x] The doubt about the session goes away as soon as something proves that it works.
   - [x] The way back to the end has its own place under the thread: no line to open is ever behind it.
   - [x] A change shows its old and new lines, a written file its lines, every request the whole path of its file; never the JSON.
   - [x] Older messages are on offer only once the site says that there are some; what does not come is said, and what cannot be read here is said once.
   - [x] A session without a message yet says that its conversation opens with the first one, and asks to check nothing.
+  - [x] The terminal draws the rows and the columns of the workstation from its first opening on, at 412 and at 1440 px. A finger, a wheel and the keyboard move it both ways, and the lines that a person reads there keep their place.
 - [x] **Lot 5c — Findings of the review of lot 5b** (one test seen failing first for each)
   - [x] Older messages that did not come are still said after a cut, with the way to ask for them again.
   - [x] A late answer to an old question about the session neither hides a newer doubt nor brings one back.
@@ -90,6 +91,11 @@
   - [x] A request of any size, depth or shape is drawn at once: its start stays, a cut number is not shown as a whole one, and the end of a request whose start is missing is not shown.
   - [x] What a person reads of a request keeps its place while the rest of it comes; only the request of an open call is read.
   - [x] What the page says of the messages before has its place from the first drawing on: no line moves under a finger when it comes.
+- [x] **Lot 5d — Findings of the review of the terminal** (one test seen failing first for each)
+  - [x] Who follows the terminal stays at its last line when the oldest ones leave; who reads above finds their line and their column again after any change of the lines, of the size, of the program or of the view.
+  - [x] Past the last line of the terminal, the first pull of a finger moves the page on to the field.
+  - [x] The page draws no size of the workstation that it cannot use, and says so until it gets a good one.
+  - [x] Proved in a real browser at 412 px: a cut, a part of the output that is lost, a second session of another size, the keyboard of the phone.
 - [ ] **Lot 6 — Gate**
   - [ ] `make -f packages/remote/Makefile typecheck-remote` and `test-remote`.
   - [x] Captures of the browser gate at 1440, 768 and 412 px, in a light and in a dark browser.
