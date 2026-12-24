@@ -282,6 +282,46 @@ test('512 rows with long summaries still fit the 32 parts that the page reads, w
   assert.equal(s.page.socket.closed, undefined);
 });
 
+test('a list that waits for room says nothing that ended meanwhile, nor the name of the next link', async (t) => {
+  const rows = Array.from({ length: 40 }, (_, i) => row({ sid: 'sid-' + String(i).padStart(2, '0') }));
+  const s = await listed(t, rows, {}, false);
+  for (const { sid } of rows) s.node.receive(summary({ sid }));
+  s.node.receive(named('Bureau'));
+  s.clock.advance(1_000);
+  // Room for the first part only: the list with the summaries waits after it.
+  s.room(1);
+  const paused = s.page.socket.last('cat.snapshot.part') as unknown as { snapId: string; rows: Shown };
+  assert.deepEqual(paused.rows[0]!.summary, said);
+  s.node.drop();
+  const back = s.dialTrunk();
+  let catSeq = 0;
+  const send = (record: object, bytes: number) => back.link!.receive({ v: 1, ch: 1, s: 1, catSeq: ++catSeq, nodeId: attachment.nodeId, snapId: 'back', ...record } as TrunkRecord, bytes);
+  for (let part = 0; part < 3; part++) send({ t: 'cat.snapshot.part', part, rows: rows.slice(part * 16, part * 16 + 16) }, 300);
+  send({ t: 'cat.snapshot.end', partCount: 3, totalRows: 40, truncatedRows: 0 }, 180);
+  back.link!.receive(named('Autre'));
+  s.clock.advance(1_000);
+  for (let i = 0; i < 8; i++) s.room(8);
+  const rest = s.page.socket.all('cat.snapshot.part').filter(({ snapId }) => snapId === paused.snapId).slice(1) as unknown as { rows: Shown }[];
+  assert.ok(rest.length >= 2);
+  assert.deepEqual(rest.flatMap(({ rows: part }) => part).filter(({ summary: told }) => told), [], 'no summary of the link that went');
+  const end = s.page.socket.all('cat.snapshot.end').find(({ snapId }) => snapId === paused.snapId) as unknown as Record<string, unknown>;
+  assert.equal(end.workstationName, undefined, 'nor the name of the next one');
+  assert.equal(s.end().workstationName, 'Autre');
+});
+
+test('the name of the workstation is paid for with the end of its list', async (t) => {
+  const s = await listed(t, [row()], {}, false);
+  s.node.receive(named('Bureau'));
+  s.clock.advance(1_000);
+  // Room comes one byte at a time: the end of the list goes once it fits with its name.
+  for (let limit = 0; s.page.socket.all('cat.snapshot.end').length === 0 && limit < 4_000; limit++) {
+    s.room(8, limit);
+    assert.ok(s.sent() <= limit, `${s.sent()} bytes sent for ${limit} granted`);
+  }
+  assert.equal(s.end().workstationName, 'Bureau');
+  assert.equal(s.page.socket.closed, undefined);
+});
+
 test('a row without a share revision takes no summary and keeps that of the others', async (t) => {
   const { node, settle, shown, page } = await listed(t, [row(), row({ sid: 'sid-z', shareRevision: undefined })]);
   node.receive(summary());

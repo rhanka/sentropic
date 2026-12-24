@@ -3,10 +3,17 @@ import { CreditLedger } from './flow.ts';
 
 const maxRecordBytes = 8192;
 
-interface Snapshot {
+/** What a record says at the moment it goes, measured and paid for as it goes. */
+type Shape = (record: CatalogueRecord) => CatalogueRecord;
+
+interface Entry {
   nodeId: string;
   revision: number;
   slice: CatalogueSlice;
+  shape?: Shape;
+}
+
+interface Snapshot extends Entry {
   offset: number;
   part: number;
 }
@@ -17,7 +24,7 @@ export class BrowserCatalogue {
   #snapshot?: Snapshot;
 
   publish(
-    entries: Iterable<{ nodeId: string; revision: number; slice: CatalogueSlice }>,
+    entries: Iterable<Entry>,
     write: (record: CatalogueRecord) => boolean,
     nextSequence: () => number,
   ): boolean {
@@ -35,6 +42,7 @@ export class BrowserCatalogue {
     const snapshot = this.#snapshot;
     if (!snapshot) return true;
     const { nodeId, slice, revision } = snapshot;
+    const shape = snapshot.shape ?? ((record: CatalogueRecord) => record);
     const snapId = String(revision);
     while (this.credit.canSend(1)) {
       const catSeq = this.credit.seq + 1;
@@ -42,16 +50,16 @@ export class BrowserCatalogue {
       let record: CatalogueRecord;
       let rows = slice.rows.slice(snapshot.offset, snapshot.offset + 16);
       if (rows.length) {
-        record = { ...envelope, t: 'cat.snapshot.part', part: snapshot.part, rows };
+        record = shape({ ...envelope, t: 'cat.snapshot.part', part: snapshot.part, rows });
         while (rows.length > 1 && Buffer.byteLength(JSON.stringify(record)) > maxRecordBytes) {
           rows = rows.slice(0, -1);
-          record = { ...record, rows };
+          record = shape({ ...envelope, t: 'cat.snapshot.part', part: snapshot.part, rows });
         }
       } else {
-        record = {
+        record = shape({
           ...envelope, t: 'cat.snapshot.end', partCount: snapshot.part,
           totalRows: slice.rows.length, truncatedRows: slice.truncatedRows,
-        };
+        });
       }
       const bytes = Buffer.byteLength(JSON.stringify(record));
       if (bytes > maxRecordBytes) return false;
