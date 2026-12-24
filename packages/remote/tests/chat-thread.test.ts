@@ -185,6 +185,13 @@ test('the line of a call shows what an eye cannot see too, and so does what it a
   render(turnsOf(long.events));
   const name = root.querySelector('.st-chatToolCall__name')!.textContent!;
   assert.ok(name.startsWith('\\u202e') && name.length < 500, 'a name is short, whatever it holds');
+  // What is cut is cut between two letters.
+  for (const [command, shown] of [['c'.repeat(118) + '\u202e and more', 'c'.repeat(118)], ['c'.repeat(114) + '\u202e and more', 'c'.repeat(114) + '\\u202e']]) {
+    const cut = tape('cut');
+    cut.tool('cut', 'n'.repeat(63) + '👋👋', { command });
+    render(turnsOf(cut.events));
+    assert.ok(line(`${'n'.repeat(63)}👋… · ${shown} · completed`));
+  }
 });
 
 test('a request that lacks its tool, its reason or its content leads to the terminal, where the detail is', (t) => {
