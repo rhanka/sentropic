@@ -43,9 +43,9 @@ export function pane({ plugin, refused, now = Date.now(), model, status, finishe
     status === 'busy' ? 'working' : status === 'idle' ? 'idle' : 'unknown';
   const at = Math.max(progress ?? 0, timestamp, plugin?.piece ?? 0);
   const safeModel = typeof model === 'string' && model.length <= 64 &&
-    /^claude-(?:(?:opus|sonnet|haiku)(?:-\d{1,2}){1,2}|\d{1,2}(?:-\d{1,2})?-(?:opus|sonnet|haiku))(?:-\d{8}|-latest)?(?:\[1m\])?$/.test(model);
+    /^claude-(?:(?:opus|sonnet|haiku|fable)(?:-\d{1,2}){1,2}|\d{1,2}(?:-\d{1,2})?-(?:opus|sonnet|haiku|fable))(?:-\d{8}|-latest)?(?:\[1m\])?$/.test(model);
   return { activity, ...windows(finished ? undefined : plugin?.quota ?? refused, now), ...(measured ? { contextUsed: context } : {}),
-    ...(safeModel ? { model } : {}), ...(loop ? { loop } : {}),
+    ...(safeModel ? { model: model.split('[')[0] } : {}), ...(loop ? { loop } : {}),
     ...(positive(at) ? { lastProgressAt: Math.floor(at / 60000) * 60000 } : {}) };
 }
 

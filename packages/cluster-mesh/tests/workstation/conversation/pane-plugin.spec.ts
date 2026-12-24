@@ -1,5 +1,5 @@
 import { shared, until } from './broker.js';
-import { chmodSync, existsSync, readFileSync, statSync } from 'node:fs';
+import { utimesSync, writeFileSync, chmodSync, existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { host, piece } from './plugin-host.js';
@@ -13,7 +13,7 @@ it('publishes only private facts without a live text request and removes them at
   expect(statSync(join(root, 'sentropic', 'pane')).mode & 0o777).toBe(0o700);
   const h = host(-1, false, root);
   const file = join(root, 'sentropic', 'pane', SESSION + '.json');
-  const read = (pid = 4242) => readPane({ XDG_CONFIG_HOME: root }, SESSION, pid);
+  const read = (pid = 4242) => readPane({ XDG_CONFIG_HOME: root }, SESSION, pid, '777');
   const fire = async (event: string, more = {}) => {
     expect(h.fire(event, { session_id: SESSION, ...more })).toEqual({ received: [true], unchanged: true });
     await h.advance(10);
@@ -34,6 +34,8 @@ it('publishes only private facts without a live text request and removes them at
   expect(statSync(file).mode & 0o777).toBe(0o600);
   expect(statSync(file).size).toBeLessThan(500);
   expect(readFileSync(file, 'utf8')).not.toContain('PRIVATE');
+  expect(JSON.parse(readFileSync(file, 'utf8')).procStart).toBe('777');
+  expect(await readPane({ XDG_CONFIG_HOME: root }, SESSION, 4242, '778')).toBeUndefined();
   expect(await read(9999)).toBeUndefined();
   expect(pane({ status: 'shell', plugin: await read() })).toMatchObject({ activity: 'waiting_background',
     loop: 'armed', contextUsed: 0, quota: [{ kind: 'five_hour', used: 3.5, reset }] });
@@ -85,7 +87,7 @@ it('sends only projected facts through the consented summary and clears them on 
   h.fire('classic.Stop', { session_id: SESSION });
   h.fire('session.measure', { context: { percent: 15 }, rateLimits: [], extra: 'PRIVATE' });
   await h.advance(10);
-  expect(await readPane(where.env, SESSION, 4242)).toMatchObject({ context: 38 });
+  expect(await readPane(where.env, SESSION, 4242, '777')).toMatchObject({ context: 38 });
   await until(() => last()?.contextUsed === 38);
   h.fire('classic.Stop', { session_id: SESSION, session_crons: [{ schedule: 'PRIVATE' }],
     background_tasks: [{ command: 'PRIVATE' }] });
@@ -109,7 +111,7 @@ it('requires a first answer at startup and again after clear', async () => {
   const env = { XDG_CONFIG_HOME: root };
   await preparePane(env);
   const h = host(-1, false, root);
-  const read = () => readPane(env, SESSION, 4242);
+  const read = () => readPane(env, SESSION, 4242, '777');
   h.setUsage(3);
   for (const reason of ['clear', 'exit']) {
     h.start('/work', true);
@@ -133,8 +135,18 @@ it('reports an unsafe pane directory once and refuses its files', async () => {
   const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
   try {
     await preparePane(env);
-    expect(await readPane(env, SESSION, 4242)).toBeUndefined();
+    expect(await readPane(env, SESSION, 4242, '777')).toBeUndefined();
     expect(warn).toHaveBeenCalledTimes(1);
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('0700'));
   } finally { warn.mockRestore(); }
+});
+
+it('rejects a snapshot predating the process when procfs was unavailable to the hook', async () => {
+  const env = { XDG_CONFIG_HOME: temporaryFolder() };
+  await preparePane(env);
+  const file = join(env.XDG_CONFIG_HOME, 'sentropic', 'pane', SESSION + '.json');
+  writeFileSync(file, JSON.stringify({ id: SESSION, pid: 4242, context: 7 }), { mode: 0o600 });
+  expect((await readPane(env, SESSION, 4242, '1'))?.context).toBe(7);
+  utimesSync(file, 1, 1);
+  expect(await readPane(env, SESSION, 4242, '1')).toBeUndefined();
 });
