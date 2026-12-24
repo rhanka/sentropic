@@ -91,6 +91,7 @@ One per session of a workstation, held on its node (`#withdraw` in `packages/rem
   - [x] Round 6, m1. Deliver a single opt-out exit on the initiating page and its siblings, including a refused open. Updated the pinned broker test and its digest.
   - [x] Round 6, FL13. Keep unrelated grants and input through either ordering of W and R.
   - [x] Round 6, B1, R3 B1, R2 B1 and R1 B2. Apply credited removals before renewing credit, including after watch.stop.
+  - [x] Round 6, M1 and R1 B2. A snapshot already in progress cannot undo W. A later W on a retained binding wins because it names no revision.
   - [ ] Lot gate:
     - [x] `make -f packages/remote/Makefile typecheck-remote ENV=test-remote-retake`
     - [x] `make -f packages/remote/Makefile lint-remote ENV=test-remote-retake`

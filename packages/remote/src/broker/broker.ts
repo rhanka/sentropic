@@ -277,6 +277,8 @@ interface Link {
   retired: Map<number, { sid: string; at?: number; opened: boolean }>;
   nextCh: number;
   watching: boolean;
+  /** A snapshot is one projection, older than any withdrawal received between its parts and end. */
+  snapshotWithdrawals?: Set<string>;
   /** Undefined until the first list of this link, false once the workstation withdrew its list. */
   catalogueReady?: boolean;
   /** The workstation has not answered the last question of the site: its pages are told so. */
@@ -851,6 +853,7 @@ export class RemoteBroker {
       if (lease) this.#notifyLoss(channel, lease.epoch, 'released');
       this.#sendChannel(channel, { t: 'term.exit', ch: channel.ch, sid: channel.sid, ...(reason ? { reason } : {}) });
     }
+    if (reason) for (const sid of sids) link.snapshotWithdrawals?.add(sid);
     const marks = new Map(node.withdrawn);
     const fresh = sids.filter((sid) => !marks.has(sid));
     // A withdrawal on a channel holds over a mark that the list left.
@@ -3745,6 +3748,7 @@ export class RemoteBroker {
   #invalidateCatalogue(link: Link, record: Err): void {
     const node = link.node;
     this.#readModel.invalidate(node.attachment);
+    link.snapshotWithdrawals = undefined;
     node.verifiedSlice = undefined;
     node.verifySeq = (node.verifySeq ?? 0) + 1;
     link.catalogueReady = false;
@@ -3789,18 +3793,20 @@ export class RemoteBroker {
     const result = link.catalogue.receive(record, bytes);
     if (result.kind === 'protocol-error') return this.#dropLink(link, 'protocol-error');
     link.credit.sent(bytes);
+    if (record.t === 'cat.snapshot.part') link.snapshotWithdrawals ??= new Set();
     // B1 (r2), M1: a list that names a withdrawn session shares it again. One that removes or
     // omits it confirms the withdrawal, which is not made a second time.
     const marked = link.node.withdrawn;
     if (result.kind === 'published' && marked) {
       const named = new Set((record.t === 'cat.delta' ? record.upserts : this.#readModel.read(link.node.attachment)?.rows ?? [])
         .map(({ sid }) => sid));
-      const kept = [...marked].filter(([sid]) => !named.has(sid));
+      const kept = [...marked].filter(([sid]) => !named.has(sid) || link.snapshotWithdrawals?.has(sid));
       if (kept.length < marked.size) link.node.withdrawn = kept.length ? new Map(kept) : undefined;
     }
     // Even after watch.stop, an already credited removal is authoritative. Apply it
     // before a failed credit write can take the link offline and skip the diff.
     if (result.kind === 'published') {
+      link.snapshotWithdrawals = undefined;
       if (result.omissionChanged !== undefined) this.#audit.record('catalogue-omitted', result.omissionChanged);
       link.catalogueReady = true;
       this.#broadcastCatalogue(link.node);

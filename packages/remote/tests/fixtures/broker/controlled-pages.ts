@@ -79,19 +79,22 @@ export function controlledPages(
     const receive = (record: TrunkRecord, bytes?: number) => link.receive(record, bytes);
     let changes = 0;
     /** A whole list: what it does not name is gone. */
-    const snapshot = (shown: CatalogueRow[]) => {
+    const stage = (shown: CatalogueRow[]) => {
       const snapId = `s${changes}`;
       if (shown.length) {
         changes++;
         receive({ v: 1, ch: 1, s: changes, catSeq: changes, t: 'cat.snapshot.part', nodeId: attachment.nodeId, snapId, part: 0, rows: shown }, 300);
       }
-      changes++;
-      receive({ v: 1, ch: 1, s: changes, catSeq: changes, t: 'cat.snapshot.end', nodeId: attachment.nodeId, snapId,
-        partCount: shown.length ? 1 : 0, totalRows: shown.length, truncatedRows: 0 }, 180);
+      return () => {
+        changes++;
+        receive({ v: 1, ch: 1, s: changes, catSeq: changes, t: 'cat.snapshot.end', nodeId: attachment.nodeId, snapId,
+          partCount: shown.length ? 1 : 0, totalRows: shown.length, truncatedRows: 0 }, 180);
+      };
     };
+    const snapshot = (shown: CatalogueRow[]) => stage(shown)();
     if (rows) snapshot(rows); // null pauses admission before the first list.
     return {
-      snapshot,
+      stage, snapshot,
       socket, receive, drop: () => link.disconnect(),
       /** The trunk has a ping of this workstation without its pong, or has its pong again. */
       quiet: (quiet: boolean) => link.quiet?.(quiet),
