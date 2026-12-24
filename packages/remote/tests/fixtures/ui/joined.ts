@@ -1,13 +1,38 @@
 import assert from 'node:assert/strict';
 import type { TestContext } from 'node:test';
+import { Hono } from 'hono';
+import { trunkRecordJcsBytes } from '#cluster-mesh/trunk';
 import type { BrowserFrame, BrowserRecord } from '../../../src/broker/protocol.ts';
+import { mountChatRoutes } from '../../../src/server/chat-routes.ts';
+import { chatStream } from '../../../src/server/chat-stream.ts';
 import { mountRemote } from '../../../src/ui/catalogue/index.ts';
 import type { BrowserHandlers, BrowserTransport } from '../../../src/ui/catalogue/transport.ts';
-import { b64, scenario, terminal } from '../broker/scenario.ts';
+import { QUIET_MS } from '../../../src/ui/chat/feed.ts';
+import type { ChatEvent } from '../../../src/ui/chat/reader.ts';
+import { attachment, b64, origin, scenario, terminal } from '../broker/scenario.ts';
+import type { Scenario } from '../broker/scenario.ts';
 import { browserFixture, button } from './browser.ts';
+import { storyteller } from './story.ts';
 
-/** The real page on the real broker; only the sockets and the workstation are played. */
-export async function joined(t: TestContext) {
+const cookie = '__Host-remote=valid';
+const owner = { ...attachment, siteSessionId: 'session', expiresAt: 8 * 60 * 60_000 };
+
+/** The routes of the conversation on this broker, as `main.ts` mounts them. */
+function chatRoutes({ service, clock }: Scenario): typeof fetch {
+  const app = new Hono();
+  mountChatRoutes(app, {
+    origin, now: clock.now, views: service.chatViews, receipts: service.chatReceipts, start: service.startChat,
+    resolveChatView: service.resolveChatView, stream: (reader) => chatStream(reader, clock),
+    verifyOwnerSession: async ({ headers }) => headers.get('cookie') === cookie ? owner : null,
+  });
+  return async (path, init) => app.request(String(path), { ...init, headers: { ...init?.headers, cookie, 'sec-fetch-site': 'same-origin' } });
+}
+
+/**
+ * The real page on the real broker; only the sockets and the workstation are played. With `events`
+ * the workstation shares a conversation too, and the page reads it from the real routes.
+ */
+export async function joined(t: TestContext, events?: readonly ChatEvent[]) {
   const s = scenario(t);
   const f = browserFixture();
   const queue: (() => void)[] = [];
@@ -34,7 +59,8 @@ export async function joined(t: TestContext) {
     return { send(record) { sent.push(record); peer?.send(record); return true; }, close: drop };
   };
   const app = mountRemote(f.root, {
-    connect, terminal: f.terminal, autoReconnect: true, fetchImpl: async () => new Response(null, { status: 404 }),
+    connect, terminal: f.terminal, autoReconnect: true,
+    fetchImpl: events ? chatRoutes(s) : async () => new Response(null, { status: 404 }),
     schedule(_delay, retry) { retries.push(retry); return () => { retries.length = 0; }; },
   });
   t.after(async () => { app.dispose(); await f.window.happyDOM.close(); });
@@ -52,7 +78,31 @@ export async function joined(t: TestContext) {
   });
   const type = () => f.surfaces.at(-1)!.callbacks.key('x');
 
+  /** This workstation tells the conversation to each reader that the site opens on it. */
+  const share = (node: ReturnType<typeof s.node>) => {
+    const { socket } = node;
+    const { write } = socket;
+    let sequence = 0;
+    const story = storyteller(events ?? [], (told) => {
+      const record = { ...told, s: ++sequence };
+      node.receive(record, trunkRecordJcsBytes(record).length);
+    });
+    socket.write = (frame) => {
+      if (frame.t === 'x-sx-watch') setImmediate(() => { if (!socket.closed) story.read(frame); });
+      return write(frame);
+    };
+    return story;
+  };
+  /** Lets the requests and the streams go on, then gives a new reading the quiet moment that shows it. */
+  const settle = async () => {
+    for (const pause of [0, QUIET_MS]) {
+      await new Promise((resolve) => setTimeout(resolve, pause));
+      for (let turn = 0; turn < 60; turn++) { pump(); await new Promise((resolve) => setImmediate(resolve)); }
+    }
+  };
+
   const node = s.node();
+  const story = share(node);
   await pages[0].open();
   node.catalogue();
   pump();
@@ -64,10 +114,12 @@ export async function joined(t: TestContext) {
   node.receive({ t: 'term.ctl.state', ch: node.socket.last('term.open').ch, ...terminal, state: 'granted', epoch: 7 });
   pump();
   assert.equal(shown().status, 'You have control');
-  type();
-  assert.equal(node.socket.all('term.in').length, 1, 'the page can type before the cut');
-  node.receive({ t: 'term.in.ack', ch: node.socket.last('term.in').ch, inSeq: 1, result: 'applied' });
-  pump();
+  if (!events) {
+    type();
+    assert.equal(node.socket.all('term.in').length, 1, 'the page can type before the cut');
+    node.receive({ t: 'term.in.ack', ch: node.socket.last('term.in').ch, inSeq: 1, result: 'applied' });
+    pump();
+  }
   const drop = (target = node) => { target.drop(); pump(); };
-  return { s, f, app, node, pages, retries, pump, output, shown, type, drop };
+  return { s, f, app, node, story, share, pages, retries, pump, settle, output, shown, type, drop };
 }

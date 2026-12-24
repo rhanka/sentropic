@@ -1,0 +1,72 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { joined } from './fixtures/ui/joined.ts';
+import { tape, weeklyReport } from './fixtures/ui/tape.ts';
+
+const timeout = 10_000;
+const written = ({ f }: Awaited<ReturnType<typeof joined>>) => {
+  const conversation = f.root.querySelector<HTMLElement>('#conversation')!;
+  return { conversation, turns: [...conversation.querySelectorAll('article')], text: conversation.textContent! };
+};
+
+test('a person opens a session on its conversation, and a cut of its workstation takes nothing away', { timeout }, async (t) => {
+  const events = weeklyReport();
+  const j = await joined(t, events);
+  await j.settle();
+  const before = written(j);
+  assert.equal(before.conversation.hidden, false, 'the conversation comes first');
+  assert.match(before.text, /Fix the weekly total.*The export skips Monday\..*weekly\.ts.*All three checks passed\./s);
+  assert.equal(before.turns.length, 2, 'a question and its answer');
+
+  j.drop();
+  await j.settle();
+  const cut = written(j);
+  assert.equal(cut.conversation.hidden, false);
+  assert.deepEqual(cut.turns, before.turns, 'the same turns, in the same place');
+  assert.match(cut.text, /All three checks passed\./);
+  assert.match(cut.text, /Reconnecting/, 'and the page says that it waits');
+
+  // What the workstation said while nobody heard it comes after what was read.
+  const next = tape('next');
+  next.user('And the week before?');
+  next.words('It adds up to 1,190 sales.');
+  next.done();
+  events.push(...next.events);
+  const back = j.s.node();
+  j.share(back);
+  back.opened(back.socket.last('term.open').ch, 7);
+  back.catalogue();
+  await j.settle();
+  const after = written(j);
+  assert.deepEqual(after.turns.slice(0, 2), before.turns, 'still the same turns');
+  assert.match(after.text, /All three checks passed\..*And the week before\?.*1,190 sales\./s);
+  assert.doesNotMatch(after.text, /Reconnecting/);
+  assert.equal(after.turns.length, 4, 'nothing is told twice');
+});
+
+test('a page that loses its own connection keeps the conversation, and goes on from it', { timeout }, async (t) => {
+  const events = weeklyReport();
+  const j = await joined(t, events);
+  await j.settle();
+  const before = written(j);
+  assert.equal(before.turns.length, 2);
+  j.pages[0].cut();
+  await j.settle();
+  assert.deepEqual(written(j).turns, before.turns);
+  j.retries.pop()!();
+  await j.pages[1].open();
+  j.node.opened(undefined, 7);
+  await j.settle();
+  const after = written(j);
+  assert.deepEqual(after.turns, before.turns);
+  assert.doesNotMatch(after.text, /Reconnecting/);
+});
+
+test('a session that ends leaves nothing of its conversation in the page', { timeout }, async (t) => {
+  const j = await joined(t, weeklyReport());
+  await j.settle();
+  assert.match(written(j).text, /1,284 sales/);
+  j.node.receive({ t: 'term.exit', ch: j.node.socket.last('term.open').ch, sid: 'sid', reason: 'opt-out' });
+  await j.settle();
+  assert.doesNotMatch(j.f.root.textContent!, /1,284 sales/);
+});
