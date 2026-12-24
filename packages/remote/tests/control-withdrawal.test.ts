@@ -686,3 +686,42 @@ test('a workspace miss blocks pending approvals and previews while terminal inpu
   viewer.open(node);
   assert.equal(opens(node, terminal.sid), 2);
 });
+
+for (const state of ['shared', 'withdrawn', 'left out'] as const) {
+  test(`withdrawal table: ${state} × positive snapshot, pending check and refusal`, async () => {
+    const { h, node, owner, check } = await verifying();
+    const ch = owner.open(node);
+    if (state === 'withdrawn') node.receive({ t: 'err', ch, code: 'excluded', retryable: false });
+    if (state === 'left out') await check('no');
+    const before = revoked(h, terminal.sid);
+    const late = h.page();
+    // Same row as before W. Its presence in the raw list is insufficient.
+    const pending = check('no');
+    if (state !== 'shared') denied(late);
+    await pending;
+    denied(late);
+    assert.equal(revoked(h, terminal.sid), state === 'shared' ? before + 1 : before);
+    await check('yes');
+    node.snapshot([h.row(terminal, { workspaceId: 'lab' })]);
+    await settle();
+    owner.open(node);
+    assert.equal(opens(node, terminal.sid), 2);
+    assert.equal(node.socket.closed, undefined);
+  });
+}
+
+test('a failed catalogue cannot hide the next confirmed omission behind a failed credit write', async () => {
+  const h = checkedPages();
+  const page = h.page();
+  const node = h.workstation();
+  await settle();
+  await both(h, node, page);
+  node.receive({ t: 'err', ch: 1, code: 'catalogue-too-large', retryable: false });
+  denied(page);
+  const end = node.stage([h.row(second)]);
+  const send = node.socket.write;
+  node.socket.write = (frame) => frame.t !== 'credit' && send(frame);
+  end();
+  assert.equal(node.socket.closed, 'disconnected');
+  assert.deepEqual([revoked(h, terminal.sid), held(page, 2), held(page, 3)], [1, 'released', 'granted']);
+});
