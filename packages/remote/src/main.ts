@@ -826,14 +826,11 @@ export function createMondayRemoteRuntime(
       },
     },
     audit: {
-      // Review #9: refuse non-probing AuditHttpSink; reflect live write-ahead audit health
-      // and allow clean recovery once a fresh sink readiness probe succeeds.
+      // A privilege check alone cannot reopen a failed writer.
       isReady: async () => {
         if (auditSink instanceof AuditHttpSink) return false;
-        const sinkReady = (await auditSink.isReady()) === true;
-        if (!sinkReady) return false;
-        if (!server.isAuditHealthy()) server.resetAuditHealthy();
-        return true;
+        if (!await server.probeAudit()) return false;
+        return (await auditSink.isReady()) === true && server.isAuditHealthy();
       },
     },
     broker: {
@@ -852,7 +849,7 @@ export function createMondayRemoteRuntime(
     try { pgOk = (await controlState.isReady()) === true; } catch { pgOk = false; }
     // Mirror the audit check: a non-probing HTTP sink is never "up".
     try {
-      auditOk = auditSink instanceof AuditHttpSink ? false : (await auditSink.isReady()) === true;
+      auditOk = !(auditSink instanceof AuditHttpSink) && server.isAuditHealthy() && (await auditSink.isReady()) === true;
     } catch { auditOk = false; }
     const latches = [
       ...(snap.killed ? ['killed'] as const : []),
@@ -1052,6 +1049,11 @@ export function createMondayRemoteRuntime(
       sweepTimer = setInterval(() => {
         server.sweep();
         trunk.sweep();
+        // A latched owner cannot take control to trigger a health check.
+        // Probe independently, even when no client is connected.
+        if (!server.isAuditHealthy() && generationConfirmed() && brokerGeneration.authorityValid()) {
+          void server.probeAudit().then(ok => { if (ok) server.refreshConnState(); });
+        }
         if (brokerGeneration.checkClockContinuity()) {
           clockFenced = false;
           return;

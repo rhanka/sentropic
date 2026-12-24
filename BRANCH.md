@@ -26,7 +26,7 @@
 - [x] Add PostgreSQL entry and controlled input cases for 3, 5 and 10 second locks in `migration-job-pg.test.ts`.
 - [ ] Exercise refused connections, competing claim and passkey recovery in `migration-job-pg.test.ts`.
 - [ ] Fence stale authority and verify renewal, clock and hard expiry in `broker-generation-r4.test.ts` and `main-startup.test.ts`.
-- [ ] Probe a saturated writer with a durable receipt and cover concurrent failures in `audit-saturation.test.ts`.
+- [x] Probe a saturated writer with a durable receipt and cover concurrent failures in `audit-saturation.test.ts`. Passed all 36 focused audit and authorization cases.
 - [ ] Verify discovery, permit ordering and unchanged challenges in `main-startup.test.ts`.
 - [ ] Report control readiness, stop reasons and clean drain outcomes. Check wire parsing and PostgreSQL schema replay.
 - [ ] Run typecheck, lint, Remote and database gates serially. Review changes and open the draft.
