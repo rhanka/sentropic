@@ -705,7 +705,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
   /** Only a validated frame can confirm that a numbered cursor is still at the head. */
   async function presentScreen(
     channel: ChannelState, initial: ValidatedLh04State
-  ): Promise<NativeObserverReplay | "current" | undefined> {
+  ): Promise<NativeObserverReplay | undefined> {
     const { client, nativeId, open } = channel;
     if (!client?.snapshot || !nativeId) return undefined;
     const start = clock.now();
@@ -723,31 +723,33 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
       const state: NativeObserverSessionState | undefined = shot.state;
       if (shot.generation !== channel.generation || shot.incarnation !== channel.incarnation ||
           !state || state.id !== nativeId || state.generation !== shot.generation || state.incarnation !== shot.incarnation ||
-          state.pid !== channel.pid || state.startedAt !== channel.startedAt || !validateLh04State(state)) return undefined;
+          state.pid !== channel.pid || state.startedAt !== channel.startedAt || !validateLh04State(state)) return best;
       let paint;
-      try { paint = boundedTerminalPaint(shot); } catch { return undefined; }
-      if (!paint || paint.seq < initial.latestSeq ||
-          paint.seq > state.latestSeq || Buffer.byteLength(SCREEN_RESET + paint.data) > MAX_SCREEN_BYTES) return undefined;
-      if (paint.seq === open.afterSeq) return "current";
+      try { paint = boundedTerminalPaint(shot); } catch { return best; }
+      // A retry can improve history alignment, but cannot invalidate or rewind a good screen.
+      if (!paint || paint.seq < Math.max(initial.latestSeq, open.afterSeq ?? 0, best?.latestSeq ?? 0) ||
+          paint.seq > state.latestSeq || Buffer.byteLength(SCREEN_RESET + paint.data) > MAX_SCREEN_BYTES) return best;
 
       // The host samples state after the frame. Only the frame fixes K and the grid at K.
       const { seq, cols, rows } = paint;
+      const current = seq === open.afterSeq;
+      if (current && open.receivedSegBytes > 0) return best;
       const aligned = above && above.seq === seq && (above.cols ?? width) === cols;
       const lines = aligned && above.incarnation === shot.incarnation &&
         (above.generation === undefined || above.generation === shot.generation) ? above : undefined;
-      // The relay expects K immediately after gap.toSeq. When K is already
-      // next, only a partial prefix needs a reset marker at the cursor.
-      const gap = open.afterSeq === null || (open.afterSeq === seq - 1 && open.receivedSegBytes === 0)
+      // Even a contiguous resume needs a reset marker. A cut after term.opened
+      // must leave the peer at K-1 until it can apply the screen at K.
+      const gap = open.afterSeq === null || current
         ? null
         : { fromSeq: Math.min(open.afterSeq + 1, seq - 1), toSeq: seq - 1 };
       best = {
         generation: shot.generation, incarnation: shot.incarnation, latestSeq: seq, gap,
-        chunks: [{ seq, data: withLinesAbove(lines, rows, paint.data) }],
+        chunks: current ? [] : [{ seq, data: withLinesAbove(lines, rows, paint.data) }],
         // An exit sampled after K+1 still has retained output to deliver.
         state: { ...state, latestSeq: seq, cols, rows,
           status: state.status === "exited" && state.latestSeq > seq ? initial.status : state.status }
       };
-      if (!above || aligned || clock.now() >= linesUntil) break;
+      if (current || !above || aligned || clock.now() >= linesUntil) break;
       width = cols;
     }
     return best;
@@ -914,7 +916,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
       chState.pendingSize = geometry;
       if (!announceSize(chState)) return;
     } else chState.geometry = geometry;
-    if (screen) chState.assembler.pushScreen(screen.chunks[0]!);
+    if (screen?.chunks[0]) chState.assembler.pushScreen(screen.chunks[0]);
     else chState.assembler.pushChunks(replay.chunks, clock.now());
 
     const isExited = validState.status === "exited";
@@ -1022,25 +1024,22 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
     chState.pid = rawState.pid;
     chState.startedAt = rawState.startedAt;
     const { afterSeq, receivedSegBytes } = chState.open;
-    if (afterSeq !== null && (afterSeq > validState.latestSeq ||
-        (afterSeq === validState.latestSeq && receivedSegBytes > 0))) {
-      abortChannelWithErr(chState, "resume-unavailable", false, false);
-      return;
-    }
     // A gap for screen K gives the peer K-1 before any segment arrives. Even
     // with zero prefix bytes that cursor is indistinguishable from applied
     // output. Neither a new share nor another reader's credit proves delivery.
     const possibleGap = afterSeq !== null && afterSeq >= MIN_SCREEN_SEQ - 1;
     const tryScreen = possibleGap || (validState.latestSeq >= MIN_SCREEN_SEQ && (afterSeq === null || receivedSegBytes > 0));
-    const opening = tryScreen ? await presentScreen(chState, validState) : undefined;
+    const screen = tryScreen ? await presentScreen(chState, validState) : undefined;
     if (chState.closed) return;
+    // The earlier state may lag the cursor. Only a validated frame can supersede it.
+    const beyondHead = afterSeq !== null && (afterSeq > validState.latestSeq ||
+      (afterSeq === validState.latestSeq && receivedSegBytes > 0));
     // Never splice a raw suffix onto a possibly missing screen, even when
     // the earlier state reply placed the cursor at the head.
-    if (!opening && (possibleGap || (afterSeq === null && receivedSegBytes > 0))) {
+    if (!screen && (possibleGap || beyondHead || (afterSeq === null && receivedSegBytes > 0))) {
       abortChannelWithErr(chState, "resume-unavailable", false, false);
       return;
     }
-    const screen = opening === "current" ? undefined : opening;
     const effectiveAfterSeq = afterSeq ?? 0;
     chState.assembler = new TerminalOutputAssembler({
       sid: chState.sid,
