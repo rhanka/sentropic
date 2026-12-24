@@ -1,7 +1,7 @@
 import { constants, type Dir, type Stats } from 'node:fs';
 import { lstat, mkdir, open, opendir, unlink, type FileHandle } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
-import { LIVE_BYTES, parseLiveText, type LiveText } from './live-text.js';
+import { LIVE_BYTES, parseLiveAsk, parseLiveText, type LiveAsk, type LiveText } from './live-text.js';
 import { readRange } from './transcript-file.js';
 
 const directory = constants.O_DIRECTORY | constants.O_NOFOLLOW;
@@ -12,7 +12,7 @@ const pinned = (dir: FileHandle) => '/proc/self/fd/' + dir.fd;
 const LEASE_MS = 10_000;
 const expired = (info: Stats) => Date.now() - info.mtimeMs > LEASE_MS;
 const sessionId = /^[a-z0-9][a-z0-9-]{7,63}$/i;
-const liveName = /^(want|live|(?:[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\.)?part)$/;
+const liveName = /^(want|live|ask|(?:[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\.)?part)$/;
 const same = (a: Stats, b: Stats) => a.dev === b.dev && a.ino === b.ino;
 
 function lookup(path: string): Promise<Stats | undefined> {
@@ -122,6 +122,7 @@ class Request {
       if (other && (!privateFile(other) || other.size || (!first && !expired(other)) ||
           !await removePrivate(path, other))) return;
       await removePrivate(this.path + '.live');
+      await removePrivate(this.path + '.ask');
       await removePrivate(this.path + '.part');
       if (!this.users) return;
       this.#want = await open(path, file | constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600);
@@ -134,18 +135,21 @@ class Request {
     }
   }
 
-  async read(): Promise<LiveText | null> {
+  async read<T>(suffix: '.live' | '.ask', parse: (bytes: Buffer, session: string) => T | null): Promise<T | null> {
     try {
       const want = await this.current();
       if (!want || expired(want)) return null;
-      const handle = await open(this.path + '.live', file | constants.O_RDONLY);
+      const path = this.path + suffix;
+      const handle = await open(path, file | constants.O_RDONLY);
       try {
         const info = await handle.stat();
         if (!privateFile(info) || !info.size || info.size > LIVE_BYTES) return null;
         const data = await readRange(handle, 0, info.size + 1);
+        const entry = await lookup(path);
+        if (!entry || !privateFile(entry) || !same(entry, info) || entry.mtimeMs !== info.mtimeMs) return null;
         const current = await this.current();
         return data.length === info.size && current && same(current, want) && !expired(current)
-          ? parseLiveText(data, this.session) : null;
+          ? parse(data, this.session) : null;
       } finally { await handle.close(); }
     } catch { return null; }
   }
@@ -156,6 +160,7 @@ class Request {
       if (await removePrivate(this.path + '.want', await this.#want.stat())) {
         await removePrivate(this.path + '.part');
         await removePrivate(this.path + '.live');
+        await removePrivate(this.path + '.ask');
       }
       await this.#want.close();
       this.#want = undefined;
@@ -171,6 +176,7 @@ class Request {
 export interface LiveReader {
   renew(): Promise<void>;
   read(): Promise<LiveText | null>;
+  readAsk(): Promise<LiveAsk | null>;
   close(): Promise<void>;
 }
 
@@ -195,7 +201,11 @@ export class LiveTextFiles {
         return request.pending;
       },
       read: async () => {
-        const value = closed ? null : await request.read();
+        const value = closed ? null : await request.read('.live', parseLiveText);
+        return closed ? null : value;
+      },
+      readAsk: async () => {
+        const value = closed ? null : await request.read('.ask', parseLiveAsk);
         return closed ? null : value;
       },
       close: () => {
