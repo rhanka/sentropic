@@ -17,7 +17,7 @@
 - [x] Bound checkout and heartbeat together at 1.5 s, discard the failed connection and retry once with its own clock sample. The SQL still requires the same generation, boot and running state. Schedule two seconds from the last request so two attempts finish by five seconds, within 5.4 s even at maximum UTC uncertainty.
 - [x] With two 1 s attempts, the three-second database lock ended after both attempts failed and the grant was lost. With 1.5 s attempts the key reaches the workstation. The isolated ten-second stall preserves all three keys on the same grant and the delayed PostgreSQL result never merges.
 - [x] Record lease loss in the journal and audit. The PostgreSQL tests initially found null causes. They now read `no-answer` after connection refusal, `superseded` after takeover and `timeout` after ten seconds of silence. A runtime test checks `clock` when the clock is unavailable. A failed audit append carries its reason to the next durable probe.
-- [ ] Exercise the explicit `resume-after-unclean` passkey ceremony after ten seconds of silence with an existing restriction.
+- [x] Exercise `resume-after-unclean` after ten seconds of silence with an existing restriction. A fresh durable probe restored the writer. The latch held until the passkey succeeded. Both the broker generation and boot ID stayed unchanged.
 - [ ] Run the serial gates and check the draft against main.
 
 ## Feedback Loop
@@ -36,8 +36,9 @@
 - [x] Two further negative checks caught a takeover reported as a temporary disconnect. Send `broker-superseded` on the last `conn.state` only after a definitive lease loss. Preserve the terminal error vocabulary.
 
 ## Recovery evidence
-- `tests/migration-job-pg.test.ts:264-352` refuses new PostgreSQL connections, races a real second broker against a blocked heartbeat, revokes audit INSERT and clean marker UPDATE, and blocks enrolment reads. The tests use the HTTP and WebSocket routes, signed workstation authentication and a test identity provider for the passkey proof.
-- `tests/migration-job-pg.test.ts:354-404` holds locks on all application tables. A 3 s lock can delay one still-authorized key. After longer losses the workstation must acquire a new epoch and no input crosses into it. The 10 s case attempts keys at 2, 6 and 9 seconds and checks readiness and liveness while locked.
+- `tests/migration-job-pg.test.ts:275-355` blocks only the heartbeat PID before it takes a row lock and independently holds delivery of a committed response past the retry.
+- `tests/migration-job-pg.test.ts:357-470` refuses new PostgreSQL connections, races a real second broker against a blocked heartbeat, exercises recovery after a full outage, revokes audit INSERT and clean marker UPDATE, and blocks enrolment reads. The tests use the HTTP and WebSocket routes, signed workstation authentication and a test identity provider for the passkey proof.
+- `tests/migration-job-pg.test.ts:471-524` holds locks on all application tables. A 3 s lock can delay one still-authorized key. After longer losses the workstation must acquire a new epoch and no input crosses into it. The 10 s case attempts keys at 2, 6 and 9 seconds and checks readiness and liveness while locked.
 - `tests/main-startup.test.ts:889-1000` covers NB-1 to NB-4 with both stores. A refresh or permit reload that discovers a new restriction fences the current ceremony. A heartbeat that sees our committed permit before its response leaves the ceremony valid. A revocation alone, a failed heartbeat followed by a changed row, and a replacement during the ceremony all deny stale recovery.
 - `src/broker/protocol.ts:194-204,221-229` defines optional `conn.state.lastStop` as `{ reason: "owner-kill" | "recovery", at: <epoch ms> }`. Store only the last recorded owner kill or detection of required recovery. Quarantine alone and connectivity loss do not create history. No timestamp is inferred from older rows without this metadata.
 
