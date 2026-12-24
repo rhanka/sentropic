@@ -11,6 +11,13 @@
   then live output. Without a screen from the host, the kept output is sent.
 - The link recovers after a sleep or a network change, and admits the
   workstation without disk writes during synchronisation.
+- A shared session stays in the list through missed reads. After ten seconds
+  without confirmation it shows `unknown` and cannot be used; a withdrawal or an
+  exit still applies at once.
+- A terminal reader that falls behind gets the screen of now when the host can
+  give it, and the kept output otherwise. Keys typed during the repair are
+  refused.
+- A single Ctrl-C still passes while a terminal is being repaired.
 - Upgrade: an older program refuses the whole share list once a history
   agreement is recorded.
 
