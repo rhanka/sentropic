@@ -70,7 +70,7 @@
     - [x] `make -f packages/remote/Makefile typecheck-remote ENV=test-remote-retake`
     - [x] `make -f packages/remote/Makefile lint-remote ENV=test-remote-retake`
     - [x] `make -f packages/remote/Makefile test-remote SCOPE="<files>" ENV=test-remote-retake`
-    - [x] `make -f packages/remote/Makefile test-remote ENV=test-remote-retake`: 1217 tests, 1120 pass, 97 skipped (databases and renders), 0 fail.
+    - [x] `make -f packages/remote/Makefile test-remote ENV=test-remote-retake`: 1218 tests, 1121 pass, 97 skipped (databases and renders), 0 fail.
     - [x] `make -f packages/remote/Makefile test-remote-db ENV=test-remote-retake`: 41 of 41, then 57 of 57.
     - [ ] The unchanged interoperability gate, in the CI.
 - [ ] **Lot 2 — Review and acceptance**
