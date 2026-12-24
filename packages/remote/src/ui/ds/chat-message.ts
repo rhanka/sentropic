@@ -5,7 +5,8 @@ import { icon } from './icons.ts';
 type Kind = ChatBlock['type'];
 type BlockOf<Type extends Kind> = Extract<ChatBlock, { type: Type }>;
 interface Part<Type extends Kind = Kind> { readonly node: HTMLElement; update(block: BlockOf<Type>): void }
-type Toggle = (detail: ElementEvents['st-tool-toggle']) => void;
+/** `line`: what the person touched. */
+type Toggle = (detail: ElementEvents['st-tool-toggle'], line: HTMLElement) => void;
 
 function text(doc: Document): Part<'text'> {
   const node = make(doc, 'div', 'st-chatMessage__part');
@@ -48,7 +49,7 @@ function tool(doc: Document, toggle: Toggle): Part<'tool-call'> {
   const [args, result] = [section(), section()];
   let shown: BlockOf<'tool-call'>;
   line.type = 'button';
-  line.addEventListener('click', () => toggle({ toolCallId: shown.toolCallId, expanded: !shown.expanded }));
+  line.addEventListener('click', () => toggle({ toolCallId: shown.toolCallId, expanded: !shown.expanded }, line));
   chevron.append(icon(doc, 'chevron'));
   state.append(dot, word);
   line.append(chevron, name, summary, state);

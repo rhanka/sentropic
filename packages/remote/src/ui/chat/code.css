@@ -183,7 +183,7 @@ st-chat-session-list, st-chat-thread { display: block; min-inline-size: 0; }
 .st-chatSessionList__preview { font-size: .8125rem; grid-area: 3 / 1 / auto / -1; }
 
 /* The thread scrolls, not the page around it. It never slides by itself: the place of the person counts. */
-st-chat-thread { display: flex; flex-direction: column; position: relative; }
+st-chat-thread { display: flex; flex-direction: column; }
 st-chat-thread > .st-chatThread {
   background: transparent; border-radius: 0; display: block; flex: 1 1 auto; max-block-size: none; min-block-size: 0; overflow: hidden auto;
   overflow-anchor: none; overscroll-behavior: contain; padding: var(--st-spacing-2, .5rem); scroll-behavior: auto;
@@ -192,9 +192,10 @@ st-chat-thread > .st-chatThread {
 .st-chatThread__list { display: flex; flex-direction: column; gap: var(--st-spacing-4, 1rem); }
 .st-chatThread__older { display: flex; margin: 0 auto var(--st-spacing-3, .75rem); min-block-size: 2.75rem; }
 .st-chatThread__older[aria-disabled] { cursor: progress; opacity: .7; }
+/* The way back to the end has its own place under the thread: a finger that aims at a line meets nothing else. */
 .st-chatThread__newMessages {
-  border-radius: 999px; box-shadow: 0 2px 8px color-mix(in srgb, currentColor 20%, transparent); inset-block-end: var(--st-spacing-3, .75rem);
-  inset-inline-start: 50%; min-block-size: 2.75rem; min-inline-size: 2.75rem; position: absolute; transform: translateX(-50%);
+  align-self: center; border-radius: 999px; box-shadow: 0 2px 8px color-mix(in srgb, currentColor 20%, transparent); flex: none;
+  margin-block-start: var(--st-spacing-2, .5rem); min-block-size: 2.75rem; min-inline-size: 2.75rem;
 }
 .st-chatThread__newMessages > span:empty { display: none; }
 
