@@ -29,9 +29,9 @@ function inbox(label: string) {
   };
 }
 
-/** Dials the trunk, shares `sids` and grants every acquire. With `events` it shares one conversation too. */
+/** Dials the trunk, shares `sids` and grants every acquire. With `events` it shares one conversation too. `size`: the one of its terminals. */
 export async function workstation(t: TestContext, live: LiveRuntime, sids: readonly string[], expected = 'state.active',
-  workspace: Wire = { workspaceId: 'ws-live' }, events?: readonly ChatEvent[]) {
+  workspace: Wire = { workspaceId: 'ws-live' }, events?: readonly ChatEvent[], size = { cols: 80, rows: 24 }) {
   const socket = new WebSocket(`ws://127.0.0.1:${live.publicPort}/trunk/v1`);
   t.after(() => socket.terminate());
   const decoder = new FrameDecoder();
@@ -68,7 +68,7 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
       send({ t: 'err', ch, code: refusal, retryable: true });
     } else if (frame.t === 'term.open') {
       screen = { ch, sid, incarnation: identity.incarnation };
-      send({ t: 'term.opened', ch, sid, ...identity, status: 'running', latestSeq: 0, gap: false, modePrefix: '', controllerEpoch: 0, holderKind: 'none', size: { cols: 80, rows: 24 } });
+      send({ t: 'term.opened', ch, sid, ...identity, status: 'running', latestSeq: 0, gap: false, modePrefix: '', controllerEpoch: 0, holderKind: 'none', size });
     } else if (frame.t === 'term.ctl' && frame.action === 'acquire') {
       send({ t: 'term.ctl.state', ch, sid, ...identity, state: 'granted', epoch: ++epoch });
     } else if (frame.t === 'term.in') send({ t: 'term.in.ack', ch, inSeq: frame.inSeq, result: 'applied' });

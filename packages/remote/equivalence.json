@@ -150,6 +150,7 @@
     "tests/browser-gate/edge.ts",
     "tests/browser-gate/gate-driver.mjs",
     "tests/browser-gate/gate-server.ts",
+    "tests/browser-gate/grid.browser.ts",
     "tests/browser-gate/issuer.ts",
     "tests/browser-gate/language.browser.ts",
     "tests/browser-gate/login-check.mjs",
