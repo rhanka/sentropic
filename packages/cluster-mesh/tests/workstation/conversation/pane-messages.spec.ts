@@ -1,6 +1,6 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { inboxDir, inboxDirRaw, localStorePaths } from '../../../src/workstation/local/h2a/runtime/local-files/paths.js';
 import { MessageCounter, messages } from '../../../src/workstation/conversation/pane-messages.js';
 import { shared, until } from './broker.js';
@@ -40,7 +40,7 @@ it('counts each recipient and envelope once and omits incomplete counts', async 
 
 it('publishes only the number for a fresh owner and removes it on loss of evidence', async () => {
   const { root, presences, broker } = await shared(true);
-  const file = setup(root)();
+  setup(root)();
   const last = () => broker.of('x-sx-summary').at(-1);
   await until(() => !!last());
   expect(last()?.messages).toBeUndefined();
@@ -48,57 +48,53 @@ it('publishes only the number for a fresh owner and removes it on loss of eviden
     launchContext: { nativePty: { session: 'demo' } } });
   await until(() => last()?.messages === 1);
   expect(JSON.stringify(last())).not.toContain('PRIVATE');
-  writeFileSync(file, 'bad');
+  presences.length = 0;
   await until(() => last()?.messages === undefined);
 });
 
-it('recounts only on change and waits thirty seconds even after invalidation', async () => {
+it('skips unchanged directories, retries failures and clears lost or changed owners', async () => {
   const root = temporaryFolder();
   const put = setup(root);
-  const file = put();
   let now = 0;
   const counter = new MessageCounter(() => now);
-  let reads = 0;
-  const poll = () => counter.sample(owner, () => { reads++; return messages(root, owner, counter); });
-  try {
-    expect(await poll()).toBe(1);
-    now = 29999;
-    writeFileSync(file, '{}');
-    await until(() => counter.dirty);
-    expect(await poll()).toBeUndefined();
-    expect(reads).toBe(1);
-    now++;
-    expect(await poll()).toBeUndefined();
-    now += 60000;
-    expect(await poll()).toBeUndefined();
-    expect(reads).toBe(2);
-    put();
-    await until(() => counter.dirty);
-    expect(await poll()).toBe(1);
-    now += 60000;
-    expect(await poll()).toBe(1);
-    expect(reads).toBe(3);
-  } finally { counter.close(); }
+  const scan = vi.fn(messages);
+  const poll = () => counter.sample(root, owner, scan);
+  expect(await poll()).toBe(0);
+  now += 30000;
+  expect(await poll()).toBe(0);
+  expect(scan).toHaveBeenCalledTimes(1);
+  const file = put(owner + '~Worker');
+  now += 30000;
+  expect(await poll()).toBe(1);
+  expect(await counter.sample(root, undefined, scan)).toBeUndefined();
+  expect(await poll()).toBeUndefined();
+  now += 30000;
+  expect(await poll()).toBe(1);
+  expect(await counter.sample(root, 'other', scan)).toBeUndefined();
+  writeFileSync(file, '{}');
+  now += 30000;
+  expect(await poll()).toBeUndefined();
+  put(owner + '~Worker');
+  expect(await poll()).toBeUndefined();
+  now += 30000;
+  expect(await poll()).toBe(1);
+  expect(scan).toHaveBeenCalledTimes(5);
 });
 
-it('watches initialization and missing recipient directories without polling unrelated inboxes', async () => {
+it('detects an in-place registry update and retries a failed scan without another edit', async () => {
   const root = temporaryFolder();
+  const put = setup(root);
+  put(owner + '~Worker');
   let now = 0;
   const counter = new MessageCounter(() => now);
-  const poll = () => counter.sample(owner, () => messages(root, owner, counter));
-  try {
-    expect(await poll()).toBeUndefined();
-    expect(counter.dirty).toBe(false);
-    const put = setup(root);
-    await until(() => counter.dirty);
-    now += 30000;
-    expect(await poll()).toBe(0);
-    put('claude:other');
-    await new Promise(resolve => setTimeout(resolve, 30));
-    expect(counter.dirty).toBe(false);
-    put(owner + '~Worker');
-    await until(() => counter.dirty);
-    now += 30000;
-    expect(await poll()).toBe(1);
-  } finally { counter.close(); }
+  const scan = vi.fn(messages);
+  const poll = () => counter.sample(root, owner, scan);
+  expect(await poll()).toBe(1);
+  writeFileSync(localStorePaths(root).subagents, '');
+  scan.mockResolvedValueOnce(undefined);
+  now += 30000;
+  expect(await poll()).toBeUndefined();
+  now += 30000;
+  expect(await poll()).toBe(0);
+  expect(scan).toHaveBeenCalledTimes(3);
 });

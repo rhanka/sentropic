@@ -37,8 +37,7 @@ it('publishes peers independently and reuses unchanged readings for forty sessio
     pid, sid: route.client, shareRevision: 'r', native: { id: route.client, startedAt: 1 },
     allowed: async () => true, handoff: async send => send(() => true),
     waiting: async counter => {
-      const read = () => { scans++; return messages(root, route.client, counter); };
-      return counter ? counter.sample(route.client, read) : read();
+      return counter.sample(root, route.client, (...args) => { scans++; return messages(...args); });
     },
   }));
   try {
@@ -55,4 +54,43 @@ it('publishes peers independently and reuses unchanged readings for forty sessio
     expect(scans).toBe(40);
     expect(get).toHaveBeenCalledTimes(40);
   } finally { publisher.stop(); get.mockRestore(); }
+});
+
+it('keeps the published count including zero through three minutes of five-second events', async () => {
+  const root = temporaryFolder();
+  const paths = localStorePaths(root);
+  const dir = inboxDir(paths, 'demo');
+  mkdirSync(dir, { recursive: true });
+  mkdirSync(paths.registry);
+  writeFileSync(paths.subagents, '');
+  writeFileSync(paths.subagentAudit, '');
+  const { path } = fakeClaude([user('a', 'hello')]);
+  const transcript = await identifyFile(path);
+  const publisher = new SummaryPublisher(async pid => ({
+    pid, sessionId: SESSION, procStart: '1', transcript, status: 'idle', cwd: '/work',
+  }), () => true, async () => true);
+  const scan = vi.fn(messages);
+  let now = 0;
+  const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
+  let allowed = true;
+  const target: SummaryTarget = {
+    sid: 'demo', pid: 123, shareRevision: 'r', allowed: async () => allowed,
+    handoff: async send => send(() => true), waiting: counter => counter.sample(root, 'demo', scan),
+  };
+  try {
+    for (let i = 0; i <= 36; i++) {
+      now = i * 5000;
+      if (i) writeFileSync(join(dir, i + '.json'), JSON.stringify({ protocol: 'sentropic.h2a', version: '0.1',
+        id: String(i), type: 'event', actor: { instance: 'sender' }, body: {}, createdAt: new Date().toISOString() }));
+      await publisher.refresh([target]);
+      expect(publisher.cache.get('demo')?.messages).toBe(i - i % 6);
+    }
+    expect(scan).toHaveBeenCalledTimes(7);
+    allowed = false;
+    await publisher.refresh([target]);
+    expect(publisher.cache.get("demo")?.messages).toBeUndefined();
+    allowed = true;
+    await publisher.refresh([target]);
+    expect(scan).toHaveBeenCalledTimes(8);
+  } finally { clock.mockRestore(); publisher.stop(); }
 });
