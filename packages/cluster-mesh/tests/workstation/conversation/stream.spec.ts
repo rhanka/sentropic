@@ -35,6 +35,143 @@ async function opened(limit = 8, first = user('u', 'go')) {
 }
 
 describe('temporary loss of the Claude files', () => {
+  it('waits for the first prompt but bounds a stalled first line without advertising a source', async () => {
+    const { claude, stream, sent, closed } = await opened(8, '');
+    for (let i = 0; i < 5; i++) await stream.tick();
+    const line = user('u', 'go');
+    for (const part of [line.slice(0, 30), line.slice(30, -1)]) {
+      claude.append(part);
+      for (let i = 0; i < 4; i++) await stream.tick();
+      expect(closed).not.toHaveBeenCalled();
+    }
+    await stream.tick();
+    expect(closed).toHaveBeenCalledWith('transcript-unavailable');
+    expect(sent).toHaveLength(0);
+  });
+
+  it('resumes at the same byte after partial metadata, a missing transcript and a split line', async () => {
+    const { claude, closed, stream, sent, producer } = await opened();
+    const line = answer('a', 'intact');
+    claude.append(line.slice(0, -5));
+    await stream.tick();
+    writeFileSync(join(claude.env.HOME, '.claude', 'sessions', claude.pid + '.json'), '{"pid":');
+    await stream.tick();
+    claude.setSession({});
+    renameSync(claude.path, claude.path + '.away');
+    await stream.tick();
+    expect(closed).not.toHaveBeenCalled();
+    expect(sent).toHaveLength(2);
+    renameSync(claude.path + '.away', claude.path);
+    claude.append(line.slice(-5), turnEnd('e'));
+    await stream.tick();
+    expect(sent.slice(2)).toMatchObject([
+      { producer, cliSeq: 3, payload: { turnId: 'u', data: { delta: 'intact' } } }, { producer, cliSeq: 4, kind: 'done' },
+    ]);
+  });
+
+  it('requalifies a replacement at the same path before sending a new snapshot', async () => {
+    const { claude, closed, stream, sent, producer } = await opened();
+    claude.append(answer('fragment', 'PRIVATE').slice(0, -4));
+    await stream.tick();
+    renameSync(claude.path, claude.path + '.old');
+    claude.append(user('u', 'go').slice(0, -5));
+    await stream.tick();
+    expect(sent).toHaveLength(2);
+    writeFileSync(claude.path, user('u', 'go') + answer('a', 'result') + turnEnd('e'));
+    await stream.tick();
+    expect(closed).not.toHaveBeenCalled();
+    expect(stream.producer).not.toBe(producer);
+    expect(sent.slice(2).map(e => [e.cliSeq, e.payload.data.status ?? e.payload.data.delta ?? e.kind]))
+      .toEqual([[1, 'capabilities'], [2, 'user_message'], [3, 'result'], [4, 'done']]);
+    expect(JSON.stringify(sent)).not.toContain('PRIVATE');
+  });
+
+  it('recovers when the transcript disappears between discovery and the follower read', async () => {
+    const { claude, lookup, stream, sent, closed, producer } = await opened();
+    lookup.mockImplementationOnce(async pid => {
+      const session = await findClaudeSession(pid, claude);
+      renameSync(claude.path, claude.path + '.away');
+      return session;
+    });
+    await stream.tick();
+    expect(closed).not.toHaveBeenCalled();
+    renameSync(claude.path + '.away', claude.path);
+    claude.append(answer('a', 'back'), turnEnd('end'));
+    await stream.tick();
+    expect(sent.slice(2)).toMatchObject([
+      { producer, cliSeq: 3, payload: { data: { delta: 'back' } } }, { producer, cliSeq: 4, kind: 'done' },
+    ]);
+  });
+
+  it('discards queued text from the replaced file without replenishing the credit window', async () => {
+    const { claude, stream, sent, watch, producer } = await opened(2);
+    claude.append(answer('a', 'STALE'));
+    await stream.tick();
+    renameSync(claude.path, claude.path + '.old');
+    claude.append(user('v', 'new'), answer('b', 'fresh'), turnEnd('end'));
+    await stream.tick();
+    expect(stream.producer).not.toBe(producer);
+    expect(sent).toHaveLength(2);
+    const bytes = sent.reduce((sum, entry) => sum + Buffer.byteLength(JSON.stringify(entry)), 0);
+    stream.grant({ ...watch, s: 2, receivedThroughSeq: 2, receivedThroughBytes: bytes,
+      sendLimitSeq: 10, sendLimitBytes: bytes + 131072 });
+    await until(() => sent.at(-1)?.kind === 'done');
+    expect(sent.slice(2).map(e => e.payload.data.status ?? e.payload.data.delta ?? e.kind))
+      .toEqual(['capabilities', 'user_message', 'fresh', 'done']);
+  });
+
+  it('bounds read errors, resets after recovery and never retries a permission error', async () => {
+    const { lookup, stream, sent, closed } = await opened();
+    for (let i = 0; i < 2; i++) {
+      lookup.mockRejectedValueOnce(Object.assign(new Error('busy'), { code: 'EIO' }));
+      await stream.tick();
+      lookup.mockResolvedValueOnce(null);
+      await stream.tick();
+      await stream.tick();
+    }
+    expect(closed).not.toHaveBeenCalled();
+    lookup.mockRejectedValueOnce(Object.assign(new Error('forbidden'), { code: 'EACCES' }));
+    await stream.tick();
+    expect(closed).toHaveBeenCalledWith('access-refused');
+    expect(sent).toHaveLength(2);
+  });
+
+  it.each([2, 8])('bounds consecutive misses and reports the gap only inside credit %i', async limit => {
+    const { claude, closed, stream, sent, producer } = await opened(limit);
+    renameSync(claude.path, claude.path + '.away');
+    for (let i = 0; i < 3; i++) await stream.tick();
+    expect(closed).not.toHaveBeenCalled();
+    await stream.tick();
+    expect(closed).toHaveBeenCalledWith('transcript-unavailable');
+    if (limit === 8) expect(sent[2]).toMatchObject({ producer, cliSeq: 3,
+      payload: { data: { status: 'gap', metadata: { reason: 'transcript-unavailable' } } } });
+    renameSync(claude.path + '.away', claude.path);
+    claude.append(answer('a', 'too late'));
+    await stream.tick();
+    expect(sent).toHaveLength(limit === 8 ? 3 : 2);
+  });
+
+  it('rechecks consent during recovery and closes before another lookup when withdrawn', async () => {
+    const { allowed, lookup, stream, sent, closed } = await opened();
+    lookup.mockResolvedValueOnce(null);
+    await stream.tick();
+    expect(closed).not.toHaveBeenCalled();
+    allowed.mockReturnValue(false);
+    await stream.tick();
+    expect(closed).toHaveBeenCalledWith('access-refused');
+    expect(lookup).toHaveBeenCalledTimes(2);
+    expect(sent).toHaveLength(2);
+  });
+
+  it('counts stalled polls of an unfinished line, keeping partial bytes off the wire', async () => {
+    const { claude, stream, sent, closed } = await opened();
+    claude.append(answer('a', 'PRIVATE').slice(0, -5));
+    await stream.tick();
+    for (let i = 0; i < 4; i++) await stream.tick();
+    expect(closed).toHaveBeenCalledWith('transcript-unavailable');
+    expect(JSON.stringify(sent)).not.toContain('PRIVATE');
+  });
+
   it('stops immediately if the final handoff refuses a record', async () => {
     const { claude, lookup, handoff, stream, sent, closed } = await opened();
     handoff.mockReturnValueOnce(false);
@@ -44,6 +181,15 @@ describe('temporary loss of the Claude files', () => {
     await stream.tick();
     expect(sent).toHaveLength(2);
     expect(lookup).toHaveBeenCalledTimes(2);
+  });
+
+  it('refuses an ended session even while its files still exist', async () => {
+    const { claude, closed, stream, sent } = await opened();
+    claude.setSession({ status: 'ended' });
+    claude.append(answer('a', 'PRIVATE'));
+    await stream.tick();
+    expect(closed).toHaveBeenCalledWith('session-ended');
+    expect(sent).toHaveLength(2);
   });
 
   it.each(['access-refused', 'identity-changed', 'session-ended'])('never retries a definite %s', async reason => {
