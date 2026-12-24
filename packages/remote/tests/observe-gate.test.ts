@@ -192,6 +192,37 @@ for (const phase of ['forward', 'opened', 'gap'] as const) {
   });
 }
 
+test('the first chunk can straddle a wait and replay its UTF-8 prefix only on the workstation hop', () => {
+  const h = observeHarness();
+  openChannel(h);
+  const opened = {
+    t: 'term.opened', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1',
+    status: 'running', latestSeq: 37, gap: false, modePrefix: '', controllerEpoch: 0, holderKind: 'none',
+    size: { cols: 80, rows: 24 },
+  } as const;
+  h.receive(opened);
+  h.conn.receive({ t: 'credit', ch: 2, receivedThroughSeq: 0, receivedThroughBytes: 0,
+    sendLimitSeq: 2, sendLimitBytes: 16_385 });
+  const bytes = Buffer.from('a'.repeat(16_383) + 'é');
+  const send = (ch: number, seg: number) => h.receive({
+    t: 'term.out', ch, sid: 'sess-1', incarnation: 'inc-1', firstSeq: 37, lastSeq: 37, seg,
+    segLast: seg === 1, dataB64: bytes.subarray(seg * 16_384, (seg + 1) * 16_384).toString('base64'),
+  });
+  send(2, 0);
+  h.setBarrier(false);
+  send(2, 1);
+  h.setBarrier(true);
+  h.broker.refreshConnState();
+  const request = h.trunkFrames.findLast(f => f.t === 'term.open')!;
+  assert.deepEqual([request.afterSeq, request.receivedSegBytes], [36, 16_384]);
+  h.receive({ ...opened, ch: request.ch });
+  send(request.ch, 0);
+  send(request.ch, 1);
+  const received = h.frames.filter(f => f.t === 'term.out');
+  assert.deepEqual(received.map(f => f.seg), [0, 1]);
+  assert.deepEqual(Buffer.concat(received.map(f => Buffer.from(f.dataB64, 'base64'))), bytes);
+});
+
 test('output waits for a successful durable audit probe and resumes without another browser open', async () => {
   let available = true;
   const audit = new BrokerAudit({ log() {}, metric() {}, audit: {
