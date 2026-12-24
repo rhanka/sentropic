@@ -4,12 +4,49 @@ const SEND_ANSWERS = false
 export function register(on) {
   let current
   let workspace
-  if (SEND_ANSWERS) on('session.start', ($, e, next) => {
+  const pane = { chain: Promise.resolve(), facts: {} }
+  on('session.start', ($, e, next) => {
     const result = next(e)
+    updatePane($, pane, 'start', e)
     workspace = undefined
-    void Promise.resolve().then(() => {
+    if (SEND_ANSWERS) void Promise.resolve().then(() => {
       if (e.isInteractive && e.surface === 'terminal') workspace = e.cwd
     }).catch(() => {})
+    return result
+  })
+  on('classic.Stop', ($, e, next) => {
+    const result = next(e)
+    updatePane($, pane, 'stop', e)
+    return result
+  })
+  on('classic.Interrupt', ($, e, next) => {
+    const result = next(e)
+    updatePane($, pane, 'interrupt', e)
+    return result
+  })
+  on('classic.StopFailure', ($, e, next) => {
+    const result = next(e)
+    updatePane($, pane, 'failure', e)
+    return result
+  })
+  on('classic.UserPromptSubmit', ($, e, next) => {
+    const result = next(e)
+    updatePane($, pane, 'prompt', e)
+    return result
+  })
+  on('classic.PostCompact', ($, e, next) => {
+    const result = next(e)
+    updatePane($, pane, 'compact', e)
+    return result
+  })
+  on('session.measure', ($, e, next) => {
+    const result = next(e)
+    updatePane($, pane, 'measure', e)
+    return result
+  })
+  on('session.end', async ($, e, next) => {
+    const result = next(e)
+    await updatePane($, pane, 'end', e)
     return result
   })
   on('turn.step', async function* ($, e, next) {
@@ -18,6 +55,9 @@ export function register(on) {
       for await (const piece of next(e)) {
         yield piece
         try {
+          if (pane.active && e.agentId === undefined && ['text', 'thinking', 'tool'].includes(piece.kind)) {
+            updatePane($, pane, 'piece')
+          }
           if (observer === null || e.agentId !== undefined) continue
           if (!observer) {
             reset()
@@ -437,4 +477,82 @@ function follow($, step, signal) {
     if (done() && active()) return flush(published, { session: request.session, prompt: request.ask.prompt, active })
   }
   return { see, stop, done, again }
+}
+
+// Serialize the tiny snapshots independently of turn delivery. No live-text lease needed.
+function updatePane($, pane, kind, event) {
+  if (kind === 'piece' && pane.queued) return
+  if (kind === 'piece') pane.queued = true
+  pane.chain = pane.chain.then(async () => {
+    if (kind === 'piece') pane.queued = false
+    if (event?.agent_id != null) return
+    if (kind === 'end') {
+      pane.active = event.reason === 'clear'
+      const { path, version, facts } = pane
+      pane.path = pane.version = undefined
+      pane.facts = {}
+      if (version && event.sessionId === facts.id) await $.fs.remove(path + '.json', { ifVersion: version })
+      return
+    }
+    pane.active = true
+    const f = pane.facts
+    const now = await $.clock.now()
+    if (kind === 'piece' && now >= f.piece && now - f.piece < 60000) return
+    if (!pane.path) {
+      const root = await $.env.get('XDG_CONFIG_HOME') || (await $.env.get('HOME')) + '/.config'
+      const id = await $.session.id()
+      const pid = Number((await $.process.hookEnv()).CLAUDE_PID)
+      if (!root.startsWith('/') || root.split('/').includes('..') || !/^[a-z0-9][a-z0-9-]{7,63}$/i.test(id) ||
+          !Number.isSafeInteger(pid) || pid < 2) return
+      f.id = id
+      f.pid = pid
+      pane.path = root.replace(/\/+$/, '') + '/sentropic/pane/' + id
+    }
+    if (event?.session_id && event.session_id !== f.id) return
+    if (kind === 'measure') {
+      if (!f.stop) return
+      // The status line uses the compaction window, not the model capacity.
+      let percent
+      try { percent = (await $.session.usage({ breakdown: 'summary' })).context.breakdown.percentage } catch {}
+      f.context = Number.isInteger(percent) && percent >= 0 && percent <= 100 ? percent : undefined
+      f.quota = []
+      for (const { kind, percentUsed, resetsAt } of event.rateLimits ?? []) {
+        const reset = typeof resetsAt === 'string' ? Date.parse(resetsAt) : 0
+        if (['five_hour', 'seven_day', 'spend_limit'].includes(kind) && Number.isFinite(percentUsed) &&
+            percentUsed >= 0 && percentUsed <= 100 && reset > now && !f.quota.some(w => w.kind === kind)) {
+          f.quota.push({ kind, used: percentUsed, reset })
+        }
+      }
+    } else if (kind === 'prompt') {
+      delete f.tasks
+      delete f.crons
+    } else if (kind === 'compact') {
+      return // Keep the last session measurements until the next answer.
+    } else if (kind !== 'start') {
+      f[kind] = now
+      if (kind === 'stop') {
+        f.tasks = Array.isArray(event.background_tasks) ? event.background_tasks.length : undefined
+        f.crons = Array.isArray(event.session_crons) ? event.session_crons.length : undefined
+      }
+    }
+    const raw = JSON.stringify(f)
+    if (raw.length >= 500) return
+    const temp = pane.path + '.part'
+    const file = pane.path + '.json'
+    let part = await $.fs.write(temp, raw, { ifVersion: 0 })
+    if (!part.isSet) {
+      const old = await $.fs.stat(temp)
+      if (old.isLink || old.kind !== 'file' || now - old.mtimeMs < 60000) return
+      await $.fs.remove(temp, { ifVersion: old.version })
+      part = await $.fs.write(temp, raw, { ifVersion: 0 })
+    }
+    if (!part.isSet) return
+    try {
+      await $.fs.rename(temp, file)
+      pane.version = (await $.fs.stat(file)).version
+    } finally {
+      await $.fs.remove(temp, { ifVersion: part.version })
+    }
+  }).catch(() => {})
+  return pane.chain
 }
