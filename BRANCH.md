@@ -140,3 +140,42 @@ Each test was run on the broker before its fix and failed there, then passed wit
   - Targeted, `tests/control-*.test.ts`, `tests/r3-acceptance.test.ts`, `tests/broker.test.ts`: 330 tests, 308 pass, 22 skipped (databases), 0 fail. `typecheck-remote` and `lint-remote`: exit 0.
   - Full `test-remote` at `7cbef30736`: 1244 tests, 1147 pass, 97 skipped (databases and renders), 0 fail. `test-remote-db`: 41 of 41, then 57 of 57, exit 0; no container or volume left.
 - Open at the round 5 head were the FL13 decision, FL14, the CI gates and Lot 2.
+
+## Round 6
+
+- [x] Pushed and tested code at `c33d4b294b7756005a1dae4e68affe5736b78464` on `origin/fix/remote-retake-control` for [PR #1343](https://github.com/rhanka/sentropic/pull/1343/commits). The final commit adds only this report.
+- [x] All five partial findings in `REVIEW-1343-r4` are mapped below. Unless named otherwise, the tests are in `packages/remote/tests/control-withdrawal.test.ts`.
+
+| Finding | Commit | Regression test |
+|---|---|---|
+| B1, R3 B1 and R2 B1 | `d310efc0bf`, `019e3220ba` | Failed credit and stopped watch both preserve a confirmed removal. Open and resume fail offline and before the first list on redial. After credit failure B resynchronizes and accepts input. Also covers omission after a channel 1 error. |
+| B2 and R1 M1 | `e9d02788c4`, `e3eb90b488` | `control-requests.test.ts` changes revision, generation, incarnation or operability during consume intent, proof and consumed audit. A gets one refusal and no grant. A change before consumption leaves the proof unspent. B requires a fresh challenge and successfully uses it. |
+| M1 and R1 B2 | `bbe0881349`, `019e3220ba` | Snapshot part → W → end, pending verification, omission and genuine relisting. A later W still names the SID. |
+| M2 and R1 M4 | `dbb91c3358` | The first loss notification fails. Neither removed channel closes at 4,999 ms. Both close at 5,000 ms and C can type. |
+| M3, resolved in round 5 | `7cbef30736`, `e3eb90b488` | B keeps its passkey challenge between polls and during proof when A receives W then R. |
+| M4 and R1 B2 | `13ae7e1482` | After 4,096 other departures, A stays masked through redial until a later upsert. |
+| m1 | `44adbb2742` | Both pages get one opt-out exit even on a refused open. `broker.test.ts` and `control-workstation.test.ts` also check the exact response. |
+| m2 | `c5f2c21a6d` | The RM-S line in §10.2 must contain `same user, tenant and mesh can take control from a departed holder`. Text check failed before and passed after. `control-takeover.test.ts` covers both the exception and the live holder. |
+| m3 | `7ee73dd646` | One list removes A immediately and B on refusal. C gains control between them and keeps it. A legal delta after refusal causes no second drop. |
+| FL13 and global revocation | `b34664b619`, `e3eb90b488` | Exclusion and opt-out precede R by 400 and 1,200 ms. Only A loses its rights. A new key or owner, emergency stop and explicit withdrawal each advance the fence once and release B in every state. |
+| State table | `e93711ebfa`, `956fc51779`, `019e3220ba`, `e3eb90b488` | Every state covers W, R, N, C, D, O, S, T, V, G, X, E and F. Tests check both wire forms, pending tickets and proofs, the fence, delayed closes and surviving input. |
+| Workspace refusal and grace | `577c0e7119`, `efd82325af`, `f7415ab1f7`, `e36ea043dd` | `workspace-verifier.test.ts` distinguishes a query error from missing or malformed evidence. A miss retains only checked rows and existing control. Repeated misses never extend 10 s. No new grant, approval or preview. |
+| Overlapping checks | `e24780d609`, `01b736a44f`, `1c58814355` | Continuous lists, slow workspaces, catalogue failure and newer verified rows preserve independent deadlines and immediate refusals. |
+| Late answers and offline checks | `c33d4b294b` | Refusal after timeout or credit failure drops the retained row immediately. A newer success prevails. A check that times out offline withdraws at 10 s. |
+
+**Verification**
+
+- [x] Replayed `control-requests.test.ts`, `control-withdrawal.test.ts` and `workspace-verifier.test.ts` against the broker and verifier from `bb505da842` in container scratch. Of 261 tests, 217 passed and 44 failed, including all three B2 waits. At `e3eb90b488` the same 261 passed.
+- [x] Added four timing cases at `e3eb90b488`. Three reproduced an incorrect retained lease and one protected a newer success. After the fix, `control-withdrawal.test.ts` and `workspace-catalogue.test.ts` passed 88/88.
+- [x] `typecheck-remote`, `lint-remote`, `make scope-check` and `harness verify --category static` passed.
+- [x] Ran `make -j1 -f packages/remote/Makefile test-remote test-remote-db ENV=test-remote-retake-r6` with the existing pinned images, pulls disabled, one test worker and a dedicated migration directory.
+- [x] `test-remote` reported 1,297 tests, 1,200 passed, 0 failed and 97 skipped. Of these, 92 require databases and five require the separate manifest renders.
+- [x] `test-remote-db` passed 41/41 copy tests and 57/57 database tests with zero skipped. Migration and replay both passed. Exit status was 0.
+- [x] The final run sampled a minimum of 48.24 GiB free on `/`. No test container or network remained.
+
+**Open work**
+
+- [ ] Conductor — CI and interoperability, independent security review and merge decision. The h2a MCP was disconnected, so the builder could not dispatch independent reviewers.
+- [ ] Owner and conductor — preprod phone trial with the real workstation and a separate production decision.
+- [ ] ds — remeasure the phone delay and retry behavior (FL1), detect half-open sockets (FL4) and distinguish offline indications (FL9).
+- [ ] sentropic — handle crossing or overflow closes at the workstation (FL8), bound recovery after a missing reply (FL10), check late-pong replay (FL11) and resolve node and SID scope ambiguities (FL14).
