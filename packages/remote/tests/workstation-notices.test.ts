@@ -200,17 +200,24 @@ test('only a name that a person can have chosen is given', async (t) => {
   assert.equal(end().workstationName, 'é'.repeat(32), '64 bytes');
 });
 
-test('a row that no record can hold with its summary is sent without it, one that a record can hold has it', async (t) => {
-  for (const [label, told] of [[7_700, false], [7_000, true]] as const) {
+test('a row takes its summary only if its part fits 8,192 bytes with the largest envelope, escapes and letters counted', async (t) => {
+  // The largest part that could carry this row: sequence, list and part numbers at their widest (`broker/notices.ts`).
+  const envelope = Buffer.byteLength(JSON.stringify({ v: 1, ch: 1, s: Number.MAX_SAFE_INTEGER, catSeq: Number.MAX_SAFE_INTEGER,
+    nodeId: attachment.nodeId, snapId: String(Number.MAX_SAFE_INTEGER), t: 'cat.snapshot.part', part: 32, rows: [] }));
+  // 80 letters of two bytes each, and 160 signs that JSON escapes.
+  const told = { ...said, name: 'é'.repeat(80), lastLine: '\\'.repeat(80) + '"'.repeat(80) };
+  const bytes = (label: number) => Buffer.byteLength(JSON.stringify({ ...row({ workspaceLabel: 'w'.repeat(label) }), summary: told }));
+  for (const [part, kept] of [[8_192, true], [8_193, false]] as const) {
+    const label = part - envelope - bytes(0);
+    assert.equal(envelope + bytes(label), part, 'the fixture is exact');
     const { node, settle, shown, page } = await listed(t, [row({ workspaceLabel: 'w'.repeat(label) })]);
-    node.receive(summary({ lastLine: '\\'.repeat(160) }));
+    node.receive(summary(told));
     settle();
-    assert.equal(page.socket.closed, undefined);
-    assert.equal(shown()[0].summary !== undefined, told, String(label));
+    assert.equal(shown()[0].summary !== undefined, kept, String(part));
     assert.ok(page.socket.frames.every((frame) => Buffer.byteLength(JSON.stringify(frame)) <= 8192));
+    assert.equal(page.socket.closed, undefined);
   }
 });
-
 test('only a share revision of the shape the workstation gives takes a summary', async (t) => {
   const { node, settle, shown } = await listed(t, [row({ shareRevision: 'r' })]);
   node.receive(summary({ shareRevision: 'r' }));
