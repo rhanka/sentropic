@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
@@ -12,9 +12,33 @@ import { setSessionExcluded } from '../../../src/workstation/local/h2a/runtime/r
 import { wireInstanceId } from '../../../src/workstation/local/h2a/runtime/remote-agent/wire-ids.js';
 import { shared, until } from './broker.js';
 import { temporaryFolder, user } from './fixtures.js';
+import { host, piece } from './plugin-host.js';
 import { wait } from './reader.js';
 
 describe('withdrawal between the last asynchronous check and socket handoff', () => {
+  it('fences the plugin delta at the real encoder and removes the request on withdrawal', async () => {
+    const { broker, claude, watch, sid, where } = await shared(true);
+    const root = join(claude.env.HOME, '.config');
+    expect(existsSync(join(root, 'sentropic', 'live-text'))).toBe(false);
+    claude.append(user('u2', 'go', { promptId: 'prompt-1' }));
+    watch();
+    await until(() => broker.of('sx.event').length === 5);
+    const plugin = host(-1, false, root);
+    expect(existsSync(plugin.file('want'))).toBe(true);
+    let revoked = false;
+    broker.beforeSend = record => {
+      if (record.t === 'sx.event' && record.payload.data.delta === 'PRIVATE ') {
+        revoked = clearShareOptIn(sid, where).ok;
+      }
+    };
+    await plugin.advance(500);
+    await plugin.run([piece('PRIVATE tail')]);
+    expect(plugin.calls).toContain('rename');
+    await until(() => revoked && readdirSync(plugin.dir).length === 0);
+    expect(broker.of('sx.event').map(event => event.cliSeq)).toEqual([1, 2, 3, 4, 5]);
+    expect(JSON.stringify(broker.heard.map(({ record }) => record))).not.toContain('PRIVATE');
+  });
+
   it('signals closure and withholds the encoded prompt after revoke-all times out in another process', async () => {
     const writer = join(temporaryFolder(), 'revoke.mjs');
     const source = new URL('../../../src/workstation/local/h2a/runtime/remote-agent/share-revocation.ts', import.meta.url);
