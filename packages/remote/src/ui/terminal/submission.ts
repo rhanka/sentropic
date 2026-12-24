@@ -4,7 +4,11 @@ export type Outcome = 'sent' | 'refused' | 'uncertain';
 /** A program takes what follows within about 100 ms for the same paste: the return waits longer. */
 export const RETURN_PAUSE_MS = 150;
 export const RETURN = Uint8Array.of(0x0d);
-export const ESCAPE = Uint8Array.of(0x1b);
+/**
+ * What stops an answer: the Escape key, after a space that goes once it is over. Stopped before its first word,
+ * Claude gives the question back when its input area is empty, and the next text would follow it there.
+ */
+export const STOP: readonly (readonly Uint8Array[])[] = [[Uint8Array.of(0x20, 0x1b)], [Uint8Array.of(0x7f)]];
 
 const encoder = new TextEncoder();
 

@@ -64,7 +64,7 @@
   - [x] The same gesture in the conversation, through the terminal; nothing leaves while the session waits for an answer of the person.
   - [x] A square takes the place of the arrow while the agent works: one tap stops the answer, the draft stays, and a stop without effect says so.
   - [x] A text that was not sent waits in its session: opening another one, or going back to the list, loses none. The memory of the page alone holds it, and it leaves with its share or its account.
-  - [ ] The whole gesture proved with a real Claude session.
+  - [x] The whole gesture proved with a real Claude session, on the shipped page, with a mouse and with a finger: 18 texts of 1 to 13 lines answered after one tap, 2 stops. A stopped question stays in the conversation, and the input area of Claude stays empty.
 - [ ] **Lot 5 — Terminal as the second view**
   - [ ] Five states; the last content stays during a cut.
 - [ ] **Lot 6 — Gate**

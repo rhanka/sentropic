@@ -116,7 +116,7 @@ test('a text that cannot fit says so and stays', (t) => {
   assert.ok(says('terminal.tooLong'));
 });
 
-test('several lines are one paste for a program that can tell it, and one key of its own stops it', (t) => {
+test('several lines are one paste for a program that can tell it, and a stop leaves its input area empty', (t) => {
   const { view, surfaces, texts, answer, pause, says } = controlled(t);
   const ends: string[] = [];
   const submit = (text: string) => view.submit(text, (outcome) => { ends.push(outcome); });
@@ -136,5 +136,8 @@ test('several lines are one paste for a program that can tell it, and one key of
   assert.equal(view.interrupt((outcome) => { ends.push(outcome); }), true);
   assert.equal(submit('four'), false, 'one thing at a time');
   answer(5);
-  assert.deepEqual([ends, texts().slice(4)], [['sent', 'sent', 'sent'], ['\x1b']]);
+  pause();
+  assert.equal(ends.length, 2, 'the space is still there');
+  answer(6);
+  assert.deepEqual([ends, texts().slice(4)], [['sent', 'sent', 'sent'], [' \x1b', '\x7f']]);
 });

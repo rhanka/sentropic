@@ -125,14 +125,16 @@ test('while the agent works a square takes the place of the arrow: it stops the 
   assert.deepEqual([main().dataset.icon, main().textContent, enter()], ['stop', says('chat.takeStop'), true]);
   main().click();
   grant();
-  assert.deepEqual(typed(), ['\x1b'], 'one key, and not the text');
+  assert.deepEqual(typed(), [' \x1b'], 'its key, and not the text');
   await applied(1);
   assert.deepEqual([main().textContent, main().disabled], [says('chat.stopping'), true]);
+  await applied(2);
+  assert.deepEqual(typed(), [' \x1b', '\x7f'], 'the input area of the program is empty again');
   turn.done('cancelled');
   await site.tell(turn.events.slice(told));
   await wait(STOP_MS);
   assert.deepEqual([main().dataset.icon, main().getAttribute('aria-label'), main().disabled], ['send', says('chat.send'), false]);
-  assert.deepEqual([field.value, hint(), typed().length], ['Only the last week', '', 1]);
+  assert.deepEqual([field.value, hint(), typed().length], ['Only the last week', '', 2]);
 });
 
 test('an answer that ended before control came is not stopped', async (t) => {
@@ -155,6 +157,7 @@ test('a stop without effect says so, and gives the field back', async (t) => {
   main().click();
   grant();
   await applied(1);
+  await applied(2);
   await wait(STOP_MS);
   write('Stop, please');
   assert.equal(main().getAttribute('aria-label'), says('chat.send'));
@@ -163,7 +166,8 @@ test('a stop without effect says so, and gives the field back', async (t) => {
   await wait();
   assert.equal(main().getAttribute('aria-label'), says('chat.stop'), 'it still works');
   main().click();
-  await applied(2);
+  await applied(3);
+  await applied(4);
   await wait(STOP_MS);
   assert.equal(hint(), says('chat.unstopped'));
 });
