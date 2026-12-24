@@ -154,6 +154,31 @@ test('what is told again has the last call of the message, and needs neither its
   assert.equal(feed.reading, false);
 });
 
+test('the text that follows a request keeps its name once the request is over, and is not told again', async (t) => {
+  const { site, feed, wait } = await opened(t, 'a');
+  const written = (asks: boolean) => {
+    const one = tape('b');
+    one.user('Ask b');
+    one.emit('tool_call_start', { tool_call_id: 'c', name: 'Bash', args: '{"command":"ls"}' });
+    if (asks) {
+      one.emit('status', { state: 'approval_required', displayId: 'x', toolName: 'Bash', detail: 'Bash', target: 'ls', scope: 'ls', expiresAt: 1 });
+      one.emit('status', { state: 'approval_resolved', displayId: 'x', outcome: 'cancelled' });
+    }
+    one.emit('tool_call_result', { tool_call_id: 'c', result: { status: 'completed', output: 'days.csv' } });
+    one.words('There is one file.');
+    return one.events;
+  };
+  await site.tell(written(true));
+  const last = () => feed.messages.at(-1)!.blocks.filter(({ type }) => type !== 'permission').map(({ key }) => key);
+  const before = last();
+  feed.open('v2');
+  await flow();
+  await site.say(capabilities);
+  await site.tell([...turn('a'), ...written(false)]);
+  await wait(QUIET_MS);
+  assert.deepEqual([feed.reading, last()], [false, before]);
+});
+
 test('turns that do not meet the former ones say that something is missing', async (t) => {
   const { site, feed, wait, shown } = await opened(t, 'a', 'b');
   feed.open('v2');

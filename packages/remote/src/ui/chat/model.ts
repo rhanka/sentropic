@@ -66,8 +66,9 @@ function side(turns: Turns, role: Message['role'], turn: string): Message {
 function say(blocks: Block[], text: string, truncated: boolean) {
   const last = blocks.at(-1);
   if (last?.type === 'text') { last.text += text; last.cut ||= truncated; }
-  // Two texts never follow each other: what comes before names a text, whatever its pieces were.
-  else blocks.push({ type: 'text', key: 'after:' + (last?.key ?? ''), text, cut: truncated });
+  // Two texts never follow each other: what comes before names a text, whatever its pieces were. A request does not: once it is over,
+  // it is not told again.
+  else blocks.push({ type: 'text', key: 'after:' + (blocks.filter(({ type }) => type !== 'permission').at(-1)?.key ?? ''), text, cut: truncated });
 }
 
 /** The request of a call goes on. Its start names its file: one that is too long loses its end. */
