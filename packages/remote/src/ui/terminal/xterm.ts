@@ -2,6 +2,7 @@ import { Terminal } from '@xterm/xterm/lib/xterm.mjs';
 import { FitAddon } from '@xterm/addon-fit/lib/addon-fit.mjs';
 import { setLabel } from '../i18n/text.ts';
 import { scrollTerminal } from './scroll.ts';
+import { gridOf } from './size.ts';
 
 export interface TerminalCallbacks {
   key(data: string): void;
@@ -114,6 +115,8 @@ export const createXterm: MountTerminal = (host, callbacks) => {
     replyToOutput = item.reply;
     const written = scroll.hold();
     terminal.write(item.bytes, () => {
+      // The library goes on with what it holds when the terminal is gone.
+      if (events.signal.aborted) return;
       writing = false;
       replyToOutput = undefined;
       written();
@@ -129,12 +132,13 @@ export const createXterm: MountTerminal = (host, callbacks) => {
     toEnd() { scroll.toEnd(); },
     write(bytes, reply, done) { queue.push({ bytes, reply, done }); drain(); },
     hostSize(cols, rows) {
-      if (cols < 1 || rows < 1 || cols > 1000 || rows > 1000) return;
+      if (!gridOf({ cols, rows })) return;
       // What came before it is drawn at the former size.
       queue.push({ bytes: new Uint8Array(), done() {
         host.dataset.hostGrid = 'true';
+        const resized = scroll.hold(false);
         terminal.resize(cols, rows);
-        scroll.settle();
+        resized();
       } });
       drain();
     },
