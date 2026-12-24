@@ -251,17 +251,27 @@ test('a site that cannot give older turns is asked once, also through a cut', as
   assert.equal(site.asked('history').length, 1);
 });
 
-test('a conversation that begins on the page has nothing before it', async (t) => {
-  for (const [told, older] of [[['a'], 'none'], [['a', 'b'], 'refused']] as const) {
+test('only a conversation that began under the eyes of the person has nothing before it', async (t) => {
+  type Case = [what: string, before: 'unsupported' | 'silent' | 'told', written: number | undefined, ids: string[], older: string];
+  const cases: Case[] = [
+    ['the first question', 'unsupported', 1, ['a'], 'none'],
+    ['the first question, after the site said nothing at all', 'silent', 1, ['a'], 'none'],
+    ['two turns that came together, since the first question', 'unsupported', 1, ['a', 'b'], 'none'],
+    ['a long conversation shared late: its last turn', 'unsupported', turn('a').length, ['a'], 'refused'],
+    ['a conversation shared late', 'unsupported', turns('a', 'b').length, ['a', 'b'], 'refused'],
+    ['a session opened just after a question', 'told', 1, ['a'], 'refused'],
+    ['a workstation that does not say what was written before', 'unsupported', undefined, ['a'], 'refused'],
+  ];
+  for (const [what, before, written, ids, older] of cases) {
     const { site, feed, wait, shown } = await opened(t);
-    await site.signal('ping', { data: { reason: 'unsupported' } });
-    assert.equal(feed.state, 'unavailable');
-    await site.say(capabilities);
-    await site.tell(turns(...told));
+    if (before === 'unsupported') await site.signal('ping', { data: { reason: 'unsupported' } });
+    if (before === 'silent') feed.silence();
+    await site.say({ ...capabilities, ...(written === undefined ? {} : { liveBoundary: 1 + written }) });
+    await site.tell(turns(...ids));
     await wait(QUIET_MS);
     site.next.pages = [404];
     await feed.askOlder(false);
-    assert.deepEqual([shown(), feed.older], [told.join(' '), older], 'several turns come from a conversation shared late');
+    assert.deepEqual([shown(), feed.older], [ids.join(' '), older], what);
     feed.dispose();
     t.mock.timers.reset();
   }

@@ -108,7 +108,7 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
       view = snapshot.view;
       silent = false;
       clearTimeout(discovery);
-      if (view) discovery = setTimeout(() => { silent = true; draw(); }, DISCOVERY_MS);
+      if (view) discovery = setTimeout(() => { silent = true; feed.silence(); draw(); }, DISCOVERY_MS);
     }
     if (snapshot.ended) {
       feed.close();
