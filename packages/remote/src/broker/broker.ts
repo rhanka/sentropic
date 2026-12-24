@@ -242,11 +242,11 @@ interface Link {
   credit: CreditLedger;
   channels: Map<number, Channel>;
   nextCh: number;
+  /** What the workstation said beside its list during this watch, since its last list failure. */
+  notices?: Notices;
   watching: boolean;
   /** Undefined until the first list of this link, false once the workstation withdrew its list. */
   catalogueReady?: boolean;
-  /** What the workstation said beside its list during this watch. */
-  notices?: Notices;
 }
 
 /** Server-internal snapshot. Re-resolve the reference before each delivery or effect. */
@@ -1514,7 +1514,7 @@ export class RemoteBroker {
   #fromTrunk(link: Link, record: TrunkRecord, encodedBytes?: number): void {
     if (record.ch === 0 && (record.t === 'x-sx-summary' || record.t === 'x-workstation-name')) {
       // Said during a watch only, for the pages that watch. It grants nothing and ends nothing.
-      if (link.watching) (link.notices ??= new Notices(link.node.attachment, this.#clock, () => this.#notice(link))).receive(record);
+      if (link.watching) this.#noticesOf(link).receive(record);
       return;
     }
     if (record.ch === 1) {
@@ -3461,6 +3461,14 @@ export class RemoteBroker {
     }
   }
 
+  /** A notice of a retired watch or list changes nothing. */
+  #noticesOf(link: Link): Notices {
+    const notices: Notices = link.notices ?? new Notices(link.node.attachment, this.#clock, () => {
+      if (link.notices === notices) this.#notice(link);
+    });
+    return link.notices = notices;
+  }
+
   /** Only what is said beside the rows changed: no share is compared or revoked here. */
   #notice(link: Link): void {
     const node = link.node;
@@ -3485,6 +3493,8 @@ export class RemoteBroker {
     node.verifiedSlice = undefined;
     node.verifySeq = (node.verifySeq ?? 0) + 1;
     link.catalogueReady = false;
+    // Nothing proves that what was said before still holds: the workstation says it again (FL3 rejected).
+    link.notices = undefined;
     for (const channel of node.channels) channel.mapping?.chat?.watch?.close('closed');
     this.#audit.record('catalogue-invalidated', 1, {
       nodeId: node.attachment.nodeId,
