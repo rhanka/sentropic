@@ -27,7 +27,7 @@
 - [x] `BRRS-FL3` — `clarification`: `fix/remote-followups` (`fad844e739`) is taken over here line by line; that branch closes without a merge.
 - [x] `BRRS-FL4` — `clarification`: the CI does not recognize `packages/remote/build.mjs` as an area and then asks for every suite. The file stays the one of the base, out of the allowed paths; the temporary rules of the two elements end `src/ui/chat/code.css`.
 
-- [x] `BRRS-EX2` — `decision`: the owner asked for `--memory 3g --memory-swap 3g` in `packages/remote/Makefile`. Rationale: a failed assertion printed a whole page and took the memory of the machine. Impact: each container of `REMOTE_CONTAINER` ends at 3 GB, without swap; no image, command or test changes. Rollback: remove `REMOTE_MEMORY` and its two options.
+- [x] `BRRS-EX2` — `decision`: the sentropic conductor accepted `--memory 3g --memory-swap 3g` in `packages/remote/Makefile`. Rationale: a failed assertion printed a whole page and took the memory of the machine. Impact: each container of `REMOTE_CONTAINER` ends at 3 GB, without swap; no image, command or test changes. Rollback: remove `REMOTE_MEMORY` and its two options.
 
 ## AI Flaky tests
 - [x] N-A: no AI provider in this scope.
