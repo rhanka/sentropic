@@ -8,7 +8,7 @@ import type { Commands } from './commands.ts';
 // A text that did not leave says the same here and in the terminal.
 const SHARED: Readonly<Record<string, MessageKey>> = { kept: 'terminal.send.refused', unconfirmed: 'terminal.send.uncertain' };
 
-/** The field of the conversation, always open, and its one button. */
+/** The field of the conversation, always open, and its one button: send, or stop the answer that goes on. */
 export function controls(parent: HTMLElement, commands: Commands) {
   const doc = parent.ownerDocument;
   const label = (value: string) => {
@@ -27,10 +27,9 @@ export function controls(parent: HTMLElement, commands: Commands) {
     node.dispatchEvent(new doc.defaultView!.CustomEvent(type, { bubbles: true, composed: true, detail }));
   }
   const submit = (source: 'submit' | 'keyboard') => emit(composer, 'st-submit', { message: input.value, source });
-  const main = action(composer, null, () => submit('submit'), 'primary');
+  const main = action(composer, null, () => { if (commands.running) emit(composer, 'st-stop'); else submit('submit'); }, 'primary');
   main.classList.add('remote-touch');
   const words = doc.createElement('span');
-  main.append(icon(doc, 'send'), words);
   composer.append(hint);
   // The keyboard of a phone has one key for a new line: it does not send. A physical one has two.
   const touch = doc.defaultView?.matchMedia?.('(hover: none) and (pointer: coarse)');
@@ -49,31 +48,40 @@ export function controls(parent: HTMLElement, commands: Commands) {
     render();
   });
   composer.addEventListener('st-submit', event => commands.send((event as CustomEvent).detail.message));
+  composer.addEventListener('st-stop', () => commands.stop());
 
   /** The name of the button. Its words show when they say more than its icon. */
   function name(): MessageKey {
-    const { reach } = commands;
-    return reach === 'asking' ? 'control.requesting' : reach === 'take' ? 'terminal.takeSend' : 'chat.send';
+    const { reach, running, stopping } = commands;
+    if (stopping) return 'chat.stopping';
+    if (reach === 'asking') return 'control.requesting';
+    if (reach === 'take') return running ? 'chat.takeStop' : 'terminal.takeSend';
+    return running ? 'chat.stop' : 'chat.send';
   }
 
   function render(closed = false) {
     input.disabled = closed;
     const reason = commands.blocked();
-    const { outcome, reach } = commands;
+    const { outcome, reach, running, stopping } = commands;
     const busy = outcome === 'pending';
     input.readOnly = outcome === 'uncertain';
     if (input.value !== commands.draft) input.value = commands.draft;
     setLabel(input, 'chat.message', 'placeholder');
     setLabel(input, 'chat.message');
+    const glyph = running ? 'stop' : 'send';
+    if (main.dataset.icon !== glyph) {
+      main.dataset.icon = glyph;
+      main.replaceChildren(icon(doc, glyph), words);
+    }
     const said = name();
     setLabel(main, said);
     setLabel(main, said, 'title');
     setText(words, said);
-    words.hidden = said === 'chat.send';
-    main.disabled = closed || reach === 'off' || reach === 'over' || !!reason || !input.value.trim();
+    words.hidden = said === 'chat.send' || said === 'chat.stop';
+    main.disabled = closed || reach === 'off' || reach === 'over' || (running ? stopping : !!reason || !input.value.trim());
     hint.textContent = [...new Set([label(outcome), label(reason)])].filter(Boolean).join(' ');
-    Object.assign(composer, { value: input.value, busy, disabled: main.disabled, sendLabel: t(doc, said), placeholder: input.placeholder,
-      inputAriaLabel: input.placeholder, error: hint.textContent || undefined });
+    Object.assign(composer, { value: input.value, busy: busy || running, stoppable: running, disabled: main.disabled, sendLabel: t(doc, said),
+      stopLabel: t(doc, said), placeholder: input.placeholder, inputAriaLabel: input.placeholder, error: hint.textContent || undefined });
   }
 
   return { render, focus() { input.focus(); } };

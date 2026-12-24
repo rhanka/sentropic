@@ -2,13 +2,14 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { mountRemote } from '../src/ui/catalogue/index.ts';
+import { STOP_MS } from '../src/ui/chat/commands.ts';
 import { QUIET_MS } from '../src/ui/chat/feed.ts';
 import type { ChatEvent, Fields } from '../src/ui/chat/reader.ts';
 import { messages } from '../src/ui/i18n/messages.ts';
 import { RETURN_PAUSE_MS } from '../src/ui/terminal/submission.ts';
 import { address, browserFixture, button, opened, snapshotEnd, snapshotPart, work } from './fixtures/ui/browser.ts';
 import { capabilities, conversationSite, flow } from './fixtures/ui/site.ts';
-import { saveReport, weeklyReport } from './fixtures/ui/tape.ts';
+import { saveReport, tape, weeklyReport } from './fixtures/ui/tape.ts';
 
 /** What a workstation says of a session today: it is read here, and written in its terminal. */
 const readOnly = { ...capabilities, readyForInput: false, literalInput: 'unavailable' };
@@ -50,6 +51,8 @@ async function conversation(t: TestContext, { says = readOnly, story = [], phone
   };
 }
 const says = (key: keyof typeof messages) => messages[key].en;
+/** A turn that goes on. */
+const working = () => { const turn = tape('go'); turn.user('Count the sales.'); turn.words('I am reading the file.'); return turn; };
 
 test('one tap takes control and writes in the terminal, where this session is answered', async (t) => {
   const { field, main, write, hint, grant, typed, applied, site, socket, root } = await conversation(t, { story: weeklyReport() });
@@ -111,7 +114,58 @@ test('nothing leaves for a session that waits for an answer, even when it starts
   assert.deepEqual(typed(), [], 'a permission has come, and the screen does not show it yet');
   await wait(QUIET_MS);
   assert.equal(hint(), says('chat.approval'));
-  assert.deepEqual([typed(), field.value, main().disabled], [[], 'Yes', true]);
+  assert.deepEqual([typed(), field.value, main().dataset.icon], [[], 'Yes', 'stop']);
+});
+
+test('while the agent works a square takes the place of the arrow: it stops the answer and leaves the draft', async (t) => {
+  const turn = working();
+  const { main, write, enter, grant, typed, applied, site, wait, field, hint } = await conversation(t, { story: turn.events });
+  const told = turn.events.length;
+  write('Only the last week');
+  assert.deepEqual([main().dataset.icon, main().textContent, enter()], ['stop', says('chat.takeStop'), true]);
+  main().click();
+  grant();
+  assert.deepEqual(typed(), ['\x1b'], 'one key, and not the text');
+  await applied(1);
+  assert.deepEqual([main().textContent, main().disabled], [says('chat.stopping'), true]);
+  turn.done('cancelled');
+  await site.tell(turn.events.slice(told));
+  await wait(STOP_MS);
+  assert.deepEqual([main().dataset.icon, main().getAttribute('aria-label'), main().disabled], ['send', says('chat.send'), false]);
+  assert.deepEqual([field.value, hint(), typed().length], ['Only the last week', '', 1]);
+});
+
+test('an answer that ended before control came is not stopped', async (t) => {
+  const turn = working();
+  const { main, grant, typed, site, wait } = await conversation(t, { story: turn.events });
+  const told = turn.events.length;
+  main().click();
+  turn.done();
+  await site.tell(turn.events.slice(told));
+  await wait();
+  grant();
+  await wait();
+  assert.deepEqual(typed(), []);
+});
+
+test('a stop without effect says so, and gives the field back', async (t) => {
+  const turn = working();
+  const { main, grant, applied, site, wait, hint, write } = await conversation(t, { story: turn.events });
+  const told = turn.events.length;
+  main().click();
+  grant();
+  await applied(1);
+  await wait(STOP_MS);
+  write('Stop, please');
+  assert.equal(main().getAttribute('aria-label'), says('chat.send'));
+  turn.words('Still reading.');
+  await site.tell(turn.events.slice(told));
+  await wait();
+  assert.equal(main().getAttribute('aria-label'), says('chat.stop'), 'it still works');
+  main().click();
+  await applied(2);
+  await wait(STOP_MS);
+  assert.equal(hint(), says('chat.unstopped'));
 });
 
 test('a cut says so, and the text can still be written', async (t) => {
