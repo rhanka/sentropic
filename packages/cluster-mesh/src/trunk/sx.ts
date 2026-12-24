@@ -7,6 +7,9 @@ export type SxDecision = typeof TRUNK_SX_DECISIONS[number];
 export type SxInput = SxEnvelope & { t: 'sx.input'; inputId: string; text: string };
 export type SxPermission = SxEnvelope & {
   t: 'sx.permission'; requestId: string; decision: SxDecision; argsDigest: string;
+  epoch?: number; grantExpiresAtMs?: number;
+  answers?: { options: number[]; words?: string }[];
+  words?: string;
 };
 export type SxPreview = { truncated: true; originalBytes: number } | { truncated?: never; originalBytes?: never };
 export type SxTurn = Pick<SessionTurnEvent, 'turnId' | 'sequence'>;

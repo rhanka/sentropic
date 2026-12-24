@@ -1,9 +1,10 @@
 import { randomBytes } from 'node:crypto';
 import {
-  acceptsSxWatch, isSxRecord, type SxWatch, TRUNK_DAY1_RECORD_MAX_BYTES, trunkRecordJcsBytes,
+  acceptsSxWatch, isSxRecord, type SxPermission, type SxWatch, TRUNK_DAY1_RECORD_MAX_BYTES, trunkRecordJcsBytes,
 } from '../../trunk/index.js';
 import type { TurnEvent } from './claude-turns.js';
 import type { Current, Handoff } from './handoff.js';
+import { SEND_ANSWERS } from './approval.js';
 
 export interface ConversationChannel {
   readonly ch: number;
@@ -12,6 +13,7 @@ export interface ConversationChannel {
   /** Session, generation, incarnation and revision. */
   readonly identity: string;
   allowed(): boolean | Promise<boolean>;
+  withLease?(record: SxPermission, publish: () => void): Promise<boolean>;
   /** Revalidate inside the withdrawal barrier and dispatch at most once. */
   handoff: Handoff;
   /** Return actual encoded body size, or zero on a retired channel. */
@@ -136,11 +138,12 @@ export class ConversationJournal {
   capabilities(count: number, partial: boolean): void {
     this.#partial = partial;
     this.#revision++;
+    const answers = SEND_ANSWERS ? 'installed-qualified' : 'unavailable';
     this.append([{ turnId: `view:${this.#revision}`, kind: 'status', data: { status: 'capabilities', metadata: {
       revision: this.#revision, readyForInput: false, liveBoundary: this.#last + 1 + count,
       ...(partial ? { reason: 'partial-history' } : {}),
-      ptyBytes: 'unavailable', structuredDeltas: 'installed-qualified', completePermissionContext: 'unavailable',
-      literalInput: 'unavailable', permissionResponse: 'unavailable',
+      ptyBytes: 'unavailable', structuredDeltas: 'installed-qualified', completePermissionContext: answers,
+      literalInput: 'unavailable', permissionResponse: answers,
     } } }]);
   }
 
@@ -169,6 +172,12 @@ export class ConversationJournal {
     const bytes = trunkRecordJcsBytes(wire).byteLength;
     if (bytes > TRUNK_DAY1_RECORD_MAX_BYTES) throw new Error('conversation record too large');
     return { cliSeq, bytes, record };
+  }
+
+  /** Lack of hop credit only delays a card. An invalid or oversize card
+   * must instead fall back to its bounded notice before reaching the link. */
+  encodable(event: TurnEvent): boolean {
+    try { this.#entry(event); return true; } catch { return false; }
   }
 
   /** A provisional delta must fit now. Otherwise the next poll takes the
