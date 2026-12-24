@@ -428,6 +428,22 @@ test('should offer to start over to who comes back to the page while the window 
   await bar.getByText(fr('control.granted')).waitFor({ timeout: 5_000 });
 });
 
+test('should say that a stop never left when its control does not come, and who has it', async (t) => {
+  const turn = tape('go');
+  turn.user('Count the sales.');
+  turn.words('I am reading the file.');
+  const { page, desk, conversation, confirmPasskey } = await opened(t, turn.events, short);
+  desk.says.control = 'refused-held';
+  const popup = page.waitForEvent('popup', { timeout: 5_000 });
+  await conversation.getByRole('button', { name: fr('chat.takeStop'), exact: true }).tap({ timeout: 5_000 });
+  await confirmPasskey(await popup);
+  const said = conversation.getByText(fr('chat.stopUnsent'));
+  await said.waitFor({ timeout: 5_000 });
+  await page.screenshot({ path: '/shots/phone-stop-unsent.png', animations: 'disabled' });
+  const who = page.locator('[slot=header-actions]').getByText(fr('control.refused-held'));
+  assert.deepEqual([await inSight(said), await who.isVisible(), desk.typed()], [true, true, '']);
+});
+
 test('should offer control again as soon as the link of the phone is back, and say that the site still keeps the one from before', async (t) => {
   const session = await asking(t);
   const { page, key, offer, answer, confirmPasskey } = session;
