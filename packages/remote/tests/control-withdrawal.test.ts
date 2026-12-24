@@ -112,3 +112,59 @@ for (const [state, events] of Object.entries(table) as [State, Partial<Record<Ev
     });
   }
 }
+
+// B1: the list is the evidence. No channel of the session, or one the site forgot, is needed.
+test('a session that leaves the list takes every grant even with no channel of it, and a request held meanwhile asks nothing', async () => {
+  for (const history of ['never opened', 'closed and forgotten'] as const) {
+    const h = controlledPages();
+    const owner = h.page();
+    const node = h.workstation();
+    if (history === 'closed and forgotten') {
+      owner.open(node);
+      owner.send({ t: 'term.close', ch: 2, sid: terminal.sid });
+      // The site remembers 256 channels: newer ones push this one out.
+      for (let i = 0; i < 256; i++) {
+        open(owner, second.sid, 2);
+        owner.send({ t: 'term.close', ch: 2, sid: second.sid });
+      }
+    }
+    const { other, intent } = await holding(h, node);
+    const asked = acquires(node);
+    node.changes({ removes: [terminal.sid] });
+    await intent.go();
+    assert.equal(other.grant(), false, `${history}: every grant goes`);
+    assert.equal(acquires(node), asked, `${history}: the held request asks nothing`);
+    assert.equal(invalidated(h), 1, history);
+  }
+});
+
+// M2: one list can remove several sessions. All of them end here first: the one invalidation then
+// finds no lease of theirs to release on a channel that the workstation has retired.
+test('sessions that leave one list end first, then every grant goes once, and nothing goes back to them', async () => {
+  for (const write of ['written', 'not written'] as const) {
+    const h = controlledPages();
+    const first = h.page();
+    const node = h.workstation([h.row(terminal), h.row(second), h.row(third)]);
+    const a = await controlling(h, node, terminal, 2, first);
+    const b = await controlling(h, node, second, 3);
+    const c = await controlling(h, node, third, 4);
+    const from = node.socket.frames.length;
+    if (write === 'not written') {
+      const send = node.socket.write;
+      node.socket.write = (frame) => frame.t !== 'term.ctl' && send(frame);
+    }
+    node.changes({ removes: [terminal.sid, second.sid] });
+    const said = () => node.socket.frames.slice(from).filter((frame) => frame.ch !== 1).map(({ t, ch }) => `${t} ${ch}`);
+    assert.deepEqual(said(), write === 'written' ? [`term.ctl ${c.ch}`] : [], `${write}: only the terminal still shared is released`);
+    assert.deepEqual([invalidated(h), revoked(h, terminal.sid), revoked(h, second.sid)], [1, 1, 1], write);
+    for (const gone of [a, b]) assert.deepEqual(gone.page.socket.all('term.exit').map(({ reason }) => reason), [undefined], write);
+    assert.equal(c.page.socket.all('term.exit').length, 0, `${write}: the third terminal stays`);
+    if (write === 'not written') {
+      assert.equal(node.socket.closed, 'disconnected', 'a release that cannot be written ends the link, and nothing else');
+      continue;
+    }
+    h.clock.advance(5_000);
+    assert.deepEqual(said().slice(1).sort(), [`term.close ${a.ch}`, `term.close ${b.ch}`], 'closed later');
+    assert.equal(node.socket.closed, undefined);
+  }
+});
