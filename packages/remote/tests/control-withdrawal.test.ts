@@ -500,3 +500,26 @@ test('a staged row cannot undo a later withdrawal at snapshot end or on verifica
   denied(page);
   assert.equal(revoked(h, terminal.sid), 2);
 });
+
+test('4,096 other departures cannot unmask a withdrawn row before or after redial', async () => {
+  const h = controlledPages();
+  const { node, owner, ch } = await h.inControl();
+  node.receive({ t: 'err', ch, code: 'excluded', retryable: false });
+  for (let i = 0; i < 4096; i += 16) {
+    const removes = Array.from({ length: 16 }, (_, j) => `temporary-${i + j}`);
+    node.changes({ upserts: removes.map(sid => h.row({ ...third, sid })) });
+    node.changes({ removes });
+  }
+  assert.equal(node.socket.closed, undefined);
+  denied(owner);
+  node.drop();
+  denied(owner);
+  const next = h.workstation(null);
+  denied(owner);
+  assert.equal(opens(next, terminal.sid), 0);
+  next.snapshot([h.row(second)]);
+  assert.equal(revoked(h, terminal.sid), 1);
+  next.changes({ upserts: [h.row(terminal)] });
+  owner.open(next);
+  assert.equal(opens(next, terminal.sid), 1);
+});

@@ -163,7 +163,7 @@ const drainMs = 5_000;
 const closeAfterMs = 5_000;
 /** How many channels a link remembers once no page uses them: see `#bind`. */
 const maxRetired = 256;
-/** How many withdrawn sessions a node remembers, the oldest first out, as the losses of `#rememberLoss`. */
+/** Bound withdrawal history. A live channel mark takes priority over obsolete entries. */
 const maxWithdrawn = 4096;
 const maxBrowsers = 256;
 const maxNodes = 128;
@@ -859,7 +859,18 @@ export class RemoteBroker {
     // A withdrawal on a channel holds over a mark that the list left.
     const marked = reason ? sids.filter((sid) => marks.get(sid) !== 'channel') : fresh;
     for (const sid of marked) marks.set(sid, reason ? 'channel' : 'list');
-    if (marked.length) node.withdrawn = new Map([...marks].slice(-maxWithdrawn));
+    if (marks.size > maxWithdrawn) {
+      // A cached row could become operable if its mark were evicted. Each projection
+      // holds at most 512 rows, so there is always obsolete history to discard first.
+      const pinned = new Set(link.snapshotWithdrawals);
+      for (const row of this.#readModel.read(node.attachment)?.rows ?? []) pinned.add(row.sid);
+      for (const row of node.verifiedSlice?.rows ?? []) pinned.add(row.sid);
+      for (const [sid, mark] of marks) {
+        if (marks.size <= maxWithdrawn) break;
+        if (mark !== 'channel' || !pinned.has(sid)) marks.delete(sid);
+      }
+    }
+    if (marked.length) node.withdrawn = marks;
     if (!fresh.length) return;
     this.#left(fresh);
     if (!node.revision || node.link !== link) return;
