@@ -1,5 +1,5 @@
-import { constants, type Stats } from 'node:fs';
-import { lstat, mkdir, open, unlink, type FileHandle } from 'node:fs/promises';
+import { constants, type Dir, type Stats } from 'node:fs';
+import { lstat, mkdir, open, opendir, unlink, type FileHandle } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 import { LIVE_BYTES, parseLiveText, type LiveText } from './live-text.js';
 import { readRange } from './transcript-file.js';
@@ -11,6 +11,8 @@ const privateFile = (info: Stats) => info.isFile() && info.nlink === 1 && owned(
 const pinned = (dir: FileHandle) => '/proc/self/fd/' + dir.fd;
 const LEASE_MS = 10_000;
 const expired = (info: Stats) => Date.now() - info.mtimeMs > LEASE_MS;
+const sessionId = /^[a-z0-9][a-z0-9-]{7,63}$/i;
+const liveName = /^(want|live|(?:[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\.)?part)$/;
 const same = (a: Stats, b: Stats) => a.dev === b.dev && a.ino === b.ino;
 
 function lookup(path: string): Promise<Stats | undefined> {
@@ -47,6 +49,25 @@ async function removePrivate(path: string, expected?: Stats): Promise<boolean> {
   } catch { return false; }
 }
 
+/** Only inspect metadata inside the pinned folder. An old live file can
+ * still belong to an idle, actively watched session. */
+async function expireEntry(folder: string, name: string): Promise<void> {
+  const dot = name.indexOf('.');
+  const session = name.slice(0, dot);
+  const suffix = name.slice(dot + 1);
+  if (dot < 0 || !sessionId.test(session) || !liveName.test(suffix)) return;
+  const path = folder + '/' + name;
+  const entry = await lookup(path);
+  if (!entry || !privateFile(entry) || !expired(entry) || entry.size > LIVE_BYTES) return;
+  if (suffix === 'want') {
+    if (entry.size) return;
+  } else {
+    const want = await lookup(folder + '/' + session + '.want');
+    if (want && (!privateFile(want) || want.size || !expired(want))) return;
+  }
+  await removePrivate(path, entry);
+}
+
 /** One request for all local readers. Serialize creation, renewal and removal,
  * including a reopen while the last reader is still detaching. */
 class Request {
@@ -55,6 +76,8 @@ class Request {
   #dir?: FileHandle;
   #want?: FileHandle;
   #first = true;
+  #scan?: Dir;
+  #nextScan = 0;
   constructor(readonly folder: string, readonly session: string) {}
 
   get path() { return pinned(this.#dir!) + '/' + this.session; }
@@ -64,6 +87,23 @@ class Request {
     const info = await this.#want.stat();
     const entry = await lookup(this.path + '.want');
     return privateFile(info) && !info.size && entry && same(entry, info) ? info : null;
+  }
+
+  async #sweep(dir: FileHandle) {
+    if (Date.now() < this.#nextScan) return;
+    const folder = pinned(dir);
+    this.#scan ??= await opendir(folder);
+    // Resume from the same cursor so unrelated names cannot starve cleanup.
+    for (let i = 0; i < 16 && this.users; i++) {
+      const entry = await this.#scan.read();
+      if (!entry) {
+        this.#nextScan = Date.now() + LEASE_MS;
+        await this.#scan.close();
+        this.#scan = undefined;
+        break;
+      }
+      if (entry.isFile()) await expireEntry(folder, entry.name);
+    }
   }
 
   async renew(): Promise<void> {
@@ -90,6 +130,7 @@ class Request {
     if (this.users && this.#want) {
       const now = new Date();
       await this.#want.utimes(now, now);
+      await this.#sweep(this.#dir);
     }
   }
 
@@ -120,6 +161,8 @@ class Request {
       this.#want = undefined;
     }
     this.#first = true;
+    await this.#scan?.close();
+    this.#scan = undefined;
     await this.#dir.close();
     this.#dir = undefined;
   }
@@ -141,7 +184,7 @@ export class LiveTextFiles {
   }
 
   follow(session: string): LiveReader {
-    const safe = /^[a-z0-9][a-z0-9-]{7,63}$/i.test(session);
+    const safe = sessionId.test(session);
     const request = this.#requests.get(session) ?? new Request(safe ? this.#folder : '', session);
     this.#requests.set(session, request);
     request.users++;

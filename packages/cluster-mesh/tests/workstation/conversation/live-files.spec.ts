@@ -98,6 +98,46 @@ describe('one private request per followed Claude session', () => {
     await newer.close();
   });
 
+  it('reclaims expired sessions in bounded batches, sparing active, unrelated and linked entries', async () => {
+    const { dir, reader } = setup();
+    mkdirSync(dir, { mode: 0o700, recursive: true });
+    const old = (name: string, data = '') => {
+      const path = join(dir, name);
+      writeFileSync(path, data, { mode: 0o600 });
+      utimesSync(path, 1, 1);
+      return path;
+    };
+    const other = join(temporaryFolder(), 'elsewhere.live');
+    writeFileSync(other, 'untouched', { mode: 0o600 });
+    utimesSync(other, 1, 1);
+    symlinkSync(other, join(dir, 'linked-id.live'));
+    linkSync(other, join(dir, 'hardlink.part'));
+    old('too.live');
+    old('unrelated.live.bak');
+    old('unrelated.not-an-id.part');
+    old('unrelated.want', 'other data');
+    old('elsewhere.txt');
+    chmodSync(old('insecure.live'), 0o644);
+    old('in-use-id.live', JSON.stringify(sample('keep ', { session: 'in-use-id' })));
+    writeFileSync(join(dir, 'in-use-id.want'), '', { mode: 0o600 });
+    const keep = readdirSync(dir);
+    old('ended-id-0.67d7b090-76ea-411a-a0e4-b092c2717e6b.part', 'interrupted');
+    for (let i = 0; i < 12; i++) {
+      const session = 'ended-id-' + i;
+      if (i) old(session + '.want');
+      old(session + '.live', JSON.stringify(sample('old ', { session })));
+      old(session + '.part', 'partial');
+    }
+    const remaining = () => readdirSync(dir).filter(name => name.startsWith('ended-id-')).length;
+    await reader.renew();
+    expect(remaining()).toBeLessThan(36);
+    expect(remaining()).toBeGreaterThan(0);
+    for (let i = 0; i < 5 && remaining(); i++) await reader.renew();
+    await reader.close();
+    expect(readdirSync(dir)).toEqual(keep);
+    expect(lstatSync(other).nlink).toBe(2);
+  });
+
   it('accepts only a complete, bounded, well-formed v1 record for this session', async () => {
     const { reader, write } = setup();
     await reader.renew();
