@@ -422,3 +422,18 @@ test('a waiting part says only a summary still kept for its share, even once the
   assert.deepEqual(of20(parts.filter(({ snapId }) => snapId === s.end().snapId)), [], 'the last list, until it is said again');
   assert.equal(s.page.socket.closed, undefined);
 });
+
+test('a list that waits for room ends offline once its workstation is gone, with nothing said beside it', async (t) => {
+  // 128 short rows: eight parts take the whole window of the page, and the end waits. No extension at all, as rc.16.
+  const rows = Array.from({ length: 128 }, (_, i) => ({ sid: 'sid-' + String(i).padStart(3, '0'), operable: true, workStatus: 'working' }) as CatalogueRow);
+  const s = await listed(t, rows, {}, false);
+  s.room(8);
+  const parts = s.page.socket.all('cat.snapshot.part');
+  assert.deepEqual([parts.length, s.lists()], [8, 0]);
+  s.node.drop();
+  // One more record: the end of the waiting list is the first thing the page reads after the cut.
+  s.room(1);
+  const end = s.page.socket.all('cat.snapshot.end')[0] as unknown as Record<string, unknown> | undefined;
+  assert.deepEqual([end?.snapId, end?.offline, end?.workstationName], [parts[0]!.snapId, true, undefined]);
+  assert.equal(s.page.socket.closed, undefined);
+});
