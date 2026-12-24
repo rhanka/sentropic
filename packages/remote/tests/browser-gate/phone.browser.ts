@@ -118,7 +118,7 @@ test('should open the line under the finger, also when it is the last one in sig
   turn.user('Read each file of the report.');
   for (let at = 1; at <= 40; at++) turn.tool('file-' + at, 'Read', { file_path: `data/day-${at}.csv` }, 'day,total');
   turn.done();
-  const { page, conversation, thread } = await opened(t, turn.events);
+  const { page, conversation, thread, call } = await opened(t, turn.events);
   const line = (at: number) => conversation.getByRole('button', { name: `Read · day-${at}.csv` });
   const latest = conversation.getByRole('button', { name: fr('chat.latest') });
   await line(40).waitFor();
@@ -142,6 +142,14 @@ test('should open the line under the finger, also when it is the last one in sig
   assert.ok(last.y + last.height <= edge.y + edge.height, 'the last line of all opens above the way back, which takes its place');
   await latest.tap();
   assert.equal(await latest.count(), 0, 'the end is on screen');
+  await swipe(page, { x: x + width / 2, y: y + height / 3 }, { y: height / 2 });
+  await latest.waitFor();
+  await swipe(page, { x: x + width / 2, y: y + height - 80 }, { y: 120 - height });
+  await latest.waitFor({ state: 'detached', timeout: 2_000 });
+  await page.waitForTimeout(100);
+  const end = await call('Read').last().boundingBox();
+  assert.ok(Math.abs(end!.y + end!.height - y - height) < 40, 'the finger comes back there by itself: the last line takes the place of the way back');
+  assert.equal(await latest.count(), 0);
 });
 
 test('should take back its doubt about the session once it works again after a cut of the phone', async (t) => {
