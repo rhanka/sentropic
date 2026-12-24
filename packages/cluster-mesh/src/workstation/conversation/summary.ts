@@ -2,6 +2,7 @@ import { changedMeasures, minuteUpdate, QuietPolls } from './pane-progress.js';
 import { readPane } from './pane-file.js';
 import { fields } from './claude-record.js';
 import { freshPlugin, pane, type Loop, type PaneFacts } from './pane.js';
+import { gateway } from './pane-gateway.js';
 import { sourceStop } from './transcript-file.js';
 import type { ClaudeSession } from './claude-session.js';
 import { readPage } from './snapshot.js';
@@ -12,6 +13,7 @@ export interface SummaryTarget {
   readonly sid: string;
   readonly shareRevision: string;
   readonly pid: number;
+  readonly native?: { id: string; startedAt?: number };
   readonly finished?: boolean;
   readonly env?: NodeJS.ProcessEnv;
   readonly sampledAt?: number;
@@ -160,7 +162,12 @@ export class SummaryPublisher {
         const polls = this.#polls.get(target.sid) ?? new QuietPolls();
         this.#polls.set(target.sid, polls);
         const record = await summary(session, target, polls);
-        if (record) return record;
+        if (record) {
+          const { native } = target;
+          const route = session.route;
+          if (!native || !route || route.client !== native.id) return record;
+          return { ...record, ...await gateway(native.id, route.base, native.startedAt ?? 0, record.model) };
+        }
         if (!this.cache.has(target.sid)) return null;
         finished = false;
       } else if (prior) {

@@ -9,6 +9,7 @@
  * immediately. An inconclusive lookup returns null.
  */
 import { readFile, stat, readlink } from 'node:fs/promises';
+import { localOrigin } from './pane-gateway.js';
 import { isAbsolute, join } from 'node:path';
 import { identifyFile, readRange, sourceStop, SourceStopped, withFile, type FileIdentity } from './transcript-file.js';
 
@@ -16,6 +17,7 @@ export interface ClaudeSession {
   readonly pid: number;
   readonly cwd: string;
   readonly procStart: string;
+  readonly route?: { client: string; base: string };
   readonly sessionId: string;
   readonly name?: string;
   /** As Claude Code writes it: idle, busy, waiting or shell. */
@@ -57,11 +59,15 @@ async function children(proc: string, pid: number): Promise<number[]> {
 }
 
 /** `CLAUDE_CONFIG_DIR` of the process itself: a launcher can give each session its own. */
-async function configDir(proc: string, pid: number, env: ClaudeSessionOptions['env']): Promise<string | null> {
+async function configDir(proc: string, pid: number, env: ClaudeSessionOptions['env']) {
   const raw = await readFile(join(proc, String(pid), 'environ'), 'utf8');
   const own = raw.split('\0').find(item => item.startsWith('CLAUDE_CONFIG_DIR='))?.slice(18);
   const dir = own || env.CLAUDE_CONFIG_DIR || (env.HOME ? join(env.HOME, '.claude') : '');
-  return isAbsolute(dir) ? dir : null;
+  const values = raw.split('\0');
+  const client = values.find(item => item.startsWith('H2A_NATIVE_PTY_SESSION='))?.slice('H2A_NATIVE_PTY_SESSION='.length);
+  const base = values.find(item => item.startsWith('ANTHROPIC_BASE_URL='))?.slice('ANTHROPIC_BASE_URL='.length).trim();
+  const route = client ? { client, base: base ? localOrigin(base) ?? 'invalid' : '' } : undefined;
+  return isAbsolute(dir) ? { dir, route } : null;
 }
 
 /** Only the session's own directory is an authority. Never guess from siblings. */
@@ -89,7 +95,7 @@ async function sessionOf(pid: number, options: ClaudeSessionOptions, bound: bool
   if (!config) return null;
   const ticks = await startTicks(proc, pid, bound);
   if (!ticks || !/^\d+$/.test(ticks)) return null;
-  const record = await metadata(join(config, 'sessions', `${pid}.json`)).catch(error => {
+  const record = await metadata(join(config.dir, 'sessions', `${pid}.json`)).catch(error => {
     if (!bound) return null;
     throw error;
   });
@@ -108,8 +114,8 @@ async function sessionOf(pid: number, options: ClaudeSessionOptions, bound: bool
     return null;
   }
   const folder = cwd.replace(/[^a-zA-Z0-9]/g, '-');
-  const path = join(config, 'projects', folder, `${sessionId}.jsonl`);
-  return { pid, sessionId, cwd, procStart: ticks, path, status: typeof record.status === 'string' ? record.status : '',
+  const path = join(config.dir, 'projects', folder, `${sessionId}.jsonl`);
+  return { pid, sessionId, ...(config.route ? { route: config.route } : {}), cwd, procStart: ticks, path, status: typeof record.status === 'string' ? record.status : '',
     ...(typeof record.statusUpdatedAt === 'number' ? { statusUpdatedAt: record.statusUpdatedAt } : {}),
     ...(typeof record.waitingFor === 'string' ? { waitingFor: record.waitingFor } : {}),
     ...(typeof name === 'string' && name.trim() ? { name: name.trim() } : {}) };
