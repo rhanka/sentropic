@@ -404,6 +404,17 @@ test('should show a terminal once the output of now is there, say how far a long
   await far(50).waitFor({ timeout: 5_000 });
   const keys = page.getByRole('group', { name: fr('terminal.keys') });
   const place = await keys.boundingBox();
+  const together = await far(50).evaluate(({ firstChild }) => {
+    const text = firstChild as Text;
+    const top = (at: number) => {
+      const range = document.createRange();
+      range.setStart(text, at);
+      range.setEnd(text, at + 1);
+      return range.getBoundingClientRect().top;
+    };
+    return [...text.data.matchAll(/\s[:%]/g)].map(({ index = 0 }) => top(index + 1) === top(index - 1));
+  });
+  assert.deepEqual(together, [true, true], 'no sign goes alone to the next line');
   await shot('phone-terminal-opening');
   await replay(8);
   await far(80).waitFor({ timeout: 1_000 });

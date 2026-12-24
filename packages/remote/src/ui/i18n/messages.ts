@@ -212,7 +212,7 @@ export const messages = {
   'terminal.opening': { en: 'Opening terminal…', fr: 'Ouverture du terminal…' },
   'terminal.past': {
     en: 'The terminal first gets what it has already shown: {percent}%. The screen as it is now comes after it.',
-    fr: 'Le terminal reçoit d’abord ce qu’il a déjà affiché : {percent} %. L’écran de maintenant vient après.',
+    fr: 'Le terminal reçoit d’abord ce qu’il a déjà affiché\u00a0: {percent}\u00a0%. L’écran de maintenant vient après.',
   },
   'terminal.pastShow': { en: 'See it without waiting', fr: 'Voir sans attendre' },
   // Over the lines of who did not wait.

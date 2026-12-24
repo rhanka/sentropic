@@ -128,7 +128,7 @@
   - [x] A terminal that lost all of its output shows, empty, and says so.
   - [x] The keys stay in their place when the screen of an opening shows; read at 412 × 740.
   - [x] The title of a terminal has the focus while its screen is blank; the keyboard comes back with the screen, except from who went elsewhere.
-- [ ] **Lot 5i — After the trials of the small lot** (one test seen failing first for each defect)
+- [x] **Lot 5i — After the trials of the small lot** (one test seen failing first for each defect)
   - [x] The lines of the past that a person asks to see let nothing in, by any way, until the output of now is there: the page says so over them, and what closes the keys ends by itself.
   - [x] Whoever takes control or types in the terminal before a conversation is known stays there: the page says that the conversation is ready, and one tap shows it.
   - [x] Nor does a text of the terminal that waited for control leave once the terminal opened again, or the terminal answer its program by itself. A message of the conversation and a stop do not wait for the lines of the terminal, and a message never answers a question of Claude.
@@ -136,6 +136,7 @@
   - [x] A stop that never left says so, and what kept it: no control, or a text that was still leaving.
   - [x] A plan or another request that the workstation cut says that its rest is in the terminal; no name of a tool stands above a plan in place of a reason.
   - [x] The end of a line written at once, by a dictation or a paste, is in sight once the program has written it, unless a finger moved the lines.
+  - [x] No sign of the French words of a long opening goes alone to the next line.
 - [ ] **Lot 6 — Gate**
   - [ ] `make -f packages/remote/Makefile typecheck-remote` and `test-remote`.
   - [x] Captures of the browser gate at 1440, 768 and 412 px, in a light and in a dark browser.

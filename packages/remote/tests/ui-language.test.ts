@@ -19,6 +19,10 @@ test('every message has both languages, with the same values', () => {
   }
 });
 
+test('what a long opening says in French leaves no sign alone at the start of a line', () => {
+  for (const key of ['terminal.past', 'terminal.pastSeen'] as const) assert.doesNotMatch(messages[key].fr, / [:;?!%»]/, key);
+});
+
 test('no message uses an internal word or a setting name', () => {
   for (const [key, message] of entries) {
     // SESSION_NAME is the place to fill in the command, not a setting.
