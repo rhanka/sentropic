@@ -163,6 +163,8 @@ const drainMs = 5_000;
 const closeAfterMs = 5_000;
 /** How many channels a link remembers once no page uses them: see `#bind`. */
 const maxRetired = 256;
+/** How many withdrawn sessions a node remembers, the oldest first out, as the losses of `#rememberLoss`. */
+const maxWithdrawn = 4096;
 const maxBrowsers = 256;
 const maxNodes = 128;
 const maxBrowserChannels = 32;
@@ -241,6 +243,11 @@ interface Node {
   verifySeq?: number;
   /** The slice that the pages are given while sessions are withdrawn, for the slice it was made from. */
   shown?: { from: CatalogueSlice; withdrawn: ReadonlySet<string>; slice: CatalogueSlice };
+  /**
+   * Sessions withdrawn on a channel or left out of a list, each once: not shared until a list
+   * names them again. On the node, with the list it masks, so that a new link keeps it (M3).
+   */
+  withdrawn?: ReadonlySet<string>;
 }
 
 interface Link {
@@ -255,8 +262,6 @@ interface Link {
    * closes one that the workstation may still have open: see `#closeLater`.
    */
   retired: Map<number, { sid: string; at?: number; opened: boolean }>;
-  /** B1 (r2): sessions withdrawn on a channel of this link, not shared until its list names them again. */
-  withdrawn?: ReadonlySet<string>;
   nextCh: number;
   watching: boolean;
   /** Undefined until the first list of this link, false once the workstation withdrew its list. */
@@ -781,12 +786,12 @@ export class RemoteBroker {
         this.#remove(channel);
       }
     }
-    if (touched) this.#shareRevoked(sid);
+    if (touched) this.#shareRevoked([sid]);
     else this.#audit.record('share-revoked', 1, { sid });
     this.#schedule();
   }
 
-  #shareRevoked(sid: string): void {
+  #shareRevoked(sids: readonly string[]): void {
     // r4 M7/M8: a broker-known opt-out invalidates ALL browser control grants
     // and pending ceremonies on this broker (the v1 conservative global rule),
     // plus the session's library step-up authorizations.
@@ -794,42 +799,37 @@ export class RemoteBroker {
     for (const browser of this.#browsers.values()) {
       try { this.#revokeStepUp?.(browser.session.siteSessionId); } catch { /* best-effort */ }
     }
-    this.#audit.record('share-revoked', 1, { sid });
+    for (const sid of sids) this.#audit.record('share-revoked', 1, { sid });
   }
 
   /**
-   * B2: the workstation says that it no longer shares `sid`, on one of its channels, open, left
-   * behind or already closed here, or its list does not name it any more. Every page of it loses
-   * it at once. The workstation retires these channels itself: a frame for one it has already
-   * retired cuts its link, and every session on it (M4, FL8), so nothing goes back at once.
-   * B1 (r2): that channel shows that the session was shared, even with no page left on it: every
-   * grant goes, once, and the session is not shared until the list of the link names it again.
+   * The one way a session stops being shared (the table of BRANCH.md): the workstation withdraws
+   * it on one of its channels, open, opening, left behind or retired (`opt-out`), or its list
+   * names it no more (`null`: no cause is confirmed, m2). Every page of these sessions leaves
+   * first, and their channels with no frame back: the workstation retires them itself, and a
+   * frame for one it has retired cuts its link (M4, FL8). Then every grant goes, once for all of
+   * them (M2), also when no channel of the session is left (B1). A session is withdrawn once
+   * until a list names it again (M1); the mark is on the node, which a new link keeps (M3).
    */
-  #withdraw(link: Link, sid: string, reason: 'opt-out' | undefined = 'opt-out'): void {
-    for (const channel of [...link.node.channels]) {
-      if (channel.sid !== sid) continue;
+  #withdraw(link: Link, sids: readonly string[], reason: 'opt-out' | null): void {
+    const node = link.node;
+    for (const channel of [...node.channels]) {
+      if (!sids.includes(channel.sid)) continue;
       this.#retire(channel);
       // Closed later, unless the workstation closes it first or ends its open with an error.
       this.#unmap(channel, true, true);
-      this.#sendChannel(channel, { t: 'term.exit', ch: channel.ch, sid, ...(reason ? { reason } : {}) });
+      this.#sendChannel(channel, { t: 'term.exit', ch: channel.ch, sid: channel.sid, ...(reason ? { reason } : {}) });
       this.#remove(channel);
     }
-    if (link.withdrawn?.has(sid)) return;
-    link.withdrawn = new Set([...(link.withdrawn ?? []), sid]);
-    this.#shareRevoked(sid);
-    const node = link.node;
+    const fresh = sids.filter((sid) => !node.withdrawn?.has(sid));
+    if (!fresh.length) return;
+    node.withdrawn = new Set([...(node.withdrawn ?? []), ...fresh].slice(-maxWithdrawn));
+    this.#shareRevoked(fresh);
     if (!node.revision || node.link !== link) return;
     node.revision = ++this.#catalogueRevision;
     for (const browser of this.#browsers.values()) {
       if (sameScope(browser.session, node.attachment)) this.#publish(browser);
     }
-  }
-
-  /** A session leaves the list of the link: as a withdrawal, when a channel of the link carried it. */
-  #removed(link: Link, sid: string): void {
-    if ([...link.node.channels].some((channel) => channel.sid === sid) ||
-        [...link.retired.values()].some((bound) => bound.sid === sid)) return this.#withdraw(link, sid, undefined);
-    this.#audit.record('share-revoked', 1, { sid });
   }
 
   /**
@@ -1057,8 +1057,8 @@ export class RemoteBroker {
     const { meshId, tenantId, userId, enrolmentRef, nodeId } = attachment;
     const node = this.#nodes.get(JSON.stringify([meshId, tenantId, userId, enrolmentRef, nodeId]));
     const base = this.#verifyWorkspace ? node?.verifiedSlice : this.#readModel.read(attachment);
-    // B1 (r2): a session withdrawn on a channel is not shared, whatever an older row says.
-    const withdrawn = node?.link?.withdrawn;
+    // B1 (r2), M3: a withdrawn session is not shared, whatever an older row says, also offline.
+    const withdrawn = node?.withdrawn;
     if (!base || !node || !withdrawn?.size) return base;
     if (node.shown?.from !== base || node.shown.withdrawn !== withdrawn) {
       const rows = base.rows.map((row) => withdrawn.has(row.sid) ? Object.freeze({ ...row, operable: false, excluded: true }) : row);
@@ -1613,7 +1613,7 @@ export class RemoteBroker {
         // A channel still opening there ends with its error, and nothing closes it after.
         bound.at = undefined;
       }
-      if (withdrawn(record)) this.#withdraw(link, bound.sid);
+      if (withdrawn(record)) this.#withdraw(link, [bound.sid], 'opt-out');
       return;
     }
     // A resume can leave two mappings for one terminal on the same link.
@@ -1631,7 +1631,7 @@ export class RemoteBroker {
       channel.parked = undefined;
       if (record.t === 'err' && parked.opened) this.#closeLater(link, record.ch, channel.sid);
       else this.#bind(link, record.ch, { sid: channel.sid, opened: parked.opened });
-      if (withdrawn(record)) this.#withdraw(link, channel.sid);
+      if (withdrawn(record)) this.#withdraw(link, [channel.sid], 'opt-out');
       return;
     }
     const mapping = channel.mapping;
@@ -1653,7 +1653,7 @@ export class RemoteBroker {
       if (record.t === 'err') {
         if (mapping.opened) this.#closeLater(link, record.ch, channel.sid);
         this.#trunkError(channel, record);
-        if (withdrawn(record)) this.#withdraw(link, channel.sid);
+        if (withdrawn(record)) this.#withdraw(link, [channel.sid], 'opt-out');
         return;
       }
       this.#sendChannel(channel, { t: 'term.exit', ch: channel.ch, sid: channel.sid });
@@ -1691,7 +1691,7 @@ export class RemoteBroker {
       });
       this.#retire(channel);
       this.#remove(channel);
-      if (withdrawn(record)) this.#withdraw(link, channel.sid);
+      if (withdrawn(record)) this.#withdraw(link, [channel.sid], 'opt-out');
       return;
     }
     if (!mapping.opened) return this.#dropLink(link, 'protocol-error');
@@ -1719,7 +1719,7 @@ export class RemoteBroker {
         });
         this.#retire(channel);
         this.#remove(channel);
-        if (withdrawn(record)) this.#withdraw(link, channel.sid);
+        if (withdrawn(record)) this.#withdraw(link, [channel.sid], 'opt-out');
         return;
     }
   }
@@ -3716,11 +3716,14 @@ export class RemoteBroker {
     const result = link.catalogue.receive(record, bytes);
     if (result.kind === 'protocol-error') return this.#dropLink(link, 'protocol-error');
     link.credit.sent(bytes);
-    // B1 (r2): what the list says of a withdrawn session after the withdrawal holds again. A whole
-    // list says it of every session.
-    if (result.kind === 'published' && link.withdrawn) {
-      const named = record.t === 'cat.delta' ? new Set([...record.upserts.map(({ sid }) => sid), ...record.removes]) : undefined;
-      link.withdrawn = named ? new Set([...link.withdrawn].filter((sid) => !named.has(sid))) : undefined;
+    // B1 (r2), M1: a list that names a withdrawn session shares it again. One that removes or
+    // omits it confirms the withdrawal, which is not made a second time.
+    const marked = link.node.withdrawn;
+    if (result.kind === 'published' && marked) {
+      const named = new Set((record.t === 'cat.delta' ? record.upserts : this.#readModel.read(link.node.attachment)?.rows ?? [])
+        .map(({ sid }) => sid));
+      const kept = [...marked].filter((sid) => !named.has(sid));
+      if (kept.length < marked.size) link.node.withdrawn = kept.length ? new Set(kept) : undefined;
     }
     if (link.watching) this.#grantCatalogue(link);
     if (result.kind === 'published' && link.watching) {
@@ -3834,12 +3837,12 @@ export class RemoteBroker {
     // closes the browser subscriptions and revokes the lease at once. An
     // offline slice (link dropped) is not a removal: the row goes offline, it
     // is not revoked.
-    if (node.link?.catalogueReady) {
+    const link = node.link;
+    if (link?.catalogueReady) {
       const sids = new Set((slice?.rows ?? []).map((row) => row.sid));
-      for (const removed of node.lastSids ?? []) {
-        if (!sids.has(removed)) this.#removed(node.link, removed);
-      }
+      const removed = [...node.lastSids ?? []].filter((sid) => !sids.has(sid));
       node.lastSids = sids;
+      if (removed.length) this.#withdraw(link, removed, null);
       for (const channel of node.channels) {
         const chat = channel.mapping?.chat;
         if (chat?.watch && !this.#chatLive(channel, chat.view)) chat.watch.close('closed');
