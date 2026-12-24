@@ -751,7 +751,8 @@ test('should keep the page whose window arrives after its open was refused', { t
   node.catalogue();
   browser.open();
   node.receive({ t: 'err', ch: node.socket.last('term.open').ch, code: 'excluded', retryable: false });
-  assert.equal(browser.socket.last('err').ch, 2);
+  assert.deepEqual(browser.socket.all('term.exit').map(({ ch, reason }) => [ch, reason]), [[2, 'opt-out']]);
+  assert.deepEqual(browser.socket.all('err'), []);
   browser.credit();
   browser.open(3, { ...terminal, sid: 'absent' });
   browser.credit(3);

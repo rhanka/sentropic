@@ -156,6 +156,8 @@ test('the workstation stops sharing a terminal that a page controls: every page 
       }
       ws.exclude();
       await until('every page is told', () => viewer.socket.all('term.exit').length + viewer.socket.all('err').length > 0);
+      assert.deepEqual(viewer.socket.all('term.exit').map(({ reason }) => reason), ['opt-out']);
+      assert.deepEqual(viewer.socket.all('err'), []);
       // Past the delay after which the site closes a channel that the workstation did not close.
       await pass(h, 6_000);
       kept();
