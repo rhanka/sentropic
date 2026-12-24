@@ -95,6 +95,8 @@ for (const path of ['grant', 'passkey'] as const) {
         const seen = page.socket.all('term.ctl.state').length;
         node.receive({ t: 'term.ctl.state', ch, ...terminal, state: 'granted', epoch });
         assert.equal(node.socket.closed, undefined, 'the link is kept');
+        // FL8: a channel of a session that left the list closes later, as the workstation retires it too.
+        h.clock.advance(5_000);
         assert.ok(ended(node, ch, epoch), 'the workstation is told');
         // The page has no epoch yet: an answer that named one would leave it waiting.
         const answers = page.socket.all('term.ctl.state').slice(seen) as { state: string; epoch?: number }[];
