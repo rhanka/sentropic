@@ -76,7 +76,8 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
 
   /** What the page says above the turns: nothing while they come. */
   function say(state: FeedState, empty: boolean) {
-    if (state === 'live' && !empty) banner.textContent = '';
+    // A refusal has its own sentence at the top of the page, and nothing is on its way any more.
+    if ((state === 'live' && !empty) || terminal.snapshot().refused) banner.textContent = '';
     else if (state === 'live' && feed.reading) setText(banner, 'chat.feed.connecting');
     else setText(banner, `chat.feed.${state === 'connecting' && !empty ? 'offline' : state}`);
   }

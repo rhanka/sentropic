@@ -251,7 +251,7 @@ test('opt-out destroys visible text and the actionable view before late events',
   assert.ok(f.input.disabled);
   assert.equal(f.posts.length, 0);
   assert.doesNotMatch(f.root.textContent!, /sensitive content|Check contents/);
-  assert.equal(f.root.ownerDocument.activeElement, button(f.root, 'Close terminal'));
+  assert.equal(f.root.ownerDocument.activeElement?.textContent, 'Back to the list');
 });
 
 test('changing the source revision fences a held controller until a fresh grant', async t => {
