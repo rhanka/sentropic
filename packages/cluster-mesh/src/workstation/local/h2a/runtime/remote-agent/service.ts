@@ -26,6 +26,9 @@ import {
 import { join } from "node:path";
 
 import { syncDirectory } from "../identity/durable.js";
+import { drainHandoffs, WITHDRAWAL_PENDING } from "../../../../conversation/handoff.js";
+import { clearQualifiedClockAnchor } from "./qualified-clock-anchor.js";
+import { invalidateRunnerAuthority } from "./runner-authority-store.js";
 
 import {
   isRemoteControlEnabled,
@@ -37,9 +40,10 @@ import {
 import { validateSessionTarget, type ExclusionsLocationOptions } from "./exclusions.js";
 import { readLinkStatusFile, writeLinkStatusFile, type TrunkLinkRefusal, type TrunkLinkStatus } from "./trunk-client.js";
 import { readShareAllowlist, revokeAllShareOptIns, setShareOptIn, shareStoreStamp } from "./share-allowlist.js";
+import { askConversationConsent, HISTORY_CONSENT, type ConversationAnswer } from "../../../../conversation/consent.js";
 import { isRemoteRunnerSlotLive } from "./runner-control.js";
 import { ownerAccessWarningLines } from "./up-runner.js";
-import { revokeSessionShare } from "./share-revocation.js";
+import { revokeAllSessionShares, revokeSessionShare } from "./share-revocation.js";
 import {
   disableRemoteControlServing,
   readRemoteControlServingState
@@ -132,13 +136,24 @@ function writeDurablePrivateJson(dir: string, file: string, payload: unknown): v
 export function setRemoteControlKillFlag(root: string): string {
   const dir = join(root, "remote-control");
   const file = join(dir, "kill");
+  drainHandoffs(root, "immediate");
   writeDurablePrivateJson(dir, file, { at: new Date().toISOString() });
+  drainHandoffs(root, "immediate");
   return file;
 }
 
 /** A kill flag that could not be made durable: the caller must stay closed. */
 export class RemoteControlKillNotDurable extends Error {
   readonly code = "durable-flag-unconfirmed" as const;
+}
+
+/** Retire both parts of the native effect gate before any confirmation wait.
+ * A failed removal must not prevent the other removal or closing the link. */
+export function retireRunnerAuthority(root: string, options: ExclusionsLocationOptions): boolean {
+  let cleared = true;
+  try { invalidateRunnerAuthority(options); } catch { cleared = false; }
+  try { clearQualifiedClockAnchor({ root }); } catch { cleared = false; }
+  return cleared;
 }
 
 /**
@@ -218,23 +233,20 @@ export type RemoteControlDurableKillResult =
 export function remoteControlDurableKill(
   root: string,
   options: ExclusionsLocationOptions,
-  _wiring: { readonly namespace?: string; readonly killId?: string } = {}
+  _wiring: { readonly namespace?: string; readonly killId?: string; readonly confirmation?: "wait" | "immediate" } = {}
 ): RemoteControlDurableKillResult {
   let flagWritten = false;
   try {
     setRemoteControlKillFlag(root);
     // Read back: a flag this process cannot observe is not a durable flag.
     flagWritten = readRemoteControlKillFlag(root).kill;
-  } catch (err) {
-    return {
-      ok: false,
-      flagWritten: false,
-      reason: "durable-flag-unconfirmed",
-      message: `durable-flag-unconfirmed: ${
-        err instanceof Error ? err.message : String(err)
-      }`
-    };
+  } catch {
+    // Still retire the current authority and shares if persistence failed.
   }
+
+  const fenced = retireRunnerAuthority(root, options);
+  const revoked = revokeAllShareOptIns(options, _wiring.confirmation);
+  const after = readShareAllowlist(options);
   if (!flagWritten) {
     return {
       ok: false,
@@ -244,28 +256,26 @@ export function remoteControlDurableKill(
     };
   }
 
-  const revoked = revokeAllShareOptIns(options);
-  if (!revoked.ok) {
+  if (!fenced || !after.ok || after.file.entries.length !== 0) {
     return {
       ok: false,
       flagWritten: true,
       denyConfirmed: false,
       revoked: 0,
       reason: "deny-unconfirmed",
-      message: `deny-unconfirmed: ${revoked.message}`
+      message: "deny-unconfirmed: cannot verify the withdrawal of authority and shares"
     };
   }
-  // Re-read the deny: the store is the enforcement, so "revoked" must be
-  // observable, not merely reported by the write it just performed.
-  const after = readShareAllowlist(options);
-  if (!after.ok || after.file.entries.length !== 0) {
+  // A registration can also name this root with another store. Never wait
+  // twice, or acknowledge a kill while any matching send remains in flight.
+  if (!revoked.ok || !drainHandoffs(root, "immediate")) {
     return {
       ok: false,
       flagWritten: true,
       denyConfirmed: false,
       revoked: 0,
       reason: "deny-unconfirmed",
-      message: "deny-unconfirmed: the opt-in store still lists entries after the revoke"
+      message: revoked.ok ? WITHDRAWAL_PENDING : revoked.message
     };
   }
 
@@ -371,6 +381,8 @@ export interface RemoteControlRunOptions {
   readonly confirm?: string;
   readonly liveChat?: boolean;
   readonly session?: string;
+  /** `on` with live chat: ask for the conversation agreement. Defaults to the local terminal. */
+  readonly askConversation?: (session: string) => Promise<ConversationAnswer>;
   /** `up`: is the per-account agent already running? */
   readonly isAgentRunning?: () => boolean;
   /** `up`: start the agent; the returned pid is reported by `h2a remote status`. */
@@ -485,8 +497,7 @@ async function remoteOff(
     ...(options.ackTimeoutMs !== undefined ? { ackTimeoutMs: options.ackTimeoutMs } : {})
   });
   if (!result.ok) {
-    // A deny that could not commit is the one case with no enforcement left:
-    // latch the runner closed rather than report a revocation we do not hold.
+    // A failed commit or missing confirmation both require the serving latch.
     try {
       disableRemoteControlServing(options.root);
     } catch {
@@ -557,8 +568,14 @@ async function remoteOn(
   if (!identity.ok) {
     return { ok: false, verb: "on", reason: identity.reason, message: `h2a remote on: ${identity.message}` };
   }
+  const ask = options.askConversation ?? askConversationConsent;
+  const answer = liveChat ? await ask(options.session!) : "no-terminal";
+  if (answer === "refused") {
+    return { ok: false, verb: "on", reason: "terminal-gate", message: "h2a remote on: conversation not accepted, nothing changed" };
+  }
   const opted = setShareOptIn({
     liveChat,
+    ...(answer === "accepted" ? { historyConsent: HISTORY_CONSENT } : {}),
     ...(expectedStoreStamp !== undefined ? { expectedStoreStamp } : {}),
     sid: identity.sid,
     hostGeneration: identity.generation,
@@ -569,6 +586,7 @@ async function remoteOn(
   if (!opted.ok) {
     return { ok: false, verb: "on", reason: opted.reason, message: `h2a remote on: ${opted.message}` };
   }
+  const conversation = opted.entry.historyRevision !== undefined;
   return {
     ok: true,
     verb: "on",
@@ -576,7 +594,9 @@ async function remoteOn(
     sessionId: identity.sid,
     generation: identity.generation,
     incarnation: identity.incarnation,
-    ...(liveChat ? { warning: ["Live chat allows sharing prompts, assistant replies, tool arguments and results with the site."] } : {}),
+    ...(liveChat ? { warning: [conversation
+      ? "The conversation of this session is shared: prompts, replies, tool arguments and results, already written and to come, as they are. Passwords and keys are not hidden."
+      : "Prompts, replies, tool arguments and results are not sent: this agreement needs an answer on a local terminal."] } : {}),
     optedIn: true
   };
 }
@@ -651,8 +671,9 @@ export function runRemoteControlVerb(
     };
   }
   if (verb === "kill") {
-    const killFlagFile = setRemoteControlKillFlag(options.root);
-    return { ok: true, verb, state: "ok", killFlagFile };
+    const kill = remoteControlDurableKill(options.root, options, { confirmation: "immediate" });
+    if (!kill.ok) return { ok: false, verb, reason: kill.reason, message: kill.message };
+    return { ok: true, verb, state: "ok", killFlagFile: remoteControlKillFlagFile(options.root) };
   }
   if (verb === "reactivate") {
     // The terminal gate above already required a TTY and `--confirm reactivate`.
@@ -696,13 +717,12 @@ export function runRemoteControlVerb(
     }
     if (verb === "down") {
       options.stopAgent?.(reason);
-      // `down` executes the global revoke path for every entry.
-      revokeAllShareOptIns({
-        ...(options.configDir !== undefined ? { configDir: options.configDir } : {}),
-        env
-      });
-    }
-    if (!starts) writeLinkStatusFile(options.root, { state: "stopped", reason, updatedAt: Date.now() });
+      const fenced = retireRunnerAuthority(options.root, options);
+      const stopped = revokeAllSessionShares(options);
+      writeLinkStatusFile(options.root, { state: "stopped", reason, updatedAt: Date.now() });
+      if (!fenced) return { ok: false, verb, reason: "deny-unconfirmed", message: "Cannot confirm removal of runner authority." };
+      if (!stopped.ok) return { ...stopped, verb };
+    } else if (!starts) writeLinkStatusFile(options.root, { state: "stopped", reason, updatedAt: Date.now() });
     // Only a start that names its process is a running agent. The detached start
     // has no pid yet: its caller adds the worker's verdict.
     return {
@@ -744,7 +764,7 @@ export function runRemoteControlVerb(
     };
   }
   if (verb === "revoke") {
-    const revoked = revokeAllShareOptIns(options);
+    const revoked = revokeAllSessionShares(options);
     if (!revoked.ok) return { ...revoked, verb };
     return { ok: true, verb, state: "stubbed", revokedOptIns: revoked.revoked };
   }

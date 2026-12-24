@@ -1,53 +1,64 @@
-# Feature: Inbox notification scan with damaged alias rows (`fix/inbox-scan-malformed-alias`)
+# Feature: Read a Claude session from Remote (`integ/cluster-mesh-remote-conversation`)
 
 ## Objective
-- [ ] A damaged row in the alias log of a workstation no longer stops inbox notifications, and scan, read and pop agree on the owner of a legacy inbox.
+- [ ] From Remote, a person reads the conversation of a shared Claude session running on their workstation, sees what it writes and what it waits for, and opens its terminal at the present; the workstation decides what may leave.
 
 ## Scope / Guardrails
-- [x] Scope limited to the alias reading and the inbox scan of `packages/cluster-mesh`, their regression spec and the `0.48.5` release lines.
-- [x] Base `9b5c28451d`; its package tree is the one published as `0.48.3`. `0.48.4` is taken by `24be2dcbfe`.
+- [x] Scope limited to `packages/cluster-mesh`, the release versions (`BRCV-EX1`) and the Remote unlock test (`BRCV-EX3`).
 - [x] No migration, no route, no new runtime dependency.
-- [x] No repair of alias rows and no access to a live store.
-- [x] Make-only workflow; `ENV=test-cm-inbox-scan` as the last argument.
-- [x] All new text in English; no attribution trailer; no force-push.
+- [x] Make-only workflow; `ENV=test-cm-conversation` as the last argument; heavy gates run in the CI.
+- [x] Isolated worktree `tmp/cm-integration`; the root workspace stays untouched.
+- [x] All new text in English; no attribution trailer; no force-push; no merge to main from this session.
+- [ ] Commits of at most 150 changed lines: not met for 4 of 190 non-merge commits before this plan (largest 252), nor for the commit that replaces the inherited plan.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
   - `packages/cluster-mesh/**`
+  - `packages/remote/tests/browser-gate/unlock.browser.ts`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`
   - `.cursor/rules/**`
   - `plan/NN-BRANCH_*.md`
-  - `api/**`, `ui/**`, `apps/**` and `packages/remote/**`, except under an exception
+  - `api/**`, `ui/**`, `apps/**` and `packages/remote/**`, except under `BRCV-EX1` and `BRCV-EX3`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
   - `package-lock.json`
   - `api/package-lock.json`
   - `packages/remote/package.json`
   - `.github/workflows/**`
 - **Exception process**:
-  - Declare exception ID `BRIS-EXn` in `## Feedback Loop` before touching any conditional or forbidden path.
+  - Declare exception ID `BRCV-EXn` in `## Feedback Loop` before touching any conditional/forbidden path.
   - Include reason, impact, and rollback strategy.
 
 ## Feedback Loop
-- [x] `BRIS-FL1` — `acknowledge`: `0.48.5` is mirrored in `src/memory/host-entry.ts`, `tests/workstation/package-surface.spec.ts`, `tests/packaging/fixtures/selected/`, `package-lock.json`, `api/package-lock.json` and `packages/remote/package.json`.
-- [x] `BRIS-EX1` — `attention`: `package-lock.json`, `api/package-lock.json`, `packages/remote/package.json`. Reason: a version of cluster-mesh is written there; versions only. Impact: none on behaviour. Rollback: revert the commit.
-- [ ] `BRIS-FL2` — `attention`: an alias index built by `0.48.3` is ignored until it is rebuilt; a running `0.48.3` process keeps its own reader.
-- [ ] `BRIS-FL3` — `attention`: an unreadable first claim still lets the next valid claimant inherit the inbox, as in `0.48.3`.
-- [x] `BRIS-FL4` — `acknowledge`: Mistral reviewed the last correction (old alias indexes) by reading; no correction requested.
-- [ ] `BRIS-FL6` — `attention` (rule of installation): do not leave `0.48.3` and `0.48.5` programs on one store longer than needed; reopen the sessions after the install. With both on one store, one legacy inbox can in principle go to two sessions; the review found no such case in the real store as it was described.
-- [ ] `BRIS-FL5` — `attention` (by reading): the three test commits and the decoder commit that follows them are red, as tests come before their code.
+- [x] `BRCV-EX4` — `attention` (CONTROL-0510) — `packages/remote/tests/control-workstation.test.ts`. Check addressed refusals and the five-second native release deadline in 0.51.0 while retaining 0.48.3 records. Test only. Revert this patch to restore the previous expectations.
+- [x] `BRCV-EX3` — `attention` (CM-CI-3) — `packages/remote/tests/browser-gate/unlock.browser.ts`. The socket can hide the banner before the recovery POST completes. Wait for the reply and its visible confirmation within the same deadline. Test only. Revert this patch to restore the banner-only wait.
+- [x] `BRCV-EX1` — `attention`: `package-lock.json`, `api/package-lock.json`, `packages/remote/package.json` (`clusterMeshCandidate`). Reason: the CI asks for a version bump of cluster-mesh and these files mirror that number. Impact: version strings only, no dependency change. Rollback: restore `0.48.3` in the three files.
+- [x] `BRCV-EX2` — `attention`: the comments leaf accepts cluster-mesh below `0.52.0` (`packages/cluster-mesh/src/modules/catalog.ts`, `packages/cluster-mesh/tests/modules/registry.spec.ts`), as each release raised it before. Reason: `validate-cluster-mesh (comments installed)` refused `0.51.0`. Both files are already in the allowed paths; this line records the change of an accepted range. Impact: one range and its test. Rollback: revert the commit.
+- [ ] `BRCV-FL1` — `attention` (review, minor): a `down` that joins a `killed` stop now keeps 1,500 ms for its private cleanup; `down` then `lifetime-exceeded` still loses the hard-expiry scan.
+- [x] `BRCV-FL2` — `attention` (review, minor): corrected; an unreadable boot time disables parking for that pool of readers.
+- [ ] `BRCV-FL3` — `attention` (review, minor): after a failed directory sync, a published withdrawal now signals the agent and reports `deny-unconfirmed`; a published grant is still reported as unavailable.
+- [x] `BRCV-FL4` — `acknowledge`: `SEND_WAIT_NOTICES` is `true`; that the page removes resolved cards is not verified from this branch.
+- [ ] `BRCV-FL5` — `attention`: still to be done: the official test suite, the trial of the whole with a real Claude session, and a real browser on the joined opening. The sentence lot passed its real-Claude check (5 of 5), and so did the mandatory live check on the follow-up lot (5 of 5), before the second terminal lot was joined.
+- [x] `BRCV-FL6` — `attention`: corrected; a fresh watch republishes unchanged summaries, and after a refused list the first changed list that fits restarts the watch once.
+- [ ] `BRCV-FL7` — `attention`: a second watch is counted as credit.
+- [ ] `BRCV-FL8` — `attention`: mixed versions are unchanged; an older CLI or worker can leave private files without warning, and refuses the whole share list once a history agreement is recorded.
+- [ ] `BRCV-FL9` — `attention` (review of the sentence lot, five minors): in two fault cases the notice can precede the sentence within one refresh; an unchanged file skips the replay binding, with no disclosure; a finished file without removal token stays until the reader removes it; with a misaligned transcript the end of a sentence is left out behind a gap.
+- [ ] `BRCV-FL10` — `attention`: terminal opening limits: output is not masked, as before; a whole cursor of 2 or more needs a validated screen, otherwise the resume is refused and a fresh open is needed; a change of height alone can lose lines above until h2a refreshes its history; live resize needs the relay of stp-apps and the page; tmux sessions stay not operable.
+- [x] `BRCV-FL11` — `acknowledge`: terminal reviews closed. Second review: 0 blocker, and its last major is corrected in this branch (a contiguous replacement screen is marked before its first byte). Review of the follow-up lot and of its join: PASS, 0 blocker, 0 major, 4 minors (`BRCV-FL12`). The last lot (CI and terminal corrections) has no independent review of its own.
+- [ ] `BRCV-FL12` — `attention` (review, four minors): a refused catalogue that stays unchanged keeps conversations closed until a change or a reconnection; one unreadable boot time disables parking until the worker restarts; a dead sender whose process id is reused can block the confirmation of a stop; the comment above `SEND_WAIT_NOTICES` still states the former precondition.
 
 ## AI Flaky tests
-- [x] N-A: no AI provider in the tests of this scope.
+- [x] N-A: no AI provider in the automated tests of this scope.
 
 ## Orchestration Mode (AI-selected)
 - [x] **Mono-branch + cherry-pick**
-- [x] Rationale: one correction, one test cycle.
+- [ ] **Multi-branch**
+- [x] Rationale: one package and one test cycle; side branches are joined into this one.
 
 ## UAT Management (in orchestration context)
-- [x] N-A: no UI change; synthetic notification poller and dispatcher only.
+- [ ] The owner opens on a phone a shared Claude session with a long history: terminal at the present, conversation, live text, older messages after the agreement, then stop sharing.
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**
@@ -99,6 +110,9 @@
   - [x] The keys stay in their place when the screen of an opening shows; read at 412 × 740.
   - [x] The title of a terminal has the focus while its screen is blank; the keyboard comes back with the screen, except from who went elsewhere.
 - [x] **Lot 5i — After the trials of the small lot** (one test seen failing first for each defect)
+  - [x] Started from `origin/main` at `fab25f9dcd`; `origin/main` at `7c1d3b4714`, `9b22468562` and `9b5c28451d`, merged in.
+  - [x] Scope validated: before `BRCV-EX1`, every file of `origin/main...HEAD` is under `packages/cluster-mesh`.
+- [x] From `origin/main` at `9b5c28451d`, the remote screen and no work of this branch: **Lot 5i — After the trials of the small lot** (one test seen failing first for each defect)
   - [x] The lines of the past that a person asks to see let nothing in, by any way, until the output of now is there: the page says so over them, and what closes the keys ends by itself.
   - [x] Whoever takes control or types in the terminal before a conversation is known stays there: the page says that the conversation is ready, and one tap shows it.
   - [x] Nor does a text of the terminal that waited for control leave once the terminal opened again, or the terminal answer its program by itself. A message of the conversation and a stop do not wait for the lines of the terminal, and a message never answers a question of Claude.
@@ -216,15 +230,75 @@ Each test was run on the broker before its fix and failed there, then passed wit
   - [x] Other mirrors of the version (`BRIS-FL1`, `BRIS-EX1`).
 - [x] **Lot N-2 — UAT**
   - [x] N-A.
+
+- [ ] **Lot 1 — Conversation of a Claude session**
+  - [x] Find the transcript of one running Claude process and read it within bounds.
+  - [x] Turn records into events; stream them within consent and the credit granted by the site.
+  - [x] Screen tool results and finished text; withhold image data and URIs.
+  - [x] Publish consented session summaries from the catalogue watch.
+  - [ ] Lot gate:
+    - [ ] `make typecheck-cluster-mesh ENV=test-cm-conversation`
+    - [ ] `make lint-cluster-mesh ENV=test-cm-conversation`
+    - [ ] `make test-cluster-mesh ENV=test-cm-conversation`
+
+- [ ] **Lot 2 — Live text**
+  - [x] Ship the live text plugin with the package (`assets/claude-live-text`).
+  - [x] Validate, screen and bound the text read from private files; reconcile it with the transcript.
+  - [x] Resume after a cut; stop the plugin work when its step ends; sweep expired files.
+  - [ ] Lot gate: as Lot 1, plus the validation of the plugin by a real Claude.
+
+- [ ] **Lot 3 — Requests of Claude**
+  - [x] Project the permission, question or plan that waits, screened and without delaying the question.
+  - [x] Offer the notice only on an explicit request; remove its files on displacement and close.
+  - [x] Turn `SEND_WAIT_NOTICES` on (`BRCV-FL4`).
+  - [ ] Lot gate: as Lot 1.
+
+- [ ] **Lot 4 — History on consent**
+  - [x] Ask the agreement on the local terminal only; record it in the share store.
+  - [x] Gate every read on it; page older messages by single-use cursor, resumed where interrupted.
+  - [ ] Lot gate: as Lot 1.
+
+- [ ] **Lot 5 — Stop and withdrawal**
+  - [x] A withdrawal cancels pending sends before it is published and reports the unconfirmed ones.
+  - [x] Stop, drain, kill and expiry retire authority and shares; one drain result for all causes.
+  - [x] One share store for the local and the public entry points.
+  - [x] Parked readers are closed on withdrawal, shutdown and unmeasurable pause.
+  - [ ] Lot gate: as Lot 1.
+
+- [ ] **Lot 6 — Disk and link admission**
+  - [x] Fence overdue links on the boot clock before draining stop and revocation orders.
+  - [x] Admit the workstation without disk writes during synchronisation.
+  - [x] Sync revocations to disk; keep a silent network from quarantining the workstation.
+  - [x] Ask the site before authenticating; keep the former wait on sites without the question.
+  - [ ] Lot gate: as Lot 1.
+
+- [ ] **Lot 7 — Terminal opened at the present**
+  - [x] First opening sends the screen of now with the last lines above, then live output.
+  - [x] Fall back to the kept output when the host has no screen to give.
+  - [x] Terminal traffic no longer holds up the conversation.
+  - [x] A withdrawal still stops everything, proved in two processes.
+  - [ ] Lot gate: as Lot 1, plus a real browser on the joined opening.
+
+- [ ] **Lot 8 — Sentences before the card**
+  - [x] `feat/cluster-mesh-conversation` at `62867c2c13` joined into this branch.
+  - [x] The retained sentence is published before the permission notice; each preview is reconciled once.
+  - [x] Real-Claude check of this lot: 5 of 5.
+  - [ ] Lot gate: as Lot 1.
+
+- [ ] **Lot N-2 — UAT**
+  - [ ] Phone, real Claude session: terminal at the present, with timings.
+  - [ ] Conversation, live text, what Claude waits for, older messages after the agreement.
+  - [ ] Stop sharing and stop the link while text is arriving: nothing leaves afterwards.
+  - [ ] Non-regression: terminal control and input, return after sleep and network change.
+
 - [x] **Lot N-1 — Docs consolidation**
-  - [x] N-A: no `spec/BRANCH_SPEC_EVOL.md` in this branch.
+  - [x] N-A: this branch adds no `spec/BRANCH_SPEC_EVOL.md`.
+
 - [ ] **Lot N — Final validation**
-  - [x] Author run on the sources before the commits: `local-h2a-inbox-scan.spec.ts` 28/28, strict types and lint.
-  - [x] Run after the version mirrors: `package-surface.spec.ts` 4/4, `local-h2a-inbox-scan.spec.ts` 28/28.
-  - [x] Mistral's review of the last correction (`BRIS-FL4`).
-  - [ ] CI: `memory-service.spec.ts`, which needs a packed package (3 tests skipped locally).
-  - [ ] CI: `h2a-registry-entry.spec.ts`, which needs `@sentropic/mcp-platform` (not resolvable locally).
-  - [ ] Typecheck and lint through `make`.
-  - [ ] PR with this file as body.
-  - [ ] Branch CI green.
-  - [ ] Remove `BRANCH.md` before merge.
+  - [ ] Typecheck & Lint
+  - [x] Retest UI, API and e2e: N-A, no change under `ui`, `api/src` or `e2e`.
+  - [ ] Full cluster-mesh suite in the CI.
+  - [x] Bump `packages/cluster-mesh` to `0.51.0` (`BRCV-EX1`).
+  - [ ] Final gate step 1: create/update PR using `BRANCH.md` text as PR body (source of truth).
+  - [ ] Final gate step 2: run/verify branch CI on that PR and resolve remaining blockers.
+  - [ ] Final gate step 3: once UAT + CI are both `OK`, commit removal of `BRANCH.md`, push, and merge.
