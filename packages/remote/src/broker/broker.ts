@@ -1723,8 +1723,7 @@ export class RemoteBroker {
     if (record.t === 'err' && record.code === 'not-controller' && mapping.opened) {
       const sync = channel.sync;
       channel.sync = undefined;
-      if (sync?.lost) this.#notifyLoss(channel, sync.epoch);
-      return this.#release(channel, 'released');
+      return this.#release(channel, 'released', sync);
     }
     if (record.t === 'err' || record.t === 'term.close') {
       if (record.t === 'term.close' && record.sid !== channel.sid) return this.#dropLink(link, 'protocol-error');
@@ -2705,7 +2704,9 @@ export class RemoteBroker {
     // `term.opened` gave it, so the relay names the channel's canonical identity
     // whatever the producer stamped on the record.
     const { generation, incarnation } = channel.identity!;
-    this.#sendChannel(channel, { ...record, generation, incarnation, ch: channel.ch });
+    const frame = { ...record, generation, incarnation, ch: channel.ch };
+    if ('syncEnded' in frame) delete frame.syncEnded;
+    this.#sendChannel(channel, frame);
     this.#pruneBrowser(channel.browser);
   }
 
@@ -3372,7 +3373,7 @@ export class RemoteBroker {
       this.#sendTrunk(mapping.link, {
         t: 'term.ctl', action: 'release', ch: mapping.ch, sid: channel.sid, ...channel.identity!, epoch: sync.epoch,
       });
-      return this.#notifyLoss(channel, sync.epoch);
+      return this.#notifyLoss(channel, sync.epoch, { syncEnded: true });
     }
     const lease = channel.lease;
     if (lease?.epoch === sync.epoch) {
@@ -3409,9 +3410,11 @@ export class RemoteBroker {
     return JSON.stringify([channel.node.key, channel.sid, channel.identity?.generation, channel.identity?.incarnation, epoch]);
   }
 
-  #notifyLoss(channel: Channel, epoch: number, state: LossOrLeaseExpired = this.#losses.get(this.#lossKey(channel, epoch)) ?? 'released'): void {
+  #notifyLoss(channel: Channel, epoch: number, loss?: LossOrLeaseExpired | { syncEnded: true }): void {
+    const state = typeof loss === 'string' ? loss : this.#losses.get(this.#lossKey(channel, epoch)) ?? 'released';
     this.#sendChannel(channel, {
       t: 'term.ctl.state', ch: channel.ch, sid: channel.sid, ...channel.identity!, state, epoch,
+      ...(typeof loss === 'object' ? loss : {}),
       // `lease-expired` is wire-only (see protocol.ts): `src/ui` keys its copy map
       // by `Loss` and the UI lane adds its own string; the wire value is exact.
     } as ControlState);
@@ -3492,8 +3495,10 @@ export class RemoteBroker {
     });
   }
 
-  #release(channel: Channel, state: LossOrLeaseExpired): void {
-    const lease = this.#forgetLease(channel, state, this.#accepting);
+  #release(channel: Channel, state: LossOrLeaseExpired, refusedSync?: Sync): void {
+    const lease = this.#forgetLease(channel, state, this.#accepting && !refusedSync);
+    // The refusal ends sync even if this channel already lost its lease. Send one final loss in either case.
+    if (refusedSync && this.#accepting) this.#notifyLoss(channel, refusedSync.epoch, { syncEnded: true });
     const mapping = channel.parked ?? channel.mapping;
     if (lease && mapping?.opened) this.#sendTrunk(mapping.link, {
       t: 'term.ctl', action: 'release', ch: mapping.ch, sid: channel.sid, ...channel.identity!, epoch: lease.epoch,
