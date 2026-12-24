@@ -125,6 +125,7 @@
   - [x] A long opening is heard once, its share stays between 0 and 100, and the focus has a place at a cut and at its end; without the place of the output of now the page says so.
   - [x] A name and a line of a call are cut between two letters, never inside one that is written out.
   - [x] A request that bears the name of the one before is another question, and a gesture says that it stays when another one takes its place.
+  - [x] A terminal that lost all of its output shows, empty, and says so.
 - [ ] **Lot 6 — Gate**
   - [ ] `make -f packages/remote/Makefile typecheck-remote` and `test-remote`.
   - [x] Captures of the browser gate at 1440, 768 and 412 px, in a light and in a dark browser.

@@ -1237,7 +1237,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
             recovery ??= { parts: [], length: 0 };
             setText(outputStatus, 'terminal.outputGap');
             // The loss goes up to the last record: nothing is left to come before the program writes again.
-            if (recovery.through !== undefined && recovery.through >= frame.latestSeq) recovery = undefined;
+            if (recovery.through !== undefined && recovery.through >= frame.latestSeq) { recovery = undefined; uncover(true); }
           }
           // The program places its words by the columns and the rows of its own screen: another size mixes them up.
           const grid = gridOf(frame.size);
