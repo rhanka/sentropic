@@ -400,3 +400,25 @@ test('a share that its workstation withdraws says nothing more before its list, 
     assert.deepEqual([s.node.socket.closed, s.page.socket.closed, second.socket.closed], [undefined, undefined, undefined]);
   }
 });
+
+test('a waiting part says only a summary still kept for its share, even once the same revision comes back', async (t) => {
+  const rows = Array.from({ length: 40 }, (_, i) => row({ sid: 'sid-' + String(i).padStart(2, '0') }));
+  const s = await listed(t, rows, {}, false);
+  for (const { sid } of rows) s.node.receive(summary({ sid }));
+  s.clock.advance(1_000);
+  // Room for the first part only: the second one, with the session sid-20, waits.
+  s.room(1);
+  const paused = s.page.socket.last('cat.snapshot.part') as unknown as { snapId: string; rows: Shown };
+  assert.deepEqual(paused.rows[0]!.summary, said);
+  // The list revokes that session, then gives it back under the same revision on the same watch: nothing new is said of it.
+  s.list(s.node, rows.map((one, i) => i === 20 ? { ...one, instanceStatus: 'revoked' } : one));
+  s.list(s.node, rows);
+  for (let i = 0; i < 12; i++) s.room(8);
+  const parts = s.page.socket.all('cat.snapshot.part') as unknown as { snapId: string; rows: Shown }[];
+  const rest = parts.filter(({ snapId }) => snapId === paused.snapId).slice(1);
+  assert.ok(rest.length >= 2, 'the waiting list went on');
+  const of20 = (some: { rows: Shown }[]) => some.flatMap(({ rows: part }) => part).filter(({ sid, summary: told }) => sid === 'sid-20' && told);
+  assert.deepEqual(of20(rest), [], 'the waiting part');
+  assert.deepEqual(of20(parts.filter(({ snapId }) => snapId === s.end().snapId)), [], 'the last list, until it is said again');
+  assert.equal(s.page.socket.closed, undefined);
+});

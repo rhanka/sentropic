@@ -69,6 +69,12 @@ export class Notices {
     this.#plan();
   }
 
+  /** What is kept now of the session of this share. A list that waits for room says nothing else (review r2 M11). */
+  said(sid: string, shareRevision: unknown): object | undefined {
+    const said = this.#summaries.get(sid);
+    return said?.shareRevision === shareRevision ? said.summary : undefined;
+  }
+
   /** The row went: what was said of its session goes with it. */
   forget(sid: string): void {
     if (this.#summaries.delete(sid)) this.#beside = undefined;
