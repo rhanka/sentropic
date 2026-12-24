@@ -36,6 +36,7 @@ export class ConversationStream {
   #deliveredProducer?: string;
   #resync = false;
   #updating = false; // Only a scheduled poll can retry a contested share read.
+  #handoffFailures = 0;
   #misses = 0;
   #openingBytes = 0;
   #lastLineAt = 0;
@@ -138,13 +139,19 @@ export class ConversationStream {
     this.options.onWithdrawn(reason);
   }
 
-  async #permitted(channel: ConversationChannel, check = () => channel.allowed()): Promise<boolean> {
+  async #permitted(channel: ConversationChannel, handoff?: () => Promise<boolean>): Promise<boolean> {
     if (this.#channel !== channel || this.#updating) return false;
     let allowed = false;
-    try { allowed = await check(); }
-    catch (error) {
-      if (error instanceof ShareUpdateInProgress) {
-        if (this.#channel === channel) this.#updating = true;
+    try {
+      allowed = await (handoff ? handoff() : channel.allowed());
+      if (handoff && allowed) this.#handoffFailures = 0;
+    } catch (error) {
+      if (this.#channel !== channel) return false;
+      if (error instanceof ShareUpdateInProgress || handoff) {
+        this.#updating = true;
+        if (!(error instanceof ShareUpdateInProgress) && ++this.#handoffFailures > READ_RETRIES) {
+          this.close('transcript-unavailable');
+        }
         return false;
       }
     }
@@ -155,11 +162,17 @@ export class ConversationStream {
 
   async #handoff(channel: ConversationChannel, send: (current: Current) => boolean): Promise<boolean> {
     return this.#permitted(channel, async () => {
-      let sent = false;
-      await channel.handoff(current => {
-        if (this.#channel === channel && current()) sent = send(current);
-      });
-      return sent;
+      let sent: boolean | undefined;
+      try {
+        await channel.handoff(current => {
+          sent = this.#channel === channel && current() && send(current);
+        });
+      } catch (error) {
+        // Pin setup failed without a decision. Cleanup failure after dispatch
+        // cannot undo a send or turn a refusal into a retry.
+        if (sent === undefined) throw error;
+      }
+      return sent === true;
     });
   }
 
