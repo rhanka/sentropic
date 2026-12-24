@@ -18,19 +18,34 @@ export const piece = (text: string, index = 0): Piece => ({ kind: 'text', index,
 // tell a computed event name or an indirect handler from an inline one.
 export function checkRegistration(source: string) {
   const file = ts.createSourceFile('register.js', source, ts.ScriptTarget.Latest, true);
-  const helpers = new Set(file.statements.filter(ts.isFunctionDeclaration).map(fn => fn.name?.text));
+  const functions = file.statements.filter(ts.isFunctionDeclaration);
+  const helpers = new Set(functions.filter(fn => fn.parameters[0]?.name.getText() === '$').map(fn => fn.name?.text));
+  const on = functions.find(fn => fn.name?.text === 'register')?.parameters[0]?.name;
+  if (!on || !ts.isIdentifier(on) || on.text !== 'on') throw new Error('expected register(on)');
+
+  // The module only needs direct $.service.method(...) calls. Taking a
+  // reference to either object would let an indirect call escape the check.
+  function hostCall(host: ts.Identifier) {
+    const service = host.parent;
+    const method = service.parent;
+    return ts.isPropertyAccessExpression(service) && service.expression === host &&
+      ts.isPropertyAccessExpression(method) && method.expression === service &&
+      ts.isCallExpression(method.parent) && method.parent.expression === method;
+  }
   function visit(node: ts.Node) {
-    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'on') {
-      const [name, hook] = node.arguments;
+    const parent = node.parent;
+    if (ts.isIdentifier(node) && node.text === 'on' && node !== on) {
+      if (!ts.isCallExpression(parent) || parent.expression !== node) throw new Error('call on() directly');
+      const [name, hook] = parent.arguments;
       if (!name || !ts.isStringLiteral(name)) throw new Error('the event name passed to on() is not a string literal');
       if (!hook || !(ts.isFunctionExpression(hook) || ts.isArrowFunction(hook))) {
         throw new Error('on() needs an inline function');
       }
+      if (hook.parameters[0]?.name.getText() !== '$') throw new Error('expected $ as the first hook parameter');
     }
-    const parent = node.parent;
-    if (ts.isIdentifier(node) && node.text === '$' && !ts.isParameter(parent) &&
-        !(ts.isPropertyAccessExpression(parent) && parent.expression === node) &&
-        !(ts.isCallExpression(parent) && ts.isIdentifier(parent.expression) && helpers.has(parent.expression.text))) {
+    if (ts.isIdentifier(node) && node.text === '$' && !ts.isParameter(parent) && !hostCall(node) &&
+        !(ts.isCallExpression(parent) && parent.arguments[0] === node &&
+          ts.isIdentifier(parent.expression) && helpers.has(parent.expression.text))) {
       throw new Error('$ may only be passed to a top-level function');
     }
     ts.forEachChild(node, visit);

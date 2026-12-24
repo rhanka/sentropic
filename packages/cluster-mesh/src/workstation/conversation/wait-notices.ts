@@ -9,7 +9,8 @@ const MONTH = 30 * 24 * 60 * 60 * 1000;
 // publication must fall between that session transition and this reading.
 const START_SKEW_MS = 1_000;
 const FRESH_MS = 3_000;
-// On open the reader can beat the plugin at the one-second refresh by one poll.
+// Even on an active watch the first write can miss. Allow one refresh
+// and one poll for the first card. Valid evidence still leaves immediately.
 const REFRESH_WAIT_MS = 1_250;
 let serial = randomBytes(8).readBigUInt64BE();
 
@@ -74,7 +75,7 @@ export class WaitNotices {
     this.#opening = false;
     if (!wait) return this.end();
     if (poll) {
-      if (!wait.readings && (opening || now - stamp > 500)) wait.fallbackAt = now + REFRESH_WAIT_MS;
+      if (!wait.readings && (opening || !file || now - stamp > 500)) wait.fallbackAt = now + REFRESH_WAIT_MS;
       wait.readings++;
     }
     // A rename can invalidate one read. Preserve only an already displayed
