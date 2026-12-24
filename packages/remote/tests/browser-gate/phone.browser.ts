@@ -187,6 +187,31 @@ test('should take back its doubt about the session once it works again after a c
   assert.equal(await answer.isVisible(), true);
 });
 
+test('should leave the terminal to a person who types there when its conversation is known only then', async (t) => {
+  let come = () => {};
+  const known = new Promise<void>((resolve) => { come = resolve; });
+  const { page, desk, conversation, confirmPasskey } = await opened(t, weeklyReport(),
+    (ready) => ready.route('**/bootstrap*', async (route) => { await known; await route.continue(); }));
+  const popup = page.waitForEvent('popup', { timeout: 5_000 });
+  await page.getByRole('button', { name: fr('control.take'), exact: true }).tap();
+  await confirmPasskey(await popup);
+  const bar = page.locator('[slot=header-actions]');
+  await bar.getByText(fr('control.granted')).waitFor({ timeout: 5_000 });
+  const terminal = page.locator('#terminal-output');
+  await terminal.tap();
+  await page.keyboard.type('make ');
+  come();
+  await conversation.getByText('All three checks passed.').waitFor({ state: 'attached', timeout: 5_000 });
+  await page.keyboard.type('chart');
+  await page.screenshot({ path: '/shots/phone-conversation-ready.png', animations: 'disabled' });
+  assert.deepEqual([await terminal.isVisible(), await conversation.isVisible()], [true, false], 'the terminal is not taken away');
+  assert.equal(await bar.getByText(fr('pane.chatReady')).isVisible(), true, 'and the page says that the conversation is there');
+  while (desk.typed().length < 'make chart'.length) await desk.next('term.in');
+  assert.equal(desk.typed(), 'make chart');
+  await page.getByRole('button', { name: fr('pane.conversation'), exact: true }).tap();
+  await conversation.getByText('All three checks passed.').waitFor({ timeout: 2_000 });
+});
+
 // The site of this repository has no route for older messages: in both tests, its own 404 answers.
 for (const [length, lines] of [['that fits on the screen', 1], ['that scrolls', 60]] as const) {
   test('should say by itself, once, what cannot be read above a conversation ' + length, async (t) => {

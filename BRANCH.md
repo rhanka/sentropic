@@ -61,8 +61,12 @@
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**
-  - [x] Started from `origin/main` at `fab25f9dcd`; `origin/main` at `7c1d3b4714` merged in.
+  - [x] Started from `origin/main` at `fab25f9dcd`; `origin/main` at `7c1d3b4714`, then `9b22468562`, merged in.
   - [x] Scope validated: before `BRCV-EX1`, every file of `origin/main...HEAD` is under `packages/cluster-mesh`.
+- [ ] From `origin/main` at `9b22468562`, the remote screen and no work of this branch: **Lot 5i — After the trials of the small lot** (one test seen failing first for each defect)
+  - [x] The lines of the past that a person asks to see let nothing in, by any way, until the output of now is there: the page says so over them, and what closes the keys ends by itself.
+  - [x] Whoever takes control or types in the terminal before a conversation is known stays there: the page says that the conversation is ready, and one tap shows it.
+  - [x] Nor does a text of the terminal that waited for control leave once the terminal opened again, or the terminal answer its program by itself. A message of the conversation and a stop do not wait for the lines of the terminal, and a message never answers a question of Claude.
 
 - [ ] **Lot 1 — Conversation of a Claude session**
   - [x] Find the transcript of one running Claude process and read it within bounds.

@@ -180,6 +180,8 @@ export const messages = {
   'pane.terminal': { en: 'Terminal', fr: 'Terminal' },
   'pane.hideTerminal': { en: 'Hide terminal', fr: 'Masquer le terminal' },
   'pane.terminalOnly': { en: 'Terminal only', fr: 'Terminal uniquement' },
+  // The person stayed in the terminal when the conversation came.
+  'pane.chatReady': { en: 'Conversation ready', fr: 'Conversation prête' },
   'pane.pending': { en: '{count} pending', fr: '{count} en attente' },
 
   // Empty page
@@ -213,6 +215,11 @@ export const messages = {
     fr: 'Le terminal reçoit d’abord ce qu’il a déjà affiché : {percent} %. L’écran de maintenant vient après.',
   },
   'terminal.pastShow': { en: 'See it without waiting', fr: 'Voir sans attendre' },
+  // Over the lines of who did not wait.
+  'terminal.pastSeen': {
+    en: 'These lines are old: the screen as it is now is not there yet ({percent}%). Typing is closed until then.',
+    fr: 'Ces lignes sont anciennes\u00a0: l’écran de maintenant n’est pas encore là ({percent}\u00a0%). Frappe fermée d’ici là.',
+  },
   'terminal.noAnswer': { en: 'The workstation did not open this terminal.', fr: 'Le poste n’a pas ouvert ce terminal.' },
   'terminal.retry': { en: 'Try again', fr: 'Réessayer' },
   'terminal.output': { en: 'Terminal output', fr: 'Sortie du terminal' },
