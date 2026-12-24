@@ -3,7 +3,7 @@
  * `(sid, hostGeneration, incarnation)` (MONDAY.md r3b `§4.3.4`, BRIEF §5).
  *
  * Stored beside `exclusions.json` under the same `<configDir>/remote-control/`
- * directory: `share-allowlist.json` (0600, v1 terminal or v2 live, atomic rename under
+ * directory: `share-allowlist.json` (0600, v1 terminal, v2 live or v3 history, atomic rename under
  * the SHARED `.exclusions.lock` used by `off` / `on`). Directory mode is 0700.
  *
  * A missing file means an empty allowlist: nothing is shared. A corrupt or
@@ -13,7 +13,7 @@
  * session of the owner can be opted in; exclusions remain an additional deny.
  */
 
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -21,7 +21,6 @@ import {
   readFileSync,
   renameSync,
   rmSync,
-  statSync,
   writeFileSync
 } from "node:fs";
 import { join } from "node:path";
@@ -37,6 +36,8 @@ import {
 } from "./exclusions.js";
 import { parseShareAllowlistFile } from '../local/h2a/runtime/remote-agent/share-allowlist.js';
 import { isCanonicalCatalogueSid, nativeCatalogueSid } from "../shared/wire-ids.js";
+
+export { mintShareRevision, setShareOptIn, shareStoreStamp, type ShareOptInResult } from '../local/h2a/runtime/remote-agent/share-allowlist.js';
 
 export const SHARE_MODE_OPT_IN = "opt-in" as const;
 export const SHARE_ALLOWLIST_FILENAME = "share-allowlist.json";
@@ -54,11 +55,6 @@ export interface StoredShareOptInEntry {
   readonly shareRevision: string;
   readonly liveChatRevision?: string;
   readonly historyRevision?: string;
-}
-
-/** Mint the 128-bit base64url revision of one successful opt-in. */
-export function mintShareRevision(): string {
-  return randomBytes(16).toString("base64url");
 }
 
 export interface StoredShareAllowlistFile {
@@ -79,18 +75,6 @@ export interface ShareAllowlistOptions extends ExclusionsLocationOptions {
 export type ShareAllowlistReadResult =
   | { readonly ok: true; readonly file: StoredShareAllowlistFile }
   | { readonly ok: false; readonly reason: "share-allowlist-unavailable"; readonly message: string };
-
-export type ShareOptInResult =
-  | { readonly ok: true; readonly entry: StoredShareOptInEntry; readonly replaced: boolean }
-  | {
-      readonly ok: false;
-      readonly reason:
-        | "invalid-session"
-        | "excluded"
-        | "exclusion-state-unavailable"
-        | "share-allowlist-unavailable";
-      readonly message: string;
-    };
 
 export type ShareOptOutResult =
   | { readonly ok: true; readonly sessionId: string; readonly removed: boolean; readonly entries: readonly StoredShareOptInEntry[] }
@@ -133,13 +117,6 @@ export function resolveShareMode(env: Readonly<Record<string, string | undefined
 
 export function resolveShareAllowlistFilePath(options: ExclusionsLocationOptions = {}): string {
   return join(resolveExclusionsDir(options), SHARE_ALLOWLIST_FILENAME);
-}
-
-// Writers atomically replace this file, even for an off with no existing entry.
-// Compare the snapshot under the write lock after asynchronous inventory lookup.
-export function shareStoreStamp(options: ExclusionsLocationOptions): string {
-  const file = statSync(resolveShareAllowlistFilePath(options), { bigint: true, throwIfNoEntry: false });
-  return file ? [file.dev, file.ino, file.ctimeNs].join(":") : "absent";
 }
 
 function ensurePrivateDir(dir: string): void {
@@ -410,65 +387,6 @@ function unavailable(err: unknown): string {
   return err instanceof LockTimeoutError
     ? "share-allowlist-unavailable: lock timeout on remote-control state"
     : `share-allowlist-unavailable: ${err instanceof Error ? err.message : String(err)}`;
-}
-
-/**
- * Record one opt-in under the shared remote-control lock. An excluded `sid` is
- * refused before any write. Re-opting the same `sid` replaces its previous
- * entry (only one incarnation of a `sid` is ever shared).
- */
-export function setShareOptIn(
-  input: ShareTriple & ShareAllowlistOptions & {
-    readonly force?: boolean;
-    readonly liveChat?: boolean;
-    readonly expectedStoreStamp?: string;
-  }
-): ShareOptInResult {
-  const pre = preflight(input.sid, input);
-  if (!("filePath" in pre)) return pre;
-  try {
-    ensurePrivateDir(pre.dir);
-    return withLockSync(pre.lockPath, (): ShareOptInResult => {
-      const exclusions = readExclusions(input);
-      if (!exclusions.ok) {
-        return { ok: false, reason: "exclusion-state-unavailable", message: exclusions.message };
-      }
-      if (isSidExcluded(exclusions.file, pre.sid)) {
-        return {
-          ok: false,
-          reason: "excluded",
-          message: `excluded: "${pre.sid}" is excluded; lift the exclusion before opting in`
-        };
-      }
-      const current = readShareAllowlistUnlocked(pre.filePath);
-      if (!current.ok) return current;
-      const replaced = current.file.entries.some((e) => e.sid === pre.sid);
-      if (input.expectedStoreStamp !== undefined && shareStoreStamp(input) !== input.expectedStoreStamp) {
-        return { ok: false, reason: "invalid-session", message: "Share changed during confirmation. Confirm again." };
-      }
-      const shareRevision = mintShareRevision();
-      const entry: StoredShareOptInEntry = {
-        sid: pre.sid,
-        hostGeneration: input.hostGeneration,
-        incarnation: input.incarnation,
-        optedInAt: pre.nowIso,
-        // Always fresh: re-opting an unchanged incarnation is a new share.
-        shareRevision,
-        ...(input.liveChat === true ? { liveChatRevision: shareRevision } : {})
-      };
-      const next = shareFile(
-        [...current.file.entries.filter((e) => e.sid !== pre.sid), entry].sort((a, b) =>
-          a.sid < b.sid ? -1 : a.sid > b.sid ? 1 : 0
-        )
-      );
-      // A new revision invalidates earlier sends. Their confirmation does
-      // not determine whether this grant was published.
-      atomicWriteJson0600(pre.dir, pre.filePath, next, "immediate");
-      return { ok: true, entry, replaced };
-    });
-  } catch (err) {
-    return { ok: false, reason: "share-allowlist-unavailable", message: unavailable(err) };
-  }
 }
 
 /**
