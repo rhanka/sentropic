@@ -175,8 +175,10 @@ test('sessions that leave one list end first, then every grant goes once, and no
       assert.equal(node.socket.closed, 'disconnected', 'a release that cannot be written ends the link, and nothing else');
       continue;
     }
-    h.clock.advance(5_000);
-    assert.deepEqual(said().slice(1).sort(), [`term.close ${a.ch}`, `term.close ${b.ch}`], 'closed later');
+    h.clock.advance(4_999);
+    assert.deepEqual(said(), [`term.ctl ${c.ch}`], 'not before 5 s');
+    h.clock.advance(1);
+    assert.deepEqual(said().slice(1).sort(), [`term.close ${a.ch}`, `term.close ${b.ch}`], 'closed 5 s later');
     assert.equal(node.socket.closed, undefined);
   }
 });
