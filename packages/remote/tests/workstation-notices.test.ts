@@ -458,3 +458,24 @@ test('a withdrawal of a session that nothing was said of sends no list', async (
   assert.equal(s.lists(), lists);
   assert.equal(s.node.socket.closed, undefined);
 });
+
+test('a share withdrawn while its list still gives it stays refused, however many other shares come and go', async (t) => {
+  // The list that crossed the withdrawal still gives the share under the same revision: nothing may be said of it.
+  const s = await listed(t);
+  s.page.open();
+  s.node.receive({ v: 1, t: 'err', ch: s.node.socket.last('term.open').ch, s: 40, code: 'excluded', retryable: false } as unknown as TrunkRecord);
+  s.list(s.node);
+  // 512 other shares, each withdrawn by its workstation, then gone from its list: what refused them goes with them.
+  for (let i = 0; i < 512; i++) {
+    const other = { sid: 'sid-' + String(i).padStart(3, '0'), generation: terminal.generation, incarnation: terminal.incarnation };
+    s.list(s.node, [row(), row(other)]);
+    s.page.open(2, other);
+    s.node.receive({ v: 1, t: 'err', ch: s.node.socket.last('term.open').ch, s: 40, code: 'excluded', retryable: false } as unknown as TrunkRecord);
+    s.list(s.node);
+  }
+  s.node.receive(summary());
+  s.settle(5_000);
+  s.settle(5_000);
+  assert.deepEqual([s.shown().length, s.shown()[0].summary], [1, undefined]);
+  assert.deepEqual([s.node.socket.closed, s.page.socket.closed], [undefined, undefined]);
+});

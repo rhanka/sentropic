@@ -172,6 +172,31 @@ const maxSegmentBytes = 4 * 1024 * 1024;
 const offlineCatalogue = { rows: [], truncatedRows: 0, offline: true };
 /** As many as the summaries a link keeps (`broker/notices.ts`). */
 const maxUnshared = 512;
+/** The channels of a link that the site closed and still knows the share of, besides those open (review r3 B9). */
+const maxBound = 64;
+
+/**
+ * The channels of a link, and the session and share revision that each one was opened with, kept a while after the
+ * site closes it: a withdrawal that crosses a close still ends what was said of its share (review r3 B9).
+ */
+class LinkChannels extends Map<number, Channel> {
+  readonly #bound = new Map<number, { readonly sid: string; readonly shareRevision?: string }>();
+
+  override set(ch: number, channel: Channel): this {
+    this.#bound.delete(ch);
+    this.#bound.set(ch, { sid: channel.sid, shareRevision: channel.identity?.shareRevision });
+    for (const old of this.#bound.keys()) {
+      if (this.#bound.size <= maxBound) break;
+      if (!this.has(old)) this.#bound.delete(old);
+    }
+    return super.set(ch, channel);
+  }
+
+  /** What the channel `ch` was opened for, open or closed since. */
+  bound(ch: number): { readonly sid: string; readonly shareRevision?: string } | undefined {
+    return this.#bound.get(ch);
+  }
+}
 
 /**
  * Browser-bound only: the markers and the summaries never enter a trunk (h2a) record. They are added before the
@@ -265,7 +290,7 @@ interface Link {
   mayOperate: () => boolean;
   catalogue: CatalogueLink;
   credit: CreditLedger;
-  channels: Map<number, Channel>;
+  channels: LinkChannels;
   nextCh: number;
   /** What the workstation said beside its list during this watch, since its last list failure. */
   notices?: Notices;
@@ -471,7 +496,10 @@ export class RemoteBroker {
   readonly #olderPage?: RemoteBrokerOptions['olderPage'];
   /** The list of the workstation that the last checked list of each node came from, and the link that sent it. */
   readonly #verifiedFrom = new WeakMap<Node, { readonly link: Link; readonly raw: CatalogueSlice }>();
-  /** The shares that a workstation withdrew, by session: no conversation is read again under these revisions (B6). */
+  /**
+   * The shares that a workstation withdrew, by session: nothing is read again under these revisions (B6), each kept
+   * while a list of its node still gives it (review r3 M16).
+   */
   readonly #unshared = new WeakMap<Node, Map<string, Set<string | undefined>>>();
   /** The views whose conversation ended because their share may not be read any more: a right that ended, never a move. */
   readonly #lostShare = new WeakSet<ChatView>();
@@ -657,7 +685,7 @@ export class RemoteBroker {
     this.#nodes.set(key, node);
     const link: Link = {
       node, socket, mayOperate, catalogue: this.#catalogue.onAdmitted(node.attachment),
-      credit: new CreditLedger(), channels: new Map(), nextCh: 2, watching: false,
+      credit: new CreditLedger(), channels: new LinkChannels(), nextCh: 2, watching: false,
     };
     node.link = link;
     this.#audit.record('trunk-connected', 1, { nodeId });
@@ -1417,25 +1445,48 @@ export class RemoteBroker {
   }
 
   /**
-   * The workstation withdrew the share of this channel. What was said of it goes, every page is told now, and
-   * nothing of it is read again under the revisions it had: a share given again has a new one.
+   * The workstation withdrew the share of this channel, even of one that the site closed meanwhile (review r3 B9).
+   * What was said of it goes, every page is told now, and nothing of it is read again under the revisions it had:
+   * a share given again has a new one. A revision that is not the share's any more (`stale-share-revision`) ends
+   * that revision alone, on every channel of the node: a newer one can be listed already (review r3 B10).
    */
-  #unshare(link: Link, record: Extract<TrunkRecord, { t: 'err' | 'term.closed' }>): void {
+  #unshare(link: Link, record: Extract<TrunkRecord, { t: 'err' | 'term.closed' }>, share: boolean): void {
+    const bound = link.channels.bound(record.ch);
+    if (!bound || (record.t === 'term.closed' && record.sid !== bound.sid)) return;
+    const { node } = link;
+    const { sid } = bound;
     const channel = link.channels.get(record.ch);
-    if (!channel || (record.t === 'term.closed' && record.sid !== channel.sid)) return;
-    const { node, sid } = channel;
-    const unshared = this.#unshared.get(node) ?? new Map<string, Set<string | undefined>>();
-    this.#unshared.set(node, unshared);
-    const revisions = unshared.get(sid) ?? new Set<string | undefined>([channel.identity?.shareRevision]);
-    for (const slice of [this.#readModel.read(node.attachment), this.#visibleSlice(node.attachment)]) {
+    const revisions = new Set<string | undefined>([bound.shareRevision, ...this.#unshared.get(node)?.get(sid) ?? []]);
+    if (channel?.mapping?.link === link && channel.mapping.ch === record.ch) revisions.add(channel.identity?.shareRevision);
+    for (const slice of share ? [this.#readModel.read(node.attachment), this.#visibleSlice(node.attachment)] : []) {
       for (const row of slice?.rows ?? []) if (row.sid === sid) revisions.add(row.shareRevision);
     }
+    const unshared = this.#unshared.get(node) ?? new Map<string, Set<string | undefined>>();
+    this.#unshared.set(node, unshared);
     unshared.delete(sid);
     if (unshared.size >= maxUnshared) unshared.delete(unshared.keys().next().value!);
     unshared.set(sid, revisions);
     this.#retireChats(node);
     // Every page is told at once that nothing is said of it any more; nothing to tell, no list.
-    if (link.notices?.forget(sid)) this.#notice(link);
+    const said = share || [...revisions].some((revision) => link.notices?.said(sid, revision));
+    if (said && link.notices?.forget(sid)) this.#notice(link);
+  }
+
+  /**
+   * A withdrawn revision stays refused while a list of its node still gives it. Once neither the list of the
+   * workstation nor the checked one does, nothing can be read under it any more, and it goes (review r3 M16).
+   */
+  #compactUnshared(node: Node): void {
+    const unshared = this.#unshared.get(node);
+    if (!unshared) return;
+    const listed = new Set<string>();
+    for (const slice of [this.#readModel.read(node.attachment), this.#visibleSlice(node.attachment)]) {
+      for (const row of slice?.rows ?? []) listed.add(JSON.stringify([row.sid, row.shareRevision ?? null]));
+    }
+    for (const [sid, revisions] of unshared) {
+      for (const revision of revisions) if (!listed.has(JSON.stringify([sid, revision ?? null]))) revisions.delete(revision);
+      if (!revisions.size) unshared.delete(sid);
+    }
   }
 
   /** A size or a page of older turns, on the current mapping of its own terminal only. */
@@ -1599,9 +1650,11 @@ export class RemoteBroker {
   }
 
   #fromTrunk(link: Link, record: TrunkRecord, encodedBytes?: number): void {
-    // A share that its workstation withdraws is read no more from now, before its list says so (B6).
-    if ((record.t === 'err' && record.code === 'excluded') || (record.t === 'term.closed' && record.reason === 'opt-out')) {
-      this.#unshare(link, record);
+    // A share that its workstation withdraws is read no more from now, before its list says so (B6), and a revision
+    // that is not the share's any more neither (review r3 B10): on a channel closed meanwhile too (B9).
+    if ((record.t === 'err' && (record.code === 'excluded' || record.code === 'stale-share-revision')) ||
+        (record.t === 'term.closed' && record.reason === 'opt-out')) {
+      this.#unshare(link, record, record.t === 'term.closed' || record.code === 'excluded');
     }
     // An extension (CM-RECORDS.md) grants nothing and ends nothing: one on a channel that is not its own is ignored.
     if (record.t === 'x-sx-summary' || record.t === 'x-workstation-name') {
@@ -3623,6 +3676,7 @@ export class RemoteBroker {
     // What this list ended stops now, not once the workspaces are checked.
     if (link?.catalogueReady) {
       link.notices?.retire(this.#readModel.read(node.attachment)?.rows ?? []);
+      this.#compactUnshared(node);
       this.#retireChats(node);
     }
     if (this.#verifyWorkspace && link?.catalogueReady) {
@@ -3698,6 +3752,7 @@ export class RemoteBroker {
         node.link?.notices?.forget(removed);
       }
       node.lastSids = sids;
+      this.#compactUnshared(node);
       this.#retireChats(node);
     }
     for (const browser of this.#browsers.values()) {
