@@ -101,13 +101,26 @@ it.each([0, 1, 2].flatMap(n => (['link', 'peer-close'] as const).map(reason => (
   cut(3);
   const resume = await page(4, n, 7, segment);
   expect(resume.types()).toEqual(['term.gap', 'term.opened', ...Array(n).fill('term.out')]);
-  expect(resume.heard[0]).toMatchObject({ fromSeq: 1, toSeq: 7 });
+  expect(resume.heard[0]).toMatchObject({ fromSeq: 7, toSeq: 7 });
+  expect(resume.heard[1]).toMatchObject({ gap: { fromSeq: 7, toSeq: 7 } });
   cut(4);
   const retry = await page(5, 8, 7, n * segment);
   expect(retry.text() === restart.text()).toBe(true);
   cut(5);
   expect((await page(6, 8, 8)).types()).toEqual(['term.opened']);
   expect(client.readOutput).not.toHaveBeenCalled();
+});
+
+it('marks only skipped output and reports no loss for a contiguous whole cursor', async () => {
+  const { page, frame } = observer();
+  const repair = await page(2, 8, 4, segment);
+  const gap = { fromSeq: 5, toSeq: 7 };
+  expect(repair.heard[0]).toMatchObject({ t: 'term.gap', ...gap });
+  expect(repair.heard[1]).toMatchObject({ t: 'term.opened', gap, latestSeq: 8 });
+  const next = await page(3, 8, 7);
+  expect(next.types()).toEqual(['term.opened', 'term.out']);
+  expect(next.heard[0]).toMatchObject({ gap: null, latestSeq: 8 });
+  expect(next.text()).toBe(reset + 'above\r\n\n' + composeScreenPaint(frame));
 });
 
 it('never sends a paused segment after a withdrawal', async () => {
