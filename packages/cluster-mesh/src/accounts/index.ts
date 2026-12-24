@@ -53,7 +53,7 @@ const text = (value: unknown): string => (typeof value === 'string' ? value : ''
  */
 export function createAccounts(options: AccountsOptions): Accounts {
   const { base, path, words, signedIn, isInvited, changed = () => undefined, log = () => undefined, now = Date.now } = options;
-  const rules = createRules({ base, words, isInvited, changed, now });
+  const rules = createRules({ base, words, isInvited, changed, log, now });
   const router = new Hono().basePath(path);
   const held = (c: Context): string | undefined => secretIn(c.req.header('cookie'));
 
@@ -96,8 +96,8 @@ export function createAccounts(options: AccountsOptions): Accounts {
     setCookie(c, rules.signIn(subject, rules.session(held(c))?.id), limits.adult);
     return c.body(null, 204);
   });
-  router.post('/session/end', async (c) => {
-    if (!(await bodyOf(c))) return reply(c, false);
+  /** Whatever the page sends, or whoever holds the device: the cookie goes. */
+  router.post('/session/end', (c) => {
     setCookie(c, '', 0);
     return act(c, (_person, session) => rules.signOut(session));
   });

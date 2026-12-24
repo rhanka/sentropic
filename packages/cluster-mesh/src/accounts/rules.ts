@@ -29,6 +29,7 @@ export interface RulesOptions {
   readonly words: readonly [number, number];
   isInvited(number: string): boolean;
   changed(): void;
+  log(message: string): void;
   now(): number;
 }
 
@@ -45,7 +46,7 @@ export const shown = ({ id, nickname, kind }: Row): Person | undefined => (nickn
  * The rules of the families, each act in one turn. Who acts comes from a session, never from what a page says. Whatever opens something asks the parent's
  * code, for a phone left open is not a parent, and so does erasing, which no new yes undoes. Stopping never does. A refusal never says why.
  */
-export function createRules({ base, words, isInvited, changed, now }: RulesOptions) {
+export function createRules({ base, words, isInvited, changed, log, now }: RulesOptions) {
   createTables(base);
   const get = <T>(sql: string) => { const statement = base.prepare(sql); return (...values: Value[]): T | undefined => statement.get(...values) as T | undefined; };
   const all = <T>(sql: string) => { const statement = base.prepare(sql); return (...values: Value[]): T[] => statement.all(...values) as T[]; };
@@ -88,7 +89,7 @@ export function createRules({ base, words, isInvited, changed, now }: RulesOptio
       try { base.exec('rollback'); } catch { /* SQLite has done it already */ }
       throw error;
     }
-    try { changed(); } catch { /* see above */ }
+    try { changed(); } catch { log('changed failed'); }
     return done;
   };
 
@@ -137,9 +138,11 @@ export function createRules({ base, words, isInvited, changed, now }: RulesOptio
     waiting.set(digits, { use, of, until });
     return { digits, until };
   };
-  const take = (adult: Row, digits: unknown, use: Waiting['use']): Waiting | undefined => {
+  /** The right digits, but too late or for somebody who does not fit, are not a wrong try and are not used up. */
+  const take = (adult: Row, digits: unknown, use: Waiting['use'], fits?: (of: string) => boolean): Waiting | undefined => {
     const found = typeof digits === 'string' ? waiting.get(digits) : undefined;
-    if (found?.use !== use || found.until <= now()) return wrong(adult);
+    if (found?.use !== use) return wrong(adult);
+    if (found.until <= now() || fits?.(found.of) === false) return undefined;
     waiting.delete(digits as string);
     return found;
   };
@@ -171,10 +174,11 @@ export function createRules({ base, words, isInvited, changed, now }: RulesOptio
     /** An adult whom the sign-in knows. Somebody new gets a number, drawn: whoever starts again needs the yes of the owner again. */
     signIn(subject: string, before: string | undefined): string {
       const secret = token(32);
+      const own = digest(subject);
       write(() => {
-        const known = adultOf(subject);
+        const known = adultOf(own);
         const adult = known?.id ?? token(12);
-        if (!known) addPerson(adult, 'adult', null, null, null, '[]', subject, newNumber());
+        if (!known) addPerson(adult, 'adult', null, null, null, '[]', own, newNumber());
         if (!known?.nickname) dropSessions(adult); // a stranger fills no base by signing in again and again
         if (before) dropSession(before);
         addSession(digest(secret), adult, now() + limits.adult);
@@ -219,13 +223,13 @@ export function createRules({ base, words, isInvited, changed, now }: RulesOptio
     /** All the devices of this child, or all those of the adult. */
     detach: (adult: Row, id: string): boolean => answers(adult, id) && write(() => dropSessions(id)) > 0,
 
-    /** Six digits that this adult reads to the other one, for themselves or for one child. */
+    /** Six digits that this adult reads to the other one, for themselves or for one child. Without the code: they open nothing, and the yes of this adult asks for it at the end. */
     giveDigits: (adult: Row, who: string) => (isOpen(adult) && answers(adult, who) ? give('friend', who) : undefined),
     /** The other adult types them for their own side: that is their yes. Two digits come back, to read to the first adult. */
     accept(adult: Row, code: unknown, digits: unknown, who: string): { id: string; back: number | undefined } | undefined {
       if (!answers(adult, who) || !isParent(adult, code)) return undefined;
-      const found = take(adult, digits, 'friend');
-      if (!found || found.of === who || !personOf(found.of)) return undefined;
+      const found = take(adult, digits, 'friend', (other) => other !== who && personOf(other) !== undefined);
+      if (!found) return undefined;
       const { of: other, until } = found;
       const back = answers(adult, other) ? undefined : randomInt(10, 100); // one adult for both: there is nobody to read them to
       write(() => join(who, other, adult, back === undefined ? undefined : { back, until }));

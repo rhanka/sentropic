@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -69,6 +70,15 @@ describe('accounts: the yes of two adults', () => {
     const digits = await A.digits(a); home.shift += 9 * minutes;
     const said = await B.accept(b, digits); home.shift += 2 * minutes;
     expect([await A.confirm(a, b, said!.back), agreement(a, b)]).toEqual([404, undefined]);
+  });
+
+  it('should neither count nor use up the right digits, when they come too late or to the side that gave them', async () => {
+    const { home, A, B, a, b } = await families(); const digits = await A.digits(a);
+    for (let i = 0; i < 6; i += 1) expect(await A.accept(a, digits)).toBeUndefined();
+    expect([(await A.family()).locked, await B.accept(b, digits)]).toEqual([false, { id: a, back: expect.any(Number) }]);
+    const late = await A.digits(a); home.shift += 11 * minutes;
+    for (let i = 0; i < 6; i += 1) expect(await B.accept(b, late)).toBeUndefined();
+    expect((await B.family()).locked).toBe(false);
   });
 
   it('should take one yes for two people of one family, with nothing to read back', async () => {
@@ -222,6 +232,7 @@ describe('accounts: a no', () => {
       home.changed = changed;
       expect([await tablet.call('/connections/cancel', { id: b }), agreement(a, b)]).toEqual([[204, undefined], undefined]); // the child stops alone
     }
+    expect(home.logs).toEqual(['changed failed']);
     const seen: unknown[] = []; home.changed = () => undefined; await home.agree(A, a, B, b);
     home.changed = () => { seen.push(agreement(a, b)); };
     expect([await B.refuse(b, a), await B.refuse(b, a)]).toEqual([204, 404]);
@@ -281,6 +292,6 @@ describe('accounts: a base that was lost, or put back', () => {
     const kept = (): string => Buffer.from(home.base.prepare("select group_concat(id || '|' || coalesce(sign_in, '') || '|' || coalesce(nickname, '')) as text from person").get()!.text as string).toString() + JSON.stringify(home.base.prepare('select * from may_play_with').all()) + JSON.stringify(home.base.prepare('select * from session').all());
     expect([(await A.call('/people/erase', { id: a, code: A.code }))[0], agreement(a, b), tablet.who, kept().includes(a)]).toEqual([204, undefined, undefined, false]);
     expect((await B.call('/people/erase', { id: B.id, code: B.code }))[0]).toBe(204);
-    expect([B.who, kept().includes(b), kept().includes(B.id), kept().includes('sign-in-b'), kept().includes(X.id)]).toEqual([undefined, false, false, false, true]);
+    expect([B.who, kept().includes(b), kept().includes(B.id), kept().includes(createHash('sha256').update('sign-in-b').digest('base64url')), kept().includes(X.id)]).toEqual([undefined, false, false, false, true]);
   });
 });

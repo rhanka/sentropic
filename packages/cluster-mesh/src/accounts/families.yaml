@@ -18,7 +18,7 @@ node_types:
       - { name: declaredAt, type: { kind: timestamptz }, nullable: true }
       # Nicknames of the friends asked for: only the adult who answers for this person sees them.
       - { name: wishes, type: { kind: json }, nullable: false }
-      # Of an adult alone: the id given by the sign-in, the number that the owner reads, the digest of the parent's code.
+      # Of an adult alone: the digest of the id given by the sign-in, the number that the owner reads, the digest of the parent's code.
       - { name: signIn, type: { kind: string }, nullable: true }
       - { name: number, type: { kind: string }, nullable: true }
       - { name: code, type: { kind: string }, nullable: true }
