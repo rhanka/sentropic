@@ -39,6 +39,7 @@ export function host(failAt = -1, reject = false, root = temporaryFolder()) {
   let onWrite: () => void | Promise<void> = () => {};
   let onRename = () => {};
   let beforeList = () => {};
+  let beforePiece: (index: number) => Promise<void> | void = () => {};
   const call = (name: string) => {
     if (!passed) early.push(name);
     if (calls.push(name) === failAt || faults.delete(name)) throw new Error(name);
@@ -150,7 +151,12 @@ export function host(failAt = -1, reject = false, root = temporaryFolder()) {
     const sent = pieces.map(p => observed(Object.freeze(p)));
     async function* next(event: unknown) {
       requests.push(event === input ? request : 'changed');
-      for (const part of sent) { await setImmediate(); passed = false; yield part; }
+      for (const [i, part] of sent.entries()) {
+        await setImmediate();
+        await beforePiece(i);
+        passed = false;
+        yield part;
+      }
       fed();
       if (exit === 'throw') throw new Error('engine stopped');
       if (!exit) await pending;
@@ -177,5 +183,6 @@ export function host(failAt = -1, reject = false, root = temporaryFolder()) {
   return { dir, file, ask, withdraw, read, calls, early, events, requests, run, advance, timers, faults,
     permission, state, now: () => now,
     end: () => end(), abort: () => abort(), afterRename(fn: () => void) { onRename = fn; },
+    beforePiece(fn: typeof beforePiece) { beforePiece = fn; },
     beforeList(fn: () => void) { beforeList = fn; }, afterWrite(fn: typeof onWrite) { onWrite = fn; } };
 }

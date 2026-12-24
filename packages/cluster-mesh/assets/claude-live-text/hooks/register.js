@@ -146,7 +146,7 @@ function publication($, suffix, displaced) {
     version = undefined
   }
 
-  async function put(value, active) {
+  async function put(value, active, unchanged = false) {
     if (!base) {
       const root = await $.env.get('XDG_CONFIG_HOME') || (await $.env.get('HOME')) + '/.config'
       session = await $.session.id()
@@ -155,6 +155,7 @@ function publication($, suffix, displaced) {
     }
     const request = await wanted(version)
     if (!request || !active()) return false
+    if (unchanged && request.version) return true
     const fields = value(session)
     if (!fields) return
     const raw = JSON.stringify({ v: 1, source: 'claude-code', session, ...fields })
@@ -191,7 +192,7 @@ function publication($, suffix, displaced) {
 
 function follow($, step, signal) {
   let block = -1, attempt = 0, text = '', apart = false, busy = false, dirty = false
-  let prompt, timer, writing, asked = false, stopped = false, end = false, finishing = false
+  let prompt, timer, writing, stopped = false, end = false, finishing = false
   const live = publication($, '.live', stop)
 
   function stop() {
@@ -205,26 +206,28 @@ function follow($, step, signal) {
   if (signal?.aborted) stop()
   else signal?.addEventListener('abort', stop, { once: true })
 
-  function flush() {
-    writing = writeText()
+  function flush(unchanged = false) {
+    writing = writeText(unchanged)
     return writing
   }
 
-  async function writeText() {
+  async function writeText(unchanged) {
     busy = true
     dirty = false
+    let published
     try {
       prompt ??= (await $.session.info()).promptId
       if (typeof prompt !== 'string' || !/^[a-z0-9_-]{1,128}$/i.test(prompt)) return stop()
-      const wrote = await live.put(() => ({ prompt, step, attempt, block, text, ...(end && { end }) }), () => !stopped)
-      if (wrote) asked = true
-      else if (asked && wrote === false) return stop()
+      published = await live.put(() => ({ prompt, step, attempt, block, text, ...(end && { end }) }),
+        () => !stopped, unchanged)
     } catch {}
     if (stopped) return
     function ready() {
       timer = undefined
       busy = false
-      if (dirty && !stopped) return flush()
+      // Detach removes the request and the published prefix. Check again even
+      // between pieces, without rewriting an unchanged file on every tick.
+      if (!stopped) return flush(published && !dirty)
     }
     if (end) {
       if (dirty) return ready()
