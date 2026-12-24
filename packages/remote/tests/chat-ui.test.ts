@@ -179,11 +179,11 @@ test('one gesture leads from a request to the terminal, with control asked for',
   await f.read();
   const answer = f.card()!.querySelector('button')!;
   const terminal = f.root.querySelector<HTMLElement>('#terminal-panel')!;
-  let settled = 0;
-  Object.assign(f.surfaces[0], { settle() { settled++; } });
+  const moves: string[] = [];
+  Object.assign(f.surfaces[0], { settle() { moves.push('settle'); }, toEnd() { moves.push('end'); } });
   assert.equal(terminal.hidden, true);
   answer.click();
-  assert.equal(settled, 1, 'the terminal goes to its place, whatever the browser says of its size');
+  assert.deepEqual(moves, ['settle', 'end'], 'the terminal goes to its place, whatever the browser says of its size, then to the question');
   assert.deepEqual([terminal.hidden, f.root.querySelector<HTMLElement>('#conversation')!.hidden], [false, true]);
   assert.deepEqual(f.socket.sent.at(-1), { ...address, t: 'term.ctl', action: 'acquire' });
   answer.click();
@@ -193,7 +193,7 @@ test('one gesture leads from a request to the terminal, with control asked for',
   button(f.root, 'Conversation').click();
   answer.click();
   assert.equal(terminal.hidden, false);
-  assert.equal(settled, 2);
+  assert.deepEqual(moves.slice(-2), ['settle', 'end']);
   assert.equal(f.socket.sent.filter(({ t }) => t === 'term.ctl').length, 1, 'nor when it is there');
   assert.equal(f.posts.length, 0);
 });
