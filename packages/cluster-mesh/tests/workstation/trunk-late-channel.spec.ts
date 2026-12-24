@@ -40,6 +40,7 @@ function readyLink(onWrite?: (record: Record<string, unknown>) => void) {
       onOpen({ ch, sid }, ctx) {
         if (sid === 'excluded') return { ok: false, code: 'excluded' };
         channels.set(ch, ctx);
+        if (sid === 'pending') return;
         return { ok: true, opened: { ...identity, sid, status: 'running', latestSeq: 0,
           holderKind: 'none', size: { cols: 80, rows: 24 } } };
       },
@@ -102,6 +103,24 @@ it('isolates an old context from a later allocation on the same link', async () 
   old.close();
   expect(await channels.get(2)!.authorized()).toBe(true);
   expect(replies.at(-1)).toMatchObject({ t: 'term.opened', sid: 'new' });
+});
+
+it.each(['excluded', 'pending'])('addresses controls for a channel closed before term.opened (%s)', sid => {
+  const { client, send, open, channels, replies, dispatch } = readyLink();
+  open(3, 'sibling');
+  open(2, sid);
+  if (sid === 'pending') channels.get(2)!.close();
+  const before = replies.length;
+  send(2, { t: 'term.ctl', ...identity, action: 'acquire' });
+  send(2, { t: 'term.ctl', ...identity, action: 'release', epoch: 1 });
+  send(2, { t: 'term.in.sync', ...identity, epoch: 1, lastAckedInSeq: 0 });
+  expect(replies.slice(before)).toEqual([1, 2, 3].map(offset => ({
+    v: 1, ch: 2, s: before + offset, t: 'err', sid, code: 'channel-not-ready', retryable: false,
+  })));
+  expect(dispatch).not.toHaveBeenCalled();
+  send(3, credit);
+  expect(dispatch).toHaveBeenCalledExactlyOnceWith(3, { records: 1, bytes: 64 });
+  expect(client.getState()).toBe('ready');
 });
 
 it('answers crossing control requests with the closed attachment identity and never operates on it', () => {
