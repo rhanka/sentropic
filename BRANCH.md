@@ -32,6 +32,7 @@
   - Include reason, impact, and rollback strategy.
 
 ## Feedback Loop
+- [x] `BRCV-EX4` — `attention` (CONTROL-0510) — `packages/remote/tests/control-workstation.test.ts`. Check addressed refusals and the five-second native release deadline in 0.51.0 while retaining 0.48.3 records. Test only. Revert this patch to restore the previous expectations.
 - [x] `BRCV-EX3` — `attention` (CM-CI-3) — `packages/remote/tests/browser-gate/unlock.browser.ts`. The socket can hide the banner before the recovery POST completes. Wait for the reply and its visible confirmation within the same deadline. Test only. Revert this patch to restore the banner-only wait.
 - [x] `BRCV-EX1` — `attention`: `package-lock.json`, `api/package-lock.json`, `packages/remote/package.json` (`clusterMeshCandidate`). Reason: the CI asks for a version bump of cluster-mesh and these files mirror that number. Impact: version strings only, no dependency change. Rollback: restore `0.48.3` in the three files.
 - [x] `BRCV-EX2` — `attention`: the comments leaf accepts cluster-mesh below `0.52.0` (`packages/cluster-mesh/src/modules/catalog.ts`, `packages/cluster-mesh/tests/modules/registry.spec.ts`), as each release raised it before. Reason: `validate-cluster-mesh (comments installed)` refused `0.51.0`. Both files are already in the allowed paths; this line records the change of an accepted range. Impact: one range and its test. Rollback: revert the commit.
