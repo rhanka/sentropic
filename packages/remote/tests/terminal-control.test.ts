@@ -256,3 +256,25 @@ test('a workstation that refuses the Ctrl-C of a repair takes this key alone awa
   assert.deepEqual([sent.at(-1), root.textContent!.includes(says('terminal.inputRefused'))],
     [{ ...address, t: 'term.ctl', action: 'release', epoch: 1 }, true], 'a text without one of its letters does not go on');
 });
+
+test('the stop of a session stays within reach during a repair, also between its two taps', async (t) => {
+  const stopped: string[] = [];
+  const { receive, root, view, surfaces: [surface] } = terminal(t, { stopIfIncarnation: async ({ sid }) => { stopped.push(sid); return 'stopped'; } });
+  const [stop, confirm, paste] = (['terminal.stop', 'terminal.stopConfirm', 'terminal.pasteSend'] as const).map((key) => button(root, says(key)));
+  const asks = (choice: HTMLElement) => !choice.closest('[hidden]');
+  surface.callbacks.paste('b');
+  assert.equal(asks(paste), true);
+  receive(...repair(8));
+  assert.deepEqual([asks(paste), stop.disabled], [false, false]);
+  stop.click();
+  const [lost, back] = repair(12);
+  receive(lost);
+  assert.equal(asks(confirm), true);
+  confirm.click();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual([stopped, root.textContent!.includes(says('terminal.stopped'))], [[address.sid], true]);
+  receive(back);
+  stop.click();
+  view.suspend();
+  assert.deepEqual([asks(confirm), stop.disabled], [false, true], 'a cut closes it');
+});
