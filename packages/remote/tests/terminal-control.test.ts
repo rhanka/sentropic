@@ -100,22 +100,30 @@ test('should lead back to the last line who reads above it, and say that somethi
   assert.equal(shown(), '', 'who writes reads the answer');
 });
 
-test('should go with the cursor for as long as the program writes what a person has just written, unless they move the lines', (t) => {
-  t.mock.timers.enable({ apis: ['Date'] });
+test('should bring the place of the next letter in sight once the program has drawn what a person wrote, unless they move the lines', (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
   const { receive, root, window, surfaces: [surface], type } = terminal(t);
   let moves = 0;
-  Object.assign(surface, { toEnd() { moves++; } });
-  /** How many times the lines went to the cursor meanwhile. */
-  const during = (run: () => void) => { const before = moves; run(); return moves - before; };
-  assert.equal(during(() => receive(out(2))), 0, 'nobody wrote');
-  assert.equal(during(() => type('a long line, said at once')), 1);
-  assert.equal(during(() => receive(out(3), out(4))), 2, 'the program moves its cursor now only');
-  t.mock.timers.tick(1_000);
-  assert.equal(during(() => receive(out(5))), 0, 'what comes a second later is not for what the person wrote');
+  Object.assign(surface, { toColumn() { moves++; } });
+  let seq = 1;
+  /** How many times the lines went sideways to the cursor, while the program draws this many times, with this long after each one. */
+  const during = (times: number, pause: number) => {
+    const before = moves;
+    for (let at = 0; at < times; at++) { receive(out(++seq)); t.mock.timers.tick(pause); }
+    return moves - before;
+  };
+  assert.equal(during(1, 1_000), 0, 'nobody wrote');
+  type('a long line, said at once');
+  assert.deepEqual([during(3, 20), during(1, 100)], [0, 1], 'between two steps of a drawing the cursor can be anywhere');
+  assert.equal(during(1, 1_000), 1);
+  assert.equal(during(1, 1_000), 0, 'what comes a second later is not for what the person wrote');
+  type('b');
+  assert.equal(during(100, 20), 1, 'a program that never rests makes nobody wait for more than a second');
   for (const sign of ['wheel', 'pointercancel']) {
-    type('b');
+    type('c');
+    receive(out(++seq));
     root.querySelector('#terminal-output')!.dispatchEvent(new window.Event(sign, { bubbles: true }) as unknown as Event);
-    assert.equal(during(() => receive(out(6))), 0, 'the lines stay where a finger has put them: ' + sign);
+    assert.equal(during(1, 1_000), 0, 'the lines stay where a finger has put them: ' + sign);
   }
 });
 
