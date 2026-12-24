@@ -116,3 +116,27 @@ test('should say why control went during a cut, and offer to take it again', (t)
   receive(control('released', 2));
   assert.deepEqual([status(), button(root, says('control.take')).disabled], [says('control.released'), false], 'who gives it back knows why');
 });
+
+test('should say after a cut that the site still keeps the control of this page, as long as it can', (t) => {
+  t.mock.timers.enable({ apis: ['Date'] });
+  const { receive, status, view, asked } = terminal(t);
+  const refused = () => { view.acquire(); receive(control('refused-held')); return status(); };
+  const cut = (...said: object[]) => { view.suspend(); view.resume(); receive(opened, ...said); };
+  cut(control('released', 1));
+  const before = asked();
+  view.acquire();
+  assert.equal(asked(), before, 'the site would not answer yet');
+  receive(synced(0));
+  assert.equal(asked(), before + 1);
+  receive(control('refused-held'));
+  assert.equal(status(), says('control.refused-kept'));
+  assert.equal(asked(), before + 1, 'a request leaves once');
+  cut();
+  assert.equal(refused(), says('control.refused-kept'), 'a second cut changes nothing');
+  t.mock.timers.tick(30_000);
+  assert.equal(refused(), says('control.refused-held'), 'another page has it by now');
+  view.acquire();
+  receive(control('granted', 2));
+  cut(control('lost-link', 2), { ...synced(0), epoch: 2 });
+  assert.equal(refused(), says('control.refused-held'), 'it ended during the cut');
+});

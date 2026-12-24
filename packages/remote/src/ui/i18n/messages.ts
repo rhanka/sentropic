@@ -132,6 +132,7 @@ export const messages = {
   'control.clock-jump': { en: 'Control released: the workstation clock jumped', fr: 'Contrôle rendu : l’horloge du poste a changé brusquement' },
   // Nothing tells this page that control became free: it has to ask again.
   'control.refused-held': { en: 'Another connection holds control. Try again in a moment.', fr: 'Une autre connexion a le contrôle. Réessaie dans un moment.' },
+  'control.refused-kept': { en: 'The site still keeps the control you had before the cut. Try again in a moment.', fr: 'Le site garde encore le contrôle que tu avais avant la coupure. Réessaie dans un moment.' },
   'control.refused-recent-human': { en: 'Someone recently used this terminal locally. Try again in a moment.', fr: 'Quelqu’un vient d’utiliser ce terminal sur place. Réessaie dans un moment.' },
 
   // Session list and panes

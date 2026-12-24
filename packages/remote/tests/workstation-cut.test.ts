@@ -201,3 +201,36 @@ test('a page tries its link again within four seconds while the person looks at 
   f.sockets.at(-1)!.ready();
   assert.deepEqual(fails(6), [1000, 2000, 4000, 8000, 15000, 15000]);
 });
+
+test('a page back from a cut offers control as soon as its terminal is back, and no request gets lost', { timeout }, async t => {
+  const j = await joined(t);
+  const back = async (page: number) => {
+    j.pages[page - 1].cut();
+    j.retries.pop()!();
+    await j.pages[page].open();
+    j.node.opened(undefined, 7);
+    j.pump();
+  };
+  const take = () => button(j.f.root, 'Take control again');
+  const checked = () => {
+    j.node.receive({ t: 'term.in.synced', ch: j.node.socket.last('term.in.sync').ch, sid: terminal.sid, epoch: 7, syncedThroughInSeq: 0, evicted: false });
+    j.pump();
+  };
+  await back(1);
+  assert.equal(take().disabled, false, 'nothing else has to come first');
+  // The site answers nobody before the workstation has confirmed the last keys.
+  take().click();
+  j.pump();
+  assert.equal(j.shown().status, messages['control.requesting'].en);
+  checked();
+  assert.equal(j.shown().status, messages['control.refused-kept'].en, 'it is their own control, from before the cut');
+  assert.equal(take().disabled, false);
+  j.s.clock.advance(30_000);
+  j.pump();
+  take().click();
+  j.pump();
+  assert.equal(j.node.socket.last('term.ctl').action, 'acquire', 'the site asks the workstation');
+  j.node.receive({ t: 'term.ctl.state', ch: j.node.socket.last('term.open').ch, ...terminal, state: 'granted', epoch: 8 });
+  j.pump();
+  assert.equal(j.shown().status, 'You have control');
+});

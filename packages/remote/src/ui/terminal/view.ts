@@ -92,6 +92,8 @@ const CLOSED: readonly MessageKey[] = ['terminal.keys.check', 'terminal.keys.tak
 export const OPEN_TIMEOUT_MS = 10_000;
 /** A workstation whose link broke without a word is back at most this long after. A control lasts 30 s. */
 export const AWAY_MS = 47_000;
+/** The site keeps the control of a page whose link was cut this long, and lets nobody have it. */
+const KEPT_MS = 30_000;
 
 function encode(bytes: Uint8Array): string {
   return btoa(String.fromCharCode(...bytes));
@@ -162,7 +164,11 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   let resuming = false;
   let epoch: number | undefined;
   let syncing = false;
+  // The site answers no request for control until the workstation has confirmed the last keys.
+  let settling = false;
   let waiting = false;
+  // Until then, who holds control can be this page itself, from before a cut of its link.
+  let keptUntil = 0;
   let ended = false;
   let disposed = false;
   let uncertain = false;
@@ -696,8 +702,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   const take = action(options.toolbar ?? controls, 'control.take',
     () => options.sessionAction ? options.sessionAction('take') : acquire(), 'primary');
   function acquire() {
-    const target = address();
-    if (!target || !snapshot().canAcquire) return;
+    if (!opened || !snapshot().canAcquire) return;
     if (epoch !== undefined) { trust(); return; }
     cancelStepUp();
     clearStepUpError();
@@ -709,7 +714,11 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     // A stale hint that says the grant is held is the only reason not to open it.
     if (stepUp && options.getConnState?.()?.controlGrant !== true) startCeremony();
     refresh();
-    send({ ...target, t: 'term.ctl', action: 'acquire' });
+    if (!settling) ask();
+  }
+  function ask() {
+    const target = address();
+    if (target && waiting && epoch === undefined) send({ ...target, t: 'term.ctl', action: 'acquire' });
   }
   /** The person has looked at the terminal, and control is still there: typing opens again. Nothing is sent again. */
   function trust() {
@@ -908,6 +917,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       clearPending();
       uncertain = false;
       lost = undefined;
+      keptUntil = 0;
       delivery.textContent = '';
       inSeq = ackThrough = 0;
       epoch = frame.epoch;
@@ -926,6 +936,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       epoch = undefined;
       syncing = false;
       lost = leaving ? undefined : `control.${frame.state}`;
+      if (frame.state !== 'released') keptUntil = 0;
       if (leaving) uncertain = leaving = false;
       stopRequest?.abort();
     } else if (frame.state === stepUpPendingState) {
@@ -998,7 +1009,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     }
     waiting = false;
     const refused = frame.state !== 'granted' && frame.epoch === undefined;
-    note(!refused ? standing() : frame.state === 'refused-step-up-required' ? 'stepUp.step-up-required' : `control.${frame.state}`);
+    note(!refused ? standing() : frame.state === 'refused-step-up-required' ? 'stepUp.step-up-required' :
+      frame.state === 'refused-held' && Date.now() < keptUntil ? 'control.refused-kept' : `control.${frame.state}`);
     // Who took control by sending stays in the field.
     const stays = wish !== undefined;
     refresh();
@@ -1163,6 +1175,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
             if (syncing) note('terminal.inputChecking');
             if (epoch === undefined) waiting = false;
           }
+          settling = syncing;
           revoked = false;
           if (!onHold) mend();
           opened = frame;
@@ -1259,7 +1272,9 @@ export function openTerminal(parent: HTMLElement, options: Options) {
           return;
         }
         case 'term.in.synced':
-          if (frame.sid !== sid || frame.epoch !== epoch || !syncing) return;
+          if (frame.sid !== sid) return;
+          if (settling) { settling = false; ask(); }
+          if (frame.epoch !== epoch || !syncing) return;
           clearPending();
           if (frame.evicted) markUncertain();
           inSeq = ackThrough = frame.syncedThroughInSeq;
@@ -1338,6 +1353,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     back,
     suspend() {
       if (disposed || ended) return;
+      if (epoch !== undefined) keptUntil = Infinity;
       refused = undefined;
       endHold();
       submission.lose();
@@ -1361,6 +1377,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     },
     resume() {
       if (disposed || ended) return;
+      keptUntil = Math.min(keptUntil, Date.now() + KEPT_MS);
       mapped = false;
       waiting = false;
       syncing = false;
