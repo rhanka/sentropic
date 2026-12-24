@@ -169,6 +169,48 @@ it('drops a kept row when its native owner restarts, even across watches', async
   await until(() => catalogue.getProjection()?.rows.length === 0);
 });
 
+it('waits for a complete list before replaying a finished summary on a new watch', async () => {
+  const { broker, catalogue, readNativeInventory } = await shared(true);
+  const summaries = () => broker.of('x-sx-summary');
+  await until(() => summaries().length === 1);
+  readNativeInventory.mockResolvedValue({ complete: true, sessions: [] });
+  await until(() => summaries().at(-1)?.activity === 'finished');
+  const before = summaries().length;
+  broker.say({ t: 'watch.stop', ch: 1 });
+  readNativeInventory.mockClear().mockResolvedValue({ complete: false, sessions: [] });
+  broker.say({ t: 'watch.start', ch: 1 });
+  await until(() => readNativeInventory.mock.calls.length >= 3);
+  expect(catalogue.catalogueStale?.()).toBe(true);
+  expect(catalogue.getProjection()?.rows[0]?.workStatus).toBe('done');
+  expect(summaries()).toHaveLength(before);
+  readNativeInventory.mockResolvedValue({ complete: true, sessions: [] });
+  await until(() => summaries().length > before);
+  expect(summaries().at(-1)).toMatchObject({ activity: 'finished', lastLine: 'answer' });
+});
+
+it('checks list expiry again as a finished summary leaves, before a delayed timer runs', async () => {
+  const { broker, catalogue, catalogueNow, readNativeInventory } = await shared(true);
+  const summaries = () => broker.of('x-sx-summary');
+  await until(() => summaries().length === 1);
+  const now = Date.now();
+  catalogueNow.mockReturnValue(now);
+  let attempts = 0;
+  broker.beforeSend = record => {
+    if (record.t !== 'x-sx-summary' || record.activity !== 'finished') return;
+    attempts++;
+    readNativeInventory.mockResolvedValue({ complete: false, sessions: [] });
+    catalogueNow.mockReturnValue(now + 10_000);
+  };
+  readNativeInventory.mockResolvedValue({ complete: true, sessions: [] });
+  await until(() => attempts > 0);
+  expect(catalogue.catalogueStale?.()).toBe(true);
+  expect(summaries()).toHaveLength(1);
+  broker.beforeSend = undefined;
+  readNativeInventory.mockResolvedValue({ complete: true, sessions: [] });
+  await until(() => summaries().length === 2);
+  expect(summaries()[1]).toMatchObject({ activity: 'finished', name: 'demo', lastLine: 'answer' });
+});
+
 it('sends no summary of a kept row without history consent', async () => {
   const { broker, readNativeInventory, catalogue } = await shared(false);
   readNativeInventory.mockResolvedValue({ complete: true, sessions: [] });

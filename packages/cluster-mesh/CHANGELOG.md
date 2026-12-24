@@ -26,6 +26,8 @@
   provider sends no `quota` and no `seat`.
 - A finished row that stays in the list keeps its name, last line, model and
   last progress time. Its other pane fields are cleared.
+- After ten seconds without a complete session list, the workstation withholds
+  finished session summaries as well as live ones until a fresh list arrives.
 - Messages, gateway and jobs are sampled every 30 seconds, measured between
   starts, so a screen can lag a little more. A message file edited in place,
   with no file added or removed, can go unnoticed.

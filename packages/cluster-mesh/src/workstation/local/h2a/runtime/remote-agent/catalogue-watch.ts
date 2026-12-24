@@ -815,7 +815,7 @@ export function createCatalogueProjector(
       void publisher.refresh(projection.rows.flatMap<SummaryTarget>(row => {
         const { sessionId: sid, shareRevision, generation, incarnation } = row;
         if (shareRevision && generation && incarnation && finished.matches(row)) {
-          const visible = () => watching && cycleId === watchCycleId && finished.matches(row) &&
+          const visible = () => watching && cycleId === watchCycleId && !continuity.stale() && finished.matches(row) &&
             !(row.instanceId && revokedInstances.has(row.instanceId)) &&
             !!latestProjection?.rows.some(item => finished.matches(item) && item.sessionId === sid) &&
             !!lastPublishedProjection?.rows.some(item => item.sessionId === sid && !item.operable &&
