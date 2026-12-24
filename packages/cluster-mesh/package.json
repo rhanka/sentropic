@@ -56,6 +56,10 @@
       "types": "./dist/session-archive/index.d.ts",
       "import": "./dist/session-archive/index.js"
     },
+    "./accounts": {
+      "types": "./dist/accounts/index.d.ts",
+      "import": "./dist/accounts/index.js"
+    },
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"

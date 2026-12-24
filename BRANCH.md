@@ -41,8 +41,8 @@
   - [x] `src/accounts/families.yaml`, the profile in the language of engram, and `src/accounts/tables.ts`; `accounts-model.spec.ts` compares them.
 - [x] **Lot 2 — Rules**
   - [x] `src/accounts/rules.ts`: the family, the parent's code, the six digits, the yes on each side, the no.
-- [ ] **Lot 3 — Calls**
-  - [ ] `src/accounts/index.ts`: the router of the pages and the three answers for the service; entry `./accounts`.
+- [x] **Lot 3 — Calls**
+  - [x] `src/accounts/index.ts`: the router of the pages and the three answers for the service; entry `./accounts`.
 - [ ] **Lot 4 — Tests** (`make test-cluster-mesh SCOPE=tests/<file> ENV=test-cluster-mesh-accounts`)
   - [ ] New: `accounts-{model,attacks,calls}.spec.ts`, `fixtures/accounts/homes.ts`, `packaging/accounts-consumer.spec.ts`.
   - [ ] API, UI and E2E tests: not applicable, nothing is mounted there.
