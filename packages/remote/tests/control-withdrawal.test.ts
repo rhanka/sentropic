@@ -105,6 +105,15 @@ for (const [state, events] of Object.entries(table) as [State, Partial<Record<Ev
         // m2: the list confirms no cause: the page reads a plain end, not a confirmed opt-out.
         assert.deepEqual(owner.socket.all('term.exit').map(({ reason }) => reason), [undefined], cell);
       }
+      if (next === 'withdrawn' && link === node && state !== 'left out' && event !== 'removal' && event !== 'omission') {
+        // A row the list still has is shown to a new page as not shared: not operable, excluded.
+        const viewer = h.page();
+        // The list reaches a page once it grants its window.
+        viewer.send({ t: 'credit', ch: 1, receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131_072 });
+        const rows = viewer.socket.all('cat.snapshot.part').flatMap((part) => part.rows);
+        const shown = rows.find((row) => row.sid === terminal.sid);
+        assert.deepEqual([shown?.operable, shown?.excluded], [false, true], `${cell}: the row a new page reads`);
+      }
       // The state that follows: a fresh open goes to the workstation only when the session is shared.
       const opened = opens(link, terminal.sid);
       open(late, terminal.sid, 4);
