@@ -655,6 +655,7 @@ interface ActiveConnectionState {
   delivered: CatalogueProjection | null;
   latest: CatalogueProjection | null;
   refused: CatalogueProjection | null;
+  catalogueInvalid?: boolean;
   inFlight: InFlightCatalogueSeries | null;
 }
 
@@ -1464,7 +1465,8 @@ export class TrunkClient {
       if (rec.ch >= 2 && !conn.activeChannels.has(rec.ch)) {
         return this.#handleUnallocatedChannel(conn, rec);
       }
-      if ((rec.t === "x-sx-watch" || rec.t === "x-sx-history") && rec.ch >= 2 && conn.phase === "ready") {
+      if ((rec.t === "x-sx-watch" || rec.t === "x-sx-history") && rec.ch >= 2 &&
+          conn.phase === "ready" && !conn.catalogueInvalid) {
         this.#opts.terminalConsumer?.onConversationWatch?.(rec.ch, rec as TrunkExtensionRecord);
       }
       return;
@@ -2465,6 +2467,12 @@ export class TrunkClient {
           ) {
             conn.delivered = null;
             conn.refused = conn.latest;
+            // The peer retires every chat receiver on this error. End the
+            // readers synchronously, leaving terminal channels and credit alone.
+            if (!conn.catalogueInvalid) {
+              conn.catalogueInvalid = true;
+              void this.#opts.terminalConsumer?.stopConversations?.().catch(() => undefined);
+            }
             this.#sendRecord(conn, {
               t: "err",
               ch: 1,
@@ -2539,6 +2547,7 @@ export class TrunkClient {
       if (!sent) return;
       conn.credit.recordSentOutput(1, prepared.encodedBytes);
       conn.catSeq = nextCatSeq;
+      if (prepared.record.t === "cat.snapshot.end") conn.catalogueInvalid = false;
       if (prepared.nextCursor === null || prepared.nextCursor === undefined) {
         conn.delivered = series.projection;
         conn.inFlight = null;

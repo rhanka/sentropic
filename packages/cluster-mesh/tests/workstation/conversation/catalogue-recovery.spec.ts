@@ -1,6 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import { clearShareOptIn } from '../../../src/workstation/local/h2a/runtime/remote-agent/share-allowlist.js';
 import { shared, until } from './broker.js';
+import { answer, turnEnd, user } from './fixtures.js';
 import { wait } from './reader.js';
 
 async function watched() {
@@ -39,5 +40,52 @@ it.each([false, true])('restores the whole list and fresh notices once after ref
   expect(broker.of('cat.snapshot.end')).toHaveLength(3);
   expect(broker.of('x-workstation-name').map(r => r.name)).toEqual(['Studio', 'Studio', 'Studio']);
   expect(summaries().map(r => r.lastLine)).toEqual(Array(withdrawn ? 2 : 3).fill('answer'));
+  expect(client.getState()).toBe('ready');
+});
+
+it('keeps the history cursor across credit but starts a fresh reader after the site discarded its list', async () => {
+  const { broker, sid, claude, watch, client, fail, recover } = await watched();
+  for (let i = 1; i < 40; i++) claude.append(user('q' + i, 'hello'), answer('a' + i, 'reply'), turnEnd('e' + i));
+  const events = () => broker.of('sx.event');
+  watch();
+  await until(() => events().length === 8);
+  const producer = events()[0]!.producer;
+  const older = (requestId: string, before: string | null) =>
+    broker.say({ t: 'x-sx-history', ch: 2, sid, producer, requestId, before });
+  const pages = () => broker.of('x-sx-page');
+  older('one', null);
+  await until(() => pages().at(-1)?.last);
+  const cursor = pages().at(-1)!.before;
+  expect(cursor).toMatch(/^[a-f0-9]{16}$/);
+  function grant() {
+    const seq = events().length;
+    const bytes = broker.heard.filter(f => f.record.t === 'sx.event').reduce((sum, f) => sum + f.body.length, 0);
+    broker.say({ t: 'x-sx-watch', ch: 2, sid, producer: null, afterCliSeq: 0, receivedThroughSeq: seq,
+      receivedThroughBytes: bytes, sendLimitSeq: seq + 8, sendLimitBytes: bytes + 131_072 });
+  }
+  grant();
+  await until(() => events().length === 16);
+  watch(); // A stale zero ACK on a live watch cannot reset either credit or history.
+  older('stale', null);
+  older('two', cursor);
+  await until(() => pages().at(-1)?.requestId === 'two' && pages().at(-1)?.last);
+  expect(pages().at(-1)!.before).toBeNull();
+  expect(pages().some(r => r.requestId === 'stale')).toBe(false);
+  expect(events()).toHaveLength(16);
+
+  grant(); // The old receiver leaves room for a delta, then closes on the catalogue error.
+  fail();
+  watch();
+  recover(2); // A changed list fits even without the unchanged-list fix.
+  await until(() => broker.of('cat.snapshot.end').length === 3);
+  await wait(30);
+  expect(events()).toHaveLength(16);
+  watch(); // The new receiver has no checkpoint, so its first frame must be capabilities.
+  await until(() => events().length > 16);
+  expect(events()[16]).toMatchObject({
+    cliSeq: 1, kind: 'status', payload: { data: { status: 'capabilities' } },
+  });
+  expect(events()[16]!.producer).not.toBe(producer);
+  expect(broker.of('term.opened')).toHaveLength(1);
   expect(client.getState()).toBe('ready');
 });
