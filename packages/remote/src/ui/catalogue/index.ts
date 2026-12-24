@@ -21,6 +21,8 @@ import { sessionEmptyState } from './empty.ts';
 import type { SiteConnection } from './empty.ts';
 
 export const RECONNECT_DELAYS_MS = [1000, 2000, 4000, 8000, 15000] as const;
+/** The longest of these waits while the person looks at the page. */
+const SEEN_DELAY_MS = 4_000;
 /** The site names the workstations it knows right after the connection. A silence as long means none. */
 export const ANNOUNCE_MS = 1_500;
 /** What the card of a request opened stays this long after the last key, and after the end of the request. */
@@ -323,7 +325,8 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
 
   function scheduleReconnect() {
     if (disposed || !options.autoReconnect || cancelReconnect) return;
-    const delay = RECONNECT_DELAYS_MS[Math.min(reconnectAttempt++, RECONNECT_DELAYS_MS.length - 1)];
+    const wait = RECONNECT_DELAYS_MS[Math.min(reconnectAttempt++, RECONNECT_DELAYS_MS.length - 1)];
+    const delay = doc.visibilityState === 'hidden' ? wait : Math.min(wait, SEEN_DELAY_MS);
     setText(status, 'link.retryIn', { seconds: Math.round(delay / 1000) });
     cancelReconnect = schedule(delay, () => { cancelReconnect = undefined; connectSocket(false, true); });
   }
