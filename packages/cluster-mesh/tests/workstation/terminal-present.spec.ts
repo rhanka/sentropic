@@ -30,7 +30,7 @@ it('opens a 4 MiB session at K without a gap and sends exactly K+1 after the res
 });
 
 it('keeps two observers independent of frozen live ranges and a whole resume exact', async () => {
-  const { page, bridge, client, chunks, state, frame } = observer();
+  const { page, bridge, client, chunks, state, frame, shot, history } = observer();
   bridge.rangeIndex.recordRange('session', 'g', 'i', { firstSeq: 8, lastSeq: 9 });
   const [a, b] = await Promise.all([page(2, 0), page(3)]);
   expect(a.types()).toEqual(['term.opened']);
@@ -46,6 +46,10 @@ it('keeps two observers independent of frozen live ranges and a whole resume exa
   expect(whole.text()).toBe(chunks.slice(1).map(c => c.data).join(''));
   expect(whole.out().at(-1)).toMatchObject({ firstSeq: 8, lastSeq: 9 });
   expect(client.snapshot).toHaveBeenCalledTimes(2);
+  shot.frame = { ...frame, seq: 9, normal: ['now', 'LIVE'] };
+  shot.latestSeq = history.seq = 9;
+  shot.state = { ...state };
+  expect((await page(5, 8, 7)).text()).toBe(reset + 'above\r\n\n' + composeScreenPaint(shot.frame));
 });
 
 it('restores both buffers, cursor and modes at a new size without touching tmux', async () => {
@@ -157,6 +161,68 @@ it('sends the newer screen when a gap cursor matches the state sampled before th
   await vi.advanceTimersByTimeAsync(16);
   expect(retry.text()).toBe(reset + 'above\r\n\n' + composeScreenPaint(shot.frame) + 'live');
   expect(client.readOutput.mock.calls[0]?.[1]).toBe(9);
+});
+
+it.each(['withdrawal and regrant', 'bridge restart', '256 later cuts'])(
+  'repaints a gap cursor with zero prefix bytes after %s', async event => {
+    let host = observer();
+    const paused = await host.page(2, 0, 4, segment);
+    expect(paused.types()).toEqual(['term.gap', 'term.opened']);
+    const cursor = Number(paused.heard[0]!.toSeq);
+    expect(cursor).toBe(7);
+    if (event === 'withdrawal and regrant') {
+      host.withdraw();
+      await paused.grant();
+      expect(paused.types()).toEqual(['term.gap', 'term.opened', 'err', 'term.close']);
+      host.reshare();
+    } else if (event === 'bridge restart') {
+      host.bridge.dispose();
+      host = observer();
+    } else {
+      host.bridge.onClose?.(2, 'link');
+      for (let i = 0; i < 256; i++) {
+        const seq = ++host.state.latestSeq;
+        host.shot.frame = { ...host.frame, seq };
+        host.shot.latestSeq = host.history.seq = seq;
+        host.shot.state = { ...host.state };
+        const later = await host.page(3 + i, 0, seq - 4, segment);
+        expect(later.heard[0]).toMatchObject({ t: 'term.gap', toSeq: seq - 1 });
+        host.bridge.onClose?.(3 + i, 'link');
+      }
+    }
+    const retry = await host.page(300, 8, cursor);
+    expect(retry.text()).toBe(reset + 'above\r\n\n' + composeScreenPaint(host.shot.frame));
+    expect(retry.out()[0]).toMatchObject({ firstSeq: host.state.latestSeq, segLast: true });
+    expect(host.client.readOutput).not.toHaveBeenCalled();
+  });
+
+it.each([7, 8])('refuses an unprovable gap cursor after restart with an initial head of %i',
+  async latestSeq => {
+    const old = observer();
+    const paused = await old.page(2, 0, 4, segment);
+    old.bridge.dispose();
+    const { page, client, state } = observer();
+    client.state = async () => ({ ...state, latestSeq });
+    client.snapshot.mockRejectedValue(new Error('no screen'));
+    const retry = await page(3, 8, Number(paused.heard[0]!.toSeq));
+    await vi.advanceTimersByTimeAsync(16);
+    expect(retry.heard).toMatchObject([{ t: 'err', code: 'resume-unavailable' }]);
+    expect(client.readOutput).not.toHaveBeenCalled();
+  });
+
+it('checks the earliest possible gap cursor even when the sampled head is still 2', async () => {
+  const { page, bridge, shot, frame, state, history, client } = observer();
+  state.latestSeq = shot.latestSeq = history.seq = 3;
+  shot.state = { ...state };
+  shot.frame = { ...frame, seq: 3 };
+  const paused = await page(2, 0, 1, segment);
+  expect(paused.heard[0]).toMatchObject({ t: 'term.gap', toSeq: 2 });
+  bridge.onClose?.(2, 'link');
+  client.state = async () => ({ ...state, latestSeq: 2 });
+  const retry = await page(3, 8, 2);
+  expect(retry.out()).toMatchObject([{ firstSeq: 3, lastSeq: 3, segLast: true }]);
+  expect(retry.text()).toBe(reset + 'above\r\n\n' + composeScreenPaint(shot.frame));
+  expect(client.readOutput).not.toHaveBeenCalled();
 });
 
 it('drops a stalled history read immediately on close and never asks for the screen', async () => {
