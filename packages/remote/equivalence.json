@@ -287,6 +287,7 @@
     "tests/step-up-ui.test.ts",
     "tests/terminal-csp.test.ts",
     "tests/terminal-send.test.ts",
+    "tests/terminal-take-send.test.ts",
     "tests/terminal-ui.test.ts",
     "tests/test-script-recursion.test.ts",
     "tests/trunk-v1.test.ts",
