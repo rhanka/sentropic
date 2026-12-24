@@ -174,23 +174,27 @@ export class ConversationJournal {
   /** A provisional delta must fit now. Otherwise the next poll takes the
    * latest cumulative text, without numbering or queuing this version. */
   fits(event: TurnEvent): boolean {
-    return !this.pending && this.#credit(this.#entry(event));
+    return !this.pending && this.#credit(this.#entry(event).bytes);
   }
 
-  #credit(entry: Entry): boolean {
+  // A grant can wake a reader with an empty queue. fits still checks
+  // the actual size of each delta before it can be numbered.
+  get canSample() { return !this.pending && this.#credit(1); }
+
+  #credit(bytes: number): boolean {
     return !!this.#watch && this.#records < this.#watch.sendLimitSeq &&
-      this.#bytes + entry.bytes <= this.#watch.sendLimitBytes;
+      this.#bytes + bytes <= this.#watch.sendLimitBytes;
   }
 
   get writable(): boolean {
-    return !this.needsSource && this.#credit(this.#pending[0]!);
+    return !this.needsSource && this.#credit(this.#pending[0]!.bytes);
   }
 
   /** Synchronous dispatch immediately after the last consent check. */
   send(channel: ConversationChannel, current: Current, immediate?: TurnEvent): boolean {
     // A wait can end before the next grant. Number it only if delivered now.
     const entry = immediate ? this.#entry(immediate) : this.#pending[0]!;
-    if (entry.missing || (immediate && (this.pending || !this.#credit(entry)))) return false;
+    if (entry.missing || (immediate && (this.pending || !this.#credit(entry.bytes)))) return false;
     const bytes = channel.send(entry.record, current);
     if (bytes === 0) return false;
     this.#bytes += bytes;
