@@ -191,3 +191,24 @@ test('a challenge, also one given again after a failed passkey, holds only for t
     assert.equal(asked(node).length, before + 1, `${how}: the challenge of the share it has now holds`);
   }
 });
+
+for (const wait of ['step-up-consume-intent', 'proof', 'step-up-consumed']) {
+  test(`a changed share during ${wait} cannot give the connection a grant`, async () => {
+    for (const shareRevision of ['revision-2', undefined]) {
+      const { h, node, page, click } = await ready('passkey');
+      const gate = h.hold(wait);
+      const before = page.socket.all('term.ctl.state').length;
+      await click();
+      node.changes({ upserts: [h.row(terminal, { shareRevision })] });
+      await gate.go();
+      if (wait === 'step-up-consume-intent') assert.equal(h.spent.size, 0);
+      assert.equal(page.socket.all('conn.state').some(({ controlGrant }) => controlGrant), false);
+      assert.deepEqual(page.socket.all('term.ctl.state').slice(before).map(({ state }) => state), ['refused-step-up-required']);
+      page.send({ t: 'term.ctl', ch: 3, ...second, action: 'acquire' });
+      await settle();
+      assert.equal(asked(node).length, 0);
+      assert.equal(page.state().ch, 3);
+      page.confirm();
+    }
+  });
+}
