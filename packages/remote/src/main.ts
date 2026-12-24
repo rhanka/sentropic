@@ -655,13 +655,13 @@ export function createMondayRemoteRuntime(
         // renewals, releases leases and republishes conn.state.
         // M1-r2: compare the pre-merge snapshot, not a stale boolean. A local
         // kill latched `killed` synchronously (0 ms fence) before any
-        // heartbeat can arrive, so `wasKilled` is already true there; at boot
+        // heartbeat can arrive, so `before.killed` is already true there; at boot
         // the claim merge finds no trunk links yet, so the local-only kill
         // below no-ops instead of re-writing the durable latch.
-        const wasKilled = controlState.snapshot().killed;
+        const before = controlState.snapshot();
         controlState.mergeRow?.(row);
         const snap = controlState.snapshot();
-        if (!wasKilled && snap.killed) {
+        if (!before.killed && snap.killed) {
           // m3 + M1-r2: another broker killed the node and the latch is
           // already durable in PostgreSQL. Run the LOCAL-ONLY trunk kill
           // before refreshConnState below can drop the link: the workstation
@@ -670,7 +670,14 @@ export function createMondayRemoteRuntime(
           void trunk.killAll({ reason: 'killed', persist: false }).catch(() => undefined);
         }
         if (snap.killed || snap.quarantined || snap.recoveryRequired) {
-          server.invalidateAuthorizations('durable-restriction-discovered');
+          // Recovery targets the existing restriction. A repeated stop advances
+          // the generation even when the set of latches stays the same.
+          if (snap.stateGeneration !== before.stateGeneration ||
+              snap.killed !== before.killed || snap.quarantined !== before.quarantined ||
+              snap.recoveryRequired !== before.recoveryRequired ||
+              snap.revokedNodeFingerprints.length !== before.revokedNodeFingerprints.length) {
+            server.invalidateAuthorizations('durable-restriction-discovered');
+          }
           server.releaseAllLeases();
           server.refreshConnState();
           return;
