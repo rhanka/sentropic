@@ -9,6 +9,7 @@ import type { ChatEvent } from '../../src/ui/chat/reader.ts';
 import { messages } from '../../src/ui/i18n/messages.ts';
 import type { MessageKey } from '../../src/ui/i18n/messages.ts';
 import type { Grid } from '../../src/ui/terminal/size.ts';
+import { SILENT_MS } from '../../src/ui/terminal/opening.ts';
 import { PHONE, liveBrowser, swipe } from '../fixtures/live/chromium.ts';
 import { workstation } from '../fixtures/live/peers.ts';
 import { tape } from '../fixtures/ui/tape.ts';
@@ -56,7 +57,7 @@ async function terminal(t: TestContext, screen?: BrowserContextOptions, conversa
     /** The workstation has lost a part of what the program wrote: the terminal starts over with this. */
     startOver: (text: string) => shown(desk.lose(40, text)),
     /** The workstation sends again what the program wrote before the page came, up to this record. */
-    replay: (through: number) => shown(desk.replay(through)),
+    replay: (through: number, ends?: boolean) => shown(desk.replay(through, ends)),
     /** The phone is without a network for a moment. The page asks for its terminal again by itself. */
     async cut() {
       await context.setOffline(true);
@@ -412,4 +413,26 @@ test('should take no key and no text while the terminal shows nothing yet, even 
   await doors[0].tap();
   const { dataB64 } = await desk.next('term.in');
   assert.equal(Buffer.from(String(dataB64), 'base64').toString(), '1', 'the first key that leaves is the one of a person who sees the screen of now');
+});
+
+test('should show what came of a terminal whose last record never ends, and say that its end can be missing', async (t) => {
+  const { page, desk, open, frame, takeControl, replay, seen, shot } = await terminal(t, PHONE);
+  desk.keep('shell-2', PAST);
+  await page.getByRole('button', { name: fr('terminal.close'), exact: true }).tap();
+  await page.clock.install();
+  await open('shell-2');
+  await replay(8);
+  await replay(10, false);
+  assert.equal(await frame.isVisible(), false);
+  await page.clock.fastForward(SILENT_MS);
+  await frame.waitFor({ timeout: 2_000 });
+  const said = page.locator('#terminal-panel').getByText(fr('terminal.outputPartial'), { exact: true });
+  const { x, y, width, height } = (await said.boundingBox())!;
+  assert.ok(x >= 0 && x + width <= 412 && y >= 0 && y + height <= 900, 'in sight');
+  assert.equal((await seen(whole(GRID).at(-1)!.slice(0, 20))).whole, true, 'its last line');
+  await shot('phone-terminal-partial');
+  await takeControl();
+  await page.locator('#terminal-panel').getByRole('button', { name: '1', exact: true }).tap();
+  const { dataB64 } = await desk.next('term.in');
+  assert.equal(Buffer.from(String(dataB64), 'base64').toString(), '1', 'the terminal can be used');
 });
