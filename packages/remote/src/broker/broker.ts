@@ -170,6 +170,8 @@ const maxBrowserChannels = 32;
 const maxTrunkChannels = 24;
 const maxSegmentBytes = 4 * 1024 * 1024;
 const offlineCatalogue = { rows: [], truncatedRows: 0, offline: true };
+/** As many as the summaries a link keeps (`broker/notices.ts`). */
+const maxUnshared = 512;
 
 /**
  * Browser-bound only: the markers and the summaries never enter a trunk (h2a) record. They are added before the
@@ -467,6 +469,8 @@ export class RemoteBroker {
   readonly #olderPage?: RemoteBrokerOptions['olderPage'];
   /** The list of the workstation that the last checked list of each node came from, and the link that sent it. */
   readonly #verifiedFrom = new WeakMap<Node, { readonly link: Link; readonly raw: CatalogueSlice }>();
+  /** The shares that a workstation withdrew, by session: no conversation is read again under these revisions (B6). */
+  readonly #unshared = new WeakMap<Node, Map<string, Set<string | undefined>>>();
   readonly #tickets: ReturnType<typeof createStartTicketRegistry>;
   /** Recovery challenges minted over `/ws/v1`, redeemed by the HTTP routes (§2.4). */
   readonly #recoveryChallenges = new Map<string, RecoveryChallenge>();
@@ -979,7 +983,7 @@ export class RemoteBroker {
   #readable(node: Node, sid: string, view: Pick<CatalogueRow, 'generation' | 'incarnation' | 'shareRevision'>): boolean {
     // A generation of the wire can be anything, even a value without a string form: only a canonical one compares.
     const generation = normalizeGeneration(view.generation);
-    if (generation === undefined) return false;
+    if (generation === undefined || this.#unshared.get(node)?.get(sid)?.has(view.shareRevision)) return false;
     const same = (row: CatalogueRow | undefined): row is CatalogueRow => !!row?.operable && !row.excluded &&
       row.instanceStatus !== 'revoked' && normalizeGeneration(row.generation) === generation &&
       (row.incarnation ?? '') === (view.incarnation ?? '') && row.shareRevision === view.shareRevision;
@@ -988,7 +992,7 @@ export class RemoteBroker {
     const raw = this.#readModel.read(node.attachment)?.rows.find((row) => row.sid === sid);
     // Approved on this link only: a list checked for the previous link proves nothing of the next one (B5).
     const approved = this.#verifiedFrom.get(node);
-    const from = approved?.link === node.link ? approved.raw.rows.find((row) => row.sid === sid) : undefined;
+    const from = approved && approved.link === node.link ? approved.raw.rows.find((row) => row.sid === sid) : undefined;
     return same(raw) && !!from && raw.workspaceId === from.workspaceId;
   }
 
@@ -1402,6 +1406,28 @@ export class RemoteBroker {
       identity?.shareRevision === view.shareRevision && this.#readable(channel.node, channel.sid, view);
   }
 
+  /**
+   * The workstation withdrew the share of this channel. What was said of it goes, every page is told now, and
+   * nothing of it is read again under the revisions it had: a share given again has a new one.
+   */
+  #unshare(link: Link, record: Extract<TrunkRecord, { t: 'err' | 'term.closed' }>): void {
+    const channel = link.channels.get(record.ch);
+    if (!channel || (record.t === 'term.closed' && record.sid !== channel.sid)) return;
+    const { node, sid } = channel;
+    const unshared = this.#unshared.get(node) ?? new Map<string, Set<string | undefined>>();
+    this.#unshared.set(node, unshared);
+    const revisions = unshared.get(sid) ?? new Set<string | undefined>([channel.identity?.shareRevision]);
+    for (const slice of [this.#readModel.read(node.attachment), this.#visibleSlice(node.attachment)]) {
+      for (const row of slice?.rows ?? []) if (row.sid === sid) revisions.add(row.shareRevision);
+    }
+    unshared.delete(sid);
+    if (unshared.size >= maxUnshared) unshared.delete(unshared.keys().next().value!);
+    unshared.set(sid, revisions);
+    link.notices?.forget(sid);
+    this.#retireChats(node);
+    this.#notice(link);
+  }
+
   /** A size or a page of older turns, on the current mapping of its own terminal only. */
   #fromTerminal(link: Link, record: Resized | OlderRecord, encodedBytes?: number): void {
     const channel = link.channels.get(record.ch);
@@ -1561,6 +1587,10 @@ export class RemoteBroker {
   }
 
   #fromTrunk(link: Link, record: TrunkRecord, encodedBytes?: number): void {
+    // A share that its workstation withdraws is read no more from now, before its list says so (B6).
+    if ((record.t === 'err' && record.code === 'excluded') || (record.t === 'term.closed' && record.reason === 'opt-out')) {
+      this.#unshare(link, record);
+    }
     // An extension (CM-RECORDS.md) grants nothing and ends nothing: one on a channel that is not its own is ignored.
     if (record.t === 'x-sx-summary' || record.t === 'x-workstation-name') {
       // Said on channel zero during a watch only, for the pages that watch.
