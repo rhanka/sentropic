@@ -94,7 +94,8 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
       send({ t: 'err', ch, code: refusal, retryable: true });
     } else if (frame.t === 'term.open') {
       screen = { ch, sid, incarnation: identity.incarnation };
-      brought = replayed = 0;
+      brought = 0;
+      replayed = Number(frame.afterSeq ?? 0);
       open(false);
     } else if (frame.t === 'term.ctl' && frame.action === 'acquire') {
       const decide = (state: string) => send({ t: 'term.ctl.state', ch, sid, ...identity, state, ...(state === 'granted' ? { epoch: ++epoch } : {}) });
@@ -118,8 +119,9 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
     typed: () => typed,
     /** A page opens a terminal, and its program can write: the site ends the link of a workstation that writes before its first credit. */
     async opening() {
-      const { ch } = await received.next('term.open');
-      await received.next('credit', (credit) => credit.ch === ch);
+      const request = await received.next('term.open');
+      await received.next('credit', (credit) => credit.ch === request.ch);
+      return request;
     },
     /** What the program of the open terminal writes. The page has shown it once its credit is past this count, on this channel. */
     output,
@@ -175,6 +177,7 @@ export async function tab(t: TestContext, live: LiveRuntime, sid: string) {
   };
   return {
     received,
+    closed: () => socket.readyState === WebSocket.CLOSED,
     opened,
     observe,
     credit() {
