@@ -161,6 +161,8 @@ const idleMs = 15 * 60_000;
 const drainMs = 5_000;
 /** How long the site leaves the workstation to close a channel itself: see `#closeLater`. */
 const closeAfterMs = 5_000;
+/** How many channels a link remembers once no page uses them: see `#bind`. */
+const maxRetired = 256;
 const maxBrowsers = 256;
 const maxNodes = 128;
 const maxBrowserChannels = 32;
@@ -246,8 +248,11 @@ interface Link {
   catalogue: CatalogueLink;
   credit: CreditLedger;
   channels: Map<number, Channel>;
-  /** Channels that no page uses any more and that the workstation may be closing itself. */
-  closing: Map<number, { sid: string; at: number; opened: boolean }>;
+  /**
+   * Channels that no page uses any more, with the session each carried. `at` is when the site
+   * closes one that the workstation may still have open: see `#closeLater`.
+   */
+  retired: Map<number, { sid: string; at?: number; opened: boolean }>;
   nextCh: number;
   watching: boolean;
   /** Undefined until the first list of this link, false once the workstation withdrew its list. */
@@ -649,7 +654,7 @@ export class RemoteBroker {
     this.#nodes.set(key, node);
     const link: Link = {
       node, socket, mayOperate, catalogue: this.#catalogue.onAdmitted(node.attachment),
-      credit: new CreditLedger(), channels: new Map(), closing: new Map(), nextCh: 2, watching: false,
+      credit: new CreditLedger(), channels: new Map(), retired: new Map(), nextCh: 2, watching: false,
     };
     node.link = link;
     this.#audit.record('trunk-connected', 1, { nodeId });
@@ -1571,18 +1576,19 @@ export class RemoteBroker {
     const channel = link.channels.get(record.ch);
     if (!channel) {
       if (!ordinal(record.ch, 2) || record.ch >= link.nextCh) return this.#dropLink(link, 'protocol-error');
-      // A channel that no page uses any more: the workstation closes it itself, or tells
-      // that its session is not shared any more (B2).
-      const closing = link.closing.get(record.ch);
+      // A channel that no page uses any more: the workstation closes it itself, or tells that its
+      // session is not shared any more (B2). It carried one session, which what ends it must name.
+      // A channel that the site no longer remembers names nothing (M5).
+      const bound = link.retired.get(record.ch);
+      if (!bound) return;
       if (record.t === 'term.close' || record.t === 'term.exit' || record.t === 'term.closed') {
-        if (closing && closing.sid !== record.sid) return this.#dropLink(link, 'protocol-error');
-        link.closing.delete(record.ch);
-      } else if (record.t === 'err' && closing && !closing.opened) {
+        if (record.sid !== bound.sid) return this.#dropLink(link, 'protocol-error');
+        bound.at = undefined;
+      } else if (record.t === 'err' && !bound.opened) {
         // A channel still opening there ends with its error, and nothing closes it after.
-        link.closing.delete(record.ch);
+        bound.at = undefined;
       }
-      const sid = record.t === 'term.closed' ? record.sid : closing?.sid;
-      if (sid !== undefined && withdrawn(record)) this.#withdraw(link, sid);
+      if (withdrawn(record)) this.#withdraw(link, bound.sid);
       return;
     }
     // A resume can leave two mappings for one terminal on the same link.
@@ -1599,6 +1605,7 @@ export class RemoteBroker {
       link.channels.delete(record.ch);
       channel.parked = undefined;
       if (record.t === 'err' && parked.opened) this.#closeLater(link, record.ch, channel.sid);
+      else this.#bind(link, record.ch, { sid: channel.sid, opened: parked.opened });
       if (withdrawn(record)) this.#withdraw(link, channel.sid);
       return;
     }
@@ -1643,7 +1650,10 @@ export class RemoteBroker {
       }
       return;
     }
-    if ('sid' in record && record.sid !== channel.sid) return this.#dropLink(link, 'protocol-error');
+    // A record that ends the channel names its session: one that names another, or none, is not
+    // the workstation's (M5).
+    if (('sid' in record || record.t === 'term.exit' || record.t === 'term.closed') &&
+        (record as { sid?: unknown }).sid !== channel.sid) return this.#dropLink(link, 'protocol-error');
     if (record.t === 'term.exit' || (record.t === 'term.closed' && !mapping.opened)) {
       // Also before `term.opened`: the session can end, or its share be withdrawn, during its
       // open. The workstation has retired the channel: a close sent back would cut its link.
@@ -3389,8 +3399,9 @@ export class RemoteBroker {
     if (!parked) return;
     channel.parked = undefined;
     parked.link.channels.delete(parked.ch);
-    if (later) this.#closeLater(parked.link, parked.ch, channel.sid, parked.opened);
-    else this.#sendTrunk(parked.link, { t: 'term.close', ch: parked.ch, sid: channel.sid });
+    if (later) return this.#closeLater(parked.link, parked.ch, channel.sid, parked.opened);
+    this.#sendTrunk(parked.link, { t: 'term.close', ch: parked.ch, sid: channel.sid });
+    this.#bind(parked.link, parked.ch, { sid: channel.sid, opened: parked.opened });
   }
 
   /**
@@ -3400,7 +3411,14 @@ export class RemoteBroker {
    * not sent at all when the workstation closes the channel meanwhile.
    */
   #closeLater(link: Link, ch: number, sid: string, opened = true): void {
-    link.closing.set(ch, { sid, at: this.#clock.now() + closeAfterMs, opened });
+    this.#bind(link, ch, { sid, at: this.#clock.now() + closeAfterMs, opened });
+  }
+
+  /** M5: the site keeps the session of each channel it retires, for the records that still name it. */
+  #bind(link: Link, ch: number, bound: { sid: string; at?: number; opened: boolean }): void {
+    link.retired.delete(ch);
+    link.retired.set(ch, bound);
+    if (link.retired.size > maxRetired) link.retired.delete(link.retired.keys().next().value!);
   }
 
   #unmap(channel: Channel, close: boolean, later = false): void {
@@ -3414,8 +3432,9 @@ export class RemoteBroker {
     if (!mapping) return;
     mapping.chat?.watch?.close(mapping.link.node.link === mapping.link ? 'closed' : 'parked');
     mapping.link.channels.delete(mapping.ch);
-    if (close && later) this.#closeLater(mapping.link, mapping.ch, channel.sid, mapping.opened);
-    else if (close) this.#sendTrunk(mapping.link, { t: 'term.close', ch: mapping.ch, sid: channel.sid });
+    if (close && later) return this.#closeLater(mapping.link, mapping.ch, channel.sid, mapping.opened);
+    if (close) this.#sendTrunk(mapping.link, { t: 'term.close', ch: mapping.ch, sid: channel.sid });
+    this.#bind(mapping.link, mapping.ch, { sid: channel.sid, opened: mapping.opened });
   }
 
   #remove(channel: Channel): void {
@@ -3540,10 +3559,10 @@ export class RemoteBroker {
       return;
     }
     for (const { link } of this.#nodes.values()) {
-      for (const [ch, { sid, at }] of link?.closing ?? []) {
-        if (at > now) continue;
-        link!.closing.delete(ch);
-        this.#sendTrunk(link!, { t: 'term.close', ch, sid });
+      for (const [ch, bound] of link?.retired ?? []) {
+        if (bound.at === undefined || bound.at > now) continue;
+        bound.at = undefined;
+        this.#sendTrunk(link!, { t: 'term.close', ch, sid: bound.sid });
       }
     }
     for (const browser of [...this.#browsers.values()]) {
@@ -3588,7 +3607,7 @@ export class RemoteBroker {
       ? this.#v1ExpiresAtMs
       : Infinity;
     for (const { link } of this.#nodes.values()) {
-      for (const { at } of link?.closing.values() ?? []) next = Math.min(next, at);
+      for (const { at } of link?.retired.values() ?? []) next = Math.min(next, at ?? Infinity);
     }
     for (const browser of this.#browsers.values()) {
       next = Math.min(next, browser.session.expiresAt, browser.controlGrant?.expiresAtMs ?? Infinity);
