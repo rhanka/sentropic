@@ -74,13 +74,15 @@ describe.each([['link', link], ['local', local]] as const)('%s session list', (_
     ['explicit exit', { complete: false, sessions: [{ ...native, status: 'exited' }] }],
     ['replacement', { complete: false, sessions: [{ ...native, incarnation: 'i2' }] }],
     ['owner listing only a sibling', { complete: false, sessions: [{ ...native, id: 'sibling' }] }],
-  ] as const)('honours %s during missed polls', async (_, reply) => {
-    const { read, row, unavailable } = await watching();
+  ] as const)('honours %s during missed polls', async (reason, reply) => {
+    const { read, row, unavailable, revision } = await watching();
     await advance(2_000);
     expect(row()?.operable).toBe(true);
     read.mockResolvedValueOnce(reply);
     await advance(2_000);
-    expect(row()?.shareRevision).toBeUndefined();
+    if (create === local && reason !== 'replacement') {
+      expect(row()).toMatchObject({ operable: false, workStatus: 'done', shareRevision: revision });
+    } else expect(row()?.shareRevision).toBeUndefined();
     await advance(2_000);
     expect(unavailable).toHaveBeenCalledExactlyOnceWith({ sid, reason: 'exit', generation: 'g1', incarnation: 'i1' });
     expect(row()?.operable).not.toBe(true);
