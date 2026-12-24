@@ -47,7 +47,7 @@ import type {
   BrowserErrorCode, BrowserFrame, BrowserMessage, BrowserRecord, BrowserSession, BrokerClock, BrokerSocket,
   ConnLatch, ConnState, Control, ControlRefusalReason, ControlState, Err, Generation, Input, InputAck, InputSync,
   Loss, LossOrLeaseExpired, OlderRecord, OlderRequest, Open, Opened, Output,
-  RecoverRequest, RecoveryOpWire, Resize, Resume, Stop, TrunkFrame, TrunkRecord,
+  RecoverRequest, RecoveryOpWire, Resize, Resized, Resume, Stop, TrunkFrame, TrunkRecord,
 } from './protocol.ts';
 import { leaseExpiredLoss, stepUpPendingState } from './protocol.ts';
 
@@ -1381,15 +1381,39 @@ export class RemoteBroker {
     return this.#sendTrunk(mapping.link, { t: 'x-sx-history', ch: mapping.ch, sid: channel.sid, ...request });
   }
 
-  #chatLive(channel: Channel, view: ChatView): boolean {
+  /** The current mapping of this terminal, on a share that its page may still observe. */
+  #observing(channel: Channel): boolean {
     const { browser, mapping, node, identity, sid } = channel;
-    return this.#accepting && channel.browserReady && !!browser.socket && !!identity &&
-      !!mapping?.opened && mapping.chat?.view === view && mapping.chat.socket === browser.socket &&
+    return this.#accepting && channel.browserReady && !!browser.socket && !!identity && !!mapping?.opened &&
       node.link === mapping.link && mapping.link.catalogueReady === true && mapping.link.channels.get(mapping.ch) === channel &&
-      browser.channels.get(view.ch) === channel && browser.id === view.connectionId &&
-      sameScope(browser.session, node.attachment) && sameTerminal(channel, view) &&
-      identity.shareRevision === view.shareRevision && this.#readable(node, sid, view) &&
+      browser.channels.get(channel.ch) === channel && sameScope(browser.session, node.attachment) &&
       this.#observeOpen(browser, node.attachment, sid, identity).ok;
+  }
+
+  #chatLive(channel: Channel, view: ChatView): boolean {
+    const { browser, mapping, identity } = channel;
+    return this.#observing(channel) && mapping?.chat?.view === view && mapping.chat.socket === browser.socket &&
+      browser.channels.get(view.ch) === channel && browser.id === view.connectionId && sameTerminal(channel, view) &&
+      identity?.shareRevision === view.shareRevision && this.#readable(channel.node, channel.sid, view);
+  }
+
+  /** A size or a page of older turns, on the current mapping of its own terminal only. */
+  #fromTerminal(link: Link, record: Resized | OlderRecord, encodedBytes?: number): void {
+    const channel = link.channels.get(record.ch);
+    const mapping = channel?.mapping;
+    if (!channel || mapping?.link !== link || mapping.ch !== record.ch || record.sid !== channel.sid) return;
+    if (record.t === 'x-sx-page') {
+      // Older turns belong to the view of this mapping, whatever happens to its watch.
+      if (mapping.chat) this.#olderPage?.(mapping.chat.view, record, encodedBytes ?? Infinity);
+      return;
+    }
+    // A size and nothing else: no credit, no control, never a `term.resize`. Any other one is ignored.
+    const { cols, rows } = { ...record.size };
+    if (this.#observing(channel) && record.incarnation === channel.identity?.incarnation &&
+        [cols, rows].every((value) => ordinal(value, 1) && value <= 65_535)) {
+      channel.size = { cols, rows };
+      this.#sendChannel(channel, { t: 'x-term-size', ch: channel.ch, sid: channel.sid, incarnation: record.incarnation, size: { ...channel.size } });
+    }
   }
 
   /** Redeems a start ticket (§2.4 phase 2). */
@@ -1532,11 +1556,13 @@ export class RemoteBroker {
   }
 
   #fromTrunk(link: Link, record: TrunkRecord, encodedBytes?: number): void {
-    if (record.ch === 0 && (record.t === 'x-sx-summary' || record.t === 'x-workstation-name')) {
-      // Said during a watch only, for the pages that watch. It grants nothing and ends nothing.
-      if (link.watching) this.#noticesOf(link).receive(record);
+    // An extension (CM-RECORDS.md) grants nothing and ends nothing: one on a channel that is not its own is ignored.
+    if (record.t === 'x-sx-summary' || record.t === 'x-workstation-name') {
+      // Said on channel zero during a watch only, for the pages that watch.
+      if (record.ch === 0 && link.watching) this.#noticesOf(link).receive(record);
       return;
     }
+    if (record.t === 'x-term-size' || record.t === 'x-sx-page') return this.#fromTerminal(link, record, encodedBytes);
     if (record.ch === 1) {
       if (record.t === 'cat.snapshot.part' || record.t === 'cat.snapshot.end' || record.t === 'cat.delta') {
         this.#fromCatalogue(link, record, encodedBytes);
@@ -1578,21 +1604,6 @@ export class RemoteBroker {
     }
     if (record.t === 'sx.event') {
       if (!mapping.chat?.watch?.receive(record, encodedBytes)) this.#dropLink(link, 'protocol-error');
-      return;
-    }
-    if (record.t === 'x-term-size') {
-      // A size and nothing else: no credit, no control, never a `term.resize`. Any other one is ignored.
-      const { cols, rows } = { ...record.size };
-      if (mapping.opened && record.sid === channel.sid && record.incarnation === channel.identity?.incarnation &&
-          [cols, rows].every((value) => ordinal(value, 1) && value <= 65_535)) {
-        channel.size = { cols, rows };
-        this.#sendChannel(channel, { t: 'x-term-size', ch: channel.ch, sid: channel.sid, incarnation: record.incarnation, size: { ...channel.size } });
-      }
-      return;
-    }
-    // Older turns belong to the view of this mapping, whatever happens to its watch.
-    if (record.t === 'x-sx-page') {
-      if (mapping.chat && record.sid === channel.sid) this.#olderPage?.(mapping.chat.view, record, encodedBytes ?? Infinity);
       return;
     }
     if (record.t === 'term.opened') return this.#opened(channel, mapping, record);

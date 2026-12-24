@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import type { TrunkRecord } from '../src/broker/protocol.ts';
-import { b64, scenario, terminal } from './fixtures/broker/scenario.ts';
+import { attachment, b64, scenario, terminal } from './fixtures/broker/scenario.ts';
 
 // The workstation says that its terminal changed size, once, before the first output at that size
 // (`x-term-size`, CM-RECORDS.md). The limit of a size in `term.opened` belongs to pull request 1.
@@ -79,4 +79,48 @@ test('should ignore a size that is not of this terminal, or not a size, and cut 
   // The largest size a terminal can say is one.
   node.receive(resized(ch, { cols: 65_535, rows: 1 }));
   assert.deepEqual(sizes(page.socket.frames).map((frame) => (frame as unknown as { size: unknown }).size), [{ cols: 65_535, rows: 1 }]);
+});
+
+test('a size, a page or a notice on a channel that is not its own is ignored, and cuts nothing', async (t) => {
+  const { node, page, ch, stays } = await two(t);
+  node.receive(opened(ch, { cols: 80, rows: 24 }));
+  const older = (channel: number) => ({ v: 1, t: 'x-sx-page', ch: channel, sid: terminal.sid, producer: '0123456789abcdef', requestId: 'older-1',
+    index: 0, last: true, partial: false, before: null }) as unknown as TrunkRecord;
+  const told = (channel: number, sid: string) => ({ v: 1, t: 'x-sx-summary', ch: channel, sid, shareRevision: 'a'.repeat(22), name: 'Checks',
+    state: 'idle', lastLine: '' }) as unknown as TrunkRecord;
+  // Channel zero, the list, a channel never given, and a terminal that is not that of the record.
+  for (const channel of [0, 1, 23]) {
+    node.receive(resized(channel, { cols: 110, rows: 40 }));
+    node.receive(older(channel));
+  }
+  node.receive(resized(ch, { cols: 110, rows: 40 }, { sid: 'other' }));
+  node.receive({ ...older(ch), sid: 'other' } as TrunkRecord);
+  for (const channel of [1, ch, 23]) node.receive(told(channel, 'other'));
+  node.receive({ v: 1, t: 'x-workstation-name', ch, name: 'Bureau' } as unknown as TrunkRecord);
+  assert.deepEqual(sizes(page.socket.frames), []);
+  assert.deepEqual([page.socket.all('err'), page.socket.all('term.exit')], [[], []]);
+  stays();
+});
+
+test('a size goes only to a page that may still observe the terminal', async (t) => {
+  for (const change of ['the list fails', 'the share changes']) {
+    const s = scenario(t);
+    const node = s.node(), page = await s.browser();
+    let catSeq = 0;
+    const list = (shareRevision: string) => {
+      const snapId = 'list-' + catSeq;
+      node.receive({ v: 1, ch: 1, s: 1, catSeq: ++catSeq, t: 'cat.snapshot.part', nodeId: attachment.nodeId, snapId, part: 0,
+        rows: [{ sid: terminal.sid, operable: true, workStatus: 'working', generation: terminal.generation, incarnation: terminal.incarnation, shareRevision }] } as TrunkRecord, 300);
+      node.receive({ v: 1, ch: 1, s: 2, catSeq: ++catSeq, t: 'cat.snapshot.end', nodeId: attachment.nodeId, snapId, partCount: 1, totalRows: 1, truncatedRows: 0 } as TrunkRecord, 180);
+    };
+    list('a'.repeat(22));
+    page.open();
+    const ch = node.socket.last('term.open').ch;
+    node.receive(opened(ch, { cols: 80, rows: 24 }));
+    if (change === 'the list fails') node.receive({ v: 1, t: 'err', ch: 1, s: 3, code: 'catalogue-too-large', retryable: false } as unknown as TrunkRecord);
+    else list('b'.repeat(22));
+    node.receive(resized(ch, { cols: 110, rows: 40 }));
+    assert.deepEqual(sizes(page.socket.frames), [], change);
+    assert.equal(node.socket.closed, undefined);
+  }
 });
