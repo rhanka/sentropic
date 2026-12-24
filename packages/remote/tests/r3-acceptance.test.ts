@@ -291,10 +291,14 @@ test('SAT-19: term.closed opt-out closes the browser subscription and revokes th
   assert.equal(stale?.t, 'err');
   assert.equal(stale && 'code' in stale ? stale.code : undefined, 'stale-incarnation');
 
-  // h2a remote off: term.closed { reason: 'opt-out' } on the live channel.
+  // h2a remote off: term.closed { reason: 'opt-out' } on the live channel. The workstation has
+  // retired that channel and its lease: the site ends both at once, and sends nothing back (FL7).
+  const sent = h.trunkFrames.length;
   h.trunk.receive({ t: 'term.closed', ch: trunkCh, sid: 'sess-1', reason: 'opt-out' });
-  assert.ok(h.frames.some((f) => f.t === 'term.exit'), 'browser subscription closed');
-  assert.ok(h.trunkFrames.some((f) => f.t === 'term.ctl' && f.action === 'release'), 'lease revoked on trunk');
+  assert.deepEqual(h.frames.filter((f) => f.t === 'term.exit').map((f) => (f as { reason?: string }).reason), ['opt-out'],
+    'browser subscription closed once, with its cause');
+  assert.ok(h.frames.some((f) => f.t === 'term.ctl.state' && f.state === 'released'), 'lease revoked');
+  assert.deepEqual(h.trunkFrames.slice(sent).filter((f) => f.ch === trunkCh), [], 'nothing goes back to the retired channel');
   await new Promise((r) => setTimeout(r, 10)); // audit append is fire-and-forget
   assert.ok(h.auditRows.some((r) => r.event === 'share-revoked'), 'share.revoked audited');
   // The workstation follows up with a cat.delta removal: the sid is no longer
