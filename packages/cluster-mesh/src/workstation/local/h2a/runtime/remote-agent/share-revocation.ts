@@ -94,14 +94,17 @@ function agentKey(scope: string | undefined): string {
 
 function writeRevocationRecord(targetPath: string, payload: unknown): boolean {
   const dir = dirname(targetPath);
+  let published = false;
   try {
     ensureDurableDirectory(dir);
-    replaceDurably(join(dir, `.tmp-${randomUUID()}`), targetPath, `${JSON.stringify(payload)}\n`);
-    return true;
+    replaceDurably(join(dir, `.tmp-${randomUUID()}`), targetPath, `${JSON.stringify(payload)}\n`, () => {
+      published = true;
+    });
   } catch {
-    // A failed notification must neither undo a denial nor interrupt local closure.
-    return false;
+    // The agent can already see a renamed signal even if the directory sync
+    // failed. Only its matching acknowledgement can confirm closure.
   }
+  return published;
 }
 
 function readJsonFile<T>(path: string): T | null {
