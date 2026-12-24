@@ -214,10 +214,19 @@ const inSight = (part: Locator) => part.evaluate((node) => new Promise<boolean>(
     resolve(intersectionRect.width > 0 && intersectionRect.height > boundingClientRect.height - 1);
   }).observe(node);
 }));
+/** Chromium does this at times: once a window opens, the page hears of no size that changes in the same gesture. Here, always. */
+const deaf = (page: Page) => page.evaluate(() => {
+  const { ResizeObserver: Observer, open } = window;
+  let opened = false;
+  window.open = (...all) => { opened = true; return open.apply(window, all); };
+  window.ResizeObserver = class extends Observer {
+    constructor(heard: ResizeObserverCallback) { super((...all) => { if (!opened) heard(...all); }); }
+  };
+});
 
 test('should say what Claude asks, lead to the terminal with control in one tap, and leave nothing once it is answered', async (t) => {
   const events = saveReport();
-  const { page, desk, conversation, confirmPasskey } = await opened(t, events, short);
+  const { page, desk, conversation, confirmPasskey } = await opened(t, events, async (ready) => { await short(ready); await deaf(ready); });
   const request = conversation.getByRole('group', { name: ASKS, exact: true });
   await request.waitFor({ timeout: 5_000 });
   assert.deepEqual((await request.innerText()).split(/\n+/), [ASKS, 'Create the weekly sales chart?', 'reports/weekly.svg', 'Répondre dans le terminal']);
@@ -232,8 +241,10 @@ test('should say what Claude asks, lead to the terminal with control in one tap,
   const yes = page.getByRole('button', { name: '1', exact: true });
   await yes.and(page.locator(':enabled')).waitFor({ timeout: 5_000 });
   await page.screenshot({ path: '/shots/phone-request-terminal.png', animations: 'disabled' });
-  for (const part of [page.locator('.xterm-rows > div', { hasText: '1. Yes' }), page.locator('.xterm-rows > div', { hasText: '3. No' }), yes]) {
-    assert.equal(await inSight(part), true, 'the question and its keys are there, without another gesture');
+  const line = (words: string) => page.locator('.xterm-rows > div', { hasText: words });
+  const last = page.getByRole('button', { name: fr('key.enter'), exact: true });
+  for (const [what, part] of Object.entries({ 'first choice': line('1. Yes'), 'last choice': line('3. No'), 'first key': yes, 'last key': last })) {
+    assert.equal(await inSight(part), true, what + ' in sight, without another gesture');
   }
   await yes.tap();
   const { dataB64 } = await desk.next('term.in');
