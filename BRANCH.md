@@ -145,5 +145,5 @@
   - [x] One sign for each state, the first that fits, as in the pane. It has a name and a shape, never its colour alone; red is the one that needs the person.
   - [x] A row says the short name of the model, what is left of the context and of the quota, and when the session last went forward. A finished one keeps its last line, its model and its time.
   - [x] Beside a session, the list has the whole height of its column between 768 and 1023 px too.
-  - [ ] Read at 360 px and at 768 px, with one session for each sign and the longest texts that a row can hold.
+  - [x] Read at 360 px and at 768 px, with one session for each sign and the longest texts that a row can hold.
   - [ ] Waiting messages, gateway, model really served, delegated work and seat.
