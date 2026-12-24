@@ -24,8 +24,8 @@ export function pane({ refused, now = Date.now(), model, status, finished, loop,
     status === 'busy' ? 'working' : status === 'idle' ? 'idle' : 'unknown';
   const at = Math.max(progress ?? 0,
     typeof latest?.timestamp === 'string' ? Date.parse(latest.timestamp) || 0 : 0);
-  const safeModel = typeof model === 'string' && /^[a-z0-9][a-z0-9._:\/@\[\]-]{0,63}$/i.test(model) &&
-    !model.includes('..') && !/@[^\/]+\.[a-z]{2,}$/i.test(model);
+  const safeModel = typeof model === 'string' && model.length <= 64 &&
+    /^claude-(?:(?:opus|sonnet|haiku)(?:-\d{1,2}){1,2}|\d{1,2}(?:-\d{1,2})?-(?:opus|sonnet|haiku))(?:-\d{8}|-latest)?(?:\[1m\])?$/.test(model);
   return { activity, ...windows(refused, now), ...(safeModel ? { model } : {}), ...(loop ? { loop } : {}),
     ...(positive(at) ? { lastProgressAt: Math.floor(at / 60000) * 60000 } : {}) };
 }
