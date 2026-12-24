@@ -10,6 +10,8 @@ export interface Tool {
 export interface Permission {
   readonly type: 'permission'; readonly key: string; readonly tool: string; readonly target: string;
   readonly detail: string; readonly scope: string; readonly expiresAt: number; outcome?: string;
+  /** Its texts are not whole: the terminal has the rest. */
+  readonly cut: boolean;
 }
 export type Block = Text | Tool | Permission;
 
@@ -39,6 +41,10 @@ const WINDOW = 512;
 const EVENT = 65536;
 /** The name of a tool. A workstation gives as many characters at most. */
 const NAME = 64;
+/** A text of a request: the workstation cuts it at 3,000 bytes, as they are written in its record, and ends it with « … ». */
+const ASKED = 2_900;
+const encoder = new TextEncoder();
+const shortened = (words: string) => words.endsWith('…') && encoder.encode(JSON.stringify(words)).length > ASKED;
 /** What an eye does not see, or what turns the order of the letters round. A line break and a tab are seen. */
 const UNSEEN = /(?![\n\t ])[\p{C}\p{Z}\p{DI}\u2800]/gu;
 // They speak of the feed, not of a turn. The last one counts.
@@ -96,6 +102,7 @@ function reduce(turns: Turns, { type, streamId, data }: Piece): void {
         // Without one of the three, the page does not know what is asked.
         tool: name && target && detail ? named(name) : 'unknown',
         target: plain(target), detail: plain(detail), scope: String(scope), expiresAt: Number(expiresAt),
+        cut: shortened(target) || shortened(detail),
       });
     } else if (data.state === 'approval_resolved') {
       for (const message of turns.values()) for (const block of message.blocks) {

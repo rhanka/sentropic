@@ -548,6 +548,19 @@ test('should keep the answer to a long request in reach, and all of its text', a
   assert.equal(await inSight(request), true, 'and moves nothing else');
 });
 
+test('should say where the rest of a plan is, next to the way there, when the workstation cuts it', async (t) => {
+  // Of a plan it sends 3,000 bytes, then the name of the tool in place of a reason.
+  const plan = Array.from({ length: 99 }, (_, at) => `${at + 1}. Draw the chart of day ${at + 1}.`).join('\n').slice(0, 2_850) + '…';
+  const { page, conversation } = await opened(t, saveReport({ toolName: 'ExitPlanMode', detail: 'ExitPlanMode', target: plan }), short);
+  const request = conversation.getByRole('group', { name: fr('chat.ask.plan').replace('{agent}', 'Claude'), exact: true });
+  await request.waitFor({ timeout: 5_000 });
+  await page.screenshot({ path: '/shots/phone-plan-cut.png', animations: 'disabled' });
+  const said = await request.innerText();
+  assert.deepEqual(said.split(/\n+/).slice(-2), [fr('chat.ask.cut'), fr('chat.ask.terminal')]);
+  assert.doesNotMatch(said, /ExitPlanMode/);
+  assert.equal(await inSight(request), true, 'from its title to its button');
+});
+
 test('should show no request while the link is cut: nobody knows whether it still waits', async (t) => {
   const events = saveReport();
   const session = await opened(t, events);

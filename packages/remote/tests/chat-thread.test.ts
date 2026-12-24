@@ -130,10 +130,12 @@ test('a request says what the agent waits for, and leads to the terminal', (t) =
     return [...root.querySelector('.st-chatPermission')!.children].map(({ textContent }) => textContent);
   };
   const long = 'make chart && '.repeat(214) + 'end…';
-  const [terminal, away] = ['Answer in the terminal', 'The detail is in the terminal.'];
-  assert.deepEqual(said('Bash', 'Draw the charts', long), ['Claude is waiting for your permission', 'Draw the charts', long, terminal]);
+  const [terminal, away, rest] = ['Answer in the terminal', 'The detail is in the terminal.', 'The rest is in the terminal.'];
+  assert.deepEqual(said('Bash', 'Draw the charts', long), ['Claude is waiting for your permission', 'Draw the charts', long, rest, terminal]);
   assert.deepEqual(said('AskUserQuestion', 'Which week?', 'This one\nThe last one'), ['Claude is asking you a question', 'Which week?', 'This one\nThe last one', terminal]);
-  assert.deepEqual(said('ExitPlanMode', 'ExitPlanMode', '{"plan":"1. Draw"}'), ['Claude suggests a plan', 'ExitPlanMode', '{"plan":"1. Draw"}', terminal]);
+  assert.deepEqual(said('ExitPlanMode', 'ExitPlanMode', '1. Draw'), ['Claude suggests a plan', '1. Draw', terminal], 'the name of a tool says nothing more');
+  assert.deepEqual(said('ExitPlanMode', 'Draw them in blue', '1. Draw'), ['Claude suggests a plan', 'Draw them in blue', '1. Draw', terminal]);
+  assert.deepEqual(said('Bash', 'Bash', 'ls'), ['Claude is waiting for your permission', 'Bash', 'ls', terminal], 'here it does');
   assert.deepEqual(said('unknown', 'permission prompt', 'terminal'), ['Claude is waiting for your permission', away, terminal]);
   assert.deepEqual(said('unknown', 'input needed', 'terminal'), ['Claude is waiting for your answer', away, terminal]);
   assert.deepEqual(said('Bash', 'input needed', 'ls', ''), ['The agent is waiting for your permission', 'input needed', 'ls', terminal]);
@@ -141,6 +143,34 @@ test('a request says what the agent waits for, and leads to the terminal', (t) =
   assert.deepEqual([choices, controlled, cancelValue, disabled], [[], true, null, true], 'it is not answered here');
   line(terminal).click();
   assert.equal(answers, 1);
+});
+
+/** What a workstation sends of a text: up to 3,000 bytes, as they are written in its record. */
+function sentOf(text: string) {
+  const fits = (words: string) => new TextEncoder().encode(JSON.stringify(words)).length <= 3_000;
+  if (fits(text)) return text;
+  const letters = [...text].slice(0, 3_000);
+  while (!fits(letters.join('') + '…')) letters.pop();
+  return letters.join('') + '…';
+}
+
+test('a request that the workstation cut says where its rest is', (t) => {
+  const { root, render } = mounted(t);
+  const said = (detail: string, target: string, toolName = 'ExitPlanMode') => {
+    const messages = turnsOf(saveReport({ toolName, detail, target }));
+    render(messages, { working: true, requests: requestsIn(messages) });
+    return [...root.querySelector('.st-chatPermission')!.children].map(({ textContent }) => textContent).slice(-2);
+  };
+  const [rest, terminal] = ['The rest is in the terminal.', 'Answer in the terminal'];
+  for (const line of ['1. Draw one chart for each day.\n', '1. Dessine l’été, puis « l’hiver ».\n', '図表を描く\n', '\t"a\\b"\n', '👋 ']) {
+    const cut = sentOf(line.repeat(600));
+    assert.ok(cut.endsWith('…'), line);
+    assert.deepEqual(said('ExitPlanMode', cut), [rest, terminal], line);
+    assert.deepEqual(said(cut, 'ls', 'Bash'), [rest, terminal], 'a reason is cut in the same way');
+  }
+  const whole = 'x'.repeat(2_998);
+  assert.equal(sentOf(whole), whole);
+  for (const target of [whole, '1. Draw, and so on…', '…']) assert.deepEqual(said('ExitPlanMode', target), [target, terminal]);
 });
 
 /** The order of the letters turned round, a letter without a width or without ink, a key of the terminal, half a letter. */
