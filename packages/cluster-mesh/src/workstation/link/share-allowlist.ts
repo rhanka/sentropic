@@ -13,21 +13,14 @@
  * session of the owner can be opted in; exclusions remain an additional deny.
  */
 
-import {
-  existsSync,
-  readFileSync,
-} from "node:fs";
-import { join } from "node:path";
-import { resolveExclusionsDir, type ExclusionsLocationOptions } from "./exclusions.js";
-import { parseShareAllowlistFile } from '../local/h2a/runtime/remote-agent/share-allowlist.js';
 
 export { mintShareRevision, setShareOptIn, shareStoreStamp, type ShareOptInResult } from '../local/h2a/runtime/remote-agent/share-allowlist.js';
 export { clearShareOptIn, revokeAllShareOptIns, type ShareAllowlistOptions,
   type ShareOptOutResult, type ShareRevokeAllResult } from '../local/h2a/runtime/remote-agent/share-allowlist.js';
 export { withShareGateDecision, readShareOptInTuple } from '../local/h2a/runtime/remote-agent/share-allowlist.js';
+export { readShareAllowlist, readShareOptIn, resolveShareAllowlistFilePath, resolveShareMode,
+  type ShareAllowlistReadResult, SHARE_MODE_OPT_IN, SHARE_ALLOWLIST_FILENAME } from '../local/h2a/runtime/remote-agent/share-allowlist.js';
 
-export const SHARE_MODE_OPT_IN = "opt-in" as const;
-export const SHARE_ALLOWLIST_FILENAME = "share-allowlist.json";
 
 export interface StoredShareOptInEntry {
   readonly sid: string;
@@ -55,10 +48,6 @@ export interface ShareTriple {
   readonly incarnation: string;
 }
 
-export type ShareAllowlistReadResult =
-  | { readonly ok: true; readonly file: StoredShareAllowlistFile }
-  | { readonly ok: false; readonly reason: "share-allowlist-unavailable"; readonly message: string };
-
 export type ShareGateFailureReason =
   | "excluded"
   | "stale-incarnation"
@@ -75,55 +64,6 @@ export type ShareGateResult =
 
 /** The gate's answer, in the vocabulary the terminal bridges already speak. */
 export type ShareGateDecision = ShareGateResult;
-
-/**
- * BRIEF §3 "Startup rules": `H2A_REMOTE_SHARE_MODE=opt-in` behavior is
- * required and there is no permissive default.
- *
- * `opt-in` is therefore the only mode this build implements, and it is what
- * every environment resolves to — including an unset one. The parameter is kept
- * so a caller reads the mode through this single function instead of the
- * environment, which is what makes "no other mode" checkable rather than
- * aspirational.
- */
-export function resolveShareMode(env: Readonly<Record<string, string | undefined>> = process.env): typeof SHARE_MODE_OPT_IN {
-  return SHARE_MODE_OPT_IN;
-}
-
-export function resolveShareAllowlistFilePath(options: ExclusionsLocationOptions = {}): string {
-  return join(resolveExclusionsDir(options), SHARE_ALLOWLIST_FILENAME);
-}
-
-function readShareAllowlistUnlocked(filePath: string): ShareAllowlistReadResult {
-  if (!existsSync(filePath)) {
-    return { ok: true, file: { version: 1, entries: [] } };
-  }
-  let raw: string;
-  try {
-    raw = readFileSync(filePath, "utf8");
-  } catch (err) {
-    return {
-      ok: false,
-      reason: "share-allowlist-unavailable",
-      message: `share-allowlist-unavailable: cannot read the allowlist (${
-        err instanceof Error ? err.message : String(err)
-      })`
-    };
-  }
-  const parsed = parseShareAllowlistFile(raw);
-  if (!parsed) {
-    return {
-      ok: false,
-      reason: "share-allowlist-unavailable",
-      message: "share-allowlist-unavailable: allowlist file is corrupt or unsupported"
-    };
-  }
-  return { ok: true, file: parsed };
-}
-
-export function readShareAllowlist(options: ExclusionsLocationOptions = {}): ShareAllowlistReadResult {
-  return readShareAllowlistUnlocked(resolveShareAllowlistFilePath(options));
-}
 
 /** Exact triple match: same `sid`, same host generation, same incarnation. */
 export function isShareOptedIn(file: StoredShareAllowlistFile, triple: ShareTriple): boolean {
@@ -142,18 +82,6 @@ export function isShareOptedIn(file: StoredShareAllowlistFile, triple: ShareTrip
  */
 export function isShareEntryOptedIn(file: StoredShareAllowlistFile, triple: ShareTriple): boolean {
   return isShareOptedIn(file, triple);
-}
-
-/**
- * The `sid` and the exact native identity of its current opt-in, read under
- * the shared lock. A `sid` that is not opted in answers `undefined`.
- */
-export function readShareOptIn(
-  input: ExclusionsLocationOptions & { readonly sid: string }
-): StoredShareOptInEntry | undefined {
-  const current = readShareAllowlistUnlocked(resolveShareAllowlistFilePath(input));
-  if (!current.ok) return undefined;
-  return current.file.entries.find((e) => e.sid === input.sid);
 }
 
 /**
