@@ -1,7 +1,7 @@
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
-import { gateway } from '../../../src/workstation/conversation/pane-gateway.js';
+import { gateway, GatewaySample } from '../../../src/workstation/conversation/pane-gateway.js';
 import { shared, until } from './broker.js';
 import { user } from './fixtures.js';
 
@@ -57,6 +57,7 @@ it.each([true, false])('reads the exact native client behind consent %s', async 
     }
     await until(() => last()?.served === 'gpt-5.4');
     expect(JSON.stringify(last())).not.toContain('PRIVATE');
+    vi.spyOn(performance, 'now').mockReturnValue(performance.now() + 10001);
     get.mockImplementation(async () => Response.json({ ...row, state: 'active', inFlightRequests: 1 }));
     await until(() => last()?.gateway === 'active');
     expect(last()).not.toHaveProperty('served');
@@ -64,5 +65,28 @@ it.each([true, false])('reads the exact native client behind consent %s', async 
     await until(() => last()?.gateway === 'off');
     writeFileSync(join(claude.proc, String(claude.pid), 'environ'), 'H2A_NATIVE_PTY_SESSION=other\0');
     await until(() => last()?.gateway === undefined);
-  } finally { get.mockRestore(); }
+  } finally { vi.restoreAllMocks(); }
+});
+
+it('treats a timed out request as unknown', async () => {
+  expect(await gateway('demo', base, 1, model, async () => {
+    throw new DOMException('timeout', 'TimeoutError');
+  })).toEqual({ gateway: 'unknown' });
+});
+
+it('limits route changes and never reuses a served model for a different request', async () => {
+  let now = 0;
+  vi.spyOn(performance, 'now').mockImplementation(() => now);
+  const get = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json(row));
+  const cache = new GatewaySample();
+  try {
+    expect(await cache.sample('demo', base, 1, model)).toHaveProperty('served');
+    now = 9999;
+    expect(await cache.sample('demo', base, 1, model)).toHaveProperty('served');
+    expect(await cache.sample('demo', base, 1, 'claude-opus-4')).toEqual({ gateway: 'unknown' });
+    expect(get).toHaveBeenCalledTimes(1);
+    now++;
+    expect(await cache.sample('demo', base, 1, 'claude-opus-4')).toEqual({ gateway: 'idle' });
+    expect(get).toHaveBeenCalledTimes(2);
+  } finally { vi.restoreAllMocks(); }
 });

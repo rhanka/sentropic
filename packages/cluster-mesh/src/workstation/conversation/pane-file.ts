@@ -86,6 +86,7 @@ async function reap(path: string, id: string, proc: string) {
 }
 
 export async function sweepPane(env: NodeJS.ProcessEnv, proc = '/proc') {
+  if (!await readFile(join(proc, "self", "stat"), "utf8").catch(() => undefined)) return;
   const path = folder(env);
   if (!path) return;
   const dir = await openFolder(path);
