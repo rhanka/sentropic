@@ -151,3 +151,125 @@ test('each refusal has its reason, and nothing is asked of the workstation for i
   assert.deepEqual(await c.said(c.older(first)), [409, 'stale-cursor']);
   assert.deepEqual(c.asked(), []);
 });
+
+test('another conversation of the workstation ends the request and begins the past again', async (t) => {
+  const { older, said, asked, send, live, get } = await started(t);
+  const wait = older();
+  await flow();
+  live('another');
+  assert.deepEqual(await said(wait), [409, 'replaced']);
+  await get('bootstrap');
+  send(asked()[0], [words('old', 'Not of this conversation.')], first);
+  const next = older();
+  await flow();
+  assert.deepEqual([asked()[1].producer, asked()[1].before], ['another', null]);
+  send(asked()[1], [words('new', 'Yes.')], null);
+  assert.equal((await (await next).json()).events[0].streamId, 'new');
+});
+
+test('a page that breaks the rules is refused, and the live conversation goes on', async (t) => {
+  const good = { index: 0, last: true, partial: false, before: null, event: words('t', 'x') };
+  const approval = { turnId: 't', kind: 'status', data: { status: 'approval_required', metadata: { displayId: 'd', toolName: 'Bash', toolCallId: 'c',
+    expiresAt: 10_000, argsDigest: 'a'.repeat(64), scope: 'file', detail: 'run', target: 'rm' } } };
+  const broken: Fields[][] = [
+    { ...good, index: 1 }, { ...good, last: 'yes' }, { ...good, partial: undefined }, { ...good, before: 'x' }, { ...good, before: undefined },
+    { ...good, last: false }, { ...good, extra: 1 }, { index: 0, last: false, partial: false }, { ...good, event: null },
+    { ...good, event: { ...words('t', 'x'), more: 1 } }, { ...good, event: { kind: 'content_delta', data: { delta: 'x' }, sequence: 1 } },
+    { ...good, event: { ...words('t', 'x'), data: { delta: 1 } } }, { ...good, event: { turnId: 't', kind: 'unknown', data: {} } },
+    { ...good, event: approval }, { ...good, event: { turnId: 'view:t', kind: 'status', data: snapshot.payload.data } },
+    { ...good, event: words('t', 'y'.repeat(8_192)) },
+  ].map((fields) => [fields]);
+  // Every frame of one page says the same thing of its start.
+  broken.push([{ index: 0, last: false, partial: true, event: words('t', 'x') }, { ...good, index: 1, partial: false }]);
+  for (const frames of broken) {
+    const { older, said, asked, frame, goesOn } = await started(t);
+    const wait = older();
+    await flow();
+    for (const fields of frames) frame(asked()[0], fields);
+    assert.deepEqual(await said(wait), [502, 'invalid-reply'], JSON.stringify(frames).slice(0, 120));
+    await goesOn();
+    assert.deepEqual(await said(older()), [502, 'invalid-reply'], 'the workstation gives this place once');
+  }
+});
+
+test('a page has 48 events and 48 KiB at most', async (t) => {
+  for (const events of [Array.from({ length: 49 }, (_, i) => words('t', String(i))), Array.from({ length: 8 }, () => words('t', 'z'.repeat(6_800)))]) {
+    const { older, said, asked, send, goesOn } = await started(t);
+    const wait = older();
+    await flow();
+    send(asked()[0], events, null);
+    assert.deepEqual(await said(wait), [502, 'invalid-reply']);
+    await goesOn();
+  }
+  const { older, asked, send } = await started(t);
+  const wait = older();
+  await flow();
+  send(asked()[0], Array.from({ length: 48 }, (_, i) => words('t', String(i))), null);
+  assert.equal((await (await wait).json()).events.length, 48, 'a whole page passes');
+});
+
+test('one view keeps 1 MiB of older turns', async (t) => {
+  const { older, said, asked, send } = await started(t);
+  const heavy = Array.from({ length: 7 }, () => words('t', 'z'.repeat(6_800)));
+  let place: string | undefined;
+  for (let i = 0; i < 40; i++) {
+    const wait = older(place);
+    await flow();
+    if (asked().length === i) {
+      assert.deepEqual(await said(wait), [404, 'limit']);
+      assert.ok(i >= 21, `${i} pages`);
+      assert.equal((await older()).status, 200, 'what was read is still served');
+      return;
+    }
+    place = String(i).padStart(16, '0');
+    send(asked()[i], heavy, place);
+    assert.equal((await wait).status, 200);
+  }
+  assert.fail('no limit');
+});
+
+test('a page that nobody asked for, foreign or late, changes nothing', async (t) => {
+  const { asked, frame, send, goesOn, older, host, ch } = await started(t);
+  const stranger = { ch, sid: terminal.sid, producer: snapshot.producer, requestId: 'nobody', before: null };
+  send(stranger, [words('t', 'x')], first);
+  await goesOn();
+  const wait = older();
+  await flow();
+  const [request] = asked();
+  send({ ...request, requestId: 'other' }, [words('t', 'x')], first);
+  send({ ...request, producer: 'other' }, [words('t', 'x')], first);
+  frame(request, { sid: 'another-session', index: 0, last: true, partial: false, before: null, event: words('t', 'x') });
+  assert.equal(host.socket.closed, undefined);
+  send(request, [words('t', 'Right.')], null);
+  assert.equal((await (await wait).json()).events[0].data.delta, 'Right.');
+  send(request, [words('t', 'Twice.')], null);
+  await goesOn();
+});
+
+test('nobody else reads them, and a share that ends during the wait ends the answer', async (t) => {
+  const { older, asked, send, service } = await started(t);
+  for (const [extra, status] of [[{ cookie: '' }, 401], [{ cookie: 'other' }, 401], [{ origin: 'https://other.invalid' }, 403],
+    [{ 'Sec-Fetch-Site': 'cross-site' }, 403], [{ 'X-Remote-View': 'stale' }, 403]] as const) {
+    assert.equal((await older(undefined, extra)).status, status);
+  }
+  assert.deepEqual(asked(), []);
+  const wait = older();
+  await flow();
+  assert.equal(asked().length, 1);
+  service.revokeShare(terminal.sid);
+  send(asked()[0], [words('t', 'secret')], null);
+  const answer = await wait;
+  assert.equal(answer.status, 403);
+  assert.doesNotMatch(await answer.text(), /secret/);
+});
+
+test('older turns never move the live conversation, its journal or its credit', async (t) => {
+  const { older, asked, send, host, feed, get } = await started(t);
+  const before = [feed().store.head, feed().store.entries(0).length, host.socket.all('x-sx-watch').length];
+  const wait = older();
+  await flow();
+  send(asked()[0], [question('t8', 'Old?'), words('t8', 'Old.')], first);
+  assert.equal((await wait).status, 200);
+  assert.deepEqual([feed().store.head, feed().store.entries(0).length, host.socket.all('x-sx-watch').length], before);
+  assert.doesNotMatch(JSON.stringify(await (await get('bootstrap')).json()), /Old/);
+});
