@@ -42,6 +42,7 @@ import { messages } from "../../../../conversation/pane-messages.js";
 import { readLoops } from "../../../../conversation/pane-loops.js";
 import { preparePane, sweepPane } from "../../../../conversation/pane-file.js";
 import { FinishedRows } from "./finished-rows.js";
+import { JobQueue } from "../../../../conversation/pane-jobs.js";
 import { SummaryPublisher, type SummarySink, type SummaryTarget } from "../../../../conversation/summary.js";
 import { withHandoff, type Handoff } from "../../../../conversation/handoff.js";
 import { readOpenOwner } from "../../../../shared/catalogue-open.js";
@@ -250,6 +251,7 @@ export function createCatalogueProjector(
   options: CatalogueProjectorOptions
 ): CatalogueProjector {
   const root = options.root;
+  const jobs = new JobQueue(root, options.env ?? process.env);
   const configDir = options.configDir;
   const env = options.env;
   const readNativeInventory = options.readNativeInventory ?? defaultListNativeInventoryForRemote;
@@ -795,6 +797,7 @@ export function createCatalogueProjector(
         void sweepPane(env ?? process.env).catch(() => {}).finally(() => { nextSweep = clock.now() + 60000; });
       }
       const publisher = summaries;
+      let queue: ReturnType<JobQueue["snapshot"]> | undefined;
       const loops = readLoops(root, env ?? process.env, now);
       void publisher.refresh(projection.rows.flatMap<SummaryTarget>(row => {
         const { sessionId: sid, shareRevision, generation, incarnation } = row;
@@ -826,6 +829,13 @@ export function createCatalogueProjector(
         return [{ sid, pid, shareRevision,
           env: env ?? process.env,
           sampledAt: now,
+          jobs: async () => {
+            const owners = presencesByNativeId.get(target.nativeId)?.filter(item => item.fresh);
+            const owner = owners?.length === 1 && owners[0]?.session.instance;
+            if (!owner || !inventory.complete) return;
+            queue ??= jobs.snapshot(nativesById);
+            return (await queue)?.(target.nativeId, owner);
+          },
           waiting: async () => {
             const owners = presencesByNativeId.get(target.nativeId)?.filter(item => item.fresh);
             const owner = owners?.length === 1 && owners[0]?.session.instance;
