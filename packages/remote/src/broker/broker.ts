@@ -325,6 +325,8 @@ interface Sync {
   epoch: number;
   lastAckedInSeq: number;
   replayedThrough: number;
+  /** The page comes back on another connection than the lease: it is told of its loss with the answer. */
+  lost?: true;
 }
 
 interface Channel {
@@ -1597,7 +1599,9 @@ export class RemoteBroker {
     if (mapping?.link !== link || mapping.ch !== record.ch) return;
     // The workstation refuses one operation, not the terminal: its channel stays open.
     if (record.t === 'err' && record.code === 'not-controller' && mapping.opened) {
+      const sync = channel.sync;
       channel.sync = undefined;
+      if (sync?.lost) this.#notifyLoss(channel, sync.epoch);
       return this.#release(channel, 'released');
     }
     if (record.t === 'err' || record.t === 'term.close') {
@@ -1760,10 +1764,11 @@ export class RemoteBroker {
         : resume?.lastAckedInSeq ?? lease?.ackThrough ?? 0;
       if (kept) this.#ackThrough(kept, through);
       const holder = this.#controller(channel);
-      if (holder !== channel && (resume || channel.lease !== lease)) {
-        if (channel.lease === lease) this.#notifyLoss(channel, epoch);
-      }
-      this.#sync(channel, epoch, holder !== channel && holder?.lease?.epoch === epoch ? 0 : through);
+      // Server need 1: when another connection keeps the lease, the page is told that it lost it
+      // when the workstation answers this sync. A lease that is over is told at once.
+      const observer = holder !== channel && resume !== undefined && channel.lease === lease;
+      if (observer && !holder) this.#notifyLoss(channel, epoch);
+      this.#sync(channel, epoch, holder !== channel && holder?.lease?.epoch === epoch ? 0 : through, observer && !!holder);
     }
     this.#grantTerminal(channel);
     if (channel.acquireOnOpen) {
@@ -1895,7 +1900,10 @@ export class RemoteBroker {
     }
     const mapping = channel.mapping;
     const browser = channel.browser;
-    if (!mapping?.opened || !channel.browserReady || !browser.socket || channel.sync) return;
+    if (!mapping?.opened || !channel.browserReady || !browser.socket) return;
+    // Nothing can be asked before the workstation answers the sync of this channel: the page is
+    // answered, and can press again.
+    if (channel.sync) return this.#refuseControl(channel, 'refused-held');
     const holder = this.#controller(channel);
     // One request at a time for a terminal, until the workstation has answered it (M5).
     if ((holder && !this.#leftBehind(holder, channel)) || [...channel.node.channels].some((peer) =>
@@ -3177,12 +3185,12 @@ export class RemoteBroker {
     }
   }
 
-  #sync(channel: Channel, epoch: number, lastAckedInSeq: number): void {
+  #sync(channel: Channel, epoch: number, lastAckedInSeq: number, lost = false): void {
     const mapping = channel.mapping!;
     const record: InputSync = {
       t: 'term.in.sync', ch: mapping.ch, sid: channel.sid, ...channel.identity!, epoch, lastAckedInSeq,
     };
-    channel.sync = { epoch, lastAckedInSeq, replayedThrough: lastAckedInSeq };
+    channel.sync = { epoch, lastAckedInSeq, replayedThrough: lastAckedInSeq, ...(lost ? { lost } : {}) };
     this.#sendTrunk(mapping.link, record);
   }
 
@@ -3192,6 +3200,14 @@ export class RemoteBroker {
       return this.#dropLink(channel.mapping!.link, 'protocol-error');
     }
     channel.sync = undefined;
+    if (sync.lost) {
+      // The workstation bound the lease to this channel, which the site does not give it: it goes back.
+      const mapping = channel.mapping!;
+      this.#sendTrunk(mapping.link, {
+        t: 'term.ctl', action: 'release', ch: mapping.ch, sid: channel.sid, ...channel.identity!, epoch: sync.epoch,
+      });
+      return this.#notifyLoss(channel, sync.epoch);
+    }
     const lease = channel.lease;
     if (lease?.epoch === sync.epoch) {
       if (record.evicted) {

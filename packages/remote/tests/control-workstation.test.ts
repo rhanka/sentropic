@@ -173,10 +173,12 @@ test('a page in control that comes back after a short cut keeps its terminal, an
   // A new connection: the former one keeps its lease and its channel, bound at the workstation.
   const back = h.page();
   back.send({ t: 'resume', ch: 2, nodeId: ws.nodeId, ...terminal, epoch: 1, lastAckedInSeq: 0, afterSeq: null, receivedSegBytes: 0 });
-  await until('the sync is refused', () => ws.client.some(({ t: type, code }) => type === 'err' && code === 'not-controller'));
-  for (let i = 0; i < 40; i++) await turn();
+  // The page is told when the workstation refuses the sync, and presses at once.
+  await until('the page is told', () => back.socket.all('term.ctl.state').length > 0);
+  assert.equal(ws.client.some(({ t: type, code }) => type === 'err' && code === 'not-controller'), true, 'after the refusal');
   assert.deepEqual([back.socket.all('err'), back.socket.all('term.exit'), back.state().state], [[], [], 'released']);
   await back.take();
+  assert.equal(back.state().state, 'refused-step-up-required', 'the first press is answered');
   await back.take(back.confirm().challenge);
   await until('control', () => back.state().state === 'granted');
   await back.type(2);

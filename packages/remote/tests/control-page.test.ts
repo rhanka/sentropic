@@ -7,6 +7,8 @@ import { joined } from './fixtures/ui/joined.ts';
 // The real page on the real broker asks for control, and each answer of the site lets it ask again.
 
 const timeout = 5_000;
+/** The button that asks for control, whatever it says: « Take control », or « … again » after a loss. */
+const take = (root: HTMLElement) => [...root.querySelectorAll('button')].find((item) => item.textContent?.startsWith('Take control'))!;
 
 /** The page of `joined`, which gave control back, asks for it again. */
 async function asking(t: Parameters<typeof joined>[0]) {
@@ -32,4 +34,32 @@ test('a grant that the site no longer accepts answers the page, and the page can
   button(j.f.root, 'Take control').click();
   j.pump();
   assert.equal(j.asked(), 3);
+});
+
+// Server need 1: the lease of the page stays with its former connection until the workstation
+// answers the sync of the new one. Until then, a press could only be lost.
+test('a page back on a new connection is told of its loss when the workstation answers, and its first press asks', { timeout }, async (t) => {
+  for (const answer of ['refused', 'synced'] as const) {
+    const j = await joined(t);
+    const asked = () => j.node.socket.all('term.ctl').filter(({ action }) => action === 'acquire').length;
+    j.pages[0].cut();
+    j.retries.pop()!();
+    await j.pages[1].open();
+    const { ch } = j.node.socket.last('term.open');
+    j.node.opened(ch, 7);
+    j.pump();
+    // A person presses as soon as the page lets them.
+    take(j.f.root).click();
+    j.pump();
+    assert.equal(asked(), 1, `${answer}: nothing is asked before the answer`);
+    if (answer === 'refused') j.node.receive({ t: 'err', ch, code: 'not-controller', retryable: false });
+    else j.node.receive({ t: 'term.in.synced', ch, sid: terminal.sid, epoch: 7, syncedThroughInSeq: 0, evicted: false });
+    j.pump();
+    take(j.f.root).click();
+    j.pump();
+    assert.equal(asked(), 2, `${answer}: the first press after it asks`);
+    j.node.receive({ t: 'term.ctl.state', ch, ...terminal, state: 'granted', epoch: 8 });
+    j.pump();
+    assert.equal(j.shown().status, 'You have control', answer);
+  }
 });
