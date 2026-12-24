@@ -264,3 +264,116 @@ it.each([false, true])('retries an append during envelope reads immediately (cac
   expect(io.reads).toBe(2);
   expect(diagnostics).toEqual([]);
 });
+
+it('retries a completed last row immediately without publishing or reporting the partial parse', () => {
+  const row = alias('owner', 'old');
+  writeFileSync(io.file, row.slice(0, -1));
+  message('old', 'legacy');
+  io.afterRead = (file) => {
+    if (file !== io.file) return;
+    io.afterRead = undefined;
+    appendFileSync(io.file, '}\n');
+  };
+  expect([...store.scanInboxGroups('owner').keys()]).toEqual(['legacy']);
+  expect(io.reads).toBe(2);
+  expect(diagnostics).toEqual([]);
+});
+
+it('refuses after the second append and leaves the next scan free to read the stable revision', () => {
+  writeFileSync(io.file, 'null\n');
+  message('old', 'legacy');
+  io.afterRead = (file) => {
+    if (file === io.file && io.reads <= 2) appendFileSync(io.file, alias('owner', 'old') + '\n');
+  };
+  expect(() => store.scanInboxGroups('owner')).toThrow('Incomplete inbox scan');
+  expect(io.reads).toBe(2);
+  expect(diagnostics).toEqual([]);
+  expect([...store.scanInboxGroups('owner').keys()]).toEqual(['legacy']);
+  expect(io.reads).toBe(3);
+});
+
+it('rechecks a partial last row when the writer finishes it between scans', () => {
+  writeFileSync(io.file, alias('owner', 'old').slice(0, -1));
+  message('old', 'legacy');
+  expect(store.scanInboxGroups('owner').size).toBe(0);
+  expect(store.scanInboxGroups('owner').size).toBe(0);
+  appendFileSync(io.file, '}\n');
+  expect([...store.scanInboxGroups('owner').keys()]).toEqual(['legacy']);
+  expect(io.reads).toBe(2);
+});
+
+it('keeps strict envelope checks independent from the shared alias revision', () => {
+  writeFileSync(io.file, 'bad\n' + alias('owner', 'old') + '\n');
+  message('old', 'legacy');
+  const dir = inboxDir(store.paths, 'other');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'bad.json'), '{');
+  expect(() => store.scanInboxGroups('other')).toThrow('Incomplete inbox scan');
+  expect([...store.scanInboxGroups('owner').keys()]).toEqual(['legacy']);
+  expect(io.reads).toBe(1);
+});
+
+it('drops rows with missing or invalid routing fields before choosing the legacy owner', () => {
+  writeFileSync(io.file, [
+    '{"legacyInstance":"old","at":"2020"}', '{"instance":"peer","at":"2020"}',
+    '{"instance":"peer","legacyInstance":"old","at":""}', '{"instance":"peer","legacyInstance":2,"at":"2020"}',
+    alias('', 'old'), alias('peer', ''), alias('owner', 'old'),
+  ].join('\n'));
+  expectOwner('old', 'owner', ['peer']);
+  expect(diagnostics).toEqual([diagnostic(0, 6)]);
+});
+
+it('picks up the first alias between scans and drops cached rows when the file disappears', () => {
+  const scan = () => [...store.scanInboxGroups('first').keys()];
+  message('first', 'direct');
+  message('old', 'legacy');
+  expect(scan()).toEqual(['direct']);
+  writeFileSync(io.file, alias('first', 'old'));
+  expect(scan()).toEqual(['direct', 'legacy']);
+  rmSync(io.file);
+  expect(scan()).toEqual(['direct']);
+  writeFileSync(io.file, alias('other', 'old'));
+  expect(scan()).toEqual(['direct']);
+  expect([...store.scanInboxGroups('other').keys()]).toEqual(['legacy']);
+  expect(io.reads).toBe(2);
+});
+
+it('notifies both sessions and retains their baselines across an unreadable poll', () => {
+  writeFileSync(io.file, '\0bad\n' + alias('owner', 'old') + '\n');
+  message('old', 'legacy');
+  message('peer', 'direct');
+  const { poller, arrivals } = follow('owner', 'peer');
+  poller.poll();
+  expect(arrivals).toEqual([['owner', 'legacy'], ['peer', 'direct']]);
+  io.deny = true;
+  message('old', 'next');
+  poller.poll();
+  expect(poller.current!.inboxIds.get('owner')).toBeUndefined();
+  io.deny = false;
+  poller.poll();
+  expect(arrivals).toEqual([['owner', 'legacy'], ['peer', 'direct'], ['owner', 'next']]);
+  expect(io.reads).toBe(1);
+});
+
+it('reads 50,000 aliases including two damaged rows once across five scans', () => {
+  const actor = (i: number) => 'host:workspace-' + i + ':abcd12345678';
+  const rows = Array.from({ length: 50_000 }, (_, i) => alias(actor(i), 'host:workspace-' + i));
+  rows[33238] = '\0'.repeat(134) + rows[33238];
+  rows[34579] = '\0'.repeat(144) + rows[34579];
+  const data = rows.join('\n') + '\n';
+  writeFileSync(io.file, data);
+  message('host:workspace-49999', 'last');
+  const times: number[] = [];
+  const results: string[][] = [];
+  for (let i = 0; i < 5; i++) {
+    const start = performance.now();
+    try { results.push([...store.scanInboxGroups(actor(49999)).keys()]); }
+    catch (error) { results.push([String(error)]); }
+    times.push(performance.now() - start);
+  }
+  console.info('alias scans', JSON.stringify({ ms: times, bytes: io.bytes, reads: io.reads, results }));
+  expect(results).toEqual(Array.from({ length: 5 }, () => ['last']));
+  expect(io.reads).toBe(1);
+  expect(io.bytes).toBe(Buffer.byteLength(data));
+  expect(diagnostics).toEqual([diagnostic(2, 0)]);
+});
