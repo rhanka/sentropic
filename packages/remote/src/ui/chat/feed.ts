@@ -1,6 +1,6 @@
 import { olderTurns } from './history.ts';
 import type { OlderState } from './history.ts';
-import { above, joined, projection } from './model.ts';
+import { above, joined, projection, tellsAgain } from './model.ts';
 import type { Message, Projection } from './model.ts';
 import { connectChat } from './reader.ts';
 import type { ChatEvent, FeedState, Fields } from './reader.ts';
@@ -89,12 +89,13 @@ export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
   function replace(forced: boolean) {
     if (!incoming) return;
     const shown = messages();
-    const last = shown.at(-1)?.key;
+    // What came from an older page is not told again.
+    const last = live.messages.at(-1) ?? shown.at(-1);
     const told = incoming.messages;
     // An empty reading never erases a conversation. It is one once the source had the time to speak.
     if (!told.length && (last || !incoming.capabilities || !forced)) return;
-    // It has not come back yet to the last message on screen.
-    if (last && !told.some(({ key }) => key === last) && !(forced && state === 'live')) return;
+    // It has not come back yet to the last words on screen: drawn without them, a person would lose the line that they read.
+    if (last && !tellsAgain(told, last) && !(forced && state === 'live')) return;
     clearTimers();
     earlier = above(shown, told);
     forgetPages();

@@ -195,6 +195,18 @@ export function above(shown: readonly Message[], newer: readonly Message[]): { m
   return { messages, near: at >= 0 && turnOf(shown[at]) === turnOf(newer[0]) };
 }
 
+/** The letters that a message has. What the agent asked is not in them: it can be over meanwhile, and is then not told again. */
+const letters = ({ blocks }: Message) => blocks.reduce((sum, block) => block.type === 'text' ? sum + block.text.trim().length : sum, 0);
+/**
+ * Whether a newer reading has come back to the end of this message. While the agent still writes, a question comes before its
+ * answer, and a long text in several parts.
+ */
+export function tellsAgain(newer: readonly Message[], last: Message): boolean {
+  const again = newer.find(({ key }) => key === last.key);
+  const call = last.blocks.filter(({ type }) => type === 'tool-call').at(-1)?.key;
+  return again !== undefined && letters(again) >= letters(last) && (!call || again.blocks.some(({ key }) => key === call));
+}
+
 /** The live conversation. `gap`: something is missing before its first event. */
 export function projection(gap = false) {
   const turns: Turns = new Map();
