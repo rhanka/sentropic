@@ -32,16 +32,21 @@ export interface ClaudeSessionOptions {
 const SESSION_ID = /^[a-z0-9][a-z0-9-]{7,63}$/i;
 const MAX_DESCENDANTS = 64;
 
-/** Field 22 of `/proc/<pid>/stat`: with the pid, it names one process for the whole boot. */
-async function startTicks(proc: string, pid: number, bound = false): Promise<string | null> {
-  try {
-    const raw = await readFile(join(proc, String(pid), 'stat'), 'utf8');
-    return raw.slice(raw.lastIndexOf(')') + 2).split(' ')[19] ?? null;
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (bound && (code === 'ENOENT' || code === 'ESRCH')) throw new SourceStopped('session-ended');
-    throw error;
+/** A procfs race belongs to one process, not to the whole generation. */
+function processFault(error: unknown, bound: boolean): null {
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  if (code === 'ENOENT' || code === 'ESRCH') {
+    if (bound) throw new SourceStopped('session-ended');
+    return null;
   }
+  if (!bound && sourceStop(error)?.reason === 'access-refused') return null;
+  throw error;
+}
+
+/** Field 22 of `/proc/<pid>/stat`: with the pid, it names one process for the whole boot. */
+async function startTicks(proc: string, pid: number, bound: boolean): Promise<string | null> {
+  const raw = await readFile(join(proc, String(pid), 'stat'), 'utf8').catch(error => processFault(error, bound));
+  return raw?.slice(raw.lastIndexOf(')') + 2).split(' ')[19] ?? null;
 }
 
 async function children(proc: string, pid: number): Promise<number[]> {
@@ -68,19 +73,32 @@ async function metadata(path: string): Promise<Record<string, unknown> | null> {
   });
 }
 
-async function sessionOf(pid: number, options: ClaudeSessionOptions): Promise<ClaudeSession | null> {
+async function sessionOf(pid: number, options: ClaudeSessionOptions, bound: boolean): Promise<ClaudeSession | null> {
   const proc = options.proc ?? '/proc';
   const processDir = join(proc, String(pid));
-  if ((await stat(processDir)).uid !== process.getuid?.()) throw new SourceStopped('access-refused');
-  const config = await configDir(proc, pid, options.env);
-  const ticks = await startTicks(proc, pid);
-  if (!config || !ticks || !/^\d+$/.test(ticks)) return null;
-  const record = await metadata(join(config, 'sessions', `${pid}.json`));
+  const owner = await stat(processDir).catch(error => processFault(error, bound));
+  if (!owner || owner.uid !== process.getuid?.()) {
+    if (bound) throw new SourceStopped('access-refused');
+    return null;
+  }
+  const config = await configDir(proc, pid, options.env).catch(error => processFault(error, bound));
+  if (!config) return null;
+  const ticks = await startTicks(proc, pid, bound);
+  if (!ticks || !/^\d+$/.test(ticks)) return null;
+  const record = await metadata(join(config, 'sessions', `${pid}.json`)).catch(error => {
+    if (!bound && sourceStop(error)?.reason === 'access-refused') return null;
+    throw error;
+  });
   if (!record) return null;
+  if (record.pid !== pid || record.procStart !== ticks) {
+    if (bound) throw new SourceStopped('identity-changed');
+    return null;
+  }
+  // The process now has its own matching record. Its checks must fail closed.
   const { sessionId, cwd, name } = record;
-  if (record.pid !== pid || record.procStart !== ticks || typeof sessionId !== 'string' ||
-      !SESSION_ID.test(sessionId) || typeof cwd !== 'string' || !isAbsolute(cwd) ||
-      await readlink(join(processDir, 'cwd')) !== cwd || record.agentId || record.isSidechain) {
+  if (typeof sessionId !== 'string' || !SESSION_ID.test(sessionId) || typeof cwd !== 'string' || !isAbsolute(cwd) ||
+      await readlink(join(processDir, 'cwd')).catch(error => processFault(error, true)) !== cwd ||
+      record.agentId || record.isSidechain) {
     throw new SourceStopped('identity-changed');
   }
   const folder = cwd.replace(/[^a-zA-Z0-9]/g, '-');
@@ -101,7 +119,7 @@ export async function findClaudeSession(
   const proc = options.proc ?? '/proc';
   if (!Number.isSafeInteger(pid) || pid <= 1) return null;
   try {
-    const rootStart = await startTicks(proc, pid, true);
+    const rootStart = await startTicks(proc, pid, prior?.pid === pid);
     if (!rootStart) return null;
     if (prior) {
       const ticks = prior.pid === pid ? rootStart : await startTicks(proc, prior.pid, true);
@@ -111,12 +129,18 @@ export async function findClaudeSession(
     for (let seen = 0; generation.length > 0;) {
       seen += generation.length;
       if (seen > MAX_DESCENDANTS) return null;
-      const sessions = (await Promise.all(generation.map(item => sessionOf(item, options)))).filter(item => item !== null);
-      if (sessions.length > 0) {
-        if (sessions.length !== 1 || await startTicks(proc, pid, true) !== rootStart) throw new SourceStopped('identity-changed');
-        return sessions[0]!;
+      const sessions = (await Promise.all(generation.map(item => sessionOf(item, options, item === prior?.pid))))
+        .filter(item => item !== null);
+      if (sessions.length > 1) return null;
+      const session = sessions[0];
+      if (session) {
+        const current = await startTicks(proc, pid, session.pid === pid || prior?.pid === pid);
+        if (!current) return null;
+        if (current !== rootStart) throw new SourceStopped('identity-changed');
+        return session;
       }
-      generation = (await Promise.all(generation.map(item => children(proc, item)))).flat();
+      generation = (await Promise.all(generation.map(item => children(proc, item)
+        .catch(error => processFault(error, item === prior?.pid) ?? [])))).flat();
     }
   } catch (error) {
     const stop = sourceStop(error);
