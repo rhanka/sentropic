@@ -4,7 +4,7 @@
 - [ ] From Remote, a person reads the conversation of a shared Claude session running on their workstation, sees what it writes and what it waits for, and opens its terminal at the present; the workstation decides what may leave.
 
 ## Scope / Guardrails
-- [x] Scope limited to `packages/cluster-mesh`, plus the version strings of the release (`BRCV-EX1`).
+- [x] Scope limited to `packages/cluster-mesh`, the release versions (`BRCV-EX1`) and the Remote unlock test (`BRCV-EX3`).
 - [x] No migration, no route, no new runtime dependency.
 - [x] Make-only workflow; `ENV=test-cm-conversation` as the last argument; heavy gates run in the CI.
 - [x] Isolated worktree `tmp/cm-integration`; the root workspace stays untouched.
@@ -15,12 +15,13 @@
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
   - `packages/cluster-mesh/**`
+  - `packages/remote/tests/browser-gate/unlock.browser.ts`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`
   - `.cursor/rules/**`
   - `plan/NN-BRANCH_*.md`
-  - `api/**`, `ui/**`, `apps/**` and `packages/remote/**`, except under `BRCV-EX1`
+  - `api/**`, `ui/**`, `apps/**` and `packages/remote/**`, except under `BRCV-EX1` and `BRCV-EX3`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
   - `package-lock.json`
   - `api/package-lock.json`
@@ -31,6 +32,7 @@
   - Include reason, impact, and rollback strategy.
 
 ## Feedback Loop
+- [x] `BRCV-EX3` — `attention` (CM-CI-3) — `packages/remote/tests/browser-gate/unlock.browser.ts`. The socket can hide the banner before the recovery POST completes. Wait for the reply and its visible confirmation within the same deadline. Test only. Revert this patch to restore the banner-only wait.
 - [x] `BRCV-EX1` — `attention`: `package-lock.json`, `api/package-lock.json`, `packages/remote/package.json` (`clusterMeshCandidate`). Reason: the CI asks for a version bump of cluster-mesh and these files mirror that number. Impact: version strings only, no dependency change. Rollback: restore `0.48.3` in the three files.
 - [ ] `BRCV-FL1` — `attention` (review, minor): the first stop cause sets the reason and deadline of the shared drain; `killed` then `down` ends at 1,000 ms instead of 1,500 ms, and `down` then `lifetime-exceeded` loses the hard-expiry scan.
 - [ ] `BRCV-FL2` — `attention` (review, minor): after an unreadable boot time, parking starts again from zero; a later reading from another clock would be trusted and only delay the drop of a reader.
