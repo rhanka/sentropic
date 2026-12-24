@@ -255,6 +255,10 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
       terminal: active, sid: row.sid, fetcher: options.fetchImpl ?? globalThis.fetch.bind(globalThis), draft: draft.conversation,
       agent: () => catalogue.current()?.agent ?? '',
       waiting: () => catalogue.current()?.state === 'waiting',
+      answer() {
+        intent('st-pane-change', { pane: 'terminal', open: true });
+        active?.answer();
+      },
       panes(supported, count) {
         available = supported;
         pending = count;
