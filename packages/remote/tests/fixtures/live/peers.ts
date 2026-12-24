@@ -49,8 +49,9 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
   let replayed = 0;
   let typed = '';
   let refusal: string | undefined;
-  /** What it answers to who asks for control, and to a key. */
-  const says: { control: 'granted' | 'refused-held'; key: 'applied' | 'uncertain' } = { control: 'granted', key: 'applied' };
+  let grant = () => {};
+  /** What it answers to who asks for control, and to a key. `later`: once `grant` is called. */
+  const says: { control: 'granted' | 'refused-held' | 'later'; key: 'applied' | 'uncertain' } = { control: 'granted', key: 'applied' };
   const send = (frame: Wire) => socket.send(encodeRecord({ v: 1, s: ++seq, ...frame }, 32_768), { binary: true });
   let told = [...events ?? []];
   const teller = () => storyteller(told, (record) => send({ ...record }));
@@ -92,7 +93,9 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
       brought = replayed = 0;
       open(false);
     } else if (frame.t === 'term.ctl' && frame.action === 'acquire') {
-      send({ t: 'term.ctl.state', ch, sid, ...identity, state: says.control, ...(says.control === 'granted' ? { epoch: ++epoch } : {}) });
+      const decide = (state: string) => send({ t: 'term.ctl.state', ch, sid, ...identity, state, ...(state === 'granted' ? { epoch: ++epoch } : {}) });
+      if (says.control === 'later') grant = () => decide('granted');
+      else decide(says.control);
     } else if (frame.t === 'term.in') {
       typed += Buffer.from(String(frame.dataB64), 'base64').toString();
       send({ t: 'term.in.ack', ch, inSeq: frame.inSeq, result: says.key });
@@ -105,6 +108,7 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
   await received.next(expected);
   return Object.assign(received, {
     says,
+    grant: () => grant(),
     /** Everything that was typed in its terminals, also what `next` went past. */
     typed: () => typed,
     /** A page opens a terminal, and its program can write: the site ends the link of a workstation that writes before its first credit. */

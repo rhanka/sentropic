@@ -17,15 +17,16 @@ export function conversationSite() {
     const frame = `${id ? `id: ${id}\n` : ''}event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
     try { stream!.enqueue(new TextEncoder().encode(frame)); } catch { /* the page has left this stream */ }
   };
+  /** A `Response` has its own status and its own body. */
   const answer = (value: object | number, status = 200) =>
-    typeof value === 'number' ? new Response(null, { status: value }) : Response.json(value, { status });
+    value instanceof Response ? value : typeof value === 'number' ? new Response(null, { status: value }) : Response.json(value, { status });
   const fetcher: typeof fetch = async (input, init) => {
     const url = new URL(String(input), 'https://remote.example');
     const path = url.pathname.split('/').at(-1)!;
     calls.push({ path, query: url.search, headers: new Headers(init?.headers), body: init?.body ? JSON.parse(String(init.body)) : undefined });
     if (path === 'bootstrap') return answer(typeof next.bootstrap === 'number' ? next.bootstrap : { cursor: 'start', events: [], ...next.bootstrap });
     if (path === 'history') return answer(await next.pages.shift() ?? { events: [], before: null, partial: false });
-    if (path !== 'stream') return answer(next.writes.shift() ?? { disposition: 'pending' }, 202);
+    if (path !== 'stream') return answer(await next.writes.shift() ?? { disposition: 'pending' }, 202);
     return new Response(new ReadableStream({
       start(controller) {
         stream = controller;
