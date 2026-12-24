@@ -62,7 +62,7 @@ export type ChatBlock =
   | {
     readonly type: 'tool-call'; readonly id: string; readonly toolCallId: string; readonly toolName: string;
     readonly status: 'running' | 'completed' | 'failed'; readonly summary?: string; readonly result?: string;
-    /** Ask: what was asked, one argument after the other. The same list is not drawn again. */
+    /** Ask: what an open call asks, one argument after the other. The same list is not drawn again, and what is on screen stays when it grows. */
     readonly args: readonly ChatArgument[];
     readonly truncated: boolean; readonly expanded: boolean; readonly statusLabels: Words;
     readonly labels: { readonly args: string; readonly result: string; readonly truncated: string };

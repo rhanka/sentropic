@@ -60,6 +60,18 @@ test('a call whose start is not there shows what came back, and its request once
   assert.equal(body(), 'RequestFiledata/day.csvcontentmondaytuesdayResultFile created.');
 });
 
+test('only the request of an open call is read', (t) => {
+  const { element, render, line } = mounted(t);
+  const messages = turnsOf(weeklyReport());
+  const asked = () => element.props.messages[1].blocks.filter(({ type }: any) => type === 'tool-call').map(({ args }: any) => args.length);
+  render(messages);
+  assert.deepEqual(asked(), [0, 0, 0, 0]);
+  line('Edit · weekly.ts · completed').click();
+  assert.deepEqual(asked(), [0, 2, 0, 0]);
+  line('Edit · weekly.ts · completed').click();
+  assert.deepEqual(asked(), [0, 0, 0, 0]);
+});
+
 test('the line of a tool says what it is about, without the rest of its path', () => {
   for (const [args, subject] of [
     ['{"command":"npm run build\\nnpm run lint"}', 'npm run build'], ['{"file_path":"/home/someone/work/src/weekly.ts","content":"x"}', 'weekly.ts'],
