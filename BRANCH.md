@@ -20,7 +20,7 @@ One per session of a workstation, held on its node (`#withdraw` in `packages/rem
 | Event \ State | **Shared** (no mark) | **Withdrawn** (mark `channel`) | **Left out** (mark `list`) |
 |---|---|---|---|
 | **W**: `term.closed {opt-out}` or `err {excluded}` on an open, opening, parked or retired channel | Every page of this session gets one opt-out exit. Drop this session's rights as at R. Delay closes 5 s except for a refused open or a channel already closed. → Withdrawn | No second exit or drop. → Withdrawn | Its rights went at R. Keep the stronger mark. → Withdrawn |
-| **R**: the list shown leaves it out (a `cat.delta` removal, a whole list without it, a check of its workspace that refuses it) | Its pages exit with no cause; its channels close 5 s later; nothing goes back at once. Only what is its own goes, also with no channel of it: its leases, held requests, passkey steps and tickets; no grant covers it until a passkey on it. Every other session keeps its grant and lease, with no passkey asked; no invalidation. → Left out | No invalidation. → Withdrawn | Not in the last list shown: nothing. → Left out |
+| **R**: list removal, omission or confirmed workspace refusal | Pages exit without a cause. Drop this session's rights immediately, including tickets and held requests, even with no channel. Delay closes 5 s. Each newly known loss counts once per SID. One wire list may remove A now and B on its verdict. Neither advances the global fence or touches C. → Left out | No second drop. → Withdrawn | No second drop, including a delta after refusal. → Left out |
 | **N**: the workstation names it (a `cat.delta` upsert, a whole list with its row) | Nothing. → Shared | The mark goes. → Shared | The mark goes. → Shared |
 | **C**: a check of its workspace passes again: the list shows it, the workstation named nothing | N-A: already shown | The mark stays. → Withdrawn | The mark goes. → Shared |
 | **D**: the link ends and the workstation dials again | Same identity: offline until the next list; its channels open again on the new link; grants and the leases the workstation gives back stay; a first list without it is R. Another key or owner (same node id, mesh and tenant), with or without the old link: every grant, lease and step goes, once. → Shared | The mark stays on the node: an open while away, or at the admission of the new link, is refused; the other terminals resume. → Withdrawn | The mark stays, and so does the grant that no longer covers it. → Left out |
@@ -96,6 +96,7 @@ One per session of a workstation, held on its node (`#withdraw` in `packages/rem
   - [x] Round 6, M4 and R1 B2. Retain withdrawal marks for rows that can still surface under churn.
   - [x] Round 6, m2. Align the RM-S acceptance test with the takeover in §5.4.
   - [x] Round 6, Workspace answers. Keep missing membership and malformed evidence distinct from query errors and deadlines.
+  - [x] Round 6, m3. Process a workspace refusal as soon as it arrives, independently of pending checks and other sessions.
   - [ ] Lot gate:
     - [x] `make -f packages/remote/Makefile typecheck-remote ENV=test-remote-retake`
     - [x] `make -f packages/remote/Makefile lint-remote ENV=test-remote-retake`
