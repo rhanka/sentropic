@@ -28,6 +28,7 @@ export class FinishedRows {
     const entry = this.live.get(sid);
     if (!entry || entry.row.generation !== generation || entry.row.incarnation !== incarnation) return;
     const row = { ...entry.row, operable: false, workStatus: 'done' };
+    this.kept.delete(sid);
     this.kept.set(sid, { ...entry, row, until: now + 30 * 60_000 });
     if (this.kept.size > 16) this.kept.delete(this.kept.keys().next().value!);
   }
@@ -40,11 +41,14 @@ export class FinishedRows {
 
   aliases(sid: string) { return this.kept.get(sid)?.aliases ?? []; }
 
-  candidates(now: number, drop: (sid: string, row: CatalogueSessionRow) => boolean) {
+  candidates(now: number, drop: (sid: string, row: CatalogueSessionRow) => boolean | 'hide') {
     const result: CatalogueSessionRow[] = [];
     for (const [sid, { row, until }] of this.kept) {
-      if (now >= until || drop(sid, row)) this.kept.delete(sid);
-      else result.push(row);
+      const decision = now >= until || drop(sid, row);
+      if (decision === true) {
+        this.kept.delete(sid);
+        this.cache.delete(sid);
+      } else if (!decision) result.push(row);
     }
     return result;
   }
