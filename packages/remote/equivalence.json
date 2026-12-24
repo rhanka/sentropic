@@ -139,6 +139,7 @@
     "src/ui/step-up/prompt.ts",
     "src/ui/terminal/csp-style.ts",
     "src/ui/terminal/prompt-bar.ts",
+    "src/ui/terminal/submission.ts",
     "src/ui/terminal/xterm-csp.mjs",
     "tests/activation-render.test.ts",
     "tests/activation.test.ts",
