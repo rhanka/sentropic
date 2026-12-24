@@ -1,4 +1,9 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
+import { withdrawAll } from '../src/accounts/index.js';
 import { Adult, Browser, families, Home, minutes } from './fixtures/accounts/homes.js';
 
 // A answers for a, B for b. X is invited too, and wants to play with a: X's child x has the very nickname of b.
@@ -132,5 +137,111 @@ describe("accounts: a parent's phone left open", () => {
     const home = new Home(); const adult = new Adult(home, 'sign-in-n', '4821');
     await adult.signIn(); home.invited.add((await adult.family()).number);
     expect(await adult.call('/people/me', { nickname: [1, 7], code, declared: true })).toEqual([404, undefined]);
+  });
+});
+
+describe('accounts: a device', () => {
+  it('should be the child only in the browser that showed the digits', async () => {
+    const { home, A, a } = await families();
+    const [tablet, photo] = [new Browser(home), new Browser(home)]; const digits = await shownBy(tablet);
+    expect([tablet.who, (await tablet.call('/me'))[0]]).toEqual([undefined, 401]);
+    expect(await A.attach(a, digits)).toBe(204);
+    expect([tablet.who?.person, (await tablet.call('/me'))[1]]).toEqual([a, { id: a, nickname: [0, 10], kind: 'child' }]);
+    photo.cookies.set('__Host-accounts', digits);
+    expect([photo.who, await A.attach(a, digits)]).toEqual([undefined, 404]);
+    expect([await A.attach(A.id, await shownBy(photo)), photo.who]).toEqual([404, undefined]); // a phone becomes the one of an adult by the sign-in alone
+    expect((await tablet.call('/devices', {}))[0]).toBe(404); // somebody holds this device: sign out first
+  });
+
+  it('should say who answers for it when another invited adult was faster, and start again', async () => {
+    const { home, A, X, a, x } = await families(); const tablet = new Browser(home); const digits = await shownBy(tablet);
+    expect([await X.attach(x, digits), await A.attach(a, digits)]).toEqual([204, 404]); // the phone of the parent says no
+    expect((await tablet.call('/friends'))[1]).toEqual([{ id: X.id, nickname: [4, 14], kind: 'adult', state: 'yes' }]);
+    await tablet.call('/session/end', {});
+    expect([tablet.who, await A.attach(a, await shownBy(tablet)), tablet.who?.person]).toEqual([undefined, 204, a]);
+  });
+
+  it('should be out as soon as it is detached, and stay out', async () => {
+    const { home, A, B, a, b } = await families();
+    const name = await home.agree(A, a, B, b);
+    const [one, two, other] = [await home.tablet(A, a), await home.tablet(A, a), await home.tablet(B, b)]; const { session } = one.who!;
+    expect([home.accounts.isLive(session), (await A.family()).people[1]!.devices]).toEqual([true, 2]);
+    expect(await A.detach(a)).toBe(204);
+    expect([home.accounts.isLive(session), one.who, two.who, other.who?.person]).toEqual([false, undefined, undefined, b]);
+    expect([(await one.call('/me'))[0], (await one.call('/connections/cancel', { id: b }))[0], home.accounts.agreement(a, b)]).toEqual([401, 401, name]);
+  });
+
+  it('should end by itself: 90 days for a child, 30 for an adult', async () => {
+    const { home, A, a } = await families(); const tablet = await home.tablet(A, a); const { session } = tablet.who!;
+    home.shift += 31 * 1_440 * minutes; expect([A.who, tablet.who?.person]).toEqual([undefined, a]);
+    home.shift += 60 * 1_440 * minutes; expect([tablet.who, home.accounts.isLive(session)]).toEqual([undefined, false]);
+  });
+
+  it('should not let strangers fill the place of the digits, nor keep those that a device has replaced', async () => {
+    const { home, A, B, a, b } = await families(); const tablet = new Browser(home); const old = await shownBy(tablet); const digits = await shownBy(tablet);
+    for (let i = 0; i < 99; i += 1) expect((await new Browser(home).call('/devices', {}))[0]).toBe(200);
+    expect((await new Browser(home).call('/devices', {}))[0]).toBe(404);
+    expect([await A.attach(a, old), await A.attach(a, digits), tablet.who?.person]).toEqual([404, 204, a]);
+    expect(await home.agree(A, a, B, b)).toEqual(expect.any(String)); // two adults still can
+  });
+});
+
+describe('accounts: a no', () => {
+  it('should hold even if the app was not told, or fails when it is told', async () => {
+    const { home, agreement, A, B, a, b } = await families(); const tablet = await home.tablet(A, a);
+    for (const changed of [() => undefined, () => { throw new Error('the app is lost'); }]) {
+      expect(await home.agree(A, a, B, b)).toEqual(expect.any(String));
+      home.changed = changed;
+      expect([await tablet.call('/connections/cancel', { id: b }), agreement(a, b)]).toEqual([[204, undefined], undefined]); // the child stops alone
+    }
+    const seen: unknown[] = []; home.changed = () => undefined; await home.agree(A, a, B, b);
+    home.changed = () => { seen.push(agreement(a, b)); };
+    expect([await B.refuse(b, a), await B.refuse(b, a)]).toEqual([204, 404]);
+    expect(seen[0]).toBeUndefined(); expect(seen.length).toBeGreaterThan(0); // told after the write, never before
+  });
+
+  it('should close the whole family that leaves the list of the owner, and leave the no to the others', async () => {
+    const { home, agreement, A, B, a, b } = await families(); const name = await home.agree(A, a, B, b); const { number } = await B.family();
+    const [tablet, digits] = [await home.tablet(A, a), await B.digits(b)];
+    home.invited.delete(number);
+    expect([agreement(a, b), agreement(b, a), agreement(B.id, b), (await tablet.call('/friends'))[1]]).toEqual([undefined, undefined, undefined, [expect.objectContaining({ id: A.id })]]);
+    expect([await B.addChild([1, 1]), await B.digits(b), await B.attach(b, await shownBy(new Browser(home))), await A.accept(a, digits)]).toEqual(['', '', 404, { id: b, back: expect.any(Number) }]);
+    expect(agreement(a, b)).toBeUndefined();
+    await A.refuse(a, b); home.invited.add(number);
+    expect([agreement(a, b), agreement(B.id, b), name]).toEqual([undefined, expect.any(String), expect.any(String)]);
+  });
+});
+
+describe('accounts: a base that was lost, or put back', () => {
+  it('should bring back no device and no yes between two families from a copy, and keep each family whole', async () => {
+    const { home, A, B, a, b } = await families(); const [name, tablet] = [await home.agree(A, a, B, b), await home.tablet(A, a)]; expect(await home.agree(A, A.id, B, B.id)).toBeDefined();
+    const c = await A.addChild([2, 2]); await A.refuse(a, c);
+    const folder = mkdtempSync(join(tmpdir(), 'accounts-')); home.base.prepare('vacuum into ?').run(join(folder, 'copy')); const copy = new DatabaseSync(join(folder, 'copy'));
+    expect(await B.refuse(b, a)).toBe(204); // after the copy, which still has both yes
+    withdrawAll(copy);
+    const again = new Home(copy, home.invited); const [phone, other] = [new Adult(again, 'sign-in-a', '4821'), new Adult(again, 'sign-in-b', '7350')];
+    for (const device of [A, tablet]) { const back = new Browser(again); for (const [key, value] of device.cookies) back.cookies.set(key, value); expect([back.who, (await back.call('/me'))[0]]).toEqual([undefined, 401]); }
+    await phone.signIn(); await other.signIn();
+    expect((await phone.family()).people.map(({ id, devices, friends }) => [id, devices, friends.map((friend) => friend.id)])).toEqual([[A.id, 1, [a, c]], [a, 0, [A.id]], [c, 0, [A.id]]]);
+    expect([again.accounts.agreement(a, b), again.accounts.agreement(A.id, B.id), again.accounts.agreement(a, c)]).toEqual([undefined, undefined, undefined]);
+    expect((await again.tablet(phone, a)).who?.person).toBe(a); // the code of before still opens
+    const last = await again.agree(phone, a, other, b); expect(last).toEqual(expect.any(String)); expect(last).not.toBe(name);
+    copy.close(); rmSync(folder, { recursive: true });
+  });
+
+  it('should have no agreement in force on a new base, and ask the owner again for everybody', async () => {
+    const { home, A, a, b } = await families(); await home.agree(A, a, A, b);
+    const empty = new Home(new DatabaseSync(':memory:'), home.invited); const phone = new Adult(empty, 'sign-in-a', '4821'); await phone.signIn();
+    expect([empty.accounts.agreement(a, b), empty.accounts.agreement(A.id, a), empty.accounts.isLive('x'), (await phone.family()).invited]).toEqual([undefined, undefined, false, false]);
+  });
+
+  it('should keep nothing of a child who is erased, nor of a family whose adult leaves', async () => {
+    // The links between the tables erase the rest, even if the app has opened its base without them.
+    const { home, agreement, A, B, X, a, b } = await families(new Home(new DatabaseSync(':memory:', { enableForeignKeyConstraints: false })));
+    await home.agree(A, a, B, b); const tablet = await home.tablet(A, a);
+    const kept = (): string => Buffer.from(home.base.prepare("select group_concat(id || '|' || coalesce(sign_in, '') || '|' || coalesce(nickname, '')) as text from person").get()!.text as string).toString() + JSON.stringify(home.base.prepare('select * from may_play_with').all()) + JSON.stringify(home.base.prepare('select * from session').all());
+    expect([(await A.call('/people/erase', { id: a }))[0], agreement(a, b), tablet.who, kept().includes(a)]).toEqual([204, undefined, undefined, false]);
+    expect((await B.call('/people/erase', { id: B.id }))[0]).toBe(204);
+    expect([B.who, kept().includes(b), kept().includes(B.id), kept().includes('sign-in-b'), kept().includes(X.id)]).toEqual([undefined, false, false, false, true]);
   });
 });
