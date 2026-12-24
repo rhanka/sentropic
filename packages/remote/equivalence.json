@@ -189,6 +189,7 @@
     "tests/chat/stream.test.ts",
     "tests/conn-state-ui.test.ts",
     "tests/control-duration.test.ts",
+    "tests/control-lost.test.ts",
     "tests/control-records.test.ts",
     "tests/control-requests.test.ts",
     "tests/control-takeover.test.ts",
