@@ -6,7 +6,7 @@ import type { TestContext } from 'node:test';
 import { QUIET_MS } from '../src/ui/chat/feed.ts';
 import type { ChatEvent } from '../src/ui/chat/reader.ts';
 import { localizeTexts } from '../src/ui/i18n/text.ts';
-import { address, button } from './fixtures/ui/browser.ts';
+import { address, button, opened } from './fixtures/ui/browser.ts';
 import { conversation } from './fixtures/ui/conversation.ts';
 
 // The messages that the workstation, the site and this page agree on. No lane changes them alone.
@@ -14,6 +14,8 @@ const file = readFileSync(new URL('./fixtures/ANSWER-EXAMPLES.json', import.meta
 assert.equal(createHash('sha256').update(file).digest('hex'), 'f6f1277b31662d693d532c8fadcbf925c7c71a0910d6860c9a48df62c3a44358');
 const examples = JSON.parse(String(file));
 const { cards, limits, unconfirmed } = examples;
+/** What a workstation says of itself: it takes no answer, or it does. */
+const [never, able] = [examples.capabilities.off, examples.capabilities.on].map(({ page }: any) => page.data.data);
 
 const YES = 'Oui, cette fois';
 const OTHERS = 'Autres choix dans le terminal';
@@ -32,12 +34,15 @@ function turnOf({ page, record }: any): ChatEvent[] {
   return [{ type: 'status', streamId: asked.streamId, sequence: 1, data: { state: 'started' } } as ChatEvent, asked];
 }
 
+/** The same card, with another word in it. */
+const but = ({ page, ...card }: any, more: object) => ({ ...card, page: { ...page, data: { ...page.data, data: { ...page.data.data, ...more } } } });
+
 /** The page in French, an hour before the requests end, on a screen where all that is drawn is in sight. */
 async function reading(t: TestContext, ...story: any[]) {
   let now = 10_000;
   t.mock.method(Date, 'now', () => cards.bash.page.data.data.expiresAt - 3_600_000);
   t.mock.method(performance, 'now', () => now);
-  const f = await conversation(t, { says: examples.capabilities.on.page.data.data, story: story.flatMap(turnOf), before({ root, window }) {
+  const f = await conversation(t, { says: able, story: story.flatMap(turnOf), before({ root, window }) {
     root.ownerDocument.documentElement.lang = 'fr';
     localizeTexts(root);
     window.IntersectionObserver = class {
@@ -47,8 +52,8 @@ async function reading(t: TestContext, ...story: any[]) {
     } as any;
   } });
   const text = (selector: string) => [...f.root.querySelectorAll(selector)].map((node) => node.textContent);
-  const fire = (name: string, type: string, detail = 0) =>
-    void button(f.root, name).dispatchEvent(new f.window.MouseEvent(type, { bubbles: true, detail }) as unknown as Event);
+  const fire = (name: string, type: string, detail = 0, on = button(f.root, name)) =>
+    void on.dispatchEvent(new f.window.MouseEvent(type, { bubbles: true, detail }) as unknown as Event);
   return {
     ...f, text, fire,
     /** The buttons of the card. One in brackets does not answer. */
@@ -66,11 +71,21 @@ async function reading(t: TestContext, ...story: any[]) {
     },
     /** Something else happens in the conversation. */
     async tell(...events: ChatEvent[]) { await f.site.tell(events); await f.wait(QUIET_MS); },
+    /** The workstation says something else of itself. */
+    async say(says: object) { await f.site.say(says as never); await f.wait(); },
     /** The page lost its place: the site tells the conversation again, and its last word on each answer. */
-    async back(...receipts: object[]) {
-      f.site.next.bootstrap = { events: story.flatMap(turnOf).map(({ type, ...row }) => ({ ...row, eventType: type })), receipts };
+    async back(receipts: object[] = [], again = story) {
+      const events = [{ type: 'status', streamId: 'view:1', sequence: 1, data: able }, ...again.flatMap(turnOf)];
+      f.site.next.bootstrap = { events: events.map(({ type, ...row }) => ({ ...row, eventType: type })), receipts };
       await f.site.signal('stream_ready', { data: { resync: true } });
-      await f.wait(250);
+      await f.wait(1_000);
+      await f.wait(QUIET_MS);
+    },
+    /** The link was cut. Another one takes its place, and the site has nothing more to tell: the page goes on from what it has. */
+    async link() {
+      f.site.next.bootstrap = { continued: true };
+      f.socket.emit({ ...opened, chatViewRef: 'w'.repeat(32) });
+      await f.wait();
       await f.wait();
     },
   };
@@ -153,7 +168,7 @@ test('each reply and receipt, in any order, ends on the same words', async (t) =
     for (const { reply, page, bootstrap } of order) {
       if (reply) { resolve(Response.json(reply)); await f.wait(); }
       if (page) await f.tell(told(page));
-      if (bootstrap) await f.back(bootstrap);
+      if (bootstrap) await f.back([bootstrap]);
     }
     assert.deepEqual([f.said(), f.buttons()], [words, ['(' + YES + ')', '(Non)', words === APPLIED ? OTHERS : THERE]]);
     await f.tap(YES);
@@ -236,6 +251,9 @@ test('nothing leaves for a card that is not there any more, nor after control wa
     'the terminal answers': (f) => button(f.root, OTHERS).click(),
     'control is refused': (f) => f.socket.emit({ ...address, t: 'term.ctl.state', state: 'refused-held' }),
     'the link falls': (f) => f.site.cut(),
+    'another link takes its place': (f) => f.link(),
+    'the card goes and comes back': (f) => f.back(),
+    'the workstation takes no answer any more': (f) => f.say(never),
   };
   for (const [name, happens] of Object.entries(ways)) await t.test(name, async (t) => {
     const f = await reading(t, cards.bash);
@@ -246,5 +264,78 @@ test('nothing leaves for a card that is not there any more, nor after control wa
     f.grant();
     await f.wait(250);
     assert.deepEqual([f.posts(), f.text('.st-chatPermission__status')[0]], [[], NOTHING]);
+  });
+});
+
+test('a card has its buttons only while the workstation says that it takes an answer, and with a whole handle', async (t) => {
+  const { completePermissionContext, permissionResponse, ...unsaid } = able;
+  const drawn = (f: Awaited<ReturnType<typeof reading>>) => f.root.querySelector('.st-chatPermission')!.outerHTML;
+  let bare = '';
+  await t.test('no handle: the card that is answered in the terminal', async (t) => {
+    const f = await reading(t, but(cards.bash, { approvalId: undefined }));
+    assert.deepEqual(f.buttons(), [THERE]);
+    bare = drawn(f);
+  });
+  for (const more of [{ approvalId: '' }, { argsDigest: '' }]) await t.test('half a handle', async (t) => assert.equal(drawn(await reading(t, but(cards.bash, more))), bare));
+  const words = { 'neither': never, 'whole requests only': { ...never, completePermissionContext }, 'answers only': { ...never, permissionResponse }, 'not a word of them': unsaid, 'another word': { ...able, permissionResponse: 'available' } };
+  for (const [name, says] of Object.entries(words)) await t.test(name, async (t) => {
+    const f = await reading(t, cards.bash);
+    f.take();
+    f.pass(limits.pageGuardMs);
+    const yes = button(f.root, YES);
+    await f.site.say(says);
+    f.fire(YES, 'pointerdown', 0, yes);
+    f.fire(YES, 'click', 1, yes);
+    await f.wait();
+    assert.deepEqual([drawn(f), f.posts()], [bare, []], 'also for a finger that was on its way');
+    await f.say({ ...able, revision: 5 });
+    await f.tap(YES);
+    assert.deepEqual(f.posts().map(({ headers }) => headers.get('X-Remote-Revision')), ['5'], 'and they come back with its word');
+  });
+});
+
+test('nothing counts that was told to a former link: neither the word of the workstation, nor a handle', async (t) => {
+  const f = await reading(t, cards.bash);
+  assert.deepEqual(f.buttons(), [YES, 'Non', OTHERS]);
+  await f.link();
+  assert.deepEqual(f.buttons(), [THERE], 'the card is on screen, and nobody says that it can be answered');
+  await f.say({ ...able, revision: 4 });
+  assert.deepEqual(f.buttons(), [THERE], 'the site forgot its handle');
+  await f.tell(...turnOf(cards.bash));
+  assert.deepEqual(f.buttons(), [YES, 'Non', OTHERS], 'until it gives it again, also with the same words');
+  await f.back([], [but(cards.bash, { approvalId: 'x'.repeat(32) })]);
+  assert.deepEqual(f.buttons(), [YES, 'Non', OTHERS]);
+  await f.back([], [but(cards.bash, { approvalId: 'x'.repeat(32) })]);
+  assert.deepEqual(f.buttons(), [YES, 'Non', OTHERS], 'the same words, told again to the same link');
+});
+
+test('a request that is told again keeps no word of the card that was tapped', async (t) => {
+  const [{ receipt, resolved }] = examples.answers;
+  for (const [name, more] of [['with another handle', { approvalId: 'x'.repeat(32) }], ['without a handle', { approvalId: undefined }]] as const) await t.test(name, async (t) => {
+    const f = await reading(t, cards.bash);
+    f.take();
+    await f.tap(YES);
+    await f.tell(told(receipt.page));
+    assert.equal(f.said(), APPLIED);
+    await f.back([receipt.bootstrap], [but(cards.bash, more)]);
+    assert.deepEqual([f.said(), f.buttons()], ['', more.approvalId ? [YES, 'Non', OTHERS] : [THERE]]);
+    await f.tell(told(resolved.page));
+    assert.deepEqual(f.text('.st-chatPermission'), [], 'also once it is over');
+  });
+});
+
+test('two taps before the page draws again send one answer, and a key that is held down none', async (t) => {
+  for (const control of [true, false]) await t.test(control ? 'with control' : 'before control comes', async (t) => {
+    const f = await reading(t, cards.bash);
+    if (control) f.take();
+    f.pass(limits.pageGuardMs);
+    button(f.root, YES).dispatchEvent(new f.window.KeyboardEvent('keydown', { bubbles: true, repeat: true }) as unknown as Event);
+    f.fire(YES, 'click');
+    await f.wait();
+    assert.deepEqual([f.posts(), f.said()], [[], '']);
+    for (const name of [YES, YES, 'Non']) { f.fire(name, 'pointerdown'); f.fire(name, 'click', 1); }
+    if (!control) f.grant();
+    await f.wait();
+    assert.deepEqual(f.posts().map(({ body }) => body.decision), ['allow-once']);
   });
 });
