@@ -35,7 +35,8 @@
 - [x] `BRIS-EX1` — `attention`: `package-lock.json`, `api/package-lock.json`, `packages/remote/package.json`. Reason: a version of cluster-mesh is written there; versions only. Impact: none on behaviour. Rollback: revert the commit.
 - [ ] `BRIS-FL2` — `attention`: an alias index built by `0.48.3` is ignored until it is rebuilt; a running `0.48.3` process keeps its own reader.
 - [ ] `BRIS-FL3` — `attention`: an unreadable first claim still lets the next valid claimant inherit the inbox, as in `0.48.3`.
-- [ ] `BRIS-FL4` — `attention`: the review of the last correction (old alias indexes) has no recorded verdict yet.
+- [x] `BRIS-FL4` — `acknowledge`: Mistral reviewed the last correction (old alias indexes) by reading; no correction requested.
+- [ ] `BRIS-FL6` — `attention` (rule of installation): do not leave `0.48.3` and `0.48.5` programs on one store longer than needed; reopen the sessions after the install. With both on one store, one legacy inbox can in principle go to two sessions; the review found no such case in the real store as it was described.
 - [ ] `BRIS-FL5` — `attention` (by reading): the three test commits and the decoder commit that follows them are red, as tests come before their code.
 
 ## AI Flaky tests
@@ -67,7 +68,7 @@
 - [ ] **Lot N — Final validation**
   - [x] Author run on the sources before the commits: `local-h2a-inbox-scan.spec.ts` 28/28, strict types and lint.
   - [x] Run after the version mirrors: `package-surface.spec.ts` 4/4, `local-h2a-inbox-scan.spec.ts` 28/28.
-  - [ ] Mistral's review of the last correction (`BRIS-FL4`).
+  - [x] Mistral's review of the last correction (`BRIS-FL4`).
   - [ ] CI: `memory-service.spec.ts`, which needs a packed package (3 tests skipped locally).
   - [ ] CI: `h2a-registry-entry.spec.ts`, which needs `@sentropic/mcp-platform` (not resolvable locally).
   - [ ] Typecheck and lint through `make`.
