@@ -1,0 +1,65 @@
+import { setText } from '../i18n/text.ts';
+import { action } from '../session-controls/view.ts';
+
+/** An opening that lasts longer than this says how far it is. */
+export const LATE_MS = 2_000;
+
+/**
+ * The workstation sends all the output that it kept, then the one of now. Until the second is there, the lines of
+ * another hour would pass for it. `place` is the empty one of the screen: nothing moves when what is said there comes
+ * or goes. `show` is for who wants to see the lines as they come, `changed` says that there is something to offer.
+ */
+export function mountOpening(place: HTMLElement, show: () => void, changed: () => void) {
+  const doc = place.ownerDocument;
+  const wait = Object.assign(doc.createElement('div'), { className: 'remote-screen-wait', hidden: true });
+  const far = wait.appendChild(doc.createElement('p'));
+  action(wait, 'terminal.pastShow', show).classList.add('remote-touch');
+  place.append(wait);
+  /** Where the output that was kept starts, how far it is, and where it ends. */
+  let past: { from?: number; at: number; end: number } | undefined;
+  let late = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  function say({ from, at, end }: NonNullable<typeof past>) {
+    setText(far, 'terminal.past', { percent: from === undefined ? 0 : Math.floor(100 * (at - from) / (end - from)) });
+  }
+  function stop(): boolean {
+    clearTimeout(timer);
+    late = false;
+    const began = past?.from !== undefined;
+    past = undefined;
+    return began;
+  }
+
+  return {
+    /** The output of now is not there yet. */
+    get going() { return past !== undefined; },
+    /** The terminal is open. It has the output up to `at`, and what was kept goes on to `end`. */
+    start(at: number, end: number) {
+      const from = past?.from;
+      stop();
+      if (!(at < end)) return;
+      say(past = { from, at, end });
+      timer = setTimeout(() => { late = true; changed(); }, LATE_MS);
+      (timer as unknown as { unref?: () => void }).unref?.();
+    },
+    /** This record is on the terminal. True once the output of now is there. */
+    written({ firstSeq, lastSeq, segLast }: { firstSeq: number; lastSeq: number; segLast: boolean }): boolean {
+      if (!past) return true;
+      past.from ??= firstSeq - 1;
+      if (segLast) past.at = Math.max(past.at, lastSeq);
+      if (past.at < past.end) { say(past); return false; }
+      stop();
+      return true;
+    },
+    /** Nothing more of it comes. True when a part of it came. */
+    stop,
+    /** Says how far a long opening is, if it `can` be said. True when the person was on the button as it went. */
+    offer(can: boolean): boolean {
+      const hidden = !(can && late);
+      const left = hidden && wait.contains(doc.activeElement);
+      wait.hidden = hidden;
+      return left;
+    },
+  };
+}

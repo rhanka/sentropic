@@ -201,6 +201,11 @@ export const messages = {
   // Terminal
   'terminal.close': { en: 'Close terminal', fr: 'Fermer le terminal' },
   'terminal.opening': { en: 'Opening terminal…', fr: 'Ouverture du terminal…' },
+  'terminal.past': {
+    en: 'The terminal first gets what it has already shown: {percent}%. The screen as it is now comes after it.',
+    fr: 'Le terminal reçoit d’abord ce qu’il a déjà affiché : {percent} %. L’écran de maintenant vient après.',
+  },
+  'terminal.pastShow': { en: 'See it without waiting', fr: 'Voir sans attendre' },
   'terminal.noAnswer': { en: 'The workstation did not open this terminal.', fr: 'Le poste n’a pas ouvert ce terminal.' },
   'terminal.retry': { en: 'Try again', fr: 'Réessayer' },
   'terminal.output': { en: 'Terminal output', fr: 'Sortie du terminal' },
