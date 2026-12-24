@@ -8,6 +8,7 @@ import type { MessageKey } from '../src/ui/i18n/messages.ts';
 import { LATE_MS, SILENT_MS } from '../src/ui/terminal/opening.ts';
 import { openTerminal } from '../src/ui/terminal/view.ts';
 import { address, browserFixture, button, opened } from './fixtures/ui/browser.ts';
+import { same } from './fixtures/ui/same.ts';
 
 const en = (key: MessageKey, percent?: number) => messages[key].en.replace('{percent}', String(percent));
 /** The records from one number to another, in one: the site brings several at once. */
@@ -87,6 +88,51 @@ test('an opening where nothing comes is not silent either', (t) => {
   assert.equal(far(), en('terminal.past', 0));
   button(root, en('terminal.pastShow')).click();
   assert.deepEqual([far(), blank()], [undefined, false]);
+});
+
+test('a long opening is heard once, not at each record, and its share goes from 0 to 100', (t) => {
+  const { receive, opens, far, lasts, root } = opening(t);
+  const heard = () => { const words = root.querySelector('.remote-screen-wait > p')!; return [words.getAttribute('role'), words.getAttribute('aria-live')]; };
+  opens();
+  // Parts of a record beyond the place where the page goes on: nothing of what it waits for is there.
+  receive(kept(21, 21, { segLast: false }));
+  lasts();
+  assert.deepEqual([far(), heard()], [en('terminal.past', 0), ['status', 'polite']]);
+  receive(kept(21, 30, { seg: 1 }));
+  assert.deepEqual([far(), heard()], [en('terminal.past', 50), ['status', 'off']]);
+  t.mock.timers.reset();
+  const last = opening(t);
+  last.opens();
+  last.receive(kept(41, 41, { segLast: false }));
+  last.lasts();
+  assert.equal(last.far(), en('terminal.past', 0));
+});
+
+test('who was on the button of a long opening keeps a place when the link is cut, and so does who finds the screen of now', (t) => {
+  const { receive, opens, lasts, root, view } = opening(t);
+  const here = () => root.ownerDocument.activeElement;
+  opens();
+  lasts();
+  button(root, en('terminal.pastShow')).focus();
+  view.suspend();
+  same(here(), button(root, en('terminal.close')), 'a blank screen takes no focus');
+  view.resume();
+  opens();
+  // What had the focus has gone: the button of the control, or the card of a request.
+  (here() as HTMLElement).blur();
+  receive(kept(1, 40));
+  assert.equal(here()!.id, 'terminal-output');
+});
+
+test('a workstation that does not say where the output of now begins is not waited for, and the page says that its lines can be old', (t) => {
+  for (const latestSeq of [undefined, null, NaN, '40', 40.5, -1]) {
+    const { receive, opens, status, blank, said } = opening(t);
+    opens({ latestSeq });
+    assert.deepEqual([status(), said()], [en('control.released'), en('terminal.outputUnmarked')], String(latestSeq));
+    receive(kept(1, 1));
+    assert.equal(blank(), false);
+    t.mock.timers.reset();
+  }
 });
 
 test('after a loss at its start, an opening still goes on until the output of now is there', (t) => {
@@ -263,11 +309,11 @@ test('a session that ends during its opening shows what came of it, and one that
 });
 
 test('what comes last is on its way to the terminal when the session ends: it shows, unless the session is withdrawn', (t) => {
-  for (const reason of [undefined, 'opt-out']) {
+  for (const last of [kept(1, 40), kept(1, 1, { segLast: false })]) for (const reason of [undefined, 'opt-out']) {
     const writes: (() => void)[] = [];
     const { opens, receive, blank } = opening(t, 40, writes);
     opens();
-    receive(kept(1, 40), { ...address, t: 'term.exit', reason });
+    receive(last, { ...address, t: 'term.exit', reason });
     writes.forEach((done) => done());
     assert.equal(blank(), !!reason);
     t.mock.timers.reset();
@@ -275,12 +321,19 @@ test('what comes last is on its way to the terminal when the session ends: it sh
 });
 
 test('a cut takes nothing off a screen that is there: what came meanwhile is written on it', (t) => {
-  const { receive, opens, status, blank, view } = opening(t, 0);
+  const { receive, opens, status, blank, view, shows } = opening(t, 0);
+  const seen = () => [status(), blank(), shows()];
   opens();
-  assert.deepEqual([status(), blank()], [en('control.released'), true], 'a program that has written nothing is open at once');
+  assert.deepEqual(seen(), [en('control.released'), true, ''], 'a program that has written nothing is open at once');
   receive(kept(1, 1));
   view.suspend();
+  assert.deepEqual(seen(), [en('terminal.offline'), false, '1-1 ']);
   view.resume();
   opens({ latestSeq: 9 });
-  assert.deepEqual([status(), blank()], [en('control.released'), false]);
+  assert.deepEqual(seen(), [en('control.released'), false, '1-1 ']);
+  for (let at = 2; at <= 9; at++) {
+    receive(kept(at, at));
+    assert.deepEqual([blank(), shows().endsWith(`${at}-${at} `)], [false, true], 'each one shows as it comes');
+  }
+  assert.equal(shows(), '1-1 2-2 3-3 4-4 5-5 6-6 7-7 8-8 9-9 ');
 });

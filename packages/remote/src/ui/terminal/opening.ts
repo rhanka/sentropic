@@ -16,6 +16,7 @@ export function mountOpening(place: HTMLElement, show: () => void, changed: () =
   const doc = place.ownerDocument;
   const wait = Object.assign(doc.createElement('div'), { className: 'remote-screen-wait', hidden: true });
   const far = wait.appendChild(doc.createElement('p'));
+  far.setAttribute('role', 'status');
   action(wait, 'terminal.pastShow', show).classList.add('remote-touch');
   place.append(wait);
   /** Where the output that was kept starts, how far it is, and where it ends. */
@@ -25,7 +26,11 @@ export function mountOpening(place: HTMLElement, show: () => void, changed: () =
   let silence: ReturnType<typeof setTimeout> | undefined;
 
   function say({ from, at, end }: NonNullable<typeof past>) {
-    setText(far, 'terminal.past', { percent: from === undefined ? 0 : Math.floor(100 * (at - from) / (end - from)) });
+    // The share that changes is for the eyes: the sentence was heard when it came.
+    if (!wait.hidden) far.setAttribute('aria-live', 'off');
+    // The first record can be beyond the place where the page goes on.
+    const share = from === undefined || from >= end ? 0 : Math.max(0, (at - from) / (end - from));
+    setText(far, 'terminal.past', { percent: Math.floor(100 * share) });
   }
   /** Something came, or can come again. */
   function goOn() {
@@ -72,6 +77,7 @@ export function mountOpening(place: HTMLElement, show: () => void, changed: () =
     offer(can: boolean): boolean {
       const hidden = !(can && late);
       const left = hidden && wait.contains(doc.activeElement);
+      if (!hidden && wait.hidden) far.setAttribute('aria-live', 'polite');
       wait.hidden = hidden;
       return left;
     },

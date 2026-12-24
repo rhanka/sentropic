@@ -274,6 +274,10 @@ export const messages = {
     en: 'The end of the output may be missing. Open the session again to ask for it.',
     fr: 'La fin de la sortie peut manquer. Rouvre la session pour la redemander.',
   },
+  'terminal.outputUnmarked': {
+    en: 'The workstation does not say where the output of now begins: the lines on screen can be old ones.',
+    fr: 'Le poste ne dit pas où commence la sortie de maintenant : les lignes à l’écran peuvent être anciennes.',
+  },
   'terminal.sizeUnusable': {
     en: 'This page cannot use the size that the workstation gives for this terminal: its lines can be mixed up here. Resize its window on the workstation, then open the session again.',
     fr: 'Cette page ne peut pas utiliser la taille que le poste donne pour ce terminal : ses lignes peuvent être mélangées ici. Change la taille de sa fenêtre sur le poste, puis rouvre la session.',
