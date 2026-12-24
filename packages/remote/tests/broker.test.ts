@@ -183,12 +183,12 @@ test('should replace the offline catalogue slice and allow opens after re-enrolm
 test('should keep control for the original browser during 30 seconds of grace and release at expiry', { timeout }, async (t) => {
   const s = scenario(t);
   const { browser, node, ch } = await controlled(s);
-  browser.drop();
   const stranger = await s.browser();
   stranger.open();
   node.opened(node.socket.last('term.open').ch, 7);
   stranger.acquire();
   assert.equal(stranger.socket.last('term.ctl.state').state, 'refused-held');
+  browser.drop();
 
   s.clock.advance(29_999);
   const restored = await s.browser(browser.id);
@@ -751,7 +751,8 @@ test('should keep the page whose window arrives after its open was refused', { t
   node.catalogue();
   browser.open();
   node.receive({ t: 'err', ch: node.socket.last('term.open').ch, code: 'excluded', retryable: false });
-  assert.equal(browser.socket.last('err').ch, 2);
+  assert.deepEqual(browser.socket.all('term.exit').map(({ ch, reason }) => [ch, reason]), [[2, 'opt-out']]);
+  assert.deepEqual(browser.socket.all('err'), []);
   browser.credit();
   browser.open(3, { ...terminal, sid: 'absent' });
   browser.credit(3);

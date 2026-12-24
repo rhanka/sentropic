@@ -447,16 +447,36 @@ test('should say that a stop never left when its control does not come, and who 
   assert.deepEqual([await inSight(said), await who.isVisible(), desk.typed()], [true, true, '']);
 });
 
-test('should offer control again as soon as the link of the phone is back, and say that the site still keeps the one from before', async (t) => {
+async function retake(t: TestContext, reply: 'granted' | 'refused-held') {
   const session = await asking(t);
-  const { page, key, offer, answer, confirmPasskey } = session;
+  const { page, desk, key, offer, answer, confirmPasskey } = session;
   await confirmPasskey(await answer());
   await key.and(page.locator(':enabled')).waitFor({ timeout: 5_000 });
   const bar = page.locator('[slot=header-actions]');
   await cut(session, () => bar.getByText(fr('terminal.offline')).waitFor({ timeout: 5_000 }));
+  desk.says.control = reply;
+  const popup = page.waitForEvent('popup', { timeout: 5_000 });
   await offer('control.takeAgain').and(page.locator(':enabled')).tap({ timeout: 2_000 });
+  const passkey = await popup;
+  assert.equal(await key.isDisabled(), true, 'the new connection still needs its passkey');
+  await confirmPasskey(passkey);
+  return { ...session, bar };
+}
+
+test('should take control back on the first tap and passkey confirmation after the phone reconnects', async (t) => {
+  const { bar, desk, open } = await retake(t, 'granted');
+  await bar.getByText(fr('control.granted')).waitFor({ timeout: 5_000 });
+  assert.equal(desk.typed(), '');
+  await open();
+  assert.equal(desk.typed(), '1', 'only the new tap answers the question');
+});
+
+test('should explain a held control refusal after the phone reconnects and offer another try', async (t) => {
+  const { page, bar, desk, key, offer } = await retake(t, 'refused-held');
   await bar.getByText(fr('control.refused-kept')).waitFor({ timeout: 5_000 });
   await page.screenshot({ path: '/shots/phone-control-kept.png', animations: 'disabled' });
+  assert.equal(await key.isDisabled(), true);
+  assert.equal(desk.typed(), '');
   assert.equal(await offer('control.takeAgain').isEnabled(), true);
 });
 
