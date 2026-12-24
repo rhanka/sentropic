@@ -150,7 +150,7 @@ export function chatThread(win: Win) {
       const { top } = log.getBoundingClientRect();
       log.scrollTop += node.getBoundingClientRect().top - top - offset;
       // A text that has grown by its beginning: the line comes back, not the first line of the text.
-      const line = character === undefined ? undefined : lineOf(node, character);
+      const line = character === undefined || letterAt(node, top + LINE) === character ? undefined : lineOf(node, character);
       if (line && (line.bottom <= top + LINE || line.top > top + LINE)) log.scrollTop += line.top - top;
       this.#measure();
       this.#offerEnd();

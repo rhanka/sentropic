@@ -139,6 +139,8 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
     share(written: readonly ChatEvent[]) { told = [...written]; story = teller(); tell(); },
     /** Its conversation goes on. */
     goOn(more: readonly ChatEvent[]) { told.push(...more); story!.tell(); },
+    /** Who reads it again from the start does not get its last events, until it goes on with them. */
+    withhold: (count: number) => told.splice(-count),
     /** It opens no terminal any more, for this reason; without one it opens them again. */
     refuse(code?: string) { refusal = code; },
     /** This session is not shared any more. */
