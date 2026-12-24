@@ -10,6 +10,7 @@ import type { MessageKey } from '../../src/ui/i18n/messages.ts';
 import { REST_MS } from '../../src/ui/ds/chat-thread.ts';
 import { PHONE, liveBrowser, swipe } from '../fixtures/live/chromium.ts';
 import { workstation } from '../fixtures/live/peers.ts';
+import { capabilities } from '../fixtures/ui/site.ts';
 import { pageOf, saveReport, tape, weeklyReport } from '../fixtures/ui/tape.ts';
 
 const name = 'Weekly report';
@@ -420,6 +421,45 @@ test('should keep the text of the terminal when a question comes before control,
   await panel.getByRole('button', { name: fr('terminal.send'), exact: true }).tap();
   const { dataB64 } = await desk.next('term.in');
   assert.equal(Buffer.from(String(dataB64), 'base64').toString(), 'Then send it to the team', 'who sends it now has seen the question');
+});
+
+test('should keep the text of the terminal when the site tells a question that the screen does not show yet', async (t) => {
+  const session = await opened(t, weeklyReport(), short);
+  const { page, desk, conversation, confirmPasskey } = session;
+  await conversation.getByText('All three checks passed.').waitFor({ timeout: 5_000 });
+  await page.getByRole('button', { name: fr('pane.terminal'), exact: true }).tap();
+  desk.output('Ready.\r\n');
+  await written(page, 'Ready.').waitFor({ timeout: 2_000 });
+  const panel = page.locator('#terminal-panel');
+  const field = panel.getByRole('textbox', { name: fr('terminal.sendLine'), exact: true });
+  const send = (name: MessageKey) => panel.getByRole('button', { name: fr(name), exact: true }).and(page.locator(':enabled')).tap({ timeout: 5_000 });
+  await field.fill('Then send it to the team');
+  // After a cut the site tells the turn of the question first: the page waits for the turn that its screen ends with.
+  const said = (...stories: (readonly ChatEvent[])[]) => ({ cursor: 'c1', events: [
+    { streamId: 'view:1', eventType: 'status', sequence: 1, data: capabilities },
+    ...stories.flatMap((story) => pageOf(story).map((event, at) => ({ ...event, sequence: at + 1 }))),
+  ] });
+  const tellings = [said(saveReport()), said(weeklyReport(), saveReport())];
+  let again = () => {};
+  await page.route('**/bootstrap*', (route) => route.fulfill({ json: tellings.shift() }));
+  await page.route('**/stream*', async (route) => {
+    await new Promise<void>((resolve) => { again = resolve; });
+    await route.fulfill({ contentType: 'text/event-stream', body: 'event: stream_ready\ndata: {"data":{"resync":true}}\n\n' });
+  });
+  await cut(session, () => page.locator('[slot=header-actions]').getByText(fr('terminal.offline')).waitFor({ timeout: 5_000 }));
+  const popup = page.waitForEvent('popup', { timeout: 5_000 });
+  await send('terminal.takeSend');
+  await confirmPasskey(await popup);
+  await page.locator('[slot=header-actions]').getByText(fr('control.granted')).waitFor({ timeout: 5_000 });
+  const kept = panel.getByText(fr('terminal.send.asked'), { exact: true });
+  await page.screenshot({ path: '/shots/phone-question-unseen.png', animations: 'disabled' });
+  assert.deepEqual([desk.count('term.in'), await field.inputValue()], [0, 'Then send it to the team']);
+  assert.equal(await inSight(kept), true);
+  again();
+  await conversation.getByText('Save the chart in the reports folder.').waitFor({ state: 'attached', timeout: 5_000 });
+  await send('terminal.send');
+  const { dataB64 } = await desk.next('term.in');
+  assert.equal(Buffer.from(String(dataB64), 'base64').toString(), 'Then send it to the team', 'the page shows the question now');
 });
 
 test('should keep the answer to a long request in reach, and all of its text', async (t) => {
