@@ -30,7 +30,7 @@
 - [x] Probe a saturated writer with a durable receipt and cover concurrent failures in `audit-saturation.test.ts`. Passed all 36 focused audit and authorization cases.
 - [x] Verify discovery, permit ordering and unchanged challenges in `main-startup.test.ts`. Three regressions reproduced before the fix, all 27 runtime cases now pass.
 - [x] Report control readiness and stop reasons. Check wire parsing in `conn-state-ui.test.ts` and PostgreSQL replay in `control-state-schema-pg.test.ts`. Preserve the workstation epoch across test reconnects.
-- [ ] Record conditional clean drain outcomes in `main-startup.test.ts`.
+- [x] Record conditional clean drain outcomes in `main-startup.test.ts`. Check the database receipt after UPDATE is revoked. All 68 focused tests passed, including a kill over an earlier recovery latch.
 - [ ] Run typecheck, lint, Remote and database gates serially. Review changes and open the draft.
 
 ---

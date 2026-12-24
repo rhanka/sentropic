@@ -729,6 +729,12 @@ test('r4 §3.5 D6: /healthz/control carries the full r4 control-plane fields (de
   });
 
   let cleanMarkers = 0;
+  const receipts: BrokerReceipt[] = [];
+  const append = auditSink.append.bind(auditSink);
+  t.mock.method(auditSink, 'append', async (receipt: BrokerReceipt) => {
+    receipts.push(receipt);
+    await append(receipt);
+  });
   const spiedGeneration = (): BrokerGeneration => {
     const inner = fakeClaimedBrokerGeneration(clock);
     return {
@@ -781,6 +787,7 @@ test('r4 §3.5 D6: /healthz/control carries the full r4 control-plane fields (de
   clock.advance(5_000);
   await stopping1;
   assert.equal(cleanMarkers, 1, 'a clean drain writes the conditional clean-stop marker');
+  assert.equal(receipts.find(r => r.event === 'clean-stop')?.outcome, 'applied');
 
   // 3. A pending/unpersisted restrictive transition forbids the marker: the
   //    replacement must start locked (fail-closed), never clean.
@@ -798,7 +805,40 @@ test('r4 §3.5 D6: /healthz/control carries the full r4 control-plane fields (de
   clock.advance(5_000);
   await stopping2;
   assert.equal(cleanMarkers, 1, 'no clean-stop marker while restrictive persistence is pending or ambiguous');
+  const missed = receipts.filter(r => r.event === 'clean-stop' && r.outcome === 'refused');
+  assert.equal(missed.length, 1);
+  assert.equal(missed[0].reason, 'pending-restriction');
 });
+
+for (const failure of ['false', 'throw']) {
+  test(`a clean-stop marker failure (${failure}) records a sanitized reason once`, async t => {
+    const receipts: BrokerReceipt[] = [];
+    const logs: string[] = [];
+    const config = readMondayServerConfig(mondayEnv(), { readCredential: readFakeCredential, now: () => nowMs });
+    const clock = new Clock();
+    clock.advance(nowMs);
+    const runtime = createMondayRemoteRuntime(config, {
+      readCredential: readFakeCredential, clock, host: '127.0.0.1', log: line => logs.push(line),
+      controlStateStore: new InMemoryControlStateStore(),
+      auditSink: { isReady: () => true, append: async receipt => { receipts.push(receipt); } },
+      stepUpJtiStore: { isReady: () => true, consumeOnce: async () => true },
+      brokerGeneration: {
+        ...fakeClaimedBrokerGeneration(clock),
+        async markCleanStop() {
+          if (failure === 'throw') throw new Error('secret-dsn');
+          return false;
+        },
+      },
+    });
+    await runtime.start();
+    t.after(() => runtime.stop());
+    await Promise.all([runtime.stop(), runtime.stop()]);
+    assert.deepEqual(receipts.filter(r => r.event === 'clean-stop').map(r => [r.outcome, r.reason]),
+      [['uncertain', 'marker-unconfirmed']]);
+    assert.ok(logs.some(line => line.includes('clean-stop') && line.includes('marker-unconfirmed')));
+    assert.doesNotMatch(JSON.stringify([receipts, logs]), /secret-dsn/u);
+  });
+}
 
 interface RuntimeGenRow {
   broker_generation: number; boot_id: string | null; killed: boolean; quarantined: boolean;

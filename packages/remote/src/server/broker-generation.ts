@@ -514,7 +514,7 @@ export function createBrokerGeneration(options: BrokerGenerationOptions = {}): B
         cancelHeartbeat = clock.schedule(heartbeatMs, () => {
           cancelHeartbeat = undefined;
           void beat().finally(() => {
-            if (!closed) arm();
+            if (started && !closed) arm();
           });
         });
       };
@@ -585,6 +585,7 @@ export function createBrokerGeneration(options: BrokerGenerationOptions = {}): B
     },
 
     stop() {
+      started = false;
       cancelHeartbeat?.();
       cancelHeartbeat = undefined;
       cancelWatchdog?.();

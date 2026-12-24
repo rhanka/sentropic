@@ -322,6 +322,16 @@ test('an owner stop during an audit outage needs a durable probe then a passkey'
   assert.ok(Number.isSafeInteger(state.lastStop.at));
   const stored = await inspect(client => client.query('select last_stop from remote.v1_control_state'));
   assert.deepEqual(stored.rows[0].last_stop, state.lastStop, 'the successful permit did not change the time of the stop');
+  await inspect(async client => {
+    await client.query(`revoke update on remote.v1_control_state from ${app}`);
+    try { await live.stop(); }
+    finally { await client.query(`grant update on remote.v1_control_state to ${app}`); }
+    assert.equal((await client.query('select run_state from remote.v1_control_state')).rows[0].run_state, 'running');
+    const receipts = await client.query("select payload from audit.events where event = 'clean-stop'");
+    assert.equal(receipts.rowCount, 1);
+    assert.equal(receipts.rows[0].payload.reason, 'marker-unconfirmed');
+    assert.equal(receipts.rows[0].payload.outcome, 'uncertain');
+  });
 });
 
 test('a silent enrollment read during entry permits a retry, a missing enrollment refuses it', { skip }, async t => {

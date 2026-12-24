@@ -225,7 +225,7 @@ export class BrokerAudit {
     return this.#saturated;
   }
 
-  record(event: BrokerEvent, count = 1, meta?: BrokerReceiptMeta): void {
+  record(event: BrokerEvent, count = 1, meta?: BrokerReceiptMeta): Promise<void> {
     const receipt = sanitizeReceipt(event, count, meta);
     this.#emit(receipt);
     // MAJOR-4: never shed bookkeeping. Every admitted receipt is appended,
@@ -244,6 +244,7 @@ export class BrokerAudit {
         this.#pending.delete(write);
       });
     this.#pending.add(write);
+    return write;
   }
 
   /**
