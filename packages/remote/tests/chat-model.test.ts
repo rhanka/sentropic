@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { LIMIT, above, joined, projection, turnsOf } from '../src/ui/chat/model.ts';
+import { LIMIT, above, distinct, joined, projection, turnsOf } from '../src/ui/chat/model.ts';
 import type { Message } from '../src/ui/chat/model.ts';
 import type { ChatEvent } from '../src/ui/chat/reader.ts';
 import { saveReport, tape, weeklyReport } from './fixtures/ui/tape.ts';
@@ -148,6 +148,19 @@ test('older parts of a turn that all begin with text keep apart, whatever comes 
   assert.deepEqual(told([joined([oldest, middle, live])[0]]), [['assistant', 'A1 ', 'Read completed', 'A2 B1 ', 'Read completed', 'B2 C1 ', 'Read completed', 'C2']]);
   assert.deepEqual(now.slice(-before.length).map(({ key }) => key), before, 'a new page renames nothing that is on screen');
   assert.equal(new Set(now.map(({ key }) => key)).size, now.length);
+});
+
+test('older pages that name the turn otherwise are one answer with it, and no name is given twice', () => {
+  const events = weeklyReport();
+  const other = (streamId: string, from: number, to: number) => turnsOf(events.slice(from, to).map((event) => ({ ...event, streamId })));
+  const live = turnsOf(events.slice(40));
+  const whole = [other('w', 0, 10), other('x', 10, 25), other('y', 25, 40), live];
+  assert.deepEqual([told(joined(whole)), keysOf(joined(whole))], [told(turnsOf(events)), ['user:w', 'assistant:weekly']]);
+  assert.deepEqual(keysOf(joined(whole, true)), ['user:w', 'assistant:w'], 'the part that has been on screen for longer names it');
+  assert.deepEqual(keysOf(joined([turnsOf(events), other('x', 25, 40)])), ['user:weekly', 'assistant:weekly', 'assistant:x'], 'an answer that is over does not go on');
+  const hole = [{ ...live[0], gap: true }];
+  assert.deepEqual(keysOf(joined([other('x', 10, 25), hole])), ['assistant:x', 'assistant:weekly'], 'nor does one over a missing part');
+  assert.deepEqual(keysOf(distinct([...turnsOf(events.slice(0, 10)), ...hole])), ['user:weekly', 'assistant:weekly', 'assistant:weekly +']);
 });
 
 test('a newer reading takes the place of the turns that it tells again, and nothing else', () => {

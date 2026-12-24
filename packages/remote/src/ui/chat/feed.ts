@@ -1,6 +1,6 @@
 import { olderTurns } from './history.ts';
 import type { OlderState } from './history.ts';
-import { above, joined, projection, tellsAgain } from './model.ts';
+import { above, distinct, joined, projection, tellsAgain } from './model.ts';
 import type { Message, Permission, Projection } from './model.ts';
 import { connectChat } from './reader.ts';
 import type { ChatEvent, FeedState, Fields } from './reader.ts';
@@ -64,9 +64,9 @@ export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
   /** Everything above the live turns, then these ones. */
   function under(turns: readonly Message[]): Message[] {
     const read = joined([...pages, turns]);
-    // Nothing proves that what was read before goes on here.
-    if (!earlier.near && earlier.messages.length && read.length) read[0] = { ...read[0], gap: true };
-    return joined([earlier.messages, read]);
+    if (earlier.near || !earlier.messages.length || !read.length) return distinct(joined([earlier.messages, read], true));
+    // Nothing proves that what was read before goes on here. It can be the same answer: two parts, two names.
+    return distinct([...earlier.messages, { ...read[0], gap: true }, ...read.slice(1)]);
   }
   const messages = () => under(live.messages);
 

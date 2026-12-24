@@ -143,37 +143,46 @@ export function turnsOf(events: readonly Piece[]): Message[] {
   return [...turns.values()];
 }
 
-/** A page can end inside a turn that the next one goes on with: it is one turn. */
-function join(head: Message, tail: Message): Message {
+const AGAIN = ' +';
+/** One name is given once. The first one that bears it keeps it. */
+export function distinct<Part extends { readonly key: string }>(parts: readonly Part[]): Part[] {
+  const taken = new Set<string>();
+  return parts.map((part) => {
+    let { key } = part;
+    while (taken.has(key)) key += AGAIN;
+    taken.add(key);
+    return key === part.key ? part : { ...part, key };
+  });
+}
+
+/** A page can end inside a turn that the next one goes on with: it is one turn. `older`: the names on screen are the ones of its head. */
+function join(head: Message, tail: Message, older: boolean): Message {
   const blocks = head.blocks.map((block): Block => ({ ...block }));
+  const places = new Map(blocks.map(({ key }, index) => [key, index]));
   for (const block of tail.blocks) {
     const last = blocks.at(-1);
-    const at = blocks.findIndex(({ key }) => key === block.key);
+    const at = places.get(block.key);
     if (block.type === 'text' && last?.type === 'text') {
-      // The text on screen keeps its place in the page: it grows by its beginning.
-      blocks[blocks.length - 1] = { ...block, text: last.text + block.text, cut: last.cut || block.cut };
-    } else if (at >= 0 && block.type === 'tool-call') {
+      // The text on screen keeps its place in the page, also when it grows by its beginning.
+      blocks[blocks.length - 1] = { ...block, key: (older ? last : block).key, text: last.text + block.text, cut: last.cut || block.cut };
+    } else if (at !== undefined && block.type === 'tool-call') {
       const { name, args, cut } = blocks[at] as Tool;
       blocks[at] = ask({ ...block, name: block.name || name, args, cut: cut || block.cut }, block.args);
     } else blocks.push({ ...block });
   }
-  // Each part names its first text alike. The one on screen keeps its name, the older one takes another.
-  const taken = new Set<string>();
-  for (let index = blocks.length - 1; index >= 0; index--) {
-    let { key } = blocks[index];
-    while (taken.has(key)) key = 'before:' + key;
-    taken.add(key);
-    blocks[index] = { ...blocks[index], key };
-  }
-  return { ...tail, blocks, gap: head.gap || tail.gap, version: head.version + '+' + tail.version };
+  // Each part names its first text alike. The one on screen keeps its name, the other one takes another.
+  const named = older ? distinct(blocks) : distinct(blocks.reverse()).reverse();
+  return { ...tail, key: (older ? head : tail).key, blocks: named, gap: head.gap || tail.gap, version: head.version + '+' + tail.version };
 }
 
-/** Parts of one conversation, oldest first. */
-export function joined(parts: readonly (readonly Message[])[]): Message[] {
+/** Parts of one conversation, oldest first. The names on screen stay: the ones of the last part or, with `older`, of the first one. */
+export function joined(parts: readonly (readonly Message[])[], older = false): Message[] {
   const messages: Message[] = [];
-  for (const message of parts.flat()) {
+  for (const part of parts) for (const [index, message] of part.entries()) {
     const last = messages.at(-1);
-    if (last?.key === message.key) messages[messages.length - 1] = join(last, message);
+    // A part that begins with an answer goes on with the one above. It can name it otherwise, when the workstation has not read its question.
+    const goesOn = !index && !message.gap && message.role === 'assistant' && last?.role === 'assistant' && last.end === undefined;
+    if (last && (goesOn || last.key === message.key)) messages[messages.length - 1] = join(last, message, older);
     else messages.push(message);
   }
   return messages;
