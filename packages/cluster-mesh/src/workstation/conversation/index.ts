@@ -38,7 +38,7 @@ export const CONVERSATION_POLL_MS = 250;
 const PARK_MS = 120_000;
 const MAX_PARKED = 16;
 // Enable only after the page removes resolved cards, including "cancelled".
-const SEND_WAIT_NOTICES = false;
+const SEND_WAIT_NOTICES = true;
 
 export function createConversationModule(options: ConversationOptions): ConversationModule {
   const now = options.now ?? Date.now;
