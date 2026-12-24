@@ -597,6 +597,20 @@ export function createMondayRemoteRuntime(
   let superseded = false;
   let generationLost = false;
   let clockFenced = false;
+  function checkClock() {
+    if (brokerGeneration.checkClockContinuity()) {
+      clockFenced = false;
+      return;
+    }
+    if (clockFenced || superseded) return;
+    clockFenced = true;
+    audit.record('clock-uncertain', 1, { ...brokerIdentity(), reason: 'clock' });
+    // Install the local latch before invalidation publishes the new state.
+    void controlState.restrict('recovery_required', { reason: 'clock-uncertain' }).catch(() => undefined);
+    server.invalidateAuthorizations('clock-uncertain');
+    server.releaseAllLeases();
+    server.refreshConnState();
+  }
   // The last generation this broker handled, independent of which query
   // populated the store. Recovery reads and CAS reloads can beat the heartbeat.
   let lastDiscovered = controlState.snapshot();
@@ -679,6 +693,8 @@ export function createMondayRemoteRuntime(
         server.refreshConnState();
       },
       onHeartbeatRow: (row, reconfirmed) => {
+        // The socket can run before the first sweep after waking up.
+        checkClock();
         // §4.3.9: merge the full durable row. A restrictive transition written
         // by another broker immediately invalidates authorization, stops
         // renewals, releases leases and republishes conn.state.
@@ -1058,22 +1074,12 @@ export function createMondayRemoteRuntime(
       // data plane, invalidates grants and pending ceremonies and enters
       // recovery-required through the restrictive-transition path.
       sweepTimer = setInterval(() => {
+        checkClock();
         server.sweep();
         trunk.sweep();
         // A latched owner cannot take control to trigger a health check.
         // Probe independently, even when no client is connected.
         if (!server.isAuditHealthy() && generationConfirmed()) void server.probeAudit();
-        if (brokerGeneration.checkClockContinuity()) {
-          clockFenced = false;
-          return;
-        }
-        if (clockFenced || superseded) return;
-        clockFenced = true;
-        audit.record('clock-uncertain', 1, { ...brokerIdentity(), reason: 'clock' });
-        server.invalidateAuthorizations('clock-uncertain');
-        server.releaseAllLeases();
-        void controlState.restrict('recovery_required', { reason: 'clock-uncertain' }).catch(() => undefined);
-        server.refreshConnState();
       }, 1_000);
       sweepTimer.unref();
       const boundHealthPort = await host.listenHealth(config.healthPort);

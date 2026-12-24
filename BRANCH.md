@@ -16,6 +16,7 @@
 - [x] Block the actual PostgreSQL renewal in `tests/migration-job-pg.test.ts`. Accept input and output at 5,899 ms and refuse both at 5,900 ms with the sockets still open. Confirm the terminal stop, structured input and permission paths before the cut and reject them afterwards. The v1 feed cannot issue a permission handle, so test the broker with the authenticated view as well as the HTTP refusal.
 - [x] Keep the same browser through the cut. It reads terminal output after a signed redial but cannot type until a new request, step-up and a higher epoch.
 - [x] Check the first returning row after another login writes an owner stop with all latches, quarantine, recovery or a pinned key revocation. Each blocks a fresh open and workstation admission. A boot clock jump with the retry already in flight stays restricted and the sweep persists recovery.
+- [x] At `3140a50` the retry could reopen control before the sweep after a clock jump (HTTP 200). Sleep also advances UTC and BOOTTIME together. Compare with Linux monotonic elapsed time in `server/broker-generation.ts`, check continuity on every returning row in `main.ts` and latch recovery before publishing. Nine focused tests passed including all three clock orders.
 - [ ] Order two brokers around takeover and delayed replies. Run all four serial gates.
 
 ## Round 2

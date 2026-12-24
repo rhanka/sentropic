@@ -306,6 +306,7 @@ export function createBrokerGeneration(options: BrokerGenerationOptions = {}): B
   // they must not fire the superseded hook during an orderly stop.
   let closeBegun = false;
   let lastSample: QualifiedClockSample | null = null;
+  let lastMonotonicMs: number | undefined;
   let beatInFlight = false;
   let nextHeartbeatAt = 0;
   let cancelHeartbeat: (() => void) | undefined;
@@ -632,6 +633,8 @@ export function createBrokerGeneration(options: BrokerGenerationOptions = {}): B
       }
       clockUnqualified = false;
       const previous = lastSample;
+      const previousMonotonicMs = lastMonotonicMs;
+      lastMonotonicMs = clock.monotonicMs?.();
       lastSample = sample;
       if (previous === null) return true;
       const bootDelta = sample.bootTimeMs - previous.bootTimeMs;
@@ -639,6 +642,10 @@ export function createBrokerGeneration(options: BrokerGenerationOptions = {}): B
       const tolerance = previous.utcErrorBoundMs + sample.utcErrorBoundMs +
         bootDelta * 0.002 + 20;
       if (bootDelta < 0 || Math.abs(utcDelta - bootDelta) > tolerance) return false;
+      // During suspend UTC and BOOTTIME can advance together. The Linux
+      // monotonic clock pauses, unlike a slow DB or a stalled event loop.
+      if (previousMonotonicMs !== undefined && lastMonotonicMs !== undefined &&
+          bootDelta - (lastMonotonicMs - previousMonotonicMs) > tolerance) return false;
       return true;
     },
 

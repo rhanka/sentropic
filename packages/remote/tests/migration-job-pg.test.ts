@@ -218,6 +218,9 @@ async function site(t: TestContext, brokerGenerationPool?: BrokerGenerationPool)
 async function timedSite(t: TestContext, brokerGenerationPool?: BrokerGenerationPool) {
   const clock = new Clock();
   let bootOffset = 0;
+  let suspended = 0;
+  // The Linux monotonic clock excludes sleep. BOOTTIME and UTC include it.
+  Object.assign(clock, { monotonicMs: () => clock.now() - suspended });
   const live = await liveRuntime(t, {}, { app: url(app), writer: url(writer) }, {
     clock, brokerGeneration: undefined, brokerGenerationPool, controlStateStore: undefined,
     qualifiedClock: { sample: () => ({ bootTimeMs: clock.now() + bootOffset, utcMs: clock.now(), utcErrorBoundMs: 0 }) },
@@ -233,7 +236,8 @@ async function timedSite(t: TestContext, brokerGenerationPool?: BrokerGeneration
     await eventually(async () => !(await status()).brokerFencePending, 'no watermark');
     assert.equal(await ready(), 200);
   }
-  return { live, clock, status, ready, beat, activate, jump: (ms: number) => { bootOffset += ms; } };
+  return { live, clock, status, ready, beat, activate,
+    jump: (ms: number) => { bootOffset += ms; }, suspend: (ms: number) => { suspended += ms; } };
 }
 
 async function controlledSite(t: TestContext, pool?: BrokerGenerationPool) {
@@ -483,27 +487,34 @@ test('the same browser resumes read-only and needs fresh control and step-up', {
   assert.equal(next.typed(), 'a');
 });
 
-test('a boot clock jump at reconfirmation stays clock-uncertain until owner recovery', { skip }, async t => {
-  t.mock.timers.enable({ apis: ['setInterval'] });
-  const site = await controlledSite(t);
-  const { live, status, ready, phone } = site;
-  t.mock.timers.tick(1_000); // Establish continuity before the machine sleeps.
-  const states = phone.received.all('conn.state').length;
-  await cut(site, async () => site.jump(10_000));
-  await eventually(async () => (await status()).brokerGenerationConfirmedAgeMs === 0, 'no returning heartbeat');
-  // The socket can run before the overdue one-second sweep.
-  assert.equal(await ready(), 503);
-  t.mock.timers.tick(1_000);
-  await site.beat();
-  assert.equal(await ready(), 503);
-  assert.ok(phone.received.all('conn.state').slice(states).every(frame => frame.mode === 'restricted'));
-  await eventually(async () => inspect(async client => {
-    const row = (await client.query(`select recovery_required, exists(select from audit.events
-      where event = 'clock-uncertain' and payload->>'reason' = 'clock') as logged from remote.v1_control_state`)).rows[0];
-    return row.recovery_required && row.logged;
-  }), 'the clock loss must be audited and latched durably');
-  assert.equal((await workstation(t, live, [], 'err')).first.code, 'recovery-required');
-});
+for (const fault of ['a boot clock jump during retry', 'a boot clock jump before retry', 'host sleep'] as const) {
+  test(`${fault} stays clock-uncertain until owner recovery`, { skip }, async t => {
+    t.mock.timers.enable({ apis: ['setInterval'] });
+    const site = await controlledSite(t);
+    const { live, status, ready, phone } = site;
+    t.mock.timers.tick(1_000); // Establish continuity before the machine sleeps.
+    const states = phone.received.all('conn.state').length;
+    if (fault === 'a boot clock jump before retry') site.jump(10_000);
+    await cut(site, async () => {
+      if (fault === 'a boot clock jump during retry') site.jump(10_000);
+      if (fault === 'host sleep') site.suspend(7_000);
+    });
+    await eventually(async () => (await status()).brokerGenerationConfirmedAgeMs === 0, 'no returning heartbeat');
+    // The socket can run before the overdue one-second sweep.
+    assert.equal(await ready(), 503);
+    assert.equal(live.controlState.snapshot().recoveryRequired, true);
+    t.mock.timers.tick(1_000);
+    await site.beat();
+    assert.equal(await ready(), 503);
+    assert.ok(phone.received.all('conn.state').slice(states).every(frame => frame.mode === 'restricted'));
+    await eventually(async () => inspect(async client => {
+      const row = (await client.query(`select recovery_required, exists(select from audit.events
+        where event = 'clock-uncertain' and payload->>'reason' = 'clock') as logged from remote.v1_control_state`)).rows[0];
+      return row.recovery_required && row.logged;
+    }), 'the clock loss must be audited and latched durably');
+    assert.equal((await workstation(t, live, [], 'err')).first.code, 'recovery-required');
+  });
+}
 
 test('one silent heartbeat backend for 10 seconds preserves the original grant', { skip }, async t => {
   await setup();
