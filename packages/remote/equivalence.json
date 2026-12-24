@@ -197,6 +197,7 @@
     "tests/ds-thread.test.ts",
     "tests/enrollment-schema.test.ts",
     "tests/enrollment-ui.test.ts",
+    "tests/fixtures/ANSWER-EXAMPLES.json",
     "tests/fixtures/approved-key.ts",
     "tests/fixtures/broker/claimed-generation.ts",
     "tests/fixtures/broker/controlled-pages.ts",
