@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.53.0 (unreleased)
+
+- The session summary (`x-sx-summary`) carries what a screen needs to show a
+  shared Claude session at a glance. Every new field is optional: an absent
+  field means unknown, never zero.
+  - `activity`: `working`, `waiting_human`, `waiting_background`, `idle`,
+    `finished` or `unknown`.
+  - `loop`: `armed`, `suspended` or `none`.
+  - `lastProgressAt`: last reliable progress, to the minute.
+  - `model`: the verified Claude model. `contextUsed`: percent of the context
+    used.
+  - `quota`: up to three windows (`five_hour`, `seven_day`, `spend_limit`), each
+    with the percent used and the reset time.
+  - `gateway`: `off`, `active`, `idle`, `rate-limited`, `unknown` or
+    `unavailable`. `served`: the model served, when it differs and the gateway
+    is idle.
+  - `messages`: number of h2a messages waiting.
+  - `jobs`: `open` and `attention` counts of delegated jobs.
+  - `seat`: rank of the configuration directory on this workstation.
+- A session that uses a gateway, an API key, an external token or an external
+  provider sends no `quota` and no `seat`.
+- A finished row that stays in the list keeps its name, last line, model and
+  last progress time. Its other pane fields are cleared.
+- Messages, gateway and jobs are sampled every 30 seconds, measured between
+  starts, so a screen can lag a little more. A message file edited in place,
+  with no file added or removed, can go unnoticed.
+- `jobs` needs a host that provides `readTempAuditRegistryAsync` (see
+  `registryWorker` in the local h2a entry point). Without it the field is omitted
+  and one warning is logged. Pending and failed CLI jobs are counted for the
+  parent their registry row declares: writers on the workstation are trusted for
+  this.
+
 ## 0.51.0
 
 - Remote reads the conversation of a shared Claude session: live text (through
