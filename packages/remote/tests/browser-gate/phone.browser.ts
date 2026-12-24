@@ -693,8 +693,8 @@ const command = (words: string) => ({ toolName: 'Bash', target: JSON.stringify({
 const READ_MS = 1_000;
 
 /**
- * A request on a short phone whose site takes an answer. The site of these tests gives no handle yet: here each request has
- * one, and what the page sends is kept in `sent`.
+ * A request on a short phone whose site takes an answer. The workstation and the site of these tests take none yet: here the first
+ * one says that it does, each request has a handle, and what the page sends is kept in `sent`.
  */
 async function answering(t: TestContext, ask = command('make chart DAY=a'), title = ASKS) {
   const events = saveReport(ask);
@@ -709,7 +709,9 @@ async function answering(t: TestContext, ask = command('make chart DAY=a'), titl
     // The page keeps the fetch that it finds as it opens.
     await page.addInitScript(() => {
       const { fetch } = window;
-      const handled =({ data, ...row }: any) => ({ ...row, data: data?.reason === 'choices-unavailable' ? { ...data, reason: undefined, approvalId: 'handle-' + data.displayId } : data });
+      const takes = { completePermissionContext: 'installed-qualified', permissionResponse: 'installed-qualified' };
+      const handled = ({ data, ...row }: any) => ({ ...row, data: data?.state === 'capabilities' ? { ...data, ...takes }
+        : data?.reason === 'choices-unavailable' ? { ...data, reason: undefined, approvalId: 'handle-' + data.displayId } : data });
       window.fetch = async (...asked) => {
         const response = await fetch(...asked);
         const path = new URL(String(asked[0]), location.href).pathname;
@@ -887,7 +889,7 @@ test('should say that a long request goes on, next to its answer, until its end 
 
 test('should answer a question with one tap on an option, as the place that it has in the list', async (t) => {
   const options = [
-    { label: 'PostgreSQL (Recommended)', description: 'The one of the site: the tests take two minutes more.' }, { label: 'SQLite', description: 'Nothing to install.' }, { label: 'None' },
+    { label: 'PostgreSQL (Recommended)', description: 'The one of the site: the tests take two minutes more.' }, { label: 'SQLite', description: 'Nothing to install.' }, { label: 'None', description: '' },
   ];
   const target = JSON.stringify({ questions: [{ question: 'Which base do the tests use?', header: 'Base', multiSelect: false, options }] });
   const { page, request, sent, control } = await answering(t, { toolName: 'AskUserQuestion', target, detail: 'Which base do the tests use?' }, 'Claude te pose une question');
@@ -897,4 +899,14 @@ test('should answer a question with one tap on an option, as the place that it h
   await request.getByText(fr('chat.answer.sent'), { exact: true }).waitFor({ timeout: 5_000 });
   await page.screenshot({ path: '/shots/phone-answer-question-sent.png', animations: 'disabled' });
   assert.deepEqual(sent.map(({ approvalId, argsDigest, ...answer }) => answer), [{ decision: 'allow-once', answers: [{ options: [1] }] }]);
+});
+
+test('should draw a sign that no one sees apart from the same letters typed in the command', async (t) => {
+  const { page, request } = await answering(t, command('rm -r "week 50\u00a0" # not "week 50\\u00a0"\r\nls\u3164-a \u202e# olleh'));
+  const signs = request.getByRole('img');
+  assert.deepEqual(await signs.evaluateAll((all) => all.map((sign) => sign.textContent + ' = ' + sign.getAttribute('aria-label'))),
+    ['\\u00a0 = caractère invisible U+00A0', '\\r = caractère invisible U+000D', '\\u3164 = caractère invisible U+3164', '\\u202e = caractère invisible U+202E']);
+  await page.screenshot({ path: '/shots/phone-answer-signs.png', animations: 'disabled' });
+  assert.equal(await inSight(signs.first()), true);
+  assert.equal(await signs.first().evaluate((sign) => getComputedStyle(sign).borderInlineStartStyle), 'solid', 'a frame, which no letter has');
 });
