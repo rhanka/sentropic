@@ -1,0 +1,135 @@
+import {
+  chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, renameSync, symlinkSync, unlinkSync, utimesSync, writeFileSync,
+} from 'node:fs';
+import { join } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
+import { LiveTextFiles } from '../../../src/workstation/conversation/live-files.js';
+import { answer, fakeClaude, sample, SESSION, temporaryFolder, turnEnd, user } from './fixtures.js';
+import { Reader, start, until, wait } from './reader.js';
+
+function setup() {
+  const root = temporaryFolder();
+  const dir = join(root, 'sentropic', 'live-text');
+  const file = (ext: string) => join(dir, SESSION + '.' + ext);
+  const files = new LiveTextFiles({ XDG_CONFIG_HOME: root });
+  const reader = files.follow(SESSION);
+  const write = (raw: string | Buffer) => writeFileSync(file('live'), raw, { mode: 0o600 });
+  return { root, dir, file, files, reader, write };
+}
+
+describe('one private request per followed Claude session', () => {
+  it('asks only after consent, forgets provisional words on detach, then reopens from the file', async () => {
+    const fake = fakeClaude([user('u', 'hello', { promptId: 'prompt-1' })]);
+    const dir = join(fake.env.HOME, '.config', 'sentropic', 'live-text');
+    const module = start(fake);
+    const denied = new Reader(module, fake);
+    denied.allowed = false;
+    denied.grant();
+    await wait(20);
+    expect(existsSync(dir)).toBe(false);
+    const first = new Reader(module, fake, 3);
+    first.grant();
+    await until(() => existsSync(join(dir, SESSION + '.want')));
+    writeFileSync(join(dir, SESSION + '.live'), JSON.stringify(sample('discarded ')), { mode: 0o600 });
+    await until(() => first.text === 'discarded ');
+    module.detach(3);
+    await until(() => readdirSync(dir).length === 0);
+    fake.append(answer('a', 'real text'), turnEnd('end'));
+    const second = new Reader(module, fake, 4);
+    second.producer = first.events[0]!.producer;
+    second.after = 2;
+    second.grant();
+    await until(() => second.kinds.at(-1) === 'done');
+    expect(second.events[0]!.producer).not.toBe(second.producer);
+    expect(second.text).toBe('real text');
+    second.allowed = false;
+    await until(() => readdirSync(dir).length === 0);
+  });
+
+  it('renews only while watched and removes the three files with the last reader', async () => {
+    const { dir, file, files, reader, write } = setup();
+    expect(existsSync(dir)).toBe(false);
+    await reader.renew();
+    expect(lstatSync(dir).mode & 0o777).toBe(0o700);
+    expect(lstatSync(file('want')).mode & 0o777).toBe(0o600);
+    utimesSync(file('want'), 1, 1);
+    const second = files.follow(SESSION);
+    await second.renew();
+    expect(lstatSync(file('want')).mtimeMs).toBeGreaterThan(Date.now() - 10_000);
+    write(JSON.stringify(sample('safe ')));
+    writeFileSync(file('part'), '', { mode: 0o600 });
+    await reader.close();
+    expect(await second.read()).toEqual(sample('safe '));
+    await second.close();
+    await second.renew();
+    expect(readdirSync(dir)).toEqual([]);
+  });
+
+  it('accepts only a complete, bounded, well-formed v1 record for this session', async () => {
+    const { reader, write } = setup();
+    await reader.renew();
+    const value = JSON.stringify(sample('full '));
+    const cut = Buffer.from(value);
+    cut[cut.indexOf('full')] = 0xff;
+    for (const raw of ['', value.slice(0, -1), cut, 'null', JSON.stringify(sample('🌻'.repeat(16_384))),
+      ...[{ v: 2 }, { source: 'other' }, { session: 'foreign' }, { prompt: '' }, { text: '' },
+        { text: '\ud800' }, { agentId: 'child' }, { step: -1 }, { attempt: 0.5 }, { block: '1' },
+      ].map(more => JSON.stringify(sample('PRIVATE ', more)))]) {
+      write(raw);
+      expect(await reader.read()).toBeNull();
+    }
+    write(value);
+    expect(await reader.read()).toEqual(sample('full '));
+    await reader.close();
+  });
+
+  it('does not read a link, an insecure file or a file belonging to someone else', async () => {
+    const { reader, file, write } = setup();
+    await reader.renew();
+    write(JSON.stringify(sample('PRIVATE ')));
+    chmodSync(file('live'), 0o644);
+    expect(await reader.read()).toBeNull();
+    chmodSync(file('live'), 0o600);
+    const uid = process.getuid!();
+    const owner = vi.spyOn(process, 'getuid').mockReturnValueOnce(uid).mockReturnValueOnce(uid).mockReturnValue(uid + 1);
+    try { expect(await reader.read()).toBeNull(); } finally { owner.mockRestore(); }
+    linkSync(file('live'), file('other'));
+    expect(await reader.read()).toBeNull();
+    unlinkSync(file('live'));
+    symlinkSync(file('other'), file('live'));
+    expect(await reader.read()).toBeNull();
+    await reader.close();
+    expect(existsSync(file('other'))).toBe(true);
+  });
+
+  it('does not renew or read through a replaced request', async () => {
+    const { reader, file, write } = setup();
+    await reader.renew();
+    write(JSON.stringify(sample('PRIVATE ')));
+    renameSync(file('want'), file('retired'));
+    symlinkSync(file('retired'), file('want'));
+    utimesSync(file('retired'), 1, 1);
+    await reader.renew();
+    expect(lstatSync(file('retired')).mtimeMs).toBe(1000);
+    expect(await reader.read()).toBeNull();
+    await reader.close();
+  });
+
+  it('refuses unsafe folders, linked ancestors and requests without touching their targets', async () => {
+    for (const unsafe of ['mode', 'parent', 'want']) {
+      const { root, dir, file, reader } = setup();
+      const other = temporaryFolder();
+      if (unsafe === 'parent') symlinkSync(other, join(root, 'sentropic'));
+      else {
+        mkdirSync(dir, { recursive: true, mode: 0o700 });
+        if (unsafe === 'mode') chmodSync(dir, 0o755);
+        else symlinkSync(join(other, 'file'), file('want'));
+      }
+      await reader.renew();
+      await reader.close();
+      expect(readdirSync(other)).toEqual([]);
+      if (unsafe === 'want') expect(lstatSync(file('want')).isSymbolicLink()).toBe(true);
+      else expect(existsSync(file('want'))).toBe(false);
+    }
+  });
+});
