@@ -58,14 +58,15 @@ export async function deliver(record: SxPermission, channel: ConversationChannel
   if (!SEND_ANSWERS || !channel.withLease || !record.epoch || !record.grantExpiresAtMs ||
       record.grantExpiresAtMs <= now() || signal.aborted || !await channel.allowed()) return refused(lost);
   if (!live || !notices || !session || !notices.current(record.requestId, now())) return refused(stale);
-  const ask = await live.readAsk() ?? await live.readAsk();
-  if (!ask || signal.aborted) return refused(stale);
   const latest = await find(channel.pid, session);
   if (!latest || latest.pid !== session.pid || latest.procStart !== session.procStart ||
       latest.cwd !== session.cwd || latest.sessionId !== session.sessionId ||
       latest.transcript?.ino !== session.transcript?.ino || latest.transcript?.dev !== session.transcript?.dev) {
     return refused(stale);
   }
+  // The hook can refresh the same request by rename during the session lookup.
+  const ask = await live.readAsk() ?? await live.readAsk();
+  if (!ask || signal.aborted) return refused(stale);
   const options = notices.match(latest, ask, record, now());
   if (options === null) return refused(stale);
   if (!valid(record, options)) return refused('invalid-answer');

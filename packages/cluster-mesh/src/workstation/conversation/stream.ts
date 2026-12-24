@@ -48,7 +48,7 @@ export class ConversationStream {
   #lastLineAt = 0;
   #running = false;
   #closed = false;
-  #answer?: AbortController;
+  #answer?: { requestId: string; controller: AbortController; done: ReturnType<typeof deliver> };
   readonly #receipts: TurnEvent[] = [];
 
   constructor(readonly identity: string, sid: string, readonly options: StreamOptions) {
@@ -134,22 +134,32 @@ export class ConversationStream {
 
   async answer(record: SxPermission): Promise<void> {
     const channel = this.#channel;
-    if (!channel || record.sid !== channel.sid || record.ch !== channel.ch || this.#receipts.length >= 8) return;
+    if (!channel || record.sid !== channel.sid || record.ch !== channel.ch) return;
     const { requestId } = record;
-    const pending = this.#answer;
-    const controller = pending ?? (this.#answer = new AbortController());
-    const outcome = pending ? { disposition: 'refused' as const, reason: 'already-answered' } :
-      await deliver(record, channel, controller.signal, this.#live, this.#notices, this.#session,
+    // The next request can be visible before we see the previous file taken.
+    while (this.#answer && this.#answer.requestId !== requestId) {
+      const prior = this.#answer;
+      await prior.done;
+      if (prior.controller.signal.aborted || this.#channel !== channel) return;
+    }
+    let outcome;
+    if (this.#answer) outcome = { disposition: 'refused' as const, reason: 'already-answered' };
+    else {
+      const controller = new AbortController();
+      const done = deliver(record, channel, controller.signal, this.#live, this.#notices, this.#session,
         this.options.findSession, this.options.now).catch(() => ({ disposition: 'refused' as const, reason: 'stale-request' }));
-    if (controller.signal.aborted || this.#channel !== channel) return;
-    if (!pending) this.#answer = undefined;
+      this.#answer = { requestId, controller, done };
+      outcome = await done;
+      if (controller.signal.aborted || this.#channel !== channel) return;
+      this.#answer = undefined;
+    }
     this.#receipts.push({ turnId: 'view:' + randomUUID(), kind: 'status',
       data: { status: 'delivery', metadata: { requestId, ...outcome } } });
     await this.tick();
   }
 
   detach(): void {
-    this.#answer?.abort();
+    this.#answer?.controller.abort();
     this.#answer = undefined;
     this.#receipts.length = 0;
     this.#channel = null;
@@ -300,7 +310,7 @@ export class ConversationStream {
       if (!await this.#permitted(channel)) return;
       // Only the poll numbers receipts. A reply cannot interrupt the final
       // consent check between measuring and sending a provisional card.
-      if (this.#log.canSample && this.#receipts.length) this.#append(this.#receipts.splice(0), null);
+      if (this.#log.canSample && this.#receipts.length) this.#append(this.#receipts.splice(0, 8), null);
       const prior = this.#session;
       let next: ClaudeSession | null;
       try { next = await this.options.findSession(channel.pid, prior); }
