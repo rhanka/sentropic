@@ -52,6 +52,7 @@ export class ConversationStream {
   }
 
   get producer() { return this.#log.producer; }
+  get sid() { return this.#log.sid; }
 
   attach(channel: ConversationChannel, watch: SxWatch, resume: boolean): boolean {
     if (this.#closed || channel.identity !== this.identity || this.#log.sid !== channel.sid) return false;
