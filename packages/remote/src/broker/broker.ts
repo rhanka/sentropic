@@ -3885,39 +3885,43 @@ export class RemoteBroker {
     });
   }
 
+  #omitVerified(node: Node, sids: ReadonlySet<string>): void {
+    const checked = node.verifiedSlice;
+    if (!checked) return;
+    const rows = checked.rows.filter(row => !sids.has(row.sid));
+    const removed = checked.rows.length - rows.length;
+    if (!removed) return;
+    node.verifiedSlice = Object.freeze({ rows: Object.freeze(rows), truncatedRows: checked.truncatedRows + removed });
+    this.#commitCatalogue(node, node.verifiedSlice);
+  }
+
   async #verifySlice(node: Node, link: Link, raw: CatalogueSlice, seq: number): Promise<void> {
     const verify = this.#verifyWorkspace!;
     const { userId, tenantId } = node.attachment;
-    const cache = new Map<string, ReturnType<WorkspaceVerifier>>();
-    const lookup = (workspaceId: string) => {
-      let pending = cache.get(workspaceId);
-      if (!pending) {
-        pending = this.#answerInTime(() => verify({ userId, tenantId, workspaceId }));
-        cache.set(workspaceId, pending);
-      }
-      return pending;
-    };
-    let personal: ReturnType<PersonalWorkspaceResolver> | undefined;
-    const verified: CatalogueRow[] = [];
-    let refused = 0;
+    const groups = new Map<string | undefined, CatalogueRow[]>();
     for (const row of raw.rows) {
-      // Only a row that names no workspace at all is personal. An id that is
-      // present but empty, malformed or unknown is refused, never reassigned.
-      if (row.workspaceId === undefined) {
-        personal ??= this.#answerInTime(async () => this.#personalWorkspace?.(node.attachment) ?? null);
-        const workspaceId = await personal;
-        if (workspaceId) verified.push(Object.freeze({ ...row, workspaceId }));
-        else refused++;
-        continue;
-      }
-      const ws = row.workspaceId ? await lookup(row.workspaceId) : null;
-      if (!ws || ws.workspaceId !== row.workspaceId) {
-        refused++;
-        continue;
-      }
-      verified.push(Object.freeze({ ...row, workspaceId: ws.workspaceId, workspaceName: ws.name }));
+      const group = groups.get(row.workspaceId) ?? [];
+      group.push(row);
+      groups.set(row.workspaceId, group);
     }
-    if (node.link !== link || !link.catalogueReady || node.verifySeq !== seq) return;
+    const checked = new Map<string, CatalogueRow>();
+    for (const [workspaceId, group] of groups) {
+      // Only an absent id is personal. A malformed or unknown id is refused.
+      const answer = workspaceId === undefined
+        ? await this.#answerInTime(async () => this.#personalWorkspace?.(node.attachment) ?? null)
+        : workspaceId ? await this.#answerInTime(() => verify({ userId, tenantId, workspaceId })) : null;
+      if (node.link !== link || !link.catalogueReady || node.verifySeq !== seq) return;
+      if (!answer || (typeof answer !== 'string' && answer.workspaceId !== workspaceId)) {
+        // A refusal applies to this workspace now, even if the next one never answers.
+        this.#omitVerified(node, new Set(group.map(row => row.sid)));
+        continue;
+      }
+      const fields = typeof answer === 'string' ? { workspaceId: answer }
+        : { workspaceId: answer.workspaceId, workspaceName: answer.name };
+      for (const row of group) checked.set(row.sid, Object.freeze({ ...row, ...fields }));
+    }
+    const verified = raw.rows.flatMap(row => checked.get(row.sid) ?? []);
+    const refused = raw.rows.length - verified.length;
     if (refused > 0) this.#audit.record('catalogue-omitted', refused, { nodeId: node.attachment.nodeId, reason: 'workspace-refused' });
     const slice = Object.freeze({ rows: Object.freeze(verified), truncatedRows: raw.truncatedRows + refused });
     node.verifiedSlice = slice;

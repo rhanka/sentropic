@@ -523,3 +523,42 @@ test('4,096 other departures cannot unmask a withdrawn row before or after redia
   owner.open(next);
   assert.equal(opens(next, terminal.sid), 1);
 });
+
+test('one list removes A now and B on refusal, even while C is still being checked', async () => {
+  let denyB = false;
+  let waitB = Promise.resolve();
+  let waitC = Promise.resolve();
+  const h = controlledPages({
+    verifyWorkspace: async ({ workspaceId }) => {
+      await (workspaceId === 'b' ? waitB : waitC);
+      return workspaceId === 'b' && denyB ? null : { workspaceId, name: 'Work' };
+    },
+    personalWorkspace: async () => 'personal',
+  });
+  const owner = h.page();
+  const node = h.workstation([h.row(terminal), h.row(second, { workspaceId: 'b' }), h.row(third, { workspaceId: 'c' })]);
+  await settle();
+  await both(h, node, owner);
+  const fence = h.broker.authorizationFence();
+  let answer = () => {};
+  let finish = () => {};
+  waitB = new Promise<void>((resolve) => { answer = resolve; });
+  waitC = new Promise<void>((resolve) => { finish = resolve; });
+  denyB = true;
+  node.changes({ removes: [terminal.sid] });
+  const exits = () => owner.socket.all('term.exit').map(({ ch, reason }) => [ch, reason]);
+  assert.deepEqual(exits(), [[2, undefined]]);
+  assert.equal(held(owner, 3), 'granted');
+  const c = await controlling(h, node, third, 4);
+  answer();
+  await settle();
+  assert.deepEqual(exits(), [[2, undefined], [3, undefined]]);
+  assert.deepEqual([revoked(h, terminal.sid), revoked(h, second.sid)], [1, 1]);
+  assert.deepEqual([c.page.grant(), held(c.page, 4), h.broker.authorizationFence()], [true, 'granted', fence]);
+  finish();
+  await settle();
+  node.changes({ removes: [second.sid] }); // R after a refusal, with the raw row still present.
+  await settle();
+  assert.deepEqual([revoked(h, second.sid), invalidations(h)], [1, 0]);
+  assert.equal(node.socket.closed, undefined);
+});
