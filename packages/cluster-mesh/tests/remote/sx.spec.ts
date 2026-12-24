@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
 import type { StreamEvent } from '@sentropic/llm-mesh';
 import { validateTrunkRecord, isSxRecord, trunkRecordJcsBytes, type SxEvent } from '../../src/trunk/index.js';
@@ -8,6 +10,40 @@ const event = <K extends SxEvent['kind']>(kind: K, data: unknown, turnId = 'assi
 });
 const status = (status: string, metadata: unknown, turn = 'assistant') =>
   event('status', { status, metadata }, turn);
+
+it('every record of the examples passes, every one of neverPassTheGrammar is refused', () => {
+  const raw = readFileSync(new URL('../fixtures/ANSWER-EXAMPLES.json', import.meta.url));
+  expect(createHash('sha256').update(raw).digest('hex'))
+    .toBe('0dd4d961851a0a64cbde3ab1e441265a70659eb14f501f7920a1139d67801382');
+  const { neverPassTheGrammar, ...examples } = JSON.parse(raw.toString());
+  let count = 0;
+  function visit(value: unknown) {
+    if (!value || typeof value !== 'object') return;
+    if ('t' in value) {
+      expect(isSxRecord(value), JSON.stringify(value)).toBe(true);
+      count++;
+    } else Object.values(value).forEach(visit);
+  }
+  visit(examples);
+  expect(count).toBe(92);
+  for (const record of neverPassTheGrammar) {
+    expect(isSxRecord(record)).toBe(false);
+    expect(validateTrunkRecord(record).ok).toBe(false);
+  }
+});
+
+it('bounds answers, option sets and text even in the second step', () => {
+  const allow = { ...base, t: 'sx.permission', decision: 'allow', requestId: 'r', argsDigest: 'a'.repeat(64) };
+  const options = Array.from({ length: 16 }, (_, i) => i + 48);
+  const answers = Array(16).fill({ options });
+  expect(isSxRecord({ ...allow, answers })).toBe(true);
+  expect(isSxRecord({ ...allow, answers: [...answers, { options }] })).toBe(false);
+  expect(isSxRecord({ ...allow, answers: [{ options: [...options, 0] }] })).toBe(false);
+  for (const words of [' ', '\r', '\u001btest', '\ud800', 'a\u0081', 'w'.repeat(8192), '\tYes\n']) {
+    expect(isSxRecord({ ...allow, answers: [{ options: [], words }] })).toBe(words === '\tYes\n');
+    expect(isSxRecord({ ...allow, decision: 'deny', words })).toBe(words === '\tYes\n');
+  }
+});
 
 it('accepts sanitized llm-mesh data and preserves literal Unicode and whitespace', () => {
   const events = [
