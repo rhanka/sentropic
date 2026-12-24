@@ -39,6 +39,7 @@ import { readShareAllowlist, readShareOptIn, withShareGateDecision } from "./sha
 import { isConversationAllowed } from "./conversation-consent.js";
 import { findClaudeSession, type ClaudeSession } from "../../../../conversation/claude-session.js";
 import { readLoops } from "../../../../conversation/pane-loops.js";
+import { preparePane } from "../../../../conversation/pane-file.js";
 import { FinishedRows } from "./finished-rows.js";
 import { SummaryPublisher, type SummarySink, type SummaryTarget } from "../../../../conversation/summary.js";
 import { withHandoff, type Handoff } from "../../../../conversation/handoff.js";
@@ -263,6 +264,7 @@ export function createCatalogueProjector(
 
   let watching = false;
   const finished = new FinishedRows();
+  void preparePane(env ?? process.env);
   let summaries: SummaryPublisher | undefined;
   let watchCycleId = 0;
   let emitFn: ((message: CatalogueEmitMessage) => void) | null = null;
@@ -816,6 +818,7 @@ export function createCatalogueProjector(
           item.sessionId === sid && item.shareRevision === shareRevision && item.operable &&
           item.instanceStatus !== "revoked") === true;
         return [{ sid, pid, shareRevision,
+          env: env ?? process.env,
           sampledAt: now,
           loop: () => loops(winnerByNativeId.get(target.nativeId)?.session.instance),
           allowed: async () => visible() && await conversationAllowed(sid, shareRevision, generation, incarnation) && visible(),
