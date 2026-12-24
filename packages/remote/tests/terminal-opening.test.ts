@@ -259,6 +259,7 @@ test('a loss that takes the last record too leaves nothing to wait for: the term
   receive(kept(1, 39), { t: 'term.gap', ch: 2, fromSeq: 40, toSeq: 40 });
   opens({ gap: true });
   assert.deepEqual([status(), said(), button(root, en('control.take')).disabled], [en('control.released'), en('terminal.outputGap'), false]);
+  assert.equal(blank(), false, 'an empty terminal is what there is to see');
   view.acquire();
   receive(granted);
   assert.deepEqual([status(), blank()], [en('control.granted'), false]);
