@@ -115,3 +115,26 @@ test('a text that cannot fit says so and stays', (t) => {
   assert.equal(field.value.length, 16_384);
   assert.ok(says('terminal.tooLong'));
 });
+
+test('several lines are one paste for a program that can tell it, and one key of its own stops it', (t) => {
+  const { view, surfaces, texts, answer, pause, says } = controlled(t);
+  const ends: string[] = [];
+  const submit = (text: string) => view.submit(text, (outcome) => { ends.push(outcome); });
+  submit('one\ntwo');
+  assert.deepEqual(texts(), ['one\ntwo'], 'without that mode the lines leave as they are');
+  answer(1);
+  pause();
+  answer(2);
+  Object.assign(surfaces[0], { pasteMode: true });
+  submit('three\nfour');
+  assert.equal(texts()[2], '\x1b[200~three\nfour\x1b[201~');
+  answer(3);
+  pause();
+  answer(4);
+  assert.equal(submit('three\x1b[201~\rrm'), false, 'a text never carries a key');
+  assert.ok(says('terminal.send.blocked'));
+  assert.equal(view.interrupt((outcome) => { ends.push(outcome); }), true);
+  assert.equal(submit('four'), false, 'one thing at a time');
+  answer(5);
+  assert.deepEqual([ends, texts().slice(4)], [['sent', 'sent', 'sent'], ['\x1b']]);
+});

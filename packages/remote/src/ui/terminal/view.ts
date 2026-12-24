@@ -13,7 +13,7 @@ import type { MessageKey } from '../i18n/messages.ts';
 import { localizeTexts, setLabel, setText, shows } from '../i18n/text.ts';
 import { mountPromptBar } from './prompt-bar.ts';
 import type { SendState } from './prompt-bar.ts';
-import { createSubmission, records } from './submission.ts';
+import { createSubmission, ESCAPE, records, RETURN } from './submission.ts';
 import type { Outcome } from './submission.ts';
 import type { MountTerminal } from './xterm.ts';
 
@@ -54,6 +54,8 @@ interface Options {
 
 const encoder = new TextEncoder();
 const maxInput = 4096;
+/** In a text, they act on the program instead of being written in it. Its return comes apart. */
+const ACTING = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/u;
 /** An open the workstation leaves unanswered this long ends in a message and a retry. */
 export const OPEN_TIMEOUT_MS = 10_000;
 // The site and the workstation keep a control for as long.
@@ -420,18 +422,29 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   }
 
   function key(data: string) { return sendInput(encoder.encode(data), 'user'); }
-  function submit(text: string, done: (outcome: Outcome) => void) {
-    if (!text || !canType() || submission.active) return;
-    const parts = records(text, maxInput);
+  /** Sends a text and its return. `done` says once what became of it. False: it did not even start. */
+  function submit(text: string, done: (outcome: Outcome) => void): boolean {
+    if (!text || !canType() || submission.active) return false;
+    // Several lines are one paste for a program that can tell it, and nothing in them submits before the return.
+    const parts = records(/[\t\n]/.test(text) && surface.pasteMode ? `\x1b[200~${text}\x1b[201~` : text, maxInput);
     const bytes = parts.reduce((sum, { length }) => sum + length, 0);
-    if (bytes >= inputBytes) { setText(delivery, 'terminal.tooLong'); return; }
-    if (pendingBytes + bytes > inputBytes) { setText(delivery, 'terminal.inputFull'); return; }
+    const trouble = ACTING.test(text) ? 'terminal.send.blocked' : bytes >= inputBytes ? 'terminal.tooLong'
+      : pendingBytes + bytes > inputBytes ? 'terminal.inputFull' : undefined;
+    if (trouble) { setText(delivery, trouble); return false; }
     delivery.textContent = '';
-    submission.start(parts, (outcome) => {
+    submission.start([parts, [RETURN]], (outcome) => {
       if (outcome !== 'sent') setText(delivery, `terminal.send.${outcome}`);
       done(outcome);
     });
     refresh();
+    return true;
+  }
+  /** Stops what the program does, as its Escape key. */
+  function interrupt(done: (outcome: Outcome) => void): boolean {
+    if (!canType() || submission.active) return false;
+    submission.start([[ESCAPE]], done);
+    refresh();
+    return true;
   }
   function stagePaste(data: string) {
     if (host.closest('[hidden], [inert]') || !canType() || !data) return;
@@ -831,6 +844,9 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     },
     acquire,
     release() { if (snapshot().canRelease) releaseControl(); },
+    withControl,
+    submit,
+    interrupt,
     start: request,
     receive(frame: BrowserFrame) {
       if (frame.ch !== ch || disposed || ended) return;
