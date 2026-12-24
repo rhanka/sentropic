@@ -87,6 +87,8 @@ export interface RestrictResult {
 }
 
 export interface ControlStateStore {
+  /** Local restrictions have already fenced grants. Reloads can discover others. */
+  observeChanges?(listener: (source: 'local' | DurableControlRow) => void): void;
   /** Synchronous 0 ms read of the effective state (local latch OR durable latch). */
   snapshot(): ControlStateSnapshot;
   /** `active` only when no latch is set and the store is confirmed healthy. */
@@ -283,6 +285,8 @@ function latchFlag(latchesSet: Readonly<Record<ControlLatch, boolean>>, latch: C
  * implements the same transition rules without PostgreSQL.
  */
 export class InMemoryControlStateStore implements ControlStateStore {
+  #observer?: (source: 'local' | DurableControlRow) => void;
+  observeChanges(listener: (source: 'local' | DurableControlRow) => void) { this.#observer = listener; }
   readonly #latches: Record<ControlLatch, boolean> = {
     killed: false, quarantined: false, recovery_required: false,
   };
@@ -383,6 +387,7 @@ export class InMemoryControlStateStore implements ControlStateStore {
     if (options.overlapObserved) this.#overlapObserved = true;
     this.#stateGeneration += 1;
     this.#updatedAtMs = this.#now();
+    this.#observer?.('local');
     return { fenced: true, persisted: this.#dbAvailable, stateGeneration: this.#stateGeneration };
   }
 
@@ -452,6 +457,8 @@ interface Binding {
  * background retry keeps trying until it commits.
  */
 export class PgControlStateStore implements ControlStateStore {
+  #observer?: (source: 'local' | DurableControlRow) => void;
+  observeChanges(listener: (source: 'local' | DurableControlRow) => void) { this.#observer = listener; }
   readonly #pool: ControlStatePool;
   readonly #now: () => number;
   readonly #log: (message: string) => void;
@@ -637,7 +644,15 @@ export class PgControlStateStore implements ControlStateStore {
       // BLOCKER-3: the single clearing path. The latch is cleared locally only
       // on a committed CAS; a later stale row can never resurrect it because
       // merges refuse latch flags older than the adopted generation.
-      this.#latches[target] = false;
+      const committed = toNumber(row.state_generation);
+      // A heartbeat may already have merged a newer restriction. Never
+      // erase it, even for the duration of the reload.
+      const restrictedAgain = target === 'killed' ? this.#pending.kill :
+        target === 'quarantined' ? this.#pending.quarantine : this.#pending.recovery;
+      if (this.#stateGeneration <= committed && !restrictedAgain) {
+        this.#latches[target] = false;
+      }
+      this.#stateGeneration = Math.max(this.#stateGeneration, committed);
       // Reload so the cleared latch and the new generation are both durable facts.
       const refreshed = await this.#read();
       if (!refreshed) return { ok: false, reason: 'store-unavailable' };
@@ -669,7 +684,10 @@ export class PgControlStateStore implements ControlStateStore {
       const result = await this.#pool.query<ControlStateRow>(controlStateSelectSql);
       this.#dbReachable = true;
       const row = result.rows[0];
-      if (row) this.#mergeRow(row);
+      if (row) {
+        this.#mergeRow(row);
+        this.#observer?.(row);
+      }
       else this.#updatedAtMs = this.#now();
       this.#loaded = true;
       return true;
@@ -791,6 +809,7 @@ export class PgControlStateStore implements ControlStateStore {
       // statement carried; a transition issued during the await keeps its own
       // flag and is retried.
       this.#stateGeneration = Math.max(this.#stateGeneration, adopted);
+      this.#observer?.('local');
       if (carried.kill) pending.kill = false;
       if (carried.quarantine) pending.quarantine = false;
       if (carried.recovery) pending.recovery = false;
