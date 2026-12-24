@@ -64,12 +64,17 @@ function side(turns: Turns, role: Message['role'], turn: string): Message {
   return touch(message);
 }
 
+/**
+ * What stands at one place of its answer, wherever a reading begins. A request does not: once it is over, it is not told again. Nor does
+ * the end of a call whose beginning is not told: it stands where it comes.
+ */
+const placed = (block: Block) => block.type === 'text' || (block.type === 'tool-call' && block.name !== '');
+
 function say(blocks: Block[], text: string, truncated: boolean) {
   const last = blocks.at(-1);
   if (last?.type === 'text') { last.text += text; last.cut ||= truncated; }
-  // Two texts never follow each other: what comes before names a text, whatever its pieces were. A request does not: once it is over,
-  // it is not told again.
-  else blocks.push({ type: 'text', key: 'after:' + (blocks.filter(({ type }) => type !== 'permission').at(-1)?.key ?? ''), text, cut: truncated });
+  // Two texts never follow each other: what comes before names a text, whatever its pieces were.
+  else blocks.push({ type: 'text', key: 'after:' + (blocks.filter(placed).at(-1)?.key ?? ''), text, cut: truncated });
 }
 
 /** The request of a call goes on. Its start names its file: one that is too long loses its end. */
@@ -195,6 +200,10 @@ const weight = (block: Block) => BLOCK + (block.type === 'text' ? block.text.len
 const weigh = (messages: Iterable<Message>) =>
   [...messages].reduce((sum, { blocks }) => blocks.reduce((total, block) => total + weight(block), sum), 0);
 
+/** A call without the end of its request that is told again: a reading can begin inside it. */
+const without = (block: Block, again: Block | undefined): Block => block.type === 'tool-call' && again?.type === 'tool-call'
+  ? { ...block, args: block.args.slice(0, Math.max(0, block.args.length - again.args.length)) } : block;
+
 /**
  * What stays on screen above a newer reading: everything before the first thing that it tells again. It can begin inside an answer.
  * This one then goes on under the names that are on screen: the line that a person reads stays where it is.
@@ -218,12 +227,13 @@ export function above(shown: readonly Message[], newer: readonly Message[]): { m
     if (place === undefined) break;
     messages.length = index;
     if (place < 0) continue;
-    const begin = first.blocks.find((block) => lineOf([block]));
-    const { kept, text } = upTo(last.blocks, place, begin?.type === 'text' ? begin.text.search(/\S/) : 0);
-    if (kept.length) messages.push(touch({ ...last, blocks: kept }));
-    if (text && begin?.type === 'text' && !first.blocks.some(({ key }) => key === text.key)) begin.key = text.key;
+    const begin = first.blocks.find(placed);
+    const { kept, text } = upTo(last.blocks, place, begin?.type === 'text' ? begin.text.length - begin.text.trimStart().length : 0);
+    const blocks = kept.map((block) => without(block, first.blocks.find(({ key }) => key === block.key)));
+    if (blocks.length) messages.push(touch({ ...last, blocks }));
+    if (text && begin?.type === 'text') begin.key = text.key;
     first.key = last.key;
-    near = kept.length > 0 || !last.gap;
+    near = blocks.length > 0 || !last.gap;
     break;
   }
   // What the site has lost can still be here. `near` says whether something is missing.
