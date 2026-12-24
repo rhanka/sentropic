@@ -95,6 +95,7 @@ One per session of a workstation, held on its node (`#withdraw` in `packages/rem
   - [x] Round 6, M1 and R1 B2. A snapshot already in progress cannot undo W. A later W on a retained binding wins because it names no revision.
   - [x] Round 6, M4 and R1 B2. Retain withdrawal marks for rows that can still surface under churn.
   - [x] Round 6, m2. Align the RM-S acceptance test with the takeover in §5.4.
+  - [x] Round 6, Workspace answers. Keep missing membership and malformed evidence distinct from query errors and deadlines.
   - [ ] Lot gate:
     - [x] `make -f packages/remote/Makefile typecheck-remote ENV=test-remote-retake`
     - [x] `make -f packages/remote/Makefile lint-remote ENV=test-remote-retake`

@@ -58,18 +58,19 @@ export interface VerifiedWorkspace {
   readonly name: string;
 }
 
+/** null is a refusal, undefined is no answer from the authority. */
 export type WorkspaceVerifier = (input: {
   readonly userId: string;
   readonly tenantId: string;
   readonly workspaceId: string;
-}) => Promise<VerifiedWorkspace | null>;
+}) => Promise<VerifiedWorkspace | null | undefined>;
 
 /**
  * The personal workspace of the user a connection is enrolled for, or null. The
  * answer comes from the stored enrolment of that connection only: nothing the
  * workstation sends in a row can choose it.
  */
-export type PersonalWorkspaceResolver = (attachment: CatalogueAttachment) => Promise<string | null>;
+export type PersonalWorkspaceResolver = (attachment: CatalogueAttachment) => Promise<string | null | undefined>;
 
 /** The whole of one workspace check, however many queries it takes. */
 const workspaceDeadlineMs = 2_000;
@@ -3876,18 +3877,18 @@ export class RemoteBroker {
     this.#commitCatalogue(node, slice);
   }
 
-  /** Null on an error or past the deadline. A later answer is discarded. */
-  #answerInTime<T>(ask: () => Promise<T | null>): Promise<T | null> {
+  /** A deadline or failed query is no answer. A later answer is discarded. */
+  #answerInTime<T>(ask: () => Promise<T>): Promise<T | undefined> {
     return new Promise((resolve) => {
-      const cancel = this.#clock.schedule(workspaceDeadlineMs, () => resolve(null));
-      void Promise.resolve().then(ask).catch(() => null).then((answer) => { cancel(); resolve(answer); });
+      const cancel = this.#clock.schedule(workspaceDeadlineMs, () => resolve(undefined));
+      void Promise.resolve().then(ask).catch(() => undefined).then((answer) => { cancel(); resolve(answer); });
     });
   }
 
   async #verifySlice(node: Node, link: Link, raw: CatalogueSlice, seq: number): Promise<void> {
     const verify = this.#verifyWorkspace!;
     const { userId, tenantId } = node.attachment;
-    const cache = new Map<string, Promise<VerifiedWorkspace | null>>();
+    const cache = new Map<string, ReturnType<WorkspaceVerifier>>();
     const lookup = (workspaceId: string) => {
       let pending = cache.get(workspaceId);
       if (!pending) {
@@ -3896,14 +3897,14 @@ export class RemoteBroker {
       }
       return pending;
     };
-    let personal: Promise<string | null> | undefined;
+    let personal: ReturnType<PersonalWorkspaceResolver> | undefined;
     const verified: CatalogueRow[] = [];
     let refused = 0;
     for (const row of raw.rows) {
       // Only a row that names no workspace at all is personal. An id that is
       // present but empty, malformed or unknown is refused, never reassigned.
       if (row.workspaceId === undefined) {
-        personal ??= this.#answerInTime(async () => await this.#personalWorkspace?.(node.attachment) ?? null);
+        personal ??= this.#answerInTime(async () => this.#personalWorkspace?.(node.attachment) ?? null);
         const workspaceId = await personal;
         if (workspaceId) verified.push(Object.freeze({ ...row, workspaceId }));
         else refused++;
