@@ -23,13 +23,11 @@ st-chat-code-workspace {
   --st-terminal-cursor: var(--st-terminal-fg);
   --st-terminal-selection: color-mix(in srgb, var(--st-terminal-fg) 25%, var(--st-terminal-bg));
 }
-st-chat-terminal-output, #terminal-output {
+#terminal-output {
   background: var(--st-terminal-bg, var(--st-semantic-surface-inverse));
   color: var(--st-terminal-fg, var(--st-semantic-text-inverse));
   font-family: var(--st-font-mono);
 }
-st-chat-terminal-output { display: block; overflow: auto; padding: var(--st-spacing-2); }
-st-chat-terminal-output small { color: var(--st-terminal-muted); }
 
 .st-appShell__body > st-chat-code-workspace {
   grid-column: 1 / -1;
@@ -39,7 +37,6 @@ st-chat-terminal-output small { color: var(--st-terminal-muted); }
   inline-size: 100%;
 }
 st-chat-code-workspace > * { min-inline-size: 0; min-block-size: 0; overflow: auto; }
-st-chat-session-list { display: block; }
 @media (max-width: 47.999rem) {
   .st-appShell__body > st-chat-code-workspace { grid-template-columns: minmax(0, 1fr); }
 }
@@ -72,27 +69,12 @@ st-chat-code-workspace > #main-panel {
   gap: var(--st-spacing-2);
   padding-block-end: env(safe-area-inset-bottom);
 }
-st-chat-thread {
-  flex: 1 1 auto;
-  overflow: auto;
-  overscroll-behavior: contain;
-  min-block-size: 5rem;
-  overflow-wrap: anywhere;
-}
-st-chat-message, st-chat-tool-call, st-chat-permission-request {
-  display: block;
-  padding: var(--st-spacing-3);
-  border-radius: var(--st-radius-md, .5rem);
-}
-st-chat-message p, st-chat-terminal-output { white-space: pre-wrap; }
-st-chat-message > strong, #conversation > p, st-chat-composer p { font-size: .875rem; }
-st-chat-permission-request, st-chat-tool-call, st-chat-composer {
-  margin-block: var(--st-spacing-2);
-  border: 1px solid var(--st-semantic-border-default, currentColor);
-}
-st-chat-tool-call button { max-inline-size: 100%; white-space: normal; }
-st-chat-permission-request button { margin: var(--st-spacing-1); }
+/* The turns scroll inside the thread: what is under them stays on screen. */
+#conversation > st-chat-thread { flex: 1 1 auto; min-block-size: 5rem; }
+#conversation > p, st-chat-composer p { color: var(--st-semantic-text-secondary); font-size: .875rem; margin: 0; }
+#conversation > p:empty { display: none; }
 st-chat-composer {
+  border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: end;
@@ -122,18 +104,7 @@ st-chat-composer p { grid-column: 1 / -1; }
 #remote-root st-chat-code-workspace > #main-panel { inline-size: 100%; }
 st-chat-code-workspace #terminal-panel #terminal-output { block-size: clamp(12rem, 44dvh, 42rem); }
 st-chat-code-workspace #terminal-panel #terminal-output[data-host-grid=true] { block-size: 50dvh; }
-#conversation > p, st-chat-composer p, st-chat-message small, [slot=header-actions] small {
-  color: var(--st-semantic-text-secondary);
-}
-st-chat-tool-call, st-chat-permission-request, st-chat-composer {
-  border-color: color-mix(in srgb, currentColor 18%, transparent);
-}
-st-chat-thread st-chat-message[data-author=user] {
-  background: var(--st-semantic-surface-subtle, color-mix(in srgb, currentColor 5%, transparent));
-  margin-inline-start: 8%;
-}
-st-chat-message > strong { display: block; margin-block-end: var(--st-spacing-1); }
-st-chat-message pre { font-family: var(--st-font-mono); }
+[slot=header-actions] small { color: var(--st-semantic-text-secondary); }
 st-chat-composer:focus-within { outline: 2px solid var(--st-semantic-text-link, currentColor); }
 st-chat-composer textarea:focus { outline: none; }
 
