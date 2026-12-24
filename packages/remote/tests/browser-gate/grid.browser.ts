@@ -58,7 +58,7 @@ async function terminal(t: TestContext, screen?: BrowserContextOptions, conversa
   }
   const write = (text: string) => shown(desk.output(text));
   return {
-    page, desk, open, frame, rows, drawn, write,
+    page, desk, open, frame, rows, drawn, write, confirmPasskey,
     /** The way back to the last line. */
     end: page.locator('.remote-screen-end'),
     /** The workstation has lost a part of what the program wrote: the terminal starts over with this. */
@@ -362,7 +362,8 @@ test('should follow the keyboard: a page up, a page down, and the column where t
 test('should show a terminal once the output of now is there, say how far a long opening is, and show its lines to who asks', async (t) => {
   const { page, desk, open, frame, rows, seen, replay, shot } = await terminal(t, SHORT);
   const says = (key: MessageKey) => page.locator('[slot=header-actions]').getByText(fr(key));
-  const far = (percent: number) => page.locator('#terminal-panel').getByText(fr('terminal.past').replace('{percent}', String(percent)), { exact: true });
+  const far = (percent: number, key: MessageKey = 'terminal.past') =>
+    page.locator('#terminal-panel').getByText(fr(key).replace('{percent}', String(percent)), { exact: true });
   desk.keep('shell-2', PAST);
   const openAgain = async () => {
     await page.getByRole('button', { name: fr('terminal.close'), exact: true }).tap();
@@ -390,11 +391,128 @@ test('should show a terminal once the output of now is there, say how far a long
   await frame.waitFor();
   assert.equal((await seen(line(320).slice(0, 24))).whole, true, 'the last line that came');
   assert.deepEqual([await far(80).isVisible(), await says('terminal.opening').isVisible()], [false, true], 'it is still not the screen of now');
+  assert.equal(await inWindow(far(80, 'terminal.pastSeen')), true, 'and the page says so over its lines');
   assert.deepEqual(await keys.boundingBox(), place, 'the keys did not move');
   await shot('phone-terminal-past');
   await replay(10);
   await says('control.released').waitFor({ timeout: 1_000 });
   assert.deepEqual(await rows(), whole(GRID));
+  assert.deepEqual([await page.locator('.remote-screen-wait').isVisible(), await keys.boundingBox()], [false, place]);
+});
+
+test('should let nothing in from the lines of the past, by any way of the terminal, until the output of now is there', async (t) => {
+  const { page, desk, open, frame, takeControl, replay, shot } = await terminal(t, SHORT);
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  const past = [...PAST.slice(0, -1), ...PAST];
+  desk.keep('shell-2', past);
+  await page.getByRole('button', { name: fr('terminal.close'), exact: true }).tap();
+  await open('shell-2');
+  await replay(5);
+  await takeControl(false);
+  await page.getByRole('button', { name: fr('terminal.pastShow'), exact: true }).tap({ timeout: 5_000 });
+  await frame.waitFor();
+  const panel = page.locator('#terminal-panel');
+  const button = (name: string) => panel.getByRole('button', { name, exact: true });
+  const field = panel.getByRole('textbox', { name: fr('terminal.sendLine'), exact: true });
+  const confirm = button(fr('terminal.pasteSend'));
+  /** The output of now is there. */
+  let now = false;
+  /** A finger goes there, also when the button is closed. */
+  const press = async (place: Locator) => {
+    await place.scrollIntoViewIfNeeded();
+    const { x, y, width, height } = (await place.boundingBox())!;
+    await page.touchscreen.tap(x + width / 2, y + height / 2);
+  };
+  /** Each way in, with what the program gets from it. */
+  const ways: Record<string, readonly [string, () => Promise<void>]> = {
+    'a key of the bar': ['1', () => press(button('1'))],
+    'the return of the bar': ['\r', () => press(button(fr('key.enter')))],
+    'the keyboard of the terminal': ['k', async () => { await frame.tap(); await page.keyboard.press('k'); }],
+    // An input event alone, without a key: what a dictation or a suggestion of the phone does.
+    'a dictation': ['three words said', async () => { await frame.tap(); await page.keyboard.insertText('three words said'); }],
+    'a paste': ['from elsewhere', async () => {
+      await page.evaluate(() => navigator.clipboard.writeText('from elsewhere'));
+      await frame.tap();
+      // A terminal takes Control+V for a key of its program.
+      await page.keyboard.press('Shift+Insert');
+      if (now) await confirm.tap();
+    }],
+    'the button of the field': ['a text\r', async () => { await field.fill('a text'); await press(button(fr('terminal.send'))); }],
+    'the return of the field': ['a line\r', async () => { await button(fr('terminal.send')).waitFor(); await field.fill('a line'); await field.press('Enter'); }],
+  };
+  let at = 5;
+  for (const [name, [, use]] of Object.entries(ways)) {
+    await use();
+    // What had left would be at the workstation before the page asks for what comes after this record.
+    await replay(++at);
+    assert.deepEqual([desk.typed(), await confirm.isVisible()], ['', false], name);
+  }
+  await shot('phone-terminal-old');
+  assert.equal(at < past.length, true, 'the past goes on');
+
+  await replay(past.length);
+  await page.locator('[slot=header-actions]').getByText(fr('control.granted')).waitFor({ timeout: 1_000 });
+  now = true;
+  for (const [name, [text, use]] of Object.entries(ways)) {
+    await use();
+    let typed = '';
+    while (typed.length < text.length) typed += Buffer.from(String((await desk.next('term.in')).dataB64), 'base64').toString();
+    assert.equal(typed, text, `${name} is a way in once the output of now is there`);
+  }
+});
+
+test('should take a stop and a message of the conversation while its terminal brings the past again, and no message over a question of Claude', async (t) => {
+  const day = tape('day');
+  day.user('Count the sales.');
+  day.words('There are 1,284 sales.');
+  day.done();
+  const { page, desk, open, replay, confirmPasskey, shot } = await terminal(t, SHORT, day.events);
+  desk.keep('shell-2', PAST);
+  await page.getByRole('button', { name: fr('terminal.close'), exact: true }).tap();
+  await open('shell-2');
+  await replay(5);
+  const conversation = page.locator('#conversation');
+  const button = (name: MessageKey) => conversation.getByRole('button', { name: fr(name), exact: true });
+  const field = conversation.getByRole('textbox', { name: fr('chat.message'), exact: true });
+  let got = '';
+  /** The program gets this, and nothing else came before it. */
+  const gets = async (words: string) => {
+    got += words;
+    while (desk.typed().length < got.length) await desk.next('term.in');
+    assert.equal(desk.typed(), got);
+  };
+  await conversation.getByText('1,284 sales').waitFor({ timeout: 5_000 });
+
+  await field.fill('Yes');
+  const popup = page.waitForEvent('popup', { timeout: 5_000 });
+  await button('terminal.takeSend').tap();
+  // The question comes while the person is at the passkey.
+  const save = tape('save');
+  save.user('Save the chart.');
+  save.emit('status', {
+    state: 'approval_required', displayId: 'save', toolName: 'Write', toolCallId: 'save', detail: 'Create the chart?',
+    target: 'reports/weekly.svg', scope: 'reports/', argsDigest: 'example', expiresAt: Date.now() + 86_400_000,
+  });
+  desk.goOn(save.events);
+  await conversation.getByText('Create the chart?').waitFor({ timeout: 5_000 });
+  await confirmPasskey(await popup);
+  await conversation.getByText(fr('terminal.send.refused')).waitFor({ timeout: 5_000 });
+  await shot('phone-chat-opening-question');
+  await gets('');
+  // On a slow machine too: a past that stays silent for long would end by itself.
+  await replay(6);
+  await button('chat.stop').tap();
+  await gets(' \x1b\x7f');
+  await replay(7);
+
+  const told = save.events.length;
+  save.emit('status', { state: 'approval_resolved', displayId: 'save', outcome: 'cancelled' });
+  save.done('cancelled');
+  desk.goOn(save.events.slice(told));
+  await field.fill('Now the month');
+  await button('chat.send').tap({ timeout: 5_000 });
+  await gets('Now the month\r');
+  assert.equal(await page.locator('[slot=header-actions]').getByText(fr('terminal.opening')).isVisible(), true, 'the past is still on its way');
 });
 
 test('should take no key and no text while the terminal shows nothing yet, even with control', async (t) => {

@@ -273,7 +273,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     uncover(true);
     if (shows(status, 'terminal.opening')) note(standing());
     refresh();
-    if (doc.activeElement === heading) focusScreen();
+    if (doc.activeElement === heading || doc.activeElement === host) focusScreen();
   }
 
   /** Nothing more of an opening comes, and its end is missing: what came is all that there is to see. */
@@ -444,10 +444,12 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       !disposed && !writeFenced && !grantHintOff();
   }
 
-  /** An opening shows nothing yet: what is typed here could answer a question that nobody has seen, or one of another hour. */
-  const unseen = () => opening.going && !painted;
-  /** A key typed in this terminal arrives, and the person sees where. The conversation has its own screen to answer. */
-  const keysOpen = () => canType() && !unseen();
+  /**
+   * What answers this screen arrives, and the person sees where: its keys, a paste, its field, and what the terminal says
+   * by itself to its program. While an opening goes on it could answer a question that nobody has seen, or one of another
+   * hour, also when its lines are on screen. The conversation has its own screen: it needs control alone, as a stop does.
+   */
+  const keysOpen = () => canType() && !opening.going;
 
   function snapshot(): TerminalState {
     const live = mapped && !onHold && !disposed && !ended;
@@ -523,12 +525,12 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     close.classList.toggle('st-button--primary', shut && reopen.hidden);
     close.classList.toggle('st-button--ghost', !shut || !reopen.hidden);
     screen.hidden = shut && !painted;
-    if (opening.offer(!painted && mapped && !onHold)) focusScreen();
+    if (opening.offer(mapped && !onHold, painted)) focusScreen();
     stop.disabled = !stopIfIncarnation || !canType() || !!stopRequest;
     const enabled = keysOpen();
     const visible = !host.closest('[hidden], [inert]');
     surface.setInputEnabled(enabled && visible);
-    promptBar.show(sendState(), enabled, unseen());
+    promptBar.show(sendState(), enabled, opening.going);
     advise(enabled);
     if (!canType()) clearConfirmations();
     for (const listener of listeners) listener(snapshot());
@@ -679,23 +681,25 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   const questions = () => options.questions?.();
   const asked = () => known !== undefined && questions()?.all.some((question) => !known!.includes(question)) === true;
 
-  const submission = createSubmission((bytes) => asked() ? undefined : record(bytes, 'user'), refresh);
+  // What the steps on their way need: `keysOpen`, or `canType` for the conversation and for a stop.
+  let way = keysOpen;
+  const submission = createSubmission((bytes) => asked() || !way() ? undefined : record(bytes, 'user'), refresh);
   // Nothing gets between a text and its return.
   function sendInput(bytes: Uint8Array, origin: 'user' | 'terminal-reply'): boolean {
-    return !submission.active && !host.closest('[hidden], [inert]') && record(bytes, origin) !== undefined;
+    return keysOpen() && !submission.active && !host.closest('[hidden], [inert]') && record(bytes, origin) !== undefined;
   }
 
   function key(data: string) {
-    const left = keysOpen() && sendInput(encoder.encode(data), 'user');
+    const left = sendInput(encoder.encode(data), 'user');
     if (left) options.acted?.(ANSWER.test(data));
     return left;
   }
   const elsewhere = () => options.acted?.(false);
   // A finger that scrolls is taken away from the page.
   for (const sign of ['wheel', 'pointercancel']) view.addEventListener(sign, elsewhere, { capture: true, passive: true });
-  /** Sends a text and its return. `done` says once what became of it. False: it did not even start. */
-  function submit(text: string, done: (outcome: Outcome) => void): boolean {
-    if (!text || !canType() || submission.active) return false;
+  /** Sends a text and its return, as long as it is `open`. `done` says once what became of it. False: it did not even start. */
+  function submit(text: string, done: (outcome: Outcome) => void, open = keysOpen): boolean {
+    if (!text || !open() || submission.active) return false;
     // Several lines are one paste for a program that can tell it, and nothing in them submits before the return.
     const parts = records(/[\t\n]/.test(text) && surface.pasteMode ? `\x1b[200~${text}\x1b[201~` : text, maxInput);
     const bytes = parts.reduce((sum, { length }) => sum + length, 0);
@@ -704,6 +708,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     if (trouble) { setText(delivery, trouble); return false; }
     delivery.textContent = '';
     known = questions()?.shown;
+    way = open;
     submission.start([parts, [RETURN]], (outcome) => {
       // What is left of it in the program would join the next text.
       if (outcome === 'uncertain') uncertain = true;
@@ -718,6 +723,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     if (!canType() || submission.active) return false;
     // A question that comes meanwhile stops with the answer.
     known = undefined;
+    way = canType;
     submission.start(STOP, done);
     refresh();
     return true;
@@ -768,7 +774,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   }
   function focusInput() {
     if (options.focusChat?.() || !isTerminalPaneVisible()) return;
-    if (unseen()) focusScreen(); else surface.focus();
+    if (opening.going) focusScreen(); else surface.focus();
   }
   /** The keys go to the program if one would arrive there, and to the lines on screen otherwise. A blank screen takes no focus. */
   function focusScreen() {
@@ -817,7 +823,10 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       elsewhere();
       known = questions()?.shown;
       const waits = !canType();
+      const lines = opened;
       withControl(() => {
+        // The terminal opened again while this text waited for control: it was for the lines of before.
+        if (opened !== lines) { unsent(); return; }
         const now = questions();
         // Who has control looks at the terminal: a cut of the conversation takes nothing from its keys.
         const unread = now?.coming || (waits && now?.cut);
@@ -1195,7 +1204,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       // The bar on top and the words above the keys have their size by now: the place of the keys is known.
       promptBar.reveal();
     },
-    submit,
+    /** A text of the conversation, which shows by itself what Claude asks: it does not wait for the lines of this terminal. */
+    submit: (text: string, done: (outcome: Outcome) => void) => submit(text, done, canType),
     interrupt,
     /** Another way in may have reached the terminal: the person looks at it before anything else leaves. */
     doubt() {
