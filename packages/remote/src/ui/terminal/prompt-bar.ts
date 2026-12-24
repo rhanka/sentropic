@@ -1,9 +1,11 @@
 import type { MessageKey } from '../i18n/messages.ts';
 import { setLabel, setText } from '../i18n/text.ts';
 import { action } from '../session-controls/view.ts';
+import type { Outcome } from './submission.ts';
 
 export interface PromptBarOptions {
-  sendLine(data: string): boolean;
+  /** Sends a text and its return, then says once what became of it. */
+  submit(text: string, done: (outcome: Outcome) => void): void;
   sendKey(data: string): boolean;
   focusTerminal(): void;
 }
@@ -37,7 +39,12 @@ export function mountPromptBar(parent: HTMLElement, options: PromptBarOptions) {
   let enabled = false;
   form.addEventListener('submit', (event) => {
     event.preventDefault();
-    if (enabled && input.value.length && options.sendLine(input.value + '\r')) input.value = '';
+    const text = input.value;
+    if (!enabled || !text) return;
+    options.submit(text, (outcome) => {
+      // Only what left goes: a text written meanwhile stays, and so does one that did not arrive.
+      if (outcome === 'sent' && input.value.startsWith(text)) input.value = input.value.slice(text.length);
+    });
   });
   const chipButtons = quickChips.map(([label, data]) =>
     action(chips, label, () => {

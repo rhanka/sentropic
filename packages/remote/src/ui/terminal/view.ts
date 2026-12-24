@@ -12,6 +12,8 @@ import { createStepUpPrompt } from '../step-up/prompt.ts';
 import type { MessageKey } from '../i18n/messages.ts';
 import { localizeTexts, setLabel, setText, shows } from '../i18n/text.ts';
 import { mountPromptBar } from './prompt-bar.ts';
+import { createSubmission, records } from './submission.ts';
+import type { Outcome } from './submission.ts';
 import type { MountTerminal } from './xterm.ts';
 
 export interface TerminalState {
@@ -352,26 +354,43 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     stopPrompt.hide();
   }
 
-  function sendInput(bytes: Uint8Array, origin: 'user' | 'terminal-reply'): boolean {
+  /** One record of input: its number, or nothing when it did not leave. */
+  function record(bytes: Uint8Array, origin: 'user' | 'terminal-reply'): number | undefined {
     const target = address();
-    if (host.closest('[hidden], [inert]') || !target || !canType() || epoch === undefined || !bytes.length || bytes.length > maxInput) return false;
+    if (!target || !canType() || epoch === undefined || !bytes.length || bytes.length > maxInput) return undefined;
     // Never keep the bytes of submitted input for a retry. These counters only bound in-flight input.
     if (pending.size >= inputRecords || pendingBytes + bytes.length > inputBytes) {
       if (origin === 'user') setText(delivery, 'terminal.inputFull');
-      return false;
+      return undefined;
     }
-    if (origin === 'terminal-reply' && pending.size) return false;
+    if (origin === 'terminal-reply' && pending.size) return undefined;
     const next = inSeq + 1;
-    if (send({ ...target, t: 'term.in', epoch, inSeq: next, ackThrough, origin, dataB64: encode(bytes) }) && !disposed) {
-      inSeq = next;
-      pending.set(next, bytes.length);
-      pendingBytes += bytes.length;
-      return true;
-    }
-    return false;
+    if (!send({ ...target, t: 'term.in', epoch, inSeq: next, ackThrough, origin, dataB64: encode(bytes) }) || disposed) return undefined;
+    inSeq = next;
+    pending.set(next, bytes.length);
+    pendingBytes += bytes.length;
+    return next;
+  }
+
+  const submission = createSubmission((bytes) => record(bytes, 'user'));
+  // Nothing gets between a text and its return.
+  function sendInput(bytes: Uint8Array, origin: 'user' | 'terminal-reply'): boolean {
+    return !submission.active && !host.closest('[hidden], [inert]') && record(bytes, origin) !== undefined;
   }
 
   function key(data: string) { return sendInput(encoder.encode(data), 'user'); }
+  function submit(text: string, done: (outcome: Outcome) => void) {
+    if (!canType() || submission.active) return;
+    const parts = records(text, maxInput);
+    const bytes = parts.reduce((sum, { length }) => sum + length, 0);
+    if (bytes >= inputBytes) { setText(delivery, 'terminal.tooLong'); return; }
+    if (pendingBytes + bytes > inputBytes) { setText(delivery, 'terminal.inputFull'); return; }
+    delivery.textContent = '';
+    submission.start(parts, (outcome) => {
+      if (outcome !== 'sent') setText(delivery, `terminal.send.${outcome}`);
+      done(outcome);
+    });
+  }
   function stagePaste(data: string) {
     if (host.closest('[hidden], [inert]') || !canType() || !data) return;
     paste = undefined;
@@ -431,7 +450,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   }
 
   const promptBar = mountPromptBar(view, {
-    sendLine: key, sendKey: key, focusTerminal: () => { if (isTerminalPaneVisible()) surface.focus(); },
+    submit, sendKey: key, focusTerminal: () => { if (isTerminalPaneVisible()) surface.focus(); },
   });
 
   const pastePrompt = confirmation(view, 'terminal.pasteSend', 'terminal.pasteCancel', () => {
@@ -549,6 +568,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     if (pending.size) markUncertain();
     pending.clear();
     pendingBytes = 0;
+    submission.lose();
   }
 
   function markUncertain() {
@@ -707,6 +727,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   function hold() {
     if (disposed || ended) return;
     settleOpen();
+    submission.lose();
     if (recovery || applying) {
       // Half a screen cannot be continued: start over on return, and leave the last one in place.
       if (epoch !== undefined) fenceWrites();
@@ -860,6 +881,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
             if (!uncertain) setText(delivery, 'terminal.inputRefused');
             releaseControl();
           }
+          submission.answered(frame.inSeq, frame.result);
           refresh();
           return;
         }
@@ -936,6 +958,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     suspend() {
       if (disposed || ended) return;
       endHold();
+      submission.lose();
       mapped = false;
       waiting = false;
       syncing = false;
@@ -976,6 +999,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       clearConfirmations();
       cancelStepUp();
       stopRequest?.abort();
+      submission.lose();
       promptBar.dispose();
       surface.dispose();
       view.remove();

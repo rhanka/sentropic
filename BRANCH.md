@@ -57,6 +57,7 @@
   - [x] M3: the browser gate waits for the human title and captures the conversation; the published theme has light colours only.
   - [x] R2-M1: a closed conversation is watched by nothing any more, and one put back in the page finds its place again.
 - [ ] **Lot 4 — Field always open**
+  - [x] One tap on « Send » in the terminal submits: the text goes first, its return alone once the workstation wrote it; a text that did not arrive stays in the field.
   - [ ] Take control and send in one gesture, a square to stop, a draft that survives every state.
 - [ ] **Lot 5 — Terminal as the second view**
   - [ ] Five states; the last content stays during a cut.

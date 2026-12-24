@@ -210,7 +210,7 @@ test('should guard disabled key-bar chips and focus terminal only when pane is v
   let unitKeys = 0;
   let unitFocus = 0;
   const bar = mountPromptBar(unit.root, {
-    sendLine: () => true,
+    submit() {},
     sendKey: () => { unitKeys++; return true; },
     focusTerminal: () => { unitFocus++; },
   });
@@ -418,7 +418,7 @@ test('should show raw key chips only and send single digits without Enter across
   t.after(async () => { await fixture.window.happyDOM.close(); });
   const sent: string[] = [];
   const bar = mountPromptBar(fixture.root, {
-    sendLine: () => false,
+    submit() {},
     sendKey: (data) => { sent.push(data); return true; },
     focusTerminal: () => {},
   });
