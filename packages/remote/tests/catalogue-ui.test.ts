@@ -152,3 +152,49 @@ test('the terminal is headed by the name of the list, never by an identifier', a
   socket.emit({ t: 'cat.delta', ch: 1, catSeq: 3, nodeId: 'desk', upserts: [{ ...row, name: 'Friday numbers' }], removes: [] });
   assert.deepEqual([heading.textContent, heading.title], ['Friday numbers', 'Friday numbers']);
 });
+
+test('an empty list always says why, and what to do next', async t => {
+  const f = browserFixture();
+  const retries: (() => void)[] = [];
+  const app = mountRemote(f.root, { ...f, autoReconnect: true, schedule: (_delay, retry) => { retries.push(retry); return () => {}; } });
+  t.after(async () => { app.dispose(); await f.window.happyDOM.close(); });
+  const said = () => f.root.querySelector('aside')!.textContent!.replace(/^Sessions(Close)?/, '');
+  const panel = f.root.querySelector<HTMLElement>('.st-empty-state')!;
+  const nothing = { partCount: 0, totalRows: 0 };
+  const restart = 'Your workstation is connected, but no session is shared. After a restart, they have to be shared again on the workstation.';
+  const [socket] = f.sockets;
+  assert.match(said(), /^Connecting….*Loading your sessions…$/);
+  socket.ready();
+  assert.match(said(), /Loading your sessions…$/, 'a silence is not an answer yet');
+  assert.equal(panel.hidden, true);
+  // The site answers, and still names no workstation.
+  app.setSiteConnectionFailed();
+  assert.match(said(), /No workstation connected\. Check that yours is on and online/);
+  assert.equal(panel.hidden, false);
+  socket.emit({ ...snapshotEnd(1, 'desk', 'a'), ...nothing });
+  assert.ok(said().endsWith(restart));
+  assert.equal(panel.querySelector('code')!.textContent, "h2a remote on 'SESSION_NAME' --confirm on");
+
+  // Its workstation leaves: what it shared stays on screen, and nothing opens on it.
+  socket.emit(snapshotPart(2, 'desk', 'b', [work]));
+  socket.emit(snapshotEnd(3, 'desk', 'b'));
+  assert.doesNotMatch(said(), /no session is shared/);
+  socket.emit({ ...snapshotEnd(4, 'desk', 'c'), ...nothing, offline: true });
+  assert.match(said(), /No workstation connected\..*Build review.*workstation away/s);
+  button(f.root, 'Build review').click();
+  assert.equal(f.surfaces.length, 0);
+  socket.emit(snapshotPart(5, 'desk', 'd', [work]));
+  socket.emit(snapshotEnd(6, 'desk', 'd'));
+  assert.doesNotMatch(said(), /No workstation|away/);
+
+  // The page loses its own connection: the same sessions wait for it. Then none is shared any more.
+  socket.handlers.close();
+  assert.match(said(), /Disconnected\. Next try in 1 s\..*Build review.*workstation away/s);
+  retries.pop()!();
+  const next = f.sockets[1];
+  next.ready();
+  assert.match(said(), /Loading your sessions….*Build review/s);
+  next.emit({ ...snapshotEnd(1, 'desk', 'e'), ...nothing });
+  assert.ok(said().endsWith('The sessions from before the interruption are no longer shared. ' + restart));
+  assert.doesNotMatch(said(), /Build review/);
+});

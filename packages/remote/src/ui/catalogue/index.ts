@@ -20,6 +20,8 @@ import { sessionEmptyState } from './empty.ts';
 import type { SiteConnection } from './empty.ts';
 
 export const RECONNECT_DELAYS_MS = [1000, 2000, 4000, 8000, 15000] as const;
+/** The site names the workstations it knows right after the connection. A silence as long means none. */
+export const ANNOUNCE_MS = 1_500;
 export type ConnectionState = 'connecting' | 'live' | 'reconnecting' | 'closed';
 
 export interface ConnectionStateDetail {
@@ -77,7 +79,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   const detail = doc.createElement('div');
   detail.id = 'terminal-panel';
   detail.hidden = true;
-  const renew = () => { connectSocket(true, Boolean(options.autoReconnect && active)); };
+  const renew = () => { connectSocket(true, Boolean(options.autoReconnect)); };
   const reconnect = action(list, 'link.reconnect', renew);
   reconnect.hidden = true;
   const notice = Object.assign(doc.createElement('div'), { className: 'st-filterBar' });
@@ -123,6 +125,9 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   let unlinkedNotified = false;
   let reconnectAttempt = 0;
   let cancelReconnect: (() => void) | undefined;
+  let announce: ReturnType<typeof setTimeout> | undefined;
+  // The site had time to name its workstations.
+  const settle = () => { if (ready) { catalogue.settle(); syncPane(); } };
   const win = doc.defaultView;
   const schedule = options.schedule ?? defaultSchedule;
   const catalogue = catalogueView(nodes, open);
@@ -132,13 +137,14 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     const hint = lastConnState;
     const locked = hint && (hint.mode === 'restricted' || hasRestrictiveLatch(hint.latches) || hint.brokerFencePending)
       ? hasRestrictiveLatch(hint.latches) && hint.recoveryAvailable ? 'button' : 'waiting' : undefined;
-    empty.update(ready && !activeRow, catalogue.linked, catalogue.available, locked);
+    empty.update(ready && !activeRow && (catalogue.announced || locked !== undefined), catalogue.linked, catalogue.available, locked);
     if (ready && !activeRow && !catalogue.linked && !unlinkedNotified) {
       unlinkedNotified = true;
       options.onUnlinked?.();
     }
-    if (ready && catalogue.linked) status.textContent = '';
-    else if (ready) setText(status, 'sessions.noWorkstation');
+    // An empty list says why by itself. This line speaks for the rows of an absent workstation.
+    if (ready && (catalogue.linked || !catalogue.size)) status.textContent = '';
+    else if (ready) setText(status, catalogue.announced ? 'sessions.noWorkstation' : 'sessions.loading');
     notice.className = status.textContent ? 'st-navShell__body st-filterBar' : 'st-filterBar';
     list.hidden = Boolean(active) && !isWide() && !drawer;
     bar.hidden = !active;
@@ -209,10 +215,11 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   };
 
   function open(nodeId: string, row: CatalogueRow) {
-    if (!ready || !row.operable || row.excluded || row.instanceStatus === 'revoked') return;
+    const back = activeRow?.nodeId === nodeId && activeRow.sid === row.sid;
+    if (!back && (!ready || !row.operable || row.excluded || row.instanceStatus === 'revoked')) return;
     drawer = false;
     syncPane();
-    if (activeRow?.nodeId === nodeId && activeRow.sid === row.sid) { sessions.focus(); return; }
+    if (back) { sessions.focus(); return; }
     const ch = nextChannel++;
     if (active) closeTerminal();
     const current = activeRow = { row, ch, nodeId, sid: row.sid };
@@ -278,6 +285,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   function disconnect(closeCode?: number) {
     scope++;
     ready = false;
+    clearTimeout(announce);
     clearReconnect();
     const previous = connection;
     connection = undefined;
@@ -306,6 +314,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     const previous = connection;
     const row = ready ? activeRow : undefined;
     ready = false;
+    clearTimeout(announce);
     connection = undefined;
     // The hint belongs to the old connection; a fresh one arrives on the new socket.
     lastConnState = undefined;
@@ -326,6 +335,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     // The caller switches its cookie-backed session before requesting a fresh socket.
     const current = ++scope;
     retireConnection(preserveTerminal);
+    catalogue.load();
     nextChannel = preserveTerminal && activeRow ? Math.max(nextChannel, activeRow.ch + 1) : 2;
     reconnect.hidden = true;
     syncPane();
@@ -344,6 +354,8 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
           clearReconnect();
           status.textContent = '';
           syncPane();
+          announce = setTimeout(settle, ANNOUNCE_MS);
+          (announce as { unref?: () => void }).unref?.();
           options.onConnectionState?.('live');
           credit.grant();
           if (preserveTerminal) active?.resume();
@@ -432,8 +444,9 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   return {
     switchTenant,
     reconnect: renew,
-    setSiteConnection(site: Partial<SiteConnection>) { empty.setSiteConnection(site); },
-    setSiteConnectionFailed() { empty.setSiteConnectionFailed(); },
+    // This answer took a longer way than the list of the workstations: without one now, there is none.
+    setSiteConnection(site: Partial<SiteConnection>) { empty.setSiteConnection(site); settle(); },
+    setSiteConnectionFailed() { empty.setSiteConnectionFailed(); settle(); },
     localize() {
       catalogue.localize();
       active?.localize();
