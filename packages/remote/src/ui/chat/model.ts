@@ -73,7 +73,10 @@ function ask(tool: Tool, more: string): Tool {
 /** The words of a call or of a request, as a person can judge them: what is not seen is written out, so a command never looks like another one. */
 export const plain = (words: string) => words.replaceAll('\r\n', '\n').replace(UNSEEN, (letter) =>
   letter.replace(/[^]/g, (unit) => '\\u' + unit.charCodeAt(0).toString(16).padStart(4, '0')));
-const named = (name: string) => plain(name.length > NAME ? name.slice(0, NAME) + '…' : name);
+const named = (name: string) => {
+  const letters = [...name];
+  return plain(letters.length > NAME ? letters.slice(0, NAME).join('') + '…' : name);
+};
 
 /** Adds one event to its turn. */
 function reduce(turns: Turns, { type, streamId, data }: Piece): void {

@@ -25,6 +25,8 @@ const ENDS = new Map<string, MessageKey>([
 ]);
 // What an agent waits for, by the name of its tool. Any other tool waits for a permission.
 const ASKS = new Map<string, MessageKey>([['AskUserQuestion', 'chat.ask.question'], ['ExitPlanMode', 'chat.ask.plan']]);
+/** A line is as long as this at most. */
+const LINE = 120;
 // The argument that says what a call is about. Its text can be cut before the end.
 const SUBJECT = /"(command|file_path|notebook_path|path|pattern|query|url|description)"\s*:\s*("(?:[^"\\]|\\.)*)/;
 
@@ -35,8 +37,9 @@ export function subjectOf(args: string): string | undefined {
   let text = '';
   try { text = JSON.parse(literal.replace(/\\u[0-9a-f]{0,3}$/i, '') + '"'); } catch { return undefined; }
   if (name.endsWith('path')) text = text.split(/[/\\]/).filter(Boolean).at(-1) ?? '';
-  const line = plain(text).trim().split('\n', 1)[0];
-  return line ? [...line].slice(0, 120).join('') : undefined;
+  const line = [...plain(text).trim().split('\n', 1)[0]];
+  // The cut leaves no part of a letter that is written out.
+  return (line.length > LINE ? line.slice(0, LINE).join('').replace(/\\(?:u[0-9a-f]{0,3})?$/, '') : line.join('')) || undefined;
 }
 
 /** The conversation on the ds thread. It hands over numbers of this page, never an identifier. */
