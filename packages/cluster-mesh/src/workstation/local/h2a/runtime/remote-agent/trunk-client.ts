@@ -858,17 +858,21 @@ export class TrunkClient {
   ): { readonly byeSent: boolean } {
     this.#terminalStopped = true;
     this.#clearReconnectTimer();
-    // A probe cannot release the original socket. Keep its crash guard if
-    // this worker stops between questions or while waiting for an answer.
-    const preserveWindow = this.#resumeHoldOffUntilBootMs !== null && !this.#activeConn?.authority &&
-      (this.#queryMode === "offered" || this.#activeConn?.probe);
+    const conn = this.#activeConn;
+    // A stop can race a lost admission reply. A local bye cannot confirm
+    // whether the site has already accepted auth or state.applied.
+    if (conn && (conn.phase === "awaiting-ready" || conn.phase === "syncing")) {
+      this.#holdOffAfterLoss(conn, "local-stop", "local");
+    }
+    // Without the original socket, stop cannot release it. This includes
+    // the interval after a failed discovery has selected legacy mode.
+    const preserveWindow = this.#resumeHoldOffUntilBootMs !== null && conn?.phase !== "ready";
     if (!preserveWindow) this.#resumeHoldOffUntilBootMs = null;
     this.#pendingCloseId = undefined;
     this.#lastBrokerPongSentBootMs = null;
     // A clean stop of the actual link leaves no wait for the next worker.
     if (!preserveWindow) clearTrunkPongAnchor(this.#opts.root);
     let byeSent = false;
-    const conn = this.#activeConn;
     if (conn && !conn.closed) {
       if (conn.phase === "ready" || conn.phase === "syncing") {
         byeSent = this.#sendRecord(conn, {
@@ -2768,7 +2772,8 @@ export class TrunkClient {
   }
 
   #onClose(connId: number, reason?: string): void {
-    if (connId === this.#pendingCloseId && reason && RESUME_HOLD_OFF_CLEAN_CLOSE.test(reason)) {
+    if (connId === this.#pendingCloseId && connId !== this.#activeConn?.id &&
+        reason && RESUME_HOLD_OFF_CLEAN_CLOSE.test(reason)) {
       this.#pendingCloseId = undefined;
       this.#resumeHoldOffUntilBootMs = null;
       return;
@@ -2791,6 +2796,10 @@ export class TrunkClient {
   #teardownConnection(conn: ActiveConnectionState, reason: string, options: { notifyLoss: boolean }): void {
     if (conn.closed) return;
     conn.closed = true;
+    // Only an ordinary legacy retry after release or expiry can discard
+    // its unused pre-dial guard. This also covers refusals before hello.
+    if (!conn.probe && conn.phase === "awaiting-hello" && this.#queryMode === "legacy" &&
+        this.#resumeHoldOffUntilBootMs === null) clearTrunkPongAnchor(this.#opts.root);
     conn.onScanClosed?.();
     this.#clearConnectionTimers(conn);
     // A link that was bound to an authority leaves nothing readable behind it,
@@ -2851,17 +2860,10 @@ export class TrunkClient {
       return this.#handleTerminalCause(conn, "hard-expired", "hard-expired");
     }
     const wasReady = conn.phase === "ready" && !this.#terminalStopped;
-    // Nothing before ready on a query socket can change the old link's
-    // deadline. In particular a proxy's close is never proof of a clear.
     const querying = this.#queryMode === "offered";
     const lostAdmission = conn.authority !== null;
-    if (scheduleReconnect && (lostAdmission || (!querying && !conn.probe && !conn.query))) {
-      // Install the wait before close(), which may deliver the reply inline.
-      this.#holdOffAfterLoss(reason, origin);
-      if (!querying && ((origin === "local" && RESUME_HOLD_OFF_LOST_LIVENESS.has(reason)) || reason === "transport-error")) {
-        this.#pendingCloseId = conn.id;
-      }
-    }
+    // Install the wait before close(), which may deliver the reply inline.
+    if (scheduleReconnect) this.#holdOffAfterLoss(conn, reason, origin);
     this.#teardownConnection(conn, reason, { notifyLoss: wasReady });
     if (this.#terminalStopped) return;
     this.#state = "disconnected";
@@ -2909,19 +2911,33 @@ export class TrunkClient {
    * Only a peer close frame or an explicit refusal confirms a transport loss
    * left no live link at the broker.
    */
-  #holdOffAfterLoss(reason: string, origin: "local" | "transport"): void {
+  #holdOffAfterLoss(conn: ActiveConnectionState, reason: string, origin: "local" | "transport"): void {
+    // Both auth paths enter awaiting-ready BEFORE dispatch. Even a clean
+    // proxy close then cannot tell us whether the broker received auth.
+    // Likewise, state.applied may activate the link before state.active
+    // reaches us. A site refusal during sync still explicitly releases it.
+    const unanswered = conn.phase === "awaiting-ready" ||
+      (conn.phase === "syncing" && !(origin === "local" && SITE_STATE_REFUSALS.has(reason)));
+    const querying = this.#queryMode === "offered";
+    // Neither an upgraded proxy socket awaiting hello nor a signed query
+    // can acquire or release a link. Preserve the cold-start rule when we
+    // have never seen a hello or served a restored window in this worker.
+    if ((conn.phase === "awaiting-hello" || conn.phase === "awaiting-link-state") && this.#queryMode !== "unknown") return;
     const clean =
       (origin === "transport" && RESUME_HOLD_OFF_CLEAN_CLOSE.test(reason)) ||
       SITE_STATE_REFUSALS.has(reason) ||
       (origin === "local" && !RESUME_HOLD_OFF_LOST_LIVENESS.has(reason));
-    if (clean && this.#queryMode !== "offered") {
+    if (clean && !querying && !unanswered) {
       this.#resumeHoldOffUntilBootMs = null;
       return;
     }
+    if (!querying && !unanswered && (origin === "local" || reason === "transport-error")) {
+      this.#pendingCloseId = conn.id;
+    }
     // Without a proof on this socket, count from loss. The pre-dial guard
     // still protects a restart if even the boot clock is unavailable.
-    const anchor = this.#lastBrokerPongSentBootMs ?? this.#bootNowMs();
-    this.#resumeHoldOffUntilBootMs = (anchor ?? Infinity) + RESUME_HOLD_OFF_MS;
+    const anchor = unanswered ? this.#bootNowMs() : this.#lastBrokerPongSentBootMs ?? this.#bootNowMs();
+    this.#resumeHoldOffUntilBootMs = Math.max(this.#resumeHoldOffUntilBootMs ?? 0, (anchor ?? Infinity) + RESUME_HOLD_OFF_MS);
     if (anchor !== null) publishTrunkPongAnchorBootMs(this.#opts.root, anchor);
   }
 
@@ -2947,14 +2963,13 @@ export class TrunkClient {
       if (conn.phase === "ready" || conn.phase === "syncing") this.#sendRecord(conn, { t: "bye", ch: 0 });
       // A synchronous reply or send failure already decided the wait.
       if (conn.closed) return { ok: true, holdOffMs: this.#resumeHoldOffRemainingMs() };
-      if (conn.authority || (!conn.probe && !conn.query)) this.#holdOffAfterLoss("clock-discontinuity", "local");
+      this.#holdOffAfterLoss(conn, "clock-discontinuity", "local");
       // The send gate also catches a deadline crossed during the local fence.
       // Keep the scan and its stop priority, including the original hold-off.
       if (conn.draining) {
         conn.wakeLoss ??= "clock-discontinuity";
         return { ok: true, holdOffMs: this.#resumeHoldOffRemainingMs() };
       }
-      if (this.#queryMode !== "offered" && !conn.probe) this.#pendingCloseId = conn.id;
       this.#teardownConnection(conn, `resume-recovery:${reason}`, { notifyLoss: false });
     }
     this.#state = "disconnected";

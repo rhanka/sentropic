@@ -2,6 +2,9 @@
 
 ## 0.53.0 (unreleased)
 
+- After a clean site shutdown, failed connections before the greeting follow
+  ordinary retry delays. A lost authentication or activation reply still
+  protects the workstation from a duplicate link for 47 seconds.
 - The session summary (`x-sx-summary`) carries what a screen needs to show a
   shared Claude session at a glance. Every new field is optional: an absent
   field means unknown, never zero.
