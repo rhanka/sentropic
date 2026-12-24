@@ -7,7 +7,7 @@ import { address, browserFixture, button, opened, snapshotEnd, snapshotPart, wor
 import { capabilities, conversationSite, flow } from './site.ts';
 
 /** What a workstation says of a session today: it is read here, and written in its terminal. */
-const readOnly = { ...capabilities, readyForInput: false, literalInput: 'unavailable' };
+export const readOnly = { ...capabilities, readyForInput: false, literalInput: 'unavailable' };
 
 /** The conversation of an open session, without control. */
 export async function conversation(t: TestContext, { says = readOnly, story = [], phone = false }: { says?: Fields; story?: readonly ChatEvent[]; phone?: boolean } = {}) {

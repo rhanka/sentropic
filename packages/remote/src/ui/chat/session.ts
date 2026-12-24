@@ -1,5 +1,5 @@
 import { setText } from '../i18n/text.ts';
-import type { openTerminal } from '../terminal/view.ts';
+import type { Questions, openTerminal } from '../terminal/view.ts';
 import { commands } from './commands.ts';
 import { controls } from './controls.ts';
 import type { Draft } from './drafts.ts';
@@ -59,9 +59,9 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
   }, draw, () => log.latest());
   const panel = controls(parent, actions);
 
-  /** What waits for the person now, shown or not: the requests, or without them the word of the list. */
-  function questions(): readonly string[] {
-    const keys = requestsOf(current(feed.last)).map(({ key }) => key);
+  /** What waits for the person when this message is the last one: its requests, or without them the word of the list. */
+  function asked(last?: Message): readonly string[] {
+    const keys = requestsOf(current(last)).map(({ key }) => key);
     return keys.length || !waiting() ? keys : ['waiting'];
   }
 
@@ -129,9 +129,12 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     focus: panel.focus,
     /** The person comes back to read: no field opens the keyboard of a phone. */
     read: log.focus,
-    questions,
+    get questions(): Questions {
+      const cut = available && (feed.state === 'connecting' || feed.state === 'offline');
+      return { shown: asked(feed.messages.at(-1)), all: asked(feed.last), coming: feed.coming, cut };
+    },
     /** The page knows that nothing waits for the person. A cut says nothing of it. */
-    get settled() { return feed.state === 'live' && !feed.reading && !questions().length; },
+    get settled() { return feed.state === 'live' && !feed.reading && !asked(feed.last).length; },
     /** The list says something else of this session. */
     changed,
     dispose() {

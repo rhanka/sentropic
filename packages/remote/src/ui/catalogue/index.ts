@@ -279,7 +279,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
         chat.focus();
         return true;
       },
-      questions: () => chat?.questions() ?? [],
+      questions: () => chat?.questions,
       acted(answer) {
         if (visit) visit = answer ? 'answered' : undefined;
         turnBack(true);

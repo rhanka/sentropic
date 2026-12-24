@@ -9,7 +9,7 @@ export const QUALIFIED = 'installed-qualified';
 /** A new reading replaces the one on screen in one drawing, once nothing more comes for this long. */
 export const QUIET_MS = 150;
 const FIRST_MS = 1000;
-const LONGEST_MS = 3000;
+export const LONGEST_MS = 3000;
 /** Another view can follow the one that the site closes. Until then nothing is erased. */
 export const CLOSED_MS = 3000;
 /** The older pages that one gesture can ask for, when the first ones are already on screen. */
@@ -226,6 +226,8 @@ export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
     get capabilities() { return (incoming ?? live).capabilities; },
     /** The last turns are on their way: they show in one drawing. */
     get reading() { return incoming !== undefined; },
+    /** The same, for a few seconds at most: a source that tells nothing more keeps nobody waiting. */
+    get coming() { return limit !== undefined; },
     /** Some of them have come, and the screen does not show them yet. */
     get unseen() { return incoming !== undefined && incoming.messages.length > 0; },
     /** Before the first word of the source, `connecting`. */
