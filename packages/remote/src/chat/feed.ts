@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { OlderTurns } from './history.ts';
+import type { OlderTurns } from './history.ts';
 import type { Entry, ProjectionStore } from './journal.ts';
 import type { ChatEvent, Fields, SourceEvent } from './projection.ts';
 
@@ -13,7 +13,8 @@ export interface Pending {
 export class ChatFeed {
   readonly store: ProjectionStore;
   readonly sid: string;
-  readonly older = new OlderTurns();
+  /** The older turns of its view, which outlive this feed. */
+  older?: OlderTurns;
   #replayThrough: number;
   readonly #pending = new Map<string, Pending>();
   #capabilities?: Entry;
@@ -115,8 +116,8 @@ export class ChatFeed {
   unavailable(reason: string) {
     if (reason === 'gap') this.#fencedEpoch = this.controllerEpoch?.();
     this.onDisconnect?.();
-    // Who waits for older turns is answered now; what was read goes with the feed only.
-    this.older.stop(reason === 'closed');
+    // Who waits for older turns is answered now; what was read stays with the view.
+    this.older?.stop();
     this.notice = undefined;
     this.drain(Infinity);
     this.#reason = reason;

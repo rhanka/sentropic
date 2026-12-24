@@ -2,6 +2,7 @@ import type { ChatView } from '../broker/broker.ts';
 import type { BrowserSession } from '../broker/protocol.ts';
 import { CursorSeal } from './cursor.ts';
 import { ChatFeed } from './feed.ts';
+import { OlderTurns } from './history.ts';
 import { VolatileJournal, type Checkpoint, type ProjectionStore } from './journal.ts';
 
 // channelId survives the broker's parked terminal resume, but a fresh open
@@ -25,6 +26,8 @@ type StoreFactory = (key: CursorSeal, scope: string, resume?: Checkpoint) => Pro
 export class ChatViews {
   readonly #key = new CursorSeal();
   readonly #active = new Map<string, Active>();
+  /** The older turns of a view outlive its feed: the workstation gives each place once per mapping. */
+  readonly #older = new Map<string, { view: ChatView; turns: OlderTurns }>();
   readonly #store: StoreFactory;
 
   constructor(store: StoreFactory = (key, scope, resume) => new VolatileJournal(key, scope, resume)) {
@@ -60,6 +63,34 @@ export class ChatViews {
     this.#active.set(view.chatViewRef, { view, binding: id, feed, receivedThrough: replayThrough });
     if (cursor && !resume) feed.unavailable('gap');
     return { feed, fresh: true, continued: !!resume };
+  }
+
+  /** The older turns of a view, kept for a feed that comes after this one on the same mapping. */
+  openOlder(view: ChatView): OlderTurns {
+    const kept = this.older(view);
+    if (kept) return kept;
+    // As many as feeds: the turns of a view without one go first.
+    if (this.#older.size >= 16) {
+      const [ref] = [...this.#older].find(([, { view: other }]) => !this.get(other)) ?? this.#older.entries().next().value!;
+      this.#older.delete(ref);
+    }
+    const turns = new OlderTurns();
+    this.#older.set(view.chatViewRef, { view, turns });
+    return turns;
+  }
+
+  older(view: ChatView): OlderTurns | undefined {
+    const kept = this.#older.get(view.chatViewRef);
+    return kept?.view === view ? kept.turns : undefined;
+  }
+
+  /** What a view that no mapping names any more has read goes. */
+  keepOlder(kept: (view: ChatView) => boolean) {
+    for (const [ref, { view, turns }] of this.#older) {
+      if (kept(view)) continue;
+      this.#older.delete(ref);
+      turns.stop();
+    }
   }
 
   park(view: ChatView, now: number) {

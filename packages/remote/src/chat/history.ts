@@ -51,9 +51,10 @@ interface Asked {
 }
 
 /**
- * The older turns of one view. The workstation gives each place once, forward only, and the page starts again
- * from the live conversation whenever it comes back: what was read is kept here and served again. One request
- * at a time, which belongs to the view and not to the HTTP call that sent it. No credit, journal or log.
+ * The older turns of one view, and so of one mapping, whatever happens to its watch and its feed. The workstation
+ * gives each place once, forward only, and the page starts again from the live conversation whenever it comes
+ * back: what was read is kept here and served again. One request at a time, which belongs to the view and not to
+ * the HTTP call that sent it. No credit, journal or log.
  */
 export class OlderTurns {
   readonly #pages = new Map<string, OlderPage>();
@@ -126,10 +127,9 @@ export class OlderTurns {
     this.#settle(page);
   }
 
-  /** Who waits is told now. The pages stay for the same producer after a gap, and go with the feed. */
-  stop(forget = false): void {
+  /** Who waits is told now. The pages stay with the view, for the same producer. */
+  stop(): void {
     for (const answer of [...this.#asked?.waiting ?? []]) answer('replaced');
-    if (forget) this.#restart(undefined);
   }
 
   #restart(producer: string | undefined): void {

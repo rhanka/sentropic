@@ -1,7 +1,7 @@
 import { isSxRecord, isSxWatch, trunkRecordJcsBytes } from '#cluster-mesh/trunk';
 import type { SxEvent, SxWatch } from '#cluster-mesh/trunk';
 import { CreditLedger, windowBytes, windowRecords } from './flow.ts';
-import type { BrokerClock, OlderRecord } from './protocol.ts';
+import type { BrokerClock } from './protocol.ts';
 
 export interface ChatSink {
   /** HTTP authority may expire before the terminal connection does. */
@@ -9,8 +9,6 @@ export interface ChatSink {
   /** Resolve only after the bounded projection has room for more records. */
   onEvent(event: SxEvent): void | Promise<void>;
   onUnavailable(): void;
-  /** One frame of the older turns that the view asked for, outside the window of the watch. */
-  onPage?(record: OlderRecord, bytes: number): void;
   onClose(reason: 'parked' | 'closed'): void;
 }
 
@@ -74,12 +72,6 @@ export class ChatWatch {
       this.close('closed');
     }
     return true;
-  }
-
-  /** Late, double or unasked, a frame of older turns ends nothing: the view that asked judges it. */
-  page(record: OlderRecord, bytes = Infinity): void {
-    if (this.#closed || record.ch !== this.#start.ch || record.sid !== this.#start.sid || !this.#live()) return;
-    try { this.#sink.onPage?.(record, bytes); } catch { /* never interrupt the live conversation */ }
   }
 
   #drain(): void {

@@ -124,6 +124,7 @@ export function createRemoteServer<Router>(options: Options<Router>) {
     revokeStepUpAuthorizations: options.revokeStepUpAuthorizations,
     verifyWorkspace: options.verifyWorkspace,
     personalWorkspace: options.personalWorkspace,
+    olderPage: (view, record, bytes) => chatViews.older(view)?.receive(record, bytes),
   });
   siteLogin.mount(root, remoteMounts.siteLogin);
   const prepare: PrepareBrowserUpgrade = async (request) => {
@@ -166,12 +167,12 @@ export function createRemoteServer<Router>(options: Options<Router>) {
     chatViews,
     startChat(session: BrowserSession, view: ChatView, feed: ChatFeed) {
       feed.controllerEpoch = () => broker.chatControllerEpoch(view);
+      feed.older = chatViews.openOlder(view);
       const { producer, cliSeq } = feed.store.head;
       return broker.watchChat(view, {
         authorized: () => !feed.closed && broker.resolveChatView(session, view.chatViewRef, view.sid) === view,
         onEvent: event => feed.accept(event, clock.now()),
         onUnavailable: () => feed.unavailable("unsupported"),
-        onPage: (record, bytes) => feed.older.receive(record, bytes),
         onClose(reason) {
           if (reason === "parked") chatViews.park(view, clock.now());
           else chatViews.remove(view);
@@ -182,11 +183,15 @@ export function createRemoteServer<Router>(options: Options<Router>) {
     async olderChat(view: ChatView, place: string, signal?: AbortSignal): Promise<OlderPage | OlderRefusal> {
       const feed = chatViews.get(view);
       const producer = feed?.reason === 'live' ? feed.store.head.producer : null;
-      if (!feed || !producer) return 'not-live';
+      if (!feed?.older || !producer) return 'not-live';
       return feed.older.read(place, producer, (request) => broker.askOlder(view, request), clock, signal);
     },
     /** §4.3.2: the 1 s deadline sweep, driven by the composition root. */
-    sweep: () => { broker.sweep(); chatViews.sweep(clock.now()); },
+    sweep: () => {
+      broker.sweep();
+      chatViews.sweep(clock.now());
+      chatViews.keepOlder((view) => broker.chatMapped(view));
+    },
     isAuditHealthy: () => broker.isAuditHealthy(),
     resetAuditHealthy: () => broker.resetAuditHealthy(),
     releaseAllLeases: () => broker.releaseAllLeases(),
