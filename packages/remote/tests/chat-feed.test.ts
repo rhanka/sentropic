@@ -191,6 +191,17 @@ test('older turns that do not come can be asked for again, or say that they cann
   assert.equal(site.asked('history').length, 3);
 });
 
+test('older turns that nobody asked for say nothing when they do not come', async (t) => {
+  const { site, feed, shown } = await opened(t, 'c');
+  site.next.pages = [404, 504, { events: pageOf(turn('b')), before: null, partial: false }];
+  await feed.askOlder(false);
+  assert.deepEqual([shown(), feed.older], ['c', 'offered']);
+  await feed.askOlder(false);
+  assert.deepEqual([shown(), feed.older], ['c', 'offered']);
+  await feed.askOlder(false);
+  assert.deepEqual([shown(), feed.older], ['b c', 'none']);
+});
+
 test('after another view the older turns stay, and the next gesture brings what is above them', async (t) => {
   const { site, feed, wait, shown } = await opened(t, 'd');
   site.next.pages = [{ events: pageOf(turns('b', 'c')), before: place(1), partial: false }];

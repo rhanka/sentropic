@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
-import { element } from '../src/ui/ds/contract.ts';
+import { REST_MS } from '../src/ui/ds/chat-thread.ts';
+import { element, listen } from '../src/ui/ds/contract.ts';
 import type { ChatMessage, ThreadProperties } from '../src/ui/ds/contract.ts';
 import { defineElements } from '../src/ui/ds/elements.ts';
 import { browserFixture, button } from './fixtures/ui/browser.ts';
@@ -116,6 +117,38 @@ test('the top asks for what comes before, once, and its button keeps the focus w
   assert.equal(doc.activeElement === log, true, 'the button leaves, the keyboard stays in the thread');
   scroll(0);
   assert.equal(asked.length, 1, 'nothing comes before');
+});
+
+test('a conversation shorter than its place asks by itself for what comes before, once for each top', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { thread, draw, resize } = laidOut(t);
+  const asked: boolean[] = [];
+  listen(thread, 'st-thread-older', ({ byHand }) => asked.push(byHand));
+  const rest = () => { t.mock.timers.tick(REST_MS); return asked.length; };
+  draw(many(2, 10));
+  assert.equal(rest(), 0, 'nothing comes before');
+  draw(many(2, 10), { hasOlder: true });
+  t.mock.timers.tick(REST_MS - 1);
+  assert.deepEqual(asked, [], 'a session opened in passing asks for nothing');
+  draw(many(3, 10), { hasOlder: true });
+  t.mock.timers.tick(1);
+  assert.deepEqual(asked, [false], 'an answer that grows does not put it off, and nobody made a gesture');
+  draw(many(3, 10), { hasOlder: true, loadingOlder: true });
+  assert.equal(rest(), 1);
+  draw(many(3, 10), { hasOlder: true });
+  assert.equal(rest(), 1, 'what does not come is not asked for again');
+  button(thread, 'Earlier').click();
+  assert.deepEqual(asked, [false, true], 'but by the person');
+  draw(many(4, 9), { hasOlder: true });
+  assert.equal(rest(), 2, 'the place is full, and its top out of sight');
+  resize(500);
+  assert.equal(rest(), 3, 'a wider place shows the top again');
+  draw(many(5, 8), { hasOlder: true });
+  resize(0);
+  assert.equal(rest(), 3, 'out of sight nothing is asked for');
+  resize(500);
+  thread.remove();
+  assert.equal(rest(), 3, 'nor out of the page');
 });
 
 test('a thread out of sight comes back to its place, or to its end', (t) => {

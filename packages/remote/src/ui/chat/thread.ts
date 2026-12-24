@@ -35,7 +35,7 @@ export function subjectOf(args: string): string | undefined {
 }
 
 /** The conversation on the ds thread. It hands over numbers of this page, never an identifier. */
-export function threadView(parent: HTMLElement, older: () => void) {
+export function threadView(parent: HTMLElement, older: (byHand: boolean) => void) {
   const doc = parent.ownerDocument;
   const thread = element(parent, 'st-chat-thread');
   const numbers = new Map<string, string>();
@@ -51,7 +51,7 @@ export function threadView(parent: HTMLElement, older: () => void) {
     drawn.clear();
     if (reading) render(reading);
   });
-  listen(thread, 'st-thread-older', older);
+  listen(thread, 'st-thread-older', ({ byHand }) => older(byHand));
 
   function blockOf(message: Message, block: Block, active: boolean): ChatBlock {
     const id = number(message.key + ' ' + block.key);
