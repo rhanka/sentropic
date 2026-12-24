@@ -1,6 +1,6 @@
 import { ClaudeTurns, type TurnEvent } from './claude-turns.js';
 import { lastBoundary, MAX_SCAN_BYTES, readBack, withFile, type FileIdentity, type TranscriptLine } from './transcript-file.js';
-import { fields, parseRecord, promptText } from './claude-record.js';
+import { fields, parseRecord, promptText, type Fields } from './claude-record.js';
 
 export interface PageLimits {
   readonly turns: number;
@@ -32,6 +32,7 @@ export async function readPage(
   now: () => number = performance.now.bind(performance),
   cwd?: string,
   prefix?: number,
+  observe?: (record: Fields) => boolean,
 ): Promise<TranscriptPage | null> {
   const deadline = now() + limits.ms;
   const expired = () => now() >= deadline;
@@ -49,10 +50,17 @@ export async function readPage(
     let verified = false;
     let atStart = false;
     let lastComplete = 0;
+    let looking = !!observe;
+    let inspected = 0;
     const scan = await readBack(handle, boundary, line => {
       const record = parseRecord(line, sessionId, cwd);
       if (!record && !line.oversized) return true;
       if (record) verified = true;
+      // A summary can look past the current prompt for the last model. Keep
+      // those older lines out of the translated page and never cross a gap.
+      inspected++;
+      if (looking) looking = !!record && !!observe?.(record);
+      if (starts >= limits.turns) return looking && inspected < limits.events;
       lines.push(line);
       const content = fields(record?.message).content;
       atStart = record?.type === 'user' &&
@@ -62,7 +70,7 @@ export async function readPage(
         lastComplete = lines.length;
         starts++;
       }
-      return starts < limits.turns && lines.length < limits.events;
+      return (starts < limits.turns || looking) && inspected < limits.events;
     }, MAX_SCAN_BYTES - (end === undefined ? size - boundary : 0), expired);
     if (expired() && !lines.length) return null;
     if (scan.before > 0 && lastComplete) lines.length = lastComplete;
