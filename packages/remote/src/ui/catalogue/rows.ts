@@ -1,8 +1,10 @@
-import type { ChatSession, ChatSessionGroup, Tone } from '../ds/contract.ts';
+import type { ChatSession, ChatSessionGroup, Shape, Tone } from '../ds/contract.ts';
 import type { MessageKey } from '../i18n/messages.ts';
 import { t } from '../i18n/text.ts';
-import { agentOf, lineOf, readable, startOf, titleOf, workspaceOf } from './naming.ts';
+import { agentOf, hourOf, lineOf, readable, startOf, titleOf, workspaceOf } from './naming.ts';
 import type { SessionRow } from './naming.ts';
+import { measured } from './status.ts';
+import type { Measured } from './status.ts';
 
 /** One session of the list. `id` is a number of this page, never an identifier of the workstation. */
 export interface Entry {
@@ -20,42 +22,85 @@ export interface Entry {
   readonly pending?: number;
 }
 
-// What a person has to know of a session. A quiet one, or one whose state is unknown, says nothing.
+// The sign of each state, as in the pane of h2a, and its name. Red is « needs you », and nothing else is red.
 const STATES = {
-  waiting: ['work.waiting', 'warning'], blocked: ['work.blocked', 'warning'], 'out-of-tokens': ['work.out-of-tokens', 'warning'],
-  failed: ['work.failed', 'error'], working: ['work.working', 'info'], paused: ['work.paused', 'neutral'], done: ['work.done', 'success'],
-  away: ['work.away', 'neutral'], off: ['sessions.sharingOff', 'neutral'], closed: ['sessions.unavailable', 'neutral'],
-} as const satisfies Readonly<Record<string, readonly [MessageKey, Tone]>>;
-const NEEDS_YOU: readonly string[] = ['waiting', 'blocked'];
-// The same state in the words of different workstations. Any other word is shown as sent.
+  finished: ['work.finished', 'neutral', 'close'],
+  waiting: ['work.waiting', 'error', 'dot'], blocked: ['work.blocked', 'error', 'dot'], stuck: ['work.stuck', 'error', 'dot'],
+  stalled: ['work.stalled', 'warning', 'dot'],
+  working: ['work.working', 'info', 'play'],
+  waiting_background: ['work.background', 'neutral', 'more'],
+  paused: ['work.paused', 'neutral', 'close'], 'paused-loop': ['work.pausedLoop', 'neutral', 'pause'],
+  suspended: ['work.suspended', 'neutral', 'pause'], armed: ['work.armed', 'neutral', 'loop'], idle: ['work.idle', 'neutral', 'circle'],
+  unknown: ['work.unknown', 'neutral', 'point'],
+} as const satisfies Readonly<Record<string, readonly [MessageKey, Tone, Shape]>>;
+export type State = keyof typeof STATES;
+// The same state in the words of different workstations.
 const SAME = new Map([
   ['running', 'working'], ['busy', 'working'], ['active', 'working'], ['au travail', 'working'], ['completed', 'done'], ['error', 'failed'],
-  ['idle', ''], ['inactif', ''], ['unknown', ''], ['shell', ''],
+  ['inactif', 'idle'], ['unknown', ''], ['shell', ''],
+]);
+// The words of an agent that a sign says already, then those that none says. Any other word is shown as sent.
+const WORDS = new Map<string, MessageKey | undefined>([
+  ['', undefined], ['working', undefined], ['waiting', undefined], ['idle', undefined], ['blocked', undefined], ['paused', undefined],
+  ['done', 'work.done'], ['failed', 'work.failed'], ['out-of-tokens', 'work.out-of-tokens'],
 ]);
 
-export const statusTones: Readonly<Record<string, Tone>> = Object.fromEntries(Object.entries(STATES).map(([state, [, tone]]) => [state, tone]));
-export const statusLabels = (doc: Document): Readonly<Record<string, string>> =>
-  Object.fromEntries(Object.entries(STATES).map(([state, [key]]) => [state, t(doc, key)]));
+const each = <Value>(value: (state: readonly [MessageKey, Tone, Shape]) => Value): Readonly<Record<string, Value>> =>
+  Object.fromEntries(Object.entries(STATES).map(([state, one]) => [state, value(one)]));
+export const statusLabels = (doc: Document) => each(([key]) => t(doc, key));
+export const statusTones = each(([, tone]) => tone);
+export const statusSigns = each(([, , shape]) => shape);
 
 export const openable = (row: SessionRow) => row.operable && !row.excluded && row.instanceStatus !== 'revoked';
 
 /** Nothing opens on an absent workstation. The open session stays within reach: the way back to it is its row. */
 export const closed = ({ row, away, named }: Pick<Entry, 'row' | 'away' | 'named'>) => !openable(row) || (away && !named);
 
-export function stateOf({ row, away, pending }: Omit<Entry, 'id' | 'nodeId'>): string {
-  if (!openable(row)) return row.excluded ? 'off' : 'closed';
-  if (away) return 'away';
-  if (pending) return 'waiting';
+/** What the agent of a session says of its work. */
+function declaredOf(row: SessionRow): string {
   const word = readable(row.workStatus).toLowerCase();
-  const declared = SAME.get(word) ?? word;
-  // Its workstation alone knows that a session is out of tokens or has failed.
-  if (declared && declared !== 'working') return declared;
-  // The conversation is fresher than the word of the workstation.
-  const read = row.summary?.state ?? 'unknown';
-  return read === 'waiting' ? read : read === 'busy' || (declared && read === 'unknown') ? 'working' : '';
+  return SAME.get(word) ?? word;
 }
 
-export const needsYou = (entry: Entry) => NEEDS_YOU.includes(stateOf(entry));
+/** The sign of a session: the first one that fits. What is measured comes before what the agent says, except when it says that it is blocked. */
+export function stateOf({ row, away, pending }: Pick<Entry, 'row' | 'away' | 'pending'>): State {
+  const declared = declaredOf(row);
+  const { activity, loop } = measured(row, declared);
+  if (activity === 'finished' || (declared === 'done' && !openable(row))) return 'finished';
+  // What an absent workstation said last may be old, and nobody follows a session that is not shared.
+  if (away || !openable(row)) return 'unknown';
+  if (pending || activity === 'waiting_human') return 'waiting';
+  if (declared === 'blocked') return 'blocked';
+  if (activity !== 'idle' && activity !== 'unknown') return activity;
+  const looped = loop === 'none' ? undefined : loop;
+  if (declared === 'paused') return looped ? 'paused-loop' : 'paused';
+  return activity === 'idle' ? looped ?? 'idle' : 'unknown';
+}
+
+export const needsYou = (entry: Entry) => STATES[stateOf(entry)][1] === 'error';
+
+/** What no sign says of a session, in words. */
+function noteOf(doc: Document, { row, away }: Entry, state: State): string {
+  if (row.excluded) return t(doc, 'sessions.sharingOff');
+  if (state === 'finished') return '';
+  if (!openable(row)) return t(doc, 'sessions.unavailable');
+  if (away) return t(doc, 'work.away');
+  const word = declaredOf(row);
+  const key = WORDS.get(word);
+  return key ? t(doc, key) : WORDS.has(word) ? '' : word;
+}
+
+/** What is left of the context of a session, then of its quota. */
+function factsOf(doc: Document, { context, quota }: Measured): string[] {
+  const windows = quota?.map(({ kind, left, reset }) => {
+    const window = t(doc, `quota.${kind}`);
+    return left ? t(doc, 'quota.left', { left, window }) : t(doc, 'quota.over', { window, time: hourOf(doc, reset) });
+  });
+  return [
+    ...(context === undefined ? [] : [t(doc, 'sessions.context', { left: context })]),
+    ...(windows ? [t(doc, 'sessions.quota', { windows: windows.join(', ') })] : []),
+  ];
+}
 
 export function nameOf(doc: Document, { row, named }: Pick<Entry, 'row' | 'named'>): string {
   const now = titleOf(doc, row);
@@ -80,9 +125,15 @@ export function sessionGroups(doc: Document, entries: readonly Entry[], omitted:
     const detail = [stations && station, several && workspace !== title && workspace,
       titles.indexOf(title) !== titles.lastIndexOf(title) && startOf(doc, row)].filter(Boolean).join(' · ');
     const place = places.get(id)?.group ?? (needsYou(entry) ? 'needs-you' : 'others');
+    const status = stateOf(entry);
+    const finished = status === 'finished';
+    // Of a session whose workstation is absent, only what names it stays. A finished one has no means any more, and takes no answer.
+    const known = away ? undefined : measured(row);
     groups[place as keyof typeof groups].push({
-      id, title, agent: agentOf(row) || undefined, status: stateOf(entry) || undefined, disabled: closed(entry), detail: detail || undefined,
-      preview: away ? undefined : lineOf(row.summary?.lastLine) || undefined, unread, pendingCount: pending || undefined,
+      id, title, agent: agentOf(row) || undefined, status, note: noteOf(doc, entry, status) || undefined, disabled: closed(entry),
+      model: known?.model, detail: detail || undefined, facts: known && !finished ? factsOf(doc, known) : undefined,
+      preview: away ? undefined : lineOf(row.summary?.lastLine) || undefined, unread, pendingCount: (!finished && pending) || undefined,
+      relativeTime: hourOf(doc, known?.progress, undefined, true) || undefined,
     });
   });
   const at = ({ id }: ChatSession) => places.get(id)?.index ?? places.size;

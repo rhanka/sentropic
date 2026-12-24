@@ -3,16 +3,27 @@
 // An element says nothing by itself: every word comes from the page, in the one language of the page.
 
 export type Tone = 'neutral' | 'info' | 'success' | 'warning' | 'error';
+/** Ask: the shape of a status. The design system has the dot alone. */
+export type Shape = 'dot' | 'close' | 'play' | 'more' | 'pause' | 'loop' | 'circle' | 'point';
 type Words = Readonly<Record<string, string>>;
 
 export interface ChatSession {
   readonly id: string;
   readonly title: string;
   readonly agent?: string;
+  /** Ask: one sign before the title, without a word next to it. `statusLabels` names it for a screen reader and a mouse. */
   readonly status?: string;
+  /** Ask: before the agent, what no sign says. */
+  readonly note?: string;
   readonly disabled?: boolean;
-  /** Ask: after the agent, what tells this row from its neighbours: its workspace, its start. */
+  /** Ask: after the agent, the model that answers. */
+  readonly model?: string;
+  /** Ask: then what tells this row from its neighbours: its workspace, its start. */
   readonly detail?: string;
+  /** Ask: then figures of the session. Each text stays together as long as it fits on a line. */
+  readonly facts?: readonly string[];
+  /** After the last line of the conversation, as the page writes it. `labels.progress` says what it is. */
+  readonly relativeTime?: string;
   /** Ask: the last line of the conversation, on one line cut by the element. */
   readonly preview?: string;
   /** Ask: something was said since the session was last open. Apart from its state. */
