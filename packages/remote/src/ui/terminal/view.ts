@@ -85,7 +85,7 @@ const ANSWER = /^(?:[\dyn \t\r\x1b]|\x1b[[O][A-DZ])$/i;
 /** The button of each way out. The list has its own. */
 const WAYS = { retry: 'terminal.retry', take: 'terminal.retry', reconnect: 'link.reconnect', reload: 'refused.reload' } as const;
 /** What the status can say while the person has control. */
-const HELD: readonly MessageKey[] = ['control.granted', 'control.unsure', 'control.requesting', 'terminal.inputChecking', 'terminal.resuming'];
+const HELD: readonly MessageKey[] = ['control.granted', 'control.unsure', 'control.requesting', 'terminal.inputChecking', 'terminal.resuming', 'terminal.opening'];
 /** What closes the keys, said next to them. */
 const CLOSED: readonly MessageKey[] = ['terminal.keys.check', 'terminal.keys.take', 'terminal.keys.wait'];
 /** An open the workstation leaves unanswered this long ends in a message and a retry. */
@@ -285,12 +285,13 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     if (!onHold) setText(status, message);
   }
 
-  /** What the status says of an open terminal: « You have control » only while a key would arrive. */
+  /** What the status says of an open terminal: « You have control » only while a key would arrive, on the output of now. */
   function standing(): MessageKey {
     if (epoch === undefined) return lost ?? (uncertain ? 'control.unsure' : watching());
     if (uncertain) return 'control.unsure';
     if (syncing) return 'terminal.inputChecking';
     if (recovery || applying) return 'terminal.resuming';
+    if (opening.going) return 'terminal.opening';
     return canType() ? 'control.granted' : 'control.requesting';
   }
 
@@ -415,6 +416,11 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       !disposed && !writeFenced && !grantHintOff();
   }
 
+  /** An opening shows nothing yet: what is typed here could answer a question that nobody has seen, or one of another hour. */
+  const unseen = () => opening.going && !painted;
+  /** A key typed in this terminal arrives, and the person sees where. The conversation has its own screen to answer. */
+  const keysOpen = () => canType() && !unseen();
+
   function snapshot(): TerminalState {
     const live = mapped && !onHold && !disposed && !ended;
     return Object.freeze({
@@ -430,10 +436,12 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       (stepUpPrompt.isVisible() && challenge?.startTicket !== undefined));
   }
 
-  function sendState(): SendState {
+  /** `here`: in the field of the terminal, where nothing leaves before its screen shows. */
+  function sendState(here = false): SendState {
     if (ended || disposed) return 'over';
     if (submission.active) return 'sending';
     if (wish && !detached) return 'asking';
+    if (here && unseen()) return 'off';
     if (canType()) return 'send';
     return !uncertain && !revoked && (!take.disabled || acquiring()) ? 'take' : 'off';
   }
@@ -488,12 +496,12 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     screen.hidden = shut && !painted;
     if (opening.offer(!painted && mapped && !onHold)) focusScreen();
     stop.disabled = !stopIfIncarnation || !canType() || !!stopRequest;
-    const enabled = canType();
+    const enabled = keysOpen();
     const visible = !host.closest('[hidden], [inert]');
     surface.setInputEnabled(enabled && visible);
-    promptBar.show(sendState(), enabled);
+    promptBar.show(sendState(true), enabled);
     advise(enabled);
-    if (!enabled) clearConfirmations();
+    if (!canType()) clearConfirmations();
     for (const listener of listeners) listener(snapshot());
   }
 
@@ -649,7 +657,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   }
 
   function key(data: string) {
-    const left = sendInput(encoder.encode(data), 'user');
+    const left = keysOpen() && sendInput(encoder.encode(data), 'user');
     if (left) options.acted?.(ANSWER.test(data));
     return left;
   }
@@ -686,7 +694,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     return true;
   }
   function stagePaste(data: string) {
-    if (host.closest('[hidden], [inert]') || !canType() || !data) return;
+    if (host.closest('[hidden], [inert]') || !keysOpen() || !data) return;
     elsewhere();
     paste = undefined;
     stopPrompt.hide();
@@ -734,7 +742,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   }
   /** The keys go to the program if one would arrive there, and to the lines on screen otherwise. */
   function focusScreen() {
-    if (canType() && isTerminalPaneVisible()) surface.focus();
+    if (keysOpen() && isTerminalPaneVisible()) surface.focus();
     else host.focus({ preventScroll: true });
   }
   function goToEnd() {
@@ -1123,7 +1131,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     visibilityChanged() {
       const before = shown;
       shown = !host.closest('[hidden], [inert]');
-      surface.setInputEnabled(canType() && shown);
+      surface.setInputEnabled(keysOpen() && shown);
       // When a window opens in the same gesture, a browser can keep the new size of the terminal for itself.
       if (shown && !before) surface.settle?.();
     },
@@ -1147,7 +1155,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
         wish = { run: focusScreen, dropped() {} };
         before.dropped();
       } else withControl(focusScreen, () => {});
-      answering = !canType();
+      answering = !keysOpen();
       refresh();
       // The bar on top and the words above the keys have their size by now: the place of the keys is known.
       promptBar.reveal();

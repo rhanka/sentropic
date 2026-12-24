@@ -20,9 +20,10 @@ function opening(t: TestContext, latestSeq = 40, writes?: (() => void)[]) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const f = browserFixture();
   const sent: BrowserRecord[] = [];
+  let input = false;
   const view = openTerminal(f.root, {
     ...address, nodeId: 'desk', title: () => 'Work', close() {}, nextChannel: () => 3,
-    terminal: (host, callbacks) => Object.assign(f.terminal(host, callbacks), writes && {
+    terminal: (host, callbacks) => Object.assign(f.terminal(host, callbacks), { setInputEnabled(on: boolean) { input = on; } }, writes && {
       write(_bytes: Uint8Array, _reply: unknown, done: () => void) { writes.push(done); },
     }),
     send(record) { sent.push(record); return true; },
@@ -38,6 +39,8 @@ function opening(t: TestContext, latestSeq = 40, writes?: (() => void)[]) {
     /** What an opening that lasts says, if it says something. */
     far: () => wait().hidden ? undefined : wait().querySelector('p')!.textContent,
     shows: () => Buffer.concat(f.surfaces[0].chunks).toString(),
+    /** The keyboard types in the terminal. */
+    input: () => input,
     lasts: (ms = LATE_MS) => t.mock.timers.tick(ms),
   };
 }
@@ -94,14 +97,74 @@ test('after a loss at its start, an opening still goes on until the output of no
   assert.deepEqual([status(), blank()], [en('control.released'), false]);
 });
 
-test('a control that comes during an opening shows no other screen than the one of now', (t) => {
-  const { receive, opens, status, blank, view } = opening(t);
+/** Everything here that types in the terminal: its keys, a text of its field, the keyboard and a paste. What it wrote. */
+function types({ root, surfaces, sent }: ReturnType<typeof opening>) {
+  const [{ callbacks }] = surfaces;
+  const from = sent.length;
+  const field = root.querySelector('form input') as HTMLInputElement;
+  const send = root.querySelector<HTMLButtonElement>('form button')!;
+  button(root, '1').click();
+  callbacks.key('y');
+  callbacks.paste('yes');
+  button(root, en('terminal.pasteSend')).click();
+  field.value = 'Yes';
+  send.click();
+  return sent.slice(from).flatMap((record) => record.t === 'term.in' ? [Buffer.from(record.dataB64, 'base64').toString()] : []);
+}
+
+/** Whether the keys are closed, and the button of the field. */
+const shut = (root: HTMLElement) => [button(root, '1'), root.querySelector<HTMLButtonElement>('form button')!].map(({ disabled }) => disabled);
+
+test('while an opening shows nothing, nothing can be typed there: control opens the keys with the screen of now', (t) => {
+  const page = opening(t);
+  const { receive, opens, status, blank, view, root } = page;
   opens();
   view.acquire();
   receive(granted, kept(1, 20));
-  assert.deepEqual([status(), blank(), view.snapshot().writable], [en('control.granted'), true, true]);
+  assert.deepEqual([types(page), blank()], [[], true], 'a question of another hour can be on its way');
+  assert.deepEqual([status(), page.input(), shut(root)], [en('terminal.opening'), false, [true, true]]);
   receive(kept(21, 40));
-  assert.deepEqual([status(), blank()], [en('control.granted'), false]);
+  assert.deepEqual([status(), blank(), page.input(), shut(root)], [en('control.granted'), false, true, [false, false]]);
+  assert.deepEqual(types(page), ['1', 'y', 'yes', 'Yes']);
+});
+
+test('a text of the terminal asks for control once the person sees where it goes', (t) => {
+  const page = opening(t);
+  const { opens, receive, root, sent } = page;
+  const asked = () => sent.filter((record) => record.t === 'term.ctl').length;
+  opens();
+  types(page);
+  assert.deepEqual([asked(), shut(root)], [0, [true, true]]);
+  receive(kept(1, 40));
+  types(page);
+  assert.equal(asked(), 1);
+  receive(granted);
+  assert.deepEqual(sent.flatMap((record) => record.t === 'term.in' ? [Buffer.from(record.dataB64, 'base64').toString()] : []), ['Yes']);
+});
+
+test('who has control and asks to see an opening before its end can type there', (t) => {
+  const page = opening(t);
+  const { receive, opens, status, blank, view, root, lasts } = page;
+  opens();
+  view.acquire();
+  receive(granted, kept(1, 20));
+  lasts();
+  button(root, en('terminal.pastShow')).click();
+  assert.deepEqual([status(), blank(), page.input()], [en('terminal.opening'), false, true], 'the page still says that these lines are not the ones of now');
+  assert.deepEqual(types(page), ['1', 'y', 'yes', 'Yes']);
+  receive(kept(21, 40));
+  assert.equal(status(), en('control.granted'));
+});
+
+test('a text of the conversation does not wait for the lines of a terminal that nobody looks at', (t) => {
+  const { receive, opens, blank, view, sent } = opening(t);
+  const left: string[] = [];
+  opens();
+  view.withControl(() => { view.submit('Now the month', (outcome) => left.push(outcome)); }, () => left.push('dropped'));
+  assert.equal(view.snapshot().send, 'asking');
+  receive(granted);
+  assert.deepEqual([blank(), view.snapshot().writable, left], [true, true, []]);
+  assert.deepEqual(sent.flatMap((record) => record.t === 'term.in' ? [Buffer.from(record.dataB64, 'base64').toString()] : []), ['Now the month']);
 });
 
 test('a cut during an opening says the cut alone, then the opening goes on from where it was', (t) => {
