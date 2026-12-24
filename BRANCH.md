@@ -18,7 +18,7 @@
   - `packages/remote/tests/**`
   - `packages/remote/equivalence.json`
 - **Forbidden Paths**: every other path, including the root `Makefile`, `docker-compose*.yml`, `.cursor/rules/**`, `.github/**`, `apps/**`, `packages/cluster-mesh/**` and the server side of `packages/remote/src`.
-- **Conditional Paths**: `packages/remote/package.json` and its lock, for the ds elements bump (`BRRS-EX1`); `packages/remote/Makefile`, for the memory limit of its containers (`BRRS-EX2`).
+- **Conditional Paths**: `packages/remote/package.json` and its lock, for the ds elements bump (`BRRS-EX1`); `packages/remote/Makefile`, for the memory limit of its containers (`BRRS-EX2`); `apps/joint/tests/image/fixtures/terminal.ts`, for the sessions it gives to the workstation of the browser gate (`BRRS-EX3`).
 - **Exception process**: `BRRS-EXn`, reported to the conductor with rationale, impact and rollback before use.
 
 ## Feedback Loop
@@ -28,6 +28,7 @@
 - [x] `BRRS-FL4` — `clarification`: the CI does not recognize `packages/remote/build.mjs` as an area and then asks for every suite. The file stays the one of the base, out of the allowed paths; the temporary rules of the two elements end `src/ui/chat/code.css`.
 
 - [x] `BRRS-EX2` — `decision`: the sentropic conductor accepted `--memory 3g --memory-swap 3g` in `packages/remote/Makefile`. Rationale: a failed assertion printed a whole page and took the memory of the machine. Impact: each container of `REMOTE_CONTAINER` ends at 3 GB, without swap; no image, command or test changes. Rollback: remove `REMOTE_MEMORY` and its two options.
+- [x] `BRRS-EX3` — `decision`: the sentropic conductor, who owns the file, agreed to one line in `apps/joint/tests/image/fixtures/terminal.ts`. Rationale: `dialWorkstation` now calls `sessions` and reads the workspace of each one, and the joint test still gave a fixed list, so its page never received a session (`validate-joint` red). Impact: the joint test shares the same row as before, in `ws-gate`; no image, command or assertion changes. Rollback: give the list back, together with `sessions` in `packages/remote/tests/browser-gate/workstation.ts`.
 
 ## AI Flaky tests
 - [x] N-A: no AI provider in this scope.
