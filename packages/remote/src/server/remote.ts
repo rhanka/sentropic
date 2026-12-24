@@ -7,6 +7,7 @@ import type { ChatFeed } from '../chat/feed.ts';
 import type { OlderPage, OlderRefusal } from '../chat/history.ts';
 import type { BrokerAudit } from '../audit/broker.ts';
 import { RemoteBroker } from '../broker/broker.ts';
+import { isShareRevision } from '../broker/notices.ts';
 import type { PersonalWorkspaceResolver, RecoveryChallenge, WorkspaceVerifier } from '../broker/broker.ts';
 import { systemClock } from '../broker/protocol.ts';
 import type {
@@ -182,8 +183,8 @@ export function createRemoteServer<Router>(options: Options<Router>) {
     },
     /** Older turns of a live conversation, from `place`: '' for the first page, else the `before` of the last one. */
     async olderChat(view: ChatView, place: string, signal?: AbortSignal): Promise<OlderPage | OlderRefusal> {
-      // The workstation reads a share of its own shape only (22 base64url characters).
-      if (!/^[A-Za-z0-9_-]{22}$/.test(view.shareRevision ?? '')) return 'forbidden';
+      // The workstation reads a share of its own shape only (22 base64url characters), as a string (review r2 m4).
+      if (!isShareRevision(view.shareRevision)) return 'forbidden';
       const feed = chatViews.get(view);
       const { producer, cliSeq } = feed?.store.head ?? {};
       // Only once the opening snapshot is read, up to its boundary (CM-RECORDS.md).
