@@ -370,6 +370,24 @@ test('a text of the conversation does not wait for the lines of a terminal that 
   }
 });
 
+test('what the conversation sends too early for the workstation closes its way as a key does, until the output of now is there or nothing more comes', (t) => {
+  for (const asks of ['a text', 'a stop']) for (const comes of [true, false]) {
+    const { receive, opens, view, typed, lasts } = opening(t);
+    const left: string[] = [];
+    const done = (outcome: string) => { left.push(outcome); };
+    const send = () => asks === 'a stop' ? view.interrupt(done) : view.submit('Now the month', done);
+    opens();
+    view.acquire();
+    receive(granted, kept(1, 20));
+    assert.equal(send(), true);
+    receive({ t: 'term.in.ack', ch: 2, inSeq: 1, result: 'refused', reason: 'channel-not-ready' }, kept(21, 30));
+    assert.deepEqual([send(), view.snapshot().writable, left, typed().length], [false, false, ['refused'], 1], asks);
+    if (comes) receive(kept(31, 40)); else lasts(SILENT_MS);
+    assert.deepEqual([send(), view.snapshot().writable, typed().length], [true, true, 2], asks);
+    t.mock.timers.reset();
+  }
+});
+
 test('a stop goes through while an opening goes on, from the conversation and from the terminal', async (t) => {
   const stopped: string[] = [];
   const page = opening(t, 40, undefined, { stopIfIncarnation: async ({ sid }) => { stopped.push(sid); return 'stopped'; } });
