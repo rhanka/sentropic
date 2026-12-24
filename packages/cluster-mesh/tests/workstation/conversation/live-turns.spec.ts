@@ -1,0 +1,131 @@
+import { describe, expect, it } from 'vitest';
+import { ClaudeTurns, type TurnEvent } from '../../../src/workstation/conversation/claude-turns.js';
+import { answer, sample, SESSION, toolResult, toolUse, turnEnd, user } from './fixtures.js';
+import { answers } from './lab-answers.js';
+
+const prompt = user('u', 'go', { promptId: 'prompt-1' });
+const text = (events: TurnEvent[]) => events.map(e => e.kind === 'content_delta' ? e.data.delta : '').join('');
+const gap = [{ turnId: 'view:display-gap', kind: 'status',
+  data: { status: 'gap', metadata: { reason: 'display-conflict', liveBoundary: 0 } } }];
+
+function open(first = prompt) {
+  const turns = new ClaudeTurns(SESSION);
+  const read = (line: string) => turns.read({ text: line, oversized: false, bytes: Buffer.byteLength(line), start: 0 });
+  if (first) read(first);
+  return { read, peek: (value: string, more = {}) => turns.preview(sample(value, more)) };
+}
+
+describe('live prefixes of Claude blocks', () => {
+  it.each(answers.map((value, i) => ({ i, value })))('reconciles lab answer $i at every cut', ({ value }) => {
+    const final = answer('a', value);
+    const expected = text(open().read(final));
+    const growing = open();
+    let sent = '';
+    for (let i = 0; i <= value.length; i++) {
+      const part = value.slice(0, i);
+      const events = growing.peek(part);
+      expect(events.length).toBeLessThanOrEqual(1);
+      sent += text(events);
+      expect(expected.startsWith(sent)).toBe(true);
+      const single = open();
+      expect(text(single.peek(part)) + text(single.read(final))).toBe(expected);
+    }
+    expect(sent.length).toBeGreaterThan(value.length / 2);
+    expect(sent + text(growing.read(final))).toBe(value);
+  });
+
+  it('withholds every cut in a tag, an image URI, a key or an emoji, then screens the complete block', () => {
+    const key = 'k'.repeat(40);
+    const tags = ['system-reminder', 'task-notification', 'hook-additional-context', 'local-command-caveat'];
+    for (const unit of [key, '👩🏽‍💻', 'Da\nta:\tim\rage/png;base64,PRIVATE',
+      ...tags.map(name => '<' + name + ' x="a b">private words </' + name + '>')]) {
+      const { peek, read } = open();
+      expect(text(peek('before '))).toBe('before ');
+      for (let i = 1; i <= unit.length; i++) expect(peek('before ' + unit.slice(0, i))).toEqual([]);
+      const all = 'before ' + unit + ' after ';
+      if (unit.startsWith('Da')) {
+        expect(peek(all)).toEqual([]);
+        expect(read(answer('a', all))).toEqual(gap);
+        expect(text(open().read(answer('a', all)))).toBe('');
+      } else {
+        const expected = unit.startsWith('<') ? 'before  after ' : all;
+        expect('before ' + text(peek(all)) + text(read(answer('a', all)))).toBe(expected);
+      }
+    }
+  });
+
+  it('never cuts an unfinished word at the escaped wire limit and sends at most one piece per read', () => {
+    const start = '" '.repeat(2330);
+    const value = start + 'k'.repeat(40) + ' 🌍\n'.repeat(3000);
+    const { peek, read } = open();
+    let sent = '';
+    for (let i = 0; i < 3; i++) {
+      const piece = peek(value);
+      expect(piece).toHaveLength(1);
+      expect(Buffer.byteLength(JSON.stringify(text(piece))) - 2).toBeLessThanOrEqual(7000);
+      sent += text(piece);
+      if (!i) expect(sent).toBe(start);
+    }
+    expect(sent + text(read(answer('a', value)))).toBe(value);
+  });
+
+  it('requires the prompt from the file, including a turn opened by an assistant block', () => {
+    for (const first of ['', user('u', 'no id'), user('u', 'go', { promptId: 'other' })]) {
+      expect(open(first).peek('PRIVATE ')).toEqual([]);
+    }
+    const { read, peek } = open('');
+    read(answer('a', 'background', null, { promptId: 'prompt-1' }));
+    expect(peek('PRIVATE ', { prompt: 'other' })).toEqual([]);
+    expect(text(peek('follows here'))).toBe('\n\nfollows ');
+  });
+
+  it('ignores a late version even after a tool result, but keeps repeated words in another step', () => {
+    const { read, peek } = open();
+    const all = 'same words ';
+    const events = [...peek(all), ...read(answer('a', all, null)), ...read(toolUse('c', 't', {}))];
+    expect(peek('PRIVATE ', { step: 1 })).toEqual([]);
+    events.push(...read(toolResult('r', 't', 'ok')));
+    expect(peek('same ')).toEqual([]);
+    expect(peek(all, { step: 1 })).toEqual([]);
+    expect(text(peek(all + 'again ', { step: 1 }))).toBe(all + 'again ');
+    expect(text(read(answer('b', all + 'again now')))).toBe('now');
+    expect(events.map(e => e.kind)).toEqual(['content_delta', 'tool_call_start', 'tool_call_result']);
+    expect(peek('late ', { step: 2 })).toEqual([]);
+  });
+
+  it('preserves identical text actually recorded in two steps', () => {
+    const { read, peek } = open();
+    const events = [...peek('same '), ...read(answer('a', 'same words', 'tool_use')),
+      ...read(toolUse('c', 't', {})), ...read(toolResult('r', 't', 'ok')),
+      ...peek('same words', { step: 1 }), ...read(answer('b', 'same words'))];
+    expect(text(events)).toBe('same wordssame words');
+    expect(events.map(e => e.kind)).toEqual(['content_delta', 'content_delta',
+      'tool_call_start', 'tool_call_result', 'content_delta']);
+  });
+
+  it('never reopens a confirmed block after a later one, or a late prefix cut inside a tag', () => {
+    const { read, peek } = open();
+    expect(text(peek('first '))).toBe('first ');
+    read(answer('a', 'first block', null));
+    read(answer('b', 'next <system-reminder>PRIVATE</system-reminder>line', null));
+    expect(peek('first ')).toEqual([]);
+    expect(peek('next <system-rem', { block: 1 })).toEqual([]);
+    expect(text(peek('third block ', { block: 2 }))).toBe('\n\nthird block ');
+    expect(text(read(answer('c', 'third block done')))).toBe('done');
+  });
+
+  it('rejects incompatible live and finished continuations, including invisible tools and stops', () => {
+    for (const line of [answer('a', 'different'), toolUse('c', 't', {}), toolUse('c', 't', {}, 'Agent'),
+      user('v', 'next'), user('i', '[Request interrupted by user]'), turnEnd('e'),
+      answer('err', 'partial error', null, { isApiErrorMessage: true }), answer('a', '')]) {
+      const { read, peek } = open();
+      expect(text(peek('partial '))).toBe('partial ');
+      expect(read(line)).toEqual(gap);
+    }
+    for (const update of [{ attempt: 1 }, { block: 1 }, { step: 1 }, {}]) {
+      const { peek } = open();
+      expect(text(peek('partial '))).toBe('partial ');
+      expect(peek('other ', update)).toEqual(gap);
+    }
+  });
+});
