@@ -80,7 +80,7 @@ export function chatThread(win: Win) {
       const held = this.contains(doc.activeElement) ? doc.activeElement : null;
       const before = this.#views;
       this.#views = new Map(messages.map((message) => {
-        const view = before.get(message.id) ?? messageView(doc, (detail) => this.#toggle(detail));
+        const view = before.get(message.id) ?? messageView(doc, (detail, line) => this.#toggle(detail, line));
         view.draw(message);
         return [message.id, view];
       }));
@@ -213,9 +213,13 @@ export function chatThread(win: Win) {
     }
 
     /** What a person opens stays under their eyes: the thread does not run to its end. */
-    #toggle(detail: ElementEvents['st-tool-toggle']) {
+    #toggle(detail: ElementEvents['st-tool-toggle'], line: HTMLElement) {
+      const { log } = this.#dom;
       this.#byHand = true;
       try { this.emit('st-tool-toggle', detail); } finally { this.#byHand = false; }
+      // The way back to the end takes its place from the last lines: this one moves above it.
+      const under = line.getBoundingClientRect().bottom - log.getBoundingClientRect().bottom;
+      if (under > 0) log.scrollTop += under;
     }
   };
 }
