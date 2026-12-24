@@ -83,8 +83,15 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
       written++;
       send({ ...screen, t: 'term.out', firstSeq: written, lastSeq: written, seg: 0, segLast: true, dataB64: Buffer.from(text).toString('base64') });
     },
-    /** The first message of a session that had none: its conversation is told from now on. */
-    begin(told: readonly ChatEvent[]) { story = tellerOf(told); tell(); },
+    /** The chat of the session is shared from now on, with what is already written in it. */
+    share(told: readonly ChatEvent[]) { story = tellerOf(told); tell(); },
+    /** The first question of a session that had none, then what follows it. */
+    begin([question, ...others]: readonly ChatEvent[]) {
+      const told = [question];
+      this.share(told);
+      told.push(...others);
+      story!.tell();
+    },
     /** It opens no terminal any more, for this reason; without one it opens them again. */
     refuse(code?: string) { refusal = code; },
     /** Someone on the workstation takes the control back. */

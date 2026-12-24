@@ -14,6 +14,8 @@ const LONGEST_MS = 3000;
 export const CLOSED_MS = 3000;
 /** The older pages that one gesture can ask for, when the first ones are already on screen. */
 const PAGES = 8;
+/** The workstation says the place of the last event that was written before it began to tell. The first place is its own word. */
+const beganWithOneQuestion = (source: Fields | undefined) => typeof source?.liveBoundary === 'number' && source.liveBoundary <= 2;
 
 interface Options {
   readonly sid: string;
@@ -50,7 +52,8 @@ export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
   // The person knows of the request: they made it, or older turns were on offer.
   let shown = false;
   let answer: 'failed' | 'refused' | undefined;
-  // The site had no conversation to give, then its first question came alone: nothing was said before it.
+  // There was no conversation to read here. When one comes with a single question already written, nothing was said
+  // before it: `first`. With more than that, the person has only shared it late.
   let empty = false;
   let first: string | undefined;
 
@@ -95,10 +98,10 @@ export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
     clearTimers();
     earlier = above(shown, told);
     forgetPages();
+    if (empty && !told[0]?.gap && beganWithOneQuestion(incoming.capabilities)) first = told[0]?.key;
+    empty = false;
     live = incoming;
     incoming = undefined;
-    if (empty && told.length <= 2) first = told[0]?.key;
-    empty = false;
     changed();
   }
 
@@ -178,6 +181,8 @@ export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
       changed();
     },
     dispose() { halt(); erase(); },
+    /** Nobody spoke of a conversation for long enough: there is none yet. */
+    silence() { empty ||= !messages().length; },
     /** Asks for older turns, until one shows at the top. Without a gesture nothing says so before the answer. */
     async askOlder(byHand = true) {
       const offer = older();

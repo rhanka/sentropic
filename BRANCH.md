@@ -85,6 +85,7 @@
 - [ ] **Lot 5c — Findings of the review of lot 5b** (one test seen failing first for each)
   - [x] Older messages that did not come are still said after a cut, with the way to ask for them again.
   - [x] A late answer to an old question about the session neither hides a newer doubt nor brings one back.
+  - [x] Only a conversation that begins with its first question has nothing before it: one that is shared late says that what came before cannot be read.
 - [ ] **Lot 6 — Gate**
   - [ ] `make -f packages/remote/Makefile typecheck-remote` and `test-remote`.
   - [x] Captures of the browser gate at 1440, 768 and 412 px, in a light and in a dark browser.

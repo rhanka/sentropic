@@ -191,8 +191,10 @@ test('should show that older messages did not come, also after a cut, and load t
   assert.equal(await conversation.getByRole('button', { name: /[Mm]essages précédents/ }).count(), 0, 'its first message is on screen');
 });
 
-test('should not ask to check the share of a session that has no message yet', async (t) => {
-  const { live, page, desk, conversation } = await opened(t);
+/** A session on the phone whose workstation tells no conversation. */
+async function unspoken(t: TestContext) {
+  const session = await opened(t);
+  const { live, page, desk, conversation } = session;
   await desk.next('x-sx-watch');
   desk.output('Welcome to Claude Code');
   await page.locator('#terminal-output').getByText('Welcome to Claude Code').waitFor();
@@ -200,6 +202,11 @@ test('should not ask to check the share of a session that has no message yet', a
   await live.pass(2_000);
   await page.getByRole('button', { name: fr('pane.conversation'), exact: true }).tap();
   await conversation.getByText(fr('chat.feed.unavailable'), { exact: true }).waitFor({ timeout: 5_000 });
+  return session;
+}
+
+test('should not ask to check the share of a session that has no message yet', async (t) => {
+  const { page, desk, conversation } = await unspoken(t);
   await page.screenshot({ path: '/shots/phone-no-message.png' });
   assert.doesNotMatch(await page.locator('body').innerText(), /[Vv]érifie/);
   const answered = page.waitForResponse('**/history*', { timeout: 10_000 });
@@ -209,4 +216,13 @@ test('should not ask to check the share of a session that has no message yet', a
   await page.waitForTimeout(500);
   await page.screenshot({ path: '/shots/phone-first-message.png' });
   assert.doesNotMatch(await conversation.innerText(), /avant celui-ci|précédents/, 'nothing came before its first question');
+});
+
+test('should say that what came before cannot be read, above a long conversation that is shared late', async (t) => {
+  const { page, desk, conversation } = await unspoken(t);
+  // The workstation opens it with its last turn: the ones before are too long to come with it.
+  desk.share(weeklyReport());
+  await conversation.getByText('All three checks passed.').waitFor({ timeout: 5_000 });
+  await conversation.getByText(fr('chat.olderNone'), { exact: true }).waitFor({ timeout: 5_000 });
+  await page.screenshot({ path: '/shots/phone-shared-late.png' });
 });
