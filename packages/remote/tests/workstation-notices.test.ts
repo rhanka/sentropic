@@ -14,6 +14,7 @@ const summary = (fields: object = {}) =>
 const named = (name: unknown) => ({ t: 'x-workstation-name', ch: 0, v: 1, s: 35, name }) as unknown as TrunkRecord;
 const row = (fields: object = {}) => ({ operable: true, workStatus: 'working', ...terminal, shareRevision: share, ...fields }) as CatalogueRow;
 type Page = Awaited<ReturnType<ReturnType<typeof scenario>['browser']>>;
+const flow = () => new Promise((resolve) => { setImmediate(resolve); });
 type Shown = readonly (CatalogueRow & { summary?: unknown })[];
 
 /** The page gives room again for all it has received, as the real one does. */
@@ -34,8 +35,8 @@ function reader(page: Page) {
   };
 }
 
-async function listed(t: TestContext, rows = [row()]) {
-  const s = scenario(t);
+async function listed(t: TestContext, rows = [row()], extra: Parameters<typeof scenario>[2] = {}) {
+  const s = scenario(t, undefined, extra);
   const page = await s.browser();
   const seen = reader(page);
   let snapshots = 0;
@@ -196,4 +197,56 @@ test('a row that no record can hold with its summary is sent without it', async 
   settle();
   assert.equal(page.socket.closed, undefined);
   assert.equal(shown()[0].summary, undefined);
+});
+
+test('only a share revision of the shape the workstation gives takes a summary', async (t) => {
+  const { node, settle, shown } = await listed(t, [row({ shareRevision: 'r' })]);
+  node.receive(summary({ shareRevision: 'r' }));
+  settle(5_000);
+  assert.equal(shown()[0].summary, undefined);
+});
+
+test('a share revoked, excluded or closed by its workstation loses its summary until the next one', async (t) => {
+  for (const withdrawn of [{ instanceStatus: 'revoked' }, { excluded: true }, { operable: false }]) {
+    const s = await listed(t);
+    s.node.receive(summary());
+    s.settle();
+    s.list(s.node, [row(withdrawn)]);
+    s.settle(5_000);
+    assert.equal(s.shown()[0].summary, undefined, JSON.stringify(withdrawn));
+    s.list(s.node);
+    s.settle(5_000);
+    assert.equal(s.shown()[0].summary, undefined, 'what was said went with the share');
+    s.node.receive(summary());
+    s.settle(5_000);
+    assert.deepEqual(s.shown()[0].summary, said);
+  }
+});
+
+test('a share that leaves the list or changes while its workspaces are checked loses its summary at once', async (t) => {
+  for (const next of [[row({ sid: 'sid-b', workspaceId: 'ws-b' })], [row({ workspaceId: 'ws-b' })]]) {
+    const verifyWorkspace = async ({ workspaceId }: { workspaceId: string }) =>
+      workspaceId === 'ws-a' ? { workspaceId, name: 'A' } : await new Promise<null>(() => {});
+    const s = await listed(t, [row({ workspaceId: 'ws-a' })], { verifyWorkspace });
+    await flow();
+    s.node.receive(summary());
+    s.settle();
+    await flow();
+    s.settle();
+    assert.deepEqual(s.shown()[0].summary, said);
+    s.list(s.node, next);
+    s.node.receive(summary({ lastLine: 'after' }));
+    s.settle(5_000);
+    await flow();
+    s.settle();
+    assert.deepEqual(s.shown().map(({ sid, summary: told }) => [sid, told]), [[terminal.sid, undefined]], JSON.stringify(next));
+  }
+});
+
+test('a row without a share revision takes no summary and keeps that of the others', async (t) => {
+  const { node, settle, shown, page } = await listed(t, [row(), row({ sid: 'sid-z', shareRevision: undefined })]);
+  node.receive(summary());
+  settle();
+  assert.deepEqual(shown().map(({ summary: told }) => told), [said, undefined]);
+  assert.equal(page.socket.closed, undefined);
 });

@@ -1,4 +1,4 @@
-import type { CatalogueAttachment, CatalogueSlice } from '../catalogue/read-model.ts';
+import type { CatalogueAttachment, CatalogueRow, CatalogueSlice } from '../catalogue/read-model.ts';
 import type { BrokerClock, Notice } from './protocol.ts';
 
 /** What the page reads on a row (`src/ui/catalogue/naming.ts`): its name, its state and its last line. */
@@ -14,6 +14,8 @@ const UNFIT = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u;
 const isLine = (value: unknown, longest: number): value is string =>
   typeof value === 'string' && value.length <= 2 * longest && [...value].length <= longest && !UNFIT.test(value);
 const isKey = (value: unknown): value is string => typeof value === 'string' && /^[\x21-\x7e]{1,64}$/.test(value);
+/** A share revision as the workstation makes it: 128 bits in base64url. */
+const isShare = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9_-]{22}$/.test(value);
 
 /**
  * What a workstation says beside its list, for one link and one watch: the state of its sessions and its own
@@ -27,7 +29,7 @@ export class Notices {
   #name?: string;
   #next = 0;
   #planned = false;
-  #beside?: { readonly slice: CatalogueSlice; readonly result: CatalogueSlice };
+  #beside?: { readonly slice: CatalogueSlice; readonly token?: object; readonly result: CatalogueSlice };
 
   constructor(attachment: CatalogueAttachment, clock: BrokerClock, changed: () => void) {
     this.#attachment = attachment;
@@ -47,7 +49,7 @@ export class Notices {
       this.#name = name;
     } else {
       const { sid, shareRevision, name, state, lastLine } = record;
-      if (!isKey(sid) || !isKey(shareRevision) || !isLine(name, 80) || !name.trim() || !isLine(lastLine, 160) ||
+      if (!isKey(sid) || !isShare(shareRevision) || !isLine(name, 80) || !name.trim() || !isLine(lastLine, 160) ||
           !STATES.includes(state)) return;
       // It can come before its row: it waits here, and only a row of the same share takes it.
       this.#summaries.delete(sid);
@@ -62,17 +64,23 @@ export class Notices {
     if (this.#summaries.delete(sid)) this.#beside = undefined;
   }
 
-  beside(slice: CatalogueSlice): CatalogueSlice {
+  /** The list says that these sessions may not be read any more: what was said of them goes. */
+  retire(rows: readonly CatalogueRow[]): void {
+    for (const row of rows) if (!row.operable || row.excluded || row.instanceStatus === 'revoked') this.forget(row.sid);
+  }
+
+  /** The rows, with what was said of each session that may be read. `token` names what `readable` reads besides the slice. */
+  beside(slice: CatalogueSlice, readable: (row: CatalogueRow) => boolean, token?: object): CatalogueSlice {
     if (!this.#summaries.size) return slice;
-    if (this.#beside?.slice === slice) return this.#beside.result;
+    if (this.#beside?.slice === slice && this.#beside.token === token) return this.#beside.result;
     const result = { ...slice, rows: slice.rows.map((row) => {
       const told = this.#summaries.get(row.sid);
-      if (told === undefined || told.shareRevision !== row.shareRevision) return row;
+      if (told === undefined || told.shareRevision !== row.shareRevision || !readable(row)) return row;
       const full = { ...row, summary: told.summary };
       // One row that no record can hold would close the connection of the page.
       return Buffer.byteLength(JSON.stringify(full)) <= ROW_BYTES ? full : row;
     }) };
-    this.#beside = { slice, result };
+    this.#beside = { slice, token, result };
     return result;
   }
 
