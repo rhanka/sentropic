@@ -118,6 +118,8 @@
   - [x] Control is offered as soon as the terminal is back; a request made at once is not lost, and the page says when the site still keeps the control from before the cut.
   - [x] When the open session leaves the list, the list says which one, and whether it can be opened again.
   - [x] No empty place stays above the first message once the last older page came.
+- [ ] **Lot 5h — After the review of the small lot** (one test seen failing first for each defect)
+  - [x] Nothing typed in the terminal leaves while an opening shows nothing yet, whoever has control, unless the person asks to see it.
 - [ ] **Lot 6 — Gate**
   - [ ] `make -f packages/remote/Makefile typecheck-remote` and `test-remote`.
   - [x] Captures of the browser gate at 1440, 768 and 412 px, in a light and in a dark browser.
