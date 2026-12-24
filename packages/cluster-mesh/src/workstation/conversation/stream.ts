@@ -105,9 +105,7 @@ export class ConversationStream {
     const channel = this.#channel;
     const history = this.#history;
     if (!channel || !history || this.#misses || this.#resync) return;
-    void history.request(record, channel, async () =>
-      await this.#permitted(channel) && this.#history === history && !this.#misses && !this.#resync
-    ).catch(() => undefined);
+    if (history.request(record, channel) && !this.#updating) void this.tick().catch(() => undefined);
   }
 
   detach(): void {
@@ -270,6 +268,12 @@ export class ConversationStream {
       this.#misses = 0;
       await this.#sample(channel, caughtUp);
       await this.#drain(channel);
+      const history = this.#history;
+      if (history && !this.#resync && this.#channel === channel) {
+        await history.drain(channel,
+          async () => await this.#permitted(channel) && this.#history === history && !this.#misses && !this.#resync,
+          record => this.#handoff(channel, current => channel.send(record, current) > 0));
+      }
     } finally { this.#running = false; }
   }
 }

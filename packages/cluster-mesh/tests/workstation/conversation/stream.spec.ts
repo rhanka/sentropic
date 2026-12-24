@@ -11,15 +11,17 @@ import { answer, fakeClaude, sample, SESSION, toolResult, toolUse, turnEnd, user
 import { idle, Reader, start, until, wait } from './reader.js';
 
 // Drive exactly one poll per step, without real waits or a running CLI.
-async function opened(limit = 8, first = user('u', 'go'), live = false) {
-  const claude = fakeClaude([first]);
+async function opened(limit = 8, first: string | null = user('u', 'go'), live = false) {
+  const claude = fakeClaude(first === null ? null : [first]);
   const closed = vi.fn();
   const lookup = vi.fn((pid: number, prior?: ClaudeSession | null) => findClaudeSession(pid, claude, prior));
   const allowed = vi.fn(() => true);
+  const now = vi.fn(Date.now);
   const stream = new ConversationStream('share', 'native:demo', {
-    now: Date.now, findSession: lookup, onWithdrawn: closed, liveText: live ? new LiveTextFiles(claude.env) : undefined,
+    now, findSession: lookup, onWithdrawn: closed, liveText: live ? new LiveTextFiles(claude.env) : undefined,
   });
   const sent: Record<string, any>[] = [];
+  const pages: Record<string, any>[] = [];
   const sid = 'native:demo';
   const watch = { v: 1, t: 'x-sx-watch', s: 1, ch: 2, sid, producer: null, afterCliSeq: 0,
     receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: limit, sendLimitBytes: 131072 } as const;
@@ -28,14 +30,21 @@ async function opened(limit = 8, first = user('u', 'go'), live = false) {
     ch: 2, sid, pid: claude.pid, identity: stream.identity, allowed,
     handoff: async send => { if (handoff() && allowed()) send(() => allowed()); },
     send(record) {
+      if (record.t === 'x-sx-page') {
+        pages.push(record);
+        return Buffer.byteLength(JSON.stringify(record));
+      }
       expect(isSxRecord({ ...record, ch: 2, s: sent.length + 1 })).toBe(true);
       sent.push(record);
       return Buffer.byteLength(JSON.stringify(record));
     },
   }, watch, false)).toBe(true);
   await stream.tick();
-  expect(sent).toHaveLength(first.endsWith('\n') ? 2 : 0);
-  return { claude, closed, lookup, allowed, handoff, stream, sent, producer: stream.producer, watch };
+  expect(sent).toHaveLength(first?.endsWith('\n') ? 2 : 0);
+  const older = (requestId = 'older') => stream.history({
+    v: 1, t: 'x-sx-history', ch: 2, sid, s: 2, producer: stream.producer, requestId, before: null,
+  });
+  return { claude, closed, lookup, allowed, handoff, stream, sent, producer: stream.producer, watch, pages, older, now };
 }
 
 function updating(): never { throw new ShareUpdateInProgress('writing'); }
@@ -59,6 +68,28 @@ describe('a sharing store being updated', () => {
     expect(closed).not.toHaveBeenCalled();
     await stream.tick();
     expect(sent.slice(2).map(e => e.payload.data.delta ?? e.kind)).toEqual(['held', 'done']);
+  });
+
+  it.each(['before reading', 'between records', 'at handoff'])('continues one history request %s', async gate => {
+    const first = user('old', 'question') + answer('a', 'answer') + turnEnd('end');
+    const recent = Array.from({ length: 20 }, (_, i) => user('u' + i, 'recent')).join('');
+    const { stream, pages, older, sent, closed, allowed, handoff } = await opened(2, first + recent);
+    const busy = vi.fn(updating);
+    if (gate === 'before reading') allowed.mockReturnValueOnce(true).mockReturnValueOnce(true).mockImplementationOnce(busy);
+    else if (gate === 'between records') {
+      allowed.mockImplementation(() => pages.length === 1 && !busy.mock.calls.length ? busy() : true);
+    } else handoff.mockReturnValueOnce(true).mockImplementationOnce(busy);
+    older();
+    await until(() => busy.mock.calls.length === 1);
+    expect(pages).toHaveLength(gate === 'before reading' ? 0 : 1);
+    older('competing');
+    expect(closed).not.toHaveBeenCalled();
+    await stream.tick();
+    expect(pages.map(p => [p.requestId, p.index, p.last, p.event.turnId])).toEqual([
+      ['older', 0, false, 'old'], ['older', 1, false, 'old'], ['older', 2, true, 'old'],
+    ]);
+    expect(pages[2]!.before).toBeNull();
+    expect(sent).toHaveLength(2);
   });
 
   it.each(['permission', 'handoff'])('retries the last gap after an update at %s', async gate => {
