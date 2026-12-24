@@ -16,6 +16,17 @@ function open(first = prompt) {
 }
 
 describe('live prefixes of Claude blocks', () => {
+  it('releases the last word of a screened complete block once, even beyond one wire record', () => {
+    const { peek, read } = open();
+    const whole = 'Please <system-reminder>PRIVATE</system-reminder>' + '🌻'.repeat(2000);
+    let sent = text(peek('Please '));
+    for (let i = 0; i < 2; i++) sent += text(peek(whole, { end: true }));
+    expect(sent).toBe('Please ' + '🌻'.repeat(2000));
+    expect(peek(whole, { end: true })).toEqual([]);
+    expect(read(answer('a', whole, null))).toEqual([]);
+    expect(open().peek('data:image/png,PRIVATE', { end: true })).toEqual([]);
+  });
+
   it.each(answers.map((value, i) => ({ i, value })))('reconciles lab answer $i at every cut', ({ value }) => {
     const final = answer('a', value);
     const expected = text(open().read(final));
