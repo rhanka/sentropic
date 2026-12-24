@@ -1,8 +1,10 @@
 import { createHash } from 'node:crypto';
 import { expect, it } from 'vitest';
+import { details } from '../../../src/workstation/conversation/approval.js';
 import { ask, waiting } from './poll.js';
 
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
+const show = (tool: string, input: object) => details({ ...ask, tool, input }, '/work')?.content;
 const month = 30 * 24 * 60 * 60 * 1000;
 
 it('requires an active, dated permission or input wait, and only sends a display record when enabled', async () => {
@@ -33,7 +35,9 @@ it.each([
   ['WebFetch', { url: 'https://example.org/' }, 'https://example.org/', 'WebFetch'],
   ['AskUserQuestion', { questions: [{ question: 'Where?', options: [{ label: 'Here' }, { label: 'There' }] }] },
     'Here, There', 'Where?'],
-  ['ExitPlanMode', { plan: 'Go' }, '{"plan":"Go"}', 'ExitPlanMode'],
+  ['ExitPlanMode', { plan: 'Go' }, 'Go', 'ExitPlanMode'],
+  ['ExitPlanMode', { plan: '# Steps\n\n  1. Look\n  2. Try\tit\r\u2028\u200b\u202e', allowedPrompts: [] },
+    '# Steps\n\n  1. Look\n  2. Try\\u0009it\\u000d\\u2028\\u200b\\u202e', 'ExitPlanMode'],
   ['Bash', { command: 'ls\npwd\u200b\u202e\u0000', description: 'A\tB\ufeff' },
     'ls\\u000apwd\\u200b\\u202e\\u0000', 'A\\u0009B\\ufeff'],
 ] as const)('projects the actual %s arguments', async (tool, input, target, detail) => {
@@ -42,6 +46,30 @@ it.each([
   await poll();
   expect(kinds()).toEqual(['approval_required']);
   expect(last()).toMatchObject({ toolName: tool, target, detail, argsDigest: digest(JSON.stringify(input)) });
+});
+
+it('counts plan line breaks in the encoded cut and screens even arguments outside the plan', () => {
+  const prefix = '# A\n' + 'x'.repeat(2986);
+  const input = { plan: prefix + '\u001b[31mnext', description: 'A\nB' };
+  expect(show('ExitPlanMode', { ...input, extra: { type: 'thinking', text: 'PRIVATE' } })).toBeUndefined();
+  expect(show('ExitPlanMode', { plan: '   ' })?.target).toBe('{"plan":"   "}');
+  expect(show('Bash', { plan: 'Go', command: 'ls\npwd' })?.target).toBe('ls\\u000apwd');
+  expect(show('ExitPlanMode', input)).toMatchObject({
+    target: prefix + '…', detail: 'A\\u000aB', argsDigest: digest(JSON.stringify(input)),
+  });
+});
+
+it.each([
+  ['WebSearch', { query: 'blue sky' }, 'blue sky'], ['ToolSearch', { query: 'select:Read' }, 'select:Read'],
+  ['Glob', { pattern: '**/*.ts' }, '**/*.ts'], ['Grep', { pattern: 'one\ntwo' }, 'one\\u000atwo'],
+  ['Skill', { skill: 'review' }, 'review'], ['NotebookEdit', { notebook_path: '/work/a.ipynb' }, 'a.ipynb'],
+  ['TaskGet', { taskId: '7' }, '7'], ['TaskStop', { task_id: 'run-2' }, 'run-2'],
+  ['CronDelete', { id: 'job-2' }, 'job-2'], ['EnterWorktree', { name: 'experiment' }, 'experiment'],
+] as const)('uses the single %s argument without hiding additional fields', (tool, input, target) => {
+  const more = { ...input, other: 'keep me' };
+  expect(show(tool, more)?.target).toBe(JSON.stringify(more));
+  expect(show('mcp__demo', input)?.target).toBe(JSON.stringify(input));
+  expect(show(tool, input)).toMatchObject({ target, argsDigest: digest(JSON.stringify(input)) });
 });
 
 it('spells out ESC inside the target and never leaves a partial escape at the cut', async () => {

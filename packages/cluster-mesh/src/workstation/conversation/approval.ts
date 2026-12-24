@@ -11,8 +11,8 @@ const identifier = /^[\x21\x23-\x5b\x5d-\x7e]{1,64}$/;
 const keys = new Set(['prompt', 'agent', 'tool', 'input']);
 const invisible = /[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\p{Zl}\p{Zp}\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]/gu;
 
-function literal(value: string): string {
-  const escaped = value.replace(invisible, char =>
+function literal(value: string, keepLines = false): string {
+  const escaped = value.replace(invisible, char => keepLines && char === '\n' ? char :
     char.split('').map(unit => '\\u' + unit.charCodeAt(0).toString(16).padStart(4, '0')).join(''));
   const piece = extractText(escaped, 3000);
   if (!piece.truncated) return piece.text;
@@ -26,16 +26,32 @@ function pathTarget(cwd: string, path: string): string {
   return local === '..' || local.startsWith('../') ? path : local || '.';
 }
 
+// These tools can have qualifiers (domains, flags, arguments, etc.).
+// Only replace JSON when the named field is the entire input.
+const singleFields = new Map([
+  ['WebSearch', 'query'], ['ToolSearch', 'query'], ['Glob', 'pattern'], ['Grep', 'pattern'],
+  ['Skill', 'skill'], ['NotebookEdit', 'notebook_path'], ['TaskGet', 'taskId'], ['TaskStop', 'task_id'],
+  ['CronDelete', 'id'], ['EnterWorktree', 'name'],
+]);
+
+function singleTarget(input: Fields, cwd: string, toolName: string): string {
+  const key = singleFields.get(toolName);
+  if (!key || Object.keys(input).length !== 1) return '';
+  const value = string(input[key]);
+  return key === 'notebook_path' ? pathTarget(cwd, value) : value;
+}
+
 function describe(input: Fields, cwd: string, toolName: string, json: string) {
   const questions = Array.isArray(input.questions) ? input.questions.map(fields) : [];
   const labels = questions.flatMap(q => Array.isArray(q.options) ? q.options.map(o => string(fields(o).label)) : []);
   const question = questions.map(q => string(q.question)).filter(Boolean).join(' ');
   const path = string(input.file_path) || string(input.path);
+  const plan = toolName === 'ExitPlanMode' ? string(input.plan) : '';
   const target = string(input.command) || pathTarget(cwd, path) || string(input.url) ||
-    labels.filter(Boolean).join(', ') || json;
+    labels.filter(Boolean).join(', ') || singleTarget(input, cwd, toolName);
   const detail = string(input.description) || question || string(input.question);
   return {
-    target: literal(target.trim() ? target : json),
+    target: plan.trim() ? literal(plan, true) : literal(target.trim() ? target : json),
     detail: literal(detail.trim() ? detail : toolName),
   };
 }
