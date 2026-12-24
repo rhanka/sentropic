@@ -31,6 +31,7 @@ One per session of a workstation, held on its node (`#withdraw` in `packages/rem
 | **G** — verifier timeout or unavailable database | Keep the previous verified row and existing terminal control for at most 10 s from the first miss. No new control, approval or preview. Repeated misses keep the original deadline. Other verified workspaces have independent checks and deadlines. → Shared in grace | No new rights. → Withdrawn | No new rights. → Left out |
 | **X** — 10 s without a fresh verdict | Apply R even offline. → Left out | No second drop. → Withdrawn | No second drop. → Left out |
 | **E** — catalogue error on channel 1 | Clear displayed rows, deny opens, keep any deadline and wait for a fresh snapshot. | Same failure handling. Keep the mark until N. | Same failure handling. Keep the mark until N. |
+| **F** — key or owner change for the node, emergency stop or explicit whole-workstation withdrawal | Advance the global fence once. Invalidate all grants, requests, tickets and leases. | Same global invalidation, including the other sessions. | Same global invalidation, including the other sessions. |
 
 - A refusal includes a missing membership or malformed identity record. It applies immediately even during grace. A successful check of a newer list supersedes a late timeout. Rows without a verified predecessor never enter grace. Credit failure after publication puts the link offline after applying R. A W received on a retained binding after a new listing is authoritative for its SID because it carries no revision.
 - `tests/control-withdrawal.test.ts` exercises both forms of N, both wire forms of R, W, D and O with verification enabled. Each case probes both open and resume on fresh channels, counts per-session revocations, checks the global fence and tests input on B. The workspace stories cover C, refusal and a legal removal after refusal. Separate cases check held proofs, tickets, delayed closes, an unopened SID, multiple losses, identity replacement, explicit global revocation and emergency stop.
@@ -97,6 +98,7 @@ One per session of a workstation, held on its node (`#withdraw` in `packages/rem
   - [x] Round 6. Resolve the round 4 findings and partial cases, narrow W and bound workspace grace. See the Round 6 results below.
   - [x] Round 6. Apply an overlapping refusal while the same checked row is still current. Preserve a newer verified row.
   - [x] Round 6. Check already verified workspaces independently so an unanswered lookup cannot postpone another refusal or keep an unchecked session usable.
+  - [x] Round 6. Verify that B gets a usable new challenge after a changed share on A, retains its own pending proof through W then R, and loses control on F in every state.
   - [ ] Lot gate:
     - [x] `make -f packages/remote/Makefile typecheck-remote ENV=test-remote-retake`
     - [x] `make -f packages/remote/Makefile lint-remote ENV=test-remote-retake`

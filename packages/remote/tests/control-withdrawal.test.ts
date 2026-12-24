@@ -840,6 +840,25 @@ for (const state of ['shared', 'withdrawn', 'left out'] as const) {
     return { ...fixture, ch };
   }
 
+  test(`withdrawal table: ${state} × global invalidation`, async () => {
+    for (const cause of ['explicit', 'kill', 'key', 'owner']) {
+      const h = checkedPages();
+      const page = h.page();
+      const node = h.workstation();
+      await settle();
+      const { chA } = await both(h, node, page);
+      if (state === 'withdrawn') node.receive({ t: 'err', ch: chA, code: 'excluded', retryable: false });
+      if (state === 'left out') node.changes({ removes: [terminal.sid] });
+      await settle();
+      assert.deepEqual([page.grant(), held(page, 3)], [true, 'granted']);
+      const fence = h.broker.authorizationFence();
+      if (cause === 'explicit') h.broker.invalidateAuthorizations('workstation-withdrawn');
+      else if (cause === 'kill') h.broker.killAll();
+      else h.workstation(null, cause === 'key' ? { enrolmentRef: 'replacement' } : { userId: 'new-owner' });
+      assert.deepEqual([page.grant(), held(page, 3), h.broker.authorizationFence()], [false, 'released', fence + 1], cause);
+    }
+  });
+
   test(`withdrawal table: ${state} × no answer, expiry and successful check`, async () => {
     const { h, node, owner, check } = await start();
     await check('miss', false);
@@ -999,5 +1018,37 @@ test('a slow workspace cannot delay another workspace’s refusal or supersede i
     denied(viewer);
     await page.type(1);
     assert.equal(h.typed(node), 1);
+  }
+});
+
+test('a channel withdrawal before list removal preserves another session’s passkey poll and pending proof', async () => {
+  for (const when of ['between polls', 'during proof']) {
+    const h = checkedPages();
+    const page = h.page();
+    const node = h.workstation();
+    await settle();
+    const a = page.open(node);
+    const b = page.open(node, second, 3);
+    const acquire = async (acquireChallengeId?: string) => {
+      page.send({ t: 'term.ctl', ch: 3, ...second, action: 'acquire', acquireChallengeId });
+      await settle();
+    };
+    await acquire();
+    const start = page.state();
+    assert.ok(start.state === 'refused-step-up-required' && start.acquireChallengeId);
+    await acquire(start.acquireChallengeId);
+    assert.equal(page.state().state, 'step-up-pending');
+    const proof = h.hold('proof');
+    const { challenge } = page.confirm();
+    assert.equal(challenge, start.acquireChallengeId);
+    if (when === 'during proof') await acquire(challenge);
+    node.receive({ t: 'err', ch: a, code: 'excluded', retryable: false });
+    h.clock.advance(400);
+    node.changes({ removes: [terminal.sid] });
+    if (when === 'between polls') await acquire(challenge);
+    await proof.go();
+    assert.deepEqual([acquires(node), page.grant(), h.spent.size, revoked(h, terminal.sid)], [1, true, 1, 1], when);
+    node.receive({ t: 'term.ctl.state', ch: b, ...second, state: 'granted', epoch: 1 });
+    assert.equal(held(page, 3), 'granted');
   }
 });
