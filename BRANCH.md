@@ -132,6 +132,10 @@
   - [x] Real-Claude check of this lot: 5 of 5.
   - [ ] Lot gate: as Lot 1.
 
+- [ ] **Lot 9 — After the trials of the session pane (0.53.0)**
+  - [x] Tests: failed dials across a site installation keep ordinary retries; a lost reply still waits.
+  - [ ] Lot gate: as Lot 1.
+
 - [ ] **Lot N-2 — UAT**
   - [ ] Phone, real Claude session: terminal at the present, with timings.
   - [ ] Conversation, live text, what Claude waits for, older messages after the agreement.

@@ -48,9 +48,9 @@ export function querySite() {
       ...FAKE_ENROLMENT, nonce, serverTime: now(), protocolVersions: [1, 2], linkQuery: 1, ...fields,
     });
     const answer = (state: string, fields = {}) => receive('link.state', { nonce, state, ...fields });
-    function admit(active = true, hardMs = 120_000) {
-      hello();
-      answer('clear');
+    function admit(active = true, hardMs = 120_000, legacy = false) {
+      hello(legacy ? { linkQuery: undefined } : {});
+      if (!legacy) answer('clear');
       receive('ready', { ...identity, linkGeneration: generation, syncGeneration: 1, stateSync: 'full',
         bindNonce: 'a'.repeat(22), serverTime: new Date(now()).toISOString(),
         hardExpiresAt: new Date(epoch + hardMs).toISOString(), authorityExpiresAtMs: now() + 5800 });
@@ -58,7 +58,8 @@ export function querySite() {
       const begin = receive('state.begin', { ...sync, partCount: 0, grantCount: 0, revocationCount: 0 });
       const imageSha256 = createHash('sha256').update(contract.canonicalStateRecordBytes(begin)).digest('hex');
       receive('state.end', { ...sync, partCount: 0, imageSha256 });
-      expect(sent.map(r => [r.t, r.s])).toEqual([['link.query', 1], ['auth', 2], ['state.applied', 3]]);
+      expect(sent.map(r => [r.t, r.s])).toEqual(legacy
+        ? [['auth', 1], ['state.applied', 2]] : [['link.query', 1], ['auth', 2], ['state.applied', 3]]);
       if (active) receive('state.active', { ...sync, imageSha256 });
     }
     return { peer, sent, nonce, send, close, receive, hello, answer, admit };
