@@ -41,10 +41,18 @@ async function conversation(t: TestContext, shared: object = row, extra: Paramet
   host.opened(ch);
   const ref = tab.socket.last('term.opened').chatViewRef;
   const owner = { ...attachment, siteSessionId: 'session', expiresAt: 60_000 };
+  // Signed in, but another site session, user, tenant or mesh than the owner of the view.
+  const strangers: Record<string, typeof owner> = {
+    'other-session': { ...owner, siteSessionId: 'session-2' }, 'other-user': { ...owner, userId: 'user-2' },
+    'other-tenant': { ...owner, tenantId: 'tenant-2' }, 'other-mesh': { ...owner, meshId: 'mesh-2' },
+  };
   const app = new Hono();
   mountChatRoutes(app, {
     origin, now: s.clock.now, views: s.service.chatViews, stream: () => new Response('stream'), start: s.service.startChat,
-    verifyOwnerSession: async (request) => request.headers.get('cookie') === 'owner' ? owner : null,
+    verifyOwnerSession: async (request) => {
+      const cookie = request.headers.get('cookie') ?? '';
+      return cookie === 'owner' ? owner : strangers[cookie] ?? null;
+    },
     resolveChatView: s.service.resolveChatView, older: s.service.olderChat, moved: s.service.chatMoved,
   } as Parameters<typeof mountChatRoutes>[1]);
   const get = async (action: string, extra = {}, signal?: AbortSignal) => await app.request('/api/v1/chat/sessions/' + terminal.sid + '/' + action,
@@ -85,7 +93,7 @@ async function conversation(t: TestContext, shared: object = row, extra: Paramet
     const event = { ...snapshot, cliSeq: 1, sid: terminal.sid, ch: channel } as typeof snapshot;
     host.receive(event, trunkRecordJcsBytes(event).length);
   };
-  return { ...s, host, tab, ch, ref, owner, get, older, said, feed, live, asked, frame, send, goesOn, list, fail, again };
+  return { ...s, host, tab, ch, ref, owner, strangers, get, older, said, feed, live, asked, frame, send, goesOn, list, fail, again };
 }
 
 async function started(t: TestContext, ...options: Parameters<typeof conversation> extends [unknown, ...infer R] ? R : never) {
@@ -517,4 +525,29 @@ test('older turns never move the live conversation, its journal or its credit', 
   assert.equal((await wait).status, 200);
   assert.deepEqual([feed().store.head, feed().store.entries(0).length, host.socket.all('x-sx-watch').length], before);
   assert.doesNotMatch(JSON.stringify(await (await get('bootstrap')).json()), /Old/);
+});
+
+test('only the owner of the view reads its older turns, awaited or kept', async (t) => {
+  const { older, asked, send, strangers } = await started(t);
+  const wait = older();
+  await flow();
+  for (const cookie of Object.keys(strangers)) assert.equal((await older(undefined, { cookie })).status, 403, cookie + ', awaited');
+  send(asked()[0], [words('t8', 'Mine.')], first);
+  assert.equal((await wait).status, 200);
+  for (const cookie of Object.keys(strangers)) {
+    const answer = await older(undefined, { cookie });
+    assert.equal(answer.status, 403, cookie + ', kept');
+    assert.doesNotMatch(await answer.text(), /Mine/);
+  }
+  assert.equal(asked().length, 1);
+});
+
+test('a workstation that shares no conversation is asked for no older turn', async (t) => {
+  const c = await conversation(t);
+  assert.equal((await c.get('bootstrap')).status, 200);
+  // The watch finds no conversation: the terminal goes on alone.
+  c.clock.advance(2_000);
+  assert.deepEqual(await c.said(c.older()), [409, 'not-live']);
+  assert.deepEqual(c.asked(), []);
+  assert.equal(c.host.socket.closed, undefined);
 });

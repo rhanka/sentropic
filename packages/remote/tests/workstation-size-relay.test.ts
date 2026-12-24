@@ -124,3 +124,12 @@ test('a size goes only to a page that may still observe the terminal', async (t)
     assert.equal(node.socket.closed, undefined);
   }
 });
+
+test('a size during a gap waits for the terminal to be opened again', async (t) => {
+  const { node, page, ch, stays } = await two(t);
+  node.receive(opened(ch, { cols: 80, rows: 24 }));
+  node.receive({ t: 'term.gap', ch, fromSeq: 1, toSeq: 8 } as TrunkRecord);
+  node.receive(resized(ch, { cols: 110, rows: 40 }));
+  assert.deepEqual(sizes(page.socket.frames), []);
+  stays();
+});
