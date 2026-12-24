@@ -216,6 +216,23 @@ test('RESULTS #15: a ping without its pong 10 s later is told to the broker at o
   assert.deepEqual([peer.closeCodes, events.includes('disconnected')], [[], false], 'the adapter keeps the link');
 });
 
+test('a pong answers its own ping only: one repeated, or one of no ping, answers nothing', () => {
+  for (const at of ['repeated', 'unasked'] as const) {
+    const { adapter, clock, quiet } = harness();
+    const { peer } = completeH2aHandshake(adapter);
+    let s = 3;
+    clock.advance(15_000);
+    const first = peer.last('ping').at as number;
+    peer.send({ v: 1, t: 'pong', ch: 0, s: s++, at: first });
+    clock.advance(15_000);
+    peer.send({ v: 1, t: 'pong', ch: 0, s: s++, at: at === 'repeated' ? first : first + 1 });
+    clock.advance(10_000);
+    assert.deepEqual(quiet, [true], `${at}: the ping of 30 s has no answer at 40 s`);
+    peer.send({ v: 1, t: 'pong', ch: 0, s: s++, at: peer.last('ping').at });
+    assert.deepEqual(quiet, [true, false], at);
+  }
+});
+
 test('should match h2a trunk-client handshake, AuthoritySyncStager SHA-256, ch:0 ping/pong, x-liveness, and string generation', () => {
   const { adapter, clock, admissions, received } = harness();
   const { peer, hello, stateEnd, expectedSha } = completeH2aHandshake(adapter);

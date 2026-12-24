@@ -323,6 +323,8 @@ interface Link {
   /** r4 M4: no authority renewal while the link is being probed after a duplicate. */
   authoritySuppressed?: boolean;
   lastPongAt: number;
+  /** The times of the heartbeat pings still without a pong, oldest first. A pong answers one of them. */
+  pings?: number[];
   /** The broker was told that a ping of this link has no answer. */
   quiet?: boolean;
   connection?: TrunkConnection;
@@ -498,13 +500,15 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
         link.cancelPing = undefined;
         if (link.closed || !link.live) return;
         const pingAt = clock.now();
+        // At most three are without answer before the pong timeout: the bound only guards it.
+        link.pings = [...(link.pings ?? []), pingAt].slice(-4);
         emit(link, { t: 'ping', ch: 0, at: pingAt });
         if (link.closed) return;
         // A question without an answer is said at once, not at the end of the pong timeout.
         link.cancelQuiet?.();
         link.cancelQuiet = clock.schedule(QUIET_AFTER_MS, () => {
           link.cancelQuiet = undefined;
-          if (link.closed || !link.live || link.quiet || link.lastPongAt >= pingAt) return;
+          if (link.closed || !link.live || link.quiet || !link.pings?.includes(pingAt)) return;
           link.quiet = true;
           link.connection?.quiet?.(true);
         });
@@ -713,7 +717,10 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
         }
         return true;
       }
-      if (link.live) {
+      // A pong repeated, or of no ping, answers nothing: the next ping still waits for its own.
+      const answered = link.pings?.indexOf(record.at) ?? -1;
+      if (link.live && answered >= 0) {
+        link.pings = link.pings!.slice(answered + 1);
         reschedulePongTimeout(link);
         if (link.quiet) {
           link.quiet = false;
