@@ -1,85 +1,53 @@
-# Fix: Take control back from a page that is gone (`fix/remote-retake-control`)
+# Feature: Inbox notification scan with damaged alias rows (`fix/inbox-scan-malformed-alias`)
 
 ## Objective
-- [ ] A page closes while it holds control. The same person opens Remote again and takes control at once, instead of reading "another connection has control" with no way out.
-
-## Rule
-- An acquire that meets a lease on the same terminal takes it over at once when all hold: the page of the holder is gone (its browser has no socket and the lease is in grace), and the holder is the same user, in the same tenant and mesh, as the requester.
-- The acquire passes every check it passes today (base, opt-in, session, grant or passkey, audit, deadlines): none removed, none added. The takeover happens only when the acquire is authorized, never at a mere request: a refused or abandoned request leaves the old lease as it is.
-- Order, close then acquire: the broker forgets the old epoch, closes the old channel (and the one a resume left behind), and sends the new acquire in the same turn, on the same ordered link. The workstation ends the old lease as it reads the close, before it reads the acquire, and grants only a terminal without a controller: there are never two. Nothing waits. A native host that still holds the old lease answers `refused-held`; nothing asks again by itself. No input of the old epoch is replayed or moved. The old page, if it comes back, is told that it lost control and does not get it back by itself.
-- One acquire at a time on a terminal, until the workstation answers it: an answer names no request. Without an answer in 30 s, that request alone ends with `refused-held`; the link and its other sessions stay, and a late grant is given back. A page that leaves before the answer closes its channel, and the workstation decides for the next request.
-- A record of control is read only where it can be the answer: a refusal while an acquire is asked, with no epoch or the current one; a loss with the epoch it ends; a generation and incarnation, when named, the ones of the channel. A record that ends a channel names its session, also on a channel the site has retired; a record on a channel that the site no longer knows names nothing.
-- When a session leaves the list or the workstation withdraws it on a channel, the broker drops only that session's pages, leases, requests, tickets and passkey steps. Its channels close after 5 s unless the workstation has already closed them. The connection grant continues to cover other sessions. A fresh passkey is required for the withdrawn session after it returns. A change of key or owner for the same node in the same tenant and mesh, an emergency stop or explicit workstation withdrawal invalidates all grants. The table below gives the event order.
-- The workstation refuses one operation with `err not-controller` and keeps its channel: the control ends there, the terminal stays. A failed check or write while a request waits answers that page, and asks nothing of the workstation. A request is refused at once while the workstation is away, or while a page that comes back waits for its answer; a request already asked ends when the workstation goes away. A stop, a resize or an input acts only under the lease it was asked under.
-- Nothing changes between two open pages, for another user, or when the workstation link is cut while the pages are open.
-- One audit event names the takeover: `control-taken-over`.
-
-## Withdrawal and removal: one state machine
-One per session of a workstation, held on its node (`#withdraw` in `packages/remote/src/broker/broker.ts`). A **mark** says what withdrew the session: `channel`, the workstation on one of its channels; `list`, the list shown, which left it out.
-
-| Event \ State | **Shared** (no mark) | **Withdrawn** (mark `channel`) | **Left out** (mark `list`) |
-|---|---|---|---|
-| **W**: `term.closed {opt-out}` or `err {excluded}` on an open, opening, parked or retired channel | Every page of this session gets one opt-out exit. Drop this session's rights as at R. Delay closes 5 s except for a refused open or a channel already closed. → Withdrawn | No second exit or drop. → Withdrawn | Its rights went at R. Keep the stronger mark. → Withdrawn |
-| **R**: list removal, omission or confirmed workspace refusal | Pages exit without a cause. Drop this session's rights immediately, including tickets and held requests, even with no channel. Delay closes 5 s. Each newly known loss counts once per SID. One wire list may remove A now and B on its verdict. Neither advances the global fence or touches C. → Left out | No second drop. → Withdrawn | No second drop, including a delta after refusal. → Left out |
-| **N**: fresh upsert or completed snapshot naming the session | Same authorized row stays shared. A new identity must pass the checks. | A later positive list permits verification. Until it succeeds the session stays unavailable. → Shared on success | Same as Withdrawn. → Shared on success |
-| **C**: successful check without a new listing of this SID | Keep lease and grant. End any workspace grace. → Shared | Keep the channel mark. → Withdrawn | A retained raw row is shown again. It still needs a new passkey. → Shared |
-| **D**: offline and same-identity redial, before the first list | Show offline. Queue authorized opens. Reopen on admission and sync surviving epochs. First omission is R. → Shared | Deny opens during both phases. Other terminals resume. → Withdrawn | Deny opens during both phases. Other terminals resume. → Left out |
-| **O**: a page opens or resumes | Forward only if the row is verified, operable and authorized. No new view during workspace grace. → Shared | Return `not-available` on that channel. No forward. A listed row is inoperable and excluded. → Withdrawn | Return `not-available` on that channel. No forward. → Left out |
-| **S** — snapshot in progress, then W before its end | Use the prior list until W. W wins over that snapshot. → Withdrawn | No unmask at end. → Withdrawn | W promotes the mark. No unmask at end. → Withdrawn |
-| **T** — watch stops and restarts | Keep the last checked state. Apply an already credited removal as R. → Shared absent R | Keep the mark. → Withdrawn | Keep the mark. → Left out |
-| **V** — verification pending | Keep the last checked row only while the same share and workspace remain operable. A raw omission or refusal of that row is R immediately, even during a newer pending check. A newer verified row supersedes an old answer. | Deny access. A fresh N permits checking, with no access until success. | Deny access until the check succeeds. |
-| **G** — verifier timeout or unavailable database, including a timeout while offline | Keep the previous verified row and existing terminal control for at most 10 s from the first miss. No new control, approval or preview. Repeated misses keep the original deadline. Other verified workspaces have independent checks and deadlines. → Shared in grace | No new rights. → Withdrawn | No new rights. → Left out |
-| **X** — 10 s without a fresh verdict | Apply R even offline. → Left out | No second drop. → Withdrawn | No second drop. → Left out |
-| **E** — catalogue error on channel 1 | Clear displayed rows, deny opens, keep any deadline and wait for a fresh snapshot. | Same failure handling. Keep the mark until N. | Same failure handling. Keep the mark until N. |
-| **F** — key or owner change for the node, emergency stop or explicit whole-workstation withdrawal | Advance the global fence once. Invalidate all grants, requests, tickets and leases. | Same global invalidation, including the other sessions. | Same global invalidation, including the other sessions. |
-
-- A refusal includes a missing membership or malformed identity record. It applies immediately to the still-verified row, even after the 2 s query deadline or link loss. A successful check of a newer list supersedes a late refusal or timeout. Rows without a verified predecessor never enter grace. Credit failure after publication puts the link offline after applying R. A W received on a retained binding after a new listing is authoritative for its SID because it carries no revision.
-- `tests/control-withdrawal.test.ts` exercises both forms of N, both wire forms of R, W, D and O with verification enabled. Each case probes both open and resume on fresh channels, counts per-session revocations, checks the global fence and tests input on B. The workspace stories cover C, refusal and a legal removal after refusal. Separate cases check held proofs, tickets, delayed closes, an unopened SID, multiple losses, identity replacement, explicit global revocation and emergency stop.
-- Not part of it: `revokeShare(sid)` of the server API (`h2a remote off` known to the site, with no node), unchanged.
+- [ ] A damaged row in the alias log of a workstation no longer stops inbox notifications, and scan, read and pop agree on the owner of a legacy inbox.
 
 ## Scope / Guardrails
-- [x] From `origin/main` at `e2b5bfb286`; isolated worktree `tmp/remote-retake-control`.
-- [x] Make targets use `ENV=test-remote-retake` or `ENV=test-remote-retake-r6` last. No host port is used. Heavy gates run in CI.
-- [x] Server only through round 6. The merge allows one page change under `BR1343-EX2`. The workstation, routes, database and durations stay unchanged.
-- [x] Commits of at most 150 changed lines; no attribution trailer; no force-push; no merge to main.
+- [x] Scope limited to the alias reading and the inbox scan of `packages/cluster-mesh`, their regression spec and the `0.48.5` release lines.
+- [x] Base `9b5c28451d`; its package tree is the one published as `0.48.3`. `0.48.4` is taken by `24be2dcbfe`.
+- [x] No migration, no route, no new runtime dependency.
+- [x] No repair of alias rows and no access to a live store.
+- [x] Make-only workflow; `ENV=test-cm-inbox-scan` as the last argument.
+- [x] All new text in English; no attribution trailer; no force-push.
 
 ## Branch Scope Boundaries (MANDATORY)
-- **Allowed Paths**:
+- **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
-  - `packages/remote/**`
-- **Forbidden Paths**: every other path, including the root `Makefile`, `docker-compose*.yml`, `.github/**`, `apps/**`, `packages/cluster-mesh/**` and `packages/remote/src/ui/**` except the file under `BR1343-EX2`.
-- **Conditional Paths**: `spec/SPEC_EVOL_REMOTE_FASTLANE.md` under `BR1343-EX1` and `packages/remote/src/ui/terminal/view.ts` under `BR1343-EX2` only.
-- **Exception process**: `BR1343-EXn`, reported to the conductor with rationale, impact and rollback before use.
-  - `BR1343-EX1`, asked by the conductor on 23 December 2026, who reports the agreement of sentropic: sections 5.4 and 7.5 of `spec/SPEC_EVOL_REMOTE_FASTLANE.md` stop stating the opposite of the rule. Reason: the specification has to describe the takeover before it is merged. Impact: none on the program. Rollback: revert the commit.
-  - `BR1343-EX1` extended by the 24 December round 6 mandate, m2. Align only the RM-S acceptance sentence in §10.2 with §5.4. Documentation only. Revert that sentence to roll back.
-  - `BR1343-EX2`, owner GO on 24 December, for ds review. Let the terminal recognize the loss that ends an input sync so the first press can ask for control. Keep key and output gates intact. Revert the merge fix and its digest together to roll back.
+  - `packages/cluster-mesh/**`
+- **Forbidden Paths (must not change in this branch)**:
+  - `Makefile`
+  - `docker-compose*.yml`
+  - `.cursor/rules/**`
+  - `plan/NN-BRANCH_*.md`
+  - `api/**`, `ui/**`, `apps/**` and `packages/remote/**`, except under an exception
+- **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
+  - `package-lock.json`
+  - `api/package-lock.json`
+  - `packages/remote/package.json`
+  - `.github/workflows/**`
+- **Exception process**:
+  - Declare exception ID `BRIS-EXn` in `## Feedback Loop` before touching any conditional or forbidden path.
+  - Include reason, impact, and rollback strategy.
 
 ## Feedback Loop
-- [ ] `BRTC-FL1` — `attention`: the phone-size trial measured 60.9 s before a reloaded page could take control. The grace of the server is 30 s. The rest is in the page: after `refused-held` it keeps its passkey step open and its button grey for up to 60 s (`packages/remote/src/ui/step-up/port.ts`). Nothing is sent to a refused page when control becomes free, so it has to ask again. Both belong to the pages, outside this branch.
-- [x] `BRTC-FL2` — `attention`: the workstation answers a refused or ended control with the channel and the session only, without the generation and incarnation of the terminal. The broker ignored those answers; it now reads them, as cluster-mesh 0.48.3 writes them (`tests/control-workstation.test.ts`). The records themselves belong to `packages/cluster-mesh`.
-- [x] `BRTC-FL3` — `attention`: if the workstation link is also cut after the page is gone, the workstation keeps its own lease for 30 s after the cut and no channel is left to release it on: the request stays `refused-held` until then. Once both graces are over, one press takes control, against cluster-mesh as it runs (`tests/control-workstation.test.ts`).
-- [ ] `BRTC-FL4` — `attention`: the broker sends no ping to the pages. A page that disappears without closing its connection still counts as open, and the takeover does not apply to it. Open, owner ds (the page answers the ping), in a lot of its own on the server.
-- [x] `BRTC-FL5` — `attention`: `spec/SPEC_EVOL_REMOTE_FASTLANE.md` stated the former rule in sections 5.4 and 7.5. Amended under `BR1343-EX1`.
-- [x] `BRTC-FL6` — `attention`: section 5.4, point (2), of the specification described a release and a wait of 30 s before the new acquire. It now describes the close then the acquire in one turn, and the old lease kept up to the authorized close, under `BR1343-EX1`, as the conductor asked (`REVIEW-1343-r3` m4).
-- [x] `BRTC-FL7` — `attention`: `term.closed { reason: opt-out }` on an open channel released and closed at once, and its page read a plain exit before the one with the cause. It now ends the channel and the lease without a frame back, with one exit that keeps the cause. `tests/r3-acceptance.test.ts` (SAT-19, pinned) checks that; its digest is updated.
-- [ ] `BRTC-FL8` — `attention`: a frame the site sends while the workstation retires the same channel still crosses it, and the workstation cuts the link for a channel it no longer has. The site part is done: a session that leaves the list closes its channels 5 s later, unless the workstation did, tested in both orders with another terminal open. When 257 closes wait on one link at once, the oldest goes at once and can still cross (`REVIEW-1343-r3` m1). Open, owner sentropic: a close that ignores a retired channel, in `packages/cluster-mesh`.
-- [ ] `BRTC-FL9` — `attention`: the page part is outside this scope: `taken-back` must not end the terminal (`ui/terminal/view.ts:896-902`), and the offline marker sent when the workstation leaves a question unanswered is the one of a cut link. Open, owner ds.
-- [ ] `BRTC-FL10` — `attention`: a request that the workstation never answers ends for its page after 30 s, but the terminal takes no other request until an answer or a cut, as the rule wants, with no bound. Another terminal keeps its control and its input meanwhile (`tests/control-records.test.ts`). A bounded way out needs a fresh channel on an explicit press. Open, owner sentropic.
-- [ ] `BRTC-FL11` — `attention`: after a late pong, the site closes the link; if that close is lost, the workstation redials only 47 s after its last pong, past the grace of 30 s, and the page has lost its lease by then. Both closes are tested against cluster-mesh as it runs, with its redial and the input after (`tests/control-workstation.test.ts`); the replay is not. The redial is in `packages/cluster-mesh` (`trunk-client.ts`). Open, owner sentropic.
-- [x] `BRTC-FL12` — reversed in r5 by the conductor: a session that leaves a list takes only its own grant, lease, requests and channels (a failed read on a slow disk makes a live session leave the list about every 8 minutes; the owner closes sessions often). Done in `7cbef30736`. Round 6 applies the same rule to W under FL13.
-- [x] `BRTC-FL13` — conductor decision, round 6. W drops only the named session's rights, even when it precedes R by 0.4–1.2 s. An explicit workstation revocation uses global invalidation. The wire has no distinct whole-workstation signal. A list dropping all sessions revokes each of them.
-- [ ] `BRTC-FL14` — `minor`: a node id that changes with the same enrolment reads as another workstation in the same scope: a grant of before covers it, as any workstation added to the scope (not changed here). Two owners of one tenant with one node id each take every grant when the other dials. A session that leaves a list is left on every connection, not only those of its owner: a page of another owner, with a session of the same `sid`, asks a passkey again on it (availability only; a `sid` is minted by its workstation). Owner: sentropic.
+- [x] `BRIS-FL1` — `acknowledge`: `0.48.5` is mirrored in `src/memory/host-entry.ts`, `tests/workstation/package-surface.spec.ts`, `tests/packaging/fixtures/selected/`, `package-lock.json`, `api/package-lock.json` and `packages/remote/package.json`.
+- [x] `BRIS-EX1` — `attention`: `package-lock.json`, `api/package-lock.json`, `packages/remote/package.json`. Reason: a version of cluster-mesh is written there; versions only. Impact: none on behaviour. Rollback: revert the commit.
+- [ ] `BRIS-FL2` — `attention`: an alias index built by `0.48.3` is ignored until it is rebuilt; a running `0.48.3` process keeps its own reader.
+- [ ] `BRIS-FL3` — `attention`: an unreadable first claim still lets the next valid claimant inherit the inbox, as in `0.48.3`.
+- [x] `BRIS-FL4` — `acknowledge`: Mistral reviewed the last correction (old alias indexes) by reading; no correction requested.
+- [ ] `BRIS-FL6` — `attention` (rule of installation): do not leave `0.48.3` and `0.48.5` programs on one store longer than needed; reopen the sessions after the install. With both on one store, one legacy inbox can in principle go to two sessions; the review found no such case in the real store as it was described.
+- [ ] `BRIS-FL5` — `attention` (by reading): the three test commits and the decoder commit that follows them are red, as tests come before their code.
 
 ## AI Flaky tests
-- [x] N-A: no AI provider in this scope.
+- [x] N-A: no AI provider in the tests of this scope.
 
 ## Orchestration Mode (AI-selected)
 - [x] **Mono-branch + cherry-pick**
-- [ ] **Multi-branch**
-- Rationale: one defect, one test cycle.
+- [x] Rationale: one correction, one test cycle.
 
 ## UAT Management (in orchestration context)
-- The owner takes control on his phone, closes the page, opens Remote again and takes control.
+- [x] N-A: no UI change; synthetic notification poller and dispatcher only.
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**
@@ -236,3 +204,27 @@ Each test was run on the broker before its fix and failed there, then passed wit
 - [x] The phone test now confirms the passkey on the first tap and checks both workstation answers. A grant lets only the next deliberate key through. A real `refused-held` during grace still shows `control.refused-kept`, keeps the keys closed and offers another try.
 - [x] Phone follow-up on `kiri` with local images, pulls disabled, `nice -n 19` and one worker. Typecheck and lint passed. `control-page`, `workstation-cut`, `terminal-control`, `control-takeover` and `terminal-opening` passed 67/67. `test-remote-login` passed 73/73 with the added case. Neither run skipped a test. No change to `src/ui`.
 - [ ] ds review of `packages/remote/src/ui/terminal/view.ts` under `BR1343-EX2`. Independent review remains with the conductor because h2a MCP was disconnected.
+  - [x] Isolated worktree `tmp/cm-inbox-scan` from `9b5c28451d`.
+  - [x] Failures reproduced on the base with tests first (author run).
+- [x] **Lot 1 — One reading of the alias log**
+  - [x] Strip leading NUL bytes only; require `instance`, `legacyInstance` and `at`; the earliest claim wins.
+  - [x] Scan one stable alias revision, count the skipped rows and refuse on an uncertain read.
+- [x] **Lot 2 — Old alias indexes**
+  - [x] An unmarked alias index falls back to the full log until it is rebuilt.
+- [x] **Lot 3 — Release `0.48.5`**
+  - [x] Package version and changelog.
+  - [x] Other mirrors of the version (`BRIS-FL1`, `BRIS-EX1`).
+- [x] **Lot N-2 — UAT**
+  - [x] N-A.
+- [x] **Lot N-1 — Docs consolidation**
+  - [x] N-A: no `spec/BRANCH_SPEC_EVOL.md` in this branch.
+- [ ] **Lot N — Final validation**
+  - [x] Author run on the sources before the commits: `local-h2a-inbox-scan.spec.ts` 28/28, strict types and lint.
+  - [x] Run after the version mirrors: `package-surface.spec.ts` 4/4, `local-h2a-inbox-scan.spec.ts` 28/28.
+  - [x] Mistral's review of the last correction (`BRIS-FL4`).
+  - [ ] CI: `memory-service.spec.ts`, which needs a packed package (3 tests skipped locally).
+  - [ ] CI: `h2a-registry-entry.spec.ts`, which needs `@sentropic/mcp-platform` (not resolvable locally).
+  - [ ] Typecheck and lint through `make`.
+  - [ ] PR with this file as body.
+  - [ ] Branch CI green.
+  - [ ] Remove `BRANCH.md` before merge.
