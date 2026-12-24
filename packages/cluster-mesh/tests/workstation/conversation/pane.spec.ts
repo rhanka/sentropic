@@ -1,8 +1,9 @@
 import { FinishedRows } from '../../../src/workstation/local/h2a/runtime/remote-agent/finished-rows.js';
 import { expect, it } from 'vitest';
-import { mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { clearShareOptIn } from '../../../src/workstation/local/h2a/runtime/remote-agent/share-allowlist.js';
+import { clearShareOptIn, resolveShareAllowlistFilePath } from '../../../src/workstation/local/h2a/runtime/remote-agent/share-allowlist.js';
+import { SummaryPublisher } from '../../../src/workstation/conversation/summary.js';
 import { pane } from '../../../src/workstation/conversation/pane.js';
 import { readLoops } from '../../../src/workstation/conversation/pane-loops.js';
 import { shared, until } from './broker.js';
@@ -24,6 +25,9 @@ it('accepts only the last main turn, prefers a human and rounds progress down', 
   claude.append(JSON.stringify(end) + '\n');
   await until(() => last()?.activity === 'waiting_background');
   expect(last()).toMatchObject({ state: 'busy', lastProgressAt: Date.parse(at) - 59123 });
+  claude.append(user('completion', '<task-notification>SECRET</task-notification>', { isMeta: true }));
+  await until(() => last()?.activity === 'working');
+  expect(JSON.stringify(last())).not.toContain('SECRET');
   claude.setSession({ status: 'waiting' });
   await until(() => last()?.activity === 'waiting_human');
   claude.append(user('next', 'next'), JSON.stringify({ ...end, sessionId: 'other' }) + '\n');
@@ -44,6 +48,14 @@ it('keeps a confirmed exit behind consent, never opens it, drops it on withdrawa
     generation: 'g1', incarnation: 'i1', shareRevision: revision }]);
   expect((await catalogue.resolveOpen(sid)).ok).toBe(false);
   expect(await catalogue.conversationAllowed(sid, revision, 'g1', 'i1')).toBe(false);
+  const store = resolveShareAllowlistFilePath(where);
+  const original = readFileSync(store);
+  const before = broker.of('x-sx-summary').length;
+  writeFileSync(store, '{');
+  await until(() => catalogue.getProjection()?.rows.length === 0);
+  writeFileSync(store, original);
+  await until(() => broker.of('x-sx-summary').length > before);
+  expect(last()).toMatchObject({ activity: 'finished', lastLine: 'answer' });
   clearShareOptIn(sid, where);
   await until(() => catalogue.getProjection()?.rows.length === 0);
 });
@@ -52,11 +64,17 @@ it('distinguishes lost metadata from process exit inside a live terminal', async
   const { broker, catalogue, claude } = await shared(true);
   const last = () => broker.of('x-sx-summary').at(-1);
   await until(() => last()?.activity === 'idle');
+  const pid = String(claude.pid);
+  writeFileSync(join(claude.proc, pid, 'task', pid, 'children'), '');
   unlinkSync(join(claude.env.HOME, '.claude', 'sessions', claude.pid + '.json'));
   await until(() => last()?.activity === 'unknown');
-  unlinkSync(join(claude.proc, String(claude.pid), 'stat'));
+  const stat = join(claude.proc, pid, 'stat');
+  const original = readFileSync(stat);
+  unlinkSync(stat);
   await until(() => last()?.activity === 'finished');
   expect(catalogue.getProjection()?.rows[0]?.operable).toBe(true);
+  writeFileSync(stat, original);
+  await until(() => last()?.activity === 'unknown');
 });
 
 it('matches only enrolled instances and gives suspension priority', () => {
@@ -76,7 +94,7 @@ it('matches only enrolled instances and gives suspension priority', () => {
     at: new Date(0).toISOString(), holder: 'test', fencingToken: 1,
   }));
   expect(readLoops(root, {}, 0)('one')).toBe('armed');
-  add('slow', 'degraded');
+  add('slow', 'blocked');
   expect(readLoops(root, {}, 0)('one')).toBe('suspended');
   mkdirSync(join(root, 'loops', 'bad'));
   expect(readLoops(root, {}, 0)('two')).toBeUndefined();
@@ -90,6 +108,7 @@ it('retains only sixteen exits, expires at thirty minutes and never displaces li
   const aliases = new Map<string, string[]>();
   kept.observe(rows, aliases);
   for (const row of rows) kept.exit(row.sessionId, 'g', 'i', 100);
+  expect(kept.candidates(101, () => 'hide')).toEqual([]);
   expect(kept.candidates(101, () => false)).toHaveLength(16);
   const live = Array.from({ length: 511 }, (_, i) => ({ ...rows[0]!, sessionId: 'z-' + i }));
   const projected = kept.bound([...kept.candidates(101, () => false), ...live]);
@@ -106,15 +125,15 @@ it('keeps the latest genuine main assistant model across a prompt and API error'
   const line = (model: string, more = {}) => JSON.stringify({
     ...JSON.parse(user('a', '')), type: 'assistant', message: { role: 'assistant', model, content: [] }, ...more,
   }) + '\n';
-  claude.append(line('vendor/claude-test[1m]'), user('next', 'hello'), line('private', { agentId: 'a' }),
+  claude.append(line('claude-sonnet-4-6[1m]'), user('next', 'hello'), line('private', { agentId: 'a' }),
     line('wrong', { isApiErrorMessage: true }));
-  await until(() => last()?.model === 'vendor/claude-test[1m]');
+  await until(() => last()?.model === 'claude-sonnet-4-6[1m]');
   claude.append(line('owner@example.org'), user('another', 'new'));
   await until(() => last()?.lastLine === 'new');
   expect(last()).not.toHaveProperty('model');
 });
 
-it.each(['/home/private', '../key', 'a@b.com', 'a b', 'a'.repeat(65), '', 'x\n'])('drops unsafe model %j', model => {
+it.each(['user@host', 'id[127.0.0.1]', 'vendor/model', 'claude-secret', '/home/private', '../key', 'a@b.com', 'a b', 'a'.repeat(65), '', 'x\n'])('drops unsafe model %j', model => {
   expect(pane({ model })).not.toHaveProperty('model');
 });
 
@@ -152,4 +171,18 @@ it('sends no summary of a kept row without history consent', async () => {
   await until(() => catalogue.getProjection()?.rows[0]?.workStatus === 'done');
   await until(() => broker.of('cat.delta').length > 0);
   expect(broker.of('x-sx-summary')).toHaveLength(0);
+});
+
+it('resumes after a bounded batch even when earlier targets refuse access', async () => {
+  const seen: number[] = [];
+  const publisher = new SummaryPublisher(async () => null, () => true, async () => true);
+  const targets = Array.from({ length: 65 }, (_, pid) => ({
+    pid, sid: String(pid), shareRevision: 'r', handoff: async () => {},
+    allowed: async () => { seen.push(pid); return false; },
+  }));
+  await publisher.refresh(targets);
+  expect(seen.length).toBeLessThan(targets.length);
+  await publisher.refresh(targets);
+  await publisher.refresh(targets);
+  expect(seen.slice(0, 65)).toEqual(targets.map(t => t.pid));
 });
