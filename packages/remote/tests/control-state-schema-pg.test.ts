@@ -229,7 +229,7 @@ test('remote.v1_control_state matches §4.3.8 column for column', { skip }, asyn
   assert.deepEqual([...found.keys()], [
     'singleton_id', 'killed', 'quarantined', 'recovery_required', 'overlap_observed',
     'revoked_node_fingerprints', 'state_generation', 'broker_generation', 'fenced_through_generation',
-    'boot_id', 'run_state', 'heartbeat_at', 'updated_at', 'reconcile_lock',
+    'boot_id', 'run_state', 'heartbeat_at', 'updated_at', 'reconcile_lock', 'last_stop',
   ], 'the r2 columns state/reason/simultaneous_custody_confirmed must be gone; reconcile_lock is the inert lock column');
 
   const expected: Array<[string, string, string]> = [
@@ -249,6 +249,7 @@ test('remote.v1_control_state matches §4.3.8 column for column', { skip }, asyn
     ['heartbeat_at', 'timestamp with time zone', 'YES'],
     ['updated_at', 'timestamp with time zone', 'NO'],
     ['reconcile_lock', 'smallint', 'NO'],
+    ['last_stop', 'jsonb', 'YES'],
   ];
   for (const [name, dataType, nullable] of expected) {
     const column = found.get(name);

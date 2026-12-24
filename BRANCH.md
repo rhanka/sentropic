@@ -18,6 +18,7 @@
 - [x] 3. `health/probes.ts:69-83,95-105` deliberately keeps the sole replica reachable. Use private `/readyz/control` for alerts, keep recovery and liveness accessible.
 - [x] 4. `main.ts:1090-1098,1129` ignores marker failure and skips pending or superseded drains. `server/broker-generation.ts:37-47,71-75,578-587` leaves a running predecessor on failure. `audit/broker.ts:20` only declares the event. The CLI forces exit after 15 s.
 - [x] 5. `main.ts:661-682` compares only across a heartbeat. `server/control-state-store.ts:536-539,628-644,665-671` can merge a restriction first or observe a committed permit before its local clear. Keep #1355's stable challenge on unchanged rows.
+- [x] 6. `broker/broker.ts:827-883,1056-1065` calls any unconfirmed generation superseded and labels every restricted browser error killed. Pass the actual refusal and `conn.state.lastStop` to the page. Store optional display history separately from mutable `updated_at`. Deploy the additive SQL before the server.
 - [x] Pure silence requires no durable latch. `main.ts:624-648` currently writes one on non-hard authority expiry. Fence locally until the conditional heartbeat (`server/broker-generation.ts:54-57`) proves the same generation, boot and running state inside its original deadline. Zero rows permanently fence the old server. The successor waits seven seconds for all earlier authority (at most 5.9 seconds) and requires owner recovery after a running predecessor. Never clear a latch on heartbeat.
 - [x] BRDB-EX1. Update only the package Makefile's exact PostgreSQL test count so new cases run under the existing gate. Revert together with those cases.
 
@@ -28,7 +29,8 @@
 - [x] Fence stale authority and verify renewal, clock and hard expiry in `broker-generation-r4.test.ts` and `main-startup.test.ts`. All 37 focused lease and runtime cases passed.
 - [x] Probe a saturated writer with a durable receipt and cover concurrent failures in `audit-saturation.test.ts`. Passed all 36 focused audit and authorization cases.
 - [x] Verify discovery, permit ordering and unchanged challenges in `main-startup.test.ts`. Three regressions reproduced before the fix, all 27 runtime cases now pass.
-- [ ] Report control readiness, stop reasons and clean drain outcomes. Check wire parsing and PostgreSQL schema replay.
+- [x] Report control readiness and stop reasons. Check wire parsing in `conn-state-ui.test.ts` and PostgreSQL replay in `control-state-schema-pg.test.ts`. Preserve the workstation epoch across test reconnects.
+- [ ] Record conditional clean drain outcomes in `main-startup.test.ts`.
 - [ ] Run typecheck, lint, Remote and database gates serially. Review changes and open the draft.
 
 ---

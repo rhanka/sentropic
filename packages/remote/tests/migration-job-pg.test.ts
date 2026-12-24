@@ -297,7 +297,9 @@ test('a server taking the lease under the lock permanently fences the old server
   assert.equal((await status()).superseded, true);
   assert.equal((await health(successor, 'readyz/control')).status, 503);
   assert.equal((await health(successor, 'readyz')).status, 200);
-  await recover(t, successor, 'resume-after-unclean');
+  const state = await recover(t, successor, 'resume-after-unclean');
+  assert.equal(state.lastStop.reason, 'recovery');
+  assert.ok(Number.isSafeInteger(state.lastStop.at));
   assert.equal((await health(old, 'readyz/control')).status, 503);
   assert.equal((await status()).superseded, true);
   assert.equal((await workstation(t, old, [], 'err')).first.code, 'broker-generation-unconfirmed');
@@ -315,7 +317,11 @@ test('an owner stop during an audit outage needs a durable probe then a passkey'
     (await client.query("select 1 from audit.events where event = 'audit-probe'")).rowCount! > 0),
   'the writer must recover without a startup probe or an acquire');
   assert.equal((await health(live, 'readyz/control')).status, 503);
-  await recover(t, live, 'reactivate');
+  const state = await recover(t, live, 'reactivate');
+  assert.equal(state.lastStop.reason, 'owner-kill');
+  assert.ok(Number.isSafeInteger(state.lastStop.at));
+  const stored = await inspect(client => client.query('select last_stop from remote.v1_control_state'));
+  assert.deepEqual(stored.rows[0].last_stop, state.lastStop, 'the successful permit did not change the time of the stop');
 });
 
 test('a silent enrollment read during entry permits a retry, a missing enrollment refuses it', { skip }, async t => {
@@ -363,7 +369,9 @@ for (const seconds of [3, 5, 10]) {
       return;
     }
     assert.equal(desk.typed(), '');
-    const next = await workstation(t, live, ['s1']);
+    // Reconnect the same terminal. Its next grant must advance past the
+    // lost epoch, which the broker quite deliberately refuses to reuse.
+    const next = await workstation(t, live, ['s1'], 'state.active', undefined, undefined, undefined, 1);
     const freshKey = await take(t, live);
     freshKey();
     await next.next('term.in');
