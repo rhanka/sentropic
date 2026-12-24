@@ -1,10 +1,156 @@
 import { existsSync, lstatSync, readdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
-import { SESSION } from './fixtures.js';
+import { sample, SESSION } from './fixtures.js';
 import { host, piece } from './plugin-host.js';
 
 const passed = { received: [true], unchanged: true };
 const request = { prompt: 'prompt-1', agent: null, tool: 'Bash', input: { command: 'ls' } };
+const tool = { kind: 'tool', index: 1 };
+
+it.each(['late lease', 'write', 'rename'])('publishes the sentence before the notice after a missed replay (%s)', async fault => {
+  const h = host();
+  await h.run([piece('First'), tool], undefined, 'end');
+  if (fault === 'late lease') {
+    // The marker appears between the check for text and the one for notices.
+    let checks = 0;
+    h.beforeList(() => { if (++checks === 2) h.ask(true); });
+  } else {
+    h.ask(true);
+    h.faults.add(fault);
+  }
+  const order: string[] = [];
+  h.afterRename(() => order.push(existsSync(h.file('ask')) ? 'ask' : 'live'));
+  h.permission();
+  h.state();
+  await h.advance(0);
+  expect(order).toEqual(['live', 'ask']);
+  expect(h.read()).toEqual(sample('First', { end: true }));
+  expect(h.read('ask').asks).toEqual([request]);
+});
+
+it('leaves a linked text file alone, sends the notice and recovers at the next refresh', async () => {
+  const h = host();
+  await h.run([piece('Check'), tool], undefined, 'end');
+  symlinkSync(h.file('want'), h.file('live'));
+  h.ask(true);
+  expect(h.permission()).toEqual(passed);
+  expect(h.state()).toEqual(passed);
+  await h.advance(0);
+  expect(h.early).toEqual([]);
+  expect(lstatSync(h.file('live')).isSymbolicLink()).toBe(true);
+  expect(h.read('ask').asks).toEqual([request]);
+  unlinkSync(h.file('live'));
+  await h.advance(1000);
+  expect(h.read()).toEqual(sample('Check', { end: true }));
+});
+
+it('repairs a stranded prefix before the first notice, without rewriting the sentence on each refresh', async () => {
+  const h = host();
+  h.ask(true);
+  h.beforePiece(i => { if (i === 2) h.faults.add('rename'); });
+  await h.run([piece('I will '), piece('check.'), tool], undefined, 'end');
+  expect(h.read()).toEqual(sample('I will '));
+  const seen: unknown[] = [];
+  h.afterRename(() => { if (existsSync(h.file('ask'))) seen.push(h.read()); });
+  h.state();
+  await h.advance(0);
+  h.permission();
+  await h.advance(0);
+  await h.advance(1000);
+  expect(seen).toEqual(Array(2).fill(sample('I will check.', { end: true })));
+  expect(h.calls.filter(call => call === 'rename')).toHaveLength(5);
+});
+
+it.each(['answered', 'abort', 'step', 'withdrawal'])('retires a stalled replay on %s', async why => {
+  const h = host();
+  await h.run([piece('Before'), tool], undefined, 'end');
+  expect(h.permission()).toEqual(passed);
+  expect(h.state()).toEqual(passed);
+  await h.advance(0);
+  expect(h.calls).not.toContain('write');
+  let release!: () => void;
+  h.afterWrite(() => new Promise<void>(resolve => { release = resolve; }));
+  h.ask(true);
+  await h.advance(1000);
+  h.afterWrite(() => {});
+  try {
+    expect(h.read('part')).toEqual(sample('Before', { end: true }));
+    expect(existsSync(h.file('ask'))).toBe(false);
+    if (why === 'answered') h.state('busy');
+    if (why === 'abort') h.abort();
+    if (why === 'step') await h.run([tool], undefined, 'end');
+    if (why === 'withdrawal') unlinkSync(h.file('want'));
+  } finally { release(); }
+  await h.advance(0);
+  await h.advance(1000);
+  expect(existsSync(h.file('part'))).toBe(false);
+  expect(existsSync(h.file('live'))).toBe(false);
+  expect(h.early).toEqual([]);
+  if (why === 'withdrawal') expect(readdirSync(h.dir)).toEqual([]);
+});
+
+it.each(['busy', 'idle', 'abort', 'empty step'])('forgets the published sentence on %s before another wait', async why => {
+  const h = host();
+  h.ask(true);
+  await h.run([piece('Finished'), tool], undefined, 'end');
+  h.permission();
+  h.state();
+  await h.advance(0);
+  expect(h.read()).toEqual(sample('Finished', { end: true }));
+  if (why === 'abort') h.abort();
+  else if (why === 'empty step') await h.run([], undefined, 'end');
+  else h.state(why);
+  await h.advance(0);
+  expect(existsSync(h.file('live'))).toBe(false);
+  h.state('busy');
+  h.permission();
+  h.state();
+  await h.advance(1000);
+  expect(h.read('ask').asks).toEqual([request]);
+  expect(existsSync(h.file('live'))).toBe(false);
+});
+
+it('drops the finished file when the lease expires and restores it only under a valid new lease', async () => {
+  const h = host();
+  h.ask(true);
+  await h.run([piece('Waiting'), tool], undefined, 'end');
+  h.permission();
+  h.state();
+  await h.advance(0);
+  expect(h.read().text).toBe('Waiting');
+  const calls = h.calls.length;
+  await h.advance(10_001);
+  expect(readdirSync(h.dir)).toEqual([SESSION + '.want']);
+  writeFileSync(h.file('want'), 'x');
+  await h.advance(1000);
+  expect(h.calls.slice(calls)).not.toContain('write');
+  h.ask(true);
+  await h.advance(1000);
+  expect(h.read()).toEqual(sample('Waiting', { end: true }));
+  expect(h.read('ask').asks).toEqual([request]);
+});
+
+it.each([{ agent_id: 'child' }, { prompt_id: 'other' }, { session_id: 'wrong-session' }])(
+  'does not lend a finished step to a different request %j', async fields => {
+    const h = host();
+    await h.run([piece('Main only'), tool], undefined, 'end');
+    if ('agent_id' in fields) await h.run([piece('Private'), tool], 'child', 'end');
+    h.permission(fields);
+    h.state();
+    await h.advance(0);
+    h.ask(true);
+    await h.advance(1000);
+    expect(existsSync(h.file('live'))).toBe(false);
+    h.state('busy');
+    h.withdraw();
+    await h.run([piece('Next'), tool], undefined, 'end');
+    h.permission();
+    h.state();
+    await h.advance(0);
+    h.ask(true);
+    await h.advance(1000);
+    expect(h.read()).toEqual(sample('Next', { end: true }));
+  });
 
 it('waits for an explicit notice request and clears the file on a downgrade to text only', async () => {
   const h = host();

@@ -43,7 +43,7 @@ export class ClaudeTurns {
   // A hidden call also suspends live text, but cannot authorize a result.
   readonly #tools = new Map<string, boolean>();
   #prompt = '';
-  #lastFinished = '';
+  #lastFinished?: { step: number; text: string };
   #step = 0;
   #nextBlock = 0;
   #partial = false;
@@ -74,13 +74,20 @@ export class ClaudeTurns {
     const { step, attempt, block, text } = update;
     // Ignore late files even when a later block already has a preview.
     if (step < this.#step || (step === this.#step && block < this.#nextBlock)) return [];
+    // A finished sentence can be republished throughout a wait. When the
+    // prompt was in the snapshot, only a recorded tool result advances it.
+    if (update.end && !this.#partial && step > this.#step) return [];
     const prior = this.#preview;
     if (prior && (prior.step !== step || prior.attempt !== attempt || prior.block !== block)) return this.#gap();
     // A step can open with unrecorded thinking. Once its rows have started,
     // wait for intervening blocks before showing a later one out of order.
     if (!prior && !this.#partial && step === this.#step && this.#nextBlock && block > this.#nextBlock) return [];
     const prefix = livePrefix(text, this.#sourceTail, this.#textTail ?? '', update.end);
-    if (prefix === null || (!prior && this.#lastFinished.startsWith(prefix))) return [];
+    if (prefix === null) return [];
+    // The same sentence can introduce two tools. Count it again only on a
+    // confirmed step change, with the entire second sentence in hand.
+    const last = this.#lastFinished;
+    if (!prior && last?.text.startsWith(prefix) && (!update.end || this.#partial || step <= last.step)) return [];
     const value = (this.#textTail === null ? '' : '\n\n') + prefix;
     const sent = prior?.length ?? 0;
     if (prior && !confirms(value, prior)) return this.#gap();
@@ -111,7 +118,8 @@ export class ClaudeTurns {
     this.#tools.clear();
     this.#step = this.#nextBlock = 0;
     this.#partial = false;
-    this.#prompt = this.#lastFinished = '';
+    this.#prompt = '';
+    this.#lastFinished = undefined;
     return turnId === null ? [] : [{ turnId, kind: 'done', data: { finishReason: reason } }];
   }
 
@@ -171,7 +179,7 @@ export class ClaudeTurns {
       if (block.type === 'text') {
         const final = visibleText(string(block.text));
         this.#sourceTail = inlineImageTail(this.#sourceTail + final);
-        this.#lastFinished = final.slice(0, LIVE_BYTES);
+        this.#lastFinished = { step: this.#preview?.step ?? this.#step, text: final.slice(0, LIVE_BYTES) };
         if (withholdText) continue;
         // A URL parser ignores newlines. Separate two innocent pieces made
         // adjacent only by withholding, without losing the later text.
