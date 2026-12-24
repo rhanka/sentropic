@@ -24,6 +24,8 @@ export interface TerminalSurface {
   /** The size of the program on the workstation: its lines are drawn as it wrote them, whatever the size of the page. */
   hostSize?(cols: number, rows: number): void;
   setInputEnabled(enabled: boolean): void;
+  /** The frame has another size, or is in sight again: the lines go to their place. */
+  settle?(): void;
   focus(): void;
   dispose(): void;
 }
@@ -70,10 +72,11 @@ export const createXterm: MountTerminal = (host, callbacks) => {
   terminal.open(grid);
   fit.fit();
   const scroll = scrollTerminal(host, terminal, callbacks.scrolled);
-  const resize = new ResizeObserver(() => {
+  function settle() {
     if (!host.dataset.hostGrid && host.clientWidth && host.clientHeight) fit.fit();
     scroll.settle();
-  });
+  }
+  const resize = new ResizeObserver(settle);
   resize.observe(host);
 
   // onData also carries device responses. Only source input from DOM events.
@@ -153,6 +156,7 @@ export const createXterm: MountTerminal = (host, callbacks) => {
       textarea.readOnly = !enabled;
       if (!enabled) textarea.value = '';
     },
+    settle,
     focus() { terminal.focus(); },
     dispose() {
       events.abort();
