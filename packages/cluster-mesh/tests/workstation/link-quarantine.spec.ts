@@ -39,11 +39,12 @@ function pair(first: 'normal' | 'lost' | 'late and lost' | 'quarantine at activa
   });
   site.install({ onAdmitted: () => ({ receive() {}, disconnect() {} }) }, '/trunk/v1');
   const wire: (() => void)[] = [];
-  const sockets: { reachable: boolean }[] = [];
+  const sockets: { reachable: boolean; fail(): void; abort(): void }[] = [];
   const connector = createWebSocketTrunkConnector({ createSocket() {
-    const route = { reachable: true };
-    sockets.push(route);
     const events = new EventEmitter();
+    const route = { reachable: true, fail() { events.emit('error', {}); },
+      abort() { events.emit('close', { code: 1000, wasClean: false }); } };
+    sockets.push(route);
     let send!: (data: Uint8Array) => void;
     let close: (() => void) | undefined;
     const headers = { connection: 'upgrade', upgrade: 'websocket', 'sec-websocket-key': 'sample' };
@@ -87,7 +88,7 @@ function pair(first: 'normal' | 'lost' | 'late and lost' | 'quarantine at activa
   client.start();
   tick(0);
   if (first !== 'quarantine at activation') expect(client.getState()).toBe(dropActivation ? 'syncing' : 'ready');
-  return { client, sockets, site, tick, controlState, ended, until: (ms: number) => tick(ms - elapsed),
+  return { client, box, sockets, site, tick, controlState, ended, until: (ms: number) => tick(ms - elapsed),
     unlock: () => controlState.permit('unquarantine', controlState.snapshot().stateGeneration, computeKeyFingerprint(publicKey)),
     buffer() { elapsed += 2000; expect(site.renewAuthority(authority())).toBe(1); } };
 }
@@ -148,27 +149,78 @@ it('also rate limits quarantine at activation and stops on a subsequent definiti
 
 it.each(['on time', 'blocked', 'address changed after a buffered renewal'])(
   'avoids duplicate quarantine when the peer keeps the old socket (%s)', scenario => {
-    for (const reachable of [true, false]) {
-      const { client, sockets, site, tick, controlState, until, buffer } = pair();
-      if (scenario.startsWith('address')) buffer();
-      sockets[0].reachable = reachable;
-      until(scenario === 'on time' ? 5800 : 8000);
-      tick(50);
-      expect(client.getAuthority()).toBeNull();
-      expect(site.activeLinkCount()).toBe(reachable ? 0 : 1);
-      tick(1000);
-      expect(controlState.snapshot().quarantined).toBe(false);
-      if (!reachable) {
-        expect(sockets).toHaveLength(1);
-        until(45_000);
-        expect(site.activeLinkCount()).toBe(0);
-        until(46_999);
-        expect(sockets).toHaveLength(1);
-        until(47_000);
-      }
-      expect(sockets).toHaveLength(2);
-      expect(client.getState()).toBe('ready');
-      expect(controlState.snapshot().quarantined).toBe(false);
-      client.stop();
-    }
+    const { client, sockets, site, tick, controlState, until, buffer } = pair();
+    if (scenario.startsWith('address')) buffer();
+    sockets[0].reachable = false;
+    until(scenario === 'on time' ? 5800 : 8000);
+    tick(50);
+    expect(client.getAuthority()).toBeNull();
+    expect(site.activeLinkCount()).toBe(1);
+    tick(1000);
+    expect(controlState.snapshot().quarantined).toBe(false);
+    expect(sockets).toHaveLength(1);
+    until(45_000);
+    expect(site.activeLinkCount()).toBe(0);
+    until(46_999);
+    expect(sockets).toHaveLength(1);
+    until(47_000);
+    expect(sockets).toHaveLength(2);
+    expect(client.getState()).toBe('ready');
+    expect(controlState.snapshot().quarantined).toBe(false);
+    client.stop();
   });
+
+it.each(['transport error', 'clock jump', 'jump during expiry'])(
+  'returns on the close reply after a local %s on a reachable site', cause => {
+    const { client, sockets, site, tick, controlState } = pair();
+    if (cause === 'transport error') sockets[0].fail();
+    else {
+      if (cause === 'jump during expiry') tick(8000);
+      client.resumeRecovery();
+    }
+    tick(50);
+    expect(client.getAuthority()).toBeNull();
+    expect(site.activeLinkCount()).toBe(0);
+    tick(1000);
+    expect(sockets).toHaveLength(2);
+    expect(client.getState()).toBe('ready');
+    expect(controlState.snapshot().quarantined).toBe(false);
+    client.stop();
+  });
+
+it('keeps the full wait after an explicitly unclean close even with status 1000', () => {
+  const { client, sockets, controlState, until } = pair();
+  sockets[0].abort();
+  until(1000);
+  expect(sockets).toHaveLength(1);
+  until(46_999);
+  expect(sockets).toHaveLength(1);
+  until(47_000);
+  expect(client.getState()).toBe('ready');
+  expect(controlState.snapshot().quarantined).toBe(false);
+  client.stop();
+});
+
+it('holds a replacement off after a crash between state.applied and state.active', () => {
+  const { box, site } = pair('lost');
+  expect(site.activeLinkCount()).toBe(1);
+  // No more callbacks on the dead process. Only the replacement clock runs.
+  let boot = 101_000;
+  let tick!: () => void;
+  const open = vi.fn(() => ({ send() {}, close() {} }));
+  const replacement = new TrunkClient({
+    ...box, connector: { open }, enrolment: { ...FAKE_ENROLMENT, nodeId: box.nodeId },
+    authorityStore: { ...box, readBootMs: () => boot }, nodeKeyOptions: box,
+    contract: createStaticTrunkContractProvider(), catalogue: createEmptyCatalogueSource(),
+    clock: { now: () => epoch + boot, setTimeout(fn) { tick = fn; return fn; }, clearTimeout() {} },
+  });
+  replacement.start();
+  expect(open).not.toHaveBeenCalled();
+  boot += 46_999;
+  tick();
+  expect(open).not.toHaveBeenCalled();
+  ++boot;
+  tick();
+  expect(open).toHaveBeenCalledOnce();
+  replacement.stop();
+});
