@@ -136,3 +136,131 @@ it('preserves readInbox ownership for an unreadable first claim and never remove
   expect(store.popInboxMessage('second', 'previous')?.id).toBe('previous');
   expectOwner('old', 'second', ['first']);
 });
+
+it('limits identical counts across stores and revisions for one hour and reports each count change', () => {
+  const other = createLocalStore({ root, disableConsentHistoryMaintenance: true });
+  const now = Date.now();
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+  writeFileSync(io.file, '\0' + alias('owner', 'old') + '\nnull\n');
+  store.scanInboxGroups('owner');
+  other.scanInboxGroups('owner');
+  clock.mockReturnValue(now + 3_599_999);
+  appendFileSync(io.file, alias('peer', 'more') + '\n');
+  other.scanInboxGroups('peer');
+  expect(diagnostics).toEqual([diagnostic(1, 1)]);
+  clock.mockReturnValue(now + 3_600_000);
+  appendFileSync(io.file, alias('peer', 'next') + '\n');
+  store.scanInboxGroups('owner');
+  other.scanInboxGroups('peer');
+  appendFileSync(io.file, '\0' + alias('peer', 'more') + '\n');
+  other.scanInboxGroups('peer');
+  appendFileSync(io.file, '{}\n');
+  store.scanInboxGroups('owner');
+  expect(diagnostics).toEqual([diagnostic(1, 1), diagnostic(1, 1), diagnostic(2, 1), diagnostic(2, 2)]);
+});
+
+it('reads a clean log once across actors and preserves earliest ownership and ties in file order', () => {
+  writeFileSync(io.file, [alias('late', 'old', '2026-12-25'), alias('first', 'old'), alias('tie', 'old')].join('\n'));
+  message('old', 'found');
+  expect(store.scanInboxGroups('late').size).toBe(0);
+  expect([...store.scanInboxGroups('first').keys()]).toEqual(['found']);
+  expect(io.reads).toBe(1);
+  expect(store.scanInboxGroups('tie').size).toBe(0);
+  expect(diagnostics).toEqual([]);
+});
+
+function follow(...instances: string[]) {
+  const registry = new SessionRegistry(root, { autoHeartbeat: false });
+  vi.spyOn(registry, 'list').mockReturnValue(instances.map(instance => ({
+    sessionId: instance, instance, state: 'live', startedAt: at, heartbeatAt: at,
+    interests: { scopes: [], negotiations: [] }, subscribedTopics: ['inbox.envelope_arrived'],
+  })));
+  const arrivals: unknown[] = [];
+  const dispatcher = new NotificationDispatcher(registry, store, root, ({ params }) => {
+    arrivals.push([params.sessionId, params.data.envelopeId]);
+  }, 0);
+  const poller = new NotificationSnapshotPoller({ store, root, scanFreshPeers: () => [] }, 0);
+  dispatcher.useSharedPoller(poller);
+  return { poller, arrivals };
+}
+
+it('delivers a new message through the shared poller before the first alias exists', () => {
+  const { poller, arrivals } = follow('owner');
+  poller.poll();
+  expect(poller.current!.inboxIds.get('owner')).toEqual([]);
+  message('owner', 'direct');
+  poller.poll();
+  poller.poll();
+  expect(arrivals).toEqual([['owner', 'direct']]);
+  expect(existsSync(io.file)).toBe(false);
+  expect(io.reads).toBe(0);
+});
+
+it('distinguishes empty aliases from an I/O failure on a fresh or cached read', () => {
+  const { poller } = follow('owner');
+  const poll = () => { poller.poll(); return poller.current!.inboxIds.get('owner'); };
+  writeFileSync(io.file, '');
+  expect(poll()).toEqual([]);
+  message('old', 'arrived');
+  appendFileSync(io.file, alias('owner', 'old'));
+  io.deny = true;
+  expect(poll()).toBeUndefined();
+  io.deny = false;
+  expect(poll()).toEqual(['arrived']);
+  io.deny = true;
+  expect(poll()).toBeUndefined();
+  io.deny = false;
+  expect(poll()).toEqual(['arrived']);
+  expect(diagnostics).toEqual([]);
+});
+
+it('refuses a failed alias lookup when identity is not a directory', () => {
+  const identity = join(root, 'identity');
+  rmSync(identity, { recursive: true });
+  writeFileSync(identity, '');
+  expect(() => store.scanInboxGroups('owner')).toThrow('Incomplete inbox scan');
+});
+
+it('refuses non-regular alias paths including a link to a regular file', () => {
+  mkdirSync(io.file);
+  expect(() => store.scanInboxGroups('owner')).toThrow('Incomplete inbox scan');
+  rmSync(io.file, { recursive: true });
+  writeFileSync(join(root, 'regular'), '');
+  symlinkSync(join(root, 'regular'), io.file);
+  expect(() => store.scanInboxGroups('owner')).toThrow('Incomplete inbox scan');
+});
+
+it.each(['create', 'remove', 'replace', 'truncate'])('refuses a mid-scan %s and sees it next time', change => {
+  const row = alias('owner', 'old') + '\n';
+  if (change !== 'create') writeFileSync(io.file, change === 'replace' ? '' : row);
+  message('owner', 'direct');
+  message('old', 'legacy');
+  io.afterRead = (file) => {
+    if (file !== join(inboxDir(store.paths, 'owner'), 'direct.json')) return;
+    io.afterRead = undefined;
+    if (change === 'remove') rmSync(io.file);
+    else if (change === 'replace') {
+      writeFileSync(io.file + '.new', row);
+      renameSync(io.file + '.new', io.file);
+    } else writeFileSync(io.file, change === 'create' ? row : '');
+  };
+  expect(() => store.scanInboxGroups('owner')).toThrow('Incomplete inbox scan');
+  const expected = change === 'create' || change === 'replace' ? ['direct', 'legacy'] : ['direct'];
+  expect([...store.scanInboxGroups('owner').keys()]).toEqual(expected);
+});
+
+it.each([false, true])('retries an append during envelope reads immediately (cached %s)', cached => {
+  writeFileSync(io.file, cached ? '' : alias('owner', 'old').slice(0, -1));
+  message('owner', 'direct');
+  message('old', 'legacy');
+  if (cached) expect([...store.scanInboxGroups('owner').keys()]).toEqual(['direct']);
+  io.afterRead = (file) => {
+    if (file !== join(inboxDir(store.paths, 'owner'), 'direct.json')) return;
+    io.afterRead = undefined;
+    appendFileSync(io.file, cached ? alias('owner', 'old') + '\n' : '}\n');
+  };
+  expect([...store.scanInboxGroups('owner').keys()]).toEqual(['direct', 'legacy']);
+  expect(store.scanInboxGroups('owner').size).toBe(2);
+  expect(io.reads).toBe(2);
+  expect(diagnostics).toEqual([]);
+});
