@@ -77,3 +77,104 @@ export class NativeTerminal {
     };
   };
 }
+
+export function meshWorkstation(broker: RemoteBroker, clock: Clock, native = new NativeTerminal()) {
+  // The client refuses to keep its state under the temporary directory of the host.
+  const base = mkdtempSync(join(process.cwd(), '.workstation-'));
+  const [root, configDir] = [join(base, 'root'), join(base, 'config')];
+  for (const directory of [root, configDir]) mkdirSync(directory, { mode: 0o700 });
+  const env = { HOME: base, XDG_CONFIG_HOME: configDir, XDG_RUNTIME_DIR: base, H2A_REMOTE_CONTROL: '1' };
+  const key = generateNodeKey({ configDir, env });
+  assert.equal(key.state, 'present');
+  const nodeId: string = key.nodeId;
+  const endpoint = 'wss://remote.example.test/trunk/v1';
+  const timers = {
+    now: clock.now,
+    setTimeout: (run: () => void, ms: number) => clock.schedule(ms, run),
+    clearTimeout: (cancel: unknown) => { (cancel as (() => void) | null)?.(); },
+  };
+  const deadline = clock.now() + 24 * 60 * 60_000;
+  const adapter = createTrunkAdapter({
+    meshId: attachment.meshId, tenantId: attachment.tenantId, userId: attachment.userId, endpoint,
+    lookup: approvedKey({ nodeId, enrollmentRef: attachment.enrolmentRef, publicKey: createPublicKey(key.publicKeyPem) }),
+    publicKey: createPublicKey(key.publicKeyPem), v1ExpiresAtMs: deadline, clock,
+    audit: { record() {}, flush: () => Promise.resolve() } as unknown as BrokerAudit,
+    barrierComplete: () => true,
+    authority: () => ({ brokerGeneration: 1, bootId: 'boot', stateGeneration: 1, trunkId: '', authorityExpiresAtMs: deadline }),
+  });
+  adapter.install({ onAdmitted: (scope, socket, mayOperate) => broker.connectTrunk(scope, socket, mayOperate) }, '/trunk/v1');
+
+  /** What each side has said on the link, in order, and why the link ended. */
+  const site: Wire[] = [];
+  const client: Wire[] = [];
+  const ends: string[] = [];
+  let shared = true;
+  const share = {
+    withShareAllowed: (_sid: string, enqueue: () => void) => {
+      if (!shared) return { allowed: false, reason: 'excluded' };
+      enqueue();
+      return { allowed: true };
+    },
+  };
+  const clocked = { now: clock.now, setTimeout: timers.setTimeout, clearTimeout: timers.clearTimeout };
+  const input = createTerminalInput({
+    root, env, scope: 'local', clock: clocked, isKilled: () => false, runnerAuthority: () => ({ allowed: true }),
+    connectControlPort: native.controller, ...share,
+  });
+  const bridge = createTerminalBridge({
+    clock: clocked, connectNativeClient: native.observer, input,
+    catalogue: { ...share, onUnavailable: () => () => {}, resolveOpen: async (sid: string) => ({
+      ok: true, sid, nativeId: 'native-1', socketPath: join(base, 'native.sock'), pid: 1, startedAt: 1,
+      generation: terminal.generation, incarnation: terminal.incarnation,
+    }) },
+  });
+  const rows = () => [{
+    sessionId: terminal.sid, state: 'running', workStatus: 'working', hostKind: 'native', operable: shared,
+    ...(shared ? {} : { excluded: true }), generation: terminal.generation, incarnation: terminal.incarnation,
+  }];
+  let emit = (_projection: unknown) => {};
+  const trunk = new TrunkClient({
+    root, configDir, env, clock: timers, random: () => 0.5, contract: createStaticTrunkContractProvider(),
+    enrolment: { meshId: attachment.meshId, tenantId: attachment.tenantId, endpoint, enrolmentRef: attachment.enrolmentRef, nodeId },
+    nodeKeyOptions: { configDir, env },
+    authorityStore: { configDir, env, readBootMs: () => clock.now() },
+    terminalConsumer: bridge,
+    catalogue: {
+      startWatch(listener: typeof emit) { emit = listener; emit({ rows: rows(), truncatedRows: 0 }); },
+      stopWatch() { emit = () => {}; }, applyRevokedInstances() {}, setInstanceStatus() {},
+    },
+    connector: { open(_endpoint: string, handlers: { onMessage(frame: Uint8Array): void; onClose(reason?: string): void }) {
+      let receive = (_frame: Uint8Array) => {};
+      let lost = () => {};
+      let open = true;
+      // One frame per turn and per direction, in order.
+      const line = (deliver: (frame: Uint8Array) => void, seen: Wire[]) => {
+        const decoder = new FrameDecoder();
+        return (frame: Uint8Array) => {
+          seen.push(...decoder.push(frame) as Wire[]);
+          setImmediate(() => { if (open) deliver(frame); });
+          return true;
+        };
+      };
+      const peer: UpgradeSocket = {
+        write: line((frame) => handlers.onMessage(frame), site), flush: () => Promise.resolve(),
+        close: () => { if (open) { open = false; ends.push('site'); handlers.onClose('closed'); lost(); } },
+        onMessage: (listener) => { receive = listener; }, onClose: (listener) => { lost = listener; },
+      };
+      const accepted = adapter.dial(new Request('https://remote.example.test/trunk/v1', { headers: {
+        connection: 'Upgrade', upgrade: 'websocket', 'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==',
+      } }), peer);
+      assert.ok(accepted);
+      const send = line((frame) => receive(frame), client);
+      return { send, close(reason?: string) { if (open) { open = false; ends.push(reason ?? ''); lost(); } } };
+    } },
+  });
+  return {
+    nodeId, native, site, client, ends, bridge, input,
+    start: () => trunk.start(),
+    /** `h2a remote off` for this terminal, typed at the workstation. */
+    exclude() { shared = false; bridge.revokeLocal(terminal.sid); emit({ rows: rows(), truncatedRows: 0 }); },
+    /** What travelled on the terminal channels: who, the record, its channel and what it says. */
+    dispose() { trunk.stop('test'); bridge.dispose(); rmSync(base, { recursive: true, force: true }); },
+  };
+}
