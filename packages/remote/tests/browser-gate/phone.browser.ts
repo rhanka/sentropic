@@ -205,6 +205,8 @@ for (const [length, lines] of [['that fits on the screen', 1], ['that scrolls', 
 const answeredThere = (events: readonly ChatEvent[]) =>
   ({ type: 'status', streamId: 'report', sequence: events.length + 1, data: { state: 'approval_resolved', displayId: 'save', outcome: 'cancelled' } }) as ChatEvent;
 const ASKS = 'Claude attend ton autorisation';
+const QUESTION = 'Do you want to create weekly.svg?\r\n> 1. Yes\r\n  2. Yes, for this whole session\r\n  3. No, and tell Claude what to do';
+const written = (page: Page, words: string) => page.locator('.xterm-rows > div', { hasText: words });
 /** What the bars of a browser leave of the screen of a phone. */
 const short = (page: Page) => page.setViewportSize({ width: PHONE.viewport.width, height: 740 });
 /** Whether it is on the screen from its top to its bottom, and not only in the page. */
@@ -232,8 +234,7 @@ test('should say what Claude asks, lead to the terminal with control in one tap,
   assert.deepEqual((await request.innerText()).split(/\n+/), [ASKS, 'Create the weekly sales chart?', 'reports/weekly.svg', 'Répondre dans le terminal']);
   await page.screenshot({ path: '/shots/phone-request.png', animations: 'disabled' });
 
-  const question = 'Do you want to create weekly.svg?\r\n> 1. Yes\r\n  2. Yes, for this whole session\r\n  3. No, and tell Claude what to do';
-  desk.output('Saving the chart.\r\n'.repeat(30) + question);
+  desk.output('Saving the chart.\r\n'.repeat(30) + QUESTION);
   const popup = page.waitForEvent('popup', { timeout: 5_000 });
   await request.getByRole('button').tap();
   await page.locator('#terminal-output').waitFor({ timeout: 2_000 });
@@ -241,9 +242,8 @@ test('should say what Claude asks, lead to the terminal with control in one tap,
   const yes = page.getByRole('button', { name: '1', exact: true });
   await yes.and(page.locator(':enabled')).waitFor({ timeout: 5_000 });
   await page.screenshot({ path: '/shots/phone-request-terminal.png', animations: 'disabled' });
-  const line = (words: string) => page.locator('.xterm-rows > div', { hasText: words });
   const last = page.getByRole('button', { name: fr('key.enter'), exact: true });
-  for (const [what, part] of Object.entries({ 'first choice': line('1. Yes'), 'last choice': line('3. No'), 'first key': yes, 'last key': last })) {
+  for (const [what, part] of Object.entries({ 'first choice': written(page, '1. Yes'), 'last choice': written(page, '3. No'), 'first key': yes, 'last key': last })) {
     assert.equal(await inSight(part), true, what + ' in sight, without another gesture');
   }
   await yes.tap();
@@ -254,6 +254,26 @@ test('should say what Claude asks, lead to the terminal with control in one tap,
   await page.getByRole('button', { name: fr('pane.conversation'), exact: true }).tap();
   await request.waitFor({ state: 'detached', timeout: 5_000 });
   assert.doesNotMatch(await conversation.innerText(), /Décision|annulée|reports\/weekly\.svg/, 'nothing stays in its place');
+});
+
+test('should lead to the question also from the lines that a person went to above it', async (t) => {
+  const { page, desk, conversation } = await opened(t, saveReport(), short);
+  const answer = conversation.getByRole('group', { name: ASKS, exact: true }).getByRole('button');
+  await answer.waitFor({ timeout: 5_000 });
+  desk.output('Saving the chart.\r\n'.repeat(120) + QUESTION);
+  await page.getByRole('button', { name: fr('pane.terminal'), exact: true }).tap();
+  await written(page, '1. Yes').waitFor({ timeout: 2_000 });
+  const screen = page.locator('#terminal-output');
+  const { x, y, width } = (await screen.boundingBox())!;
+  for (const by of [{ y: 240 }, { x: -240 }]) await swipe(page, { x: x + 0.8 * width, y: y + 60 }, by);
+  const end = page.getByRole('button', { name: fr('terminal.toEnd'), exact: true });
+  await end.waitFor({ timeout: 2_000 });
+  await page.getByRole('button', { name: fr('pane.conversation'), exact: true }).tap();
+  await answer.tap();
+  await written(page, '1. Yes').waitFor({ timeout: 2_000 });
+  assert.equal(await inSight(written(page, '1. Yes')), true);
+  assert.equal(await screen.evaluate((node) => node.scrollLeft), 0, 'from its first letter');
+  assert.equal(await end.isVisible(), false);
 });
 
 test('should keep the answer to a long request in reach, and all of its text', async (t) => {

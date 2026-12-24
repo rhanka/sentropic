@@ -132,10 +132,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   screen.append(host);
   const foot = Object.assign(doc.createElement('div'), { className: 'remote-screen-foot' });
   host.append(foot);
-  const end = action(foot, null, () => {
-    surface.toEnd?.();
-    focusScreen();
-  });
+  const end = action(foot, null, goToEnd);
   end.classList.add('remote-screen-end', 'remote-touch');
   end.hidden = true;
   const endName = doc.createElement('span');
@@ -660,6 +657,10 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     if (canType() && isTerminalPaneVisible()) surface.focus();
     else host.focus({ preventScroll: true });
   }
+  function goToEnd() {
+    surface.toEnd?.();
+    focusScreen();
+  }
   const release = action(options.toolbar ?? controls, 'control.release',
     () => options.sessionAction ? options.sessionAction('release') : releaseControl(true));
   function releaseControl(byHand = false) {
@@ -1040,7 +1041,9 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     withControl,
     /** The program asks something: the person comes here to answer it with one key. The same tap asks for control. */
     answer() {
-      focusScreen();
+      goToEnd();
+      // A question begins at the left, wherever the person was.
+      host.scrollLeft = 0;
       if (!wish) withControl(focusScreen, () => {});
       // The bar above says that control is asked for: the place under it is known.
       promptBar.reveal();
