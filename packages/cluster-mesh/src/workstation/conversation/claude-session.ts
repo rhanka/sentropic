@@ -39,7 +39,7 @@ function processFault(error: unknown, bound: boolean): null {
     if (bound) throw new SourceStopped('session-ended');
     return null;
   }
-  if (!bound && sourceStop(error)?.reason === 'access-refused') return null;
+  if (!bound) return null;
   throw error;
 }
 
@@ -73,7 +73,9 @@ async function metadata(path: string): Promise<Record<string, unknown> | null> {
   });
 }
 
-async function sessionOf(pid: number, options: ClaudeSessionOptions, bound: boolean): Promise<ClaudeSession | null> {
+type Candidate = Omit<ClaudeSession, 'transcript'> & { path: string };
+
+async function sessionOf(pid: number, options: ClaudeSessionOptions, bound: boolean): Promise<Candidate | null> {
   const proc = options.proc ?? '/proc';
   const processDir = join(proc, String(pid));
   const owner = await stat(processDir).catch(error => processFault(error, bound));
@@ -86,7 +88,7 @@ async function sessionOf(pid: number, options: ClaudeSessionOptions, bound: bool
   const ticks = await startTicks(proc, pid, bound);
   if (!ticks || !/^\d+$/.test(ticks)) return null;
   const record = await metadata(join(config, 'sessions', `${pid}.json`)).catch(error => {
-    if (!bound && sourceStop(error)?.reason === 'access-refused') return null;
+    if (!bound) return null;
     throw error;
   });
   if (!record) return null;
@@ -94,17 +96,18 @@ async function sessionOf(pid: number, options: ClaudeSessionOptions, bound: bool
     if (bound) throw new SourceStopped('identity-changed');
     return null;
   }
-  // The process now has its own matching record. Its checks must fail closed.
+  // A matching neighbour can still be a side chain or exit during the scan.
   const { sessionId, cwd, name } = record;
   if (typeof sessionId !== 'string' || !SESSION_ID.test(sessionId) || typeof cwd !== 'string' || !isAbsolute(cwd) ||
-      await readlink(join(processDir, 'cwd')).catch(error => processFault(error, true)) !== cwd ||
-      record.agentId || record.isSidechain) {
-    throw new SourceStopped('identity-changed');
+      record.agentId || record.isSidechain ||
+      await readlink(join(processDir, 'cwd')).catch(error => processFault(error, bound)) !== cwd ||
+      await startTicks(proc, pid, bound) !== ticks) {
+    if (bound) throw new SourceStopped('identity-changed');
+    return null;
   }
   const folder = cwd.replace(/[^a-zA-Z0-9]/g, '-');
-  const transcript = await identifyFile(join(config, 'projects', folder, `${sessionId}.jsonl`));
-  if (await startTicks(proc, pid, true) !== ticks) throw new SourceStopped('identity-changed');
-  return { pid, sessionId, cwd, procStart: ticks, transcript, status: typeof record.status === 'string' ? record.status : '',
+  const path = join(config, 'projects', folder, `${sessionId}.jsonl`);
+  return { pid, sessionId, cwd, procStart: ticks, path, status: typeof record.status === 'string' ? record.status : '',
     ...(typeof name === 'string' && name.trim() ? { name: name.trim() } : {}) };
 }
 
@@ -119,7 +122,7 @@ export async function findClaudeSession(
   const proc = options.proc ?? '/proc';
   if (!Number.isSafeInteger(pid) || pid <= 1) return null;
   try {
-    const rootStart = await startTicks(proc, pid, prior?.pid === pid);
+    const rootStart = await startTicks(proc, pid, !!prior);
     if (!rootStart) return null;
     if (prior) {
       const ticks = prior.pid === pid ? rootStart : await startTicks(proc, prior.pid, true);
@@ -130,17 +133,35 @@ export async function findClaudeSession(
       seen += generation.length;
       if (seen > MAX_DESCENDANTS) return null;
       const sessions = (await Promise.all(generation.map(item => sessionOf(item, options, item === prior?.pid))))
-        .filter(item => item !== null);
-      if (sessions.length > 1) return null;
-      const session = sessions[0];
-      if (session) {
-        const current = await startTicks(proc, pid, session.pid === pid || prior?.pid === pid);
+        .filter((item): item is Candidate => item !== null);
+      if (sessions.length > 1) {
+        const bound = sessions.find(item => item.pid === prior?.pid);
+        if (bound) await identifyFile(bound.path); // a definite refusal still wins
+        return null;
+      }
+      const candidate = sessions[0];
+      if (candidate) {
+        // Decide ambiguity before opening any candidate's transcript.
+        const { path, ...session } = candidate;
+        let transcript;
+        try { transcript = await identifyFile(path); }
+        catch (error) {
+          if (prior && prior.pid !== session.pid) return null;
+          throw error;
+        }
+        if (session.pid !== pid && await startTicks(proc, session.pid, prior?.pid === session.pid) !== session.procStart) {
+          if (prior?.pid === session.pid) throw new SourceStopped('identity-changed');
+          return null;
+        }
+        const current = await startTicks(proc, pid, session.pid === pid || !!prior);
         if (!current) return null;
-        if (current !== rootStart) throw new SourceStopped('identity-changed');
-        return session;
+        if (current !== rootStart || (session.pid === pid && current !== session.procStart)) {
+          throw new SourceStopped('identity-changed');
+        }
+        return { ...session, transcript };
       }
       generation = (await Promise.all(generation.map(item => children(proc, item)
-        .catch(error => processFault(error, item === prior?.pid) ?? [])))).flat();
+        .catch(error => processFault(error, item === prior?.pid || (item === pid && !!prior)) ?? [])))).flat();
     }
   } catch (error) {
     const stop = sourceStop(error);

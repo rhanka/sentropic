@@ -1,4 +1,4 @@
-import { copyFileSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { findClaudeSession } from '../../../src/workstation/conversation/claude-session.js';
@@ -11,6 +11,10 @@ vi.mock('node:fs/promises', async importOriginal => {
   return { ...fs,
     async readFile(path: string, encoding: BufferEncoding) {
       const code = faults.get(path);
+      if (code === 'last-read') {
+        faults.set(path, 'ESRCH');
+        return fs.readFile(path, encoding);
+      }
       if (code) throw Object.assign(new Error(code), { code });
       return fs.readFile(path, encoding);
     },
@@ -60,6 +64,50 @@ it('skips a vanished neighbour but reports a confirmed process vanishing during 
   expect(prior?.pid).toBe(fake.pid);
   faults.set(join(dir(fake.pid), 'environ'), 'ESRCH');
   await expect(findClaudeSession(10, fake, prior)).rejects.toMatchObject({ reason: 'session-ended' });
+});
+
+it.each(['agent', 'sidechain', 'id', 'cwd', 'readlink', 'ticks', 'json', 'io'])(
+  'isolates a matching neighbour with a %s fault even before the bound generation', async fault => {
+    const { fake, dir } = tree(fault === 'agent' || fault === 'io');
+    const path = join(fake.env.HOME, '.claude', 'sessions', '11.json');
+    writeFileSync(path, fault === 'json' ? '{' : JSON.stringify({
+      pid: 11, procStart: '777', sessionId: fault === 'id' ? '../bad' : 'other-session',
+      cwd: fault === 'cwd' ? '/wrong' : '/work', agentId: fault === 'agent' ? 'child' : undefined,
+      isSidechain: fault === 'sidechain',
+    }));
+    if (fault === 'readlink') unlinkSync(join(dir(11), 'cwd'));
+    if (fault === 'io') faults.set(join(dir(11), 'environ'), 'EIO');
+    const lookup = (prior?: Awaited<ReturnType<typeof findClaudeSession>>) => {
+      if (fault === 'ticks') faults.set(join(dir(11), 'stat'), 'last-read');
+      return findClaudeSession(10, fake, prior);
+    };
+    const prior = await lookup();
+    expect(prior?.pid).toBe(fake.pid);
+    expect(await lookup(prior)).toEqual(prior);
+    fake.setSession({ agentId: 'child' });
+    await expect(lookup(prior)).rejects.toMatchObject({ reason: 'identity-changed' });
+  });
+
+it('treats an unsafe transcript on a second candidate as doubt and still detects loss of the root', async () => {
+  const { fake, dir } = tree();
+  const prior = await findClaudeSession(10, fake);
+  writeFileSync(join(fake.env.HOME, '.claude', 'sessions', '11.json'),
+    JSON.stringify({ pid: 11, procStart: '777', sessionId: 'other-session', cwd: '/work' }));
+  symlinkSync('unsafe', fake.path.replace(SESSION, 'other-session'));
+  expect(await findClaudeSession(10, fake, prior)).toBeNull();
+  symlinkSync('unsafe', fake.path);
+  await expect(findClaudeSession(10, fake, prior)).rejects.toMatchObject({ reason: 'access-refused' });
+  unlinkSync(join(dir(10), 'stat'));
+  await expect(findClaudeSession(10, fake, prior)).rejects.toMatchObject({ reason: 'session-ended' });
+});
+
+it('does not let an unsafe new neighbour above the bound process close the watch', async () => {
+  const { fake } = tree(true);
+  const prior = await findClaudeSession(10, fake);
+  writeFileSync(join(fake.env.HOME, '.claude', 'sessions', '11.json'),
+    JSON.stringify({ pid: 11, procStart: '777', sessionId: 'other-session', cwd: '/work' }));
+  symlinkSync('unsafe', fake.path.replace(SESSION, 'other-session'));
+  expect(await findClaudeSession(10, fake, prior)).toBeNull();
 });
 
 it('distinguishes a stale neighbour record from two matching records and a refused transcript', async () => {
