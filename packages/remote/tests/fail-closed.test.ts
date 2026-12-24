@@ -15,6 +15,11 @@ const origin = 'https://remote.example.test';
 const [snapshot] = sxWireVectors().nodeToApp;
 const flow = () => new Promise((resolve) => { setImmediate(resolve); });
 const first = 'aaaaaaaaaaaaaaaaaaaaaa', second = 'bbbbbbbbbbbbbbbbbbbbbb';
+/** Where the next older page starts, after the first one. */
+const place = '0123456789abcdef';
+/** The status of an answer that comes at once, else 'waiting'. */
+const settled = async (response: Promise<Response>) =>
+  await Promise.race([response.then(({ status }) => status), new Promise((resolve) => { setTimeout(resolve, 50, 'waiting'); })]);
 const row = (fields: object = {}) => ({ sid: terminal.sid, operable: true, workStatus: 'working', generation: terminal.generation,
   incarnation: terminal.incarnation, shareRevision: first, workspaceId: 'ws-a', ...fields }) as CatalogueRow;
 // The session is the 18th row in sid order, in the second part of a list: the part that waits on the second page.
@@ -82,7 +87,7 @@ async function world(t: TestContext, checked: boolean) {
     await flow();
     const request = asked().at(-1)!;
     host.receive({ v: 1, s: 100, t: 'x-sx-page', ch, sid: terminal.sid, producer: request.producer, requestId: request.requestId,
-      index: 0, last: true, partial: false, before: null, event: { turnId: 't1', kind: 'content_delta', data: { delta: 'Older words.' } } } as unknown as TrunkRecord,
+      index: 0, last: true, partial: false, before: place, event: { turnId: 't1', kind: 'content_delta', data: { delta: 'Older words.' } } } as unknown as TrunkRecord,
     1_000);
     assert.equal((await wait).status, 200, 'the first older page is read');
     return terminalOf;
@@ -93,6 +98,12 @@ async function world(t: TestContext, checked: boolean) {
   await flow();
   return {
     s, tab, other, list, say, room, open, get,
+    /** The next older page, asked of the workstation, which does not answer it. */
+    async pending(ref: string) {
+      const answer = get('history?before=' + place, ref);
+      await flow();
+      return { answer };
+    },
     get host() { return host; },
     redial() { host.drop(); host = s.node(); catSeq = 0; },
     set check(value: Check) { check = value; },
@@ -125,10 +136,11 @@ async function world(t: TestContext, checked: boolean) {
 type World = Awaited<ReturnType<typeof world>>;
 
 /** What comes out of a case: summaries said beside the list, the older page read again, a size relayed, a list online. */
-interface Out { said: readonly string[]; older?: number; size?: boolean; online?: boolean }
+interface Out { said: readonly string[]; older?: number; pending?: unknown; size?: boolean; online?: boolean }
 
 // Event × state → output. `older` is the status of the older page read again, or of the bootstrap of a terminal
-// opened again after the event; `size` is a size said after the event; `online` is an online list of the session.
+// opened again after the event; `pending` that of the next older page, asked before the event; `size` is a size
+// said after the event; `online` is an online list of the session.
 const table: { event: string; state: string; checked: boolean; run(w: World): Promise<Out> }[] = [
   ...(['wait', 'refuse', 'approve'] as const).map((answer) => ({
     event: 'the watch of the list starts again on the same link', state: 'its check ' + answer + 's', checked: true,
@@ -153,8 +165,10 @@ const table: { event: string; state: string; checked: boolean; run(w: World): Pr
       return { said: w.told(page), online: w.online(page) > 0 };
     },
   })),
-  {
-    event: 'the watch of the list starts again on the same link', state: 'a check of the previous watch answers late', checked: true,
+  ...(['nothing', 'refuse', 'approve'] as const).map((next) => ({
+    event: 'the watch of the list starts again on the same link',
+    state: 'a check of the previous watch answers late, ' + (next === 'nothing' ? 'before the next list' : 'then the next check ' + next + 's'),
+    checked: true,
     async run(w: World): Promise<Out> {
       // A list of the first watch waits for its check; the watch stops and starts again before the workstation sends its list.
       w.check = 'wait';
@@ -167,9 +181,17 @@ const table: { event: string; state: string; checked: boolean; run(w: World): Pr
       w.say('Said on the next watch.');
       w.s.clock.advance(1_000);
       w.room(page);
+      if (next !== 'nothing') {
+        w.check = 'wait';
+        w.list();
+        w.s.clock.advance(1_000);
+        w.room(page);
+        await w.answer(next === 'approve');
+        w.room(page);
+      }
       return { said: w.told(page), online: w.online(page) > 0 };
     },
-  },
+  })),
   ...(['wait', 'refuse', 'approve'] as const).map((answer) => ({
     event: 'the link comes back', state: 'its check ' + answer + 's', checked: true,
     async run(w: World): Promise<Out> {
@@ -205,13 +227,15 @@ const table: { event: string; state: string; checked: boolean; run(w: World): Pr
       // The second page reads the first part of its list; the part of the session waits.
       w.room(w.other, 1);
       const from = w.other.socket.frames.length;
+      const pending = await w.pending(kept.ref);
       w.tab.send({ t: 'term.close', ch: 9, sid: terminal.sid });
       w.host.receive((withdrawal === 'err excluded' ? { v: 1, t: 'err', ch: closed.ch, s: 40, code: 'excluded', retryable: false }
         : { v: 1, t: 'term.closed', ch: closed.ch, s: 40, sid: withdrawal === 'term.closed opt-out' ? terminal.sid : 'sid-z', reason: 'opt-out' }) as unknown as TrunkRecord);
       w.s.clock.advance(1_000);
       for (let i = 0; i < 4; i++) w.room(w.other, 8);
       assert.equal(w.host.socket.closed, undefined, 'the link of every session stays');
-      return { said: w.told(w.other, from), older: (await w.get('history', kept.ref)).status, size: w.size(w.other, kept.ch, 9) };
+      return { said: w.told(w.other, from), older: (await w.get('history', kept.ref)).status, pending: await settled(pending.answer),
+        size: w.size(w.other, kept.ch, 9) };
     },
   })),
   {
@@ -224,10 +248,12 @@ const table: { event: string; state: string; checked: boolean; run(w: World): Pr
       w.room(w.tab);
       w.room(w.other, 1);
       const from = w.other.socket.frames.length;
+      const pending = await w.pending(kept.ref);
       w.host.receive({ v: 1, t: 'err', ch: stale.ch, s: 40, code: 'stale-share-revision', retryable: false } as unknown as TrunkRecord);
       w.s.clock.advance(1_000);
       for (let i = 0; i < 4; i++) w.room(w.other, 8);
-      return { said: w.told(w.other, from), older: (await w.get('history', kept.ref)).status, size: w.size(w.other, kept.ch, 9) };
+      return { said: w.told(w.other, from), older: (await w.get('history', kept.ref)).status, pending: await settled(pending.answer),
+        size: w.size(w.other, kept.ch, 9) };
     },
   },
   {
@@ -272,15 +298,20 @@ const expected: Record<string, Out> = {
   'the watch of the list starts again on the same link × its check waits': { said: [], online: false },
   'the watch of the list starts again on the same link × its check refuses': { said: [], online: false },
   'the watch of the list starts again on the same link × its check approves': { said: ['Said on the next watch.'], online: true },
-  'the watch of the list starts again on the same link × a check of the previous watch answers late': { said: [], online: false },
+  'the watch of the list starts again on the same link × a check of the previous watch answers late, before the next list': { said: [], online: false },
+  'the watch of the list starts again on the same link × a check of the previous watch answers late, then the next check refuses':
+    { said: [], online: false },
+  'the watch of the list starts again on the same link × a check of the previous watch answers late, then the next check approves':
+    { said: ['Said on the next watch.'], online: true },
   'the link comes back × its check waits': { said: [], older: 403, size: false, online: false },
   'the link comes back × its check refuses': { said: [], older: 403, size: false, online: false },
   'the link comes back × its check approves': { said: ['Said on the next link.'], older: 200, size: true, online: true },
-  'the workstation withdraws a share after the site closed its terminal × err excluded': { said: [], older: 403, size: false },
-  'the workstation withdraws a share after the site closed its terminal × term.closed opt-out': { said: [], older: 403, size: false },
+  'the workstation withdraws a share after the site closed its terminal × err excluded': { said: [], older: 403, pending: 403, size: false },
+  'the workstation withdraws a share after the site closed its terminal × term.closed opt-out': { said: [], older: 403, pending: 403, size: false },
   'the workstation withdraws a share after the site closed its terminal × term.closed opt-out of another session':
-    { said: ['Said before.'], older: 200, size: true },
-  'the workstation says that a revision is not the share\'s any more × on another channel of the share': { said: [], older: 403, size: false },
+    { said: ['Said before.'], older: 200, pending: 'waiting', size: true },
+  'the workstation says that a revision is not the share\'s any more × on another channel of the share':
+    { said: [], older: 403, pending: 403, size: false },
   'the workstation says that a revision is not the share\'s any more × then lists its new revision':
     { said: ['Said of the new revision.'], older: 200, size: true },
   'a share leaves the list and comes back under the same revision × their checks wait': { said: [], older: 403 },
