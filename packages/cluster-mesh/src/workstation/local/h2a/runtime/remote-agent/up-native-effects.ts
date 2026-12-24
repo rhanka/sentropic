@@ -32,7 +32,7 @@ import { createLeaseDeadlineClock, readProcUptime, type LeaseDeadlineClock } fro
 import type { QualifiedClockSample } from "./qualified-clock.js";
 import { createRunnerEffectGate } from "./native-effect-gate.js";
 import { readPublishedQualifiedClock } from "./qualified-clock-anchor.js";
-import { readRunnerAuthority, type RunnerAuthorityRecord } from "./runner-authority-store.js";
+import { readBootMs, readRunnerAuthority, type RunnerAuthorityRecord } from "./runner-authority-store.js";
 import type { RunnerAuthorityCheck } from "./runner-authority.js";
 import type { RunnerAuthorityStoreOptions } from "./runner-authority-store.js";
 import { createTerminalBridge, type TerminalBridge, type TerminalBridgeOptions } from "./terminal-bridge.js";
@@ -50,6 +50,7 @@ export type RemoteUpCatalogue = Pick<
 > & Partial<Pick<CatalogueProjector, "withLiveChatAllowed" | "conversationAllowed">>;
 
 export interface RemoteUpNativeEffectsOptions extends RunnerAuthorityStoreOptions {
+  readonly monotonicNow?: () => number;
   /** The store root: link status, kill flag, serving latch, clock anchor. */
   readonly root: string;
   readonly catalogue: RemoteUpCatalogue;
@@ -216,7 +217,11 @@ export function createRemoteUpNativeEffects(
   const bridge: TerminalBridge = createTerminalBridge({
     ...(options.bridge ?? {}),
     catalogue: options.catalogue,
-    conversation: options.bridge?.conversation ?? createConversationModule({ env: options.env ?? process.env }),
+    conversation: options.bridge?.conversation ?? createConversationModule({
+      env: options.env ?? process.env,
+      readBootMs: () => readBootMs(options),
+      monotonicNow: options.monotonicNow
+    }),
     input
   });
 

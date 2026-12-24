@@ -164,6 +164,7 @@ export function startRemoteUpRunnerForCli(options: CliUpRunnerOptions): RemoteCo
     ...(options.bridge !== undefined ? { bridge: options.bridge } : {}),
     ...(options.input !== undefined ? { input: options.input } : {}),
     ...(options.readBootMs !== undefined ? { readBootMs: options.readBootMs } : {}),
+    monotonicNow: options.clock?.monotonicNow?.bind(options.clock),
     // The boundary asks the RUNNER on every effect, so a gate the runner
     // installs after `up` is honoured and one it withdrew is not.
     readRunnerAuthority: (): RunnerAuthorityCheck | undefined => activeRunnerGate()
