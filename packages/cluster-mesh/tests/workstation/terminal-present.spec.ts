@@ -41,7 +41,10 @@ it('keeps two observers independent of frozen live ranges and a whole resume exa
   await vi.advanceTimersByTimeAsync(32);
   expect(a.text()).toBe(b.text());
   expect(a.text().endsWith('\x1b[LIVE')).toBe(true);
-  expect((await page(4, 8, 7)).text()).toBe('old-8LIVE');
+  // No screen can hand out a gap cursor before 2. Replay this unambiguous cursor exactly.
+  const whole = await page(4, 8, 1);
+  expect(whole.text()).toBe(chunks.slice(1).map(c => c.data).join(''));
+  expect(whole.out().at(-1)).toMatchObject({ firstSeq: 8, lastSeq: 9 });
   expect(client.snapshot).toHaveBeenCalledTimes(2);
 });
 
@@ -114,19 +117,21 @@ it('never sends a paused segment after a withdrawal', async () => {
   expect(p.types()).toEqual(['term.opened', 'term.out', 'err', 'term.close']);
 });
 
-it('keeps another page at an identical whole cursor exact during and after a gap repair', async () => {
-  const { page, bridge, client } = observer();
+it('repairs the same ambiguous cursor independently on another page, even after broker credit', async () => {
+  const { page, bridge, client, frame } = observer();
+  const expected = reset + 'above\r\n\n' + composeScreenPaint(frame);
   const range = bridge.rangeIndex.recordRange('session', 'g', 'i', { firstSeq: 4, lastSeq: 6 });
   const partial = await page(2, 0, 7, segment);
   expect(partial.types()).toEqual(['term.gap', 'term.opened']);
   expect(bridge.rangeIndex.getRangeStartingAt('session', 'g', 'i', 4)).toEqual(range);
-  expect((await page(3, 8, 7)).text()).toBe('old-8');
+  expect((await page(3, 8, 7)).text()).toBe(expected);
   await partial.grant();
   expect(partial.out().at(-1)).toMatchObject({ firstSeq: 8, segLast: true });
   await partial.grant(); // Full credit again proves the final record reached the broker.
   bridge.onClose?.(2, 'link');
-  expect((await page(4, 8, 7)).text()).toBe('old-8');
-  expect(client.snapshot).toHaveBeenCalledOnce();
+  expect((await page(4, 8, 7)).text()).toBe(expected);
+  expect(client.snapshot).toHaveBeenCalledTimes(3);
+  expect(client.readOutput.mock.calls.map(call => call[1])).toEqual([8, 8]);
 });
 
 it('sends the newer screen when a gap cursor matches the state sampled before the snapshot', async () => {

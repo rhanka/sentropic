@@ -35,7 +35,7 @@ import type {
   TrunkLinkTerminationCause,
   TrunkTerminalConsumer
 } from "./trunk-client.js";
-import { MAX_CREDIT_WINDOW_BYTES, MAX_CREDIT_WINDOW_RECORDS, type CreditAvailability } from "./trunk-credit.js";
+import { MAX_CREDIT_WINDOW_BYTES, type CreditAvailability } from "./trunk-credit.js";
 import type {
   TermExit,
   TermOpen,
@@ -55,7 +55,7 @@ export const TERMINAL_BRIDGE_ABOVE_TRIES = 8 as const;
 export const TERMINAL_BRIDGE_ABOVE_LINES = 1_000 as const;
 const SCREEN_RESET = "\x18\x1bc\x1b[?2026h";
 const MAX_SCREEN_BYTES = 512 * 1024;
-export const TERMINAL_BRIDGE_UNSHOWN_CURSORS = 256 as const;
+const MIN_SCREEN_SEQ = 3;
 
 export interface NativeObserverSessionState {
   readonly id: string;
@@ -298,8 +298,6 @@ interface ChannelState {
   generation?: string;
   incarnation?: string;
   client: NativeTerminalObserverClient | null;
-  /** The broker may hold this gap cursor until it receives the whole screen. */
-  pendingGap?: number;
   cancelScreenRead?: () => void;
   exitAfterScreen?: NativeObserverSessionState["exit"];
   assembler: TerminalOutputAssembler | null;
@@ -344,10 +342,6 @@ function withLinesAbove(above: NativeHistory | undefined, rows: number, screen: 
   return SCREEN_RESET + lines.slice(from).join("\r\n") + "\r\n" + "\n".repeat(rows - 1) + screen;
 }
 
-function cursorKey({ sid, generation, incarnation, open }: ChannelState, seq: number): string {
-  return JSON.stringify([sid, generation, incarnation, open.shareRevision, seq]);
-}
-
 export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBridge {
   const catalogue = options.catalogue;
   const clock = options.clock ?? DEFAULT_CLOCK;
@@ -362,11 +356,6 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
   const shareRevocation = options.shareRevocation;
 
   const channels = new Map<number, ChannelState>();
-  /**
-   * The cursors that the gap of a screen gave to a reader. After a cut before the screen arrived, the site
-   * comes back with one: it holds none of the output before it, and only a screen can follow.
-   */
-  const unshown = new Set<string>();
   let disposed = false;
 
   const unsubscribeUnavailable = catalogue.onUnavailable((ev: CatalogueUnavailableEvent) => {
@@ -422,9 +411,6 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
     if (chState.closed) return;
     chState.closed = true;
     chState.cancelScreenRead?.();
-    if (chState.pendingGap !== undefined && (reason === "link" || reason === "peer-close")) {
-      rememberUnshown(chState, chState.pendingGap);
-    }
     if (chState.attachedToInput) {
       input?.onChannelClose(chState.ch, reason);
     }
@@ -716,10 +702,12 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
     }
   }
 
-  /** Start at a complete screen, or leave the ordinary replay path intact. */
-  async function presentScreen(channel: ChannelState, initial: ValidatedLh04State): Promise<NativeObserverReplay | undefined> {
+  /** Only a validated frame can confirm that a numbered cursor is still at the head. */
+  async function presentScreen(
+    channel: ChannelState, initial: ValidatedLh04State
+  ): Promise<NativeObserverReplay | "current" | undefined> {
     const { client, nativeId, open } = channel;
-    if (!client?.snapshot || !nativeId || initial.latestSeq < 3) return undefined;
+    if (!client?.snapshot || !nativeId) return undefined;
     const start = clock.now();
     const linesUntil = start + TERMINAL_BRIDGE_ABOVE_TIMEOUT_MS;
     const screenUntil = start + TERMINAL_BRIDGE_SCREEN_TIMEOUT_MS;
@@ -738,8 +726,9 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
           state.pid !== channel.pid || state.startedAt !== channel.startedAt || !validateLh04State(state)) return undefined;
       let paint;
       try { paint = boundedTerminalPaint(shot); } catch { return undefined; }
-      if (!paint || paint.seq < initial.latestSeq || paint.seq <= (open.afterSeq ?? 0) ||
+      if (!paint || paint.seq < initial.latestSeq ||
           paint.seq > state.latestSeq || Buffer.byteLength(SCREEN_RESET + paint.data) > MAX_SCREEN_BYTES) return undefined;
+      if (paint.seq === open.afterSeq) return "current";
 
       // The host samples state after the frame. Only the frame fixes K and the grid at K.
       const { seq, cols, rows } = paint;
@@ -758,11 +747,6 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
       width = cols;
     }
     return best;
-  }
-
-  function rememberUnshown(chState: ChannelState, toSeq: number): void {
-    unshown.add(cursorKey(chState, toSeq));
-    if (unshown.size > TERMINAL_BRIDGE_UNSHOWN_CURSORS) unshown.delete(unshown.values().next().value!);
   }
 
   async function performReadAndEmit(chState: ChannelState, screen?: NativeObserverReplay): Promise<void> {
@@ -855,14 +839,12 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
       const shareRes = catalogue.withShareAllowed(chState.sid, () => {
         if (chState.closed) return;
         if (replay.gap !== null) {
-          if (screen) chState.pendingGap = replay.gap.toSeq;
           const sent = chState.ctx.sendControl({
             t: "term.gap",
             sid: chState.sid,
             fromSeq: replay.gap.fromSeq,
             toSeq: replay.gap.toSeq
           });
-          if (!sent) chState.pendingGap = undefined;
           if (!sent || chState.closed) return;
         }
         opened = chState.ctx.sendControl({
@@ -1041,17 +1023,20 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
       abortChannelWithErr(chState, "resume-unavailable", false, false);
       return;
     }
-    const beforeScreen = afterSeq !== null && unshown.has(cursorKey(chState, afterSeq));
-    let screen: NativeObserverReplay | undefined;
-    if (afterSeq === null || receivedSegBytes > 0 || beforeScreen) {
-      screen = await presentScreen(chState, validState);
-      if (chState.closed) return;
-      // A gap cursor or a partial first screen cannot identify a retained chunk.
-      if (!screen && (beforeScreen || (afterSeq === null && receivedSegBytes > 0))) {
-        abortChannelWithErr(chState, "resume-unavailable", false, false);
-        return;
-      }
+    // A gap for screen K gives the peer K-1 before any segment arrives. Even
+    // with zero prefix bytes that cursor is indistinguishable from applied
+    // output. Neither a new share nor another reader's credit proves delivery.
+    const possibleGap = afterSeq !== null && afterSeq >= MIN_SCREEN_SEQ - 1;
+    const tryScreen = possibleGap || (validState.latestSeq >= MIN_SCREEN_SEQ && (afterSeq === null || receivedSegBytes > 0));
+    const opening = tryScreen ? await presentScreen(chState, validState) : undefined;
+    if (chState.closed) return;
+    // Never splice a raw suffix onto a possibly missing screen, even when
+    // the earlier state reply placed the cursor at the head.
+    if (!opening && (possibleGap || (afterSeq === null && receivedSegBytes > 0))) {
+      abortChannelWithErr(chState, "resume-unavailable", false, false);
+      return;
     }
+    const screen = opening === "current" ? undefined : opening;
     const effectiveAfterSeq = afterSeq ?? 0;
     chState.assembler = new TerminalOutputAssembler({
       sid: chState.sid,
@@ -1217,12 +1202,6 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
       if (!chState || chState.closed || !hasUsableCredit(available)) return;
 
       if (chState.openedSent && chState.assembler) {
-        // A full window after the last segment proves the broker has acknowledged it.
-        if (chState.pendingGap !== undefined && chState.assembler.lastSentSeq > chState.pendingGap &&
-            available.records === MAX_CREDIT_WINDOW_RECORDS) {
-          if (chState.open.afterSeq !== null) unshown.delete(cursorKey(chState, chState.open.afterSeq));
-          chState.pendingGap = undefined;
-        }
         if (chState.exitAfterScreen !== undefined) {
           pumpSend(chState, true);
           if (!chState.closed && !chState.assembler.hasPendingData()) emitExitOnceAndClose(chState, chState.exitAfterScreen);
