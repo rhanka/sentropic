@@ -5,7 +5,7 @@ import { isSxRecord } from '../../../src/trunk/sx.js';
 import { Follower } from '../../../src/workstation/conversation/follower.js';
 import { History } from '../../../src/workstation/conversation/history.js';
 import { CONVERSATION_POLL_MS } from '../../../src/workstation/conversation/index.js';
-import { ConversationJournal } from '../../../src/workstation/conversation/journal.js';
+import { ConversationJournal, type ConversationChannel } from '../../../src/workstation/conversation/journal.js';
 import { LiveTextFiles } from '../../../src/workstation/conversation/live-files.js';
 import { findClaudeSession, type ClaudeSession } from '../../../src/workstation/conversation/claude-session.js';
 import { ShareUpdateInProgress } from '../../../src/workstation/conversation/read-gate.js';
@@ -29,7 +29,7 @@ async function opened(limit = 8, first: string | null = user('u', 'go'), live = 
   const watch = { v: 1, t: 'x-sx-watch', s: 1, ch: 2, sid, producer: null, afterCliSeq: 0,
     receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: limit, sendLimitBytes: 131072 } as const;
   const handoff = vi.fn(() => true);
-  expect(stream.attach({
+  const channel: ConversationChannel = {
     ch: 2, sid, pid: claude.pid, identity: stream.identity, allowed,
     handoff: async send => { if (handoff() && allowed()) send(() => allowed()); },
     send(record) {
@@ -41,13 +41,14 @@ async function opened(limit = 8, first: string | null = user('u', 'go'), live = 
       sent.push(record);
       return Buffer.byteLength(JSON.stringify(record));
     },
-  }, watch, false)).toBe(true);
+  };
+  expect(stream.attach(channel, watch, false)).toBe(true);
   await stream.tick();
   expect(sent).toHaveLength(first?.endsWith('\n') ? 2 : 0);
   const older = (requestId = 'older') => stream.history({
     v: 1, t: 'x-sx-history', ch: 2, sid, s: 2, producer: stream.producer, requestId, before: null,
   });
-  return { claude, closed, lookup, allowed, handoff, stream, sent, producer: stream.producer, watch, pages, older, now };
+  return { claude, closed, lookup, allowed, handoff, stream, sent, producer: stream.producer, watch, pages, older, now, channel };
 }
 
 function updating(): never { throw new ShareUpdateInProgress('writing'); }
@@ -298,6 +299,89 @@ describe('live text under the same consent, handoff and journal as finished text
       .toEqual(['capabilities', 'user_message', 'retry true', 'done', 'user_message', 'right', 'done']);
     await until(() => !existsSync(want));
     stream.close();
+  });
+
+  it('keeps the first dropped step blocked and counts the next conflict after a resume', async () => {
+    const { stream, channel, sent, want, put, watch, deltas } = await live();
+    put('wrong ');
+    await stream.tick();
+    put('retry ', { attempt: 1 });
+    await stream.tick();
+    await stream.tick();
+    const last = sent.at(-1)!;
+    expect(last.payload.data.status).toBe('user_message');
+    stream.detach();
+    expect(stream.attach(channel, { ...watch, producer: last.producer, afterCliSeq: last.cliSeq }, true)).toBe(true);
+    await stream.tick();
+    put('retry ', { attempt: 1 });
+    await stream.tick();
+    expect(deltas()).toEqual(['wrong ']);
+    put('next ', { step: 1 });
+    await stream.tick();
+    expect(deltas()).toEqual(['wrong ', 'next ']);
+    put('another retry ', { step: 1, attempt: 1 });
+    await stream.tick();
+    expect(sent.at(-1)?.payload.data.status).toBe('gap');
+    await until(() => !existsSync(want));
+    stream.close();
+  });
+
+  it.each(['gap', 'reread', 'snapshot'])('keeps live text off across a link cut at the second %s until a new watch', async cut => {
+    const claude = fakeClaude([user('u', 'go', { promptId: 'prompt-1' })]);
+    const module = start(claude);
+    const dir = join(claude.env.HOME, '.config', 'sentropic', 'live-text');
+    const want = join(dir, SESSION + '.want');
+    const put = (text: string, step: number, attempt = 0) =>
+      writeFileSync(join(dir, SESSION + '.live'), JSON.stringify(sample(text, { step, attempt })), { mode: 0o600 });
+    const first = new Reader(module, claude);
+    let held = false;
+    const send = first.channel.handoff;
+    first.channel.handoff = async dispatch => {
+      if (cut === 'reread' && first.kinds.filter(k => k === 'gap').length === 2) {
+        held = true;
+        updating();
+      }
+      await send(dispatch);
+    };
+    const receive = first.channel.send;
+    first.channel.send = (record, current) => {
+      const bytes = receive(record, current);
+      if (cut === 'gap' && first.kinds.filter(k => k === 'gap').length === 2) {
+        first.open = false;
+        queueMicrotask(() => module.detach(2));
+      }
+      return bytes;
+    };
+    first.grant();
+    await until(() => first.kinds.at(-1) === 'user_message');
+    for (const step of [0, 1]) {
+      put('wrong ' + step + ' ', step);
+      await until(() => first.text.endsWith('wrong ' + step + ' '));
+      put('retry ', step, 1);
+      await until(() => first.kinds.filter(k => k === 'gap').length === step + 1);
+      if (step === 0 || cut === 'snapshot') await until(() => first.kinds.at(-1) === 'user_message');
+    }
+    if (cut === 'reread') await until(() => held);
+    const last = first.events.at(-1)!;
+    expect(first.kinds.at(-1)).toBe(cut === 'snapshot' ? 'user_message' : 'gap');
+    first.open = false;
+    module.detach(2);
+    await until(() => !existsSync(want));
+    const resumed = new Reader(module, claude, 3);
+    resumed.producer = last.producer;
+    resumed.after = last.cliSeq;
+    resumed.grant();
+    await until(() => resumed.kinds.includes('capabilities'));
+    expect(existsSync(want)).toBe(false);
+    claude.append(answer('a', 'finished'), turnEnd('e'), user('v', 'again', { promptId: 'prompt-1' }));
+    await until(() => resumed.kinds.at(-1) === 'user_message' && resumed.text === 'finished');
+    expect(existsSync(want)).toBe(false);
+    module.detach(3);
+    const reopened = new Reader(module, claude, 4);
+    reopened.grant();
+    await until(() => existsSync(want));
+    put('back ', 0);
+    await until(() => reopened.text === 'finishedback ');
   });
 
   it('corrects a withheld image and still advances the source tail on the fresh reading', async () => {
