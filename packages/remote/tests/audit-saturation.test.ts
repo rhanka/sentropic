@@ -272,6 +272,28 @@ test('a failed outcome closes the gate even without a failed intent and defeats 
   assert.equal(gate.isHealthy(), false);
 });
 
+test('an unwritten lease cause survives failed probes and clears after a durable probe', async () => {
+  const causes: (string | undefined)[] = [];
+  const audit = new BrokerAudit({
+    log() {}, metric() {},
+    audit: {
+      isReady: () => true,
+      async append(receipt) {
+        if (receipt.event !== 'audit-probe') throw new Error('writer down');
+        causes.push(receipt.reason);
+        if (causes.length === 1) throw new Error('still down');
+      },
+    },
+  });
+  const gate = new WriteAheadAuditGate({ audit });
+  await audit.record('broker-authority-expired', 1, { reason: 'timeout' });
+  assert.equal(await gate.probe(), false);
+  assert.equal(await gate.probe(), true);
+  await audit.record('site-kill-all');
+  assert.equal(await gate.probe(), true);
+  assert.deepEqual(causes, ['timeout', 'timeout', undefined]);
+});
+
 test('a timed-out probe cannot reopen the gate with a late commit', async () => {
   let finish!: () => void;
   const audit = new BrokerAudit({

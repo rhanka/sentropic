@@ -16,7 +16,8 @@
 - [x] Check the workstation at `server/trunk-v1.ts:841-844`. Round one already makes this refusal retryable at line 474. Cover absent authority independently of expired authority and check retryability on generation drift.
 - [x] Bound checkout and heartbeat together at 1.5 s, discard the failed connection and retry once with its own clock sample. The SQL still requires the same generation, boot and running state. Schedule two seconds from the last request so two attempts finish by five seconds, within 5.4 s even at maximum UTC uncertainty.
 - [x] With two 1 s attempts, the three-second database lock ended after both attempts failed and the grant was lost. With 1.5 s attempts the key reaches the workstation. The isolated ten-second stall preserves all three keys on the same grant and the delayed PostgreSQL result never merges.
-- [ ] Record the reason for every lease loss and verify recovery after a ten-second database outage and a durable probe.
+- [x] Record lease loss in the journal and audit. The PostgreSQL tests initially found null causes. They now read `no-answer` after connection refusal, `superseded` after takeover and `timeout` after ten seconds of silence. A runtime test checks `clock` when the clock is unavailable. A failed audit append carries its reason to the next durable probe.
+- [ ] Exercise the explicit `resume-after-unclean` passkey ceremony after ten seconds of silence with an existing restriction.
 - [ ] Run the serial gates and check the draft against main.
 
 ## Feedback Loop

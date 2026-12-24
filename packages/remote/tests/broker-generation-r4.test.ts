@@ -333,7 +333,7 @@ test('R2 fix2 B1: authority clamped to the timebox reports hardExpiry in the bou
   clock.advance(400);
   await new Promise((r) => setTimeout(r, 10));
   assert.equal(clock.now(), v1 - 100, 'the tick fires inside [v1-100, v1), not past v1');
-  assert.deepEqual(infos, [{ hardExpiry: true }]);
+  assert.deepEqual(infos, [{ hardExpiry: true, reason: 'clock' }]);
   clock.advance(3_000);
   await new Promise((r) => setTimeout(r, 10));
   assert.equal(infos.length, 1, 'announced exactly once');
@@ -372,7 +372,7 @@ test('R2 fix3 m1-r2: a heartbeat inside the bound window does not re-confirm cla
   // The watchdog then announces hard expiry exactly once.
   clock.advance(1_500);
   await new Promise((r) => setTimeout(r, 10));
-  assert.deepEqual(infos, [{ hardExpiry: true }]);
+  assert.deepEqual(infos, [{ hardExpiry: true, reason: 'clock' }]);
   clock.advance(3_000);
   await new Promise((r) => setTimeout(r, 10));
   assert.equal(infos.length, 1, 'announced exactly once, never re-confirmed');
