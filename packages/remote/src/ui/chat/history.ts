@@ -31,7 +31,7 @@ function pageOf({ events, before, partial }: Fields): Older {
   const whole = Array.isArray(events) && events.length <= EVENTS && events.every((event: unknown) =>
     isObject(event) && typeof event.streamId === 'string' && typeof event.eventType === 'string' && isObject(event.data));
   // Half a page would pass for the whole past: it is dropped.
-  if (!whole || !(before === null || (typeof before === 'string' && PLACE.test(before)))) return { kind: 'none' };
+  if (!whole || !(before === null || (typeof before === 'string' && PLACE.test(before)))) return { kind: 'later' };
   const messages = turnsOf(events.map(({ streamId, eventType, data }) => ({ streamId, type: eventType as ChatEvent['type'], data })));
   // The past ends inside a turn: its beginning will not come.
   if (before === null && partial === true && messages[0]?.role === 'assistant') messages[0].gap = true;
