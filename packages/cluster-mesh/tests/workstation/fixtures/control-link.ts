@@ -30,13 +30,13 @@ export function controls(overrides: Partial<TerminalControlPort> = {}) {
   });
   onTestFinished(() => { input.dispose(); box.dispose(); });
   const frames: Record<string, unknown>[] = [];
-  function attach(ch: number, address = identity) {
+  function attach(ch: number, address = identity, outputBoundary?: () => number | null) {
     const ctx: TrunkChannelContext = {
       ch, linkGeneration: 1, close: vi.fn(), availableOutput: vi.fn(), trySendOutput: vi.fn(),
       authorized: async () => false, sendMeasured: () => 0,
       sendControl(record) { frames.push({ ...record, ch }); return true; },
     };
-    input.attachChannel({ ...address, ch, nativeId: address.sid, socketPath: 'test', ctx });
+    input.attachChannel({ ...address, ch, nativeId: address.sid, socketPath: 'test', ctx, outputBoundary });
   }
   const send = (record: TrunkTerminalRecord) => input.onRecord(record.ch, record);
   function acquire(ch = 2, address = identity) {
