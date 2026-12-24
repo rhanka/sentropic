@@ -43,7 +43,7 @@ import { readShareAllowlist, revokeAllShareOptIns, setShareOptIn, shareStoreStam
 import { askConversationConsent, HISTORY_CONSENT, type ConversationAnswer } from "../../../../conversation/consent.js";
 import { isRemoteRunnerSlotLive } from "./runner-control.js";
 import { ownerAccessWarningLines } from "./up-runner.js";
-import { revokeSessionShare } from "./share-revocation.js";
+import { revokeAllSessionShares, revokeSessionShare } from "./share-revocation.js";
 import {
   disableRemoteControlServing,
   readRemoteControlServingState
@@ -718,12 +718,8 @@ export function runRemoteControlVerb(
     if (verb === "down") {
       options.stopAgent?.(reason);
       const fenced = retireRunnerAuthority(options.root, options);
+      const stopped = revokeAllSessionShares(options);
       writeLinkStatusFile(options.root, { state: "stopped", reason, updatedAt: Date.now() });
-      // `down` executes the global revoke path for every entry.
-      const stopped = revokeAllShareOptIns({
-        ...(options.configDir !== undefined ? { configDir: options.configDir } : {}),
-        env
-      });
       if (!fenced) return { ok: false, verb, reason: "deny-unconfirmed", message: "Cannot confirm removal of runner authority." };
       if (!stopped.ok) return { ...stopped, verb };
     } else if (!starts) writeLinkStatusFile(options.root, { state: "stopped", reason, updatedAt: Date.now() });
@@ -768,7 +764,7 @@ export function runRemoteControlVerb(
     };
   }
   if (verb === "revoke") {
-    const revoked = revokeAllShareOptIns(options);
+    const revoked = revokeAllSessionShares(options);
     if (!revoked.ok) return { ...revoked, verb };
     return { ok: true, verb, state: "stubbed", revokedOptIns: revoked.revoked };
   }

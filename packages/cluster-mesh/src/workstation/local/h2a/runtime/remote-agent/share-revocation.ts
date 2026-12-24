@@ -22,7 +22,8 @@ import { basename, dirname, join } from "node:path";
 import {
   clearShareOptIn,
   revokeAllShareOptIns,
-  type ShareAllowlistOptions
+  type ShareAllowlistOptions,
+  type ShareRevokeAllResult
 } from "./share-allowlist.js";
 
 /**
@@ -338,6 +339,24 @@ const defaultSleep = (ms: number): Promise<void> =>
     setTimeout(resolve, ms);
   });
 
+/** A published empty store needs the same closure signal even if a sender
+ * has yet to confirm. A failed store write must not signal a committed deny. */
+export function revokeAllSessionShares(options: RevokeSessionShareOptions): ShareRevokeAllResult {
+  const result = revokeAllShareOptIns(options);
+  if (!result.ok && result.reason !== "deny-unconfirmed") return result;
+  const seq = Date.now();
+  try {
+    atomicWriteJson0600(
+      revocationDir(options.root),
+      resolveShareRevocationSignalPath(options),
+      typeShareRevocationSignal({ seq, at: seq, scope: options.scope ?? "default", all: true })
+    );
+  } catch {
+    // The empty store still denies access if the agent misses the signal.
+  }
+  return result;
+}
+
 /**
  * Remove the opt-in(s) and ask the running agent to apply the closure. The
  * entry is removed FIRST so that a missed signal degrades to the file watch
@@ -356,20 +375,8 @@ export async function revokeSessionShare(
   const signalDir = revocationDir(options.root);
 
   if (options.all === true) {
-    const res = revokeAllShareOptIns(options);
-    if (!res.ok) {
-      return { ok: false, reason: "share-allowlist-unavailable", message: res.message };
-    }
-    const seq = Date.now();
-    try {
-      atomicWriteJson0600(
-        signalDir,
-        signalPath,
-        typeShareRevocationSignal({ seq, at: seq, scope, all: true })
-      );
-    } catch {
-      // The entry removal already revoked everything; the signal is an extra.
-    }
+    const res = revokeAllSessionShares(options);
+    if (!res.ok) return res;
     return { ok: true, entryRemoved: res.revoked > 0, acked: false, ackWaitMs: 0, signalPath };
   }
 
