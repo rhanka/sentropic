@@ -106,7 +106,7 @@ import {
   type TrunkHelloRecord,
   type TrunkReadyRecord,
   type TrunkRecord,
-  type TrunkExtensionRecord,
+  type TrunkConversationRecord,
   type TrunkTerminalRecord
 } from "./types.js";
 
@@ -254,7 +254,7 @@ export interface TrunkTerminalConsumer {
   onCredit?(ch: number, available: CreditAvailability): void;
   onRecord?(ch: number, record: TrunkTerminalRecord): void;
   /** The site asks for the conversation of an open channel, or grants more credit. */
-  onConversationWatch?(ch: number, record: TrunkExtensionRecord): void;
+  onConversationWatch?(ch: number, record: TrunkConversationRecord): void;
   /** Stop readers synchronously and report when their file operations finish. */
   stopConversations?(): Promise<void>;
   onClose?(ch: number, reason: "peer-close" | "link"): void;
@@ -1461,6 +1461,15 @@ export class TrunkClient {
     if (this.#terminalStopped && (!conn.authority || (rec.t !== "kill" && rec.t !== "revoked" &&
         rec.t !== "superseded" && rec.t !== "bye" && rec.t !== "instance.revoked"))) return;
 
+    // A malformed or late permission consumes its sequence slot. It cannot
+    // allocate a channel or close the link shared with the other terminals.
+    if (rec.t === "sx.permission" && conn.phase === "ready") {
+      if (rec.ch >= 2 && conn.activeChannels.has(rec.ch) && !conn.catalogueInvalid && !conn.queryWait) {
+        this.#opts.terminalConsumer?.onConversationWatch?.(rec.ch, rec);
+      }
+      return;
+    }
+
     // A probe accepts only the hello, the answer or a handshake refusal.
     if (rec.t.startsWith("x-") && !conn.queryWait) {
       if (rec.ch >= 2 && !conn.activeChannels.has(rec.ch)) {
@@ -1468,7 +1477,7 @@ export class TrunkClient {
       }
       if ((rec.t === "x-sx-watch" || rec.t === "x-sx-history") && rec.ch >= 2 &&
           conn.phase === "ready" && !conn.catalogueInvalid) {
-        this.#opts.terminalConsumer?.onConversationWatch?.(rec.ch, rec as TrunkExtensionRecord);
+        this.#opts.terminalConsumer?.onConversationWatch?.(rec.ch, rec as TrunkConversationRecord);
       }
       return;
     }

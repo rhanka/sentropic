@@ -553,6 +553,9 @@ export interface TrunkExtensionRecord extends TrunkEnvelope {
   readonly [key: string]: unknown;
 }
 
+// Payloads are untrusted until the conversation checks the closed grammar.
+export type TrunkConversationRecord = TrunkExtensionRecord | (TrunkEnvelope & { readonly t: "sx.permission" });
+
 export type TrunkTerminalRecord =
   | TermOpen
   | TermOpened
@@ -576,7 +579,7 @@ export type TrunkRecord =
   | TrunkInstanceRecord
   | TrunkCatalogueRecord
   | TrunkTerminalRecord
-  | TrunkExtensionRecord;
+  | TrunkConversationRecord;
 
 function isNonEmptyString(v: unknown): v is string {
   return typeof v === "string" && v.length > 0;
@@ -668,7 +671,7 @@ export function isTrunkRecord(value: unknown): value is TrunkRecord {
   const ch = rec["ch"];
 
   // Extension types (`x-*`) are accepted after validating envelope, ch and s.
-  if (t.startsWith("x-")) {
+  if (t.startsWith("x-") || t === "sx.permission") {
     return true;
   }
 
