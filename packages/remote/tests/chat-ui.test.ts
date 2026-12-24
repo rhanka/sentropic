@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { mountRemote } from '../src/ui/catalogue/index.ts';
+import { QUIET_MS } from '../src/ui/chat/feed.ts';
 import { address, browserFixture, button, opened, snapshotEnd, snapshotPart, work } from './fixtures/ui/browser.ts';
+import { same } from './fixtures/ui/same.ts';
 
 const qualified = 'installed-qualified';
 const caps = { state: 'capabilities', revision: 4, readyForInput: true, structuredDeltas: qualified,
@@ -44,7 +46,10 @@ async function fixture(t: TestContext, reply = 202) {
   button(f.root, work.name!).click();
   socket.emit({ ...opened, chatViewRef: view });
   const paint = () => new Promise<void>(resolve => setImmediate(() => f.window.requestAnimationFrame(() => resolve())));
-  await paint();
+  /** The first turns show together, after a moment of quiet. */
+  const read = async () => { await new Promise(resolve => setTimeout(resolve, QUIET_MS + 20)); await paint(); };
+  const card = () => f.root.querySelector('.st-chatPermission');
+  await read();
   const input = f.root.querySelector('st-chat-composer textarea') as HTMLTextAreaElement;
   function edit(value: string) {
     input.value = value;
@@ -54,20 +59,23 @@ async function fixture(t: TestContext, reply = 202) {
     button(f.root, 'Take control').click();
     socket.emit({ ...address, t: 'term.ctl.state', state: 'granted', epoch: 7 });
   }
-  return { ...f, socket, edit, input, grant, emit, posts, paint };
+  return { ...f, app, socket, edit, input, grant, emit, posts, paint, read, card };
 }
 
 test('mobile chat keeps literal drafts through panes and only clears on the native receipt', async t => {
   const { root, posts, edit, input, socket, surfaces, grant, window, emit, paint } = await fixture(t);
   const message = '  café 👋  ';
+  const send = root.querySelector<HTMLButtonElement>('st-chat-composer button')!;
+  assert.ok(send.disabled);
   edit(message);
-  const send = button(root, 'Send message');
   const sources: string[] = [];
   root.addEventListener('st-submit', event => sources.push((event as CustomEvent).detail.source));
-  assert.ok(send.disabled);
-  grant();
+  assert.equal(send.getAttribute('aria-label'), 'Take control and send');
   assert.ok(!send.disabled);
-  assert.equal(input.ownerDocument.activeElement, input);
+  grant();
+  same(button(root, 'Send message'), send);
+  assert.ok(!send.disabled);
+  same(input.ownerDocument.activeElement, input);
   surfaces[0].callbacks.key('x');
   assert.ok(!socket.sent.some(row => row.t === 'term.in'));
   button(root, 'Terminal').click();
@@ -111,68 +119,136 @@ test('a permission without CLI-supplied choices stays read-only on the phone', a
   const f = await fixture(t);
   f.grant();
   f.emit({ delta: JSON.stringify(approval) }, 'content_delta');
-  await f.paint();
-  assert.equal(f.root.querySelector('st-chat-permission-request'), null);
+  await f.read();
+  assert.match(f.root.querySelector('article')!.textContent!, /Check contents/);
+  same(f.card(), null, 'words that look like a request are words');
   f.emit(approval);
   await f.paint();
-  const message = f.root.querySelector('st-chat-message') as any;
-  assert.ok(message.id);
-  assert.equal(message.role, 'assistant');
-  assert.equal(message.getAttribute('role'), 'article');
-  assert.equal(message.status, 'processing');
+  const [message] = (f.root.querySelector('st-chat-thread') as any).props.messages;
+  assert.deepEqual([message.role, message.status], ['assistant', 'processing']);
   const block = message.blocks.at(-1);
-  assert.equal(block.controlled, true);
-  assert.equal(block.cancelValue, null);
-  assert.equal(block.disabled, true);
-  assert.equal(block.reason, approval.target);
-  assert.equal('argsDigest' in block, false);
-  assert.equal(block.approvalId, undefined);
-  assert.deepEqual(block.choices, []);
-  const card = f.root.querySelector('st-chat-permission-request')!;
-  assert.equal(card.querySelectorAll('button').length, 0);
-  assert.match(card.textContent!, /Answer on the workstation/);
+  assert.deepEqual([block.controlled, block.cancelValue, block.disabled, block.target, block.choices], [true, null, true, approval.target, []]);
+  assert.doesNotMatch(JSON.stringify(block), /argsDigest|alias/, 'what only the workstation needs stays out of the page');
+  const card = f.card()!;
+  assert.deepEqual([...card.querySelectorAll('button')].map((button) => button.textContent), ['Answer in the terminal']);
   for (const value of ['allow', 'allow-once', 'allow-always', 'deny']) {
     card.dispatchEvent(new f.window.CustomEvent('st-permission-choice', {
       bubbles: true, detail: { approvalId: approval.approvalId, toolCallId: approval.toolCallId, value },
     }));
   }
   card.dispatchEvent(new f.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  f.edit('yes');
+  f.input.dispatchEvent(new f.window.KeyboardEvent('keydown', { key: 'Enter' }));
   assert.equal(f.posts.length, 0);
-  assert.ok(button(f.root, 'Send message').disabled);
+  assert.equal(f.root.querySelector<HTMLElement>('st-chat-composer button')!.dataset.icon, 'stop');
   assert.match(f.root.textContent!, /A permission is pending/);
   // A matching display outcome is not a phone delivery receipt.
   f.emit({ state: 'approval_resolved', displayId: approval.displayId, outcome: 'allow' });
   await f.paint();
-  assert.match(card.textContent!, /Resolved on the workstation/);
+  same(f.card(), null);
   assert.equal(f.posts.length, 0);
-  assert.equal(button(f.root, 'Send message').disabled, true);
-  f.edit('next');
+  assert.equal(button(f.root, 'Stop the answer').disabled, false, 'the answer goes on');
+  f.emit({ finishReason: 'stop' }, 'done');
   await f.paint();
   assert.equal(button(f.root, 'Send message').disabled, false);
+  assert.equal(f.input.value, 'yes');
 });
 
-test('a workstation-only resolution retires the card without offering a decision', async t => {
+test('a request that was answered, whose date has passed or whose turn is over is nothing to read', async t => {
   const f = await fixture(t);
   f.grant();
+  f.emit({ delta: 'I need your permission.' }, 'content_delta');
   f.emit(approval);
   f.emit({ state: 'approval_resolved', displayId: approval.displayId, outcome: 'allow-always' });
+  f.emit({ ...approval, displayId: 'late', expiresAt: Date.now() - 1 });
+  await f.read();
+  same(f.card(), null);
+  f.emit({ ...approval, displayId: 'left' });
   await f.paint();
-  const card = f.root.querySelector('st-chat-permission-request')!;
-  assert.match(card.textContent!, /Resolved on the workstation/);
-  assert.doesNotMatch(card.textContent!, /Allow always/);
-  assert.equal(card.querySelectorAll('button').length, 0);
+  assert.ok(f.card());
+  f.emit({ finishReason: 'stop' }, 'done');
+  await f.paint();
+  same(f.card(), null);
+  assert.equal(f.root.querySelector('article')!.textContent, 'I need your permission.');
   assert.equal(f.posts.length, 0);
 });
 
-test('an expired request says so and offers no action', async t => {
+test('one gesture leads from a request to the terminal, with control asked for', async t => {
   const f = await fixture(t);
-  f.grant();
-  f.emit({ ...approval, expiresAt: Date.now() - 1 });
-  await f.paint();
-  const card = f.root.querySelector('st-chat-permission-request')!;
-  assert.match(card.textContent!, /Request expired/);
-  assert.equal(card.querySelectorAll('button').length, 0);
+  f.emit(approval);
+  await f.read();
+  const answer = f.card()!.querySelector('button')!;
+  const terminal = f.root.querySelector<HTMLElement>('#terminal-panel')!;
+  const moves: string[] = [];
+  Object.assign(f.surfaces[0], { settle() { moves.push('settle'); }, toEnd() { moves.push('end'); } });
+  assert.equal(terminal.hidden, true);
+  answer.click();
+  assert.deepEqual(moves, ['settle', 'end'], 'the terminal goes to its place, whatever the browser says of its size, then to the question');
+  assert.deepEqual([terminal.hidden, f.root.querySelector<HTMLElement>('#conversation')!.hidden], [false, true]);
+  assert.deepEqual(f.socket.sent.at(-1), { ...address, t: 'term.ctl', action: 'acquire' });
+  answer.click();
+  assert.equal(f.socket.sent.filter(({ t }) => t === 'term.ctl').length, 1, 'control is asked for once');
+  f.socket.emit({ ...address, t: 'term.ctl.state', state: 'granted', epoch: 7 });
+  assert.ok(terminal.contains(f.root.ownerDocument.activeElement), 'the person stays in front of the question');
+  button(f.root, 'Conversation').click();
+  answer.click();
+  assert.equal(terminal.hidden, false);
+  assert.deepEqual(moves.slice(-2), ['settle', 'end']);
+  assert.equal(f.socket.sent.filter(({ t }) => t === 'term.ctl').length, 1, 'nor when it is there');
   assert.equal(f.posts.length, 0);
+});
+
+test('in doubt, the tap on a request says next to the keys what comes first and what to press, and forces nothing', async t => {
+  const f = await fixture(t, 502);
+  f.grant();
+  f.edit('pending');
+  button(f.root, 'Send message').click();
+  await f.paint();
+  f.emit(approval);
+  await f.read();
+  const key = button(f.root, '1');
+  const said = () => key.closest('.st-chatComposer')!.previousElementSibling!.textContent;
+  const asked = () => f.socket.sent.filter(({ t }) => t === 'term.ctl').length;
+  f.card()!.querySelector('button')!.click();
+  assert.equal(said(), 'The keys are closed: your last input is not confirmed. Check it in the terminal, then select “I checked, resume” at the top of this page.');
+  assert.deepEqual([asked(), key.disabled], [1, true], 'the doubt holds until the person has looked');
+  f.root.ownerDocument.documentElement.lang = 'fr';
+  f.app.localize();
+  assert.match(said()!, /^Touches fermées.*«\sJ’ai vérifié, reprendre\s» en haut de cette page\.$/, 'also in another language');
+  button(f.root, 'J’ai vérifié, reprendre').click();
+  assert.deepEqual([asked(), key.disabled, said()], [1, false, '']);
+});
+
+test('a request of a session that was closed leads nowhere, also not in the next one', async t => {
+  const f = await fixture(t);
+  f.emit(approval);
+  await f.read();
+  const answer = f.card()!.querySelector('button')!;
+  f.socket.emit({ t: 'cat.delta', ch: 1, catSeq: 3, nodeId: 'desk', upserts: [{ ...work, sid: 'session-2', name: 'Another work' }], removes: [] });
+  button(f.root, 'Another work').click();
+  f.socket.emit({ ...opened, ch: 3, sid: 'session-2' });
+  assert.equal(button(f.root, 'Take control').disabled, false);
+  answer.click();
+  assert.equal(f.socket.sent.filter(({ t }) => t === 'term.ctl').length, 0);
+});
+
+test('a request that comes again in a turn of its own is there until its end, however it ends', async t => {
+  const f = await fixture(t);
+  // The workstation can say nothing of its outcome. Of the last one it says only that its turn is over.
+  for (const [at, outcome] of ['allow', 'deny', 'cancelled', 'expired', undefined, null].entries()) {
+    const turn = 'again-' + at;
+    let sequence = 0;
+    const tell = (data: object, type?: string) => f.emit(data, type, turn, ++sequence);
+    const over = () => tell({ finishReason: 'stop' }, 'done');
+    tell({ state: 'started' });
+    tell({ ...approval, displayId: turn });
+    if (!at) await f.read(); else await f.paint();
+    assert.ok(f.card(), 'it waits');
+    if (outcome === null) over(); else tell({ state: 'approval_resolved', displayId: turn, outcome });
+    await f.paint();
+    same(f.card(), null, `its end: ${outcome}`);
+    if (outcome !== null) over();
+  }
 });
 
 test('a lost response freezes the draft without reissuing the action', async t => {
@@ -185,6 +261,11 @@ test('a lost response freezes the draft without reissuing the action', async t =
   assert.equal(f.input.value, 'pending');
   button(f.root, 'Send message').click();
   assert.equal(f.posts.length, 1);
+  assert.deepEqual([f.input.readOnly, f.root.textContent!.includes('You have control')], [true, false]);
+  button(f.root, 'I checked, resume').click();
+  assert.deepEqual([f.input.readOnly, f.input.value, button(f.root, 'Send message').disabled], [false, 'pending', false]);
+  assert.doesNotMatch(f.root.textContent!, /Delivery unknown/);
+  assert.equal(f.posts.length, 1, 'the text waits for the person');
 });
 
 test('pane and session intents preserve the selection and Escape never answers a request', async t => {
@@ -207,7 +288,7 @@ test('pane and session intents preserve the selection and Escape never answers a
   assert.equal(f.posts.length, 0);
   assert.equal(f.input.value, 'same session');
   assert.deepEqual(intents, ['sessions']);
-  assert.equal(f.root.querySelector('#terminal-panel'), initial);
+  same(f.root.querySelector('#terminal-panel'), initial);
   assert.equal(f.socket.sent.filter(x => x.t === 'term.open').length, 1);
 });
 
@@ -216,17 +297,18 @@ test('a replaced share clears the selection, writer and draft', async t => {
   f.grant();
   f.edit('private draft');
   f.emit(approval);
-  await f.paint();
+  await f.read();
+  assert.ok(f.card());
   f.socket.emit({ t: 'cat.delta', ch: 1, catSeq: 3, nodeId: 'desk',
     upserts: [{ ...work, shareRevision: 'replacement' }], removes: [] });
-  assert.equal(f.root.querySelector('st-chat-composer'), null);
-  assert.equal(f.root.querySelector('st-chat-permission-request'), null);
+  same(f.root.querySelector('st-chat-composer'), null);
+  same(f.card(), null);
   assert.equal(f.surfaces[0].disposed, true);
   const channel = f.socket.sent.filter(record => record.ch === address.ch);
   assert.equal(channel.at(-1)?.t, 'term.close');
   assert.deepEqual(channel.at(-2), { ...address, t: 'term.ctl', action: 'release', epoch: 7 });
   assert.equal(f.socket.sent.at(-1)?.t, 'credit');
-  assert.equal(f.root.ownerDocument.activeElement, button(f.root, work.name!));
+  same(f.root.ownerDocument.activeElement, button(f.root, work.name!));
 });
 
 test('opt-out destroys visible text and the actionable view before late events', async t => {
@@ -235,14 +317,14 @@ test('opt-out destroys visible text and the actionable view before late events',
   f.edit('local text');
   f.emit({ delta: 'sensitive content' }, 'content_delta');
   f.emit(approval);
-  await f.paint();
-  assert.ok(f.root.querySelector('st-chat-permission-request'));
+  await f.read();
+  assert.match(f.root.textContent!, /sensitive content.*Check contents/s);
   f.socket.emit({ t: 'term.exit', ch: 2, sid: work.sid, reason: 'opt-out' });
   assert.equal(f.input.value, '');
   assert.ok(f.input.disabled);
   assert.equal(f.posts.length, 0);
   assert.doesNotMatch(f.root.textContent!, /sensitive content|Check contents/);
-  assert.equal(f.root.ownerDocument.activeElement, button(f.root, 'Close terminal'));
+  assert.equal(f.root.ownerDocument.activeElement?.textContent, 'Back to the list');
 });
 
 test('changing the source revision fences a held controller until a fresh grant', async t => {
@@ -280,7 +362,7 @@ test('discovery timeout shows terminal only until a qualified live snapshot arri
   f.edit('retained');
   f.emit({ reason: 'unsupported' }, 'ping');
   await f.paint();
-  assert.match(f.root.textContent!, /Terminal only/);
+  assert.match(f.root.textContent!, /No conversation here yet/);
   assert.ok(button(f.root, 'Send message').disabled);
   assert.equal(f.root.querySelector<HTMLElement>('#terminal-panel')?.hidden, false);
   // Pings are separate from the ordered journal. Start a new capabilities stream.
@@ -293,4 +375,30 @@ test('discovery timeout shows terminal only until a qualified live snapshot arri
   assert.equal(f.input.value, 'retained');
   assert.equal(f.surfaces.length, 1);
   assert.equal(f.posts.length, 0);
+});
+
+test('a cut of the workstation leaves the conversation on screen, closed to input', async t => {
+  const f = await fixture(t);
+  f.grant();
+  await f.paint();
+  const conversation = f.root.querySelector<HTMLElement>('#conversation')!;
+  assert.equal(conversation.hidden, false);
+  f.edit('draft');
+  f.socket.emit({ t: 'cat.snapshot.end', ch: 1, catSeq: 3, nodeId: 'desk', snapId: 'cut', partCount: 0, totalRows: 0,
+    truncatedRows: 0, offline: true });
+  await f.paint();
+  assert.equal(conversation.hidden, false);
+  assert.match(conversation.textContent!, /Reconnecting chat/);
+  assert.equal(f.input.value, 'draft');
+  assert.equal(button(f.root, 'Send message').disabled, true);
+  assert.equal(f.posts.length, 0);
+  f.socket.emit({ ...opened, chatViewRef: 'w'.repeat(32) });
+  await f.paint();
+  assert.match(conversation.textContent!, /Reconnecting chat/, 'the site refuses a view before the list is back');
+  f.socket.emit(snapshotPart(4, 'desk', 'b', [work]));
+  f.socket.emit(snapshotEnd(5, 'desk', 'b'));
+  await f.paint();
+  await f.paint();
+  assert.equal(conversation.hidden, false);
+  assert.doesNotMatch(conversation.textContent!, /Reconnecting chat/);
 });

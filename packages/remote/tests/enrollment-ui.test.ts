@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setImmediate as settle } from 'node:timers/promises';
 import { bootstrapRemoteShell } from '../src/ui/shell/app.ts';
-import { browserFixture, button } from './fixtures/ui/browser.ts';
+import { browserFixture, button, speak } from './fixtures/ui/browser.ts';
+import { same } from './fixtures/ui/same.ts';
 
 for (const decision of ['approve', 'deny', 'expired', 'missing proof']) {
   test('owner reviews the workstation in the shell – ' + decision, async t => {
@@ -54,13 +55,11 @@ for (const decision of ['approve', 'deny', 'expired', 'missing proof']) {
     // The key that sent the code must not approve: the focus waits on what is to be compared.
     const focused = window.document.activeElement as unknown as HTMLElement;
     assert.equal(focused.textContent, 'ABCD-EFGH-IJKL-MNOP');
-    assert.equal(focused.closest('form, button, a'), null, 'Enter does nothing there');
+    same(focused.closest('form, button, a'), null, 'Enter does nothing there');
     assert.ok(focused.compareDocumentPosition(button(root, 'Approve with passkey')) & window.Node.DOCUMENT_POSITION_FOLLOWING);
     assert.deepEqual(calls.filter((url) => !url.endsWith('/view')), []);
     assert.equal(root.querySelector('img[src=x], [style], style, script, [onclick], [onsubmit]') === null, true);
-    const language = root.querySelector('select')!;
-    language.value = 'fr';
-    language.dispatchEvent(new window.Event('change'));
+    speak(root, 'fr');
     assert.match(root.textContent!, /Remote pour ce poste uniquement/u);
     assert.match(root.textContent!, /Empreinte de la clé/u);
     assert.match(root.textContent!, /Voir et contrôler/u);
