@@ -99,3 +99,57 @@ it('retains only sixteen exits, expires at thirty minutes and never displaces li
   expect(kept.candidates(1800099, () => false)).toHaveLength(15);
   expect(kept.candidates(1800100, () => false)).toEqual([]);
 });
+
+it('keeps the latest genuine main assistant model across a prompt and API error', async () => {
+  const { broker, claude } = await shared(true);
+  const last = () => broker.of('x-sx-summary').at(-1);
+  const line = (model: string, more = {}) => JSON.stringify({
+    ...JSON.parse(user('a', '')), type: 'assistant', message: { role: 'assistant', model, content: [] }, ...more,
+  }) + '\n';
+  claude.append(line('vendor/claude-test[1m]'), user('next', 'hello'), line('private', { agentId: 'a' }),
+    line('wrong', { isApiErrorMessage: true }));
+  await until(() => last()?.model === 'vendor/claude-test[1m]');
+  claude.append(line('owner@example.org'), user('another', 'new'));
+  await until(() => last()?.lastLine === 'new');
+  expect(last()).not.toHaveProperty('model');
+});
+
+it.each(['/home/private', '../key', 'a@b.com', 'a b', 'a'.repeat(65), '', 'x\n'])('drops unsafe model %j', model => {
+  expect(pane({ model })).not.toHaveProperty('model');
+});
+
+it('uses a refused window only until a successful response or its reset', async () => {
+  const { broker, claude } = await shared(true);
+  const last = () => broker.of('x-sx-summary').at(-1);
+  const reset = Math.floor(Date.now() / 60000) * 60000 + 600000;
+  const line = { ...JSON.parse(user('x', '')), type: 'assistant', message: { role: 'assistant', content: [] } };
+  claude.append(JSON.stringify({ ...line, error: 'rate_limit', isApiErrorMessage: true,
+    quotaLimits: { status: 'rejected', rateLimitType: 'five_hour', resetsAt: reset / 1000 } }) + '\n');
+  await until(() => !!last()?.quota);
+  expect(last()?.quota).toEqual([{ kind: 'five_hour', used: 100, reset }]);
+  claude.append(JSON.stringify({ ...line, message: { ...line.message, stop_reason: 'end_turn' } }) + '\n');
+  await until(() => !last()?.quota);
+});
+
+it('drops a kept row when its native owner restarts, even across watches', async () => {
+  const { broker, readNativeInventory, native, catalogue } = await shared(true);
+  const summaries = () => broker.of('x-sx-summary');
+  await until(() => summaries().length === 1);
+  readNativeInventory.mockResolvedValue({ complete: true, sessions: [{ ...native, status: 'exited' }] });
+  await until(() => summaries().at(-1)?.activity === 'finished');
+  const before = summaries().length;
+  broker.say({ t: 'watch.stop', ch: 1 });
+  broker.say({ t: 'watch.start', ch: 1 });
+  await until(() => summaries().length > before);
+  expect(summaries().at(-1)?.lastLine).toBe('answer');
+  readNativeInventory.mockResolvedValue({ complete: true, sessions: [{ ...native, incarnation: 'new' }] });
+  await until(() => catalogue.getProjection()?.rows.length === 0);
+});
+
+it('sends no summary of a kept row without history consent', async () => {
+  const { broker, readNativeInventory, catalogue } = await shared(false);
+  readNativeInventory.mockResolvedValue({ complete: true, sessions: [] });
+  await until(() => catalogue.getProjection()?.rows[0]?.workStatus === 'done');
+  await until(() => broker.of('cat.delta').length > 0);
+  expect(broker.of('x-sx-summary')).toHaveLength(0);
+});
