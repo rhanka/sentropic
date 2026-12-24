@@ -187,6 +187,48 @@ test('should take back its doubt about the session once it works again after a c
   assert.equal(await answer.isVisible(), true);
 });
 
+/** Where these words are in the conversation on screen, also when they are a part of a longer text. */
+const placeOf = (page: Page, text: string) => page.evaluate((words) => {
+  const walker = document.createTreeWalker(document.querySelector('#conversation')!, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const at = node.textContent!.indexOf(words);
+    if (at < 0) continue;
+    const range = document.createRange();
+    range.setStart(node, at);
+    range.setEnd(node, at + words.length);
+    const { x, y } = range.getBoundingClientRect();
+    return { x, y: y - document.querySelector('#conversation [role=log]')!.getBoundingClientRect().y };
+  }
+}, text);
+
+test('should keep the line under the eyes of who reads when the phone comes back while Claude still writes', async (t) => {
+  const line = (day: number) => `Day ${day}: what changed, and its total.`;
+  const turn = tape('days');
+  turn.user('Say what changed on each day.');
+  const days = (from: number, to: number) => { for (let day = from; day <= to; day++) turn.emit('content_delta', { delta: `- ${line(day)}\n` }); };
+  days(1, 60);
+  const session = await opened(t, turn.events);
+  const { page, desk, conversation, thread } = session;
+  await page.waitForFunction((words) => document.querySelector('#conversation')!.textContent!.includes(words), line(60), { timeout: 5_000 });
+  const { x, y, width, height } = (await thread.boundingBox())!;
+  await swipe(page, { x: x + width / 2, y: y + height / 3 }, { y: height / 2 });
+  await conversation.getByRole('button', { name: fr('chat.latest') }).waitFor({ timeout: 2_000 });
+  const before = (await placeOf(page, line(45)))!;
+  assert.ok(before.y > 0 && before.y < height, 'the line is on screen');
+  // The workstation tells it again from the start, and the line that is read comes later than the ones before.
+  const written = turn.events.length;
+  const rest = desk.withhold(30);
+  await cut(session, () => page.locator('[slot=header-actions]').getByText(fr('terminal.offline')).waitFor({ timeout: 5_000 }));
+  const places: unknown[] = [];
+  for (let wait = 0; wait < 10; wait++) { places.push(await placeOf(page, line(45))); await page.waitForTimeout(100); }
+  assert.deepEqual(places, Array(10).fill(before), 'while the words of before come');
+  days(61, 70);
+  desk.goOn([...rest, ...turn.events.slice(written)]);
+  await page.waitForFunction((words) => document.querySelector('#conversation')!.textContent!.includes(words), line(70), { timeout: 5_000 });
+  await page.screenshot({ path: '/shots/phone-reader-place.png' });
+  assert.deepEqual(await placeOf(page, line(45)), before, 'and once the answer goes on');
+});
+
 test('should leave the terminal to a person who types there when its conversation is known only then', async (t) => {
   let come = () => {};
   const known = new Promise<void>((resolve) => { come = resolve; });
