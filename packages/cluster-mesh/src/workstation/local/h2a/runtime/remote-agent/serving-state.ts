@@ -21,6 +21,7 @@
 
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { drainHandoffs } from "../../../../conversation/handoff.js";
 
 export const SERVING_STATE_FILENAME = "serving.json" as const;
 
@@ -102,7 +103,9 @@ export function disableRemoteControlServing(root: string, now: number = Date.now
     updatedAt: new Date(now).toISOString(),
     requiresFreshUp: true
   };
+  drainHandoffs(root, "immediate");
   writeAtomic(dir, resolveShareServingStatePath(root), state);
+  drainHandoffs(root, "immediate");
   return state;
 }
 

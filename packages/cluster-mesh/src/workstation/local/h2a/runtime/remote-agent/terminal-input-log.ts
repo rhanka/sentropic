@@ -575,7 +575,8 @@ export function openTerminalInputLog(
       const entry: InputLogEntry = { inSeq, result: "refused", reason };
       activeEpoch.entries.set(inSeq, entry);
       activeEpoch.nextInSeq = inSeq + 1;
-      appendJsonLine(dir, file, serializeInLine(epoch, entry), false);
+      // Persist the refusal before its ack so a retry cannot type on a later screen.
+      appendJsonLine(dir, file, serializeInLine(epoch, entry), reason === "channel-not-ready");
       lineCount += 1;
       compactIfNeeded();
     },
