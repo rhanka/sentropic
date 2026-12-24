@@ -182,6 +182,28 @@ test('returning to the page or to the network reconnects at once, and only a wai
   assert.equal(f.sockets.length, 3);
 });
 
+test('a try that fails as the network comes back is made again after a second, not after the last wait', { timeout }, async t => {
+  const f = browserFixture();
+  const waits: number[] = [];
+  let retry = () => {};
+  const app = mountRemote(f.root, { ...f, autoReconnect: true, schedule(ms, run) { waits.push(ms); retry = run; return () => {}; } });
+  t.after(async () => { app.dispose(); await f.window.happyDOM.close(); });
+  f.sockets[0].ready();
+  f.sockets[0].handlers.close();
+  for (const index of [1, 2, 3]) { retry(); f.sockets[index].handlers.close(); }
+  assert.deepEqual(waits, [1000, 2000, 4000, 4000]);
+  const online = () => f.window.dispatchEvent(new f.window.Event('online'));
+  online();
+  f.sockets[4].handlers.close();
+  assert.equal(waits.at(-1), 1000);
+  for (const index of [5, 6]) { retry(); f.sockets[index].handlers.close(); }
+  retry();
+  online();
+  assert.equal(f.sockets.length, 8, 'a try that is on its way is left alone');
+  f.sockets[7].handlers.close();
+  assert.deepEqual(waits.slice(5), [2000, 4000, 1000], 'it began before the network was back');
+});
+
 test('a page tries its link again within four seconds while the person looks at it, and less often out of sight', { timeout }, async t => {
   const f = browserFixture();
   const waits: number[] = [];
