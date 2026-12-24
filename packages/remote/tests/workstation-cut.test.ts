@@ -181,3 +181,76 @@ test('returning to the page or to the network reconnects at once, and only a wai
   show();
   assert.equal(f.sockets.length, 3);
 });
+
+test('a page tries its link again within four seconds while the person looks at it, and less often out of sight', { timeout }, async t => {
+  const f = browserFixture();
+  const waits: number[] = [];
+  let retry = () => {};
+  const app = mountRemote(f.root, { ...f, autoReconnect: true, schedule(ms, run) { waits.push(ms); retry = run; return () => {}; } });
+  t.after(async () => { app.dispose(); await f.window.happyDOM.close(); });
+  let sight = 'visible';
+  Object.defineProperty(f.window.document, 'visibilityState', { get: () => sight });
+  const fails = (times: number) => {
+    for (let time = 0; time < times; time++) { f.sockets.at(-1)!.handlers.close(); retry(); }
+    return waits.splice(0);
+  };
+  f.sockets[0].ready();
+  assert.deepEqual(fails(6), [1000, 2000, 4000, 4000, 4000, 4000]);
+  sight = 'hidden';
+  assert.deepEqual(fails(1), [15000]);
+  f.sockets.at(-1)!.ready();
+  assert.deepEqual(fails(6), [1000, 2000, 4000, 8000, 15000, 15000]);
+});
+
+test('a page back from a cut offers control as soon as its terminal is back, and no request gets lost', { timeout }, async t => {
+  const j = await joined(t);
+  const back = async (page: number) => {
+    j.pages[page - 1].cut();
+    j.retries.pop()!();
+    await j.pages[page].open();
+    j.node.opened(undefined, 7);
+    j.pump();
+  };
+  const take = () => button(j.f.root, 'Take control again');
+  const checked = () => {
+    j.node.receive({ t: 'term.in.synced', ch: j.node.socket.last('term.in.sync').ch, sid: terminal.sid, epoch: 7, syncedThroughInSeq: 0, evicted: false });
+    j.pump();
+  };
+  await back(1);
+  assert.equal(take().disabled, false, 'nothing else has to come first');
+  // The site answers nobody before the workstation has confirmed the last keys.
+  take().click();
+  j.pump();
+  assert.equal(j.shown().status, messages['control.requesting'].en);
+  checked();
+  assert.equal(j.shown().status, messages['control.refused-kept'].en, 'it is their own control, from before the cut');
+  assert.equal(take().disabled, false);
+  j.s.clock.advance(30_000);
+  j.pump();
+  take().click();
+  j.pump();
+  assert.equal(j.node.socket.last('term.ctl').action, 'acquire', 'the site asks the workstation');
+  j.node.receive({ t: 'term.ctl.state', ch: j.node.socket.last('term.open').ch, ...terminal, state: 'granted', epoch: 8 });
+  j.pump();
+  assert.equal(j.shown().status, 'You have control');
+});
+
+test('a request for control is not lost either when the workstation leaves before it has confirmed the last keys', { timeout }, async t => {
+  const j = await joined(t);
+  j.pages[0].cut();
+  j.retries.pop()!();
+  await j.pages[1].open();
+  j.node.opened(undefined, 7);
+  j.pump();
+  j.drop();
+  const back = j.s.node();
+  back.opened(undefined, 7);
+  back.catalogue();
+  j.pump();
+  button(j.f.root, 'Take control again').click();
+  j.pump();
+  assert.equal(j.shown().status, messages['control.requesting'].en);
+  back.receive({ t: 'term.in.synced', ch: back.socket.last('term.in.sync').ch, sid: terminal.sid, epoch: 7, syncedThroughInSeq: 0, evicted: false });
+  j.pump();
+  assert.notEqual(j.shown().status, messages['control.requesting'].en, 'the site has answered');
+});
