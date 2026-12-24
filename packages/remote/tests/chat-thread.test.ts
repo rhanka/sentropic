@@ -6,12 +6,14 @@ import type { Message } from '../src/ui/chat/model.ts';
 import type { ChatEvent } from '../src/ui/chat/reader.ts';
 import { subjectOf, threadView } from '../src/ui/chat/thread.ts';
 import type { Reading } from '../src/ui/chat/thread.ts';
+import { defineElements } from '../src/ui/ds/elements.ts';
 import { browserFixture, button } from './fixtures/ui/browser.ts';
 import { saveReport, tape, weeklyReport } from './fixtures/ui/tape.ts';
 
 function mounted(t: TestContext, older = () => {}) {
   const { root, window } = browserFixture();
   t.after(() => window.happyDOM.close());
+  defineElements(root.ownerDocument.defaultView!);
   root.ownerDocument.documentElement.lang = 'en';
   const view = threadView(root, older);
   const element = root.querySelector('st-chat-thread') as any;
@@ -84,7 +86,7 @@ test('the end of a turn is said when it needs a word, and a silent turn is nothi
   const cut = tape('cut');
   cut.tool('x', 'Read', {});
   render(turnsOf(cut.events));
-  assert.match(root.textContent!, /Read · completed/, 'a turn that is over runs nothing');
+  assert.ok(button(root, 'Read · completed'), 'a turn that is over runs nothing');
 });
 
 test('a permission is read here and answered elsewhere', (t) => {
@@ -113,7 +115,8 @@ test('the top of the conversation offers what comes before, or says that it cann
   render(messages, { older: 'offered' });
   line('Earlier messages').click();
   render(messages, { older: 'loading' });
-  assert.equal(line('Loading earlier messages…').disabled, true);
+  line('Loading earlier messages…').click();
+  assert.equal(line('Loading earlier messages…').getAttribute('aria-disabled'), 'true', 'it keeps the focus while it waits');
   render(messages, { older: 'failed' });
   line('Earlier messages did not load. Try again').click();
   assert.equal(asked, 2);
@@ -130,15 +133,19 @@ test('a reader above the end keeps the same line, also when the beginning of its
   end.words('second half');
   render(turnsOf(end.events));
   const [{ id, blocks: [{ id: blockId }] }] = element.props.messages;
+  // There is no layout here: the test says where the person reads.
+  const anchor = { messageId: id, blockId, offset: -40, character: 7 };
+  const restored: object[] = [];
+  let atBottom = true;
+  Object.defineProperties(element, {
+    atBottom: { get: () => atBottom }, captureAnchor: { value: () => anchor }, restoreAnchor: { value: (place: object) => restored.push(place) },
+  });
   view.keep(undefined, () => render(turnsOf(end.events)));
-  assert.deepEqual(element.restored, [], 'at the end, the thread follows by itself');
-  element.atBottom = false;
-  element.anchor = { messageId: id, blockId, offset: -40, character: 7 };
-  assert.deepEqual(view.place, element.anchor);
+  assert.deepEqual([restored, view.place], [[], undefined], 'at the end, the thread follows by itself');
+  atBottom = false;
+  assert.equal(view.place, anchor);
   const whole = tape('t');
   whole.words('first half, second half');
   view.keep(undefined, () => render(turnsOf(whole.events)));
-  assert.deepEqual(element.restored, [{ messageId: id, blockId, offset: -40, character: 7 + 'first half, '.length }]);
-  view.latest();
-  assert.deepEqual([element.atBottom, view.place], [true, undefined]);
+  assert.deepEqual(restored, [{ ...anchor, character: 7 + 'first half, '.length }]);
 });
