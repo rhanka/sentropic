@@ -17,6 +17,7 @@ import { mountPromptBar } from './prompt-bar.ts';
 import type { SendState } from './prompt-bar.ts';
 import { refusalOf } from './refusals.ts';
 import type { Refusal } from './refusals.ts';
+import { gridOf } from './size.ts';
 import { createSubmission, records, RETURN, STOP } from './submission.ts';
 import type { Outcome } from './submission.ts';
 import type { MountTerminal } from './xterm.ts';
@@ -119,6 +120,9 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   delivery.setAttribute('role', 'status');
   const outputStatus = doc.createElement('p');
   outputStatus.setAttribute('role', 'status');
+  // Why the lines can be mixed up, and what helps.
+  const sizeStatus = Object.assign(doc.createElement('p'), { hidden: true });
+  sizeStatus.setAttribute('role', 'status');
   const host = doc.createElement('div');
   host.id = 'terminal-output';
   host.setAttribute('role', 'region');
@@ -140,7 +144,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   const controls = doc.createElement('div');
   controls.className = 'st-filterBar';
   // What became of a text is said next to the field where it was written.
-  view.append(header, status, outputStatus, screen, controls, delivery);
+  view.append(header, status, outputStatus, sizeStatus, screen, controls, delivery);
   if (!options.clock) status.after(clock);
   parent.append(view);
 
@@ -1058,7 +1062,10 @@ export function openTerminal(parent: HTMLElement, options: Options) {
             setText(outputStatus, 'terminal.outputGap');
           }
           // The program places its words by the columns and the rows of its own screen: another size mixes them up.
-          surface.hostSize?.(frame.size.cols, frame.size.rows);
+          const grid = gridOf(frame.size);
+          sizeStatus.hidden = !!grid;
+          if (grid) surface.hostSize?.(grid.cols, grid.rows);
+          else setText(sizeStatus, 'terminal.sizeUnusable');
           if (epoch === undefined && !waiting && !stepUpRequest && !stepUpPrompt.isVisible()) {
             note(standing());
           }

@@ -94,6 +94,7 @@
 - [ ] **Lot 5d — Findings of the review of the terminal** (one test seen failing first for each)
   - [x] Who follows the terminal stays at its last line when the oldest ones leave; who reads above finds their line and their column again after any change of the lines, of the size, of the program or of the view.
   - [x] Past the last line of the terminal, the first pull of a finger moves the page on to the field.
+  - [x] The page draws no size of the workstation that it cannot use, and says so until it gets a good one.
 - [ ] **Lot 6 — Gate**
   - [ ] `make -f packages/remote/Makefile typecheck-remote` and `test-remote`.
   - [x] Captures of the browser gate at 1440, 768 and 412 px, in a light and in a dark browser.
