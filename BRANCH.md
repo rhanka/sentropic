@@ -99,7 +99,7 @@
 - [ ] **Lot 5e — The request that waits for the person** (three browser tests at 412 px, one test seen failing first for each rule)
   - [x] The conversation says what the agent waits for, a permission, an answer or a plan, with its reason and the whole of what it asks; without the detail it says where to find it.
   - [x] One tap leads to the terminal with control asked for: the question and its keys are both in sight, also on a short screen.
-  - [ ] A request of 3,000 characters stays whole on a phone, from its title to its button, and a finger reads it to its end.
+  - [x] A request of 3,000 characters stays whole on a phone, from its title to its button, and a finger reads it to its end.
   - [x] Once it is answered, nothing stays in its place; while the link is cut the page shows no request and counts none, since nobody knows whether it still waits.
 - [ ] **Lot 6 — Gate**
   - [ ] `make -f packages/remote/Makefile typecheck-remote` and `test-remote`.
