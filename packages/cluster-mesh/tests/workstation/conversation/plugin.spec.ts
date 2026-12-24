@@ -1,6 +1,6 @@
-import { existsSync, lstatSync, readFileSync, readdirSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readdirSync, renameSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { sample, SESSION } from './fixtures.js';
+import { sample, SESSION, temporaryFolder } from './fixtures.js';
 import { host, piece } from './plugin-host.js';
 
 const chunks = [piece('one '), { kind: 'thinking', text: 'PRIVATE' }, piece('two '), { kind: 'stop' }];
@@ -99,6 +99,54 @@ describe('Claude Code turn.step plugin', () => {
     expect(h.read()).toEqual(sample('next step '));
     if (fault === 'crash') expect(readFileSync(h.file('part'), 'utf8')).toBe('held');
     await h.end();
+  });
+
+  it.each(['empty', 'existing', 'busy'])('retires a stalled writer after another publishes (%s)', async initial => {
+    const root = temporaryFolder();
+    const slow = host(-1, false, root);
+    const fast = host(-1, false, root);
+    slow.ask();
+    if (initial === 'busy') writeFileSync(slow.file('part'), 'held', { mode: 0o600 });
+    if (initial === 'existing') {
+      writeFileSync(slow.file('live'), JSON.stringify(sample('old text ')), { mode: 0o600 });
+      utimesSync(slow.file('live'), 1, 1);
+    }
+    let release!: () => void;
+    slow.afterWrite(() => new Promise<void>(resolve => {
+      release = resolve;
+      slow.afterWrite(() => {});
+    }));
+    await slow.run([piece('stale '), piece('suffix ')]);
+    try {
+      await fast.run([piece('new text '), piece('continues ')]);
+      expect(fast.read()).toEqual(sample('new text '));
+      // A replacement may have the same size and timestamp as its predecessor.
+      if (initial === 'existing') utimesSync(fast.file('live'), 1, 1);
+    } finally { release(); }
+    await slow.advance(0);
+    expect(fast.read()).toEqual(sample('new text '));
+    await slow.advance(200);
+    expect(slow.calls).not.toContain('rename');
+    expect(slow.timers).toHaveLength(0);
+    await fast.advance(200);
+    expect(fast.read()).toEqual(sample('new text continues '));
+    if (initial === 'busy') expect(readFileSync(slow.file('part'), 'utf8')).toBe('held');
+    expect(readdirSync(slow.dir).filter(name => name.endsWith('.part'))).toHaveLength(initial === 'busy' ? 1 : 0);
+  });
+
+  it('does not rename a successor’s part when the request returns during a stalled write', async () => {
+    const h = host();
+    h.ask();
+    h.afterWrite(() => {
+      renameSync(h.file('part'), h.file('retired'));
+      unlinkSync(h.file('want'));
+      h.ask();
+      writeFileSync(h.file('part'), 'still being written', { mode: 0o600 });
+    });
+    await h.run([piece('old ')]);
+    expect(h.calls).not.toContain('rename');
+    expect(readFileSync(h.file('part'), 'utf8')).toBe('still being written');
+    expect(existsSync(h.file('live'))).toBe(false);
   });
 
   it('continues publishing in the same step when scheduling throws', async () => {

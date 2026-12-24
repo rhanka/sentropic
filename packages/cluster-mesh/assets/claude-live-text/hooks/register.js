@@ -114,10 +114,10 @@ function observeWait(on, finalWrite) {
 }
 
 // Both publications belong to the same lease and use the same exclusive parts.
-function publication($, suffix) {
+function publication($, suffix, displaced) {
   let base, session, version
 
-  async function wanted() {
+  async function wanted(expected) {
     const dir = await $.fs.stat(base, { resolve: true })
     if (dir.kind !== 'dir' || dir.isLink || dir.realPath !== base) return false
     // list describes entries themselves, even for a dangling link.
@@ -127,7 +127,17 @@ function publication($, suffix) {
       (entry.isLink || entry.kind !== 'file'))
     if (unsafe || !request || request.kind !== 'file' || request.isLink || request.size !== 0) return false
     const age = await $.clock.now() - request.mtimeMs
-    return age >= -1 && age <= 10_000
+    if (!(age >= -1 && age <= 10_000)) return false
+    if (!displaced || !entries.some(entry => entry.name === session + suffix)) return { version: 0 }
+    const target = await $.fs.stat(base + '/' + session + suffix)
+    if (target.kind !== 'file' || target.isLink || !Number.isInteger(target.version) || target.version <= 0) return false
+    // Another writer published during our flush. Retire this observer so a
+    // pending piece cannot overwrite the successor on the next timer either.
+    if (expected !== undefined && expected !== target.version) {
+      displaced()
+      return false
+    }
+    return target
   }
 
   async function clear() {
@@ -143,7 +153,8 @@ function publication($, suffix) {
       if (!root.startsWith('/') || typeof session !== 'string' || !/^[a-z0-9][a-z0-9-]{7,63}$/i.test(session)) return
       base = root.replace(/\/+$/, '') + '/sentropic/live-text'
     }
-    if (!await wanted() || !active()) return false
+    const request = await wanted(version)
+    if (!request || !active()) return false
     const fields = value(session)
     if (!fields) return
     const raw = JSON.stringify({ v: 1, source: 'claude-code', session, ...fields })
@@ -152,18 +163,21 @@ function publication($, suffix) {
     // Conditional creation never writes an existing file or follows a link.
     let temp = path + '.part'
     let part = await $.fs.write(temp, raw, { ifVersion: 0 })
-    if (!part.isSet && await wanted() && active()) {
+    if (!part.isSet && await wanted(request.version) && active()) {
       // A failed flush can leave a part, indistinguishable from a busy writer's.
       temp = path + '.' + crypto.randomUUID() + '.part'
       part = await $.fs.write(temp, raw, { ifVersion: 0 })
     }
     if (!part.isSet || !Number.isInteger(part.version) || part.version <= 0) return
     try {
-      if (await wanted() && active()) {
+      // Detach may have removed the part and a new writer reused its name.
+      const current = await $.fs.stat(temp)
+      if (current.kind === 'file' && !current.isLink && current.version === part.version &&
+          await wanted(request.version) && active()) {
         await $.fs.rename(temp, path + suffix)
         temp = path + suffix
         // Withdrawal can remove the old live file during the rename.
-        if (await wanted() && active()) {
+        if (await wanted(part.version) && active()) {
           version = part.version
           return true
         }
@@ -178,7 +192,7 @@ function publication($, suffix) {
 function follow($, step, signal) {
   let block = -1, attempt = 0, text = '', apart = false, busy = false, dirty = false
   let prompt, timer, writing, asked = false, stopped = false, end = false, finishing = false
-  const live = publication($, '.live')
+  const live = publication($, '.live', stop)
 
   function stop() {
     stopped = true
