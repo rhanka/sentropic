@@ -1,6 +1,17 @@
+const SEND_ANSWERS = false
+
 // The engine records what we yield. Even inspecting a piece must come second.
 export function register(on) {
   let current
+  let workspace
+  if (SEND_ANSWERS) on('session.start', ($, e, next) => {
+    const result = next(e)
+    workspace = undefined
+    void Promise.resolve().then(() => {
+      if (e.isInteractive && e.surface === 'terminal') workspace = e.cwd
+    }).catch(() => {})
+    return result
+  })
   on('turn.step', async function* ($, e, next) {
     let observer, finished
     try {
@@ -38,6 +49,7 @@ export function register(on) {
   let wait, pending = []
   function reset() {
     const old = wait
+    for (const r of old?.requests ?? pending) r.remote?.cancel()
     wait = undefined
     pending = []
     if (current?.done()) {
@@ -50,20 +62,26 @@ export function register(on) {
   }
 
   // Claude checks literal names and inline handlers before loading the module.
-  // Return the original dispatch before touching the event or the host.
+  // Dispatch first. Only a terminal request with no earlier decision can wait.
   on('classic.PermissionRequest', ($, e, next) => {
     const result = next(e)
-    void Promise.resolve().then(() => {
+    const observed = Promise.resolve().then(() => {
       // The request can arrive on either side of the state change.
       // Two entries prove ambiguity for the rest of this wait.
       const requests = wait?.requests ?? pending
       if (requests.length >= 2) return
       const agent = e.agent_id ?? null
       const ask = { prompt: e.prompt_id, agent, tool: e.tool_name, input: agent === null ? e.tool_input : {} }
-      requests.push({ session: e.session_id, ask, at: time($) })
+      const entry = { session: e.session_id, ask, at: time($) }
+      if (requests.length) requests[0].remote?.cancel()
+      else if (SEND_ANSWERS && workspace && agent === null && !e.mcp_server) {
+        entry.remote = response($, entry, workspace, result, next.signal)
+      }
+      requests.push(entry)
       if (wait) refresh(wait)
+      return entry
     }).catch(reset)
-    return result
+    return SEND_ANSWERS ? observed.then(entry => entry?.remote?.result ?? result).catch(() => result) : result
   })
   on('session.state', ($, e, next) => {
     const result = next(e)
@@ -73,6 +91,7 @@ export function register(on) {
       wait = {
         file: publication($, '.ask'), since: time($), requests: pending,
         now: () => time($), later: run => schedule($, 1000, run),
+        pid: SEND_ANSWERS ? $.process.hookEnv().then(env => Number(env.CLAUDE_PID)).catch(() => 0) : undefined,
       }
       pending = []
       refresh(wait)
@@ -110,13 +129,18 @@ export function register(on) {
         await sentence.again(requests[0], active)
       }
     }
+    const pid = await item.pid
+    const remote = requests.length === 1 && Number.isSafeInteger(pid) && pid > 1 && requests[0].remote
+    const path = remote && await item.file.answerPath(requests[0].session)
+    const id = path && await remote.offer(path)
     const at = await item.now()
     if (!at || !active()) return
     const wrote = await item.file.put(session => {
       if (requests.some(r => r.session !== session)) return
-      return { since, at, asks: requests.map(r => r.ask) }
+      return { pid: pid || undefined, since, at, asks: requests.map(r => id ? { id, ...r.ask } : r.ask) }
     }, active)
     if (!wrote) await item.file.clear()
+    else if (id && active()) remote.listen(path, active, item.file)
   }
 }
 
@@ -320,7 +344,10 @@ function publication($, suffix, displaced) {
     else await $.fs.remove(temp, { ifVersion: part.version })
     return false
   }
-  return { put, clear }
+  async function answerPath(expected) {
+    if (await wanted() && session === expected) return base + '/' + session
+  }
+  return { put, clear, answerPath }
 }
 
 function follow($, step, signal) {
