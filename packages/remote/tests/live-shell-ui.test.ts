@@ -872,9 +872,9 @@ test('should clear the copy feedback when the shown command changes', async (t) 
   const fixture = browserFixture();
   const app = mountRemote(fixture.root, fixture);
   t.after(async () => { app.dispose(); await fixture.window.happyDOM.close(); });
-  app.setSiteConnection(siteConnection);
   fixture.window.navigator.clipboard.writeText = async () => {};
   fixture.sockets[0].ready();
+  app.setSiteConnection(siteConnection);
   button(fixture.root, 'Copy').click();
   await settleProbe();
   assert.equal(fixture.root.querySelector('.st-empty-state [role=status]')?.textContent, 'Commands copied');
@@ -887,8 +887,8 @@ test('should show the connection commands again when the connected workstation g
   const fixture = browserFixture();
   const app = mountRemote(fixture.root, fixture);
   t.after(async () => { app.dispose(); await fixture.window.happyDOM.close(); });
-  app.setSiteConnection(siteConnection);
   fixture.sockets[0].ready();
+  app.setSiteConnection(siteConnection);
   fixture.sockets[0].emit(snapshotPart(1, 'studio', 'a', [work]));
   fixture.sockets[0].emit(snapshotEnd(2, 'studio', 'a'));
   assert.equal(fixture.root.querySelector('.st-empty-state__title')?.textContent, 'Select a session');
@@ -901,8 +901,8 @@ test('should hide the connection commands while a latch locks the site and show 
   const fixture = browserFixture();
   const app = mountRemote(fixture.root, fixture);
   t.after(async () => { app.dispose(); await fixture.window.happyDOM.close(); });
-  app.setSiteConnection(siteConnection);
   fixture.sockets[0].ready();
+  app.setSiteConnection(siteConnection);
   const root = fixture.root;
   assert.equal(root.querySelector('.st-codeSnippet code')?.textContent, connectText);
   const locked = 'The site is locked. Unlock it at the top of this page first.';
@@ -929,8 +929,8 @@ test('should hide the connection commands while a latch locks the site even with
   const fixture = browserFixture();
   const app = mountRemote(fixture.root, fixture);
   t.after(async () => { app.dispose(); await fixture.window.happyDOM.close(); });
-  app.setSiteConnection(siteConnection);
   fixture.sockets[0].ready();
+  app.setSiteConnection(siteConnection);
   const root = fixture.root;
   fixture.sockets[0].emit(snapshotPart(1, 'studio', 'a', [work]));
   fixture.sockets[0].emit(snapshotEnd(2, 'studio', 'a'));
@@ -948,8 +948,8 @@ test('should name the recovery button only while recovery is available', async (
   const fixture = browserFixture();
   const app = mountRemote(fixture.root, fixture);
   t.after(async () => { app.dispose(); await fixture.window.happyDOM.close(); });
-  app.setSiteConnection(siteConnection);
   fixture.sockets[0].ready();
+  app.setSiteConnection(siteConnection);
   const root = fixture.root;
   assert.equal(root.querySelector('.st-codeSnippet code')?.textContent, connectText);
   const waiting = 'The site is locked. Wait for the message at the top of this page to clear.';
@@ -965,8 +965,8 @@ test('should hide the connection commands while the predecessor barrier is pendi
   const fixture = browserFixture();
   const app = mountRemote(fixture.root, fixture);
   t.after(async () => { app.dispose(); await fixture.window.happyDOM.close(); });
-  app.setSiteConnection(siteConnection);
   fixture.sockets[0].ready();
+  app.setSiteConnection(siteConnection);
   const root = fixture.root;
   assert.equal(root.querySelector('.st-codeSnippet code')?.textContent, connectText);
   fixture.sockets[0].emit(connStateFrame('restricted', 'active', [], true));
@@ -1000,8 +1000,8 @@ test('should remove the connection commands when a later site-connection read fa
   const fixture = browserFixture();
   const app = mountRemote(fixture.root, fixture);
   t.after(async () => { app.dispose(); await fixture.window.happyDOM.close(); });
-  app.setSiteConnection(siteConnection);
   fixture.sockets[0].ready();
+  app.setSiteConnection(siteConnection);
   const root = fixture.root;
   assert.equal(root.querySelector('.st-codeSnippet code')?.textContent, connectText);
   app.setSiteConnectionFailed();

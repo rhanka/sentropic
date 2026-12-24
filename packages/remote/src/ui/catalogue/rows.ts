@@ -37,6 +37,9 @@ export const statusLabels = (doc: Document): Readonly<Record<string, string>> =>
 
 export const openable = (row: SessionRow) => row.operable && !row.excluded && row.instanceStatus !== 'revoked';
 
+/** Nothing opens on an absent workstation. The open session stays within reach: the way back to it is its row. */
+export const closed = ({ row, away, named }: Pick<Entry, 'row' | 'away' | 'named'>) => !openable(row) || (away && !named);
+
 export function stateOf({ row, away, pending }: Omit<Entry, 'id' | 'nodeId'>): string {
   if (!openable(row)) return row.excluded ? 'off' : 'closed';
   if (away) return 'away';
@@ -75,7 +78,7 @@ export function sessionGroups(doc: Document, entries: readonly Entry[], omitted:
       .filter(Boolean).join(' · ');
     const place = places.get(id)?.group ?? (needsYou(entry) ? 'needs-you' : 'others');
     groups[place as keyof typeof groups].push({
-      id, title, agent: agentOf(row) || undefined, status: stateOf(entry) || undefined, disabled: !openable(row), detail: detail || undefined,
+      id, title, agent: agentOf(row) || undefined, status: stateOf(entry) || undefined, disabled: closed(entry), detail: detail || undefined,
       preview: away ? undefined : lineOf(row.summary?.lastLine) || undefined, unread, pendingCount: pending || undefined,
     });
   });

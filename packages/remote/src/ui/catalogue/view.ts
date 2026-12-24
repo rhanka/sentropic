@@ -4,10 +4,17 @@ import { listen } from '../ds/contract.ts';
 import { localeOf, t } from '../i18n/text.ts';
 import { agentOf, lineOf } from './naming.ts';
 import type { SessionRow } from './naming.ts';
-import { nameOf, needsYou, openable, sessionGroups, stateOf, statusLabels, statusTones } from './rows.ts';
+import { closed, nameOf, needsYou, openable, sessionGroups, stateOf, statusLabels, statusTones } from './rows.ts';
 import type { Entry } from './rows.ts';
 
-type Slice = { readonly rows: ReadonlyMap<string, SessionRow>; readonly omitted: number; readonly offline: boolean };
+interface Slice {
+  readonly rows: ReadonlyMap<string, SessionRow>;
+  readonly omitted: number;
+  /** Its workstation is not connected: these are the last rows it gave. */
+  readonly offline: boolean;
+  /** Read before a cut of this page: the site did not speak of this workstation since. */
+  readonly stale?: boolean;
+}
 
 export function catalogueView(list: Elements['st-chat-session-list'], open: (nodeId: string, row: CatalogueRow) => void) {
   const doc = list.ownerDocument;
@@ -15,6 +22,10 @@ export function catalogueView(list: Elements['st-chat-session-list'], open: (nod
   const pending = new Map<string, { id: string; part: number; rows: Map<string, CatalogueRow> }>();
   let seq = 0;
   let nextId = 0;
+  // Between two connections the page says why by itself. Then the site has to name the workstations it knows.
+  let phase: 'cut' | 'loading' | 'announced' = 'cut';
+  // Sessions were on screen before a cut, and none of them came back.
+  let lost = false;
   // Our numbers, kept through a cut: a row keeps its place, its focus and what was read of it. They
   // change with the share: an old tap never reaches another process behind the same identifier.
   const ids = new Map<string, Map<string, string>>();
@@ -36,8 +47,10 @@ export function catalogueView(list: Elements['st-chat-session-list'], open: (nod
   list.addEventListener('focusout', ({ relatedTarget }) => { if (moved && !list.contains(relatedTarget as Node | null)) queueMicrotask(draw); });
   listen(list, 'st-session-select', ({ id }) => {
     const entry = entries.find((item) => item.id === id);
-    if (entry && openable(entry.row)) open(entry.nodeId, entry.row);
+    if (entry && !closed(entry)) open(entry.nodeId, entry.row);
   });
+
+  const linked = () => [...published.values()].some((slice) => !slice.offline);
 
   function draw() {
     entries = [...published].flatMap(([nodeId, slice]) => [...slice.rows.values()].map((row): Entry => {
@@ -55,7 +68,9 @@ export function catalogueView(list: Elements['st-chat-session-list'], open: (nod
     moved = held && order(groups) !== order(free);
     list.assign({
       label: t(doc, 'sessions.title'), groups, activeId: active && idOf(active.nodeId, active.sid), controlled: true,
-      statusLabels: statusLabels(doc), statusTones, locale: localeOf(doc), emptyLabel: published.size ? t(doc, 'sessions.none') : '',
+      statusLabels: statusLabels(doc), statusTones, locale: localeOf(doc),
+      emptyLabel: phase === 'cut' ? '' : t(doc, phase === 'loading' ? 'sessions.loading' : !linked() ? 'sessions.noWorkstation' :
+        lost ? ['sessions.lost', 'sessions.none'] : 'sessions.none'),
       labels: {
         unread: t(doc, 'sessions.unread'),
         pending: (count) => t(doc, count === 1 ? 'sessions.requestsOne' : 'sessions.requests', { count }),
@@ -64,7 +79,25 @@ export function catalogueView(list: Elements['st-chat-session-list'], open: (nod
     });
   }
 
+  function forget(nodeId: string) {
+    for (const id of ids.get(nodeId)?.values() ?? []) read.delete(id);
+    ids.delete(nodeId);
+    published.delete(nodeId);
+  }
+
   function publish(nodeId: string, slice: Slice) {
+    phase = 'announced';
+    const last = published.get(nodeId);
+    // Without its workstation the site has no list to give: the last one stays, marked away.
+    if (slice.offline && !slice.rows.size && last) slice = { ...last, offline: true, stale: false };
+    else if (!slice.offline) {
+      for (const [id, known] of published) {
+        if (id !== nodeId && !known.stale) continue;
+        if (known.offline && known.rows.size) lost = true;
+        if (id !== nodeId) forget(id);
+      }
+      if (slice.rows.size) lost = false;
+    }
     const before = ids.get(nodeId);
     const now = new Map([...slice.rows.values()].map((row) => [share(row), before?.get(share(row)) ?? 'row-' + ++nextId]));
     const kept = new Set(now.values());
@@ -136,22 +169,40 @@ export function catalogueView(list: Elements['st-chat-session-list'], open: (nod
     },
     /** The other sessions that wait for an answer. */
     get waiting() { return entries.filter((entry) => needsYou(entry) && !isActive(entry.nodeId, entry.row.sid)).length; },
-    get linked() { return [...published.values()].some((slice) => !slice.offline); },
+    get linked() { return linked(); },
+    /** Whether the site has said what it knows: until then, an empty list means nothing. */
+    get announced() { return phase === 'announced'; },
+    /** A connection opens. */
+    load() {
+      phase = 'loading';
+      draw();
+    },
+    /** The site had time to speak: what it did not name is not there. */
+    settle() {
+      if (phase !== 'loading') return;
+      phase = 'announced';
+      draw();
+    },
+    /** The rows on screen, those of an absent workstation included. */
+    get size() { return entries.length; },
     away(nodeId: string) { return published.get(nodeId)?.offline !== false; },
-    get available() { return entries.some(({ row }) => openable(row)); },
+    get available() { return entries.some((entry) => !entry.away && openable(entry.row)); },
     row(nodeId: string, sid: string) { return published.get(nodeId)?.rows.get(sid); },
     /** This session, else the open one, else the first one. */
     focus(nodeId?: string, sid?: string) { return list.focusSession(nodeId !== undefined && sid !== undefined ? idOf(nodeId, sid) : undefined); },
     localize: draw,
-    /** After a cut the same sessions come back. Without `preserveActive` nothing is kept of them. */
-    clear(preserveActive = false) {
-      if (!preserveActive) {
+    /** After a cut the same sessions come back: they stay, marked away. Without `preserve` nothing is kept of them. */
+    clear(preserve = false) {
+      if (preserve) for (const [nodeId, slice] of published) published.set(nodeId, { ...slice, offline: true, stale: true });
+      else {
         active = undefined;
         ids.clear();
         read.clear();
+        published.clear();
+        lost = false;
       }
-      published.clear();
       pending.clear();
+      phase = 'cut';
       seq = 0;
       draw();
     },

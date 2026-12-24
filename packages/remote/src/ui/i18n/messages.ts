@@ -131,8 +131,17 @@ export const messages = {
   // Session list and panes
   'sessions.title': { en: 'Sessions', fr: 'Sessions' },
   'sessions.close': { en: 'Close', fr: 'Fermer' },
-  'sessions.none': { en: 'No sessions', fr: 'Aucune session' },
-  'sessions.noWorkstation': { en: 'No workstations connected', fr: 'Aucun poste connecté' },
+  // An empty list says why, and what to do next.
+  'sessions.loading': { en: 'Loading your sessions…', fr: 'Chargement de tes sessions…' },
+  'sessions.noWorkstation': {
+    en: 'No workstation connected. Check that yours is on and online: its sessions come back here by themselves.',
+    fr: 'Aucun poste connecté. Vérifie que le tien est allumé et en ligne : ses sessions reviendront ici toutes seules.',
+  },
+  'sessions.none': {
+    en: 'Your workstation is connected, but no session is shared. After a restart, they have to be shared again on the workstation.',
+    fr: 'Ton poste est connecté, mais aucune session n’est partagée. Après un redémarrage, il faut les partager de nouveau sur le poste.',
+  },
+  'sessions.lost': { en: 'The sessions from before the interruption are no longer shared.', fr: 'Les sessions d’avant la coupure ne sont plus partagées.' },
   'sessions.unnamed': { en: 'Unnamed session', fr: 'Session sans nom' },
   // The name of last resort, « Claude, 14:51 ».
   'sessions.startedAt': { en: '{agent}, {time}', fr: '{agent}, {time}' },
@@ -181,7 +190,7 @@ export const messages = {
   'empty.select': { en: 'Select a session', fr: 'Sélectionner une session' },
   'empty.open': { en: 'Choose a session from the list to view its live terminal.', fr: 'Choisis une session dans la liste pour afficher son terminal en direct.' },
   'empty.waiting': { en: 'No sessions available', fr: 'Aucune session disponible' },
-  'empty.share': { en: "Share a session by its native name, replacing 'SESSION_NAME' in the command.", fr: "Partage une session par son nom natif, en remplaçant 'SESSION_NAME' dans la commande." },
+  'empty.share': { en: 'On the workstation, run this command for each session, with its native name instead of SESSION_NAME.', fr: 'Sur le poste, lance cette commande pour chaque session, avec son nom natif à la place de SESSION_NAME.' },
 
   // Terminal
   'terminal.close': { en: 'Close terminal', fr: 'Fermer le terminal' },
