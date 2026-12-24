@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, readFileSync, readdirSync, renameSync, symlinkSync, unlinkSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readdirSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { sample, SESSION } from './fixtures.js';
 import { host, piece } from './plugin-host.js';
@@ -59,6 +59,29 @@ describe('Claude Code turn.step plugin', () => {
     }
   });
 
+  it.each(['crash', 'write', 'rename'])('publishes again after a %s leaves a part behind', async fault => {
+    const h = host();
+    h.ask();
+    if (fault === 'crash') writeFileSync(h.file('part'), 'held', { mode: 0o600 });
+    else if (fault === 'write') h.afterWrite(() => {
+      h.afterWrite(() => {});
+      throw new Error('short write');
+    });
+    else {
+      h.faults.add('rename');
+      h.faults.add('remove');
+    }
+    expect(await h.run(chunks)).toEqual([0, 1, 2, 3]);
+    expect(existsSync(h.file('part'))).toBe(true);
+    await h.advance(200);
+    expect(existsSync(h.file('live'))).toBe(true);
+    expect(h.read()).toEqual(sample('one two '));
+    await h.run([piece('next step ')]);
+    expect(h.read()).toEqual(sample('next step '));
+    if (fault === 'crash') expect(readFileSync(h.file('part'), 'utf8')).toBe('held');
+    await h.end();
+  });
+
   it('continues publishing in the same step when scheduling throws', async () => {
     const h = host();
     h.ask();
@@ -99,6 +122,25 @@ describe('Claude Code turn.step plugin', () => {
     expect(h.calls).not.toContain('rename');
     expect(readdirSync(h.dir)).toEqual([SESSION + '.want']);
     expect(h.timers).toHaveLength(0);
+  });
+
+  it('removes only its own publication when withdrawal races the rename', async () => {
+    for (const replaced of [false, true]) {
+      const h = host();
+      h.ask();
+      h.afterRename(() => {
+        unlinkSync(h.file('want'));
+        if (replaced) {
+          renameSync(h.file('live'), h.file('old'));
+          writeFileSync(h.file('live'), JSON.stringify(sample('other writer ')), { mode: 0o600 });
+        }
+      });
+      await h.run(chunks);
+      expect(h.calls).toContain('rename');
+      if (replaced) expect(h.read()).toEqual(sample('other writer '));
+      else expect(readdirSync(h.dir)).toEqual([]);
+      await h.end();
+    }
   });
 
   it('can start in mid-answer and ignores agents, unasked sessions and oversized UTF-8 envelopes', async () => {
