@@ -54,6 +54,40 @@ test('one request at a time: a late answer never speaks for a later one', async 
   assert.equal(h.typed(node), 1, 'a refusal that nothing asked for ends nothing');
 });
 
+test('a record of a link already gone answers nothing, and one that names another session ends the link', async () => {
+  const h = controlledPages();
+  const { node, owner, ch } = await h.inControl();
+  // The next link numbers its channels from the start again: the same number is another channel.
+  node.drop();
+  const back = h.workstation();
+  assert.equal(back.socket.last('term.open').ch, ch);
+  back.opened(ch, 1);
+  back.receive({ t: 'term.in.synced', ch, sid: terminal.sid, epoch: 1, syncedThroughInSeq: 0, evicted: false });
+  node.states(ch, 'taken-back', 1);
+  node.receive({ t: 'err', ch, code: 'not-controller', retryable: false });
+  node.receive({ t: 'term.close', ch, sid: terminal.sid });
+  assert.deepEqual([owner.state().state, owner.socket.all('err')], ['granted', []]);
+  await owner.type(1);
+  assert.equal(h.typed(back), 1, 'the lease goes on, on the next link');
+  // A channel carries one session: a record of control that names another one is not the workstation's.
+  back.receive({ t: 'term.ctl.state', ch, sid: second.sid, state: 'taken-back', epoch: 1 } as never);
+  assert.equal(back.socket.closed, 'protocol-error');
+});
+
+test('a channel that the page and the workstation close at the same moment gets nothing more', async () => {
+  for (const end of [
+    { t: 'term.close', sid: terminal.sid }, { t: 'term.exit', sid: terminal.sid }, { t: 'err', code: 'host-unavailable', retryable: false },
+  ] as const) {
+    const h = controlledPages();
+    const { node, owner, ch } = await h.inControl();
+    owner.send({ t: 'term.close', ch: 2, sid: terminal.sid });
+    const from = node.socket.frames.length;
+    node.receive({ ...end, ch });
+    h.clock.advance(5_000);
+    assert.deepEqual([node.socket.frames.slice(from), node.socket.closed], [[], undefined], end.t);
+  }
+});
+
 test('a channel that ends names its own session, or the link ends', async () => {
   for (const where of ['closing', 'parked'] as const) {
     const h = controlledPages();

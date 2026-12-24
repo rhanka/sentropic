@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { controlledPages, settle } from './fixtures/broker/controlled-pages.ts';
+import { controlledPages, second, settle } from './fixtures/broker/controlled-pages.ts';
 import { terminal } from './fixtures/broker/scenario.ts';
 
 // A page that closes while it holds control leaves its lease behind for 30 seconds. The same
@@ -84,19 +84,39 @@ test('a request that is refused or abandoned leaves the old lease as it is', asy
 });
 
 test('without a takeover the lease ends 30 seconds after the page left', async () => {
-  const h = controlledPages();
-  const { node, owner, ch } = await h.inControl();
-  owner.drop();
-  // Nobody else sees this terminal, so nobody else can ask for it.
-  const stranger = h.page(undefined, { ...h.session, userId: 'somebody-else' });
-  stranger.send({ t: 'term.open', ch: 2, sid: terminal.sid, nodeId: 'node', mode: 'control', afterSeq: null, receivedSegBytes: 0, cols: 80, rows: 24 });
-  await stranger.take();
-  assert.equal(stranger.socket.last('err').code, 'not-available');
-  h.clock.advance(29_999);
-  assert.equal(h.releases(node), 0);
-  h.clock.advance(1);
-  assert.deepEqual(said(node).slice(-2), [`release ${ch} epoch 1`, `close ${ch}`]);
-  assert.deepEqual(stranger.socket.all('term.ctl.state'), []);
+  for (const other of [{ userId: 'somebody-else' }, { tenantId: 'another-tenant' }, { meshId: 'another-mesh' }]) {
+    const h = controlledPages();
+    const { node, owner, ch } = await h.inControl();
+    owner.drop();
+    // Nobody else sees this terminal, so nobody else can ask for it.
+    const stranger = h.page(undefined, { ...h.session, ...other });
+    stranger.send({ t: 'term.open', ch: 2, sid: terminal.sid, nodeId: 'node', mode: 'control', afterSeq: null, receivedSegBytes: 0, cols: 80, rows: 24 });
+    await stranger.take();
+    assert.equal(stranger.socket.last('err').code, 'not-available', Object.keys(other)[0]);
+    h.clock.advance(29_999);
+    assert.equal(h.releases(node), 0);
+    h.clock.advance(1);
+    assert.deepEqual(said(node).slice(-2), [`release ${ch} epoch 1`, `close ${ch}`]);
+    assert.deepEqual(stranger.socket.all('term.ctl.state'), []);
+  }
+});
+
+test('a request for another terminal of the workstation leaves the lease left behind as it is', async () => {
+  const { h, node, old } = await left();
+  const phone = h.page();
+  const ch = phone.open(node, second, 3);
+  const from = node.socket.frames.length;
+  const ask = (acquireChallengeId?: string) =>
+    phone.send({ t: 'term.ctl', ch: 3, ...second, action: 'acquire', ...(acquireChallengeId ? { acquireChallengeId } : {}) });
+  ask();
+  await settle();
+  ask(phone.confirm().challenge);
+  await settle();
+  assert.deepEqual(said(node, from), [`acquire ${ch}`]);
+  node.receive({ t: 'term.ctl.state', ch, ...second, state: 'granted', epoch: 1 });
+  assert.equal(phone.state().state, 'granted');
+  h.clock.advance(30_000);
+  assert.deepEqual(said(node, from).slice(1), [`release ${old} epoch 1`, `close ${old}`], 'its grace ends it');
 });
 
 test('the old page that comes back learns that it lost control, and does not get it back by itself', async () => {
