@@ -780,7 +780,10 @@ wrong tries lock the adult until an hour has passed since the first one.
    `changed` is called, keep it in the base at once, then write it beside the
    copies. At the start, the same mark in both places says that this file is the
    living one. In doubt, if they differ or that place does not answer, call
-   `withdrawAll`.
+   `withdrawAll`. Each copy says in its own file that it is a copy: its mark can
+   still be the right one when the mark of a later no has not left. A start on a
+   copy calls `withdrawAll` too, except on the last copy of an ordinary stop: a
+   token beside the copies names it, and serves once.
 8. The base keeps when an adult has ticked the box, not which notice was shown: keep
    each notice with its dates.
 

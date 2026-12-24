@@ -27,7 +27,7 @@
 - [x] `BRAC-FL2` — `clarification`: `createLoginSessions` is not used. Its methods answer by promises, while `who` and `isLive` answer in the turn in which a seat is taken; it has no way to delete, and its tables bring the whole identity schema. A table of three columns takes its place.
 - [x] `BRAC-FL3` — `clarification`: `withdrawAll` ends every yes and closes every device, and keeps the people. Whoever was erased after the copy comes back with it, as two words, without a device or a yes.
 - [ ] `BRAC-FL4` — `attention`: a device belongs to the child of the invited adult who types its six digits first. The parent sees a refusal and signs the device out; the screens must say so. Two digits back would close it, as for two friends, for one more step in each family.
-- [x] `BRAC-FL5` — `clarification`: a crash makes no base older. The service of the games tells it from a file that was put back by a mark drawn at each `changed` (their `96c00759`, tried with these accounts). Nothing changes in this module.
+- [x] `BRAC-FL5` — `clarification`: a crash makes no base older. The service of the games tells it from a base that is older. Each copy says in its own file that it is one, and a start on a copy withdraws everything, except on the last copy of an ordinary stop, which a token names once. A mark drawn at each `changed` shows an older file. In doubt, everything is withdrawn. Tried with these accounts on their work of 24 December, 12:47, not committed yet. Nothing changes in this module.
 - [x] `BRAC-FL6` — `clarification`: the requests of a child for a friend stay, because the pages of the games are written with these calls.
 
 ## AI Flaky tests
