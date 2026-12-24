@@ -128,6 +128,8 @@
   - [x] A terminal that lost all of its output shows, empty, and says so.
   - [x] The keys stay in their place when the screen of an opening shows; read at 412 × 740.
   - [x] The title of a terminal has the focus while its screen is blank; the keyboard comes back with the screen, except from who went elsewhere.
+- [ ] **Lot 5i — After the trials of the small lot** (one test seen failing first for each defect)
+  - [x] The lines of the past that a person asks to see let nothing in, by any way, until the output of now is there: the page says so over them, and what closes the keys ends by itself.
 - [ ] **Lot 6 — Gate**
   - [ ] `make -f packages/remote/Makefile typecheck-remote` and `test-remote`.
   - [x] Captures of the browser gate at 1440, 768 and 412 px, in a light and in a dark browser.

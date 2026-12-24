@@ -74,11 +74,11 @@ test('an opening that lasts says how far it is, and shows what it has to who doe
   receive(kept(61, 90));
   assert.deepEqual([far(), blank()], [en('terminal.past', 50), true]);
   button(root, en('terminal.pastShow')).click();
-  assert.deepEqual([blank(), far(), status()], [false, undefined, en('terminal.opening')], 'these lines are not the ones of now yet');
+  assert.deepEqual([blank(), far(), status()], [false, en('terminal.pastSeen', 50), en('terminal.opening')], 'these lines are not the ones of now yet');
   receive(kept(91, 139));
-  assert.equal(status(), en('terminal.opening'));
+  assert.deepEqual([far(), status()], [en('terminal.pastSeen', 99), en('terminal.opening')]);
   receive(kept(140, 141));
-  assert.deepEqual([status(), blank()], [en('control.released'), false]);
+  assert.deepEqual([far(), status(), blank()], [undefined, en('control.released'), false]);
 });
 
 test('an opening where nothing comes is not silent either', (t) => {
@@ -87,7 +87,7 @@ test('an opening where nothing comes is not silent either', (t) => {
   lasts();
   assert.equal(far(), en('terminal.past', 0));
   button(root, en('terminal.pastShow')).click();
-  assert.deepEqual([far(), blank()], [undefined, false]);
+  assert.deepEqual([far(), blank()], [en('terminal.pastSeen', 0), false]);
 });
 
 test('a long opening is heard once, not at each record, and its share goes from 0 to 100', (t) => {
@@ -100,6 +100,10 @@ test('a long opening is heard once, not at each record, and its share goes from 
   assert.deepEqual([far(), heard()], [en('terminal.past', 0), ['status', 'polite']]);
   receive(kept(21, 30, { seg: 1 }));
   assert.deepEqual([far(), heard()], [en('terminal.past', 50), ['status', 'off']]);
+  button(root, en('terminal.pastShow')).click();
+  assert.deepEqual([far(), heard()], [en('terminal.pastSeen', 50), ['status', 'polite']], 'that its lines are old is another sentence');
+  receive(kept(31, 35));
+  assert.deepEqual([far(), heard()], [en('terminal.pastSeen', 75), ['status', 'off']]);
   t.mock.timers.reset();
   const last = opening(t);
   last.opens();
@@ -216,18 +220,49 @@ test('a text of the terminal asks for control once the person sees where it goes
   assert.deepEqual(sent.flatMap((record) => record.t === 'term.in' ? [Buffer.from(record.dataB64, 'base64').toString()] : []), ['Yes']);
 });
 
-test('who has control and asks to see an opening before its end can type there', (t) => {
+test('who has control and asks to see an opening before its end types nothing there until the output of now', (t) => {
   const page = opening(t);
-  const { receive, opens, status, blank, view, root, lasts } = page;
+  const { receive, opens, status, blank, far, view, root, lasts, surfaces, window } = page;
+  window.happyDOM.setInnerWidth(1280);
   opens();
   view.acquire();
   receive(granted, kept(1, 20));
   lasts();
+  button(root, en('terminal.pastShow')).focus();
   button(root, en('terminal.pastShow')).click();
-  assert.deepEqual([status(), blank(), page.input()], [en('terminal.opening'), false, true], 'the page still says that these lines are not the ones of now');
+  assert.deepEqual(types(page), [], 'one of these lines can be a question of another hour');
+  assert.deepEqual([page.input(), shut(root), surfaces[0].focusCount], [false, [true, true], 0]);
+  assert.deepEqual([status(), blank(), far()], [en('terminal.opening'), false, en('terminal.pastSeen', 50)]);
+  view.suspend();
+  assert.deepEqual([blank(), far()], [false, en('terminal.pastSeen', 50)], 'nor are they the ones of now during a cut');
+  view.resume();
+  opens();
+  receive({ t: 'term.in.synced', ch: 2, sid: address.sid, epoch: 1, syncedThroughInSeq: 0, evicted: false }, kept(21, 39));
+  assert.deepEqual([types(page), far()], [[], en('terminal.pastSeen', 97)]);
+  root.querySelector<HTMLElement>('#terminal-output')!.focus();
+  receive(kept(40, 40));
+  assert.deepEqual([status(), far(), page.input(), shut(root)], [en('control.granted'), undefined, true, [false, false]]);
+  assert.equal(surfaces[0].focusCount, 1, 'who was on its lines has the keyboard');
   assert.deepEqual(types(page), ['1', 'y', 'yes', 'Yes']);
-  receive(kept(21, 40));
-  assert.equal(status(), en('control.granted'));
+});
+
+test('whatever came of an opening, and whether the person looks at it or not, what closes its keys ends by itself', (t) => {
+  // Nothing at all, some records, then all of them but the end of the last one.
+  for (const came of [[], [kept(1, 20)], [kept(1, 39), kept(40, 40, { segLast: false })]]) for (const looks of [false, true]) {
+    const page = opening(t);
+    const { receive, opens, status, far, view, root, lasts, said } = page;
+    opens();
+    view.acquire();
+    receive(granted, ...came);
+    lasts();
+    if (looks) button(root, en('terminal.pastShow')).click();
+    lasts(SILENT_MS - LATE_MS - 1);
+    assert.deepEqual([types(page), shut(root)], [[], [true, true]]);
+    lasts(1);
+    assert.deepEqual([status(), far(), said(), shut(root)], [en('control.granted'), undefined, en('terminal.outputPartial'), [false, false]]);
+    assert.deepEqual(types(page), ['1', 'y', 'yes', 'Yes'], `${came.length} records, ${looks}`);
+    t.mock.timers.reset();
+  }
 });
 
 test('an opening whose last record never ends shows what came once nothing more comes, and says that its end can be missing', (t) => {

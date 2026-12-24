@@ -273,7 +273,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     uncover(true);
     if (shows(status, 'terminal.opening')) note(standing());
     refresh();
-    if (doc.activeElement === heading) focusScreen();
+    if (doc.activeElement === heading || doc.activeElement === host) focusScreen();
   }
 
   /** Nothing more of an opening comes, and its end is missing: what came is all that there is to see. */
@@ -444,10 +444,11 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       !disposed && !writeFenced && !grantHintOff();
   }
 
-  /** An opening shows nothing yet: what is typed here could answer a question that nobody has seen, or one of another hour. */
-  const unseen = () => opening.going && !painted;
-  /** A key typed in this terminal arrives, and the person sees where. The conversation has its own screen to answer. */
-  const keysOpen = () => canType() && !unseen();
+  /**
+   * A key typed in this terminal arrives, and the person sees where. While an opening goes on it could answer a question
+   * that nobody has seen, or one of another hour, also when its lines are on screen. The conversation has its own screen.
+   */
+  const keysOpen = () => canType() && !opening.going;
 
   function snapshot(): TerminalState {
     const live = mapped && !onHold && !disposed && !ended;
@@ -523,12 +524,12 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     close.classList.toggle('st-button--primary', shut && reopen.hidden);
     close.classList.toggle('st-button--ghost', !shut || !reopen.hidden);
     screen.hidden = shut && !painted;
-    if (opening.offer(!painted && mapped && !onHold)) focusScreen();
+    if (opening.offer(mapped && !onHold, painted)) focusScreen();
     stop.disabled = !stopIfIncarnation || !canType() || !!stopRequest;
     const enabled = keysOpen();
     const visible = !host.closest('[hidden], [inert]');
     surface.setInputEnabled(enabled && visible);
-    promptBar.show(sendState(), enabled, unseen());
+    promptBar.show(sendState(), enabled, opening.going);
     advise(enabled);
     if (!canType()) clearConfirmations();
     for (const listener of listeners) listener(snapshot());
@@ -768,7 +769,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   }
   function focusInput() {
     if (options.focusChat?.() || !isTerminalPaneVisible()) return;
-    if (unseen()) focusScreen(); else surface.focus();
+    if (opening.going) focusScreen(); else surface.focus();
   }
   /** The keys go to the program if one would arrive there, and to the lines on screen otherwise. A blank screen takes no focus. */
   function focusScreen() {
@@ -833,7 +834,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   const pastePrompt = confirmation(view, 'terminal.pasteSend', 'terminal.pasteCancel', () => {
     const bytes = paste;
     paste = undefined;
-    if (bytes) sendInput(bytes, 'user');
+    if (bytes && keysOpen()) sendInput(bytes, 'user');
     surface.focus();
   }, () => { paste = undefined; surface.focus(); });
   const stopPrompt = confirmation(view, 'terminal.stopConfirm', 'terminal.stopCancel', () => { void confirmStop(); });
