@@ -346,6 +346,10 @@ export const messages = {
   'chat.unstopped': { en: 'The stop is not confirmed. Check the terminal.', fr: 'L’arrêt n’est pas confirmé. Vérifie le terminal.' },
   // Nothing of it reached the program: there is nothing to check.
   'chat.stopUnsent': { en: 'The stop was not sent: control did not come. Try again.', fr: 'L’arrêt n’est pas parti\u00a0: le contrôle n’est pas venu. Réessaie.' },
+  'chat.stopLate': {
+    en: 'The stop was not sent: the terminal is catching up. Try again, or press Ctrl-C in the terminal.',
+    fr: 'L’arrêt n’est pas parti\u00a0: le terminal rattrape son retard. Réessaie, ou appuie sur Ctrl-C dans le terminal.',
+  },
   'chat.stopBehind': { en: 'The stop was not sent: your text was still leaving. Try again.', fr: 'L’arrêt n’est pas parti\u00a0: ton texte partait encore. Réessaie.' },
   'chat.new': { en: 'New messages', fr: 'Nouveaux messages' },
   'chat.latest': { en: 'Go to the latest message', fr: 'Aller au dernier message' },
@@ -406,6 +410,7 @@ export const messages = {
   'chat.approval': { en: 'A permission is pending.', fr: 'Une autorisation est en attente.' },
   'chat.waiting': { en: 'This session waits for your answer: give it in the terminal.', fr: 'Cette session attend ta réponse : donne-la dans le terminal.' },
   'chat.busy': { en: 'Waiting for the agent to accept input.', fr: 'En attente que l’agent accepte ta saisie.' },
+  'chat.late': { en: 'Wait for the terminal to catch up.', fr: 'Attends que le terminal rattrape son retard.' },
   'chat.pending': { en: 'Waiting for workstation confirmation…', fr: 'En attente de confirmation du poste…' },
   'chat.oversize': { en: 'Message too large for the connection. Shorten it and retry.', fr: 'Message trop long pour la connexion. Raccourcis-le puis réessaie.' },
   'chat.refused': { en: 'Request refused. Check control and try again.', fr: 'Demande refusée. Vérifie le contrôle et réessaie.' },

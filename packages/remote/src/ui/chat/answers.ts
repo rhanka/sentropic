@@ -105,7 +105,11 @@ export function answers(sid: string, fetcher: typeof fetch, terminal: Pick<Reach
       if (!card || !isHere(card, context().requests) || (cards.get(card.approvalId)?.step ?? 'unsent') !== 'unsent') return;
       const answer: Answer = { card, value, step: 'asking', why: [] };
       cards.set(card.approvalId, answer);
-      terminal.withControl(() => leave(answer), () => { if (answer.step === 'asking') { turn(answer, 'unsent'); changed(); } });
+      terminal.withControl(() => leave(answer), () => {
+        if (answer.step !== 'asking') return;
+        turn(answer, 'unsent', terminal.snapshot().catchingUp ? ['chat.late'] : []);
+        changed();
+      });
       changed();
     },
     /** A card that left before its answer did keeps it for good. */
