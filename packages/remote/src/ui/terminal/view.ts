@@ -14,7 +14,7 @@ import type { MessageKey } from '../i18n/messages.ts';
 import { localizeTexts, setLabel, setText, shows } from '../i18n/text.ts';
 import { mountPromptBar } from './prompt-bar.ts';
 import type { SendState } from './prompt-bar.ts';
-import { createSubmission, ESCAPE, records, RETURN } from './submission.ts';
+import { createSubmission, records, RETURN, STOP } from './submission.ts';
 import type { Outcome } from './submission.ts';
 import type { MountTerminal } from './xterm.ts';
 
@@ -444,10 +444,10 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     refresh();
     return true;
   }
-  /** Stops what the program does, as its Escape key. */
+  /** Stops the answer of the program. What was asked stays asked. */
   function interrupt(done: (outcome: Outcome) => void): boolean {
     if (!canType() || submission.active) return false;
-    submission.start([[ESCAPE]], done);
+    submission.start(STOP, done);
     refresh();
     return true;
   }
