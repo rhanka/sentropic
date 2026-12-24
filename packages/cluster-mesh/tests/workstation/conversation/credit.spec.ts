@@ -1,9 +1,62 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { findClaudeSession } from '../../../src/workstation/conversation/claude-session.js';
+import { CONVERSATION_POLL_MS, createConversationModule } from '../../../src/workstation/conversation/index.js';
 import { ConversationJournal } from '../../../src/workstation/conversation/journal.js';
 import { answer, fakeClaude, turnEnd, user } from './fixtures.js';
 import { idle, Reader, start, until, wait } from './reader.js';
 
 describe('flow control and independent readers', () => {
+  it.each(['available', 'missing', 'regressed'])('parks for two minutes across wall clock jumps (boot time %s)', async state => {
+    const claude = fakeClaude(null);
+    let wall = 1_700_000_000_000;
+    const bootAtDetach = 900_000;
+    let boot: number | null = bootAtDetach;
+    let mono = 100;
+    const module = createConversationModule({ env: claude.env, findSession: async () => null,
+      now: () => wall, readBootMs: () => boot, monotonicNow: () => mono });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const reader = new Reader(module, claude);
+      reader.grant();
+      module.detach(reader.ch);
+      if (state === 'missing') boot = null;
+      if (state === 'regressed') boot = 0;
+      wall += 3_600_000;
+      if (state === 'available') boot = bootAtDetach + 119_999;
+      else mono += 119_999;
+      vi.advanceTimersByTime(CONVERSATION_POLL_MS);
+      expect(module.parkedSids()).toEqual([reader.channel.sid]);
+      wall -= 7_200_000;
+      if (state === 'available') boot = bootAtDetach + 120_000;
+      else mono++;
+      vi.advanceTimersByTime(CONVERSATION_POLL_MS);
+      expect(module.parkedSids()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+      await module.dispose();
+    }
+  });
+
+  it('starts a new producer if the parking deadline passed before the next poll', async () => {
+    const claude = fakeClaude(idle);
+    let boot = 10_000;
+    const module = createConversationModule({ env: claude.env, readBootMs: () => boot,
+      findSession: pid => findClaudeSession(pid, claude) });
+    try {
+      const first = new Reader(module, claude);
+      first.grant();
+      await until(() => first.text === 'onetwo');
+      first.open = false;
+      module.detach(first.ch);
+      boot += 120_000;
+      const next = new Reader(module, claude, 3);
+      next.producer = first.events[0]!.producer;
+      next.grant();
+      await until(() => next.events.length > 0);
+      expect(next.events[0]!.producer).not.toBe(next.producer);
+    } finally { await module.dispose(); }
+  });
+
   it.each(['sendLimitSeq', 'sendLimitBytes'] as const)('checks %s again at the ledger with an accurate ACK', field => {
     const sid = 'native:demo';
     const journal = new ConversationJournal(sid);

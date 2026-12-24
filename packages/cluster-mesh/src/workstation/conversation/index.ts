@@ -26,6 +26,9 @@ export interface ConversationOptions {
   /** Local reason even when permission or credit forbids sending a gap. */
   readonly onClose?: (ch: number, reason: CloseReason) => void;
   readonly now?: () => number;
+  /** Suspend-aware link clock and its fallback, both in milliseconds. */
+  readonly readBootMs?: () => number | null;
+  readonly monotonicNow?: () => number;
   readonly intervalMs?: number;
 }
 
@@ -41,15 +44,31 @@ export function createConversationModule(options: ConversationOptions): Conversa
   const findSession: StreamOptions['findSession'] = options.findSession ??
     ((pid, prior) => findClaudeSession(pid, { env: options.env }, prior));
   const live = new Map<number, ConversationStream>();
-  const parked = new Map<ConversationStream, number>();
+  const stamp = () => ({
+    boot: options.readBootMs?.() ?? null,
+    mono: options.monotonicNow?.() ?? performance.now(),
+  });
+  const parked = new Map<ConversationStream, ReturnType<typeof stamp>>();
   let timer: NodeJS.Timeout | null = null;
   const liveText = new LiveTextFiles(options.env);
+
+  function expireParked(): void {
+    if (!parked.size) return;
+    const current = stamp();
+    for (const [stream, since] of parked) {
+      // A missing or regressing boot reading must never mix the two time origins.
+      const elapsed = current.boot !== null && since.boot !== null && current.boot >= since.boot
+        ? current.boot - since.boot
+        : current.mono - since.mono;
+      if (elapsed >= PARK_MS) drop(stream);
+    }
+  }
 
   function schedule(): void {
     if (timer !== null || (live.size === 0 && parked.size === 0)) return;
     timer = setTimeout(() => {
       timer = null;
-      for (const [stream, since] of parked) if (now() - since >= PARK_MS) drop(stream);
+      expireParked();
       // Each stream serializes its own reads. A busy store must not delay other channels.
       for (const stream of live.values()) void stream.tick().catch(() => undefined);
       schedule();
@@ -78,7 +97,7 @@ export function createConversationModule(options: ConversationOptions): Conversa
       return stopIfIdle();
     }
     stream.detach();
-    parked.set(stream, now());
+    parked.set(stream, stamp());
     if (parked.size > MAX_PARKED) drop(parked.keys().next().value!);
   }
 
@@ -107,6 +126,8 @@ export function createConversationModule(options: ConversationOptions): Conversa
         return;
       }
       if (record.receivedThroughSeq !== 0 || record.receivedThroughBytes !== 0) return;
+      // A reconnect may precede the first scheduled poll after waking.
+      expireParked();
       // An unknown producer starts again from the file. The site clears its old copy.
       let stream = [...parked.keys()].find(item => item.attach(channel, record, true));
       if (stream) parked.delete(stream);
