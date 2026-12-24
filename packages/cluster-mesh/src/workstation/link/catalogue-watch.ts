@@ -33,7 +33,7 @@ import {
 } from "./exclusions.js";
 import { readShareAllowlist, withShareGateDecision } from "./share-allowlist.js";
 import { readOpenOwner } from "../shared/catalogue-open.js";
-import { CatalogueContinuity } from "../shared/catalogue-continuity.js";
+import { CatalogueContinuity, denyMissingOwner } from "../shared/catalogue-continuity.js";
 
 export const CATALOGUE_DEFAULT_POLL_INTERVAL_MS = 2_000 as const;
 export const CATALOGUE_DEFAULT_COALESCE_WINDOW_MS = 250 as const;
@@ -925,6 +925,9 @@ export function createCatalogueProjector(
   ): ShareAllowedResult {
     const aliases = sidAliases.get(sid) ?? [];
     const identity = privateIndex.get(sid);
+    if (!identity && watching && !lastNativeInventory.complete) {
+      return denyMissingOwner(sid, readShareAllowlist({ configDir, env }));
+    }
     if (!identity || identity.ambiguous || (liveChat && identity.status !== "running")) {
       return { allowed: false, reason: "not-operable" };
     }
