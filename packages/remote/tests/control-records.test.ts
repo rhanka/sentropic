@@ -303,3 +303,12 @@ test('an input of a lease that ended while it was recorded is not refused to the
     assert.equal(h.typed(node), 1, `${point}: the next lease goes on`);
   }
 });
+
+test('on an open channel, an exit or a withdrawal that names no session ends the link', async () => {
+  for (const record of [{ t: 'term.exit' }, { t: 'term.closed', reason: 'opt-out' }, { t: 'term.closed' }] as const) {
+    const h = controlledPages();
+    const { node, ch } = await h.inControl();
+    node.receive({ ...record, ch } as never);
+    assert.equal(node.socket.closed, 'protocol-error', JSON.stringify(record));
+  }
+});
