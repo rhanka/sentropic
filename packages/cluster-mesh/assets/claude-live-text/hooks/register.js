@@ -76,17 +76,24 @@ function follow($, step, signal) {
     if (!text || new TextEncoder().encode(raw).length > LIMIT) return
     const path = base + '/' + session
     // Conditional creation never writes an existing file or follows a link.
-    const part = await $.fs.write(path + '.part', raw, { ifVersion: 0 })
+    let temp = path + '.part'
+    let part = await $.fs.write(temp, raw, { ifVersion: 0 })
+    if (!part.isSet && await wanted() && !stopped) {
+      // A failed flush can leave a part, indistinguishable from a busy writer's.
+      temp = path + '.' + crypto.randomUUID() + '.part'
+      part = await $.fs.write(temp, raw, { ifVersion: 0 })
+    }
     if (!part.isSet) return
     try {
-      if (await wanted()) {
-        await $.fs.rename(path + '.part', path + '.live')
-        return
+      if (await wanted() && !stopped) {
+        await $.fs.rename(temp, path + '.live')
+        temp = path + '.live'
+        // Withdrawal can remove the old live file during the rename.
+        if (await wanted() && !stopped) return
       }
-      stopped = true
-      text = ''
+      stop()
     } catch {}
-    await $.fs.remove(path + '.part', { ifVersion: part.version })
+    await $.fs.remove(temp, { ifVersion: part.version })
   }
 
   async function flush() {
