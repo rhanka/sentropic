@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+- New entry `./accounts`: `createAccounts` keeps the families of an app
+  where children play, on an SQLite base of that app. An adult answers
+  for each child, and two people play together only while one agreement
+  holds between them: a yes on each side, and one no ends it for both.
+  It gives the calls of the pages, and three answers for the service of
+  the app: `who`, `agreement` and `isLive`.
+- A child never signs in: an adult opens the child's device with six
+  digits. Two adults agree with six digits one way and two back, so
+  digits that somebody overhears open nothing.
+- No e-mail, name, birth date or free text is kept. `withdrawAll` is for
+  a base that can be older than a no, after a crash or from a copy: no
+  device and no yes between two families comes back with it.
+- No new dependency, and nothing changes for the other entries.
+
 ## 0.48.3
 
 - The package now ships `dist/package.json`, written by the build:
