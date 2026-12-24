@@ -37,3 +37,17 @@ const TABLES = `
   ) strict;`;
 
 export const createTables = (base: Base): void => base.exec(TABLES);
+
+/**
+ * For a base that can be older than a no: a copy that is put back, or a file after a stop that was not an ordinary one. No device comes back with it, and no yes
+ * between two families. The people stay, and each family is whole: nobody plays before an adult has opened the devices again.
+ */
+export function withdrawAll(base: Base): void {
+  createTables(base);
+  base.exec(`
+    begin immediate;
+    delete from session;
+    update may_play_with set ended_at = unixepoch() * 1000 where ended_at is null
+      and (select coalesce(guardian, id) from person where id = a) <> (select coalesce(guardian, id) from person where id = b);
+    commit`);
+}
