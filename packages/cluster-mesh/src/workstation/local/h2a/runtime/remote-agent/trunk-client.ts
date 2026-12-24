@@ -956,7 +956,7 @@ export class TrunkClient {
     // A stop, expiry or remap can intervene even during encoding. Check at
     // the same socket boundary as output, including errors sent after teardown.
     const terminal = record.t === "term.opened" || record.t === "term.gap" || record.t === "x-term-size" ||
-      record.t === "term.exit" || record.t === "err";
+      record.t === "term.exit" || record.t === "term.close" || record.t === "err";
     return this.#sendRecord(conn, { ...record, v: TRUNK_PROTOCOL_VERSION, ch },
       terminal && allocation ? () => conn.activeChannels.get(ch) === allocation : undefined);
   }
