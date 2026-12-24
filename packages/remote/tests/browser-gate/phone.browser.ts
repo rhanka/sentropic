@@ -9,7 +9,7 @@ import { messages } from '../../src/ui/i18n/messages.ts';
 import type { MessageKey } from '../../src/ui/i18n/messages.ts';
 import { PHONE, liveBrowser, swipe } from '../fixtures/live/chromium.ts';
 import { workstation } from '../fixtures/live/peers.ts';
-import { tape, weeklyReport } from '../fixtures/ui/tape.ts';
+import { pageOf, tape, weeklyReport } from '../fixtures/ui/tape.ts';
 
 const name = 'Weekly report';
 const fr = (key: MessageKey) => messages[key].fr;
@@ -124,4 +124,61 @@ test('should take back its doubt about the session once it works again after a c
   await (await back).waitForEvent('framereceived');
   await doubt.waitFor({ state: 'hidden', timeout: 5_000 });
   assert.equal(await answer.isVisible(), true);
+});
+
+// The site of this repository has no route for older messages: in both tests, its own 404 answers.
+for (const [length, lines] of [['that fits on the screen', 1], ['that scrolls', 60]] as const) {
+  test('should say by itself, once, what cannot be read above a conversation ' + length, async (t) => {
+    const before = tape('before');
+    before.user('List the files of the report.');
+    before.words('One file for each day of the year.\n'.repeat(lines));
+    before.done();
+    const { page, conversation, thread } = await opened(t, [...before.events, ...tape('short').events]);
+    await page.getByText('One file for each day of the year.').waitFor();
+    const { x, y, width, height } = (await thread.boundingBox())!;
+    const above = () => thread.evaluate((node) => node.scrollTop);
+    for (let gesture = 0; gesture < 8 && await above() > 0; gesture++) await swipe(page, { x: x + width / 2, y: y + 20 }, { y: height - 60 });
+    const said = conversation.getByText('ne peuvent pas être lus ici');
+    await said.waitFor({ timeout: 5_000 });
+    const place = (await said.boundingBox())!;
+    await page.screenshot({ path: `/shots/phone-older-${lines}.png` });
+    assert.ok(place.y >= y && place.y + place.height <= y + height, 'under the eyes of who is at the top');
+    assert.equal(await said.count(), 1);
+    assert.equal(await conversation.getByRole('button', { name: /[Mm]essages précédents/ }).count(), 0, 'no button that can only fail');
+  });
+}
+
+test('should offer no older messages when nothing came before', async (t) => {
+  const { page, conversation } = await opened(t, weeklyReport(), async (ready) => {
+    await ready.route('**/api/v1/chat/sessions/*/history*', (route) => route.fulfill({ json: { events: [], before: null, partial: false } }));
+    await ready.evaluate(() => {
+      Object.assign(window, { offered: 0 });
+      new MutationObserver(() => {
+        const texts = [...document.querySelectorAll('#conversation button')].map((node) => node.textContent ?? '');
+        if (texts.some((text) => /précédents/.test(text))) (window as unknown as { offered: number }).offered++;
+      }).observe(document.body, { childList: true, characterData: true, subtree: true });
+    });
+  });
+  const answered = page.waitForResponse('**/history*', { timeout: 5_000 });
+  await page.getByText('All three checks passed.').waitFor();
+  await answered;
+  await page.waitForTimeout(500);
+  assert.equal(await page.evaluate(() => (window as unknown as { offered: number }).offered), 0, 'not even for a moment');
+  assert.doesNotMatch(await conversation.innerText(), /ne peuvent pas être lus/);
+});
+
+test('should show that older messages did not come, and load them on a tap', async (t) => {
+  const past = tape('friday');
+  past.user('Which report goes out on Friday?');
+  past.words('The weekly sales, with one chart.');
+  past.done();
+  let down = true;
+  const { conversation } = await opened(t, weeklyReport(), (page) => page.route('**/api/v1/chat/sessions/*/history*',
+    (route) => route.fulfill(down ? { status: 503 } : { json: { events: pageOf(past.events), before: null, partial: false } })));
+  const again = conversation.getByRole('button', { name: fr('chat.olderFailed'), exact: true });
+  await again.waitFor({ timeout: 5_000 });
+  down = false;
+  await again.tap();
+  await conversation.getByText('Which report goes out on Friday?').waitFor({ timeout: 5_000 });
+  assert.equal(await conversation.getByRole('button', { name: /[Mm]essages précédents/ }).count(), 0, 'its first message is on screen');
 });
