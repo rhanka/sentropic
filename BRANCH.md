@@ -1,0 +1,52 @@
+# Feature: Accounts, families for the apps where children play (`feat/cluster-mesh-accounts`)
+
+## Objective
+- [ ] `@sentropic/cluster-mesh/accounts`: an adult answers for each child, and two people play together only while one agreement holds between them, a yes on each side. Tables, rules and calls of the pages, for a service that runs them in its own program. First user: the games of stp-games, on 31 December 2026.
+
+## Scope / Guardrails
+- [x] Branch created from `9b22468562` (main); worktree `tmp/accounts`. Design: `MINIMAL.md`, sections 1 to 3, reviewed; stp-games agrees with it.
+- [x] Make-only; `ENV=test-cluster-mesh-accounts` last. One heavy run at a time on the workstation.
+- [x] The interface `Accounts` (`router`, `who`, `agreement`, `isLive`) is the one that stp-games already uses with made-up people. It does not change without telling them.
+- [x] No personal data: no e-mail, name, birth date or free text in the tables, in an answer or in a log. Tests use made-up people only.
+- [x] Not in this branch: the screens, the service of the games, the sign-in and its client, the copies of the base, the deployment, the version of the package.
+- [ ] Merge only after the owner has accepted the cutover of 24 December 2026.
+
+## Branch Scope Boundaries (MANDATORY)
+- **Allowed Paths**:
+  - `BRANCH.md`
+  - `packages/cluster-mesh/src/accounts/**`
+  - `packages/cluster-mesh/tests/accounts-*.spec.ts`, `packages/cluster-mesh/tests/fixtures/accounts/**`, `packages/cluster-mesh/tests/packaging/accounts-consumer.spec.ts`
+  - `packages/cluster-mesh/package.json` (the entry `./accounts`)
+  - `packages/cluster-mesh/README.md`, `packages/cluster-mesh/CHANGELOG.md`
+- **Forbidden Paths**: every other path, including `Makefile`, `docker-compose*.yml`, `.github/**`, `.track/**`, `packages/auth-hono/**`, `packages/cluster-mesh/src/rooms/**` and the identity storage of cluster-mesh.
+- **Conditional Paths**: the files that carry the version of the package, only in the commit that gives it its number (`BRAC-FL1`).
+- **Exception process**: `BRAC-EXn` below, with reason, impact and rollback, before the change.
+
+## Feedback Loop
+- [ ] `BRAC-FL1` — `attention`: the version is not chosen here, because #1335 (rooms), #1334 and #1350 change the same lines. The entry of the changelog waits under « Unreleased ». The committer gives the number, in the files that 0.48.3 changed (`4b0a3124a5`).
+- [x] `BRAC-FL2` — `clarification`: `createLoginSessions` is not used. Its methods answer by promises, while `who` and `isLive` answer in the turn in which a seat is taken; it has no way to delete, and its tables bring the whole identity schema. A table of three columns takes its place.
+- [x] `BRAC-FL3` — `clarification`: `withdrawAll` keeps the people, because the service of the games calls it after a crash too. Whoever was erased after the copy comes back with it, as two words, without a device or a yes; a copy follows each write by two seconds.
+- [ ] `BRAC-FL4` — `attention`: a device belongs to the child of the invited adult who types its six digits first. The parent sees a refusal and signs the device out; the screens must say so. Two digits back would close it, as for two friends, for one more step in each family.
+
+## AI Flaky tests
+- [x] Not applicable: no test calls a model.
+
+## Orchestration Mode (AI-selected)
+- [x] **Mono-branch**, one owner. No UAT: no screen in this branch.
+
+## Plan / Todo (lot-based)
+- [x] **Lot 0 — Baseline & constraints**
+  - [x] Design, both reviews and the five points of stp-games read; their service read at `7263c07f`.
+- [ ] **Lot 1 — Relations**
+  - [ ] `src/accounts/families.yaml`, the profile in the language of engram, and `src/accounts/tables.ts`; `accounts-model.spec.ts` compares them.
+- [ ] **Lot 2 — Rules**
+  - [ ] `src/accounts/rules.ts`: the family, the parent's code, the six digits, the yes on each side, the no.
+- [ ] **Lot 3 — Calls**
+  - [ ] `src/accounts/index.ts`: the router of the pages and the three answers for the service; entry `./accounts`.
+- [ ] **Lot 4 — Tests** (`make test-cluster-mesh SCOPE=tests/<file> ENV=test-cluster-mesh-accounts`)
+  - [ ] New: `accounts-{model,attacks,calls}.spec.ts`, `fixtures/accounts/homes.ts`, `packaging/accounts-consumer.spec.ts`.
+  - [ ] API, UI and E2E tests: not applicable, nothing is mounted there.
+- [ ] **Lot 5 — Final validation**
+  - [ ] `make lint-cluster-mesh`, `make typecheck-cluster-mesh`, the scoped tests, then the whole package in the CI.
+  - [ ] Independent review.
+  - [ ] Version, then merge: not by this branch owner.
