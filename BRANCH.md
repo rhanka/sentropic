@@ -43,6 +43,7 @@ One per session of a workstation, held on its node (`#withdraw` in `packages/rem
 - **Conditional Paths**: `spec/SPEC_EVOL_REMOTE_FASTLANE.md`, under `BR1343-EX1` only.
 - **Exception process**: `BR1343-EXn`, reported to the conductor with rationale, impact and rollback before use.
   - `BR1343-EX1`, asked by the conductor on 23 December 2026, who reports the agreement of sentropic: sections 5.4 and 7.5 of `spec/SPEC_EVOL_REMOTE_FASTLANE.md` stop stating the opposite of the rule. Reason: the specification has to describe the takeover before it is merged. Impact: none on the program. Rollback: revert the commit.
+  - `BR1343-EX1` extended by the 24 December round 6 mandate, m2. Align only the RM-S acceptance sentence in §10.2 with §5.4. Documentation only. Revert that sentence to roll back.
 
 ## Feedback Loop
 - [ ] `BRTC-FL1` — `attention`: the phone-size trial measured 60.9 s before a reloaded page could take control. The grace of the server is 30 s. The rest is in the page: after `refused-held` it keeps its passkey step open and its button grey for up to 60 s (`packages/remote/src/ui/step-up/port.ts`). Nothing is sent to a refused page when control becomes free, so it has to ask again. Both belong to the pages, outside this branch.
@@ -93,6 +94,7 @@ One per session of a workstation, held on its node (`#withdraw` in `packages/rem
   - [x] Round 6, B1, R3 B1, R2 B1 and R1 B2. Apply credited removals before renewing credit, including after watch.stop.
   - [x] Round 6, M1 and R1 B2. A snapshot already in progress cannot undo W. A later W on a retained binding wins because it names no revision.
   - [x] Round 6, M4 and R1 B2. Retain withdrawal marks for rows that can still surface under churn.
+  - [x] Round 6, m2. Align the RM-S acceptance test with the takeover in §5.4.
   - [ ] Lot gate:
     - [x] `make -f packages/remote/Makefile typecheck-remote ENV=test-remote-retake`
     - [x] `make -f packages/remote/Makefile lint-remote ENV=test-remote-retake`
