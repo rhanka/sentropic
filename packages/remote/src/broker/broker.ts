@@ -1428,9 +1428,9 @@ export class RemoteBroker {
     unshared.delete(sid);
     if (unshared.size >= maxUnshared) unshared.delete(unshared.keys().next().value!);
     unshared.set(sid, revisions);
-    link.notices?.forget(sid);
     this.#retireChats(node);
-    this.#notice(link);
+    // Every page is told at once that nothing is said of it any more; nothing to tell, no list.
+    if (link.notices?.forget(sid)) this.#notice(link);
   }
 
   /** A size or a page of older turns, on the current mapping of its own terminal only. */

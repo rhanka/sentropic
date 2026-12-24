@@ -444,3 +444,17 @@ test('a list that waits for room ends offline once its workstation is gone, with
   assert.deepEqual([end?.snapId, end?.offline, end?.workstationName], [parts[0]!.snapId, true, undefined]);
   assert.equal(s.page.socket.closed, undefined);
 });
+
+test('a withdrawal of a session that nothing was said of sends no list', async (t) => {
+  // A page that tries again and again to open an excluded session gets no list for each refusal.
+  const s = await listed(t);
+  s.page.open();
+  const ch = s.node.socket.last('term.open').ch;
+  s.node.opened(ch);
+  s.settle();
+  const lists = s.lists();
+  s.node.receive({ v: 1, t: 'err', ch, s: 40, code: 'excluded', retryable: false } as unknown as TrunkRecord);
+  s.settle(5_000);
+  assert.equal(s.lists(), lists);
+  assert.equal(s.node.socket.closed, undefined);
+});
