@@ -162,6 +162,7 @@
     "tests/candidate/prepare.ts",
     "tests/chat-audit.test.ts",
     "tests/chat-commands.test.ts",
+    "tests/chat-composer.test.ts",
     "tests/chat-feed.test.ts",
     "tests/chat-history.test.ts",
     "tests/chat-model.test.ts",
