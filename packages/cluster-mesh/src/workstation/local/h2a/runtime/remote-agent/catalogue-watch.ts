@@ -832,6 +832,7 @@ export function createCatalogueProjector(
             return owner ? messages(root, owner) : undefined;
           },
           loop: () => loops(winnerByNativeId.get(target.nativeId)?.session.instance),
+          native: { id: target.nativeId, startedAt: nativesById.get(target.nativeId)?.[0]?.startedAt },
           allowed: async () => visible() && await conversationAllowed(sid, shareRevision, generation, incarnation) && visible(),
           handoff: conversationHandoff(sid, shareRevision, generation, incarnation,
             async () => visible() && await publisher.authorized() && visible()) }];
