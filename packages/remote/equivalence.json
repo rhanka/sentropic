@@ -289,6 +289,7 @@
     "tests/step-up-recovery-ui.test.ts",
     "tests/step-up-ui.test.ts",
     "tests/terminal-csp.test.ts",
+    "tests/terminal-control.test.ts",
     "tests/terminal-send.test.ts",
     "tests/terminal-take-send.test.ts",
     "tests/terminal-ui.test.ts",
