@@ -2393,120 +2393,30 @@ export class RemoteBroker {
     this.#forgetLease(holder, 'released', false);
     this.#closeParked(holder);
     this.#remove(holder);
-    return new Promise((resolve) => {
-      const end = (ended: boolean, close: boolean) => {
-        cancel();
-        link.ending.delete(ch);
-        if (close) this.#sendTrunk(link, { t: 'term.close', ch, sid });
-        resolve(ended);
-      };
-      const cancel = this.#clock.schedule(graceMs, () => end(false, true));
-      link.ending.set(ch, (record) => {
-        if (!record) return end(false, false);
-        if (record.t === 'term.ctl.state') {
-          if (record.sid === sid && record.epoch === epoch && record.state !== 'granted') end(true, true);
-        } else if (record.t === 'err' || record.t === 'term.exit' || record.t === 'term.closed' || record.t === 'term.close') {
-          // No such lease, or no such channel any more: the workstation judges the
-          // acquire itself. It has retired the channel, so no close goes back.
-          end(true, false);
-        }
-      });
-      this.#sendTrunk(link, { t: 'term.ctl', action: 'release', ch, sid, ...identity, epoch });
-    });
   }
 
-  #controlState(channel: Channel, record: ControlState): void {
-    const ctlOpId = channel.pendingCtlOpId;
-    if (record.state === 'granted') {
-      if (!channel.acquireUntil || !ordinal(record.epoch, channel.epochFloor + 1) || this.#controller(channel) ||
-          this.#losses.has(this.#lossKey(channel, record.epoch))) {
-        this.#dropLink(channel.mapping!.link, 'protocol-error');
-        return;
-      }
-      for (const peer of channel.node.channels) {
-        if (sameTerminal(peer, record)) peer.epochFloor = Math.max(peer.epochFloor, record.epoch);
-      }
-      channel.acquireUntil = undefined;
-      // MAJOR-2: the workstation acknowledgement alone never installs a lease.
-      // In a gated composition the fence captured at forward time, the live
-      // grant, the base predicate and the recomputed deadline are rechecked
-      // synchronously first. A stale `granted` releases the workstation epoch
-      // and answers the browser with a loss state — never a fake "in control"
-      // indicator, never a link drop. Gate-less (test-only) compositions keep
-      // the previous behavior: they hold no grants to invalidate.
-      const fence = channel.pendingCtlFence;
-      channel.pendingCtlFence = undefined;
-      const forwardedDeadline = channel.pendingLeaseExpiresAtMs;
-      channel.pendingLeaseExpiresAtMs = undefined;
-      const staleOpId = channel.pendingCtlOpId;
-      channel.pendingCtlOpId = undefined;
-      const grantedAtMs = this.#clock.now();
-      const gated = this.#stepUpGate !== undefined;
-      // Only a check that a lease is still possible now: recomputing it here
-      // would move the 2 h cap by the time the workstation took to answer.
-      const stillPossible = this.#lateLeaseDeadline(channel.browser) !== undefined;
-      const base = gated ? this.#base(channel.browser, grantedAtMs) : { ok: true as const };
-      const stale = gated && (fence !== this.#authorizationFence ||
-        !this.#hasValidControlGrant(channel.browser) || !base.ok || !stillPossible ||
-        forwardedDeadline === undefined);
-      if (stale) {
-        const mapping = channel.mapping;
-        if (mapping?.opened) {
-          this.#sendTrunk(mapping.link, {
-            t: 'term.ctl', action: 'release', ch: mapping.ch, sid: channel.sid,
-            ...channel.identity!, epoch: record.epoch,
-          });
-        }
-        this.#rememberLoss(channel, record.epoch, 'released');
-        this.#notifyLoss(channel, record.epoch, 'released');
-        if (staleOpId && this.#auditGate) {
-          this.#auditGate.recordOutcome('term-ctl-outcome', {
-            opId: staleOpId,
-            outcome: 'refused',
-            reason: 'step-up-required',
-            nodeId: channel.node.attachment.nodeId,
-            sid: channel.sid,
-            epoch: record.epoch,
-            connectionId: channel.browser.id,
-          });
-        }
-        this.#schedule();
-        return;
-      }
-      channel.lease = {
-        epoch: record.epoch, idleAt: grantedAtMs + idleMs, ackThrough: 0,
-        outcomeThrough: 0, sentThrough: 0, pending: new Map(), pendingBytes: 0, opIds: new Map(),
-        // §4.3.2: the lease carries the deadline the workstation was given, so the
-        // broker and the workstation expire it at the same instant. In a gated
-        // composition the fallback is unreachable (an undefined deadline takes
-        // the stale path above); gate-less compositions keep the old behavior.
-        leaseExpiresAtMs: forwardedDeadline ?? grantedAtMs + idleMs,
-      };
-      this.#armLeaseExpiry(channel);
-      this.#audit.record('control-granted', 1, {
-        ...(ctlOpId ? { opId: ctlOpId } : {}),
-        nodeId: channel.node.attachment.nodeId,
-        sid: channel.sid,
-        epoch: record.epoch,
-        connectionId: channel.browser.id,
-      });
-      if (ctlOpId && this.#auditGate) {
-        this.#auditGate.recordOutcome('term-ctl-outcome', {
-          opId: ctlOpId,
-          outcome: 'applied',
-          nodeId: channel.node.attachment.nodeId,
-          sid: channel.sid,
-          epoch: record.epoch,
-          connectionId: channel.browser.id,
-        });
-      }
-    } else if (record.epoch !== undefined) {
-      if (channel.lease?.epoch === record.epoch) {
-        this.#forgetLease(channel, record.state, false);
-        this.#closeParked(channel);
-      } else if (channel.sync?.epoch === record.epoch) {
-        if (this.#losses.get(this.#lossKey(channel, record.epoch)) === record.state) return;
-        this.#rememberLoss(channel, record.epoch, record.state);
+  /**
+   * M5: the trunk does not check this record. A state the site does not know, or an epoch that
+   * is not one, changes nothing. A grant answers the acquire of this channel; a refusal does too,
+   * and never ends a lease; a loss ends the epoch it names, and only that one.
+   */
+  #controlState(channel: Channel, mapping: Mapping, record: ControlState): void {
+    // The type says what the workstation should send, not what reaches here.
+    const named: unknown = record.epoch;
+    if (named !== undefined && (typeof named !== 'number' || !ordinal(named, 1))) return;
+    const epoch = named as number | undefined;
+    if (record.state === 'granted') return this.#granted(channel, mapping, record);
+    if (losses.has(record.state)) {
+      // Without the epoch it ends, a loss cannot be told from a late one.
+      if (epoch === undefined) return;
+      if (channel.lease?.epoch === epoch) {
+        this.#forgetLease(channel, record.state as LossOrLeaseExpired, false);
+        this.#closeParked(channel, true);
+        // The page is gone: nothing keeps its own channel either.
+        if (!channel.browserReady) this.#unmap(channel, true, true);
+      } else if (channel.sync?.epoch === epoch) {
+        if (this.#losses.get(this.#lossKey(channel, epoch)) === record.state) return;
+        this.#rememberLoss(channel, epoch, record.state as LossOrLeaseExpired);
       } else {
         return;
       }
