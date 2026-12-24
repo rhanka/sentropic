@@ -574,3 +574,15 @@ test('a frame given again is judged as any frame first: one with a place or a fi
   frame(asked()[0], { index: 1, last: true, partial: false, event: words('t', 'end'), before: null });
   assert.equal((await wait).status, 200);
 });
+
+test('a share revoked just before its workstation goes is a right that ended, not a terminal that moved', async (t) => {
+  for (const withdrawn of [{ instanceStatus: 'revoked' }, { excluded: true }]) {
+    const { older, said, asked, list, host } = await started(t);
+    const wait = older();
+    await flow();
+    assert.equal(asked().length, 1);
+    list([{ ...row, ...withdrawn }]);
+    host.drop();
+    assert.deepEqual(await said(wait), [403, undefined], JSON.stringify(withdrawn));
+  }
+});
