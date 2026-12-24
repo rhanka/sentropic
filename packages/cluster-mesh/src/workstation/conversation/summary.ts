@@ -1,6 +1,7 @@
-import { changedMeasures, minuteUpdate } from './pane-progress.js';
+import { changedMeasures, minuteUpdate, QuietPolls } from './pane-progress.js';
+import { readPane } from './pane-file.js';
 import { fields } from './claude-record.js';
-import { pane, type Loop, type PaneFacts } from './pane.js';
+import { freshPlugin, pane, type Loop, type PaneFacts } from './pane.js';
 import { sourceStop } from './transcript-file.js';
 import type { ClaudeSession } from './claude-session.js';
 import { readPage } from './snapshot.js';
@@ -12,6 +13,7 @@ export interface SummaryTarget {
   readonly shareRevision: string;
   readonly pid: number;
   readonly finished?: boolean;
+  readonly env?: NodeJS.ProcessEnv;
   readonly sampledAt?: number;
   readonly loop?: () => Loop | undefined;
   readonly allowed: () => Promise<boolean>;
@@ -29,7 +31,7 @@ function label(text: string, max: number, ids: string[]): string {
   return Array.from(value).slice(0, max).join('');
 }
 
-async function summary(session: ClaudeSession, target: SummaryTarget) {
+async function summary(session: ClaudeSession, target: SummaryTarget, polls: QuietPolls) {
   if (!session.transcript) return null;
   const facts: PaneFacts = { status: session.status };
   const page = await readPage(session.transcript, session.sessionId,
@@ -65,9 +67,20 @@ async function summary(session: ClaudeSession, target: SummaryTarget) {
   const state = states.has(session.status) ? session.status : 'unknown';
   const lastLine = label(last.trim().split(/\r?\n/).at(-1) ?? '', 160, ids);
   facts.loop = target.loop?.();
-  if (facts.loop === 'none') facts.loop = undefined;
+  facts.plugin = await readPane(target.env ?? {}, session.sessionId, session.pid);
   facts.now = target.sampledAt;
   const projection = pane(facts);
+  const now = target.sampledAt ?? Date.now();
+  const plugin = freshPlugin(facts);
+  const working = projection.activity === 'working';
+  const open = page.turns.hasOpenTool || page.partial;
+  if (plugin && working && !open) {
+    const token = [target.shareRevision, session.sessionId, session.procStart, session.transcript.ino,
+      page.boundary, plugin.piece].join(':');
+    void polls.sampleAgents(session.transcript.path, now).then(progress => {
+      polls.observe(now, token + ':' + progress, true, progress === undefined, true);
+    });
+  } else polls.observe(now, '', working, open, !!plugin);
   return { ...projection, t: 'x-sx-summary', ch: 0, sid: target.sid, shareRevision: target.shareRevision, name, state, lastLine };
 }
 
@@ -77,6 +90,7 @@ export type SummaryCache = Map<string, Record<string, unknown>>;
 export class SummaryPublisher {
   readonly #previous = new Map<string, string>();
   readonly #sessions = new Map<string, ClaudeSession>();
+  readonly #polls = new Map<string, QuietPolls>();
   readonly #measured = new Map<string, number>();
   #cursor = 0;
   #busy = false;
@@ -96,6 +110,7 @@ export class SummaryPublisher {
     const visible = new Set(targets.map(item => item.sid));
     for (const sid of this.#previous.keys()) if (!visible.has(sid)) this.#previous.delete(sid);
     for (const sid of this.#sessions.keys()) if (!visible.has(sid)) this.#sessions.delete(sid);
+    for (const sid of this.#polls.keys()) if (!visible.has(sid)) this.#polls.delete(sid);
     for (const sid of this.#measured.keys()) if (!visible.has(sid)) this.#measured.delete(sid);
     try {
       const deadline = performance.now() + 1000;
@@ -137,7 +152,9 @@ export class SummaryPublisher {
           this.cache.delete(target.sid);
         }
         this.#sessions.set(target.sid, session);
-        const record = await summary(session, target);
+        const polls = this.#polls.get(target.sid) ?? new QuietPolls();
+        this.#polls.set(target.sid, polls);
+        const record = await summary(session, target, polls);
         if (record) return record;
         if (!this.cache.has(target.sid)) return null;
         finished = false;
@@ -151,6 +168,7 @@ export class SummaryPublisher {
       }
     }
     if (!prior) return null;
+    this.#polls.delete(target.sid);
     const { t, ch, sid, shareRevision, name, lastLine, model, lastProgressAt } = prior;
     return { t, ch, sid, shareRevision, name, lastLine, state: 'unknown',
       ...pane({ finished, model: finished ? model : undefined,

@@ -1,8 +1,10 @@
+import type { PluginFacts } from './pane-file.js';
 import type { Fields } from './claude-record.js';
 
 export type Loop = 'armed' | 'suspended' | 'none';
 export interface PaneFacts {
   status?: string;
+  plugin?: PluginFacts;
   model?: unknown;
   refused?: unknown;
   now?: number;
@@ -14,19 +16,36 @@ export interface PaneFacts {
 
 const positive = (n: unknown) => Number.isSafeInteger(n) && Number(n) > 0;
 
+export function freshPlugin({ plugin, latest }: PaneFacts) {
+  if (typeof latest?.timestamp === 'string' && plugin && plugin.mtimeMs < Date.parse(latest.timestamp)) return;
+  return plugin;
+}
+
 /** Only closed words and minute timestamps cross the summary boundary. */
-export function pane({ refused, now = Date.now(), model, status, finished, loop, latest, progress }: PaneFacts) {
-  const pending = latest?.type === 'system' && latest.subtype === 'turn_duration' &&
+export function pane({ plugin, refused, now = Date.now(), model, status, finished, loop, latest, progress }: PaneFacts) {
+  const timestamp = typeof latest?.timestamp === 'string' ? Date.parse(latest.timestamp) || 0 : 0;
+  const turn = freshPlugin({ plugin, latest });
+  const stop = turn?.stop ?? 0;
+  const valid = stop > Math.max(turn?.failure ?? 0, turn?.interrupt ?? 0);
+  const afterStop = latest?.type !== 'system' && timestamp > stop;
+  const commands = valid && positive(turn?.tasks) && !afterStop && (turn?.piece ?? 0) <= stop;
+  if (loop !== 'suspended' && valid && positive(turn?.crons)) loop = 'armed';
+  if (loop === 'none' && !(valid && turn?.crons === 0)) loop = undefined;
+  const context = finished ? undefined : plugin?.context;
+  const measured = context !== undefined && Number.isInteger(context) && context >= 0 && context <= 100;
+  const pending = (!(turn?.interrupt || turn?.failure) || valid) && latest?.type === 'system' && latest.subtype === 'turn_duration' &&
     (positive(latest.pendingBackgroundAgentCount) || positive(latest.pendingWorkflowCount));
   const activity = finished ? 'finished' :
     status === 'waiting' ? 'waiting_human' :
+    commands && (status === 'shell' || status === 'busy' || status === 'idle') ? 'waiting_background' :
     pending && (status === 'busy' || status === 'idle') ? 'waiting_background' :
+    status === 'idle' && turn?.interrupt && turn.interrupt >= stop ? 'unknown' :
     status === 'busy' ? 'working' : status === 'idle' ? 'idle' : 'unknown';
-  const at = Math.max(progress ?? 0,
-    typeof latest?.timestamp === 'string' ? Date.parse(latest.timestamp) || 0 : 0);
+  const at = Math.max(progress ?? 0, timestamp, plugin?.piece ?? 0);
   const safeModel = typeof model === 'string' && model.length <= 64 &&
     /^claude-(?:(?:opus|sonnet|haiku)(?:-\d{1,2}){1,2}|\d{1,2}(?:-\d{1,2})?-(?:opus|sonnet|haiku))(?:-\d{8}|-latest)?(?:\[1m\])?$/.test(model);
-  return { activity, ...windows(refused, now), ...(safeModel ? { model } : {}), ...(loop ? { loop } : {}),
+  return { activity, ...windows(finished ? undefined : plugin?.quota ?? refused, now), ...(measured ? { contextUsed: context } : {}),
+    ...(safeModel ? { model } : {}), ...(loop ? { loop } : {}),
     ...(positive(at) ? { lastProgressAt: Math.floor(at / 60000) * 60000 } : {}) };
 }
 
