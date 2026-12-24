@@ -2,13 +2,14 @@
 export function register(on) {
   let current
   on('turn.step', async function* ($, e, next) {
-    let observer
+    let observer, finished
     try {
       for await (const piece of next(e)) {
         yield piece
         try {
           if (observer === null || e.agentId !== undefined) continue
           if (!observer) {
+            reset()
             current?.stop()
             current = observer = follow($, e.index, next.signal)
           }
@@ -20,10 +21,17 @@ export function register(on) {
           observer = null
         }
       }
-      if (observer?.finishPending()) observer = undefined // let the last publication finish
+      // Claude records the sentence only after the answer. Keep this step
+      // available to the wait even if its final write has already settled.
+      finished = observer?.done()
     } finally {
-      observer?.stop()
-      if (current === observer) current = undefined
+      if (!observer && current) {
+        // Even an empty or interrupted main step supersedes its predecessor.
+        try { if (e.agentId === undefined) reset() } catch {}
+      } else if (!finished) {
+        observer?.stop()
+        if (current === observer) current = undefined
+      }
     }
   })
 
@@ -32,6 +40,10 @@ export function register(on) {
     const old = wait
     wait = undefined
     pending = []
+    if (current?.done()) {
+      current.stop()
+      current = undefined
+    }
     if (!old) return
     try { old.timer?.cancel() } catch {}
     void old.file.clear().catch(() => {})
@@ -86,10 +98,18 @@ export function register(on) {
     const requests = item.requests.slice()
     const active = () => wait === item && requests.length === item.requests.length
     if (requests.length > 1) await item.file.clear()
-    // Only our file waits for the sentence. The terminal already has the event.
-    await current?.finalWrite()
     const first = await requests[0].at
     if (!first || first < since - 1000 || !active()) return
+    // Only our file waits for the sentence. The terminal already has the event.
+    if (requests.length === 1 && requests[0].ask.agent === null) {
+      const sentence = current
+      if (await sentence?.again(requests[0], active) === false) {
+        // The reader can arrive between the two lease checks. Retry once
+        // before the notice, without holding it up on a broken text file.
+        if (!active() || !await item.file.wanted()) return item.file.clear()
+        await sentence.again(requests[0], active)
+      }
+    }
     const at = await item.now()
     if (!at || !active()) return
     const wrote = await item.file.put(session => {
@@ -118,6 +138,12 @@ function publication($, suffix, displaced) {
   let base, session, version
 
   async function wanted(expected) {
+    if (!base) {
+      const root = await $.env.get('XDG_CONFIG_HOME') || (await $.env.get('HOME')) + '/.config'
+      session = await $.session.id()
+      if (!root.startsWith('/') || typeof session !== 'string' || !/^[a-z0-9][a-z0-9-]{7,63}$/i.test(session)) return
+      base = root.replace(/\/+$/, '') + '/sentropic/live-text'
+    }
     const dir = await $.fs.stat(base, { resolve: true })
     if (dir.kind !== 'dir' || dir.isLink || dir.realPath !== base) return false
     // list describes entries themselves, even for a dangling link.
@@ -152,12 +178,6 @@ function publication($, suffix, displaced) {
   }
 
   async function put(value, active, unchanged = false) {
-    if (!base) {
-      const root = await $.env.get('XDG_CONFIG_HOME') || (await $.env.get('HOME')) + '/.config'
-      session = await $.session.id()
-      if (!root.startsWith('/') || typeof session !== 'string' || !/^[a-z0-9][a-z0-9-]{7,63}$/i.test(session)) return
-      base = root.replace(/\/+$/, '') + '/sentropic/live-text'
-    }
     // Compare a destination only within this flush, before replacing it.
     const request = await wanted()
     if (!request || !active()) return false
@@ -186,8 +206,8 @@ function publication($, suffix, displaced) {
         renamed = true
         version = undefined
         const keep = await wanted().catch(() => false)
-        if (suffix === '.live' && keep && active()) return true
-        // Only withdrawals and .ask need a removal token. A rename changes
+        if (suffix === '.live' && !fields.end && keep && active()) return true
+        // Keep a removal token for a finished sentence too. A rename changes
         // the version, and another writer may already have replaced the file.
         const target = await $.fs.stat(path + suffix)
         if (target.kind !== 'file' || target.isLink || !Number.isInteger(target.version) || target.version <= 0 ||
@@ -200,18 +220,19 @@ function publication($, suffix, displaced) {
     else await $.fs.remove(temp, { ifVersion: part.version })
     return false
   }
-  return { put, clear }
+  return { put, clear, wanted }
 }
 
 function follow($, step, signal) {
   let block = -1, attempt = 0, text = '', apart = false, busy = false, dirty = false
-  let prompt, timer, writing, stopped = false, end = false, finishing = false
+  let prompt, timer, writing, stopped = false, end = false
   const live = publication($, '.live', stop)
 
   function stop() {
     stopped = true
     busy = dirty = false
     text = ''
+    void live.clear().catch(() => {})
     try { timer?.cancel() } catch {}
     timer = undefined
     try { signal?.removeEventListener('abort', stop) } catch {}
@@ -219,21 +240,24 @@ function follow($, step, signal) {
   if (signal?.aborted) stop()
   else signal?.addEventListener('abort', stop, { once: true })
 
-  function flush(unchanged = false) {
-    writing = writeText(unchanged)
+  function flush(unchanged = false, replay) {
+    writing = writeText(unchanged, replay)
     return writing
   }
 
-  async function writeText(unchanged) {
+  async function writeText(unchanged, replay) {
     busy = true
     dirty = false
     let published
     try {
       prompt ??= (await $.session.info()).promptId
       if (typeof prompt !== 'string' || !/^[a-z0-9_-]{1,128}$/i.test(prompt)) return stop()
-      published = await live.put(() => ({ prompt, step, attempt, block, text, ...(end && { end }) }),
-        () => !stopped, unchanged)
-    } catch {}
+      published = await live.put(session => {
+        if (replay && (replay.session !== session || replay.prompt !== prompt)) return
+        return { prompt, step, attempt, block, text, ...(end && { end }) }
+      }, () => !stopped && (!replay || (end && replay.active())), unchanged)
+      if (replay && published === false) await live.clear()
+    } catch { published = false }
     if (stopped) return
     function ready() {
       timer = undefined
@@ -245,8 +269,7 @@ function follow($, step, signal) {
     if (end) {
       if (dirty) return ready()
       busy = false
-      if (finishing) stop()
-      return
+      return published
     }
     timer = schedule($, 200, ready)
     if (!timer) busy = dirty = false
@@ -276,9 +299,13 @@ function follow($, step, signal) {
     if (busy) dirty = true
     else void flush()
   }
-  function finishPending() {
-    finishing = end && busy && !stopped
-    return finishing
+  const done = () => end && !stopped
+  async function again(request, active) {
+    if (!done()) return
+    // An existing file can still be an earlier prefix if the final rename
+    // failed. Only a successful final write permits the unchanged fast path.
+    const published = await writing
+    if (done() && active()) return flush(published, { session: request.session, prompt: request.ask.prompt, active })
   }
-  return { see, stop, finishPending, finalWrite: () => end && busy ? writing : undefined }
+  return { see, stop, done, again }
 }

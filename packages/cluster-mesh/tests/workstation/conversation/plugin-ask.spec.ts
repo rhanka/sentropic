@@ -1,10 +1,66 @@
 import { existsSync, lstatSync, readdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
-import { SESSION } from './fixtures.js';
+import { sample, SESSION } from './fixtures.js';
 import { host, piece } from './plugin-host.js';
 
 const passed = { received: [true], unchanged: true };
 const request = { prompt: 'prompt-1', agent: null, tool: 'Bash', input: { command: 'ls' } };
+const tool = { kind: 'tool', index: 1 };
+
+it.each(['late lease', 'write', 'rename'])('publishes the sentence before the notice after a missed replay (%s)', async fault => {
+  const h = host();
+  await h.run([piece('First'), tool], undefined, 'end');
+  if (fault === 'late lease') {
+    // The marker appears between the check for text and the one for notices.
+    let checks = 0;
+    h.beforeList(() => { if (++checks === 2) h.ask(true); });
+  } else {
+    h.ask(true);
+    h.faults.add(fault);
+  }
+  const order: string[] = [];
+  h.afterRename(() => order.push(existsSync(h.file('ask')) ? 'ask' : 'live'));
+  h.permission();
+  h.state();
+  await h.advance(0);
+  expect(order).toEqual(['live', 'ask']);
+  expect(h.read()).toEqual(sample('First', { end: true }));
+  expect(h.read('ask').asks).toEqual([request]);
+});
+
+it('leaves a linked text file alone, sends the notice and recovers at the next refresh', async () => {
+  const h = host();
+  await h.run([piece('Check'), tool], undefined, 'end');
+  symlinkSync(h.file('want'), h.file('live'));
+  h.ask(true);
+  expect(h.permission()).toEqual(passed);
+  expect(h.state()).toEqual(passed);
+  await h.advance(0);
+  expect(h.early).toEqual([]);
+  expect(lstatSync(h.file('live')).isSymbolicLink()).toBe(true);
+  expect(h.read('ask').asks).toEqual([request]);
+  unlinkSync(h.file('live'));
+  await h.advance(1000);
+  expect(h.read()).toEqual(sample('Check', { end: true }));
+});
+
+it('repairs a stranded prefix before the first notice, without rewriting the sentence on each refresh', async () => {
+  const h = host();
+  h.ask(true);
+  h.beforePiece(i => { if (i === 2) h.faults.add('rename'); });
+  await h.run([piece('I will '), piece('check.'), tool], undefined, 'end');
+  expect(h.read()).toEqual(sample('I will '));
+  const seen: unknown[] = [];
+  h.afterRename(() => { if (existsSync(h.file('ask'))) seen.push(h.read()); });
+  h.state();
+  await h.advance(0);
+  h.permission();
+  await h.advance(0);
+  await h.advance(1000);
+  expect(seen).toEqual(Array(2).fill(sample('I will check.', { end: true })));
+  expect(h.calls.filter(call => call === 'rename')).toHaveLength(5);
+});
+
 
 it('waits for an explicit notice request and clears the file on a downgrade to text only', async () => {
   const h = host();
