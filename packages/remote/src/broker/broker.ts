@@ -1318,6 +1318,18 @@ export class RemoteBroker {
     return watch.start(this.#clock, this.#chatDiscoveryMs);
   }
 
+  /**
+   * The owner still holds the terminal of this view and every right to it, but the view is gone: the terminal
+   * moved to another mapping, or lost its workstation. A share, session or fence that ended is not that.
+   */
+  chatMoved(session: BrowserSession, view: ChatView): boolean {
+    const browser = this.#browsers.get(view.connectionId);
+    const channel = browser?.channels.get(view.ch);
+    return !!browser && channel?.channelId === view.channelId && this.isConnectionLive(browser.id, session.siteSessionId) &&
+      sameScope(session, browser.session) && session.expiresAt > this.#clock.now() && this.#base(browser).ok &&
+      channel.mapping?.chat?.view !== view;
+  }
+
   /** The view still names the mapping of its terminal, live or not. */
   chatMapped(view: ChatView): boolean {
     return this.#browsers.get(view.connectionId)?.channels.get(view.ch)?.mapping?.chat?.view === view;

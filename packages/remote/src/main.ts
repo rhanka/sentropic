@@ -993,6 +993,7 @@ export function createMondayRemoteRuntime(
     receipts: server.chatReceipts,
     start: server.startChat,
     older: server.olderChat,
+    moved: server.chatMoved,
     stream: reader => chatStream(reader, clock),
   });
 
