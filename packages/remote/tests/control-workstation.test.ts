@@ -201,3 +201,45 @@ test('a page that gives control back as a person takes it at the workstation kee
   await until('refused while the person types', () => phone.state().state === 'refused-recent-human');
   kept();
 });
+
+// FL3 (r2): the page is gone and the link of the workstation is cut too. The workstation keeps
+// its own lease 30 s after the cut, with no channel left to release it on.
+async function cutBoth(t: TestContext, reason: string) {
+  const { h, ws, native, page, inControl } = await desk(t);
+  const owner = await inControl();
+  owner.drop();
+  ws.cut(reason);
+  const lists = () => ws.client.filter(({ t: type }) => type === 'cat.snapshot.end').length;
+  let waited = 0;
+  for (; waited < 60_000 && lists() < 2; waited += 1_000) await pass(h, 1_000);
+  assert.equal(lists(), 2, 'the workstation dials again');
+  const next = await page(false);
+  const press = async () => {
+    await next.take();
+    if (next.state().state === 'refused-step-up-required') await next.take(next.confirm().challenge);
+    await until('answered', () => next.state().state !== 'refused-step-up-required');
+    return next.state().state;
+  };
+  const typed = async () => {
+    await next.type(2);
+    await until('written', () => native.written.length === 1);
+    assert.deepEqual([native.written.map(({ epoch }) => epoch), ws.ends], [[2], ['site']]);
+  };
+  return { h, waited, press, typed };
+}
+
+test('after a cut of the page and of the workstation, a press is refused until both graces are over, then one press takes control', async (t) => {
+  const { h, waited, press, typed } = await cutBoth(t, 'ws-close-1000');
+  assert.ok(waited <= 2_000, 'the close frame arrives: the workstation dials again at once');
+  assert.equal(await press(), 'refused-held', 'the workstation still holds its lease');
+  await pass(h, 30_000);
+  assert.equal(await press(), 'granted', 'one press once both graces are over');
+  await typed();
+});
+
+test('after a cut whose close frame is lost, the workstation dials again past both graces, and the first press takes control', async (t) => {
+  const { waited, press, typed } = await cutBoth(t, 'closed');
+  assert.ok(waited > 30_000, 'it waits 47 s from its last pong (FL11)');
+  assert.equal(await press(), 'granted');
+  await typed();
+});

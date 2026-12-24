@@ -133,6 +133,8 @@ export function meshWorkstation(broker: RemoteBroker, clock: Clock, native = new
     ...(shared ? {} : { excluded: true }), generation: terminal.generation, incarnation: terminal.incarnation,
   }];
   let emit = (_projection: unknown) => {};
+  let current: UpgradeSocket | undefined;
+  let closed = 'closed';
   const trunk = new TrunkClient({
     root, configDir, env, clock: timers, random: () => 0.5, contract: createStaticTrunkContractProvider(),
     enrolment: { meshId: attachment.meshId, tenantId: attachment.tenantId, endpoint, enrolmentRef: attachment.enrolmentRef, nodeId },
@@ -158,9 +160,10 @@ export function meshWorkstation(broker: RemoteBroker, clock: Clock, native = new
       };
       const peer: UpgradeSocket = {
         write: line((frame) => handlers.onMessage(frame), site), flush: () => Promise.resolve(),
-        close: () => { if (open) { open = false; ends.push('site'); handlers.onClose('closed'); lost(); } },
+        close: () => { if (open) { open = false; ends.push('site'); handlers.onClose(closed); lost(); } },
         onMessage: (listener) => { receive = listener; }, onClose: (listener) => { lost = listener; },
       };
+      current = peer;
       const accepted = adapter.dial(new Request('https://remote.example.test/trunk/v1', { headers: {
         connection: 'Upgrade', upgrade: 'websocket', 'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==',
       } }), peer);
@@ -172,6 +175,8 @@ export function meshWorkstation(broker: RemoteBroker, clock: Clock, native = new
   return {
     nodeId, native, site, client, ends, bridge, input,
     start: () => trunk.start(),
+    /** The site ends the link: `ws-close-1000` when its close frame arrives, `closed` when it is lost. */
+    cut(reason = 'closed') { closed = reason; current?.close(); },
     /** `h2a remote off` for this terminal, typed at the workstation. */
     exclude() { shared = false; bridge.revokeLocal(terminal.sid); emit({ rows: rows(), truncatedRows: 0 }); },
     /** What travelled on the terminal channels: who, the record, its channel and what it says. */
