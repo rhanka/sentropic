@@ -39,10 +39,14 @@ type Over = 'invalid-reply' | 'limit';
 interface Asked {
   readonly requestId: string;
   events: OlderEvent[];
+  /** Each frame received, to tell the same frame again from another one in its place. */
+  frames: string[];
   bytes: number;
   partial?: boolean;
   /** When the request last went to the workstation. It goes again after a silence, whoever waits. */
   sentAt: number;
+  /** Sent again: only then may the workstation start the page again from its first frame. */
+  again?: boolean;
   readonly waiting: Set<Answer>;
 }
 
@@ -68,10 +72,11 @@ export class OlderTurns {
     if (place !== this.#next) return 'stale-cursor';
     if (this.#over) return this.#over;
     const asked = this.#asked ??=
-      { requestId: randomBytes(12).toString('base64url'), events: [], bytes: 0, sentAt: -Infinity, waiting: new Set() };
+      { requestId: randomBytes(12).toString('base64url'), events: [], frames: [], bytes: 0, sentAt: -Infinity, waiting: new Set() };
     // A second call for the same place joins the first one. After a silence, the same request goes again.
     if (clock.now() - asked.sentAt >= WAIT_MS) {
       if (!ask({ requestId: asked.requestId, producer, before: place || null })) return 'not-live';
+      asked.again ||= asked.sentAt > -Infinity;
       asked.sentAt = clock.now();
     }
     if (asked.waiting.size >= WAITING) return 'busy';
@@ -96,12 +101,22 @@ export class OlderTurns {
     const asked = this.#asked;
     if (!asked || record.producer !== this.#producer || record.requestId !== asked.requestId) return;
     // Asked again, the workstation sends the page again from its first frame.
-    if (record.index === 0) Object.assign(asked, { events: [], bytes: 0, partial: undefined });
+    if (record.index === 0 && asked.again) Object.assign(asked, { events: [], frames: [], bytes: 0, partial: undefined, again: false });
+    const frame = JSON.stringify([record.index, record.last, record.partial, record.before, record.event]);
+    if (typeof record.index === 'number' && record.index < asked.frames.length) {
+      // The same frame twice changes nothing. Another one in its place breaks the page.
+      if (asked.frames[record.index] !== frame) this.#settle('invalid-reply');
+      return;
+    }
     const event = this.#eventOf(record, asked, bytes);
     if (event === undefined) return this.#settle('invalid-reply');
+    asked.frames.push(frame);
     if (event) asked.events.push(event);
     if (!record.last) return;
-    const page: OlderPage = { events: asked.events, before: record.before as string | null, partial: asked.partial! };
+    const before = record.before as string | null;
+    // A place already read, or the one being read, would give the same pages again and again.
+    if (before !== null && (before === this.#next || this.#pages.has(before))) return this.#settle('invalid-reply');
+    const page: OlderPage = { events: asked.events, before, partial: asked.partial! };
     // Paid for before it is kept: the first page above the bound of the view is refused, the others stay.
     const cost = Buffer.byteLength(JSON.stringify(page)) + this.#next!.length + PAGE_BYTES;
     if (this.#pages.size >= PAGES || this.#kept + cost > KEPT_BYTES) return this.#settle('limit');
@@ -137,7 +152,7 @@ export class OlderTurns {
   /** The event of one frame: null for the frame of an empty page, undefined for a frame that breaks the rules. */
   #eventOf(record: OlderRecord, asked: Asked, bytes: number): OlderEvent | null | undefined {
     const { index, last, partial, before, event } = record;
-    if (!(bytes <= RECORD_BYTES) || index !== asked.events.length || asked.events.length >= EVENTS ||
+    if (!(bytes <= RECORD_BYTES) || index !== asked.frames.length || asked.events.length >= EVENTS ||
         typeof last !== 'boolean' || typeof partial !== 'boolean' || (asked.partial ??= partial) !== partial ||
         Object.keys(record).some((key) => !KEYS.has(key)) ||
         (last ? before !== null && !isPlace(before) : before !== undefined)) return undefined;
