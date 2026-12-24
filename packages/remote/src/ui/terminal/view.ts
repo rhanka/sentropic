@@ -79,6 +79,8 @@ const ACTING = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/u;
 const WAYS = { retry: 'terminal.retry', take: 'terminal.retry', reconnect: 'link.reconnect', reload: 'refused.reload' } as const;
 /** What the status can say while the person has control. */
 const HELD: readonly MessageKey[] = ['control.granted', 'control.unsure', 'control.requesting', 'terminal.inputChecking', 'terminal.resuming'];
+/** What closes the keys, said next to them. */
+const CLOSED: readonly MessageKey[] = ['terminal.keys.check', 'terminal.keys.take', 'terminal.keys.wait'];
 /** An open the workstation leaves unanswered this long ends in a message and a retry. */
 export const OPEN_TIMEOUT_MS = 10_000;
 /** A workstation whose link broke without a word is back at most this long after. A control lasts 30 s. */
@@ -177,6 +179,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   let detached = false;
   // What one tap asked for, to do once control is there: taking control and sending is one gesture.
   let wish: { run(): void; dropped(): void } | undefined;
+  // The person came to answer what the program asks, and no key could arrive since.
+  let answering = false;
   let afterSeq: number | null = null;
   let receivedSegBytes = 0;
   let recovery: { parts: Uint8Array[]; length: number; through?: number } | undefined;
@@ -394,6 +398,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
 
   /** Runs now, or as soon as control is there. A refusal, a cut or a change of mind drops it. */
   function withControl(run: () => void, dropped: () => void) {
+    // Each gesture has its own words.
+    answering = false;
     if (canType()) { run(); return; }
     const free = snapshot().canAcquire;
     if (uncertain || (!free && !acquiring())) { dropped(); return; }
@@ -410,6 +416,16 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     wish = undefined;
     if (ready) run();
     else dropped();
+  }
+
+  /** Until a key can arrive, who came to answer reads next to the keys what closes them, and which button opens them. */
+  function advise(enabled: boolean) {
+    // The bar on top speaks alone of what it holds by itself: the passkey step, a terminal that does not open, a lock.
+    const quiet = enabled || acquiring() || refused !== undefined || ended || revoked || !reopen.hidden;
+    if (answering && !quiet) {
+      setText(delivery, take.disabled ? 'terminal.keys.wait' : uncertain ? 'terminal.keys.check' : 'terminal.keys.take', { button: take.textContent! });
+    } else if (CLOSED.some((message) => shows(delivery, message))) delivery.textContent = '';
+    answering &&= !enabled;
   }
 
   function refresh() {
@@ -433,6 +449,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     const visible = !host.closest('[hidden], [inert]');
     surface.setInputEnabled(enabled && visible);
     promptBar.show(sendState(), enabled);
+    advise(enabled);
     if (!enabled) clearConfirmations();
     for (const listener of listeners) listener(snapshot());
   }
@@ -1039,13 +1056,20 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     acquire,
     release() { if (snapshot().canRelease) releaseControl(true); },
     withControl,
-    /** The program asks something: the person comes here to answer it with one key. The same tap asks for control. */
+    /** The program asks something: the person comes here to answer it with one key. The same tap asks for control, unless a doubt closes the keys. */
     answer() {
       goToEnd();
       // A question begins at the left, wherever the person was.
       host.scrollLeft = 0;
-      if (!wish) withControl(focusScreen, () => {});
-      // The bar above says that control is asked for: the place under it is known.
+      const before = wish;
+      if (before) {
+        // Control is asked for already. A text or a stop that waits for it would answer in place of the person: it gives way.
+        wish = { run: focusScreen, dropped() {} };
+        before.dropped();
+      } else withControl(focusScreen, () => {});
+      answering = !canType();
+      refresh();
+      // The bar on top and the words above the keys have their size by now: the place of the keys is known.
       promptBar.reveal();
     },
     submit,

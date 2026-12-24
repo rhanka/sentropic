@@ -102,6 +102,9 @@
   - [x] The terminal is at its last line as soon as it is shown, also when the browser says nothing of its new size because a window opens in the same tap.
   - [x] A request of 3,000 characters stays whole on a phone, from its title to its button, and a finger reads it to its end.
   - [x] Once it is answered, nothing stays in its place; while the link is cut the page shows no request and counts none, since nobody knows whether it still waits.
+- [x] **Lot 5f — Findings of the review of the request** (one test seen failing first for each)
+  - [x] Who comes to answer while the keys are closed reads next to them what closes them and which button opens them: a last input in doubt, a control that is not there, a terminal that is away. Nothing forces the doubt.
+  - [x] A text or a stop that still waits for control gives way to who comes to answer: it never answers in their place.
 - [ ] **Lot 6 — Gate**
   - [ ] `make -f packages/remote/Makefile typecheck-remote` and `test-remote`.
   - [x] Captures of the browser gate at 1440, 768 and 412 px, in a light and in a dark browser.
