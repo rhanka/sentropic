@@ -32,6 +32,14 @@ class Peer implements UpgradeSocket {
   onClose(listener: () => void) { this.#close = listener; }
 
   send(record: unknown) { this.#message(encodeRecord(record, 32_768)); }
+  /** Any bytes behind a length, as a peer that breaks the rules can write them. */
+  raw(body: string | Uint8Array) {
+    const bytes = Buffer.from(body);
+    const frame = Buffer.alloc(4 + bytes.length);
+    frame.writeUInt32BE(bytes.length, 0);
+    frame.set(bytes, 4);
+    this.#message(frame);
+  }
   hangUp() { this.#close(); }
 
   records(): Record<string, unknown>[] {
@@ -526,4 +534,41 @@ test('the two notices of the workstation reach the broker once the link serves, 
   assert.deepEqual(received.map(({ record }) => (record as { t: string }).t), ['x-sx-summary', 'x-workstation-name']);
   assert.deepEqual(received[0].record, summary);
   assert.equal(peer.closes, 0);
+});
+
+test('an extension that breaks its limits ends nothing: a notice or a size is ignored, a page is told malformed', () => {
+  const { adapter, received } = harness();
+  const { peer } = connected(adapter);
+  peer.send(auth(challenge(peer.last('hello'))));
+  peer.send(stateApplied(peer));
+  let s = 3;
+  const next = () => s++;
+  const share = 'a'.repeat(22);
+  // Nested deeper than any record of the workstation, a number that is not finite, a broken letter.
+  assert.doesNotThrow(() => peer.raw(`{"ch":0,"s":${next()},"sid":${'['.repeat(16_000)}${']'.repeat(16_000)},"t":"x-sx-summary","v":1}`));
+  assert.doesNotThrow(() => peer.raw(`{"ch":0,"lastLine":1e400,"s":${next()},"sid":"a","t":"x-sx-summary","v":1}`));
+  peer.raw(Buffer.concat([Buffer.from(`{"ch":0,"name":"Bur`), Buffer.from([0xff]), Buffer.from(`eau","s":${next()},"t":"x-workstation-name","v":1}`)]));
+  assert.doesNotThrow(() => peer.raw(`{"ch":2,"incarnation":"i","s":${next()},"sid":"a","size":{"cols":1e400,"rows":24},"t":"x-term-size","v":1}`));
+  assert.deepEqual(received, [], 'none of them is given to the broker');
+  // A page above 8,192 bytes as it came, though smaller once canonical: the view that asked is told.
+  const page = `{"before":null,"ch":2,"index":0,"last":true,"partial":false,"producer":"p","requestId":"r","s":${next()},"sid":"a","t":"x-sx-page","v":1${' '.repeat(8_200)}}`;
+  peer.raw(page);
+  assert.equal(received.length, 1);
+  assert.deepEqual(received[0], { record: { v: 1, t: 'x-sx-page', ch: 2, s: s - 1, sid: 'a', producer: 'p', requestId: 'r', malformed: true },
+    bytes: Buffer.byteLength(page) });
+  // A notice padded as the workstation wrote it is counted as it came.
+  const said = `{ "ch": 0, "lastLine": "l", "name": "n", "s": ${next()}, "shareRevision": "${share}", "sid": "a", "state": "idle", "t": "x-sx-summary", "v": 1 }`;
+  peer.raw(said);
+  assert.equal(received.length, 2);
+  assert.equal(received[1].bytes, Buffer.byteLength(said));
+  assert.equal(peer.closes, 0, 'the link stays');
+});
+
+test('a record that has no canonical form closes its link and never escapes the adapter', () => {
+  const { adapter, received } = harness();
+  const { peer } = connected(adapter);
+  peer.send(auth(challenge(peer.last('hello'))));
+  peer.send(stateApplied(peer));
+  assert.doesNotThrow(() => peer.raw('{"catSeq":1e400,"ch":1,"nodeId":"workstation-1","partCount":0,"s":3,"snapId":"s1","t":"cat.snapshot.end","totalRows":0,"truncatedRows":0,"v":1}'));
+  assert.deepEqual([received.length, peer.closes], [0, 1]);
 });
