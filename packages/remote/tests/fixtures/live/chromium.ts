@@ -57,6 +57,8 @@ export async function liveBrowser(t: TestContext, overrides: MondayRuntimeDeps =
   const directory = mkdtempSync(join(tmpdir(), 'remote-tls-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   execFileSync('sh', [certificates, directory]);
+  /** Whether its pages cut the window of the passkey from the one that opened it, as the real ones do. */
+  const provider = { cuts: true };
   const edge = createEdge();
   const tls = createServer({ key: readFileSync(join(directory, 'tls.key')), cert: readFileSync(join(directory, 'tls.crt')) }, (request, response) => {
     if (request.headers.host === hosts.remote) return edge.handle(request, response);
@@ -66,7 +68,7 @@ export async function liveBrowser(t: TestContext, overrides: MondayRuntimeDeps =
     }
     // The real provider answers every page with this policy (apps/auth-idp/idp-app.ts):
     // it cuts the popup from its opener, which then reads the open popup as closed.
-    response.writeHead(200, { 'content-type': 'text/html', 'cross-origin-opener-policy': 'same-origin' })
+    response.writeHead(200, { 'content-type': 'text/html', ...(provider.cuts && { 'cross-origin-opener-policy': 'same-origin' }) })
       .end('<!doctype html><title>Passkey</title><form method="post"><button>Passkey</button></form>');
   });
   const sockets = new Set<Duplex>();
@@ -87,5 +89,5 @@ export async function liveBrowser(t: TestContext, overrides: MondayRuntimeDeps =
   await page.goto(origin + '/');
   await confirmPasskey(page);
   await page.locator('header.st-appChrome').waitFor();
-  return { live, dropConnections, page, context, origin, confirmPasskey };
+  return { live, dropConnections, page, context, origin, provider, confirmPasskey };
 }

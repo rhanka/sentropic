@@ -401,6 +401,52 @@ test('should say that another one has control, next to the keys, and which butto
   await open();
 });
 
+test('should offer to start over to who comes back to the page while the window of the passkey is still open', async (t) => {
+  const { page, provider, conversation, confirmPasskey } = await opened(t, weeklyReport(), short);
+  // Before it is known, whoever takes control stays in the terminal, and the bar says more than the words of the passkey.
+  await conversation.getByText('All three checks passed.').waitFor({ timeout: 5_000 });
+  // A window that shows something else than the pages of the provider stays bound to this one, which waits for it.
+  provider.cuts = false;
+  const bar = page.locator('[slot=header-actions]');
+  const take = bar.getByRole('button', { name: fr('control.take'), exact: true });
+  const passkey = async () => {
+    const popup = page.waitForEvent('popup', { timeout: 5_000 });
+    await take.tap({ timeout: 2_000 });
+    return popup;
+  };
+  const left = await passkey();
+  await left.getByRole('button', { name: 'Passkey', exact: true }).waitFor({ timeout: 5_000 });
+  await bar.getByText(fr('stepUp.pending'), { exact: true }).waitFor({ timeout: 5_000 });
+  assert.equal(await take.isDisabled(), true, 'the person is at the passkey');
+  // What the browser of a phone says of a tab that comes to the front: here, each page always has it.
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange', { bubbles: true })));
+  const said = bar.getByText(fr('stepUp.detached'), { exact: true });
+  await said.waitFor({ timeout: 2_000 });
+  await page.screenshot({ path: '/shots/phone-passkey-back.png', animations: 'disabled' });
+  assert.deepEqual([await inSight(said), await inSight(take)], [true, true]);
+  const closed = left.waitForEvent('close', { timeout: 5_000 });
+  const again = await passkey();
+  await closed;
+  await confirmPasskey(again);
+  await bar.getByText(fr('control.granted')).waitFor({ timeout: 5_000 });
+});
+
+test('should say that a stop never left when its control does not come, and who has it', async (t) => {
+  const turn = tape('go');
+  turn.user('Count the sales.');
+  turn.words('I am reading the file.');
+  const { page, desk, conversation, confirmPasskey } = await opened(t, turn.events, short);
+  desk.says.control = 'refused-held';
+  const popup = page.waitForEvent('popup', { timeout: 5_000 });
+  await conversation.getByRole('button', { name: fr('chat.takeStop'), exact: true }).tap({ timeout: 5_000 });
+  await confirmPasskey(await popup);
+  const said = conversation.getByText(fr('chat.stopUnsent'));
+  await said.waitFor({ timeout: 5_000 });
+  await page.screenshot({ path: '/shots/phone-stop-unsent.png', animations: 'disabled' });
+  const who = page.locator('[slot=header-actions]').getByText(fr('control.refused-held'));
+  assert.deepEqual([await inSight(said), await who.isVisible(), desk.typed()], [true, true, '']);
+});
+
 test('should offer control again as soon as the link of the phone is back, and say that the site still keeps the one from before', async (t) => {
   const session = await asking(t);
   const { page, key, offer, answer, confirmPasskey } = session;
@@ -503,6 +549,19 @@ test('should keep the answer to a long request in reach, and all of its text', a
     assert.ok(await part.evaluate((node) => node.scrollTop) > height / 2, 'a finger goes on reading it');
   }
   assert.equal(await inSight(request), true, 'and moves nothing else');
+});
+
+test('should say where the rest of a plan is, next to the way there, when the workstation cuts it', async (t) => {
+  // Of a plan it sends 3,000 bytes, then the name of the tool in place of a reason.
+  const plan = Array.from({ length: 99 }, (_, at) => `${at + 1}. Draw the chart of day ${at + 1}.`).join('\n').slice(0, 2_850) + '…';
+  const { page, conversation } = await opened(t, saveReport({ toolName: 'ExitPlanMode', detail: 'ExitPlanMode', target: plan }), short);
+  const request = conversation.getByRole('group', { name: fr('chat.ask.plan').replace('{agent}', 'Claude'), exact: true });
+  await request.waitFor({ timeout: 5_000 });
+  await page.screenshot({ path: '/shots/phone-plan-cut.png', animations: 'disabled' });
+  const said = await request.innerText();
+  assert.deepEqual(said.split(/\n+/).slice(-2), [fr('chat.ask.cut'), fr('chat.ask.terminal')]);
+  assert.doesNotMatch(said, /ExitPlanMode/);
+  assert.equal(await inSight(request), true, 'from its title to its button');
 });
 
 test('should show no request while the link is cut: nobody knows whether it still waits', async (t) => {

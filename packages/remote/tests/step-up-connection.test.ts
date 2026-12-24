@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import type { TestContext } from 'node:test';
 import type { ControlState } from '../src/broker/protocol.ts';
 import { mountRemote } from '../src/ui/catalogue/index.ts';
 import { messages } from '../src/ui/i18n/messages.ts';
@@ -7,6 +8,7 @@ import { createBrowserStepUpClient } from '../src/ui/step-up/client.ts';
 import type { MessageTarget, StepUpSchedule } from '../src/ui/step-up/client.ts';
 import {
   STEP_UP_BLANK_PATH,
+  STEP_UP_CLOSED_GRACE_MS,
   STEP_UP_DONE_MESSAGE,
   STEP_UP_POPUP_NAME,
   STEP_UP_START_MESSAGE,
@@ -724,14 +726,14 @@ test('should keep asking and offer to start over when the popup reads as closed 
   scheduler.advance(1_000);
   await flushMicrotasks();
 
-  assert.match(fixture.root.textContent!, /Closed the window/);
+  assert.match(fixture.root.textContent!, /No window\?/);
   scheduler.advance(2_000);
   assert.deepEqual(acquireFrames(socket).at(-1),
     { ...address, t: 'term.ctl', action: 'acquire', acquireChallengeId: 'ch_FFFFFFFFFFFFFFFFFFF' }, 'the held challenge is still asked for');
   socket.emit({
     ...address, t: 'term.ctl.state', state: 'step-up-pending', acquireChallengeId: 'ch_FFFFFFFFFFFFFFFFFFF', expiresAtMs: 1_900_000_300_000,
   } as unknown as ControlState);
-  assert.match(fixture.root.textContent!, /Closed the window/, 'the retries do not erase the offer');
+  assert.match(fixture.root.textContent!, /No window\?/, 'the retries do not erase the offer');
 
   assert.equal(button(fixture.root, 'Take control').disabled, false, 'Take control is usable again');
   button(fixture.root, 'Take control').click();
@@ -760,7 +762,7 @@ test('should not let a wake-up seen before any handoff hide the closed popup', a
   scheduler.advance(1_000);
   await flushMicrotasks();
 
-  assert.match(fixture.root.textContent!, /Closed the window/,
+  assert.match(fixture.root.textContent!, /No window\?/,
     'only a wake-up seen while handed off hides the close');
 });
 
@@ -784,23 +786,94 @@ test('should release a tab whose popup closed after another tab\'s wake-up and n
   scheduler.advance(10_000);
   pending();
   await flushMicrotasks();
-  assert.doesNotMatch(fixture.root.textContent!, /Closed the window/, 'an open popup keeps its ceremony');
+  assert.doesNotMatch(fixture.root.textContent!, /No window\?/, 'an open popup keeps its ceremony');
 
   scheduler.advance(2_000);
   popups[0].closed = true;
   pending();
   scheduler.advance(1_000);
   await flushMicrotasks();
-  assert.doesNotMatch(fixture.root.textContent!, /Closed the window/, 'this answer may predate the close');
+  assert.doesNotMatch(fixture.root.textContent!, /No window\?/, 'this answer may predate the close');
   scheduler.advance(2_000);
   pending();
   await flushMicrotasks();
 
-  assert.match(fixture.root.textContent!, /Closed the window/, 'the broker holds no proof for a closed popup');
+  assert.match(fixture.root.textContent!, /No window\?/, 'the broker holds no proof for a closed popup');
   assert.equal(button(fixture.root, 'Take control').disabled, false, 'the tab can start over');
   button(fixture.root, 'Take control').click();
   assert.equal(popups.length, 2);
   assert.deepEqual(acquireFrames(socket).at(-1), { ...address, t: 'term.ctl', action: 'acquire' }, 'with a fresh acquire');
+});
+
+/** The popup has its ticket and stays open: the person is at the passkey, or has lost its window. */
+function atPasskey(t: TestContext) {
+  const h = harness();
+  const { window, root } = h.fixture;
+  t.after(async () => { h.app.dispose(); await window.happyDOM.close(); });
+  const held = 'ch_FFFFFFFFFFFFFFFFFFF';
+  const socket = openSession(h.fixture);
+  button(root, 'Take control').click();
+  challenge(socket, held, ticketA);
+  sendReady(h.fixture, h.popups[0]);
+  return {
+    ...h, socket,
+    /** The site answers the last retry: it has no proof yet. */
+    pending: () => socket.emit({
+      ...address, t: 'term.ctl.state', state: 'step-up-pending', acquireChallengeId: held, expiresAtMs: 1_900_000_300_000,
+    } as unknown as ControlState),
+    /** This tab of a phone comes to the front, or leaves it. */
+    tab(state: 'visible' | 'hidden') {
+      Object.defineProperty(window.document, 'visibilityState', { value: state, configurable: true });
+      window.document.dispatchEvent(new window.Event('visibilitychange', { bubbles: true }));
+    },
+    /** Another moment, and whether the page offers to start over. */
+    async offers(after = STEP_UP_CLOSED_GRACE_MS) {
+      h.scheduler.advance(after);
+      await flushMicrotasks();
+      const said = /No window\?/.test(root.textContent!);
+      assert.equal(button(root, 'Take control').disabled, !said);
+      return said;
+    },
+  };
+}
+
+test('should offer to start over to who comes back to this window while the popup is still open, and close it then', async (t) => {
+  const { fixture, popups, socket, pending, offers } = atPasskey(t);
+  assert.equal(await offers(10_000), false, 'the person is at the passkey');
+  pending();
+  fixture.window.dispatchEvent(new fixture.window.Event('focus'));
+  assert.equal(await offers(STEP_UP_CLOSED_GRACE_MS - 1), false, 'the done page can close itself meanwhile');
+  assert.equal(await offers(1), true);
+  button(fixture.root, 'Take control').click();
+  assert.deepEqual(popups.map(({ closed }) => closed), [true, false]);
+  assert.deepEqual(acquireFrames(socket).at(-1), { ...address, t: 'term.ctl', action: 'acquire' }, 'with a fresh acquire');
+});
+
+test('should offer the same to who comes back to this tab of a phone, and still take the proof of the popup', async (t) => {
+  const { fixture, scheduler, socket, pending, tab, offers } = atPasskey(t);
+  tab('hidden');
+  assert.equal(await offers(10_000), false);
+  pending();
+  tab('visible');
+  assert.equal(await offers(), true);
+  scheduler.advance(2_000);
+  pending();
+  assert.equal(await offers(0), true, 'the retries do not erase the offer');
+  scheduler.advance(2_000);
+  socket.emit({ ...address, t: 'term.ctl.state', state: 'granted', epoch: 1 });
+  assert.equal(button(fixture.root, 'Release control').disabled, false);
+});
+
+test('should wait for the site to deny the proof before it offers to start over after a wake-up', async (t) => {
+  const { bus, pending, tab, offers } = atPasskey(t);
+  // Our done page wakes this one up, then gives the front back. Another tab wakes it up in the same way.
+  bus.complete();
+  tab('visible');
+  assert.equal(await offers(), false);
+  pending();
+  assert.equal(await offers(2_000), false, 'this answer may predate the proof');
+  pending();
+  assert.equal(await offers(0), true);
 });
 
 test('should settle popup-closed instead of posting to a popup closed before the handoff', async (t) => {
