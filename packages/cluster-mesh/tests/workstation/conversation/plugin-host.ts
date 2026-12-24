@@ -10,6 +10,7 @@ import { SESSION, temporaryFolder } from './fixtures.js';
 
 type Piece = { kind: string; index?: number; text?: string };
 type Hook = (host: unknown, event: unknown, next: (event: unknown) => AsyncGenerator<Piece>) => AsyncGenerator<Piece>;
+type Observer = (host: unknown, event: unknown, next: (event: unknown) => Promise<unknown>) => unknown;
 export const piece = (text: string, index = 0): Piece => ({ kind: 'text', index, text });
 
 const pendingSteps = new Set<() => Promise<void>>();
@@ -27,7 +28,7 @@ export function host(failAt = -1, reject = false, root = temporaryFolder()) {
     utimesSync(file('want'), new Date(now), new Date(now));
   };
   const withdraw = () => { for (const name of readdirSync(dir)) unlinkSync(join(dir, name)); };
-  const read = () => JSON.parse(readFileSync(file('live'), 'utf8'));
+  const read = (ext = 'live') => JSON.parse(readFileSync(file(ext), 'utf8'));
   const calls: string[] = [];
   const early: string[] = [];
   const requests: unknown[] = [];
@@ -99,7 +100,34 @@ export function host(failAt = -1, reject = false, root = temporaryFolder()) {
   };
   const events: string[] = [];
   let step!: Hook;
-  register((name: string, hook: Hook) => { events.push(name); step = hook; });
+  const observers = new Map<string, Observer>();
+  register((name: string, hook: Hook & Observer) => {
+    events.push(name);
+    if (name === 'turn.step') step = hook;
+    else observers.set(name, hook);
+  });
+
+  function fire(name: string, fields: object, answer: Promise<unknown> = Promise.resolve({})) {
+    const event = new Proxy(Object.freeze(fields), {
+      get(target, field, receiver) {
+        call(String(field));
+        return Reflect.get(target, field, receiver);
+      },
+    });
+    passed = false;
+    const received: unknown[] = [];
+    const result = observers.get(name)?.(engine, event, original => {
+      received.push(original === event);
+      return answer;
+    });
+    passed = true;
+    return { received, unchanged: result === answer };
+  }
+  const state = (status = 'waiting', waitingFor = 'permission prompt') =>
+    fire('session.state', { status, waitingFor: status === 'waiting' ? waitingFor : undefined });
+  const permission = (fields = {}, answer?: Promise<unknown>) => fire('classic.PermissionRequest', {
+    session_id: SESSION, prompt_id: 'prompt-1', tool_name: 'Bash', tool_input: { command: 'ls' }, ...fields,
+  }, answer);
 
   let end = async () => {};
   let abort = () => {};
@@ -147,6 +175,7 @@ export function host(failAt = -1, reject = false, root = temporaryFolder()) {
     await setImmediate();
   }
   return { dir, file, ask, withdraw, read, calls, early, events, requests, run, advance, timers, faults,
+    permission, state, now: () => now,
     end: () => end(), abort: () => abort(), afterRename(fn: () => void) { onRename = fn; },
     beforeList(fn: () => void) { beforeList = fn; }, afterWrite(fn: typeof onWrite) { onWrite = fn; } };
 }

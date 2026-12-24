@@ -26,6 +26,7 @@ export function register(on) {
       if (current === observer) current = undefined
     }
   })
+  observeWait(on, () => current?.finalWrite())
 }
 
 const LIMIT = 65_536
@@ -34,6 +35,81 @@ function schedule($, ms, run) {
   // A transient timer failure must not stop a long wait or a growing answer.
   for (let i = 0; i < 2; i++) {
     try { return $.clock.after(ms, run) } catch {}
+  }
+}
+
+function observeWait(on, finalWrite) {
+  let wait, pending = []
+  // Returning the original dispatch is the entire synchronous hook. Neither
+  // inspecting the event nor a stalled host call can hold up the question.
+  function observe(name, receive) {
+    on(name, ($, e, next) => {
+      const result = next(e)
+      void Promise.resolve().then(() => receive($, e)).catch(() => reset())
+      return result
+    })
+  }
+
+  function reset() {
+    const old = wait
+    wait = undefined
+    pending = []
+    if (!old) return
+    try { old.timer?.cancel() } catch {}
+    void old.file.clear().catch(() => {})
+  }
+
+  // The classic event can arrive on either side of the state change.
+  // Keep at most two entries: the second is proof of ambiguity forever.
+  observe('classic.PermissionRequest', ($, e) => {
+    const requests = wait?.requests ?? pending
+    if (requests.length >= 2) return
+    const agent = e.agent_id ?? null
+    const ask = { prompt: e.prompt_id, agent, tool: e.tool_name, input: agent === null ? e.tool_input : {} }
+    requests.push({ session: e.session_id, ask, at: time($) })
+    if (wait) refresh(wait)
+  })
+  observe('session.state', ($, e) => {
+    if (e.status !== 'waiting' || !['permission prompt', 'input needed'].includes(e.waitingFor)) return reset()
+    if (wait) return
+    wait = { $, file: publication($, '.ask'), since: time($), requests: pending }
+    pending = []
+    refresh(wait)
+  })
+
+  async function time($) {
+    try { return await $.clock.now() } catch { return null }
+  }
+
+  function refresh(item) {
+    if (item.busy) { item.dirty = true; return }
+    try { item.timer?.cancel() } catch {}
+    item.busy = true
+    void publish(item).catch(() => {}).then(() => {
+      item.busy = false
+      if (wait !== item) return
+      if (item.dirty) { item.dirty = false; return refresh(item) }
+      item.timer = schedule(item.$, 1000, () => { if (wait === item) refresh(item) })
+    })
+  }
+
+  async function publish(item) {
+    const since = await item.since
+    if (!since || !item.requests.length) return
+    const requests = item.requests.slice()
+    const active = () => wait === item && requests.length === item.requests.length
+    if (requests.length > 1) await item.file.clear()
+    // Only our file waits for the sentence. The terminal already has the event.
+    await finalWrite()
+    const first = await requests[0].at
+    if (!first || first < since - 1000 || !active()) return
+    const at = await time(item.$)
+    if (!at || !active()) return
+    const wrote = await item.file.put(session => {
+      if (requests.some(r => r.session !== session)) return
+      return { since, at, asks: requests.map(r => r.ask) }
+    }, active)
+    if (!wrote) await item.file.clear()
   }
 }
 
