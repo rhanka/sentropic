@@ -211,8 +211,28 @@ test('calls whose beginning is not told again keep it, in the order of the scree
     for (const id of ['b', 'a']) turn.emit('tool_call_result', { tool_call_id: id, result: { status: 'completed', output: 'ok' } });
     say(CHART)(turn);
   });
-  const again = turnsOf(whole.slice(2).map((event) => ({ ...event, streamId: 'other' })));
-  assert.deepEqual(continued(turnsOf(whole), again)?.words, ['Read a completed', 'Read b completed', CHART]);
+  for (const from of [1, 2, 3, 4]) {
+    const again = turnsOf(whole.slice(from).map((event) => ({ ...event, streamId: 'other' })));
+    assert.deepEqual(continued(turnsOf(whole), again), { words: ['Read a completed', 'Read b completed', CHART], names: ['assistant:t', 'tool:a', 'tool:b', 'after:tool:b'] }, String(from));
+  }
+});
+
+test('a request that is told again from inside it is on screen once, and older pages still bring its beginning', () => {
+  const pieces = ['{"command":"', 'make', ' && make test', '"}'];
+  const whole = events((turn) => {
+    turn.emit('tool_call_start', { tool_call_id: 'a', name: 'Bash', args: pieces[0] });
+    for (const delta of pieces.slice(1)) turn.emit('tool_call_delta', { tool_call_id: 'a', delta });
+    turn.emit('tool_call_result', { tool_call_id: 'a', result: { status: 'completed', output: 'ok' } });
+    say(CHART)(turn);
+  });
+  const asked = ([{ blocks: [call] }]: readonly Message[]) => call.type === 'tool-call' && call.args;
+  for (const [before, from] of [[0, 1], [0, 3], [0, 4], [1, 3], [2, 1]]) {
+    const newer = turnsOf(whole.slice(from));
+    const { messages, near } = above(turnsOf(whole.slice(before)), newer);
+    const all = pieces.slice(Math.min(before, from)).join('');
+    assert.deepEqual([asked(joined([messages, newer], true)), near], [all, true], `${before} ${from}`);
+    assert.equal(asked(joined([turnsOf(whole.slice(0, from)), newer])), pieces.join(''));
+  }
 });
 
 test('words that were taken back while they were written leave, and so does a request whose end nobody will say', () => {
@@ -253,6 +273,10 @@ test('an answer that took the names on screen gives each of them once, and still
   const newer = reading((turn) => { say(LOOK)(turn); turn.emit('tool_call_result', { tool_call_id: 'a', result: { status: 'completed', output: 'ok' } }); say(CHART)(turn); });
   assert.equal(above([{ ...answer, blocks: blocks.slice(1) }], newer).near, true);
   assert.equal(new Set(newer[0].blocks.map(({ key }) => key)).size, 3);
+  // The words that come first can be too long to be told.
+  const unsaid = reading((turn) => { turn.emit('content_delta', { delta: '', truncated: true }); turn.emit('status', asks('open', 'ls')); say(LOOK)(turn); });
+  assert.equal(above(reading(say(LOOK)), unsaid).near, true);
+  assert.equal(new Set(unsaid[0].blocks.map(({ key }) => key)).size, 3);
 });
 
 test('older pages that name the turn otherwise are one answer with it, and no name is given twice', () => {
