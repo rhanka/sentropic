@@ -523,8 +523,12 @@ export class RemoteBroker {
     return this.#auditGate?.isHealthy() ?? true;
   }
 
-  probeAudit(): Promise<boolean> {
-    return this.#auditGate?.probe() ?? Promise.resolve(true);
+  async probeAudit(): Promise<boolean> {
+    if (!this.#auditGate || this.#auditGate.isHealthy()) return true;
+    const reopened = await this.#auditGate.probe();
+    // Startup, a control request or the background sweep can win this race.
+    if (reopened) this.#publishAllConnStates();
+    return reopened;
   }
 
   connectBrowser(session: BrowserSession, socket: BrokerSocket<BrowserFrame>, previousId?: string) {

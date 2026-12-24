@@ -153,7 +153,7 @@ export interface BrokerGenerationHooks {
    */
   readonly onAuthorityExpired?: (info: { readonly hardExpiry: boolean }) => void;
   /** Every successful full-row heartbeat: merge newly discovered restrictions. */
-  readonly onHeartbeatRow?: (row: ControlStateFullRow) => void;
+  readonly onHeartbeatRow?: (row: ControlStateFullRow, reconfirmed: boolean) => void;
   /** The predecessor barrier completed and the watermark committed. */
   readonly onBarrierComplete?: (fencedThroughGeneration: number) => void;
 }
@@ -300,12 +300,12 @@ export function createBrokerGeneration(options: BrokerGenerationOptions = {}): B
     if (!closeBegun) options.hooks?.onSuperseded();
   }
 
-  function mergeRow(row: ControlStateFullRow): void {
+  function mergeRow(row: ControlStateFullRow, reconfirmed = false): void {
     if (row.state_generation !== undefined) stateGeneration = Math.max(stateGeneration, toNumber(row.state_generation));
     if (row.fenced_through_generation !== undefined) {
       fencedThroughGeneration = Math.max(fencedThroughGeneration, toNumber(row.fenced_through_generation));
     }
-    options.hooks?.onHeartbeatRow?.(row);
+    options.hooks?.onHeartbeatRow?.(row, reconfirmed);
   }
 
   /**
@@ -362,9 +362,10 @@ export function createBrokerGeneration(options: BrokerGenerationOptions = {}): B
         // Retire expired grants before installing any new window. A late answer
         // may contribute restrictions but cannot reconfirm this boot.
         checkAuthority();
+        const wasConfirmed = confirmed;
         confirmed = installAuthority(requestSample, receivedAtMs);
         if (confirmed) lastConfirmedAt = receivedAtMs;
-        mergeRow(row);
+        mergeRow(row, confirmed && !wasConfirmed);
       }
     } catch {
       confirmed = false;
@@ -525,7 +526,7 @@ export function createBrokerGeneration(options: BrokerGenerationOptions = {}): B
           checkUnconfirmed();
           checkAuthority();
           runBarrier();
-          if (!closed) armWatchdog();
+          if (started && !closed) armWatchdog();
         });
       };
       armWatchdog();

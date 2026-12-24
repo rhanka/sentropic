@@ -183,6 +183,9 @@ test('should distinguish an empty answer from a synchronous database failure', a
     if (missing) return Promise.resolve(undefined);
     throw new Error('unavailable');
   });
+  const malformed = connected(adapter).peer;
+  malformed.send({ ...auth(challenge(malformed.last('hello'))), nodeId: '' });
+  assert.equal(malformed.last('err').code, 'invalid-record');
   for (const absent of [false, true]) {
     missing = absent;
     const { peer } = connected(adapter);

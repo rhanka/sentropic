@@ -621,6 +621,8 @@ export class PgControlStateStore implements ControlStateStore {
       if (!binding.revoked.includes(key)) binding.revoked.push(key);
     }
 
+    // A heartbeat can return while the local write is still pending.
+    this.#observer?.('local');
     const persisted = await this.#flush();
     return { fenced: true, persisted, stateGeneration: this.#stateGeneration };
   }

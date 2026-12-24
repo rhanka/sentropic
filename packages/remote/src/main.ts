@@ -676,14 +676,16 @@ export function createMondayRemoteRuntime(
         }
         server.refreshConnState();
       },
-      onHeartbeatRow: (row) => {
+      onHeartbeatRow: (row, reconfirmed) => {
         // §4.3.9: merge the full durable row. A restrictive transition written
         // by another broker immediately invalidates authorization, stops
         // renewals, releases leases and republishes conn.state.
         controlState.mergeRow?.(row);
         discover(row);
         const snap = controlState.snapshot();
-        const resumed = generationLost && brokerGeneration.authorityValid();
+        // A browser may have connected between a rejected query and the
+        // next heartbeat, before the lease watchdog fired.
+        const resumed = (generationLost || reconfirmed) && brokerGeneration.authorityValid();
         if (resumed) generationLost = false;
         if (snap.killed || snap.quarantined || snap.recoveryRequired) {
           server.releaseAllLeases();
@@ -1063,9 +1065,7 @@ export function createMondayRemoteRuntime(
         trunk.sweep();
         // A latched owner cannot take control to trigger a health check.
         // Probe independently, even when no client is connected.
-        if (!server.isAuditHealthy() && generationConfirmed() && brokerGeneration.authorityValid()) {
-          void server.probeAudit().then(ok => { if (ok) server.refreshConnState(); });
-        }
+        if (!server.isAuditHealthy() && generationConfirmed()) void server.probeAudit();
         if (brokerGeneration.checkClockContinuity()) {
           clockFenced = false;
           return;

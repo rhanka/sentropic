@@ -784,7 +784,7 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
       return refuse(link, 'auth-refused', 'authority-support-required');
     }
     const payload = buildSignedAuthPayload(config, issued, record);
-    if (!payload) return refuse(link, 'auth-refused', 'identity-mismatch');
+    if (!payload) return refuse(link, 'auth-refused', 'invalid-record');
 
     lookup(link, record.nodeId as string, record.enrolmentRef as string, (approved) => {
       if (link.closed || !preAuth.has(link)) return;
