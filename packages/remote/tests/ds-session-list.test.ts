@@ -5,6 +5,7 @@ import { element } from '../src/ui/ds/contract.ts';
 import type { ChatSession, SessionListProperties } from '../src/ui/ds/contract.ts';
 import { defineElements } from '../src/ui/ds/elements.ts';
 import { browserFixture, button } from './fixtures/ui/browser.ts';
+import { same, sameAll } from './fixtures/ui/same.ts';
 
 const session = (id: string, more: Partial<ChatSession> = {}): ChatSession => ({ id, title: 'Session ' + id, ...more });
 
@@ -41,7 +42,7 @@ test('a word that this page does not know is shown without a colour, and a name 
   const { list, only } = mounted(t);
   only(session('a', { status: 'rebooting', title: '<img src=x onerror=alert(1)>' }));
   assert.match(list.textContent!, /<img src=x onerror=alert\(1\)>.*rebooting/);
-  assert.equal(list.querySelector('img'), null);
+  same(list.querySelector('img'), null);
   assert.ok(list.querySelector('.st-statusDot__dot--neutral'));
 });
 
@@ -52,7 +53,7 @@ test('a heading names a group only when the page gives it a name', (t) => {
   assert.equal(list.querySelector('ul')!.getAttribute('aria-labelledby'), list.querySelector('h3')!.id);
   assert.match(list.textContent!, /3 more$/);
   draw([{ id: 'others', label: '', sessions: [session('b')] }]);
-  assert.equal(list.querySelector('h3'), null);
+  same(list.querySelector('h3'), null);
   assert.equal(list.querySelector('ul')!.hasAttribute('aria-labelledby'), false);
   draw([]);
   assert.equal(list.textContent, 'Nothing here');
@@ -64,14 +65,14 @@ test('a row stays the same button while it changes, and only an open one can be 
   const row = button(list, 'Session a');
   const words = row.firstElementChild;
   only(session('a', { status: 'waiting' }), session('b', { disabled: true }));
-  assert.equal(row.firstElementChild, words, 'nothing is drawn again for nothing');
+  same(row.firstElementChild, words, 'nothing is drawn again for nothing');
   only(session('a', { preview: 'Done' }), session('b', { disabled: true }));
-  assert.equal(button(list, 'Session a'), row, 'a tap that has begun reaches its row');
+  same(button(list, 'Session a'), row, 'a tap that has begun reaches its row');
   row.click();
   button(list, 'Session b').click();
   assert.deepEqual(selected, ['a']);
   draw([{ id: 'all', label: '', sessions: [session('a'), session('b')] }], { activeId: 'b' });
-  assert.deepEqual([...list.querySelectorAll('[aria-current]')], [button(list, 'Session b')]);
+  sameAll([...list.querySelectorAll('[aria-current]')], [button(list, 'Session b')]);
 });
 
 test('the focus follows its row to another group, and stays in the list when the row goes away', (t) => {
@@ -79,11 +80,11 @@ test('the focus follows its row to another group, and stays in the list when the
   only(session('a'), session('b'));
   button(list, 'Session b').focus();
   draw([{ id: 'first', label: 'Yours', sessions: [session('b')] }, { id: 'others', label: 'Others', sessions: [session('a')] }]);
-  assert.equal(doc.activeElement, button(list, 'Session b'));
+  same(doc.activeElement, button(list, 'Session b'));
   only(session('a'), session('c'));
-  assert.equal(doc.activeElement, button(list, 'Session a'));
+  same(doc.activeElement, button(list, 'Session a'));
   assert.equal(list.focusSession('c'), true);
-  assert.equal(doc.activeElement, button(list, 'Session c'));
+  same(doc.activeElement, button(list, 'Session c'));
   only(session('c', { disabled: true }));
   assert.equal(list.focusSession('c'), false);
 });

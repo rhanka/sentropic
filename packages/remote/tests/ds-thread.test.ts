@@ -63,7 +63,7 @@ function laidOut(t: TestContext) {
 test('the thread follows its end while the person reads there, and only then', (t) => {
   const { doc, draw, scroll, jump, log, at } = laidOut(t);
   draw(many(5));
-  assert.deepEqual([at(), jump()], [200, null]);
+  assert.deepEqual([at(), jump()?.textContent], [200, undefined]);
   draw(many(6));
   assert.equal(at(), 300);
   scroll(297);
@@ -75,7 +75,7 @@ test('the thread follows its end while the person reads there, and only then', (
   assert.deepEqual([at(), jump()!.textContent], [250, 'New']);
   jump()!.focus();
   jump()!.click();
-  assert.deepEqual([at(), jump(), doc.activeElement === log], [600, null, true]);
+  assert.deepEqual([at(), jump()?.textContent, doc.activeElement === log], [600, undefined, true]);
 });
 
 test('what a person opens stays under their eyes', (t) => {
