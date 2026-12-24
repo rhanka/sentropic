@@ -218,6 +218,8 @@ export interface TerminalInputOptions {
 }
 
 export interface TerminalInputChannelAttachment {
+  /** Last completed screen or gap replay, null while it is being replaced. */
+  readonly outputBoundary?: () => number | null;
   readonly ch: number;
   readonly sid: string;
   readonly nativeId: string;
@@ -265,6 +267,7 @@ export interface TerminalInputModule {
 }
 
 interface AttachedChannelState {
+  readonly outputBoundary?: () => number | null;
   readonly allocation: symbol;
   readonly ch: number;
   readonly sid: string;
@@ -1167,7 +1170,8 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
   async function processTermIn(
     chState: AttachedChannelState,
     lease: ActiveLeaseState,
-    rec: TermIn
+    rec: TermIn,
+    boundary: number | null | undefined
   ): Promise<void> {
     // An ack carries no epoch. Never send one from a timed-out queue into
     // the next controller's input stream.
@@ -1319,6 +1323,16 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
       return;
     }
 
+    // A flood can prevent a repaint from finishing. Only a single user Ctrl-C
+    // may interrupt it. Check the original byte (UTF-8 decoding strips a BOM).
+    const interrupt = rec.origin === "user" && rec.dataB64 === "Aw==";
+    if (!interrupt && (boundary === null || chState.outputBoundary?.() !== boundary)) {
+      // A queued key can outlive a repaint. Never type it on a later retry.
+      log.recordRefusal(rec.epoch, rec.inSeq, "channel-not-ready");
+      sendTermInAck(chState, rec.inSeq, "refused", "channel-not-ready");
+      return;
+    }
+
     // 10. Reserve uncertain on disk (fsynced), call host write, settle and ack.
     log.reserve(rec.epoch, rec.inSeq);
     lease.writeInFlight = true;
@@ -1378,7 +1392,8 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
       liveLease.incarnation === chState.incarnation &&
       liveLease.lease.epoch === rec.epoch
     ) {
-      liveLease.queue = liveLease.queue.then(() => processTermIn(chState, liveLease, rec));
+      const boundary = chState.outputBoundary?.();
+      liveLease.queue = liveLease.queue.then(() => processTermIn(chState, liveLease, rec, boundary));
       return;
     }
 
@@ -1850,6 +1865,7 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
         attachment.incarnation
       );
       channels.set(attachment.ch, {
+        outputBoundary: attachment.outputBoundary,
         allocation: Symbol(),
         ch: attachment.ch,
         sid: attachment.sid,

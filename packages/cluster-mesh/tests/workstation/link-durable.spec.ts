@@ -27,6 +27,37 @@ vi.mock('node:fs', async (original) => {
 });
 afterEach(() => io.sync.mockReset());
 
+it('syncs a refused key before its ack and queues both user interrupts behind it', async () => {
+  const { attach, acquire, input, frames, send, port } = controls();
+  attach(3, identity, () => null);
+  acquire(3);
+  await settle();
+  expect(frames.at(-1)).toMatchObject({ state: 'granted', epoch: 1 });
+  frames.length = 0;
+  const log = input.getLog(identity.sid, identity.generation, identity.incarnation)!;
+  const acksAtSync: number[] = [];
+  io.sync.mockImplementation(path => {
+    if (path === log.filePath()) acksAtSync.push(frames.length);
+  });
+  const key = { ...identity, ch: 3, v: 1, t: 'term.in', epoch: 1, origin: 'user', ackThrough: 0 } as const;
+  send({ ...key, s: 2, inSeq: 1, dataB64: 'DQ==' });
+  send({ ...key, s: 3, inSeq: 2, dataB64: 'Aw==' });
+  send({ ...key, s: 4, inSeq: 2, dataB64: 'Aw==' });
+  send({ ...key, s: 5, inSeq: 3, dataB64: 'Aw==' });
+  send({ ...key, s: 6, inSeq: 4, dataB64: 'Aw==', origin: 'terminal-reply' });
+  await settle();
+  expect(frames).toMatchObject([
+    { inSeq: 1, result: 'refused', reason: 'channel-not-ready' },
+    { inSeq: 2, result: 'applied' },
+    { inSeq: 2, result: 'applied' },
+    { inSeq: 3, result: 'applied' },
+    { inSeq: 4, result: 'refused', reason: 'reply-not-allowed' },
+  ]);
+  // Sync the refusal first, then reserve each new interrupt. The duplicate only gets its ack.
+  expect(acksAtSync).toEqual([0, 1, 3]);
+  expect(vi.mocked(port.write).mock.calls.map(([, text]) => text)).toEqual(['\x03', '\x03']);
+});
+
 it.each([true, false])('waits for closure after the signal rename even if directory sync fails (agent=%s)', async running => {
   const box = createRemoteAgentSandbox();
   const sid = nativeCatalogueSid('demo');
