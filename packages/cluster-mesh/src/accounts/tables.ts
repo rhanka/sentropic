@@ -6,6 +6,7 @@ export type Base = Pick<DatabaseSync, 'exec' | 'prepare'>;
 /**
  * One step for each version of the tables; the base keeps its own in `user_version`. A published step never changes: to change the tables is to add a step.
  * `person`, `may_play_with` and `withdrawn` are the `Person`, `mayPlayWith` and `withdrawn` of families.yaml. Of a sign-in, a cookie and a code, the base has the digest alone.
+ * `erased` has the id of whoever is gone, and nothing else, until the app has marked it outside the base.
  */
 const STEPS = [`
   create table person (
@@ -46,6 +47,9 @@ const STEPS = [`
     b text not null references person (id) on delete cascade,
     primary key (a, b),
     check (a < b)
+  ) strict`, `
+  create table erased (
+    id text primary key not null
   ) strict`];
 
 /** All or nothing. */
@@ -76,4 +80,25 @@ export function withdrawAll(base: Base): void {
     insert or ignore into withdrawn select a, b from may_play_with where yes_a is not null and yes_b is not null;
     delete from session;
     delete from may_play_with`));
+}
+
+/** The ids of those who were erased here, and that `eraseAgain` has not had yet: the app still has to mark them outside the base. */
+export function erasedIn(base: Base): string[] {
+  createTables(base);
+  return (base.prepare('select id from erased').all() as { id: string }[]).map(({ id }) => id);
+}
+
+/** An id as `createAccounts` draws it. The marks are read outside the base, where anything can be. */
+const isId = /^[\w-]{16}$/;
+
+/**
+ * For the ids that are marked outside the base, and for no other. Whoever has come back with a copy goes again, an adult with their whole family, and the base keeps the id no longer.
+ * Twice, or for somebody who is not here, it changes nothing. If one id has another form, all are refused and nothing changes either.
+ */
+export function eraseAgain(base: Base, ids: readonly string[]): void {
+  if (!ids.every((id) => isId.test(id))) throw new Error('Accounts: this is not the id of a person');
+  createTables(base);
+  const dropPerson = base.prepare('delete from person where id = ?');
+  const dropErased = base.prepare('delete from erased where id = ?');
+  inOneGo(base, () => { for (const id of ids) { dropPerson.run(id); dropErased.run(id); } });
 }

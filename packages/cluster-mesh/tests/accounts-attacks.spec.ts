@@ -4,11 +4,24 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
-import { withdrawAll } from '../src/accounts/index.js';
+import { eraseAgain, erasedIn, withdrawAll } from '../src/accounts/index.js';
 import { Adult, Browser, families, Home, minutes } from './fixtures/accounts/homes.js';
 
 // A answers for a, B for b. X is invited too, and wants to play with a: X's child x has the very nickname of b.
 const shownBy = async (device: Browser): Promise<string> => ((await device.call('/devices', {}))[1] as { digits: string }).digits;
+const erase = async (adult: Adult, id: string, code = adult.code): Promise<number> => (await adult.call('/people/erase', { id, code }))[0];
+
+const tablesOf = (base: DatabaseSync): string[] => (base.prepare("select name from sqlite_schema where type = 'table' order by rowid").all() as { name: string }[]).map(({ name }) => name);
+/** All that a table keeps, as text. */
+const kept = (base: DatabaseSync, table: string): string => JSON.stringify(base.prepare(`select * from ${table}`).all());
+const allKept = (base: DatabaseSync): string => tablesOf(base).map((table) => kept(base, table)).join();
+/** The same rows in the tables of an earlier version, as a program of that time has left them. */
+const older = (version: number, living: DatabaseSync): DatabaseSync => {
+  const base = new DatabaseSync(':memory:', { enableForeignKeyConstraints: false });
+  for (let step = 1; step <= version; step += 1) base.exec(readFileSync(new URL(`./fixtures/accounts/step-${step}.sql`, import.meta.url), 'utf8'));
+  for (const table of tablesOf(base)) for (const row of living.prepare(`select * from ${table}`).all()) base.prepare(`insert into ${table} values (${Object.keys(row).map(() => '?').join()})`).run(...Object.values(row));
+  return base;
+};
 
 describe('accounts: the yes of two adults', () => {
   it('should let a family play together at once, and two families after six digits one way and two back', async () => {
@@ -291,15 +304,11 @@ describe('accounts: an agreement that the app has ended', () => {
     phone.home.base.prepare('update person set nickname = null where id = ?').run(B.id); expect([await whom(other, b), await asked(other)]).toEqual([[], [false]]); // no rule does this; the tables would let it, and a page never gets a person without a nickname
   });
 
-  it('should be asked on a base of the first version too, which loses nothing when it is opened', async () => {
-    const { home, A, B, a, b } = await families(); const name = await home.agree(A, a, B, b);
-    const old = (): DatabaseSync => { // the same people, agreements and sessions, in the tables of that time
-      const base = new DatabaseSync(':memory:'); base.exec(readFileSync(new URL('./fixtures/accounts/step-1.sql', import.meta.url), 'utf8'));
-      for (const table of ['person', 'may_play_with', 'session']) for (const row of home.base.prepare(`select * from ${table}`).all()) base.prepare(`insert into ${table} values (${Object.keys(row).map(() => '?').join()})`).run(...Object.values(row));
-      return base;
-    };
-    const opened = new Home(old(), home.invited); expect([opened.accounts.agreement(a, b), Object.assign(new Browser(opened), { cookies: A.cookies }).who?.person]).toEqual([name, A.id]);
-    const late = old(); withdrawAll(late); const [phone, other] = await restart(new Home(late, home.invited), A, B) as [Adult, Adult];
+  it.each([1, 2])('should be asked on a base of version %i of the tables too, which loses nothing when it is opened', async (version) => {
+    const { home, A, B, a, b } = await families(); const name = await home.agree(A, a, B, b); const old = older(version, home.base); const before = allKept(old);
+    const opened = new Home(old, home.invited); expect([opened.accounts.agreement(a, b), Object.assign(new Browser(opened), { cookies: A.cookies }).who?.person]).toEqual([name, A.id]);
+    expect(allKept(old)).toBe(before + ',[]'.repeat(3 - version)); // the new tables, with nobody in them
+    const late = older(version, home.base); withdrawAll(late); const [phone, other] = await restart(new Home(late, home.invited), A, B) as [Adult, Adult];
     expect([phone.home.accounts.agreement(a, b), await asked(phone, other), await whom(phone, a), await whom(other, b)]).toEqual([undefined, [true, true], [A.id, b].sort(), [B.id, a].sort()]);
   });
 
@@ -348,9 +357,42 @@ describe('accounts: a base that was lost, or put back', () => {
     // The links between the tables erase the rest, even if the app has opened its base without them.
     const { home, agreement, A, B, X, a, b } = await families(new Home(new DatabaseSync(':memory:', { enableForeignKeyConstraints: false })));
     await home.agree(A, a, B, b); const tablet = await home.tablet(A, a);
-    const kept = (): string => Buffer.from(home.base.prepare("select group_concat(id || '|' || coalesce(sign_in, '') || '|' || coalesce(nickname, '')) as text from person").get()!.text as string).toString() + JSON.stringify(home.base.prepare('select * from may_play_with').all()) + JSON.stringify(home.base.prepare('select * from session').all());
-    expect([(await A.call('/people/erase', { id: a, code: A.code }))[0], agreement(a, b), tablet.who, kept().includes(a)]).toEqual([204, undefined, undefined, false]);
-    expect((await B.call('/people/erase', { id: B.id, code: B.code }))[0]).toBe(204);
-    expect([B.who, kept().includes(b), kept().includes(B.id), kept().includes(createHash('sha256').update('sign-in-b').digest('base64url')), kept().includes(X.id)]).toEqual([undefined, false, false, false, true]);
+    expect([await erase(A, a), agreement(a, b), tablet.who, await erase(B, B.id), B.who]).toEqual([204, undefined, undefined, 204, undefined]);
+    const all = [a, b, B.id, createHash('sha256').update('sign-in-b').digest('base64url')]; const left = (id: string): string[] => tablesOf(home.base).filter((table) => kept(home.base, table).includes(id));
+    expect([...all, X.id].map(left)).toEqual([['erased'], [], ['erased'], [], ['person', 'may_play_with', 'session']]);
+    eraseAgain(home.base, [a, B.id]); expect(all.map(left)).toEqual([[], [], [], []]); // the app has marked them outside
+  });
+});
+
+describe('accounts: an erasure, and the copies of before', () => {
+  it('should keep the id in the same write, and until the app says that its mark is outside: no time and no restart takes it away', async () => {
+    const { home, A, B, a, b } = await families();
+    expect([await erase(A, a, '0007'), await erase(A, b), erasedIn(home.base)]).toEqual([404, 404, []]);
+    for (const part of ['insert on erased', 'delete on person']) { // the disk is full before the one or the other
+      home.base.exec(`create temp trigger fails before ${part} begin select raise(abort, 'the disk is full'); end`);
+      expect([part, await erase(A, a), erasedIn(home.base), (await A.family()).people.length]).toEqual([part, 503, [], 2]); home.base.exec('drop trigger fails');
+    }
+    home.base.prepare('insert into erased values (?)').run(a); expect([await erase(A, a), erasedIn(home.base)]).toEqual([204, [a]]); // an id that is there already stops nothing
+    home.shift += 400 * 1_440 * minutes; await A.signIn(); const phone = new Adult(new Home(home.base, home.invited), 'sign-in-b', B.code); await phone.signIn(); expect(erasedIn(home.base)).toEqual([a]);
+    expect(await erase(phone, B.id)).toBe(204); eraseAgain(home.base, [a]); expect(erasedIn(home.base)).toEqual([B.id]);
+  });
+
+  it('should take a family out of a copy with the id of the adult alone, whoever was a child in it', async () => {
+    const { home, A, B, X, a, b, x } = await families(); const c = await B.addChild([2, 2]); await home.agree(X, x, B, c);
+    withdrawAll(home.base); await A.signIn(); await B.signIn(); await home.tablet(B, c); await home.agree(A, a, B, b); const copy = older(2, home.base); // it has the devices, the yes and what is to be asked again
+    const left = (...ids: string[]): string[] => tablesOf(copy).filter((table) => ids.some((id) => kept(copy, table).includes(id)));
+    const d = await B.addChild([3, 3]); expect([await erase(B, c), await erase(B, B.id), erasedIn(home.base).sort()]).toEqual([204, 204, [c, B.id].sort()]);
+    for (const id of [B.id, b, c]) expect(left(id)).toEqual(expect.arrayContaining(['person', 'withdrawn'])); expect(left(B.id, b, c)).toEqual(['person', 'may_play_with', 'session', 'withdrawn']);
+    eraseAgain(copy, [B.id]); expect([left(B.id, b, c, d), left(A.id, a), left(X.id, x)]).toEqual([[], ['person', 'session', 'withdrawn'], ['person', 'withdrawn']]);
+    const after = allKept(copy); eraseAgain(copy, [d, c, B.id, 'A'.repeat(16)]); expect(allKept(copy)).toBe(after); // nobody has these ids here
+    const phone = new Adult(new Home(copy, home.invited), 'sign-in-b', B.code); await phone.signIn(); expect(await phone.family()).toMatchObject({ invited: false, ready: false, people: [] }); // somebody new for this service
+  });
+
+  it('should be done again at each start, on a base of any version, and touch nothing when one id has another form', async () => {
+    const { home, A, a, b } = await families();
+    for (const version of [1, 2]) { const old = older(version, home.base); expect(erasedIn(older(version, home.base))).toEqual([]); for (const _start of [1, 2]) { eraseAgain(old, [a, a]); expect([kept(old, 'person').includes(a), kept(old, 'may_play_with').includes(a), kept(old, 'person').includes(b)]).toEqual([false, false, true]); } }
+    const before = allKept(home.base);
+    for (const wrong of ['', `marks/erased/${a}`, `${a}x`, a.slice(1), `${a}\n`, "x' or '1' = '1--", 'é'.repeat(16)]) expect(() => { eraseAgain(home.base, [a, wrong]); }, wrong).toThrow('not the id of a person');
+    expect([allKept(home.base), (await A.family()).people.length]).toEqual([before, 2]); eraseAgain(home.base, []); expect(allKept(home.base)).toBe(before);
   });
 });

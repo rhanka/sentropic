@@ -5,7 +5,7 @@ import { createRules, limits, shown, type Row } from './rules.js';
 import type { Base } from './tables.js';
 
 export type { Contact, Family, Friend, Member, Nickname, Person } from './rules.js';
-export { withdrawAll, type Base } from './tables.js';
+export { eraseAgain, erasedIn, withdrawAll, type Base } from './tables.js';
 
 /** What an app asks of the accounts at each round. All of it answers at once, from the base, and throws if the base fails: nobody has said yes. */
 export interface Accounts {
