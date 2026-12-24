@@ -44,7 +44,7 @@ test('the first reading shows at once and whole, before the source stops talking
   await site.tell(turns('a', 'b'));
   assert.equal(shown(), '', 'not one message after the other');
   await wait(QUIET_MS);
-  assert.deepEqual([feed.state, shown(), feed.older], ['live', 'a b', 'offered']);
+  assert.deepEqual([feed.state, shown(), feed.older], ['live', 'a b', 'unknown'], 'nobody said whether something came before');
   await site.tell(turn('c'));
   assert.equal(shown(), 'a b c', 'then each event as it comes');
 });
@@ -191,15 +191,59 @@ test('older turns that do not come can be asked for again, or say that they cann
   assert.equal(site.asked('history').length, 3);
 });
 
-test('older turns that nobody asked for say nothing when they do not come', async (t) => {
+test('without a gesture nothing is said before the answer, and what does not come is said', async (t) => {
   const { site, feed, shown } = await opened(t, 'c');
-  site.next.pages = [404, 504, { events: pageOf(turn('b')), before: null, partial: false }];
-  await feed.askOlder(false);
-  assert.deepEqual([shown(), feed.older], ['c', 'offered']);
-  await feed.askOlder(false);
-  assert.deepEqual([shown(), feed.older], ['c', 'offered']);
+  site.next.pages = [504, { events: pageOf(turn('b')), before: place(1), partial: false }, { events: [], before: null, partial: false }];
+  const quiet = feed.askOlder(false);
+  assert.equal(feed.older, 'unknown', 'nothing came before, perhaps');
+  await quiet;
+  assert.deepEqual([shown(), feed.older], ['c', 'failed']);
+  const again = feed.askOlder(false);
+  assert.equal(feed.older, 'loading', 'the way to ask again was there');
+  await again;
+  assert.deepEqual([shown(), feed.older], ['b c', 'offered'], 'now something did');
   await feed.askOlder(false);
   assert.deepEqual([shown(), feed.older], ['b c', 'none']);
+});
+
+test('a gesture shows the request that the page made by itself, and makes no other', async (t) => {
+  const { site, feed } = await opened(t, 'c');
+  const quiet = feed.askOlder(false);
+  void feed.askOlder();
+  assert.equal(feed.older, 'loading');
+  await quiet;
+  assert.deepEqual([feed.older, site.asked('history').length], ['none', 1]);
+});
+
+test('a site that cannot give older turns is asked once, also through a cut', async (t) => {
+  const { site, feed, wait, shown } = await opened(t, 'c');
+  site.next.pages = [404];
+  await feed.askOlder(false);
+  assert.equal(feed.older, 'refused');
+  feed.open('v2');
+  await flow();
+  await site.say(capabilities);
+  await site.tell(turns('c', 'd'));
+  await wait(QUIET_MS);
+  assert.deepEqual([shown(), feed.older], ['c d', 'refused']);
+  await feed.askOlder();
+  assert.equal(site.asked('history').length, 1);
+});
+
+test('a conversation that begins on the page has nothing before it', async (t) => {
+  for (const [told, older] of [[['a'], 'none'], [['a', 'b'], 'refused']] as const) {
+    const { site, feed, wait, shown } = await opened(t);
+    await site.signal('ping', { data: { reason: 'unsupported' } });
+    assert.equal(feed.state, 'unavailable');
+    await site.say(capabilities);
+    await site.tell(turns(...told));
+    await wait(QUIET_MS);
+    site.next.pages = [404];
+    await feed.askOlder(false);
+    assert.deepEqual([shown(), feed.older], [told.join(' '), older], 'several turns come from a conversation shared late');
+    feed.dispose();
+    t.mock.timers.reset();
+  }
 });
 
 test('after another view the older turns stay, and the next gesture brings what is above them', async (t) => {
@@ -211,7 +255,7 @@ test('after another view the older turns stay, and the next gesture brings what 
   await site.say(capabilities);
   await site.tell(turns('d', 'e'));
   await wait(QUIET_MS);
-  assert.deepEqual([shown(), feed.older], ['b c d e', 'offered']);
+  assert.deepEqual([shown(), feed.older], ['b c d e', 'unknown']);
   site.next.pages = [{ events: pageOf(turn('c')), before: place(7), partial: false }, 400, { events: pageOf(turn('c')), before: place(8), partial: false },
     { events: pageOf(turns('a', 'b')), before: place(9), partial: false }];
   await feed.askOlder();

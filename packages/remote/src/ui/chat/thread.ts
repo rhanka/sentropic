@@ -113,7 +113,8 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
     });
     drawn = kept;
     thread.assign({
-      label: t(doc, 'pane.conversation'), messages: shown, hasOlder: !['none', 'refused'].includes(next.older), loadingOlder: next.older === 'loading',
+      label: t(doc, 'pane.conversation'), messages: shown, loadingOlder: next.older === 'loading',
+      hasOlder: next.older === 'unknown' ? undefined : !['none', 'refused'].includes(next.older),
       labels: {
         latest: t(doc, 'chat.latest'), newActivity: t(doc, 'chat.new'), loadingOlder: t(doc, 'chat.olderLoading'),
         older: t(doc, next.older === 'failed' ? 'chat.olderFailed' : 'chat.older'),
@@ -135,10 +136,14 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
     keep(place: ThreadAnchor | undefined, draw: () => void) {
       const anchor = place ?? (thread.atBottom ? null : thread.captureAnchor());
       const text = anchor && textAt(anchor);
+      const top = !place && thread.atTop;
       draw();
       if (!anchor) return;
       const now = textAt(anchor);
       const added = text && now.endsWith(text) ? now.length - text.length : 0;
+      // At the very top, what is said of the past stays in sight: only older turns go above it.
+      const [first] = drawn.values();
+      if (top && !added && first.message.id === anchor.messageId && first.message.blocks[0]?.id === anchor.blockId) return;
       thread.restoreAnchor(added && anchor.character !== undefined ? { ...anchor, character: anchor.character + added } : anchor);
     },
     /** Where the person reads, or nothing at the end of the thread. */
