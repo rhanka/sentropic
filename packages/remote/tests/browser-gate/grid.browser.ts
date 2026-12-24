@@ -51,14 +51,35 @@ async function terminal(t: TestContext, screen?: BrowserContextOptions, conversa
   /** The next drawing of the page. */
   const drawn = () => page.evaluate(() => new Promise((done) => { requestAnimationFrame(() => requestAnimationFrame(done)); }));
   const bar = page.locator('[slot=header-actions]');
-  /** The page has drawn this record: it gives its place back once it is on screen. */
-  async function shown({ ch, count }: ReturnType<typeof desk.output>) {
-    await desk.next('credit', (credit) => credit.ch === ch && Number(credit.sendLimitSeq) >= count + windowRecords);
+  /** The page has read this record, and gives its place back. It draws it at its next image. */
+  const taken = ({ ch, count }: ReturnType<typeof desk.output>) =>
+    desk.next('credit', (credit) => credit.ch === ch && Number(credit.sendLimitSeq) >= count + windowRecords);
+  async function shown(record: ReturnType<typeof desk.output>) {
+    await taken(record);
     await drawn();
   }
   const write = (text: string) => shown(desk.output(text));
   return {
     page, desk, open, frame, rows, drawn, write, confirmPasskey,
+    /** What the page has read, and not drawn yet. */
+    read: (text: string) => taken(desk.output(text)),
+    /** The letters that take more or less than their own cell: all those after them on the row are out of place too. */
+    astray: () => frame.evaluate((node, cols) => {
+      const found = new Set<string>();
+      for (const row of node.querySelectorAll('.xterm-rows > div')) {
+        const cell = row.getBoundingClientRect().width / cols;
+        const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+        for (let part = walker.nextNode() as Text | null; part; part = walker.nextNode() as Text | null) {
+          for (let at = 0; at < part.length; at++) {
+            const range = document.createRange();
+            range.setStart(part, at);
+            range.setEnd(part, at + 1);
+            if (Math.abs(range.getBoundingClientRect().width / cell - 1) > 0.2) found.add(part.data[at]);
+          }
+        }
+      }
+      return [...found].join('');
+    }, size(sid).cols),
     /** The way back to the last line. */
     end: page.locator('.remote-screen-end'),
     /** The workstation has lost a part of what the program wrote: the terminal starts over with this. */
@@ -178,6 +199,42 @@ test('should be at its last line when a person comes from the conversation, wher
   assert.equal((await seen(line(120).slice(0, 24))).whole, true);
   await pull({ y: 200 });
   assert.ok((await seen()).rows[0] < line(95), 'a finger goes up from there');
+});
+
+test('should give each letter its own cell, also when the conversation takes the place of the terminal before its lines are drawn', async (t) => {
+  const turn = tape('totals');
+  turn.user('Add up the totals of the week.');
+  turn.words('The seven days add up to 1,284 sales.');
+  turn.done();
+  const { page, desk, frame, rows, drawn, read, write, astray, shot } = await terminal(t, PHONE);
+  const written = ['Ready', "J'ai lu ce même dossier : « Il faut corriger la virgule »", '─'.repeat(40), '❯ Zoé, 12 % · $ 7 ?'];
+  await write(written[0]);
+  // One image brings both: the conversation takes the place of the terminal, then the lines are drawn. A browser does it at times by itself.
+  const image = await page.evaluateHandle(() => {
+    const { requestAnimationFrame: next } = window;
+    const waiting: FrameRequestCallback[] = [];
+    window.requestAnimationFrame = (draw) => waiting.push(draw);
+    return { next, waiting };
+  });
+  await read(written.slice(1).map((line) => '\r\n' + line).join(''));
+  await image.evaluate(({ next, waiting }) => {
+    window.requestAnimationFrame = next;
+    new MutationObserver((_changes, observer) => {
+      observer.disconnect();
+      for (const draw of waiting) draw(performance.now());
+    }).observe(document.querySelector('#terminal-panel')!, { attributeFilter: ['hidden'] });
+  });
+  desk.share(turn.events);
+  await page.locator('#conversation').getByText('1,284 sales').waitFor({ timeout: 5_000 });
+  assert.equal(await frame.isVisible(), false);
+  for (const time of ['first', 'second']) {
+    await page.getByRole('button', { name: fr('pane.terminal'), exact: true }).tap();
+    await drawn();
+    await drawn();
+    await shot('phone-terminal-letters');
+    assert.deepEqual([(await rows()).slice(0, written.length), await astray()], [written, ''], `the ${time} time that the person sees it`);
+    await page.getByRole('button', { name: fr('pane.conversation'), exact: true }).tap();
+  }
 });
 
 test('should keep the line that a finger went to through a cut, also when the workstation comes back with another size', async (t) => {

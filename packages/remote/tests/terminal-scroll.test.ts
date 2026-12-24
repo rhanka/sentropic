@@ -11,6 +11,8 @@ function framed(t: TestContext, above = 0) {
   let [last, cursorY, visible] = [19, 19, true];
   const marks = new Set<{ line: number }>();
   const listeners = new Set<object>();
+  /** The rows that the library was asked to draw again. */
+  const redrawn: (readonly [number, number])[] = [];
   const listen = () => {
     const one = { dispose() { listeners.delete(one); } };
     listeners.add(one);
@@ -28,6 +30,7 @@ function framed(t: TestContext, above = 0) {
       onBufferChange: listen,
     },
     onScroll: listen, onRender: listen, attachCustomKeyEventHandler() {}, scrollToLine() {},
+    refresh(from: number, to: number) { redrawn.push([from, to]); },
     registerMarker(from: number) {
       const mark = { line: above + cursorY + from, dispose() { marks.delete(mark); } };
       marks.add(mark);
@@ -37,7 +40,7 @@ function framed(t: TestContext, above = 0) {
   const scroll = scrollTerminal(host as unknown as HTMLElement, terminal as unknown as Terminal, () => {});
   scroll.settle();
   return {
-    host, listeners, scroll, wait: (ms: number) => t.mock.timers.tick(ms),
+    host, listeners, redrawn, scroll, wait: (ms: number) => t.mock.timers.tick(ms),
     /** The program has words down to the row `to`, and its cursor on another one if it says so. */
     write(to: number, cursor = to) {
       const written = scroll.hold();
@@ -115,6 +118,22 @@ test('should find again the line and the column of a person when the terminal is
     show();
     come();
     assert.deepEqual([host.scrollTop, host.scrollLeft], [40, 30]);
+  }
+});
+
+test('should draw all its rows again each time that it is back in sight, and at no other time', (t) => {
+  const { redrawn, scroll, hide, show, write } = framed(t);
+  write(12);
+  scroll.settle();
+  assert.deepEqual(redrawn, []);
+  for (const come of [() => scroll.settle(), () => write(19)]) {
+    hide();
+    write(15);
+    assert.deepEqual(redrawn.splice(0), [], 'out of sight a letter has no width');
+    show();
+    come();
+    scroll.settle();
+    assert.deepEqual(redrawn.splice(0), [[0, 19]]);
   }
 });
 
