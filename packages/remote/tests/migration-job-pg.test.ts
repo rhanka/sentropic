@@ -261,17 +261,25 @@ async function controlledSite(t: TestContext, pool?: BrokerGenerationPool) {
   return { ...site, desk, phone, acquire, epoch: await acquire() };
 }
 
-async function blockHeartbeat(clock: Clock, during: (actor: pg.Client) => Promise<void>) {
+async function blockedBackend(actor: pg.Client, previous = 0) {
+  let pid = 0;
+  await eventually(async () => {
+    await actor.query('select pg_stat_clear_snapshot()');
+    // The discarded backend may still hold the tuple lock ahead of its retry.
+    const result = await actor.query(`select pid from pg_stat_activity
+      where query = $1 and pid <> $2 and pg_blocking_pids(pid) && array[pg_backend_pid(), $2]`, [brokerHeartbeatSql, previous]);
+    pid = result.rows[0]?.pid;
+    return !!pid;
+  }, 'the heartbeat must reach PostgreSQL and wait on the other actor');
+  return pid;
+}
+
+async function blockHeartbeat(clock: Clock, during: (actor: pg.Client, pid: number) => Promise<void>) {
   await asRole(app, async actor => {
     await actor.query('begin');
     await actor.query('select * from remote.v1_control_state for update');
     clock.advance(2_000);
-    await eventually(async () => {
-      await actor.query('select pg_stat_clear_snapshot()');
-      return (await actor.query(`select 1 from pg_stat_activity
-        where pg_backend_pid() = any(pg_blocking_pids(pid)) and query = $1`, [brokerHeartbeatSql])).rowCount! > 0;
-    }, 'the heartbeat must reach PostgreSQL and wait on the other actor');
-    await during(actor);
+    await during(actor, await blockedBackend(actor));
     await actor.query('commit');
   });
 }
@@ -388,7 +396,8 @@ test('at 5900 ms the lease cuts keys, output, approvals, answers and stop until 
     phone.stop();
     for (let i = 0; i < 2; i++) assert.equal((await phone.received.next('err')).code, 'broker-generation-unconfirmed');
     desk.output('secret');
-    await phone.received.next('term.exit');
+    await phone.received.next('conn.state', frame => frame.reason === 'broker-generation-unconfirmed');
+    assert.deepEqual(phone.received.all('term.exit'), []);
     clock.advance(1_100);
     assert.equal((await desk.next('err')).code, 'broker-generation-unconfirmed');
     phone.type(epoch, 3);
@@ -400,6 +409,74 @@ test('at 5900 ms the lease cuts keys, output, approvals, answers and stop until 
   for (const type of ['term.stop', 'sx.permission', 'sx.input']) assert.equal(desk.all(type).length, 1, type);
   assert.equal(phone.received.all('term.out').length, 1);
 });
+
+for (const outcome of ['live link', 'redial', 'withdrawal', 'owner stop'] as const) {
+  test(`output during two failed heartbeats: ${outcome}`, { skip }, async t => {
+    const { live, clock, phone, desk, ready, beat, epoch } = await controlledSite(t);
+    const lines = ['before\n', 'during one\n', 'during two\n', 'after\n'];
+    const output = () => phone.received.all('term.out').map(frame =>
+      [frame.ch, frame.firstSeq, Buffer.from(String(frame.dataB64), 'base64').toString()]);
+    desk.output(lines[0]);
+    await phone.received.next('term.out');
+    const prefix = [[2, 1, lines[0]]];
+    let stop: Promise<Response> | undefined;
+    await blockHeartbeat(clock, async (actor, first) => {
+      clock.advance(1_500);
+      await blockedBackend(actor, first);
+      clock.advance(1_500);
+      assert.equal(await ready(), 503);
+      const credit = desk.all('credit').filter(frame => frame.ch === 2);
+      const states = phone.received.all('conn.state').length;
+      desk.output(lines[1]);
+      desk.output(lines[2]);
+      await eventually(async () => phone.received.all('conn.state').length > states ||
+        phone.received.all('term.exit').length > 0, 'no waiting state');
+      assert.deepEqual(phone.received.all('term.exit'), []);
+      const waiting = await phone.received.next('conn.state', frame => frame.reason === 'broker-generation-unconfirmed');
+      assert.equal(waiting.mode, 'restricted');
+      assert.deepEqual(output(), prefix);
+      assert.deepEqual(desk.all('credit').filter(frame => frame.ch === 2), credit);
+      assert.deepEqual(desk.all('term.close'), []);
+      if (outcome === 'withdrawal') {
+        desk.withdraw('s1');
+        assert.equal((await phone.received.next('term.exit')).ch, 2);
+      } else if (outcome === 'owner stop') {
+        stop = live.request('/api/v1/kill', { method: 'POST' });
+        await eventually(async () => phone.closed(), 'owner kill must end the browser before the lock is released');
+        assert.equal((await desk.next('kill')).reason, 'owner-kill');
+      } else if (outcome === 'redial') {
+        clock.advance(2_000);
+        assert.equal((await desk.next('err')).code, 'broker-generation-unconfirmed');
+      }
+    });
+    if (stop) {
+      clock.advance(2_000);
+      assert.equal((await stop).status, 200);
+      assert.equal(live.controlState.snapshot().killed, true);
+      assert.deepEqual(output(), prefix);
+      return;
+    }
+    if (outcome === 'redial') await eventually(async () => await ready() === 200, 'no recovery after the cut');
+    else await beat(500);
+    if (outcome === 'withdrawal') {
+      await desk.next('authority.renew');
+      assert.equal(desk.all('term.open').length, 1);
+      assert.equal(phone.received.all('term.exit').length, 1);
+      assert.deepEqual(output(), prefix);
+      return;
+    }
+    const next = outcome === 'live link' ? desk :
+      await workstation(t, live, ['s1'], 'state.active', undefined, undefined, undefined, epoch);
+    const request = await next.opening();
+    assert.deepEqual([request.afterSeq, request.receivedSegBytes], [1, 0]);
+    next.keep('s1', lines.slice(0, 3));
+    next.replay(3);
+    next.output(lines[3]);
+    await phone.received.next('term.out', frame => frame.lastSeq === 4);
+    assert.deepEqual(output(), lines.map((text, i) => [2, i + 1, text]));
+    for (const type of ['term.exit', 'term.gap', 'err']) assert.deepEqual(phone.received.all(type), []);
+  });
+}
 
 async function cut(site: Awaited<ReturnType<typeof controlledSite>>, change?: (actor: pg.Client) => Promise<void>) {
   const { clock, phone, desk, ready } = site;
