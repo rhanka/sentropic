@@ -24,9 +24,10 @@ export function records(text: string, max: number): Uint8Array[] {
  * return read as a paste, and the text waits in the input area of the program. So the return goes
  * alone, and only once the workstation has written the text, whatever the link takes.
  *
- * `write` sends one record and gives its number, or nothing when it did not leave.
+ * `write` sends one record and gives its number, or nothing when it did not leave. `changed` follows
+ * what happens by itself: the return.
  */
-export function createSubmission(write: (bytes: Uint8Array) => number | undefined) {
+export function createSubmission(write: (bytes: Uint8Array) => number | undefined, changed: () => void) {
   let sending: {
     readonly waits: Set<number>;
     done(outcome: Outcome): void;
@@ -73,6 +74,7 @@ export function createSubmission(write: (bytes: Uint8Array) => number | undefine
         sending.pause = setTimeout(() => {
           sending!.returned = true;
           put([Uint8Array.of(0x0d)]);
+          changed();
         }, RETURN_PAUSE_MS);
       }
     },

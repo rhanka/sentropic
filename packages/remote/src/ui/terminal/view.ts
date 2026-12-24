@@ -92,7 +92,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   setLabel(host, 'terminal.output');
   const controls = doc.createElement('div');
   controls.className = 'st-filterBar';
-  view.append(header, status, delivery, outputStatus, host, controls);
+  // What became of a text is said next to the field where it was written.
+  view.append(header, status, outputStatus, host, controls, delivery);
   parent.append(view);
 
   let opened: Opened | undefined;
@@ -372,7 +373,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     return next;
   }
 
-  const submission = createSubmission((bytes) => record(bytes, 'user'));
+  const submission = createSubmission((bytes) => record(bytes, 'user'), refresh);
   // Nothing gets between a text and its return.
   function sendInput(bytes: Uint8Array, origin: 'user' | 'terminal-reply'): boolean {
     return !submission.active && !host.closest('[hidden], [inert]') && record(bytes, origin) !== undefined;
