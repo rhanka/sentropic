@@ -62,6 +62,21 @@ describe('flow control and independent readers', () => {
       }
     });
 
+  it('does not resume parking on a different clock after an unreadable boot time', async () => {
+    const claude = fakeClaude(null);
+    let boot: number | null = 10_000;
+    const module = createConversationModule({ env: claude.env, findSession: async () => null, readBootMs: () => boot });
+    try {
+      const reader = new Reader(module, claude);
+      for (const reading of [10_000, null, 500, 20_000]) {
+        boot = reading;
+        reader.grant();
+        module.detach(reader.ch);
+        expect(module.parkedSids()).toEqual(reading === 10_000 ? [reader.channel.sid] : []);
+      }
+    } finally { await module.dispose(); }
+  });
+
   it.each(['expired', 'unavailable'])('starts a new producer before the next poll if the deadline is %s', async state => {
     const claude = fakeClaude(idle);
     let boot: number | null = 10_000;
