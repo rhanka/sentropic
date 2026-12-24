@@ -6,6 +6,38 @@ import { readRevokedInstancesRegistry } from '../../src/workstation/local/h2a/ru
 import { readLinkStatusFile } from '../../src/workstation/local/h2a/runtime/remote-agent/trunk-client.js';
 import { epoch, rollingLink } from './fixtures/rolling-link.js';
 
+it.each(['pong', 'sync'])('honours a close reply after simultaneous %s and authority deadlines', async timeout => {
+  const { advance, send, peer, open, client } = await rollingLink();
+  advance(3000);
+  send('ping', { at: epoch + 3000 });
+  if (timeout === 'sync') {
+    send('state.begin', { syncGeneration: 2, stateRevision: 2, partCount: 0, grantCount: 0, revocationCount: 0 });
+  }
+  advance(timeout === 'sync' ? 15_000 : 42_000);
+  advance(50);
+  expect(client.readLinkStatus()?.reason).toBe(timeout + '-timeout');
+  peer.onClose('ws-close-1000');
+  advance(1000);
+  expect(open).toHaveBeenCalledTimes(2);
+});
+
+it.each([0, 8000])('fences on hard expiry at %i ms but still reads the buffered kill', async delay => {
+  const { box, advance, client, send, sent, store } = await rollingLink({}, 7500);
+  const ended = vi.fn();
+  client.watchWorkerLifetime(vi.fn(), ended);
+  advance(delay);
+  send('enrol.lifecycle', { kind: 'hard-expired' });
+  expect(client.getAuthority()).toBeNull();
+  expect(readRunnerAuthority(store).state).toBe('invalid');
+  advance(40);
+  send('ping', { at: epoch });
+  advance(20);
+  send('kill', { killId: 'queued' });
+  expect(readRemoteControlKillFlag(box.root).kill).toBe(true);
+  expect(ended).toHaveBeenCalledExactlyOnceWith('killed');
+  expect(sent).toEqual(['bye']);
+});
+
 it.each([false, true])('drains a queued stop at the exact deadline, unreadable clock = %s', async unreadable => {
   const { advance, send, sent, store, box, client } = await rollingLink();
   advance(5799);

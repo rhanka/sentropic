@@ -5,7 +5,7 @@ import { readRunnerAuthority, resolveRunnerAuthorityPath } from '../../src/works
 import { createNativeEffectGate } from '../../src/workstation/local/h2a/runtime/remote-agent/native-effect-gate.js';
 import { acquireRunnerLock } from '../../src/workstation/local/h2a/runtime/remote-agent/runner-lock.js';
 import { readPublishedQualifiedClock, resolveQualifiedClockPath } from '../../src/workstation/local/h2a/runtime/remote-agent/qualified-clock-anchor.js';
-import { readTrunkPongAnchorBootMs } from '../../src/workstation/local/h2a/runtime/remote-agent/trunk-pong-anchor.js';
+import { readTrunkPongAnchorBootMs, resolveTrunkPongAnchorPath } from '../../src/workstation/local/h2a/runtime/remote-agent/trunk-pong-anchor.js';
 import { resolveExclusionsDir } from '../../src/workstation/local/h2a/runtime/remote-agent/exclusions.js';
 import { readRemoteControlKillFlag } from '../../src/workstation/local/h2a/runtime/remote-agent/service.js';
 import { linkStatusFilePath, readLinkStatusFile, writeLinkStatusFile } from '../../src/workstation/local/h2a/runtime/remote-agent/trunk-client.js';
@@ -40,6 +40,20 @@ function locations() {
 }
 
 afterEach(() => { probe.mockReset(); clearing.mockReset(); vi.unstubAllEnvs(); });
+
+it('does not open another connection if the crash guard cannot replace the previous anchor', async () => {
+  const { peer, open, box, advance, client } = await rollingLink();
+  const anchor = resolveTrunkPongAnchorPath(box.root);
+  peer.onClose('ws-close-1000');
+  probe.mockImplementation(path => { if (path === anchor) throw new Error('disk unavailable'); });
+  advance(1000);
+  expect(open).toHaveBeenCalledOnce();
+  expect(client.getAuthority()).toBeNull();
+  probe.mockReset();
+  advance(2000);
+  expect(open).toHaveBeenCalledTimes(2);
+  client.stop();
+});
 
 it.each(['read', 'replace', 'remove'])('finishes the fence and durable kill despite failed marker or slot %s', async fault => {
   const box = createRemoteAgentSandbox();
