@@ -131,8 +131,13 @@ export class ConversationStream {
             // poll already consumed the entire batch. Deliver the gap under
             // the old producer, then recover from the authoritative snapshot.
             this.#resync = true;
-            this.#log.append([{ turnId: 'view:journal-gap', kind: 'status',
-              data: { status: 'gap', metadata: { reason: 'journal-append-failed', liveBoundary: 0 } } }]);
+            try {
+              this.#log.append([{ turnId: 'view:journal-gap', kind: 'status',
+                data: { status: 'gap', metadata: { reason: 'journal-append-failed', liveBoundary: 0 } } }]);
+            } catch {
+              // Drain what was queued. A fresh producer also resets the view
+              // when the old journal could not even record its own gap.
+            }
             break;
           }
           if (events.some(event => event.kind === 'status' && event.data.status === 'gap')) {
@@ -145,7 +150,7 @@ export class ConversationStream {
           this.#log.append(this.#turns.end());
         }
       }
-      if (this.#display && !this.#log.pending && this.#channel === channel) {
+      if (!this.#resync && this.#display && !this.#log.pending && this.#channel === channel) {
         const update = this.#display;
         this.#display = null;
         this.#log.append(this.#turns.preview(update.message_id, update.text));
