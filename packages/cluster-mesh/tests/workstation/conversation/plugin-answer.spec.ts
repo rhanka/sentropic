@@ -115,3 +115,62 @@ it('a second file finds nobody', async () => {
   await advance();
   expect(h.read(id + '.answer').decision).toBe('deny');
 });
+
+it('does not take a replacement while rechecking the sandbox', async () => {
+  const { h, advance, answer, run } = await trial();
+  const { id } = h.read('ask').asks[0];
+  answer(examples.answers[0].file.content, id);
+  run.mockImplementationOnce(async () => {
+    answer(examples.answers[1].file.content, id);
+    return { exitCode: 0, stdout: 'no', stderr: '' };
+  });
+  await advance();
+  expect(existsSync(h.file(id + '.taken'))).toBe(false);
+  expect(h.read(id + '.answer').decision).toBe('deny');
+  expect(await h.reply()).toEqual({});
+});
+
+it('leaves an expired answer alone when the workstation cannot retract it', async () => {
+  const { h, advance, answer, result } = await trial();
+  const { id } = h.read('ask').asks[0];
+  expect(id).toMatch(/^[a-f0-9-]{36}$/);
+  answer(examples.answers[0].file.content, id);
+  const expired = new Date(h.now() - examples.limits.takeMs);
+  utimesSync(h.file(id + '.answer'), expired, expired);
+  await advance();
+  expect(existsSync(h.file(id + '.taken'))).toBe(false);
+  expect(await result).toEqual({});
+});
+
+it('carries one option through the framed link, lease callback, private files and original hook', async () => {
+  const create = control.createTerminalInput;
+  const lease = vi.fn<control.TerminalInputModule['withChatLease']>(async (_ch, _record, dispatch) => {
+    if (typeof dispatch !== 'function') return false;
+    dispatch({} as control.TerminalControlLease);
+    return true;
+  });
+  const factory = vi.spyOn(control, 'createTerminalInput').mockImplementationOnce(options =>
+    ({ ...create(options), withChatLease: lease }));
+  try {
+    const { broker, watch, sid, claude, client } = await shared(true);
+    claude.append(user('u2', 'go', { promptId: 'prompt-1' }));
+    watch();
+    const events = () => broker.of('sx.event').map(e => e.payload.data);
+    await until(() => events().length === 5);
+    const { h, result } = await trial('question', 'off', {}, claude);
+    await until(() => events().at(-1)?.status === 'approval_required');
+    const { requestId, argsDigest, target } = events().at(-1)!.metadata;
+    const sample = examples.answers.find((a: any) => a.record.answers);
+    expect(target).toBe(examples.cards.question.record.payload.data.metadata.target);
+    const grantExpiresAtMs = Date.now() + 60_000;
+    broker.say({ ...sample.record, sid, requestId, argsDigest, grantExpiresAtMs });
+    await until(() => existsSync(h.file(requestId + '.answer')));
+    expect(lease).toHaveBeenCalledWith(2, { sid, epoch: 7, grantExpiresAtMs, operation: 'sx.permission',
+      decision: 'allow-once' }, expect.any(Function));
+    await h.advance(Math.max(125, Date.now() - h.now()));
+    expect(await result).toEqual({ decision: sample.claude });
+    await until(() => events().at(-1)?.status === 'delivery');
+    expect(events().at(-1)!.metadata).toEqual({ disposition: 'applied', reason: 'taken', requestId });
+    expect(client.getState()).toBe('ready');
+  } finally { factory.mockRestore(); }
+});
