@@ -15,6 +15,10 @@ metadata:
 data:
   WEBAUTHN_RP_ID: "preprod.sentropic.sent-tech.ca"
   WEBAUTHN_ORIGIN: "https://preprod.sentropic.sent-tech.ca"
+  # Owner decision D-R2 = A (2026-12-04): no new passkey registration on the preprod API, aligned
+  # with preprod auth-idp. Without it, a mailbox holder could add a key and drive shared sessions
+  # through the remote pilot link. Production is unchanged.
+  WEBAUTHN_REGISTRATION: "disabled"
   # Public base URL for magic-link login emails, and the base of the POST-OAuth app RETURN url
   # (`resolveGoogleDriveAppReturnBaseUrl`, google-drive-oauth.ts:190) — must be the preprod product
   # host.
