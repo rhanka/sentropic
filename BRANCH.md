@@ -20,7 +20,7 @@
 - [x] Exercise `resume-after-unclean` after ten seconds of silence with an existing restriction. A fresh durable probe restored the writer. The latch held until the passkey succeeded. Both the broker generation and boot ID stayed unchanged.
 - [x] Run the serial gates at `c82588d0db` and check the draft against main. The test containers and the copy network are gone.
 - [x] Integrate `origin/main` again at `956133ccc4` after #1343 merged during verification. Preserve the new base plan and resolve the relocation hashes from the combined sources.
-- [ ] Repeat the four serial checks with the new workstation tests from #1343.
+- [x] Repeat all four serial checks on `eaefe70621` with the new workstation tests from #1343. No failures. The dedicated test containers and copy network are gone.
 
 ## Feedback Loop
 - [x] Baseline references below are relative to `packages/remote/src` at #1355. The lab journal shows `audit-saturated` and repeated `audit-unavailable` while diagnostics say audit is up.
@@ -56,7 +56,7 @@
 - [x] Run typecheck, lint, Remote and database gates serially. Check the full diff with the harness and prepare the draft for the requested base.
 
 ## Verification
-- Typecheck and lint passed. The package suite passed 1,119 of 1,226 tests with zero failures. It skipped 41 copy cases, 61 database cases and five cases requiring rendered manifests. The dedicated two-server copy suite passed 41/41 and the PostgreSQL suite passed 67/67. Neither skipped any cases. The migration Job script ran twice against the same database.
+- Typecheck and lint passed. The package suite passed 1,433 of 1,540 tests with zero failures. It skipped 41 copy cases, 61 database cases and five cases requiring rendered manifests. The dedicated two-server copy suite passed 41/41 and the PostgreSQL suite passed 67/67. Neither skipped any cases. The migration Job script ran twice against the same database.
 - Used local pinned images and `nice -n 19 make -f packages/remote/Makefile typecheck-remote lint-remote test-remote test-remote-db` with `ENV=test-remote-dboutage` last. The `REMOTE_SUITE` override keeps the same test glob and sets `--test-concurrency=1`. Both database suites already use one worker.
 - The harness passed C1 and C2. Independent peer review is outstanding because the h2a connection is unavailable. No production changes or merge.
 
