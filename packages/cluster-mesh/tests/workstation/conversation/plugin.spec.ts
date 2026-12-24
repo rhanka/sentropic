@@ -1,12 +1,44 @@
 import { existsSync, lstatSync, readFileSync, readdirSync, renameSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { sample, SESSION, temporaryFolder } from './fixtures.js';
-import { host, piece } from './plugin-host.js';
+import { checkRegistration, host, piece } from './plugin-host.js';
 
 const chunks = [piece('one '), { kind: 'thinking', text: 'PRIVATE' }, piece('two '), { kind: 'stop' }];
 const request = { index: 0, turnId: 't', model: 'test', effort: 'high', messageCount: 3 };
 
 describe('Claude Code turn.step plugin', () => {
+  it('registers literal events with inline hooks and passes $ only to top-level helpers', () => {
+    const path = new URL('../../../assets/claude-live-text/hooks/register.js', import.meta.url);
+    checkRegistration(readFileSync(path, 'utf8'));
+    const check = (body: string) => () => checkRegistration(`export function register(on) { ${body} }`);
+    expect(check('on(name, ($) => {})')).toThrow('string literal');
+    expect(check("on('turn.step', handler)")).toThrow('inline function');
+    expect(check("function local($) {} on('turn.step', ($) => local($))")).toThrow('top-level');
+  });
+
+  it('publishes each growing prefix across renames through all forty lines and the final tool', async () => {
+    const h = host();
+    h.ask();
+    const lines = Array.from({ length: 40 }, (_, i) => `line ${i + 1}\n`);
+    const seen: string[] = [];
+    h.afterRename(() => { seen.push(h.read().text); });
+    h.beforePiece(async i => { if (i > 0 && i < lines.length && i % 2 === 0) await h.advance(200); });
+    await h.run([...lines.map(line => piece(line)), { kind: 'tool', index: 1 }]);
+    const pairs = Array.from({ length: 20 }, (_, i) => lines.slice(0, 2 * i + 2).join(''));
+    expect(seen).toEqual([lines[0], ...pairs]);
+    expect(h.read()).toEqual(sample(lines.join(''), { end: true }));
+    expect(h.early).toEqual([]);
+  });
+
+  it('leaves a part changed in place by another writer alone', async () => {
+    const h = host();
+    h.ask();
+    h.afterWrite(() => writeFileSync(h.file('part'), 'replacement'));
+    await h.run([piece('original')]);
+    expect(h.calls).not.toContain('rename');
+    expect(readFileSync(h.file('part'), 'utf8')).toBe('replacement');
+  });
+
   it('ships a single turn.step module in the package', () => {
     const json = (name: string) => JSON.parse(readFileSync(new URL('../../../' + name, import.meta.url), 'utf8'));
     expect(json('package.json').files).toContain('assets/claude-live-text');
@@ -192,19 +224,19 @@ describe('Claude Code turn.step plugin', () => {
   });
 
   it('removes only its own publication when withdrawal races the rename', async () => {
-    for (const replaced of [false, true]) {
+    for (const replacement of [undefined, 'other writer ', 'two ']) {
       const h = host();
       h.ask();
       h.afterRename(() => {
         unlinkSync(h.file('want'));
-        if (replaced) {
+        if (replacement) {
           renameSync(h.file('live'), h.file('old'));
-          writeFileSync(h.file('live'), JSON.stringify(sample('other writer ')), { mode: 0o600 });
+          writeFileSync(h.file('live'), JSON.stringify(sample(replacement)), { mode: 0o600 });
         }
       });
       await h.run(chunks);
       expect(h.calls).toContain('rename');
-      if (replaced) expect(h.read()).toEqual(sample('other writer '));
+      if (replacement) expect(h.read()).toEqual(sample(replacement));
       else expect(readdirSync(h.dir)).toEqual([]);
       await h.end();
     }

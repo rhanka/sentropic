@@ -1,9 +1,10 @@
 // The public mod calls used by the lab, with a manual clock and a synthetic request.
 import {
-  existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, unlinkSync, utimesSync, writeFileSync,
+  existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
+import ts from 'typescript';
 import { afterEach } from 'vitest';
 import { register } from '../../../assets/claude-live-text/hooks/register.js';
 import { SESSION, temporaryFolder } from './fixtures.js';
@@ -13,13 +14,56 @@ type Hook = (host: unknown, event: unknown, next: (event: unknown) => AsyncGener
 type Observer = (host: unknown, event: unknown, next: (event: unknown) => Promise<unknown>) => unknown;
 export const piece = (text: string, index = 0): Piece => ({ kind: 'text', index, text });
 
+// Claude reads the source before it calls register. A JS callback alone cannot
+// tell a computed event name or an indirect handler from an inline one.
+export function checkRegistration(source: string) {
+  const file = ts.createSourceFile('register.js', source, ts.ScriptTarget.Latest, true);
+  const helpers = new Set(file.statements.filter(ts.isFunctionDeclaration).map(fn => fn.name?.text));
+  function visit(node: ts.Node) {
+    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'on') {
+      const [name, hook] = node.arguments;
+      if (!name || !ts.isStringLiteral(name)) throw new Error('the event name passed to on() is not a string literal');
+      if (!hook || !(ts.isFunctionExpression(hook) || ts.isArrowFunction(hook))) {
+        throw new Error('on() needs an inline function');
+      }
+    }
+    const parent = node.parent;
+    if (ts.isIdentifier(node) && node.text === '$' && !ts.isParameter(parent) &&
+        !(ts.isPropertyAccessExpression(parent) && parent.expression === node) &&
+        !(ts.isCallExpression(parent) && ts.isIdentifier(parent.expression) && helpers.has(parent.expression.text))) {
+      throw new Error('$ may only be passed to a top-level function');
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(file);
+}
+
+const modulePath = new URL('../../../assets/claude-live-text/hooks/register.js', import.meta.url);
+let checked = false;
+// Opaque versions follow size and times. Invalidate the destination on rename
+// even when the test filesystem rounds both changes to the same clock tick.
+const versions = new Map<string, { stamp: string; version: number }>();
+let serial = 0;
+function versionOf(path: string, stat = lstatSync(path)) {
+  const stamp = [stat.size, stat.mtimeMs, stat.ctimeMs].join('/');
+  const previous = versions.get(path);
+  if (previous?.stamp === stamp) return previous.version;
+  versions.set(path, { stamp, version: ++serial });
+  return serial;
+}
+
 const pendingSteps = new Set<() => Promise<void>>();
 afterEach(async () => {
   for (const end of pendingSteps) await end();
+  versions.clear();
 });
 
 /** Detect work before yield independently of exceptions: the mod swallows its own failures. */
 export function host(failAt = -1, reject = false, root = temporaryFolder()) {
+  if (!checked) {
+    checkRegistration(readFileSync(modulePath, 'utf8'));
+    checked = true;
+  }
   const dir = join(root, 'sentropic', 'live-text');
   mkdirSync(dir, { mode: 0o700, recursive: true });
   const file = (ext: string) => join(dir, SESSION + '.' + ext);
@@ -48,7 +92,10 @@ export function host(failAt = -1, reject = false, root = temporaryFolder()) {
     if (!reject) call(name);
     return (async () => {
       if (reject) call(name);
-      return fn(...args);
+      try { return await fn(...args); } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') throw new Error(`$.fs.${name} failed: ENOENT`);
+        throw error;
+      }
     })();
   };
   const engine = {
@@ -68,14 +115,18 @@ export function host(failAt = -1, reject = false, root = temporaryFolder()) {
     },
     fs: {
       stat: api('stat', (path: string, options?: { resolve: boolean }) => {
-        const s = lstatSync(path);
-        return { kind: s.isDirectory() ? 'dir' : 'file', isLink: s.isSymbolicLink(), size: s.size,
-          realPath: options?.resolve ? realpathSync(path) : undefined, mtimeMs: s.mtimeMs, version: s.ino };
+        const entry = lstatSync(path);
+        const isLink = entry.isSymbolicLink();
+        const s = isLink ? statSync(path, { throwIfNoEntry: false }) ?? entry : entry;
+        return { kind: s.isDirectory() ? 'dir' : s.isFile() ? 'file' : 'other', isLink, size: s.size,
+          realPath: options?.resolve ? realpathSync(path) : undefined, mtimeMs: s.mtimeMs, version: versionOf(path, s) };
       }),
+      read: api('read', (path: string) => readFileSync(path, 'utf8')),
       list: api('list', (path: string) => {
         beforeList();
         return readdirSync(path).map(name => {
           const s = lstatSync(join(path, name));
+          if (s.isSymbolicLink()) return { name, kind: 'other', isLink: true, size: 0, mtimeMs: 0 };
           return { name, kind: s.isFile() ? 'file' : 'other', isLink: s.isSymbolicLink(), size: s.size, mtimeMs: s.mtimeMs };
         });
       }),
@@ -84,18 +135,31 @@ export function host(failAt = -1, reject = false, root = temporaryFolder()) {
             !(path.startsWith(file('')) && /^[a-f0-9-]{36}\.part$/.test(path.slice(file('').length))))) {
           throw new Error('expected exclusive creation');
         }
-        if (existsSync(path)) return { isSet: false, version: lstatSync(path).ino };
+        if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error('refused link');
+        if (existsSync(path)) return { isSet: false, version: versionOf(path) };
         writeFileSync(path, raw, { flag: 'wx', mode: 0o600 });
-        const version = lstatSync(path).ino;
+        const version = versionOf(path);
         await onWrite();
         return { isSet: true, version };
       }),
-      remove: api('remove', (path: string, options: { ifVersion: number }) => {
-        if (existsSync(path) && options.ifVersion === lstatSync(path).ino) unlinkSync(path);
+      remove: api('remove', (path: string, options?: { ifVersion: number }) => {
+        if (options) {
+          const version = existsSync(path) ? versionOf(path) : 0;
+          if (!version || version !== options.ifVersion) return { isDeleted: false, version };
+        }
+        unlinkSync(path);
+        versions.delete(path);
+        return { isDeleted: true, version: 0 };
       }),
       rename: api('rename', (from: string, to: string) => {
+        if (lstatSync(from).isSymbolicLink() || lstatSync(to, { throwIfNoEntry: false })?.isSymbolicLink()) {
+          throw new Error('refused link');
+        }
         renameSync(from, to);
+        versions.delete(from);
+        versions.delete(to);
         onRename();
+        return null;
       }),
     },
   };
