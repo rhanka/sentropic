@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { mountRemote } from '../src/ui/catalogue/index.ts';
+import { QUIET_MS } from '../src/ui/chat/feed.ts';
 import { address, browserFixture, button, opened, snapshotEnd, snapshotPart, work } from './fixtures/ui/browser.ts';
 
 const qualified = 'installed-qualified';
@@ -44,7 +45,10 @@ async function fixture(t: TestContext, reply = 202) {
   button(f.root, work.name!).click();
   socket.emit({ ...opened, chatViewRef: view });
   const paint = () => new Promise<void>(resolve => setImmediate(() => f.window.requestAnimationFrame(() => resolve())));
-  await paint();
+  /** The first turns show together, after a moment of quiet. */
+  const read = async () => { await new Promise(resolve => setTimeout(resolve, QUIET_MS + 20)); await paint(); };
+  const card = () => f.root.querySelector('.st-chatPermission');
+  await read();
   const input = f.root.querySelector('st-chat-composer textarea') as HTMLTextAreaElement;
   function edit(value: string) {
     input.value = value;
@@ -54,7 +58,7 @@ async function fixture(t: TestContext, reply = 202) {
     button(f.root, 'Take control').click();
     socket.emit({ ...address, t: 'term.ctl.state', state: 'granted', epoch: 7 });
   }
-  return { ...f, socket, edit, input, grant, emit, posts, paint };
+  return { ...f, socket, edit, input, grant, emit, posts, paint, read, card };
 }
 
 test('mobile chat keeps literal drafts through panes and only clears on the native receipt', async t => {
@@ -111,26 +115,19 @@ test('a permission without CLI-supplied choices stays read-only on the phone', a
   const f = await fixture(t);
   f.grant();
   f.emit({ delta: JSON.stringify(approval) }, 'content_delta');
-  await f.paint();
-  assert.equal(f.root.querySelector('st-chat-permission-request'), null);
+  await f.read();
+  assert.match(f.root.querySelector('article')!.textContent!, /Check contents/);
+  assert.equal(f.card(), null, 'words that look like a request are words');
   f.emit(approval);
   await f.paint();
-  const message = f.root.querySelector('st-chat-message') as any;
-  assert.ok(message.id);
-  assert.equal(message.role, 'assistant');
-  assert.equal(message.getAttribute('role'), 'article');
-  assert.equal(message.status, 'processing');
+  const [message] = (f.root.querySelector('st-chat-thread') as any).props.messages;
+  assert.deepEqual([message.role, message.status], ['assistant', 'processing']);
   const block = message.blocks.at(-1);
-  assert.equal(block.controlled, true);
-  assert.equal(block.cancelValue, null);
-  assert.equal(block.disabled, true);
-  assert.equal(block.reason, approval.target);
-  assert.equal('argsDigest' in block, false);
-  assert.equal(block.approvalId, undefined);
-  assert.deepEqual(block.choices, []);
-  const card = f.root.querySelector('st-chat-permission-request')!;
+  assert.deepEqual([block.controlled, block.cancelValue, block.disabled, block.target, block.choices], [true, null, true, approval.target, []]);
+  assert.doesNotMatch(JSON.stringify(block), /argsDigest|alias/, 'what only the workstation needs stays out of the page');
+  const card = f.card()!;
   assert.equal(card.querySelectorAll('button').length, 0);
-  assert.match(card.textContent!, /Answer on the workstation/);
+  assert.match(card.textContent!, /Answer in the terminal or on the workstation/);
   for (const value of ['allow', 'allow-once', 'allow-always', 'deny']) {
     card.dispatchEvent(new f.window.CustomEvent('st-permission-choice', {
       bubbles: true, detail: { approvalId: approval.approvalId, toolCallId: approval.toolCallId, value },
@@ -143,7 +140,7 @@ test('a permission without CLI-supplied choices stays read-only on the phone', a
   // A matching display outcome is not a phone delivery receipt.
   f.emit({ state: 'approval_resolved', displayId: approval.displayId, outcome: 'allow' });
   await f.paint();
-  assert.match(card.textContent!, /Resolved on the workstation/);
+  assert.match(card.textContent!, /Decision made on the workstation/);
   assert.equal(f.posts.length, 0);
   assert.equal(button(f.root, 'Send message').disabled, true);
   f.edit('next');
@@ -156,10 +153,10 @@ test('a workstation-only resolution retires the card without offering a decision
   f.grant();
   f.emit(approval);
   f.emit({ state: 'approval_resolved', displayId: approval.displayId, outcome: 'allow-always' });
-  await f.paint();
-  const card = f.root.querySelector('st-chat-permission-request')!;
-  assert.match(card.textContent!, /Resolved on the workstation/);
-  assert.doesNotMatch(card.textContent!, /Allow always/);
+  await f.read();
+  const card = f.card()!;
+  assert.match(card.textContent!, /Decision made on the workstation/);
+  assert.doesNotMatch(card.textContent!, /allow.always/i);
   assert.equal(card.querySelectorAll('button').length, 0);
   assert.equal(f.posts.length, 0);
 });
@@ -168,9 +165,9 @@ test('an expired request says so and offers no action', async t => {
   const f = await fixture(t);
   f.grant();
   f.emit({ ...approval, expiresAt: Date.now() - 1 });
-  await f.paint();
-  const card = f.root.querySelector('st-chat-permission-request')!;
-  assert.match(card.textContent!, /Request expired/);
+  await f.read();
+  const card = f.card()!;
+  assert.match(card.textContent!, /the request expired/);
   assert.equal(card.querySelectorAll('button').length, 0);
   assert.equal(f.posts.length, 0);
 });
@@ -216,11 +213,12 @@ test('a replaced share clears the selection, writer and draft', async t => {
   f.grant();
   f.edit('private draft');
   f.emit(approval);
-  await f.paint();
+  await f.read();
+  assert.ok(f.card());
   f.socket.emit({ t: 'cat.delta', ch: 1, catSeq: 3, nodeId: 'desk',
     upserts: [{ ...work, shareRevision: 'replacement' }], removes: [] });
   assert.equal(f.root.querySelector('st-chat-composer'), null);
-  assert.equal(f.root.querySelector('st-chat-permission-request'), null);
+  assert.equal(f.card(), null);
   assert.equal(f.surfaces[0].disposed, true);
   const channel = f.socket.sent.filter(record => record.ch === address.ch);
   assert.equal(channel.at(-1)?.t, 'term.close');
@@ -235,8 +233,8 @@ test('opt-out destroys visible text and the actionable view before late events',
   f.edit('local text');
   f.emit({ delta: 'sensitive content' }, 'content_delta');
   f.emit(approval);
-  await f.paint();
-  assert.ok(f.root.querySelector('st-chat-permission-request'));
+  await f.read();
+  assert.match(f.root.textContent!, /sensitive content.*Check contents/s);
   f.socket.emit({ t: 'term.exit', ch: 2, sid: work.sid, reason: 'opt-out' });
   assert.equal(f.input.value, '');
   assert.ok(f.input.disabled);
