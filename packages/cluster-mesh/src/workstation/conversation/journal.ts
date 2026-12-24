@@ -21,6 +21,7 @@ export interface ConversationChannel {
 interface Entry {
   cliSeq: number;
   bytes: number;
+  missing?: [number, number];
   record: Record<string, unknown> & {
     kind: TurnEvent['kind'];
     payload: { turnId: string; sequence: number; data: TurnEvent['data'] };
@@ -52,6 +53,42 @@ export class ConversationJournal {
   constructor(readonly sid: string) {}
 
   get pending() { return this.#pending.length > 0; }
+
+  get needsSource() { return !this.pending || !!this.#pending[0]?.missing; }
+
+  /** Keep offsets for a page that applied part of the preview. An earlier
+   * cursor must reopen from the file. Drop every provisional word now. */
+  parkPreview(end: number): boolean {
+    const entries = [...this.#journal, ...this.#pending];
+    for (let i = entries.length - 1; i >= 0 && end; i--) {
+      const entry = entries[i]!;
+      if (entry.missing) break; // another cut before the previous replay
+      const { record } = entry;
+      if (record.kind !== 'content_delta' || !('delta' in record.payload.data)) continue;
+      const start = end - record.payload.data.delta.length;
+      if (start <= 0) {
+        if (i >= this.#journal.length) return false; // even the first piece never left
+        for (const old of this.#journal.splice(0, i + 1)) this.#journalBytes -= old.bytes;
+        break;
+      }
+      entry.missing = [start, end];
+      entry.record = { ...record, payload: { ...record.payload, data: { delta: '' } } };
+      end = start;
+    }
+    return true;
+  }
+
+  /** Only a fresh, screened prefix with the same digest can fill these
+   * records. Preserve their sequence numbers and charge the new hop in full. */
+  restorePreview(prefix: string): void {
+    for (const entries of [this.#journal, this.#pending]) {
+      for (const entry of entries) {
+        if (!entry.missing) continue;
+        entry.record.payload.data = { delta: prefix.slice(...entry.missing) };
+        delete entry.missing;
+      }
+    }
+  }
 
   get withdrawing() {
     const record = this.#pending[0]?.record;
@@ -122,7 +159,7 @@ export class ConversationJournal {
     this.#last = entry.cliSeq;
   }
 
-  #entry({ turnId, kind, data }: TurnEvent) {
+  #entry({ turnId, kind, data }: TurnEvent): Entry {
     const sequence = (this.#positions.get(turnId) ?? 0) + 1;
     const cliSeq = this.#last + 1;
     const record = { v: 1, t: 'sx.event', sid: this.sid, producer: this.producer,
@@ -146,14 +183,14 @@ export class ConversationJournal {
   }
 
   get writable(): boolean {
-    return !!this.#pending[0] && this.#credit(this.#pending[0]);
+    return !this.needsSource && this.#credit(this.#pending[0]!);
   }
 
   /** Synchronous dispatch immediately after the last consent check. */
   send(channel: ConversationChannel, current: Current, immediate?: TurnEvent): boolean {
     // A wait can end before the next grant. Number it only if delivered now.
     const entry = immediate ? this.#entry(immediate) : this.#pending[0]!;
-    if (immediate && (this.pending || !this.#credit(entry))) return false;
+    if (entry.missing || (immediate && (this.pending || !this.#credit(entry)))) return false;
     const bytes = channel.send(entry.record, current);
     if (bytes === 0) return false;
     this.#bytes += bytes;

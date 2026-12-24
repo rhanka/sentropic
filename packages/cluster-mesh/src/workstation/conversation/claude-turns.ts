@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { SxData } from '../../trunk/index.js';
 import {
   blocksText, fields, hasInlineImage, inlineImageTail, parseRecord, promptText, resultBlocks, resultText,
@@ -15,6 +16,22 @@ const FINISH = new Map<string, FinishReason>([
   ['end_turn', 'stop'], ['stop_sequence', 'stop'], ['max_tokens', 'length'], ['refusal', 'content_filter'],
 ]);
 
+// A parked reader can verify exactly what its page has seen without
+// retaining provisional words. Offsets and comparison both use UTF-16.
+type Preview = Pick<LiveText, 'step' | 'attempt' | 'block'> & {
+  length: number;
+  digest: string;
+  restore?: (prefix: string) => void;
+};
+const digest = (text: string) => createHash('sha256').update(text, 'utf16le').digest('hex');
+function confirms(text: string, preview: Preview): boolean {
+  const prefix = text.slice(0, preview.length);
+  if (prefix.length !== preview.length || digest(prefix) !== preview.digest) return false;
+  preview.restore?.(prefix);
+  preview.restore = undefined;
+  return true;
+}
+
 /** Only results of visible tool calls may carry output. An orphan may be a sub-agent. */
 export class ClaudeTurns {
   #turn: string | null = null;
@@ -29,7 +46,7 @@ export class ClaudeTurns {
   #lastFinished = '';
   #step = 0;
   #nextBlock = 0;
-  #preview: Pick<LiveText, 'step' | 'attempt' | 'block' | 'text'> | null = null;
+  #preview: Preview | null = null;
   #moreText = false;
 
   constructor(readonly sessionId: string, readonly cwd?: string) {}
@@ -41,6 +58,12 @@ export class ClaudeTurns {
 
   get liveStep() {
     return this.#preview && { prompt: this.#prompt, step: this.#preview.step };
+  }
+
+  parkPreview(restore: (prefix: string) => void): number {
+    if (!this.#preview) return 0;
+    this.#preview.restore = restore;
+    return this.#preview.length;
   }
 
   preview(update: LiveText, fits: (event: TurnEvent) => boolean = () => true): TurnEvent[] {
@@ -55,16 +78,17 @@ export class ClaudeTurns {
     const prefix = livePrefix(text, this.#sourceTail, this.#textTail ?? '', update.end);
     if (prefix === null || (!prior && this.#lastFinished.startsWith(prefix))) return [];
     const value = (this.#textTail === null ? '' : '\n\n') + prefix;
-    const sent = prior?.text ?? '';
-    if (!value.startsWith(sent)) return this.#gap();
+    const sent = prior?.length ?? 0;
+    if (prior && !confirms(value, prior)) return this.#gap();
     if (!prefix) return [];
-    const delta = livePiece(value.slice(sent.length), update.end);
+    const delta = livePiece(value.slice(sent), update.end);
     const event = { turnId: this.#turn, kind: 'content_delta' as const, data: { delta } };
     if (!delta) return [];
     this.#moreText = true;
     if (!fits(event)) return [];
-    this.#moreText = sent.length + delta.length < value.length;
-    this.#preview = { step, attempt, block, text: sent + delta };
+    const length = sent + delta.length;
+    this.#moreText = length < value.length;
+    this.#preview = { step, attempt, block, length, digest: digest(value.slice(0, length)) };
     return [event];
   }
 
@@ -148,8 +172,8 @@ export class ClaudeTurns {
         const separator = this.#textTail === null ? '' : joinsImage ? ' \n\n' : '\n\n';
         let text = separator + final;
         if (this.#preview) {
-          if (!text.startsWith(this.#preview.text)) return this.#gap();
-          text = text.slice(this.#preview.text.length);
+          if (!confirms(text, this.#preview)) return this.#gap();
+          text = text.slice(this.#preview.length);
           // The live coordinates also anchor a turn read from a partial page.
           this.#step = this.#preview.step;
           this.#nextBlock = this.#preview.block + blocks.length - blocks.indexOf(block);

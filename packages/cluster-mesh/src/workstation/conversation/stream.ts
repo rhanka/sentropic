@@ -105,7 +105,7 @@ export class ConversationStream {
         !await this.#permitted(channel) || this.#channel !== channel) return;
     const live = this.#live ??= this.options.liveText.follow(this.#session.sessionId);
     await live.renew();
-    if (!caughtUp || this.#log.pending || this.#channel !== channel) return;
+    if (!caughtUp || !this.#log.needsSource || this.#channel !== channel) return;
     const update = await live.read();
     if (!update || this.#channel !== channel || !this.#turns ||
         (update.prompt === this.#blocked?.prompt && update.step === this.#blocked.step)) return;
@@ -128,7 +128,8 @@ export class ConversationStream {
     this.#channel = null;
     this.#history = null;
     this.#stopLive();
-    if (this.#turns?.liveStep || this.#resync || this.#notices?.volatile) {
+    const length = this.#turns?.parkPreview(prefix => this.#log.restorePreview(prefix));
+    if (this.#resync || this.#notices?.volatile || (length && !this.#log.parkPreview(length))) {
       // A resume cursor can precede even a resolved notice. Read the file.
       this.#log.restart();
       this.#turns = this.#follower = null;
@@ -287,7 +288,7 @@ export class ConversationStream {
       // Pin the file as soon as it appears, even if this watch started before it existed.
       if (!prior?.transcript) this.#session = next;
       const replaced = prior?.transcript && prior.transcript.ino !== next.transcript.ino;
-      if (!this.#turns || replaced || (this.#resync && !this.#log.pending)) {
+      if (!this.#turns || replaced || (this.#resync && this.#log.needsSource)) {
         let page;
         try { page = await readPage(next.transcript, next.sessionId, undefined, undefined, undefined, next.cwd); }
         catch (error) { return await this.#miss(channel, error); }
@@ -321,7 +322,7 @@ export class ConversationStream {
         this.#lastLineAt = this.options.now();
       }
       let caughtUp = false;
-      if (!this.#log.pending && this.#follower) {
+      if (this.#log.needsSource && this.#follower) {
         const held = this.#follower.fragmentBytes;
         let result;
         try { result = await this.#follower.poll(READ_WINDOW_BYTES, 32); }
