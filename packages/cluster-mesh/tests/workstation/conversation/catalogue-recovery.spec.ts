@@ -26,6 +26,25 @@ async function watched() {
   return { ...link, summaries, starts, fail, recover: (truncatedRows = 0) => emit({ ...original, truncatedRows }) };
 }
 
+it('retries a stable refusal after a minute and reads grants again', async () => {
+  const { broker, sid, where, starts, fail, contract } = await watched();
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    fail();
+    expect(clearShareOptIn(sid, where).ok).toBe(true);
+    vi.advanceTimersByTime(59_999);
+    expect(starts).toHaveBeenCalledTimes(1);
+    vi.mocked(contract.planCatalogueSnapshot).mockImplementationOnce(() => { throw new Error('busy'); });
+    vi.advanceTimersByTime(1);
+    expect(broker.of('err')).toHaveLength(2);
+    expect(starts).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(60_000);
+    expect(starts).toHaveBeenCalledTimes(2);
+  } finally { vi.useRealTimers(); }
+  await until(() => broker.of('cat.snapshot.end').length === 3);
+  expect(broker.of('cat.snapshot.end')[2]!.totalRows).toBe(0);
+});
+
 it.each([false, true])('restores the whole list and fresh notices once after refusal (withdrawn=%s)', async withdrawn => {
   const { broker, client, sid, where, summaries, starts, fail, recover } = await watched();
   fail();
