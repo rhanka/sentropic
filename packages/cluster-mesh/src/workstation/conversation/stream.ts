@@ -208,7 +208,8 @@ export class ConversationStream {
         return;
       }
       if (!await this.#permitted(channel)) return;
-      this.#session ??= next;
+      // Pin the file as soon as it appears, even if this watch started before it existed.
+      if (!prior?.transcript) this.#session = next;
       const replaced = prior?.transcript && prior.transcript.ino !== next.transcript.ino;
       if (!this.#turns || replaced || (this.#resync && !this.#log.pending)) {
         let page;
@@ -216,7 +217,10 @@ export class ConversationStream {
         catch (error) { return await this.#miss(channel, error); }
         if (this.#channel !== channel) return;
         if (!page?.verified) {
-          if (!this.#turns && page?.boundary === 0 && (!page.fileBytes || page.fileBytes > this.#openingBytes)) {
+          // Complete startup rows may carry no session identity. Keep only the
+          // size between bounded reads. A stalled fragment still costs a retry.
+          if (!this.#turns && !replaced && page && !page.skipFragment &&
+              (page.boundary === page.fileBytes || page.fileBytes > this.#openingBytes)) {
             this.#openingBytes = page.fileBytes;
             this.#misses = 0;
             return;
