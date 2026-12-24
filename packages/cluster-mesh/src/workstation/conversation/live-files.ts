@@ -49,8 +49,34 @@ async function removePrivate(path: string, expected?: Stats): Promise<boolean> {
   } catch { return false; }
 }
 
-/** Only inspect metadata inside the pinned folder. An old live file can
- * still belong to an idle, actively watched session. */
+// An empty .want leases text only. A single '?' also requests notices.
+// Never treat an arbitrary nonempty file as consent or replace it on takeover.
+async function requestMode(path: string, info: Stats, pinnedWant?: FileHandle) {
+  if (!privateFile(info)) return;
+  if (!info.size) return 'text';
+  if (info.size !== 1) return;
+  const handle = pinnedWant ?? await open(path, file | constants.O_RDONLY);
+  try {
+    const current = pinnedWant ? info : await handle.stat();
+    if (same(info, current) && privateFile(current) && (await readRange(handle, 0, 2)).toString() === '?') {
+      return 'notices';
+    }
+  } finally { if (!pinnedWant) await handle.close(); }
+}
+
+async function removeOrphanAsk(base: string) {
+  try {
+    // Pin the candidate before looking for a successor's notice lease.
+    const ask = await lookup(base + '.ask');
+    if (!ask || !privateFile(ask)) return;
+    const want = await lookup(base + '.want');
+    if (want && !expired(want) && await requestMode(base + '.want', want) === 'notices') return;
+    await removePrivate(base + '.ask', ask);
+  } catch { /* A contested read must not prevent closing the pinned handles. */ }
+}
+
+/** An old live file can still belong to an idle, actively watched session.
+ * Inspect only the request marker, never an abandoned publication's contents. */
 async function expireEntry(folder: string, name: string): Promise<void> {
   const dot = name.indexOf('.');
   const session = name.slice(0, dot);
@@ -60,10 +86,14 @@ async function expireEntry(folder: string, name: string): Promise<void> {
   const entry = await lookup(path);
   if (!entry || !privateFile(entry) || !expired(entry)) return;
   if (suffix === 'want') {
-    if (entry.size) return;
+    if (!await requestMode(path, entry)) return;
   } else {
-    const want = await lookup(folder + '/' + session + '.want');
-    if (want && privateFile(want) && !want.size && !expired(want)) return;
+    const request = folder + '/' + session + '.want';
+    const want = await lookup(request);
+    if (want && !expired(want)) {
+      const mode = await requestMode(request, want);
+      if (mode === 'notices' || (mode === 'text' && suffix !== 'ask')) return;
+    }
   }
   await removePrivate(path, entry);
 }
@@ -72,6 +102,7 @@ async function expireEntry(folder: string, name: string): Promise<void> {
  * including a reopen while the last reader is still detaching. */
 class Request {
   users = 0;
+  notices = 0;
   pending = Promise.resolve();
   #dir?: FileHandle;
   #want?: FileHandle;
@@ -85,8 +116,18 @@ class Request {
   async current(): Promise<Stats | null> {
     if (!this.#want || !this.#dir || !owned(await this.#dir.stat(), 0o700)) return null;
     const info = await this.#want.stat();
-    const entry = await lookup(this.path + '.want');
-    return privateFile(info) && !info.size && entry && same(entry, info) ? info : null;
+    const path = this.path + '.want';
+    if (!await requestMode(path, info, this.#want)) return null;
+    const entry = await lookup(path);
+    return entry && same(entry, info) && entry.size === info.size ? info : null;
+  }
+
+  async dropNotices() {
+    if (!this.#want) return;
+    const current = await this.current();
+    if (this.notices) return;
+    if (current?.size) await this.#want.truncate(0);
+    await removeOrphanAsk(this.path);
   }
 
   async #sweep(dir: FileHandle) {
@@ -111,7 +152,8 @@ class Request {
     this.#dir ??= await openFolder(this.folder);
     if (!this.users || !owned(await this.#dir.stat(), 0o700)) return;
     const path = this.path + '.want';
-    if (!await this.current()) {
+    let current = await this.current();
+    if (!current) {
       // A new program takes over once. A displaced reader waits for the
       // successor to close or stop renewing, even if an exclusive open races.
       const first = this.#first;
@@ -119,16 +161,19 @@ class Request {
       await this.#want?.close();
       this.#want = undefined;
       const other = await lookup(path);
-      if (other && (!privateFile(other) || other.size || (!first && !expired(other)) ||
+      if (other && ((!first && !expired(other)) || !await requestMode(path, other) ||
           !await removePrivate(path, other))) return;
       await removePrivate(this.path + '.live');
       await removePrivate(this.path + '.ask');
       await removePrivate(this.path + '.part');
       if (!this.users) return;
-      this.#want = await open(path, file | constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600);
-      if (!await this.current()) return;
+      this.#want = await open(path, file | constants.O_CREAT | constants.O_EXCL | constants.O_RDWR, 0o600);
+      current = await this.current();
+      if (!current) return;
     }
     if (this.users && this.#want) {
+      if (this.notices && !current.size) await this.#want.write('?', 0);
+      if (!this.notices && current.size) await this.dropNotices();
       const now = new Date();
       await this.#want.utimes(now, now);
       await this.#sweep(this.#dir);
@@ -138,7 +183,7 @@ class Request {
   async read<T>(suffix: '.live' | '.ask', parse: (bytes: Buffer, session: string) => T | null): Promise<T | null> {
     try {
       const want = await this.current();
-      if (!want || expired(want)) return null;
+      if (!want || expired(want) || (suffix === '.ask' && !want.size)) return null;
       const path = this.path + suffix;
       const handle = await open(path, file | constants.O_RDONLY);
       try {
@@ -148,7 +193,8 @@ class Request {
         const entry = await lookup(path);
         if (!entry || !privateFile(entry) || !same(entry, info) || entry.mtimeMs !== info.mtimeMs) return null;
         const current = await this.current();
-        return data.length === info.size && current && same(current, want) && !expired(current)
+        return data.length === info.size && current && same(current, want) && !expired(current) &&
+          (suffix !== '.ask' || current.size === 1)
           ? parse(data, this.session) : null;
       } finally { await handle.close(); }
     } catch { return null; }
@@ -189,11 +235,12 @@ export class LiveTextFiles {
     this.#folder = root && isAbsolute(root) && !root.split('/').includes('..') ? root + '/sentropic/live-text' : '';
   }
 
-  follow(session: string): LiveReader {
+  follow(session: string, notices = false): LiveReader {
     const safe = sessionId.test(session);
     const request = this.#requests.get(session) ?? new Request(safe ? this.#folder : '', session);
     this.#requests.set(session, request);
     request.users++;
+    if (notices) request.notices++;
     let closed = false;
     return {
       renew: () => {
@@ -205,16 +252,20 @@ export class LiveTextFiles {
         return closed ? null : value;
       },
       readAsk: async () => {
-        const value = closed ? null : await request.read('.ask', parseLiveAsk);
+        const value = closed || !notices ? null : await request.read('.ask', parseLiveAsk);
         return closed ? null : value;
       },
       close: () => {
-        if (!closed && --request.users === 0) {
+        if (closed) return request.pending;
+        closed = true;
+        if (notices) request.notices--;
+        if (--request.users === 0) {
           request.pending = request.pending.then(() => request.stop()).catch(() => {}).then(() => {
             if (!request.users && this.#requests.get(session) === request) this.#requests.delete(session);
           });
+        } else if (notices && !request.notices) {
+          request.pending = request.pending.then(() => request.dropNotices()).catch(() => {});
         }
-        closed = true;
         return request.pending;
       },
     };

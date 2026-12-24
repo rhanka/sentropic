@@ -1,5 +1,6 @@
 import {
-  chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, renameSync, symlinkSync, unlinkSync, utimesSync, writeFileSync,
+  chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, symlinkSync,
+  unlinkSync, utimesSync, writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -7,19 +8,19 @@ import { LiveTextFiles } from '../../../src/workstation/conversation/live-files.
 import { answer, fakeClaude, sample, SESSION, temporaryFolder, turnEnd, user } from './fixtures.js';
 import { Reader, start, until, wait } from './reader.js';
 
-function setup() {
+function setup(notices = false) {
   const root = temporaryFolder();
   const dir = join(root, 'sentropic', 'live-text');
   const file = (ext: string) => join(dir, SESSION + '.' + ext);
   const files = new LiveTextFiles({ XDG_CONFIG_HOME: root });
-  const reader = files.follow(SESSION);
+  const reader = files.follow(SESSION, notices);
   const write = (raw: string | Buffer) => writeFileSync(file('live'), raw, { mode: 0o600 });
   return { root, dir, file, files, reader, write };
 }
 
 describe('one private request per followed Claude session', () => {
   it('reads a completed text and a bounded request only under the same private lease', async () => {
-    const { dir, reader, write, file } = setup();
+    const { dir, reader, write, file } = setup(true);
     mkdirSync(dir, { mode: 0o700, recursive: true });
     const ask = file('ask');
     const replace = (raw: string | Buffer) => writeFileSync(ask, raw, { mode: 0o600 });
@@ -62,14 +63,37 @@ describe('one private request per followed Claude session', () => {
   it('sweeps expired request content without removing a watched wait', async () => {
     const { dir, reader } = setup();
     mkdirSync(dir, { mode: 0o700, recursive: true });
-    for (const name of ['old-session.ask', 'new-session.ask']) {
+    for (const name of ['old-session.ask', 'new-session.ask', 'text-only.ask']) {
       writeFileSync(join(dir, name), '{}', { mode: 0o600 });
       utimesSync(join(dir, name), 0, 0);
     }
-    writeFileSync(join(dir, 'new-session.want'), '', { mode: 0o600 });
+    writeFileSync(join(dir, 'new-session.want'), '?', { mode: 0o600 });
+    writeFileSync(join(dir, 'text-only.want'), '', { mode: 0o600 });
     await reader.renew();
     await reader.close();
-    expect(readdirSync(dir).sort()).toEqual(['new-session.ask', 'new-session.want']);
+    expect(readdirSync(dir).sort()).toEqual(['new-session.ask', 'new-session.want', 'text-only.want']);
+  });
+
+  it('enables notices only for their readers and drops the request when the last one leaves', async () => {
+    const { reader, file, files, write } = setup();
+    await reader.renew();
+    expect(readFileSync(file('want'), 'utf8')).toBe('');
+    const one = files.follow(SESSION, true);
+    const two = files.follow(SESSION, true);
+    try {
+      await one.renew();
+      write(JSON.stringify(sample('live ')));
+      await one.close();
+      expect(readFileSync(file('want'), 'utf8')).toBe('?');
+      const value = { v: 1, source: 'claude-code', session: SESSION, since: 100, at: 105, asks: [] };
+      writeFileSync(file('ask'), JSON.stringify(value), { mode: 0o600 });
+      expect(await two.readAsk()).toEqual(value);
+      expect(await reader.readAsk()).toBeNull();
+      await two.close();
+      expect(readFileSync(file('want'), 'utf8')).toBe('');
+      expect(existsSync(file('ask'))).toBe(false);
+      expect(await reader.read()).toEqual(sample('live '));
+    } finally { await one.close(); await two.close(); await reader.close(); }
   });
 
   it('asks only after consent, forgets provisional words on detach, then reopens from the file', async () => {
@@ -200,19 +224,19 @@ describe('one private request per followed Claude session', () => {
       writeFileSync(path(session), Buffer.alloc(70_000), { mode: 0o600 });
       if (session !== 'new-session') utimesSync(path(session), 1, 1);
     }
-    writeFileSync(join(dir, 'active-id.want'), '', { mode: 0o600 });
+    writeFileSync(join(dir, 'active-id.want'), suffix === 'ask' ? '?' : '', { mode: 0o600 });
     try { await reader.renew(); } finally { await reader.close(); }
     expect(existsSync(path('old-session'))).toBe(false);
     expect(existsSync(path('new-session'))).toBe(true);
     expect(existsSync(path('active-id'))).toBe(true);
   });
 
-  it.each(['non-private', 'non-empty'])('sweeps stale text beside a %s request and leaves the request alone', async fault => {
+  it.each(['non-private', 'non-empty', 'bad flag'])('sweeps stale text beside a %s request and leaves the request alone', async fault => {
     const { dir, reader } = setup();
     mkdirSync(dir, { mode: 0o700, recursive: true });
     const want = join(dir, 'other-session.want');
     const live = join(dir, 'other-session.live');
-    writeFileSync(want, fault === 'non-empty' ? 'invalid' : '', { mode: 0o600 });
+    writeFileSync(want, fault === 'bad flag' ? 'x' : fault === 'non-empty' ? 'invalid' : '', { mode: 0o600 });
     if (fault === 'non-private') chmodSync(want, 0o644);
     writeFileSync(live, 'expired', { mode: 0o600 });
     utimesSync(live, 1, 1);
