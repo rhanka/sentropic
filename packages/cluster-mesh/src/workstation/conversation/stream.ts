@@ -5,13 +5,16 @@ import { readPage } from './snapshot.js';
 import type { DisplayText } from './display.js';
 import { History } from './history.js';
 import { Follower } from './follower.js';
-import { READ_WINDOW_BYTES } from './transcript-file.js';
+import { READ_WINDOW_BYTES, sourceStop, type SourceStopped } from './transcript-file.js';
+import { ShareUpdateInProgress } from './read-gate.js';
 import { ConversationJournal, type ConversationChannel } from './journal.js';
+
+export type CloseReason = SourceStopped['reason'] | 'transcript-unavailable' | 'closed';
 
 export interface StreamOptions {
   readonly findSession: (pid: number) => Promise<ClaudeSession | null>;
   readonly now: () => number;
-  readonly onWithdrawn: () => void;
+  readonly onWithdrawn: (reason: CloseReason) => void;
 }
 
 /** One reader per mapping. Read at most one batch ahead of site credit. */
@@ -68,20 +71,37 @@ export class ConversationStream {
     this.#display = null;
   }
 
-  close(): void {
+  close(reason: CloseReason = 'closed'): void {
+    if (this.#closed) return;
     this.detach();
     this.#closed = true;
     this.#follower = null;
     this.#turns = null;
-    this.options.onWithdrawn();
+    this.options.onWithdrawn(reason);
   }
 
   async #permitted(channel: ConversationChannel): Promise<boolean> {
     if (this.#channel !== channel) return false;
-    const allowed = await channel.allowed();
+    let allowed = false;
+    try { allowed = await channel.allowed(); }
+    catch (error) { if (error instanceof ShareUpdateInProgress) return false; }
     if (this.#channel !== channel) return false;
-    if (!allowed) this.close();
+    if (!allowed) this.close('access-refused');
     return allowed;
+  }
+
+  async #drain(channel: ConversationChannel): Promise<void> {
+    while (this.#log.writable && this.#channel === channel) {
+      let sent = false;
+      try {
+        await channel.handoff(current => {
+          if (this.#channel === channel && current()) sent = this.#log.send(channel, current);
+        });
+      } catch (error) {
+        if (error instanceof ShareUpdateInProgress) return;
+      }
+      if (!sent && this.#channel === channel) return this.close('access-refused');
+    }
   }
 
   async tick(): Promise<void> {
@@ -155,13 +175,7 @@ export class ConversationStream {
         this.#display = null;
         this.#log.append(this.#turns.preview(update.message_id, update.text));
       }
-      while (this.#log.writable && this.#channel === channel) {
-        let sent = false;
-        await channel.handoff(current => {
-          if (this.#channel === channel) sent = this.#log.send(channel, current);
-        });
-        if (!sent) return;
-      }
+      await this.#drain(channel);
     } finally { this.#running = false; }
   }
 }
