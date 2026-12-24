@@ -227,7 +227,8 @@ function renewalFailure(error: unknown): RenewalFailure {
 /** One deadline covers checkout and execution. Only the winner can return a row. */
 async function heartbeatQuery(pool: BrokerGenerationPool, clock: BrokerClock, generation: number, boot: string,
   resuming: () => boolean, accept: (row: ControlStateFullRow | undefined) => void) {
-  const deadline = clock.now() + queryTimeoutMs;
+  const elapsed = () => clock.monotonicMs?.() ?? performance.now();
+  const deadline = elapsed() + queryTimeoutMs;
   let client: pg.PoolClient | undefined;
   let finished = false;
   let reusable = false;
@@ -242,7 +243,7 @@ async function heartbeatQuery(pool: BrokerGenerationPool, clock: BrokerClock, ge
     // no client to release, but their answers have the same deadline.
     if (pool.connect) {
       const acquired = await pool.connect();
-      if (finished || clock.now() >= deadline) {
+      if (finished || elapsed() >= deadline) {
         acquired.release(true);
         throw heartbeatTimeout;
       }
@@ -254,15 +255,15 @@ async function heartbeatQuery(pool: BrokerGenerationPool, clock: BrokerClock, ge
   try {
     let result = await Promise.race([query(), failure]);
     // After a stalled event loop the socket can run before the overdue timer.
-    if (clock.now() >= deadline) throw heartbeatTimeout;
+    if (elapsed() >= deadline) throw heartbeatTimeout;
     if (result.rows.length && resuming() && client) {
       // The UPDATE can have committed before a takeover or stop while its
       // reply was in transit. At reopening only, hold the current row through
       // synchronous acceptance. Closing this client releases the read lock.
       await Promise.race([client.query(`begin; set local idle_in_transaction_session_timeout = '${queryTimeoutMs}ms'`), failure]);
-      if (clock.now() >= deadline) throw heartbeatTimeout;
+      if (elapsed() >= deadline) throw heartbeatTimeout;
       result = await Promise.race([client.query<ControlStateFullRow>(resumeSql, [generation, boot]), failure]);
-      if (clock.now() >= deadline) throw heartbeatTimeout;
+      if (elapsed() >= deadline) throw heartbeatTimeout;
     } else reusable = true;
     accept(result.rows[0]);
   } finally {

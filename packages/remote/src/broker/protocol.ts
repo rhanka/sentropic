@@ -12,7 +12,7 @@ export interface BrokerSocket<Frame> {
 
 export interface BrokerClock {
   now(): number;
-  /** Elapsed time excluding Linux suspend, for comparison with CLOCK_BOOTTIME only. */
+  /** Elapsed time excluding Linux suspend, for request budgets and comparison with CLOCK_BOOTTIME. */
   monotonicMs?(): number;
   schedule(delayMs: number, callback: () => void): () => void;
 }
