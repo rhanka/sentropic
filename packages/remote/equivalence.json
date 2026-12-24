@@ -170,6 +170,7 @@
     "tests/browser-gate/workstation.ts",
     "tests/candidate/image-smoke.ts",
     "tests/candidate/prepare.ts",
+    "tests/chat-answers-ui.test.ts",
     "tests/chat-audit.test.ts",
     "tests/chat-commands.test.ts",
     "tests/chat-composer.test.ts",
