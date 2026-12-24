@@ -14,7 +14,8 @@
 ## Round 2
 - [x] Reproduce the isolated backend stall. At `46c5cbde1c`, `server/broker-generation.ts:212,226-232,350,514-522` allows five seconds for the one socket after two seconds of waiting, past the request's 5.9 s cap. The PostgreSQL test saw 503 at six seconds, and the late-result test saw no discarded client.
 - [x] Check the workstation at `server/trunk-v1.ts:841-844`. Round one already makes this refusal retryable at line 474. Cover absent authority independently of expired authority and check retryability on generation drift.
-- [ ] Bound checkout and heartbeat together, discard the failed connection and retry on a fresh one with its own clock sample. Preserve the generation, boot and running-state conditions.
+- [x] Bound checkout and heartbeat together at 1.5 s, discard the failed connection and retry once with its own clock sample. The SQL still requires the same generation, boot and running state. Schedule two seconds from the last request so two attempts finish by five seconds, within 5.4 s even at maximum UTC uncertainty.
+- [x] With two 1 s attempts, the three-second database lock ended after both attempts failed and the grant was lost. With 1.5 s attempts the key reaches the workstation. The isolated ten-second stall preserves all three keys on the same grant and the delayed PostgreSQL result never merges.
 - [ ] Record the reason for every lease loss and verify recovery after a ten-second database outage and a durable probe.
 - [ ] Run the serial gates and check the draft against main.
 
