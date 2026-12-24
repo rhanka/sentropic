@@ -977,8 +977,11 @@ export class RemoteBroker {
    * workspaces of a new list are checked, the current list of the workstation must still give the same row.
    */
   #readable(node: Node, sid: string, view: Pick<CatalogueRow, 'generation' | 'incarnation' | 'shareRevision'>): boolean {
+    // A generation of the wire can be anything, even a value without a string form: only a canonical one compares.
+    const generation = normalizeGeneration(view.generation);
+    if (generation === undefined) return false;
     const same = (row: CatalogueRow | undefined): row is CatalogueRow => !!row?.operable && !row.excluded &&
-      row.instanceStatus !== 'revoked' && String(row.generation ?? '') === String(view.generation) &&
+      row.instanceStatus !== 'revoked' && normalizeGeneration(row.generation) === generation &&
       (row.incarnation ?? '') === (view.incarnation ?? '') && row.shareRevision === view.shareRevision;
     if (!same(this.#visibleSlice(node.attachment)?.rows.find((row) => row.sid === sid))) return false;
     if (!this.#verifyWorkspace) return true;
