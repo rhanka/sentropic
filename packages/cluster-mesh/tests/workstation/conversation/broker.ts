@@ -148,5 +148,5 @@ export async function shared(agreed: boolean, label = 'demo', readBootMs?: () =>
   const watch = (producer: string | null = null, afterCliSeq = 0) => broker.say({ t: 'x-sx-watch', ch: 2, sid, producer, afterCliSeq,
     receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131_072 });
   return { broker, claude, client, sid, where, watch, native, replay, presences, catalogue, runner, attach, bridge: effects.bridge,
-    root: sandbox.root, revision: share.entry.shareRevision };
+    root: sandbox.root, revision: share.entry.shareRevision, contract: options.contract! };
 }
