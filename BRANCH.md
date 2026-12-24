@@ -16,7 +16,6 @@
   - `BRANCH.md`
   - `packages/remote/src/ui/**`
   - `packages/remote/tests/**`
-  - `packages/remote/build.mjs`
   - `packages/remote/equivalence.json`
 - **Forbidden Paths**: every other path, including the root `Makefile`, `docker-compose*.yml`, `.cursor/rules/**`, `.github/**`, `apps/**`, `packages/cluster-mesh/**` and the server side of `packages/remote/src`.
 - **Conditional Paths**: `packages/remote/package.json` and its lock, for the ds elements bump (`BRRS-EX1`).
@@ -26,6 +25,7 @@
 - [x] `BRRS-FL1` — `attention`: the ds release that carries the « ask » lines is not published. The page no longer waits for it: no bump and no lock change in this branch; the swap is one file, `src/ui/ds/elements.ts`.
 - [ ] `BRRS-FL2` — `attention`: four server contracts are written on the page side and are not served yet: the conversation without a terminal view, the history page, the stop of a turn, the summary of a session in the list.
 - [x] `BRRS-FL3` — `clarification`: `fix/remote-followups` (`fad844e739`) is taken over here line by line; that branch closes without a merge.
+- [x] `BRRS-FL4` — `clarification`: the CI does not recognize `packages/remote/build.mjs` as an area and then asks for every suite. The file stays the one of the base, out of the allowed paths; the temporary rules of the two elements end `src/ui/chat/code.css`.
 
 ## AI Flaky tests
 - [x] N-A: no AI provider in this scope.
