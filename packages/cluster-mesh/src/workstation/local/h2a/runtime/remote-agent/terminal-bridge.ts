@@ -27,6 +27,7 @@ import type {
   TerminalLeaseReleaseReport
 } from "./terminal-input.js";
 import type { ConversationModule } from "../../../../conversation/index.js";
+import type { StoredShareOptInEntry } from "./share-allowlist.js";
 import type { ShareRevocationController } from "./share-revocation.js";
 import type {
   TrunkChannelContext,
@@ -147,10 +148,10 @@ export interface TerminalBridge extends TrunkTerminalConsumer {
    * answer the channels it closed. `createShareRevocationController` is the
    * caller; nothing else may close channels behind the bridge's back.
    */
-  revokeLocal(sid: string): readonly number[];
+  revokeLocal(sid: string, current?: StoredShareOptInEntry): readonly number[];
   /** The channels currently open for `sid`, for the closure record. */
   openChannels(sid: string): readonly number[];
-  /** The `sid`s this agent serves: those with at least one open channel. */
+  /** Includes readers parked during a socket change. */
   servedSids(): readonly string[];
   /**
    * H7 (ruling Q6): where the trunk client registers the recovery it runs when
@@ -364,7 +365,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
     if (chState.attachedToInput) {
       input?.onChannelClose(chState.ch, reason);
     }
-    conversation?.detach(chState.ch);
+    conversation?.detach(chState.ch, reason === "link" || reason === "peer-close" || reason === "error");
     if (channels.get(chState.ch) === chState) {
       channels.delete(chState.ch);
     }
@@ -968,13 +969,17 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
      * nothing native here -- the store is already revoked -- but stop the
      * channels so output ends where the acknowledgement says it does.
      */
-    revokeLocal(sid: string): readonly number[] {
+    revokeLocal(sid, current): readonly number[] {
       const closed: number[] = [];
       for (const chState of [...channels.values()]) {
         if (chState.closed || chState.sid !== sid) continue;
+        // A delayed signal for an earlier opt-in must leave a new one alone.
+        if (current && chState.open.shareRevision === current.shareRevision) continue;
         abortChannelWithErr(chState, "excluded", false, chState.openedSent);
         closed.push(chState.ch);
       }
+      conversation?.withdraw(sid, current &&
+        JSON.stringify([sid, current.hostGeneration, current.incarnation, current.shareRevision]));
       return closed;
     },
 
@@ -988,7 +993,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
     },
 
     servedSids(): readonly string[] {
-      const served = new Set<string>();
+      const served = new Set(conversation?.parkedSids());
       for (const chState of channels.values()) {
         if (!chState.closed) served.add(chState.sid);
       }
@@ -1182,6 +1187,11 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
 
     onLinkTerminated(info: { readonly cause: TrunkLinkTerminationCause; readonly at: number }): void {
       input?.onLinkTerminated(info);
+      void conversation?.dispose();
+    },
+
+    async stopConversations() {
+      await conversation?.dispose();
     },
 
     dispose(): void {
@@ -1192,7 +1202,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
         teardownChannelLocal(chState, "dispose");
       }
       input?.dispose();
-      conversation?.dispose();
+      void conversation?.dispose();
       rangeIndex.clear();
     }
   };

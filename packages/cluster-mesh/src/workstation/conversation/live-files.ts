@@ -240,6 +240,11 @@ export class LiveTextFiles {
     this.#folder = root && isAbsolute(root) && !root.split('/').includes('..') ? root + '/sentropic/live-text' : '';
   }
 
+  /** Includes readers already detached by a socket close, even during a reconnect. */
+  async settled(): Promise<void> {
+    await Promise.all([...this.#requests.values()].map(request => request.pending));
+  }
+
   follow(session: string, notices = false): LiveReader {
     const safe = sessionId.test(session);
     const request = this.#requests.get(session) ?? new Request(safe ? this.#folder : '', session);

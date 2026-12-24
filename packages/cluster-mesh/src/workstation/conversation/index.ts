@@ -14,8 +14,10 @@ export interface ConversationModule {
   /** A watch record on an open channel: a new reader, a resume, or more credit. */
   watch(channel: ConversationChannel, record: unknown): void;
   /** The channel closed or the link dropped. A reader can resume for two minutes. */
-  detach(ch: number): void;
-  dispose(): void;
+  detach(ch: number, resumable?: boolean): void;
+  parkedSids(): readonly string[];
+  withdraw(sid: string, keepIdentity?: string): void;
+  dispose(): Promise<void>;
 }
 
 export interface ConversationOptions {
@@ -60,10 +62,21 @@ export function createConversationModule(options: ConversationOptions): Conversa
     stream.close();
   }
 
-  function detach(ch: number): void {
+  function stopIfIdle(): void {
+    if (timer !== null && !live.size && !parked.size) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  }
+
+  function detach(ch: number, resumable = true): void {
     const stream = live.get(ch);
     if (!stream) return;
     live.delete(ch);
+    if (!resumable) {
+      stream.close();
+      return stopIfIdle();
+    }
     stream.detach();
     parked.set(stream, now());
     if (parked.size > MAX_PARKED) drop(parked.keys().next().value!);
@@ -106,12 +119,20 @@ export function createConversationModule(options: ConversationOptions): Conversa
       schedule();
     },
     detach,
+    parkedSids: () => [...parked.keys()].map(stream => stream.sid),
+    withdraw(sid, keepIdentity) {
+      for (const stream of parked.keys()) {
+        if (stream.sid === sid && stream.identity !== keepIdentity) drop(stream);
+      }
+      stopIfIdle();
+    },
     dispose() {
       if (timer !== null) clearTimeout(timer);
       timer = null;
       for (const stream of [...live.values(), ...parked.keys()]) stream.close();
       live.clear();
       parked.clear();
+      return liveText.settled();
     },
   };
 }
