@@ -98,20 +98,33 @@ export class ConversationJournal {
   }
 
   append(events: readonly TurnEvent[]): void {
-    for (const { turnId, kind, data } of events) {
-      const sequence = (this.#positions.get(turnId) ?? 0) + 1;
-      const cliSeq = this.#last + 1;
-      const record = { v: 1, t: 'sx.event', sid: this.sid, producer: this.producer,
-        cliSeq, kind, payload: { turnId, sequence, data } };
-      const wire = { ...record, ch: Number.MAX_SAFE_INTEGER, s: Number.MAX_SAFE_INTEGER };
-      if (!isSxRecord(wire)) throw new Error('invalid conversation record');
-      const bytes = trunkRecordJcsBytes(wire).byteLength;
-      if (bytes > TRUNK_DAY1_RECORD_MAX_BYTES) throw new Error('conversation record too large');
+    for (const event of events) {
+      const { turnId, kind } = event;
+      const { cliSeq, record, bytes } = this.#entry(event);
       if (kind === 'done' || turnId.startsWith('view:')) this.#positions.delete(turnId);
-      else this.#positions.set(turnId, sequence);
+      else this.#positions.set(turnId, record.payload.sequence);
       this.#last = cliSeq;
       this.#pending.push({ cliSeq, bytes, record });
     }
+  }
+
+  #entry({ turnId, kind, data }: TurnEvent) {
+    const sequence = (this.#positions.get(turnId) ?? 0) + 1;
+    const cliSeq = this.#last + 1;
+    const record = { v: 1, t: 'sx.event', sid: this.sid, producer: this.producer,
+      cliSeq, kind, payload: { turnId, sequence, data } };
+    const wire = { ...record, ch: Number.MAX_SAFE_INTEGER, s: Number.MAX_SAFE_INTEGER };
+    if (!isSxRecord(wire)) throw new Error('invalid conversation record');
+    const bytes = trunkRecordJcsBytes(wire).byteLength;
+    if (bytes > TRUNK_DAY1_RECORD_MAX_BYTES) throw new Error('conversation record too large');
+    return { cliSeq, bytes, record };
+  }
+
+  /** A provisional delta must fit now. Otherwise the next poll takes the
+   * latest cumulative text, without numbering or queuing this version. */
+  fits(event: TurnEvent): boolean {
+    return !!this.#watch && !this.pending && this.#records < this.#watch.sendLimitSeq &&
+      this.#bytes + this.#entry(event).bytes <= this.#watch.sendLimitBytes;
   }
 
   get writable(): boolean {

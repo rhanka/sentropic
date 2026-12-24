@@ -1,7 +1,8 @@
 import type { SxWatch } from '../../trunk/index.js';
 import type { ClaudeSession } from './claude-session.js';
-import type { ClaudeTurns } from './claude-turns.js';
+import type { ClaudeTurns, TurnEvent } from './claude-turns.js';
 import { readPage } from './snapshot.js';
+import type { LiveReader, LiveTextFiles } from './live-files.js';
 import { History } from './history.js';
 import { Follower } from './follower.js';
 import { READ_WINDOW_BYTES, sourceStop, type SourceStopped } from './transcript-file.js';
@@ -11,6 +12,7 @@ import { ConversationJournal, type ConversationChannel } from './journal.js';
 export type CloseReason = SourceStopped['reason'] | 'transcript-unavailable' | 'closed';
 
 export interface StreamOptions {
+  readonly liveText?: LiveTextFiles;
   readonly findSession: (pid: number, prior: ClaudeSession | null) => Promise<ClaudeSession | null>;
   readonly now: () => number;
   readonly onWithdrawn: (reason: CloseReason) => void;
@@ -27,6 +29,9 @@ export class ConversationStream {
   #follower: Follower | null = null;
   #history: History | null = null;
   #start?: { before: number; prefix?: number };
+  #live?: LiveReader;
+  #blocked: ClaudeTurns['liveStep'] = null;
+  #conflicts = 0;
   #resync = false;
   #misses = 0;
   #openingBytes = 0;
@@ -52,6 +57,46 @@ export class ConversationStream {
     if (this.#log.grant(watch) && !this.#misses && this.#log.writable) void this.tick().catch(() => undefined);
   }
 
+  #stopLive(): void {
+    void this.#live?.close();
+    this.#live = undefined;
+  }
+
+  #append(events: TurnEvent[], step: ClaudeTurns['liveStep']): void {
+    try {
+      this.#log.append(events);
+    } catch {
+      // The follower or preview has already advanced. Drain the old producer
+      // and recover from the file, even if its gap cannot be appended either.
+      this.#resync = true;
+      try {
+        this.#log.append([{ turnId: 'view:journal-gap', kind: 'status',
+          data: { status: 'gap', metadata: { reason: 'journal-append-failed', liveBoundary: 0 } } }]);
+      } catch { /* the producer change also resets the view */ }
+      return;
+    }
+    if (!events.some(event => event.kind === 'status' && event.data.status === 'gap')) return;
+    this.#resync = true;
+    // A reread can still end at the original question. Never reopen the
+    // dropped answer (including its retries) under the new producer.
+    this.#blocked = step;
+    if (++this.#conflicts >= 2) this.#stopLive();
+  }
+
+  async #sample(channel: ConversationChannel, caughtUp: boolean): Promise<void> {
+    if (!this.options.liveText || !this.#session || this.#resync || this.#conflicts >= 2 ||
+        !await this.#permitted(channel) || this.#channel !== channel) return;
+    const live = this.#live ??= this.options.liveText.follow(this.#session.sessionId);
+    await live.renew();
+    if (!caughtUp || this.#log.pending || this.#channel !== channel) return;
+    const update = await live.read();
+    if (!update || this.#channel !== channel || !this.#turns ||
+        (update.prompt === this.#blocked?.prompt && update.step === this.#blocked.step)) return;
+    const step = this.#turns.liveStep;
+    const events = this.#turns.preview(update, event => this.#log.fits(event));
+    if (events.length) this.#append(events, step);
+  }
+
   history(record: unknown): void {
     const channel = this.#channel;
     const history = this.#history;
@@ -64,6 +109,16 @@ export class ConversationStream {
   detach(): void {
     this.#channel = null;
     this.#history = null;
+    this.#stopLive();
+    if (this.#turns?.liveStep || this.#resync) {
+      // Never park provisional text for replay. A reconnect reads the file.
+      this.#log.restart();
+      this.#turns = this.#follower = null;
+      this.#start = undefined;
+      this.#resync = false;
+    }
+    this.#blocked = null;
+    this.#conflicts = 0;
   }
 
   close(reason: CloseReason = 'closed'): void {
@@ -103,6 +158,8 @@ export class ConversationStream {
     if (this.#channel !== channel) return;
     const stop = sourceStop(error);
     if (stop) return this.close(stop.reason);
+    this.#stopLive();
+    // Only the normal poll timer retries. Grants cannot use the retry budget.
     if (++this.#misses <= READ_RETRIES) return;
     try {
       // Never announce an unverified source, bypass credit or flush stale text.
@@ -158,6 +215,7 @@ export class ConversationStream {
         if (this.#turns) this.#log.restart();
         this.#session = next;
         this.#resync = false;
+        if (replaced) this.#stopLive();
         this.#start = { before: page.before, prefix: page.prefix };
         this.#history = new History(next, this.#start, this.producer);
         this.#log.capabilities(page.events.length, page.partial);
@@ -166,6 +224,7 @@ export class ConversationStream {
         this.#follower = new Follower(next.transcript, page.boundary, page.skipFragment);
         this.#lastLineAt = this.options.now();
       }
+      let caughtUp = false;
       if (!this.#log.pending && this.#follower) {
         const held = this.#follower.fragmentBytes;
         let result;
@@ -178,37 +237,23 @@ export class ConversationStream {
           if (result.state === 'cut') this.#resync = true;
           return await this.#miss(channel);
         }
-        if (this.#closed) return;
+        if (this.#closed || !this.#turns || !this.#follower) return;
         if (!result.lines.length && held && held === this.#follower.fragmentBytes) return await this.#miss(channel);
+        caughtUp = result.atEnd && !this.#follower.fragmentBytes;
         // A detach during I/O must not lose lines already consumed by the follower.
         for (const line of result.lines) {
-          const events = this.#turns.read(line);
-          try {
-            this.#log.append(events);
-          } catch {
-            // poll already consumed the entire batch. Deliver the gap under
-            // the old producer, then recover from the authoritative snapshot.
-            this.#resync = true;
-            try {
-              this.#log.append([{ turnId: 'view:journal-gap', kind: 'status',
-                data: { status: 'gap', metadata: { reason: 'journal-append-failed', liveBoundary: 0 } } }]);
-            } catch {
-              // Drain what was queued. A fresh producer also resets the view
-              // when the old journal could not even record its own gap.
-            }
-            break;
-          }
-          if (events.some(event => event.kind === 'status' && event.data.status === 'gap')) {
-            this.#resync = true;
-            break;
-          }
+          const step = this.#turns.liveStep;
+          this.#append(this.#turns.read(line), step);
+          if (this.#resync) break;
         }
         if (result.lines.length || this.#follower.fragmentBytes) this.#lastLineAt = this.options.now();
         else if (this.#turns.endingSoon && this.options.now() - this.#lastLineAt >= 1_500) {
-          this.#log.append(this.#turns.end());
+          const step = this.#turns.liveStep;
+          this.#append(this.#turns.end(), step);
         }
       }
       this.#misses = 0;
+      await this.#sample(channel, caughtUp);
       await this.#drain(channel);
     } finally { this.#running = false; }
   }
