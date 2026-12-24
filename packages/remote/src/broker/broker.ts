@@ -2420,29 +2420,115 @@ export class RemoteBroker {
       } else {
         return;
       }
-    } else {
-      channel.acquireUntil = undefined;
-      channel.pendingCtlOpId = undefined;
-      channel.pendingCtlFence = undefined;
-      channel.pendingLeaseExpiresAtMs = undefined;
-      this.#audit.record('control-refused', 1, {
-        ...(ctlOpId ? { opId: ctlOpId } : {}),
-        nodeId: channel.node.attachment.nodeId,
-        sid: channel.sid,
-        reason: record.state,
-        connectionId: channel.browser.id,
-      });
-      if (ctlOpId && this.#auditGate) {
-        this.#auditGate.recordOutcome('term-ctl-outcome', {
-          opId: ctlOpId,
-          outcome: 'refused',
-          reason: record.state,
-          nodeId: channel.node.attachment.nodeId,
-          sid: channel.sid,
-          connectionId: channel.browser.id,
-        });
-      }
+      return this.#relayControl(channel, record);
     }
+    if (!refusals.has(record.state)) return;
+    // Only the acquire this channel asked can be refused. A refusal that names an epoch
+    // must name the current one: a late answer never ends a later request.
+    const asking = mapping.asking;
+    if (asking === undefined || (epoch !== undefined && epoch !== channel.epochFloor)) return;
+    mapping.asking = undefined;
+    // Its request can be over already, and its page answered.
+    if (channel.attempt === asking) this.#answered(channel, asking, record.state);
+  }
+
+  #granted(channel: Channel, mapping: Mapping, record: Extract<ControlState, { state: 'granted' }>): void {
+    // M2: the workstation repeats the grant of a lease that is still bound to this channel.
+    if (channel.lease?.epoch === record.epoch) return;
+    const asking = mapping.asking;
+    mapping.asking = undefined;
+    // B1: only the request that asked, and that is not over, can be answered.
+    const attempt = asking !== undefined && channel.attempt === asking ? asking : undefined;
+    if (this.#losses.has(this.#lossKey(channel, record.epoch))) {
+      // A lease that is over here, repeated by a workstation that has not finished ending
+      // it: the request finds the terminal held. The release is already on its way.
+      if (attempt) this.#answered(channel, attempt, 'refused-held');
+      return;
+    }
+    if (!ordinal(record.epoch, channel.epochFloor + 1) || this.#controller(channel)) {
+      this.#dropLink(mapping.link, 'protocol-error');
+      return;
+    }
+    for (const peer of channel.node.channels) {
+      if (sameTerminal(peer, record)) peer.epochFloor = Math.max(peer.epochFloor, record.epoch);
+    }
+    if (attempt) channel.attempt = undefined;
+    const ctlOpId = attempt?.opId;
+    // MAJOR-2: the workstation acknowledgement alone never installs a lease. The
+    // whole predicate of the request is evaluated again, synchronously: its fence, its
+    // exact grant, the base, the link, the row and the deadlines. A `granted` that nobody
+    // waits for, or that comes too late, releases the workstation epoch and answers the
+    // browser with a loss state — never a fake "in control" indicator, never a link drop.
+    const grantedAtMs = this.#clock.now();
+    const forwardedDeadline = attempt?.asked?.leaseExpiresAtMs;
+    const gated = this.#stepUpGate !== undefined;
+    // Only a check that a lease is still possible now: recomputing it here
+    // would move the 2 h cap by the time the workstation took to answer.
+    if (!attempt || attempt.asked!.until <= grantedAtMs || !this.#mayAcquire(channel, attempt).ok ||
+        (gated && (forwardedDeadline === undefined || this.#lateLeaseDeadline(channel.browser) === undefined))) {
+      this.#sendTrunk(mapping.link, {
+        t: 'term.ctl', action: 'release', ch: mapping.ch, sid: channel.sid, ...channel.identity!, epoch: record.epoch,
+      });
+      this.#rememberLoss(channel, record.epoch, 'released');
+      // A request already answered, by its deadline or its end, is not answered twice.
+      if (attempt) {
+        this.#notifyLoss(channel, record.epoch, 'released');
+        this.#ctlOutcome(channel, attempt, 'refused', 'step-up-required', record.epoch);
+      }
+      this.#schedule();
+      return;
+    }
+    channel.lease = {
+      epoch: record.epoch, idleAt: grantedAtMs + idleMs, ackThrough: 0,
+      outcomeThrough: 0, sentThrough: 0, pending: new Map(), pendingBytes: 0, opIds: new Map(),
+      // §4.3.2: the lease carries the deadline the workstation was given, so the
+      // broker and the workstation expire it at the same instant. In a gated
+      // composition the fallback is unreachable (an undefined deadline takes
+      // the stale path above); gate-less compositions keep the old behavior.
+      leaseExpiresAtMs: forwardedDeadline ?? grantedAtMs + idleMs,
+    };
+    this.#armLeaseExpiry(channel);
+    this.#audit.record('control-granted', 1, {
+      ...(ctlOpId ? { opId: ctlOpId } : {}),
+      nodeId: channel.node.attachment.nodeId,
+      sid: channel.sid,
+      epoch: record.epoch,
+      connectionId: channel.browser.id,
+    });
+    this.#ctlOutcome(channel, attempt, 'applied', undefined, record.epoch);
+    this.#relayControl(channel, record);
+  }
+
+  /** The request of `attempt` ends without control: the workstation refused it, or the site did for it. */
+  #answered(channel: Channel, attempt: Attempt, state: string, reason = state, tell = true): void {
+    channel.attempt = undefined;
+    this.#audit.record('control-refused', 1, {
+      ...(attempt.opId ? { opId: attempt.opId } : {}),
+      nodeId: channel.node.attachment.nodeId,
+      sid: channel.sid,
+      reason,
+      connectionId: channel.browser.id,
+    });
+    this.#ctlOutcome(channel, attempt, 'refused', reason);
+    if (!tell) return;
+    const { generation, incarnation } = channel.identity!;
+    this.#sendChannel(channel, { t: 'term.ctl.state', ch: channel.ch, sid: channel.sid, generation, incarnation, state } as ControlState);
+  }
+
+  #ctlOutcome(channel: Channel, attempt: Attempt, outcome: 'applied' | 'refused', reason?: string, epoch?: number): void {
+    if (!attempt.opId || !this.#auditGate) return;
+    this.#auditGate.recordOutcome('term-ctl-outcome', {
+      opId: attempt.opId,
+      outcome,
+      ...(reason !== undefined ? { reason } : {}),
+      nodeId: channel.node.attachment.nodeId,
+      sid: channel.sid,
+      ...(epoch !== undefined ? { epoch } : {}),
+      connectionId: channel.browser.id,
+    });
+  }
+
+  #relayControl(channel: Channel, record: ControlState): void {
     // Amendment 4: the page compares this state against the identity
     // `term.opened` gave it, so the relay names the channel's canonical identity
     // whatever the producer stamped on the record.
