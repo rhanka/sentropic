@@ -792,7 +792,11 @@ wrong tries lock the adult until an hour has passed since the first one.
    brings the person back, and an adult who has left with the whole family will not
    ask again. It is an empty file beside the copies, named by the id: 16 drawn
    characters, letters, digits, `_` and `-`, which say nothing of anybody. For a
-   family, the id of the adult is enough. The marks stay longer than any copy.
+   family, the id of the adult is enough: a child never changes guardian, and goes
+   with theirs. The marks stay longer than any copy. Nothing here tells a false mark
+   from a true one: whoever can write in that place can erase anybody, a family with
+   its adult, at the next start and without a trace. So only the key of the service
+   may write there.
    - After an erasure, write the mark of each id of `erasedIn(base)`, and answer 204
      once it has arrived. If it has not after a few seconds, answer 202: the person is
      gone from the game and from the base, but not yet from what can be put back. Try

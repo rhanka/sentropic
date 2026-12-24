@@ -55,4 +55,5 @@
   - [x] Independent review of `28f9a520fd`: 1 blocker, 3 major, 11 minor; each one is corrected, or has a sentence that says why not.
   - [x] Second review, of these corrections at `32fa5016b8`: 0 blocker, 0 major, 5 minor; corrected, or one sentence each.
   - [x] Third review, of `again` at `620e3bef44`: 1 blocker, 0 major, 3 minor; corrected, except the hidden entries of a closed family, which are right.
+  - [x] Fourth review, of the erasures at `8ccab88c3b`: 1 blocker, 2 minor. A false mark cannot be told from a true one here: said in the README, with a test; the two others corrected.
   - [ ] Version, then merge: not by this branch owner.
