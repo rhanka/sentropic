@@ -170,6 +170,27 @@ const maxBrowserChannels = 32;
 const maxTrunkChannels = 24;
 const maxSegmentBytes = 4 * 1024 * 1024;
 const offlineCatalogue = { rows: [], truncatedRows: 0, offline: true };
+
+/**
+ * Browser-bound only: the markers and the summaries never enter a trunk (h2a) record. They are added before the
+ * record is measured and paid for, and a summary that may not be read any more is taken out of a waiting list.
+ */
+function shapeCatalogue(
+  record: CatalogueRecord, offline: boolean, notices: Notices | undefined, readable: (row: CatalogueRow) => boolean,
+): CatalogueRecord {
+  if (record.t === 'cat.snapshot.part') {
+    const told = (row: CatalogueRow) => 'summary' in row;
+    if (!record.rows.some(told)) return record;
+    return { ...record, rows: record.rows.map((row) => {
+      if (!told(row) || (notices && readable(row))) return row;
+      const { summary: _, ...rest } = row as CatalogueRow & { summary: unknown };
+      return rest;
+    }) };
+  }
+  const name = record.t === 'cat.snapshot.end' ? notices?.name : undefined;
+  if (record.t !== 'cat.snapshot.end' || (!offline && !name)) return record;
+  return { ...record, ...(offline ? { offline: true } : {}), ...(name ? { workstationName: name } : {}) };
+}
 const emptyCatalogue: CatalogueSlice = { rows: [], truncatedRows: 0 };
 
 interface Identity {
@@ -3643,38 +3664,26 @@ export class RemoteBroker {
     // and the `ctl.recover` exchange only — no catalogue.
     if (!this.#base(browser).ok) return;
     const entries = [];
-    const offlineNodes = new Set<string>();
-    const names = new Map<string, string>();
     for (const node of this.#nodes.values()) {
       if (!node.revision || !sameScope(browser.session, node.attachment)) continue;
+      const link = node.link;
       // A dropped link is marked offline until the first list of the next one; a link up
       // with a failed catalogue clears the rows without proposing a reconnect `up`.
-      const slice = node.link?.catalogueReady ? this.#visibleSlice(node.attachment)
-        : node.link?.catalogueReady === false ? emptyCatalogue
+      const slice = link?.catalogueReady ? this.#visibleSlice(node.attachment)
+        : link?.catalogueReady === false ? emptyCatalogue
         : offlineCatalogue;
-      if (slice) {
-        const notices = node.link?.catalogueReady ? node.link.notices : undefined;
-        const readable = (row: CatalogueRow) => this.#readable(node.attachment, row.sid, row);
-        entries.push({ nodeId: node.attachment.nodeId, revision: node.revision,
-          slice: notices?.beside(slice, readable, this.#readModel.read(node.attachment)) ?? slice });
-        if (slice.offline) offlineNodes.add(node.attachment.nodeId);
-        if (notices?.name) names.set(node.attachment.nodeId, notices.name);
-      }
+      if (!slice) continue;
+      const notices = link?.catalogueReady ? link.notices : undefined;
+      const readable = (row: CatalogueRow) => this.#readable(node.attachment, row.sid, row);
+      // A list that waits for room says, as each record goes, only what the same watch of the same link says.
+      const said = () => notices && node.link === link && link?.notices === notices && link.catalogueReady ? notices : undefined;
+      entries.push({
+        nodeId: node.attachment.nodeId, revision: node.revision,
+        slice: notices?.beside(slice, readable, this.#readModel.read(node.attachment)) ?? slice,
+        shape: (record: CatalogueRecord) => shapeCatalogue(record, slice.offline === true, said(), readable),
+      });
     }
-    // Browser-bound only: the markers never enter a trunk (h2a) record.
-    const write = (record: CatalogueRecord) => {
-      const offline = offlineNodes.has(record.nodeId);
-      const name = names.get(record.nodeId);
-      if (record.t !== 'cat.snapshot.end' || (!offline && !name)) {
-        return this.#sendBrowser(browser, record);
-      }
-      const marked = { ...record, ...(offline ? { offline: true } : {}), ...(name ? { workstationName: name } : {}) };
-      if (!this.#sendBrowser(browser, marked)) return false;
-      // The catalogue counts the unmarked record; the page acknowledges the wire bytes.
-      browser.catalogue.credit.bytes +=
-        Buffer.byteLength(JSON.stringify(marked)) - Buffer.byteLength(JSON.stringify(record));
-      return true;
-    };
+    const write = (record: CatalogueRecord) => this.#sendBrowser(browser, record);
     const nextSequence = () => browser.sent + 1;
     if (!browser.catalogue.publish(entries, write, nextSequence) && browser.socket) {
       this.#dropBrowser(browser, 'protocol-error');
