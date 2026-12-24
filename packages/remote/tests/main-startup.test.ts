@@ -1183,7 +1183,7 @@ test('R2 fix3 M1-r2: booting against a killed row writes no restrict and no site
   );
 });
 
-test('R2 fix3 m3-r2: PG outage well before v1 latches recovery-required (hardExpiry false)', async (t) => {
+test('PG silence fences the link until the same boot answers without creating a recovery latch', async (t) => {
   const { runtime, clock, controlStateStore, heartbeatFailure, flush } =
     await runtimeWithFakeGeneration(t, Date.parse(validExpiresAt));
   for (let i = 0; i < 7; i++) { clock.advance(1_500); await flush(); }
@@ -1211,7 +1211,13 @@ test('R2 fix3 m3-r2: PG outage well before v1 latches recovery-required (hardExp
     'a non-hard authority loss sends no hard-expired notice',
   );
   assert.deepEqual(peer.closeCodes, [1008]);
-  assert.equal(controlStateStore.snapshot().recoveryRequired, true, 'recovery-required is latched');
+  assert.equal(peer.last('err').retryable, true);
+  assert.equal(controlStateStore.snapshot().recoveryRequired, false);
+  heartbeatFailure.fail = false;
+  await step();
+  await step();
+  runtimeHandshake(runtime, new RuntimePeer());
+  assert.equal(runtime.trunk.activeLinkCount(), 1);
 });
 
 test('R2 fix3 m3-r2: explicit hardExpiry:false wins over the clock fallback in the final window', async (t) => {
@@ -1246,5 +1252,5 @@ test('R2 fix3 m3-r2: explicit hardExpiry:false wins over the clock fallback in t
     'the clock fallback must not turn a non-hard loss into hard expiry',
   );
   assert.deepEqual(peer.closeCodes, [1008]);
-  assert.equal(controlStateStore.snapshot().recoveryRequired, true, 'recovery-required is latched');
+  assert.equal(controlStateStore.snapshot().recoveryRequired, false, 'silence is not an unclean restart');
 });

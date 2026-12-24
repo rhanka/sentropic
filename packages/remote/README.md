@@ -169,3 +169,18 @@ by this package's wiring.
 
 [`deploy/README.md`](deploy/README.md) is the deploy contract. The platform request
 and the rollback runbook are linked from it.
+
+## Control readiness and database outages
+
+Monitor `GET /readyz/control` on the private health listener (port 9090).
+It returns 503 during predecessor fencing, lost authority, a control latch,
+pending restrictions, pinned key revocation or audit saturation. It returns
+200 when the broker can offer control again. Use `/healthz/control` for details.
+Keep Kubernetes on `/readyz` for routing and `/livez` for liveness so the owner
+can still reach the emergency stop and passkey recovery routes.
+
+When a heartbeat expires, grants and leases end. The same running boot can
+accept fresh control after a timely heartbeat confirms its generation and boot
+ID and any failed audit writer commits a probe. A replacement waits seven
+seconds to outlive earlier authority and requires passkey recovery if the
+previous boot was still marked running. Heartbeats never remove restrictions.

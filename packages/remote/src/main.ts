@@ -618,14 +618,13 @@ export function createMondayRemoteRuntime(
         generationLost = true;
         audit.record('broker-generation-unconfirmed');
         server.invalidateAuthorizations('generation-unconfirmed');
-        server.closeTrunk();
         trunk.closeTrunk('unconfirmed');
+        server.closeTrunk();
       },
       onAuthorityExpired: (info) => {
-        // §4.3.9 loss of generation authority: refuse the data plane, invalidate
-        // grants and ceremonies, release leases, close the trunk and enter
-        // recovery-required through the restrictive-transition path (persisted
-        // in the background unless already superseded).
+        // Silence revokes all local authority. Only a timely conditional
+        // heartbeat can reopen this boot. A takeover fences it permanently
+        // and the running predecessor forces recovery on the successor.
         audit.record('broker-authority-expired');
         server.invalidateAuthorizations('authority-expired');
         server.releaseAllLeases();
@@ -642,10 +641,8 @@ export function createMondayRemoteRuntime(
         if (hardExpiry) {
           trunk.enforceHardExpiry();
         } else {
-          trunk.closeTrunk('authority-expired');
-          if (!superseded) {
-            void controlState.restrict('recovery_required', { reason: 'authority-expired' }).catch(() => undefined);
-          }
+          generationLost = true;
+          trunk.closeTrunk('unconfirmed');
         }
         server.refreshConnState();
       },
@@ -661,6 +658,8 @@ export function createMondayRemoteRuntime(
         const before = controlState.snapshot();
         controlState.mergeRow?.(row);
         const snap = controlState.snapshot();
+        const resumed = generationLost && brokerGeneration.authorityValid();
+        if (resumed) generationLost = false;
         if (!before.killed && snap.killed) {
           // m3 + M1-r2: another broker killed the node and the latch is
           // already durable in PostgreSQL. Run the LOCAL-ONLY trunk kill
@@ -688,6 +687,7 @@ export function createMondayRemoteRuntime(
         const st = brokerGeneration.state();
         if (brokerGeneration.barrierComplete() && brokerGeneration.authorityValid() &&
             st.brokerGeneration !== null && st.bootId !== null && st.authorityExpiresAtMs !== null) {
+          if (resumed) server.refreshConnState();
           trunk.renewAuthority({
             brokerGeneration: st.brokerGeneration,
             bootId: st.bootId,
@@ -708,7 +708,7 @@ export function createMondayRemoteRuntime(
     log,
   });
   /** `false` while the generation is unconfirmed or this broker was superseded. */
-  const generationConfirmed = () => !superseded && brokerGeneration.isConfirmed();
+  const generationConfirmed = () => !superseded && brokerGeneration.isConfirmed() && brokerGeneration.authorityValid();
 
   const app = new Hono();
   const csp = buildContentSecurityPolicy(config.base.publicOrigin);
@@ -836,6 +836,9 @@ export function createMondayRemoteRuntime(
     broker: {
       isAccepting: () => server.isAccepting(),
       isSuperseded: () => superseded,
+      isControlReady: () => generationConfirmed() && brokerGeneration.barrierComplete() &&
+        controlState.isOperational() && !controlState.pendingRestrictive() &&
+        !controlState.isKeyRevoked(trunk.keyFingerprint) && server.isAuditHealthy(),
     },
   }, async (): Promise<ControlPlaneStatus> => {
     // §3.5 D6 r4: /healthz/control reports pg, audit, clockQualified,
