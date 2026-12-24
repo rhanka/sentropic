@@ -173,6 +173,7 @@ export interface BrokerGenerationOptions {
 }
 
 export type BrokerGenerationPool = Pick<pg.Pool, 'query'> & {
+  connect?: pg.Pool['connect'];
   end?(): Promise<void>;
   on?(event: 'error', listener: (error: Error) => void): unknown;
 };
@@ -209,7 +210,50 @@ export interface BrokerGeneration {
   close(): Promise<void>;
 }
 
-const queryTimeoutMs = 5_000;
+// From the previous request: 2 s + two 1.5 s attempts fit inside
+// 5.9 s minus the two worst-case 250 ms UTC uncertainties.
+const queryTimeoutMs = 1_500;
+const heartbeatTimeout = new Error('heartbeat timeout');
+
+/** One deadline covers checkout and execution. Only the winner can return a row. */
+async function heartbeatQuery(pool: BrokerGenerationPool, clock: BrokerClock, generation: number, boot: string) {
+  const deadline = clock.now() + queryTimeoutMs;
+  let client: pg.PoolClient | undefined;
+  let finished = false;
+  let reusable = false;
+  let cancel!: () => void;
+  let onError!: (error: Error) => void;
+  const failure = new Promise<never>((_, reject) => {
+    onError = reject;
+    cancel = clock.schedule(queryTimeoutMs, () => reject(heartbeatTimeout));
+  });
+  async function query() {
+    // Production uses a single pg connection. Query-only test ports have
+    // no client to release, but their answers have the same deadline.
+    if (pool.connect) {
+      const acquired = await pool.connect();
+      if (finished || clock.now() >= deadline) {
+        acquired.release(true);
+        throw heartbeatTimeout;
+      }
+      client = acquired;
+      client.once('error', onError);
+    }
+    return (client ?? pool).query<ControlStateFullRow>(brokerHeartbeatSql, [generation, boot]);
+  }
+  try {
+    const result = await Promise.race([query(), failure]);
+    // After a stalled event loop the socket can run before the overdue timer.
+    if (clock.now() >= deadline) throw heartbeatTimeout;
+    reusable = true;
+    return result;
+  } finally {
+    finished = true;
+    cancel();
+    client?.removeListener('error', onError);
+    client?.release(!reusable);
+  }
+}
 
 function toNumber(value: number | string | null | undefined): number {
   const parsed = Number(value ?? 0);
@@ -226,7 +270,7 @@ export function createBrokerGeneration(options: BrokerGenerationOptions = {}): B
   const pool: BrokerGenerationPool = options.pool ?? new pg.Pool({
     ...(options.connectionString === undefined ? {} : { connectionString: options.connectionString }),
     max: 1,
-    connectionTimeoutMillis: 2_000,
+    connectionTimeoutMillis: queryTimeoutMs,
     query_timeout: queryTimeoutMs,
     statement_timeout: queryTimeoutMs,
   });
@@ -254,6 +298,7 @@ export function createBrokerGeneration(options: BrokerGenerationOptions = {}): B
   let closeBegun = false;
   let lastSample: QualifiedClockSample | null = null;
   let beatInFlight = false;
+  let nextHeartbeatAt = 0;
   let cancelHeartbeat: (() => void) | undefined;
   let cancelWatchdog: (() => void) | undefined;
   let cancelBarrier: (() => void) | undefined;
@@ -337,17 +382,27 @@ export function createBrokerGeneration(options: BrokerGenerationOptions = {}): B
   }
 
   async function beat(): Promise<void> {
-    if (closed || brokerGeneration === null || superseded || beatInFlight) return;
+    if (closed || brokerGeneration === null || bootId === null || superseded || beatInFlight) return;
     beatInFlight = true;
     try {
-      // Qualified sample captured BEFORE the request is submitted (§4.3.9).
-      const requestSample = qualifiedSample();
-      if (requestSample === null) {
-        clockUnqualified = true;
-        confirmed = false;
-      } else {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        nextHeartbeatAt = clock.now() + heartbeatMs;
+        const requestSample = qualifiedSample();
+        if (requestSample === null) {
+          clockUnqualified = true;
+          confirmed = false;
+          return;
+        }
         clockUnqualified = false;
-        const result = await pool.query<ControlStateFullRow>(brokerHeartbeatSql, [brokerGeneration, bootId]);
+        let result;
+        try {
+          result = await heartbeatQuery(pool, clock, brokerGeneration, bootId);
+        } catch {
+          // The previous authority still has its original deadlines while we retry.
+          if (attempt === 0 && started && !closed) continue;
+          confirmed = false;
+          return;
+        }
         const receivedAtMs = clock.now();
         if (result.rows.length === 0) {
           fenceSelf();
@@ -359,13 +414,13 @@ export function createBrokerGeneration(options: BrokerGenerationOptions = {}): B
         // link) reads the fresh window instead of lagging one heartbeat
         // behind. The merge itself still carries the full durable row.
         // A paused event loop can deliver a query before the overdue watchdog.
-        // Retire expired grants before installing any new window. A late answer
-        // may contribute restrictions but cannot reconfirm this boot.
+        // Retire expired grants before installing any new window.
         checkAuthority();
         const wasConfirmed = confirmed;
         confirmed = installAuthority(requestSample, receivedAtMs);
         if (confirmed) lastConfirmedAt = receivedAtMs;
         mergeRow(row, confirmed && !wasConfirmed);
+        return;
       }
     } catch {
       confirmed = false;
@@ -458,6 +513,7 @@ export function createBrokerGeneration(options: BrokerGenerationOptions = {}): B
   return {
     async claim() {
       bootId = randomBytes(16).toString('hex');
+      nextHeartbeatAt = clock.now() + heartbeatMs;
       const requestSample = qualifiedSample();
       try {
         const result = await pool.query<ClaimRow>(brokerClaimSql, [bootId]);
@@ -512,10 +568,11 @@ export function createBrokerGeneration(options: BrokerGenerationOptions = {}): B
       if (started || closed) return;
       started = true;
       const arm = () => {
-        cancelHeartbeat = clock.schedule(heartbeatMs, () => {
+        // Keep beats sequential without adding the last round trip to the pause.
+        cancelHeartbeat = clock.schedule(Math.max(0, nextHeartbeatAt - clock.now()), () => {
           cancelHeartbeat = undefined;
           void beat().finally(() => {
-            if (started && !closed) arm();
+            if (started && !closed && !superseded && brokerGeneration !== null) arm();
           });
         });
       };

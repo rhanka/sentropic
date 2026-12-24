@@ -134,12 +134,44 @@ test('r4 §4.3.9 M3: a delayed heartbeat response cannot renew authority from it
   await new Promise((r) => setTimeout(r, 10));
   clock.advance(10_000);
   qc.set(sample(11_000, startMs + 16_000, 100));
+  fake.setFail(true); // No fresh confirmation from the retry, only the held answer.
   fake.releaseHeartbeat();
   await new Promise((r) => setTimeout(r, 10));
   // Retire the expired window even if the response beats the watchdog.
   assert.equal(gen.state().authorityExpiresAtMs, null, 'never re-anchored at receipt time');
   assert.equal(gen.authorityValid(), false, 'the expired window is not valid');
   assert.equal(gen.isConfirmed(), false, 'a stale response cannot reopen the site');
+  await gen.close();
+});
+
+test('two full heartbeat attempts fit even after a slow renewal at maximum clock uncertainty', async () => {
+  const clock = new Clock();
+  clock.advance(startMs);
+  const fake = createPool();
+  const gen = createBrokerGeneration({
+    pool: fake.pool, clock, qualifiedClock: { sample: () => sample(clock.now() - startMs, clock.now(), 250) },
+  });
+  await gen.claim();
+  gen.start();
+  const tick = async (ms: number) => { clock.advance(ms); await new Promise(r => setImmediate(r)); };
+  const requests = () => fake.queries.filter(q => q.sql === brokerHeartbeatSql);
+  fake.holdNextHeartbeat();
+  await tick(2_000);
+  await tick(1_499);
+  fake.releaseHeartbeat();
+  await tick(0);
+  assert.equal(gen.state().authorityBootDeadline, 2_000 + brokerAuthBootCapMs);
+  fake.holdNextHeartbeat();
+  await tick(501);
+  assert.equal(requests().length, 2, 'the next request starts two seconds after the last request');
+  await tick(1_500);
+  assert.equal(requests().length, 3);
+  assert.deepEqual(requests()[2].values, requests()[1].values);
+  await tick(1_499);
+  assert.equal(gen.authorityValid(), true, 'the old window still holds through the second attempt');
+  fake.releaseHeartbeat();
+  await tick(0);
+  assert.equal(gen.state().authorityBootDeadline, 5_500 + brokerAuthBootCapMs);
   await gen.close();
 });
 
