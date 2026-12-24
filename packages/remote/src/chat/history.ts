@@ -1,0 +1,138 @@
+import { randomBytes } from 'node:crypto';
+import { isSxRecord } from '#cluster-mesh/trunk';
+import type { BrokerClock, OlderRecord, OlderRequest } from '../broker/protocol.ts';
+import { project } from './projection.ts';
+import type { ChatEvent, Fields, SourceEvent } from './projection.ts';
+
+/** One event of an older turn as the page reads it: no `sequence` and no date, which the workstation does not give. */
+export type OlderEvent = Pick<ChatEvent, 'streamId' | 'eventType' | 'data'>;
+export interface OlderPage {
+  readonly events: readonly OlderEvent[];
+  /** Where the next older page starts, as the workstation gave it. Null at the beginning of the conversation. */
+  readonly before: string | null;
+  readonly partial: boolean;
+}
+export type OlderRefusal = 'stale-cursor' | 'replaced' | 'not-live' | 'timeout' | 'invalid-reply' | 'limit';
+
+/** The opaque place of a page: 16 lowercase hexadecimal digits. */
+export const isPlace = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{16}$/.test(value);
+
+const EVENTS = 48;
+const EVENT_BYTES = 48 * 1024;
+const RECORD_BYTES = 8192;
+const KEPT_BYTES = 1024 * 1024;
+const WAIT_MS = 8_000;
+const KEYS = new Set(['v', 't', 'ch', 's', 'sid', 'producer', 'requestId', 'index', 'last', 'partial', 'before', 'event']);
+const EVENT_KEYS = 'data,kind,turnId';
+// Nothing of the past asks for an approval, answers a sending, or says what the conversation can do now.
+const STATUSES: readonly unknown[] = ['started', 'user_message'];
+
+const isObject = (value: unknown): value is Fields => typeof value === 'object' && value !== null && !Array.isArray(value);
+
+type Answer = (answer: OlderPage | OlderRefusal) => void;
+interface Asked {
+  readonly requestId: string;
+  events: OlderEvent[];
+  bytes: number;
+  partial?: boolean;
+  readonly waiting: Set<Answer>;
+}
+
+/**
+ * The older turns of one view. The workstation gives each place once, forward only, and the page starts again
+ * from the live conversation whenever it comes back: what was read is kept here and served again. One request
+ * at a time, which belongs to the view and not to the HTTP call that sent it. No credit, journal or log.
+ */
+export class OlderTurns {
+  readonly #pages = new Map<string, OlderPage>();
+  #producer?: string;
+  /** The only place the workstation still answers: '' for the first page, undefined once everything was read. */
+  #next: string | undefined = '';
+  #kept = 0;
+  #over?: 'invalid-reply' | 'limit';
+  #asked?: Asked;
+
+  async read(place: string, producer: string, ask: (request: OlderRequest) => boolean, clock: BrokerClock): Promise<OlderPage | OlderRefusal> {
+    if (producer !== this.#producer) this.#restart(producer);
+    const kept = this.#pages.get(place);
+    if (kept) return kept;
+    if (place !== this.#next) return 'stale-cursor';
+    if (this.#over) return this.#over;
+    const asked = this.#asked ??= { requestId: randomBytes(12).toString('base64url'), events: [], bytes: 0, waiting: new Set() };
+    // A second call for the same place joins the first one. After a silence, the same request goes again.
+    if (!asked.waiting.size && !ask({ requestId: asked.requestId, producer, before: place || null })) return 'not-live';
+    return new Promise((resolve) => {
+      const answer: Answer = (value) => {
+        cancel();
+        asked.waiting.delete(answer);
+        resolve(value);
+      };
+      const cancel = clock.schedule(WAIT_MS, () => answer('timeout'));
+      asked.waiting.add(answer);
+    });
+  }
+
+  /** One frame of a page. A frame of another request or producer is ignored: it ends nothing. */
+  receive(record: OlderRecord, bytes: number): void {
+    const asked = this.#asked;
+    if (!asked || record.producer !== this.#producer || record.requestId !== asked.requestId) return;
+    // Asked again, the workstation sends the page again from its first frame.
+    if (record.index === 0) Object.assign(asked, { events: [], bytes: 0, partial: undefined });
+    const event = this.#eventOf(record, asked, bytes);
+    if (event === undefined) return this.#settle('invalid-reply');
+    if (event) asked.events.push(event);
+    if (!record.last) return;
+    const page: OlderPage = { events: asked.events, before: record.before as string | null, partial: asked.partial! };
+    this.#pages.set(this.#next!, page);
+    this.#kept += asked.bytes;
+    this.#next = page.before ?? undefined;
+    if (this.#kept >= KEPT_BYTES) this.#over = 'limit';
+    this.#settle(page);
+  }
+
+  /** Who waits is told now. The pages stay for the same producer after a gap, and go with the feed. */
+  stop(forget = false): void {
+    for (const answer of [...this.#asked?.waiting ?? []]) answer('replaced');
+    if (forget) this.#restart(undefined);
+  }
+
+  #restart(producer: string | undefined): void {
+    this.stop();
+    this.#pages.clear();
+    this.#producer = producer;
+    this.#next = '';
+    this.#kept = 0;
+    this.#over = this.#asked = undefined;
+  }
+
+  #settle(value: OlderPage | 'invalid-reply'): void {
+    const asked = this.#asked;
+    this.#asked = undefined;
+    // The workstation went on: this place will not be given again in this view.
+    if (value === 'invalid-reply') this.#over = value;
+    for (const answer of [...asked?.waiting ?? []]) answer(value);
+  }
+
+  /** The event of one frame: null for the frame of an empty page, undefined for a frame that breaks the rules. */
+  #eventOf(record: OlderRecord, asked: Asked, bytes: number): OlderEvent | null | undefined {
+    const { index, last, partial, before, event } = record;
+    if (!(bytes <= RECORD_BYTES) || index !== asked.events.length || asked.events.length >= EVENTS ||
+        typeof last !== 'boolean' || typeof partial !== 'boolean' || (asked.partial ??= partial) !== partial ||
+        Object.keys(record).some((key) => !KEYS.has(key)) ||
+        (last ? before !== null && !isPlace(before) : before !== undefined)) return undefined;
+    if (event === undefined) return last && index === 0 ? null : undefined;
+    if (!isObject(event) || Object.keys(event).sort().join() !== EVENT_KEYS) return undefined;
+    asked.bytes += Buffer.byteLength(JSON.stringify(event));
+    // Each event is checked as the live conversation checks it, then projected the same way.
+    const source = { v: 1, t: 'sx.event', ch: record.ch, s: 1, sid: record.sid, producer: record.producer, cliSeq: 1,
+      kind: event.kind, payload: { turnId: event.turnId, sequence: 1, data: event.data } };
+    if (asked.bytes > EVENT_BYTES || !isSxRecord(source) ||
+        (event.kind === 'status' && !STATUSES.includes((event.data as Fields).status))) return undefined;
+    const projected = project(source as unknown as SourceEvent);
+    if (!projected) return undefined;
+    const { streamId, eventType, data } = projected;
+    if (!isObject(data.message)) return { streamId, eventType, data };
+    const { createdAt: _, sequence: __, ...message } = data.message;
+    return { streamId, eventType, data: { ...data, message } };
+  }
+}
