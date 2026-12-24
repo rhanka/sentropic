@@ -58,10 +58,11 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
   let story = events && teller();
   let watch: Wire | undefined;
   const tell = () => { if (watch) story?.read(watch as unknown as Parameters<typeof story.read>[0]); };
-  const open = (gap: boolean) => {
+  /** `coming`: how many records it has that are still to leave. */
+  const open = (gap: boolean, coming = 0) => {
     const sid = String(screen.sid);
     send({
-      ...screen, ...identity, t: 'term.opened', status: 'running', latestSeq: written[sid] ??= 0, gap, modePrefix: '',
+      ...screen, ...identity, t: 'term.opened', status: 'running', latestSeq: (written[sid] ??= 0) + coming, gap, modePrefix: '',
       controllerEpoch: 0, holderKind: 'none', size: size(sid),
     });
   };
@@ -70,6 +71,9 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
     return { ch: screen.ch, count: ++brought };
   };
   const output = (text: string) => record(++written[String(screen.sid)], text);
+  /** Until the screen of its program has left again, it takes no key. A recent one takes a Ctrl-C alone. */
+  let repairs: 'recent' | 'older' | undefined;
+  const takes = (data: unknown) => !repairs || (repairs === 'recent' && data === 'Aw==');
   const answer = (frame: Wire) => {
     const { ch, sid } = frame;
     if (frame.t === 'hello') {
@@ -97,8 +101,9 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
       if (says.control === 'later') grant = () => decide('granted');
       else decide(says.control);
     } else if (frame.t === 'term.in') {
-      typed += Buffer.from(String(frame.dataB64), 'base64').toString();
-      send({ t: 'term.in.ack', ch, inSeq: frame.inSeq, result: says.key });
+      const taken = takes(frame.dataB64);
+      if (taken) typed += Buffer.from(String(frame.dataB64), 'base64').toString();
+      send({ t: 'term.in.ack', ch, inSeq: frame.inSeq, ...(taken ? { result: says.key } : { result: 'refused', reason: 'channel-not-ready' }) });
     } else if (frame.t === 'term.in.sync') send({ t: 'term.in.synced', ch, sid, epoch: frame.epoch, syncedThroughInSeq: frame.lastAckedInSeq, evicted: false });
     else if (frame.t === 'x-sx-watch') { watch = frame; tell(); }
   };
@@ -134,6 +139,19 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
       send({ t: 'term.gap', ch: screen.ch, fromSeq, toSeq: written[sid] += records });
       open(true);
       return output(rest);
+    },
+    /** They are gone too, and its keys are closed. It says so with `tell`, once its program is quiet. The whole `screen` ends it. */
+    repair(records: number, kind: 'recent' | 'older') {
+      const sid = String(screen.sid);
+      repairs = kind;
+      return {
+        tell() {
+          const fromSeq = written[sid] + 1;
+          send({ t: 'term.gap', ch: screen.ch, fromSeq, toSeq: written[sid] += records });
+          open(true, 1);
+        },
+        screen(text: string) { repairs = undefined; return output(text); },
+      };
     },
     /** The chat of the session is shared from now on, with what is already written in it. */
     share(written: readonly ChatEvent[]) { told = [...written]; story = teller(); tell(); },

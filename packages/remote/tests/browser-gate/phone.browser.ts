@@ -509,6 +509,65 @@ test('should say that the keys wait for the terminal, next to them, when the wor
   await closed('terminal.keys.wait');
 });
 
+/** A terminal under control, whose program writes more than what gets here: the workstation takes its keys no more, and tells why later. */
+async function flooded(t: TestContext, kind: 'recent' | 'older') {
+  const { page, desk, confirmPasskey } = await opened(t, undefined, short);
+  const bar = page.locator('[slot=header-actions]');
+  const popup = page.waitForEvent('popup', { timeout: 5_000 });
+  await bar.getByRole('button', { name: fr('control.take'), exact: true }).tap({ timeout: 5_000 });
+  await confirmPasskey(await popup);
+  const panel = page.locator('#terminal-panel');
+  const key = (name: string, state = 'enabled') => panel.getByRole('button', { name, exact: true }).and(page.locator(':' + state));
+  await key('Tab').waitFor({ timeout: 5_000 });
+  desk.output('One more line.\r\n');
+  await written(page, 'One more line.').waitFor({ timeout: 2_000 });
+  const { tell, screen } = desk.repair(400, kind);
+  return {
+    page, desk, key, said: (message: MessageKey) => panel.getByText(fr(message), { exact: true }),
+    async tell() { tell(); await key('Tab', 'disabled').waitFor({ timeout: 2_000 }); },
+    /** Its screen comes. One key more goes through the site with its number, under the same control. */
+    async goesOn(number: number) {
+      screen('The last line.\r\n');
+      await written(page, 'The last line.').waitFor({ timeout: 2_000 });
+      await bar.getByText(fr('control.granted')).waitFor({ timeout: 2_000 });
+      await key('Tab').tap({ timeout: 2_000 });
+      const { inSeq, epoch } = await desk.next('term.in', ({ dataB64 }) => dataB64 === 'CQ==');
+      assert.deepEqual([inSeq, epoch], [number, 1]);
+    },
+  };
+}
+
+test('should take a Ctrl-C alone in an endless scroll, and need no control again for it nor after it', async (t) => {
+  const { page, desk, key, said, tell, goesOn } = await flooded(t, 'recent');
+  await page.locator('#terminal-output').tap();
+  await page.keyboard.type('l');
+  const lost = said('terminal.inputMissed');
+  await lost.waitFor({ timeout: 2_000 });
+  await key('Tab', 'disabled').waitFor({ timeout: 2_000 });
+  await page.screenshot({ path: '/shots/phone-endless.png', animations: 'disabled' });
+  assert.equal(await inSight(lost), true);
+  await key('Ctrl-C').tap({ timeout: 2_000 });
+  await tell();
+  await page.locator('#terminal-output').tap();
+  await page.keyboard.type('stop\r');
+  await page.keyboard.press('Control+c');
+  await desk.next('term.in', ({ inSeq }) => inSeq === 3);
+  await page.screenshot({ path: '/shots/phone-repair.png', animations: 'disabled' });
+  assert.equal(desk.typed(), '\x03\x03', 'its button, then the keyboard');
+  await goesOn(4);
+});
+
+test('should lose the Ctrl-C alone, and say so, when an older workstation refuses it', async (t) => {
+  const { page, desk, key, said, tell, goesOn } = await flooded(t, 'older');
+  await tell();
+  await key('Ctrl-C').tap({ timeout: 2_000 });
+  const lost = said('terminal.interruptRefused');
+  await lost.waitFor({ timeout: 2_000 });
+  await page.screenshot({ path: '/shots/phone-repair-refused.png', animations: 'disabled' });
+  assert.deepEqual([await inSight(lost), await key('Ctrl-C').count(), desk.typed()], [true, 1, '']);
+  await goesOn(2);
+});
+
 test('should keep the text of the terminal when a question comes before control, and say so', async (t) => {
   const events = saveReport();
   const { page, desk, confirmPasskey } = await opened(t, events.slice(0, -1), short);
