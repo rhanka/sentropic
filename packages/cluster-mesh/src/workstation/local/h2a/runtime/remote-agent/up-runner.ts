@@ -20,7 +20,7 @@ import type { QualifiedClockSampler, QualifiedNativeClockOptions } from "./quali
 import type { RunnerAuthorityCheck } from "./runner-authority.js";
 import { readRemoteControlKillFlag, retireRunnerAuthority } from "./service.js";
 import { disableRemoteControlServing } from "./serving-state.js";
-import { revokeAllShareOptIns, type ShareRevokeAllResult } from "./share-allowlist.js";
+import { readShareOptIn, revokeAllShareOptIns, type ShareRevokeAllResult } from "./share-allowlist.js";
 import { createShareRevocationController, type ShareRevocationController } from "./share-revocation.js";
 import type { TerminalBridge } from "./terminal-bridge.js";
 import {
@@ -353,7 +353,7 @@ export interface RemoteDrainReport {
   readonly byeFlushed: boolean;
   readonly elapsedMs: number;
   /** The steps that ran out of budget, in the order they are attempted. */
-  readonly timedOut?: readonly ("leases" | "bye")[];
+  readonly timedOut?: readonly ("leases" | "bye" | "conversation")[];
 }
 
 export interface RemoteUpRunnerStatus {
@@ -367,6 +367,8 @@ export interface RemoteUpRunner {
   /** Start the link; a refusal is returned, never thrown. */
   start(): { readonly ok: boolean; readonly reason?: string; readonly message?: string };
   status(): RemoteUpRunnerStatus;
+  /** Close withdrawn channels before answering either local control path. */
+  revokeSession(sid: string): readonly number[];
   /** `down` / `kill`: revoke every opt-in, stop the link, persist the stop. */
   stop(reason?: string): RemoteUpRunnerStatus;
   /**
@@ -417,11 +419,11 @@ export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRu
   /** H9 (amendment 11): who to tell when the link ends for good. */
   let linkTerminationListener: ((cause: TrunkLinkTerminationCause) => void) | null = null;
   let ackController: ShareRevocationController | null = null;
-  /**
-   * Who the acknowledgement controller must close and report: the bridge owns
-   * the channels, so it is asked for the `sid`'s open channels BEFORE the
-   * closure record is written and told about each one afterwards.
-   */
+
+  function revokeSession(sid: string): readonly number[] {
+    return options.terminalBridge?.revokeLocal(sid, readShareOptIn({ ...options, sid })) ?? [];
+  }
+
   function startAckController(): void {
     const bridge = options.terminalBridge;
     if (bridge === undefined || ackController !== null) return;
@@ -435,9 +437,9 @@ export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRu
       onTermChannelClose: () => undefined,
       onCatalogueRemove: () => undefined,
       onTermClosed: () => undefined,
-      getTermChannels: (sid: string) => bridge.openChannels(sid),
-      // What this agent serves is what it has open. A signal that names no sid
-      // closes every channel the bridge still holds.
+      // The bridge closes the channels together and returns the exact list
+      // for this acknowledgement, including an empty list during a cut.
+      getTermChannels: revokeSession,
       getServedSids: () => bridge.servedSids()
     });
     ackController.start();
@@ -617,23 +619,26 @@ export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRu
       REMOTE_DRAIN_MAX_MS,
       Math.max(1, drainOptions.deadlineMs ?? REMOTE_DRAIN_MAX_MS)
     );
-    const startedAt = Date.now();
-    const timedOut: ("leases" | "bye")[] = [];
+    const monotonicNow = () => clock.monotonicNow?.() ?? performance.now();
+    const startedAt = monotonicNow();
+    const remaining = () => Math.max(0, deadlineMs - (monotonicNow() - startedAt));
+    const timedOut: ("leases" | "bye" | "conversation")[] = [];
 
     // 1. Synchronous local fence (Q7 step 1).
     disableRemoteControlServing(options.root);
     const fenced = retireRunnerAuthority(options.root, options);
     const denied = revokeAllShareOptIns(options, "immediate");
     stopAckController();
+    const cleanup = client?.beginStop()?.then(() => true, () => false);
 
     // 2. Release every lease and wait for the host, while the trunk is open.
     const stopScan = reason === "lifetime-exceeded"
-      ? client?.waitForHardExpiryScan(deadlineMs - (Date.now() - startedAt))
+      ? client?.waitForHardExpiryScan(remaining())
       : undefined;
     const bridge = options.terminalBridge;
     const releases =
       bridge !== undefined
-        ? await bridge.releaseAllLeases(Math.min(REMOTE_DRAIN_RELEASE_BUDGET_MS, deadlineMs))
+        ? await bridge.releaseAllLeases(Math.min(REMOTE_DRAIN_RELEASE_BUDGET_MS, remaining()))
         : { released: 0, timedOut: false };
     if (releases.timedOut) timedOut.push("leases");
     if (stopScan) await stopScan;
@@ -645,13 +650,22 @@ export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRu
     // is left of the budget rather than by a second timer of its own.
     if (bye.byeSent) await new Promise<void>((resolve) => setTimeout(resolve, 0));
 
-    // 4. What a stopped runner must not leave behind.
+    // 4. A worker exits immediately after drain. Finish pending unlinks out
+    // of the same budget, without holding up the broker's acknowledgement.
+    if (cleanup) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timeout = new Promise<boolean>(resolve => {
+        timer = setTimeout(() => resolve(false), remaining());
+      });
+      if (!(await Promise.race([cleanup, timeout]))) timedOut.push("conversation");
+      clearTimeout(timer);
+    }
     lock?.release();
     lock = null;
     runnerIncarnation = null;
     stopped = { reason };
 
-    const elapsedMs = Date.now() - startedAt;
+    const elapsedMs = monotonicNow() - startedAt;
     return {
       drained: fenced && denied.ok && timedOut.length === 0 && elapsedMs <= deadlineMs,
       leasesReleased: releases.released,
@@ -664,6 +678,7 @@ export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRu
   return {
     start,
     status,
+    revokeSession,
     stop,
     drain,
     onLinkTerminated(listener): void {
