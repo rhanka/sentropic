@@ -338,3 +338,33 @@ test('a row whose generation no terminal can have takes no summary, and its noti
   assert.equal(shown()[0].summary, undefined);
   assert.deepEqual([page.socket.closed, node.socket.closed], [undefined, undefined]);
 });
+
+test('a link that comes back says nothing under the approval of the previous one while its workspaces are checked', async (t) => {
+  let refuse: ((value: null) => void) | undefined;
+  let lookups = 0;
+  // The first link is approved; the role of the owner ends before the second one, whose lookup waits, then refuses.
+  const verifyWorkspace = async ({ workspaceId }: { workspaceId: string }) =>
+    ++lookups === 1 ? { workspaceId, name: 'A' } : await new Promise<null>((resolve) => { refuse = resolve; });
+  const s = await listed(t, [row({ workspaceId: 'ws-a' })], { verifyWorkspace });
+  await flow();
+  s.node.receive(summary());
+  s.settle();
+  await flow();
+  s.settle();
+  assert.deepEqual(s.shown()[0].summary, said);
+  const from = s.page.socket.frames.length;
+  s.node.drop();
+  const back = s.dialTrunk();
+  let catSeq = 0;
+  const send = (record: object, bytes: number) => back.link!.receive({ v: 1, ch: 1, s: 1, catSeq: ++catSeq, nodeId: attachment.nodeId, snapId: 'back', ...record } as TrunkRecord, bytes);
+  send({ t: 'cat.snapshot.part', part: 0, rows: [row({ workspaceId: 'ws-a' })] }, 300);
+  send({ t: 'cat.snapshot.end', partCount: 1, totalRows: 1, truncatedRows: 0 }, 180);
+  back.link!.receive(summary({ lastLine: 'Said on the second link.' }));
+  for (let i = 0; i < 5; i++) { await flow(); s.settle(1_000); }
+  refuse!(null);
+  await flow();
+  s.settle(5_000);
+  const parts = s.page.socket.frames.slice(from).filter(({ t: type }) => type === 'cat.snapshot.part');
+  assert.doesNotMatch(JSON.stringify(parts), /Said on the second link/, 'in no part, before or after the refusal');
+  assert.deepEqual([s.page.socket.closed, back.socket.closed], [undefined, undefined]);
+});
