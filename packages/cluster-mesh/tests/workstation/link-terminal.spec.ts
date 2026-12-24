@@ -6,6 +6,36 @@ import { epoch, rollingLink } from './fixtures/rolling-link.js';
 const terminal = (ch: number) => ({ ch, sid: 'session-' + ch, mode: 'observe', afterSeq: null, receivedSegBytes: 0 });
 const credit = (ch: number) => ({ ch, receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 1, sendLimitBytes: 100 });
 
+it('addresses a control error on an observer-only channel from the local attachment', async () => {
+  const target = { id: 'native', generation: 'g', incarnation: 'i' };
+  const bridge = createTerminalBridge({
+    catalogue: {
+      resolveOpen: async sid => ({ ...target, sid, nativeId: target.id, socketPath: 'fake', ok: true }),
+      onUnavailable: () => () => {},
+      withShareAllowed(_sid, enqueue) { enqueue(); return { allowed: true }; },
+    },
+    connectNativeClient: async () => ({
+      attachObserver: async () => ({ ...target, role: 'observer', controllerEpoch: 1 }),
+      state: async () => ({ ...target, status: 'running', latestSeq: 0, cols: 80, rows: 24, holderKind: 'none',
+        exit: null, stopSignal: null, controlled: false }),
+      readOutput: async () => ({ ...target, latestSeq: 0, gap: null, chunks: [] }),
+      close() {},
+    }),
+  });
+  onTestFinished(() => bridge.dispose());
+  const replies: Record<string, unknown>[] = [];
+  const ctx: TrunkChannelContext = {
+    ch: 2, linkGeneration: 1, close() {}, availableOutput: () => ({ records: 0, bytes: 0 }),
+    trySendOutput: () => 'no-credit', sendControl(record) { replies.push(record); return true; },
+  };
+  const { sid } = terminal(2);
+  bridge.onOpen({ ...terminal(2), v: 1, t: 'term.open', mode: 'observe', s: 1 }, ctx);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  expect(replies.at(-1)?.t).toBe('term.opened');
+  bridge.onRecord?.(2, { v: 1, s: 2, ch: 2, t: 'term.ctl', action: 'acquire', sid, generation: 'other', incarnation: 'other' });
+  expect(replies.at(-1)).toMatchObject({ t: 'err', code: 'control-unavailable', sid, generation: 'g', incarnation: 'i' });
+});
+
 it.each([false, true])('opens once and gates output with credit during replay = %s', async duringReplay => {
   let reads = 0;
   let states = 0;
