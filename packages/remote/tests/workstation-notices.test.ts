@@ -106,6 +106,66 @@ test('the open terminal and its share stay when only the state changes', async (
   settle();
   assert.deepEqual([page.socket.all('term.exit'), page.socket.all('err')], [[], []]);
 });
+
+test('nothing is said any more of a workstation that is gone, nor by its next link before it speaks', async (t) => {
+  const s = await listed(t);
+  s.node.receive(summary());
+  s.node.receive(named('Bureau de Zoé 🌻'));
+  s.settle();
+  assert.equal(s.end().workstationName, 'Bureau de Zoé 🌻');
+  s.node.drop();
+  s.acknowledge();
+  assert.deepEqual([s.end().offline, s.end().workstationName], [true, undefined]);
+  const back = s.dialTrunk();
+  let catSeq = 0;
+  const send = (record: object, bytes: number) => back.link!.receive({ v: 1, ch: 1, s: 1, catSeq: ++catSeq, nodeId: attachment.nodeId, snapId: 'back', ...record } as TrunkRecord, bytes);
+  send({ t: 'cat.snapshot.part', part: 0, rows: [row()] }, 300);
+  send({ t: 'cat.snapshot.end', partCount: 1, totalRows: 1, truncatedRows: 0 }, 180);
+  s.acknowledge();
+  assert.deepEqual([s.end().offline, s.end().workstationName, s.shown()[0].summary], [undefined, undefined, undefined]);
+});
+
+test('what is said goes when no page watches any more, and is said again to the next watch', async (t) => {
+  const s = await listed(t);
+  s.node.receive(summary());
+  s.node.receive(named('Bureau'));
+  s.settle();
+  s.page.drop();
+  assert.equal(s.node.socket.last('watch.stop').t, 'watch.stop');
+  // Said while nobody watches: the workstation says it again after its next `watch.start`.
+  s.node.receive(summary({ lastLine: 'unseen' }));
+  const next = reader(await s.browser());
+  assert.equal(s.node.socket.frames.filter(({ t: type }) => type === 'watch.start').length, 2);
+  s.list(s.node);
+  s.clock.advance(5_000);
+  next.acknowledge();
+  assert.deepEqual([next.end().workstationName, next.shown()[0].summary], [undefined, undefined]);
+  s.node.receive(summary());
+  s.node.receive(named('Bureau'));
+  s.clock.advance(0);
+  next.acknowledge();
+  assert.deepEqual([next.end().workstationName, next.shown()[0].summary], ['Bureau', said]);
+});
+
+test('what is said of a session goes with its row, and stays when the list fails and comes back', async (t) => {
+  const s = await listed(t);
+  s.node.receive(summary());
+  s.node.receive(named('Bureau'));
+  s.settle();
+  // The workstation says each thing once per watch: a list that fails and comes back keeps it.
+  s.node.receive({ v: 1, t: 'err', ch: 1, s: 3, code: 'catalogue-too-large', retryable: false } as unknown as TrunkRecord);
+  s.settle();
+  assert.deepEqual([s.end().totalRows, s.end().workstationName], [0, undefined]);
+  s.list(s.node);
+  s.settle();
+  assert.deepEqual([s.end().workstationName, s.shown()[0].summary], ['Bureau', said]);
+  s.list(s.node, []);
+  s.settle(5_000);
+  s.list(s.node);
+  s.settle(5_000);
+  assert.deepEqual([s.end().totalRows, s.shown()[0].summary], [1, undefined]);
+});
+
 test('only a name that a person can have chosen is given', async (t) => {
   for (const name of ['', '   ', 'two\nlines', 'x'.repeat(65), 'é'.repeat(33), 'a\u202eb', 'a\ud800', 'a\u2029b', 7, undefined,
     ' NODE ', attachment.tenantId, attachment.enrolmentRef, attachment.meshId.toUpperCase()]) {
