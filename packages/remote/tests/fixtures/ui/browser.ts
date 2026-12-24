@@ -60,10 +60,17 @@ export function browserFixture() {
   };
 }
 
+/** A button by its name or by its visible words: a name can say more than them. */
 export function button(root: HTMLElement, label: string): HTMLButtonElement {
-  const element = [...root.querySelectorAll('button')].find((item) => (item.getAttribute('aria-label') ?? item.textContent) === label);
+  const element = [...root.querySelectorAll('button')].find((item) => [item.getAttribute('aria-label'), item.textContent].includes(label));
   if (!element) throw new Error('Missing button ' + label);
   return element;
+}
+
+/** Chooses a language in the header, as a person does. */
+export function speak(root: HTMLElement, choice: 'fr' | 'en' | 'browser'): void {
+  root.querySelector<HTMLButtonElement>('button[aria-controls="language-choices"]')!.click();
+  root.querySelectorAll<HTMLButtonElement>('#language-choices button')[['fr', 'en', 'browser'].indexOf(choice)].click();
 }
 
 export const work: CatalogueRow = { sid: 'session-1', name: 'Build review', operable: true, workStatus: 'working', cliHost: 'Codex' };

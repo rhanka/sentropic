@@ -1,13 +1,17 @@
 // The language of the page in a real browser: its own by default, then the one chosen by hand.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { Locator } from 'playwright';
+import type { Locator, Page } from 'playwright';
 import { messages } from '../../src/ui/i18n/messages.ts';
 import { foreignTexts } from '../fixtures/ui/language.ts';
 import { liveBrowser, locked, screenshots } from '../fixtures/live/chromium.ts';
 import { workstation } from '../fixtures/live/peers.ts';
 
-for (const [locale, lang] of [['fr-CA', 'fr'], ['en-US', 'en']] as const) {
+// Both themes: the page follows the browser, and its terminal reads its colours when it opens.
+for (const [locale, lang, theme] of [
+  ['fr-CA', 'fr', 'light'], ['en-US', 'en', 'light'], ['fr-CA', 'fr', 'dark'], ['en-US', 'en', 'dark'],
+] as const) {
+  const shoot = (page: Page, screen: string) => screenshots(page, `language-${lang}-${theme}-${screen}`);
   const foreign = foreignTexts(lang);
   // What a person reads, and what a screen reader or a tooltip says.
   const spoken = async (part: Locator) => [
@@ -16,41 +20,53 @@ for (const [locale, lang] of [['fr-CA', 'fr'], ['en-US', 'en']] as const) {
       ['aria-label', 'title', 'placeholder'].map((name) => node.getAttribute(name) ?? ''))),
   ].filter(Boolean);
 
-  test(`should speak ${lang} from the first screen in a ${locale} browser`, async (t) => {
-    const { live, page } = await liveBrowser(t, {}, locale);
+  test(`should speak ${lang} from the first screen in a ${locale} browser, ${theme}`, async (t) => {
+    const { live, page } = await liveBrowser(t, {}, locale, theme);
     const check = async (screen: string) => {
       assert.deepEqual(foreign(await spoken(page.locator('body'))), [], screen);
-      await screenshots(page, `language-${lang}-${screen}`);
+      await shoot(page, screen);
     };
     assert.equal(await page.locator('html').getAttribute('lang'), lang);
     await page.getByRole('heading', { name: messages['empty.none'][lang], exact: true }).waitFor();
     await check('empty');
-    await page.getByRole('button', { name: messages['stop.all'][lang], exact: true }).click();
+    await page.getByRole('button', { name: messages['stop.allName'][lang], exact: true }).click();
     await page.getByRole('button', { name: messages['stop.confirm'][lang], exact: true }).waitFor();
     await check('stop');
     await page.getByRole('button', { name: messages['stop.cancel'][lang], exact: true }).click();
-    await workstation(t, live, ['shell-1']);
-    await page.getByRole('button', { name: 'shell-1', exact: true }).click();
+    await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name: 'Weekly report' });
+    await page.getByRole('button', { name: 'Weekly report', exact: true }).click();
     await page.getByRole('button', { name: messages['control.take'][lang], exact: true }).waitFor();
     assert.equal(await page.locator('#terminal-panel').isVisible(), true);
-    await page.getByText(messages['work.idle'][lang], { exact: true }).waitFor();
+    await page.locator('#terminal-heading').getByText('Weekly report', { exact: true }).waitFor();
     await check('session');
+    // The stop that was just sent: its facts, then the lock that the next connection shows.
+    await page.getByRole('button', { name: messages['stop.allName'][lang], exact: true }).click();
+    await page.getByRole('button', { name: messages['stop.confirm'][lang], exact: true }).click();
+    await page.locator('.remote-kill-facts').getByText(messages['stop.fenced'][lang], { exact: true }).waitFor();
+    await page.locator('.remote-latch-banner').getByText(messages['lock.killed'][lang], { exact: true }).waitFor();
+    await check('stopped');
   });
 
-  test(`should explain a locked site in ${lang}`, async (t) => {
-    const { page } = await liveBrowser(t, { controlStateStore: locked('recoveryRequired') }, locale);
-    const card = page.locator('.remote-latch-banner');
-    await card.getByText(messages['lock.recoveryRequired'][lang], { exact: true }).waitFor();
-    assert.deepEqual(foreign(await spoken(card)), []);
-    const resume = card.getByRole('button', { name: messages['recover.resume-after-unclean'][lang], exact: true });
-    assert.equal(await resume.getAttribute('title'), messages['recover.passkey'][lang]);
-    await screenshots(page, `language-${lang}-locked`);
-  });
+  for (const [latch, op] of [['recoveryRequired', 'resume-after-unclean'], ['killed', 'reactivate']] as const) {
+    test(`should explain a locked site in ${lang}, ${theme}: ${latch}`, async (t) => {
+      const { page } = await liveBrowser(t, { controlStateStore: locked(latch) }, locale, theme);
+      const card = page.locator('.remote-latch-banner');
+      await card.getByText(messages[`lock.${latch}`][lang], { exact: true }).waitFor();
+      assert.deepEqual(foreign(await spoken(card)), []);
+      const recover = card.getByRole('button', { name: messages[`recover.${op}`][lang], exact: true });
+      assert.equal(await recover.getAttribute('title'), messages['recover.passkey'][lang]);
+      await shoot(page, latch);
+    });
+  }
 }
 
-test('should keep the language chosen by hand, in the passkey window too', async (t) => {
+test('should keep the language chosen by hand, in the passkey window too, then follow the browser again', async (t) => {
   const { page, context, origin } = await liveBrowser(t, {}, 'en-US');
-  await page.locator('header select').selectOption('fr');
+  const choose = async (line: string) => {
+    await page.locator('header [aria-controls=language-choices]').click();
+    await page.locator('#language-choices').getByText(line, { exact: true }).click();
+  };
+  await choose(messages['language.fr'].en);
   await page.getByRole('heading', { name: messages['empty.none'].fr, exact: true }).waitFor();
   await page.reload();
   await page.getByRole('heading', { name: messages['empty.none'].fr, exact: true }).waitFor();
@@ -60,4 +76,8 @@ test('should keep the language chosen by hand, in the passkey window too', async
   await confirmation.getByText(messages['stepUp.page.noOpener'].fr, { exact: true }).waitFor();
   assert.equal(await confirmation.getByRole('heading').innerText(), messages['stepUp.blank.title'].fr);
   assert.equal(await confirmation.title(), messages['stepUp.blank.title'].fr + ' — Sentropic Remote');
+  await choose(messages['language.browser'].fr);
+  await page.getByRole('heading', { name: messages['empty.none'].en, exact: true }).waitFor();
+  await page.reload();
+  await page.getByRole('heading', { name: messages['empty.none'].en, exact: true }).waitFor();
 });

@@ -240,7 +240,8 @@ interface Link {
   channels: Map<number, Channel>;
   nextCh: number;
   watching: boolean;
-  catalogueReady: boolean;
+  /** Undefined until the first list of this link, false once the workstation withdrew its list. */
+  catalogueReady?: boolean;
 }
 
 /** Server-internal snapshot. Re-resolve the reference before each delivery or effect. */
@@ -618,7 +619,7 @@ export class RemoteBroker {
     this.#nodes.set(key, node);
     const link: Link = {
       node, socket, mayOperate, catalogue: this.#catalogue.onAdmitted(node.attachment),
-      credit: new CreditLedger(), channels: new Map(), nextCh: 2, watching: false, catalogueReady: false,
+      credit: new CreditLedger(), channels: new Map(), nextCh: 2, watching: false,
     };
     node.link = link;
     this.#audit.record('trunk-connected', 1, { nodeId });
@@ -1078,7 +1079,9 @@ export class RemoteBroker {
         this.#open(browser, record, channel);
         return;
       case 'credit':
-        if (!channel || !channel.credit.accept(record)) this.#dropBrowser(browser, 'protocol-error');
+        // The page grants its window right behind the open: the open may be refused already.
+        if (!channel) return;
+        if (!channel.credit.accept(record)) this.#dropBrowser(browser, 'protocol-error');
         else this.#grantTerminal(channel);
         return;
       case 'term.close':
@@ -1312,7 +1315,7 @@ export class RemoteBroker {
     const { browser, mapping, node, identity, sid } = channel;
     return this.#accepting && channel.browserReady && !!browser.socket && !!identity &&
       !!mapping?.opened && mapping.chat?.view === view && mapping.chat.socket === browser.socket &&
-      node.link === mapping.link && mapping.link.catalogueReady && mapping.link.channels.get(mapping.ch) === channel &&
+      node.link === mapping.link && mapping.link.catalogueReady === true && mapping.link.channels.get(mapping.ch) === channel &&
       browser.channels.get(view.ch) === channel && browser.id === view.connectionId &&
       sameScope(browser.session, node.attachment) && sameTerminal(channel, view) &&
       identity.shareRevision === view.shareRevision &&
@@ -1454,6 +1457,9 @@ export class RemoteBroker {
         ...(channel.identity.shareRevision === undefined ? {} : { shareRevision: channel.identity.shareRevision }),
       }),
     });
+    // No delay: the workstation drops its link on credit for a channel it has already
+    // refused, so the credit has to follow the open before a refusal can be ready.
+    this.#grantTerminal(channel);
   }
 
   #fromTrunk(link: Link, record: TrunkRecord, encodedBytes?: number): void {
@@ -1510,8 +1516,20 @@ export class RemoteBroker {
       }
       return;
     }
-    if (!mapping.opened) return this.#dropLink(link, 'protocol-error');
     if ('sid' in record && record.sid !== channel.sid) return this.#dropLink(link, 'protocol-error');
+    if (record.t === 'term.exit' || (record.t === 'term.closed' && !mapping.opened)) {
+      // Also before `term.opened`: the session can end, or its share be withdrawn, during its
+      // open. The workstation has retired the channel: a close sent back would cut its link.
+      this.#unmap(channel, false);
+      this.#sendChannel(channel, record.t === 'term.exit' ? { ...record, ch: channel.ch } : {
+        t: 'term.exit', ch: channel.ch, sid: channel.sid,
+        ...(record.reason !== undefined ? { reason: record.reason } : {}),
+      });
+      this.#remove(channel);
+      if (record.t === 'term.closed' && record.reason === 'opt-out') this.revokeShare(record.sid);
+      return;
+    }
+    if (!mapping.opened) return this.#dropLink(link, 'protocol-error');
     switch (record.t) {
       case 'term.out':
         this.#output(channel, mapping, record);
@@ -1524,10 +1542,6 @@ export class RemoteBroker {
         return;
       case 'term.in.synced':
         this.#synced(channel, record);
-        return;
-      case 'term.exit':
-        this.#sendChannel(channel, { ...record, ch: channel.ch });
-        this.#remove(channel);
         return;
       case 'term.closed':
         // §4.3.4 / SAT-19: `h2a remote off` — opt-out closes subscriptions and
@@ -1689,7 +1703,9 @@ export class RemoteBroker {
 
   #grantTerminal(channel: Channel): void {
     const mapping = channel.mapping;
-    if (!mapping?.opened || !channel.browserReady || !channel.browser.socket) return;
+    // Also before `term.opened`: a workstation with output to replay answers an open only
+    // once it holds credit. Nothing reaches the page before the checks of `#opened`.
+    if (!mapping || !channel.browserReady || !channel.browser.socket) return;
     const credit = mapping.credit.grant(mapping.ch,
       channel.credit.limitSeq - channel.credit.seq,
       Math.min(recordBytes, channel.credit.limitBytes - channel.credit.bytes));
@@ -3529,11 +3545,11 @@ export class RemoteBroker {
     const offlineNodes = new Set<string>();
     for (const node of this.#nodes.values()) {
       if (!node.revision || !sameScope(browser.session, node.attachment)) continue;
-      // Only a dropped link is marked offline; a link up with a failed
-      // catalogue clears the rows without proposing a reconnect `up`.
+      // A dropped link is marked offline until the first list of the next one; a link up
+      // with a failed catalogue clears the rows without proposing a reconnect `up`.
       const slice = node.link?.catalogueReady ? this.#visibleSlice(node.attachment)
-        : node.link === undefined ? offlineCatalogue
-        : emptyCatalogue;
+        : node.link?.catalogueReady === false ? emptyCatalogue
+        : offlineCatalogue;
       if (slice) {
         entries.push({ nodeId: node.attachment.nodeId, revision: node.revision, slice });
         if (slice.offline) offlineNodes.add(node.attachment.nodeId);

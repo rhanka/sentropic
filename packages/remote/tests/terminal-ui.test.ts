@@ -1,17 +1,41 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import type { TestContext } from 'node:test';
 import { inputRecords } from '../src/broker/flow.ts';
 import { clockJumpLoss, leaseExpiredLoss } from '../src/broker/protocol.ts';
+import type { BrowserRecord } from '../src/broker/protocol.ts';
 import { messages } from '../src/ui/i18n/messages.ts';
 import { localizeTexts } from '../src/ui/i18n/text.ts';
-import { openTerminal } from '../src/ui/terminal/view.ts';
+import { OPEN_TIMEOUT_MS, openTerminal } from '../src/ui/terminal/view.ts';
 import { mountRemote } from '../src/ui/catalogue/index.ts';
 import { mountPromptBar } from '../src/ui/terminal/prompt-bar.ts';
-import { createXterm, installOutputPolicy, type TerminalSurface } from '../src/ui/terminal/xterm.ts';
+import { createXterm, installOutputPolicy } from '../src/ui/terminal/xterm.ts';
+import type { MountTerminal, TerminalCallbacks, TerminalSurface } from '../src/ui/terminal/xterm.ts';
 import { Terminal } from '@xterm/xterm/lib/xterm.mjs';
 import {
   address, ansiOutput, browserFixture, button, hostileOutput, mobileViewport, opened, snapshotEnd, snapshotPart, work,
 } from './fixtures/ui/browser.ts';
+
+/** What the library looks for around it, for the time of a test. */
+function around(t: TestContext, window: ReturnType<typeof browserFixture>['window']) {
+  for (const [name, value] of Object.entries({ window, document: window.document, ResizeObserver: window.ResizeObserver })) {
+    Object.defineProperty(globalThis, name, { configurable: true, value });
+    t.after(() => { Reflect.deleteProperty(globalThis, name); });
+  }
+}
+
+/** The library itself, in a page that gives no place to anything. */
+function library(t: TestContext, callbacks: Partial<TerminalCallbacks> = {}) {
+  const { window, root } = browserFixture();
+  let surface: TerminalSurface | undefined;
+  t.after(async () => {
+    surface?.dispose();
+    await window.happyDOM.close();
+  });
+  around(t, window);
+  surface = createXterm(root, { key() {}, paste() {}, scrolled() {}, ...callbacks });
+  return { window, surface };
+}
 
 test('should replay output, guard paste and stop, and fence input loss at 390 px', async (t) => {
   const fixture = browserFixture();
@@ -65,7 +89,7 @@ test('should replay output, guard paste and stop, and fence input loss at 390 px
   assert.doesNotMatch(fixture.root.textContent!, /resend/i);
   callbacks.key('x');
   assert.equal(input().length, 1);
-  button(fixture.root, 'Take control').click();
+  button(fixture.root, 'I checked, resume').click();
   socket.emit({ ...address, t: 'term.ctl.state', state: 'granted', epoch: 2 });
   callbacks.paste('\x1b[201~echo unsafe');
   assert.equal(input().length, 1);
@@ -114,18 +138,6 @@ test('should render ANSI with xterm, discard OSC 52 and emit only explicit live 
 });
 
 test('should emit each keystroke and IME commit once and intercept native paste', async (t) => {
-  const { window, root } = browserFixture();
-  const globals = { window, document: window.document, ResizeObserver: window.ResizeObserver };
-  let surface: TerminalSurface | undefined;
-  t.after(async () => {
-    surface?.dispose();
-    await window.happyDOM.close();
-  });
-  for (const [name, value] of Object.entries(globals)) {
-    Object.defineProperty(globalThis, name, { configurable: true, value });
-    t.after(() => { Reflect.deleteProperty(globalThis, name); });
-  }
-
   // xterm detects Node at import time. Exercise its Windows AltGr path in the DOM fixture.
   const open = Terminal.prototype.open;
   t.mock.method(Terminal.prototype, 'open', function (this: Terminal, host: HTMLElement) {
@@ -135,7 +147,7 @@ test('should emit each keystroke and IME commit once and intercept native paste'
   });
   const keys: string[] = [];
   const pastes: string[] = [];
-  surface = createXterm(root, { key: (key) => keys.push(key), paste: (data) => pastes.push(data) });
+  const { window, surface } = library(t, { key: (key) => keys.push(key), paste: (data) => pastes.push(data) });
   surface.setInputEnabled(true);
   const keyboard = window.document.querySelector('textarea')!;
 
@@ -180,6 +192,94 @@ test('should emit each keystroke and IME commit once and intercept native paste'
   assert.deepEqual(keys, [...capitals, '€', 'à', '漢']);
 });
 
+/** A session that the test opens as often as it wants, on the terminal that the page is given. */
+function openings(t: TestContext, terminal: MountTerminal) {
+  const f = browserFixture();
+  around(t, f.window);
+  const app = mountRemote(f.root, { ...f, terminal, autoReconnect: true });
+  t.after(async () => { app.dispose(); await f.window.happyDOM.close(); });
+  f.sockets[0].ready();
+  f.sockets[0].emit(snapshotPart(1, 'desk', 'a', [work]));
+  f.sockets[0].emit(snapshotEnd(2, 'desk', 'a'));
+  button(f.root, work.name!).click();
+  return {
+    root: f.root,
+    emit: (...[frame]: Parameters<typeof f.sockets[0]['emit']>) => f.sockets.at(-1)!.emit(frame),
+    cut() {
+      f.sockets.at(-1)!.handlers.close();
+      button(f.root, 'Reconnect').click();
+      f.sockets.at(-1)!.ready();
+    },
+  };
+}
+
+test('should draw each opening with the size of the workstation: the first one, the next one and after a gap', async (t) => {
+  const mount = Terminal.prototype.open;
+  let terminal!: Terminal;
+  t.mock.method(Terminal.prototype, 'open', function (this: Terminal, host: HTMLElement) { terminal = this; mount.call(this, host); });
+  const { emit, cut } = openings(t, createXterm);
+  /** The program writes in the last corner of its screen. On any other size the word would land elsewhere. */
+  async function write(at: number, word: string, { cols, rows }: { cols: number; rows: number }) {
+    const text = `\x1b[${rows};${cols - word.length + 1}H${word}`;
+    emit({ ...address, t: 'term.out', firstSeq: at, lastSeq: at, seg: 0, segLast: true, dataB64: btoa(text) });
+    const corner = () => terminal.buffer.active.getLine(terminal.buffer.active.baseY + rows - 1)?.translateToString() ?? '';
+    for (let wait = 0; wait < 200 && !corner().trimEnd().endsWith(word); wait++) await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.deepEqual([terminal.cols, terminal.rows, corner()], [cols, rows, word.padStart(cols)]);
+  }
+  emit(opened);
+  await write(1, 'first', opened.size);
+  cut();
+  emit({ ...opened, size: { cols: 100, rows: 30 } });
+  await write(2, 'next', { cols: 100, rows: 30 });
+  emit({ t: 'term.gap', ch: 2, fromSeq: 3, toSeq: 8 });
+  emit({ ...opened, gap: true, latestSeq: 9, size: { cols: 120, rows: 40 } });
+  await write(9, 'whole', { cols: 120, rows: 40 });
+  assert.equal(terminal.buffer.active.length, 40, 'after a gap, nothing is left of what came before');
+});
+
+test('should say that a size of the workstation is of no use here, until it gives a good one', (t) => {
+  const sizes: number[][] = [];
+  const { root, emit, cut } = openings(t, (host, callbacks) => Object.assign(browserFixture().terminal(host, callbacks), {
+    hostSize(cols: number, rows: number) { sizes.push([cols, rows]); },
+  }));
+  const said = () => [...root.querySelectorAll('p')].some((line) => !line.hidden && /cannot use the size/.test(line.textContent!));
+  // A terminal that nobody sized, one larger than any screen, and what no workstation should send.
+  for (const size of [{ cols: 65_535, rows: 65_535 }, { cols: 100, rows: 501 }, { cols: 80.5, rows: 24 }, { cols: 80 }, undefined]) {
+    emit({ ...opened, size } as typeof opened);
+    assert.equal(said(), true, JSON.stringify(size));
+    cut();
+    emit(opened);
+    assert.equal(said(), false);
+    cut();
+  }
+  assert.deepEqual(sizes, Array(5).fill([80, 24]));
+});
+
+test('should keep the former size for what came before the size of the workstation, and refuse a size out of reach', async (t) => {
+  const { surface } = library(t);
+  const sizes: number[][] = [];
+  const write = () => new Promise<void>((resolve) => {
+    surface.write(new TextEncoder().encode('.'), undefined, () => { sizes.push([surface.cols, surface.rows]); resolve(); });
+  });
+  const before = write();
+  surface.hostSize!(100, 40);
+  await Promise.all([before, write()]);
+  for (const [cols, rows] of [[0, 40], [1_001, 40], [100, 0], [100, 501], [NaN, 40], [100, 40.5], [65_535, 65_535]]) surface.hostSize!(cols, rows);
+  await write();
+  assert.deepEqual(sizes, [[40, 18], [100, 40], [100, 40]]);
+});
+
+test('should leave alone a terminal that closes while something is on its way in', async (t) => {
+  const { surface } = library(t);
+  const resize = t.mock.method(Terminal.prototype, 'resize');
+  let written = 0;
+  surface.hostSize!(100, 40);
+  surface.write(new TextEncoder().encode('late'), undefined, () => { written++; });
+  surface.dispose();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual([resize.mock.callCount(), written], [0, 0]);
+});
+
 test('should wait for input reconciliation after a remap and never send pending input again', async (t) => {
   const fixture = browserFixture();
   const app = mountRemote(fixture.root, fixture);
@@ -209,7 +309,7 @@ test('should guard disabled key-bar chips and focus terminal only when pane is v
   let unitKeys = 0;
   let unitFocus = 0;
   const bar = mountPromptBar(unit.root, {
-    sendLine: () => true,
+    withControl() {}, submit() {},
     sendKey: () => { unitKeys++; return true; },
     focusTerminal: () => { unitFocus++; },
   });
@@ -318,7 +418,7 @@ test('chat and terminal share one view, grant and revocation boundary', async (t
   const f = browserFixture();
   const sent: string[] = [];
   const controller = openTerminal(f.root, {
-    ...address, nodeId: 'desk', title: 'Work', close() {}, terminal: f.terminal,
+    ...address, nodeId: 'desk', title: () => 'Work', close() {}, terminal: f.terminal,
     send(frame) { sent.push(frame.t); return true; },
   });
   t.after(async () => { controller.dispose(); await f.window.happyDOM.close(); });
@@ -373,7 +473,7 @@ test('gap recovery credits fragments but paints only a complete host screen with
   socket.handlers.close();
   button(f.root, 'Reconnect').click();
   f.sockets[1].ready();
-  assert.deepEqual(f.sockets[1].sent.at(-1), {
+  assert.deepEqual(f.sockets[1].sent.at(-2), {
     t: 'term.open', ch: 2, nodeId: 'desk', sid: work.sid, mode: 'observe',
     afterSeq: null, receivedSegBytes: 0, cols: 42, rows: 18,
   });
@@ -396,7 +496,7 @@ test('should name every way the broker ends control, and give the control back t
     socket.emit({ ...address, t: 'term.ctl.state', state: 'granted', epoch: 1 });
     socket.emit({ ...address, t: 'term.ctl.state', state, epoch: 1 });
     assert.ok(f.root.textContent!.includes(messages[`control.${state}`].en), state);
-    assert.equal(button(f.root, 'Take control').disabled, false, state);
+    assert.equal(button(f.root, 'Take control again').disabled, false, state);
   }
 });
 
@@ -417,11 +517,11 @@ test('should show raw key chips only and send single digits without Enter across
   t.after(async () => { await fixture.window.happyDOM.close(); });
   const sent: string[] = [];
   const bar = mountPromptBar(fixture.root, {
-    sendLine: () => false,
+    withControl() {}, submit() {},
     sendKey: (data) => { sent.push(data); return true; },
     focusTerminal: () => {},
   });
-  bar.setEnabled(true);
+  bar.show('send', true);
   for (const lang of ['fr', 'en']) {
     fixture.window.document.documentElement.lang = lang;
     localizeTexts(fixture.root);
@@ -432,4 +532,133 @@ test('should show raw key chips only and send single digits without Enter across
   for (const key of ['1', '2', '3', 'Enter', 'Esc']) button(fixture.root, key).click();
   assert.deepEqual(sent, ['1', '2', '3', '\r', '\x1b']);
   bar.dispose();
+});
+
+test('an open grants its window at once, survives a cut and offers a retry when nothing answers', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = browserFixture();
+  const reconnects: (() => void)[] = [];
+  const app = mountRemote(f.root, { ...f, autoReconnect: true, schedule(_delay, run) { reconnects.push(run); return () => {}; } });
+  t.after(async () => { app.dispose(); await f.window.happyDOM.close(); });
+  const channel = (index: number, ch = 2) => f.sockets[index].sent.filter((record) => record.ch === ch).map((record) => record.t);
+  const list = (index: number) => {
+    f.sockets[index].ready();
+    f.sockets[index].emit(snapshotPart(1, 'desk', 'a', [work]));
+    f.sockets[index].emit(snapshotEnd(2, 'desk', 'a'));
+  };
+  const text = () => f.root.querySelector('#terminal-panel [role="status"]')!.textContent;
+  list(0);
+  button(f.root, work.name!).click();
+  assert.deepEqual(channel(0), ['term.open', 'credit']);
+  f.sockets[0].handlers.close();
+  assert.equal(text(), messages['terminal.offline'].en);
+  reconnects.at(-1)!();
+  list(1);
+  assert.deepEqual(channel(1), ['term.open', 'credit']);
+  assert.equal(text(), 'Opening terminal…');
+  assert.equal(button(f.root, 'Try again').hidden, true);
+
+  t.mock.timers.tick(OPEN_TIMEOUT_MS);
+  assert.equal(text(), 'The workstation did not open this terminal.');
+  assert.equal(button(f.root, 'Try again').hidden, false);
+  button(f.root, 'Try again').click();
+  assert.deepEqual(channel(1).slice(2), ['term.close']);
+  assert.deepEqual(channel(1, 3), ['term.open', 'credit'], 'another try takes another channel');
+  assert.equal(text(), 'Opening terminal…');
+  // Late answers to the abandoned open neither open nor end the new one.
+  f.sockets[1].emit(opened);
+  f.sockets[1].emit({ t: 'err', ch: 2, code: 'not-available', retryable: true });
+  assert.equal(button(f.root, 'Take control').disabled, true);
+  t.mock.timers.tick(OPEN_TIMEOUT_MS);
+  assert.equal(text(), 'The workstation did not open this terminal.');
+  button(f.root, 'Try again').click();
+  f.sockets[1].emit({ ...opened, ch: 4 });
+  assert.equal(button(f.root, 'Take control').disabled, false);
+  t.mock.timers.tick(OPEN_TIMEOUT_MS);
+  assert.equal(button(f.root, 'Try again').hidden, true);
+  assert.notEqual(text(), 'The workstation did not open this terminal.');
+  assert.deepEqual(channel(1, 4), ['term.open', 'credit'], 'one window for each open');
+});
+
+test('a write finished after a cut credits nothing on the next connection', async t => {
+  const f = browserFixture();
+  const written: (() => void)[] = [];
+  const sent: BrowserRecord[] = [];
+  const view = openTerminal(f.root, {
+    ...address, nodeId: 'desk', title: () => 'Work', close() {},
+    terminal: (host, callbacks) => Object.assign(f.terminal(host, callbacks), {
+      write(_bytes: Uint8Array, _reply: unknown, done: () => void) { written.push(done); },
+    }),
+    send(record) { sent.push(record); return true; },
+  });
+  t.after(async () => { view.dispose(); await f.window.happyDOM.close(); });
+  view.start();
+  view.receive({ ...opened, v: 1, s: 1 });
+  view.receive({ ...address, v: 1, s: 2, t: 'term.out', firstSeq: 1, lastSeq: 1, seg: 0, segLast: true, dataB64: btoa('x') });
+  view.suspend();
+  view.resume();
+  const before = sent.length;
+  written[0]();
+  assert.equal(sent.length, before);
+});
+
+test('the wait for an answer ends with its open: closed, cut or restricted', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const end of ['dispose', 'suspend', 'restrict'] as const) {
+    const f = browserFixture();
+    const view = openTerminal(f.root, {
+      ...address, nodeId: 'desk', title: () => 'Work', close() {}, nextChannel: () => 3, terminal: f.terminal, send: () => true,
+    });
+    const retry = button(f.root, 'Try again');
+    view.start();
+    view[end]();
+    const text = f.root.querySelector('[role="status"]')?.textContent;
+    t.mock.timers.tick(OPEN_TIMEOUT_MS);
+    assert.equal(f.root.querySelector('[role="status"]')?.textContent, text, end);
+    assert.equal(retry.hidden, true, end);
+    if (end !== 'dispose') view.dispose();
+    await f.window.happyDOM.close();
+  }
+});
+
+test('another try after a resume without an answer gives up control and keeps the place in the output', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = browserFixture();
+  const sent: BrowserRecord[] = [];
+  const view = openTerminal(f.root, {
+    ...address, nodeId: 'desk', title: () => 'Work', close() {}, nextChannel: () => 3, terminal: f.terminal,
+    send(record) { sent.push(record); return true; },
+  });
+  t.after(async () => { view.dispose(); await f.window.happyDOM.close(); });
+  view.start();
+  view.receive({ ...opened, v: 1, s: 1 });
+  view.receive({ ...address, v: 1, s: 2, t: 'term.out', firstSeq: 1, lastSeq: 5, seg: 0, segLast: true, dataB64: btoa('x') });
+  view.acquire();
+  view.receive({ ...address, v: 1, s: 3, t: 'term.ctl.state', state: 'granted', epoch: 7 });
+  view.suspend();
+  view.resume();
+  const resumes = () => sent.filter((record) => record.t === 'resume').map(({ ch, epoch, afterSeq }) => [ch, epoch, afterSeq]);
+  assert.deepEqual(resumes(), [[2, 7, 5]]);
+  t.mock.timers.tick(OPEN_TIMEOUT_MS);
+  button(f.root, 'Try again').click();
+  assert.deepEqual(resumes(), [[2, 7, 5], [3, null, 5]]);
+  view.receive({ ...opened, ch: 3, v: 1, s: 4 });
+  assert.deepEqual([view.snapshot().writable, view.snapshot().canAcquire], [false, true]);
+});
+
+test('a control withdrawn during an open stays on screen when nothing answers', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = browserFixture();
+  const view = openTerminal(f.root, {
+    ...address, nodeId: 'desk', title: () => 'Work', close() {}, nextChannel: () => 3, terminal: f.terminal, send: () => true,
+  });
+  t.after(async () => { view.dispose(); await f.window.happyDOM.close(); });
+  const shown = () => [...f.root.querySelectorAll('p[role="status"]')].map((node) => node.textContent).filter(Boolean);
+  view.start();
+  view.grantRevoked();
+  t.mock.timers.tick(OPEN_TIMEOUT_MS);
+  assert.deepEqual(shown(), [messages['control.revoked'].en, messages['terminal.noAnswer'].en]);
+  assert.equal(button(f.root, 'Try again').hidden, false);
+  button(f.root, 'Try again').click();
+  assert.deepEqual(shown(), [messages['terminal.opening'].en]);
 });
