@@ -17,6 +17,9 @@
   put back for instance: no device and no yes comes back with it. `again` in
   `GET /family` then asks each adult for the agreements that were in force,
   until all of them are given again or refused.
+- `erasedIn` and `eraseAgain` are for the marks of the erasures, which the
+  app keeps beside its copies: whoever is erased does not come back with a
+  copy. A mark is the id, drawn, and nothing else.
 - The base keeps the version of its tables in `user_version`.
 - No new dependency, and nothing changes for the other entries.
 

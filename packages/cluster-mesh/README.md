@@ -692,8 +692,9 @@ between them: a yes on each side, given by the adult for a child. One no ends it
 for both. The module runs in the program of the app, on an SQLite base of that
 app alone, so a no closes a round at once. It keeps no e-mail, name, birth date
 or free text: a nickname is one place in each of two closed lists of words. Of an
-agreement that a person has ended it keeps nothing, and what is over, a session
-or an exchange that nobody has finished, leaves the base with the next write.
+agreement that a person has ended it keeps nothing, and of whoever is erased only
+the id, which is drawn, until the app has marked it outside the base. What is over,
+a session or an exchange that nobody has finished, leaves with the next write.
 
 ```ts
 const accounts = createAccounts({
@@ -736,7 +737,7 @@ reason, 413 when it is too long, and 503 when the base or the sign-in fails.
 | `GET /family` | adult | `Family`: the number, the people, their devices, the friends asked for, the agreements, and `again`: some of them are to give again |
 | `POST /people/me {nickname, code, declared}` | adult | ends the first visit, once the number is in the list of the owner |
 | `POST /people/child {nickname, code, declared}` | adult | `{id}`: a child, who may play with their family at once |
-| `POST /people/erase {id, code}` | adult | a child or, with their own `id`, the whole family; nothing of them stays. Also in a family that the owner has closed |
+| `POST /people/erase {id, code}` | adult | a child or, with their own `id`, the whole family; nothing of them stays in the base but this id, for its mark. Also in a family that the owner has closed |
 | `POST /people/forgot {}` | adult | for a forgotten code: every device of the family is out, this one too, and the family closes until the owner accepts a new number, which `GET /family` shows after a new sign-in |
 | `POST /devices/attach {for, digits, code}` | adult | the device that shows these digits is now the one of this child, for 90 days |
 | `POST /devices/detach {for}` | adult | signs out every device of this person |
@@ -772,11 +773,10 @@ wrong tries lock the adult until an hour has passed since the first one.
    older than a no: a copy, or a file that somebody has put back. No device comes
    back, and no yes, not even inside a family. The people stay: the adults sign in,
    open the devices again, and agree again: `again` tells it to each adult who had
-   an agreement in force. Whoever was erased after the copy is
-   there again, without a device, and their adult erases them again. An adult who
-   was still waiting for the owner gets a new number. With a new base, every
-   family starts from the beginning, and the list too: its numbers belong to nobody
-   any more. The notice says it.
+   an agreement in force. Whoever was erased after the copy goes again too, but not
+   by this call: see 9. An adult who was still waiting for the owner gets a new
+   number. With a new base, every family starts from the beginning, and the list too:
+   its numbers belong to nobody any more. The notice says it.
 7. A stop that was not an ordinary one makes no base older: the file has every
    write. To tell it from a file that was put back, draw a mark each time that
    `changed` is called, keep it in the base at once, then write it beside the
@@ -788,6 +788,24 @@ wrong tries lock the adult until an hour has passed since the first one.
    token beside the copies names it, and serves once.
 8. The base keeps when an adult has ticked the box, not which notice was shown: keep
    each notice with its dates.
+9. A mark outside the base for each erasure. Without it, a copy that is put back
+   brings the person back, and an adult who has left with the whole family will not
+   ask again. It is an empty file beside the copies, named by the id: 16 drawn
+   characters, letters, digits, `_` and `-`, which say nothing of anybody. For a
+   family, the id of the adult is enough. The marks stay longer than any copy.
+   - After an erasure, write the mark of each id of `erasedIn(base)`, and answer 204
+     once it has arrived. If it has not after a few seconds, answer 202: the person is
+     gone from the game and from the base, but not yet from what can be put back. Try
+     again until it arrives, also after a restart: the base keeps the id until
+     `eraseAgain(base, [id])` says that its mark is there, and no time takes it away.
+   - At each start, wherever the base comes from, read all the marks, then call
+     `eraseAgain(base, ids)`: whoever has come back goes again. Until then, nobody
+     plays, no yes is taken, and no copy leaves. Twice, or for an id that is not in
+     the base, it changes nothing. Look at each name first, since anything can be in
+     that place: if one id has another form, the call throws, and erases nobody.
+   - One case stays open: the base is lost while the place of the marks does not
+     answer, before the mark has left. The person comes back with the last copy, and
+     the adult has heard 202, not 204.
 
 ### What the screens owe
 
@@ -801,14 +819,17 @@ wrong tries lock the adult until an hour has passed since the first one.
    child or an adult, before the two digits are typed. No digits to type means no.
 3. The rule of the code, before it is chosen: four digits, not four times the same
    one, nor four in a row.
-4. Ask twice before an erasure, even with the code.
+4. Ask twice before an erasure, even with the code. After 202 instead of 204, say that
+   the person is gone from the game and that the service does the rest by itself. Do
+   not say « try again »: a second try gets 404, or 401 once the whole family has left.
 5. Two people of one family who agree again need one adult: the page takes the six
    digits and types them itself, and asks the code once.
 6. In `GET /friends`, the `kind` of a request that waits says nothing, since nobody
    tells who has this nickname: do not show it.
 7. After `withdrawAll`, `again` in `Family` is `true` for each adult who had an
-   agreement in force. It is `false` once all of them are given again or refused, by
-   one side or the other: one answer is not enough. Absent means `false`. In
+   agreement in force. It is `false` once each of them is given again or refused.
+   One no is enough, from either side. A yes is needed on each side, and inside one
+   family its adult gives both at once. Absent means `false`. In
    `people`, `withdrawn` has the people who wait for an answer; whoever is in
    `friends` too is halfway, one yes of two. An entry also goes away without an
    answer, and `again` with the last one: while the owner has closed one of the two
