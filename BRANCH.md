@@ -41,7 +41,12 @@
 - [x] Verify discovery, permit ordering and unchanged challenges in `main-startup.test.ts`. Three regressions reproduced before the fix, all 27 runtime cases now pass.
 - [x] Report control readiness and stop reasons. Check wire parsing in `conn-state-ui.test.ts` and PostgreSQL replay in `control-state-schema-pg.test.ts`. Preserve the workstation epoch across test reconnects.
 - [x] Record conditional clean drain outcomes in `main-startup.test.ts`. Check the database receipt after UPDATE is revoked. All 68 focused tests passed, including a kill over an earlier recovery latch.
-- [ ] Run typecheck, lint, Remote and database gates serially. Review changes and open the draft.
+- [x] Run typecheck, lint, Remote and database gates serially. Check the full diff with the harness and prepare the draft for the requested base.
+
+## Verification
+- Typecheck and lint passed. The package suite passed 1,115 of 1,219 tests with 104 skipped and zero failures. The two-server copy suite passed 41/41. The PostgreSQL suite passed 64/64, including all seven new cases. The migration Job script ran twice against the same database. Neither database suite skipped any cases.
+- Used local pinned images and `nice -n 19 make -f packages/remote/Makefile typecheck-remote lint-remote test-remote test-remote-db` with `ENV=test-remote-dboutage` last. The `REMOTE_SUITE` override keeps the same test glob and sets `--test-concurrency=1`. Both database suites already use one worker.
+- The harness passed C1 and C2. Independent peer review is outstanding because the h2a connection is unavailable. No production changes or merge.
 
 ---
 
