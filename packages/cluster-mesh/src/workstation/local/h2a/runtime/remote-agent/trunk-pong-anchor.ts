@@ -3,9 +3,8 @@
  * broker's pong window is measured from.
  *
  * The window the broker enforces starts at its own heartbeat scheduling and is
- * refreshed by every `pong` it receives, so the freshest proof this workstation
- * ever gave is either its `ready` or a later `pong` -- `max(readyBootMs,
- * lastPongSentBootMs)`, which one monotone reading covers.
+ * refreshed by every `pong` it receives. Before activation is confirmed the
+ * broker may already hold the link, with no known start for that window.
  *
  * It has to be DURABLE because the process that has to wait is often not the one
  * that learned the reading: a worker killed by a crash, a host rebooted after a
@@ -62,6 +61,12 @@ export function readTrunkPongAnchorBootMs(root: string, restartBootMs?: number |
   const bootMs = readAnchor(path);
   if (bootMs === GUARDED || (bootMs === null && path !== legacyPath(root))) return restartBootMs ?? GUARDED;
   return bootMs;
+}
+
+/** Arm before dialing. No disk write is needed while the site waits for state.applied. */
+export function guardTrunkPongWindow(root: string): boolean {
+  publishTrunkPongAnchorBootMs(root, GUARDED);
+  return readTrunkPongAnchorBootMs(root) === GUARDED;
 }
 
 /**
