@@ -59,6 +59,12 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
   }, draw, () => log.latest());
   const panel = controls(parent, actions);
 
+  /** What waits for the person now, shown or not: the requests, or without them the word of the list. */
+  function questions(): readonly string[] {
+    const keys = requestsOf(current(feed.last)).map(({ key }) => key);
+    return keys.length || !waiting() ? keys : ['waiting'];
+  }
+
   function heard(data: Fields) {
     if (data.state === 'capabilities') {
       if (revision !== undefined && data.revision !== revision) actions.fenceRevision();
@@ -121,11 +127,11 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
   });
   return {
     focus: panel.focus,
-    /** What waits for the person now, shown or not: the requests, or without them the word of the list. */
-    questions(): readonly string[] {
-      const keys = requestsOf(current(feed.last)).map(({ key }) => key);
-      return keys.length || !waiting() ? keys : ['waiting'];
-    },
+    /** The person comes back to read: no field opens the keyboard of a phone. */
+    read: log.focus,
+    questions,
+    /** The page knows that nothing waits for the person. A cut says nothing of it. */
+    get settled() { return feed.state === 'live' && !feed.reading && !questions().length; },
     /** The list says something else of this session. */
     changed,
     dispose() {

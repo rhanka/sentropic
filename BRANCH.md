@@ -113,6 +113,7 @@
   - [x] A terminal shows once the output of now is there, never the lines of the past before it; an opening that lasts says how far it is and shows its lines to who asks.
   - [x] A text that waited for control answers no question that came meanwhile, nor does its return: it stays in its field, and the page says so there.
   - [x] The line of a tool call and what it asks for write out what an eye cannot see, as the card of a request does.
+  - [x] What the card of a request opened closes by itself once the person has answered there, did nothing else there, and nothing is asked any more.
 - [ ] **Lot 6 — Gate**
   - [ ] `make -f packages/remote/Makefile typecheck-remote` and `test-remote`.
   - [x] Captures of the browser gate at 1440, 768 and 412 px, in a light and in a dark browser.

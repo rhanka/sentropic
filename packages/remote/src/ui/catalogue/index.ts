@@ -23,6 +23,8 @@ import type { SiteConnection } from './empty.ts';
 export const RECONNECT_DELAYS_MS = [1000, 2000, 4000, 8000, 15000] as const;
 /** The site names the workstations it knows right after the connection. A silence as long means none. */
 export const ANNOUNCE_MS = 1_500;
+/** What the card of a request opened stays this long after the last key, and after the end of the request. */
+export const BACK_MS = 1_000;
 export type ConnectionState = 'connecting' | 'live' | 'reconnecting' | 'closed';
 
 export interface ConnectionStateDetail {
@@ -121,6 +123,9 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   let pending = 0;
   let pane: 'conversation' | 'terminal' | undefined;
   let drawer = false;
+  // The card of a request opened the terminal, and the person did nothing there but answer.
+  let visit: 'opened' | 'answered' | undefined;
+  let homeward: ReturnType<typeof setTimeout> | undefined;
   let activeRow: { row: CatalogueRow; ch: number; nodeId: string; sid: string } | undefined;
   // Latest validated `conn.state` hint of the live connection (display hint only).
   let lastConnState: ConnState | undefined;
@@ -182,12 +187,27 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   function intent(type: string, detail: object) {
     workspace.dispatchEvent(new doc.defaultView!.CustomEvent(type, { detail, bubbles: true, composed: true }));
   }
+  /**
+   * What the card of a request opened closes once it has its answer. Not at once: the person sees that it was taken,
+   * and a finger that goes on tapping keys meets no button of the conversation.
+   */
+  function turnBack(again = false) {
+    const done = visit === 'answered' && chat?.settled && !active?.snapshot().unsure;
+    if (again || !done) { clearTimeout(homeward); homeward = undefined; }
+    if (done) homeward ??= setTimeout(() => {
+      const held = detail.contains(doc.activeElement);
+      intent('st-pane-change', { pane: 'terminal', open: false });
+      if (held) chat?.read();
+    }, BACK_MS);
+  }
   const sessions = action(tabs, 'sessions.title', () => intent('st-pane-change', { pane: 'sessions', open: true }));
   const dismiss = action(header, 'sessions.close', () => intent('st-pane-change', { pane: 'sessions', open: false }), 'ghost');
   const toggle = action(tabs, 'pane.terminal', () => intent('st-pane-change', { pane: 'terminal', open: detail.hidden }));
   workspace.addEventListener('st-pane-change', event => {
     const change = (event as CustomEvent).detail;
     if (!active || typeof change?.open !== 'boolean') return;
+    visit = undefined;
+    turnBack();
     if (change.pane === 'sessions') {
       drawer = change.open;
       syncPane();
@@ -251,6 +271,10 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
         return true;
       },
       questions: () => chat?.questions() ?? [],
+      acted(answer) {
+        if (visit) visit = answer ? 'answered' : undefined;
+        turnBack(true);
+      },
     });
     chat = sessionChat(conversation, {
       terminal: active, sid: row.sid, fetcher: options.fetchImpl ?? globalThis.fetch.bind(globalThis), draft: draft.conversation,
@@ -258,14 +282,17 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
       waiting: () => catalogue.current()?.state === 'waiting',
       answer() {
         if (activeRow !== current) return;
+        const opens = detail.hidden;
         intent('st-pane-change', { pane: 'terminal', open: true });
         active?.answer();
+        if (opens) visit = 'opened';
       },
       panes(supported, count) {
         available = supported;
         pending = count;
         catalogue.setRequests(count);
         syncPane();
+        turnBack();
       },
     });
     syncPane();
@@ -281,6 +308,8 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     pane = undefined;
     available = drawer = false;
     pending = 0;
+    visit = undefined;
+    turnBack();
     toolbar.replaceChildren();
     if (ready) active?.release();
     active?.dispose();
