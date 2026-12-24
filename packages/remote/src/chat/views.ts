@@ -26,9 +26,13 @@ export class ChatViews {
   readonly #key = new CursorSeal();
   readonly #active = new Map<string, Active>();
   readonly #store: StoreFactory;
+  /** The view is still the conversation of the current mapping of its terminal (`RemoteBroker.chatBound`). */
+  readonly #bound: (view: ChatView) => boolean;
 
-  constructor(store: StoreFactory = (key, scope, resume) => new VolatileJournal(key, scope, resume)) {
+  constructor(store: StoreFactory = (key, scope, resume) => new VolatileJournal(key, scope, resume),
+              bound: (view: ChatView) => boolean = () => true) {
     this.#store = store;
+    this.#bound = bound;
   }
 
   get(view: ChatView): ChatFeed | undefined {
@@ -89,7 +93,9 @@ export class ChatViews {
 
   sweep(now: number) {
     for (const { view, feed, parkedUntil } of this.#active.values()) {
-      if (parkedUntil && now >= parkedUntil) this.remove(view);
+      // A view whose terminal is gone ends with it, also one that had no watch of its own: a terminal-only view
+      // after a retired watch (review r3 M13). Its place goes to the next terminal.
+      if (parkedUntil ? now >= parkedUntil : !this.#bound(view)) this.remove(view);
       else feed.pending(now);
     }
   }

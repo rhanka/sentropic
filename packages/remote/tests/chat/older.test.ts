@@ -474,6 +474,41 @@ test('sixteen terminals whose list failed keep no older turn, and a seventeenth 
   assert.equal((await (await wait).json()).events[0].data.delta, 'The seventeenth.');
   assert.equal(c.host.socket.closed, undefined);
 });
+test('sixteen terminals told terminal only free their places once closed, and a seventeenth reads its own', async (t) => {
+  const c = await conversation(t);
+  const opened: { at: number; header: Record<string, string> }[] = [];
+  for (let i = 0; i < 16; i++) {
+    c.tab.open(10 + i);
+    const ch = c.host.socket.last('term.open').ch;
+    c.host.opened(ch);
+    const header = { 'X-Remote-View': c.tab.socket.last('term.opened').chatViewRef };
+    assert.equal((await c.get('bootstrap', header)).status, 200, String(i));
+    c.again(ch);
+    opened.push({ at: 10 + i, header });
+  }
+  // The list fails and comes back: each terminal stays, its watch is retired, its next bootstrap is terminal only.
+  c.fail();
+  c.list();
+  await flow();
+  for (const { header } of opened) {
+    const boot = await (await c.get('bootstrap', header)).json() as Fields;
+    assert.deepEqual([boot.reason, boot.mode], ['unsupported', 'terminal-only']);
+  }
+  for (const { at } of opened) c.tab.send({ t: 'term.close', ch: at, sid: terminal.sid });
+  c.service.sweep();
+  c.tab.open(30);
+  const ch = c.host.socket.last('term.open').ch;
+  c.host.opened(ch);
+  const header = { 'X-Remote-View': c.tab.socket.last('term.opened').chatViewRef };
+  assert.equal((await c.get('bootstrap', header)).status, 200, 'the seventeenth has a place');
+  c.again(ch);
+  const wait = c.older(undefined, header);
+  await flow();
+  c.frame(c.asked().at(-1)!, { ch, index: 0, last: true, partial: false, before: null, event: words('t', 'The seventeenth.') });
+  assert.equal((await (await wait).json()).events[0].data.delta, 'The seventeenth.');
+  assert.equal(c.host.socket.closed, undefined);
+});
+
 test('a terminal opened again starts its older turns from the live conversation', async (t) => {
   const { older, asked, send, get, tab, host, again } = await started(t);
   const wait = older();

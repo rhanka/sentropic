@@ -157,7 +157,7 @@ export function createRemoteServer<Router>(options: Options<Router>) {
   }, prepare);
   trunk.install({ onAdmitted: (attachment, socket, mayOperate) => broker.connectTrunk(attachment, socket, mayOperate) },
     remoteMounts.trunk);
-  const chatViews = new ChatViews();
+  const chatViews = new ChatViews(undefined, (view) => broker.chatBound(view));
   const clock = options.clock ?? systemClock;
   const commands = new VolatileCommands();
   return {
