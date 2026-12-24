@@ -126,6 +126,7 @@ function harness(extra: Partial<TrunkConfig> = {}) {
   const fenceLog: string[] = [];
   const received: { record: Record<string, unknown>; bytes: number | undefined }[] = [];
   const admissions: { socket: BrokerSocket<TrunkFrame>; mayOperate: () => boolean }[] = [];
+  const quiet: boolean[] = [];
   const controlState = new InMemoryControlStateStore({ now: () => clock.now() });
   const audit = {
     record: (event: string) => { events.push(event); },
@@ -160,10 +161,11 @@ function harness(extra: Partial<TrunkConfig> = {}) {
       return {
         receive: (record, bytes) => { received.push({ record: record as unknown as Record<string, unknown>, bytes }); },
         disconnect: () => { events.push('disconnected'); },
+        quiet: (value) => { quiet.push(value); },
       };
     },
   }, '/trunk/v1');
-  return { adapter, clock, events, admissions, received, controlState, fenceLog };
+  return { adapter, clock, events, admissions, received, controlState, fenceLog, quiet };
 }
 
 function dial(adapter: TrunkAdapter, peer = new WirePeer()) {
@@ -194,6 +196,25 @@ function completeH2aHandshake(adapter: TrunkAdapter, peer = new WirePeer()) {
   });
   return { peer, accepted, hello, stateBegin, stateEnd, expectedSha };
 }
+
+test('RESULTS #15: a ping without its pong 10 s later is told to the broker at once, and so is its pong', () => {
+  const { adapter, clock, events, quiet } = harness();
+  const { peer } = completeH2aHandshake(adapter);
+  let s = 3;
+  const pong = () => peer.send({ v: 1, t: 'pong', ch: 0, s: s++, at: peer.last('ping').at });
+  clock.advance(15_000);
+  clock.advance(9_999);
+  pong();
+  clock.advance(15_000);
+  assert.deepEqual(quiet, [], 'an answer in time');
+  clock.advance(5_000);
+  assert.deepEqual(quiet, [true], 'the ping of 30 s has no answer at 40 s');
+  clock.advance(10_000);
+  assert.deepEqual(quiet, [true], 'said once');
+  pong();
+  assert.deepEqual(quiet, [true, false]);
+  assert.deepEqual([peer.closeCodes, events.includes('disconnected')], [[], false], 'the adapter keeps the link');
+});
 
 test('should match h2a trunk-client handshake, AuthoritySyncStager SHA-256, ch:0 ping/pong, x-liveness, and string generation', () => {
   const { adapter, clock, admissions, received } = harness();
