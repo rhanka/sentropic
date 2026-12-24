@@ -1,6 +1,5 @@
-import { randomUUID } from 'node:crypto';
 import {
-  closeSync, constants, fstatSync, linkSync, lstatSync, openSync, readSync, renameSync, unlinkSync, writeFileSync,
+  closeSync, constants, fstatSync, linkSync, lstatSync, openSync, readSync, unlinkSync, writeFileSync,
   type Dir, type Stats,
 } from 'node:fs';
 import { lstat, mkdir, open, opendir, unlink, type FileHandle } from 'node:fs/promises';
@@ -11,7 +10,7 @@ import { readRange } from './transcript-file.js';
 const directory = constants.O_DIRECTORY | constants.O_NOFOLLOW;
 const file = constants.O_NOFOLLOW | constants.O_NONBLOCK;
 const owned = (info: Stats, mode: number) => info.uid === process.getuid?.() && (info.mode & 0o7777) === mode;
-const privateFile = (info: Stats) => info.isFile() && info.nlink === 1 && owned(info, 0o600);
+const privateFile = (info: Stats, links = 1) => info.isFile() && info.nlink === links && owned(info, 0o600);
 const pinned = (dir: FileHandle) => '/proc/self/fd/' + dir.fd;
 const LEASE_MS = 10_000;
 const expired = (info: Stats) => Date.now() - info.mtimeMs > LEASE_MS;
@@ -45,10 +44,10 @@ async function openFolder(path: string): Promise<FileHandle> {
   } catch (error) { await parent.close(); throw error; }
 }
 
-async function removePrivate(path: string, expected?: Stats): Promise<boolean> {
+async function removePrivate(path: string, expected?: Stats, links = 1): Promise<boolean> {
   try {
     const entry = await lstat(path);
-    if (!privateFile(entry) || (expected && (!same(entry, expected) || entry.mtimeMs !== expected.mtimeMs))) return false;
+    if (!privateFile(entry, links) || (expected && (!same(entry, expected) || entry.mtimeMs !== expected.mtimeMs))) return false;
     await unlink(path);
     return true;
   } catch { return false; }
@@ -91,7 +90,13 @@ async function expireEntry(folder: string, name: string): Promise<void> {
   if (dot < 0 || !sessionId.test(session) || (!liveName.test(suffix) && !named)) return;
   const path = folder + '/' + name;
   const entry = await lookup(path);
-  if (!entry || !privateFile(entry) || !expired(entry)) return;
+  if (!entry || !expired(entry)) return;
+  // A crash can leave both names of a publish or retract. Only remove a
+  // second link proved to be the same private inode for this request.
+  if (named && (kind === 'answer' || kind === 'taken') && privateFile(entry, 2)) {
+    const base = folder + '/' + session + '.' + id;
+    if (!await removePrivate(base + '.part', entry, 2) && !await removePrivate(base + '.back', entry, 2)) return;
+  } else if (!privateFile(entry)) return;
   if (suffix === 'want') {
     if (!await requestMode(path, entry)) return;
   } else if (!named || kind === 'part') {
@@ -111,16 +116,25 @@ type Publication = AnswerFile | 'already-answered' | 'stale-request';
 function close(fd: number) { try { closeSync(fd); } catch { /* The result stands. */ } }
 
 /** A hard link publishes all bytes at once and cannot replace a prior answer.
- * Pin both the directory and the inode until one of the two renames wins. */
+ * Pin both the directory and the inode until the hook or retraction wins. */
 function publish(dir: FileHandle, session: string, id: string, body: string): Publication {
   const folder = openSync(pinned(dir) + '/.', directory);
-  const base = '/proc/self/fd/' + folder + '/' + session + '.';
-  const part = base + randomUUID() + '.part';
-  const answer = base + id + '.answer';
-  const taken = base + id + '.taken';
-  const back = base + id + '.back';
+  // The hook's random request UUID lets a later sweep find both names.
+  const base = '/proc/self/fd/' + folder + '/' + session + '.' + id;
+  const part = base + '.part';
+  const answer = base + '.answer';
+  const taken = base + '.taken';
+  const back = base + '.back';
   let fd: number | undefined;
   let published = false;
+  let partLeft = false;
+  function removePart() {
+    try {
+      const entry = lstatSync(part, { throwIfNoEntry: false });
+      if (entry && same(entry, fstatSync(fd!))) unlinkSync(part);
+      partLeft = false;
+    } catch { partLeft = true; }
+  }
   try {
     const exists = (path: string) => !!lstatSync(path, { throwIfNoEntry: false });
     if (exists(answer) || exists(taken) || exists(back)) return 'already-answered';
@@ -128,19 +142,32 @@ function publish(dir: FileHandle, session: string, id: string, body: string): Pu
     writeFileSync(fd, body);
     const original = fstatSync(fd);
     if (!privateFile(original)) return 'stale-request';
-    const ours = (path: string) => {
+    const ours = (path: string, links = 1) => {
       const entry = lstatSync(path, { throwIfNoEntry: false });
-      return entry && same(entry, original) && privateFile(entry);
+      return entry && same(entry, original) && privateFile(entry, links);
+    };
+    const withdraw = () => {
+      let linked = false;
+      try { linkSync(answer, back); linked = true; } catch { /* Never replace an occupied name. */ }
+      // Only our successful unlink with a pinned backup proves withdrawal.
+      // Still withdraw without proof if the backup name was occupied.
+      for (let attempt = 0; attempt < 2; attempt++) {
+        if (!ours(answer, linked ? 2 : 1) || (linked && !ours(back, 2))) break;
+        try { unlinkSync(answer); return linked; } catch { /* Recheck both names before retrying. */ }
+      }
+      // The hook may have renamed the answer while it had two links.
+      if (linked && (ours(back) || (ours(back, 2) && ours(taken, 2)))) unlinkSync(back);
+      return false;
     };
     const receipt: AnswerFile = {
       check(retract) {
         let pending = false;
         try {
-          if (ours(answer)) {
-            if (!retract) { pending = true; return null; }
-            try { if (!exists(back)) renameSync(answer, back); } catch { /* Check the winning name below. */ }
-          }
-          const winner = ours(taken) ? taken : ours(back) ? back : undefined;
+          if (partLeft) removePart();
+          if (!retract && (partLeft || ours(answer))) { pending = true; return null; }
+          const withdrawn = retract && ours(answer) && withdraw();
+          if (retract && partLeft && ours(part, 2) && ours(answer, 2)) unlinkSync(answer);
+          const winner = ours(taken) ? taken : withdrawn && ours(back) ? back : undefined;
           if (!winner) return 'unproved';
           try { unlinkSync(winner); } catch { /* The sweep retries cleanup. */ }
           return winner === taken ? 'taken' : 'back';
@@ -157,7 +184,7 @@ function publish(dir: FileHandle, session: string, id: string, body: string): Pu
   } finally {
     // A throw after publication would make the lease report a false refusal.
     if (fd !== undefined) {
-      try { unlinkSync(part); } catch { /* Sweep expired parts. */ }
+      removePart();
       if (!published) close(fd);
     }
     if (!published) close(folder);
