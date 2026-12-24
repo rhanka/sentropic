@@ -40,7 +40,6 @@ import {
   type OperationClass,
   type OptInLookup,
   type PredicateDecision,
-  type PredicateRefusal,
   type TerminalTarget,
 } from './predicates.ts';
 import type {
@@ -183,7 +182,7 @@ const losses: ReadonlySet<string> = new Set(['taken-back', 'idle-released', 'los
 const refusals: ReadonlySet<string> = new Set(['refused-recent-human', 'refused-held', 'refused-step-up-required']);
 /** The workstation says that a session is not shared any more. */
 const withdrawn = (record: TrunkRecord) => (record.t === 'term.closed' && record.reason === 'opt-out') ||
-  (record.t === 'err' && record.code === 'excluded');
+  (record.t === 'err' && (record.code === 'excluded' || record.code === 'not-opted-in'));
 
 interface Identity {
   generation: Generation;
@@ -375,6 +374,8 @@ interface Channel {
   delivered: Cursor;
   /** The workstation may be ahead. Reopen from delivered before relaying any more output. */
   waitingForObserve?: boolean;
+  /** A refusal of the first open can require a gesture. An established view resumes itself. */
+  observed?: boolean;
   credit: CreditLedger;
   browserReady: boolean;
   epochFloor: number;
@@ -473,10 +474,21 @@ function copyCursor(seq: number | null, bytes: number): Cursor {
   return { seq, bytes };
 }
 
-function temporaryRefusal(reason: PredicateRefusal): boolean {
+function temporaryRefusal(reason: string): boolean {
   return reason === 'broker-generation-unconfirmed' || reason === 'authority-expired' ||
     reason === 'lease-expired' || reason === 'barrier-pending' || reason === 'clock-unqualified' ||
     reason === 'restrictive-pending' || reason === 'audit-unavailable';
+}
+
+function retryableTerminalError(record: Err): boolean {
+  switch (record.code) {
+    case 'killed': case 'node-quarantined': case 'recovery-required': case 'public-key-revoked':
+    case 'broker-superseded': case 'timebox-expired': case 'session-expired': case 'protocol-error':
+    case 'not-operable': case 'stale-incarnation': case 'excluded': case 'not-opted-in':
+      return false;
+    default:
+      return record.retryable;
+  }
 }
 
 function mintConnectionId(): string {
@@ -1663,6 +1675,12 @@ export class RemoteBroker {
     this.#openMapping(channel);
   }
 
+  #retryChannel(channel: Channel, code: BrowserErrorCode): void {
+    channel.waitingForObserve = true;
+    channel.acquireOnOpen = false;
+    this.#sendChannel(channel, { t: 'err', ch: channel.ch, code, retryable: true, resuming: true });
+  }
+
   #waitForObserve(channel: Channel, decision: PredicateDecision): boolean {
     if (decision.ok || !temporaryRefusal(decision.reason)) return false;
     if (!channel.waitingForObserve) {
@@ -1788,10 +1806,10 @@ export class RemoteBroker {
     const mapping = channel.mapping;
     if (mapping?.link !== link || mapping.ch !== record.ch) return;
     // The workstation refuses one operation, not the terminal: its channel stays open.
-    if (record.t === 'err' && record.code === 'not-controller' && mapping.opened) {
+    if (record.t === 'err' && mapping.opened && (record.code === 'not-controller' || record.code === 'lease-expired')) {
       const sync = channel.sync;
       channel.sync = undefined;
-      return this.#release(channel, 'released', sync);
+      return this.#release(channel, record.code === 'lease-expired' ? leaseExpiredLoss : 'released', sync);
     }
     if (record.t === 'err' || record.t === 'term.close') {
       if (record.t === 'term.close' && record.sid !== channel.sid) return this.#dropLink(link, 'protocol-error');
@@ -1942,6 +1960,7 @@ export class RemoteBroker {
       status, latestSeq, gap, modePrefix, controllerEpoch, holderKind, size: { ...channel.size },
       chatViewRef: mapping.chat.view.chatViewRef,
     })) return;
+    channel.observed = true;
     const lease = channel.lease;
     const resume = channel.resume;
     channel.resume = undefined;
@@ -3877,8 +3896,8 @@ export class RemoteBroker {
   }
 
   /**
-   * Rows 12–13: relay one terminal `err` to the browser channel that opened it and
-   * free that channel only. The workstation code is mapped onto the browser's
+   * Rows 12–13: a terminal error retires the workstation mapping. A retryable
+   * failure keeps the subscription. The code is mapped onto the browser's
    * closed vocabulary — an unknown code never reaches the page verbatim.
    */
   #trunkError(link: Link, channel: Channel, record: Err): void {
@@ -3890,6 +3909,12 @@ export class RemoteBroker {
     });
     // Exclusion ends the subscription with the same cause on every page, including this one.
     if (withdrawn(record)) return this.#withdraw(link.node, [channel.sid], 'opt-out');
+    // The peer may already have freed this mapping. Retry on the next sweep
+    // or link, never in the peer's error handler or with the old lease.
+    if (temporaryRefusal(record.code) || (channel.observed && retryableTerminalError(record))) {
+      this.#retire(channel);
+      return this.#retryChannel(channel, browserErrorCode(record.code));
+    }
     this.#sendChannel(channel, {
       t: 'err',
       ch: channel.ch,

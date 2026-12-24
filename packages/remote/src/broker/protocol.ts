@@ -335,7 +335,7 @@ interface Gap {
  * Rows 12–13: the workstation's own failure on one channel. `ch: 1` names the
  * catalogue producer, `ch >= 2` names a terminal — before `term.opened` it is a
  * locally refused open, after it a runtime failure. Never a trunk-level error:
- * the channel is freed and the browser is told, the link stays up.
+ * the workstation mapping is freed and the browser is told, the link stays up.
  */
 export interface Err {
   t: 'err';
@@ -382,7 +382,8 @@ export type BrowserMessage =
   | (ControlState & { syncEnded?: true })
   | Gap
   | Exit
-  | { t: 'err'; ch: number; code: BrowserErrorCode; retryable: boolean };
+  // The broker still owns this subscription and will reopen it on the same browser channel.
+  | { t: 'err'; ch: number; code: BrowserErrorCode; retryable: boolean; resuming?: true };
 export type BrowserFrame = BrowserMessage & { v: 1; s: number };
 export type TrunkRecord =
   | SxEvent

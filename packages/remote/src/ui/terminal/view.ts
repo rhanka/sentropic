@@ -1401,6 +1401,16 @@ export function openTerminal(parent: HTMLElement, options: Options) {
           finish(frame.reason === 'opt-out' ? 'terminal.optOut' : 'terminal.ended');
           return;
         case 'err': {
+          if (frame.retryable && frame.resuming) {
+            settleOpen();
+            fenceWrites('control.lost-link');
+            settling = undefined;
+            mapped = false;
+            resuming = !!opened;
+            note('terminal.resuming');
+            refresh();
+            return;
+          }
           if (frame.code === 'not-available' && options.away?.()) {
             leaveChannel();
             hold();

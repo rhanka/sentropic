@@ -43,6 +43,39 @@ test('a short cut of the workstation keeps the terminal, its content and its con
   assert.equal(page.sent.some(({ t: type }) => type === 'term.close' || type === 'resume'), false);
 });
 
+for (const code of ['audit-unavailable', 'broker-generation-unconfirmed', 'authority-expired', 'host-unavailable']) {
+  test(`a temporary workstation refusal (${code}) keeps the same screen and replays only output`, { timeout }, async t => {
+    const j = await joined(t);
+    const { node, pages } = j;
+    const ch = node.socket.last('term.open').ch;
+    node.receive({ t: 'err', ch, code, retryable: code === 'host-unavailable' });
+    j.pump();
+    assert.equal(pages[0].sent.some(r => r.t === 'term.close'), false);
+    assert.equal(j.shown().status, messages['terminal.resuming'].en);
+    j.type();
+    j.s.service.sweep();
+    const request = node.socket.last('term.open');
+    assert.notEqual(request.ch, ch);
+    assert.equal(request.afterSeq, 1);
+    node.opened(request.ch);
+    j.output(node, 2, ', after it');
+    assert.equal(j.shown().text, 'before the cut, after it');
+    assert.equal(j.f.surfaces.length, 1);
+    assert.equal(node.socket.all('term.in').length, 1);
+  });
+}
+
+test('the workstation refusing a resize on an expired lease leaves observation open', { timeout }, async t => {
+  const j = await joined(t);
+  const ch = j.node.socket.last('term.open').ch;
+  j.node.receive({ t: 'err', ch, code: 'lease-expired', retryable: false });
+  j.output(j.node, 2, ', read only');
+  j.type();
+  assert.equal(j.shown().text, 'before the cut, read only');
+  assert.equal(j.node.socket.all('term.in').length, 1);
+  assert.equal(j.pages[0].sent.some(r => r.t === 'term.close'), false);
+});
+
 test('a session withdrawn during the cut closes when the workstation returns', { timeout }, async t => {
   const j = await joined(t);
   j.drop();

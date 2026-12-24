@@ -9,13 +9,14 @@
 ## Branch Scope Boundaries
 - **Allowed Paths**: `BRANCH.md`, `packages/remote/src/main.ts`, `packages/remote/src/server/**`, `packages/remote/src/audit/**`, `packages/remote/src/broker/**`, `packages/remote/src/health/probes.ts`, `packages/remote/src/ui/catalogue/conn-state.ts`, `packages/remote/tests/**`, `packages/remote/README.md`, `packages/remote/Makefile`, `packages/remote/deploy/sql/step-up-schema.sql`, `packages/remote/equivalence.json`
 - **Forbidden Paths**: `Makefile`, `docker-compose*.yml`, `.cursor/rules/**`, `.github/**`, `packages/cluster-mesh/**`
-- **Conditional Paths**: none
+- **Conditional Paths**: `packages/remote/src/ui/terminal/view.ts` under BRDB-EX3
 
 ## Round 4
 - [x] Reproduce the false end at `5e41286be4`. All five focused PostgreSQL cases in `tests/migration-job-pg.test.ts` received `term.exit` on channel 2. The 5,900 ms test had required this false exit. The four new cases verify that both 1,500 ms attempts reach distinct PostgreSQL backends before the workstation writes at 5,000 ms. Only the clock is synthetic.
 - [x] At the same baseline `src/broker/broker.ts:1657-1662,1857-1862,1932-1944` deletes the subscription on any failed observation. Lines 1763–1769 can advance through a gap without checking observation. Lines 1110–1144 do not check the durable audit gate. All five regression cases in `tests/observe-gate.test.ts` failed, including a second record in flight, a gap and an unsuccessful audit probe.
 - [x] Keep the browser subscription, credit and last delivered cursor during a refusal. Leave the workstation binding in place to receive real exits and withdrawals. Discard in-flight output and gaps without credit. Recheck the full predicate before reopening from the cursor, including on a surviving link. The five PostgreSQL cases and 185 focused broker, runtime, workspace, withdrawal and relocation tests passed.
 - [x] Check a split UTF-8 character in `tests/observe-gate.test.ts` and `tests/broker.test.ts`. Before the fix, a partial first chunk had a null sequence and reconnect sent segment zero to the page twice. Keep the predecessor sequence and consume replayed prefix bytes only on the workstation hop. All 67 focused tests passed.
+- [x] BRDB-EX3, owner round 4, for ds review. At `ded520c`, `src/ui/terminal/view.ts:370-385,1403-1411` answers a retryable terminal error by sending `term.close`. Five mounted-page tests failed in `tests/workstation-cut.test.ts`. Recognize only `err { retryable: true, resuming: true }` and use the existing waiting text. All 96 focused cases passed. Revert this handler and the optional browser hint together to roll back.
 - [ ] Audit channel retirement, then run the serial gates with pinned images and `ENV=test-remote-dboutage-r4`.
 
 ## Round 3
