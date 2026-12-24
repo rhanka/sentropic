@@ -74,6 +74,7 @@ export type PersonalWorkspaceResolver = (attachment: CatalogueAttachment) => Pro
 
 /** The whole of one workspace check, however many queries it takes. */
 const workspaceDeadlineMs = 2_000;
+const workspaceGraceMs = 10_000;
 
 export interface RemoteBrokerOptions {
   /** Authoritative Cluster Mesh identity check for row workspaceId membership and access (Q3). */
@@ -245,6 +246,8 @@ interface Node {
   lastSids?: Set<string>;
   /** Authoritatively verified slice when `verifyWorkspace` is configured. */
   verifiedSlice?: CatalogueSlice;
+  /** Fixed deadline per previously verified session, measured from its first unanswered check. */
+  workspaceGrace?: Map<string, number>;
   /** Monotonic sequence guarding async workspace verification against stale overwrites. */
   verifySeq?: number;
   /** The slice that the pages are given while sessions are withdrawn, for the slice it was made from. */
@@ -838,8 +841,9 @@ export class RemoteBroker {
    * own rights (FL13), even after the last page leaves. A session is withdrawn once
    * until a list names it again (M1); the mark is on the node, which a new link keeps (M3).
    */
-  #withdraw(link: Link, sids: readonly string[], reason: 'opt-out' | null): void {
-    const node = link.node;
+  #withdraw(node: Node, sids: readonly string[], reason: 'opt-out' | null): void {
+    const link = node.link;
+    for (const sid of sids) node.workspaceGrace?.delete(sid);
     // A failed page write drops the whole browser synchronously. Detach the entire batch
     // before that can close any of these channels back to the workstation.
     const detached = new Map<Channel, Lease | undefined>();
@@ -854,7 +858,7 @@ export class RemoteBroker {
       if (lease) this.#notifyLoss(channel, lease.epoch, 'released');
       this.#sendChannel(channel, { t: 'term.exit', ch: channel.ch, sid: channel.sid, ...(reason ? { reason } : {}) });
     }
-    if (reason) for (const sid of sids) link.snapshotWithdrawals?.add(sid);
+    if (reason) for (const sid of sids) link?.snapshotWithdrawals?.add(sid);
     const marks = new Map(node.withdrawn);
     const fresh = sids.filter((sid) => !marks.has(sid));
     // A withdrawal on a channel holds over a mark that the list left.
@@ -863,7 +867,7 @@ export class RemoteBroker {
     if (marks.size > maxWithdrawn) {
       // A cached row could become operable if its mark were evicted. Each projection
       // holds at most 512 rows, so there is always obsolete history to discard first.
-      const pinned = new Set(link.snapshotWithdrawals);
+      const pinned = new Set(link?.snapshotWithdrawals);
       for (const row of this.#readModel.read(node.attachment)?.rows ?? []) pinned.add(row.sid);
       for (const row of node.verifiedSlice?.rows ?? []) pinned.add(row.sid);
       for (const [sid, mark] of marks) {
@@ -1513,7 +1517,7 @@ export class RemoteBroker {
 
   #chatLive(channel: Channel, view: ChatView): boolean {
     const { browser, mapping, node, identity, sid } = channel;
-    return this.#accepting && channel.browserReady && !!browser.socket && !!identity &&
+    return this.#accepting && !node.workspaceGrace?.has(sid) && channel.browserReady && !!browser.socket && !!identity &&
       !!mapping?.opened && mapping.chat?.view === view && mapping.chat.socket === browser.socket &&
       node.link === mapping.link && mapping.link.catalogueReady === true && mapping.link.channels.get(mapping.ch) === channel &&
       browser.channels.get(view.ch) === channel && browser.id === view.connectionId &&
@@ -1568,7 +1572,7 @@ export class RemoteBroker {
     // the exact identity (incarnation, generation, share revision). A fenced
     // broker refuses the open here instead of relying on trunk-admission
     // gates to have masked it at boot.
-    if (!node) {
+    if (!node || (node.workspaceGrace?.has(sid) && !previous?.lease)) {
       this.#sendBrowser(browser, { t: 'err', ch, code: 'not-available', retryable: true });
       return;
     }
@@ -1633,8 +1637,8 @@ export class RemoteBroker {
     // authority, barrier or clock loss between admission and this forward must
     // not leak a `term.open` onto an already-admitted link.
     const observe = this.#observeOpen(channel.browser, channel.node.attachment, channel.sid, channel.identity);
-    if (!observe.ok) {
-      const code = this.#observeErrorCode(observe);
+    if (!observe.ok || (channel.node.workspaceGrace?.has(channel.sid) && !channel.lease)) {
+      const code = observe.ok ? 'not-available' : this.#observeErrorCode(observe);
       this.#sendBrowser(channel.browser, { t: 'err', ch: channel.ch, code, retryable: code === 'not-available' });
       this.#remove(channel);
       return;
@@ -1688,7 +1692,7 @@ export class RemoteBroker {
         // A channel still opening there ends with its error, and nothing closes it after.
         bound.at = undefined;
       }
-      if (withdrawn(record)) this.#withdraw(link, [bound.sid], 'opt-out');
+      if (withdrawn(record)) this.#withdraw(link.node, [bound.sid], 'opt-out');
       return;
     }
     // A resume can leave two mappings for one terminal on the same link.
@@ -1706,7 +1710,7 @@ export class RemoteBroker {
       channel.parked = undefined;
       if (record.t === 'err' && parked.opened) this.#closeLater(link, record.ch, channel.sid);
       else this.#bind(link, record.ch, { sid: channel.sid, opened: parked.opened });
-      if (withdrawn(record)) this.#withdraw(link, [channel.sid], 'opt-out');
+      if (withdrawn(record)) this.#withdraw(link.node, [channel.sid], 'opt-out');
       return;
     }
     const mapping = channel.mapping;
@@ -1756,7 +1760,7 @@ export class RemoteBroker {
     }
     if (record.t === 'term.closed' && withdrawn(record)) {
       this.#unmap(channel, false);
-      return this.#withdraw(link, [channel.sid], 'opt-out');
+      return this.#withdraw(link.node, [channel.sid], 'opt-out');
     }
     if (record.t === 'term.exit' || (record.t === 'term.closed' && !mapping.opened)) {
       // Also before `term.opened`: the session can end, or its share be withdrawn, during its
@@ -1834,8 +1838,8 @@ export class RemoteBroker {
         shareRevision: record.shareRevision ?? revision,
       });
       const observe = evaluateObserve(this.#base(channel.browser), shared);
-      if (!observe.ok) {
-        const code = this.#observeErrorCode(observe);
+      if (!observe.ok || (channel.node.workspaceGrace?.has(channel.sid) && !channel.lease)) {
+        const code = observe.ok ? 'not-available' : this.#observeErrorCode(observe);
         this.#sendBrowser(channel.browser, { t: 'err', ch: channel.ch, code, retryable: code === 'not-available' });
         this.#remove(channel);
         return;
@@ -2019,7 +2023,9 @@ export class RemoteBroker {
     // Nothing can be asked before the workstation answers the sync of this channel: the page is
     // answered, and can press again.
     // Nor while the workstation is away for its pages (RESULTS #15).
-    if (channel.sync || mapping.link.quiet) return this.#refuseControl(channel, 'refused-held');
+    if (channel.sync || mapping.link.quiet || channel.node.workspaceGrace?.has(channel.sid)) {
+      return this.#refuseControl(channel, 'refused-held');
+    }
     const holder = this.#controller(channel);
     // One request at a time for a terminal, until the workstation has answered it (M5).
     if ((holder && !this.#leftBehind(holder, channel)) || [...channel.node.channels].some((peer) =>
@@ -2215,7 +2221,7 @@ export class RemoteBroker {
       shareRevision: channel.identity?.shareRevision,
     });
     if (!optIn.ok) return optIn;
-    if (attempt.fence !== this.#authorizationFence || (this.#stepUpGate !== undefined &&
+    if (channel.node.workspaceGrace?.has(channel.sid) || attempt.fence !== this.#authorizationFence || (this.#stepUpGate !== undefined &&
         (attempt.grant === undefined || !this.#hasValidControlGrant(browser, channel.sid) || browser.controlGrant !== attempt.grant))) {
       return { ok: false, reason: 'step-up-required' };
     }
@@ -2323,7 +2329,8 @@ export class RemoteBroker {
       }
       // The channel and the ceremony both captured the old row. Consult the live share
       // before spending a proof and again before giving this connection a reusable grant.
-      const shared = () => evaluateOptIn(this.#optInOf(channel.node.attachment), ceremony).ok;
+      const shared = () => !channel.node.workspaceGrace?.has(channel.sid) &&
+        evaluateOptIn(this.#optInOf(channel.node.attachment), ceremony).ok;
       if (!isStillLive() || !shared()) {
         if (consumeOpId && this.#auditGate) {
           this.#auditGate.recordOutcome('step-up-consume-outcome', {
@@ -3669,7 +3676,17 @@ export class RemoteBroker {
       for (const browser of [...this.#browsers.values()]) this.#endBrowser(browser);
       return;
     }
-    for (const { link } of this.#nodes.values()) {
+    for (const node of this.#nodes.values()) {
+      const { link, workspaceGrace } = node;
+      if (workspaceGrace?.size) {
+        const expired = new Set<string>();
+        for (const [sid, until] of workspaceGrace) {
+          if (now < until) continue;
+          workspaceGrace.delete(sid);
+          expired.add(sid);
+        }
+        if (expired.size) this.#omitVerified(node, expired);
+      }
       for (const [ch, bound] of link?.retired ?? []) {
         if (bound.at === undefined || bound.at > now) continue;
         bound.at = undefined;
@@ -3717,7 +3734,8 @@ export class RemoteBroker {
     let next = this.#v1ExpiresAtMs !== undefined && this.#browsers.size > 0
       ? this.#v1ExpiresAtMs
       : Infinity;
-    for (const { link } of this.#nodes.values()) {
+    for (const { link, workspaceGrace } of this.#nodes.values()) {
+      for (const until of workspaceGrace?.values() ?? []) next = Math.min(next, until);
       for (const { at } of link?.retired.values() ?? []) next = Math.min(next, at ?? Infinity);
     }
     for (const browser of this.#browsers.values()) {
@@ -3788,7 +3806,7 @@ export class RemoteBroker {
       connectionId: channel.browser.id,
     });
     // Exclusion ends the subscription with the same cause on every page, including this one.
-    if (withdrawn(record)) return this.#withdraw(link, [channel.sid], 'opt-out');
+    if (withdrawn(record)) return this.#withdraw(link.node, [channel.sid], 'opt-out');
     this.#sendChannel(channel, {
       t: 'err',
       ch: channel.ch,
@@ -3911,6 +3929,20 @@ export class RemoteBroker {
         ? await this.#answerInTime(async () => this.#personalWorkspace?.(node.attachment) ?? null)
         : workspaceId ? await this.#answerInTime(() => verify({ userId, tenantId, workspaceId })) : null;
       if (node.link !== link || !link.catalogueReady || node.verifySeq !== seq) return;
+      if (answer === undefined) {
+        // Only the last checked rows can survive. #withholdWithdrawn already removed
+        // departures and disabled changed shares. Never copy new fields from the wire.
+        const grace = node.workspaceGrace ??= new Map();
+        for (const { sid } of group) {
+          const old = node.verifiedSlice?.rows.find(row => row.sid === sid);
+          if (old?.operable && !node.withdrawn?.has(sid) && !grace.has(sid)) {
+            grace.set(sid, this.#clock.now() + workspaceGraceMs);
+          }
+        }
+        this.#schedule();
+        continue;
+      }
+      for (const { sid } of group) node.workspaceGrace?.delete(sid);
       if (!answer || (typeof answer !== 'string' && answer.workspaceId !== workspaceId)) {
         // A refusal applies to this workspace now, even if the next one never answers.
         this.#omitVerified(node, new Set(group.map(row => row.sid)));
@@ -3919,6 +3951,10 @@ export class RemoteBroker {
       const fields = typeof answer === 'string' ? { workspaceId: answer }
         : { workspaceId: answer.workspaceId, workspaceName: answer.name };
       for (const row of group) checked.set(row.sid, Object.freeze({ ...row, ...fields }));
+    }
+    // A deadline can expire while a different workspace is still being checked.
+    for (const row of node.verifiedSlice?.rows ?? []) {
+      if (node.workspaceGrace?.has(row.sid) && row.operable) checked.set(row.sid, row);
     }
     const verified = raw.rows.flatMap(row => checked.get(row.sid) ?? []);
     const refused = raw.rows.length - verified.length;
@@ -3934,15 +3970,14 @@ export class RemoteBroker {
     // closes the browser subscriptions and revokes the lease at once. An
     // offline slice (link dropped) is not a removal: the row goes offline, it
     // is not revoked.
-    const link = node.link;
-    if (link?.catalogueReady) {
-      const sids = new Set((slice?.rows ?? []).map((row) => row.sid));
+    if (slice) {
+      const sids = new Set(slice.rows.map((row) => row.sid));
       const removed = [...node.lastSids ?? []].filter((sid) => !sids.has(sid));
       node.lastSids = sids;
       const marks = [...node.withdrawn ?? []];
       const kept = marks.filter(([sid, mark]) => mark === 'channel' || !sids.has(sid));
       if (kept.length < marks.length) node.withdrawn = kept.length ? new Map(kept) : undefined;
-      if (removed.length) this.#withdraw(link, removed, null);
+      if (removed.length) this.#withdraw(node, removed, null);
       for (const channel of node.channels) {
         const chat = channel.mapping?.chat;
         if (chat?.watch && !this.#chatLive(channel, chat.view)) chat.watch.close('closed');

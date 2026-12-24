@@ -97,6 +97,7 @@ One per session of a workstation, held on its node (`#withdraw` in `packages/rem
   - [x] Round 6, m2. Align the RM-S acceptance test with the takeover in §5.4.
   - [x] Round 6, Workspace answers. Keep missing membership and malformed evidence distinct from query errors and deadlines.
   - [x] Round 6, m3. Process a workspace refusal as soon as it arrives, independently of pending checks and other sessions.
+  - [x] Round 6, Keep existing terminal control for at most 10 s after the first unanswered check, including offline. Block new control, chat views, approvals and previews.
   - [ ] Lot gate:
     - [x] `make -f packages/remote/Makefile typecheck-remote ENV=test-remote-retake`
     - [x] `make -f packages/remote/Makefile lint-remote ENV=test-remote-retake`
