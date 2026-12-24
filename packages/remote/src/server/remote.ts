@@ -4,6 +4,7 @@ import { deliveries } from '../chat/delivery.ts';
 import { VolatileCommands } from '../chat/reservations.ts';
 import type { ChatView } from '../broker/broker.ts';
 import type { ChatFeed } from '../chat/feed.ts';
+import type { OlderPage, OlderRefusal } from '../chat/history.ts';
 import type { BrokerAudit } from '../audit/broker.ts';
 import { RemoteBroker } from '../broker/broker.ts';
 import type { PersonalWorkspaceResolver, RecoveryChallenge, WorkspaceVerifier } from '../broker/broker.ts';
@@ -170,11 +171,19 @@ export function createRemoteServer<Router>(options: Options<Router>) {
         authorized: () => !feed.closed && broker.resolveChatView(session, view.chatViewRef, view.sid) === view,
         onEvent: event => feed.accept(event, clock.now()),
         onUnavailable: () => feed.unavailable("unsupported"),
+        onPage: (record, bytes) => feed.older.receive(record, bytes),
         onClose(reason) {
           if (reason === "parked") chatViews.park(view, clock.now());
           else chatViews.remove(view);
         },
       }, producer ? { producer, afterCliSeq: cliSeq } : undefined);
+    },
+    /** Older turns of a live conversation, from `place`: '' for the first page, else the `before` of the last one. */
+    async olderChat(view: ChatView, place: string): Promise<OlderPage | OlderRefusal> {
+      const feed = chatViews.get(view);
+      const producer = feed?.reason === 'live' ? feed.store.head.producer : null;
+      if (!feed || !producer) return 'not-live';
+      return feed.older.read(place, producer, (request) => broker.askOlder(view, request), clock);
     },
     /** §4.3.2: the 1 s deadline sweep, driven by the composition root. */
     sweep: () => { broker.sweep(); chatViews.sweep(clock.now()); },
