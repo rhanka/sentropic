@@ -3,6 +3,7 @@ import { test, type TestContext } from 'node:test';
 import { mountRemote } from '../src/ui/catalogue/index.ts';
 import { QUIET_MS } from '../src/ui/chat/feed.ts';
 import { address, browserFixture, button, opened, snapshotEnd, snapshotPart, work } from './fixtures/ui/browser.ts';
+import { same } from './fixtures/ui/same.ts';
 
 const qualified = 'installed-qualified';
 const caps = { state: 'capabilities', revision: 4, readyForInput: true, structuredDeltas: qualified,
@@ -72,9 +73,9 @@ test('mobile chat keeps literal drafts through panes and only clears on the nati
   assert.equal(send.getAttribute('aria-label'), 'Take control and send');
   assert.ok(!send.disabled);
   grant();
-  assert.equal(button(root, 'Send message'), send);
+  same(button(root, 'Send message'), send);
   assert.ok(!send.disabled);
-  assert.equal(input.ownerDocument.activeElement, input);
+  same(input.ownerDocument.activeElement, input);
   surfaces[0].callbacks.key('x');
   assert.ok(!socket.sent.some(row => row.t === 'term.in'));
   button(root, 'Terminal').click();
@@ -120,7 +121,7 @@ test('a permission without CLI-supplied choices stays read-only on the phone', a
   f.emit({ delta: JSON.stringify(approval) }, 'content_delta');
   await f.read();
   assert.match(f.root.querySelector('article')!.textContent!, /Check contents/);
-  assert.equal(f.card(), null, 'words that look like a request are words');
+  same(f.card(), null, 'words that look like a request are words');
   f.emit(approval);
   await f.paint();
   const [message] = (f.root.querySelector('st-chat-thread') as any).props.messages;
@@ -215,7 +216,7 @@ test('pane and session intents preserve the selection and Escape never answers a
   assert.equal(f.posts.length, 0);
   assert.equal(f.input.value, 'same session');
   assert.deepEqual(intents, ['sessions']);
-  assert.equal(f.root.querySelector('#terminal-panel'), initial);
+  same(f.root.querySelector('#terminal-panel'), initial);
   assert.equal(f.socket.sent.filter(x => x.t === 'term.open').length, 1);
 });
 
@@ -228,14 +229,14 @@ test('a replaced share clears the selection, writer and draft', async t => {
   assert.ok(f.card());
   f.socket.emit({ t: 'cat.delta', ch: 1, catSeq: 3, nodeId: 'desk',
     upserts: [{ ...work, shareRevision: 'replacement' }], removes: [] });
-  assert.equal(f.root.querySelector('st-chat-composer'), null);
-  assert.equal(f.card(), null);
+  same(f.root.querySelector('st-chat-composer'), null);
+  same(f.card(), null);
   assert.equal(f.surfaces[0].disposed, true);
   const channel = f.socket.sent.filter(record => record.ch === address.ch);
   assert.equal(channel.at(-1)?.t, 'term.close');
   assert.deepEqual(channel.at(-2), { ...address, t: 'term.ctl', action: 'release', epoch: 7 });
   assert.equal(f.socket.sent.at(-1)?.t, 'credit');
-  assert.equal(f.root.ownerDocument.activeElement, button(f.root, work.name!));
+  same(f.root.ownerDocument.activeElement, button(f.root, work.name!));
 });
 
 test('opt-out destroys visible text and the actionable view before late events', async t => {
