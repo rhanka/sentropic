@@ -1,4 +1,4 @@
-import type { BrowserFrame, ControlState, Opened, StepUpPendingFrame } from '../../broker/protocol.ts';
+import type { BrowserFrame, Opened, StepUpPendingFrame } from '../../broker/protocol.ts';
 import { stepUpPendingState } from '../../broker/protocol.ts';
 import type { ConnStateHint } from '../catalogue/conn-state.ts';
 import { inputBytes, inputRecords, ordinal, recordBytes } from '../../broker/flow.ts';
@@ -184,8 +184,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   let resuming = false;
   let epoch: number | undefined;
   let syncing = false;
-  // The site answers no request for control on this channel until the workstation has confirmed the last keys.
-  let settling = false;
+  // A known loss can arrive before the workstation answers the sync for this epoch.
+  let settling: number | undefined;
   let waiting = false;
   // Until then, who holds control can be this page itself, from before a cut of its link.
   let keptUntil = 0;
@@ -406,7 +406,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   // waits for it before it answers.
   function request() {
     refused = undefined;
-    settling = false;
+    settling = undefined;
     settleOpen();
     if (mustRequest && !opened) empty();
     mustRequest = false;
@@ -797,7 +797,12 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     // A stale hint that says the grant is held is the only reason not to open it.
     if (stepUp && options.getConnState?.()?.controlGrant !== true) startCeremony();
     refresh();
-    if (!settling) ask();
+    if (settling === undefined) ask();
+  }
+  function settled(previous: number) {
+    if (settling !== previous) return;
+    settling = undefined;
+    ask();
   }
   function ask() {
     const target = address();
@@ -1001,7 +1006,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     setText(delivery, 'terminal.inputUncertain');
   }
 
-  function control(frame: ControlState) {
+  function control(frame: Extract<BrowserFrame, { t: 'term.ctl.state' }>) {
     if (!opened || frame.sid !== sid || frame.incarnation !== opened.incarnation || frame.generation !== opened.generation) return;
     if (frame.state === 'granted') {
       if (!waiting || epoch !== undefined) return;
@@ -1022,6 +1027,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       clearStepUpError();
       armGrantExpiry();
     } else if (frame.epoch !== undefined) {
+      if (frame.syncEnded) settled(frame.epoch);
       if (epoch !== frame.epoch) return;
       clearPending();
       epoch = undefined;
@@ -1264,7 +1270,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
           settleOpen();
           if (!firstOpen && (mapped || wasResuming)) {
             syncing = epoch !== undefined;
-            settling ||= syncing;
+            settling ??= epoch;
             if (syncing) note('terminal.inputChecking');
             if (epoch === undefined) waiting = false;
           }
@@ -1385,7 +1391,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
         }
         case 'term.in.synced':
           if (frame.sid !== sid) return;
-          if (settling) { settling = false; ask(); }
+          settled(frame.epoch);
           if (frame.epoch !== epoch || !syncing) return;
           clearPending();
           if (frame.evicted) markUncertain();
