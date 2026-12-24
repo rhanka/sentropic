@@ -562,3 +562,69 @@ test('one list removes A now and B on refusal, even while C is still being check
   assert.deepEqual([revoked(h, second.sid), invalidations(h)], [1, 0]);
   assert.equal(node.socket.closed, undefined);
 });
+
+async function verifying(personal = false) {
+  let answer: 'yes' | 'miss' | 'no' | 'timeout' = 'yes';
+  const h = controlledPages({
+    verifyWorkspace: async ({ workspaceId }) => {
+      if (answer === 'timeout') return new Promise<never>(() => {});
+      return answer === 'yes' ? { workspaceId, name: 'Lab' } : answer === 'no' ? null : undefined;
+    },
+    personalWorkspace: async () => {
+      if (answer === 'miss') throw new Error('query failed');
+      return answer === 'no' ? null : 'personal';
+    },
+  });
+  const owner = h.page();
+  const row = h.row(terminal, personal ? {} : { workspaceId: 'lab' });
+  const node = h.workstation([row]);
+  await settle();
+  const check = async (next: typeof answer) => {
+    answer = next;
+    node.changes({ upserts: [{ ...row, name: 'unchecked' }] });
+    await settle();
+  };
+  return { h, owner, node, check };
+}
+
+for (const personal of [false, true]) {
+  test(`one missed ${personal ? 'personal' : 'named'} workspace check keeps control until a real answer`, async () => {
+    const { h, node, owner, check } = await verifying(personal);
+    await controlling(h, node, terminal, 2, owner);
+    await check('miss');
+    h.clock.advance(9_999);
+    await owner.type(1);
+    assert.deepEqual([h.typed(node), held(owner, 2), revoked(h, terminal.sid)], [1, 'granted', 0]);
+    await check('yes');
+    h.clock.advance(10_001);
+    await owner.type(1);
+    assert.equal(h.typed(node), 2);
+    await check('miss');
+    await check('no');
+    assert.deepEqual(owner.socket.all('term.exit').map(({ reason }) => reason), [undefined]);
+    denied(owner);
+    assert.equal(revoked(h, terminal.sid), 1);
+  });
+}
+
+test('repeated misses cannot extend ten seconds of control, even offline or with no more lists', async () => {
+  for (const offline of [false, true]) {
+    const { h, node, owner, check } = await verifying();
+    await controlling(h, node, terminal, 2, owner);
+    await check('timeout');
+    h.clock.advance(2_000);
+    await settle();
+    h.clock.advance(9_999);
+    await check('miss');
+    if (offline) node.drop();
+    assert.equal(held(owner, 2), 'granted');
+    h.clock.advance(1);
+    assert.deepEqual([held(owner, 2), revoked(h, terminal.sid)], ['released', 1]);
+    denied(owner);
+    if (offline) assert.equal(opens(h.workstation(null), terminal.sid), 0);
+    else {
+      await check('miss');
+      denied(owner);
+    }
+  }
+});
