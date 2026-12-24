@@ -17,6 +17,8 @@ export interface ClaudeSession {
   readonly pid: number;
   readonly cwd: string;
   readonly procStart: string;
+  readonly seatDir?: string;
+  readonly externalQuota?: boolean;
   readonly route?: { client: string; base: string };
   readonly sessionId: string;
   readonly name?: string;
@@ -67,7 +69,14 @@ async function configDir(proc: string, pid: number, env: ClaudeSessionOptions['e
   const client = values.find(item => item.startsWith('H2A_NATIVE_PTY_SESSION='))?.slice('H2A_NATIVE_PTY_SESSION='.length);
   const base = values.find(item => item.startsWith('ANTHROPIC_BASE_URL='))?.slice('ANTHROPIC_BASE_URL='.length).trim();
   const route = client ? { client, base: base ? localOrigin(base) ?? 'invalid' : '' } : undefined;
-  return isAbsolute(dir) ? { dir, route } : null;
+  const homes = values.filter(item => item.startsWith('HOME='));
+  const configs = values.filter(item => item.startsWith('CLAUDE_CONFIG_DIR='));
+  const proven = own ? configs.length === 1 : configs.length === 0 && homes.length === 1 &&
+    isAbsolute(homes[0]!.slice(5)) && join(homes[0]!.slice(5), '.claude') === dir;
+  const external = values.some(item =>
+    /^(ANTHROPIC_(BASE_URL|API_KEY|AUTH_TOKEN)|CLAUDE_CODE_(OAUTH_TOKEN|USE_BEDROCK|USE_VERTEX|USE_FOUNDRY))=.+/.test(item));
+  const binding = external ? { externalQuota: true } : proven ? { seatDir: dir } : {};
+  return isAbsolute(dir) ? { dir, route, binding } : null;
 }
 
 /** Only the session's own directory is an authority. Never guess from siblings. */
@@ -115,7 +124,7 @@ async function sessionOf(pid: number, options: ClaudeSessionOptions, bound: bool
   }
   const folder = cwd.replace(/[^a-zA-Z0-9]/g, '-');
   const path = join(config.dir, 'projects', folder, `${sessionId}.jsonl`);
-  return { pid, sessionId, ...(config.route ? { route: config.route } : {}), cwd, procStart: ticks, path, status: typeof record.status === 'string' ? record.status : '',
+  return { pid, sessionId, ...config.binding, ...(config.route ? { route: config.route } : {}), cwd, procStart: ticks, path, status: typeof record.status === 'string' ? record.status : '',
     ...(typeof record.statusUpdatedAt === 'number' ? { statusUpdatedAt: record.statusUpdatedAt } : {}),
     ...(typeof record.waitingFor === 'string' ? { waitingFor: record.waitingFor } : {}),
     ...(typeof name === 'string' && name.trim() ? { name: name.trim() } : {}) };

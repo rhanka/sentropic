@@ -67,7 +67,8 @@ export function changedMeasures(previous: Summary | undefined, next: Summary) {
 }
 
 export function minuteUpdate(previous: Summary | undefined, next: Summary, elapsed: number): Summary {
-  if (!previous || elapsed < 0 || elapsed >= 60000 || previous.shareRevision !== next.shareRevision) return next;
+  if (!previous || elapsed < 0 || elapsed >= 60000 || previous.shareRevision !== next.shareRevision ||
+      previous.seat !== next.seat) return next;
   const result = { ...next };
   for (const key of measures) {
     if (!(key in next)) continue; // loss of evidence clears the figure immediately
