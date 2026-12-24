@@ -167,8 +167,8 @@ test('the workstation stops sharing a terminal that a page controls: every page 
 });
 
 // B1 (r2): the last page of the terminal has left, and another page of the person holds a grant.
-// The workstation withdraws the terminal with its own records, in its order: every grant goes.
-test('the workstation stops sharing a terminal after its last page left: every grant goes, and the link stays', async (t) => {
+// The workstation withdraws the terminal with its own records, in its order.
+test('the workstation stops sharing a terminal after its last page left: the connection grant and link stay', async (t) => {
   const { h, ws, page, inControl, kept } = await desk(t);
   // Another page of the person took control, gave it back and left the terminal: its grant stays.
   const other = await page();
@@ -184,7 +184,8 @@ test('the workstation stops sharing a terminal after its last page left: every g
   ws.exclude();
   await pass(h, 6_000);
   kept();
-  assert.equal(other.grant(), false, 'every grant goes');
+  assert.equal(other.grant(), true);
+  assert.equal(h.receipts.filter(({ event }) => event === 'share-revoked').length, 1);
 });
 
 // Server need 1: the workstation refuses one operation with `err not-controller` and keeps the channel.
