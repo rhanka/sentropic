@@ -2,7 +2,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { inboxDir, inboxDirRaw, localStorePaths } from '../../../src/workstation/local/h2a/runtime/local-files/paths.js';
-import { messages } from '../../../src/workstation/conversation/pane-messages.js';
+import { MessageCounter, messages } from '../../../src/workstation/conversation/pane-messages.js';
 import { shared, until } from './broker.js';
 import { temporaryFolder } from './fixtures.js';
 
@@ -50,4 +50,33 @@ it('publishes only the number for a fresh owner and removes it on loss of eviden
   expect(JSON.stringify(last())).not.toContain('PRIVATE');
   writeFileSync(file, 'bad');
   await until(() => last()?.messages === undefined);
+});
+
+it('recounts only on change and waits thirty seconds even after invalidation', async () => {
+  const root = temporaryFolder();
+  const put = setup(root);
+  const file = put();
+  let now = 0;
+  const counter = new MessageCounter(() => now);
+  let reads = 0;
+  const poll = () => counter.sample(owner, () => { reads++; return messages(root, owner, counter); });
+  try {
+    expect(await poll()).toBe(1);
+    now = 29999;
+    writeFileSync(file, '{}');
+    await until(() => counter.dirty);
+    expect(await poll()).toBeUndefined();
+    expect(reads).toBe(1);
+    now++;
+    expect(await poll()).toBeUndefined();
+    now += 60000;
+    expect(await poll()).toBeUndefined();
+    expect(reads).toBe(2);
+    put();
+    await until(() => counter.dirty);
+    expect(await poll()).toBe(1);
+    now += 60000;
+    expect(await poll()).toBe(1);
+    expect(reads).toBe(3);
+  } finally { counter.close(); }
 });
