@@ -151,6 +151,32 @@ it.each(['drain', 'kill'])('finishes a real runner %s without waiting for a stal
   });
 });
 
+it('shares one elapsed-time budget across releases and pending unlinks, without delaying bye', async () => {
+  const { where } = setup();
+  const broker = new Broker();
+  let elapsed = 0;
+  const release = vi.fn(async () => {
+    elapsed = 100;
+    return { released: 0, timedOut: false };
+  });
+  const runner = createRemoteUpRunner({ ...where, contract: createStaticTrunkContractProvider(),
+    connector: { open: (_endpoint, handlers) => broker.open(handlers) },
+    clock: { now: Date.now, monotonicNow: () => elapsed, setTimeout, clearTimeout: handle => clearTimeout(handle as never) },
+    terminalConsumer: { onOpen() {}, stopConversations() {
+      elapsed = 40;
+      return new Promise<void>(() => {});
+    } },
+    terminalBridge: { releaseAllLeases: release, openChannels: () => [], servedSids: () => [], revokeLocal: () => [] },
+  });
+  cleanups.push(() => runner.stop());
+  expect(runner.start().ok).toBe(true);
+  await until(() => runner.client?.getState() === 'ready');
+  const result = await runner.drain('down', { deadlineMs: 100 });
+  expect(release).toHaveBeenCalledExactlyOnceWith(60);
+  expect(result).toMatchObject({ elapsedMs: 100, byeFlushed: true, drained: false, timedOut: ['conversation'] });
+  expect(runner.lock).toBeNull();
+});
+
 it('fences an environment kill before dialing even with an unconfirmed sender', async () => {
   const { where, root, nodeId, share, checkFence } = setup();
   share();

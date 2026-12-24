@@ -2,11 +2,68 @@ import { expect, it, onTestFinished, vi } from 'vitest';
 import { readRunnerAuthority } from '../../src/workstation/local/h2a/runtime/remote-agent/runner-authority-store.js';
 import { readPublishedQualifiedClock } from '../../src/workstation/local/h2a/runtime/remote-agent/qualified-clock-anchor.js';
 import { readRemoteControlKillFlag } from '../../src/workstation/local/h2a/runtime/remote-agent/service.js';
-import { createRemoteUpRunner } from '../../src/workstation/local/h2a/runtime/remote-agent/up-runner.js';
+import { createEmptyCatalogueSource, createRemoteUpRunner } from '../../src/workstation/local/h2a/runtime/remote-agent/up-runner.js';
 import { createStaticTrunkContractProvider } from '../../src/workstation/local/h2a/runtime/remote-agent/trunk-contract.js';
-import type { TrunkConnectionHandlers } from '../../src/workstation/local/h2a/runtime/remote-agent/trunk-client.js';
+import type { TrunkChannelContext, TrunkConnectionHandlers } from '../../src/workstation/local/h2a/runtime/remote-agent/trunk-client.js';
 import { createRemoteAgentSandbox, FAKE_ENROLMENT } from './fixtures/remote-agent-sandbox.js';
 import { epoch, identity, rollingLink } from './fixtures/rolling-link.js';
+
+it('rejects a delayed summary and permission check from the previous catalogue watch', async () => {
+  const catalogue = createEmptyCatalogueSource();
+  const watches: Parameters<typeof catalogue.startWatch>[] = [];
+  catalogue.startWatch = (...args) => { watches.push(args); };
+  const { send, sent } = await rollingLink({ catalogue });
+  send('watch.start', { ch: 1 });
+  const checking = watches[0]![2]!();
+  send('watch.stop', { ch: 1 });
+  send('watch.start', { ch: 1 });
+  expect(await checking).toBe(false);
+  expect(await watches[1]![2]!()).toBe(true);
+  expect(watches[0]![1]!({ t: 'x-sx-summary', sid: 'old' }, () => true)).toBe(false);
+  expect(sent).toEqual([]);
+});
+
+it('ends watches when the scan starts, even if the boot clock returns before the queued kill', async () => {
+  const stopWatch = vi.fn();
+  const onClose = vi.fn();
+  let channel!: TrunkChannelContext;
+  const { store, send, sent, client } = await rollingLink({
+    catalogue: { ...createEmptyCatalogueSource(), stopWatch },
+    terminalConsumer: { onOpen(_, ctx) { channel = ctx; }, onClose },
+  });
+  send('watch.start', { ch: 1 });
+  send('term.open', { ch: 2, sid: 'demo', mode: 'observe', afterSeq: null, receivedSegBytes: 0 });
+  const reading = channel.authorized();
+  const boot = store.readBootMs;
+  store.readBootMs = () => NaN;
+  send('ping', { at: epoch });
+  store.readBootMs = boot;
+  expect(await reading).toBe(false);
+  expect(await channel.authorized()).toBe(false);
+  expect(stopWatch).toHaveBeenCalledOnce();
+  expect(onClose).toHaveBeenCalledExactlyOnceWith(2, 'link');
+  send('kill', { killId: 'queued' });
+  expect(sent).toEqual(['bye']);
+  expect(client.getState()).toBe('killed');
+  expect(stopWatch).toHaveBeenCalledOnce();
+  expect(onClose).toHaveBeenCalledOnce();
+});
+
+it('cannot republish authority from a sample finishing during local lease release', async () => {
+  let finish!: () => void;
+  const held = new Promise<void>(resolve => { finish = resolve; });
+  const { client, store, box } = await rollingLink({ clockSampler: { async sample() {
+    await held;
+    return { ok: true, sample: { bootTimeMs: 100_000, utcMs: epoch, utcErrorBoundMs: 10 } };
+  } } });
+  client.beginStop();
+  expect(client.getAuthority()).toBeNull();
+  finish();
+  await new Promise<void>(resolve => setImmediate(resolve));
+  expect(readRunnerAuthority(store).state).toBe('invalid');
+  expect(readPublishedQualifiedClock(box).state).toBe('absent');
+  expect(client.stop().byeSent).toBe(true);
+});
 
 it('lets a queued kill win when the worker lifetime timer fires before poll', async () => {
   const box = createRemoteAgentSandbox();
