@@ -10,9 +10,19 @@ export const limits = { digits: 10 * minute, locked: 60 * minute, adult: 30 * da
 export type Nickname = readonly [number, number];
 /** All that a family ever learns of somebody else. The id is opaque. */
 export interface Person { readonly id: string; readonly nickname: Nickname; readonly kind: 'adult' | 'child' }
+/** `yes`: they may play together now. `waiting`: asked for by this player; nobody says whether somebody has this nickname, so its `kind` means nothing. */
+export interface Contact extends Person { readonly state: 'yes' | 'waiting' }
+/** For the adult who answers. `confirm`: the other adult has said yes, and reads two digits to type here. `read`: these two digits are to read to the other adult. */
+export interface Friend extends Person { readonly state: 'yes' | 'confirm' | 'read'; readonly back?: number }
+export interface Member extends Person { readonly devices: number; readonly wishes: readonly Nickname[]; readonly friends: readonly Friend[] }
+/** `ready`: the first visit is over. `locked`: too many wrong tries, for an hour. */
+export interface Family { readonly number: string; readonly invited: boolean; readonly ready: boolean; readonly locked: boolean; readonly people: readonly Member[] }
 
 export interface Row { readonly id: string; readonly kind: 'adult' | 'child'; readonly nickname: string | null; readonly guardian: string | null; readonly wishes: string; readonly number: string | null; readonly code: string | null }
+interface Line { readonly id: string; readonly a: string; readonly b: string; readonly asked_at: number; readonly yes_a: number | null; readonly yes_b: number | null; readonly back: number | null }
 type Value = string | number | null;
+/** What six digits stand for: a device that shows them, by the digest of its cookie, or the person for whom an adult has asked for them. */
+interface Waiting { readonly use: 'device' | 'friend'; readonly of: string; readonly until: number }
 
 export interface RulesOptions {
   readonly base: Base;
@@ -28,6 +38,8 @@ const token = (length: number): string => randomBytes(length).toString('base64ur
 const isEasy = (code: string): boolean => /^(\d)\1+$/.test(code) || '0123456789'.includes(code) || '9876543210'.includes(code);
 /** What the owner writes in the list: drawn, so it says nothing of anybody. */
 const drawNumber = (): string => String(randomInt(100_000_000, 1_000_000_000));
+const wishId = (nickname: Nickname): string => `wish-${nickname.join('-')}`;
+const sorted = (one: string, two: string): [string, string] => (one < two ? [one, two] : [two, one]);
 
 export const shown = ({ id, nickname, kind }: Row): Person | undefined => (nickname === null ? undefined : { id, nickname: JSON.parse(nickname) as Nickname, kind });
 
@@ -38,21 +50,30 @@ export const shown = ({ id, nickname, kind }: Row): Person | undefined => (nickn
 export function createRules({ base, words, isInvited, changed, now }: RulesOptions) {
   createTables(base);
   const get = <T>(sql: string) => { const statement = base.prepare(sql); return (...values: Value[]): T | undefined => statement.get(...values) as T | undefined; };
+  const all = <T>(sql: string) => { const statement = base.prepare(sql); return (...values: Value[]): T[] => statement.all(...values) as T[]; };
   const run = (sql: string) => { const statement = base.prepare(sql); return (...values: Value[]): number => Number(statement.run(...values).changes); };
 
   const personOf = get<Row>('select * from person where id = ?');
   const adultOf = get<Row>('select * from person where sign_in = ?');
+  const familyOf = all<Row>('select * from person where ? in (id, guardian) order by kind, declared_at, id');
   const addPerson = run('insert into person (id, kind, nickname, guardian, declared_at, wishes, sign_in, number) values (?, ?, ?, ?, ?, ?, ?, ?)');
   const setAdult = run('update person set nickname = ?, code = ?, declared_at = ? where id = ?');
   const setNumber = run('update person set number = ?, code = null where id = ?');
+  const setWishes = run('update person set wishes = ? where id = ?');
   const dropPerson = run('delete from person where id = ?');
   const dropStrangers = run('delete from person where nickname is null and id not in (select person from session)');
   const sessionOf = get<{ id: string; person: string }>('select id, person from session where id = ? and until > ?');
+  const devicesOf = all('select id from session where person = ? and until > ?');
   const addSession = run('insert into session (id, person, until) values (?, ?, ?)');
   const dropSession = run('delete from session where id = ?');
   const hideStranger = run('update session set id = ? where id = ? and person in (select id from person where nickname is null)');
   const dropSessions = run('delete from session where person = ?');
   const dropOldSessions = run('delete from session where until <= ?');
+  const lineOf = get<Line>('select * from may_play_with where a = ? and b = ? and ended_at is null');
+  const linesOf = all<Line>('select * from may_play_with where ? in (a, b) and ended_at is null order by asked_at, id');
+  const addLine = run('insert into may_play_with (id, a, b, asked_at, yes_a, yes_b, back) values (?, ?, ?, ?, ?, ?, ?)');
+  const sayYes = run('update may_play_with set yes_a = coalesce(yes_a, ?), yes_b = coalesce(yes_b, ?) where id = ?');
+  const endLine = run('update may_play_with set ended_at = ? where a = ? and b = ? and ended_at is null');
 
   /** All or nothing, then the app is told. If that fails, what an adult has just said still holds: the app also looks by itself. */
   const write = <T>(act: () => T): T => {
@@ -95,8 +116,43 @@ export function createRules({ base, words, isInvited, changed, now }: RulesOptio
     return right;
   };
 
+  // Six digits: in memory only, ten minutes, one use. Alone they open nothing.
+  const waiting = new Map<string, Waiting>();
+  /** New digits take the place of those of `before`. */
+  const give = (use: Waiting['use'], of: string, before = of): { digits: string; until: number } | undefined => {
+    for (const [digits, other] of waiting) if (other.until <= now() || other.of === before) waiting.delete(digits);
+    if (use === 'device' && [...waiting.values()].filter((other) => other.use === use).length >= limits.waitingDevices) return undefined;
+    let digits: string;
+    do digits = String(randomInt(1_000_000)).padStart(6, '0'); while (waiting.has(digits));
+    const until = now() + limits.digits;
+    waiting.set(digits, { use, of, until });
+    return { digits, until };
+  };
+  const take = (adult: Row, digits: unknown, use: Waiting['use']): string | undefined => {
+    const found = typeof digits === 'string' ? waiting.get(digits) : undefined;
+    if (found?.use !== use || found.until <= now()) return wrong(adult);
+    waiting.delete(digits as string);
+    return found.of;
+  };
+
+  /** One live line for two people: the one before ends, with its two yes. */
+  const join = (one: string, two: string, adult: Row, back: number | null): void => {
+    const [a, b] = sorted(one, two);
+    endLine(now(), a, b);
+    addLine(token(12), a, b, now(), answers(adult, a) ? now() : null, answers(adult, b) ? now() : null, back);
+  };
+  const dropWish = (id: string, nickname: string | null | undefined): void => {
+    const wishes = JSON.parse(personOf(id)!.wishes) as Nickname[];
+    setWishes(JSON.stringify(wishes.filter((wish) => JSON.stringify(wish) !== nickname)), id);
+  };
+  const isFresh = (line: Line): boolean => line.asked_at + limits.digits > now();
+  const agreement = (one: string, two: string): string | undefined => {
+    const line = lineOf(...sorted(one, two));
+    return line && line.yes_a !== null && line.yes_b !== null && isOpen(adultFor(one)) && isOpen(adultFor(two)) ? line.id : undefined;
+  };
 
   return {
+    agreement,
     session(secret: string | undefined): { id: string; person: Row } | undefined {
       const found = secret === undefined ? undefined : sessionOf(digest(secret), now());
       return found && { id: found.id, person: personOf(found.person)! };
@@ -128,17 +184,89 @@ export function createRules({ base, words, isInvited, changed, now }: RulesOptio
     },
     /** A forgotten code: the family closes until the owner says yes to a new number. */
     forget: (adult: Row): boolean => adult.code !== null && write(() => setNumber(drawNumber(), adult.id)) === 1,
+    /** The whole family may play together at once: the same adult answers for all of them. */
     addChild(adult: Row, code: unknown, nickname: unknown): { id: string } | undefined {
       if (!isNickname(nickname) || !isParent(adult, code)) return undefined;
       const id = token(12);
       write(() => {
+        const others = familyOf(adult.id);
         addPerson(id, 'child', JSON.stringify(nickname), adult.id, now(), '[]', null, null);
+        for (const other of others) join(id, other.id, adult, null);
       });
       return { id };
     },
     /** A child, or the adult with their whole family: nothing of them stays in the base. */
     erase: (adult: Row, id: string): boolean => answers(adult, id) && write(() => dropPerson(id)) === 1,
 
+    /** On the device of a child: a secret for its cookie, and six digits to show. */
+    showDevice(before: string | undefined): { secret: string; digits: string; until: number } | undefined {
+      const secret = token(32);
+      const given = give('device', digest(secret), before && digest(before));
+      return given && { secret, ...given };
+    },
+    attach(adult: Row, code: unknown, digits: unknown, child: string): boolean {
+      if (child === adult.id || !answers(adult, child) || !isParent(adult, code)) return false;
+      const session = take(adult, digits, 'device');
+      return session !== undefined && write(() => addSession(session, child, now() + limits.child)) === 1;
+    },
+    /** All the devices of this child, or all those of the adult. */
+    detach: (adult: Row, id: string): boolean => answers(adult, id) && write(() => dropSessions(id)) > 0,
 
+    /** Six digits that this adult reads to the other one, for themselves or for one child. */
+    giveDigits: (adult: Row, who: string) => (isOpen(adult) && answers(adult, who) ? give('friend', who) : undefined),
+    /** The other adult types them for their own side: that is their yes. Two digits come back, to read to the first adult. */
+    accept(adult: Row, code: unknown, digits: unknown, who: string): { id: string; back: number } | undefined {
+      if (!answers(adult, who) || !isParent(adult, code)) return undefined;
+      const other = take(adult, digits, 'friend');
+      if (!other || other === who || !personOf(other)) return undefined;
+      const back = randomInt(10, 100);
+      write(() => join(who, other, adult, back));
+      return { id: other, back };
+    },
+    /** The first adult types the two digits: that is their yes, to that very person. */
+    confirm(adult: Row, code: unknown, who: string, other: string, back: unknown): boolean {
+      const line = lineOf(...sorted(who, other));
+      if (!line || !answers(adult, who) || (line.a === who ? line.yes_a : line.yes_b) !== null || !isFresh(line) || !isParent(adult, code)) return false;
+      if (line.back !== back) { wrong(adult); return false; }
+      write(() => {
+        sayYes(line.a === who ? now() : null, line.b === who ? now() : null, line.id);
+        dropWish(who, personOf(other)!.nickname);
+        dropWish(other, personOf(who)!.nickname);
+      });
+      return true;
+    },
+    /** A no, without any code, by the player or by the adult who answers for them: the whole line ends, both yes with it. */
+    refuse: (by: Row, who: string, other: string): boolean => (by.id === who || answers(by, who)) && write(() => endLine(now(), ...sorted(who, other))) === 1,
+
+    wish(person: Row, nickname: unknown): void {
+      const wishes = JSON.parse(person.wishes) as Nickname[];
+      if (!isNickname(nickname) || wishes.length >= limits.wishes || wishes.some((wish) => wishId(wish) === wishId(nickname))) return;
+      write(() => setWishes(JSON.stringify([...wishes, [nickname[0], nickname[1]]]), person.id));
+    },
+    unwish(person: Row, id: string): boolean {
+      const wishes = JSON.parse(person.wishes) as Nickname[];
+      const left = wishes.filter((wish) => wishId(wish) !== id);
+      return left.length < wishes.length && write(() => setWishes(JSON.stringify(left), person.id)) === 1;
+    },
+
+    friends(person: Row): Contact[] {
+      const together = linesOf(person.id).filter(({ a, b }) => agreement(a, b)).map(({ a, b }) => ({ ...shown(personOf(a === person.id ? b : a)!)!, state: 'yes' as const }));
+      const wishes = (JSON.parse(person.wishes) as Nickname[]).map((nickname) => ({ id: wishId(nickname), nickname, kind: 'child' as const, state: 'waiting' as const }));
+      return [...together, ...wishes];
+    },
+    /** All the lines in force are here, also those of a family that the owner has closed: an adult can always say no. */
+    family(adult: Row): Family {
+      const friend = (line: Line, own: string): Friend[] => {
+        const person = shown(personOf(line.a === own ? line.b : line.a)!)!;
+        if (line.yes_a !== null && line.yes_b !== null) return [{ ...person, state: 'yes' }];
+        if (!isFresh(line)) return [];
+        return [(line.a === own ? line.yes_a : line.yes_b) === null ? { ...person, state: 'confirm' } : { ...person, state: 'read', back: line.back! }];
+      };
+      const members = familyOf(adult.id).flatMap((row): Member[] => {
+        const person = shown(row);
+        return person ? [{ ...person, devices: devicesOf(row.id, now()).length, wishes: JSON.parse(row.wishes) as Nickname[], friends: linesOf(row.id).flatMap((line) => friend(line, row.id)) }] : [];
+      });
+      return { number: adult.number!, invited: isInvited(adult.number!), ready: adult.code !== null, locked: isLocked(adult), people: members };
+    },
   };
 }

@@ -39,8 +39,8 @@
   - [x] Design, both reviews and the five points of stp-games read; their service read at `7263c07f`.
 - [x] **Lot 1 — Relations**
   - [x] `src/accounts/families.yaml`, the profile in the language of engram, and `src/accounts/tables.ts`; `accounts-model.spec.ts` compares them.
-- [ ] **Lot 2 — Rules**
-  - [ ] `src/accounts/rules.ts`: the family, the parent's code, the six digits, the yes on each side, the no.
+- [x] **Lot 2 — Rules**
+  - [x] `src/accounts/rules.ts`: the family, the parent's code, the six digits, the yes on each side, the no.
 - [ ] **Lot 3 — Calls**
   - [ ] `src/accounts/index.ts`: the router of the pages and the three answers for the service; entry `./accounts`.
 - [ ] **Lot 4 — Tests** (`make test-cluster-mesh SCOPE=tests/<file> ENV=test-cluster-mesh-accounts`)
