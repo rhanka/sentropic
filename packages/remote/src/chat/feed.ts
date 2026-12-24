@@ -13,7 +13,7 @@ export interface Pending {
 export class ChatFeed {
   readonly store: ProjectionStore;
   readonly sid: string;
-  /** The older turns of its view, which outlive this feed. */
+  /** The older turns of its view, which live and end with this feed: one watch a mapping gives them. */
   older?: OlderTurns;
   #replayThrough: number;
   readonly #pending = new Map<string, Pending>();
@@ -116,7 +116,7 @@ export class ChatFeed {
   unavailable(reason: string) {
     if (reason === 'gap') this.#fencedEpoch = this.controllerEpoch?.();
     this.onDisconnect?.();
-    // Who waits for older turns is answered now; what was read stays with the view.
+    // Who waits for older turns is answered now; what was read stays while this feed lives (a gap keeps it).
     this.older?.stop();
     this.notice = undefined;
     this.drain(Infinity);
@@ -131,6 +131,8 @@ export class ChatFeed {
   close() {
     this.#closed = true;
     this.unavailable('closed');
+    // Its older turns end with it: nothing that comes later is kept.
+    this.older = undefined;
     this.#reader = undefined;
   }
 

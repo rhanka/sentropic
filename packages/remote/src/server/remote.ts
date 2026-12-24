@@ -4,6 +4,7 @@ import { deliveries } from '../chat/delivery.ts';
 import { VolatileCommands } from '../chat/reservations.ts';
 import type { ChatView } from '../broker/broker.ts';
 import type { ChatFeed } from '../chat/feed.ts';
+import { OlderTurns } from '../chat/history.ts';
 import type { OlderPage, OlderRefusal } from '../chat/history.ts';
 import type { BrokerAudit } from '../audit/broker.ts';
 import { RemoteBroker } from '../broker/broker.ts';
@@ -169,7 +170,7 @@ export function createRemoteServer<Router>(options: Options<Router>) {
     chatViews,
     startChat(session: BrowserSession, view: ChatView, feed: ChatFeed) {
       feed.controllerEpoch = () => broker.chatControllerEpoch(view);
-      feed.older = chatViews.openOlder(view);
+      feed.older = new OlderTurns();
       const { producer, cliSeq } = feed.store.head;
       return broker.watchChat(view, {
         authorized: () => !feed.closed && broker.resolveChatView(session, view.chatViewRef, view.sid) === view,
@@ -197,7 +198,6 @@ export function createRemoteServer<Router>(options: Options<Router>) {
     sweep: () => {
       broker.sweep();
       chatViews.sweep(clock.now());
-      chatViews.keepOlder((view) => broker.chatMapped(view));
     },
     isAuditHealthy: () => broker.isAuditHealthy(),
     resetAuditHealthy: () => broker.resetAuditHealthy(),
