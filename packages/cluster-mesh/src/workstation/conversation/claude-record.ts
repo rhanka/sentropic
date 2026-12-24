@@ -7,12 +7,18 @@ export const fields = (value: unknown): Fields =>
 export const string = (value: unknown): string => typeof value === 'string' ? value : '';
 
 export type Line = Pick<TranscriptLine, 'text' | 'oversized' | 'bytes' | 'start'>;
-export function parseRecord(line: Line, session: string, cwd?: string): Fields | null {
+export function parseRecord(line: Line, session: string, cwd?: string, onMeta?: (marker: Fields) => void): Fields | null {
   if (line.oversized) return null;
   let record: Fields;
   try { record = fields(JSON.parse(line.text)); } catch { return null; }
   if (record.sessionId !== session || (cwd !== undefined && record.cwd !== cwd) ||
-      record.isSidechain !== false || record.agentId || record.isMeta || record.isCompactSummary ||
+      record.isSidechain !== false || record.agentId) return null;
+  if (record.isMeta) {
+    // A completion can invalidate an older pending count. Never translate its contents.
+    if (record.type === 'user') onMeta?.({ type: 'meta', timestamp: record.timestamp });
+    return null;
+  }
+  if (record.isCompactSummary ||
       record.isVisibleInTranscriptOnly || record.sourceToolAssistantUUID && record.type !== 'user') return null;
   if (record.type === 'system') return record.subtype === 'turn_duration' ? record : null;
   if (record.type !== 'user' && record.type !== 'assistant') return null;
