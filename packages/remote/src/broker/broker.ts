@@ -955,10 +955,10 @@ export class RemoteBroker {
    * What a conversation may read of a share: its exact row, operable, neither excluded nor revoked. While the
    * workspaces of a new list are checked, the current list of the workstation must still give the same row.
    */
-  #readable(attachment: CatalogueAttachment, sid: string, view: Identity): boolean {
+  #readable(attachment: CatalogueAttachment, sid: string, view: Pick<CatalogueRow, 'generation' | 'incarnation' | 'shareRevision'>): boolean {
     const same = (row: CatalogueRow | undefined): row is CatalogueRow => !!row?.operable && !row.excluded &&
       row.instanceStatus !== 'revoked' && String(row.generation ?? '') === String(view.generation) &&
-      (row.incarnation ?? '') === view.incarnation && row.shareRevision === view.shareRevision;
+      (row.incarnation ?? '') === (view.incarnation ?? '') && row.shareRevision === view.shareRevision;
     const visible = this.#visibleSlice(attachment);
     if (!same(visible?.rows.find((row) => row.sid === sid))) return false;
     if (!this.#verifyWorkspace) return true;
@@ -3542,6 +3542,7 @@ export class RemoteBroker {
 
   #broadcastCatalogue(node: Node): void {
     const link = node.link;
+    if (link?.catalogueReady) link.notices?.retire(this.#readModel.read(node.attachment)?.rows ?? []);
     if (this.#verifyWorkspace && link?.catalogueReady) {
       const raw = this.#readModel.read(node.attachment);
       if (!raw) return;
@@ -3653,7 +3654,9 @@ export class RemoteBroker {
         : offlineCatalogue;
       if (slice) {
         const notices = node.link?.catalogueReady ? node.link.notices : undefined;
-        entries.push({ nodeId: node.attachment.nodeId, revision: node.revision, slice: notices?.beside(slice) ?? slice });
+        const readable = (row: CatalogueRow) => this.#readable(node.attachment, row.sid, row);
+        entries.push({ nodeId: node.attachment.nodeId, revision: node.revision,
+          slice: notices?.beside(slice, readable, this.#readModel.read(node.attachment)) ?? slice });
         if (slice.offline) offlineNodes.add(node.attachment.nodeId);
         if (notices?.name) names.set(node.attachment.nodeId, notices.name);
       }
