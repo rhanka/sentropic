@@ -818,13 +818,15 @@ export class TrunkClient {
   ): { readonly byeSent: boolean } {
     this.#terminalStopped = true;
     this.#clearReconnectTimer();
-    this.#resumeHoldOffUntilBootMs = null;
+    // A probe cannot release the original socket. Keep its crash guard if
+    // this worker stops between questions or while waiting for an answer.
+    const preserveWindow = this.#resumeHoldOffUntilBootMs !== null && !this.#activeConn?.authority &&
+      (this.#queryMode === "offered" || this.#activeConn?.probe);
+    if (!preserveWindow) this.#resumeHoldOffUntilBootMs = null;
     this.#pendingCloseId = undefined;
     this.#lastBrokerPongSentBootMs = null;
-    // H7 (amendment 10): a stop is the one teardown that owes the broker
-    // NOTHING -- the `bye` below and the close reach it -- so the next worker on
-    // this root must dial at once rather than wait out a window nobody holds.
-    clearTrunkPongAnchor(this.#opts.root);
+    // A clean stop of the actual link leaves no wait for the next worker.
+    if (!preserveWindow) clearTrunkPongAnchor(this.#opts.root);
     let byeSent = false;
     const conn = this.#activeConn;
     if (conn && !conn.closed) {
@@ -2678,10 +2680,14 @@ export class TrunkClient {
       return this.#handleTerminalCause(conn, "hard-expired", "hard-expired");
     }
     const wasReady = conn.phase === "ready" && !this.#terminalStopped;
-    if (scheduleReconnect) {
+    // Nothing before ready on a query socket can change the old link's
+    // deadline. In particular a proxy's close is never proof of a clear.
+    const querying = this.#queryMode === "offered";
+    const lostAdmission = conn.authority !== null;
+    if (scheduleReconnect && (lostAdmission || (!querying && !conn.probe && !conn.query))) {
       // Install the wait before close(), which may deliver the reply inline.
       this.#holdOffAfterLoss(reason, origin);
-      if ((origin === "local" && RESUME_HOLD_OFF_LOST_LIVENESS.has(reason)) || reason === "transport-error") {
+      if (!querying && ((origin === "local" && RESUME_HOLD_OFF_LOST_LIVENESS.has(reason)) || reason === "transport-error")) {
         this.#pendingCloseId = conn.id;
       }
     }
@@ -2694,7 +2700,8 @@ export class TrunkClient {
       ...(conn.linkGeneration !== undefined ? { linkGeneration: conn.linkGeneration } : {}),
       updatedAt: this.#opts.clock.now()
     });
-    if (scheduleReconnect) this.#scheduleReconnectBackoff();
+    if (scheduleReconnect && querying && lostAdmission) this.#scheduleReconnectWithDelay(0);
+    else if (scheduleReconnect) this.#scheduleReconnectBackoff();
   }
 
   /** H7: the boot reading every hold-off is measured on. */
@@ -2736,7 +2743,7 @@ export class TrunkClient {
       (origin === "transport" && RESUME_HOLD_OFF_CLEAN_CLOSE.test(reason)) ||
       RESUME_HOLD_OFF_CLEAN_ERR.has(reason) ||
       (origin === "local" && !RESUME_HOLD_OFF_LOST_LIVENESS.has(reason));
-    if (clean) {
+    if (clean && this.#queryMode !== "offered") {
       this.#resumeHoldOffUntilBootMs = null;
       return;
     }
@@ -2769,14 +2776,14 @@ export class TrunkClient {
       if (conn.phase === "ready" || conn.phase === "syncing") this.#sendRecord(conn, { t: "bye", ch: 0 });
       // A synchronous reply or send failure already decided the wait.
       if (conn.closed) return { ok: true, holdOffMs: this.#resumeHoldOffRemainingMs() };
-      this.#holdOffAfterLoss("clock-discontinuity", "local");
+      if (conn.authority || (!conn.probe && !conn.query)) this.#holdOffAfterLoss("clock-discontinuity", "local");
       // The send gate also catches a deadline crossed during the local fence.
       // Keep the scan and its stop priority, including the original hold-off.
       if (conn.draining) {
         conn.wakeLoss ??= "clock-discontinuity";
         return { ok: true, holdOffMs: this.#resumeHoldOffRemainingMs() };
       }
-      this.#pendingCloseId = conn.id;
+      if (this.#queryMode !== "offered" && !conn.probe) this.#pendingCloseId = conn.id;
       this.#teardownConnection(conn, `resume-recovery:${reason}`, { notifyLoss: false });
     }
     this.#state = "disconnected";
@@ -2802,16 +2809,21 @@ export class TrunkClient {
 
   #scheduleReconnectWithDelay(delayMs: number): void {
     if (this.#terminalStopped || this.#reconnectTimer !== null) return;
-    const holdOffWaitMs = Math.min(this.#resumeHoldOffRemainingMs(), RESUME_HOLD_OFF_POLL_MS);
+    const wait = this.#resumeHoldOffRemainingMs();
+    // Never put a discovery socket across the ordinary dial deadline. Run
+    // it on the next turn so teardown and the worker startup finish first.
+    const discover = this.#queryMode === "unknown" && wait > LINK_QUERY_TIMEOUT_MS;
+    const holdOffWaitMs = discover || this.#queryMode === "offered" ? 0 : Math.min(wait, RESUME_HOLD_OFF_POLL_MS);
     this.#reconnectTimer = this.#opts.clock.setTimeout(() => {
       this.#reconnectTimer = null;
       if (this.#terminalStopped) return;
       const remaining = this.#resumeHoldOffRemainingMs();
-      if (remaining > 0) {
-        this.#scheduleReconnectWithDelay(Math.min(remaining, RESUME_HOLD_OFF_POLL_MS));
+      if (this.#queryMode !== "offered" && remaining > 0) {
+        if (discover && remaining > LINK_QUERY_TIMEOUT_MS) this.#attemptConnect(true);
+        else this.#scheduleReconnectWithDelay(0);
         return;
       }
-      this.#resumeHoldOffUntilBootMs = null;
+      if (this.#queryMode !== "offered") this.#resumeHoldOffUntilBootMs = null;
       this.#attemptConnect();
     }, Math.max(delayMs, holdOffWaitMs));
   }
