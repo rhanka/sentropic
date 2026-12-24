@@ -1,6 +1,6 @@
 // What the elements of `contract.ts` share while they are drawn here. TEMPORARY: this file,
-// `chat-session-list.ts`, `chat-message.ts`, `chat-thread.ts`, `elements.ts` and `elements.css` leave
-// once `@sentropic/design-system-elements/chat-code` gives what the contract asks for.
+// `chat-session-list.ts`, `chat-message.ts`, `chat-thread.ts`, `elements.ts` and the last part of `../chat/code.css`
+// leave once `@sentropic/design-system-elements/chat-code` gives what the contract asks for.
 
 export type Win = Window & typeof globalThis;
 

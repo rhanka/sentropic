@@ -116,7 +116,6 @@
     "src/ui/ds/contract.ts",
     "src/ui/ds/controls.ts",
     "src/ui/ds/drawn.ts",
-    "src/ui/ds/elements.css",
     "src/ui/ds/elements.ts",
     "src/ui/ds/icons.ts",
     "src/ui/ds/reading.ts",
