@@ -38,6 +38,8 @@ export const brokerClaimSql =
   'update remote.v1_control_state set ' +
   'broker_generation = broker_generation + 1, ' +
   'boot_id = $1, ' +
+  "last_stop = case when run_state = 'running' then jsonb_build_object(" +
+  "'reason', 'recovery', 'at', floor(extract(epoch from clock_timestamp()) * 1000)::bigint) else last_stop end, " +
   "recovery_required = recovery_required or (run_state = 'running'), " +
   "run_state = 'running', " +
   'state_generation = state_generation + 1, ' +
@@ -80,6 +82,7 @@ export const brokerReleaseSql =
   'where singleton_id = true and broker_generation = $1 and boot_id = $2';
 
 export interface ControlStateFullRow {
+  readonly last_stop?: unknown;
   readonly killed?: boolean;
   readonly quarantined?: boolean;
   readonly recovery_required?: boolean;

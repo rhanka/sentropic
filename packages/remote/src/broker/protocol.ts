@@ -191,6 +191,19 @@ export type ControlRefusalReason =
   | 'excluded'
   | 'broker-generation-unconfirmed';
 
+export interface LastStop {
+  readonly reason: 'owner-kill' | 'recovery';
+  readonly at: number;
+}
+
+export function readLastStop(value: unknown): LastStop | undefined {
+  if (!value || typeof value !== 'object' || !('reason' in value) || !('at' in value)) return;
+  const { reason, at } = value;
+  if ((reason === 'owner-kill' || reason === 'recovery') && typeof at === 'number' && Number.isSafeInteger(at) && at >= 0) {
+    return Object.freeze({ reason, at });
+  }
+}
+
 /**
  * MONDAY.md r4 §2.4 step 0 — connection state hint. Zero trust: the UI only uses
  * it to decide whether to open the popup; the server decides.
@@ -210,6 +223,9 @@ export interface ConnState {
   /** Connection level, like `hello` and `kill`: the envelope always carries `ch`. */
   ch: 0;
   mode: 'full' | 'restricted';
+  reason?: 'killed' | 'node-quarantined' | 'recovery-required' | 'broker-generation-unconfirmed' |
+    'broker-fence-pending' | 'audit-unavailable';
+  lastStop?: LastStop;
   controlGrant: boolean;
   grantExpiresAtMs?: number;
   control: 'active' | 'killed' | 'quarantined' | 'recovery-required';

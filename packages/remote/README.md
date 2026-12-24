@@ -184,3 +184,9 @@ accept fresh control after a timely heartbeat confirms its generation and boot
 ID and any failed audit writer commits a probe. A replacement waits seven
 seconds to outlive earlier authority and requires passkey recovery if the
 previous boot was still marked running. Heartbeats never remove restrictions.
+
+The page receives the current restriction in `conn.state.reason`. The optional
+`conn.state.lastStop` contains `{ reason: "owner-kill" | "recovery", at: number }`.
+The time is Unix epoch milliseconds at the owner stop or when the need for
+recovery was detected. This display history survives a successful recovery.
+It is absent before the first recorded stop. A temporary outage adds no stop.

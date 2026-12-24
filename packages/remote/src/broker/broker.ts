@@ -51,7 +51,7 @@ import type {
 import { leaseExpiredLoss, stepUpPendingState } from './protocol.ts';
 
 /** Why the broker is not serving the full catalogue (MONDAY.md §4.3.9 restricted mode). */
-export type RestrictedReason = 'killed' | 'quarantined' | 'recovery-required' | 'superseded';
+export type RestrictedReason = 'killed' | 'node-quarantined' | 'recovery-required' | 'broker-generation-unconfirmed';
 
 export interface VerifiedWorkspace {
   readonly workspaceId: string;
@@ -825,11 +825,11 @@ export class RemoteBroker {
    * `ctl.recover` exchange — no catalogue, no `term.*`.
    */
   restrictedReason(): RestrictedReason | undefined {
-    if (this.#isGenerationConfirmed !== undefined && !this.#isGenerationConfirmed()) return 'superseded';
+    if (this.#isGenerationConfirmed !== undefined && !this.#isGenerationConfirmed()) return 'broker-generation-unconfirmed';
     const snap = this.#controlStateStore?.snapshot();
     if (!snap) return undefined;
     if (snap.killed) return 'killed';
-    if (snap.quarantined) return 'quarantined';
+    if (snap.quarantined) return 'node-quarantined';
     if (snap.recoveryRequired) return 'recovery-required';
     return undefined;
   }
@@ -848,7 +848,8 @@ export class RemoteBroker {
   #connState(browser: Browser): ConnState {
     const restricted = this.restrictedReason();
     const fencePending = this.brokerFencePending();
-    const grant = !fencePending && this.#hasValidControlGrant(browser) ? browser.controlGrant : undefined;
+    const reason = restricted ?? (fencePending ? 'broker-fence-pending' : !this.isAuditHealthy() ? 'audit-unavailable' : undefined);
+    const grant = !reason && this.#hasValidControlGrant(browser) ? browser.controlGrant : undefined;
     const snap = this.#controlStateStore?.snapshot();
     const latches: ConnLatch[] = [
       ...(snap?.killed ? ['killed'] as const : []),
@@ -866,11 +867,13 @@ export class RemoteBroker {
     // UI hint only: recovery is plausibly available when a latch is durably set,
     // nothing is unpersisted, and the broker holds authority past the barrier.
     const recoveryAvailable = latches.length > 0 && (snap?.persisted ?? false) &&
-      !fencePending && (this.#authorityValid === undefined || this.#authorityValid());
+      !fencePending && this.isAuditHealthy() && (this.#authorityValid === undefined || this.#authorityValid());
     return {
       t: 'conn.state',
       ch: 0,
-      mode: restricted === undefined && !fencePending ? 'full' : 'restricted',
+      mode: reason === undefined ? 'full' : 'restricted',
+      ...(reason && { reason }),
+      ...(snap?.lastStop && { lastStop: snap.lastStop }),
       controlGrant: grant !== undefined,
       ...(grant ? { grantExpiresAtMs: grant.expiresAtMs } : {}),
       control,
@@ -1053,7 +1056,8 @@ export class RemoteBroker {
     }
     // §4.3.9 restricted mode: only `conn.state` and the recovery challenge are
     // served — no catalogue, no `term.*`. Emergency `release` still works.
-    if (this.restrictedReason() !== undefined) {
+    const restriction = this.restrictedReason();
+    if (restriction !== undefined) {
       if (record.t === 'term.ctl' && record.action === 'release') {
         const channel = browser.channels.get(record.ch);
         if (channel?.lease?.epoch === record.epoch) this.#release(channel, 'released');
@@ -1061,7 +1065,8 @@ export class RemoteBroker {
       }
       // A browser may still acknowledge credit and drop a channel it no longer needs.
       if (record.t === 'credit' || record.t === 'term.close') return;
-      this.#sendBrowser(browser, { t: 'err', ch: record.ch, code: 'killed', retryable: false });
+      const retryable = restriction === 'broker-generation-unconfirmed' || restriction === 'recovery-required';
+      this.#sendBrowser(browser, { t: 'err', ch: record.ch, code: restriction, retryable });
       return;
     }
     if (record.ch === 1) {

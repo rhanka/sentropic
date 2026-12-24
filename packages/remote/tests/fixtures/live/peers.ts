@@ -31,14 +31,15 @@ function inbox(label: string) {
 
 /** Dials the trunk, shares `sids` and, unless `says` changes, grants every acquire. With `events` it shares one conversation too. `size`: the one of a terminal when it opens. */
 export async function workstation(t: TestContext, live: LiveRuntime, sids: readonly string[], expected = 'state.active',
-  workspace: Wire = { workspaceId: 'ws-live' }, events?: readonly ChatEvent[], size = (_sid: string) => ({ cols: 80, rows: 24 })) {
+  workspace: Wire = { workspaceId: 'ws-live' }, events?: readonly ChatEvent[], size = (_sid: string) => ({ cols: 80, rows: 24 }),
+  previousEpoch = 0) {
   const socket = new WebSocket(`ws://127.0.0.1:${live.publicPort}/trunk/v1`);
   t.after(() => socket.terminate());
   const decoder = new FrameDecoder();
   const received = inbox('the workstation');
   const { nodeId, enrollmentRef: enrolmentRef } = live.config;
   let seq = 0;
-  let epoch = 0;
+  let epoch = previousEpoch;
   let catSeq = 0;
   let screen: Wire = {};
   /** The last record of each program. This opening has brought so many to the page. */
@@ -62,7 +63,7 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
     const sid = String(screen.sid);
     send({
       ...screen, ...identity, t: 'term.opened', status: 'running', latestSeq: written[sid] ??= 0, gap, modePrefix: '',
-      controllerEpoch: 0, holderKind: 'none', size: size(sid),
+      controllerEpoch: epoch, holderKind: 'none', size: size(sid),
     });
   };
   const record = (at: number, text: string, segLast = true) => {

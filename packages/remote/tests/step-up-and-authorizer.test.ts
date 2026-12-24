@@ -895,6 +895,12 @@ test('r4 §2.4 frozen recovery HTTP contract: challenge refused before the barri
 
   function mint(op: 'resume-after-unclean') {
     const ws = connectWs();
+    const state = ws.frames.find(f => f.t === 'conn.state');
+    assert.equal(state?.reason, 'recovery-required');
+    assert.deepEqual(state?.lastStop, { reason: 'recovery', at: controlState.snapshot().updatedAtMs });
+    ws.conn.receive({ t: 'term.open', ch: 2, sid: 's1', nodeId: 'node', mode: 'observe', afterSeq: null,
+      receivedSegBytes: 0, cols: 80, rows: 24 });
+    assert.deepEqual(ws.frames.at(-1), { t: 'err', ch: 2, code: 'recovery-required', retryable: true });
     ws.conn.receive({ t: 'ctl.recover', ch: 0, op });
     const chal = ws.frames.findLast((f) => f.t === 'ctl.recover.state');
     assert.ok(chal && chal.t === 'ctl.recover.state' && chal.state === 'step-up-required' && chal.recoveryChallengeId);
