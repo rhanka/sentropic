@@ -1,0 +1,130 @@
+import type { MessageKey } from '../i18n/messages.ts';
+import type { Reach } from './commands.ts';
+import type { Permission } from './model.ts';
+import { sessionPath } from './reader.ts';
+import type { Fields } from './reader.ts';
+
+/** After this long without a receipt, nobody knows what became of the answer. */
+export const RECEIPT_MS = 30_000;
+/** Nothing left, and the same card can be tapped again. After any other refusal the answer is given in the terminal. */
+const BACK = new Map<unknown, readonly MessageKey[]>([
+  ['not-controller', ['refused.not-controller']], ['reacquire-control', ['chat.reacquire']], ['not-ready', []],
+]);
+type Step = 'asking' | 'sent' | 'applied' | 'refused' | 'uncertain' | 'unsent';
+const SAID: Readonly<Record<Step, MessageKey>> = {
+  asking: 'control.requesting', sent: 'chat.answer.sent', applied: 'chat.answer.applied', refused: 'chat.answer.refused',
+  uncertain: 'chat.answer.uncertain', unsent: 'chat.answer.unsent',
+};
+type Card = NonNullable<Permission['card']>;
+/** One tap on one card. What was on screen at that moment does not change any more. */
+interface Answer {
+  readonly card: Card; readonly value: string;
+  step: Step; why: readonly MessageKey[];
+  post?: AbortController; deadline?: ReturnType<typeof setTimeout>;
+}
+interface Context {
+  /** The requests that wait for an answer now, on a screen where the person sees them. */
+  readonly requests: readonly Permission[];
+  readonly revision: unknown;
+}
+/** What became of the answer to a request. */
+export interface Given {
+  readonly value: string; readonly said: readonly MessageKey[];
+  /** `open`: nothing left, it can be answered. `lost`: only the terminal can answer it. */
+  readonly open: boolean; readonly lost: boolean;
+}
+
+/** `allow-once` and `deny` are the words of the site. Any other value is the place of one option of the question. */
+const decisionOf = (value: string) => value === 'allow-once' || value === 'deny' ? { decision: value }
+  : { decision: 'allow-once', answers: [{ options: [Number(value)] }] };
+const isHere = ({ approvalId, argsDigest }: Card, requests: readonly Permission[]) =>
+  requests.some(({ card }) => card?.approvalId === approvalId && card.argsDigest === argsDigest);
+/** A request that is told again has another card. Another one can bear its name: its end tells them apart. */
+const nameOf = ({ key, expiresAt }: Permission) => key + ':' + expiresAt;
+
+/** The answers given on the cards of the conversation: each one leaves once, for the card that was tapped, or never. */
+export function answers(sid: string, fetcher: typeof fetch, terminal: Pick<Reach, 'snapshot' | 'withControl'>, context: () => Context, changed: () => void) {
+  const cards = new Map<string, Answer>();
+  const requests = new Map<string, Answer>();
+
+  function turn(answer: Answer, step: Step, why: readonly MessageKey[] = []) {
+    answer.step = step;
+    answer.why = why;
+    if (step !== 'sent') clearTimeout(answer.deadline);
+  }
+  /** What is known for sure stays. Only an answer on its way, or without a proof, can still change. */
+  const changes = ({ step }: Answer) => step === 'sent' || step === 'uncertain';
+
+  function reconcile({ approvalId, disposition }: Fields) {
+    const answer = cards.get(String(approvalId));
+    if (!answer || !changes(answer)) return;
+    if (disposition === 'applied' || disposition === 'refused' || disposition === 'uncertain') turn(answer, disposition);
+  }
+
+  async function post(answer: Answer, view: string, epoch: number | undefined, revision: unknown) {
+    const { approvalId, argsDigest } = answer.card;
+    const { signal } = answer.post = new AbortController();
+    turn(answer, 'sent');
+    // What has not left by then never does.
+    answer.deadline = setTimeout(() => { turn(answer, 'uncertain'); answer.post!.abort(); changed(); }, RECEIPT_MS);
+    let reply: { readonly ok: boolean; readonly said: Fields } | undefined;
+    try {
+      const response = await fetcher(sessionPath(sid) + '/answers', {
+        method: 'POST', mode: 'same-origin', credentials: 'same-origin', redirect: 'error', cache: 'no-store', signal,
+        body: JSON.stringify({ approvalId, argsDigest, ...decisionOf(answer.value) }),
+        headers: { 'Content-Type': 'application/json', 'Idempotency-Key': epoch + ':' + crypto.randomUUID(),
+          'X-Remote-View': view, 'X-Remote-Epoch': String(epoch), 'X-Remote-Revision': String(revision) },
+      });
+      reply = { ok: response.ok, said: Object(await response.json()) };
+    } catch { /* nobody knows whether it arrived */ }
+    if (signal.aborted) return;
+    if (reply?.ok) reconcile(reply.said);
+    else if (changes(answer)) {
+      const reason = reply?.said.reason;
+      if (BACK.has(reason)) turn(answer, 'unsent', BACK.get(reason));
+      else turn(answer, typeof reason === 'string' ? 'refused' : 'uncertain');
+    }
+    changed();
+  }
+
+  /** Control is there. It can have taken a while: only a card that is still on screen is answered. */
+  function leave(answer: Answer) {
+    if (answer.step !== 'asking') return;
+    const { requests, revision } = context();
+    const { view, epoch } = terminal.snapshot();
+    if (view && isHere(answer.card, requests)) void post(answer, view, epoch, revision);
+    else turn(answer, 'unsent');
+    changed();
+  }
+
+  return {
+    reconcile,
+    /** One tap. Everything after it speaks of this card, also when another one takes its place on screen. */
+    choose(request: Permission, value: string) {
+      const { card } = request;
+      if (!card || !isHere(card, context().requests) || (cards.get(card.approvalId)?.step ?? 'unsent') !== 'unsent') return;
+      const answer: Answer = { card, value, step: 'asking', why: [] };
+      cards.set(card.approvalId, answer);
+      requests.set(nameOf(request), answer);
+      terminal.withControl(() => leave(answer), () => { if (answer.step === 'asking') { turn(answer, 'unsent'); changed(); } });
+      changed();
+    },
+    /** A card that left before its answer did keeps it for good. */
+    keep(waiting: readonly Permission[]) {
+      for (const answer of cards.values()) if (answer.step === 'asking' && !isHere(answer.card, waiting)) turn(answer, 'unsent');
+    },
+    /** `waits`: the person can still answer. A request that is told again is then a new card, and keeps no word of the one before. */
+    of(request: Permission, waits: boolean): Given | undefined {
+      const answer = cards.get(request.card?.approvalId ?? '') ?? (waits && request.card ? undefined : requests.get(nameOf(request)));
+      if (!answer) return undefined;
+      const { value, step, why } = answer;
+      return { value, said: [SAID[step], ...why], open: step === 'unsent', lost: step === 'refused' || step === 'uncertain' };
+    },
+    dispose() {
+      for (const answer of cards.values()) { clearTimeout(answer.deadline); answer.post?.abort(); }
+      cards.clear();
+      requests.clear();
+    },
+  };
+}
+export type Answers = ReturnType<typeof answers>;
