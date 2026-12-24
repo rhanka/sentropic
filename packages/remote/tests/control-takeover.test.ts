@@ -4,8 +4,10 @@ import { controlledPages, settle } from './fixtures/broker/controlled-pages.ts';
 import { terminal } from './fixtures/broker/scenario.ts';
 
 // A page that closes while it holds control leaves its lease behind for 30 seconds. The same
-// person asks again from another page: the old lease ends, on the workstation too, then the
-// new page gets its own. Every check of an ordinary request still applies.
+// person asks again from another page: once that request is authorized, the old channel closes
+// and the request follows it on the same ordered link, in the same turn. The workstation ends
+// the old lease as it reads the close, before it reads the request. Every check of an ordinary
+// request still applies.
 
 type Pages = ReturnType<typeof controlledPages>;
 type Node = ReturnType<Pages['workstation']>;
@@ -45,14 +47,13 @@ function resume(page: Page, node: Node, epoch: number) {
   node.receive({ t: 'term.in.synced', ch, sid: terminal.sid, epoch: 1, syncedThroughInSeq: 0, evicted: false });
 }
 
-test('a page opened again takes control back at once, after the workstation has ended the old lease', async () => {
+test('a page opened again takes control back at once: the old channel closes, and the request follows it', async () => {
   const { h, node, old, next, from } = await left();
   const at = h.clock.now();
   await next.page.take(next.challenge);
-  assert.deepEqual(said(node, from), [`release ${old} epoch 1`], 'no acquire before the answer of the workstation');
-  node.states(old, 'released', 1);
-  await settle();
-  assert.deepEqual(said(node, from), [`release ${old} epoch 1`, `close ${old}`, `acquire ${next.ch}`]);
+  assert.deepEqual(said(node, from), [`close ${old}`, `acquire ${next.ch}`]);
+  const frames = node.socket.frames.slice(from).map(({ t }) => t);
+  assert.deepEqual(frames.slice(frames.indexOf('term.close')), ['term.close', 'term.ctl'], 'nothing in between');
   h.granted(node, 2);
   assert.deepEqual([next.page.state().state, next.page.state().epoch], ['granted', 2]);
   assert.equal(h.clock.now(), at, 'one round trip, no delay');
@@ -100,16 +101,15 @@ test('without a takeover the lease ends 30 seconds after the page left', async (
 
 test('the old page that comes back learns that it lost control, and does not get it back by itself', async () => {
   for (const answered of [false, true]) {
-    const { h, node, owner, old, next } = await left();
-    const answer = async () => { node.states(old, 'released', 1); await settle(); h.granted(node, 2); };
+    const { h, node, owner, next } = await left();
     await next.page.take(next.challenge);
-    if (answered) await answer();
+    if (answered) h.granted(node, 2);
     const back = h.page(owner.id);
     resume(back, node, answered ? 2 : 1);
     assert.deepEqual([back.state().state, back.state().epoch], ['released', 1]);
     await back.take();
     assert.equal(back.state().state, 'refused-held', answered ? 'the new page has control' : 'the new page is first');
-    if (!answered) await answer();
+    if (!answered) h.granted(node, 2);
     await back.type(1);
     assert.equal(back.socket.last('term.in.ack').reason, 'stale-epoch');
     assert.equal(h.typed(node), 0);
@@ -118,10 +118,11 @@ test('the old page that comes back learns that it lost control, and does not get
 });
 
 test('the old page that is back before the request is authorized keeps its lease', async () => {
-  let authorizing = () => {};
-  const { h, node, owner, next, from } = await left({ beforeAudit: (event) => { if (event === 'term-ctl-intent') authorizing(); } });
-  authorizing = () => { authorizing = () => {}; h.page(owner.id); };
+  const { h, node, owner, next, from } = await left();
+  const authorizing = h.hold('term-ctl-intent');
   await next.page.take(next.challenge);
+  h.page(owner.id);
+  await authorizing.go();
   assert.equal(next.page.state().state, 'refused-held');
   assert.deepEqual(said(node, from), []);
   const { opId } = h.receipts.filter(({ event }) => event === 'term-ctl-intent').at(-1)!;
@@ -181,9 +182,9 @@ test('the same user signed in on another device can take control over', async ()
   const { node, owner, ch: old } = await h.inControl();
   owner.drop();
   const phone = await ready(h, node, { ...h.session, siteSessionId: 'site-2' });
+  const from = node.socket.frames.length;
   await phone.page.take(phone.challenge);
-  node.states(old, 'released', 1);
-  await settle();
+  assert.deepEqual(said(node, from), [`close ${old}`, `acquire ${phone.ch}`]);
   h.granted(node, 2);
   assert.equal(phone.page.state().state, 'granted');
 });
@@ -194,46 +195,57 @@ test('two pages that ask at the same moment: exactly one takes control', async (
   await Promise.all([next.page.take(next.challenge), second.page.take(second.challenge)]);
   assert.equal(second.page.state().state, 'refused-held');
   await second.page.take();
-  assert.equal(second.page.state().state, 'refused-held', 'again during the wait');
-  node.states(old, 'released', 1);
-  await settle();
-  assert.deepEqual(said(node, from), [`release ${old} epoch 1`, `close ${old}`, `acquire ${next.ch}`]);
+  assert.equal(second.page.state().state, 'refused-held', 'again before the answer');
+  assert.deepEqual(said(node, from), [`close ${old}`, `acquire ${next.ch}`]);
   h.granted(node, 2);
   assert.equal(next.page.state().state, 'granted');
 });
 
-test('a page that leaves during the wait gets nothing, and control stays free', async () => {
+test('a page that leaves before the answer gets nothing, and the workstation decides for the next one', async () => {
   const { h, node, old, next, from } = await left();
   await next.page.take(next.challenge);
   next.page.drop();
-  node.states(old, 'released', 1);
-  await settle();
-  assert.deepEqual(said(node, from).filter((line) => line.startsWith('acquire')), []);
+  assert.deepEqual(said(node, from), [`close ${old}`, `acquire ${next.ch}`, `close ${next.ch}`]);
+  // Its grant crosses the close, which ends it there.
+  node.receive({ t: 'term.ctl.state', ch: next.ch, ...terminal, state: 'granted', epoch: 2 });
+  assert.equal(node.socket.closed, undefined);
   const later = await ready(h, node);
   await later.page.take(later.challenge);
-  h.granted(node, 2);
+  h.granted(node, 3);
   assert.equal(later.page.state().state, 'granted');
-  assert.equal(h.releases(node), 1);
+  assert.equal(h.releases(node), 0);
 });
 
-test('without an answer of the workstation the request is refused, and asking again needs no passkey', async () => {
+test('without an answer of the workstation the request is refused, the link is kept, and a late grant is given back', async () => {
   const { h, node, old, next, from } = await left();
   await next.page.take(next.challenge);
-  // None of these says that the old lease has ended.
-  node.states(old, 'released', 3);
+  // None of these answers the request.
+  node.states(old, 'released', 1);
   node.states(next.ch, 'released', 1);
-  node.receive({ t: 'term.in.ack', ch: old, inSeq: 1, result: 'applied' });
+  node.receive({ t: 'term.ctl.state', ch: next.ch, sid: terminal.sid, state: 'refused-held', epoch: 5 } as never);
+  node.receive({ t: 'term.ctl.state', ch: next.ch, sid: terminal.sid, state: 'refused-busy' } as never);
   h.clock.advance(29_999);
   await settle();
   assert.equal(next.page.state().state, 'refused-step-up-required', 'still waiting');
   h.clock.advance(1);
   await settle();
   assert.equal(next.page.state().state, 'refused-held');
-  assert.deepEqual(said(node, from), [`release ${old} epoch 1`, `close ${old}`]);
   assert.equal(node.socket.closed, undefined, 'the link is kept');
+  const { opId } = h.receipts.filter(({ event }) => event === 'term-ctl-intent').at(-1)!;
+  assert.deepEqual(h.receipts.filter((receipt) => receipt.opId === opId && receipt.event === 'term-ctl-outcome')
+    .map(({ reason }) => reason), ['no-answer']);
+  // One request at a time: asking again waits for the answer to the first one.
   await next.page.take();
+  assert.equal(next.page.state().state, 'refused-held');
+  assert.deepEqual(said(node, from), [`close ${old}`, `acquire ${next.ch}`]);
+  const seen = next.page.socket.frames.length;
   h.granted(node, 2);
-  assert.equal(next.page.state().state, 'granted');
+  assert.deepEqual(said(node, from).slice(2), [`release ${next.ch} epoch 2`]);
+  assert.equal(next.page.socket.frames.length, seen, 'the page was answered already');
+  // Asking again needs no passkey.
+  await next.page.take();
+  h.granted(node, 3);
+  assert.deepEqual([next.page.state().state, next.page.state().epoch], ['granted', 3]);
 });
 
 test('a link that is cut during the wait ends the request with a refusal', async () => {
@@ -244,20 +256,22 @@ test('a link that is cut during the wait ends the request with a refusal', async
   assert.equal(next.page.state().state, 'refused-held');
 });
 
-test('a workstation that has already closed the old channel decides on the new request itself', async () => {
+test('a workstation that has already closed the old channel decides on the new request alone', async () => {
   for (const answer of [
-    { t: 'err', code: 'not-controller', retryable: false }, { t: 'term.exit', sid: terminal.sid },
+    { t: 'err', code: 'host-unavailable', retryable: false }, { t: 'term.exit', sid: terminal.sid },
     { t: 'term.closed', sid: terminal.sid }, { t: 'term.close', sid: terminal.sid },
   ] as const) {
-    const { node, old, next, from } = await left();
-    await next.page.take(next.challenge);
+    const { h, node, old, next, from } = await left();
     node.receive({ ...answer, ch: old });
-    await settle();
-    assert.deepEqual(said(node, from), [`release ${old} epoch 1`, `acquire ${next.ch}`], answer.t);
+    await next.page.take(next.challenge);
+    h.clock.advance(5_000);
+    // Only a channel that may still be allocated there is closed, and later.
+    assert.deepEqual(said(node, from), [`acquire ${next.ch}`, ...answer.t === 'err' ? [`close ${old}`] : []], answer.t);
+    assert.equal(node.socket.closed, undefined);
   }
 });
 
-test('a page that came back and left again: the lease ends once, on the channel that holds it', async () => {
+test('a page that came back and left again: both of its channels close before the request', async () => {
   const { h, node, owner, old } = await left();
   const back = h.page(owner.id);
   back.send({ t: 'resume', ch: 2, nodeId: 'node', ...terminal, epoch: 1, lastAckedInSeq: 0, afterSeq: null, receivedSegBytes: 0 });
@@ -267,25 +281,19 @@ test('a page that came back and left again: the lease ends once, on the channel 
   const next = await ready(h, node);
   const from = node.socket.frames.length;
   await next.page.take(next.challenge);
-  node.states(old, 'released', 1);
-  await settle();
-  assert.deepEqual(said(node, from), [`close ${second}`, `release ${old} epoch 1`, `close ${old}`, `acquire ${next.ch}`]);
+  assert.deepEqual(said(node, from), [`close ${old}`, `close ${second}`, `acquire ${next.ch}`]);
 });
 
 test('an input of the old page that was still being recorded is never sent', async () => {
-  let recorded = () => {};
-  const recording = new Promise<void>((done) => { recorded = done; });
-  const h = controlledPages({ beforeAudit: (event) => event === 'term-in-intent' ? recording : undefined });
-  const { node, owner, ch: old } = await h.inControl();
+  const h = controlledPages();
+  const { node, owner } = await h.inControl();
+  const recording = h.hold('term-in-intent');
   await owner.type(1);
   owner.drop();
   const next = await ready(h, node);
   await next.page.take(next.challenge);
-  node.states(old, 'released', 1);
-  await settle();
   h.granted(node, 2);
-  recorded();
-  await settle();
+  await recording.go();
   assert.equal(h.typed(node), 0);
   await next.page.type(2, 'user', 'b');
   assert.deepEqual(node.socket.all('term.in').map(({ epoch, dataB64 }) => [epoch, dataB64]), [[2, 'Yg==']]);
