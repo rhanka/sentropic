@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { ClaudeTurns, type TurnEvent } from '../../../src/workstation/conversation/claude-turns.js';
 import { answer, sample, SESSION, thinking, toolResult, toolUse, turnEnd, user } from './fixtures.js';
@@ -16,6 +17,31 @@ function open(first = prompt) {
 }
 
 describe('live prefixes of Claude blocks', () => {
+  it('keeps both previews when Claude 2.1.358 repeats the stop reason on its thinking row', () => {
+    const rows = readFileSync(new URL('./thinking-row.jsonl', import.meta.url), 'utf8').trimEnd().split('\n');
+    const first: string = JSON.parse(rows[2]!).message.content[0].text;
+    const last: string = JSON.parse(rows[5]!).message.content[0].text;
+    const { read, peek } = open(rows[0]!);
+    const prompt = 'prompt-2';
+    const a = peek(first.slice(0, 200), { prompt, block: 1 });
+    const b = peek(first.slice(0, 400), { prompt, block: 1 });
+    const middle = rows.slice(1, 5).flatMap(read);
+    const c = peek(last.slice(0, 120), { prompt, step: 1 });
+    const events = [...a, ...b, ...middle, ...c, ...rows.slice(5).flatMap(read)];
+    expect(events).not.toContainEqual(gap[0]);
+    for (const preview of [a, b, c]) expect(text(preview)).not.toBe('');
+    expect(text(events)).toBe(first + last);
+  });
+
+  it('waits through thinking with end_turn but withdraws a preview still unconfirmed at turn end', () => {
+    const { read, peek } = open();
+    expect(text(peek('live ', { block: 1 }))).toBe('live ');
+    const row = JSON.parse(thinking('t', 'PRIVATE'));
+    row.message.stop_reason = 'end_turn';
+    expect(read(JSON.stringify(row))).toEqual([]);
+    expect(read(turnEnd('e'))).toEqual(gap);
+  });
+
   it('releases the last word of a screened complete block once, even beyond one wire record', () => {
     const { peek, read } = open();
     const whole = 'Please <system-reminder>PRIVATE</system-reminder>' + '🌻'.repeat(2000);

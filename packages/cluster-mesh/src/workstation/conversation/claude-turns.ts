@@ -108,9 +108,10 @@ export class ClaudeTurns {
       return [...events, { turnId: id, kind: 'status', data: { status: 'user_message', metadata } as SxData['status'] }];
     }
 
+    // Claude can repeat the message's stop reason on the thinking row before its text.
     const first = blocks.find(block => block.type === 'text' || block.type === 'tool_use');
     if (this.#preview && (record.isApiErrorMessage || first?.type === 'tool_use' ||
-        (first && !visibleText(string(first.text))) || (!first && message.stop_reason))) return this.#gap();
+        (first && !visibleText(string(first.text))) || (!blocks.length && message.stop_reason))) return this.#gap();
     const shown = blocks.filter(block =>
       (block.type === 'text' && visibleText(string(block.text))) ||
       visibleTool(block));
