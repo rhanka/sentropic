@@ -96,6 +96,19 @@
   - [x] Past the last line of the terminal, the first pull of a finger moves the page on to the field.
   - [x] The page draws no size of the workstation that it cannot use, and says so until it gets a good one.
   - [x] Proved in a real browser at 412 px: a cut, a part of the output that is lost, a second session of another size, the keyboard of the phone.
+- [x] **Lot 5e — The request that waits for the person** (four browser tests at 412 px, one test seen failing first for each rule)
+  - [x] The conversation says what the agent waits for, a permission, an answer or a plan, with its reason and the whole of what it asks; without the detail it says where to find it.
+  - [x] One tap leads to the terminal with control asked for: the question and its keys are both in sight, also on a short screen and for a person who was reading above.
+  - [x] The terminal is at its last line as soon as it is shown, also when the browser says nothing of its new size because a window opens in the same tap.
+  - [x] A request of 3,000 characters stays whole on a phone, from its title to its button, and a finger reads it to its end.
+  - [x] Once it is answered, nothing stays in its place; while the link is cut the page shows no request and counts none, since nobody knows whether it still waits.
+- [x] **Lot 5f — Findings of the review of the request** (one test seen failing first for each)
+  - [x] Who comes to answer while the keys are closed reads next to them what closes them and which button opens them: a last input in doubt, a control that is not there, a terminal that is away. Nothing forces the doubt.
+  - [x] A text or a stop that still waits for control gives way to who comes to answer: it never answers in their place.
+  - [x] Proved by touch in a real browser of 412 x 740 px: the reason, the question and the button are in sight together, then one tap opens the keys.
+  - [x] A request writes out the control, format and bidirectional characters that an eye does not see; line breaks and tabs stay, and the name of a tool is bounded.
+  - [x] A request without its tool, its reason or its content is read as unknown: its detail is in the terminal.
+  - [x] A request of a session that was closed acts on no other one.
 - [ ] **Lot 6 — Gate**
   - [ ] `make -f packages/remote/Makefile typecheck-remote` and `test-remote`.
   - [x] Captures of the browser gate at 1440, 768 and 412 px, in a light and in a dark browser.

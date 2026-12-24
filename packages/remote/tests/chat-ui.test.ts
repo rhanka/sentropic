@@ -59,7 +59,7 @@ async function fixture(t: TestContext, reply = 202) {
     button(f.root, 'Take control').click();
     socket.emit({ ...address, t: 'term.ctl.state', state: 'granted', epoch: 7 });
   }
-  return { ...f, socket, edit, input, grant, emit, posts, paint, read, card };
+  return { ...f, app, socket, edit, input, grant, emit, posts, paint, read, card };
 }
 
 test('mobile chat keeps literal drafts through panes and only clears on the native receipt', async t => {
@@ -130,8 +130,7 @@ test('a permission without CLI-supplied choices stays read-only on the phone', a
   assert.deepEqual([block.controlled, block.cancelValue, block.disabled, block.target, block.choices], [true, null, true, approval.target, []]);
   assert.doesNotMatch(JSON.stringify(block), /argsDigest|alias/, 'what only the workstation needs stays out of the page');
   const card = f.card()!;
-  assert.equal(card.querySelectorAll('button').length, 0);
-  assert.match(card.textContent!, /Answer in the terminal or on the workstation/);
+  assert.deepEqual([...card.querySelectorAll('button')].map((button) => button.textContent), ['Answer in the terminal']);
   for (const value of ['allow', 'allow-once', 'allow-always', 'deny']) {
     card.dispatchEvent(new f.window.CustomEvent('st-permission-choice', {
       bubbles: true, detail: { approvalId: approval.approvalId, toolCallId: approval.toolCallId, value },
@@ -146,7 +145,7 @@ test('a permission without CLI-supplied choices stays read-only on the phone', a
   // A matching display outcome is not a phone delivery receipt.
   f.emit({ state: 'approval_resolved', displayId: approval.displayId, outcome: 'allow' });
   await f.paint();
-  assert.match(card.textContent!, /Decision made on the workstation/);
+  same(f.card(), null);
   assert.equal(f.posts.length, 0);
   assert.equal(button(f.root, 'Stop the answer').disabled, false, 'the answer goes on');
   f.emit({ finishReason: 'stop' }, 'done');
@@ -155,28 +154,101 @@ test('a permission without CLI-supplied choices stays read-only on the phone', a
   assert.equal(f.input.value, 'yes');
 });
 
-test('a workstation-only resolution retires the card without offering a decision', async t => {
+test('a request that was answered, whose date has passed or whose turn is over is nothing to read', async t => {
   const f = await fixture(t);
   f.grant();
+  f.emit({ delta: 'I need your permission.' }, 'content_delta');
   f.emit(approval);
   f.emit({ state: 'approval_resolved', displayId: approval.displayId, outcome: 'allow-always' });
+  f.emit({ ...approval, displayId: 'late', expiresAt: Date.now() - 1 });
   await f.read();
-  const card = f.card()!;
-  assert.match(card.textContent!, /Decision made on the workstation/);
-  assert.doesNotMatch(card.textContent!, /allow.always/i);
-  assert.equal(card.querySelectorAll('button').length, 0);
+  same(f.card(), null);
+  f.emit({ ...approval, displayId: 'left' });
+  await f.paint();
+  assert.ok(f.card());
+  f.emit({ finishReason: 'stop' }, 'done');
+  await f.paint();
+  same(f.card(), null);
+  assert.equal(f.root.querySelector('article')!.textContent, 'I need your permission.');
   assert.equal(f.posts.length, 0);
 });
 
-test('an expired request says so and offers no action', async t => {
+test('one gesture leads from a request to the terminal, with control asked for', async t => {
   const f = await fixture(t);
-  f.grant();
-  f.emit({ ...approval, expiresAt: Date.now() - 1 });
+  f.emit(approval);
   await f.read();
-  const card = f.card()!;
-  assert.match(card.textContent!, /the request expired/);
-  assert.equal(card.querySelectorAll('button').length, 0);
+  const answer = f.card()!.querySelector('button')!;
+  const terminal = f.root.querySelector<HTMLElement>('#terminal-panel')!;
+  const moves: string[] = [];
+  Object.assign(f.surfaces[0], { settle() { moves.push('settle'); }, toEnd() { moves.push('end'); } });
+  assert.equal(terminal.hidden, true);
+  answer.click();
+  assert.deepEqual(moves, ['settle', 'end'], 'the terminal goes to its place, whatever the browser says of its size, then to the question');
+  assert.deepEqual([terminal.hidden, f.root.querySelector<HTMLElement>('#conversation')!.hidden], [false, true]);
+  assert.deepEqual(f.socket.sent.at(-1), { ...address, t: 'term.ctl', action: 'acquire' });
+  answer.click();
+  assert.equal(f.socket.sent.filter(({ t }) => t === 'term.ctl').length, 1, 'control is asked for once');
+  f.socket.emit({ ...address, t: 'term.ctl.state', state: 'granted', epoch: 7 });
+  assert.ok(terminal.contains(f.root.ownerDocument.activeElement), 'the person stays in front of the question');
+  button(f.root, 'Conversation').click();
+  answer.click();
+  assert.equal(terminal.hidden, false);
+  assert.deepEqual(moves.slice(-2), ['settle', 'end']);
+  assert.equal(f.socket.sent.filter(({ t }) => t === 'term.ctl').length, 1, 'nor when it is there');
   assert.equal(f.posts.length, 0);
+});
+
+test('in doubt, the tap on a request says next to the keys what comes first and what to press, and forces nothing', async t => {
+  const f = await fixture(t, 502);
+  f.grant();
+  f.edit('pending');
+  button(f.root, 'Send message').click();
+  await f.paint();
+  f.emit(approval);
+  await f.read();
+  const key = button(f.root, '1');
+  const said = () => key.closest('.st-chatComposer')!.previousElementSibling!.textContent;
+  const asked = () => f.socket.sent.filter(({ t }) => t === 'term.ctl').length;
+  f.card()!.querySelector('button')!.click();
+  assert.equal(said(), 'The keys are closed: your last input is not confirmed. Check it in the terminal, then select “I checked, resume” at the top of this page.');
+  assert.deepEqual([asked(), key.disabled], [1, true], 'the doubt holds until the person has looked');
+  f.root.ownerDocument.documentElement.lang = 'fr';
+  f.app.localize();
+  assert.match(said()!, /^Touches fermées.*«\sJ’ai vérifié, reprendre\s» en haut de cette page\.$/, 'also in another language');
+  button(f.root, 'J’ai vérifié, reprendre').click();
+  assert.deepEqual([asked(), key.disabled, said()], [1, false, '']);
+});
+
+test('a request of a session that was closed leads nowhere, also not in the next one', async t => {
+  const f = await fixture(t);
+  f.emit(approval);
+  await f.read();
+  const answer = f.card()!.querySelector('button')!;
+  f.socket.emit({ t: 'cat.delta', ch: 1, catSeq: 3, nodeId: 'desk', upserts: [{ ...work, sid: 'session-2', name: 'Another work' }], removes: [] });
+  button(f.root, 'Another work').click();
+  f.socket.emit({ ...opened, ch: 3, sid: 'session-2' });
+  assert.equal(button(f.root, 'Take control').disabled, false);
+  answer.click();
+  assert.equal(f.socket.sent.filter(({ t }) => t === 'term.ctl').length, 0);
+});
+
+test('a request that comes again in a turn of its own is there until its end, however it ends', async t => {
+  const f = await fixture(t);
+  // The workstation can say nothing of its outcome. Of the last one it says only that its turn is over.
+  for (const [at, outcome] of ['allow', 'deny', 'cancelled', 'expired', undefined, null].entries()) {
+    const turn = 'again-' + at;
+    let sequence = 0;
+    const tell = (data: object, type?: string) => f.emit(data, type, turn, ++sequence);
+    const over = () => tell({ finishReason: 'stop' }, 'done');
+    tell({ state: 'started' });
+    tell({ ...approval, displayId: turn });
+    if (!at) await f.read(); else await f.paint();
+    assert.ok(f.card(), 'it waits');
+    if (outcome === null) over(); else tell({ state: 'approval_resolved', displayId: turn, outcome });
+    await f.paint();
+    same(f.card(), null, `its end: ${outcome}`);
+    if (outcome !== null) over();
+  }
 });
 
 test('a lost response freezes the draft without reissuing the action', async t => {

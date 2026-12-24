@@ -208,11 +208,12 @@ st-chat-session-list, st-chat-thread { display: block; min-inline-size: 0; }
 .st-chatSessionList__agent { border: 1px solid var(--st-semantic-border-subtle); border-radius: var(--st-radius-pill, 999px); font-size: .6875rem; line-height: 1.4; padding: 0 .375rem; }
 .st-chatSessionList__preview { font-size: .8125rem; grid-area: 3 / 1 / auto / -1; }
 
-/* The thread scrolls, not the page around it. It never slides by itself: the place of the person counts. */
+/* The thread scrolls, not the page around it. It never slides by itself: the place of the person counts. What it holds
+   can be measured against its height. */
 st-chat-thread { display: flex; flex-direction: column; }
 st-chat-thread > .st-chatThread {
-  background: transparent; border-radius: 0; display: block; flex: 1 1 auto; max-block-size: none; min-block-size: 0; overflow: hidden auto;
-  overflow-anchor: none; overscroll-behavior: contain; padding: var(--st-spacing-2, .5rem); scroll-behavior: auto;
+  background: transparent; border-radius: 0; container-type: size; display: block; flex: 1 1 auto; max-block-size: none; min-block-size: 0;
+  overflow: hidden auto; overflow-anchor: none; overscroll-behavior: contain; padding: var(--st-spacing-2, .5rem); scroll-behavior: auto;
 }
 .st-chatThread:focus-visible { outline: 2px solid var(--st-semantic-border-interactive); outline-offset: -2px; }
 .st-chatThread__list { display: flex; flex-direction: column; gap: var(--st-spacing-4, 1rem); }
@@ -282,10 +283,12 @@ st-chat-thread > .st-chatThread {
   border: 1px solid var(--st-semantic-feedback-warning); border-radius: var(--st-radius-md, .5rem); display: grid; font-size: .875rem;
   gap: var(--st-spacing-2, .5rem); grid-template-columns: minmax(0, 1fr); padding: var(--st-spacing-3, .75rem);
 }
-.st-chatPermission--resolved { border-color: var(--st-semantic-border-subtle); }
-.st-chatPermission > p, .st-chatPermission__terms, .st-chatPermission__terms dd { margin: 0; overflow-wrap: anywhere; }
-.st-chatPermission__title, .st-chatPermission__status { font-weight: 600; }
-.st-chatPermission__terms { display: grid; gap: var(--st-spacing-1, .25rem); }
-.st-chatPermission__terms > div { display: grid; gap: var(--st-spacing-2, .5rem); grid-template-columns: 4rem minmax(0, 1fr); }
-.st-chatPermission__terms dt, .st-chatPermission__fallbackReason { color: var(--st-semantic-text-secondary); }
-.st-chatPermission__terms dd { font-family: var(--st-font-mono, monospace); }
+.st-chatPermission > p { margin: 0; overflow-wrap: anywhere; }
+.st-chatPermission__title { font-weight: 600; }
+/* Both texts can be long. They share the height of the thread with the title and the button, which stay in sight with
+   them, and each one scrolls by itself. */
+.st-chatPermission { --remote-ask: max(10rem, 100cqb - 10rem); }
+.st-chatPermission__reason { max-block-size: calc(.4 * var(--remote-ask)); overflow: auto; white-space: pre-wrap; }
+#main-panel .st-chatPermission__target { max-block-size: calc(.6 * var(--remote-ask)); overflow-wrap: anywhere; white-space: pre-wrap; }
+.st-chatPermission__fallbackAction { justify-self: start; min-block-size: 2.75rem; }
+@media (max-width: 47.999rem) { .st-chatPermission__fallbackAction { justify-self: stretch; } }

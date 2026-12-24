@@ -3,7 +3,7 @@ import type { ChatArgument, ChatBlock, ChatMessage, ThreadAnchor } from '../ds/c
 import type { MessageKey } from '../i18n/messages.ts';
 import { localeOf, t } from '../i18n/text.ts';
 import type { OlderState } from './history.ts';
-import type { Block, Message, Tool } from './model.ts';
+import type { Block, Message, Permission, Tool } from './model.ts';
 import { requestOf } from './request.ts';
 
 export interface Reading {
@@ -13,6 +13,8 @@ export interface Reading {
   /** The last turn goes on. */
   readonly working: boolean;
   readonly older: OlderState;
+  /** What the agent asks and still waits for. Any other request of these messages is over, or may be: it is nothing to read. */
+  readonly requests: readonly Permission[];
 }
 
 // How a turn ended, when that needs a word.
@@ -20,7 +22,8 @@ const ENDS = new Map<string, MessageKey>([
   ['cancelled', 'chat.end.cancelled'], ['length', 'chat.end.length'], ['content_filter', 'chat.end.refused'], ['refused', 'chat.end.refused'],
   ['error', 'chat.end.failed'], ['failed', 'chat.end.failed'], ['unavailable', 'chat.end.failed'],
 ]);
-const OUTCOMES = new Map<string, MessageKey>([['expired', 'chat.decided.expired'], ['cancelled', 'chat.decided.cancelled']]);
+// What an agent waits for, by the name of its tool. Any other tool waits for a permission.
+const ASKS = new Map<string, MessageKey>([['AskUserQuestion', 'chat.ask.question'], ['ExitPlanMode', 'chat.ask.plan']]);
 // The argument that says what a call is about. Its text can be cut before the end.
 const SUBJECT = /"(command|file_path|notebook_path|path|pattern|query|url|description)"\s*:\s*("(?:[^"\\]|\\.)*)/;
 
@@ -36,7 +39,7 @@ export function subjectOf(args: string): string | undefined {
 }
 
 /** The conversation on the ds thread. It hands over numbers of this page, never an identifier. */
-export function threadView(parent: HTMLElement, older: (byHand: boolean) => void) {
+export function threadView(parent: HTMLElement, older: (byHand: boolean) => void, answer: () => void) {
   const doc = parent.ownerDocument;
   const thread = element(parent, 'st-chat-thread');
   const numbers = new Map<string, string>();
@@ -54,6 +57,7 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
     if (reading) render(reading);
   });
   listen(thread, 'st-thread-older', ({ byHand }) => older(byHand));
+  listen(thread, 'st-permission-fallback', answer);
 
   /** What an open call asks: the same list as long as nothing is added to it. */
   function argsOf(id: string, { name, args: json }: Tool) {
@@ -64,7 +68,7 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
     return asked.get(id)!.args;
   }
 
-  function blockOf(message: Message, block: Block, active: boolean): ChatBlock {
+  function blockOf(message: Message, block: Block, active: boolean, agent: string): ChatBlock {
     const id = number(message.key + ' ' + block.key);
     if (block.type === 'text') return { type: 'text', id, text: block.text, ...(block.cut ? { notice: t(doc, 'chat.truncated') } : {}) };
     if (block.type === 'tool-call') return {
@@ -75,22 +79,20 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
       statusLabels: { running: t(doc, 'chat.tool.running'), completed: t(doc, 'chat.tool.completed'), failed: t(doc, 'chat.tool.failed') },
       labels: { args: t(doc, 'chat.args'), result: t(doc, 'chat.result'), truncated: t(doc, 'chat.truncated') },
     };
-    const outcome = block.outcome ?? (over(block, active) ? 'expired' : undefined);
+    // The workstation knows that the agent waits, and not for what. It then gives the reason of the agent as it is.
+    const known = block.tool !== 'unknown';
+    const title = ASKS.get(block.tool) ?? (known || block.detail !== 'input needed' ? 'chat.ask.permission' : 'chat.ask.answer');
     return {
       type: 'permission', id, toolCallId: id, toolName: block.tool, choices: [], controlled: true, cancelValue: null, disabled: true,
-      target: block.target, detail: block.detail, scope: block.scope, expiresAt: block.expiresAt,
-      value: outcome && t(doc, OUTCOMES.get(outcome) ?? 'chat.decided.there'), fallbackReason: t(doc, 'chat.choicesUnknown'),
-      labels: {
-        title: t(doc, 'chat.permission'), tool: t(doc, 'chat.tool'), decision: t(doc, 'chat.decision'), target: t(doc, 'chat.target'),
-        expired: t(doc, 'chat.expired'), fallbackAction: t(doc, 'chat.native'),
-      },
+      detail: known ? block.detail : t(doc, 'chat.ask.unknown'), target: known ? block.target : '',
+      labels: { title: t(doc, title, { agent: agent || t(doc, 'chat.agent') }), fallbackAction: t(doc, 'chat.ask.terminal') },
     };
   }
 
   function messageOf(message: Message, active: boolean, agent: string, notice?: MessageKey): ChatMessage {
     const failure = ENDS.get(message.end ?? '');
     return {
-      id: number(message.key), role: message.role, variant: 'code', blocks: message.blocks.map((block) => blockOf(message, block, active)),
+      id: number(message.key), role: message.role, variant: 'code', blocks: message.blocks.map((block) => blockOf(message, block, active, agent)),
       status: active ? 'processing' : failure && message.end !== 'cancelled' ? 'failed' : 'completed',
       authorLabel: message.role === 'user' ? t(doc, 'chat.you') : agent || t(doc, 'chat.assistant'),
       ...(notice ? { notice: t(doc, notice) } : {}), ...(failure ? { outcome: t(doc, failure) } : {}),
@@ -99,17 +101,17 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
 
   function render(next: Reading) {
     reading = next;
-    const { messages, agent, working } = next;
+    const { messages, agent, working, requests } = next;
     const kept: typeof drawn = new Map();
     const shown = messages.flatMap((message, index) => {
       const active = working && index === messages.length - 1;
+      const blocks = message.blocks.filter((block) => block.type !== 'permission' || requests.includes(block));
       // The answer that has not begun is the pulse of the agent. A silent turn is nothing to read.
-      if (!message.blocks.length && !active && !message.gap && !ENDS.has(message.end ?? '')) return [];
+      if (!blocks.length && !active && !message.gap && !ENDS.has(message.end ?? '')) return [];
       const notice = message.gap ? 'chat.gap' : undefined;
-      const requests = message.blocks.map((block) => block.type === 'permission' && over(block, active));
-      const from = [message.version, notice, active, agent, localeOf(doc), requests].join();
+      const from = [message.version, notice, active, agent, localeOf(doc), blocks.length].join();
       const before = drawn.get(message.key);
-      const now = before?.from === from ? before : { from, message: messageOf(message, active, agent, notice) };
+      const now = before?.from === from ? before : { from, message: messageOf({ ...message, blocks }, active, agent, notice) };
       kept.set(message.key, now);
       return [now.message];
     });
@@ -152,5 +154,3 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
     set hidden(value: boolean) { thread.hidden = value; },
   };
 }
-
-const over = (block: Block & { type: 'permission' }, active: boolean) => !active || block.expiresAt <= Date.now();
