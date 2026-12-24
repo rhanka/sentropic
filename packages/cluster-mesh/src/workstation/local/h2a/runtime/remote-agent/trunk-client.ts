@@ -928,13 +928,15 @@ export class TrunkClient {
     if (!conn || conn.closed || conn.phase !== "ready") {
       return "closed";
     }
-    if (ch < 2 || !conn.activeChannels.has(ch)) {
+    const allocation = conn.activeChannels.get(ch);
+    if (ch < 2 || !allocation) {
       return "closed";
     }
     if (!conn.credit.canSendOutput(ch, rawBytes)) {
       return "no-credit";
     }
-    const sent = this.#sendRecord(conn, { ...record, v: TRUNK_PROTOCOL_VERSION, ch });
+    const sent = this.#sendRecord(conn, { ...record, v: TRUNK_PROTOCOL_VERSION, ch },
+      record.t === "term.out" ? () => conn.activeChannels.get(ch) === allocation : undefined);
     if (!sent) {
       return "closed";
     }
@@ -947,10 +949,15 @@ export class TrunkClient {
     if (!conn || conn.closed || conn.phase !== "ready") {
       return false;
     }
-    if (ch >= 2 && !conn.activeChannels.has(ch)) {
+    const allocation = conn.activeChannels.get(ch);
+    if (ch >= 2 && !allocation) {
       return false;
     }
-    return this.#sendRecord(conn, { ...record, v: TRUNK_PROTOCOL_VERSION, ch });
+    // A stop, expiry or remap can intervene even during encoding. Check at
+    // the same socket boundary as output, still inside the share lock.
+    const terminal = record.t === "term.opened" || record.t === "term.gap" || record.t === "x-term-size";
+    return this.#sendRecord(conn, { ...record, v: TRUNK_PROTOCOL_VERSION, ch },
+      terminal && allocation ? () => conn.activeChannels.get(ch) === allocation : undefined);
   }
 
   closeChannel(ch: number): void {
