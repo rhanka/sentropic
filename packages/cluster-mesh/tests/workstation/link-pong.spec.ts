@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
-import { TrunkClient } from '../../src/workstation/local/h2a/runtime/remote-agent/trunk-client.js';
+import { TrunkClient, type TrunkConnectionHandlers } from '../../src/workstation/local/h2a/runtime/remote-agent/trunk-client.js';
 import { clearTrunkPongAnchor, publishTrunkPongAnchorBootMs, readTrunkPongAnchorBootMs, resolveTrunkPongAnchorPath } from '../../src/workstation/local/h2a/runtime/remote-agent/trunk-pong-anchor.js';
 import { createStaticTrunkContractProvider } from '../../src/workstation/local/h2a/runtime/remote-agent/trunk-contract.js';
 import { createEmptyCatalogueSource } from '../../src/workstation/local/h2a/runtime/remote-agent/up-runner.js';
@@ -11,6 +11,38 @@ import { createRemoteAgentSandbox, FAKE_ENROLMENT } from './fixtures/remote-agen
 
 const boxes: ReturnType<typeof createRemoteAgentSandbox>[] = [];
 afterEach(() => { vi.unstubAllEnvs(); for (const box of boxes.splice(0)) box.dispose(); });
+
+it.each(['disk', 'runtime'])('persists an unknown window from loss even across a crash (%s)', storage => {
+  const box = createRemoteAgentSandbox();
+  boxes.push(box);
+  vi.stubEnv('XDG_RUNTIME_DIR', storage === 'runtime' ? box.env.XDG_RUNTIME_DIR : '');
+  let boot = 100_000;
+  let tick!: () => void;
+  const open = vi.fn((_endpoint: string, _peer: TrunkConnectionHandlers) => ({ send() {}, close() {} }));
+  const start = () => {
+    const client = new TrunkClient({
+      ...box, enrolment: { ...FAKE_ENROLMENT, nodeId: box.nodeId }, connector: { open },
+      nodeKeyOptions: box, authorityStore: { ...box, readBootMs: () => boot },
+      contract: createStaticTrunkContractProvider(), catalogue: createEmptyCatalogueSource(),
+      clock: { now: () => epoch + boot, setTimeout(fn) { tick = fn; return fn; }, clearTimeout() {} },
+    });
+    client.start();
+    return client;
+  };
+  start();
+  boot += 400;
+  open.mock.calls[0][1].onError(new Error('transport'));
+  boot += 1000;
+  const replacement = start();
+  expect(open).toHaveBeenCalledOnce();
+  boot += 45_999;
+  tick();
+  expect(open).toHaveBeenCalledOnce();
+  boot++;
+  tick();
+  expect(open).toHaveBeenCalledTimes(2);
+  replacement.stop();
+});
 
 it('keeps a legacy contender out after runtime loss until the current worker stops cleanly', async () => {
   const box = createRemoteAgentSandbox();
@@ -36,7 +68,8 @@ it('keeps a legacy contender out after runtime loss until the current worker sto
   expect(legacyMayDial(101_000 + 47_000)).toBe(true);
 });
 
-it.each([true, false])('protects a replacement worker after a crash, runtime lost = %s', lost => {
+it.each(['available', 'lost', 'lost with no clock'])('protects a replacement worker after a crash, runtime %s', mode => {
+  const lost = mode !== 'available';
   const box = createRemoteAgentSandbox();
   boxes.push(box);
   const { env, root, configDir, nodeId } = box;
@@ -53,7 +86,7 @@ it.each([true, false])('protects a replacement worker after a crash, runtime los
   expect(runtime.startsWith(env.XDG_RUNTIME_DIR + '/')).toBe(true);
   if (lost) rmSync(dirname(runtime), { recursive: true });
 
-  let boot = 10_000;
+  let boot = mode === 'lost with no clock' ? NaN : 10_000;
   let tick!: () => void;
   const open = vi.fn(() => ({ send() {}, close() {} }));
   const client = new TrunkClient({
@@ -63,6 +96,11 @@ it.each([true, false])('protects a replacement worker after a crash, runtime los
     clock: { now: Date.now, setTimeout(fn) { tick = fn; return fn; }, clearTimeout() {} },
   });
   client.start();
+  if (!Number.isFinite(boot)) {
+    expect(open).not.toHaveBeenCalled();
+    boot = 10_000;
+    tick();
+  }
   boot = (lost ? 10_000 : 5000) + 46_999;
   tick();
   expect(open).not.toHaveBeenCalled();
