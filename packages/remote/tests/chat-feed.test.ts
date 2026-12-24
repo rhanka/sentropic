@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
-import { CLOSED_MS, QUIET_MS, conversationFeed } from '../src/ui/chat/feed.ts';
+import { CLOSED_MS, LONGEST_MS, QUIET_MS, conversationFeed } from '../src/ui/chat/feed.ts';
 import type { ChatEvent } from '../src/ui/chat/reader.ts';
 import { capabilities, conversationSite, flow } from './fixtures/ui/site.ts';
 import { pageOf, tape } from './fixtures/ui/tape.ts';
@@ -87,6 +87,71 @@ test('after a long absence the last turns take their place under the older ones,
   await wait(QUIET_MS);
   assert.deepEqual([shown(), changes()], ['a b c d', before + 1]);
   assert.match(JSON.stringify(feed.messages), /Say b again/);
+});
+
+test('an answer that goes on is told again with all its words, or keeps those on screen for 3 s', async (t) => {
+  const { site, feed, wait } = await opened(t, 'a');
+  const [question, ...words] = turn('b', 'All of b').slice(0, -1);
+  await site.tell([question, ...words]);
+  const answer = () => feed.messages.at(-1)?.blocks.map((block) => block.type === 'text' ? block.text : block.type);
+  feed.open('v2');
+  await flow();
+  await site.say(capabilities);
+  await site.tell([...turn('a'), question]);
+  await wait(QUIET_MS);
+  assert.deepEqual(answer(), ['All of b'], 'the question alone does not take the words off the screen');
+  await site.tell(words.slice(0, 1));
+  await wait(QUIET_MS);
+  assert.deepEqual([answer(), feed.reading], [['All of b'], true], 'nor does the beginning of the answer');
+  await site.tell(words.slice(1));
+  await wait(QUIET_MS);
+  assert.deepEqual([answer(), feed.reading], [['All of b'], false]);
+  feed.open('v3');
+  await flow();
+  await site.say(capabilities);
+  await site.tell([...turn('a'), question]);
+  await wait(LONGEST_MS);
+  assert.deepEqual(answer(), [], 'a source that says no more is believed');
+});
+
+test('what is told again has the last call of the message, and needs neither its request that is over nor its older page', async (t) => {
+  const { site, feed, wait } = await opened(t, 'a');
+  const written = (asks: boolean) => {
+    const one = tape('b');
+    one.words('I look. ');
+    if (asks) {
+      one.emit('status', { state: 'approval_required', displayId: 'x', toolName: 'Bash', detail: 'Bash', target: 'ls', scope: 'ls', expiresAt: 1 });
+      one.emit('status', { state: 'approval_resolved', displayId: 'x', outcome: 'cancelled' });
+    }
+    one.words('Then I read.');
+    one.tool('c', 'Read', { file_path: 'a.ts' });
+    return one.events;
+  };
+  await site.tell(written(true));
+  const last = () => feed.messages.at(-1)!.blocks.map((block) => block.type === 'text' ? block.text : block.type);
+  assert.deepEqual(last(), ['I look. ', 'permission', 'Then I read.', 'tool-call']);
+  const again = written(false);
+  feed.open('v2');
+  await flow();
+  await site.say(capabilities);
+  await site.tell(again.slice(0, -2));
+  await wait(QUIET_MS);
+  assert.equal(feed.reading, true, 'its call has not come yet');
+  await site.tell(again.slice(-2));
+  await wait(QUIET_MS);
+  assert.deepEqual([last(), feed.reading], [['I look. Then I read.', 'tool-call'], false]);
+  const before = tape('b');
+  before.user('Ask b');
+  before.words('The site has not kept this. ');
+  site.next.pages = [{ events: pageOf(before.events), before: null, partial: false }];
+  await feed.askOlder();
+  assert.deepEqual(last(), ['The site has not kept this. I look. Then I read.', 'tool-call']);
+  feed.open('v3');
+  await flow();
+  await site.say(capabilities);
+  await site.tell(again);
+  await wait(QUIET_MS);
+  assert.equal(feed.reading, false);
 });
 
 test('turns that do not meet the former ones say that something is missing', async (t) => {
