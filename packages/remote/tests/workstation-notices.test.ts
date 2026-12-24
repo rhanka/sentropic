@@ -18,33 +18,42 @@ const flow = () => new Promise((resolve) => { setImmediate(resolve); });
 type Shown = readonly (CatalogueRow & { summary?: unknown })[];
 
 /** The page gives room again for all it has received, as the real one does. */
-function reader(page: Page) {
-  let read = 0;
-  let bytes = 0;
-  const acknowledge = () => {
-    const seen = page.socket.frames.filter(({ ch }) => ch === 1);
-    for (; read < seen.length; read++) bytes += Buffer.byteLength(JSON.stringify(seen[read]));
-    page.credit(1, read, bytes);
+function reader(page: Page, first = true) {
+  const granted = { seq: 0, bytes: 0 };
+  const seen = () => page.socket.frames.filter(({ ch }) => ch === 1);
+  const sent = () => seen().reduce((sum, frame) => sum + Buffer.byteLength(JSON.stringify(frame)), 0);
+  /** Room for `records` more records than the page has read, and for `limit` bytes in all. */
+  const room = (records = 8, limit?: number) => {
+    const read = seen().length, through = sent();
+    granted.seq = Math.max(granted.seq, read + records);
+    granted.bytes = Math.max(granted.bytes, limit ?? through + 131_072);
+    page.send({ t: 'credit', ch: 1, receivedThroughSeq: read, receivedThroughBytes: through, sendLimitSeq: granted.seq, sendLimitBytes: granted.bytes });
+    return granted.bytes;
   };
-  acknowledge();
+  const acknowledge = () => { room(); };
+  if (first) acknowledge();
   return {
     acknowledge,
+    room,
+    sent,
     shown: () => page.socket.last('cat.snapshot.part').rows as Shown,
     end: () => page.socket.last('cat.snapshot.end') as unknown as Record<string, unknown>,
     lists: () => page.socket.all('cat.snapshot.end').length,
   };
 }
 
-async function listed(t: TestContext, rows = [row()], extra: Parameters<typeof scenario>[2] = {}) {
+async function listed(t: TestContext, rows = [row()], extra: Parameters<typeof scenario>[2] = {}, first = true) {
   const s = scenario(t, undefined, extra);
   const page = await s.browser();
-  const seen = reader(page);
+  const seen = reader(page, first);
   let snapshots = 0;
   let catSeq = 0;
   const list = (node: ReturnType<typeof s.node>, wanted = rows) => {
     const snapId = 'snapshot-' + ++snapshots;
-    if (wanted.length) node.receive({ v: 1, ch: 1, s: 1, catSeq: ++catSeq, t: 'cat.snapshot.part', nodeId: attachment.nodeId, snapId, part: 0, rows: wanted } as TrunkRecord, 300);
-    node.receive({ v: 1, ch: 1, s: 2, catSeq: ++catSeq, t: 'cat.snapshot.end', nodeId: attachment.nodeId, snapId, partCount: Math.min(1, wanted.length), totalRows: wanted.length, truncatedRows: 0 } as TrunkRecord, 180);
+    // As the workstation sends it: 16 rows a part.
+    const parts = Array.from({ length: Math.ceil(wanted.length / 16) }, (_, part) => wanted.slice(part * 16, part * 16 + 16));
+    parts.forEach((part, index) => node.receive({ v: 1, ch: 1, s: 1, catSeq: ++catSeq, t: 'cat.snapshot.part', nodeId: attachment.nodeId, snapId, part: index, rows: part } as TrunkRecord, 300));
+    node.receive({ v: 1, ch: 1, s: 2, catSeq: ++catSeq, t: 'cat.snapshot.end', nodeId: attachment.nodeId, snapId, partCount: parts.length, totalRows: wanted.length, truncatedRows: 0 } as TrunkRecord, 180);
   };
   const node = s.node();
   list(node);
@@ -191,12 +200,15 @@ test('only a name that a person can have chosen is given', async (t) => {
   assert.equal(end().workstationName, 'é'.repeat(32), '64 bytes');
 });
 
-test('a row that no record can hold with its summary is sent without it', async (t) => {
-  const { node, settle, shown, page } = await listed(t, [row({ workspaceLabel: 'w'.repeat(7_000) })]);
-  node.receive(summary({ lastLine: '\\'.repeat(160) }));
-  settle();
-  assert.equal(page.socket.closed, undefined);
-  assert.equal(shown()[0].summary, undefined);
+test('a row that no record can hold with its summary is sent without it, one that a record can hold has it', async (t) => {
+  for (const [label, told] of [[7_700, false], [7_000, true]] as const) {
+    const { node, settle, shown, page } = await listed(t, [row({ workspaceLabel: 'w'.repeat(label) })]);
+    node.receive(summary({ lastLine: '\\'.repeat(160) }));
+    settle();
+    assert.equal(page.socket.closed, undefined);
+    assert.equal(shown()[0].summary !== undefined, told, String(label));
+    assert.ok(page.socket.frames.every((frame) => Buffer.byteLength(JSON.stringify(frame)) <= 8192));
+  }
 });
 
 test('only a share revision of the shape the workstation gives takes a summary', async (t) => {
@@ -241,6 +253,33 @@ test('a share that leaves the list or changes while its workspaces are checked l
     s.settle();
     assert.deepEqual(s.shown().map(({ sid, summary: told }) => [sid, told]), [[terminal.sid, undefined]], JSON.stringify(next));
   }
+});
+
+test('512 rows with long summaries still fit the 32 parts that the page reads, waiting sessions first', async (t) => {
+  const pad = 'w'.repeat(150);
+  const rows = Array.from({ length: 512 }, (_, i) => row({ sid: 'sid-' + String(i).padStart(3, '0'), workspaceLabel: pad }));
+  const s = await listed(t, rows);
+  for (const [i, { sid }] of rows.entries()) {
+    s.node.receive(summary({ sid, name: 'n'.repeat(80), lastLine: 'l'.repeat(160), state: i % 2 ? 'busy' : 'waiting' }));
+  }
+  // Small grants: the page gives room for one record at a time.
+  for (let i = 0; i < 2_000 && !s.page.socket.closed; i++) {
+    s.clock.advance(100);
+    s.room(1);
+  }
+  const ends = s.page.socket.all('cat.snapshot.end') as unknown as Record<string, number | string>[];
+  const last = ends.at(-1)!;
+  assert.ok(Number(last.snapId) > Number(ends[0]!.snapId), 'a list with summaries was sent');
+  const parts = s.page.socket.all('cat.snapshot.part').filter(({ snapId }) => snapId === last.snapId) as unknown as { part: number; rows: Shown }[];
+  assert.ok(parts.length <= 32 && parts.every(({ part }) => part < 32), parts.length + ' parts');
+  const shown = parts.flatMap(({ rows: part }) => part);
+  assert.equal(shown.length, 512, 'every row');
+  const told = shown.filter(({ summary: said }) => said);
+  assert.ok(told.length > 0, 'some summaries');
+  const waiting = shown.filter((_, i) => i % 2 === 0);
+  assert.ok(told.every(({ summary: said }) => (said as { state: string }).state === 'waiting') || waiting.every(({ summary: said }) => said),
+    'the waiting sessions first');
+  assert.equal(s.page.socket.closed, undefined);
 });
 
 test('a row without a share revision takes no summary and keeps that of the others', async (t) => {
