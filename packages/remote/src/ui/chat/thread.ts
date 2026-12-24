@@ -49,16 +49,16 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
     return numbers.get(key)!;
   };
   listen(thread, 'st-tool-toggle', ({ toolCallId, expanded }) => {
-    if (expanded) unfolded.add(toolCallId); else unfolded.delete(toolCallId);
+    if (expanded) unfolded.add(toolCallId); else { unfolded.delete(toolCallId); asked.delete(toolCallId); }
     drawn.clear();
     if (reading) render(reading);
   });
   listen(thread, 'st-thread-older', ({ byHand }) => older(byHand));
 
-  /** The same list as long as nothing is added to it: what the person reads in it keeps its place. */
+  /** What an open call asks: the same list as long as nothing is added to it. */
   function argsOf(id: string, { name, args: json }: Tool) {
     // A call without its start gives the end of a request, which says nothing to a person.
-    if (!name) return [];
+    if (!name || !unfolded.has(id)) return [];
     const from = localeOf(doc) + json;
     if (asked.get(id)?.from !== from) asked.set(id, { from, args: requestOf(json, t(doc, 'chat.file')) });
     return asked.get(id)!.args;
