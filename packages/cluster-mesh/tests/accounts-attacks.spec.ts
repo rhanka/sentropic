@@ -98,9 +98,9 @@ describe('accounts: the yes of two adults', () => {
     const { home, agreement, A, B, X, a, b } = await families();
     const name = await home.agree(A, a, B, b); const tablet = await home.tablet(A, a);
     expect([await X.digits(a), await X.accept(a, await B.digits(b)), await X.confirm(a, b, 10), await X.refuse(a, b), await X.detach(a), await X.attach(a, await shownBy(new Browser(home)))]).toEqual(['', undefined, 404, 404, 404, 404]);
-    expect((await X.call('/people/erase', { id: a }))[0]).toBe(404);
+    expect((await X.call('/people/erase', { id: a, code: X.code }))[0]).toBe(404);
     // A child is not an adult, and has no code to give.
-    for (const [call, body] of [['/people/child', { nickname: [1, 1], code: '4821', declared: true }], ['/connections/digits', { for: a }], ['/connections/refuse', { for: a, id: b }], ['/devices/detach', { for: a }], ['/people/erase', { id: a }]] as const) expect(await tablet.call(call, body)).toEqual([404, undefined]);
+    for (const [call, body] of [['/people/child', { nickname: [1, 1], code: '4821', declared: true }], ['/connections/digits', { for: a }], ['/connections/refuse', { for: a, id: b }], ['/devices/detach', { for: a }], ['/people/erase', { id: a, code: '4821' }]] as const) expect(await tablet.call(call, body)).toEqual([404, undefined]);
     expect([await tablet.call('/family'), agreement(a, b), tablet.who?.person]).toEqual([[404, undefined], name, a]);
   });
 });
@@ -115,6 +115,20 @@ describe("accounts: a parent's phone left open", () => {
     const said = await B.accept(b, await A.digits(a)); expect([await A.confirm(a, b, said!.back, '0007'), agreement(a, b)]).toEqual([404, undefined]);
     await home.agree(A, a, B, b);
     expect([await A.refuse(a, b), await A.detach(a), agreement(a, b), tablet.who]).toEqual([204, 204, undefined, undefined]);
+  });
+
+  it('should erase nobody without the code, and with it also in a family that the owner has closed', async () => {
+    const { home, agreement, A, B, a, b } = await families(); const name = await home.agree(A, a, B, b);
+    expect([(await A.call('/people/erase', { id: a }))[0], (await A.call('/people/erase', { id: A.id, code: '0007' }))[0], agreement(a, b)]).toEqual([404, 404, name]);
+    home.invited.clear();
+    expect([(await A.call('/people/erase', { id: A.id, code: A.code }))[0], A.who]).toEqual([204, undefined]);
+    expect((await B.call('/people/forgot', {}))[0]).toBe(204); await B.signIn();
+    expect((await B.call('/people/erase', { id: b, code: B.code }))[0]).toBe(404); // a forgotten code: the owner first, then a new one
+  });
+
+  it('should refuse every code when the one that is kept cannot be read', async () => {
+    const { home, A } = await families(); home.base.exec("update person set code = 'broken' where kind = 'adult'");
+    expect([(await A.call('/people/child', { nickname: [3, 3], code: A.code, declared: true }))[0], home.logs]).toEqual([404, []]);
   });
 
   it('should lock after five wrong tries, whatever was typed, and open again after an hour', async () => {
@@ -134,14 +148,15 @@ describe("accounts: a parent's phone left open", () => {
   });
 
   it('should ask the owner again after a forgotten code, and after an account that was erased and made again', async () => {
-    const { home, agreement, A, a } = await families(); const { number } = await A.family();
-    expect([(await A.call('/people/forgot', {}))[0], (await A.call('/people/forgot', {}))[0]]).toEqual([204, 404]); // one new number for each yes of the owner
-    expect([agreement(A.id, a), await A.family()]).toEqual([undefined, expect.objectContaining({ invited: false, ready: false })]);
+    const { home, agreement, A, a } = await families(); const { number } = await A.family(); const tablet = await home.tablet(A, a); const { session } = tablet.who!;
+    expect([(await A.call('/people/forgot', {}))[0], A.who, tablet.who, home.accounts.isLive(session)]).toEqual([204, undefined, undefined, false]); // every device is out
+    await A.signIn(); expect((await A.call('/people/forgot', {}))[0]).toBe(404); // one new number for each yes of the owner
+    expect([agreement(A.id, a), await A.family()]).toEqual([undefined, expect.objectContaining({ number: expect.not.stringMatching(number), invited: false, ready: false })]);
     expect((await A.call('/people/me', { nickname: [1, 7], code: '2580', declared: true }))[0]).toBe(404);
     home.invited.add((await A.family()).number);
     expect((await A.call('/people/me', { nickname: [1, 7], code: '2580', declared: true }))[0]).toBe(204);
     expect(agreement(A.id, a)).toEqual(expect.any(String));
-    expect((await A.call('/people/erase', { id: A.id }))[0]).toBe(204);
+    expect((await A.call('/people/erase', { id: A.id, code: '2580' }))[0]).toBe(204);
     await A.signIn();
     expect(await A.family()).toEqual({ number: expect.not.stringMatching(number), invited: false, ready: false, locked: false, people: [] });
   });
@@ -264,8 +279,8 @@ describe('accounts: a base that was lost, or put back', () => {
     const { home, agreement, A, B, X, a, b } = await families(new Home(new DatabaseSync(':memory:', { enableForeignKeyConstraints: false })));
     await home.agree(A, a, B, b); const tablet = await home.tablet(A, a);
     const kept = (): string => Buffer.from(home.base.prepare("select group_concat(id || '|' || coalesce(sign_in, '') || '|' || coalesce(nickname, '')) as text from person").get()!.text as string).toString() + JSON.stringify(home.base.prepare('select * from may_play_with').all()) + JSON.stringify(home.base.prepare('select * from session').all());
-    expect([(await A.call('/people/erase', { id: a }))[0], agreement(a, b), tablet.who, kept().includes(a)]).toEqual([204, undefined, undefined, false]);
-    expect((await B.call('/people/erase', { id: B.id }))[0]).toBe(204);
+    expect([(await A.call('/people/erase', { id: a, code: A.code }))[0], agreement(a, b), tablet.who, kept().includes(a)]).toEqual([204, undefined, undefined, false]);
+    expect((await B.call('/people/erase', { id: B.id, code: B.code }))[0]).toBe(204);
     expect([B.who, kept().includes(b), kept().includes(B.id), kept().includes('sign-in-b'), kept().includes(X.id)]).toEqual([undefined, false, false, false, true]);
   });
 });
