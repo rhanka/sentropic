@@ -22,7 +22,6 @@ import {
   isInternalCompanionNativeId,
   nativeCatalogueSid,
   presenceCatalogueSid,
-  projectBoundedCatalogue,
   projectJoinedCatalogueRow
 } from "./catalogue.js";
 import { wireInstanceId } from "./wire-ids.js";
@@ -39,7 +38,9 @@ import { readRemoteControlServingState } from "./serving-state.js";
 import { readShareAllowlist, readShareOptIn, withShareGateDecision } from "./share-allowlist.js";
 import { isConversationAllowed } from "./conversation-consent.js";
 import { findClaudeSession, type ClaudeSession } from "../../../../conversation/claude-session.js";
-import { SummaryPublisher, type SummarySink } from "../../../../conversation/summary.js";
+import { readLoops } from "../../../../conversation/pane-loops.js";
+import { FinishedRows } from "./finished-rows.js";
+import { SummaryPublisher, type SummarySink, type SummaryTarget } from "../../../../conversation/summary.js";
 import { withHandoff, type Handoff } from "../../../../conversation/handoff.js";
 import { readOpenOwner } from "../../../../shared/catalogue-open.js";
 import { CatalogueContinuity } from "../../../../shared/catalogue-continuity.js";
@@ -121,7 +122,7 @@ export interface RefusedOpenTarget {
 export type ResolveOpenResult = ResolvedOpenTarget | RefusedOpenTarget;
 
 export interface CatalogueProjectorOptions {
-  readonly findConversation?: (pid: number) => Promise<ClaudeSession | null>;
+  readonly findConversation?: (pid: number, prior?: ClaudeSession) => Promise<ClaudeSession | null>;
   readonly root: string;
   readonly configDir?: string;
   readonly env?: Readonly<Record<string, string | undefined>>;
@@ -261,6 +262,7 @@ export function createCatalogueProjector(
   const ch = options.ch ?? 1;
 
   let watching = false;
+  const finished = new FinishedRows();
   let summaries: SummaryPublisher | undefined;
   let watchCycleId = 0;
   let emitFn: ((message: CatalogueEmitMessage) => void) | null = null;
@@ -304,6 +306,7 @@ export function createCatalogueProjector(
     const key = `${nativeId}\0${generation}\0${incarnation}`;
     if (notifiedExitIncarnations.has(key)) return;
     notifiedExitIncarnations.add(key);
+    finished.exit(nativeCatalogueSid(nativeId), generation, incarnation, clock.now());
     revokedSessions.delete(nativeCatalogueSid(nativeId));
     emitUnavailable({
       sid: nativeCatalogueSid(nativeId),
@@ -725,6 +728,13 @@ export function createCatalogueProjector(
     const nowIso = new Date(now).toISOString();
     const shareRes = readShareAllowlist({ configDir, env });
     const serving = readRemoteControlServingState(root);
+    rows.push(...finished.candidates(now, (sid, row) => {
+      const grant = shareRes.ok && shareRes.file.entries.find(entry => entry.sid === sid);
+      return !grant || grant.shareRevision !== row.shareRevision || !serving.serving || !exclRes.ok ||
+        isSidExcluded(exclRes.file, sid, [...finished.aliases(sid), ...(sidAliases.get(sid) ?? [])]) ||
+        !!(row.instanceId && revokedInstances.has(row.instanceId)) ||
+        privateIndex.has(sid) || rows.some(candidate => candidate.sessionId === sid);
+    }));
     const privacy = filterCatalogueForWire({
       candidates: rows.map((row) => ({
         sid: row.sessionId,
@@ -763,12 +773,30 @@ export function createCatalogueProjector(
         ...(wire.workspaceId !== undefined ? { workspaceId: wire.workspaceId } : {})
       }];
     });
-    const projection = projectBoundedCatalogue(visibleRows);
+    const projection = finished.bound(visibleRows);
+    finished.observe(visibleRows, sidAliases);
     publishOrSchedule(projection, now, cycleId, isNativePoll && inventory.complete);
     if (summaries && isNativePoll) {
       const publisher = summaries;
-      void publisher.refresh(projection.rows.flatMap(row => {
+      const loops = readLoops(root, env ?? process.env, now);
+      void publisher.refresh(projection.rows.flatMap<SummaryTarget>(row => {
         const { sessionId: sid, shareRevision, generation, incarnation } = row;
+        if (shareRevision && generation && incarnation && finished.matches(row)) {
+          const visible = () => watching && cycleId === watchCycleId && finished.matches(row) &&
+            !(row.instanceId && revokedInstances.has(row.instanceId)) &&
+            !!latestProjection?.rows.some(item => finished.matches(item) && item.sessionId === sid) &&
+            !!lastPublishedProjection?.rows.some(item => item.sessionId === sid && !item.operable &&
+              item.workStatus === "done" && finished.matches(item));
+          const allowed = async () => visible() && await isConversationAllowed({
+            root, sid, shareRevision, configDir, env, aliases: finished.aliases(sid),
+            hostGeneration: generation, incarnation
+          }) && visible();
+          const handoff: Handoff = dispatch => withHandoff(resolveExclusionsDir({ configDir, env }), root, async valid => {
+            const current = () => visible() && valid();
+            if (await allowed() && await publisher.authorized() && current()) dispatch(current);
+          });
+          return [{ sid, pid: 0, shareRevision, finished: true, allowed, handoff }];
+        }
         const target = privateIndex.get(sid);
         if (!row.operable || !shareRevision || !generation || !incarnation ||
             !target || target.ambiguous || row.instanceStatus === "revoked") return [];
@@ -778,6 +806,8 @@ export function createCatalogueProjector(
           item.sessionId === sid && item.shareRevision === shareRevision && item.operable &&
           item.instanceStatus !== "revoked") === true;
         return [{ sid, pid, shareRevision,
+          sampledAt: now,
+          loop: () => loops(winnerByNativeId.get(target.nativeId)?.session.instance),
           allowed: async () => visible() && await conversationAllowed(sid, shareRevision, generation, incarnation) && visible(),
           handoff: conversationHandoff(sid, shareRevision, generation, incarnation,
             async () => visible() && await publisher.authorized() && visible()) }];
@@ -845,7 +875,7 @@ export function createCatalogueProjector(
   function startWatch(emit: (message: CatalogueEmitMessage) => void, summary?: SummarySink, authorized?: () => Promise<boolean>): void {
     if (watching) return;
     if (summary && authorized) summaries = new SummaryPublisher(options.findConversation ??
-      (pid => findClaudeSession(pid, { env: env ?? process.env })), summary, authorized);
+      ((pid, prior) => findClaudeSession(pid, { env: env ?? process.env }, prior)), summary, authorized, finished.cache);
     watching = true;
     watchCycleId += 1;
     const cycleId = watchCycleId;
