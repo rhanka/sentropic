@@ -61,3 +61,65 @@ test('keys that go on, or another request, keep the person in the terminal until
   await wait(BACK_MS);
   assert.equal(sees(), 'conversation');
 });
+
+type Page = Awaited<ReturnType<typeof answering>>;
+const elsewhere: readonly [string, (page: Page) => unknown][] = [
+  ['scrolls with a finger', ({ does }) => does('pointercancel', '#terminal-output')],
+  ['scrolls with a wheel', ({ does }) => does('wheel', '#terminal-output')],
+  ['reads above the last line', ({ surfaces }) => { Object.assign(surfaces[0], { atEnd: false }); surfaces[0].callbacks.scrolled(); }],
+  ['writes in the field', ({ does }) => does('input', '#terminal-panel form input')],
+  ['writes in the terminal', ({ surfaces }) => surfaces[0].callbacks.key('a')],
+  ['pastes', ({ surfaces }) => surfaces[0].callbacks.paste('make chart')],
+  ['interrupts the program', ({ tap }) => tap('Ctrl-C')],
+  ['gives control back', ({ tap }) => tap('Release control')],
+];
+for (const [name, act] of elsewhere) for (const late of [false, true]) {
+  test(`whoever ${name} ${late ? 'after' : 'before'} the end of the request stays in the terminal`, async (t) => {
+    const page = await answering(t);
+    const { told, tap, sees, wait } = page;
+    if (!late) act(page);
+    tap('1');
+    await told(over(1));
+    if (late) act(page);
+    await wait(BACK_MS);
+    await wait(BACK_MS);
+    assert.equal(sees(), 'terminal-panel');
+  });
+}
+
+test('the terminal stays when someone else has answered', async (t) => {
+  const { told, sees, wait } = await answering(t);
+  await told(over(1));
+  await wait(BACK_MS);
+  assert.equal(sees(), 'terminal-panel');
+});
+
+test('the terminal stays when the person had opened it', async (t) => {
+  const { told, tap, sees, wait } = await answering(t, 'Terminal');
+  tap('1');
+  await told(over(1));
+  await wait(BACK_MS);
+  assert.equal(sees(), 'terminal-panel');
+});
+
+test('a cut settles nothing', async (t) => {
+  const { socket, tap, sees, wait } = await answering(t);
+  tap('1');
+  socket.handlers.close();
+  await wait();
+  await wait(BACK_MS);
+  assert.equal(sees(), 'terminal-panel');
+});
+
+test('a key that is not confirmed keeps the person in the terminal until they have looked', async (t) => {
+  const { socket, told, tap, sees, wait } = await answering(t);
+  tap('1');
+  socket.emit({ t: 'term.in.ack', ch: address.ch, inSeq: 1, result: 'uncertain' });
+  await told(over(1));
+  await wait(BACK_MS);
+  assert.equal(sees(), 'terminal-panel');
+  tap('I checked, resume');
+  await wait();
+  await wait(BACK_MS);
+  assert.equal(sees(), 'conversation');
+});
