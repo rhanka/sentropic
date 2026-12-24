@@ -162,3 +162,32 @@ test('a site that is not healthy any more once the intent is written asks nothin
       .map(({ outcome, reason: why }) => [outcome, why]), [['refused', 'audit-unavailable']], path);
   }
 });
+
+// M4 (r3): a challenge is for the share it was given under. The share changes and the page opens
+// the terminal again: the old challenge proves nothing, and its passkey is not spent.
+test('a challenge, also one given again after a failed passkey, holds only for the share it was given under', async () => {
+  for (const how of ['after a failed passkey', 'for a share with no revision'] as const) {
+    const h = controlledPages();
+    const page = h.page();
+    const node = h.workstation(how === 'for a share with no revision'
+      ? [h.row(terminal, { shareRevision: undefined }), h.row(second)] : undefined);
+    page.open(node);
+    await page.take();
+    if (how === 'after a failed passkey') {
+      // A proof of another person: the step fails, and the page is given a new challenge.
+      await page.take(page.confirm({ userId: 'someone-else' }).challenge);
+      assert.equal((page.state() as { reason?: string }).reason, 'step-up-target-mismatch');
+    }
+    node.changes({ upserts: [h.row(terminal, { shareRevision: 'revision-2' })] });
+    page.send({ t: 'term.close', ch: 2, sid: terminal.sid });
+    page.open(node);
+    const before = asked(node).length;
+    const { challenge, proof } = page.confirm();
+    await page.take(challenge);
+    assert.equal(asked(node).length, before, `${how}: nothing is asked under the old share`);
+    assert.equal(h.spent.has(proof.jti), false, `${how}: the passkey is not spent`);
+    assert.equal((page.state() as { reason?: string }).reason, 'step-up-target-mismatch', how);
+    await page.take(page.confirm().challenge);
+    assert.equal(asked(node).length, before + 1, `${how}: the challenge of the share it has now holds`);
+  }
+});
