@@ -8,7 +8,7 @@ const qualified = 'installed-qualified';
 /** An answer that goes on this long after its stop, and says nothing: the stop is not confirmed. */
 export const STOP_MS = 10_000;
 
-export type Reach = Pick<ReturnType<typeof openTerminal>, 'snapshot' | 'withControl' | 'submit' | 'interrupt'>;
+export type Reach = Pick<ReturnType<typeof openTerminal>, 'snapshot' | 'withControl' | 'submit' | 'interrupt' | 'doubt'>;
 interface Context {
   readonly state: FeedState;
   /** What the workstation said that this session accepts. */
@@ -43,11 +43,13 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
   /** What keeps a text here, whoever has control. */
   function blocked(): string {
     const { state, capabilities: caps, requests, waiting } = context();
-    const { mapped, view, epoch } = terminal.snapshot();
+    const { mapped, view, epoch, unsure } = terminal.snapshot();
     if (state === 'offline') return 'cut';
     if (state === 'connecting' || !mapped) return 'connecting';
     if (state !== 'live' || !view) return 'unavailable';
     if (current) return outcome;
+    // A text of this field has its own sentence for it.
+    if (unsure) return outcome === 'unconfirmed' ? outcome : 'unsure';
     if (requests) return 'approval';
     if (waiting) return 'waiting';
     if (running()) return 'working';
@@ -65,6 +67,7 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
     // Only what left goes: a text written meanwhile stays, and so does one that did not arrive.
     if (value === 'applied' && draft.text.startsWith(current.content)) draft.text = draft.text.slice(current.content.length);
     if (value !== 'uncertain') current = undefined;
+    else terminal.doubt();
     changed();
   }
 
@@ -172,6 +175,12 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
       changed();
     },
     freeze() { if (current?.key && outcome === 'pending') finish('uncertain'); },
+    /** The person has looked at the terminal: the field opens again, and its text is theirs to send or to erase. */
+    thaw() {
+      if (outcome !== 'uncertain' && outcome !== 'unconfirmed') return;
+      current = undefined;
+      outcome = '';
+    },
     dispose() {
       clearTimeout(deadline);
       forgetHalt();

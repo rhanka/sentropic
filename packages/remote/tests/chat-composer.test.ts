@@ -172,6 +172,24 @@ test('a stop without effect says so, and gives the field back', async (t) => {
   assert.equal(hint(), says('chat.unstopped'));
 });
 
+test('a text that may have arrived is checked first, and one gesture opens the field again', async (t) => {
+  const { main, write, hint, grant, socket, typed, applied, field, root, wait } = await conversation(t, { story: weeklyReport() });
+  write('Now the month');
+  main().click();
+  grant();
+  socket.emit({ t: 'term.in.ack', ch: 2, inSeq: 1, result: 'uncertain' });
+  await wait();
+  assert.deepEqual([hint(), main().disabled, field.value], [says('terminal.send.uncertain'), true, 'Now the month']);
+  assert.equal(root.textContent!.includes(says('control.granted')), false);
+  button(root, says('control.checked')).click();
+  await wait();
+  assert.deepEqual([hint(), main().disabled, field.value, typed().length], ['', false, 'Now the month', 1], 'nothing leaves by itself');
+  main().click();
+  await applied(2);
+  await applied(3);
+  assert.deepEqual([typed().slice(1), field.value], [['Now the month', '\r'], '']);
+});
+
 test('a cut says so, and the text can still be written', async (t) => {
   const { main, write, hint, socket, field, wait, grant, typed } = await conversation(t, { story: weeklyReport() });
   write('Before');

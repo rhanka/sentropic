@@ -5,8 +5,10 @@ import { setLabel, setText, t } from '../i18n/text.ts';
 import { action } from '../session-controls/view.ts';
 import type { Commands } from './commands.ts';
 
-// A text that did not leave says the same here and in the terminal.
-const SHARED: Readonly<Record<string, MessageKey>> = { kept: 'terminal.send.refused', unconfirmed: 'terminal.send.uncertain' };
+// What keeps a text says the same here and in the terminal.
+const SHARED: Readonly<Record<string, MessageKey>> = {
+  kept: 'terminal.send.refused', unconfirmed: 'terminal.send.uncertain', unsure: 'control.unsure',
+};
 
 /** The field of the conversation, always open, and its one button: send, or stop the answer that goes on. */
 export function controls(parent: HTMLElement, commands: Commands) {

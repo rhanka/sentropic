@@ -101,7 +101,8 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
   }
 
   const unsubscribe = terminal.subscribe((snapshot) => {
-    if (!snapshot.writable) actions.freeze();
+    if (snapshot.writable) actions.thaw();
+    else actions.freeze();
     if (snapshot.view !== view) {
       view = snapshot.view;
       silent = false;

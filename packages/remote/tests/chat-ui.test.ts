@@ -188,6 +188,11 @@ test('a lost response freezes the draft without reissuing the action', async t =
   assert.equal(f.input.value, 'pending');
   button(f.root, 'Send message').click();
   assert.equal(f.posts.length, 1);
+  assert.deepEqual([f.input.readOnly, f.root.textContent!.includes('You have control')], [true, false]);
+  button(f.root, 'I checked, resume').click();
+  assert.deepEqual([f.input.readOnly, f.input.value, button(f.root, 'Send message').disabled], [false, 'pending', false]);
+  assert.doesNotMatch(f.root.textContent!, /Delivery unknown/);
+  assert.equal(f.posts.length, 1, 'the text waits for the person');
 });
 
 test('pane and session intents preserve the selection and Escape never answers a request', async t => {
