@@ -1,7 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { validateTrunkRecord } from '../../../src/trunk/records.js';
 import { trunkRecordJcsBytes } from '../../../src/trunk/wire.js';
 import { workstationName } from '../../../src/workstation/workstation-name.js';
+import { TrunkInstanceManager } from '../../../src/workstation/local/h2a/runtime/remote-agent/trunk-instance.js';
 import { ownerAccessWarningLines } from '../../../src/workstation/local/h2a/runtime/remote-agent/up-runner.js';
 import { FAKE_ENROLMENT } from '../fixtures/remote-agent-sandbox.js';
 import { shared, until } from './broker.js';
@@ -37,6 +38,29 @@ describe('catalogue heading', () => {
     expect(broker.of('x-workstation-name')).toEqual([]);
     expect(client.sendControl(0, { t: 'x-workstation-name', name: 'another\nline' })).toBe(false);
     expect(client.getState()).toBe('ready');
+  });
+
+  it('withholds a name withdrawn during the last registry check after encoding', async () => {
+    const { broker, client, where } = await shared(false);
+    broker.say({ t: 'watch.stop', ch: 1 });
+    where.env.SENTROPIC_WORKSTATION_NAME = 'Old desk';
+    const check = TrunkInstanceManager.prototype.isRegistryCorrupt;
+    const registry = vi.spyOn(TrunkInstanceManager.prototype, 'isRegistryCorrupt');
+    let withdrawn = false;
+    try {
+      broker.beforeSend = record => {
+        if (record.t !== 'x-workstation-name') return;
+        registry.mockImplementationOnce(function (this: TrunkInstanceManager) {
+          delete where.env.SENTROPIC_WORKSTATION_NAME;
+          withdrawn = true;
+          return check.call(this);
+        });
+      };
+      broker.say({ t: 'watch.start', ch: 1 });
+      await until(() => withdrawn);
+      expect(broker.of('x-workstation-name')).toEqual([]);
+      expect(client.getState()).toBe('ready');
+    } finally { registry.mockRestore(); }
   });
 
   it('sends only the chosen workstation name once per watch, independently of live chat', async () => {
