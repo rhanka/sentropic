@@ -2,7 +2,6 @@ import type { SxWatch } from '../../trunk/index.js';
 import type { ClaudeSession } from './claude-session.js';
 import type { ClaudeTurns } from './claude-turns.js';
 import { readPage } from './snapshot.js';
-import type { DisplayText } from './display.js';
 import { History } from './history.js';
 import { Follower } from './follower.js';
 import { READ_WINDOW_BYTES, sourceStop, type SourceStopped } from './transcript-file.js';
@@ -28,7 +27,6 @@ export class ConversationStream {
   #follower: Follower | null = null;
   #history: History | null = null;
   #start?: { before: number; prefix?: number };
-  #display: DisplayText | null = null;
   #resync = false;
   #misses = 0;
   #openingBytes = 0;
@@ -54,15 +52,6 @@ export class ConversationStream {
     if (this.#log.grant(watch) && !this.#misses && this.#log.writable) void this.tick().catch(() => undefined);
   }
 
-  display(update: DisplayText): void {
-    const session = this.#session;
-    if (this.#resync || this.#misses || !this.#channel || !session?.transcript || update.session_id !== session.sessionId ||
-        update.transcript_path !== session.transcript.path || update.cwd !== session.cwd || !this.#turns) return;
-    // At most one cumulative sample awaits credit. The transcript is authoritative.
-    this.#display = update;
-    void this.tick().catch(() => undefined);
-  }
-
   history(record: unknown): void {
     const channel = this.#channel;
     const history = this.#history;
@@ -75,7 +64,6 @@ export class ConversationStream {
   detach(): void {
     this.#channel = null;
     this.#history = null;
-    this.#display = null;
   }
 
   close(reason: CloseReason = 'closed'): void {
@@ -115,9 +103,6 @@ export class ConversationStream {
     if (this.#channel !== channel) return;
     const stop = sourceStop(error);
     if (stop) return this.close(stop.reason);
-    this.#display = null;
-    // Only the normal poll timer retries. Neither a grant nor a burst of
-    // display samples can run down the budget or deliver queued records.
     if (++this.#misses <= READ_RETRIES) return;
     try {
       // Never announce an unverified source, bypass credit or flush stale text.
@@ -173,7 +158,6 @@ export class ConversationStream {
         if (this.#turns) this.#log.restart();
         this.#session = next;
         this.#resync = false;
-        this.#display = null;
         this.#start = { before: page.before, prefix: page.prefix };
         this.#history = new History(next, this.#start, this.producer);
         this.#log.capabilities(page.events.length, page.partial);
@@ -225,11 +209,6 @@ export class ConversationStream {
         }
       }
       this.#misses = 0;
-      if (!this.#resync && this.#display && !this.#log.pending && this.#channel === channel) {
-        const update = this.#display;
-        this.#display = null;
-        this.#log.append(this.#turns.preview(update.message_id, update.text));
-      }
       await this.#drain(channel);
     } finally { this.#running = false; }
   }
