@@ -16,8 +16,11 @@ const identity = { generation: 1, incarnation: 'inc-1' };
 /** Frames in arrival order; `next` consumes up to the first match, within 5 s. */
 function inbox(label: string) {
   const frames: Wire[] = [];
+  const history: Wire[] = [];
   return {
-    push: (frame: Wire) => { frames.push(frame); },
+    push: (frame: Wire) => { frames.push(frame); history.push(frame); },
+    /** Include frames skipped by a later next(), e.g. a leak just before a refusal. */
+    all: (t: string) => history.filter(frame => frame.t === t),
     async next(t: string, matches: (frame: Wire) => boolean = () => true): Promise<Wire> {
       for (const deadline = Date.now() + 5_000; Date.now() < deadline; await sleep(5)) {
         const at = frames.findIndex((frame) => frame.t === t && matches(frame));
@@ -164,12 +167,17 @@ export async function tab(t: TestContext, live: LiveRuntime, sid: string) {
   send({ t: 'credit', ch: 1, receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131_072 });
   await received.next('cat.snapshot.end');
   send({ t: 'term.open', ch: 2, sid, nodeId: live.config.nodeId, mode: 'observe', afterSeq: null, receivedSegBytes: 0, cols: 80, rows: 24 });
-  await received.next('term.opened');
+  const opened = await received.next('term.opened');
   const acquire = (acquireChallengeId?: unknown) => {
     send({ t: 'term.ctl', ch: 2, sid, ...identity, action: 'acquire', ...(acquireChallengeId ? { acquireChallengeId } : {}) });
   };
   return {
     received,
+    opened,
+    credit() {
+      send({ t: 'credit', ch: 2, receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131_072 });
+    },
+    stop() { send({ t: 'term.stop', ch: 2, sid, ...identity, confirm: 'terminate-cli' }); },
     acquire,
     type(epoch: number, inSeq: number) {
       send({ t: 'term.in', ch: 2, sid, ...identity, epoch, inSeq, ackThrough: 0, origin: 'user', dataB64: 'YQ==' });
