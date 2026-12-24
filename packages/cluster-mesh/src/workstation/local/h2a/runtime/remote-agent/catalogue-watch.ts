@@ -597,7 +597,7 @@ export function createCatalogueProjector(
         privateIndex.set(nSid, {
           nativeId,
           socketPath: cur.socketPath,
-          ...(instanceWireId ? { instanceId: instanceWireId } : {}),
+          instanceId: instanceWireId ?? (isNativePoll ? undefined : continuity.instanceId(nSid)),
           generation: cur.generation,
           incarnation: cur.incarnation,
           status: cur.status,
@@ -605,7 +605,7 @@ export function createCatalogueProjector(
         });
         if (instanceStatus === "revoked") revokedSessions.set(nSid, privateIndex.get(nSid)!);
         admissibleSids.push(nSid);
-        const operable = cur.status === "running" && exclRes.ok;
+        const operable = cur.status === "running" && exclRes.ok && !isRevoked(nSid, cur);
         const state =
           cur.status === "stopping"
             ? "stopping"
@@ -632,8 +632,9 @@ export function createCatalogueProjector(
         const prior = latestProjection?.rows.find(row => row.sessionId === nSid);
         if (!prior?.shareRevision) continue;
         const instance = continuity.instanceId(nSid);
-        const operable = liveRec.status === "running" && exclRes.ok && instanceStatus !== "revoked" &&
-          (!instance || !revokedInstances.has(instance)) && continuity.keeps(nSid, liveRec, prior.shareRevision);
+        const confirmed = continuity.keeps(nSid, liveRec, prior.shareRevision);
+        const operable = confirmed && liveRec.status === "running" && exclRes.ok && !isRevoked(nSid, liveRec) &&
+          instanceStatus !== "revoked" && (!instance || !revokedInstances.has(instance));
         privateIndex.set(nSid, {
           missingRevision: prior.shareRevision,
           instanceId: instance ?? instanceWireId,
@@ -651,7 +652,7 @@ export function createCatalogueProjector(
             hostKind: "native",
             operable,
             excluded,
-            state: winner && winner.fresh ? winner.session.state : liveRec.status,
+            state: !confirmed ? "unknown" : winner && winner.fresh ? winner.session.state : liveRec.status,
             presence: winner?.session,
             presenceFresh: winner?.fresh ?? false,
             instanceStatus,
@@ -957,7 +958,7 @@ export function createCatalogueProjector(
     rememberRevokedSessions();
 
     if (!watching || !latestProjection) return;
-    if (status === "revoked" && !lastNativeInventory.complete) return reprojectFromPresences(watchCycleId);
+    if (status === "revoked") return reprojectFromPresences(watchCycleId);
     const updatedRows = latestProjection.rows.map((row) =>
       row.instanceId === instanceId && row.instanceStatus !== status
         ? { ...row, instanceStatus: status }
@@ -971,6 +972,7 @@ export function createCatalogueProjector(
   }
 
   async function resolveOpen(sid: string): Promise<ResolveOpenResult> {
+    if (!watching) return { ok: false, sid, reason: "not-operable" };
     if (!isCanonicalCatalogueSid(sid)) {
       return { ok: false, sid, reason: "unknown-session" };
     }
@@ -995,7 +997,7 @@ export function createCatalogueProjector(
       return { ok: false, sid, reason: "excluded" };
     }
 
-    if (!target || target.ambiguous || target.status !== "running") {
+    if (!target || target.ambiguous || target.status !== "running" || isRevoked(sid, target)) {
       return { ok: false, sid, reason: "not-operable" };
     }
 
@@ -1003,7 +1005,7 @@ export function createCatalogueProjector(
     const owner = await readOpenOwner(readNativeInventory, target, clock, env, activeAbort?.signal);
     const current = privateIndex.get(sid);
     if (!owner || cycle !== watchCycleId || !current || current.ambiguous || current.status !== "running" ||
-        current.generation !== owner.generation || current.incarnation !== owner.incarnation) {
+        isRevoked(sid, current) || current.generation !== owner.generation || current.incarnation !== owner.incarnation) {
       return { ok: false, sid, reason: "not-operable" };
     }
 
@@ -1041,7 +1043,8 @@ export function createCatalogueProjector(
     const identity = privateIndex.get(sid);
     const entry = readShareOptIn({ sid, configDir, env });
     const revision = frame.shareRevision ?? identity?.missingRevision;
-    if (!identity || identity.ambiguous || (identity.missingRevision && !continuity.keeps(sid, identity, revision))) {
+    if (!identity || identity.ambiguous || isRevoked(sid, identity) ||
+        (identity.missingRevision && !continuity.keeps(sid, identity, revision))) {
       return { allowed: false, reason: "stale-incarnation" };
     }
     // An entry that exists but names another generation or incarnation is
@@ -1076,6 +1079,11 @@ export function createCatalogueProjector(
     return latestProjection;
   }
 
+  function isRevoked(sid: string, target: { generation: string; incarnation: string }): boolean {
+    const revoked = revokedSessions.get(sid);
+    return revoked?.generation === target.generation && revoked.incarnation === target.incarnation;
+  }
+
   function rememberRevokedSessions(): void {
     for (const [sid, target] of privateIndex) {
       if (target.instanceId && revokedInstances.has(target.instanceId)) revokedSessions.set(sid, target);
@@ -1084,10 +1092,9 @@ export function createCatalogueProjector(
 
   function currentSession(sid: string, generation: string, incarnation: string, shareRevision: string): boolean {
     const target = privateIndex.get(sid);
-    const revoked = revokedSessions.get(sid);
     return !!target && !target.ambiguous && target.status === "running" &&
       (!target.missingRevision || continuity.keeps(sid, target, shareRevision)) &&
-      !(revoked?.generation === generation && revoked.incarnation === incarnation) &&
+      !isRevoked(sid, target) &&
       target.generation === generation && target.incarnation === incarnation;
   }
 
@@ -1117,7 +1124,7 @@ export function createCatalogueProjector(
     withShareAllowed,
     withLiveChatAllowed(sid, shareRevision, enqueue) {
       const target = privateIndex.get(sid);
-      if (!target || target.ambiguous || target.status !== "running" ||
+      if (!target || target.ambiguous || target.status !== "running" || isRevoked(sid, target) ||
           (target.missingRevision && !continuity.keeps(sid, target, shareRevision))) {
         return { allowed: false, reason: "stale-incarnation" };
       }
