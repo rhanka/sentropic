@@ -58,12 +58,21 @@ const interruptions: Record<string, (scene: Scene) => void> = {
   'the session ends': ({ h }) => h.clock.advance(h.session.expiresAt - h.clock.now()),
   'the session is too short for a lease': ({ h }) => h.clock.advance(h.session.expiresAt - h.clock.now() - 1_000),
   'another site takes over': ({ h }) => h.broker.closeTrunk(),
+  'a new link of the workstation replaces this one': ({ h }) => { h.workstation(); },
+};
+/** B2: the workstation retires the channel of the request itself, so no grant can follow on it. */
+const retirements: Record<string, (scene: Scene) => void> = {
+  'the terminal ends at the workstation': ({ node, ch }) => node.receive({ t: 'term.exit', ch, sid: terminal.sid }),
+  'the workstation withdraws the terminal on its channel': ({ node, ch }) =>
+    node.receive({ t: 'err', ch, code: 'excluded', retryable: false }),
+  'the workstation says that the terminal is shared no more': ({ node, ch }) =>
+    node.receive({ t: 'term.closed', ch, sid: terminal.sid, reason: 'opt-out' }),
 };
 
 for (const path of ['grant', 'passkey'] as const) {
   for (const point of waits[path]) {
     test(`${path}: nothing interrupted during « ${point} » reaches the workstation`, async (t) => {
-      for (const [name, interrupt] of Object.entries(interruptions)) await t.test(name, async () => {
+      for (const [name, interrupt] of Object.entries({ ...interruptions, ...retirements })) await t.test(name, async () => {
         const { h, node, page, ch, click } = await ready(path);
         const before = asked(node).length;
         const first = h.hold(point);
