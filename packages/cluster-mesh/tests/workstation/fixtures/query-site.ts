@@ -1,0 +1,84 @@
+import { createHash } from 'node:crypto';
+import { expect, onTestFinished, vi } from 'vitest';
+import { TrunkClient, type TrunkConnectionHandlers } from '../../../src/workstation/local/h2a/runtime/remote-agent/trunk-client.js';
+import { createStaticTrunkContractProvider } from '../../../src/workstation/local/h2a/runtime/remote-agent/trunk-contract.js';
+import { createEmptyCatalogueSource } from '../../../src/workstation/local/h2a/runtime/remote-agent/up-runner.js';
+import { createRemoteAgentSandbox, FAKE_ENROLMENT } from './remote-agent-sandbox.js';
+import { epoch, identity } from './rolling-link.js';
+
+// The simulated proxy may acknowledge a close while the origin still has a link.
+// Time can pass with no timer callbacks, including across a worker replacement.
+export function querySite() {
+  const box = createRemoteAgentSandbox();
+  onTestFinished(() => { vi.unstubAllEnvs(); box.dispose(); });
+  vi.stubEnv('XDG_RUNTIME_DIR', box.env.XDG_RUNTIME_DIR);
+  const contract = createStaticTrunkContractProvider();
+  const timers = new Map<() => void, number>();
+  let elapsed = 0;
+  const now = () => epoch + elapsed;
+  const boot = () => 100_000 + elapsed;
+  const store = { ...box, readBootMs: boot, now };
+  const keyOptions = { configDir: box.configDir, env: box.env };
+  const clock = {
+    now, monotonicNow: () => elapsed,
+    setTimeout(fn: () => void, ms: number) { timers.set(fn, elapsed + ms); return fn; },
+    clearTimeout(fn: unknown) { timers.delete(fn as () => void); },
+  };
+  function advance(ms: number, run = true) {
+    elapsed += ms;
+    if (!run) return;
+    for (const [fn, at] of [...timers].sort((a, b) => a[1] - b[1])) {
+      if (at <= elapsed && timers.delete(fn)) fn();
+    }
+  }
+  function socket(peer: TrunkConnectionHandlers, generation: number) {
+    let s = 0;
+    const nonce = Buffer.alloc(32, generation).toString('base64url');
+    const sent: Record<string, unknown>[] = [];
+    const close = vi.fn();
+    const send = (frame: Uint8Array) => {
+      sent.push(JSON.parse(Buffer.from(frame.subarray(4)).toString('utf8')));
+    };
+    function receive(t: string, fields = {}) {
+      const record = { v: 1, t, ch: 0, s: ++s, ...fields };
+      peer.onMessage(contract.encodeFrame(record));
+      return record;
+    }
+    const hello = (fields = {}) => receive('hello', {
+      ...FAKE_ENROLMENT, nonce, serverTime: now(), protocolVersions: [1, 2], linkQuery: 1, ...fields,
+    });
+    const answer = (state: string, fields = {}) => receive('link.state', { nonce, state, ...fields });
+    function admit(active = true, hardMs = 120_000) {
+      hello();
+      answer('clear');
+      receive('ready', { ...identity, linkGeneration: generation, syncGeneration: 1, stateSync: 'full',
+        bindNonce: 'a'.repeat(22), serverTime: new Date(now()).toISOString(),
+        hardExpiresAt: new Date(epoch + hardMs).toISOString(), authorityExpiresAtMs: now() + 5800 });
+      const sync = { syncGeneration: 1, stateRevision: 1 };
+      const begin = receive('state.begin', { ...sync, partCount: 0, grantCount: 0, revocationCount: 0 });
+      const imageSha256 = createHash('sha256').update(contract.canonicalStateRecordBytes(begin)).digest('hex');
+      receive('state.end', { ...sync, partCount: 0, imageSha256 });
+      expect(sent.map(r => [r.t, r.s])).toEqual([['link.query', 1], ['auth', 2], ['state.applied', 3]]);
+      if (active) receive('state.active', { ...sync, imageSha256 });
+    }
+    return { peer, sent, nonce, send, close, receive, hello, answer, admit };
+  }
+  const sockets: ReturnType<typeof socket>[] = [];
+  const connector = { open(_endpoint: string, peer: TrunkConnectionHandlers) {
+    const connection = socket(peer, sockets.length + 1);
+    sockets.push(connection);
+    return connection;
+  } };
+  function start() {
+    timers.clear();
+    const client = new TrunkClient({
+      ...box, clock, connector, contract, random: () => 0.5, nodeKeyOptions: keyOptions,
+      authorityStore: store, enrolment: { ...FAKE_ENROLMENT, nodeId: box.nodeId },
+      catalogue: createEmptyCatalogueSource(), qualifiedClockSources: { bootTimeMs: boot, utcMs: now, utcErrorBoundMs: () => 10 },
+    });
+    expect(client.start().ok).toBe(true);
+    return client;
+  }
+  const client = start();
+  return { client, sockets, advance, store, keyOptions, box, start, contract };
+}
