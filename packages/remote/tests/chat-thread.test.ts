@@ -142,6 +142,41 @@ test('a request says what the agent waits for, and leads to the terminal', (t) =
   assert.equal(answers, 1);
 });
 
+test('a request shows what an eye cannot see, and no command passes for another one', (t) => {
+  const { root, render } = mounted(t);
+  const said = (toolName: unknown, detail: unknown, target: unknown) => {
+    const messages = turnsOf(saveReport({ toolName, detail, target }));
+    render(messages, { working: true, requests: requestsIn(messages) });
+    const [, reason, code] = [...root.querySelector('.st-chatPermission')!.children];
+    return [code.getAttribute('aria-label'), reason.textContent, code.textContent];
+  };
+  // The order of the letters turned round, a letter without a width or without ink, a key of the terminal, half a letter.
+  for (const [hidden, shown] of [
+    ['\u202e', '\\u202e'], ['\u2066', '\\u2066'], ['\u200f', '\\u200f'], ['\u200b', '\\u200b'], ['\ufeff', '\\ufeff'], ['\u00ad', '\\u00ad'],
+    ['\u3164', '\\u3164'], ['\ufe0f', '\\ufe0f'], ['\u00a0', '\\u00a0'], ['\u2800', '\\u2800'], ['\u2028', '\\u2028'], ['\0', '\\u0000'],
+    ['\b', '\\u0008'], ['\x1b', '\\u001b'], ['\r', '\\u000d'], ['\x7f', '\\u007f'], ['\x85', '\\u0085'], ['\ue000', '\\ue000'],
+    ['\u{e0041}', '\\udb40\\udc41'], ['\ud800', '\\ud800'],
+  ]) {
+    assert.deepEqual(said(`Ba${hidden}sh`, `Read${hidden} it`, `rm ${hidden}x # ls`), [`Ba${shown}sh`, `Read${shown} it`, `rm ${shown}x # ls`], shown);
+  }
+  // The lines and the tabs of a plan stay, and so do the letters of every language.
+  const plan = '1. Dessine l’été en « bleu »\n\t- 図表 και Привет 👋\n2. Fini';
+  assert.deepEqual(said('ExitPlanMode', plan, plan.replaceAll('\n', '\r\n')), ['ExitPlanMode', plan, plan]);
+  const [name] = said('\u202e'.repeat(60_000), 'Read it', 'ls');
+  assert.ok(name!.startsWith('\\u202e') && name!.length < 500, 'a name is short, whatever it holds');
+});
+
+test('a request that lacks its tool, its reason or its content leads to the terminal, where the detail is', (t) => {
+  const { root, render } = mounted(t);
+  const whole = { toolName: 'Bash', detail: 'Remove the old charts', target: 'rm -r charts' };
+  for (const lack of Object.keys(whole)) for (const nothing of [undefined, null, '', 7]) {
+    const messages = turnsOf(saveReport({ ...whole, [lack]: nothing }));
+    render(messages, { working: true, requests: requestsIn(messages) });
+    assert.deepEqual([...root.querySelector('.st-chatPermission')!.children].map(({ textContent }) => textContent),
+      ['Claude is waiting for your permission', 'The detail is in the terminal.', 'Answer in the terminal'], `${lack}: ${nothing}`);
+  }
+});
+
 test('a request that no longer waits leaves nothing in its place', (t) => {
   const { root, render } = mounted(t);
   const ask = saveReport().at(-1)!.data;
