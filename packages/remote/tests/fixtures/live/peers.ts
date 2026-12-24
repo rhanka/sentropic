@@ -43,7 +43,11 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
   let written = 0;
   let refusal: string | undefined;
   const send = (frame: Wire) => socket.send(encodeRecord({ v: 1, s: ++seq, ...frame }, 32_768), { binary: true });
-  const story = events && storyteller(events, (record) => send({ ...record }));
+  let told = [...events ?? []];
+  const teller = () => storyteller(told, (record) => send({ ...record }));
+  let story = events && teller();
+  let watch: Wire | undefined;
+  const tell = () => { if (watch) story?.read(watch as unknown as Parameters<typeof story.read>[0]); };
   const answer = (frame: Wire) => {
     const { ch, sid } = frame;
     if (frame.t === 'hello') {
@@ -68,7 +72,7 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
     } else if (frame.t === 'term.ctl' && frame.action === 'acquire') {
       send({ t: 'term.ctl.state', ch, sid, ...identity, state: 'granted', epoch: ++epoch });
     } else if (frame.t === 'term.in') send({ t: 'term.in.ack', ch, inSeq: frame.inSeq, result: 'applied' });
-    else if (frame.t === 'x-sx-watch') story?.read(frame as unknown as Parameters<typeof story.read>[0]);
+    else if (frame.t === 'x-sx-watch') { watch = frame; tell(); }
   };
   socket.on('message', (data) => {
     for (const frame of decoder.push(new Uint8Array(data as Buffer))) { received.push(frame); answer(frame); }
@@ -80,6 +84,10 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
       written++;
       send({ ...screen, t: 'term.out', firstSeq: written, lastSeq: written, seg: 0, segLast: true, dataB64: Buffer.from(text).toString('base64') });
     },
+    /** The chat of the session is shared from now on, with what is already written in it. */
+    share(written: readonly ChatEvent[]) { told = [...written]; story = teller(); tell(); },
+    /** Its conversation goes on. */
+    goOn(more: readonly ChatEvent[]) { told.push(...more); story!.tell(); },
     /** It opens no terminal any more, for this reason; without one it opens them again. */
     refuse(code?: string) { refusal = code; },
     /** Someone on the workstation takes the control back. */

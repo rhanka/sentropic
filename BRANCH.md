@@ -76,6 +76,20 @@
 - [ ] **Lot 5 — Terminal as the second view**
   - [x] A cut says what happens from its first second, for how long, and that the typing is closed; the last content stays. The page tells its own lost link from the one of the workstation.
   - [x] Nothing dark is on the page before something is written in the terminal; a session that does not open leaves no empty frame.
+- [ ] **Lot 5b — Usable after a real conversation** (trial of 23 December on a phone, one browser test at 412 px for each defect)
+  - [x] The doubt about the session goes away as soon as something proves that it works.
+  - [x] The way back to the end has its own place under the thread: no line to open is ever behind it.
+  - [x] A change shows its old and new lines, a written file its lines, every request the whole path of its file; never the JSON.
+  - [x] Older messages are on offer only once the site says that there are some; what does not come is said, and what cannot be read here is said once.
+  - [x] A session without a message yet says that its conversation opens with the first one, and asks to check nothing.
+- [x] **Lot 5c — Findings of the review of lot 5b** (one test seen failing first for each)
+  - [x] Older messages that did not come are still said after a cut, with the way to ask for them again.
+  - [x] A late answer to an old question about the session neither hides a newer doubt nor brings one back.
+  - [x] Only a conversation that begins with its first question has nothing before it: one that is shared late says that what came before cannot be read.
+  - [x] An answer that the page cannot read does not condemn the older messages: they can be asked for again.
+  - [x] A request of any size, depth or shape is drawn at once: its start stays, a cut number is not shown as a whole one, and the end of a request whose start is missing is not shown.
+  - [x] What a person reads of a request keeps its place while the rest of it comes; only the request of an open call is read.
+  - [x] What the page says of the messages before has its place from the first drawing on: no line moves under a finger when it comes.
 - [ ] **Lot 6 — Gate**
   - [ ] `make -f packages/remote/Makefile typecheck-remote` and `test-remote`.
   - [x] Captures of the browser gate at 1440, 768 and 412 px, in a light and in a dark browser.

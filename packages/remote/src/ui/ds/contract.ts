@@ -46,6 +46,13 @@ export interface SessionListMethods {
   focusSession(id?: string): boolean;
 }
 
+/** Ask: a line of a file. `change`: what is done to it. */
+export interface ChatLine {
+  readonly text: string;
+  readonly change?: 'removed' | 'added';
+}
+/** Ask: an argument of a call, made to be read. A text goes on under itself, never past the side. */
+export type ChatArgument = { readonly name?: string } & ({ readonly text: string } | { readonly lines: readonly ChatLine[] });
 export type ChatBlock =
   | {
     readonly type: 'text'; readonly id: string; readonly text: string;
@@ -54,7 +61,9 @@ export type ChatBlock =
   }
   | {
     readonly type: 'tool-call'; readonly id: string; readonly toolCallId: string; readonly toolName: string;
-    readonly status: 'running' | 'completed' | 'failed'; readonly summary?: string; readonly args?: string; readonly result?: string;
+    readonly status: 'running' | 'completed' | 'failed'; readonly summary?: string; readonly result?: string;
+    /** Ask: what an open call asks, one argument after the other. The same list is not drawn again, and what is on screen stays when it grows. */
+    readonly args: readonly ChatArgument[];
     readonly truncated: boolean; readonly expanded: boolean; readonly statusLabels: Words;
     readonly labels: { readonly args: string; readonly result: string; readonly truncated: string };
   }
@@ -76,7 +85,7 @@ export interface ChatMessage {
   readonly blocks: readonly ChatBlock[];
   /** Ask: who speaks, for a screen reader. */
   readonly authorLabel: string;
-  /** Ask: a line above the message: something is missing before it. */
+  /** Ask: a line above the message: something is missing just before it. */
   readonly notice?: string;
   /** Ask: a line under the message: why its turn did not end well. */
   readonly outcome?: string;
@@ -95,10 +104,16 @@ export interface ThreadProperties {
   readonly messages: readonly ChatMessage[];
   /** Ask: `latest` while the person reads above the end, `newActivity` once something arrives. */
   readonly labels: { readonly latest: string; readonly newActivity: string; readonly older: string; readonly loadingOlder: string };
-  /** Ask: a control above the oldest message. It sends `st-thread-older`, and so does the top of the thread once it is in sight. */
-  readonly hasOlder: boolean;
+  /**
+   * Ask: a control above the oldest message. It sends `st-thread-older`, and so does the top of the thread once it is in
+   * sight. `undefined` while nobody knows: no control, and the top asks all the same. The place of the control is kept
+   * from then on, so that no line moves when it comes or goes.
+   */
+  readonly hasOlder: boolean | undefined;
   /** Ask: the control waits, and asks for nothing. */
   readonly loadingOlder: boolean;
+  /** Ask: said in the place of the control: what came before cannot be read. */
+  readonly olderNotice?: string;
 }
 export interface ThreadMethods {
   /** Ask: at most 3 px from the end, read before an addition. */

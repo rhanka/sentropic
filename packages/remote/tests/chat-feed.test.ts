@@ -44,7 +44,7 @@ test('the first reading shows at once and whole, before the source stops talking
   await site.tell(turns('a', 'b'));
   assert.equal(shown(), '', 'not one message after the other');
   await wait(QUIET_MS);
-  assert.deepEqual([feed.state, shown(), feed.older], ['live', 'a b', 'offered']);
+  assert.deepEqual([feed.state, shown(), feed.older], ['live', 'a b', 'unknown'], 'nobody said whether something came before');
   await site.tell(turn('c'));
   assert.equal(shown(), 'a b c', 'then each event as it comes');
 });
@@ -162,6 +162,23 @@ test('each receipt is told once, and nothing comes after the end', async (t) => 
   assert.equal(shown(), '');
 });
 
+test('a request that the person made in a closed session is not shown in the next one', async (t) => {
+  const { site, feed, wait } = await opened(t, 'b');
+  const silence = () => { site.next.pages = [new Promise<number>(() => {})]; };
+  silence();
+  void feed.askOlder();
+  assert.equal(feed.older, 'loading');
+  feed.close();
+  feed.open('v2');
+  await flow();
+  await site.say(capabilities);
+  await site.tell(turn('c'));
+  await wait(QUIET_MS);
+  silence();
+  void feed.askOlder(false);
+  assert.deepEqual([site.asked('history').length, feed.older], [2, 'unknown'], 'this one is asked for by the top of the thread alone');
+});
+
 test('older turns come on demand, one request at a time, until the start', async (t) => {
   const { site, feed, shown } = await opened(t, 'd');
   site.next.pages = [{ events: pageOf(turns('b', 'c')), before: place(1), partial: false }, { events: [], before: place(2), partial: false },
@@ -191,15 +208,92 @@ test('older turns that do not come can be asked for again, or say that they cann
   assert.equal(site.asked('history').length, 3);
 });
 
-test('older turns that nobody asked for say nothing when they do not come', async (t) => {
+test('older turns that did not come before a cut are still said after it, and can be asked for again', async (t) => {
+  const { site, feed, wait, shown } = await opened(t, 'b');
+  const cut = async (view: string) => {
+    feed.open(undefined);
+    feed.open(view);
+    await flow();
+    await site.say(capabilities);
+    await site.tell(turns('b', 'c'));
+    await wait(QUIET_MS);
+  };
+  site.next.pages = [504, new Promise(() => {}), { events: pageOf(turn('a')), before: null, partial: false }];
+  await feed.askOlder(false);
+  await cut('v2');
+  assert.deepEqual([shown(), feed.older], ['b c', 'failed'], 'the site had refused');
+  void feed.askOlder();
+  await cut('v3');
+  assert.deepEqual([shown(), feed.older], ['b c', 'failed'], 'the site had not answered yet');
+  await feed.askOlder();
+  assert.deepEqual([shown(), feed.older], ['a b c', 'none']);
+});
+
+test('without a gesture nothing is said before the answer, and what does not come is said', async (t) => {
   const { site, feed, shown } = await opened(t, 'c');
-  site.next.pages = [404, 504, { events: pageOf(turn('b')), before: null, partial: false }];
-  await feed.askOlder(false);
-  assert.deepEqual([shown(), feed.older], ['c', 'offered']);
-  await feed.askOlder(false);
-  assert.deepEqual([shown(), feed.older], ['c', 'offered']);
+  site.next.pages = [504, { events: pageOf(turn('b')), before: place(1), partial: false }, { events: [], before: null, partial: false }];
+  const quiet = feed.askOlder(false);
+  assert.equal(feed.older, 'unknown', 'nothing came before, perhaps');
+  await quiet;
+  assert.deepEqual([shown(), feed.older], ['c', 'failed']);
+  const again = feed.askOlder(false);
+  assert.equal(feed.older, 'loading', 'the way to ask again was there');
+  await again;
+  assert.deepEqual([shown(), feed.older], ['b c', 'offered'], 'now something did');
   await feed.askOlder(false);
   assert.deepEqual([shown(), feed.older], ['b c', 'none']);
+});
+
+test('a gesture shows the request that the page made by itself, and makes no other', async (t) => {
+  const { site, feed } = await opened(t, 'c');
+  const quiet = feed.askOlder(false);
+  void feed.askOlder();
+  assert.equal(feed.older, 'loading');
+  await quiet;
+  assert.deepEqual([feed.older, site.asked('history').length], ['none', 1]);
+});
+
+test('a site that cannot give older turns is asked once, also through a cut', async (t) => {
+  const { site, feed, wait, shown } = await opened(t, 'c');
+  site.next.pages = [404];
+  await feed.askOlder(false);
+  assert.equal(feed.older, 'refused');
+  feed.open('v2');
+  await flow();
+  await site.say(capabilities);
+  await site.tell(turns('c', 'd'));
+  await wait(QUIET_MS);
+  assert.deepEqual([shown(), feed.older], ['c d', 'refused']);
+  await feed.askOlder();
+  assert.equal(site.asked('history').length, 1);
+});
+
+test('only a conversation that began under the eyes of the person has nothing before it', async (t) => {
+  type Case = [what: string, before: 'unsupported' | 'silent' | 'told', written: number | undefined, ids: string[], older: string];
+  const cases: Case[] = [
+    ['the first question', 'unsupported', 1, ['a'], 'none'],
+    ['the first question, after the site said nothing at all', 'silent', 1, ['a'], 'none'],
+    ['two turns that came together, since the first question', 'unsupported', 1, ['a', 'b'], 'none'],
+    ['a long conversation shared late: its last turn', 'unsupported', turn('a').length, ['a'], 'refused'],
+    ['a conversation shared late', 'unsupported', turns('a', 'b').length, ['a', 'b'], 'refused'],
+    ['a session opened just after a question', 'told', 1, ['a'], 'refused'],
+    ['a workstation that does not say what was written before', 'unsupported', undefined, ['a'], 'refused'],
+  ];
+  for (const [what, before, written, ids, older] of cases) {
+    const { site, feed, wait, shown } = await opened(t);
+    if (before === 'unsupported') await site.signal('ping', { data: { reason: 'unsupported' } });
+    if (before === 'silent') feed.silence();
+    await site.say({ ...capabilities, ...(written === undefined ? {} : { liveBoundary: 1 + written }) });
+    await site.tell(turns(...ids));
+    await wait(QUIET_MS);
+    site.next.pages = [404];
+    const [before404, known] = [feed.older, older === 'none'];
+    await feed.askOlder(false);
+    assert.deepEqual([shown(), before404, feed.older], [ids.join(' '), known ? 'none' : 'unknown', older], what);
+    assert.equal(site.asked('history').length, known ? 0 : 1, what);
+    feed.dispose();
+    t.mock.timers.reset();
+  }
 });
 
 test('after another view the older turns stay, and the next gesture brings what is above them', async (t) => {
@@ -211,7 +305,7 @@ test('after another view the older turns stay, and the next gesture brings what 
   await site.say(capabilities);
   await site.tell(turns('d', 'e'));
   await wait(QUIET_MS);
-  assert.deepEqual([shown(), feed.older], ['b c d e', 'offered']);
+  assert.deepEqual([shown(), feed.older], ['b c d e', 'unknown']);
   site.next.pages = [{ events: pageOf(turn('c')), before: place(7), partial: false }, 400, { events: pageOf(turn('c')), before: place(8), partial: false },
     { events: pageOf(turns('a', 'b')), before: place(9), partial: false }];
   await feed.askOlder();

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
-import { projection, turnsOf } from '../src/ui/chat/model.ts';
+import { joined, projection, turnsOf } from '../src/ui/chat/model.ts';
 import type { Message } from '../src/ui/chat/model.ts';
 import type { ChatEvent } from '../src/ui/chat/reader.ts';
 import { subjectOf, threadView } from '../src/ui/chat/thread.ts';
@@ -34,7 +34,8 @@ test('a tool is one line, opens under the finger and keeps its focus while it ru
   assert.doesNotMatch(root.textContent!, /"command"/, 'its arguments are not shown first');
   tool.click();
   tool.focus();
-  assert.ok(root.textContent!.includes(JSON.stringify({ command })));
+  assert.equal(root.querySelector('.st-chatArgument')!.textContent, 'command' + command);
+  assert.doesNotMatch(root.textContent!, /"command"/, 'nor once it is open');
   read(started + 2, all.length - 1);
   same(line(`Bash · ${command} · failed`), tool, 'the same button');
   same(root.ownerDocument.activeElement, tool);
@@ -42,6 +43,33 @@ test('a tool is one line, opens under the finger and keeps its focus while it ru
   assert.match(root.textContent!, /Expected 6 points, received 7.*One test still expects six points/s);
   tool.click();
   assert.doesNotMatch(root.textContent!, /Expected 6 points/);
+});
+
+test('a call whose start is not there shows what came back, and its request once it is whole', (t) => {
+  const { root, render, line } = mounted(t);
+  const turn = tape('t');
+  turn.emit('tool_call_start', { tool_call_id: 'w', name: 'Write', args: '{"file_path":"data/day.csv","con' });
+  turn.emit('tool_call_delta', { tool_call_id: 'w', delta: 'tent":"monday\\ntuesday"}' });
+  turn.emit('tool_call_result', { tool_call_id: 'w', result: { status: 'completed', output: 'File created.' } });
+  const [head, tail] = [turnsOf(turn.events.slice(0, 1)), turnsOf(turn.events.slice(1))];
+  render(tail);
+  line('Tool · completed').click();
+  const body = () => root.querySelector('.st-chatToolCall__body')!.textContent;
+  assert.equal(body(), 'ResultFile created.', 'the end of a request says nothing to a person');
+  render(joined([head, tail]));
+  assert.equal(body(), 'RequestFiledata/day.csvcontentmondaytuesdayResultFile created.');
+});
+
+test('only the request of an open call is read', (t) => {
+  const { element, render, line } = mounted(t);
+  const messages = turnsOf(weeklyReport());
+  const asked = () => element.props.messages[1].blocks.filter(({ type }: any) => type === 'tool-call').map(({ args }: any) => args.length);
+  render(messages);
+  assert.deepEqual(asked(), [0, 0, 0, 0]);
+  line('Edit · weekly.ts · completed').click();
+  assert.deepEqual(asked(), [0, 2, 0, 0]);
+  line('Edit · weekly.ts · completed').click();
+  assert.deepEqual(asked(), [0, 0, 0, 0]);
 });
 
 test('the line of a tool says what it is about, without the rest of its path', () => {
@@ -112,6 +140,7 @@ test('a permission is read here and answered elsewhere', (t) => {
 test('the top of the conversation offers what comes before, or says that it cannot be read', (t) => {
   let asked = 0;
   const { root, render, line } = mounted(t, () => { asked++; });
+  const past = () => root.querySelector('.st-chatThread__past')!.textContent;
   const messages = turnsOf(weeklyReport());
   render(messages, { older: 'offered' });
   line('Earlier messages').click();
@@ -121,8 +150,10 @@ test('the top of the conversation offers what comes before, or says that it cann
   render(messages, { older: 'failed' });
   line('Earlier messages did not load. Try again').click();
   assert.equal(asked, 2);
+  render(messages, { older: 'unknown' });
+  assert.equal(past(), '', 'nothing is offered before the site says that something came before');
   render(messages, { older: 'refused' });
-  assert.match(root.querySelector('article')!.textContent!, /^Earlier messages cannot be read here/);
+  assert.equal(past(), 'If there are messages before this one, they cannot be read here.');
   same(root.querySelector('button:not([aria-expanded])'), null);
   render([{ ...messages[0], gap: true }, messages[1]]);
   assert.match(root.querySelector('article')!.textContent!, /^Messages are missing here/);
@@ -139,7 +170,8 @@ test('a reader above the end keeps the same line, also when the beginning of its
   const restored: object[] = [];
   let atBottom = true;
   Object.defineProperties(element, {
-    atBottom: { get: () => atBottom }, captureAnchor: { value: () => anchor }, restoreAnchor: { value: (place: object) => restored.push(place) },
+    atBottom: { get: () => atBottom },
+    captureAnchor: { value: () => anchor }, restoreAnchor: { value: (place: object) => restored.push(place) },
   });
   view.keep(undefined, () => render(turnsOf(end.events)));
   assert.deepEqual([restored, view.place], [[], undefined], 'at the end, the thread follows by itself');
@@ -149,4 +181,6 @@ test('a reader above the end keeps the same line, also when the beginning of its
   whole.words('first half, second half');
   view.keep(undefined, () => render(turnsOf(whole.events)));
   assert.deepEqual(restored, [{ ...anchor, character: 7 + 'first half, '.length }]);
+  view.keep(undefined, () => render([...turnsOf(weeklyReport()), ...turnsOf(whole.events)]));
+  assert.deepEqual(restored[1], anchor, 'also when older messages come above it');
 });

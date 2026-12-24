@@ -208,6 +208,7 @@ function mountRemoteShell(
   let disposed = false;
   let signedOut = false;
   let probeSeq = 0;
+  let probeAnswered = 0;
   let authReprobeCancel: (() => void) | undefined;
   let enrollment: ReturnType<typeof enrollmentPage> | undefined;
   let remote: ReturnType<typeof mountRemote> | undefined;
@@ -234,6 +235,10 @@ function mountRemoteShell(
     authReprobeCancel?.();
     authReprobeCancel = undefined;
   }
+  /** The session works: whatever put it in doubt is over. */
+  function sessionWorks() {
+    if (shows(status, 'session.unavailable')) status.textContent = '';
+  }
   function reprobeSession(authClose: boolean, attempt: number) {
     const seq = ++probeSeq;
     void probeSession(fetchFn).then((probe) => {
@@ -242,7 +247,12 @@ function mountRemoteShell(
         endSession();
         return;
       }
+      // Two questions can cross: the answer to the older one says nothing of now.
+      if (seq < probeAnswered) return;
+      probeAnswered = seq;
       if (probe.kind === 'unavailable') {
+        // The site has accepted this session again since the question left.
+        if (live) return;
         // Transient: keep the session and never redirect. After an auth close nothing else
         // reconnects, so re-probe on a bounded backoff; past it, manual Reconnect only.
         setText(status, 'session.unavailable');
@@ -254,10 +264,8 @@ function mountRemoteShell(
         }
         return;
       }
-      if (authClose && seq === probeSeq) {
-        if (shows(status, 'session.unavailable')) status.textContent = '';
-        remote?.resumeReconnect();
-      }
+      sessionWorks();
+      if (authClose && seq === probeSeq) remote?.resumeReconnect();
     });
   }
 
@@ -865,8 +873,11 @@ function mountRemoteShell(
         renderConnState(detail.connState);
       }
       if (next === 'reconnecting' || next === 'closed') dropReview();
-      if (next === 'live') cancelAuthReprobe();
       live = next === 'live';
+      if (live) {
+        cancelAuthReprobe();
+        sessionWorks();
+      }
       holdStops(stopping);
       // The challenge belongs to the connection that asked for it: it died with it.
       if (next !== 'live' && recoveryRequest) {

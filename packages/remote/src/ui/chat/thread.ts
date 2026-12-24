@@ -1,9 +1,10 @@
 import { element, listen } from '../ds/contract.ts';
-import type { ChatBlock, ChatMessage, ThreadAnchor } from '../ds/contract.ts';
+import type { ChatArgument, ChatBlock, ChatMessage, ThreadAnchor } from '../ds/contract.ts';
 import type { MessageKey } from '../i18n/messages.ts';
 import { localeOf, t } from '../i18n/text.ts';
 import type { OlderState } from './history.ts';
-import type { Block, Message } from './model.ts';
+import type { Block, Message, Tool } from './model.ts';
+import { requestOf } from './request.ts';
 
 export interface Reading {
   readonly messages: readonly Message[];
@@ -40,6 +41,7 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
   const thread = element(parent, 'st-chat-thread');
   const numbers = new Map<string, string>();
   const unfolded = new Set<string>();
+  const asked = new Map<string, { readonly from: string; readonly args: readonly ChatArgument[] }>();
   let drawn = new Map<string, { readonly from: string; readonly message: ChatMessage }>();
   let reading: Reading | undefined;
   const number = (key: string) => {
@@ -47,11 +49,20 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
     return numbers.get(key)!;
   };
   listen(thread, 'st-tool-toggle', ({ toolCallId, expanded }) => {
-    if (expanded) unfolded.add(toolCallId); else unfolded.delete(toolCallId);
+    if (expanded) unfolded.add(toolCallId); else { unfolded.delete(toolCallId); asked.delete(toolCallId); }
     drawn.clear();
     if (reading) render(reading);
   });
   listen(thread, 'st-thread-older', ({ byHand }) => older(byHand));
+
+  /** What an open call asks: the same list as long as nothing is added to it. */
+  function argsOf(id: string, { name, args: json }: Tool) {
+    // A call without its start gives the end of a request, which says nothing to a person.
+    if (!name || !unfolded.has(id)) return [];
+    const from = localeOf(doc) + json;
+    if (asked.get(id)?.from !== from) asked.set(id, { from, args: requestOf(json, t(doc, 'chat.file')) });
+    return asked.get(id)!.args;
+  }
 
   function blockOf(message: Message, block: Block, active: boolean): ChatBlock {
     const id = number(message.key + ' ' + block.key);
@@ -60,7 +71,7 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
       type: 'tool-call', id, toolCallId: id, toolName: block.name || t(doc, 'chat.tool'), summary: subjectOf(block.args),
       // A call can lack its result once its turn is over: it does not run any more.
       status: block.status === 'running' && !active ? 'completed' : block.status,
-      args: block.args || undefined, result: block.result || undefined, truncated: block.cut, expanded: unfolded.has(id),
+      args: argsOf(id, block), result: block.result || undefined, truncated: block.cut, expanded: unfolded.has(id),
       statusLabels: { running: t(doc, 'chat.tool.running'), completed: t(doc, 'chat.tool.completed'), failed: t(doc, 'chat.tool.failed') },
       labels: { args: t(doc, 'chat.args'), result: t(doc, 'chat.result'), truncated: t(doc, 'chat.truncated') },
     };
@@ -94,7 +105,7 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
       const active = working && index === messages.length - 1;
       // The answer that has not begun is the pulse of the agent. A silent turn is nothing to read.
       if (!message.blocks.length && !active && !message.gap && !ENDS.has(message.end ?? '')) return [];
-      const notice = message.gap ? 'chat.gap' : index === 0 && next.older === 'refused' ? 'chat.olderNone' : undefined;
+      const notice = message.gap ? 'chat.gap' : undefined;
       const requests = message.blocks.map((block) => block.type === 'permission' && over(block, active));
       const from = [message.version, notice, active, agent, localeOf(doc), requests].join();
       const before = drawn.get(message.key);
@@ -104,7 +115,9 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
     });
     drawn = kept;
     thread.assign({
-      label: t(doc, 'pane.conversation'), messages: shown, hasOlder: !['none', 'refused'].includes(next.older), loadingOlder: next.older === 'loading',
+      label: t(doc, 'pane.conversation'), messages: shown, loadingOlder: next.older === 'loading',
+      hasOlder: next.older === 'unknown' ? undefined : !['none', 'refused'].includes(next.older),
+      olderNotice: next.older === 'refused' ? t(doc, 'chat.olderNone') : '',
       labels: {
         latest: t(doc, 'chat.latest'), newActivity: t(doc, 'chat.new'), loadingOlder: t(doc, 'chat.olderLoading'),
         older: t(doc, next.older === 'failed' ? 'chat.olderFailed' : 'chat.older'),

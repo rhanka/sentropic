@@ -183,18 +183,21 @@ st-chat-session-list, st-chat-thread { display: block; min-inline-size: 0; }
 .st-chatSessionList__preview { font-size: .8125rem; grid-area: 3 / 1 / auto / -1; }
 
 /* The thread scrolls, not the page around it. It never slides by itself: the place of the person counts. */
-st-chat-thread { display: flex; flex-direction: column; position: relative; }
+st-chat-thread { display: flex; flex-direction: column; }
 st-chat-thread > .st-chatThread {
   background: transparent; border-radius: 0; display: block; flex: 1 1 auto; max-block-size: none; min-block-size: 0; overflow: hidden auto;
   overflow-anchor: none; overscroll-behavior: contain; padding: var(--st-spacing-2, .5rem); scroll-behavior: auto;
 }
 .st-chatThread:focus-visible { outline: 2px solid var(--st-semantic-border-interactive); outline-offset: -2px; }
 .st-chatThread__list { display: flex; flex-direction: column; gap: var(--st-spacing-4, 1rem); }
-.st-chatThread__older { display: flex; margin: 0 auto var(--st-spacing-3, .75rem); min-block-size: 2.75rem; }
+.st-chatThread__past { align-items: center; display: flex; justify-content: center; margin-block-end: var(--st-spacing-3, .75rem); min-block-size: 2.75rem; text-align: center; }
+.st-chatThread__older { min-block-size: 2.75rem; }
+.st-chatThread__notice { text-wrap: balance; }
 .st-chatThread__older[aria-disabled] { cursor: progress; opacity: .7; }
+/* The way back to the end has its own place under the thread: a finger that aims at a line meets nothing else. */
 .st-chatThread__newMessages {
-  border-radius: 999px; box-shadow: 0 2px 8px color-mix(in srgb, currentColor 20%, transparent); inset-block-end: var(--st-spacing-3, .75rem);
-  inset-inline-start: 50%; min-block-size: 2.75rem; min-inline-size: 2.75rem; position: absolute; transform: translateX(-50%);
+  align-self: center; border-radius: 999px; box-shadow: 0 2px 8px color-mix(in srgb, currentColor 20%, transparent); flex: none;
+  margin-block-start: var(--st-spacing-2, .5rem); min-block-size: 2.75rem; min-inline-size: 2.75rem;
 }
 .st-chatThread__newMessages > span:empty { display: none; }
 
@@ -203,7 +206,7 @@ st-chat-thread > .st-chatThread {
 .st-chatMessage--code.st-chatMessage--assistant .st-chatMessage__body { flex: 1 1 auto; max-inline-size: min(48rem, 100%); }
 .st-chatMessage--code.st-chatMessage--assistant .st-chatMessage__bubble { background: transparent; border-color: transparent; padding-inline: 0; }
 .st-chatMessage--code.st-chatMessage--user .st-chatMessage__body { max-inline-size: min(42rem, 88%); }
-.st-chatMessage__notice, .st-chatMessage__outcome, .st-chatToolCall__notice { color: var(--st-semantic-text-secondary); font-size: .8125rem; margin: 0; }
+.st-chatThread__notice, .st-chatMessage__notice, .st-chatMessage__outcome, .st-chatToolCall__notice { color: var(--st-semantic-text-secondary); font-size: .8125rem; margin: 0; }
 .st-chatMessage--user .st-chatMessage__bubble .st-chatMessage__notice { color: inherit; opacity: .85; }
 .st-chatMessage--failed .st-chatMessage__outcome { color: var(--st-semantic-feedback-error); }
 
@@ -234,6 +237,20 @@ st-chat-thread > .st-chatThread {
   font-family: var(--st-font-mono, monospace); font-size: .8125rem; margin: 0; max-block-size: 24rem; overflow: auto; padding: var(--st-spacing-2, .5rem);
 }
 #main-panel .st-chatCode { overflow-wrap: normal; white-space: pre; }
+/* A long line of a file goes on under itself, a little further in: all of it is read without a scroll sideways. */
+#main-panel .st-chatCode--lines { overflow-wrap: anywhere; tab-size: 2; white-space: pre-wrap; }
+.st-chatCode__line { display: block; min-block-size: 1lh; padding-inline-start: 1em; text-decoration: none; text-indent: -1em; }
+.st-chatCode--lines:has(> del, > ins) > .st-chatCode__line { padding-inline-start: 2.5em; text-indent: -2.5em; }
+.st-chatCode--lines:has(> del, > ins) > .st-chatCode__line::before { content: ""; display: inline-block; inline-size: 1.5em; text-indent: 0; }
+.st-chatCode__line:is(del) { background: color-mix(in srgb, var(--st-semantic-feedback-error) 14%, transparent); }
+.st-chatCode__line:is(ins) { background: color-mix(in srgb, var(--st-semantic-feedback-success) 16%, transparent); }
+.st-chatCode--lines:has(> del, > ins) > del.st-chatCode__line::before { content: "−"; }
+.st-chatCode--lines:has(> del, > ins) > ins.st-chatCode__line::before { content: "+"; }
+.st-chatToolCall__args { display: grid; gap: var(--st-spacing-1, .25rem); grid-template-columns: minmax(0, 1fr); }
+.st-chatArgument { align-items: baseline; display: flex; flex-wrap: wrap; gap: 0 var(--st-spacing-2, .5rem); }
+.st-chatArgument__name { color: var(--st-semantic-text-secondary); font-size: .75rem; }
+.st-chatArgument__text { font-family: var(--st-font-mono, monospace); font-size: .8125rem; min-inline-size: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.st-chatArgument > .st-chatCode { flex: 1 0 100%; min-inline-size: 0; }
 
 .st-chatPermission {
   border: 1px solid var(--st-semantic-feedback-warning); border-radius: var(--st-radius-md, .5rem); display: grid; font-size: .875rem;

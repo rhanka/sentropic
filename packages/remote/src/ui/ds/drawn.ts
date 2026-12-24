@@ -16,10 +16,8 @@ export function make<Tag extends keyof HTMLElementTagNameMap>(doc: Document, tag
 export function place(parent: Node, children: readonly Node[]): void {
   const kept = new Set(children);
   for (const child of [...parent.childNodes]) if (!kept.has(child as Node)) child.remove();
-  children.forEach((child, index) => {
-    const now = parent.childNodes[index] ?? null;
-    if (now !== child) parent.insertBefore(child, now);
-  });
+  let now = parent.firstChild;
+  for (const child of children) if (child === now) now = now.nextSibling; else parent.insertBefore(child, now);
 }
 
 /** Writes a text that grows by its end, or by its beginning: what a person selected in it stays. */
