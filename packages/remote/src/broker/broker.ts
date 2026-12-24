@@ -465,8 +465,8 @@ export class RemoteBroker {
   readonly #verifyWorkspace?: WorkspaceVerifier;
   readonly #personalWorkspace?: PersonalWorkspaceResolver;
   readonly #olderPage?: RemoteBrokerOptions['olderPage'];
-  /** The list of the workstation that the last checked list of each node came from. */
-  readonly #verifiedFrom = new WeakMap<Node, CatalogueSlice>();
+  /** The list of the workstation that the last checked list of each node came from, and the link that sent it. */
+  readonly #verifiedFrom = new WeakMap<Node, { readonly link: Link; readonly raw: CatalogueSlice }>();
   readonly #tickets: ReturnType<typeof createStartTicketRegistry>;
   /** Recovery challenges minted over `/ws/v1`, redeemed by the HTTP routes (§2.4). */
   readonly #recoveryChallenges = new Map<string, RecoveryChallenge>();
@@ -986,7 +986,9 @@ export class RemoteBroker {
     if (!same(this.#visibleSlice(node.attachment)?.rows.find((row) => row.sid === sid))) return false;
     if (!this.#verifyWorkspace) return true;
     const raw = this.#readModel.read(node.attachment)?.rows.find((row) => row.sid === sid);
-    const from = this.#verifiedFrom.get(node)?.rows.find((row) => row.sid === sid);
+    // Approved on this link only: a list checked for the previous link proves nothing of the next one (B5).
+    const approved = this.#verifiedFrom.get(node);
+    const from = approved?.link === node.link ? approved.raw.rows.find((row) => row.sid === sid) : undefined;
     return same(raw) && !!from && raw.workspaceId === from.workspaceId;
   }
 
@@ -3636,7 +3638,7 @@ export class RemoteBroker {
     if (refused > 0) this.#audit.record('catalogue-omitted', refused, { nodeId: node.attachment.nodeId, reason: 'workspace-refused' });
     const slice = Object.freeze({ rows: Object.freeze(verified), truncatedRows: raw.truncatedRows + refused });
     node.verifiedSlice = slice;
-    this.#verifiedFrom.set(node, raw);
+    this.#verifiedFrom.set(node, { link, raw });
     this.#commitCatalogue(node, slice);
   }
 
