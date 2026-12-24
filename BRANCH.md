@@ -52,7 +52,7 @@
 - [ ] **Lot 3b — Corrections of the review**
   - [x] B0: the built page draws the list and the thread without the ds release.
   - [x] B1: the opened session runs on the conversation that survives the cuts, proved on the real page and the real broker.
-  - [ ] M1: the heading of the terminal carries the human title, never an identifier.
+  - [x] M1: the heading of the terminal carries the human title, never an identifier.
   - [ ] M2: an empty list always says why and what to do next.
   - [ ] M3: the browser gate waits for the human title and captures the conversation.
 - [ ] **Lot 4 — Field always open**

@@ -319,7 +319,7 @@ test('chat and terminal share one view, grant and revocation boundary', async (t
   const f = browserFixture();
   const sent: string[] = [];
   const controller = openTerminal(f.root, {
-    ...address, nodeId: 'desk', title: 'Work', close() {}, terminal: f.terminal,
+    ...address, nodeId: 'desk', title: () => 'Work', close() {}, terminal: f.terminal,
     send(frame) { sent.push(frame.t); return true; },
   });
   t.after(async () => { controller.dispose(); await f.window.happyDOM.close(); });
@@ -486,7 +486,7 @@ test('a write finished after a cut credits nothing on the next connection', asyn
   const written: (() => void)[] = [];
   const sent: BrowserRecord[] = [];
   const view = openTerminal(f.root, {
-    ...address, nodeId: 'desk', title: 'Work', close() {},
+    ...address, nodeId: 'desk', title: () => 'Work', close() {},
     terminal: (host, callbacks) => Object.assign(f.terminal(host, callbacks), {
       write(_bytes: Uint8Array, _reply: unknown, done: () => void) { written.push(done); },
     }),
@@ -508,7 +508,7 @@ test('the wait for an answer ends with its open: closed, cut or restricted', asy
   for (const end of ['dispose', 'suspend', 'restrict'] as const) {
     const f = browserFixture();
     const view = openTerminal(f.root, {
-      ...address, nodeId: 'desk', title: 'Work', close() {}, nextChannel: () => 3, terminal: f.terminal, send: () => true,
+      ...address, nodeId: 'desk', title: () => 'Work', close() {}, nextChannel: () => 3, terminal: f.terminal, send: () => true,
     });
     const retry = button(f.root, 'Try again');
     view.start();
@@ -527,7 +527,7 @@ test('another try after a resume without an answer gives up control and keeps th
   const f = browserFixture();
   const sent: BrowserRecord[] = [];
   const view = openTerminal(f.root, {
-    ...address, nodeId: 'desk', title: 'Work', close() {}, nextChannel: () => 3, terminal: f.terminal,
+    ...address, nodeId: 'desk', title: () => 'Work', close() {}, nextChannel: () => 3, terminal: f.terminal,
     send(record) { sent.push(record); return true; },
   });
   t.after(async () => { view.dispose(); await f.window.happyDOM.close(); });
@@ -551,7 +551,7 @@ test('a control withdrawn during an open stays on screen when nothing answers', 
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const f = browserFixture();
   const view = openTerminal(f.root, {
-    ...address, nodeId: 'desk', title: 'Work', close() {}, nextChannel: () => 3, terminal: f.terminal, send: () => true,
+    ...address, nodeId: 'desk', title: () => 'Work', close() {}, nextChannel: () => 3, terminal: f.terminal, send: () => true,
   });
   t.after(async () => { view.dispose(); await f.window.happyDOM.close(); });
   const shown = () => [...f.root.querySelectorAll('p[role="status"]')].map((node) => node.textContent).filter(Boolean);

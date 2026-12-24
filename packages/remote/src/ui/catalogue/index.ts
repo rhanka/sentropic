@@ -158,6 +158,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     feedback.textContent = [state?.status, terminalOnly && t(doc, 'pane.terminalOnly'), pending && t(doc, 'pane.pending', { count: pending })]
       .filter(Boolean).join(' · ');
     caption.textContent = catalogue.current()?.title ?? '';
+    active?.renamed();
     Object.assign(workspace, { activeId: activeRow && 'view-' + activeRow.ch, sessionActionDisabled: !state?.canAcquire && !state?.canRelease,
       sessionActionLabel: t(doc, state?.epoch ? 'control.release' : 'control.take'), activePane: current, terminalOpen: !detail.hidden, sidePaneOpen: !list.hidden,
       pendingCount: pending, locale: localeOf(doc), title: caption.textContent });
@@ -218,7 +219,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     catalogue.setActive({ nodeId, row });
     detail.hidden = false;
     active = openTerminal(detail, {
-      ch, nodeId, sid: row.sid, title: row.name, send,
+      ch, nodeId, sid: row.sid, title: () => catalogue.current()?.title ?? '', send,
       nextChannel: () => current.ch = nextChannel++,
       terminal: options.terminal ?? createXterm, stopIfIncarnation: options.stopIfIncarnation,
       stepUp: options.stepUp, close: closeTerminal,

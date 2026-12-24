@@ -132,3 +132,23 @@ test('the list marks what was said since a session was open, and holds its place
   button(list, 'Release notes').click();
   assert.doesNotMatch(row('Release notes'), /New activity/);
 });
+
+test('the terminal is headed by the name of the list, never by an identifier', async t => {
+  const f = browserFixture();
+  const app = mountRemote(f.root, f);
+  t.after(async () => { app.dispose(); await f.window.happyDOM.close(); });
+  const [socket] = f.sockets;
+  const sid = '7c9e6679-7425-40de-944b-e07fc1f90ae7';
+  const row = { ...work, sid, name: sid, workspaceName: 'Weekly report' };
+  socket.ready();
+  socket.emit(snapshotPart(1, 'desk', 'a', [row]));
+  socket.emit(snapshotEnd(2, 'desk', 'a'));
+  button(f.root, 'Weekly report').click();
+  socket.emit({ ...opened, sid });
+  const heading = f.root.querySelector<HTMLElement>('#terminal-heading')!;
+  assert.deepEqual([heading.textContent, heading.title], ['Weekly report', 'Weekly report']);
+  assert.doesNotMatch(f.root.innerHTML, new RegExp(sid.slice(0, 8)), 'the identifier is nowhere on the page');
+  // A person names the session while it is open.
+  socket.emit({ t: 'cat.delta', ch: 1, catSeq: 3, nodeId: 'desk', upserts: [{ ...row, name: 'Friday numbers' }], removes: [] });
+  assert.deepEqual([heading.textContent, heading.title], ['Friday numbers', 'Friday numbers']);
+});
