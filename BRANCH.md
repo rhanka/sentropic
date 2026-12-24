@@ -18,7 +18,7 @@
   - `packages/remote/tests/**`
   - `packages/remote/equivalence.json`
 - **Forbidden Paths**: every other path, including the root `Makefile`, `docker-compose*.yml`, `.cursor/rules/**`, `.github/**`, `apps/**`, `packages/cluster-mesh/**` and the server side of `packages/remote/src`.
-- **Conditional Paths**: `packages/remote/package.json` and its lock, for the ds elements bump (`BRRS-EX1`).
+- **Conditional Paths**: `packages/remote/package.json` and its lock, for the ds elements bump (`BRRS-EX1`); `packages/remote/Makefile`, for the memory limit of its containers (`BRRS-EX2`).
 - **Exception process**: `BRRS-EXn`, reported to the conductor with rationale, impact and rollback before use.
 
 ## Feedback Loop
@@ -26,6 +26,8 @@
 - [ ] `BRRS-FL2` — `attention`: five server contracts are written on the page side and are not served yet: the conversation without a terminal view, the history page, the stop of a turn, the summary of a session in the list, the name of the workstation (`workstationName` on `cat.snapshot.end`).
 - [x] `BRRS-FL3` — `clarification`: `fix/remote-followups` (`fad844e739`) is taken over here line by line; that branch closes without a merge.
 - [x] `BRRS-FL4` — `clarification`: the CI does not recognize `packages/remote/build.mjs` as an area and then asks for every suite. The file stays the one of the base, out of the allowed paths; the temporary rules of the two elements end `src/ui/chat/code.css`.
+
+- [x] `BRRS-EX2` — `decision`: the owner asked for `--memory 3g --memory-swap 3g` in `packages/remote/Makefile`. Rationale: a failed assertion printed a whole page and took the memory of the machine. Impact: each container of `REMOTE_CONTAINER` ends at 3 GB, without swap; no image, command or test changes. Rollback: remove `REMOTE_MEMORY` and its two options.
 
 ## AI Flaky tests
 - [x] N-A: no AI provider in this scope.
