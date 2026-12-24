@@ -34,6 +34,10 @@
 - Upgrade: an older program refuses the whole share list once a history
   agreement is recorded.
 
+## 0.48.5
+
+- Inbox notifications recover complete alias rows after leading NUL bytes, skip malformed rows and retry once on a concurrent append.
+
 ## 0.48.3
 
 - The package now ships `dist/package.json`, written by the build:
