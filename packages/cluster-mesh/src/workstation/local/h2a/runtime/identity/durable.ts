@@ -32,13 +32,14 @@ export function syncFile(file: string): void {
   syncDirectory(dirname(file));
 }
 
-/** Called under the store lock, with a unique sibling staging name. */
-export function replaceDurably(tmp: string, file: string, bytes: string): void {
+/** Use a unique sibling staging name under the store lock. A rename makes
+ * the record visible. Durability still requires the directory sync. */
+export function replaceDurably(tmp: string, file: string, bytes: string, onRenamed?: () => void): void {
   const fd = openSync(tmp, 'wx', 0o600);
   try {
     try { writeComplete(fd, bytes); fsyncSync(fd); } finally { closeSync(fd); }
     renameSync(tmp, file);
-    syncDirectory(dirname(file));
+    try { onRenamed?.(); } finally { syncDirectory(dirname(file)); }
   } finally {
     rmSync(tmp, { force: true });
   }

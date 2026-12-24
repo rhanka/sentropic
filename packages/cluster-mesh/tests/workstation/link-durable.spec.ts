@@ -4,10 +4,14 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { nativeCatalogueSid } from '../../src/workstation/local/h2a/runtime/remote-agent/catalogue.js';
 import {
   createShareRevocationController, resolveShareRevocationAckPath, resolveShareRevocationSignalPath, revokeSessionShare,
+  SHARE_REVOCATION_ACK_TIMEOUT_MS, SHARE_REVOCATION_WATCH_INTERVAL_MS,
 } from '../../src/workstation/local/h2a/runtime/remote-agent/share-revocation.js';
 import { persistRevokedInstancesRegistry, readRevokedInstancesRegistry } from '../../src/workstation/local/h2a/runtime/remote-agent/trunk-instance.js';
-import { readRemoteControlKillFlag } from '../../src/workstation/local/h2a/runtime/remote-agent/service.js';
-import { resolveShareAllowlistFilePath, revokeAllShareOptIns } from '../../src/workstation/local/h2a/runtime/remote-agent/share-allowlist.js';
+import { readRemoteControlKillFlag, runRemoteControlVerbAsync } from '../../src/workstation/local/h2a/runtime/remote-agent/service.js';
+import { readRemoteControlServingState } from '../../src/workstation/local/h2a/runtime/remote-agent/serving-state.js';
+import {
+  readShareOptIn, resolveShareAllowlistFilePath, revokeAllShareOptIns, setShareOptIn,
+} from '../../src/workstation/local/h2a/runtime/remote-agent/share-allowlist.js';
 import { createRemoteAgentSandbox } from './fixtures/remote-agent-sandbox.js';
 import { epoch, rollingLink } from './fixtures/rolling-link.js';
 
@@ -20,6 +24,44 @@ vi.mock('node:fs', async (original) => {
   } };
 });
 afterEach(() => io.sync.mockReset());
+
+it.each([true, false])('waits for closure after the signal rename even if directory sync fails (agent=%s)', async running => {
+  const box = createRemoteAgentSandbox();
+  const sid = nativeCatalogueSid('demo');
+  const signal = resolveShareRevocationSignalPath(box);
+  const closed = vi.fn();
+  const controller = createShareRevocationController({
+    root: box.root, getTermChannels: () => [2], onTermChannelClose: closed,
+    onLeaseRelease() {}, onCatalogueRemove() {}, onTermClosed() {},
+  });
+  let failed = false;
+  io.sync.mockImplementation(path => {
+    if (!failed && path === dirname(signal) && existsSync(signal)) {
+      failed = true;
+      throw new Error('simulated directory sync failure after rename');
+    }
+  });
+  vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] });
+  try {
+    expect(setShareOptIn({ ...box, sid, hostGeneration: 'g', incarnation: 'i' }).ok).toBe(true);
+    if (running) controller.start();
+    const off = runRemoteControlVerbAsync('off', { ...box, session: sid, isInteractive: true, confirm: 'off' });
+    expect(failed).toBe(true);
+    expect(readShareOptIn({ ...box, sid })).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(SHARE_REVOCATION_ACK_TIMEOUT_MS);
+    expect(closed).toHaveBeenCalledTimes(running ? 1 : 0);
+    expect(await off).toMatchObject({
+      ok: true, entryRemoved: true, acked: running,
+      ackWaitMs: running ? SHARE_REVOCATION_WATCH_INTERVAL_MS : SHARE_REVOCATION_ACK_TIMEOUT_MS,
+      enforcement: running ? 'committed' : 'committed-cleanup-unconfirmed',
+    });
+    expect(readRemoteControlServingState(box.root)).toMatchObject({ serving: running, requiresFreshUp: !running });
+  } finally {
+    controller.stop();
+    vi.useRealTimers();
+    box.dispose();
+  }
+});
 
 it.each(['single', 'all', 'failed sig', 'failed ack'])('syncs the signal and acknowledgement around closure (%s)', async mode => {
   const box = createRemoteAgentSandbox();
