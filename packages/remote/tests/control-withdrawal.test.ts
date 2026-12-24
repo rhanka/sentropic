@@ -628,3 +628,61 @@ test('repeated misses cannot extend ten seconds of control, even offline or with
     }
   }
 });
+
+for (const point of ['click', 'step-up-consume-intent', 'proof', 'step-up-consumed', 'grant']) {
+  test(`no new control during a workspace miss at ${point}`, async () => {
+    const { h, node, owner, check } = await verifying();
+    owner.open(node);
+    if (point === 'click') {
+      await check('miss');
+      await owner.take();
+      assert.equal('startTicket' in owner.state(), false);
+      return;
+    }
+    await owner.take();
+    const { challenge } = owner.confirm();
+    const wait = h.hold(point);
+    await owner.take(challenge);
+    await check('miss');
+    if (point === 'grant') {
+      h.granted(node, 1);
+      assert.equal(h.releases(node), 1);
+    } else {
+      await wait.go();
+      assert.equal(owner.grant(), false);
+      assert.equal(acquires(node), 0);
+      if (point === 'step-up-consume-intent') assert.equal(h.spent.size, 0);
+    }
+    assert.notEqual(owner.state().state, 'granted');
+  });
+}
+
+test('a workspace miss blocks pending approvals and previews while terminal input still works', async () => {
+  const { h, node, owner, check } = await verifying();
+  await controlling(h, node, terminal, 2, owner);
+  const ref = owner.socket.last('term.opened').chatViewRef;
+  const view = h.broker.resolveChatView(h.session, ref)!;
+  assert.ok(view);
+  const wait = h.hold('sx-permission-intent');
+  const pending = h.broker.mutateChat(h.session, view, {
+    payload: { t: 'sx.permission', requestId: 'native-alias', argsDigest: 'b'.repeat(64), decision: 'allow' },
+    epoch: 1, byteCount: 160, current: () => true, dispatch: () => () => {},
+  });
+  await settle();
+  await check('miss');
+  await wait.go();
+  assert.equal(await pending, 409);
+  assert.equal(node.socket.all('sx.permission').length, 0);
+  assert.equal(h.broker.resolveChatView(h.session, ref), undefined);
+  const viewer = h.page();
+  viewer.send({ t: 'credit', ch: 1, receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131_072 });
+  const rows = viewer.socket.last('cat.snapshot.part').rows;
+  assert.deepEqual(rows.map(({ sid, name }) => [sid, name]), [[terminal.sid, undefined]]);
+  denied(viewer);
+  await owner.type(1);
+  assert.equal(h.typed(node), 1);
+  await check('yes');
+  assert.equal(h.broker.resolveChatView(h.session, ref), view);
+  viewer.open(node);
+  assert.equal(opens(node, terminal.sid), 2);
+});
