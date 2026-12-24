@@ -5,6 +5,7 @@ import { isSxRecord } from '../../../src/trunk/sx.js';
 import { ConversationJournal } from '../../../src/workstation/conversation/journal.js';
 import { LiveTextFiles } from '../../../src/workstation/conversation/live-files.js';
 import { findClaudeSession, type ClaudeSession } from '../../../src/workstation/conversation/claude-session.js';
+import { ShareUpdateInProgress } from '../../../src/workstation/conversation/read-gate.js';
 import { ConversationStream } from '../../../src/workstation/conversation/stream.js';
 import { answer, fakeClaude, sample, SESSION, toolResult, toolUse, turnEnd, user } from './fixtures.js';
 import { idle, Reader, start, until, wait } from './reader.js';
@@ -36,6 +37,64 @@ async function opened(limit = 8, first = user('u', 'go'), live = false) {
   expect(sent).toHaveLength(first.endsWith('\n') ? 2 : 0);
   return { claude, closed, lookup, allowed, handoff, stream, sent, producer: stream.producer, watch };
 }
+
+function updating(): never { throw new ShareUpdateInProgress('writing'); }
+
+describe('a sharing store being updated', () => {
+  it.each(['permission', 'handoff'])('defers queued records at %s even across a grant', async gate => {
+    const { stream, sent, claude, allowed, handoff, watch, closed } = await opened(2);
+    claude.append(answer('a', 'held'), turnEnd('end'));
+    await stream.tick();
+    const more = { ...watch, s: 2, sendLimitSeq: 8 };
+    if (gate === 'permission') allowed.mockImplementationOnce(updating);
+    else handoff.mockImplementationOnce(updating);
+    if (gate === 'handoff') {
+      stream.grant(more);
+      await until(() => handoff.mock.calls.length === 3);
+    } else await stream.tick();
+    const checks = allowed.mock.calls.length;
+    stream.grant({ ...more, s: 3 });
+    expect(allowed).toHaveBeenCalledTimes(checks);
+    expect(sent).toHaveLength(2);
+    expect(closed).not.toHaveBeenCalled();
+    await stream.tick();
+    expect(sent.slice(2).map(e => e.payload.data.delta ?? e.kind)).toEqual(['held', 'done']);
+  });
+
+  it.each(['permission', 'handoff'])('retries the last gap after an update at %s', async gate => {
+    const { stream, lookup, sent, allowed, handoff, closed } = await opened();
+    lookup.mockResolvedValue(null);
+    for (let i = 0; i < 3; i++) await stream.tick();
+    if (gate === 'permission') allowed.mockReturnValueOnce(true).mockImplementationOnce(updating);
+    else handoff.mockImplementationOnce(updating);
+    await stream.tick();
+    expect(closed).not.toHaveBeenCalled();
+    expect(sent).toHaveLength(2);
+    await stream.tick();
+    expect(sent).toHaveLength(3);
+    expect(sent[2]).toMatchObject({ cliSeq: 3,
+      payload: { data: { status: 'gap', metadata: { reason: 'transcript-unavailable' } } } });
+    expect(closed).toHaveBeenCalledExactlyOnceWith('transcript-unavailable');
+  });
+
+  it.each(['recovered', 'withdrawn'])('rechecks a %s source instead of sending a stale final gap', async state => {
+    const { stream, claude, lookup, sent, allowed, handoff, closed } = await opened();
+    for (let i = 0; i < 4; i++) lookup.mockResolvedValueOnce(null);
+    handoff.mockImplementationOnce(updating);
+    for (let i = 0; i < 4; i++) await stream.tick();
+    expect(closed).not.toHaveBeenCalled();
+    claude.append(answer('a', 'back'));
+    if (state === 'withdrawn') allowed.mockReturnValue(false);
+    await stream.tick();
+    if (state === 'withdrawn') {
+      expect(closed).toHaveBeenCalledExactlyOnceWith('access-refused');
+      expect(sent).toHaveLength(2);
+    } else {
+      expect(closed).not.toHaveBeenCalled();
+      expect(sent.slice(2)).toMatchObject([{ cliSeq: 3, payload: { data: { delta: 'back' } } }]);
+    }
+  });
+});
 
 describe('live text under the same consent, handoff and journal as finished text', () => {
   async function live(limit = 8) {
