@@ -44,6 +44,15 @@ it.each([
   expect(last()).toMatchObject({ toolName: tool, target, detail, argsDigest: digest(JSON.stringify(input)) });
 });
 
+it('spells out ESC inside the target and never leaves a partial escape at the cut', async () => {
+  const { put, poll, last } = await waiting();
+  // The first ESC costs seven JSON bytes. Only six remain for the second before the ellipsis.
+  const padding = 'x'.repeat(2981);
+  put({}, { input: { command: 'ls \u001b' + padding + '\u001b[31m' } });
+  await poll();
+  expect(last().target).toBe('ls \\u001b' + padding + '…');
+});
+
 it('limits each marked field to 3000 encoded bytes and the event to 8 KiB', async () => {
   const { put, poll, last, sent, kinds } = await waiting();
   const input = { command: '🌱'.repeat(1600), description: '"\\\u001b'.repeat(1200) };
