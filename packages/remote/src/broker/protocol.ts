@@ -371,8 +371,16 @@ export type BrowserMessage =
   | Exit
   | { t: 'err'; ch: number; code: BrowserErrorCode; retryable: boolean };
 export type BrowserFrame = BrowserMessage & { v: 1; s: number };
+/** The site asks for the older turns of a live conversation (`x-sx-history`): `before` null for the first page. */
+export interface OlderRequest { requestId: string; producer: string; before: string | null }
+/** One frame of a page of older turns, as it comes: `chat/history.ts` checks every field. */
+export interface OlderRecord extends ChannelAddress {
+  t: 'x-sx-page';
+  producer: unknown; requestId: unknown; index: unknown; last: unknown; partial: unknown; before?: unknown; event?: unknown;
+}
 export type TrunkRecord =
   | SxEvent
+  | OlderRecord
   | CatalogueRecord
   | Opened
   | Output
@@ -390,6 +398,7 @@ export type ChatCommand = Omit<SxInput, 's' | 'v'> | Omit<SxPermission, 's' | 'v
 export type TrunkFrame =
   | ChatCommand
   | Omit<SxWatch, 's' | 'v'>
+  | (OlderRequest & { t: 'x-sx-history'; ch: number; sid: string })
   | Open
   | Input
   | InputSync
