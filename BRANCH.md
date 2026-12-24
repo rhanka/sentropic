@@ -109,6 +109,25 @@
   - [x] A request writes out the control, format and bidirectional characters that an eye does not see; line breaks and tabs stay, and the name of a tool is bounded.
   - [x] A request without its tool, its reason or its content is read as unknown: its detail is in the terminal.
   - [x] A request of a session that was closed acts on no other one.
+- [x] **Lot 5g — The small lot after the card** (one test seen failing first for each)
+  - [x] A terminal shows once the output of now is there, never the lines of the past before it; an opening that lasts says how far it is and shows its lines to who asks.
+  - [x] A text that waited for control answers no question that came meanwhile, nor does its return: it stays in its field, and the page says so there.
+  - [x] The line of a tool call and what it asks for write out what an eye cannot see, as the card of a request does.
+  - [x] What the card of a request opened closes by itself once the person has answered there, did nothing else there, and nothing is asked any more.
+  - [x] A page whose link was cut tries again within four seconds while the person looks at it.
+  - [x] Control is offered as soon as the terminal is back; a request made at once is not lost, and the page says when the site still keeps the control from before the cut.
+  - [x] When the open session leaves the list, the list says which one, and whether it can be opened again.
+  - [x] No empty place stays above the first message once the last older page came.
+- [x] **Lot 5h — After the review of the small lot** (one test seen failing first for each defect)
+  - [x] Nothing typed in the terminal leaves while an opening shows nothing yet, whoever has control, unless the person asks to see it.
+  - [x] An opening whose last record never ends shows what came once nothing more comes, and says that its end can be missing.
+  - [x] A text of the terminal answers no question that the screen does not show yet, and stays while the conversation is told again.
+  - [x] A long opening is heard once, its share stays between 0 and 100, and the focus has a place at a cut and at its end; without the place of the output of now the page says so.
+  - [x] A name and a line of a call are cut between two letters, never inside one that is written out.
+  - [x] A request that bears the name of the one before is another question, and a gesture says that it stays when another one takes its place.
+  - [x] A terminal that lost all of its output shows, empty, and says so.
+  - [x] The keys stay in their place when the screen of an opening shows; read at 412 × 740.
+  - [x] The title of a terminal has the focus while its screen is blank; the keyboard comes back with the screen, except from who went elsewhere.
 - [ ] **Lot 6 — Gate**
   - [ ] `make -f packages/remote/Makefile typecheck-remote` and `test-remote`.
   - [x] Captures of the browser gate at 1440, 768 and 412 px, in a light and in a dark browser.
