@@ -30,7 +30,7 @@ const copy = {
   detached: 'Checking your passkey… Closed the window? Start again.',
   granted: 'You have control',
   released: 'Viewing only',
-  refused: 'Someone recently used this terminal locally',
+  refused: 'Someone recently used this terminal locally. Try again in a moment.',
 };
 
 // The acquire challenge and the passkey proof both live 300 s.

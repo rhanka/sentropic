@@ -662,8 +662,10 @@ export function openTerminal(parent: HTMLElement, options: Options) {
         handleStepUpRefusal(stepUpCode);
         return;
       }
+      // This answer is final: no ticket will come, so the passkey step and its window close now.
+      challenge = undefined;
       clearStepUpError();
-      stepUpPrompt.hide();
+      cancelStepUp();
     }
     waiting = false;
     note(frame.state === 'refused-step-up-required' ? 'stepUp.step-up-required' : `control.${frame.state}`);

@@ -125,8 +125,9 @@ export const messages = {
   'control.lease-expired': { en: 'Control ended: its time limit was reached', fr: 'Contrôle terminé : durée maximale atteinte' },
   // Cond5 row 16: the workstation's own lease clock jumped and it released the lease.
   'control.clock-jump': { en: 'Control released: the workstation clock jumped', fr: 'Contrôle rendu : l’horloge du poste a changé brusquement' },
-  'control.refused-held': { en: 'Another connection holds control', fr: 'Une autre connexion a le contrôle' },
-  'control.refused-recent-human': { en: 'Someone recently used this terminal locally', fr: 'Quelqu’un vient d’utiliser ce terminal sur place' },
+  // Nothing tells this page that control became free: it has to ask again.
+  'control.refused-held': { en: 'Another connection holds control. Try again in a moment.', fr: 'Une autre connexion a le contrôle. Réessaie dans un moment.' },
+  'control.refused-recent-human': { en: 'Someone recently used this terminal locally. Try again in a moment.', fr: 'Quelqu’un vient d’utiliser ce terminal sur place. Réessaie dans un moment.' },
 
   // Session list and panes
   'sessions.title': { en: 'Sessions', fr: 'Sessions' },
