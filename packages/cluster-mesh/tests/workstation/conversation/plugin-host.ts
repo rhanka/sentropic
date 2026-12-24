@@ -67,8 +67,8 @@ export function host(failAt = -1, reject = false, root = temporaryFolder()) {
   const dir = join(root, 'sentropic', 'live-text');
   mkdirSync(dir, { mode: 0o700, recursive: true });
   const file = (ext: string) => join(dir, SESSION + '.' + ext);
-  const ask = () => {
-    writeFileSync(file('want'), '', { mode: 0o600 });
+  const ask = (notices = false) => {
+    writeFileSync(file('want'), notices ? '?' : '', { mode: 0o600 });
     utimesSync(file('want'), new Date(now), new Date(now));
   };
   const withdraw = () => { for (const name of readdirSync(dir)) unlinkSync(join(dir, name)); };
