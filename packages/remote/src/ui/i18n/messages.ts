@@ -265,6 +265,11 @@ export const messages = {
   'terminal.inputChecking': { en: 'Checking input delivery…', fr: 'Vérification de la saisie…' },
   'terminal.outputGap': { en: 'Some earlier output is unavailable.', fr: 'Sortie antérieure incomplète.' },
   'terminal.outputLost': { en: 'Some terminal output was lost.', fr: 'Une partie de la sortie est perdue.' },
+  // The last record never ended. The next opening asks for it again.
+  'terminal.outputPartial': {
+    en: 'The end of the output may be missing. Open the session again to ask for it.',
+    fr: 'La fin de la sortie peut manquer. Rouvre la session pour la redemander.',
+  },
   'terminal.sizeUnusable': {
     en: 'This page cannot use the size that the workstation gives for this terminal: its lines can be mixed up here. Resize its window on the workstation, then open the session again.',
     fr: 'Cette page ne peut pas utiliser la taille que le poste donne pour ce terminal : ses lignes peuvent être mélangées ici. Change la taille de sa fenêtre sur le poste, puis rouvre la session.',

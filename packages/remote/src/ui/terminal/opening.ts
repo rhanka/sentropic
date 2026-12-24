@@ -3,13 +3,16 @@ import { action } from '../session-controls/view.ts';
 
 /** An opening that lasts longer than this says how far it is. */
 export const LATE_MS = 2_000;
+/** Nothing more came for this long: what is missing does not come by itself. */
+export const SILENT_MS = 10_000;
 
 /**
  * The workstation sends all the output that it kept, then the one of now. Until the second is there, the lines of
  * another hour would pass for it. `place` is the empty one of the screen: nothing moves when what is said there comes
  * or goes. `show` is for who wants to see the lines as they come, `changed` says that there is something to offer.
+ * `silent` says that nothing more comes: the last record can have lost its end, and the program can wait at its prompt.
  */
-export function mountOpening(place: HTMLElement, show: () => void, changed: () => void) {
+export function mountOpening(place: HTMLElement, show: () => void, changed: () => void, silent: () => void) {
   const doc = place.ownerDocument;
   const wait = Object.assign(doc.createElement('div'), { className: 'remote-screen-wait', hidden: true });
   const far = wait.appendChild(doc.createElement('p'));
@@ -19,12 +22,21 @@ export function mountOpening(place: HTMLElement, show: () => void, changed: () =
   let past: { from?: number; at: number; end: number } | undefined;
   let late = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let silence: ReturnType<typeof setTimeout> | undefined;
 
   function say({ from, at, end }: NonNullable<typeof past>) {
     setText(far, 'terminal.past', { percent: from === undefined ? 0 : Math.floor(100 * (at - from) / (end - from)) });
   }
+  /** Something came, or can come again. */
+  function goOn() {
+    clearTimeout(silence);
+    if (!past) return;
+    silence = setTimeout(silent, SILENT_MS);
+    (silence as unknown as { unref?: () => void }).unref?.();
+  }
   function stop(): boolean {
     clearTimeout(timer);
+    clearTimeout(silence);
     late = false;
     const began = past?.from !== undefined;
     past = undefined;
@@ -40,15 +52,17 @@ export function mountOpening(place: HTMLElement, show: () => void, changed: () =
       stop();
       if (!(at < end)) return;
       say(past = { from, at, end });
+      goOn();
       timer = setTimeout(() => { late = true; changed(); }, LATE_MS);
       (timer as unknown as { unref?: () => void }).unref?.();
     },
+    goOn,
     /** This record is on the terminal. True once the output of now is there. */
     written({ firstSeq, lastSeq, segLast }: { firstSeq: number; lastSeq: number; segLast: boolean }): boolean {
       if (!past) return true;
       past.from ??= firstSeq - 1;
       if (segLast) past.at = Math.max(past.at, lastSeq);
-      if (past.at < past.end) { say(past); return false; }
+      if (past.at < past.end) { say(past); goOn(); return false; }
       stop();
       return true;
     },

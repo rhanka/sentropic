@@ -120,6 +120,7 @@
   - [x] No empty place stays above the first message once the last older page came.
 - [ ] **Lot 5h — After the review of the small lot** (one test seen failing first for each defect)
   - [x] Nothing typed in the terminal leaves while an opening shows nothing yet, whoever has control, unless the person asks to see it.
+  - [x] An opening whose last record never ends shows what came once nothing more comes, and says that its end can be missing.
 - [ ] **Lot 6 — Gate**
   - [ ] `make -f packages/remote/Makefile typecheck-remote` and `test-remote`.
   - [x] Captures of the browser gate at 1440, 768 and 412 px, in a light and in a dark browser.
