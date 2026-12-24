@@ -17,6 +17,8 @@ const turn = (id: string, words = 'Say ' + id): ChatEvent[] => {
 };
 const turns = (...ids: string[]) => ids.flatMap((id) => turn(id));
 
+const readable = ({ blocks }: Message) => blocks.map((block) => block.type === 'text' ? block.text : block.type === 'tool-call' ? `${block.name} ${block.status}` : block.type);
+
 async function opened(t: TestContext, ...ids: string[]) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const site = conversationSite();
@@ -177,6 +179,19 @@ test('the text that follows a request keeps its name once the request is over, a
   await site.tell([...turn('a'), ...written(false)]);
   await wait(QUIET_MS);
   assert.deepEqual([feed.reading, last()], [false, before]);
+});
+
+test('as many other words do not take the ones on screen away', async (t) => {
+  const { site, feed, wait } = await opened(t, 'a');
+  await site.tell(turn('b', 'All of b is here').slice(0, -1));
+  feed.open('v2');
+  await flow();
+  await site.say(capabilities);
+  await site.tell(turns('a').concat(turn('b', 'None of it is there').slice(0, -1)));
+  await wait(QUIET_MS);
+  assert.deepEqual([readable(feed.messages.at(-1)!), feed.reading], [['All of b is here'], true]);
+  await wait(LONGEST_MS);
+  assert.deepEqual([readable(feed.messages.at(-1)!), feed.reading], [['None of it is there'], false], 'a source that says no more is believed');
 });
 
 test('turns that do not meet the former ones say that something is missing', async (t) => {
