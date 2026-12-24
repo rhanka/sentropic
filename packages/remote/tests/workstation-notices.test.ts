@@ -147,17 +147,25 @@ test('what is said goes when no page watches any more, and is said again to the 
   assert.deepEqual([next.end().workstationName, next.shown()[0].summary], ['Bureau', said]);
 });
 
-test('what is said of a session goes with its row, and stays when the list fails and comes back', async (t) => {
+test('what is said of a session goes with its row, and with a list that fails until the workstation says it again', async (t) => {
   const s = await listed(t);
   s.node.receive(summary());
   s.node.receive(named('Bureau'));
   s.settle();
-  // The workstation says each thing once per watch: a list that fails and comes back keeps it.
+  // A second word waits for its second when the list fails: neither is said after the failure.
+  s.node.receive(summary({ lastLine: 'pending' }));
   s.node.receive({ v: 1, t: 'err', ch: 1, s: 3, code: 'catalogue-too-large', retryable: false } as unknown as TrunkRecord);
   s.settle();
   assert.deepEqual([s.end().totalRows, s.end().workstationName], [0, undefined]);
   s.list(s.node);
   s.settle();
+  const lists = s.lists();
+  s.settle(5_000);
+  assert.equal(s.lists(), lists, 'nothing said before the failure comes after it');
+  assert.deepEqual([s.end().workstationName, s.shown()[0].summary], [undefined, undefined]);
+  s.node.receive(summary());
+  s.node.receive(named('Bureau'));
+  s.settle(1_000);
   assert.deepEqual([s.end().workstationName, s.shown()[0].summary], ['Bureau', said]);
   s.list(s.node, []);
   s.settle(5_000);
