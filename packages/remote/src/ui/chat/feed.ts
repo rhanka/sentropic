@@ -156,9 +156,10 @@ export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
   };
 
   const older = (): OlderState => {
-    const shows = messages();
-    if (answer === 'refused' && shows[0]?.key !== first) return 'refused';
-    if (state !== 'live' || incoming || before === null || answer === 'refused' || !shows.length) return 'none';
+    const [top] = messages();
+    if (!top || top.key === first) return 'none';
+    if (answer === 'refused') return 'refused';
+    if (state !== 'live' || incoming || before === null) return 'none';
     if (asking && shown) return 'loading';
     return answer ?? (before === undefined ? 'unknown' : 'offered');
   };

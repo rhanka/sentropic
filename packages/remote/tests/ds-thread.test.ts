@@ -184,14 +184,33 @@ test('while nobody knows whether something came before, the top asks and shows n
   const buttons = () => [...thread.querySelectorAll('.st-chatThread__older')].map(({ textContent }) => textContent);
   draw(many(2), { hasOlder: undefined });
   t.mock.timers.tick(REST_MS);
-  assert.deepEqual([asked, buttons(), thread.atTop], [['st-thread-older'], [], true]);
+  assert.deepEqual([asked, buttons()], [['st-thread-older'], []]);
   draw(many(8, 20), { hasOlder: undefined });
   scroll(200);
-  assert.equal(thread.atTop, false);
   scroll(0);
-  assert.deepEqual([asked.length, buttons(), thread.atTop], [2, [], true]);
+  assert.deepEqual([asked.length, buttons()], [2, []]);
   draw(many(8, 20), { hasOlder: true });
   assert.deepEqual(buttons(), ['Earlier']);
+});
+
+test('what is said of the past has its place from the first drawing on, and keeps it', (t) => {
+  const { log, draw } = laidOut(t);
+  const past = () => log.firstElementChild!.classList.contains('st-chatThread__past') ? log.firstElementChild!.textContent : 'no place';
+  draw(many(2));
+  assert.equal(past(), 'no place', 'nothing came before the first message');
+  draw(many(2), { hasOlder: undefined });
+  const [place, words] = [log.firstElementChild, past()];
+  assert.equal(words, '', 'nobody knows yet');
+  for (const [more, said] of [
+    [{ hasOlder: true, loadingOlder: true }, 'Loading'], [{ hasOlder: true }, 'Earlier'],
+    [{ olderNotice: 'Not here' }, 'Not here'], [{ olderNotice: undefined }, ''],
+  ] as const) {
+    draw(many(2), more);
+    assert.equal(past(), said);
+    same(log.firstElementChild, place, 'the lines under it do not move');
+  }
+  draw([]);
+  assert.equal(past(), 'no place', 'the conversation is gone');
 });
 
 test('a thread out of sight comes back to its place, or to its end', (t) => {

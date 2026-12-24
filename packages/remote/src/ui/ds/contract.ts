@@ -85,7 +85,7 @@ export interface ChatMessage {
   readonly blocks: readonly ChatBlock[];
   /** Ask: who speaks, for a screen reader. */
   readonly authorLabel: string;
-  /** Ask: a line above the message: something is missing before it. */
+  /** Ask: a line above the message: something is missing just before it. */
   readonly notice?: string;
   /** Ask: a line under the message: why its turn did not end well. */
   readonly outcome?: string;
@@ -106,17 +106,18 @@ export interface ThreadProperties {
   readonly labels: { readonly latest: string; readonly newActivity: string; readonly older: string; readonly loadingOlder: string };
   /**
    * Ask: a control above the oldest message. It sends `st-thread-older`, and so does the top of the thread once it is in
-   * sight. `undefined` while nobody knows: no control, and the top asks all the same.
+   * sight. `undefined` while nobody knows: no control, and the top asks all the same. The place of the control is kept
+   * from then on, so that no line moves when it comes or goes.
    */
   readonly hasOlder: boolean | undefined;
   /** Ask: the control waits, and asks for nothing. */
   readonly loadingOlder: boolean;
+  /** Ask: said in the place of the control: what came before cannot be read. */
+  readonly olderNotice?: string;
 }
 export interface ThreadMethods {
   /** Ask: at most 3 px from the end, read before an addition. */
   readonly atBottom: boolean;
-  /** Ask: nothing of the thread is above the screen. */
-  readonly atTop: boolean;
   /** Ask. */
   captureAnchor(): ThreadAnchor | null;
   /** Ask: false when that message is not there. */

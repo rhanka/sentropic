@@ -89,6 +89,7 @@
   - [x] An answer that the page cannot read does not condemn the older messages: they can be asked for again.
   - [x] A request of any size, depth or shape is drawn at once: its start stays, a cut number is not shown as a whole one, and the end of a request whose start is missing is not shown.
   - [x] What a person reads of a request keeps its place while the rest of it comes; only the request of an open call is read.
+  - [x] What the page says of the messages before has its place from the first drawing on: no line moves under a finger when it comes.
 - [ ] **Lot 6 — Gate**
   - [ ] `make -f packages/remote/Makefile typecheck-remote` and `test-remote`.
   - [x] Captures of the browser gate at 1440, 768 and 412 px, in a light and in a dark browser.

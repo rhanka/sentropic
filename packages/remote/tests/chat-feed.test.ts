@@ -287,8 +287,10 @@ test('only a conversation that began under the eyes of the person has nothing be
     await site.tell(turns(...ids));
     await wait(QUIET_MS);
     site.next.pages = [404];
+    const [before404, known] = [feed.older, older === 'none'];
     await feed.askOlder(false);
-    assert.deepEqual([shown(), feed.older], [ids.join(' '), older], what);
+    assert.deepEqual([shown(), before404, feed.older], [ids.join(' '), known ? 'none' : 'unknown', older], what);
+    assert.equal(site.asked('history').length, known ? 0 : 1, what);
     feed.dispose();
     t.mock.timers.reset();
   }

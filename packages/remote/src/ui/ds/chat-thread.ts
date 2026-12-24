@@ -16,7 +16,9 @@ export const REST_MS = 1_000;
 const LINE = 10;
 
 interface Dom {
-  readonly log: HTMLElement; readonly list: HTMLElement; readonly older: HTMLButtonElement;
+  readonly log: HTMLElement; readonly list: HTMLElement;
+  /** What is said of the past: the way to it, or why it cannot be read. */
+  readonly past: HTMLElement; readonly older: HTMLButtonElement; readonly notice: HTMLElement;
   readonly jump: HTMLButtonElement; readonly news: HTMLElement;
 }
 
@@ -27,6 +29,7 @@ export function chatThread(win: Win) {
     #views = new Map<string, MessageView>();
     #last: ChatMessage | undefined;
     #end = true;
+    #past = false;
     #top = 0;
     #from = 0;
     #hidden = false;
@@ -61,6 +64,8 @@ export function chatThread(win: Win) {
       };
       const log = make(doc, 'section', 'st-chatThread');
       const list = make(doc, 'div', 'st-chatThread__list');
+      const past = make(doc, 'div', 'st-chatThread__past');
+      const notice = make(doc, 'p', 'st-chatThread__notice');
       const older = button('ghost', 'older', () => this.#askOlder(true));
       const jump = button('secondary', 'newMessages', () => this.scrollToLatest({ focus: true }));
       const news = make(doc, 'span');
@@ -68,13 +73,13 @@ export function chatThread(win: Win) {
       log.setAttribute('role', 'log');
       log.tabIndex = 0;
       log.addEventListener('scroll', () => this.#scrolled());
-      return { log, list, older, jump, news };
+      return { log, list, past, older, notice, jump, news };
     }
 
     draw() {
       const doc = this.ownerDocument;
-      const { log, list, older } = this.#dom;
-      const { label, labels, messages, hasOlder, loadingOlder } = this.props;
+      const { log, list, past, older, notice } = this.#dom;
+      const { label, labels, messages, hasOlder, loadingOlder, olderNotice = '' } = this.props;
       // Where the person reads is known before anything is added.
       const follow = this.atBottom && !this.#byHand;
       const held = this.contains(doc.activeElement) ? doc.activeElement : null;
@@ -87,8 +92,12 @@ export function chatThread(win: Win) {
       log.setAttribute('aria-label', label);
       older.textContent = loadingOlder ? labels.loadingOlder : labels.older;
       mark(older, 'aria-disabled', loadingOlder && 'true');
+      notice.textContent = olderNotice;
+      place(past, hasOlder ? [older] : olderNotice ? [notice] : []);
       place(list, [...this.#views.values()].map(({ node }) => node));
-      place(log, [...(hasOlder ? [older] : []), list]);
+      // The place is there before the word: the line under a finger does not move when it comes.
+      this.#past = messages.length > 0 && (this.#past || hasOlder !== false || olderNotice !== '');
+      place(log, this.#past ? [past, list] : [list]);
       const last = messages.at(-1);
       if (last !== this.#last && !this.#byHand) this.#news = true;
       this.#last = last;
@@ -109,11 +118,6 @@ export function chatThread(win: Win) {
       // A content that grows is not a move of the person: only another place is one.
       if (log.scrollTop !== this.#top) this.#measure();
       return this.#end;
-    }
-
-    get atTop(): boolean {
-      const { log } = this.#dom;
-      return log.clientHeight > 0 && log.scrollTop <= 0;
     }
 
     scrollToLatest(options?: { readonly focus?: boolean }) {

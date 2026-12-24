@@ -105,7 +105,7 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
       const active = working && index === messages.length - 1;
       // The answer that has not begun is the pulse of the agent. A silent turn is nothing to read.
       if (!message.blocks.length && !active && !message.gap && !ENDS.has(message.end ?? '')) return [];
-      const notice = message.gap ? 'chat.gap' : index === 0 && next.older === 'refused' ? 'chat.olderNone' : undefined;
+      const notice = message.gap ? 'chat.gap' : undefined;
       const requests = message.blocks.map((block) => block.type === 'permission' && over(block, active));
       const from = [message.version, notice, active, agent, localeOf(doc), requests].join();
       const before = drawn.get(message.key);
@@ -117,6 +117,7 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
     thread.assign({
       label: t(doc, 'pane.conversation'), messages: shown, loadingOlder: next.older === 'loading',
       hasOlder: next.older === 'unknown' ? undefined : !['none', 'refused'].includes(next.older),
+      olderNotice: next.older === 'refused' ? t(doc, 'chat.olderNone') : '',
       labels: {
         latest: t(doc, 'chat.latest'), newActivity: t(doc, 'chat.new'), loadingOlder: t(doc, 'chat.olderLoading'),
         older: t(doc, next.older === 'failed' ? 'chat.olderFailed' : 'chat.older'),
@@ -138,14 +139,10 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
     keep(place: ThreadAnchor | undefined, draw: () => void) {
       const anchor = place ?? (thread.atBottom ? null : thread.captureAnchor());
       const text = anchor && textAt(anchor);
-      const top = !place && thread.atTop;
       draw();
       if (!anchor) return;
       const now = textAt(anchor);
       const added = text && now.endsWith(text) ? now.length - text.length : 0;
-      // At the very top, what is said of the past stays in sight: only older turns go above it.
-      const [first] = drawn.values();
-      if (top && !added && first.message.id === anchor.messageId && first.message.blocks[0]?.id === anchor.blockId) return;
       thread.restoreAnchor(added && anchor.character !== undefined ? { ...anchor, character: anchor.character + added } : anchor);
     },
     /** Where the person reads, or nothing at the end of the thread. */
