@@ -10,6 +10,7 @@ import {
   STEP_UP_DONE_MESSAGE,
   STEP_UP_POPUP_NAME,
   STEP_UP_START_MESSAGE,
+  STEP_UP_TIMEOUT_MS,
 } from '../src/ui/step-up/port.ts';
 import type { StepUpBroadcastChannel, StepUpPopupWindow } from '../src/ui/step-up/port.ts';
 import {
@@ -487,18 +488,19 @@ test('should disable write controls immediately when the grant is invalidated on
   bus.complete();
   await flushMicrotasks();
   socket.emit({ ...address, t: 'term.ctl.state', state: 'granted', epoch: 7 });
-  const input = fixture.root.querySelector<HTMLInputElement>('input[aria-label="Send line to terminal"]')!;
-  assert.equal(input.disabled, false, 'typing enabled while the grant is held');
+  const keys = button(fixture.root, 'Esc');
+  assert.equal(keys.disabled, false, 'typing enabled while the grant is held');
   socket.emit(full({ grantExpiresAtMs: Date.now() + 60_000 }));
-  assert.equal(input.disabled, false);
+  assert.equal(keys.disabled, false);
 
   const acquiresBefore = acquireFrames(socket).length;
   // controlGrant drops to false (e.g. predecessor barrier with no durable latch): immediate M8 cut.
   socket.emit(full({ controlGrant: false }));
-  assert.equal(input.disabled, true, 'write controls disabled immediately on controlGrant=false');
+  assert.equal(keys.disabled, true, 'write controls disabled immediately on controlGrant=false');
   assert.match(fixture.root.textContent!, /Control revoked/);
-  input.value = 'x';
-  input.form!.dispatchEvent(new fixture.window.Event('submit', { bubbles: true, cancelable: true }));
+  const send = fixture.root.querySelector<HTMLButtonElement>('#terminal-panel form button')!;
+  assert.deepEqual([send.textContent, send.disabled], ['Take control and send', false], 'the one tap asks for control again');
+  fixture.surfaces[0].callbacks.key('x');
   assert.equal(socket.sent.filter((record) => record.t === 'term.in').length, 0, 'no mutation is sent while fenced');
   // A late wake-up does not retry the cleared challenge.
   bus.complete();
@@ -508,20 +510,20 @@ test('should disable write controls immediately when the grant is invalidated on
   // A state-generation change invalidates too, and a later controlGrant=true hint does not
   // re-enable the old grant: recovery success never restores it.
   socket.emit(full({ stateGeneration: '11' }));
-  assert.equal(input.disabled, true, 'the write fence survives the generation change');
+  assert.equal(keys.disabled, true, 'the write fence survives the generation change');
   // The lease expiry is enforced live from the hint as well.
   socket.emit(full({ stateGeneration: '12', grantExpiresAtMs: Date.now() - 1 }));
-  assert.equal(input.disabled, true, 'an elapsed grant expiry disables typing immediately');
+  assert.equal(keys.disabled, true, 'an elapsed grant expiry disables typing immediately');
 
   // Only a fresh acquire step-up lifts the fence: a fresh hint with a live grant expiry still
   // does not re-enable the old grant...
   socket.emit(full({ stateGeneration: '13', grantExpiresAtMs: Date.now() + 60_000 }));
-  assert.equal(input.disabled, true, 'a new hint alone never lifts the write fence');
+  assert.equal(keys.disabled, true, 'a new hint alone never lifts the write fence');
   // ...the click sends a new acquire (the hint says the grant is held, so no popup)...
-  button(fixture.root, 'Take control').click();
+  button(fixture.root, 'Take control again').click();
   assert.equal(acquireFrames(socket).length, acquiresBefore + 1);
   socket.emit({ ...address, t: 'term.ctl.state', state: 'granted', epoch: 9 });
-  assert.equal(input.disabled, false, 'a fresh granted epoch lifts the write fence');
+  assert.equal(keys.disabled, false, 'a fresh granted epoch lifts the write fence');
 });
 
 test('should clear the pending ceremony and acquire challenge when a restrictive latch is set', async (t) => {
@@ -666,8 +668,8 @@ test('should fence writes when the grant lease lapses with no fresh hint', async
   bus.complete();
   await flushMicrotasks();
   socket.emit({ ...address, t: 'term.ctl.state', state: 'granted', epoch: 7 });
-  const input = fixture.root.querySelector<HTMLInputElement>('input[aria-label="Send line to terminal"]')!;
-  assert.equal(input.disabled, false, 'typing enabled while the grant is held');
+  const keys = button(fixture.root, 'Esc');
+  assert.equal(keys.disabled, false, 'typing enabled while the grant is held');
 
   // MINOR-5: the lease lapses while the tab sits idle and the broker sends no fresh
   // `conn.state` — the display must fence at expiry, not on the next keystroke.
@@ -677,11 +679,32 @@ test('should fence writes when the grant lease lapses with no fresh hint', async
     persisted: true, stateGeneration: '20', ...extra,
   });
   socket.emit(hint({ grantExpiresAtMs: Date.now() + 40 }));
-  assert.equal(input.disabled, false, 'still enabled before the lease lapses');
+  assert.equal(keys.disabled, false, 'still enabled before the lease lapses');
   await new Promise((resolve) => setTimeout(resolve, 120));
-  assert.equal(input.disabled, true, 'write controls fenced at the lease expiry');
+  assert.equal(keys.disabled, true, 'write controls fenced at the lease expiry');
   assert.match(fixture.root.textContent!, /Control revoked/);
   assert.equal(socket.sent.filter((record) => record.t === 'term.in').length, 0, 'no mutation is sent past expiry');
+});
+
+test('should close the passkey step at once when the site refuses control for good, and let the person ask again', async (t) => {
+  const { fixture, scheduler, popups, app } = harness();
+  t.after(async () => { app.dispose(); await fixture.window.happyDOM.close(); });
+
+  const socket = openSession(fixture);
+  const take = button(fixture.root, 'Take control');
+  for (const state of ['refused-held', 'refused-recent-human'] as const) {
+    take.click();
+    assert.deepEqual([popups.at(-1)!.closed, take.disabled], [false, true], state);
+    socket.emit({ ...address, t: 'term.ctl.state', state });
+    await flushMicrotasks();
+    // No ticket will come for this request: a window left open would keep the button off for a minute.
+    assert.deepEqual([popups.at(-1)!.closed, take.disabled], [true, false], state);
+    scheduler.advance(STEP_UP_TIMEOUT_MS);
+    await flushMicrotasks();
+    assert.ok(fixture.root.textContent!.includes(messages[`control.${state}`].en), 'the reason stays on screen');
+    assert.equal(fixture.root.querySelector<HTMLElement>('.remote-step-up')!.hidden, true);
+  }
+  assert.equal(popups.length, 2, 'each request opens its own window');
 });
 
 test('should keep asking and offer to start over when the popup reads as closed after the handoff', async (t) => {

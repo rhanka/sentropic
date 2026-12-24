@@ -33,7 +33,11 @@ REMOTE_REPO_DIR := $(abspath $(REMOTE_PACKAGE_DIR)/../..)
 # that condition: they run the export of the packed candidate.
 CLUSTER_MESH_DIR := $(abspath $(REMOTE_PACKAGE_DIR)/../cluster-mesh)
 CHAT_SERVER_DIR := $(abspath $(REMOTE_PACKAGE_DIR)/../chat-server)
-REMOTE_CONTAINER = docker run --rm --init -i -u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache \
+# A failed assertion can print a whole page and take the memory of the host: the container ends first.
+# /work is in memory too, and counts. A target that needs more names its own limit, measured.
+REMOTE_MEMORY = 3g
+REMOTE_CONTAINER = docker run --rm --init -i --memory=$(REMOTE_MEMORY) --memory-swap=$(REMOTE_MEMORY) \
+	-u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache \
 	-e SCOPE="$(patsubst packages/remote/%,%,$(SCOPE))" --tmpfs /work:mode=1777,exec -w /work
 REMOTE_RUN = $(REMOTE_CONTAINER) \
 	--mount "type=bind,source=$(REMOTE_PACKAGE_DIR),target=/pkg,readonly" \

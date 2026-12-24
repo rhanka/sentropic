@@ -6,6 +6,10 @@ import { liveRuntime } from '../fixtures/live/runtime.ts';
 import { createIssuer } from './issuer.ts';
 import { checkLogin } from './login-check.mjs';
 import './language.browser.ts';
+import './open.browser.ts';
+import './grid.browser.ts';
+import './phone.browser.ts';
+import './terminal.browser.ts';
 import './unlock.browser.ts';
 
 test('Remote redirects to the strict-CSP issuer login screen', async (t) => {

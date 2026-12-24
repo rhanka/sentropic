@@ -1,6 +1,7 @@
 import { enrollmentPage } from './enrollment.ts';
 import { mountRemote } from '../catalogue/index.ts';
-import type { ConnectionState, ConnState } from '../catalogue/index.ts';
+import type { ConnState } from '../catalogue/index.ts';
+import { readable } from '../catalogue/naming.ts';
 import type { ConnectBrowser } from '../catalogue/transport.ts';
 import { REQUEST_LIMIT_MS } from '../chat/reader.ts';
 import {
@@ -16,8 +17,9 @@ import { createBrowserStepUpClient } from '../step-up/client.ts';
 import type { RecoveryChallenge, StepUpCeremony, StepUpClientPort, StepUpFlowOutcome } from '../step-up/port.ts';
 import type { MessageKey } from '../i18n/messages.ts';
 import { messages } from '../i18n/messages.ts';
-import { localeOf, localizeTexts, preferredLocale, rememberLocale, setLabel, setText, shows, t } from '../i18n/text.ts';
+import { localizeTexts, preferredLocale, setLabel, setText, shows, t } from '../i18n/text.ts';
 import type { MountTerminal } from '../terminal/xterm.ts';
+import { siteHeader } from './header.ts';
 
 export interface RemoteShellSessionInfo {
   readonly userId: string;
@@ -157,33 +159,21 @@ function mountRemoteShell(
   const container = Object.assign(doc.createElement('div'), { className: 'st-appShell st-appShell--workspace' });
   container.dataset.panelCollapse = 'accordion';
   const chrome = Object.assign(doc.createElement('div'), { className: 'st-appShell__topChrome' });
-  const header = Object.assign(doc.createElement('header'), { className: 'st-appChrome st-appChrome__header st-appHeader' });
-  const bar = Object.assign(doc.createElement('div'), { className: 'st-appHeader__bar' });
-  const logo = Object.assign(doc.createElement('img'), {
-    className: 'st-appChrome__brandMark', src: '/assets/SENT-logo-squared.svg', alt: '',
+  const header = siteHeader(doc, {
+    email: session.email, organisation: readable(session.tenantId, session.userId),
+    stop() {
+      // Pressed again while a stop is on its way: its progress is on the status line.
+      if (stopping) return;
+      closeReviews();
+      killConfirm.show('stop.explain');
+    },
+    localize() {
+      enrollment?.localize();
+      remote?.localize();
+      localizeTexts(container);
+    },
+    signOut,
   });
-  const identity = Object.assign(doc.createElement('span'), { className: 'st-appChrome__brand' });
-  const brand = Object.assign(doc.createElement('span'), { className: 'st-appChrome__brandCopy' });
-  brand.append(
-    Object.assign(doc.createElement('strong'), { className: 'st-appChrome__brandName', textContent: 'Sentropic' }),
-    Object.assign(doc.createElement('span'), { className: 'st-appChrome__brandProduct', textContent: 'Remote' }),
-  );
-  identity.append(logo, brand);
-  const tools = Object.assign(doc.createElement('div'), { className: 'st-appHeader__actions' });
-  const language = Object.assign(doc.createElement('select'), { className: 'st-languageToggle__select' });
-  for (const code of ['en', 'fr']) {
-    language.append(Object.assign(doc.createElement('option'), { value: code, textContent: code.toUpperCase() }));
-  }
-  language.value = localeOf(doc);
-  const actions = Object.assign(doc.createElement('div'), { id: 'account-actions' });
-  const account = Object.assign(doc.createElement('span'), { className: 'st-identityMenu__meta' });
-  account.append(
-    Object.assign(doc.createElement('strong'), { className: 'st-identityMenu__name', textContent: session.email }),
-    Object.assign(doc.createElement('span'), { className: 'st-identityMenu__email', textContent: session.tenantId }),
-  );
-  account.title = session.email;
-  const pulse = Object.assign(doc.createElement('span'), { className: 'st-badge st-badge--neutral' });
-  pulse.setAttribute('role', 'status');
   const status = doc.createElement('p');
   status.setAttribute('role', 'status');
   // Latch banners (killed / quarantined / recovery-required) and the recovery dialog live here.
@@ -210,39 +200,7 @@ function mountRemoteShell(
     recoveryReconnect.hidden = next !== 'reconnect';
   }
   const workspace = doc.createElement('div');
-  const utility = Object.assign(doc.createElement('div'), { className: 'st-appHeader__burger' });
-  utility.append(tools);
-  bar.append(identity, utility);
-  header.append(bar);
-  chrome.append(header);
-  tools.append(language);
-  const menu = action(tools, { text: '☰' }, () => setDrawer(actions.hidden));
-  menu.className = 'st-appChrome__burgerTrigger';
-  menu.setAttribute('aria-controls', actions.id);
-  function setDrawer(expanded: boolean) {
-    menu.setAttribute('aria-expanded', String(expanded));
-    actions.hidden = !expanded;
-  }
-  const compact = doc.defaultView?.matchMedia('(max-width: 768px)');
-  function placeActions() {
-    actions.className = compact?.matches ? 'st-appChrome__drawer' : 'st-appHeader__actions';
-    if (compact?.matches) {
-      actions.prepend(account);
-      header.append(actions);
-    } else {
-      // Let the DS identity text truncate before either action leaves the viewport.
-      bar.append(account, actions);
-    }
-    setDrawer(!compact?.matches);
-  }
-  placeActions();
-  compact?.addEventListener('change', placeActions);
-  header.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape' && compact?.matches && !actions.hidden) {
-      setDrawer(false);
-      menu.focus();
-    }
-  });
+  chrome.append(header.root);
   // mountRemote supplies the AppShell body, including the main-panel slot.
   container.append(chrome);
   root.replaceChildren(container);
@@ -250,11 +208,12 @@ function mountRemoteShell(
   let disposed = false;
   let signedOut = false;
   let probeSeq = 0;
+  let probeAnswered = 0;
   let authReprobeCancel: (() => void) | undefined;
   let enrollment: ReturnType<typeof enrollmentPage> | undefined;
   let remote: ReturnType<typeof mountRemote> | undefined;
   let connHint: ConnState | undefined;
-  const stopTexts = ['stop.fenced', 'stop.unconfirmed', 'stop.noAnswer', 'stop.notSent', 'stop.signedOut'] as const;
+  const stopTexts = ['stop.sent', 'stop.fenced', 'stop.unconfirmed', 'stop.noAnswer', 'stop.notSent', 'stop.signedOut'] as const;
   // Recovery ceremony state: one pending recovery per connection, cleared by any restrictive latch.
   let recoveryRequest: AbortController | undefined;
   let recoveryCeremony: StepUpCeremony | undefined;
@@ -276,6 +235,10 @@ function mountRemoteShell(
     authReprobeCancel?.();
     authReprobeCancel = undefined;
   }
+  /** The session works: whatever put it in doubt is over. */
+  function sessionWorks() {
+    if (shows(status, 'session.unavailable')) status.textContent = '';
+  }
   function reprobeSession(authClose: boolean, attempt: number) {
     const seq = ++probeSeq;
     void probeSession(fetchFn).then((probe) => {
@@ -284,7 +247,12 @@ function mountRemoteShell(
         endSession();
         return;
       }
+      // Two questions can cross: the answer to the older one says nothing of now.
+      if (seq < probeAnswered) return;
+      probeAnswered = seq;
       if (probe.kind === 'unavailable') {
+        // The site has accepted this session again since the question left.
+        if (live) return;
         // Transient: keep the session and never redirect. After an auth close nothing else
         // reconnects, so re-probe on a bounded backoff; past it, manual Reconnect only.
         setText(status, 'session.unavailable');
@@ -296,17 +264,15 @@ function mountRemoteShell(
         }
         return;
       }
-      if (authClose && seq === probeSeq) {
-        if (shows(status, 'session.unavailable')) status.textContent = '';
-        remote?.resumeReconnect();
-      }
+      sessionWorks();
+      if (authClose && seq === probeSeq) remote?.resumeReconnect();
     });
   }
 
   function endSession() {
     if (disposed || signedOut) return;
     signedOut = true;
-    compact?.removeEventListener('change', placeActions);
+    header.dispose();
     cancelAuthReprobe();
     closeReviews();
     cancelRecovery();
@@ -315,44 +281,12 @@ function mountRemoteShell(
     remote = undefined;
     redirectToLogin(root);
   }
-  const stopAll = action(actions, 'stop.all', () => {
-    if (compact?.matches) setDrawer(false);
-    closeReviews();
-    killConfirm.show('stop.explain');
-  }, 'danger');
-  const signOut = action(actions, 'account.signOut', () => {
-    signOut.disabled = true;
-    status.textContent = '';
-    void fetchFn('/auth/logout', { method: 'POST', credentials: 'same-origin' }).then((res) => {
-      if (disposed || signedOut) return;
-      if (!res.ok) {
-        signOut.disabled = false;
-        setText(status, 'account.signOutFailed');
-        return;
-      }
-      endSession();
-    }, () => {
-      if (disposed || signedOut) return;
-      signOut.disabled = false;
-      setText(status, 'account.signOutFailed');
-    });
-  });
-  let connectionState: ConnectionState | 'stopped' = 'connecting';
-  function updateBadge(next: typeof connectionState) {
-    connectionState = next;
-    setText(pulse, `link.${next}`);
-    pulse.className = 'st-badge st-badge--' + (next === 'live' ? 'success' : 'neutral');
+  // Whether it failed: the session then stays open, and the menu says so.
+  async function signOut(): Promise<boolean> {
+    const left = await fetchFn('/auth/logout', { method: 'POST', credentials: 'same-origin' }).then((res) => res.ok, () => false);
+    if (left) endSession();
+    return !left;
   }
-  setLabel(language, 'language.label');
-  setLabel(menu, 'account.menu');
-  updateBadge(connectionState);
-  language.addEventListener('change', () => {
-    doc.documentElement.lang = language.value;
-    rememberLocale(doc.defaultView, localeOf(doc));
-    enrollment?.localize();
-    remote?.localize();
-    localizeTexts(container);
-  });
   // Two reviews, so that no choice goes from one to the other. While one is open, the page behind
   // takes no key: neither the terminal nor the chat.
   let reviewing = false;
@@ -391,7 +325,8 @@ function mountRemoteShell(
   let live = false;
   function holdStops(held: boolean) {
     stopping = held;
-    for (const choice of [stopAll, ...stopChoices]) choice.disabled = held;
+    header.busy(held);
+    for (const choice of stopChoices) choice.disabled = held;
     // No recovery starts while a stop is sent: their two answers would contradict each other.
     // The recovery controls also stay disabled while recoveryAvailable is false (e.g. during the
     // predecessor barrier). The hint never authorizes anything; the server re-checks anyway.
@@ -404,7 +339,7 @@ function mountRemoteShell(
     if (stopping) return;
     holdStops(true);
     closeReviews();
-    clearStopText();
+    setText(status, 'stop.sent');
     const lifted = liftedStops;
     // An emergency stop never waits for ever: past the limit it can be sent again. A second stop
     // only sets the same locks again, and a late answer to this one is ignored.
@@ -431,14 +366,16 @@ function mountRemoteShell(
       if (lifted !== liftedStops) return;
       // fenced / persisted / workstationAcked are three distinct facts: render them separately.
       renderKillFacts(result, revokeKey);
-      updateBadge('stopped');
       // r4 three stop facts: the status line is derived from the facts only.
       setText(status, factsOf(result));
     } catch {
       if (!disposed && !signedOut && !request.signal.aborted) setText(status, 'stop.unconfirmed');
     } finally {
       cancelLimit();
-      if (!request.signal.aborted) holdStops(false);
+      if (!request.signal.aborted) {
+        if (shows(status, 'stop.sent')) status.textContent = '';
+        holdStops(false);
+      }
     }
   }
 
@@ -896,11 +833,10 @@ function mountRemoteShell(
     window: doc.defaultView ?? undefined,
   });
   if (doc.location?.pathname === '/enrolment/approve') {
-    pulse.hidden = true;
     const ref = new URLSearchParams(doc.location.search).get('ceremonyRef') ?? '';
     enrollment = enrollmentPage(workspace, ref, fetchFn);
   } else remote = mountRemote(workspace, {
-    connectionBadge: pulse, connect: options.connect, terminal: options.terminal, stopIfIncarnation: options.stopIfIncarnation,
+    connect: options.connect, terminal: options.terminal, stopIfIncarnation: options.stopIfIncarnation,
     fetchImpl: fetchFn, stepUp, autoReconnect: true, schedule: options.schedule,
     onRecoverChallenge,
     onRecoverRefused,
@@ -927,18 +863,21 @@ function mountRemoteShell(
       // A restrictive transition clears any pending recovery on this connection, unless it is
       // its own success: the answer follows, and says that another lock remains.
       if (recoveryLift) return;
+      const pending = recoveryRequest !== undefined;
       cancelRecovery();
-      if (noticeKey !== 'recover.connection-lost') tell('stepUp.restricted');
+      if (noticeKey !== 'recover.connection-lost') tell(pending ? confirming('stepUp.restricted') : 'stepUp.restricted');
     },
     onConnectionState(next, detail) {
-      updateBadge(next);
       if (detail?.connState) {
         recoveryLift = connHint !== undefined && isRecoveryLift(connHint, detail.connState);
         renderConnState(detail.connState);
       }
       if (next === 'reconnecting' || next === 'closed') dropReview();
-      if (next === 'live') cancelAuthReprobe();
       live = next === 'live';
+      if (live) {
+        cancelAuthReprobe();
+        sessionWorks();
+      }
       holdStops(stopping);
       // The challenge belongs to the connection that asked for it: it died with it.
       if (next !== 'live' && recoveryRequest) {
@@ -954,7 +893,7 @@ function mountRemoteShell(
   return {
     dispose() {
       disposed = true;
-      compact?.removeEventListener('change', placeActions);
+      header.dispose();
       cancelAuthReprobe();
       closeReviews();
       cancelRecovery();

@@ -1668,6 +1668,7 @@ test('HTTP to the controlled trunk and back through native delivery, SSE, bootst
 });
 
 import { mountRemote } from '../src/ui/catalogue/index.ts';
+import { QUIET_MS } from '../src/ui/chat/feed.ts';
 import { address, browserFixture, button, opened, snapshotEnd, snapshotPart, work } from './fixtures/ui/browser.ts';
 
 test('mobile UI through HTTP and the controlled broker keeps a permission on the workstation', async t => {
@@ -1713,18 +1714,21 @@ test('mobile UI through HTTP and the controlled broker keeps a permission on the
   assert.equal(input.value, text);
   status('a', 1, 'user_message', { inputId: writes[0].inputId, text, messageId: 'u' });
   for (const event of nodeToApp.slice(2, 6)) emit(event);
+  // The first turns show together, after a moment of quiet.
+  await new Promise(resolve => setTimeout(resolve, QUIET_MS + 20));
   await paint();
   assert.equal(input.value, '');
-  assert.equal(f.root.querySelector('[data-author=user] p')?.textContent, text);
-  assert.equal(f.root.querySelector('[data-author=assistant] p')?.textContent, 'é🌐');
-  assert.equal(f.root.querySelector('st-chat-terminal-output')?.textContent, 'ok');
+  assert.equal(f.root.querySelector('[data-role=user] p')?.textContent, text);
+  assert.equal(f.root.querySelector('[data-role=assistant] p')?.textContent, 'é🌐');
+  f.root.querySelector<HTMLButtonElement>('st-chat-thread button[aria-expanded]')!.click();
+  assert.equal([...f.root.querySelectorAll('st-chat-thread pre')].at(-1)?.textContent, 'ok', 'the result of the tool opens under its line');
   const metadata = { displayId: 'card', requestId: 'native', argsDigest: 'a'.repeat(64), toolCallId: 'c',
     toolName: 'edit', target: 'README', detail: 'Update documentation', scope: 'file', expiresAt: Date.now() + 60000 };
   status('a', 6, 'approval_required', metadata);
   await paint();
-  const card = f.root.querySelector('st-chat-permission-request')!;
+  const card = f.root.querySelector('.st-chatPermission')!;
   assert.equal(card.querySelectorAll('button').length, 0);
-  assert.match(card.textContent!, /Answer on the workstation/);
+  assert.match(card.textContent!, /Answer in the terminal or on the workstation/);
   card.dispatchEvent(new f.window.CustomEvent('st-permission-choice', {
     bubbles: true, detail: { approvalId: 'any', toolCallId: 'c', value: 'allow' },
   }));
@@ -1732,7 +1736,7 @@ test('mobile UI through HTTP and the controlled broker keeps a permission on the
   assert.equal(h.trunkFrames.some(frame => frame.t === 'sx.permission'), false);
   status('a', 7, 'approval_resolved', { displayId: 'card', outcome: 'deny' });
   await paint();
-  assert.match(card.textContent!, /Resolved on the workstation/);
+  assert.match(card.textContent!, /Decision made on the workstation/);
   assert.equal(f.surfaces.length, 1);
   assert.deepEqual(h.auditRows.filter(r => r.event.startsWith('sx-')).map(r => r.outcome), [undefined, 'applied']);
 });

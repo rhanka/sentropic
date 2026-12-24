@@ -1,117 +1,132 @@
-import { t } from '../i18n/text.ts';
+import { setText } from '../i18n/text.ts';
 import type { openTerminal } from '../terminal/view.ts';
 import { commands } from './commands.ts';
 import { controls } from './controls.ts';
-import { projection } from './model.ts';
-import { connectChat, type FeedState } from './reader.ts';
-import { thread } from './thread.ts';
+import type { Draft } from './drafts.ts';
+import { conversationFeed } from './feed.ts';
+import type { Message, Permission } from './model.ts';
+import type { FeedState, Fields } from './reader.ts';
+import { threadView } from './thread.ts';
 
-export function sessionChat(parent: HTMLElement, terminal: ReturnType<typeof openTerminal>, sid: string,
-  fetcher: typeof fetch, panes: (available: boolean, count: number) => void) {
+/** A site that says nothing for this long about a new session has no conversation to show. */
+const DISCOVERY_MS = 5000;
+
+interface Options {
+  readonly terminal: ReturnType<typeof openTerminal>;
+  readonly sid: string;
+  readonly fetcher: typeof fetch;
+  /** What was written here and has not been sent. It outlives this conversation. */
+  readonly draft: Draft;
+  /** Who answers: « Claude ». Empty when unknown. */
+  agent(): string;
+  /** The list says that this session waits for the person. */
+  waiting(): boolean;
+  /** Whether a conversation can be read here, and how many requests wait in it. */
+  panes(available: boolean, requests: number): void;
+}
+
+/** The turn that goes on: its end has not been told, also while nothing comes. */
+const current = (messages: readonly Message[]) => messages.at(-1)?.end === undefined ? messages.at(-1) : undefined;
+const requestsOf = (message?: Message) =>
+  (message?.blocks ?? []).filter((block): block is Permission => block.type === 'permission' && !block.outcome && block.expiresAt > Date.now());
+
+/** The conversation of the open session, and the field to answer. A cut takes nothing off the screen. */
+export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft, agent, waiting, panes }: Options) {
   const doc = parent.ownerDocument;
   const win = doc.defaultView!;
   const banner = Object.assign(doc.createElement('p'), { slot: 'status' });
   banner.setAttribute('role', 'status');
   parent.append(banner);
-  let model = projection();
-  let state: FeedState = 'connecting';
   let view: string | undefined;
-  let cursor: string | undefined;
-  let stop: (() => string | undefined) | undefined;
+  let revision: unknown;
+  let available = false;
+  let silent = false;
   let frame = 0;
-  let expiry: ReturnType<typeof setTimeout>;
-  let waiting: ReturnType<typeof setTimeout>;
-  let lost = false;
-  let shown = false;
-  const actions = commands(sid, fetcher, () => ({
-    model, controller: terminal.snapshot(), live: state === 'live',
-  }), () => render(false));
-  const panel = controls(parent, actions);
-  const log = thread(parent, panel.permission);
-  parent.append(parent.querySelector('[slot=composer]')!);
+  let discovery: ReturnType<typeof setTimeout> | undefined;
+  let expiry: ReturnType<typeof setTimeout> | undefined;
 
-  function render(changed: boolean) {
-    for (const [id, card] of model.pending) {
-      if (card.expiresAt <= Date.now()) {
-        card.value = 'expired';
-        delete card.approvalId;
-        model.pending.delete(id);
-      }
+  // Many events of one moment make one drawing.
+  const changed = () => { frame ||= win.requestAnimationFrame(draw); };
+  const feed = conversationFeed({ sid, fetcher, changed, receipt: heard });
+  const log = threadView(parent, (byHand) => void feed.askOlder(byHand));
+  const actions = commands(sid, fetcher, terminal, draft, () => {
+    const turn = current(feed.messages);
+    // Nobody answers what the screen does not show yet.
+    const state = feed.unseen ? 'connecting' : stateNow(!feed.messages.length);
+    return { state, capabilities: feed.capabilities, requests: requestsOf(turn).length, waiting: waiting(), turn };
+  }, draw, () => log.latest());
+  const panel = controls(parent, actions);
+
+  function heard(data: Fields) {
+    if (data.state === 'capabilities') {
+      if (revision !== undefined && data.revision !== revision) actions.fenceRevision();
+      revision = data.revision;
     }
-    const supported = model.capabilities?.structuredDeltas === 'installed-qualified';
-    const status = state === 'live' && !supported ? 'unavailable' : state;
-    banner.textContent = [
-      lost || model.gap ? t(doc, 'chat.feed.gap') : '',
-      status === 'gap' || (status === 'live' && model.messages.size) ? '' : t(doc, `chat.feed.${status}`),
-    ].filter(Boolean).join(' ');
-    panel.render(state === 'revoked');
-    log.render(model, changed);
-    // A cut does not take the conversation off the screen; only an answer does.
-    if (supported || (state !== 'offline' && state !== 'connecting')) {
-      shown = supported && state !== 'unavailable' && state !== 'revoked';
-    }
-    panes(shown, model.pending.size);
+    actions.reconcile(data);
+    changed();
+  }
+
+  function stateNow(empty: boolean): FeedState {
+    const { state } = feed;
+    const { mapped, view: shared } = terminal.snapshot();
+    if (state !== 'connecting' && state !== 'offline') return state;
+    // The workstation opened the terminal and gives no conversation with it, or nobody speaks of one.
+    return (mapped && !shared) || (silent && empty && state === 'connecting') ? 'unavailable' : state;
+  }
+
+  /** What the page says above the turns: nothing while they come. */
+  function say(state: FeedState, empty: boolean) {
+    // A refusal has its own sentence at the top of the page, and nothing is on its way any more.
+    if ((state === 'live' && !empty) || terminal.snapshot().refused) banner.textContent = '';
+    else if (state === 'live' && feed.reading) setText(banner, 'chat.feed.connecting');
+    else setText(banner, `chat.feed.${state === 'connecting' && !empty ? 'offline' : state}`);
+  }
+
+  function draw() {
+    win.cancelAnimationFrame(frame);
+    frame = 0;
+    const { messages, older } = feed;
+    const state = stateNow(!messages.length);
+    const turn = current(messages);
+    const requests = requestsOf(turn);
+    if (state !== 'live') actions.freeze();
+    // A cut is not an answer: what is on screen stays there.
+    if (state !== 'connecting' && state !== 'offline') available = state === 'live';
+    say(state, !messages.length);
+    log.keep(undefined, () => log.render({ messages, agent: agent(), working: turn !== undefined, older }));
+    panel.render(state === 'closed');
+    panes(available, requests.length);
     clearTimeout(expiry);
-    const next = Math.min(...[...model.pending.values()].map(p => p.expiresAt).filter(at => at > Date.now()));
-    if (Number.isFinite(next)) expiry = setTimeout(() => render(false), Math.min(next - Date.now() + 1, 2147483647));
+    const next = Math.min(...requests.map(({ expiresAt }) => expiresAt));
+    if (Number.isFinite(next)) expiry = setTimeout(draw, Math.min(next - Date.now() + 1, 2 ** 31 - 1));
   }
-  function reset() {
-    model = projection();
-    log.clear();
-  }
-  const unsubscribe = terminal.subscribe(snapshot => {
-    if (!snapshot.writable) { model.invalidate(); actions.freeze(); }
-    if (snapshot.view !== view || snapshot.ended) {
-      cursor = stop?.() ?? cursor;
-      stop = undefined;
-      clearTimeout(waiting);
-      model.invalidate();
-      model.capabilities = undefined;
+
+  const unsubscribe = terminal.subscribe((snapshot) => {
+    if (snapshot.writable) actions.thaw();
+    else actions.freeze();
+    if (snapshot.view !== view) {
       view = snapshot.view;
-      if (view) {
-        waiting = setTimeout(() => {
-          if (state === 'connecting') { state = 'unavailable'; render(false); }
-        }, 5000);
-        stop = connectChat(fetcher, sid, view, {
-          reset(continued) { if (!continued) reset(); },
-          state(value) {
-            if (value === 'gap') lost = true;
-            if (value !== 'live') { actions.freeze(); model.invalidate(); }
-            if (value === 'revoked') { reset(); actions.dispose(); }
-            state = value;
-            render(false);
-          },
-          receipt: actions.reconcile,
-          apply(event) {
-            const previous = model.capabilities?.revision;
-            if (!model.apply(event)) return;
-            if (previous !== undefined && model.capabilities?.revision !== previous) actions.fenceRevision();
-            if (!terminal.snapshot().writable) model.invalidate();
-            if (event.type === 'status') actions.reconcile(event.data);
-            if (!frame) frame = win.requestAnimationFrame(() => { frame = 0; render(true); });
-          },
-        }, cursor);
-      } else state = 'offline';
+      silent = false;
+      clearTimeout(discovery);
+      if (view) discovery = setTimeout(() => { silent = true; feed.silence(); draw(); }, DISCOVERY_MS);
     }
     if (snapshot.ended) {
-      cursor = undefined;
-      reset();
+      feed.close();
       actions.dispose();
-      state = 'revoked';
-    }
-    else if (snapshot.mapped && !view) state = 'unavailable';
-    render(false);
+    } else feed.open(view);
+    draw();
   });
   return {
     focus: panel.focus,
+    /** The list says something else of this session. */
+    changed,
     dispose() {
       unsubscribe();
-      stop?.();
+      feed.dispose();
       win.cancelAnimationFrame(frame);
-      clearTimeout(waiting);
+      clearTimeout(discovery);
       clearTimeout(expiry);
       actions.dispose();
-      reset();
       parent.replaceChildren();
     },
   };

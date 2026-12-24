@@ -1,104 +1,156 @@
-import { localeOf, setLabel, setText, t } from '../i18n/text.ts';
-import { action } from '../session-controls/view.ts';
-import type { controls } from './controls.ts';
-import type { Block, Message, Projection, Tool } from './model.ts';
+import { element, listen } from '../ds/contract.ts';
+import type { ChatArgument, ChatBlock, ChatMessage, ThreadAnchor } from '../ds/contract.ts';
+import type { MessageKey } from '../i18n/messages.ts';
+import { localeOf, t } from '../i18n/text.ts';
+import type { OlderState } from './history.ts';
+import type { Block, Message, Tool } from './model.ts';
+import { requestOf } from './request.ts';
 
-export function thread(parent: HTMLElement, permission: ReturnType<typeof controls>['permission']) {
-  const doc = parent.ownerDocument;
-  const log = Object.assign(doc.createElement('st-chat-thread'), { slot: 'thread', autoScroll: true, label: '', tabIndex: 0 });
-  log.setAttribute('role', 'log');
-  setLabel(log, 'pane.conversation');
-  parent.append(log);
-  const jump = action(parent, 'chat.new', () => {
-    log.scrollTop = log.scrollHeight;
-    jump.hidden = true;
-    log.autoScroll = true;
-    log.focus();
-  });
-  jump.hidden = true;
-  log.addEventListener('scroll', () => {
-    log.autoScroll = log.scrollHeight - log.scrollTop - log.clientHeight < 32;
-    if (log.autoScroll) jump.hidden = true;
-  });
-
-  let nextId = 0;
-  const nodes = new Map<string, { node: HTMLElement; message: Message }>();
-  const cards = new WeakMap<Block, HTMLElement>();
-  function tool(node: HTMLElement, block: Tool) {
-    if (!node.childElementCount) {
-      const toggle = action(node, null, () => {
-        const expanded = toggle.getAttribute('aria-expanded') !== 'true';
-        toggle.setAttribute('aria-expanded', String(expanded));
-        body.hidden = !expanded;
-        Object.assign(node, { expanded });
-        node.dispatchEvent(new doc.defaultView!.CustomEvent('st-tool-toggle', {
-          bubbles: true, composed: true, detail: { toolCallId: block.toolCallId, expanded },
-        }));
-      }, 'ghost');
-      toggle.setAttribute('aria-expanded', 'false');
-      const body = Object.assign(doc.createElement('div'), { hidden: true });
-      body.append(doc.createElement('pre'), doc.createElement('st-chat-terminal-output'));
-      node.append(body, doc.createElement('small'));
-    }
-    const [toggle, body, note] = node.children;
-    toggle.textContent = (block.toolName || t(doc, 'chat.tool')) + ' · ' + t(doc, `chat.tool.${block.status}`);
-    body.firstElementChild!.textContent = block.args;
-    const output = body.lastElementChild! as HTMLElement;
-    output.hidden = block.result === undefined;
-    Object.assign(output, { output: block.result, copyable: false, truncated: !!block.truncated, locale: localeOf(doc), textContent: block.result ?? '' });
-    note.textContent = block.truncated ? t(doc, 'chat.truncated') : '';
-    Object.assign(node, block);
-  }
-
-  function render(model: Projection, changed: boolean) {
-    log.label = t(doc, 'pane.conversation');
-    for (const [id, { node, message }] of nodes) if (model.messages.get(id) !== message) {
-      node.remove();
-      nodes.delete(id);
-    }
-    for (const [id, message] of model.messages) {
-      let node = nodes.get(id)?.node;
-      if (!node) {
-        node = doc.createElement('st-chat-message');
-        node.id = 'remote-message-' + ++nextId;
-        // The unregistered adapter keeps the chat role separate from the ARIA role.
-        node.setAttribute('role', 'article');
-        if (!doc.defaultView!.customElements.get('st-chat-message')) {
-          Object.defineProperty(node, 'role', { configurable: true, writable: true, value: message.role });
-        }
-        node.append(doc.createElement('strong'), doc.createElement('small'));
-        log.append(node);
-        nodes.set(id, { node, message });
-      }
-      const status = message.role === 'user' || message.status === 'stop' ? 'completed' :
-        message.status ? 'failed' : 'processing';
-      const blocks = [];
-      node.dataset.author = message.role;
-      setText(node.firstElementChild!, message.role === 'user' ? 'chat.you' : 'chat.assistant');
-      node.lastElementChild!.textContent = message.status && message.status !== 'stop' ? message.status : '';
-      for (const block of message.blocks) {
-        let card = cards.get(block);
-        if (!card) {
-          const name = block.type === 'text' ? 'p' : block.type === 'permission' ? 'st-chat-permission-request' : 'st-chat-tool-call';
-          card = doc.createElement(name);
-          cards.set(block, card);
-          node.insertBefore(card, node.lastElementChild);
-        }
-        if (block.type === 'permission') {
-          blocks.push({ type: block.type, ...permission(card, block) });
-          continue;
-        }
-        blocks.push(block);
-        if (block.type === 'tool-call') tool(card, block);
-        else {
-          const text = block.text + (block.truncated ? '\n' + t(doc, 'chat.truncated') : '');
-          if (card.textContent !== text) card.textContent = text;
-        }
-      }
-      Object.assign(node, { role: message.role, variant: 'code', blocks, status });
-    }
-    if (log.autoScroll) log.scrollTop = log.scrollHeight;
-    else if (changed) jump.hidden = false;
-  }
-  return { render, clear() { nodes.clear(); log.replaceChildren(); jump.hidden = true; log.autoScroll = true; } };
+export interface Reading {
+  readonly messages: readonly Message[];
+  /** The one who answers: « Claude ». Empty when unknown. */
+  readonly agent: string;
+  /** The last turn goes on. */
+  readonly working: boolean;
+  readonly older: OlderState;
 }
+
+// How a turn ended, when that needs a word.
+const ENDS = new Map<string, MessageKey>([
+  ['cancelled', 'chat.end.cancelled'], ['length', 'chat.end.length'], ['content_filter', 'chat.end.refused'], ['refused', 'chat.end.refused'],
+  ['error', 'chat.end.failed'], ['failed', 'chat.end.failed'], ['unavailable', 'chat.end.failed'],
+]);
+const OUTCOMES = new Map<string, MessageKey>([['expired', 'chat.decided.expired'], ['cancelled', 'chat.decided.cancelled']]);
+// The argument that says what a call is about. Its text can be cut before the end.
+const SUBJECT = /"(command|file_path|notebook_path|path|pattern|query|url|description)"\s*:\s*("(?:[^"\\]|\\.)*)/;
+
+/** What a call is about, on one line: its command, or the name of its file. The arguments stay below, whole. */
+export function subjectOf(args: string): string | undefined {
+  const [, name, literal] = SUBJECT.exec(args) ?? [];
+  if (!literal) return undefined;
+  let text = '';
+  try { text = JSON.parse(literal.replace(/\\u[0-9a-f]{0,3}$/i, '') + '"'); } catch { return undefined; }
+  if (name.endsWith('path')) text = text.split(/[/\\]/).filter(Boolean).at(-1) ?? '';
+  const line = text.trim().split('\n', 1)[0];
+  return line ? [...line].slice(0, 120).join('') : undefined;
+}
+
+/** The conversation on the ds thread. It hands over numbers of this page, never an identifier. */
+export function threadView(parent: HTMLElement, older: (byHand: boolean) => void) {
+  const doc = parent.ownerDocument;
+  const thread = element(parent, 'st-chat-thread');
+  const numbers = new Map<string, string>();
+  const unfolded = new Set<string>();
+  const asked = new Map<string, { readonly from: string; readonly args: readonly ChatArgument[] }>();
+  let drawn = new Map<string, { readonly from: string; readonly message: ChatMessage }>();
+  let reading: Reading | undefined;
+  const number = (key: string) => {
+    if (!numbers.has(key)) numbers.set(key, 'part-' + (numbers.size + 1));
+    return numbers.get(key)!;
+  };
+  listen(thread, 'st-tool-toggle', ({ toolCallId, expanded }) => {
+    if (expanded) unfolded.add(toolCallId); else { unfolded.delete(toolCallId); asked.delete(toolCallId); }
+    drawn.clear();
+    if (reading) render(reading);
+  });
+  listen(thread, 'st-thread-older', ({ byHand }) => older(byHand));
+
+  /** What an open call asks: the same list as long as nothing is added to it. */
+  function argsOf(id: string, { name, args: json }: Tool) {
+    // A call without its start gives the end of a request, which says nothing to a person.
+    if (!name || !unfolded.has(id)) return [];
+    const from = localeOf(doc) + json;
+    if (asked.get(id)?.from !== from) asked.set(id, { from, args: requestOf(json, t(doc, 'chat.file')) });
+    return asked.get(id)!.args;
+  }
+
+  function blockOf(message: Message, block: Block, active: boolean): ChatBlock {
+    const id = number(message.key + ' ' + block.key);
+    if (block.type === 'text') return { type: 'text', id, text: block.text, ...(block.cut ? { notice: t(doc, 'chat.truncated') } : {}) };
+    if (block.type === 'tool-call') return {
+      type: 'tool-call', id, toolCallId: id, toolName: block.name || t(doc, 'chat.tool'), summary: subjectOf(block.args),
+      // A call can lack its result once its turn is over: it does not run any more.
+      status: block.status === 'running' && !active ? 'completed' : block.status,
+      args: argsOf(id, block), result: block.result || undefined, truncated: block.cut, expanded: unfolded.has(id),
+      statusLabels: { running: t(doc, 'chat.tool.running'), completed: t(doc, 'chat.tool.completed'), failed: t(doc, 'chat.tool.failed') },
+      labels: { args: t(doc, 'chat.args'), result: t(doc, 'chat.result'), truncated: t(doc, 'chat.truncated') },
+    };
+    const outcome = block.outcome ?? (over(block, active) ? 'expired' : undefined);
+    return {
+      type: 'permission', id, toolCallId: id, toolName: block.tool, choices: [], controlled: true, cancelValue: null, disabled: true,
+      target: block.target, detail: block.detail, scope: block.scope, expiresAt: block.expiresAt,
+      value: outcome && t(doc, OUTCOMES.get(outcome) ?? 'chat.decided.there'), fallbackReason: t(doc, 'chat.choicesUnknown'),
+      labels: {
+        title: t(doc, 'chat.permission'), tool: t(doc, 'chat.tool'), decision: t(doc, 'chat.decision'), target: t(doc, 'chat.target'),
+        expired: t(doc, 'chat.expired'), fallbackAction: t(doc, 'chat.native'),
+      },
+    };
+  }
+
+  function messageOf(message: Message, active: boolean, agent: string, notice?: MessageKey): ChatMessage {
+    const failure = ENDS.get(message.end ?? '');
+    return {
+      id: number(message.key), role: message.role, variant: 'code', blocks: message.blocks.map((block) => blockOf(message, block, active)),
+      status: active ? 'processing' : failure && message.end !== 'cancelled' ? 'failed' : 'completed',
+      authorLabel: message.role === 'user' ? t(doc, 'chat.you') : agent || t(doc, 'chat.assistant'),
+      ...(notice ? { notice: t(doc, notice) } : {}), ...(failure ? { outcome: t(doc, failure) } : {}),
+    };
+  }
+
+  function render(next: Reading) {
+    reading = next;
+    const { messages, agent, working } = next;
+    const kept: typeof drawn = new Map();
+    const shown = messages.flatMap((message, index) => {
+      const active = working && index === messages.length - 1;
+      // The answer that has not begun is the pulse of the agent. A silent turn is nothing to read.
+      if (!message.blocks.length && !active && !message.gap && !ENDS.has(message.end ?? '')) return [];
+      const notice = message.gap ? 'chat.gap' : undefined;
+      const requests = message.blocks.map((block) => block.type === 'permission' && over(block, active));
+      const from = [message.version, notice, active, agent, localeOf(doc), requests].join();
+      const before = drawn.get(message.key);
+      const now = before?.from === from ? before : { from, message: messageOf(message, active, agent, notice) };
+      kept.set(message.key, now);
+      return [now.message];
+    });
+    drawn = kept;
+    thread.assign({
+      label: t(doc, 'pane.conversation'), messages: shown, loadingOlder: next.older === 'loading',
+      hasOlder: next.older === 'unknown' ? undefined : !['none', 'refused'].includes(next.older),
+      olderNotice: next.older === 'refused' ? t(doc, 'chat.olderNone') : '',
+      labels: {
+        latest: t(doc, 'chat.latest'), newActivity: t(doc, 'chat.new'), loadingOlder: t(doc, 'chat.olderLoading'),
+        older: t(doc, next.older === 'failed' ? 'chat.olderFailed' : 'chat.older'),
+      },
+    });
+  }
+
+  /** The text of one block on screen, to follow a place inside it when its beginning arrives. */
+  const textAt = (anchor: ThreadAnchor) => {
+    const block = [...drawn.values()].find(({ message }) => message.id === anchor.messageId)?.message.blocks.find(({ id }) => id === anchor.blockId);
+    return block?.type === 'text' ? block.text : '';
+  };
+  return {
+    render,
+    /**
+     * Draws while the person goes on reading the same line. At the end of the thread the element
+     * follows by itself.
+     */
+    keep(place: ThreadAnchor | undefined, draw: () => void) {
+      const anchor = place ?? (thread.atBottom ? null : thread.captureAnchor());
+      const text = anchor && textAt(anchor);
+      draw();
+      if (!anchor) return;
+      const now = textAt(anchor);
+      const added = text && now.endsWith(text) ? now.length - text.length : 0;
+      thread.restoreAnchor(added && anchor.character !== undefined ? { ...anchor, character: anchor.character + added } : anchor);
+    },
+    /** Where the person reads, or nothing at the end of the thread. */
+    get place() { return thread.atBottom ? undefined : thread.captureAnchor() ?? undefined; },
+    latest() { thread.scrollToLatest(); },
+    focus() { thread.scrollToLatest({ focus: true }); },
+    set hidden(value: boolean) { thread.hidden = value; },
+  };
+}
+
+const over = (block: Block & { type: 'permission' }, active: boolean) => !active || block.expiresAt <= Date.now();
