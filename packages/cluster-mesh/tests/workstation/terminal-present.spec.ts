@@ -129,6 +129,31 @@ it('keeps another page at an identical whole cursor exact during and after a gap
   expect(client.snapshot).toHaveBeenCalledOnce();
 });
 
+it('sends the newer screen when a gap cursor matches the state sampled before the snapshot', async () => {
+  const { page, bridge, state, shot, frame, history, client, chunks } = observer();
+  const cut = await page(2, 0, 4, segment);
+  expect(cut.heard[0]).toMatchObject({ t: 'term.gap', toSeq: 7 });
+  bridge.onClose?.(2, 'link');
+
+  // The first state reply is stale. Output advances while the observer takes the screen.
+  client.state = async () => ({ ...state, latestSeq: 7 });
+  history.seq = 9;
+  client.snapshot.mockImplementation(async () => {
+    state.latestSeq = 9;
+    shot.frame = { ...frame, seq: 9, normal: ['new', 'screen'] };
+    return { ...shot, latestSeq: 9, state };
+  });
+  const retry = await page(3, 8, 7);
+  expect(client.snapshot).toHaveBeenCalledTimes(2);
+  expect(retry.types()).toEqual(['term.gap', 'term.opened', 'term.out']);
+  expect(retry.heard[1]).toMatchObject({ latestSeq: 9 });
+  expect(retry.out()[0]).toMatchObject({ firstSeq: 9, lastSeq: 9, segLast: true });
+  chunks.push({ seq: ++state.latestSeq, data: 'live' });
+  await vi.advanceTimersByTimeAsync(16);
+  expect(retry.text()).toBe(reset + 'above\r\n\n' + composeScreenPaint(shot.frame) + 'live');
+  expect(client.readOutput.mock.calls[0]?.[1]).toBe(9);
+});
+
 it('drops a stalled history read immediately on close and never asks for the screen', async () => {
   const { client, page, bridge } = observer();
   client.readHistory.mockImplementation(() => new Promise(() => {}));

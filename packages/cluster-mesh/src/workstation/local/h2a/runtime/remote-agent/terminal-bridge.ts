@@ -1063,7 +1063,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
       coalesceMs
     });
 
-    if (effectiveAfterSeq === validState.latestSeq && receivedSegBytes === 0) {
+    if (!screen && effectiveAfterSeq === validState.latestSeq && receivedSegBytes === 0) {
       chState.geometry = { cols: validState.cols, rows: validState.rows, through: effectiveAfterSeq };
       const shareRes = catalogue.withShareAllowed(chState.sid, () => {
         if (chState.closed) return;
