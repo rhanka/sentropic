@@ -1,3 +1,7 @@
+import { agentProgress, changedMeasures, minuteUpdate } from './pane-progress.js';
+import { fields } from './claude-record.js';
+import { pane, type Loop, type PaneFacts } from './pane.js';
+import { sourceStop } from './transcript-file.js';
 import type { ClaudeSession } from './claude-session.js';
 import { readPage } from './snapshot.js';
 import { wellFormed } from './wire-text.js';
@@ -7,6 +11,9 @@ export interface SummaryTarget {
   readonly sid: string;
   readonly shareRevision: string;
   readonly pid: number;
+  readonly finished?: boolean;
+  readonly sampledAt?: number;
+  readonly loop?: () => Loop | undefined;
   readonly allowed: () => Promise<boolean>;
   readonly handoff: Handoff;
 }
@@ -24,8 +31,22 @@ function label(text: string, max: number, ids: string[]): string {
 
 async function summary(session: ClaudeSession, target: SummaryTarget) {
   if (!session.transcript) return null;
+  const facts: PaneFacts = { status: session.status };
   const page = await readPage(session.transcript, session.sessionId,
-    { turns: 1, events: 48, ms: 100, bytes: 48 * 1024 }, undefined, undefined, session.cwd);
+    { turns: 1, events: 48, ms: 100, bytes: 48 * 1024 }, undefined, undefined, session.cwd, undefined,
+    record => {
+      facts.latest ??= record;
+      if (!('refused' in facts) && record.type === 'assistant') {
+        const quota = fields(record.quotaLimits);
+        if (record.error === 'rate_limit' && quota.status === 'rejected' && typeof quota.resetsAt === 'number') {
+          facts.refused = [{ kind: quota.rateLimitType, used: 100, reset: quota.resetsAt * 1000 }];
+        } else if (!record.error && !record.isApiErrorMessage) facts.refused = [];
+      }
+      if (!('model' in facts) && record.type === 'assistant' && !record.isApiErrorMessage) {
+        facts.model = fields(record.message).model;
+      }
+      return !('model' in facts);
+    });
   if (!page?.verified) return null;
   const ids = [session.sessionId, target.sid, target.shareRevision, ...page.events.map(event => event.turnId)
     .filter(id => id.length >= 8)];
@@ -43,17 +64,26 @@ async function summary(session: ClaudeSession, target: SummaryTarget) {
   const name = label(session.name ?? '', 80, ids) || label(prompt, 80, ids) || 'Claude Code';
   const state = states.has(session.status) ? session.status : 'unknown';
   const lastLine = label(last.trim().split(/\r?\n/).at(-1) ?? '', 160, ids);
-  return { t: 'x-sx-summary', ch: 0, sid: target.sid, shareRevision: target.shareRevision, name, state, lastLine };
+  facts.loop = target.loop?.();
+  if (facts.loop === 'none') facts.loop = undefined;
+  facts.progress = await agentProgress(session.transcript.path);
+  facts.now = target.sampledAt;
+  const projection = pane(facts);
+  return { ...projection, t: 'x-sx-summary', ch: 0, sid: target.sid, shareRevision: target.shareRevision, name, state, lastLine };
 }
+
+export type SummaryCache = Map<string, Record<string, unknown>>;
 
 /** One per catalogue watch. Never wait for a summary in the projection path. */
 export class SummaryPublisher {
   readonly #previous = new Map<string, string>();
+  readonly #sessions = new Map<string, ClaudeSession>();
+  readonly #measured = new Map<string, number>();
   #busy = false;
   #stopped = false;
 
-  constructor(readonly find: (pid: number) => Promise<ClaudeSession | null>, readonly send: SummarySink,
-    readonly authorized: () => Promise<boolean>) {}
+  constructor(readonly find: (pid: number, prior?: ClaudeSession) => Promise<ClaudeSession | null>, readonly send: SummarySink,
+    readonly authorized: () => Promise<boolean>, readonly cache: SummaryCache = new Map()) {}
 
   stop(): void {
     this.#stopped = true;
@@ -65,22 +95,62 @@ export class SummaryPublisher {
     this.#busy = true;
     const visible = new Set(targets.map(item => item.sid));
     for (const sid of this.#previous.keys()) if (!visible.has(sid)) this.#previous.delete(sid);
+    for (const sid of this.#sessions.keys()) if (!visible.has(sid)) this.#sessions.delete(sid);
+    for (const sid of this.#measured.keys()) if (!visible.has(sid)) this.#measured.delete(sid);
     try {
       for (const target of targets) {
         if (this.#stopped) break;
         try {
           if (!await this.authorized() || !await target.allowed()) continue;
-          const session = await this.find(target.pid);
-          if (!session || this.#stopped) continue;
-          const record = await summary(session, target);
-          if (!record) continue;
+          const next = await this.read(target);
+          if (!next) continue;
+          const prior = this.cache.get(target.sid);
+          const elapsed = Date.now() - (this.#measured.get(target.sid) ?? -Infinity);
+          const record = minuteUpdate(prior, next, elapsed);
           const stamp = JSON.stringify(record);
           if (this.#previous.get(target.sid) === stamp || this.#stopped) continue;
           await target.handoff(current => {
-            if (!this.#stopped && this.send(record, current)) this.#previous.set(target.sid, stamp);
+            if (!this.#stopped && this.send(record, current)) {
+              this.#previous.set(target.sid, stamp);
+              this.cache.set(target.sid, record);
+              if (changedMeasures(prior, record)) this.#measured.set(target.sid, Date.now());
+            }
           });
         } catch { /* A busy or disappearing source can be rechecked next poll. */ }
       }
     } finally { this.#busy = false; }
+  }
+
+  private async read(target: SummaryTarget): Promise<Record<string, unknown> | null> {
+    const cached = this.cache.get(target.sid);
+    const prior = cached?.shareRevision === target.shareRevision ? cached : undefined;
+    let finished = !!target.finished || prior?.activity === 'finished';
+    if (!target.finished) {
+      const session = await this.find(target.pid).catch(() => null);
+      if (session) {
+        const bound = this.#sessions.get(target.sid);
+        if (bound && (bound.sessionId !== session.sessionId || bound.procStart !== session.procStart)) {
+          this.#measured.delete(target.sid);
+          this.cache.delete(target.sid);
+        }
+        this.#sessions.set(target.sid, session);
+        const record = await summary(session, target);
+        if (record) return record;
+        if (!this.cache.has(target.sid)) return null;
+        finished = false;
+      } else if (prior && !finished) {
+        // Only the bound lookup can distinguish a lost process from a missed read.
+        const bound = this.#sessions.get(target.sid);
+        if (bound) {
+          try { await this.find(target.pid, bound); }
+          catch (error) { finished = sourceStop(error)?.reason === 'session-ended'; }
+        }
+      }
+    }
+    if (!prior) return null;
+    const { t, ch, sid, shareRevision, name, lastLine, model, lastProgressAt, quota } = prior;
+    return { t, ch, sid, shareRevision, name, lastLine, state: 'unknown',
+      ...pane({ finished, model: finished ? model : undefined, refused: finished ? quota : undefined,
+        progress: finished && typeof lastProgressAt === 'number' ? lastProgressAt : undefined }) };
   }
 }
