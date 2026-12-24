@@ -96,7 +96,7 @@ export async function shared(agreed: boolean, label = 'demo', readBootMs?: () =>
   const presences: Fields[] = [];
   const readNativeInventory = vi.fn<RemoteNativeInventoryReader>(async () => ({ complete: true, sessions: [native] }));
   const catalogue = createCatalogueProjector({ root: sandbox.root, ...where, readPresences: () => presences as never,
-    pollIntervalMs: 25, findConversation: pid => findClaudeSession(pid, claude), readNativeInventory });
+    pollIntervalMs: 25, findConversation: (pid, prior) => findClaudeSession(pid, claude, prior), readNativeInventory });
   const replay = {
     chunks: [] as { seq: number; data: string }[],
     gap: null as null | { fromSeq: number; toSeq: number },
