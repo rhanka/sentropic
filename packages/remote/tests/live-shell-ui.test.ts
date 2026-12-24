@@ -180,6 +180,37 @@ function scheduledTimers() {
   const timers: { delayMs: number; fn: () => void }[] = [];
   return { timers, schedule(delayMs: number, fn: () => void) { timers.push({ delayMs, fn }); return () => {}; } };
 }
+test('should take back its doubt about the session as soon as something proves that it works', async (t) => {
+  const fixture = desktopFixture();
+  let answer = (_response: Response) => {};
+  let probes = 0;
+  const ok = () => new Response(JSON.stringify(sessionOk), { status: 200 });
+  const fetchImpl = (async () => probes++ ? new Promise<Response>((resolve) => { answer = resolve; }) : ok()) as typeof fetch;
+  const { timers, schedule } = scheduledTimers();
+  const shell = await bootstrapRemoteShell(fixture.root, { fetchImpl, connect: fixture.connect, terminal: fixture.terminal, schedule });
+  t.after(async () => { shell.dispose(); await fixture.window.happyDOM.close(); });
+  const doubted = async (response?: Response) => {
+    if (response) answer(response);
+    await settleProbe();
+    return fixture.root.textContent!.includes(unavailableCopy(fixture.root).message);
+  };
+  const unavailable = () => new Response(null, { status: 503 });
+  fixture.sockets[0].ready();
+  fixture.sockets[0].handlers.close();
+  assert.equal(await doubted(unavailable()), true);
+  timers.at(-1)!.fn();
+  fixture.sockets[1].ready();
+  assert.equal(await doubted(), false, 'the site has accepted the page again');
+  fixture.sockets[1].handlers.close();
+  timers.at(-1)!.fn();
+  fixture.sockets[2].ready();
+  assert.equal(await doubted(unavailable()), false, 'an answer to a question of the cut comes too late');
+  fixture.sockets[2].handlers.close();
+  assert.equal(await doubted(unavailable()), true);
+  timers.at(-1)!.fn();
+  fixture.sockets[3].handlers.close();
+  assert.equal(await doubted(ok()), false, 'the site knows the session, its link is not back yet');
+});
 test('should re-probe on a bounded backoff after an auth close probe fails transiently and resume on 200', async (t) => {
   const fixture = desktopFixture();
   const { fetchImpl, calls } = scriptedSessionFetch([200, 503, 'network', 200]);
