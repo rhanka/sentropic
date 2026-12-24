@@ -80,3 +80,25 @@ it('recounts only on change and waits thirty seconds even after invalidation', a
     expect(reads).toBe(3);
   } finally { counter.close(); }
 });
+
+it('watches initialization and missing recipient directories without polling unrelated inboxes', async () => {
+  const root = temporaryFolder();
+  let now = 0;
+  const counter = new MessageCounter(() => now);
+  const poll = () => counter.sample(owner, () => messages(root, owner, counter));
+  try {
+    expect(await poll()).toBeUndefined();
+    expect(counter.dirty).toBe(false);
+    const put = setup(root);
+    await until(() => counter.dirty);
+    now += 30000;
+    expect(await poll()).toBe(0);
+    put('claude:other');
+    await new Promise(resolve => setTimeout(resolve, 30));
+    expect(counter.dirty).toBe(false);
+    put(owner + '~Worker');
+    await until(() => counter.dirty);
+    now += 30000;
+    expect(await poll()).toBe(1);
+  } finally { counter.close(); }
+});

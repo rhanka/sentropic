@@ -583,6 +583,8 @@ export type LaneScopePlacementPort =
     }
   | { readonly ok: false; readonly code?: string; readonly reason: string };
 
+export { registryWorker } from "./registry-worker-port.js";
+
 export interface H2aRuntimePort {
   resolveConfigPath?: (env?: NodeJS.ProcessEnv) => string;
   resolveRegistryPath?: (env?: NodeJS.ProcessEnv) => string;

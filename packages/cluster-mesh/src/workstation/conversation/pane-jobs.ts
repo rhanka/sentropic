@@ -144,7 +144,7 @@ export class JobQueue {
       const registry = await runtime.readTempAuditRegistryAsync(path, signal);
       signal.throwIfAborted();
       const proofs = readMcpDelegationAttestations(this.root, []);
-      const known = registry?.state === 'ok' && registry.unreadable?.length === 0 &&
+      const known = registry?.state === 'ok' && Array.isArray(registry.unreadable) && registry.unreadable.length === 0 &&
         Array.isArray(registry.entries) && proofs.known;
       const project = known ? await index(registry.entries as Job[], proofs.values, signal) : undefined;
       if (await versionOf() !== version) return;
