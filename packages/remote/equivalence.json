@@ -356,7 +356,7 @@
     "tests/catalogue.test.ts": "e107edfaf30c170e237260c498e03c09965c7a0c32e286983bbc9d060857c139",
     "tests/control-state-schema-pg.test.ts": "1165950a7e8f92badf018d5dd84c555723048fee0fee671a1086141fe549c4de",
     "tests/control-state-store.test.ts": "bf3d2e5a65cd9507fd23ac264037111a51c47611feb4734d022b597749f7e3a5",
-    "tests/fixtures/broker/scenario.ts": "4066065d5fba8d6c586fef2d0dc2bd6c296e2d321ef3a6a0d3ad4b4c2c5b7d45",
+    "tests/fixtures/broker/scenario.ts": "8ca6998a55bdd276624987a567a9ab37f3dc54f7e2846c30256d1ae5cac8d369",
     "tests/fixtures/catalogue/trunk.ts": "21e3d43d9d43455c339fc50a9e376a95296b3855992b970c8733e4d5349147ca",
     "tests/fixtures/manifests/negative.ts": "80f537b9de8b015a61a33757706a1c4e7b6b7be9deceb5c5ed0f1aa6d3f7a8ce",
     "tests/fixtures/pg-database.ts": "5306556d03bfe5f25537f9d7e330fc362391f8f29eca6d3ef382a38bb2b3d2c0",

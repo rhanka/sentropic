@@ -36,7 +36,7 @@ function refuse(status: number, reason?: string) {
 }
 // What the page does with each one: `src/ui/chat/history.ts`.
 const olderStatus: Readonly<Record<OlderRefusal, number>> = {
-  'not-live': 409, 'stale-cursor': 409, replaced: 409, timeout: 504, 'invalid-reply': 502, limit: 404, busy: 503,
+  'not-live': 409, 'stale-cursor': 409, replaced: 409, timeout: 504, 'invalid-reply': 502, limit: 404, busy: 503, forbidden: 403,
 };
 
 function bootstrap(feed: ChatFeed, now: number, approvals: boolean, continued: boolean, receipts: Receipt[]): Response {

@@ -444,6 +444,8 @@ export class RemoteBroker {
   readonly #verifyWorkspace?: WorkspaceVerifier;
   readonly #personalWorkspace?: PersonalWorkspaceResolver;
   readonly #olderPage?: RemoteBrokerOptions['olderPage'];
+  /** The list of the workstation that each checked list came from. */
+  readonly #verifiedFrom = new WeakMap<CatalogueSlice, CatalogueSlice>();
   readonly #tickets: ReturnType<typeof createStartTicketRegistry>;
   /** Recovery challenges minted over `/ws/v1`, redeemed by the HTTP routes (§2.4). */
   readonly #recoveryChallenges = new Map<string, RecoveryChallenge>();
@@ -949,6 +951,22 @@ export class RemoteBroker {
     return this.#nodes.get(key)?.verifiedSlice;
   }
 
+  /**
+   * What a conversation may read of a share: its exact row, operable, neither excluded nor revoked. While the
+   * workspaces of a new list are checked, the current list of the workstation must still give the same row.
+   */
+  #readable(attachment: CatalogueAttachment, sid: string, view: Identity): boolean {
+    const same = (row: CatalogueRow | undefined): row is CatalogueRow => !!row?.operable && !row.excluded &&
+      row.instanceStatus !== 'revoked' && String(row.generation ?? '') === String(view.generation) &&
+      (row.incarnation ?? '') === view.incarnation && row.shareRevision === view.shareRevision;
+    const visible = this.#visibleSlice(attachment);
+    if (!same(visible?.rows.find((row) => row.sid === sid))) return false;
+    if (!this.#verifyWorkspace) return true;
+    const raw = this.#readModel.read(attachment)?.rows.find((row) => row.sid === sid);
+    const from = this.#verifiedFrom.get(visible!)?.rows.find((row) => row.sid === sid);
+    return same(raw) && !!from && raw.workspaceId === from.workspaceId;
+  }
+
   #shareRevisionOf(
     attachment: CatalogueAttachment, sid: string, generation: Generation, incarnation: string,
   ): string | undefined {
@@ -1350,8 +1368,7 @@ export class RemoteBroker {
       node.link === mapping.link && mapping.link.catalogueReady === true && mapping.link.channels.get(mapping.ch) === channel &&
       browser.channels.get(view.ch) === channel && browser.id === view.connectionId &&
       sameScope(browser.session, node.attachment) && sameTerminal(channel, view) &&
-      identity.shareRevision === view.shareRevision &&
-      this.#shareRevisionOf(node.attachment, sid, view.generation, view.incarnation) === view.shareRevision &&
+      identity.shareRevision === view.shareRevision && this.#readable(node.attachment, sid, view) &&
       this.#observeOpen(browser, node.attachment, sid, identity).ok;
   }
 
@@ -3520,6 +3537,8 @@ export class RemoteBroker {
       if (!raw) return;
       const seq = (node.verifySeq ?? 0) + 1;
       node.verifySeq = seq;
+      // A conversation whose share this list ended stops now, not once the workspaces are checked.
+      this.#retireChats(node);
       void this.#verifySlice(node, link, raw, seq);
       return;
     }
@@ -3570,6 +3589,7 @@ export class RemoteBroker {
     if (refused > 0) this.#audit.record('catalogue-omitted', refused, { nodeId: node.attachment.nodeId, reason: 'workspace-refused' });
     const slice = Object.freeze({ rows: Object.freeze(verified), truncatedRows: raw.truncatedRows + refused });
     node.verifiedSlice = slice;
+    this.#verifiedFrom.set(slice, raw);
     this.#commitCatalogue(node, slice);
   }
 
@@ -3587,13 +3607,17 @@ export class RemoteBroker {
         node.link?.notices?.forget(removed);
       }
       node.lastSids = sids;
-      for (const channel of node.channels) {
-        const chat = channel.mapping?.chat;
-        if (chat?.watch && !this.#chatLive(channel, chat.view)) chat.watch.close('closed');
-      }
+      this.#retireChats(node);
     }
     for (const browser of this.#browsers.values()) {
       if (sameScope(browser.session, node.attachment)) this.#publish(browser);
+    }
+  }
+
+  #retireChats(node: Node): void {
+    for (const channel of node.channels) {
+      const chat = channel.mapping?.chat;
+      if (chat?.watch && !this.#chatLive(channel, chat.view)) chat.watch.close('closed');
     }
   }
 
