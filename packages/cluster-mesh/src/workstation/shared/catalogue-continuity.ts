@@ -1,0 +1,51 @@
+import type { CatalogueClock, CatalogueTimerHandle } from '../link/catalogue-watch.js';
+import type { CatalogueSessionRow } from '../link/catalogue-types.js';
+
+const MAX_AGE_MS = 10_000;
+
+/** Only a complete native poll can add an operable identity or extend its lifetime. */
+export class CatalogueContinuity {
+  private confirmed = new Map<string, CatalogueSessionRow>();
+  private confirmedAt = -Infinity;
+  private timer: CatalogueTimerHandle | null = null;
+
+  constructor(private readonly clock: CatalogueClock) {}
+
+  reset() {
+    if (this.timer !== null) this.clock.clearTimeout(this.timer);
+    this.timer = null;
+    this.confirmed.clear();
+  }
+
+  update(rows: readonly CatalogueSessionRow[], complete: boolean, now: number, expire: () => void) {
+    if (complete) {
+      this.reset();
+      this.confirmedAt = now;
+      // A blocked poll need not settle before the last confirmed list expires.
+      const elapsed = this.clock.now() - now;
+      this.timer = this.clock.setTimeout(() => {
+        this.reset();
+        expire();
+      }, elapsed >= 0 ? Math.max(0, MAX_AGE_MS - elapsed) : 0);
+    }
+    const next = new Map<string, CatalogueSessionRow>();
+    for (const row of rows) {
+      if (!row.operable || !row.shareRevision || row.instanceStatus === 'revoked') continue;
+      // A disappearing presence must not erase the instance subject to revocation.
+      const original = complete ? row : this.confirmed.get(row.sessionId);
+      if (original && (complete || this.keeps(row.sessionId, row, row.shareRevision))) next.set(row.sessionId, original);
+    }
+    this.confirmed = next;
+  }
+
+  instanceId(sid: string) {
+    return this.confirmed.get(sid)?.instanceId;
+  }
+
+  keeps(sid: string, target: { generation?: string; incarnation?: string }, revision?: string): boolean {
+    const prior = this.confirmed.get(sid);
+    const age = this.clock.now() - this.confirmedAt;
+    return age >= 0 && age < MAX_AGE_MS && !!prior && prior.generation === target.generation &&
+      prior.incarnation === target.incarnation && prior.shareRevision === revision;
+  }
+}
