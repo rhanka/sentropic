@@ -3798,12 +3798,14 @@ export class RemoteBroker {
       const kept = [...marked].filter(([sid]) => !named.has(sid));
       if (kept.length < marked.size) link.node.withdrawn = kept.length ? new Map(kept) : undefined;
     }
-    if (link.watching) this.#grantCatalogue(link);
-    if (result.kind === 'published' && link.watching) {
+    // Even after watch.stop, an already credited removal is authoritative. Apply it
+    // before a failed credit write can take the link offline and skip the diff.
+    if (result.kind === 'published') {
       if (result.omissionChanged !== undefined) this.#audit.record('catalogue-omitted', result.omissionChanged);
       link.catalogueReady = true;
       this.#broadcastCatalogue(link.node);
     }
+    if (link.watching) this.#grantCatalogue(link);
   }
 
   #broadcastCatalogue(node: Node): void {

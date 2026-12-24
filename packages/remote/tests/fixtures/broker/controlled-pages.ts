@@ -73,7 +73,7 @@ export function controlledPages(
   }
 
   /** A workstation that dials, and lists `rows` at once; `identity` changes its key or owner. */
-  function workstation(rows = [row(terminal), row(second)], identity: Partial<typeof attachment> = {}) {
+  function workstation(rows: CatalogueRow[] | null = [row(terminal), row(second)], identity: Partial<typeof attachment> = {}) {
     const socket = new Socket<TrunkFrame>();
     const link = broker.connectTrunk({ ...attachment, ...identity }, socket, () => site.mayOperate)!;
     const receive = (record: TrunkRecord, bytes?: number) => link.receive(record, bytes);
@@ -89,7 +89,7 @@ export function controlledPages(
       receive({ v: 1, ch: 1, s: changes, catSeq: changes, t: 'cat.snapshot.end', nodeId: attachment.nodeId, snapId,
         partCount: shown.length ? 1 : 0, totalRows: shown.length, truncatedRows: 0 }, 180);
     };
-    snapshot(rows);
+    if (rows) snapshot(rows); // null pauses admission before the first list.
     return {
       snapshot,
       socket, receive, drop: () => link.disconnect(),
