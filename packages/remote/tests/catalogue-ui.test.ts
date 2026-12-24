@@ -188,6 +188,37 @@ test('the terminal is headed by the name of the list, never by an identifier', a
   assert.deepEqual([heading.textContent, heading.title], ['Friday numbers', 'Friday numbers']);
 });
 
+test('the open session that leaves the list is named there, until the person opens one', async t => {
+  const f = browserFixture();
+  const app = mountRemote(f.root, f);
+  t.after(async () => { app.dispose(); await f.window.happyDOM.close(); });
+  const [socket] = f.sockets;
+  let seq = 2;
+  const change = (upserts: object[], removes: string[] = []) =>
+    socket.emit({ t: 'cat.delta', ch: 1, catSeq: ++seq, nodeId: 'desk', upserts: upserts as typeof work[], removes });
+  const said = () => f.root.querySelector('aside [role="status"]')!.textContent;
+  const [gone, replaced] = ['The session “Build review” ended or is no longer shared.',
+    'The session “Build review” restarted or was shared again. Open it again from the list.'];
+  socket.ready();
+  socket.emit(snapshotPart(1, 'desk', 'a', [work]));
+  socket.emit(snapshotEnd(2, 'desk', 'a'));
+  const open = () => { button(f.root, 'Build review').click(); assert.equal(said(), ''); };
+  open();
+  change([], [work.sid]);
+  assert.equal(said(), gone);
+  change([{ ...work, shareRevision: 'second' }]);
+  assert.equal(said(), replaced, 'it can be opened again');
+  open();
+  change([{ ...work, shareRevision: 'third' }]);
+  assert.equal(said(), replaced);
+  open();
+  change([{ ...work, shareRevision: 'third', excluded: true }]);
+  assert.equal(said(), gone, 'its row stays in the list, and opens no more');
+  app.switchTenant();
+  f.sockets[1].ready();
+  assert.equal(said(), '', 'another account reads nothing of it');
+});
+
 test('an empty list always says why, and what to do next', async t => {
   const f = browserFixture();
   const retries: (() => void)[] = [];
