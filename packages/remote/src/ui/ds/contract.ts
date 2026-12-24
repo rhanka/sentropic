@@ -46,15 +46,20 @@ export interface SessionListMethods {
   focusSession(id?: string): boolean;
 }
 
+/**
+ * Ask: a text that a person judges before an answer. It is in pieces when it holds signs that no one sees: each of them is written out in
+ * a piece with a `name`. The element draws it on a mark, and a screen reader says its name: the same letters, typed, never look or sound like it.
+ */
+export type ChatText = string | readonly { readonly text: string; readonly name?: string }[];
 /** Ask: a line of a file. `change`: what is done to it. */
 export interface ChatLine {
-  readonly text: string;
+  readonly text: ChatText;
   readonly change?: 'removed' | 'added';
 }
 /** Ask: an argument of a call, made to be read. A text goes on under itself, never past the side. */
-export type ChatArgument = { readonly name?: string } & ({ readonly text: string } | { readonly lines: readonly ChatLine[] });
+export type ChatArgument = { readonly name?: ChatText } & ({ readonly text: ChatText } | { readonly lines: readonly ChatLine[] });
 /** An answer that the person can give with one tap. `description`: under the button, for an option of the agent. */
-export interface ChatChoice { readonly value: string; readonly label: string; readonly description?: string }
+export interface ChatChoice { readonly value: string; readonly label: ChatText; readonly description?: ChatText }
 export type ChatBlock =
   | {
     readonly type: 'text'; readonly id: string; readonly text: string;
