@@ -16,7 +16,8 @@ export class Follower {
 
   /** A failed open leaves the cursor intact. A cut invalidates it. */
   async poll(limitBytes = MAX_LINE_BYTES, lineLimit = 256): Promise<
-    { readonly state: 'lost' | 'cut' } | { readonly state: 'ok'; readonly lines: TranscriptLine[]; readonly mtimeMs: number }
+    { readonly state: 'lost' | 'cut' } |
+    { readonly state: 'ok'; readonly lines: TranscriptLine[]; readonly mtimeMs: number; readonly atEnd: boolean }
   > {
     const result = await withFile(this.file, async (handle, size, mtimeMs) => {
       if (size < this.#offset) return { state: 'cut' as const };
@@ -34,13 +35,13 @@ export class Follower {
           this.skipFragment = false;
           if (lines.length >= lineLimit) {
             this.#offset += cursor;
-            return { state: 'ok' as const, lines, mtimeMs };
+            return { state: 'ok' as const, lines, mtimeMs, atEnd: this.#offset === size };
           }
         }
         if (cursor < chunk.length) this.#hold(chunk.subarray(cursor));
         this.#offset += chunk.length;
       }
-      return { state: 'ok' as const, lines, mtimeMs };
+      return { state: 'ok' as const, lines, mtimeMs, atEnd: this.#offset === size };
     });
     return result ?? { state: 'lost' };
   }

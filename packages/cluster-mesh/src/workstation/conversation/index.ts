@@ -2,6 +2,7 @@
  * The conversations this workstation sends, one stream per open channel.
  * The site asks with `x-sx-watch`. Nothing is read before it asks.
  */
+import { LiveTextFiles } from './live-files.js';
 import { isSxWatch } from '../../trunk/index.js';
 import { findClaudeSession } from './claude-session.js';
 import { bounded, type ConversationChannel } from './journal.js';
@@ -38,6 +39,7 @@ export function createConversationModule(options: ConversationOptions): Conversa
   const live = new Map<number, ConversationStream>();
   const parked = new Map<ConversationStream, number>();
   let timer: NodeJS.Timeout | null = null;
+  const liveText = new LiveTextFiles(options.env);
 
   function schedule(): void {
     if (timer !== null || (live.size === 0 && parked.size === 0)) return;
@@ -67,7 +69,7 @@ export function createConversationModule(options: ConversationOptions): Conversa
 
   function open(channel: ConversationChannel): ConversationStream {
     const stream = new ConversationStream(channel.identity, channel.sid, {
-      findSession, now,
+      findSession, now, liveText,
       onWithdrawn: reason => {
         for (const [ch, item] of live) if (item === stream) {
           live.delete(ch);
