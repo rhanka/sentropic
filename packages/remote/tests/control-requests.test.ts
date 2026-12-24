@@ -1,0 +1,113 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { controlledPages, second, settle } from './fixtures/broker/controlled-pages.ts';
+import { terminal } from './fixtures/broker/scenario.ts';
+
+// A request for control is judged over several waits: the health of the site, what must be
+// written first, the passkey, then the workstation. Whatever happens during one of them, the
+// request that was waiting does nothing more, even when the same page asks again meanwhile.
+
+type Pages = ReturnType<typeof controlledPages>;
+type Page = ReturnType<Pages['page']>;
+type Node = ReturnType<Pages['workstation']>;
+interface Scene { h: Pages; node: Node; page: Page; ch: number }
+
+const asked = (node: Node) => node.socket.all('term.ctl').filter(({ action }) => action === 'acquire');
+/** The workstation was told that the epoch it granted is over: released, or its channel closed. */
+const ended = (node: Node, ch: number, epoch: number) => node.socket.frames.some((frame) =>
+  (frame.t === 'term.close' && frame.ch === ch) ||
+  (frame.t === 'term.ctl' && frame.action === 'release' && frame.ch === ch && frame.epoch === epoch));
+
+/** A page about to make its last click: it holds a grant already, or it has just used its passkey. */
+async function ready(path: 'grant' | 'passkey') {
+  const h = controlledPages();
+  const page = h.page();
+  const node = h.workstation();
+  const ch = page.open(node);
+  // Sharing of another terminal can end too: it takes every grant of the person with it.
+  page.open(node, second, 3);
+  await page.take();
+  let { challenge } = page.confirm();
+  let click = () => page.take(challenge);
+  if (path === 'grant') {
+    await click();
+    h.granted(node, 1);
+    page.send({ t: 'term.ctl', ch: 2, ...terminal, action: 'release', epoch: 1 });
+    node.states(ch, 'released', 1);
+    click = () => page.take();
+  }
+  return { h, node, page, ch, click };
+}
+
+const waits = {
+  grant: ['health', 'term-ctl-intent'],
+  passkey: ['health', 'step-up-consume-intent', 'proof', 'step-up-consumed', 'term-ctl-intent'],
+} as const;
+const interruptions: Record<string, (scene: Scene) => void> = {
+  'the page is gone': ({ page }) => page.drop(),
+  'the page closes the terminal': ({ page }) => page.send({ t: 'term.close', ch: 2, sid: terminal.sid }),
+  'emergency stop': ({ h }) => h.broker.killAll(),
+  revocation: ({ h }) => h.broker.invalidateAuthorizations('key-revoked'),
+  'sharing of this terminal ends': ({ h }) => h.broker.revokeShare(terminal.sid),
+  'sharing of another terminal ends': ({ h }) => h.broker.revokeShare(second.sid),
+  'the terminal leaves the list': ({ node }) => node.changes({ removes: [terminal.sid] }),
+  'the terminal cannot be operated': ({ h, node }) => node.changes({ upserts: [h.row(terminal, { operable: false })] }),
+  'the terminal is shared anew': ({ h, node }) => node.changes({ upserts: [h.row(terminal, { shareRevision: 'revision-2' })] }),
+  'the link may not be operated': ({ h }) => { h.site.mayOperate = false; },
+  logout: ({ h }) => h.broker.logout(h.session.siteSessionId),
+  'the session ends': ({ h }) => h.clock.advance(h.session.expiresAt - h.clock.now()),
+  'the session is too short for a lease': ({ h }) => h.clock.advance(h.session.expiresAt - h.clock.now() - 1_000),
+  'another site takes over': ({ h }) => h.broker.closeTrunk(),
+};
+
+for (const path of ['grant', 'passkey'] as const) {
+  for (const point of waits[path]) {
+    test(`${path}: nothing interrupted during « ${point} » reaches the workstation`, async (t) => {
+      for (const [name, interrupt] of Object.entries(interruptions)) await t.test(name, async () => {
+        const { h, node, page, ch, click } = await ready(path);
+        const before = asked(node).length;
+        const first = h.hold(point);
+        await click();
+        interrupt({ h, node, page, ch });
+        await first.go();
+        assert.equal(asked(node).length, before);
+        assert.notEqual(page.socket.all('term.ctl.state').at(-1)?.state, 'granted');
+      });
+    });
+  }
+
+  test(`${path}: a lease granted to a request that is over is given back`, async (t) => {
+    for (const [name, interrupt] of Object.entries(interruptions)) await t.test(name, async () => {
+      const { h, node, page, ch, click } = await ready(path);
+      await click();
+      const epoch = path === 'grant' ? 2 : 1;
+      interrupt({ h, node, page, ch });
+      if (node.socket.closed === undefined) {
+        node.receive({ t: 'term.ctl.state', ch, ...terminal, state: 'granted', epoch });
+        assert.equal(node.socket.closed, undefined, 'the link is kept');
+        assert.ok(ended(node, ch, epoch), 'the workstation is told');
+      }
+      if (page.socket.closed === undefined) await page.type(epoch);
+      assert.equal(h.typed(node), 0);
+    });
+  });
+}
+
+test('a refused request does not come back to life when the same page asks again', async () => {
+  for (const path of ['grant', 'passkey'] as const) for (const point of waits[path]) {
+    const { h, node, page, click } = await ready(path);
+    const before = asked(node).length;
+    const first = h.hold(point);
+    await click();
+    h.broker.revokeShare(second.sid);
+    // The grant is gone: the second request needs a passkey, and is still being judged.
+    await page.take();
+    assert.equal(page.state().state, 'refused-step-up-required', `${path} ${point}`);
+    const again = h.hold('step-up-consume-intent');
+    await page.take(page.confirm().challenge);
+    await first.go();
+    assert.equal(asked(node).length, before, `${path} ${point}: the first request was revoked`);
+    await again.go();
+    assert.equal(asked(node).length, before + 1, `${path} ${point}: the second one is authorized`);
+  }
+});
