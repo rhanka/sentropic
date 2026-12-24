@@ -109,6 +109,8 @@ import {
 
 const PING_INTERVAL_MS = 15_000;
 const PONG_TIMEOUT_MS = 45_000;
+const LOCAL_CLOSE_GRACE_MS = 5_000;
+const MAX_RECENT_LOCAL_CLOSES = 64;
 /**
  * H7 (ruling Q6, audit G16): a link lost without the broker saying it let go may
  * still be held by the broker until ITS pong window closes, and dialling inside
@@ -603,6 +605,7 @@ interface ActiveConnectionState {
   loadedPrivateKeyPem: string;
   credit: TrunkCreditManager;
   activeChannels: Set<number>;
+  locallyClosedAt: Map<number, number>;
   watching: boolean;
   watchNumber: number;
   lastPongAt: number;
@@ -635,6 +638,7 @@ export class TrunkClient {
   #state = "idle";
   #linkGeneration: number | undefined;
   #connSeq = 0;
+  #droppedLateRecords = 0;
   #activeConn: ActiveConnectionState | null = null;
   #openingAttempt = false;
   #terminalStopped = false;
@@ -698,6 +702,10 @@ export class TrunkClient {
 
   getLinkGeneration(): number | undefined {
     return this.#linkGeneration;
+  }
+
+  getDroppedLateRecordCount(): number {
+    return this.#droppedLateRecords;
   }
 
   getHardExpiryRemainingMs(): number | null {
@@ -885,7 +893,25 @@ export class TrunkClient {
     if (ch >= 2 && conn.activeChannels.has(ch)) {
       conn.activeChannels.delete(ch);
       conn.credit.closeChannel(ch);
+      const now = this.#bootNowMs();
+      if (now === null) return;
+      const recent = conn.locallyClosedAt;
+      recent.set(ch, now);
+      if (recent.size > MAX_RECENT_LOCAL_CLOSES) recent.delete(recent.keys().next().value!);
     }
+  }
+
+  // The broker can detach without echoing a close. Its ordered term.close,
+  // when present, ends the window early. Late traffic never refreshes it.
+  #handleUnallocatedChannel(conn: ActiveConnectionState, rec: TrunkRecord): void {
+    const closedAt = conn.locallyClosedAt.get(rec.ch);
+    const now = this.#bootNowMs();
+    if (closedAt === undefined || now === null || now < closedAt || now - closedAt >= LOCAL_CLOSE_GRACE_MS) {
+      this.#closeProtocolError(conn, "unallocated-channel");
+      return;
+    }
+    if (rec.t === "term.close") conn.locallyClosedAt.delete(rec.ch);
+    this.#droppedLateRecords++;
   }
 
   #resolveEnv(): Readonly<Record<string, string | undefined>> {
@@ -1076,6 +1102,7 @@ export class TrunkClient {
       loadedPrivateKeyPem: keyResult.privateKeyPem,
       credit: new TrunkCreditManager(),
       activeChannels: new Set(),
+      locallyClosedAt: new Map(),
       watching: false,
       watchNumber: 0,
       lastPongAt: this.#opts.clock.now(),
@@ -1207,8 +1234,7 @@ export class TrunkClient {
     // Unknown `x-*` extension: ignore after validating envelope, channel and `s`.
     if (rec.t.startsWith("x-")) {
       if (rec.ch >= 2 && !conn.activeChannels.has(rec.ch)) {
-        this.#closeProtocolError(conn, "unallocated-channel");
-        return;
+        return this.#handleUnallocatedChannel(conn, rec);
       }
       if ((rec.t === "x-sx-watch" || rec.t === "x-sx-history") && rec.ch >= 2 && conn.phase === "ready") {
         this.#opts.terminalConsumer?.onConversationWatch?.(rec.ch, rec as TrunkExtensionRecord);
@@ -1826,8 +1852,7 @@ export class TrunkClient {
     }
 
     if (!conn.activeChannels.has(rec.ch)) {
-      this.#closeProtocolError(conn, "unallocated-channel");
-      return;
+      return this.#handleUnallocatedChannel(conn, rec);
     }
 
     if (rec.t === "credit") {
@@ -1945,6 +1970,7 @@ export class TrunkClient {
     const ch = open.ch;
     const gen = conn.linkGeneration!;
     // Allocate channel & credit ledger immediately so initial credit can arrive even before term.opened.
+    conn.locallyClosedAt.delete(ch);
     conn.activeChannels.add(ch);
     conn.credit.openChannel(ch);
 
@@ -1966,15 +1992,14 @@ export class TrunkClient {
 
     const result = this.#opts.terminalConsumer?.onOpen(open, ctx);
     if (result && !result.ok) {
-      // Validly addressed open refused locally: emit err on ch and free ch; keep link alive.
+      // The broker may already have sent initial credit behind the open.
+      ctx.close();
       this.#sendRecord(conn, {
         t: "err",
         ch,
         code: result.code,
         retryable: result.retryable ?? false
       });
-      conn.activeChannels.delete(ch);
-      conn.credit.closeChannel(ch);
       return;
     }
     if (result && result.ok && result.opened) {
@@ -2377,6 +2402,7 @@ export class TrunkClient {
 
     const closedChannels = [...conn.activeChannels];
     conn.activeChannels.clear();
+    conn.locallyClosedAt.clear();
     conn.credit.reset();
     this.#instanceManager?.resetConnectionState();
 
