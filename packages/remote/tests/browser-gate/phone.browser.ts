@@ -665,6 +665,7 @@ async function listed(t: TestContext, rows: Record<string, { readonly name: stri
 }
 
 const now = Date.now();
+const DAY = 86_400_000;
 const windows = [{ kind: 'five_hour', used: 42.5, reset: now }, { kind: 'seven_day', used: 57, reset: now }];
 /** A session that speaks to its provider by itself, with all that its workstation can say of it. */
 const session = (named: string, activity: string, more: object = {}) => ({
@@ -683,11 +684,11 @@ const sessions = {
   stalled: session('Mettre à jour les exemples', 'stalled', routed),
   // The longest texts that a row can hold.
   working: session('Rapport hebdomadaire des ventes de la région, avec le graphique des sept jours', 'working', {
-    model: 'a-provider/' + 'm'.repeat(53), quota: [{ kind: 'five_hour', used: 100, reset: now }, windows[1], { kind: 'spend_limit', used: 8, reset: now }],
+    model: 'a-provider/' + 'm'.repeat(53), quota: ['five_hour', 'seven_day', 'spend_limit'].map((kind) => ({ kind, used: 100, reset: now + 3 * DAY })),
     seat: Number.MAX_SAFE_INTEGER, gateway: 'rate-limited', messages: 4096, jobs: { open: Number.MAX_SAFE_INTEGER, attention: Number.MAX_SAFE_INTEGER },
   }),
   background: session('Tests de nuit', 'waiting_background'),
-  suspended: session('Veille des dépendances', 'idle', { loop: 'suspended' }),
+  suspended: session('Veille des dépendances', 'idle', { loop: 'suspended', lastProgressAt: now - 3 * DAY }),
   armed: session('Relève du matin', 'idle', { loop: 'armed', messages: 0, jobs: { open: 0, attention: 0 } }),
   idle: { name: 'Nouvelle session', summary: { activity: 'idle', loop: 'none' } },
   unknown: { name: 'Session d’un ancien poste', workStatus: 'unknown' },
