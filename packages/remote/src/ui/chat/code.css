@@ -43,6 +43,8 @@ st-chat-code-workspace {
 st-chat-code-workspace > * { min-inline-size: 0; min-block-size: 0; overflow: auto; }
 /* No name of the list makes it wider than its place. */
 st-chat-code-workspace > aside { grid-template-columns: minmax(0, 1fr); }
+/* Beside a session the list has the height of the page. The design system cuts it under 64rem, where its own panels are stacked. */
+@media (min-width: 48rem) { #remote-root st-chat-code-workspace > aside > .st-appShell__panelRegion { max-block-size: none; } }
 @media (max-width: 47.999rem) {
   .st-appShell__body > st-chat-code-workspace { grid-template-columns: minmax(0, 1fr); }
 }
