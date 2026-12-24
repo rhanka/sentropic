@@ -18,13 +18,14 @@ export interface LiveAsk {
   v: 1;
   source: 'claude-code';
   session: string;
+  pid?: number;
   since: number;
   at: number;
   asks: unknown[];
 }
 
 const keys = new Set(['v', 'source', 'session', 'prompt', 'step', 'attempt', 'block', 'text', 'end']);
-const askKeys = new Set(['v', 'source', 'session', 'since', 'at', 'asks']);
+const askKeys = new Set(['v', 'source', 'session', 'pid', 'since', 'at', 'asks']);
 
 function envelope(bytes: Buffer, session: string, allowed: Set<string>) {
   if (!bytes.length || bytes.length > LIVE_BYTES) return null;
@@ -48,6 +49,7 @@ export function parseLiveText(bytes: Buffer, session: string): LiveText | null {
 export function parseLiveAsk(bytes: Buffer, session: string): LiveAsk | null {
   const value = envelope(bytes, session, askKeys);
   if (!value || !Number.isSafeInteger(value.since) || value.since <= 0 ||
+      ('pid' in value && (!Number.isSafeInteger(value.pid) || value.pid <= 1)) ||
       !Number.isSafeInteger(value.at) || value.at < value.since || !Array.isArray(value.asks)) return null;
   return value;
 }
