@@ -219,12 +219,14 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   let receivedSegBytes = 0;
   let recovery: { parts: Uint8Array[]; length: number; through?: number } | undefined;
   let applying = false;
-  // The workstation repairs the terminal, and takes no key: what it says of the loss is still to come, once the program is quiet.
-  let behind = false;
+  // What the workstation has to send before it takes a key again. 0: nothing. A number: this record, the last one of an
+  // opening. Infinity: its word on what is lost, then the whole screen. That word can wait until the program is quiet, and
+  // no other output stands for it.
+  let behind = 0;
   let inSeq = 0;
   let ackThrough = 0;
-  // `missed` says that it did not arrive. `whole` is the terminal that it was typed in, by `emptied`, if nothing was to come there.
-  const pending = new Map<number, { readonly size: number; readonly missed?: MessageKey; readonly whole?: number }>();
+  // `missed` says that it did not arrive. `lines` is the opening that it left in, and `needs` what a refusal says is still to come there, as in `behind`.
+  const pending = new Map<number, { readonly size: number; readonly missed?: MessageKey; readonly lines: typeof opened; readonly needs: number }>();
   let pendingBytes = 0;
   let credit = receiveWindow(ch, send);
   let cancelOpenTimeout: (() => void) | undefined;
@@ -292,6 +294,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     // A cut has its own words, and the rest can come after it.
     if (!mapped || onHold) { opening.goOn(); return; }
     opening.stop();
+    behind = 0;
     setText(outputStatus, 'terminal.outputPartial');
     showNow();
   }
@@ -300,8 +303,11 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   function arrived(record: { firstSeq: number; lastSeq: number; segLast: boolean }) {
     const first = opening.going;
     if (record.segLast && opened && record.lastSeq >= opened.latestSeq && shows(outputStatus, 'terminal.outputPartial')) outputStatus.textContent = '';
+    const caught = behind > 0 && record.segLast && record.lastSeq >= behind;
+    if (caught) behind = 0;
     if (!opening.written(record)) return;
     if (first) showNow(); else uncover(true);
+    if (caught) refresh();
   }
 
   /** A cut says since when. */
@@ -455,8 +461,10 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   }
 
   /** Some output was lost: the workstation sends its whole screen again, and this page draws it. */
-  const repairing = () => behind || !!recovery || applying;
+  const repairing = () => behind > 0 || !!recovery || applying;
   const canType = () => mapped && !repairing() && inControl();
+  /** Control is there, and the keys open by themselves once the terminal has caught up. */
+  const catchingUp = () => mapped && repairing() && inControl();
 
   /**
    * What answers this screen arrives, and the person sees where: its keys, a paste, its field, and what the terminal says
@@ -465,7 +473,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
    */
   const keysOpen = () => canType() && !opening.going;
   /** A program that never stops writing can lose its output again and again: a Ctrl-C alone still goes to it, and nothing else. */
-  const canInterrupt = () => keysOpen() || (mapped && repairing() && inControl());
+  const canInterrupt = () => keysOpen() || catchingUp();
   /** The stop of a session does not go through its terminal. */
   const canStop = () => (mapped || repairing()) && inControl();
 
@@ -488,17 +496,20 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     if (ended || disposed) return 'over';
     if (submission.active) return 'sending';
     if (wish && !detached) return 'asking';
-    if (canType()) return 'send';
+    if (canType() || catchingUp()) return 'send';
     return !uncertain && !revoked && (!take.disabled || acquiring()) ? 'take' : 'off';
   }
 
-  /** Runs now, or as soon as control is there. A refusal, a cut or a change of mind drops it. */
+  /**
+   * Runs now, or as soon as control is there. A refusal, a cut or a change of mind drops it, and so does a repair: at its
+   * end the screen says something else, that nobody has seen yet.
+   */
   function withControl(run: () => void, dropped: () => void) {
     // Each gesture has its own words.
     answering = false;
     if (canType()) { run(); return; }
     const free = snapshot().canAcquire;
-    if (uncertain || (!free && !acquiring())) { dropped(); return; }
+    if (uncertain || catchingUp() || (!free && !acquiring())) { dropped(); return; }
     const before = wish;
     wish = { run, dropped };
     delivery.textContent = '';
@@ -510,7 +521,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
 
   function settleWish() {
     const ready = canType();
-    if (!wish || (!ready && acquiring())) return;
+    if (!wish || (!ready && acquiring() && !catchingUp())) return;
     const { run, dropped } = wish;
     wish = undefined;
     if (ready) run();
@@ -548,7 +559,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     const enabled = keysOpen();
     const visible = !host.closest('[hidden], [inert]');
     surface.setInputEnabled(enabled && visible);
-    promptBar.show(sendState(), enabled, opening.going, canInterrupt());
+    promptBar.show(sendState(), enabled, opening.going || catchingUp(), canInterrupt());
     advise(enabled);
     if (!canType()) dropPaste();
     if (!canStop()) stopPrompt.hide();
@@ -687,8 +698,9 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     const next = inSeq + 1;
     if (!send({ ...target, t: 'term.in', epoch, inSeq: next, ackThrough, origin, dataB64: encode(bytes) }) || disposed) return undefined;
     inSeq = next;
+    const last = opened && ordinal(opened.latestSeq) ? opened.latestSeq : 0;
     pending.set(next, {
-      size: bytes.length, whole: keysOpen() ? emptied : undefined,
+      size: bytes.length, lines: opened, needs: (afterSeq ?? 0) < last ? last : Infinity,
       missed: origin !== 'user' ? undefined : isInterrupt(bytes) ? 'terminal.interruptRefused' : 'terminal.inputMissed',
     });
     pendingBytes += bytes.length;
@@ -1011,7 +1023,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     if (frame.state === 'granted') {
       if (!waiting || epoch !== undefined) return;
       clearPending();
-      uncertain = behind = false;
+      uncertain = false;
+      behind = 0;
       lost = undefined;
       keptUntil = 0;
       delivery.textContent = '';
@@ -1277,7 +1290,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
           revoked = false;
           if (!onHold) mend();
           opened = frame;
-          behind = false;
+          behind = 0;
           viewRef = typeof frame.chatViewRef === 'string' && /^[A-Za-z0-9_-]{32}$/.test(frame.chatViewRef)
             ? frame.chatViewRef : undefined;
           mapped = true;
@@ -1312,8 +1325,6 @@ export function openTerminal(parent: HTMLElement, options: Options) {
           try { data = atob(frame.dataB64); } catch { return; }
           const bytes = Uint8Array.from(data, (char) => char.charCodeAt(0));
           opening.goOn();
-          // The output goes on where it was: nothing of it is lost.
-          if (behind && frame.segLast) { behind = false; refresh(); }
           if (recovery) {
             const pending = recovery;
             if (frame.seg !== pending.parts.length || pending.length + bytes.length > 4194304 ||
@@ -1383,7 +1394,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
             const said = early ? left.missed : 'terminal.inputRefused';
             if (said && !uncertain) setText(delivery, said);
             if (!early) releaseControl();
-            else if (left.whole === emptied) behind = true;
+            // The terminal opened again since, or what it waited for is here: what this one says is over.
+            else if (left.lines === opened && (afterSeq ?? 0) < left.needs) behind = Math.max(behind, left.needs);
           }
           submission.answered(frame.inSeq, frame.result);
           refresh();
@@ -1402,7 +1414,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
           return;
         case 'term.gap':
           recovery = { parts: [], length: 0, through: frame.toSeq };
-          applying = behind = false;
+          applying = false;
+          behind = 0;
           mapped = false;
           afterSeq = frame.toSeq;
           receivedSegBytes = 0;

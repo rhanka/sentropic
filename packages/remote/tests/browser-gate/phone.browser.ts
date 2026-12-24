@@ -564,6 +564,14 @@ test('should take a Ctrl-C alone in an endless scroll, and need no control again
   const lost = said('terminal.inputMissed');
   await lost.waitFor({ timeout: 2_000 });
   await key('Tab', 'disabled').waitFor({ timeout: 2_000 });
+  const panel = page.locator('#terminal-panel');
+  await panel.getByRole('textbox', { name: fr('terminal.sendLine'), exact: true }).fill('yes');
+  // The program goes on: none of its lines opens a key, nor the way of a text that nobody would read there.
+  for (const line of ['It scrolls.', 'It scrolls on.', 'It never ends.']) {
+    desk.output(line + '\r\n');
+    await written(page, line).waitFor({ timeout: 2_000 });
+    assert.deepEqual([await key('Tab').count(), await key('Ctrl-C').count(), await key(fr('terminal.send'), 'disabled').count()], [0, 1, 1], line);
+  }
   await page.screenshot({ path: '/shots/phone-endless.png', animations: 'disabled' });
   assert.equal(await inSight(lost), true);
   await key('Ctrl-C').tap({ timeout: 2_000 });

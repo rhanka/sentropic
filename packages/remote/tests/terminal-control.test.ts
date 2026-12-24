@@ -290,22 +290,64 @@ test('a key that a repair took is told until its line is over, and closes nothin
   assert.deepEqual([typed().at(-1), said('terminal.inputMissed')], [[3, '\r'], [false]]);
 });
 
-test('the keys that a repair closes before its word open again with the output that goes on, or with control taken again', (t) => {
-  const { receive, root, type, view } = terminal(t);
+test('the keys that a repair closes before its word open again with its whole screen, and with nothing else that the program writes', (t) => {
+  const { receive, root, type, typed, view } = terminal(t);
   const open = () => view.snapshot().writable;
   type('a');
-  receive(missed(1), { ...out(1), segLast: false, dataB64: btoa('x'.repeat(16_384)) });
+  receive(missed(1));
+  for (const seq of [1, 2, 3]) {
+    receive(out(seq));
+    type('b');
+    assert.deepEqual([open(), typed().length], [false, 1], 'no output says that the workstation takes a key again');
+  }
+  receive(...repair(8), { ...out(9), segLast: false, dataB64: btoa('x'.repeat(16_384)) });
   assert.equal(open(), false);
-  receive({ ...out(1), seg: 1 });
+  receive({ ...out(9), seg: 1 });
   assert.equal(open(), true);
   type('b');
-  receive(missed(2));
+  receive(missed(2), out(10));
   assert.equal(open(), false);
+  // A word that would never come leaves this way out.
   button(root, says('control.release')).click();
   receive(control('released', 1));
   button(root, says('control.take')).click();
   receive(control('granted', 2));
   assert.equal(open(), true);
+});
+
+test('what a person asks for during a repair never leaves by itself later: they have not seen what comes', (t) => {
+  const { receive, root, type, typed, view } = terminal(t);
+  const field = root.querySelector<HTMLInputElement>('form input')!;
+  const send = root.querySelector<HTMLButtonElement>('form button')!;
+  const told: string[] = [];
+  field.value = 'yes';
+  type('l');
+  // The workstation takes no key any more, its program writes on, then it tells what is lost and opens the terminal again.
+  for (const frame of [missed(1), out(1), ...repair(8)]) {
+    receive(frame);
+    view.withControl(() => { told.push('left'); }, () => { told.push('dropped'); });
+    assert.deepEqual([send.disabled, send.textContent], [true, says('terminal.send')], 'control is there: nothing offers to take it');
+    send.click();
+  }
+  receive(out(9));
+  assert.deepEqual([told, typed(), field.value], [['dropped', 'dropped', 'dropped', 'dropped'], [[1, 'l']], 'yes'], 'each one is told at once');
+  send.click();
+  assert.deepEqual(typed().slice(1), [[2, 'yes']], 'the screen is there: the person knows what they send it to');
+});
+
+test('a key refused while the terminal opens again closes the keys until the output of now is there, and nothing once it is', (t) => {
+  // The screen stays during a cut. What the program wrote meanwhile comes on it, and no key is taken before its end.
+  for (const [frames, open] of [
+    [[missed(1), out(4), out(5)], [false, false, true]],
+    [[out(4), out(5), missed(1)], [true, true, true]],
+  ] as const) {
+    const { receive, root, type, view } = terminal(t);
+    view.suspend();
+    view.resume();
+    receive({ ...opened, latestSeq: 5 }, synced(0));
+    type('a');
+    assert.deepEqual(frames.map((frame) => { receive(frame); return !button(root, '1').disabled; }), open);
+  }
 });
 
 test('a text that a repair refuses stays here without its return, and what the terminal answers by itself is not told', (t) => {
