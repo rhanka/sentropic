@@ -18,9 +18,10 @@ const FINISH = new Map<string, FinishReason>([
 export class ClaudeTurns {
   #turn: string | null = null;
   #ending: FinishReason | null = null;
-  // Consecutive text records render together. Keep at most one incomplete
-  // image marker from the finished text before the current cumulative preview.
+  // Withholding can make the tails of the source and the display differ.
+  // Keep at most one incomplete image marker from each.
   #textTail: string | null = null;
+  #sourceTail = '';
   readonly #tools = new Set<string>();
   readonly #finished = new Set<string>();
   #preview: { id: string; text: string } | null = null;
@@ -31,7 +32,7 @@ export class ClaudeTurns {
 
   preview(id: string, text: string): TurnEvent[] {
     if (!this.#turn || this.#ending || this.#finished.has(id) || this.#tools.size) return [];
-    if (hasInlineImage((this.#textTail ?? '') + text)) return [];
+    if (hasInlineImage((this.#textTail ?? '') + text) || hasInlineImage(this.#sourceTail + text)) return [];
     if (this.#preview && (this.#preview.id !== id || !text.startsWith(this.#preview.text))) return [];
     const delta = this.#preview ? text.slice(this.#preview.text.length) : (this.#textTail !== null ? '\n\n' : '') + text;
     this.#preview = { id, text };
@@ -42,6 +43,7 @@ export class ClaudeTurns {
     const turnId = this.#turn;
     this.#turn = this.#ending = null;
     this.#textTail = null;
+    this.#sourceTail = '';
     this.#tools.clear();
     this.#preview = null;
     return turnId === null ? [] : [{ turnId, kind: 'done', data: { finishReason: reason } }];
@@ -72,7 +74,9 @@ export class ClaudeTurns {
       visibleTool(block));
     // A marker can straddle text blocks or the end of an already sent preview.
     // Screen the complete visible text before slicing off that prefix.
-    const withholdText = hasInlineImage((this.#textTail ?? '') + blocksText(shown));
+    const whole = blocksText(shown);
+    const joinsImage = !!this.#textTail && this.#textTail !== this.#sourceTail && hasInlineImage(this.#textTail + whole);
+    const withholdText = hasInlineImage(this.#sourceTail + whole) || (!!this.#preview && joinsImage);
     const events: TurnEvent[] = [];
     if (shown.length || record.isApiErrorMessage) {
       if (!this.#turn) events.push({ turnId: id, kind: 'status', data: { status: 'started', metadata: {} } });
@@ -83,6 +87,8 @@ export class ClaudeTurns {
     for (const block of shown) {
       if (block.type === 'text') {
         const id = string(message.id);
+        const final = visibleText(string(block.text));
+        this.#sourceTail = inlineImageTail(this.#sourceTail + final);
         this.#finished.add(id);
         if (this.#finished.size > 64) this.#finished.delete(this.#finished.values().next().value!);
         if (withholdText) {
@@ -92,8 +98,10 @@ export class ClaudeTurns {
           }
           continue;
         }
-        const final = visibleText(string(block.text));
-        let text = (this.#textTail !== null ? '\n\n' : '') + final;
+        // A URL parser ignores newlines. Separate two innocent pieces made
+        // adjacent only by withholding, without losing the later text.
+        const separator = this.#textTail === null ? '' : joinsImage ? ' \n\n' : '\n\n';
+        let text = separator + final;
         if (this.#preview) {
           if (id !== this.#preview.id || !final.startsWith(this.#preview.text)) {
             this.#preview = null;
@@ -104,9 +112,10 @@ export class ClaudeTurns {
           this.#preview = null;
         }
         for (const delta of splitText(text)) events.push({ turnId, kind: 'content_delta', data: { delta } });
-        this.#textTail = inlineImageTail((this.#textTail ?? '') + final);
+        this.#textTail = inlineImageTail((this.#textTail ?? '') + separator + final);
       } else {
         this.#textTail = null;
+        this.#sourceTail = '';
         events.push(...this.#tool(turnId, block));
       }
     }
@@ -137,6 +146,7 @@ export class ClaudeTurns {
     const toolCallId = wireId(string(block.tool_use_id));
     if (!this.#turn || !this.#tools.delete(toolCallId)) return [];
     this.#textTail = null;
+    this.#sourceTail = '';
     const { text: output, ...cut } = extractText(resultText(block));
     return [{ turnId: this.#turn, kind: 'tool_call_result', data: {
       toolCallId, output, isError: block.is_error === true, ...cut,
