@@ -16,6 +16,7 @@ export interface SummaryTarget {
   readonly env?: NodeJS.ProcessEnv;
   readonly sampledAt?: number;
   readonly loop?: () => Loop | undefined;
+  readonly waiting?: () => Promise<number | undefined>;
   readonly allowed: () => Promise<boolean>;
   readonly handoff: Handoff;
 }
@@ -122,6 +123,10 @@ export class SummaryPublisher {
           if (!await this.authorized() || !await target.allowed()) continue;
           const next = await this.read(target);
           if (!next) continue;
+          if (target.waiting && next.activity !== 'finished') {
+            const count = await target.waiting();
+            if (count !== undefined) next.messages = count;
+          }
           const prior = this.cache.get(target.sid);
           const elapsed = Date.now() - (this.#measured.get(target.sid) ?? -Infinity);
           const record = minuteUpdate(prior, next, elapsed);
