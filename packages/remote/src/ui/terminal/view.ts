@@ -141,7 +141,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   host.tabIndex = -1;
   const screen = Object.assign(doc.createElement('div'), { className: 'remote-screen' });
   screen.append(host);
-  const opening = mountOpening(screen, () => { uncover(true); refresh(); }, refresh);
+  const opening = mountOpening(screen, () => { uncover(true); refresh(); }, refresh, giveUp);
   const foot = Object.assign(doc.createElement('div'), { className: 'remote-screen-foot' });
   host.append(foot);
   const end = action(foot, null, goToEnd);
@@ -255,9 +255,21 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     uncover(false);
   }
 
+  /** Nothing more of an opening comes, and its end is missing: what came is all that there is to see. */
+  function giveUp() {
+    // A cut has its own words, and the rest can come after it.
+    if (!mapped || onHold) { opening.goOn(); return; }
+    opening.stop();
+    uncover(true);
+    setText(outputStatus, 'terminal.outputPartial');
+    if (shows(status, 'terminal.opening')) note(standing());
+    refresh();
+  }
+
   /** This record is on the terminal. An opening shows nothing before the output of now. */
   function arrived(record: { firstSeq: number; lastSeq: number; segLast: boolean }) {
     const first = opening.going;
+    if (record.segLast && opened && record.lastSeq >= opened.latestSeq && shows(outputStatus, 'terminal.outputPartial')) outputStatus.textContent = '';
     if (!opening.written(record)) return;
     uncover(true);
     if (!first) return;
@@ -1196,6 +1208,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
           if (frame.gap || recovery) {
             recovery ??= { parts: [], length: 0 };
             setText(outputStatus, 'terminal.outputGap');
+            // The loss goes up to the last record: nothing is left to come before the program writes again.
+            if (recovery.through !== undefined && recovery.through >= frame.latestSeq) recovery = undefined;
           }
           // The program places its words by the columns and the rows of its own screen: another size mixes them up.
           const grid = gridOf(frame.size);
@@ -1214,6 +1228,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
           let data: string;
           try { data = atob(frame.dataB64); } catch { return; }
           const bytes = Uint8Array.from(data, (char) => char.charCodeAt(0));
+          opening.goOn();
           if (recovery) {
             const pending = recovery;
             if (frame.seg !== pending.parts.length || pending.length + bytes.length > 4194304 ||

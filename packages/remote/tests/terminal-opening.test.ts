@@ -5,7 +5,7 @@ import type { TestContext } from 'node:test';
 import type { BrowserFrame, BrowserRecord } from '../src/broker/protocol.ts';
 import { messages } from '../src/ui/i18n/messages.ts';
 import type { MessageKey } from '../src/ui/i18n/messages.ts';
-import { LATE_MS } from '../src/ui/terminal/opening.ts';
+import { LATE_MS, SILENT_MS } from '../src/ui/terminal/opening.ts';
 import { openTerminal } from '../src/ui/terminal/view.ts';
 import { address, browserFixture, button, opened } from './fixtures/ui/browser.ts';
 
@@ -39,6 +39,8 @@ function opening(t: TestContext, latestSeq = 40, writes?: (() => void)[]) {
     /** What an opening that lasts says, if it says something. */
     far: () => wait().hidden ? undefined : wait().querySelector('p')!.textContent,
     shows: () => Buffer.concat(f.surfaces[0].chunks).toString(),
+    /** What the page says of the output, above the screen. */
+    said: () => f.root.querySelectorAll('p[role=status]')[1].textContent,
     /** The keyboard types in the terminal. */
     input: () => input,
     lasts: (ms = LATE_MS) => t.mock.timers.tick(ms),
@@ -154,6 +156,69 @@ test('who has control and asks to see an opening before its end can type there',
   assert.deepEqual(types(page), ['1', 'y', 'yes', 'Yes']);
   receive(kept(21, 40));
   assert.equal(status(), en('control.granted'));
+});
+
+test('an opening whose last record never ends shows what came once nothing more comes, and says that its end can be missing', (t) => {
+  const page = opening(t);
+  const { receive, opens, status, blank, far, lasts, said, view, shows } = page;
+  opens();
+  view.acquire();
+  receive(granted, kept(1, 20));
+  lasts(SILENT_MS - 1);
+  // The end of this one is lost, and the program waits at its prompt.
+  receive(kept(21, 39), kept(40, 40, { segLast: false }));
+  lasts(SILENT_MS - 1);
+  assert.deepEqual([blank(), said()], [true, ''], 'it is not over while something comes');
+  lasts(1);
+  assert.deepEqual([status(), blank(), far(), said()], [en('control.granted'), false, undefined, en('terminal.outputPartial')]);
+  assert.deepEqual(types(page), ['1', 'y', 'yes', 'Yes'], 'the person sees where, and knows what can be missing');
+  receive(kept(40, 40, { seg: 1 }));
+  assert.deepEqual([said(), shows()], ['', '1-20 21-39 40-40 40-40 '], 'its end came after all');
+});
+
+test('who looks at an opening before its end is told too that its end can be missing', (t) => {
+  const { receive, opens, status, lasts, said, root } = opening(t);
+  opens();
+  receive(kept(1, 39));
+  lasts();
+  button(root, en('terminal.pastShow')).click();
+  lasts(SILENT_MS);
+  assert.deepEqual([status(), said()], [en('control.released'), en('terminal.outputPartial')]);
+});
+
+test('a cut gives no opening up: the rest can come after it', (t) => {
+  const { receive, opens, status, blank, lasts, said, view } = opening(t);
+  opens();
+  receive(kept(1, 20));
+  view.suspend();
+  lasts(3 * SILENT_MS);
+  assert.deepEqual([status(), blank(), said()], [en('terminal.offline'), true, '']);
+  view.resume();
+  opens();
+  lasts(SILENT_MS - 1);
+  assert.deepEqual([status(), blank(), said()], [en('terminal.opening'), true, '']);
+  view.hold();
+  opens();
+  lasts(2 * SILENT_MS);
+  assert.deepEqual([blank(), said()], [true, ''], 'nor while the list has not named the session again');
+  view.back();
+  lasts(SILENT_MS);
+  assert.deepEqual([status(), blank(), said()], [en('control.released'), false, en('terminal.outputPartial')]);
+});
+
+test('a loss that takes the last record too leaves nothing to wait for: the terminal is open, and says what it lost', (t) => {
+  const page = opening(t);
+  const { receive, opens, status, blank, said, view, root } = page;
+  opens();
+  receive(kept(1, 39), { t: 'term.gap', ch: 2, fromSeq: 40, toSeq: 40 });
+  opens({ gap: true });
+  assert.deepEqual([status(), said(), button(root, en('control.take')).disabled], [en('control.released'), en('terminal.outputGap'), false]);
+  view.acquire();
+  receive(granted);
+  assert.deepEqual([status(), blank()], [en('control.granted'), false]);
+  assert.deepEqual(types(page), ['1', 'y', 'yes', 'Yes']);
+  receive(kept(41, 41, { segLast: false }));
+  assert.equal(page.shows(), '41-41 ', 'what the program writes from now on shows as it comes');
 });
 
 test('a text of the conversation does not wait for the lines of a terminal that nobody looks at', (t) => {
