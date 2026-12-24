@@ -56,6 +56,7 @@
   - [x] M2: an empty list always says why and what to do next.
   - [x] M3: the browser gate waits for the human title and captures the conversation; the published theme has light colours only.
   - [x] R2-M1: a closed conversation is watched by nothing any more, and one put back in the page finds its place again.
+  - [x] CI: the browser gate follows the new list, the language menu and the open field; with two workspaces it proves that the name kept by the identity service reaches the right row.
 - [ ] **Lot 4 — Field always open**
   - [x] One tap on « Send » in the terminal submits: the text goes first, its return alone once the workstation wrote it; a text that did not arrive stays in the field.
   - [x] A refusal of control is final: the passkey step and its window close at once, and the person can ask again.

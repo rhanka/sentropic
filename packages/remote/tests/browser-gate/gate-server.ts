@@ -41,7 +41,10 @@ while (!workstationLive) {
   workstationLive = await dialWorkstation({
     tier, record, ca: read('ca.crt'), privateKey: createPrivateKey(read('workstation.pem')),
     // The read model takes rows in ascending session id order only.
-    sessions: [{ sid: 'gate-grant-shell', name: 'Gate grant shell' }, { sid: 'gate-shell', name: 'Gate shell' }],
+    sessions: [
+      { sid: 'gate-grant-shell', name: 'Gate grant shell', workspaceId: 'ws-gate-grant' },
+      { sid: 'gate-shell', name: 'Gate shell', workspaceId: 'ws-gate' },
+    ],
     refusesAcquire: () => refusesAcquire,
   }).then(() => true, () => false);
   if (!workstationLive) await sleep(1_000);

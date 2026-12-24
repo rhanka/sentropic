@@ -29,7 +29,8 @@ export interface WorkstationOptions {
   readonly privateKey: KeyObject;
   readonly ca: string;
   readonly record: RecordEvent;
-  readonly sessions: readonly { readonly sid: string; readonly name: string }[];
+  /** Only the id of a workspace leaves the workstation: its name is the one of the authority. */
+  readonly sessions: readonly { readonly sid: string; readonly name: string; readonly workspaceId: string }[];
   readonly refusesAcquire: () => boolean;
   /** What each opened terminal runs; an interactive bash when absent. */
   readonly shell?: readonly [string, ...string[]];
@@ -82,8 +83,8 @@ export function dialWorkstation(options: WorkstationOptions): Promise<void> {
 
     const publishCatalogue = () => {
       const snapId = `snap-${++snapshots}`;
-      const rows = options.sessions.map(({ sid, name }) => ({
-        sid, name, operable: true, generation: 1, incarnation: 'inc-1', workStatus: 'working', cliHost: 'gate-host', workspaceId: 'ws-gate',
+      const rows = options.sessions.map(({ sid, name, workspaceId }) => ({
+        sid, name, operable: true, generation: 1, incarnation: 'inc-1', workStatus: 'working', cliHost: 'gate-host', workspaceId,
       }));
       sendCredited({ t: 'cat.snapshot.part', ch: 1, catSeq: ++catSeq, nodeId: tier.nodeId, snapId, part: 0, rows });
       sendCredited({
