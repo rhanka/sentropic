@@ -214,3 +214,102 @@ it('requires an unexpired grant and fresh evidence at publication, even after th
     expect(t.sent.some(row => metadata(row)?.disposition === 'refused'), why).toBe(true);
   }
 });
+
+it('a wrong answer record leaves the link up', async () => {
+  const { broker, sid, client, watch } = await shared(true);
+  watch();
+  await until(() => broker.of('sx.event').length === 4);
+  for (const invalid of examples.neverPassTheGrammar) broker.say({ ...invalid, sid });
+  broker.say({ ...answers[0].record, sid, ch: 99 });
+  broker.say({ ...answers[0].record, sid });
+  expect(client.getState()).toBe('ready');
+  await until(() => broker.of('sx.event').some(e => metadata(e)?.disposition === 'refused'));
+  expect(client.getState()).toBe('ready');
+});
+
+it('8,192 bytes leave with an id, 8,193 without, and the other terminal stays connected', async () => {
+  const measure = (e: any) => trunkRecordJcsBytes({ ...e, ch: Number.MAX_SAFE_INTEGER, s: Number.MAX_SAFE_INTEGER }).length;
+  // Keep each measurement on a first wait with identical envelope lengths.
+  // No busy transition or partial rewrite of a previous ask can enter the sample.
+  async function send(content: string, id: string) {
+    const { broker, claude, sid, revision, client, watch, bridge } = await shared(true);
+    broker.say({ t: 'term.open', ch: 3, sid, mode: 'observe', afterSeq: null,
+      receivedSegBytes: 0, shareRevision: revision });
+    await until(() => broker.of('term.opened').length === 2);
+    claude.append(user('u2', 'go', { promptId: 'prompt-1' }));
+    const at = Date.now();
+    claude.setSession({ status: 'waiting', statusUpdatedAt: at, waitingFor: 'permission prompt' });
+    watch();
+    const events = () => broker.of('sx.event');
+    await until(() => events().length === 5);
+    const base = join(claude.env.HOME, '.config', 'sentropic', 'live-text', SESSION);
+    await until(() => existsSync(base + '.want'));
+    writeFileSync(base + '.part', JSON.stringify({ ...cards.write.ask, pid: claude.pid, session: SESSION, at, since: at,
+      asks: [{ ...request('write'), id, input: { file_path: '/work/big.txt', content } }] }), { mode: 0o600 });
+    renameSync(base + '.part', base + '.ask');
+    await until(() => events().length === 6);
+    expect(client.getState()).toBe('ready');
+    expect(bridge.activeChannelCount()).toBe(2);
+    return events()[5]!;
+  }
+  const prefix = '🍎"\\\n';
+  const first = await send(prefix, request('write').id);
+  expect(metadata(first).requestId).toBe(request('write').id);
+  const content = prefix + 'x'.repeat(8192 - measure(first));
+  const exact = await send(content, largest.requestId);
+  expect(metadata(exact).requestId).toBe(largest.requestId);
+  expect(measure(exact)).toBe(8192);
+  const preview = await send(content + 'x', largest.requestId);
+  expect(metadata(preview).target).toBe('big.txt');
+  expect(metadata(preview).requestId).toBeUndefined();
+});
+
+it('a refreshed file does not extend an expired display', async () => {
+  const t = await showing();
+  const now = t.last().expiresAt + 1;
+  t.now.mockReturnValue(now);
+  t.put({ at: now, pid: t.claude.pid, asks: [request('bash')] });
+  let wrote = false;
+  t.channel.withLease = async (_record, send) => {
+    send();
+    wrote = existsSync(t.path('answer'));
+    if (wrote) renameSync(t.path('answer'), t.path('taken'));
+    return true;
+  };
+  await t.answer({ ...answers[0].record, grantExpiresAtMs: now + 60_000 });
+  expect(wrote).toBe(false);
+  expect(t.last()).toMatchObject({ disposition: 'refused', reason: 'stale-request' });
+});
+
+it('stop retracts a published file before a slow lease call returns', async () => {
+  const t = await showing();
+  let release!: () => void;
+  const stalled = new Promise<void>(resolve => { release = resolve; });
+  t.channel.withLease = async (_record, send) => { send(); await stalled; return true; };
+  const result = t.answer();
+  try {
+    await until(() => existsSync(t.path('answer')));
+    t.stream.close();
+    expect(existsSync(t.path('answer'))).toBe(false);
+  } finally { release(); await result; }
+});
+
+it('retracts at grant expiry even during a stalled control check', async () => {
+  const t = await showing();
+  const expiry = t.now() + 1000;
+  let renewal = false;
+  let release!: () => void;
+  const stalled = new Promise<void>(resolve => { release = resolve; });
+  t.channel.withLease = async (_record, send) => {
+    if (!existsSync(t.path('answer'))) send();
+    else { renewal = true; await stalled; }
+    return true;
+  };
+  const result = t.answer({ ...answers[0].record, grantExpiresAtMs: expiry });
+  try {
+    await until(() => renewal);
+    t.now.mockReturnValue(expiry);
+    await until(() => !existsSync(t.path('answer')));
+  } finally { release(); await result; }
+  expect(t.last()).toMatchObject({ disposition: 'refused', reason: 'control-lost' });
+});
