@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import type { TrunkRecord } from '../src/broker/protocol.ts';
-import { attachment, b64, scenario, terminal } from './fixtures/broker/scenario.ts';
+import { attachment, b64, controlled, scenario, terminal } from './fixtures/broker/scenario.ts';
 
 // The workstation says that its terminal changed size, once, before the first output at that size
 // (`x-term-size`, CM-RECORDS.md). The limit of a size in `term.opened` belongs to pull request 1.
@@ -132,4 +132,66 @@ test('a size during a gap waits for the terminal to be opened again', async (t) 
   node.receive(resized(ch, { cols: 110, rows: 40 }));
   assert.deepEqual(sizes(page.socket.frames), []);
   stays();
+});
+
+test('a size of a share that may not be read any more is neither relayed nor kept for the next open', async (t) => {
+  const flow = () => new Promise((resolve) => { setImmediate(resolve); });
+  const verifyWorkspace = async ({ workspaceId }: { workspaceId: string }) =>
+    workspaceId === 'ws-a' ? { workspaceId, name: 'A' } : await new Promise<null>(() => {});
+  const shared = { sid: terminal.sid, operable: true, workStatus: 'working', generation: terminal.generation, incarnation: terminal.incarnation,
+    shareRevision: 'a'.repeat(22) };
+  const changes: Record<string, { first?: object; next: object; extra?: Parameters<typeof scenario>[2] }> = {
+    revoked: { next: { instanceStatus: 'revoked' } },
+    excluded: { next: { excluded: true } },
+    'revision gone': { next: { shareRevision: undefined } },
+    // The list changed its workspace: until it is checked, the share approved before proves nothing.
+    'workspace being checked': { first: { workspaceId: 'ws-a' }, next: { workspaceId: 'ws-b' }, extra: { verifyWorkspace } },
+  };
+  for (const [change, { first = {}, next, extra = {} }] of Object.entries(changes)) {
+    const s = scenario(t, undefined, extra);
+    const node = s.node(), page = await s.browser();
+    let catSeq = 0;
+    const list = (fields: object) => {
+      const snapId = 'list-' + catSeq;
+      node.receive({ v: 1, ch: 1, s: 1, catSeq: ++catSeq, t: 'cat.snapshot.part', nodeId: attachment.nodeId, snapId, part: 0,
+        rows: [{ ...shared, ...fields }] } as TrunkRecord, 300);
+      node.receive({ v: 1, ch: 1, s: 2, catSeq: ++catSeq, t: 'cat.snapshot.end', nodeId: attachment.nodeId, snapId, partCount: 1, totalRows: 1, truncatedRows: 0 } as TrunkRecord, 180);
+    };
+    list(first);
+    await flow();
+    page.open();
+    const ch = node.socket.last('term.open').ch;
+    node.receive(opened(ch, { cols: 80, rows: 24 }));
+    list({ ...first, ...next });
+    await flow();
+    node.receive(resized(ch, { cols: 110, rows: 40 }));
+    assert.deepEqual(sizes(page.socket.frames), [], change);
+    node.drop();
+    const opens = s.node().socket.all('term.open').map(({ cols, rows }) => [cols, rows]);
+    assert.ok(opens.every(([cols, rows]) => cols === 80 && rows === 24), change + ': ' + JSON.stringify(opens));
+  }
+});
+
+test('a size is not relayed under a fence, nor on a mapping left behind by a resume', async (t) => {
+  let confirmed = true;
+  const s = scenario(t, undefined, { isGenerationConfirmed: () => confirmed });
+  const node = s.node(), page = await s.browser();
+  node.catalogue();
+  page.open();
+  const ch = node.socket.last('term.open').ch;
+  node.receive(opened(ch, { cols: 80, rows: 24 }));
+  confirmed = false;
+  node.receive(resized(ch, { cols: 110, rows: 40 }));
+  assert.deepEqual(sizes(page.socket.frames), [], 'fenced');
+  confirmed = true;
+  const parked = scenario(t);
+  const { browser, node: host, ch: left } = await controlled(parked);
+  browser.drop();
+  const restored = await parked.browser(browser.id);
+  restored.resume(7);
+  const live = host.socket.last('term.open').ch;
+  host.opened(live, 7);
+  host.receive(resized(left, { cols: 110, rows: 40 }));
+  assert.deepEqual(sizes(restored.socket.frames), [], 'the mapping left behind');
+  assert.equal(host.socket.closed, undefined);
 });

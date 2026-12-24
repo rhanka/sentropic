@@ -1440,9 +1440,11 @@ export class RemoteBroker {
       if (mapping.chat) this.#olderPage?.(mapping.chat.view, record, encodedBytes ?? Infinity);
       return;
     }
-    // A size and nothing else: no credit, no control, never a `term.resize`. Any other one is ignored.
+    // A size and nothing else: no credit, no control, never a `term.resize`. Any other one is ignored. Only on a
+    // share that may still be read as it was opened, as the conversation (review r2 M9): neither side effect else.
     const { cols, rows } = { ...record.size };
-    if (this.#observing(channel) && record.incarnation === channel.identity?.incarnation &&
+    if (this.#observing(channel) && !!channel.identity && this.#readable(channel.node, channel.sid, channel.identity) &&
+        record.incarnation === channel.identity.incarnation &&
         [cols, rows].every((value) => ordinal(value, 1) && value <= 65_535)) {
       channel.size = { cols, rows };
       this.#sendChannel(channel, { t: 'x-term-size', ch: channel.ch, sid: channel.sid, incarnation: record.incarnation, size: { ...channel.size } });
