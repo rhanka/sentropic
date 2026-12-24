@@ -22,7 +22,7 @@
 - [x] BRDB-EX1. Update only the package Makefile's exact PostgreSQL test count so new cases run under the existing gate. Revert together with those cases.
 
 ## Plan / Todo
-- [ ] Test failed entry, activation and sweep in `trunk-v1.test.ts` and preserve definitive denials on real answers.
+- [x] Test failed entry, activation and sweep in `trunk-v1.test.ts` and preserve definitive denials on real answers. Five failures before the change, all 23 trunk tests passing afterwards.
 - [x] Add PostgreSQL entry and controlled input cases for 3, 5 and 10 second locks in `migration-job-pg.test.ts`.
 - [ ] Exercise refused connections, competing claim and passkey recovery in `migration-job-pg.test.ts`.
 - [ ] Fence stale authority and verify renewal, clock and hard expiry in `broker-generation-r4.test.ts` and `main-startup.test.ts`.

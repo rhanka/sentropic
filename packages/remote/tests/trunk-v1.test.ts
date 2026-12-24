@@ -48,7 +48,7 @@ class Peer implements UpgradeSocket {
 
 function harness(authority?: () => {
   brokerGeneration: number; bootId: string; stateGeneration: number; trunkId: string; authorityExpiresAtMs: number;
-}, expiresAt = Infinity, operate = true) {
+}, expiresAt = Infinity, operate = true, beforeLookup: () => void | Promise<undefined> = () => {}) {
   const clock = new Clock();
   const events: string[] = [];
   const received: { record: unknown; bytes: number | undefined }[] = [];
@@ -63,6 +63,8 @@ function harness(authority?: () => {
     tenantId: 'sentropic',
     userId: 'owner',
     lookup: (nodeId, ref) => {
+      const failed = beforeLookup();
+      if (failed) return failed;
       const key = approvedKey({ nodeId: 'workstation-1', enrollmentRef: 'remote-pinned-node', publicKey: keys.publicKey })(nodeId, ref);
       return key && { ...key, expiresAt, operate };
     },
@@ -142,6 +144,66 @@ function stateApplied(peer: Peer, s = 2) {
   const imageSha256 = createHash('sha256').update(canonicalBytes(begin)).digest('hex');
   return { v: 1, t: 'state.applied', ch: 0, s, syncGeneration: 1, stateRevision: 0, imageSha256 };
 }
+
+for (const phase of ['auth', 'activation', 'sweep'] as const) {
+  test(`should let the workstation retry a failed ${phase} lookup without declaring its key invalid`, async () => {
+    let down = false;
+    const { adapter, admissions } = harness(undefined, Infinity, true, () => {
+      if (down) return Promise.reject(new Error('statement timeout'));
+    });
+    const { peer } = connected(adapter);
+    down = phase === 'auth';
+    peer.send(auth(challenge(peer.last('hello'))));
+    if (!down) {
+      down = phase === 'activation';
+      peer.send(stateApplied(peer));
+    }
+    if (!down) {
+      down = true;
+      adapter.sweep();
+    }
+    await new Promise(resolve => setImmediate(resolve));
+    const failure = peer.last('err');
+    assert.equal(failure.code, 'broker-generation-unconfirmed');
+    assert.equal(failure.retryable, true);
+    assert.equal(peer.closes, 1);
+    assert.equal(adapter.activeLinkCount(), 0);
+    assert.equal(admissions.length, phase === 'sweep' ? 1 : 0);
+    down = false;
+    const next = connected(adapter).peer;
+    next.send(auth(challenge(next.last('hello'))));
+    next.send(stateApplied(next));
+    assert.equal(adapter.activeLinkCount(), 1);
+  });
+}
+
+test('should distinguish an empty answer from a synchronous database failure', async () => {
+  let missing = false;
+  const { adapter } = harness(undefined, Infinity, true, () => {
+    if (missing) return Promise.resolve(undefined);
+    throw new Error('unavailable');
+  });
+  for (const absent of [false, true]) {
+    missing = absent;
+    const { peer } = connected(adapter);
+    peer.send(auth(challenge(peer.last('hello'))));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(peer.last('err').code, absent ? 'identity-mismatch' : 'broker-generation-unconfirmed');
+    assert.equal(peer.last('err').retryable, !absent);
+  }
+});
+
+test('should mark a missing authority at ready and a lost generation as retryable', () => {
+  const { adapter } = harness(() => ({
+    brokerGeneration: 1, bootId: 'boot', stateGeneration: 1, trunkId: '', authorityExpiresAtMs: 0,
+  }));
+  const { peer } = connected(adapter);
+  peer.send(auth(challenge(peer.last('hello'))));
+  assert.equal(peer.last('err').retryable, true);
+  const pending = connected(adapter).peer;
+  adapter.closeTrunk('unconfirmed');
+  assert.equal(pending.last('err').retryable, true);
+});
 
 test('should expose a canonical hello challenge bound to the pinned node tuple without leaking nodeId', () => {
   const { adapter } = harness();
