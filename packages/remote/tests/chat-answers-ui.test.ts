@@ -98,6 +98,9 @@ test('each card of the examples shows every field and its buttons', async (t) =>
     assert.deepEqual([args, buttons()], shown[name] ?? [[], [THERE]], name);
     assert.equal(text('.st-chatPermission__actions, .st-chatPermission__status').length, shown[name] ? 2 : 0, name);
     if (name === 'question') assert.deepEqual(text('.st-chatPermission__request > p'), ['La même qu’en production', 'Plus rapide, moins fidèle', 'Des objets en mémoire']);
+    // The third one is typed in the command, as six letters: it has no mark.
+    const signs = [...root.querySelectorAll('.st-chatPermission [role=img]')].map((sign) => sign.textContent + ' = ' + sign.getAttribute('aria-label'));
+    assert.deepEqual(signs, name === 'bashThatWidens' ? ['\\u00a0 = caractère invisible U+00A0', '\\r = caractère invisible U+000D', '\\u202e = caractère invisible U+202E'] : [], name);
   }
 });
 
