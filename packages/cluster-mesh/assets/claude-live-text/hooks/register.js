@@ -122,6 +122,106 @@ export function register(on) {
 
 const LIMIT = 65_536
 
+// Only a positive reply from inside an enabled sandbox proves the directory
+// is closed. A failed process can also exit nonzero, so do not infer from that.
+async function privateForSession($, workspace, base, prompt) {
+  const info = await $.session.info()
+  if (info.promptId !== prompt || info.state?.status !== 'waiting' ||
+      !['permission prompt', 'input needed'].includes(info.state.waitingFor) ||
+      !(await $.session.surfaces()).includes('terminal')) return false
+  const { value } = await $.state.get({ plugin: 'engine', key: 'rules' })
+  if (!Array.isArray(value?.directories)) return false
+  for (const path of [workspace, await $.session.cwd(), ...value.directories.map(d => d.path)]) {
+    if (!path?.startsWith('/')) return false
+    const dir = await $.fs.stat(path, { resolve: true })
+    if (dir.kind !== 'dir' || !dir.realPath?.startsWith('/') || dir.realPath === '/' ||
+        base === dir.realPath || base.startsWith(dir.realPath + '/')) return false
+  }
+  const sandbox = await $.settings.read({ key: 'sandbox' })
+  if (sandbox === undefined || sandbox?.enabled === false) return true
+  if (sandbox?.enabled !== true) return false
+  const check = 'test -d "$1" && if test -w "$1"; then echo yes; else echo no; fi'
+  const probe = await $.process.run(['/bin/sh', '-c', check, 'check', base], { sandbox: true, timeoutMs: 500 })
+  return probe.exitCode === 0 && !probe.stderr && probe.stdout.trim() === 'no'
+}
+
+function decisionFor(ask, file, id, digest) {
+  if (file.v !== 1 || file.id !== id || file.digest !== digest ||
+      Object.keys(file).some(k => !['v', 'id', 'digest', 'decision', 'answers'].includes(k))) return
+  if (file.decision === 'deny' && !('answers' in file)) return { behavior: 'deny', interrupt: true }
+  if (file.decision !== 'allow') return
+  if (ask.tool !== 'AskUserQuestion') return 'answers' in file ? undefined : { behavior: 'allow' }
+  const questions = ask.input.questions
+  if (!Array.isArray(questions) || questions.length !== 1 || questions[0].multiSelect !== false ||
+      !Array.isArray(file.answers) || file.answers.length !== 1) return
+  const { question, options } = questions[0]
+  const answer = file.answers[0]
+  if (Object.keys(answer).length !== 1 || !Array.isArray(answer.options) || answer.options.length !== 1) return
+  const index = answer.options[0]
+  if (!Number.isSafeInteger(index) || index < 0 || index >= options.length || index >= 64) return
+  return { behavior: 'allow', updatedInput: { ...ask.input, answers: { [question]: options[index].label } } }
+}
+
+// One closure per dispatch, even for identical consecutive inputs.
+function response($, entry, workspace, prior, signal) {
+  const { ask, session } = entry
+  let finish, timer, id, digest, stopped = false, listening = false
+  const done = new Promise(resolve => { finish = resolve })
+  const cancel = decision => {
+    if (stopped) return
+    stopped = true
+    finish(decision ? { decision } : {})
+    try { timer?.cancel() } catch {}
+    signal?.removeEventListener('abort', abort)
+  }
+  const abort = () => cancel()
+  signal?.addEventListener('abort', abort, { once: true })
+  const ready = prior.then(r => r && !Object.keys(r).length).catch(() => false)
+  const result = ready.then(ok => ok ? done : prior)
+  async function offer(path) {
+    if (stopped || signal?.aborted || !['Bash', 'Edit', 'Write', 'WebFetch', 'AskUserQuestion'].includes(ask.tool) ||
+        !await ready) return
+    try {
+      if (!id) {
+        if (!await privateForSession($, workspace, path.slice(0, -session.length - 1), ask.prompt)) return cancel()
+        const bytes = new TextEncoder().encode(JSON.stringify(ask.input))
+        const hash = await crypto.subtle.digest('SHA-256', bytes)
+        digest = Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, '0')).join('')
+        id = crypto.randomUUID()
+      }
+      if (!stopped) return id
+    } catch { cancel() }
+  }
+  function listen(path, active, file) {
+    if (listening || stopped) return
+    listening = true
+    const name = path + '.' + id
+    async function poll() {
+      if (stopped || !active()) return cancel()
+      try {
+        const info = await $.fs.stat(name + '.answer')
+        if (info.kind !== 'file' || info.isLink || info.size > 8192 ||
+            !Number.isInteger(info.version) || info.version <= 0) return cancel()
+        const raw = await $.fs.read(name + '.answer')
+        const decision = decisionFor(ask, JSON.parse(raw), id, digest)
+        if (!decision || !await privateForSession($, workspace, path.slice(0, -session.length - 1), ask.prompt) ||
+            await file.answerPath(session) !== path) return cancel()
+        // A take-back and a new send can cross the sandbox probe. A stopped
+        // workstation might also leave a file past its two-second deadline.
+        const age = await $.clock.now() - info.mtimeMs
+        if (!(age >= -1 && age < 2000)) return cancel()
+        const current = await $.fs.stat(name + '.answer')
+        if (current.version !== info.version || current.isLink || !active() || stopped) return cancel()
+        await $.fs.rename(name + '.answer', name + '.taken')
+        return cancel(decision)
+      } catch { /* Missing, or the workstation took it back. */ }
+      if (!stopped && !(timer = schedule($, 100, poll))) cancel()
+    }
+    void poll()
+  }
+  return { result, offer, listen, cancel }
+}
+
 async function time($) {
   try { return await $.clock.now() } catch { return null }
 }
