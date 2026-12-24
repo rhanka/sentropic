@@ -48,7 +48,7 @@ const ASKED = 2_900;
 const encoder = new TextEncoder();
 const shortened = (words: string) => words.endsWith('…') && encoder.encode(JSON.stringify(words)).length > ASKED;
 /** What an eye does not see, or what turns the order of the letters round. A line break and a tab are seen. */
-const UNSEEN = /(?![\n\t ])[\p{C}\p{Z}\p{DI}\u2800]/gu;
+export const UNSEEN = /((?![\n\t ])[\p{C}\p{Z}\p{DI}\u2800])/gu;
 // They speak of the feed, not of a turn. The last one counts.
 const NOTICES: readonly unknown[] = ['capabilities', 'delivery'];
 
@@ -78,11 +78,10 @@ function ask(tool: Tool, more: string): Tool {
   return tool;
 }
 
+/** How a sign that is not seen is written out. */
+export const written = (sign: string) => sign.replace(/[^]/g, (unit) => '\\u' + unit.charCodeAt(0).toString(16).padStart(4, '0'));
 /** The words of a call or of a request, as a person can judge them: what is not seen is written out, so a command never looks like another one. */
-export const plain = (words: string) => words.replaceAll('\r\n', '\n').replace(UNSEEN, (letter) =>
-  letter.replace(/[^]/g, (unit) => '\\u' + unit.charCodeAt(0).toString(16).padStart(4, '0')));
-/** The same with every sign: a return of the carriage is written out too. For a request that is answered here. */
-export const exact = (words: string) => plain(words.replaceAll('\r', '\\r'));
+export const plain = (words: string) => words.replaceAll('\r\n', '\n').replace(UNSEEN, written);
 const named = (name: string) => {
   const letters = [...name];
   return plain(letters.length > NAME ? letters.slice(0, NAME).join('') + '…' : name);
