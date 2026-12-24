@@ -15,6 +15,11 @@ export interface SessionSummary {
   readonly model?: unknown;
   readonly contextUsed?: unknown;
   readonly quota?: unknown;
+  readonly seat?: unknown;
+  readonly messages?: unknown;
+  readonly gateway?: unknown;
+  readonly served?: unknown;
+  readonly jobs?: unknown;
 }
 export type SessionRow = CatalogueRow & { readonly summary?: SessionSummary };
 
