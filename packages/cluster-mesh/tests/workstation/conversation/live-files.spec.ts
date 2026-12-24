@@ -65,6 +65,39 @@ describe('one private request per followed Claude session', () => {
     expect(readdirSync(dir)).toEqual([]);
   });
 
+  it.each(['close', 'expiry'])('lets the newest program serve until %s, then restores the older reader', async why => {
+    const { root, file, reader, write } = setup();
+    const newer = new LiveTextFiles({ XDG_CONFIG_HOME: root }).follow(SESSION);
+    try {
+      await reader.renew();
+      await newer.renew();
+      write(JSON.stringify(sample('new ')));
+      await reader.renew();
+      expect(await reader.read()).toBeNull();
+      expect(await newer.read()).toEqual(sample('new '));
+      if (why === 'close') await newer.close();
+      else utimesSync(file('want'), 1, 1);
+      await reader.renew();
+      expect(await reader.read()).toBeNull();
+      write(JSON.stringify(sample('resumed ')));
+      await newer.close();
+      expect(await reader.read()).toEqual(sample('resumed '));
+    } finally { await reader.close(); await newer.close(); }
+  });
+
+  it('leaves the serving program’s files intact when the displaced reader exits', async () => {
+    const { root, file, reader, write } = setup();
+    const newer = new LiveTextFiles({ XDG_CONFIG_HOME: root }).follow(SESSION);
+    await reader.renew();
+    await newer.renew();
+    write(JSON.stringify(sample('still mine ')));
+    writeFileSync(file('part'), 'pending', { mode: 0o600 });
+    await reader.close();
+    expect(await newer.read()).toEqual(sample('still mine '));
+    expect(existsSync(file('part'))).toBe(true);
+    await newer.close();
+  });
+
   it('accepts only a complete, bounded, well-formed v1 record for this session', async () => {
     const { reader, write } = setup();
     await reader.renew();
