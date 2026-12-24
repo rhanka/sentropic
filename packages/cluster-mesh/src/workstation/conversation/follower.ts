@@ -11,17 +11,20 @@ export class Follower {
     this.#offset = offset;
   }
 
-  /** `lost`: the file was replaced or cut. The caller must start again. */
+  /** A growing line is making progress even before its newline arrives. */
+  get fragmentBytes(): number { return this.#held; }
+
+  /** A failed open leaves the cursor intact. A cut invalidates it. */
   async poll(limitBytes = MAX_LINE_BYTES, lineLimit = 256): Promise<
-    { readonly state: 'lost' } | { readonly state: 'ok'; readonly lines: TranscriptLine[]; readonly mtimeMs: number }
+    { readonly state: 'lost' | 'cut' } | { readonly state: 'ok'; readonly lines: TranscriptLine[]; readonly mtimeMs: number }
   > {
     const result = await withFile(this.file, async (handle, size, mtimeMs) => {
-      if (size < this.#offset) return null;
+      if (size < this.#offset) return { state: 'cut' as const };
       const lines: TranscriptLine[] = [];
       const stop = Math.min(size, this.#offset + limitBytes);
       while (this.#offset < stop) {
         const chunk = await readRange(handle, this.#offset, Math.min(stop, this.#offset + READ_WINDOW_BYTES));
-        if (chunk.length === 0) return null;
+        if (chunk.length === 0) return { state: 'cut' as const };
         let cursor = 0;
         for (let index = chunk.indexOf(10); index >= 0; index = chunk.indexOf(10, cursor)) {
           this.#hold(chunk.subarray(cursor, index + 1));

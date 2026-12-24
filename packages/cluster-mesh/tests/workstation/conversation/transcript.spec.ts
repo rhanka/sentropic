@@ -64,7 +64,7 @@ describe('bounded transcript reads', () => {
     }
     expect(lines.map(line => [line.text.slice(0, 4), line.oversized])).toEqual([['two\n', false], ['yyyy', true], ['end\n', false]]);
     truncateSync(source.path, 3);
-    expect(await follower.poll()).toEqual({ state: 'lost' });
+    expect(await follower.poll()).toEqual({ state: 'cut' });
     writeFileSync(source.path + '.new', 'other\n');
     renameSync(source.path + '.new', source.path);
     expect(await follower.poll()).toEqual({ state: 'lost' });

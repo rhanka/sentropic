@@ -34,7 +34,8 @@ const MAX_PARKED = 16;
 
 export function createConversationModule(options: ConversationOptions): ConversationModule {
   const now = options.now ?? Date.now;
-  const findSession = options.findSession ?? (pid => findClaudeSession(pid, { env: options.env }));
+  const findSession: StreamOptions['findSession'] = options.findSession ??
+    ((pid, prior) => findClaudeSession(pid, { env: options.env }, prior));
   const live = new Map<number, ConversationStream>();
   const parked = new Map<ConversationStream, number>();
   let timer: NodeJS.Timeout | null = null;

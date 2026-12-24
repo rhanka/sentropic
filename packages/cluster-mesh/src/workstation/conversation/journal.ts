@@ -50,9 +50,11 @@ export class ConversationJournal {
 
   get pending() { return this.#pending.length > 0; }
 
-  /** After a delivered gap, take a new snapshot without replenishing hop credit. */
+  /** A new verified snapshot supersedes even unsent records from a replaced
+   * file. It never replenishes hop credit. */
   restart(): void {
     this.#producer = randomBytes(8).toString('hex');
+    this.#pending.length = 0;
     this.#journal.length = this.#journalBytes = 0;
     this.#last = this.#sent = 0;
     this.#positions.clear();

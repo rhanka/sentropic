@@ -13,6 +13,7 @@ export const SNAPSHOT_LIMITS: PageLimits = { turns: 20, events: 480, ms: 100, by
 export interface TranscriptPage {
   readonly events: readonly TurnEvent[];
   readonly turns: ClaudeTurns;
+  readonly fileBytes: number;
   readonly boundary: number;
   readonly before: number;
   /** If a boundary splits one record, revisit only the prefix not yet returned. */
@@ -40,7 +41,7 @@ export async function readPage(
     const translator = new ClaudeTurns(sessionId, cwd);
     if (boundary === null) {
       if (expired()) return null;
-      return { events: [], turns: translator, boundary: size, before: size - MAX_SCAN_BYTES,
+      return { events: [], turns: translator, fileBytes: size, boundary: size, before: size - MAX_SCAN_BYTES,
         partial: true, skipFragment: true, verified: false };
     }
     const lines: TranscriptLine[] = [];
@@ -96,6 +97,7 @@ export async function readPage(
         remaining = first - offsets.indexOf(line);
       } else if (line) before = line.start;
     }
-    return { events: events.slice(first), turns: translator, boundary, before, prefix: remaining, partial, verified, skipFragment: false };
+    return { events: events.slice(first), turns: translator, fileBytes: size, boundary, before,
+      prefix: remaining, partial, verified, skipFragment: false };
   });
 }
