@@ -179,11 +179,11 @@ export function createRemoteServer<Router>(options: Options<Router>) {
       }, producer ? { producer, afterCliSeq: cliSeq } : undefined);
     },
     /** Older turns of a live conversation, from `place`: '' for the first page, else the `before` of the last one. */
-    async olderChat(view: ChatView, place: string): Promise<OlderPage | OlderRefusal> {
+    async olderChat(view: ChatView, place: string, signal?: AbortSignal): Promise<OlderPage | OlderRefusal> {
       const feed = chatViews.get(view);
       const producer = feed?.reason === 'live' ? feed.store.head.producer : null;
       if (!feed || !producer) return 'not-live';
-      return feed.older.read(place, producer, (request) => broker.askOlder(view, request), clock);
+      return feed.older.read(place, producer, (request) => broker.askOlder(view, request), clock, signal);
     },
     /** §4.3.2: the 1 s deadline sweep, driven by the composition root. */
     sweep: () => { broker.sweep(); chatViews.sweep(clock.now()); },

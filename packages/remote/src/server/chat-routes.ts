@@ -25,7 +25,7 @@ interface Options {
   start(session: BrowserSession, view: ChatView, feed: ChatFeed): boolean;
   stream(reader: ChatReader): Response;
   /** Older turns from `place`: '' for the first page, else the `before` of the last one. */
-  older(view: ChatView, place: string): Promise<OlderPage | OlderRefusal>;
+  older(view: ChatView, place: string, signal?: AbortSignal): Promise<OlderPage | OlderRefusal>;
 }
 
 const headers = { 'Cache-Control': 'no-store, no-transform', 'Sentropic-Chat-Protocol': '1' };
@@ -34,7 +34,7 @@ function refuse(status: number, reason?: string) {
 }
 // What the page does with each one: `src/ui/chat/history.ts`.
 const olderStatus: Readonly<Record<OlderRefusal, number>> = {
-  'not-live': 409, 'stale-cursor': 409, replaced: 409, timeout: 504, 'invalid-reply': 502, limit: 404,
+  'not-live': 409, 'stale-cursor': 409, replaced: 409, timeout: 504, 'invalid-reply': 502, limit: 404, busy: 503,
 };
 
 function bootstrap(feed: ChatFeed, now: number, approvals: boolean, continued: boolean, receipts: Receipt[]): Response {
@@ -75,7 +75,7 @@ export function mountChatRoutes(app: Hono, options: Options) {
       if (action === 'history') {
         const place = context.req.query('before');
         if (place !== undefined && !isPlace(place)) return refuse(400, 'invalid-request');
-        const page = await options.older(view, place ?? '');
+        const page = await options.older(view, place ?? '', request.signal);
         // The share, the view or the session can end during the wait.
         if (!authorized()) return refuse(403);
         return typeof page === 'string' ? refuse(olderStatus[page], page) : Response.json(page, { headers });

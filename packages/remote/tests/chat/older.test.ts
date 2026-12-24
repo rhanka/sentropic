@@ -34,9 +34,9 @@ async function conversation(t: TestContext) {
     verifyOwnerSession: async (request) => request.headers.get('cookie') === 'owner' ? owner : null,
     resolveChatView: s.service.resolveChatView, older: s.service.olderChat,
   } as Parameters<typeof mountChatRoutes>[1]);
-  const get = async (action: string, extra = {}) => await app.request('/api/v1/chat/sessions/' + terminal.sid + '/' + action,
-    { headers: { cookie: 'owner', 'X-Remote-View': ref, ...extra } });
-  const older = (place?: string, extra = {}) => get('history' + (place === undefined ? '' : '?before=' + place), extra);
+  const get = async (action: string, extra = {}, signal?: AbortSignal) => await app.request('/api/v1/chat/sessions/' + terminal.sid + '/' + action,
+    { headers: { cookie: 'owner', 'X-Remote-View': ref, ...extra }, signal });
+  const older = (place?: string, extra = {}, signal?: AbortSignal) => get('history' + (place === undefined ? '' : '?before=' + place), extra, signal);
   const said = async (response: Promise<Response>) => {
     const answer = await response;
     return [answer.status, ((await answer.json().catch(() => ({}))) as Fields).reason];
@@ -78,6 +78,9 @@ async function started(t: TestContext) {
 }
 
 const first = '0123456789abcdef', second = 'fedcba9876543210';
+/** The status of an answer that comes at once, else 'waiting'. */
+const soon = async (response: Promise<Response>) =>
+  await Promise.race([response.then(({ status }) => status), new Promise((resolve) => { setTimeout(resolve, 50, 'waiting'); })]);
 
 test('older turns come page by page, and again from the first one without a word to the workstation', async (t) => {
   const { older, asked, send, ch } = await started(t);
@@ -137,6 +140,31 @@ test('the same request is sent again after a silence, and its page starts again 
   assert.deepEqual(asked()[1], asked()[0]);
   send(asked()[1], [words('t8', 'Whole.'), words('t8', ' Page.')], null);
   assert.deepEqual((await (await again).json()).events.map(({ data }: { data: Fields }) => data.delta), ['Whole.', ' Page.']);
+});
+
+test('four calls at most wait for one place, one that stops leaves at once, and the request goes again after a silence', async (t) => {
+  const { older, said, asked, send, clock } = await started(t);
+  const stop = new AbortController();
+  const first = older();
+  await flow();
+  clock.advance(5_000);
+  const waiting = [older(undefined, {}, stop.signal), older(), older()];
+  await flow();
+  assert.equal(await soon(older()), 503, 'a fifth call is told to come back');
+  stop.abort();
+  assert.equal(await soon(waiting[0]), 403, 'a call that stops leaves at once');
+  waiting[0] = older();
+  await flow();
+  assert.equal(asked().length, 1);
+  clock.advance(3_000);
+  assert.deepEqual(await said(first), [504, 'timeout']);
+  // Others still wait, but nothing came for 8 s: the same request goes again.
+  const late = older();
+  await flow();
+  assert.equal(asked().length, 2, 'asked again although calls wait');
+  assert.deepEqual(asked()[1], asked()[0]);
+  send(asked()[1], [words('t8', 'At last.')], null);
+  for (const answer of [...waiting, late]) assert.equal((await answer).status, 200);
 });
 
 test('each refusal has its reason, and nothing is asked of the workstation for it', async (t) => {
