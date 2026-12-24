@@ -21,6 +21,9 @@ const EVENTS = 48;
 const EVENT_BYTES = 48 * 1024;
 const RECORD_BYTES = 8192;
 const KEPT_BYTES = 1024 * 1024;
+/** What a kept page costs besides its text: its place and its entry. An empty page is paid for too. */
+const PAGE_BYTES = 256;
+const PAGES = 256;
 const WAIT_MS = 8_000;
 const KEYS = new Set(['v', 't', 'ch', 's', 'sid', 'producer', 'requestId', 'index', 'last', 'partial', 'before', 'event']);
 const EVENT_KEYS = 'data,kind,turnId';
@@ -30,6 +33,7 @@ const STATUSES: readonly unknown[] = ['started', 'user_message'];
 const isObject = (value: unknown): value is Fields => typeof value === 'object' && value !== null && !Array.isArray(value);
 
 type Answer = (answer: OlderPage | OlderRefusal) => void;
+type Over = 'invalid-reply' | 'limit';
 interface Asked {
   readonly requestId: string;
   events: OlderEvent[];
@@ -49,7 +53,7 @@ export class OlderTurns {
   /** The only place the workstation still answers: '' for the first page, undefined once everything was read. */
   #next: string | undefined = '';
   #kept = 0;
-  #over?: 'invalid-reply' | 'limit';
+  #over?: Over;
   #asked?: Asked;
 
   async read(place: string, producer: string, ask: (request: OlderRequest) => boolean, clock: BrokerClock): Promise<OlderPage | OlderRefusal> {
@@ -83,10 +87,12 @@ export class OlderTurns {
     if (event) asked.events.push(event);
     if (!record.last) return;
     const page: OlderPage = { events: asked.events, before: record.before as string | null, partial: asked.partial! };
+    // Paid for before it is kept: the first page above the bound of the view is refused, the others stay.
+    const cost = Buffer.byteLength(JSON.stringify(page)) + this.#next!.length + PAGE_BYTES;
+    if (this.#pages.size >= PAGES || this.#kept + cost > KEPT_BYTES) return this.#settle('limit');
     this.#pages.set(this.#next!, page);
-    this.#kept += asked.bytes;
+    this.#kept += cost;
     this.#next = page.before ?? undefined;
-    if (this.#kept >= KEPT_BYTES) this.#over = 'limit';
     this.#settle(page);
   }
 
@@ -105,11 +111,11 @@ export class OlderTurns {
     this.#over = this.#asked = undefined;
   }
 
-  #settle(value: OlderPage | 'invalid-reply'): void {
+  #settle(value: OlderPage | Over): void {
     const asked = this.#asked;
     this.#asked = undefined;
     // The workstation went on: this place will not be given again in this view.
-    if (value === 'invalid-reply') this.#over = value;
+    if (typeof value === 'string') this.#over = value;
     for (const answer of [...asked?.waiting ?? []]) answer(value);
   }
 

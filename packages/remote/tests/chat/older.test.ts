@@ -208,22 +208,48 @@ test('a page has 48 events and 48 KiB at most', async (t) => {
   assert.equal((await (await wait).json()).events.length, 48, 'a whole page passes');
 });
 
-test('one view keeps 1 MiB of older turns', async (t) => {
+test('one view keeps 1 MiB of older turns, each page paid for before it is kept', async (t) => {
   const { older, said, asked, send } = await started(t);
   const heavy = Array.from({ length: 7 }, () => words('t', 'z'.repeat(6_800)));
   let place: string | undefined;
+  let kept = 0;
   for (let i = 0; i < 40; i++) {
     const wait = older(place);
     await flow();
-    if (asked().length === i) {
-      assert.deepEqual(await said(wait), [404, 'limit']);
-      assert.ok(i >= 21, `${i} pages`);
-      assert.equal((await older()).status, 200, 'what was read is still served');
+    assert.equal(asked().length, i + 1, `page ${i} is asked of the workstation`);
+    const next = String(i).padStart(16, '0');
+    send(asked()[i], heavy, next);
+    const answer = await wait;
+    if (answer.status === 404) {
+      assert.equal((await answer.json()).reason, 'limit');
+      assert.ok(i >= 21 && kept <= 1024 * 1024, `${i} pages, ${kept} bytes`);
+      assert.deepEqual(await said(older(place)), [404, 'limit'], 'the page above the bound is not kept');
+      assert.equal(asked().length, i + 1);
+      assert.equal((await older()).status, 200, 'what was kept is still served');
       return;
     }
-    place = String(i).padStart(16, '0');
-    send(asked()[i], heavy, place);
-    assert.equal((await wait).status, 200);
+    assert.equal(answer.status, 200);
+    kept += Buffer.byteLength(await answer.text());
+    place = next;
+  }
+  assert.fail('no limit');
+});
+
+test('an empty page is paid for too: one view keeps 256 pages at most', async (t) => {
+  const { older, said, asked, send } = await started(t);
+  let place: string | undefined;
+  for (let i = 0; i < 300; i++) {
+    const wait = older(place);
+    await flow();
+    const next = (i + 1).toString(16).padStart(16, '0');
+    send(asked()[i], [], next, true);
+    const [status, reason] = await said(wait);
+    if (status === 404) {
+      assert.deepEqual([i, reason], [256, 'limit']);
+      return;
+    }
+    assert.equal(status, 200, `page ${i}`);
+    place = next;
   }
   assert.fail('no limit');
 });
