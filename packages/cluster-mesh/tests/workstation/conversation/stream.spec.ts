@@ -46,6 +46,19 @@ describe('temporary loss of the Claude files', () => {
     expect(lookup).toHaveBeenCalledTimes(2);
   });
 
+  it.each(['access-refused', 'identity-changed', 'session-ended'])('never retries a definite %s', async reason => {
+    const { claude, closed, lookup, stream, sent } = await opened();
+    if (reason === 'access-refused') {
+      renameSync(claude.path, claude.path + '.old');
+      symlinkSync(claude.path + '.old', claude.path);
+    } else if (reason === 'identity-changed') claude.setSession({ sessionId: 'different-session' });
+    else renameSync(join(claude.proc, String(claude.pid)), join(claude.proc, 'gone'));
+    await stream.tick();
+    expect(closed).toHaveBeenCalledWith(reason);
+    await stream.tick();
+    expect(lookup).toHaveBeenCalledTimes(2);
+    expect(sent).toHaveLength(2);
+  });
 });
 
 describe('conversation of one shared session', () => {

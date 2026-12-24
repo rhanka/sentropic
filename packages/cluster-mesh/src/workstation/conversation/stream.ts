@@ -12,10 +12,12 @@ import { ConversationJournal, type ConversationChannel } from './journal.js';
 export type CloseReason = SourceStopped['reason'] | 'transcript-unavailable' | 'closed';
 
 export interface StreamOptions {
-  readonly findSession: (pid: number) => Promise<ClaudeSession | null>;
+  readonly findSession: (pid: number, prior: ClaudeSession | null) => Promise<ClaudeSession | null>;
   readonly now: () => number;
   readonly onWithdrawn: (reason: CloseReason) => void;
 }
+
+const READ_RETRIES = 3;
 
 /** One reader per mapping. Read at most one batch ahead of site credit. */
 export class ConversationStream {
@@ -28,6 +30,8 @@ export class ConversationStream {
   #start?: { before: number; prefix?: number };
   #display: DisplayText | null = null;
   #resync = false;
+  #misses = 0;
+  #openingBytes = 0;
   #lastLineAt = 0;
   #running = false;
   #closed = false;
@@ -47,12 +51,12 @@ export class ConversationStream {
   }
 
   grant(watch: SxWatch): void {
-    if (this.#log.grant(watch) && this.#log.writable) void this.tick().catch(() => undefined);
+    if (this.#log.grant(watch) && !this.#misses && this.#log.writable) void this.tick().catch(() => undefined);
   }
 
   display(update: DisplayText): void {
     const session = this.#session;
-    if (this.#resync || !this.#channel || !session?.transcript || update.session_id !== session.sessionId ||
+    if (this.#resync || this.#misses || !this.#channel || !session?.transcript || update.session_id !== session.sessionId ||
         update.transcript_path !== session.transcript.path || update.cwd !== session.cwd || !this.#turns) return;
     // At most one cumulative sample awaits credit. The transcript is authoritative.
     this.#display = update;
@@ -61,8 +65,11 @@ export class ConversationStream {
 
   history(record: unknown): void {
     const channel = this.#channel;
-    if (!channel || !this.#history) return;
-    void this.#history.request(record, channel, () => this.#permitted(channel)).catch(() => undefined);
+    const history = this.#history;
+    if (!channel || !history || this.#misses || this.#resync) return;
+    void history.request(record, channel, async () =>
+      await this.#permitted(channel) && this.#history === history && !this.#misses && !this.#resync
+    ).catch(() => undefined);
   }
 
   detach(): void {
@@ -104,32 +111,69 @@ export class ConversationStream {
     }
   }
 
+  async #miss(channel: ConversationChannel, error?: unknown): Promise<void> {
+    if (this.#channel !== channel) return;
+    const stop = sourceStop(error);
+    if (stop) return this.close(stop.reason);
+    this.#display = null;
+    // Only the normal poll timer retries. Neither a grant nor a burst of
+    // display samples can run down the budget or deliver queued records.
+    if (++this.#misses <= READ_RETRIES) return;
+    try {
+      // Never announce an unverified source, bypass credit or flush stale text.
+      if (this.#turns && !this.#log.pending && await this.#permitted(channel)) {
+        this.#log.append([{ turnId: 'view:transcript-gap', kind: 'status',
+          data: { status: 'gap', metadata: { reason: 'transcript-unavailable', liveBoundary: 0 } } }]);
+        await this.#drain(channel);
+      }
+    } finally { this.close('transcript-unavailable'); }
+  }
+
   async tick(): Promise<void> {
     const channel = this.#channel;
     if (this.#running || !channel) return;
     this.#running = true;
     try {
       if (!await this.#permitted(channel)) return;
-      const next = await this.options.findSession(channel.pid);
-      if (this.#channel !== channel) return;
-      // A different process, file or conversation cannot inherit this producer.
       const prior = this.#session;
-      if (prior && (!next || prior.sessionId !== next.sessionId || prior.pid !== next.pid ||
+      let next: ClaudeSession | null;
+      try { next = await this.options.findSession(channel.pid, prior); }
+      catch (error) { return await this.#miss(channel, error); }
+      if (this.#channel !== channel) return;
+      if (!next) return await this.#miss(channel);
+      if (next.status === 'ended' || next.status === 'exited') return this.close('session-ended');
+      if (prior && (prior.sessionId !== next.sessionId || prior.pid !== next.pid ||
           prior.procStart !== next.procStart || prior.cwd !== next.cwd ||
-          (prior.transcript && (prior.transcript.ino !== next.transcript?.ino ||
-            prior.transcript.dev !== next.transcript.dev)))) return this.close();
-      if (!next) return;
-      this.#session = next;
-      if (!next.transcript || !await this.#permitted(channel)) return;
-      if (this.#resync && !this.#log.pending) {
-        this.#log.restart();
-        this.#resync = false;
-        this.#turns = this.#history = this.#display = null;
-        this.#start = undefined;
+          (prior.transcript && next.transcript && (prior.transcript.path !== next.transcript.path ||
+            prior.transcript.dev !== next.transcript.dev)))) return this.close('identity-changed');
+      if (!next.transcript) {
+        if (prior?.transcript) return await this.#miss(channel);
+        this.#session = next; // A new session may wait indefinitely for its first prompt.
+        this.#misses = 0;
+        return;
       }
-      if (!this.#turns) {
-        const page = await readPage(next.transcript, next.sessionId, undefined, undefined, undefined, next.cwd);
-        if (!page?.verified || this.#channel !== channel) return;
+      if (!await this.#permitted(channel)) return;
+      this.#session ??= next;
+      const replaced = prior?.transcript && prior.transcript.ino !== next.transcript.ino;
+      if (!this.#turns || replaced || (this.#resync && !this.#log.pending)) {
+        let page;
+        try { page = await readPage(next.transcript, next.sessionId, undefined, undefined, undefined, next.cwd); }
+        catch (error) { return await this.#miss(channel, error); }
+        if (this.#channel !== channel) return;
+        if (!page?.verified) {
+          if (!this.#turns && page?.boundary === 0 && (!page.fileBytes || page.fileBytes > this.#openingBytes)) {
+            this.#openingBytes = page.fileBytes;
+            this.#misses = 0;
+            return;
+          }
+          return await this.#miss(channel);
+        }
+        // A replacement must qualify on its own. Never reuse the old file's
+        // partial line, preview, pending events or history offsets.
+        if (this.#turns) this.#log.restart();
+        this.#session = next;
+        this.#resync = false;
+        this.#display = null;
         this.#start = { before: page.before, prefix: page.prefix };
         this.#history = new History(next, this.#start, this.producer);
         this.#log.capabilities(page.events.length, page.partial);
@@ -139,9 +183,19 @@ export class ConversationStream {
         this.#lastLineAt = this.options.now();
       }
       if (!this.#log.pending && this.#follower) {
-        const result = await this.#follower.poll(READ_WINDOW_BYTES, 32);
-        if (result.state === 'lost') return this.close();
+        const held = this.#follower.fragmentBytes;
+        let result;
+        try { result = await this.#follower.poll(READ_WINDOW_BYTES, 32); }
+        catch (error) {
+          this.#resync = true;
+          return await this.#miss(channel, error);
+        }
+        if (result.state !== 'ok') {
+          if (result.state === 'cut') this.#resync = true;
+          return await this.#miss(channel);
+        }
         if (this.#closed) return;
+        if (!result.lines.length && held && held === this.#follower.fragmentBytes) return await this.#miss(channel);
         // A detach during I/O must not lose lines already consumed by the follower.
         for (const line of result.lines) {
           const events = this.#turns.read(line);
@@ -165,11 +219,12 @@ export class ConversationStream {
             break;
           }
         }
-        if (result.lines.length) this.#lastLineAt = this.options.now();
+        if (result.lines.length || this.#follower.fragmentBytes) this.#lastLineAt = this.options.now();
         else if (this.#turns.endingSoon && this.options.now() - this.#lastLineAt >= 1_500) {
           this.#log.append(this.#turns.end());
         }
       }
+      this.#misses = 0;
       if (!this.#resync && this.#display && !this.#log.pending && this.#channel === channel) {
         const update = this.#display;
         this.#display = null;
