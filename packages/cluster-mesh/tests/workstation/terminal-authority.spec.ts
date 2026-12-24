@@ -53,6 +53,7 @@ it.each([
   { kind: 'term.opened', before: [] },
   { kind: 'term.out', before: ['term.opened'] },
   { kind: 'err', before: [] },
+  { kind: 'term.close', before: ['term.opened', 'term.out', 'err'] },
   { kind: 'term.exit', before: ['term.opened', 'term.out'] },
 ])('checks authority after encoding $kind at the actual socket handoff', async ({ kind, before }) => {
   const { bridge, shot, withdraw } = observer();
@@ -73,9 +74,36 @@ it.each([
   send('term.open', { ch: 2, sid: 'session', mode: 'observe', afterSeq: null, receivedSegBytes: 0, shareRevision: 'rev' });
   send('credit', credit);
   await tick();
+  if (kind === 'term.close') bridge.revokeLocal('session');
   expect(expired).toBe(true);
   expect(sent).toEqual(before);
   expect(bridge.activeChannelCount()).toBe(0);
+});
+
+it('does not send the old close on a channel reallocated during encoding', async () => {
+  const { bridge } = observer();
+  const contract = createStaticTrunkContractProvider();
+  const address = { ch: 2, sid: 'session', mode: 'observe', afterSeq: null, receivedSegBytes: 0, shareRevision: 'rev' };
+  let remapped = false;
+  const { send, sent, client } = await rollingLink({
+    terminalConsumer: bridge, contract: { ...contract, encodeFrame(record) {
+      const frame = contract.encodeFrame(record);
+      if (record.t === 'term.close') {
+        send('term.close', { ch: 2, sid: 'session' });
+        send('term.open', address);
+        remapped = true;
+      }
+      return frame;
+    } },
+  });
+  send('term.open', address);
+  await tick();
+  bridge.revokeLocal('session');
+  await tick();
+  expect(remapped).toBe(true);
+  expect(sent).toEqual(['term.opened', 'err', 'term.opened']);
+  expect(bridge.openChannels('session')).toEqual([2]);
+  expect(client.getState()).toBe('ready');
 });
 
 it.each(['term.gap', 'term.opened'])('never sends output if the link refuses %s', async kind => {
