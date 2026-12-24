@@ -23,6 +23,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { drainHandoffs, WITHDRAWAL_PENDING } from "../../../../conversation/handoff.js";
+import { STORES_UNCHANGED } from "../../../../conversation/read-gate.js";
 
 import { replaceDurably } from "../identity/durable.js";
 import { LockTimeoutError, withLockSync } from "../local-files/locks.js";
@@ -161,17 +162,16 @@ function ensurePrivateDir(dir: string): void {
   }
 }
 
-function atomicWriteJson0600(
-  dir: string, targetPath: string, payload: unknown, confirmation: "wait" | "immediate"
-): boolean {
+function atomicWriteJson0600(dir: string, targetPath: string, payload: unknown): boolean {
   ensurePrivateDir(dir);
   const tmpPath = join(dir, `.tmp-${process.pid}-${randomUUID()}.json`);
   const body = `${JSON.stringify(payload, null, 2)}\n`;
   // The writer holds .exclusions.lock through both scans and both syncs.
-  // Cancel old sends first. Only wait for confirmation after publication.
+  // Cancel old sends first. Wait only after releasing the lock because
+  // a sender can itself be waiting for that lock.
   drainHandoffs(dir, "immediate");
   replaceDurably(tmpPath, targetPath, body);
-  return drainHandoffs(dir, confirmation);
+  return drainHandoffs(dir, "immediate");
 }
 
 function isNonEmptyString(value: unknown): value is string {
@@ -368,7 +368,7 @@ export function withShareGateDecision(
       }
       enqueue();
       return { allowed: true };
-    });
+    }, { ownerMetadata: { protocol: STORES_UNCHANGED } });
   } catch {
     return { allowed: false, reason: "share-allowlist-unavailable" };
   }
@@ -416,7 +416,7 @@ export function readShareOptInTuple(
       const entry = current.file.entries.find((e) => e.sid === sid);
       if (!entry) return null;
       return Object.freeze({ sessionId, hostGeneration: entry.hostGeneration, incarnation: entry.incarnation });
-    });
+    }, { ownerMetadata: { protocol: STORES_UNCHANGED } });
   } catch {
     return null;
   }
@@ -544,7 +544,7 @@ export function setShareOptIn(
       );
       // A new revision invalidates earlier sends. Their confirmation does
       // not determine whether this grant was published.
-      atomicWriteJson0600(pre.dir, pre.filePath, next, "immediate");
+      atomicWriteJson0600(pre.dir, pre.filePath, next);
       return { ok: true, entry, replaced };
     });
   } catch (err) {
@@ -561,16 +561,17 @@ export function clearShareOptIn(target: string, options: ShareAllowlistOptions):
   if (!("filePath" in pre)) return pre;
   try {
     ensurePrivateDir(pre.dir);
-    return withLockSync(pre.lockPath, (): ShareOptOutResult => {
+    let confirmed = false;
+    const result = withLockSync(pre.lockPath, (): ShareOptOutResult => {
       const current = readShareAllowlistUnlocked(pre.filePath);
       if (!current.ok) return current;
       const remaining = current.file.entries.filter((e) => e.sid !== pre.sid);
       const removed = remaining.length !== current.file.entries.length;
-      if (!atomicWriteJson0600(pre.dir, pre.filePath, shareFile(remaining), "wait")) {
-        return { ok: false, reason: "deny-unconfirmed", message: WITHDRAWAL_PENDING };
-      }
+      confirmed = atomicWriteJson0600(pre.dir, pre.filePath, shareFile(remaining));
       return { ok: true, sessionId: pre.sid, removed, entries: remaining };
     });
+    if (!result.ok || confirmed || drainHandoffs(pre.dir)) return result;
+    return { ok: false, reason: "deny-unconfirmed", message: WITHDRAWAL_PENDING };
   } catch (err) {
     return { ok: false, reason: "share-allowlist-unavailable", message: unavailable(err) };
   }
@@ -585,14 +586,15 @@ export function revokeAllShareOptIns(
   const lockPath = join(dir, ".exclusions.lock");
   try {
     ensurePrivateDir(dir);
-    return withLockSync(lockPath, (): ShareRevokeAllResult => {
+    let confirmed = false;
+    const result = withLockSync(lockPath, (): ShareRevokeAllResult => {
       const current = readShareAllowlistUnlocked(filePath);
       if (!current.ok) return current;
-      if (!atomicWriteJson0600(dir, filePath, { version: 1, entries: [] }, confirmation)) {
-        return { ok: false, reason: "deny-unconfirmed", message: WITHDRAWAL_PENDING };
-      }
+      confirmed = atomicWriteJson0600(dir, filePath, { version: 1, entries: [] });
       return { ok: true, revoked: current.file.entries.length, entries: [] };
     });
+    if (!result.ok || confirmed || (confirmation === "wait" && drainHandoffs(dir))) return result;
+    return { ok: false, reason: "deny-unconfirmed", message: WITHDRAWAL_PENDING };
   } catch (err) {
     return { ok: false, reason: "share-allowlist-unavailable", message: unavailable(err) };
   }
