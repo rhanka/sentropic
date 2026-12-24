@@ -825,6 +825,13 @@ export class RemoteBroker {
     }
   }
 
+  /** A session leaves the list of the link: as a withdrawal, when a channel of the link carried it. */
+  #removed(link: Link, sid: string): void {
+    if ([...link.node.channels].some((channel) => channel.sid === sid) ||
+        [...link.retired.values()].some((bound) => bound.sid === sid)) return this.#withdraw(link, sid, undefined);
+    this.#audit.record('share-revoked', 1, { sid });
+  }
+
   /**
    * Drops every `/trunk/v1` link, which in turn releases the leases it carried.
    * Used when the broker generation is no longer confirmed (§4.3.9): a stale
@@ -1700,19 +1707,17 @@ export class RemoteBroker {
         this.#synced(channel, record);
         return;
       case 'term.closed':
-        // §4.3.4 / SAT-19: `h2a remote off` — opt-out closes subscriptions and
-        // revokes the lease immediately, on the workstation's authority.
-        // r4 (M7): the browser exit keeps the confirmed cause so the UI renders
-        // the opt-out distinctly; any other closure stays cause-less.
-        if (record.reason === 'opt-out') this.revokeShare(record.sid);
-        // Any other closure retires this channel there: nothing goes back to it.
-        else this.#unmap(channel, false);
+        // §4.3.4 / SAT-19: `h2a remote off` ends the subscriptions and the lease at once, on the
+        // workstation's authority. FL7: the workstation retires this channel there, so nothing goes
+        // back to it, and its page reads one exit, which keeps the confirmed cause (r4 M7).
+        this.#unmap(channel, false);
         this.#sendChannel(channel, {
           t: 'term.exit', ch: channel.ch, sid: channel.sid,
           ...(record.reason !== undefined ? { reason: record.reason } : {}),
         });
         this.#retire(channel);
         this.#remove(channel);
+        if (withdrawn(record)) this.#withdraw(link, channel.sid);
         return;
     }
   }
@@ -3830,7 +3835,7 @@ export class RemoteBroker {
     if (node.link?.catalogueReady) {
       const sids = new Set((slice?.rows ?? []).map((row) => row.sid));
       for (const removed of node.lastSids ?? []) {
-        if (!sids.has(removed)) this.revokeShare(removed);
+        if (!sids.has(removed)) this.#removed(node.link, removed);
       }
       node.lastSids = sids;
       for (const channel of node.channels) {

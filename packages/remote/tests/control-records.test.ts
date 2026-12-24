@@ -372,3 +372,38 @@ test('after a close of the site, a record that ends the channel names its sessio
     } else assert.equal(node.socket.closed, 'protocol-error', name);
   }
 });
+
+// FL7: the workstation retires the channel that it withdraws: nothing goes back to it, and its page
+// reads one exit, with its cause.
+test('a withdrawal on an open channel sends nothing back and tells its page once, with its cause', async () => {
+  const h = controlledPages();
+  const { node, owner, ch } = await h.inControl();
+  const from = node.socket.frames.length;
+  node.receive({ t: 'term.closed', ch, sid: terminal.sid, reason: 'opt-out' });
+  assert.deepEqual(owner.socket.all('term.exit').map(({ reason }) => reason), ['opt-out']);
+  assert.equal(owner.grant(), false);
+  h.clock.advance(5_000);
+  assert.deepEqual([node.socket.frames.slice(from), node.socket.closed], [[], undefined]);
+});
+
+// FL8: a session that leaves the list is retired by the workstation too, in either order.
+test('a session that leaves the list closes its channels later, and not at all once the workstation did', async () => {
+  for (const order of ['list first', 'workstation first'] as const) {
+    const h = controlledPages();
+    const { node, owner, ch } = await h.inControl();
+    const viewer = h.page();
+    const live = viewer.open(node, second, 3);
+    const from = node.socket.frames.length;
+    if (order === 'workstation first') node.receive({ t: 'term.exit', ch, sid: terminal.sid });
+    node.changes({ removes: [terminal.sid] });
+    // The list has its own flow control: only what goes to a terminal channel counts.
+    const said = () => node.socket.frames.slice(from).filter((frame) => frame.ch !== 1);
+    assert.deepEqual(said(), [], `${order}: nothing at once`);
+    if (order === 'list first') node.receive({ t: 'term.exit', ch, sid: terminal.sid });
+    h.clock.advance(5_000);
+    assert.deepEqual([said(), node.socket.closed], [[], undefined], order);
+    assert.equal(owner.socket.all('term.exit').length, 1, order);
+    assert.equal(viewer.socket.all('term.exit').length, 0, `${order}: the other terminal stays`);
+    assert.equal(node.socket.all('term.close').some((frame) => frame.ch === live), false);
+  }
+});
