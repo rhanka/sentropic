@@ -63,6 +63,15 @@ describe('Claude records to conversation events', () => {
     expect(text(line(answer('d', 'age/years')))).toBe('age/years');
   });
 
+  it('advances past withheld text before checking the next finished block', () => {
+    const events = read(user('u', 'go'), answer('a', 'see DaTa:im', null),
+      answer('b', 'age/png;base64,PRIVATE', null), answer('c', 'age/years'), turnEnd('end'));
+    expect(text(events)).toContain('age/years');
+    expect(text(events)).not.toContain('PRIVATE');
+    expect(text(events).replace(/[\r\t\n]/g, '')).not.toMatch(/data:image\//i);
+    expect(kinds(events)).toEqual(['user_message', 'content_delta', 'content_delta', 'done']);
+  });
+
   it('never gives reasoning, hook or system context, sub-agents, images or another session', () => {
     const secret = 'NEVER';
     const events = read(
