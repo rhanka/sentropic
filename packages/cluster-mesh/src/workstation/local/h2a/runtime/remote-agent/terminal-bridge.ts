@@ -703,9 +703,9 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
     }
   }
 
-  /** Only a validated frame can confirm that a numbered cursor is still at the head. */
+  /** Live repairs need only the grid. Never chase a moving history page during a flood. */
   async function presentScreen(
-    channel: ChannelState, initial: ValidatedLh04State
+    channel: ChannelState, initial: ValidatedLh04State, repairFloor?: number
   ): Promise<NativeObserverReplay | undefined> {
     const { client, nativeId, open } = channel;
     if (!client?.snapshot || !nativeId) return undefined;
@@ -715,7 +715,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
     let width = initial.cols;
     let best: NativeObserverReplay | undefined;
     for (let tries = 0; tries < TERMINAL_BRIDGE_ABOVE_TRIES; tries++) {
-      const above = client.readHistory && await readUntil(channel, linesUntil,
+      const above = repairFloor === undefined && client.readHistory && await readUntil(channel, linesUntil,
         ms => client.readHistory!(nativeId, { count: TERMINAL_BRIDGE_ABOVE_LINES }, ms));
       if (best && !above) return best;
       const shot: NativeObserverScreen | undefined = await readUntil(channel,
@@ -728,27 +728,28 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
       let paint;
       try { paint = boundedTerminalPaint(shot); } catch { return best; }
       // A retry can improve history alignment, but cannot invalidate or rewind a good screen.
-      if (!paint || paint.seq < Math.max(initial.latestSeq, open.afterSeq ?? 0, best?.latestSeq ?? 0) ||
+      if (!paint || paint.seq < Math.max(initial.latestSeq, repairFloor ?? open.afterSeq ?? 0, best?.latestSeq ?? 0) ||
           paint.seq > state.latestSeq || Buffer.byteLength(SCREEN_RESET + paint.data) > MAX_SCREEN_BYTES) return best;
 
       // The host samples state after the frame. Only the frame fixes K and the grid at K.
       const { seq, cols, rows } = paint;
-      const current = seq === open.afterSeq;
+      const current = repairFloor === undefined && seq === open.afterSeq;
       if (current && open.receivedSegBytes > 0) return best;
       const aligned = above && above.seq === seq && (above.cols ?? width) === cols;
       const lines = aligned && above.incarnation === shot.incarnation &&
         (above.generation === undefined || above.generation === shot.generation) ? above : undefined;
       // Even a contiguous resume needs a reset marker. A cut after term.opened
       // must leave the peer at K-1 until it can apply the screen at K.
-      const gap = open.afterSeq === null || current
-        ? null
+      const gap = repairFloor !== undefined ? { fromSeq: seq - 1, toSeq: seq - 1 }
+        : open.afterSeq === null || current ? null
         : { fromSeq: Math.min(open.afterSeq + 1, seq - 1), toSeq: seq - 1 };
       best = {
         generation: shot.generation, incarnation: shot.incarnation, latestSeq: seq, gap,
         chunks: current ? [] : [{ seq, data: withLinesAbove(lines, rows, paint.data) }],
         // An exit sampled after K+1 still has retained output to deliver.
         state: { ...state, latestSeq: seq, cols, rows,
-          status: state.status === "exited" && state.latestSeq > seq ? initial.status : state.status }
+          status: state.status === "exited" && state.latestSeq > seq
+            ? (initial.status === "exited" ? "stopping" : initial.status) : state.status }
       };
       if (current || !above || aligned || clock.now() >= linesUntil) break;
       width = cols;
@@ -808,8 +809,8 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
       if (chState.closed) return;
     }
 
-    const validState = validateLh04State(rawState);
-    if (!validState) {
+    const initial = validateLh04State(rawState);
+    if (!initial) {
       abortChannelWithErr(chState, "host-upgrade-required", false, chState.openedSent);
       return;
     }
@@ -818,8 +819,8 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
     if (
       replay.generation !== chState.generation ||
       replay.incarnation !== chState.incarnation ||
-      validState.generation !== chState.generation ||
-      validState.incarnation !== chState.incarnation
+      initial.generation !== chState.generation ||
+      initial.incarnation !== chState.incarnation
     ) {
       if (chState.openedSent) {
         pumpSend(chState, true);
@@ -837,8 +838,17 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
     }
     if (!screen && replay.gap) {
       // The K-1 reset marker cannot prune another reader's coalesced ranges.
-      rangeIndex.pruneBefore(chState.sid, validState.generation, validState.incarnation, replay.gap.toSeq + 1);
+      rangeIndex.pruneBefore(chState.sid, initial.generation, initial.incarnation, replay.gap.toSeq + 1);
     }
+    if (chState.openedSent && replay.gap !== null) {
+      const after = chState.assembler.lastSentSeq;
+      screen = await presentScreen(chState, initial, Math.max(
+        MIN_SCREEN_SEQ, after + 1, replay.latestSeq, replay.gap.toSeq, replay.chunks.at(-1)?.seq ?? 0
+      ));
+      if (chState.closed) return;
+      if (screen) replay = screen;
+    }
+    const validState = screen ? validateLh04State(screen.state)! : initial;
     if (!chState.openedSent || replay.gap !== null) {
       if (replay.gap !== null) chState.assembler.resetForGap(replay.gap.toSeq);
 
@@ -902,12 +912,14 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
     else chState.assembler.pushChunks(replay.chunks, clock.now());
 
     const isExited = validState.status === "exited";
+    if (isExited) clearChannelTimers(chState);
     const drained = pumpSend(chState, isExited);
     if (chState.closed) return;
 
     if (isExited) {
-      if (screen && chState.assembler.hasPendingData()) chState.exitAfterScreen = validState.exit;
-      else emitExitOnceAndClose(chState, validState.exit);
+      if (!chState.assembler.hasPendingData()) emitExitOnceAndClose(chState, validState.exit);
+      else if (screen) chState.exitAfterScreen = validState.exit;
+      else pauseForCredit(chState); // Reread only the unsent native suffix on credit.
       return;
     }
 
