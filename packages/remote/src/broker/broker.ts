@@ -691,10 +691,17 @@ export class RemoteBroker {
     if (link.quiet) return;
     link.quiet = true;
     this.#audit.record('link-quiet', 1, { nodeId: link.node.attachment.nodeId });
-    if (!link.node.revision) return;
-    link.node.revision = ++this.#catalogueRevision;
-    for (const browser of this.#browsers.values()) {
-      if (sameScope(browser.session, link.node.attachment)) this.#publish(browser);
+    if (link.node.revision) {
+      link.node.revision = ++this.#catalogueRevision;
+      for (const browser of this.#browsers.values()) {
+        if (sameScope(browser.session, link.node.attachment)) this.#publish(browser);
+      }
+    }
+    // A page told away reads no grant: a request asked on this link ends now. Its `asking` stays,
+    // so that a grant that comes meanwhile goes back (`#granted`). Leases are kept.
+    for (const channel of link.channels.values()) {
+      const attempt = channel.attempt;
+      if (attempt?.asked && channel.mapping?.link === link) this.#answered(channel, attempt, 'refused-held', 'link-quiet');
     }
   }
 
@@ -1903,7 +1910,8 @@ export class RemoteBroker {
     if (!mapping?.opened || !channel.browserReady || !browser.socket) return;
     // Nothing can be asked before the workstation answers the sync of this channel: the page is
     // answered, and can press again.
-    if (channel.sync) return this.#refuseControl(channel, 'refused-held');
+    // Nor while the workstation is away for its pages (RESULTS #15).
+    if (channel.sync || mapping.link.quiet) return this.#refuseControl(channel, 'refused-held');
     const holder = this.#controller(channel);
     // One request at a time for a terminal, until the workstation has answered it (M5).
     if ((holder && !this.#leftBehind(holder, channel)) || [...channel.node.channels].some((peer) =>
@@ -2365,16 +2373,17 @@ export class RemoteBroker {
       return fail('lease-too-short');
     }
     const holder = this.#controller(channel);
-    if (holder) {
-      // The page that left this lease behind can be back since the request.
-      if (!this.#leftBehind(holder, channel)) {
+    if (holder || mapping.link.quiet) {
+      // The page that left this lease behind can be back since the request, and nothing is asked
+      // of a workstation that is away for its pages.
+      if (mapping.link.quiet || !this.#leftBehind(holder!, channel)) {
         closeIntent('refused-held');
         end();
         this.#refuseControl(channel, 'refused-held');
         return this.#schedule();
       }
       // Authorized: now, and not before, the lease left behind ends.
-      this.#endLeftBehind(holder, browser, attempt.opId);
+      this.#endLeftBehind(holder!, browser, attempt.opId);
     }
     this.#ask(channel, mapping, attempt, leaseExpiresAtMs);
   }
