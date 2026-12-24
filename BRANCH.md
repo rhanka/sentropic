@@ -38,7 +38,7 @@ One per session of a workstation, held on its node (`#withdraw` in `packages/rem
 
 ## Scope / Guardrails
 - [x] From `origin/main` at `e2b5bfb286`; isolated worktree `tmp/remote-retake-control`.
-- [x] Make-only; `ENV=test-remote-retake` last; no port used. Heavy gates run in the CI.
+- [x] Make targets use `ENV=test-remote-retake` or `ENV=test-remote-retake-r6` last. No host port is used. Heavy gates run in CI.
 - [x] Server only. Not changed: the pages (`packages/remote/src/ui`), the workstation (`packages/cluster-mesh`), the routes, the database, how long a control, a grace or a proof lasts.
 - [x] Commits of at most 150 changed lines; no attribution trailer; no force-push; no merge to main.
 
@@ -64,7 +64,7 @@ One per session of a workstation, held on its node (`#withdraw` in `packages/rem
 - [ ] `BRTC-FL9` — `attention`: the page part is outside this scope: `taken-back` must not end the terminal (`ui/terminal/view.ts:896-902`), and the offline marker sent when the workstation leaves a question unanswered is the one of a cut link. Open, owner ds.
 - [ ] `BRTC-FL10` — `attention`: a request that the workstation never answers ends for its page after 30 s, but the terminal takes no other request until an answer or a cut, as the rule wants, with no bound. Another terminal keeps its control and its input meanwhile (`tests/control-records.test.ts`). A bounded way out needs a fresh channel on an explicit press. Open, owner sentropic.
 - [ ] `BRTC-FL11` — `attention`: after a late pong, the site closes the link; if that close is lost, the workstation redials only 47 s after its last pong, past the grace of 30 s, and the page has lost its lease by then. Both closes are tested against cluster-mesh as it runs, with its redial and the input after (`tests/control-workstation.test.ts`); the replay is not. The redial is in `packages/cluster-mesh` (`trunk-client.ts`). Open, owner sentropic.
-- [x] `BRTC-FL12` — reversed in r5 by the conductor: a session that leaves a list takes only its own grant, lease, requests and channels (a failed read on a slow disk makes a live session leave the list about every 8 minutes; the owner closes sessions often). Every grant goes only on a withdrawal on a channel, an emergency stop, or another key or owner. Done in `7cbef30736`.
+- [x] `BRTC-FL12` — reversed in r5 by the conductor: a session that leaves a list takes only its own grant, lease, requests and channels (a failed read on a slow disk makes a live session leave the list about every 8 minutes; the owner closes sessions often). Done in `7cbef30736`. Round 6 applies the same rule to W under FL13.
 - [x] `BRTC-FL13` — conductor decision, round 6. W drops only the named session's rights, even when it precedes R by 0.4–1.2 s. An explicit workstation revocation uses global invalidation. The wire has no distinct whole-workstation signal. A list dropping all sessions revokes each of them.
 - [ ] `BRTC-FL14` — `minor`: a node id that changes with the same enrolment reads as another workstation in the same scope: a grant of before covers it, as any workstation added to the scope (not changed here). Two owners of one tenant with one node id each take every grant when the other dials. A session that leaves a list is left on every connection, not only those of its owner: a page of another owner, with a session of the same `sid`, asks a passkey again on it (availability only; a `sid` is minted by its workstation). Owner: sentropic.
 
@@ -94,23 +94,7 @@ One per session of a workstation, held on its node (`#withdraw` in `packages/rem
   - [x] Partial M4 and M5 of `REVIEW-1343-r2`: the code is done (FL7, FL8, retired channels), and the tests count the frames from before the close of the page, read a refusal with the epoch of the channel during a request, and an identity named in part.
   - [x] Review `REVIEW-1343-r3`: B1, M1 to M4, m1 to m4 and the four partial items, each with a test seen failing on the broker before its fix (table below).
   - [x] Round 5, FL12 reversed: a session that leaves the list takes only what is its own (section « Round 5 » below).
-  - [x] Round 6, B2 and R1 M1. Check the live share before consuming the proof and before giving the connection a grant.
-  - [x] Round 6, M2 and R1 M4. Detach the full batch before writing the first loss to a page.
-  - [x] Round 6, m1. Deliver a single opt-out exit on the initiating page and its siblings, including a refused open. Updated the pinned broker test and its digest.
-  - [x] Round 6, FL13. Keep unrelated grants and input through either ordering of W and R.
-  - [x] Round 6, B1, R3 B1, R2 B1 and R1 B2. Apply credited removals before renewing credit, including after watch.stop.
-  - [x] Round 6, M1 and R1 B2. A snapshot already in progress cannot undo W. A later W on a retained binding wins because it names no revision.
-  - [x] Round 6, M4 and R1 B2. Retain withdrawal marks for rows that can still surface under churn.
-  - [x] Round 6, m2. Align the RM-S acceptance test with the takeover in §5.4.
-  - [x] Round 6, Workspace answers. Keep missing membership and malformed evidence distinct from query errors and deadlines.
-  - [x] Round 6, m3. Process a workspace refusal as soon as it arrives, independently of pending checks and other sessions.
-  - [x] Round 6, Keep existing terminal control for at most 10 s after the first unanswered check, including offline. Block new control, chat views, approvals and previews.
-  - [x] Round 6, Workspace grace races. Exercise each passkey wait, late workstation grants, approval after audit and preview admission.
-  - [x] Round 6, R1 B2 and B1. A returning row waits for verification. An omission still counts after a failed catalogue.
-  - [x] Round 6, Table audit. Check grants, tickets, pending proofs, both open forms, offline delivery, resumed input and full snapshots.
-  - [x] Round 6, Bound repeated timeouts during catalogue churn, preserve deadlines across channel-1 errors and schedule delayed closes after async refusals.
-  - [x] Round 6, Exercise S, T, V, G, X and E for all three states. The withdrawal suite passes 61 tests.
-  - [x] Round 6, Preserve a disabled verified row during grace without revealing unverified names or new rows. Withdrawal suite 62 of 62.
+  - [x] Round 6. Resolve the round 4 findings and partial cases, narrow W and bound workspace grace. See the Round 6 results below.
   - [ ] Lot gate:
     - [x] `make -f packages/remote/Makefile typecheck-remote ENV=test-remote-retake`
     - [x] `make -f packages/remote/Makefile lint-remote ENV=test-remote-retake`
@@ -143,11 +127,11 @@ Each test was run on the broker before its fix and failed there, then passed wit
 ## Round 5: FL12 reversed, state
 - Done in `7cbef30736`:
   - R takes only what is the session's own: its pages and channels (as before), its leases and held requests with them, its passkey steps (the ceremonies of that session) and its tickets. Each connection keeps the sessions that a list left since its last passkey on them (`left` of a browser); its grant covers them no more, and only a passkey on one of them lifts it. Every check of a grant on a channel reads it: the acquire, the challenge path, the last checks of a request, the input and the other operations. Past 4096 such sessions on one connection, its grant goes whole.
-  - Every grant still goes on a withdrawal on a channel (W, r4 M7/M8, `BRTC-FL13`), an emergency stop (`killAll`) and `revokeShare`. New: a dial with the node id of a known node under another key or owner, in the same mesh and tenant, with or without the old link, calls `invalidateAuthorizations('workstation-replaced')`; before, it took nothing.
+  - At the round 5 head, every grant still went on a withdrawal on a channel (superseded by round 6, `BRTC-FL13`), an emergency stop (`killAll`) and `revokeShare`. New: a dial with the node id of a known node under another key or owner, in the same mesh and tenant, with or without the old link, calls `invalidateAuthorizations('workstation-replaced')`; before, it took nothing.
 - Security check: no case found where the grant kept for B lets a page act on B after B lost its rights. B loses them by leaving its list (its own drop, the same path), by a withdrawal, a kill or another identity (every grant), or by a change of its share, which every operation checks on its exact identity as before. A passkey proof names its challenge (`targetId`), so a proof given for a session that left serves no later step.
 - Tests, each new or changed one seen failing on the broker of `b6c6e1ab7a` first:
   - `tests/control-withdrawal.test.ts` on the old broker: 23 tests, 10 pass, 13 fail, each for the old rule (an invalidation, the grant or lease of the other session gone, the release of the third terminal sent at once, the held request on the other session ended), and `another key: every grant goes` (nothing went on another identity). With the fix: 23 of 23.
   - The B1 and M2 tests stay, under the new rule: B1, the session that left asks its own passkey when listed again, also never opened or forgotten among 256 channels; M2, the session still listed keeps its lease and grant, nothing goes back at once, and both removed channels close at 5 s.
   - Targeted, `tests/control-*.test.ts`, `tests/r3-acceptance.test.ts`, `tests/broker.test.ts`: 330 tests, 308 pass, 22 skipped (databases), 0 fail. `typecheck-remote` and `lint-remote`: exit 0.
   - Full `test-remote` at `7cbef30736`: 1244 tests, 1147 pass, 97 skipped (databases and renders), 0 fail. `test-remote-db`: 41 of 41, then 57 of 57, exit 0; no container or volume left.
-- Missing: `BRTC-FL13` (keep or narrow W) for the conductor, `BRTC-FL14` for sentropic; the CI gates and Lot 2.
+- Open at the round 5 head were the FL13 decision, FL14, the CI gates and Lot 2.
