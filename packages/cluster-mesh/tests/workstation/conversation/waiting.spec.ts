@@ -12,6 +12,65 @@ import { until } from './reader.js';
 const required = 'approval_required';
 const resolved = 'approval_resolved';
 
+it.each(['late open', 'reopen', 'text only', 'withdrawal'])('delivers the screened sentence once on %s during a wait', async mode => {
+  const notices = mode !== 'text only';
+  const { claude, stream, status, now, channel, watch, sent, kinds, path, poll, allowed, closed } = await waiting(8, notices);
+  const h = host(-1, false, join(claude.env.HOME, '.config'));
+  const sentence = 'I will <system-reminder>PRIVATE</system-reminder>check files.';
+  const visible = notices ? ['I will check files.', required] : ['I will check files.'];
+  status({ statusUpdatedAt: h.now() });
+  if (mode !== 'reopen') {
+    stream.detach();
+    await until(() => !existsSync(path('want')));
+  }
+  await h.run([piece(sentence), { kind: 'tool', index: 1 }], undefined, 'end');
+  h.permission();
+  h.state();
+  await h.advance(0);
+  if (mode === 'reopen') {
+    now.mockReturnValue(h.now());
+    await poll();
+    expect(kinds()).toEqual(visible);
+    stream.detach();
+    await until(() => readdirSync(h.dir).length === 0);
+  }
+  const cut = sent.length;
+  const calls = h.calls.length;
+  await h.advance(8000);
+  expect(h.calls.slice(calls)).not.toContain('write');
+  const current = new ConversationStream(stream.identity, channel.sid, stream.options);
+  const received = () => sent.slice(cut + 2).map(e => e.payload.data.status ?? e.payload.data.delta ?? e.kind);
+  try {
+    expect(current.attach(channel, watch, false)).toBe(true);
+    now.mockReturnValue(h.now());
+    await current.tick();
+    await h.advance(1000);
+    now.mockReturnValue(h.now());
+    await current.tick();
+    await current.tick();
+    expect(received()).toEqual(visible);
+    expect(existsSync(path('ask'))).toBe(notices);
+    if (mode === 'withdrawal') {
+      allowed.mockReturnValue(false);
+      await current.tick();
+      expect(closed).toHaveBeenCalledExactlyOnceWith('access-refused');
+      await until(() => readdirSync(h.dir).length === 0);
+      const cut = h.calls.length;
+      await h.advance(1000);
+      expect(h.calls.slice(cut)).not.toContain('write');
+      expect(received()).toEqual(visible);
+      return;
+    }
+    h.state('busy');
+    await h.advance(0);
+    claude.setSession({ status: 'busy' });
+    claude.append(answer('a', sentence, null), toolUse('t', 'call', ask.input), toolResult('r', 'call', 'ok'));
+    await current.tick();
+    expect(received()).toEqual([...visible, ...(notices ? [resolved] : []), 'tool_call_start', 'tool_call_result']);
+    expect(JSON.stringify(sent)).not.toContain('PRIVATE');
+  } finally { current.close(); }
+});
+
 it.each(['open', 'recent open', 'resume', 'recent resume', 'no plugin'])('shows just one first card on %s during a wait', async mode => {
   const { claude, stream, channel, watch, producer, now, poll, status, path, kinds, last } = await waiting();
   const h = host(-1, false, join(claude.env.HOME, '.config'));

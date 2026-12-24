@@ -198,6 +198,33 @@ describe('live prefixes of Claude blocks', () => {
       'tool_call_start', 'tool_call_result', 'content_delta']);
   });
 
+  it('accepts a finished sentence only at its prompt and step, once across the tool result', () => {
+    const { read, peek } = open();
+    const finished = { end: true, step: 1 };
+    expect(peek('Too early', finished)).toEqual([]);
+    read(toolUse('c', 'first', {}));
+    read(toolResult('r', 'first', 'ok'));
+    expect(peek('Previous', { end: true })).toEqual([]);
+    expect(peek('Other prompt', { ...finished, prompt: 'prompt-2' })).toEqual([]);
+    expect(text(peek('Next', finished))).toBe('Next');
+    expect(peek('Next', finished)).toEqual([]);
+    expect(read(answer('a', 'Next', null))).toEqual([]);
+    expect(peek('Next', finished)).toEqual([]);
+  });
+
+  it('shows a repeated sentence before the second tool even when its first occurrence is already on file', () => {
+    const { read, peek } = open();
+    const sentence = 'I will check.';
+    read(answer('a', sentence, null));
+    read(toolUse('c', 'first', {}));
+    read(toolResult('r', 'first', 'ok'));
+    expect(peek(sentence, { end: true })).toEqual([]);
+    expect(text(peek(sentence, { step: 1, end: true }))).toBe(sentence);
+    expect(peek(sentence, { step: 1, end: true })).toEqual([]);
+    expect(read(answer('b', sentence, null))).toEqual([]);
+    expect(peek(sentence, { step: 1, end: true })).toEqual([]);
+  });
+
   it('never reopens a confirmed block after a later one, or a late prefix cut inside a tag', () => {
     const { read, peek } = open();
     expect(text(peek('first '))).toBe('first ');
