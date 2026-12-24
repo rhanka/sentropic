@@ -275,14 +275,16 @@ class Request {
   publish(ask: LiveAsk, id: string, body: string): Publication {
     const reading = this.#readings.get(ask);
     if (!reading || !this.#want || !this.#dir || !this.notices || !answerId.test(id)) return 'stale-request';
-    const marker = Buffer.alloc(1);
-    const want = lstatSync(this.path + '.want');
-    const latest = lstatSync(this.path + '.ask');
-    if (!privateFile(want) || expired(want) || !same(want, fstatSync(this.#want.fd)) || want.size !== 1 ||
-        readSync(this.#want.fd, marker, 0, 1, 0) !== 1 || marker.toString() !== '?' ||
-        !privateFile(latest) || !same(reading, latest) || latest.ctimeMs !== reading.ctimeMs ||
-        latest.size !== reading.size || !owned(fstatSync(this.#dir.fd), 0o700)) return 'stale-request';
-    return publish(this.#dir, this.session, id, body);
+    try {
+      const marker = Buffer.alloc(1);
+      const want = lstatSync(this.path + '.want');
+      const latest = lstatSync(this.path + '.ask');
+      if (!privateFile(want) || expired(want) || !same(want, fstatSync(this.#want.fd)) || want.size !== 1 ||
+          readSync(this.#want.fd, marker, 0, 1, 0) !== 1 || marker.toString() !== '?' ||
+          !privateFile(latest) || !same(reading, latest) || latest.ctimeMs !== reading.ctimeMs ||
+          latest.size !== reading.size || !owned(fstatSync(this.#dir.fd), 0o700)) return 'stale-request';
+      return publish(this.#dir, this.session, id, body);
+    } catch { return 'stale-request'; }
   }
 
   async stop(): Promise<void> {
