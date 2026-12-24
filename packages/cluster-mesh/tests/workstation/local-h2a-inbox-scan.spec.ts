@@ -1,4 +1,5 @@
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -118,6 +119,58 @@ it.each(['log', 'index', 'tail'])('agrees on every damaged fixture owner for sca
     expectOwner(legacy, owner, ['first', 'second', 'other', 'intruder'].filter(a => a !== owner));
   }
   expect(readFileSync(io.file, 'utf8').trimEnd()).toBe(contents);
+});
+
+function writeAliasIndex0483() {
+  writeFileSync(io.file, '\0'.repeat(134) + alias('first', 'old') + '\n' + alias('second', 'old') + '\n');
+  const dir = io.file + '.launch-index-v1';
+  mkdirSync(dir);
+  // Buckets captured from 0.48.3. Only the second claim (byte 229) was indexed.
+  const generation = 'b93a0589-4804-447d-8f55-746c61f703be';
+  const hash = (text: string) => createHash('sha256').update(text).digest('hex');
+  const snapshot = {
+    '66': { '["owner","old"]': [229] },
+    '2c': { '["instance","second"]': [229] },
+    '5d': { '["pair","second","old"]': [229] },
+  };
+  const buckets = Object.fromEntries(Object.entries(snapshot).map(([shard, bucket]) => {
+    const file = generation + '-' + shard + '.json';
+    const text = JSON.stringify(bucket);
+    writeFileSync(join(dir, file), text);
+    return [shard, { file, hash: hash(text) }];
+  }));
+  const { dev, ino, size, mtimeMs, ctimeMs } = statSync(io.file);
+  const data = { version: 1, kind: 'aliases', generation, aliasOwner: true, dev, ino, size, mtimeMs, ctimeMs, buckets };
+  const manifest = join(dir, 'current.json');
+  writeFileSync(manifest, JSON.stringify({ data, hash: hash(JSON.stringify(data)) }));
+  return manifest;
+}
+
+it.each(['unchanged', 'appended'])('ignores a 0.48.3 alias index until rebuilt (%s log)', state => {
+  const manifest = writeAliasIndex0483();
+  const original = readFileSync(manifest, 'utf8');
+  if (state === 'appended') {
+    appendFileSync(io.file, alias('third', 'old') + '\n' + alias('other', 'new') + '\n');
+    buildLaunchIndex(io.file, 'aliases', true);
+  }
+  const checkOwners = () => {
+    expectOwner('old', 'first', ['second', 'third']);
+    if (state === 'appended') expectOwner('new', 'other', ['first']);
+  };
+  checkOwners();
+  expect(io.reads).toBeGreaterThan(1);
+  expect(readFileSync(manifest, 'utf8')).toBe(original);
+  const lookup = (...key: string[]) => lookupLaunchRows(io.file, 'aliases', launchLookupKey(...key));
+  expect(lookup('instance', 'first')).toBeUndefined();
+  expect(lookup('owner', 'old')).toBeUndefined();
+  expect(lookup('pair', 'first', 'old')).toBeUndefined();
+  expect(lookup('adopted', 'old')).toBeUndefined();
+
+  buildLaunchIndex(io.file, 'aliases');
+  expect(lookup('owner', 'old')).toEqual([expect.objectContaining({ instance: 'first' })]);
+  const reads = io.reads;
+  checkOwners();
+  expect(io.reads).toBe(reads);
 });
 
 it('keeps the first claimant behind leading NUL bytes when a second claimant has the same time', () => {
