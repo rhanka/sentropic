@@ -1714,9 +1714,7 @@ export class RemoteBroker {
       this.#unmap(channel, false);
       if (record.t === 'err') {
         if (mapping.opened) this.#closeLater(link, record.ch, channel.sid);
-        this.#trunkError(channel, record);
-        if (withdrawn(record)) this.#withdraw(link, [channel.sid], 'opt-out');
-        return;
+        return this.#trunkError(link, channel, record);
       }
       this.#sendChannel(channel, { t: 'term.exit', ch: channel.ch, sid: channel.sid });
       this.#retire(channel);
@@ -1743,6 +1741,10 @@ export class RemoteBroker {
     if (('sid' in named || named.t === 'term.exit' || named.t === 'term.closed') && named.sid !== channel.sid) {
       return this.#dropLink(link, 'protocol-error');
     }
+    if (record.t === 'term.closed' && withdrawn(record)) {
+      this.#unmap(channel, false);
+      return this.#withdraw(link, [channel.sid], 'opt-out');
+    }
     if (record.t === 'term.exit' || (record.t === 'term.closed' && !mapping.opened)) {
       // Also before `term.opened`: the session can end, or its share be withdrawn, during its
       // open. The workstation has retired the channel: a close sent back would cut its link.
@@ -1753,7 +1755,6 @@ export class RemoteBroker {
       });
       this.#retire(channel);
       this.#remove(channel);
-      if (withdrawn(record)) this.#withdraw(link, [channel.sid], 'opt-out');
       return;
     }
     if (!mapping.opened) return this.#dropLink(link, 'protocol-error');
@@ -1771,9 +1772,6 @@ export class RemoteBroker {
         this.#synced(channel, record);
         return;
       case 'term.closed':
-        // §4.3.4 / SAT-19: `h2a remote off` ends the subscriptions and the lease at once, on the
-        // workstation's authority. FL7: the workstation retires this channel there, so nothing goes
-        // back to it, and its page reads one exit, which keeps the confirmed cause (r4 M7).
         this.#unmap(channel, false);
         this.#sendChannel(channel, {
           t: 'term.exit', ch: channel.ch, sid: channel.sid,
@@ -1781,7 +1779,6 @@ export class RemoteBroker {
         });
         this.#retire(channel);
         this.#remove(channel);
-        if (withdrawn(record)) this.#withdraw(link, [channel.sid], 'opt-out');
         return;
     }
   }
@@ -3769,13 +3766,15 @@ export class RemoteBroker {
    * free that channel only. The workstation code is mapped onto the browser's
    * closed vocabulary — an unknown code never reaches the page verbatim.
    */
-  #trunkError(channel: Channel, record: Err): void {
+  #trunkError(link: Link, channel: Channel, record: Err): void {
     this.#audit.record('terminal-error', 1, {
       nodeId: channel.node.attachment.nodeId,
       sid: channel.sid,
       reason: record.code,
       connectionId: channel.browser.id,
     });
+    // Exclusion ends the subscription with the same cause on every page, including this one.
+    if (withdrawn(record)) return this.#withdraw(link, [channel.sid], 'opt-out');
     this.#sendChannel(channel, {
       t: 'err',
       ch: channel.ch,

@@ -375,3 +375,28 @@ test('a failed first loss write cannot close either removed channel early', asyn
   await settle();
   assert.deepEqual([node.socket.last('term.in').ch, c.page.grant(), node.socket.closed], [c.ch, true, undefined]);
 });
+
+test('an exclusion tells both pages opt-out once and closes only surviving allocations after five seconds', async () => {
+  for (const opened of [true, false]) {
+    const h = controlledPages();
+    const first = h.page();
+    const sibling = h.page();
+    const node = h.workstation();
+    open(first, terminal.sid, 2);
+    const ch = node.socket.last('term.open').ch;
+    if (opened) node.opened(ch);
+    const other = sibling.open(node);
+    const from = node.socket.frames.length;
+    node.receive({ t: 'err', ch, code: 'excluded', retryable: false });
+    node.receive({ t: 'err', ch: other, code: 'excluded', retryable: false });
+    for (const page of [first, sibling]) {
+      assert.deepEqual(page.socket.all('err'), []);
+      assert.deepEqual(page.socket.all('term.exit').map(({ ch, reason }) => [ch, reason]), [[2, 'opt-out']]);
+    }
+    h.clock.advance(4_999);
+    assert.deepEqual(node.socket.frames.slice(from), []);
+    h.clock.advance(1);
+    assert.deepEqual(node.socket.all('term.close').map(({ ch }) => ch), opened ? [ch, other] : [other]);
+    assert.equal(revoked(h, terminal.sid), 1);
+  }
+});
