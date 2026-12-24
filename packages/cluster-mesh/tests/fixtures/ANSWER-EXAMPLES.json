@@ -1,0 +1,861 @@
+{
+  "about": {
+    "what": "Fixed examples of every message of ANSWER-CONTRACT.md, first step. Invented values, nothing here is live.",
+    "names": "ask: the file of the plugin. record: what goes on the link. page: the event that the page gets. claude: what the hook returns to Claude. button: what the page does after a refusal.",
+    "how": "cluster-mesh: ask + record, then record (sx.permission) + file + claude + receipt.record. Site: record + page, then request + replies + record + receipt. Page: page, then request + replies + receipt.page.",
+    "rules": ["record: ch, s, cliSeq, turnId, displayId and expiresAt are examples, compare the rest","page: event name and data of the stream. Before each card the page gets { streamId: its turn, sequence: 1, data: { state: \"started\" } }","argsDigest = SHA-256 of target when the card can be answered","bytes: the record measured as the journal does, with the largest ch and s"],
+    "session": "0f8b2c1e-5d3a-4b7c-9e21-6a4d8c0b1f35",
+    "sid": "remote-session-1",
+    "claudePid": 41234,
+    "epoch": 7,
+    "revision": 3,
+    "grantExpiresAtMs": 1798137000000
+  },
+  "limits": {"recordBytes":8192,"answers":"1 to 16","options":"up to 16 different integers, 0 to 63","words":"not blank, no control character but tab and line feed","takeMs":2000,"siteWaitMs":30000,"pageGuardMs":700},
+  "capabilities": {
+    "off": {
+      "record": {"v":1,"t":"sx.event","ch":2,"s":101,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":1,"kind":"status","payload":{"turnId":"view:3","sequence":1,"data":{"status":"capabilities","metadata":{"revision":3,"readyForInput":false,"liveBoundary":1,"ptyBytes":"unavailable","structuredDeltas":"installed-qualified","completePermissionContext":"unavailable","literalInput":"unavailable","permissionResponse":"unavailable"}}}},
+      "page": {"event":"status","data":{"streamId":"view:3","sequence":1,"data":{"state":"capabilities","revision":3,"readyForInput":false,"liveBoundary":1,"ptyBytes":"unavailable","structuredDeltas":"installed-qualified","completePermissionContext":"unavailable","literalInput":"unavailable","permissionResponse":"unavailable"}}}
+    },
+    "on": {
+      "record": {"v":1,"t":"sx.event","ch":2,"s":101,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":1,"kind":"status","payload":{"turnId":"view:3","sequence":1,"data":{"status":"capabilities","metadata":{"revision":3,"readyForInput":false,"liveBoundary":1,"ptyBytes":"unavailable","structuredDeltas":"installed-qualified","completePermissionContext":"installed-qualified","literalInput":"unavailable","permissionResponse":"installed-qualified"}}}},
+      "page": {"event":"status","data":{"streamId":"view:3","sequence":1,"data":{"state":"capabilities","revision":3,"readyForInput":false,"liveBoundary":1,"ptyBytes":"unavailable","structuredDeltas":"installed-qualified","completePermissionContext":"installed-qualified","literalInput":"unavailable","permissionResponse":"installed-qualified"}}}
+    }
+  },
+  "cards": {
+    "bash": {
+      "ask": {"v":1,"source":"claude-code","session":"0f8b2c1e-5d3a-4b7c-9e21-6a4d8c0b1f35","pid":41234,"since":1798135200000,"at":1798135200040,"asks":[{"id":"00000001-1111-4222-8333-444444444441","prompt":"prompt-1","agent":null,"tool":"Bash","input":{"command":"make test SCOPE=tests/a.test.ts","description":"Lance les tests d’un fichier","timeout":120000}}]},
+      "started": {"v":1,"t":"sx.event","ch":2,"s":141,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":41,"kind":"status","payload":{"turnId":"ask:1798135200000:9001","sequence":1,"data":{"status":"started","metadata":{}}}},
+      "record": {"v":1,"t":"sx.event","ch":2,"s":142,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":42,"kind":"status","payload":{"turnId":"ask:1798135200000:9001","sequence":2,"data":{"status":"approval_required","metadata":{"displayId":"ask:1798135200000:9001","toolCallId":"ask:1798135200000:9001","toolName":"Bash","target":"{\"command\":\"make test SCOPE=tests/a.test.ts\",\"description\":\"Lance les tests d’un fichier\",\"timeout\":120000}","detail":"Lance les tests d’un fichier","scope":"make","argsDigest":"74bb8fe3163ce3343200d08fdfd0aee617692a4bd8fa5819f6cb297af08ee03c","expiresAt":1800727200000,"requestId":"00000001-1111-4222-8333-444444444441"}}}},
+      "page": {"event":"status","data":{"streamId":"ask:1798135200000:9001","sequence":2,"data":{"state":"approval_required","displayId":"ask:1798135200000:9001","toolCallId":"ask:1798135200000:9001","toolName":"Bash","target":"{\"command\":\"make test SCOPE=tests/a.test.ts\",\"description\":\"Lance les tests d’un fichier\",\"timeout\":120000}","detail":"Lance les tests d’un fichier","scope":"make","argsDigest":"74bb8fe3163ce3343200d08fdfd0aee617692a4bd8fa5819f6cb297af08ee03c","expiresAt":1800727200000,"approvalId":"AgICAgICAgICAgICAgICAgICAgICAgIC"}}},
+      "bytes": 696
+    },
+    "bashThatWidens": {
+      "ask": {"v":1,"source":"claude-code","session":"0f8b2c1e-5d3a-4b7c-9e21-6a4d8c0b1f35","pid":41234,"since":1798135200000,"at":1798135200040,"asks":[{"id":"00000002-1111-4222-8333-444444444442","prompt":"prompt-1","agent":null,"tool":"Bash","input":{"command":"printf 'a\u00a0b' > out.txt\r\necho \"\\u00a0 📦\" \u202e# fin","description":"Écrit un fichier","run_in_background":true,"dangerouslyDisableSandbox":true}}]},
+      "started": {"v":1,"t":"sx.event","ch":2,"s":143,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":43,"kind":"status","payload":{"turnId":"ask:1798135200000:9002","sequence":1,"data":{"status":"started","metadata":{}}}},
+      "record": {"v":1,"t":"sx.event","ch":2,"s":144,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":44,"kind":"status","payload":{"turnId":"ask:1798135200000:9002","sequence":2,"data":{"status":"approval_required","metadata":{"displayId":"ask:1798135200000:9002","toolCallId":"ask:1798135200000:9002","toolName":"Bash","target":"{\"command\":\"printf 'a\u00a0b' > out.txt\\r\\necho \\\"\\\\u00a0 📦\\\" \u202e# fin\",\"description\":\"Écrit un fichier\",\"run_in_background\":true,\"dangerouslyDisableSandbox\":true}","detail":"Écrit un fichier","scope":"printf","argsDigest":"14834a1840e7a8a3714e242402d776876acdb9861697f8945f790b08d7615852","expiresAt":1800727200000,"requestId":"00000002-1111-4222-8333-444444444442"}}}},
+      "page": {"event":"status","data":{"streamId":"ask:1798135200000:9002","sequence":2,"data":{"state":"approval_required","displayId":"ask:1798135200000:9002","toolCallId":"ask:1798135200000:9002","toolName":"Bash","target":"{\"command\":\"printf 'a\u00a0b' > out.txt\\r\\necho \\\"\\\\u00a0 📦\\\" \u202e# fin\",\"description\":\"Écrit un fichier\",\"run_in_background\":true,\"dangerouslyDisableSandbox\":true}","detail":"Écrit un fichier","scope":"printf","argsDigest":"14834a1840e7a8a3714e242402d776876acdb9861697f8945f790b08d7615852","expiresAt":1800727200000,"approvalId":"AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMD"}}},
+      "bytes": 749
+    },
+    "edit": {
+      "ask": {"v":1,"source":"claude-code","session":"0f8b2c1e-5d3a-4b7c-9e21-6a4d8c0b1f35","pid":41234,"since":1798135200000,"at":1798135200040,"asks":[{"id":"00000003-1111-4222-8333-444444444443","prompt":"prompt-1","agent":null,"tool":"Edit","input":{"file_path":"/work/project/src/a.ts","old_string":"const a = 1;\n","new_string":"const a = 2;\nconst b = 3;\n","replace_all":true}}]},
+      "started": {"v":1,"t":"sx.event","ch":2,"s":145,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":45,"kind":"status","payload":{"turnId":"ask:1798135200000:9003","sequence":1,"data":{"status":"started","metadata":{}}}},
+      "record": {"v":1,"t":"sx.event","ch":2,"s":146,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":46,"kind":"status","payload":{"turnId":"ask:1798135200000:9003","sequence":2,"data":{"status":"approval_required","metadata":{"displayId":"ask:1798135200000:9003","toolCallId":"ask:1798135200000:9003","toolName":"Edit","target":"{\"file_path\":\"/work/project/src/a.ts\",\"old_string\":\"const a = 1;\\n\",\"new_string\":\"const a = 2;\\nconst b = 3;\\n\",\"replace_all\":true}","detail":"Edit","scope":"src/a.ts","argsDigest":"dda03287dca386c8b0e2420b0b2c5d4f7fadb20209ee8e13b27a07c7c8b8f2f8","expiresAt":1800727200000,"requestId":"00000003-1111-4222-8333-444444444443"}}}},
+      "page": {"event":"status","data":{"streamId":"ask:1798135200000:9003","sequence":2,"data":{"state":"approval_required","displayId":"ask:1798135200000:9003","toolCallId":"ask:1798135200000:9003","toolName":"Edit","target":"{\"file_path\":\"/work/project/src/a.ts\",\"old_string\":\"const a = 1;\\n\",\"new_string\":\"const a = 2;\\nconst b = 3;\\n\",\"replace_all\":true}","detail":"Edit","scope":"src/a.ts","argsDigest":"dda03287dca386c8b0e2420b0b2c5d4f7fadb20209ee8e13b27a07c7c8b8f2f8","expiresAt":1800727200000,"approvalId":"BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE"}}},
+      "bytes": 703
+    },
+    "write": {
+      "ask": {"v":1,"source":"claude-code","session":"0f8b2c1e-5d3a-4b7c-9e21-6a4d8c0b1f35","pid":41234,"since":1798135200000,"at":1798135200040,"asks":[{"id":"00000004-1111-4222-8333-444444444444","prompt":"prompt-1","agent":null,"tool":"Write","input":{"file_path":"/work/project/src/b.ts","content":"export const b = 1;\n"}}]},
+      "started": {"v":1,"t":"sx.event","ch":2,"s":147,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":47,"kind":"status","payload":{"turnId":"ask:1798135200000:9004","sequence":1,"data":{"status":"started","metadata":{}}}},
+      "record": {"v":1,"t":"sx.event","ch":2,"s":148,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":48,"kind":"status","payload":{"turnId":"ask:1798135200000:9004","sequence":2,"data":{"status":"approval_required","metadata":{"displayId":"ask:1798135200000:9004","toolCallId":"ask:1798135200000:9004","toolName":"Write","target":"{\"file_path\":\"/work/project/src/b.ts\",\"content\":\"export const b = 1;\\n\"}","detail":"Write","scope":"src/b.ts","argsDigest":"fdd6f1382b604f53d9845b7a36e067eb441facecfc8116265dcb9d8887ce53d6","expiresAt":1800727200000,"requestId":"00000004-1111-4222-8333-444444444444"}}}},
+      "page": {"event":"status","data":{"streamId":"ask:1798135200000:9004","sequence":2,"data":{"state":"approval_required","displayId":"ask:1798135200000:9004","toolCallId":"ask:1798135200000:9004","toolName":"Write","target":"{\"file_path\":\"/work/project/src/b.ts\",\"content\":\"export const b = 1;\\n\"}","detail":"Write","scope":"src/b.ts","argsDigest":"fdd6f1382b604f53d9845b7a36e067eb441facecfc8116265dcb9d8887ce53d6","expiresAt":1800727200000,"approvalId":"BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUF"}}},
+      "bytes": 638
+    },
+    "webFetch": {
+      "ask": {"v":1,"source":"claude-code","session":"0f8b2c1e-5d3a-4b7c-9e21-6a4d8c0b1f35","pid":41234,"since":1798135200000,"at":1798135200040,"asks":[{"id":"00000005-1111-4222-8333-444444444445","prompt":"prompt-1","agent":null,"tool":"WebFetch","input":{"url":"https://example.com/doc?page=2","prompt":"Donne la version actuelle"}}]},
+      "started": {"v":1,"t":"sx.event","ch":2,"s":149,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":49,"kind":"status","payload":{"turnId":"ask:1798135200000:9005","sequence":1,"data":{"status":"started","metadata":{}}}},
+      "record": {"v":1,"t":"sx.event","ch":2,"s":150,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":50,"kind":"status","payload":{"turnId":"ask:1798135200000:9005","sequence":2,"data":{"status":"approval_required","metadata":{"displayId":"ask:1798135200000:9005","toolCallId":"ask:1798135200000:9005","toolName":"WebFetch","target":"{\"url\":\"https://example.com/doc?page=2\",\"prompt\":\"Donne la version actuelle\"}","detail":"WebFetch","scope":"https://example.com/doc?page=2","argsDigest":"bc3833256e525157136fc5b4ca569b1e445fdf80d06f5cafbb6656fc68377a10","expiresAt":1800727200000,"requestId":"00000005-1111-4222-8333-444444444445"}}}},
+      "page": {"event":"status","data":{"streamId":"ask:1798135200000:9005","sequence":2,"data":{"state":"approval_required","displayId":"ask:1798135200000:9005","toolCallId":"ask:1798135200000:9005","toolName":"WebFetch","target":"{\"url\":\"https://example.com/doc?page=2\",\"prompt\":\"Donne la version actuelle\"}","detail":"WebFetch","scope":"https://example.com/doc?page=2","argsDigest":"bc3833256e525157136fc5b4ca569b1e445fdf80d06f5cafbb6656fc68377a10","expiresAt":1800727200000,"approvalId":"BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYG"}}},
+      "bytes": 670
+    },
+    "question": {
+      "ask": {"v":1,"source":"claude-code","session":"0f8b2c1e-5d3a-4b7c-9e21-6a4d8c0b1f35","pid":41234,"since":1798135200000,"at":1798135200040,"asks":[{"id":"00000006-1111-4222-8333-444444444446","prompt":"prompt-1","agent":null,"tool":"AskUserQuestion","input":{"questions":[{"question":"Quelle base pour les tests ?","header":"Base","multiSelect":false,"options":[{"label":"PostgreSQL","description":"La même qu’en production"},{"label":"SQLite","description":"Plus rapide, moins fidèle"},{"label":"Aucune","description":"Des objets en mémoire"}]}]}}]},
+      "started": {"v":1,"t":"sx.event","ch":2,"s":151,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":51,"kind":"status","payload":{"turnId":"ask:1798135200000:9006","sequence":1,"data":{"status":"started","metadata":{}}}},
+      "record": {"v":1,"t":"sx.event","ch":2,"s":152,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":52,"kind":"status","payload":{"turnId":"ask:1798135200000:9006","sequence":2,"data":{"status":"approval_required","metadata":{"displayId":"ask:1798135200000:9006","toolCallId":"ask:1798135200000:9006","toolName":"AskUserQuestion","target":"{\"questions\":[{\"question\":\"Quelle base pour les tests ?\",\"header\":\"Base\",\"multiSelect\":false,\"options\":[{\"label\":\"PostgreSQL\",\"description\":\"La même qu’en production\"},{\"label\":\"SQLite\",\"description\":\"Plus rapide, moins fidèle\"},{\"label\":\"Aucune\",\"description\":\"Des objets en mémoire\"}]}]}","detail":"Quelle base pour les tests ?","scope":"PostgreSQL,","argsDigest":"368be9c730b05029050cc7a27e9cde24308fd92b777fa3c5b2cb50c6a6a13ac1","expiresAt":1800727200000,"requestId":"00000006-1111-4222-8333-444444444446"}}}},
+      "page": {"event":"status","data":{"streamId":"ask:1798135200000:9006","sequence":2,"data":{"state":"approval_required","displayId":"ask:1798135200000:9006","toolCallId":"ask:1798135200000:9006","toolName":"AskUserQuestion","target":"{\"questions\":[{\"question\":\"Quelle base pour les tests ?\",\"header\":\"Base\",\"multiSelect\":false,\"options\":[{\"label\":\"PostgreSQL\",\"description\":\"La même qu’en production\"},{\"label\":\"SQLite\",\"description\":\"Plus rapide, moins fidèle\"},{\"label\":\"Aucune\",\"description\":\"Des objets en mémoire\"}]}]}","detail":"Quelle base pour les tests ?","scope":"PostgreSQL,","argsDigest":"368be9c730b05029050cc7a27e9cde24308fd92b777fa3c5b2cb50c6a6a13ac1","expiresAt":1800727200000,"approvalId":"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH"}}},
+      "bytes": 925
+    },
+    "largest": {
+      "ask": "as for \"write\": its id is requestId, its input is target",
+      "started": {"v":1,"t":"sx.event","ch":2,"s":153,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":53,"kind":"status","payload":{"turnId":"ask:1798135200000:9007","sequence":1,"data":{"status":"started","metadata":{}}}},
+      "record": {"v":1,"t":"sx.event","ch":2,"s":154,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":54,"kind":"status","payload":{"turnId":"ask:1798135200000:9007","sequence":2,"data":{"status":"approval_required","metadata":{"displayId":"ask:1798135200000:9007","toolCallId":"ask:1798135200000:9007","toolName":"Write","target":"{\"file_path\":\"/work/project/big.txt\",\"content\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}","detail":"Write","scope":"big.txt","argsDigest":"cadb1af4ad978ac2e4179215445221890421cee70c08d851f7c7993b9edf68ef","expiresAt":1800727200000,"requestId":"00000007-1111-4222-8333-444444444447"}}}},
+      "bytes": 8192
+    },
+    "tooLarge": {
+      "noAnswerBecause": "workstation: the record would measure 8193 bytes",
+      "ask": "the one of \"largest\", with one more x at the end of content",
+      "started": {"v":1,"t":"sx.event","ch":2,"s":155,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":55,"kind":"status","payload":{"turnId":"ask:1798135200000:9008","sequence":1,"data":{"status":"started","metadata":{}}}},
+      "record": {"v":1,"t":"sx.event","ch":2,"s":156,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":56,"kind":"status","payload":{"turnId":"ask:1798135200000:9008","sequence":2,"data":{"status":"approval_required","metadata":{"displayId":"ask:1798135200000:9008","toolCallId":"ask:1798135200000:9008","toolName":"Write","target":"big.txt","detail":"Write","scope":"big.txt","argsDigest":"bcab03c01c54f11b0d8444432fbdebab8b72c93d2390d39f2a6c507a478e88d4","expiresAt":1800727200000}}}},
+      "bytes": 512
+    },
+    "fieldOutsideTheList": {
+      "noAnswerBecause": "workstation: sandbox_policy is not in the list",
+      "ask": {"v":1,"source":"claude-code","session":"0f8b2c1e-5d3a-4b7c-9e21-6a4d8c0b1f35","pid":41234,"since":1798135200000,"at":1798135200040,"asks":[{"id":"00000009-1111-4222-8333-444444444449","prompt":"prompt-1","agent":null,"tool":"Bash","input":{"command":"ls","description":"Liste","sandbox_policy":"none"}}]},
+      "started": {"v":1,"t":"sx.event","ch":2,"s":157,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":57,"kind":"status","payload":{"turnId":"ask:1798135200000:9009","sequence":1,"data":{"status":"started","metadata":{}}}},
+      "record": {"v":1,"t":"sx.event","ch":2,"s":158,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":58,"kind":"status","payload":{"turnId":"ask:1798135200000:9009","sequence":2,"data":{"status":"approval_required","metadata":{"displayId":"ask:1798135200000:9009","toolCallId":"ask:1798135200000:9009","toolName":"Bash","target":"ls","detail":"Liste","scope":"ls","argsDigest":"ea4bfd2a9777c398f4703e7e66b7f5f0ad4c8a5c9f9ba659a8da7a22f01945c5","expiresAt":1800727200000}}}},
+      "page": {"event":"status","data":{"streamId":"ask:1798135200000:9009","sequence":2,"data":{"state":"approval_required","displayId":"ask:1798135200000:9009","toolCallId":"ask:1798135200000:9009","toolName":"Bash","target":"ls","detail":"Liste","scope":"ls","argsDigest":"ea4bfd2a9777c398f4703e7e66b7f5f0ad4c8a5c9f9ba659a8da7a22f01945c5","expiresAt":1800727200000,"reason":"choices-unavailable"}}},
+      "bytes": 501
+    },
+    "toolOutsideTheList": {
+      "noAnswerBecause": "workstation: the tool is not in the list",
+      "ask": {"v":1,"source":"claude-code","session":"0f8b2c1e-5d3a-4b7c-9e21-6a4d8c0b1f35","pid":41234,"since":1798135200000,"at":1798135200040,"asks":[{"id":"00000010-1111-4222-8333-444444444410","prompt":"prompt-1","agent":null,"tool":"NotebookEdit","input":{"notebook_path":"/work/project/n.ipynb","new_source":"x"}}]},
+      "started": {"v":1,"t":"sx.event","ch":2,"s":159,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":59,"kind":"status","payload":{"turnId":"ask:1798135200000:9010","sequence":1,"data":{"status":"started","metadata":{}}}},
+      "record": {"v":1,"t":"sx.event","ch":2,"s":160,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":60,"kind":"status","payload":{"turnId":"ask:1798135200000:9010","sequence":2,"data":{"status":"approval_required","metadata":{"displayId":"ask:1798135200000:9010","toolCallId":"ask:1798135200000:9010","toolName":"NotebookEdit","target":"{\"notebook_path\":\"/work/project/n.ipynb\",\"new_source\":\"x\"}","detail":"NotebookEdit","scope":"once","argsDigest":"13171b0a3d312040b345d6122a75b3624e095d6466b42300e3eee5b928fb0ad7","expiresAt":1800727200000}}}},
+      "page": {"event":"status","data":{"streamId":"ask:1798135200000:9010","sequence":2,"data":{"state":"approval_required","displayId":"ask:1798135200000:9010","toolCallId":"ask:1798135200000:9010","toolName":"NotebookEdit","target":"{\"notebook_path\":\"/work/project/n.ipynb\",\"new_source\":\"x\"}","detail":"NotebookEdit","scope":"once","argsDigest":"13171b0a3d312040b345d6122a75b3624e095d6466b42300e3eee5b928fb0ad7","expiresAt":1800727200000,"reason":"choices-unavailable"}}},
+      "bytes": 582
+    },
+    "plan": {
+      "noAnswerBecause": "workstation: a plan waits for the second step",
+      "ask": {"v":1,"source":"claude-code","session":"0f8b2c1e-5d3a-4b7c-9e21-6a4d8c0b1f35","pid":41234,"since":1798135200000,"at":1798135200040,"asks":[{"id":"00000011-1111-4222-8333-444444444411","prompt":"prompt-1","agent":null,"tool":"ExitPlanMode","input":{"plan":"# Plan\n\n1. Lire\n2. Écrire"}}]},
+      "started": {"v":1,"t":"sx.event","ch":2,"s":161,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":61,"kind":"status","payload":{"turnId":"ask:1798135200000:9011","sequence":1,"data":{"status":"started","metadata":{}}}},
+      "record": {"v":1,"t":"sx.event","ch":2,"s":162,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":62,"kind":"status","payload":{"turnId":"ask:1798135200000:9011","sequence":2,"data":{"status":"approval_required","metadata":{"displayId":"ask:1798135200000:9011","toolCallId":"ask:1798135200000:9011","toolName":"ExitPlanMode","target":"# Plan\n\n1. Lire\n2. Écrire","detail":"ExitPlanMode","scope":"#","argsDigest":"e326127a612e6af61cadc0a8e66de7756f21e99ebee49a8397cc155d64a13940","expiresAt":1800727200000}}}},
+      "page": {"event":"status","data":{"streamId":"ask:1798135200000:9011","sequence":2,"data":{"state":"approval_required","displayId":"ask:1798135200000:9011","toolCallId":"ask:1798135200000:9011","toolName":"ExitPlanMode","target":"# Plan\n\n1. Lire\n2. Écrire","detail":"ExitPlanMode","scope":"#","argsDigest":"e326127a612e6af61cadc0a8e66de7756f21e99ebee49a8397cc155d64a13940","expiresAt":1800727200000,"reason":"choices-unavailable"}}},
+      "bytes": 542
+    },
+    "twoQuestions": {
+      "noAnswerBecause": "workstation: two questions wait for the second step",
+      "ask": {"v":1,"source":"claude-code","session":"0f8b2c1e-5d3a-4b7c-9e21-6a4d8c0b1f35","pid":41234,"since":1798135200000,"at":1798135200040,"asks":[{"id":"00000012-1111-4222-8333-444444444412","prompt":"prompt-1","agent":null,"tool":"AskUserQuestion","input":{"questions":[{"question":"Quelle base pour les tests ?","header":"Base","multiSelect":false,"options":[{"label":"PostgreSQL","description":"La même qu’en production"},{"label":"SQLite","description":"Plus rapide, moins fidèle"},{"label":"Aucune","description":"Des objets en mémoire"}]},{"question":"Quel port ?","header":"Port","multiSelect":false,"options":[{"label":"PostgreSQL","description":"La même qu’en production"},{"label":"SQLite","description":"Plus rapide, moins fidèle"},{"label":"Aucune","description":"Des objets en mémoire"}]}]}}]},
+      "started": {"v":1,"t":"sx.event","ch":2,"s":163,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":63,"kind":"status","payload":{"turnId":"ask:1798135200000:9012","sequence":1,"data":{"status":"started","metadata":{}}}},
+      "record": {"v":1,"t":"sx.event","ch":2,"s":164,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":64,"kind":"status","payload":{"turnId":"ask:1798135200000:9012","sequence":2,"data":{"status":"approval_required","metadata":{"displayId":"ask:1798135200000:9012","toolCallId":"ask:1798135200000:9012","toolName":"AskUserQuestion","target":"PostgreSQL, SQLite, Aucune, PostgreSQL, SQLite, Aucune","detail":"Quelle base pour les tests ? Quel port ?","scope":"PostgreSQL,","argsDigest":"9c1132d9aaca758968050188d7fb7a6d9557308a6f89df5921dbde7067dcab3b","expiresAt":1800727200000}}}},
+      "page": {"event":"status","data":{"streamId":"ask:1798135200000:9012","sequence":2,"data":{"state":"approval_required","displayId":"ask:1798135200000:9012","toolCallId":"ask:1798135200000:9012","toolName":"AskUserQuestion","target":"PostgreSQL, SQLite, Aucune, PostgreSQL, SQLite, Aucune","detail":"Quelle base pour les tests ? Quel port ?","scope":"PostgreSQL,","argsDigest":"9c1132d9aaca758968050188d7fb7a6d9557308a6f89df5921dbde7067dcab3b","expiresAt":1800727200000,"reason":"choices-unavailable"}}},
+      "bytes": 608
+    },
+    "severalChoices": {
+      "noAnswerBecause": "workstation: several choices wait for the second step",
+      "ask": {"v":1,"source":"claude-code","session":"0f8b2c1e-5d3a-4b7c-9e21-6a4d8c0b1f35","pid":41234,"since":1798135200000,"at":1798135200040,"asks":[{"id":"00000013-1111-4222-8333-444444444413","prompt":"prompt-1","agent":null,"tool":"AskUserQuestion","input":{"questions":[{"question":"Quelle base pour les tests ?","header":"Base","multiSelect":true,"options":[{"label":"PostgreSQL","description":"La même qu’en production"},{"label":"SQLite","description":"Plus rapide, moins fidèle"},{"label":"Aucune","description":"Des objets en mémoire"}]}]}}]},
+      "started": {"v":1,"t":"sx.event","ch":2,"s":165,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":65,"kind":"status","payload":{"turnId":"ask:1798135200000:9013","sequence":1,"data":{"status":"started","metadata":{}}}},
+      "record": {"v":1,"t":"sx.event","ch":2,"s":166,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":66,"kind":"status","payload":{"turnId":"ask:1798135200000:9013","sequence":2,"data":{"status":"approval_required","metadata":{"displayId":"ask:1798135200000:9013","toolCallId":"ask:1798135200000:9013","toolName":"AskUserQuestion","target":"PostgreSQL, SQLite, Aucune","detail":"Quelle base pour les tests ?","scope":"PostgreSQL,","argsDigest":"5d62bba2ce82ae6a181eba623447e7de7b3d1ef2b1fb9f6a5d044f8f0b782cf9","expiresAt":1800727200000}}}},
+      "page": {"event":"status","data":{"streamId":"ask:1798135200000:9013","sequence":2,"data":{"state":"approval_required","displayId":"ask:1798135200000:9013","toolCallId":"ask:1798135200000:9013","toolName":"AskUserQuestion","target":"PostgreSQL, SQLite, Aucune","detail":"Quelle base pour les tests ?","scope":"PostgreSQL,","argsDigest":"5d62bba2ce82ae6a181eba623447e7de7b3d1ef2b1fb9f6a5d044f8f0b782cf9","expiresAt":1800727200000,"reason":"choices-unavailable"}}},
+      "bytes": 568
+    },
+    "folderOpenToClaude": {
+      "noAnswerBecause": "plugin: Claude could write in the private folder, or the plugin cannot tell. No id in the file",
+      "ask": {"v":1,"source":"claude-code","session":"0f8b2c1e-5d3a-4b7c-9e21-6a4d8c0b1f35","pid":41234,"since":1798135200000,"at":1798135200040,"asks":[{"prompt":"prompt-1","agent":null,"tool":"Bash","input":{"command":"ls","description":"Liste"}}]},
+      "started": {"v":1,"t":"sx.event","ch":2,"s":167,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":67,"kind":"status","payload":{"turnId":"ask:1798135200000:9014","sequence":1,"data":{"status":"started","metadata":{}}}},
+      "record": {"v":1,"t":"sx.event","ch":2,"s":168,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":68,"kind":"status","payload":{"turnId":"ask:1798135200000:9014","sequence":2,"data":{"status":"approval_required","metadata":{"displayId":"ask:1798135200000:9014","toolCallId":"ask:1798135200000:9014","toolName":"Bash","target":"ls","detail":"Liste","scope":"ls","argsDigest":"a126f0b5e6725891ff197f46c4887060f60ebc6727daff2d8f73196dfe4859e4","expiresAt":1800727200000}}}},
+      "page": {"event":"status","data":{"streamId":"ask:1798135200000:9014","sequence":2,"data":{"state":"approval_required","displayId":"ask:1798135200000:9014","toolCallId":"ask:1798135200000:9014","toolName":"Bash","target":"ls","detail":"Liste","scope":"ls","argsDigest":"a126f0b5e6725891ff197f46c4887060f60ebc6727daff2d8f73196dfe4859e4","expiresAt":1800727200000,"reason":"choices-unavailable"}}},
+      "bytes": 501
+    },
+    "subAgent": {
+      "noAnswerBecause": "plugin: a sub-agent asks. No id, and no input as today",
+      "ask": {"v":1,"source":"claude-code","session":"0f8b2c1e-5d3a-4b7c-9e21-6a4d8c0b1f35","pid":41234,"since":1798135200000,"at":1798135200040,"asks":[{"prompt":"prompt-1","agent":"agent-1","tool":"Bash","input":{}}]},
+      "started": {"v":1,"t":"sx.event","ch":2,"s":169,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":69,"kind":"status","payload":{"turnId":"ask:1798135200000:9015","sequence":1,"data":{"status":"started","metadata":{}}}},
+      "record": {"v":1,"t":"sx.event","ch":2,"s":170,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":70,"kind":"status","payload":{"turnId":"ask:1798135200000:9015","sequence":2,"data":{"status":"approval_required","metadata":{"displayId":"ask:1798135200000:9015","toolCallId":"ask:1798135200000:9015","toolName":"unknown","target":"terminal","detail":"permission prompt","scope":"terminal","argsDigest":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","expiresAt":1800727200000}}}},
+      "page": {"event":"status","data":{"streamId":"ask:1798135200000:9015","sequence":2,"data":{"state":"approval_required","displayId":"ask:1798135200000:9015","toolCallId":"ask:1798135200000:9015","toolName":"unknown","target":"terminal","detail":"permission prompt","scope":"terminal","argsDigest":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","expiresAt":1800727200000,"reason":"choices-unavailable"}}},
+      "bytes": 528
+    },
+    "twoRequests": {
+      "noAnswerBecause": "plugin: a second request during the same wait. No id in either",
+      "ask": {"v":1,"source":"claude-code","session":"0f8b2c1e-5d3a-4b7c-9e21-6a4d8c0b1f35","pid":41234,"since":1798135200000,"at":1798135200040,"asks":[{"prompt":"prompt-1","agent":null,"tool":"Bash","input":{"command":"ls","description":"Liste"}},{"prompt":"prompt-1","agent":null,"tool":"Bash","input":{"command":"pwd","description":"Dossier"}}]},
+      "started": {"v":1,"t":"sx.event","ch":2,"s":171,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":71,"kind":"status","payload":{"turnId":"ask:1798135200000:9016","sequence":1,"data":{"status":"started","metadata":{}}}},
+      "record": {"v":1,"t":"sx.event","ch":2,"s":172,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":72,"kind":"status","payload":{"turnId":"ask:1798135200000:9016","sequence":2,"data":{"status":"approval_required","metadata":{"displayId":"ask:1798135200000:9016","toolCallId":"ask:1798135200000:9016","toolName":"unknown","target":"terminal","detail":"permission prompt","scope":"terminal","argsDigest":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","expiresAt":1800727200000}}}},
+      "page": {"event":"status","data":{"streamId":"ask:1798135200000:9016","sequence":2,"data":{"state":"approval_required","displayId":"ask:1798135200000:9016","toolCallId":"ask:1798135200000:9016","toolName":"unknown","target":"terminal","detail":"permission prompt","scope":"terminal","argsDigest":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","expiresAt":1800727200000,"reason":"choices-unavailable"}}},
+      "bytes": 528
+    },
+    "otherProcess": {
+      "noAnswerBecause": "workstation: pid is not the one of the terminal followed. The file is not read",
+      "ask": {"v":1,"source":"claude-code","session":"0f8b2c1e-5d3a-4b7c-9e21-6a4d8c0b1f35","pid":41235,"since":1798135200000,"at":1798135200040,"asks":[{"id":"00000017-1111-4222-8333-444444444417","prompt":"prompt-1","agent":null,"tool":"Bash","input":{"command":"ls","description":"Liste"}}]},
+      "started": {"v":1,"t":"sx.event","ch":2,"s":173,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":73,"kind":"status","payload":{"turnId":"ask:1798135200000:9017","sequence":1,"data":{"status":"started","metadata":{}}}},
+      "record": {"v":1,"t":"sx.event","ch":2,"s":174,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":74,"kind":"status","payload":{"turnId":"ask:1798135200000:9017","sequence":2,"data":{"status":"approval_required","metadata":{"displayId":"ask:1798135200000:9017","toolCallId":"ask:1798135200000:9017","toolName":"unknown","target":"terminal","detail":"permission prompt","scope":"terminal","argsDigest":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","expiresAt":1800727200000}}}},
+      "page": {"event":"status","data":{"streamId":"ask:1798135200000:9017","sequence":2,"data":{"state":"approval_required","displayId":"ask:1798135200000:9017","toolCallId":"ask:1798135200000:9017","toolName":"unknown","target":"terminal","detail":"permission prompt","scope":"terminal","argsDigest":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","expiresAt":1800727200000,"reason":"choices-unavailable"}}},
+      "bytes": 528
+    }
+  },
+  "answers": [
+    {
+      "name": "a command, yes",
+      "card": "bash",
+      "request": {"method":"POST","path":"/api/v1/chat/sessions/remote-session-1/answers","headers":{"Content-Type":"application/json","X-Remote-View":"view-1","X-Remote-Epoch":"7","X-Remote-Revision":"3","Idempotency-Key":"7:0123456789abcdef01234567"},"body":{"approvalId":"AgICAgICAgICAgICAgICAgICAgICAgIC","argsDigest":"74bb8fe3163ce3343200d08fdfd0aee617692a4bd8fa5819f6cb297af08ee03c","decision":"allow-once"}},
+      "replies": [{"status":202,"body":{"approvalId":"AgICAgICAgICAgICAgICAgICAgICAgIC","disposition":"pending"}},{"status":200,"body":{"approvalId":"AgICAgICAgICAgICAgICAgICAgICAgIC","disposition":"applied"},"when":"the receipt came before the reply"}],
+      "record": {"v":1,"t":"sx.permission","ch":2,"s":31,"sid":"remote-session-1","requestId":"00000001-1111-4222-8333-444444444441","argsDigest":"74bb8fe3163ce3343200d08fdfd0aee617692a4bd8fa5819f6cb297af08ee03c","decision":"allow","epoch":7,"grantExpiresAtMs":1798137000000},
+      "file": {"name":"0f8b2c1e-5d3a-4b7c-9e21-6a4d8c0b1f35.00000001-1111-4222-8333-444444444441.answer","content":{"v":1,"id":"00000001-1111-4222-8333-444444444441","digest":"74bb8fe3163ce3343200d08fdfd0aee617692a4bd8fa5819f6cb297af08ee03c","decision":"allow"}},
+      "claude": {"behavior":"allow"},
+      "receipt": {
+        "record": {"v":1,"t":"sx.event","ch":2,"s":175,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":75,"kind":"status","payload":{"turnId":"view:receipt-1","sequence":1,"data":{"status":"delivery","metadata":{"disposition":"applied","reason":"taken","requestId":"00000001-1111-4222-8333-444444444441"}}}},
+        "page": {"event":"status","data":{"streamId":"view:receipt-1","sequence":1,"data":{"state":"delivery","disposition":"applied","reason":"taken","approvalId":"AgICAgICAgICAgICAgICAgICAgICAgIC"}}},
+        "bootstrap": {"approvalId":"AgICAgICAgICAgICAgICAgICAgICAgIC","disposition":"applied"}
+      },
+      "resolved": {
+        "record": {"v":1,"t":"sx.event","ch":2,"s":176,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":76,"kind":"status","payload":{"turnId":"ask:1798135200000:9001","sequence":3,"data":{"status":"approval_resolved","metadata":{"displayId":"ask:1798135200000:9001","outcome":"cancelled"}}}},
+        "page": {"event":"status","data":{"streamId":"ask:1798135200000:9001","sequence":3,"data":{"state":"approval_resolved","displayId":"ask:1798135200000:9001","outcome":"cancelled"}}}
+      }
+    },
+    {
+      "name": "a command, no",
+      "card": "bash",
+      "request": {"method":"POST","path":"/api/v1/chat/sessions/remote-session-1/answers","headers":{"Content-Type":"application/json","X-Remote-View":"view-1","X-Remote-Epoch":"7","X-Remote-Revision":"3","Idempotency-Key":"7:0123456789abcdef01234567"},"body":{"approvalId":"AgICAgICAgICAgICAgICAgICAgICAgIC","argsDigest":"74bb8fe3163ce3343200d08fdfd0aee617692a4bd8fa5819f6cb297af08ee03c","decision":"deny"}},
+      "replies": [{"status":202,"body":{"approvalId":"AgICAgICAgICAgICAgICAgICAgICAgIC","disposition":"pending"}},{"status":200,"body":{"approvalId":"AgICAgICAgICAgICAgICAgICAgICAgIC","disposition":"applied"},"when":"the receipt came before the reply"}],
+      "record": {"v":1,"t":"sx.permission","ch":2,"s":32,"sid":"remote-session-1","requestId":"00000001-1111-4222-8333-444444444441","argsDigest":"74bb8fe3163ce3343200d08fdfd0aee617692a4bd8fa5819f6cb297af08ee03c","decision":"deny","epoch":7,"grantExpiresAtMs":1798137000000},
+      "file": {"name":"0f8b2c1e-5d3a-4b7c-9e21-6a4d8c0b1f35.00000001-1111-4222-8333-444444444441.answer","content":{"v":1,"id":"00000001-1111-4222-8333-444444444441","digest":"74bb8fe3163ce3343200d08fdfd0aee617692a4bd8fa5819f6cb297af08ee03c","decision":"deny"}},
+      "claude": {"behavior":"deny","interrupt":true},
+      "receipt": {
+        "record": {"v":1,"t":"sx.event","ch":2,"s":177,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":77,"kind":"status","payload":{"turnId":"view:receipt-2","sequence":1,"data":{"status":"delivery","metadata":{"disposition":"applied","reason":"taken","requestId":"00000001-1111-4222-8333-444444444441"}}}},
+        "page": {"event":"status","data":{"streamId":"view:receipt-2","sequence":1,"data":{"state":"delivery","disposition":"applied","reason":"taken","approvalId":"AgICAgICAgICAgICAgICAgICAgICAgIC"}}},
+        "bootstrap": {"approvalId":"AgICAgICAgICAgICAgICAgICAgICAgIC","disposition":"applied"}
+      },
+      "resolved": {
+        "record": {"v":1,"t":"sx.event","ch":2,"s":178,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":78,"kind":"status","payload":{"turnId":"ask:1798135200000:9001","sequence":3,"data":{"status":"approval_resolved","metadata":{"displayId":"ask:1798135200000:9001","outcome":"cancelled"}}}},
+        "page": {"event":"status","data":{"streamId":"ask:1798135200000:9001","sequence":3,"data":{"state":"approval_resolved","displayId":"ask:1798135200000:9001","outcome":"cancelled"}}}
+      }
+    },
+    {
+      "name": "a command that widens, yes",
+      "card": "bashThatWidens",
+      "request": {"method":"POST","path":"/api/v1/chat/sessions/remote-session-1/answers","headers":{"Content-Type":"application/json","X-Remote-View":"view-1","X-Remote-Epoch":"7","X-Remote-Revision":"3","Idempotency-Key":"7:0123456789abcdef01234567"},"body":{"approvalId":"AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMD","argsDigest":"14834a1840e7a8a3714e242402d776876acdb9861697f8945f790b08d7615852","decision":"allow-once"}},
+      "replies": [{"status":202,"body":{"approvalId":"AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMD","disposition":"pending"}},{"status":200,"body":{"approvalId":"AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMD","disposition":"applied"},"when":"the receipt came before the reply"}],
+      "record": {"v":1,"t":"sx.permission","ch":2,"s":33,"sid":"remote-session-1","requestId":"00000002-1111-4222-8333-444444444442","argsDigest":"14834a1840e7a8a3714e242402d776876acdb9861697f8945f790b08d7615852","decision":"allow","epoch":7,"grantExpiresAtMs":1798137000000},
+      "file": {"name":"0f8b2c1e-5d3a-4b7c-9e21-6a4d8c0b1f35.00000002-1111-4222-8333-444444444442.answer","content":{"v":1,"id":"00000002-1111-4222-8333-444444444442","digest":"14834a1840e7a8a3714e242402d776876acdb9861697f8945f790b08d7615852","decision":"allow"}},
+      "claude": {"behavior":"allow"},
+      "receipt": {
+        "record": {"v":1,"t":"sx.event","ch":2,"s":179,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":79,"kind":"status","payload":{"turnId":"view:receipt-3","sequence":1,"data":{"status":"delivery","metadata":{"disposition":"applied","reason":"taken","requestId":"00000002-1111-4222-8333-444444444442"}}}},
+        "page": {"event":"status","data":{"streamId":"view:receipt-3","sequence":1,"data":{"state":"delivery","disposition":"applied","reason":"taken","approvalId":"AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMD"}}},
+        "bootstrap": {"approvalId":"AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMD","disposition":"applied"}
+      },
+      "resolved": {
+        "record": {"v":1,"t":"sx.event","ch":2,"s":180,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":80,"kind":"status","payload":{"turnId":"ask:1798135200000:9002","sequence":3,"data":{"status":"approval_resolved","metadata":{"displayId":"ask:1798135200000:9002","outcome":"cancelled"}}}},
+        "page": {"event":"status","data":{"streamId":"ask:1798135200000:9002","sequence":3,"data":{"state":"approval_resolved","displayId":"ask:1798135200000:9002","outcome":"cancelled"}}}
+      }
+    },
+    {
+      "name": "an edit, yes",
+      "card": "edit",
+      "request": {"method":"POST","path":"/api/v1/chat/sessions/remote-session-1/answers","headers":{"Content-Type":"application/json","X-Remote-View":"view-1","X-Remote-Epoch":"7","X-Remote-Revision":"3","Idempotency-Key":"7:0123456789abcdef01234567"},"body":{"approvalId":"BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE","argsDigest":"dda03287dca386c8b0e2420b0b2c5d4f7fadb20209ee8e13b27a07c7c8b8f2f8","decision":"allow-once"}},
+      "replies": [{"status":202,"body":{"approvalId":"BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE","disposition":"pending"}},{"status":200,"body":{"approvalId":"BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE","disposition":"applied"},"when":"the receipt came before the reply"}],
+      "record": {"v":1,"t":"sx.permission","ch":2,"s":34,"sid":"remote-session-1","requestId":"00000003-1111-4222-8333-444444444443","argsDigest":"dda03287dca386c8b0e2420b0b2c5d4f7fadb20209ee8e13b27a07c7c8b8f2f8","decision":"allow","epoch":7,"grantExpiresAtMs":1798137000000},
+      "file": {"name":"0f8b2c1e-5d3a-4b7c-9e21-6a4d8c0b1f35.00000003-1111-4222-8333-444444444443.answer","content":{"v":1,"id":"00000003-1111-4222-8333-444444444443","digest":"dda03287dca386c8b0e2420b0b2c5d4f7fadb20209ee8e13b27a07c7c8b8f2f8","decision":"allow"}},
+      "claude": {"behavior":"allow"},
+      "receipt": {
+        "record": {"v":1,"t":"sx.event","ch":2,"s":181,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":81,"kind":"status","payload":{"turnId":"view:receipt-4","sequence":1,"data":{"status":"delivery","metadata":{"disposition":"applied","reason":"taken","requestId":"00000003-1111-4222-8333-444444444443"}}}},
+        "page": {"event":"status","data":{"streamId":"view:receipt-4","sequence":1,"data":{"state":"delivery","disposition":"applied","reason":"taken","approvalId":"BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE"}}},
+        "bootstrap": {"approvalId":"BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE","disposition":"applied"}
+      },
+      "resolved": {
+        "record": {"v":1,"t":"sx.event","ch":2,"s":182,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":82,"kind":"status","payload":{"turnId":"ask:1798135200000:9003","sequence":3,"data":{"status":"approval_resolved","metadata":{"displayId":"ask:1798135200000:9003","outcome":"cancelled"}}}},
+        "page": {"event":"status","data":{"streamId":"ask:1798135200000:9003","sequence":3,"data":{"state":"approval_resolved","displayId":"ask:1798135200000:9003","outcome":"cancelled"}}}
+      }
+    },
+    {
+      "name": "a new file, no",
+      "card": "write",
+      "request": {"method":"POST","path":"/api/v1/chat/sessions/remote-session-1/answers","headers":{"Content-Type":"application/json","X-Remote-View":"view-1","X-Remote-Epoch":"7","X-Remote-Revision":"3","Idempotency-Key":"7:0123456789abcdef01234567"},"body":{"approvalId":"BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUF","argsDigest":"fdd6f1382b604f53d9845b7a36e067eb441facecfc8116265dcb9d8887ce53d6","decision":"deny"}},
+      "replies": [{"status":202,"body":{"approvalId":"BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUF","disposition":"pending"}},{"status":200,"body":{"approvalId":"BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUF","disposition":"applied"},"when":"the receipt came before the reply"}],
+      "record": {"v":1,"t":"sx.permission","ch":2,"s":35,"sid":"remote-session-1","requestId":"00000004-1111-4222-8333-444444444444","argsDigest":"fdd6f1382b604f53d9845b7a36e067eb441facecfc8116265dcb9d8887ce53d6","decision":"deny","epoch":7,"grantExpiresAtMs":1798137000000},
+      "file": {"name":"0f8b2c1e-5d3a-4b7c-9e21-6a4d8c0b1f35.00000004-1111-4222-8333-444444444444.answer","content":{"v":1,"id":"00000004-1111-4222-8333-444444444444","digest":"fdd6f1382b604f53d9845b7a36e067eb441facecfc8116265dcb9d8887ce53d6","decision":"deny"}},
+      "claude": {"behavior":"deny","interrupt":true},
+      "receipt": {
+        "record": {"v":1,"t":"sx.event","ch":2,"s":183,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":83,"kind":"status","payload":{"turnId":"view:receipt-5","sequence":1,"data":{"status":"delivery","metadata":{"disposition":"applied","reason":"taken","requestId":"00000004-1111-4222-8333-444444444444"}}}},
+        "page": {"event":"status","data":{"streamId":"view:receipt-5","sequence":1,"data":{"state":"delivery","disposition":"applied","reason":"taken","approvalId":"BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUF"}}},
+        "bootstrap": {"approvalId":"BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUF","disposition":"applied"}
+      },
+      "resolved": {
+        "record": {"v":1,"t":"sx.event","ch":2,"s":184,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":84,"kind":"status","payload":{"turnId":"ask:1798135200000:9004","sequence":3,"data":{"status":"approval_resolved","metadata":{"displayId":"ask:1798135200000:9004","outcome":"cancelled"}}}},
+        "page": {"event":"status","data":{"streamId":"ask:1798135200000:9004","sequence":3,"data":{"state":"approval_resolved","displayId":"ask:1798135200000:9004","outcome":"cancelled"}}}
+      }
+    },
+    {
+      "name": "a web page, yes",
+      "card": "webFetch",
+      "request": {"method":"POST","path":"/api/v1/chat/sessions/remote-session-1/answers","headers":{"Content-Type":"application/json","X-Remote-View":"view-1","X-Remote-Epoch":"7","X-Remote-Revision":"3","Idempotency-Key":"7:0123456789abcdef01234567"},"body":{"approvalId":"BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYG","argsDigest":"bc3833256e525157136fc5b4ca569b1e445fdf80d06f5cafbb6656fc68377a10","decision":"allow-once"}},
+      "replies": [{"status":202,"body":{"approvalId":"BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYG","disposition":"pending"}},{"status":200,"body":{"approvalId":"BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYG","disposition":"applied"},"when":"the receipt came before the reply"}],
+      "record": {"v":1,"t":"sx.permission","ch":2,"s":36,"sid":"remote-session-1","requestId":"00000005-1111-4222-8333-444444444445","argsDigest":"bc3833256e525157136fc5b4ca569b1e445fdf80d06f5cafbb6656fc68377a10","decision":"allow","epoch":7,"grantExpiresAtMs":1798137000000},
+      "file": {"name":"0f8b2c1e-5d3a-4b7c-9e21-6a4d8c0b1f35.00000005-1111-4222-8333-444444444445.answer","content":{"v":1,"id":"00000005-1111-4222-8333-444444444445","digest":"bc3833256e525157136fc5b4ca569b1e445fdf80d06f5cafbb6656fc68377a10","decision":"allow"}},
+      "claude": {"behavior":"allow"},
+      "receipt": {
+        "record": {"v":1,"t":"sx.event","ch":2,"s":185,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":85,"kind":"status","payload":{"turnId":"view:receipt-6","sequence":1,"data":{"status":"delivery","metadata":{"disposition":"applied","reason":"taken","requestId":"00000005-1111-4222-8333-444444444445"}}}},
+        "page": {"event":"status","data":{"streamId":"view:receipt-6","sequence":1,"data":{"state":"delivery","disposition":"applied","reason":"taken","approvalId":"BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYG"}}},
+        "bootstrap": {"approvalId":"BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYG","disposition":"applied"}
+      },
+      "resolved": {
+        "record": {"v":1,"t":"sx.event","ch":2,"s":186,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":86,"kind":"status","payload":{"turnId":"ask:1798135200000:9005","sequence":3,"data":{"status":"approval_resolved","metadata":{"displayId":"ask:1798135200000:9005","outcome":"cancelled"}}}},
+        "page": {"event":"status","data":{"streamId":"ask:1798135200000:9005","sequence":3,"data":{"state":"approval_resolved","displayId":"ask:1798135200000:9005","outcome":"cancelled"}}}
+      }
+    },
+    {
+      "name": "a question, second option",
+      "card": "question",
+      "request": {"method":"POST","path":"/api/v1/chat/sessions/remote-session-1/answers","headers":{"Content-Type":"application/json","X-Remote-View":"view-1","X-Remote-Epoch":"7","X-Remote-Revision":"3","Idempotency-Key":"7:0123456789abcdef01234567"},"body":{"approvalId":"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH","argsDigest":"368be9c730b05029050cc7a27e9cde24308fd92b777fa3c5b2cb50c6a6a13ac1","decision":"allow-once","answers":[{"options":[1]}]}},
+      "replies": [{"status":202,"body":{"approvalId":"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH","disposition":"pending"}},{"status":200,"body":{"approvalId":"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH","disposition":"applied"},"when":"the receipt came before the reply"}],
+      "record": {"v":1,"t":"sx.permission","ch":2,"s":37,"sid":"remote-session-1","requestId":"00000006-1111-4222-8333-444444444446","argsDigest":"368be9c730b05029050cc7a27e9cde24308fd92b777fa3c5b2cb50c6a6a13ac1","decision":"allow","epoch":7,"grantExpiresAtMs":1798137000000,"answers":[{"options":[1]}]},
+      "file": {"name":"0f8b2c1e-5d3a-4b7c-9e21-6a4d8c0b1f35.00000006-1111-4222-8333-444444444446.answer","content":{"v":1,"id":"00000006-1111-4222-8333-444444444446","digest":"368be9c730b05029050cc7a27e9cde24308fd92b777fa3c5b2cb50c6a6a13ac1","decision":"allow","answers":[{"options":[1]}]}},
+      "claude": {"behavior":"allow","updatedInput":{"questions":[{"question":"Quelle base pour les tests ?","header":"Base","multiSelect":false,"options":[{"label":"PostgreSQL","description":"La même qu’en production"},{"label":"SQLite","description":"Plus rapide, moins fidèle"},{"label":"Aucune","description":"Des objets en mémoire"}]}],"answers":{"Quelle base pour les tests ?":"SQLite"}}},
+      "receipt": {
+        "record": {"v":1,"t":"sx.event","ch":2,"s":187,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":87,"kind":"status","payload":{"turnId":"view:receipt-7","sequence":1,"data":{"status":"delivery","metadata":{"disposition":"applied","reason":"taken","requestId":"00000006-1111-4222-8333-444444444446"}}}},
+        "page": {"event":"status","data":{"streamId":"view:receipt-7","sequence":1,"data":{"state":"delivery","disposition":"applied","reason":"taken","approvalId":"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH"}}},
+        "bootstrap": {"approvalId":"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH","disposition":"applied"}
+      },
+      "resolved": {
+        "record": {"v":1,"t":"sx.event","ch":2,"s":188,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":88,"kind":"status","payload":{"turnId":"ask:1798135200000:9006","sequence":3,"data":{"status":"approval_resolved","metadata":{"displayId":"ask:1798135200000:9006","outcome":"cancelled"}}}},
+        "page": {"event":"status","data":{"streamId":"ask:1798135200000:9006","sequence":3,"data":{"state":"approval_resolved","displayId":"ask:1798135200000:9006","outcome":"cancelled"}}}
+      }
+    },
+    {
+      "name": "a question, no answer",
+      "card": "question",
+      "request": {"method":"POST","path":"/api/v1/chat/sessions/remote-session-1/answers","headers":{"Content-Type":"application/json","X-Remote-View":"view-1","X-Remote-Epoch":"7","X-Remote-Revision":"3","Idempotency-Key":"7:0123456789abcdef01234567"},"body":{"approvalId":"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH","argsDigest":"368be9c730b05029050cc7a27e9cde24308fd92b777fa3c5b2cb50c6a6a13ac1","decision":"deny"}},
+      "replies": [{"status":202,"body":{"approvalId":"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH","disposition":"pending"}},{"status":200,"body":{"approvalId":"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH","disposition":"applied"},"when":"the receipt came before the reply"}],
+      "record": {"v":1,"t":"sx.permission","ch":2,"s":38,"sid":"remote-session-1","requestId":"00000006-1111-4222-8333-444444444446","argsDigest":"368be9c730b05029050cc7a27e9cde24308fd92b777fa3c5b2cb50c6a6a13ac1","decision":"deny","epoch":7,"grantExpiresAtMs":1798137000000},
+      "file": {"name":"0f8b2c1e-5d3a-4b7c-9e21-6a4d8c0b1f35.00000006-1111-4222-8333-444444444446.answer","content":{"v":1,"id":"00000006-1111-4222-8333-444444444446","digest":"368be9c730b05029050cc7a27e9cde24308fd92b777fa3c5b2cb50c6a6a13ac1","decision":"deny"}},
+      "claude": {"behavior":"deny","interrupt":true},
+      "receipt": {
+        "record": {"v":1,"t":"sx.event","ch":2,"s":189,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":89,"kind":"status","payload":{"turnId":"view:receipt-8","sequence":1,"data":{"status":"delivery","metadata":{"disposition":"applied","reason":"taken","requestId":"00000006-1111-4222-8333-444444444446"}}}},
+        "page": {"event":"status","data":{"streamId":"view:receipt-8","sequence":1,"data":{"state":"delivery","disposition":"applied","reason":"taken","approvalId":"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH"}}},
+        "bootstrap": {"approvalId":"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH","disposition":"applied"}
+      },
+      "resolved": {
+        "record": {"v":1,"t":"sx.event","ch":2,"s":190,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":90,"kind":"status","payload":{"turnId":"ask:1798135200000:9006","sequence":3,"data":{"status":"approval_resolved","metadata":{"displayId":"ask:1798135200000:9006","outcome":"cancelled"}}}},
+        "page": {"event":"status","data":{"streamId":"ask:1798135200000:9006","sequence":3,"data":{"state":"approval_resolved","displayId":"ask:1798135200000:9006","outcome":"cancelled"}}}
+      }
+    }
+  ],
+  "refusedBySite": [
+    {
+      "name": "control was lost",
+      "card": "bash",
+      "body": {"approvalId":"AgICAgICAgICAgICAgICAgICAgICAgIC","argsDigest":"74bb8fe3163ce3343200d08fdfd0aee617692a4bd8fa5819f6cb297af08ee03c","decision":"allow-once"},
+      "reply": {"status":403,"body":{"reason":"not-controller"}},
+      "button": "back"
+    },
+    {
+      "name": "control must be taken again",
+      "card": "bash",
+      "body": {"approvalId":"AgICAgICAgICAgICAgICAgICAgICAgIC","argsDigest":"74bb8fe3163ce3343200d08fdfd0aee617692a4bd8fa5819f6cb297af08ee03c","decision":"allow-once"},
+      "reply": {"status":409,"body":{"reason":"reacquire-control"}},
+      "button": "back"
+    },
+    {
+      "name": "another message is on its way",
+      "card": "bash",
+      "body": {"approvalId":"AgICAgICAgICAgICAgICAgICAgICAgIC","argsDigest":"74bb8fe3163ce3343200d08fdfd0aee617692a4bd8fa5819f6cb297af08ee03c","decision":"allow-once"},
+      "reply": {"status":409,"body":{"reason":"not-ready"}},
+      "button": "back"
+    },
+    {
+      "name": "the request is over",
+      "card": "bash",
+      "body": {"approvalId":"AgICAgICAgICAgICAgICAgICAgICAgIC","argsDigest":"74bb8fe3163ce3343200d08fdfd0aee617692a4bd8fa5819f6cb297af08ee03c","decision":"allow-once"},
+      "reply": {"status":409,"body":{"reason":"stale-request"}},
+      "button": "terminal"
+    },
+    {
+      "name": "another phone answered",
+      "card": "bash",
+      "body": {"approvalId":"AgICAgICAgICAgICAgICAgICAgICAgIC","argsDigest":"74bb8fe3163ce3343200d08fdfd0aee617692a4bd8fa5819f6cb297af08ee03c","decision":"allow-once"},
+      "reply": {"status":409,"body":{"reason":"already-claimed"}},
+      "button": "terminal"
+    },
+    {
+      "name": "the same tap is still being handled",
+      "card": "bash",
+      "body": {"approvalId":"AgICAgICAgICAgICAgICAgICAgICAgIC","argsDigest":"74bb8fe3163ce3343200d08fdfd0aee617692a4bd8fa5819f6cb297af08ee03c","decision":"allow-once"},
+      "reply": {"status":409,"body":{"reason":"in-progress"}},
+      "button": "terminal"
+    },
+    {
+      "name": "another choice under the same key",
+      "card": "bash",
+      "body": {"approvalId":"AgICAgICAgICAgICAgICAgICAgICAgIC","argsDigest":"74bb8fe3163ce3343200d08fdfd0aee617692a4bd8fa5819f6cb297af08ee03c","decision":"deny"},
+      "reply": {"status":409,"body":{"reason":"conflict"}},
+      "button": "terminal"
+    },
+    {
+      "name": "the audit or the link is not there",
+      "card": "bash",
+      "body": {"approvalId":"AgICAgICAgICAgICAgICAgICAgICAgIC","argsDigest":"74bb8fe3163ce3343200d08fdfd0aee617692a4bd8fa5819f6cb297af08ee03c","decision":"allow-once"},
+      "reply": {"status":503,"body":{"reason":"unavailable"}},
+      "button": "terminal"
+    },
+    {
+      "name": "the two bits are not on",
+      "card": "bash",
+      "body": {"approvalId":"AgICAgICAgICAgICAgICAgICAgICAgIC","argsDigest":"74bb8fe3163ce3343200d08fdfd0aee617692a4bd8fa5819f6cb297af08ee03c","decision":"allow-once"},
+      "reply": {"status":503,"body":{"reason":"permission-unavailable"}},
+      "button": "terminal"
+    },
+    {
+      "name": "a choice that lasts",
+      "card": "bash",
+      "body": {"approvalId":"AgICAgICAgICAgICAgICAgICAgICAgIC","argsDigest":"74bb8fe3163ce3343200d08fdfd0aee617692a4bd8fa5819f6cb297af08ee03c","decision":"allow-always"},
+      "reply": {"status":400,"body":{"reason":"invalid-decision"}},
+      "button": "terminal"
+    },
+    {
+      "name": "an option with a no",
+      "card": "bash",
+      "body": {"approvalId":"AgICAgICAgICAgICAgICAgICAgICAgIC","argsDigest":"74bb8fe3163ce3343200d08fdfd0aee617692a4bd8fa5819f6cb297af08ee03c","decision":"deny","answers":[{"options":[0]}]},
+      "reply": {"status":400,"body":{"reason":"invalid-decision"}},
+      "button": "terminal"
+    },
+    {
+      "name": "words with a yes",
+      "card": "bash",
+      "body": {"approvalId":"AgICAgICAgICAgICAgICAgICAgICAgIC","argsDigest":"74bb8fe3163ce3343200d08fdfd0aee617692a4bd8fa5819f6cb297af08ee03c","decision":"allow-once","words":"oui"},
+      "reply": {"status":400,"body":{"reason":"invalid-decision"}},
+      "button": "terminal"
+    },
+    {
+      "name": "an index that is not a number",
+      "card": "bash",
+      "body": {"approvalId":"AgICAgICAgICAgICAgICAgICAgICAgIC","argsDigest":"74bb8fe3163ce3343200d08fdfd0aee617692a4bd8fa5819f6cb297af08ee03c","decision":"allow-once","answers":[{"options":["0"]}]},
+      "reply": {"status":400,"body":{"reason":"invalid-decision"}},
+      "button": "terminal"
+    },
+    {
+      "name": "a field that nobody knows",
+      "card": "bash",
+      "body": {"approvalId":"AgICAgICAgICAgICAgICAgICAgICAgIC","argsDigest":"74bb8fe3163ce3343200d08fdfd0aee617692a4bd8fa5819f6cb297af08ee03c","decision":"allow-once","always":true},
+      "reply": {"status":400,"body":{"reason":"invalid-decision"}},
+      "button": "terminal"
+    },
+    {
+      "name": "no handle",
+      "card": "bash",
+      "body": {"decision":"allow-once","argsDigest":"74bb8fe3163ce3343200d08fdfd0aee617692a4bd8fa5819f6cb297af08ee03c"},
+      "reply": {"status":400,"body":{"reason":"invalid-decision"}},
+      "button": "terminal"
+    },
+    {
+      "name": "the old address",
+      "path": "/api/v1/chat/messages/ask/approvals/AgICAgICAgICAgICAgICAgICAgICAgIC",
+      "body": {"decision":"allow-once","argsDigest":"74bb8fe3163ce3343200d08fdfd0aee617692a4bd8fa5819f6cb297af08ee03c"},
+      "reply": {"status":400,"body":{"reason":"invalid-request"}},
+      "button": "terminal"
+    }
+  ],
+  "refusedByWorkstation": [
+    {
+      "name": "another request waits now",
+      "card": "bash",
+      "record": {"v":1,"t":"sx.permission","ch":2,"s":39,"sid":"remote-session-1","requestId":"00000099-1111-4222-8333-444444444499","argsDigest":"74bb8fe3163ce3343200d08fdfd0aee617692a4bd8fa5819f6cb297af08ee03c","decision":"allow","epoch":7,"grantExpiresAtMs":1798137000000},
+      "fileWritten": false,
+      "receipt": {
+        "record": {"v":1,"t":"sx.event","ch":2,"s":191,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":91,"kind":"status","payload":{"turnId":"view:receipt-9","sequence":1,"data":{"status":"delivery","metadata":{"disposition":"refused","reason":"stale-request","requestId":"00000001-1111-4222-8333-444444444441"}}}},
+        "page": {"event":"status","data":{"streamId":"view:receipt-9","sequence":1,"data":{"state":"delivery","disposition":"refused","reason":"stale-request","approvalId":"AgICAgICAgICAgICAgICAgICAgICAgIC"}}},
+        "bootstrap": {"approvalId":"AgICAgICAgICAgICAgICAgICAgICAgIC","disposition":"refused","reason":"native-refusal"}
+      }
+    },
+    {
+      "name": "the content is not the one shown",
+      "card": "bash",
+      "record": {"v":1,"t":"sx.permission","ch":2,"s":40,"sid":"remote-session-1","requestId":"00000001-1111-4222-8333-444444444441","argsDigest":"d9298a10d1b0735837dc4bd85dac641b0f3cef27a47e5d53a54f2f3f5b2fcffa","decision":"allow","epoch":7,"grantExpiresAtMs":1798137000000},
+      "fileWritten": false,
+      "receipt": {
+        "record": {"v":1,"t":"sx.event","ch":2,"s":192,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":92,"kind":"status","payload":{"turnId":"view:receipt-10","sequence":1,"data":{"status":"delivery","metadata":{"disposition":"refused","reason":"stale-request","requestId":"00000001-1111-4222-8333-444444444441"}}}},
+        "page": {"event":"status","data":{"streamId":"view:receipt-10","sequence":1,"data":{"state":"delivery","disposition":"refused","reason":"stale-request","approvalId":"AgICAgICAgICAgICAgICAgICAgICAgIC"}}},
+        "bootstrap": {"approvalId":"AgICAgICAgICAgICAgICAgICAgICAgIC","disposition":"refused","reason":"native-refusal"}
+      }
+    },
+    {
+      "name": "the request cannot be read at that moment",
+      "card": "bash",
+      "record": {"v":1,"t":"sx.permission","ch":2,"s":41,"sid":"remote-session-1","requestId":"00000001-1111-4222-8333-444444444441","argsDigest":"74bb8fe3163ce3343200d08fdfd0aee617692a4bd8fa5819f6cb297af08ee03c","decision":"allow","epoch":7,"grantExpiresAtMs":1798137000000},
+      "fileWritten": false,
+      "receipt": {
+        "record": {"v":1,"t":"sx.event","ch":2,"s":193,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":93,"kind":"status","payload":{"turnId":"view:receipt-11","sequence":1,"data":{"status":"delivery","metadata":{"disposition":"refused","reason":"stale-request","requestId":"00000001-1111-4222-8333-444444444441"}}}},
+        "page": {"event":"status","data":{"streamId":"view:receipt-11","sequence":1,"data":{"state":"delivery","disposition":"refused","reason":"stale-request","approvalId":"AgICAgICAgICAgICAgICAgICAgICAgIC"}}},
+        "bootstrap": {"approvalId":"AgICAgICAgICAgICAgICAgICAgICAgIC","disposition":"refused","reason":"native-refusal"}
+      }
+    },
+    {
+      "name": "a yes without an option to a question",
+      "card": "question",
+      "record": {"v":1,"t":"sx.permission","ch":2,"s":42,"sid":"remote-session-1","requestId":"00000006-1111-4222-8333-444444444446","argsDigest":"368be9c730b05029050cc7a27e9cde24308fd92b777fa3c5b2cb50c6a6a13ac1","decision":"allow","epoch":7,"grantExpiresAtMs":1798137000000},
+      "fileWritten": false,
+      "receipt": {
+        "record": {"v":1,"t":"sx.event","ch":2,"s":194,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":94,"kind":"status","payload":{"turnId":"view:receipt-12","sequence":1,"data":{"status":"delivery","metadata":{"disposition":"refused","reason":"invalid-answer","requestId":"00000006-1111-4222-8333-444444444446"}}}},
+        "page": {"event":"status","data":{"streamId":"view:receipt-12","sequence":1,"data":{"state":"delivery","disposition":"refused","reason":"invalid-answer","approvalId":"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH"}}},
+        "bootstrap": {"approvalId":"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH","disposition":"refused","reason":"native-refusal"}
+      }
+    },
+    {
+      "name": "an option that is not there",
+      "card": "question",
+      "record": {"v":1,"t":"sx.permission","ch":2,"s":43,"sid":"remote-session-1","requestId":"00000006-1111-4222-8333-444444444446","argsDigest":"368be9c730b05029050cc7a27e9cde24308fd92b777fa3c5b2cb50c6a6a13ac1","decision":"allow","epoch":7,"grantExpiresAtMs":1798137000000,"answers":[{"options":[3]}]},
+      "fileWritten": false,
+      "receipt": {
+        "record": {"v":1,"t":"sx.event","ch":2,"s":195,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":95,"kind":"status","payload":{"turnId":"view:receipt-13","sequence":1,"data":{"status":"delivery","metadata":{"disposition":"refused","reason":"invalid-answer","requestId":"00000006-1111-4222-8333-444444444446"}}}},
+        "page": {"event":"status","data":{"streamId":"view:receipt-13","sequence":1,"data":{"state":"delivery","disposition":"refused","reason":"invalid-answer","approvalId":"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH"}}},
+        "bootstrap": {"approvalId":"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH","disposition":"refused","reason":"native-refusal"}
+      }
+    },
+    {
+      "name": "two options for one choice",
+      "card": "question",
+      "record": {"v":1,"t":"sx.permission","ch":2,"s":44,"sid":"remote-session-1","requestId":"00000006-1111-4222-8333-444444444446","argsDigest":"368be9c730b05029050cc7a27e9cde24308fd92b777fa3c5b2cb50c6a6a13ac1","decision":"allow","epoch":7,"grantExpiresAtMs":1798137000000,"answers":[{"options":[0,1]}]},
+      "fileWritten": false,
+      "receipt": {
+        "record": {"v":1,"t":"sx.event","ch":2,"s":196,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":96,"kind":"status","payload":{"turnId":"view:receipt-14","sequence":1,"data":{"status":"delivery","metadata":{"disposition":"refused","reason":"invalid-answer","requestId":"00000006-1111-4222-8333-444444444446"}}}},
+        "page": {"event":"status","data":{"streamId":"view:receipt-14","sequence":1,"data":{"state":"delivery","disposition":"refused","reason":"invalid-answer","approvalId":"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH"}}},
+        "bootstrap": {"approvalId":"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH","disposition":"refused","reason":"native-refusal"}
+      }
+    },
+    {
+      "name": "an option for a command",
+      "card": "bash",
+      "record": {"v":1,"t":"sx.permission","ch":2,"s":45,"sid":"remote-session-1","requestId":"00000001-1111-4222-8333-444444444441","argsDigest":"74bb8fe3163ce3343200d08fdfd0aee617692a4bd8fa5819f6cb297af08ee03c","decision":"allow","epoch":7,"grantExpiresAtMs":1798137000000,"answers":[{"options":[0]}]},
+      "fileWritten": false,
+      "receipt": {
+        "record": {"v":1,"t":"sx.event","ch":2,"s":197,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":97,"kind":"status","payload":{"turnId":"view:receipt-15","sequence":1,"data":{"status":"delivery","metadata":{"disposition":"refused","reason":"invalid-answer","requestId":"00000001-1111-4222-8333-444444444441"}}}},
+        "page": {"event":"status","data":{"streamId":"view:receipt-15","sequence":1,"data":{"state":"delivery","disposition":"refused","reason":"invalid-answer","approvalId":"AgICAgICAgICAgICAgICAgICAgICAgIC"}}},
+        "bootstrap": {"approvalId":"AgICAgICAgICAgICAgICAgICAgICAgIC","disposition":"refused","reason":"native-refusal"}
+      }
+    },
+    {
+      "name": "words, before the second step",
+      "card": "bash",
+      "record": {"v":1,"t":"sx.permission","ch":2,"s":46,"sid":"remote-session-1","requestId":"00000001-1111-4222-8333-444444444441","argsDigest":"74bb8fe3163ce3343200d08fdfd0aee617692a4bd8fa5819f6cb297af08ee03c","decision":"deny","epoch":7,"grantExpiresAtMs":1798137000000,"words":"Lance plutôt les tests unitaires"},
+      "fileWritten": false,
+      "receipt": {
+        "record": {"v":1,"t":"sx.event","ch":2,"s":198,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":98,"kind":"status","payload":{"turnId":"view:receipt-16","sequence":1,"data":{"status":"delivery","metadata":{"disposition":"refused","reason":"invalid-answer","requestId":"00000001-1111-4222-8333-444444444441"}}}},
+        "page": {"event":"status","data":{"streamId":"view:receipt-16","sequence":1,"data":{"state":"delivery","disposition":"refused","reason":"invalid-answer","approvalId":"AgICAgICAgICAgICAgICAgICAgICAgIC"}}},
+        "bootstrap": {"approvalId":"AgICAgICAgICAgICAgICAgICAgICAgIC","disposition":"refused","reason":"native-refusal"}
+      }
+    },
+    {
+      "name": "no epoch",
+      "card": "bash",
+      "record": {"v":1,"t":"sx.permission","ch":2,"s":47,"sid":"remote-session-1","requestId":"00000001-1111-4222-8333-444444444441","argsDigest":"74bb8fe3163ce3343200d08fdfd0aee617692a4bd8fa5819f6cb297af08ee03c","decision":"allow","grantExpiresAtMs":1798137000000},
+      "fileWritten": false,
+      "receipt": {
+        "record": {"v":1,"t":"sx.event","ch":2,"s":199,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":99,"kind":"status","payload":{"turnId":"view:receipt-17","sequence":1,"data":{"status":"delivery","metadata":{"disposition":"refused","reason":"control-lost","requestId":"00000001-1111-4222-8333-444444444441"}}}},
+        "page": {"event":"status","data":{"streamId":"view:receipt-17","sequence":1,"data":{"state":"delivery","disposition":"refused","reason":"control-lost","approvalId":"AgICAgICAgICAgICAgICAgICAgICAgIC"}}},
+        "bootstrap": {"approvalId":"AgICAgICAgICAgICAgICAgICAgICAgIC","disposition":"refused","reason":"native-refusal"}
+      }
+    },
+    {
+      "name": "control, share or link lost before the file",
+      "card": "bash",
+      "record": {"v":1,"t":"sx.permission","ch":2,"s":48,"sid":"remote-session-1","requestId":"00000001-1111-4222-8333-444444444441","argsDigest":"74bb8fe3163ce3343200d08fdfd0aee617692a4bd8fa5819f6cb297af08ee03c","decision":"allow","epoch":7,"grantExpiresAtMs":1798137000000},
+      "fileWritten": false,
+      "receipt": {
+        "record": {"v":1,"t":"sx.event","ch":2,"s":200,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":100,"kind":"status","payload":{"turnId":"view:receipt-18","sequence":1,"data":{"status":"delivery","metadata":{"disposition":"refused","reason":"control-lost","requestId":"00000001-1111-4222-8333-444444444441"}}}},
+        "page": {"event":"status","data":{"streamId":"view:receipt-18","sequence":1,"data":{"state":"delivery","disposition":"refused","reason":"control-lost","approvalId":"AgICAgICAgICAgICAgICAgICAgICAgIC"}}},
+        "bootstrap": {"approvalId":"AgICAgICAgICAgICAgICAgICAgICAgIC","disposition":"refused","reason":"native-refusal"}
+      }
+    },
+    {
+      "name": "a file is already there",
+      "card": "bash",
+      "record": {"v":1,"t":"sx.permission","ch":2,"s":49,"sid":"remote-session-1","requestId":"00000001-1111-4222-8333-444444444441","argsDigest":"74bb8fe3163ce3343200d08fdfd0aee617692a4bd8fa5819f6cb297af08ee03c","decision":"deny","epoch":7,"grantExpiresAtMs":1798137000000},
+      "fileWritten": false,
+      "receipt": {
+        "record": {"v":1,"t":"sx.event","ch":2,"s":201,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":101,"kind":"status","payload":{"turnId":"view:receipt-19","sequence":1,"data":{"status":"delivery","metadata":{"disposition":"refused","reason":"already-answered","requestId":"00000001-1111-4222-8333-444444444441"}}}},
+        "page": {"event":"status","data":{"streamId":"view:receipt-19","sequence":1,"data":{"state":"delivery","disposition":"refused","reason":"already-answered","approvalId":"AgICAgICAgICAgICAgICAgICAgICAgIC"}}},
+        "bootstrap": {"approvalId":"AgICAgICAgICAgICAgICAgICAgICAgIC","disposition":"refused","reason":"native-refusal"}
+      }
+    },
+    {
+      "name": "the hook did not take the file in 2 s",
+      "card": "bash",
+      "record": {"v":1,"t":"sx.permission","ch":2,"s":50,"sid":"remote-session-1","requestId":"00000001-1111-4222-8333-444444444441","argsDigest":"74bb8fe3163ce3343200d08fdfd0aee617692a4bd8fa5819f6cb297af08ee03c","decision":"allow","epoch":7,"grantExpiresAtMs":1798137000000},
+      "fileWritten": true,
+      "receipt": {
+        "record": {"v":1,"t":"sx.event","ch":2,"s":202,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":102,"kind":"status","payload":{"turnId":"view:receipt-20","sequence":1,"data":{"status":"delivery","metadata":{"disposition":"refused","reason":"not-taken","requestId":"00000001-1111-4222-8333-444444444441"}}}},
+        "page": {"event":"status","data":{"streamId":"view:receipt-20","sequence":1,"data":{"state":"delivery","disposition":"refused","reason":"not-taken","approvalId":"AgICAgICAgICAgICAgICAgICAgICAgIC"}}},
+        "bootstrap": {"approvalId":"AgICAgICAgICAgICAgICAgICAgICAgIC","disposition":"refused","reason":"native-refusal"}
+      }
+    }
+  ],
+  "unconfirmed": {
+    "workstation": {
+      "record": {"v":1,"t":"sx.event","ch":2,"s":203,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":103,"kind":"status","payload":{"turnId":"view:receipt-21","sequence":1,"data":{"status":"delivery","metadata":{"disposition":"uncertain","reason":"unproved","requestId":"00000001-1111-4222-8333-444444444441"}}}},
+      "page": {"event":"status","data":{"streamId":"view:receipt-21","sequence":1,"data":{"state":"delivery","disposition":"uncertain","reason":"unproved","approvalId":"AgICAgICAgICAgICAgICAgICAgICAgIC"}}},
+      "bootstrap": {"approvalId":"AgICAgICAgICAgICAgICAgICAgICAgIC","disposition":"uncertain","reason":"native-uncertain"}
+    },
+    "siteTimeout": {
+      "event": "status",
+      "data": {
+        "streamId": "view:0123456789abcdef01234567",
+        "sequence": 1,
+        "data": {"state":"delivery","approvalId":"AgICAgICAgICAgICAgICAgICAgICAgIC","disposition":"uncertain","reason":"timeout"}
+      }
+    },
+    "lostLink": {
+      "bootstrap": {"approvalId":"AgICAgICAgICAgICAgICAgICAgICAgIC","disposition":"uncertain","reason":"lost-link"}
+    }
+  },
+  "longWait": {
+    "why": "A request that waits longer than the 120 s of the site, beside a call that ends later. at: milliseconds. capabilities.on comes first, at 0",
+    "events": [
+      {
+        "at": 0,
+        "record": {"v":1,"t":"sx.event","ch":2,"s":201,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":2,"kind":"status","payload":{"turnId":"turn-1","sequence":1,"data":{"status":"user_message","metadata":{"messageId":"message-1","text":"Vas-y"}}}}
+      },
+      {
+        "at": 1000,
+        "record": {"v":1,"t":"sx.event","ch":2,"s":202,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":3,"kind":"tool_call_start","payload":{"turnId":"turn-1","sequence":2,"data":{"toolCallId":"call-1","name":"Read","argumentsText":"{\"file_path\":\"/work/project/a.ts\"}"}}}
+      },
+      {
+        "at": 2000,
+        "record": {"v":1,"t":"sx.event","ch":2,"s":203,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":4,"kind":"status","payload":{"turnId":"turn-1","sequence":3,"data":{"status":"approval_required","metadata":{"displayId":"ask:1798135200000:9001","toolCallId":"ask:1798135200000:9001","toolName":"Bash","target":"{\"command\":\"make test SCOPE=tests/a.test.ts\",\"description\":\"Lance les tests d’un fichier\",\"timeout\":120000}","detail":"Lance les tests d’un fichier","scope":"make","argsDigest":"74bb8fe3163ce3343200d08fdfd0aee617692a4bd8fa5819f6cb297af08ee03c","expiresAt":1800727200000,"requestId":"00000001-1111-4222-8333-444444444441"}}}}
+      },
+      {
+        "at": 10000,
+        "record": {"v":1,"t":"sx.event","ch":2,"s":204,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":5,"kind":"tool_call_result","payload":{"turnId":"turn-1","sequence":4,"data":{"toolCallId":"call-1","output":"ok","isError":false}}}
+      },
+      {
+        "at": 200000,
+        "record": {"v":1,"t":"sx.event","ch":2,"s":205,"sid":"remote-session-1","producer":"a1b2c3d4e5f60718","cliSeq":6,"kind":"content_delta","payload":{"turnId":"turn-1","sequence":5,"data":{"delta":"suite"}}}
+      }
+    ],
+    "readAt": 205000,
+    "expected": {"sequences":[1,2,3,4,5],"handle":true,"pending":1}
+  },
+  "neverPassTheGrammar": [
+    {
+      "v": 1,
+      "t": "sx.permission",
+      "ch": 2,
+      "s": 51,
+      "sid": "remote-session-1",
+      "requestId": "00000006-1111-4222-8333-444444444446",
+      "argsDigest": "368be9c730b05029050cc7a27e9cde24308fd92b777fa3c5b2cb50c6a6a13ac1",
+      "decision": "allow-once",
+      "epoch": 7,
+      "grantExpiresAtMs": 1798137000000,
+      "answers": [
+        {
+          "options": [1]
+        }
+      ]
+    },
+    {
+      "v": 1,
+      "t": "sx.permission",
+      "ch": 2,
+      "s": 51,
+      "sid": "remote-session-1",
+      "requestId": "00000006-1111-4222-8333-444444444446",
+      "argsDigest": "368be9c730b05029050cc7a27e9cde24308fd92b777fa3c5b2cb50c6a6a13ac1",
+      "decision": "allow-always",
+      "epoch": 7,
+      "grantExpiresAtMs": 1798137000000,
+      "answers": [
+        {
+          "options": [1]
+        }
+      ]
+    },
+    {
+      "v": 1,
+      "t": "sx.permission",
+      "ch": 2,
+      "s": 51,
+      "sid": "remote-session-1",
+      "requestId": "00000006-1111-4222-8333-444444444446",
+      "argsDigest": "368be9c730b05029050cc7a27e9cde24308fd92b777fa3c5b2cb50c6a6a13ac1",
+      "decision": "allow",
+      "epoch": 7,
+      "grantExpiresAtMs": 1798137000000,
+      "answers": []
+    },
+    {
+      "v": 1,
+      "t": "sx.permission",
+      "ch": 2,
+      "s": 51,
+      "sid": "remote-session-1",
+      "requestId": "00000006-1111-4222-8333-444444444446",
+      "argsDigest": "368be9c730b05029050cc7a27e9cde24308fd92b777fa3c5b2cb50c6a6a13ac1",
+      "decision": "allow",
+      "epoch": 7,
+      "grantExpiresAtMs": 1798137000000,
+      "answers": [
+        {
+          "options": []
+        }
+      ]
+    },
+    {
+      "v": 1,
+      "t": "sx.permission",
+      "ch": 2,
+      "s": 51,
+      "sid": "remote-session-1",
+      "requestId": "00000006-1111-4222-8333-444444444446",
+      "argsDigest": "368be9c730b05029050cc7a27e9cde24308fd92b777fa3c5b2cb50c6a6a13ac1",
+      "decision": "allow",
+      "epoch": 7,
+      "grantExpiresAtMs": 1798137000000,
+      "answers": [
+        {
+          "options": [1,1]
+        }
+      ]
+    },
+    {
+      "v": 1,
+      "t": "sx.permission",
+      "ch": 2,
+      "s": 51,
+      "sid": "remote-session-1",
+      "requestId": "00000006-1111-4222-8333-444444444446",
+      "argsDigest": "368be9c730b05029050cc7a27e9cde24308fd92b777fa3c5b2cb50c6a6a13ac1",
+      "decision": "allow",
+      "epoch": 7,
+      "grantExpiresAtMs": 1798137000000,
+      "answers": [
+        {
+          "options": [64]
+        }
+      ]
+    },
+    {
+      "v": 1,
+      "t": "sx.permission",
+      "ch": 2,
+      "s": 51,
+      "sid": "remote-session-1",
+      "requestId": "00000006-1111-4222-8333-444444444446",
+      "argsDigest": "368be9c730b05029050cc7a27e9cde24308fd92b777fa3c5b2cb50c6a6a13ac1",
+      "decision": "allow",
+      "epoch": 7,
+      "grantExpiresAtMs": 1798137000000,
+      "answers": [
+        {
+          "options": [-1]
+        }
+      ]
+    },
+    {
+      "v": 1,
+      "t": "sx.permission",
+      "ch": 2,
+      "s": 51,
+      "sid": "remote-session-1",
+      "requestId": "00000006-1111-4222-8333-444444444446",
+      "argsDigest": "368be9c730b05029050cc7a27e9cde24308fd92b777fa3c5b2cb50c6a6a13ac1",
+      "decision": "allow",
+      "epoch": 7,
+      "grantExpiresAtMs": 1798137000000,
+      "answers": [
+        {
+          "options": [0.5]
+        }
+      ]
+    },
+    {
+      "v": 1,
+      "t": "sx.permission",
+      "ch": 2,
+      "s": 51,
+      "sid": "remote-session-1",
+      "requestId": "00000006-1111-4222-8333-444444444446",
+      "argsDigest": "368be9c730b05029050cc7a27e9cde24308fd92b777fa3c5b2cb50c6a6a13ac1",
+      "decision": "allow",
+      "epoch": 7,
+      "grantExpiresAtMs": 1798137000000,
+      "answers": [
+        {
+          "options": [1],
+          "label": "SQLite"
+        }
+      ]
+    },
+    {
+      "v": 1,
+      "t": "sx.permission",
+      "ch": 2,
+      "s": 51,
+      "sid": "remote-session-1",
+      "requestId": "00000006-1111-4222-8333-444444444446",
+      "argsDigest": "368be9c730b05029050cc7a27e9cde24308fd92b777fa3c5b2cb50c6a6a13ac1",
+      "decision": "allow",
+      "epoch": 7,
+      "grantExpiresAtMs": 1798137000000,
+      "answers": {
+        "options": [1]
+      }
+    },
+    {
+      "v": 1,
+      "t": "sx.permission",
+      "ch": 2,
+      "s": 51,
+      "sid": "remote-session-1",
+      "requestId": "00000006-1111-4222-8333-444444444446",
+      "argsDigest": "368be9c730b05029050cc7a27e9cde24308fd92b777fa3c5b2cb50c6a6a13ac1",
+      "decision": "deny",
+      "epoch": 7,
+      "grantExpiresAtMs": 1798137000000,
+      "answers": [
+        {
+          "options": [1]
+        }
+      ]
+    },
+    {
+      "v": 1,
+      "t": "sx.permission",
+      "ch": 2,
+      "s": 51,
+      "sid": "remote-session-1",
+      "requestId": "00000006-1111-4222-8333-444444444446",
+      "argsDigest": "368be9c730b05029050cc7a27e9cde24308fd92b777fa3c5b2cb50c6a6a13ac1",
+      "decision": "allow",
+      "epoch": 7,
+      "grantExpiresAtMs": 1798137000000,
+      "answers": [
+        {
+          "options": [1]
+        }
+      ],
+      "words": "oui"
+    },
+    {
+      "v": 1,
+      "t": "sx.permission",
+      "ch": 2,
+      "s": 51,
+      "sid": "remote-session-1",
+      "requestId": "00000006-1111-4222-8333-444444444446",
+      "argsDigest": "368be9c730b05029050cc7a27e9cde24308fd92b777fa3c5b2cb50c6a6a13ac1",
+      "decision": "allow",
+      "epoch": 0,
+      "grantExpiresAtMs": 1798137000000,
+      "answers": [
+        {
+          "options": [1]
+        }
+      ]
+    },
+    {
+      "v": 1,
+      "t": "sx.permission",
+      "ch": 2,
+      "s": 51,
+      "sid": "remote-session-1",
+      "requestId": "00000006-1111-4222-8333-444444444446",
+      "argsDigest": "368be9c730b05029050cc7a27e9cde24308fd92b777fa3c5b2cb50c6a6a13ac1",
+      "decision": "allow",
+      "epoch": 7,
+      "grantExpiresAtMs": "1",
+      "answers": [
+        {
+          "options": [1]
+        }
+      ]
+    },
+    {
+      "v": 1,
+      "t": "sx.permission",
+      "ch": 2,
+      "s": 51,
+      "sid": "remote-session-1",
+      "requestId": "00000006-1111-4222-8333-444444444446",
+      "argsDigest": "368be9c730b05029050cc7a27e9cde24308fd92b777fa3c5b2cb50c6a6a13ac1",
+      "decision": "allow",
+      "epoch": 7,
+      "grantExpiresAtMs": 1798137000000,
+      "answers": [
+        {
+          "options": [1]
+        }
+      ],
+      "extra": true
+    }
+  ],
+  "secondStep": [
+    {
+      "name": "two questions, one with own words",
+      "record": {"v":1,"t":"sx.permission","ch":2,"s":52,"sid":"remote-session-1","requestId":"00000001-1111-4222-8333-444444444441","argsDigest":"74bb8fe3163ce3343200d08fdfd0aee617692a4bd8fa5819f6cb297af08ee03c","decision":"allow","epoch":7,"grantExpiresAtMs":1798137000000,"answers":[{"options":[0,2]},{"options":[],"words":"Le port 8080"}]}
+    },
+    {
+      "name": "no, with a word",
+      "record": {"v":1,"t":"sx.permission","ch":2,"s":53,"sid":"remote-session-1","requestId":"00000001-1111-4222-8333-444444444441","argsDigest":"74bb8fe3163ce3343200d08fdfd0aee617692a4bd8fa5819f6cb297af08ee03c","decision":"deny","epoch":7,"grantExpiresAtMs":1798137000000,"words":"Lance plutôt les tests unitaires"}
+    }
+  ],
+  "audit": [
+    {"event":"sx-permission-intent","count":1,"phase":"intent","sid":"remote-session-1","epoch":7,"approvalSha256":"35a22dee09e657d5702afa63859045957c076c9eed954dee7080b2fcefc7a060"},
+    {"event":"sx-permission-outcome","count":1,"phase":"outcome","sid":"remote-session-1","epoch":7,"approvalSha256":"35a22dee09e657d5702afa63859045957c076c9eed954dee7080b2fcefc7a060","outcome":"applied"}
+  ]
+}
