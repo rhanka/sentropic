@@ -349,6 +349,19 @@ test('should forward the workstation opaque terminal generation verbatim, never 
   assert.equal(second.received.at(-1)?.record.generation, generation);
 });
 
+// h2a names the instance only when it grants control. The broker reads the rest by channel.
+test('should hand a refusal or a loss of control that names only its channel to the broker', () => {
+  const { adapter, received } = harness();
+  const { peer } = connected(adapter);
+  peer.send(auth(challenge(peer.last('hello'))));
+  peer.send(stateApplied(peer));
+  const states = [{ state: 'refused-recent-human' }, { state: 'released', epoch: 7 }];
+  states.forEach((state, index) => peer.send({ v: 1, t: 'term.ctl.state', ch: 2, s: 3 + index, sid: 'sess-1', ...state }));
+  assert.deepEqual(received.map(({ record }) => record), states.map((state, index) =>
+    ({ v: 1, t: 'term.ctl.state', ch: 2, s: 3 + index, sid: 'sess-1', ...state })));
+  assert.equal(peer.closes, 0);
+});
+
 // Row 18 (R2 B1, amendment 6): `stateGeneration` is fixed for the life of a link.
 test('should cap broker renewals and close at the workstation deadline without a sweep', () => {
   const authority = { brokerGeneration: 1, bootId: 'boot-test', stateGeneration: 1, trunkId: '', authorityExpiresAtMs: 1000 };

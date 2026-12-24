@@ -224,7 +224,7 @@ test('a page tries its link again within four seconds while the person looks at 
   assert.deepEqual(fails(6), [1000, 2000, 4000, 8000, 15000, 15000]);
 });
 
-test('a page back from a cut offers control as soon as its terminal is back, and no request gets lost', { timeout }, async t => {
+test('a page back from a cut can take control on the first press after the workstation answers', { timeout }, async t => {
   const j = await joined(t);
   const back = async (page: number) => {
     j.pages[page - 1].cut();
@@ -239,22 +239,57 @@ test('a page back from a cut offers control as soon as its terminal is back, and
     j.pump();
   };
   await back(1);
-  assert.equal(take().disabled, false, 'nothing else has to come first');
-  // The site answers nobody before the workstation has confirmed the last keys.
+  assert.equal(j.shown().status, messages['terminal.inputChecking'].en);
+  j.type();
+  checked();
+  assert.equal(take().disabled, false);
+  assert.equal(j.node.socket.last('term.ctl').action, 'release', 'no automatic takeover');
   take().click();
   j.pump();
   assert.equal(j.shown().status, messages['control.requesting'].en);
-  checked();
-  assert.equal(j.shown().status, messages['control.refused-kept'].en, 'it is their own control, from before the cut');
-  assert.equal(take().disabled, false);
-  j.s.clock.advance(30_000);
-  j.pump();
-  take().click();
-  j.pump();
-  assert.equal(j.node.socket.last('term.ctl').action, 'acquire', 'the site asks the workstation');
+  assert.equal(j.node.socket.last('term.ctl').action, 'acquire', 'the old channel can close during grace');
+  j.type();
   j.node.receive({ t: 'term.ctl.state', ch: j.node.socket.last('term.open').ch, ...terminal, state: 'granted', epoch: 8 });
   j.pump();
   assert.equal(j.shown().status, 'You have control');
+  assert.equal(j.pages[1].sent.some(record => record.t === 'term.in'), false, 'no keys sent or replayed');
+  j.type();
+  assert.equal(j.node.socket.last('term.in').epoch, 8);
+});
+
+for (const when of ['before', 'during']) test(`a press after a loss ${when} sync waits for the broker's answer`, { timeout }, async t => {
+  const j = await joined(t);
+  j.pages[0].cut();
+  if (when === 'before') j.s.service.releaseAllLeases();
+  j.retries.pop()!();
+  await j.pages[1].open();
+  j.node.opened(undefined, 7);
+  const { ch } = j.node.socket.last('term.in.sync');
+  // A workstation can report a loss, but cannot mark the broker's sync complete.
+  const loss = { t: 'term.ctl.state', ch, ...terminal, state: 'released', epoch: 7, syncEnded: true } as const;
+  if (when === 'during') j.node.receive(loss);
+  j.pump();
+  const requests = () => j.pages[1].sent.filter(record => record.t === 'term.ctl' && record.action === 'acquire');
+  button(j.f.root, 'Take control again').click();
+  j.pump();
+  assert.equal(requests().length, 0);
+  j.node.receive({ t: 'err', ch, code: 'not-controller', retryable: false });
+  j.pump();
+  assert.equal(requests().length, 1);
+  assert.equal(j.node.socket.last('term.ctl').action, 'acquire');
+});
+
+test('a workstation that refuses sync on its return lets the page ask again', { timeout }, async t => {
+  const j = await joined(t);
+  j.drop();
+  const back = j.s.node();
+  back.opened(undefined, 7);
+  back.catalogue();
+  back.receive({ t: 'err', ch: back.socket.last('term.in.sync').ch, code: 'not-controller', retryable: false });
+  j.pump();
+  button(j.f.root, 'Take control again').click();
+  j.pump();
+  assert.equal(back.socket.last('term.ctl').action, 'acquire');
 });
 
 test('a request for control is not lost either when the workstation leaves before it has confirmed the last keys', { timeout }, async t => {
@@ -269,10 +304,19 @@ test('a request for control is not lost either when the workstation leaves befor
   back.opened(undefined, 7);
   back.catalogue();
   j.pump();
-  button(j.f.root, 'Take control again').click();
-  j.pump();
-  assert.equal(j.shown().status, messages['control.requesting'].en);
+  assert.equal(j.shown().status, messages['terminal.inputChecking'].en);
   back.receive({ t: 'term.in.synced', ch: back.socket.last('term.in.sync').ch, sid: terminal.sid, epoch: 7, syncedThroughInSeq: 0, evicted: false });
   j.pump();
-  assert.notEqual(j.shown().status, messages['control.requesting'].en, 'the site has answered');
+  const take = button(j.f.root, 'Take control again');
+  take.click();
+  j.pump();
+  // The old channel went with the link. It cannot be closed on this one.
+  assert.equal(j.shown().status, messages['control.refused-kept'].en);
+  assert.equal(take.disabled, false);
+  j.s.clock.advance(30_000);
+  j.pump();
+  assert.equal(back.socket.all('term.ctl').some(record => record.action === 'acquire'), false);
+  take.click();
+  j.pump();
+  assert.equal(back.socket.last('term.ctl').action, 'acquire');
 });
