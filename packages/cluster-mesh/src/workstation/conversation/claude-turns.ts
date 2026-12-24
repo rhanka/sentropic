@@ -46,6 +46,7 @@ export class ClaudeTurns {
   #lastFinished = '';
   #step = 0;
   #nextBlock = 0;
+  #partial = false;
   #preview: Preview | null = null;
   #moreText = false;
 
@@ -75,6 +76,9 @@ export class ClaudeTurns {
     if (step < this.#step || (step === this.#step && block < this.#nextBlock)) return [];
     const prior = this.#preview;
     if (prior && (prior.step !== step || prior.attempt !== attempt || prior.block !== block)) return this.#gap();
+    // A step can open with unrecorded thinking. Once its rows have started,
+    // wait for intervening blocks before showing a later one out of order.
+    if (!prior && !this.#partial && step === this.#step && this.#nextBlock && block > this.#nextBlock) return [];
     const prefix = livePrefix(text, this.#sourceTail, this.#textTail ?? '', update.end);
     if (prefix === null || (!prior && this.#lastFinished.startsWith(prefix))) return [];
     const value = (this.#textTail === null ? '' : '\n\n') + prefix;
@@ -106,6 +110,7 @@ export class ClaudeTurns {
     this.#sourceTail = '';
     this.#tools.clear();
     this.#step = this.#nextBlock = 0;
+    this.#partial = false;
     this.#prompt = this.#lastFinished = '';
     return turnId === null ? [] : [{ turnId, kind: 'done', data: { finishReason: reason } }];
   }
@@ -148,6 +153,7 @@ export class ClaudeTurns {
     const events: TurnEvent[] = [];
     if (shown.length || record.isApiErrorMessage) {
       if (!this.#turn) {
+        this.#partial = true;
         this.#prompt = string(record.promptId);
         events.push({ turnId: id, kind: 'status', data: { status: 'started', metadata: {} } });
       }
@@ -172,11 +178,19 @@ export class ClaudeTurns {
         const separator = this.#textTail === null ? '' : joinsImage ? ' \n\n' : '\n\n';
         let text = separator + final;
         if (this.#preview) {
+          const remaining = blocks.length - blocks.indexOf(block);
+          if (blocks.length === 1 && Number.isSafeInteger(record.apiBlockIndex) &&
+              record.apiBlockIndex !== this.#preview.block) return this.#gap();
+          if (!this.#partial && (this.#step !== this.#preview.step ||
+              this.#nextBlock - remaining !== this.#preview.block)) return this.#gap();
           if (!confirms(text, this.#preview)) return this.#gap();
           text = text.slice(this.#preview.length);
-          // The live coordinates also anchor a turn read from a partial page.
-          this.#step = this.#preview.step;
-          this.#nextBlock = this.#preview.block + blocks.length - blocks.indexOf(block);
+          // Only a page that began mid-turn needs the live coordinates.
+          if (this.#partial) {
+            this.#step = this.#preview.step;
+            this.#nextBlock = this.#preview.block + remaining;
+            this.#partial = false;
+          }
           this.#preview = null;
         }
         for (const delta of splitText(text)) events.push({ turnId, kind: 'content_delta', data: { delta } });

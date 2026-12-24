@@ -128,6 +128,34 @@ describe('live prefixes of Claude blocks', () => {
     expect(text(read(answer('c', 'third block')))).toBe('block');
   });
 
+  it('waits for missing blocks mid-step instead of confirming block four against a similar block two', () => {
+    const { read, peek } = open();
+    read(thinking('t', 'PRIVATE'));
+    read(answer('a', 'first', null));
+    const early = peek('The plan is ', { block: 4 });
+    const row = read(answer('b', '', null, { message: { role: 'assistant', content: [
+      { type: 'text', text: 'The plan is done' }, { type: 'thinking', thinking: 'PRIVATE' },
+      { type: 'text', text: 'The plan is final' },
+    ] } }));
+    expect(text([...early, ...row])).toBe('\n\nThe plan is done\n\nThe plan is final');
+    expect(text(peek('five ', { block: 5 }))).toBe('\n\nfive ');
+    expect(text(read(answer('c', 'five more', null)))).toBe('more');
+    expect(text(peek('six ', { block: 6 }))).toBe('\n\nsix ');
+    expect(early).toEqual([]);
+  });
+
+  it('rejects a matching prefix in a different block when a leading thinking row was expected', () => {
+    const { read, peek } = open();
+    expect(text(peek('The plan is ', { block: 1 }))).toBe('The plan is ');
+    expect(read(answer('a', 'The plan is done', null))).toEqual(gap);
+  });
+
+  it('checks the explicit block index even when the page starts mid-turn', () => {
+    const { read, peek } = open(answer('a', 'partial', null, { promptId: 'prompt-1', apiBlockIndex: 2 }));
+    expect(text(peek('same ', { step: 3, block: 4 }))).toBe('\n\nsame ');
+    expect(read(answer('b', 'same words', null, { apiBlockIndex: 3 }))).toEqual(gap);
+  });
+
   it('counts hidden and grouped blocks and advances once after parallel tool results', () => {
     const { read, peek } = open();
     read(thinking('t', 'PRIVATE'));
