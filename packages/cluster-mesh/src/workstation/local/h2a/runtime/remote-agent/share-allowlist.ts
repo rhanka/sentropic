@@ -113,6 +113,7 @@ export type ShareRevokeAllResult =
 
 export type ShareGateFailureReason =
   | "excluded"
+  | "catalogue-stale"
   | "stale-incarnation"
   | "stale-share-revision"
   | "share-mode-not-opt-in"
@@ -312,6 +313,8 @@ export function withShareGateDecision(
      */
     readonly shareRevision?: string;
     readonly liveChat?: true;
+    /** Recheck freshness after waiting for the lock and verifying the share. */
+    readonly catalogueStale?: () => boolean;
   },
   enqueue: () => void,
   /**
@@ -356,7 +359,8 @@ export function withShareGateDecision(
           e.incarnation === triple.incarnation
       );
       if (entry === undefined) {
-        return { allowed: false, reason: "stale-incarnation" };
+        return { allowed: false, reason: current.file.entries.some(e => e.sid === triple.sid)
+          ? "stale-incarnation" : "excluded" };
       }
       // A new revision invalidates every channel, lease and frame bound to the
       // previous one: the frame in hand names a share that no longer exists.
@@ -366,6 +370,7 @@ export function withShareGateDecision(
       if (input.liveChat && (!Object.hasOwn(entry, "liveChatRevision") || entry.liveChatRevision !== input.shareRevision)) {
         return { allowed: false, reason: "share-mode-not-opt-in" };
       }
+      if (input.catalogueStale?.()) return { allowed: false, reason: "catalogue-stale" };
       enqueue();
       return { allowed: true };
     }, { ownerMetadata: { protocol: STORES_UNCHANGED } });
@@ -436,7 +441,7 @@ export function validateAgainstAllowlist(
   if (file.entries.some((e) => e.sid === triple.sid)) {
     return { allowed: false, reason: "stale-incarnation" };
   }
-  return { allowed: false, reason: "stale-incarnation" };
+  return { allowed: false, reason: "excluded" };
 }
 
 function preflight(
