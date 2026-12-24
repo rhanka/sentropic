@@ -134,6 +134,7 @@
 
 - [ ] **Lot 9 — After the trials of the session pane (0.53.0)**
   - [x] Tests: failed dials across a site installation keep ordinary retries; a lost reply still waits.
+  - [x] Tests: the duplicate link wait survives a worker stop before the site replies.
   - [ ] Lot gate: as Lot 1.
 
 - [ ] **Lot N-2 — UAT**
