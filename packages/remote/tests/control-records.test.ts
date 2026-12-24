@@ -373,6 +373,7 @@ test('after a close of the site, a record that ends the channel names its sessio
       assert.equal(node.socket.closed, undefined, name);
       assert.equal(viewer.socket.all('term.exit').length, 0, `${name}: the other session stays`);
       assert.equal(viewer.grant(), false, `${name}: every grant goes`);
+      assert.equal(owner.grant(), false, `${name}: the grant the owner held goes too`);
     } else assert.equal(node.socket.closed, 'protocol-error', name);
   }
 });
