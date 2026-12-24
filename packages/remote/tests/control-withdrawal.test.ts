@@ -402,3 +402,67 @@ test('an exclusion tells both pages opt-out once and closes only surviving alloc
     assert.equal(revoked(h, terminal.sid), 1);
   }
 });
+
+const checkedPages = () => controlledPages({
+  verifyWorkspace: async ({ workspaceId }) => ({ workspaceId, name: 'Work' }),
+  personalWorkspace: async () => 'workspace-1',
+});
+
+function denied(page: Page, ch = 6) {
+  const before = page.socket.all('err').length;
+  open(page, terminal.sid, ch);
+  page.send({ t: 'resume', ch: ch + 1, nodeId: 'node', ...terminal, epoch: 1, lastAckedInSeq: 0, afterSeq: null, receivedSegBytes: 0 });
+  assert.deepEqual(page.socket.all('err').slice(before).map(({ ch, code }) => [ch, code]),
+    [[ch, 'not-available'], [ch + 1, 'not-available']]);
+}
+
+for (const when of ['credit fails', 'watch stopped']) {
+  test(`a confirmed removal holds offline and on admission when ${when}`, async () => {
+    const h = checkedPages();
+    const page = h.page();
+    const node = h.workstation();
+    await settle();
+    await both(h, node, page);
+    const fence = h.broker.authorizationFence();
+    if (when === 'credit fails') {
+      const send = node.socket.write;
+      node.socket.write = (frame) => !(frame.t === 'credit' && frame.ch === 1) && send(frame);
+    } else {
+      page.drop();
+      assert.equal(node.socket.all('watch.stop').length, 1);
+    }
+    node.changes({ removes: [terminal.sid] });
+    assert.equal(revoked(h, terminal.sid), 1);
+    assert.equal(h.broker.authorizationFence(), fence);
+    const late = h.page();
+    if (when === 'watch stopped') {
+      assert.equal(node.socket.all('watch.start').length, 2);
+      denied(late);
+      node.drop();
+    } else {
+      assert.equal(page.grant(), true);
+      assert.deepEqual(page.socket.all('term.exit').map(({ ch, reason }) => [ch, reason]), [[2, undefined]]);
+    }
+    assert.equal(node.socket.closed, 'disconnected');
+    denied(late);
+    const next = h.workstation(null);
+    denied(late);
+    assert.equal(opens(next, terminal.sid), 0);
+    next.snapshot([h.row(second)]);
+    await settle();
+    assert.equal(revoked(h, terminal.sid), 1);
+    if (when === 'credit fails') {
+      const { ch } = next.socket.last('term.open');
+      next.opened(ch, 1, second);
+      next.receive({ t: 'term.in.synced', ch, sid: second.sid, epoch: 1, syncedThroughInSeq: 0, evicted: false });
+      page.send({ t: 'term.in', ch: 3, ...second, epoch: 1, inSeq: 1, ackThrough: 0, origin: 'user', dataB64: 'YQ==' });
+      await settle();
+      assert.equal(h.typed(next), 1);
+      next.changes({ upserts: [h.row(terminal)] });
+      await settle();
+      page.open(next);
+      await page.take();
+      assert.equal(page.state().state, 'refused-step-up-required');
+    }
+  });
+}
