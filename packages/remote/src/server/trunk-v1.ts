@@ -643,6 +643,8 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
   function handleChannel0(link: Link, record: Record<string, unknown>): boolean {
     if (record.ch !== 0) return false;
     const t = record.t;
+    // What the workstation says beside its list goes to the broker, from a link that serves only.
+    if ((t === 'x-sx-summary' || t === 'x-workstation-name') && link.live && link.connection && !link.probing) return false;
     if (typeof t === 'string' && t.startsWith('x-')) {
       // SPEC §7.2 / h2a idle `x-liveness` extension record on ch:0.
       return true;
