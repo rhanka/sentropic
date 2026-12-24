@@ -4,7 +4,7 @@ import { listen } from '../ds/contract.ts';
 import { localeOf, t } from '../i18n/text.ts';
 import { agentOf, lineOf, stationOf } from './naming.ts';
 import type { SessionRow } from './naming.ts';
-import { closed, nameOf, needsYou, openable, sessionGroups, stateOf, statusLabels, statusSigns, statusTones } from './rows.ts';
+import { closed, legendOf, nameOf, needsYou, openable, sessionGroups, stateOf, statusLabels, statusSigns, statusTones } from './rows.ts';
 import type { Entry } from './rows.ts';
 
 interface Slice {
@@ -78,6 +78,7 @@ export function catalogueView(list: Elements['st-chat-session-list'], open: (nod
       statusLabels: statusLabels(doc), statusTones, statusSigns, locale: localeOf(doc),
       emptyLabel: phase === 'cut' ? '' : t(doc, phase === 'loading' ? 'sessions.loading' : !linked() ? 'sessions.noWorkstation' :
         lost ? ['sessions.lost', 'sessions.none'] : 'sessions.none'),
+      legend: legendOf(doc, entries),
       labels: {
         unread: t(doc, 'sessions.unread'), progress: t(doc, 'sessions.progress'),
         pending: (count) => t(doc, count === 1 ? 'sessions.requestsOne' : 'sessions.requests', { count }),

@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { hourOf } from '../src/ui/catalogue/naming.ts';
 import type { SessionRow } from '../src/ui/catalogue/naming.ts';
-import { needsYou, sessionGroups, stateOf, statusLabels, statusSigns, statusTones } from '../src/ui/catalogue/rows.ts';
+import { legendOf, needsYou, sessionGroups, stateOf, statusLabels, statusSigns, statusTones } from '../src/ui/catalogue/rows.ts';
 import type { Entry } from '../src/ui/catalogue/rows.ts';
+import { t } from '../src/ui/i18n/text.ts';
 
 const doc = { documentElement: { lang: 'fr' } } as unknown as Document;
 const entry = (id: string, row: Partial<SessionRow> = {}, more: Partial<Entry> = {}): Entry => ({
@@ -91,16 +92,44 @@ test('a row says what is left, and a finished one only its model and its time', 
   const hour = hourOf(doc, now.getTime());
   const facts = ['contexte\u00a0: reste 62\u00a0%', `quota\u00a0: reste 0\u00a0%\u00a0(5\u00a0h, retour ${hour}), 43\u00a0%\u00a0(7\u00a0j)`];
   assert.deepEqual(shown({ summary }), { status: 'idle', model: 'Opus 5.6', facts, preview: 'Fait', relativeTime: hour });
-  const last = { status: 'finished', model: 'Opus 5.6', facts: undefined, preview: 'Fait', relativeTime: hour };
+  const last = { status: 'finished', model: 'Opus 5.6', facts: [], preview: 'Fait', relativeTime: hour };
   assert.deepEqual(shown({ operable: false, workStatus: 'done', summary: { ...summary, activity: 'finished' } }), last);
   assert.deepEqual(shown({ summary: { ...summary, activity: 'finished' } }), last, 'also when its terminal still opens');
   const pending = (activity: string) => groups([entry('a', { summary: { activity } }, { pending: 2 })])[0].sessions[0].pendingCount;
   assert.deepEqual(['idle', 'finished'].map(pending), [2, undefined], 'nobody answers a session that is finished');
-  const away = { status: 'unknown', model: undefined, facts: undefined, preview: undefined, relativeTime: undefined };
+  const away = { status: 'unknown', model: undefined, facts: [], preview: undefined, relativeTime: undefined };
   assert.deepEqual(shown({ summary }, { away: true }), away);
-  assert.deepEqual(shown({}), { ...away, status: 'idle', facts: [] }, 'nothing is invented');
+  assert.deepEqual(shown({}), { ...away, status: 'idle' }, 'nothing is invented');
+  assert.deepEqual(shown({ summary: { contextUsed: 100 } }).facts, ['contexte\u00a0: reste 0\u00a0%'], 'nothing left is not unknown');
   const yesterday = new Date(now.getTime() - 86_400_000);
   assert.equal(shown({ summary: { lastProgressAt: yesterday.getTime() } }).relativeTime, hourOf(doc, yesterday.getTime(), now, true));
+});
+
+test('a row says what waits around a session, none included, and which model answered in place of the one that was asked', () => {
+  const shown = (summary: SessionRow['summary']) => groups([entry('a', { summary })])[0].sessions[0];
+  const facts = (summary: SessionRow['summary']) => shown(summary).facts!.map((text) => text.replaceAll('\u00a0', ' '));
+  const all = { seat: 47, messages: 2, gateway: 'rate-limited', jobs: { open: 1, attention: 4 } };
+  assert.deepEqual(facts(all), ['siège 47', 'passerelle : limite atteinte', 'messages en attente : 2', 'travaux ouverts : 1, à voir : 4']);
+  assert.deepEqual(facts({ messages: 0, jobs: { open: 0, attention: 0 } }), ['messages : 0', 'travaux : 0'], 'none is said, as it is not unknown');
+  assert.deepEqual([facts({}), facts({ messages: -1, jobs: { open: 1 }, seat: 0, gateway: 'on' })], [[], []]);
+  const routed = { model: 'claude-opus-5-6', served: 'gpt-5.4', gateway: 'idle' };
+  assert.deepEqual([shown(routed).model, shown(routed).served, facts(routed)], ['Opus 5.6', 'servi par GPT-5.4', ['passerelle : au repos']]);
+  const ended = shown({ ...all, ...routed, activity: 'finished' });
+  assert.deepEqual([ended.model, ended.served, ended.facts], ['Opus 5.6', undefined, []], 'nothing waits around a session that is finished');
+});
+
+test('the list says once what its figures are, and only of those that a row shows', () => {
+  const legend = (...entries: Entry[]) => legendOf(doc, entries);
+  const [sampled, overlap, seats] = (['sessions.sampled', 'sessions.overlap', 'sessions.seats'] as const).map((key) => t(doc, key));
+  const quiet = entry('a', { summary: { activity: 'idle', model: 'claude-opus-5-6', contextUsed: 38 } });
+  assert.deepEqual([legend(), legend(quiet)], ['', '']);
+  for (const summary of [{ messages: 0 }, { gateway: 'off' }]) assert.equal(legend(quiet, entry('b', { summary })), sampled);
+  assert.equal(legend(entry('a', { summary: { seat: 1 } })), seats);
+  for (const jobs of [{ open: 0, attention: 2 }, { open: 3, attention: 0 }]) assert.equal(legend(entry('a', { summary: { jobs } })), sampled);
+  const all = { messages: 1, jobs: { open: 1, attention: 1 }, seat: 2 };
+  assert.equal(legend(entry('a', { summary: all }), entry('b', { summary: all })), [sampled, overlap, seats].join(' '));
+  const silent = [entry('a', { summary: { ...all, activity: 'finished' } }), entry('b', { summary: all }, { away: true }), entry('c', { summary: all, operable: false })];
+  assert.deepEqual([legend(...silent), ...groups(silent)[0].sessions.map(({ facts }) => facts)], ['', [], [], []], 'no row shows them');
 });
 
 test('the sessions that need the person come first, and one group alone has no heading', () => {

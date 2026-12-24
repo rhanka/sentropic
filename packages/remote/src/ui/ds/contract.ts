@@ -18,6 +18,8 @@ export interface ChatSession {
   readonly disabled?: boolean;
   /** Ask: after the agent, the model that answers. */
   readonly model?: string;
+  /** Ask: next to the model, the one that answered in its place. */
+  readonly served?: string;
   /** Ask: then what tells this row from its neighbours: its workspace, its start. */
   readonly detail?: string;
   /** Ask: then figures of the session. Each text stays together as long as it fits on a line. */
@@ -50,6 +52,8 @@ export interface SessionListProperties {
   readonly statusSigns: Readonly<Record<string, Shape>>;
   readonly locale: string;
   readonly emptyLabel: string;
+  /** Ask: under the sessions, what holds for the figures of them all. Empty when no row has any. */
+  readonly legend: string;
   /** Ask. */
   readonly labels: { readonly unread: string; readonly progress: string; pending(count: number): string; omitted(count: number): string };
 }

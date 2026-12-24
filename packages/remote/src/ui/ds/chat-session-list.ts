@@ -13,14 +13,16 @@ export function chatSessionList(win: Win) {
   return class extends drawn<SessionListProperties>(win) implements SessionListMethods {
     #nav: HTMLElement | undefined;
     #empty: HTMLElement | undefined;
+    #legend: HTMLElement | undefined;
     #rows = new Map<string, Row>();
     #groups = new Map<string, Group>();
 
     draw() {
       const doc = this.ownerDocument;
-      const { label, groups, emptyLabel } = this.props;
+      const { label, groups, emptyLabel, legend } = this.props;
       const nav = this.#nav ??= make(doc, 'nav', CLASS);
       const empty = this.#empty ??= make(doc, 'p', `${CLASS}__empty`);
+      const foot = this.#legend ??= make(doc, 'p', `${CLASS}__legend`);
       const before = this.#rows;
       const focused = [...before].find(([, { button }]) => button === doc.activeElement);
       this.#rows = new Map(groups.flatMap(({ sessions }) =>
@@ -29,7 +31,8 @@ export function chatSessionList(win: Win) {
       this.#groups = new Map(parts);
       nav.setAttribute('aria-label', label);
       empty.textContent = emptyLabel;
-      place(nav, [...parts.map(([, { root }]) => root), ...(this.#rows.size || !emptyLabel ? [] : [empty])]);
+      foot.textContent = legend;
+      place(nav, [...parts.map(([, { root }]) => root), ...(this.#rows.size || !emptyLabel ? [] : [empty]), ...(legend ? [foot] : [])]);
       place(this, [nav]);
       // The focus follows its row to its new place. Without that row, the keyboard stays in the list.
       if (focused && doc.activeElement !== focused[1].button) this.focusSession(focused[0]);
@@ -82,9 +85,10 @@ export function chatSessionList(win: Win) {
     #fill(row: Row, session: ChatSession) {
       const doc = this.ownerDocument;
       const { statusLabels, statusTones, statusSigns, labels } = this.props;
-      const { id, title, status = '', note, agent, model, detail, facts = [], preview, unread, pendingCount, relativeTime } = session;
+      const { id, title, status = '', note, agent, model, served, detail, facts = [], preview, unread, pendingCount, relativeTime } = session;
       const about = {
-        note, agent, model, detail, preview, unread: unread && labels.unread, pending: pendingCount && labels.pending(pendingCount), time: relativeTime,
+        note, agent, model, served, detail, preview, unread: unread && labels.unread, pending: pendingCount && labels.pending(pendingCount),
+        time: relativeTime,
       };
       const name = statusLabels[status] ?? status;
       const tone = statusTones[status] ?? 'neutral';
@@ -101,7 +105,7 @@ export function chatSessionList(win: Win) {
       const time = part('time');
       time[0]?.prepend(make(doc, 'span', 'st-visually-hidden', `${labels.progress} `));
       const meta = make(doc, 'span', `${CLASS}__meta`);
-      meta.append(...part('note'), ...part('agent'), ...part('model'), ...part('detail'),
+      meta.append(...part('note'), ...part('agent'), ...part('model'), ...part('served'), ...part('detail'),
         ...facts.map((text, index) => own(`fact-${index}`, make(doc, 'span', `${CLASS}__fact`, text))));
       const last = make(doc, 'span', `${CLASS}__last`);
       last.append(...part('preview'), ...time);

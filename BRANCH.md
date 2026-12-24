@@ -146,4 +146,5 @@
   - [x] A row says the short name of the model, what is left of the context and of the quota, and when the session last went forward. A finished one keeps its last line, its model and its time.
   - [x] The list has the whole height of its column at every width. On a phone it takes the place that the card under it leaves, and its rows have 24 px more.
   - [x] Read at 360 px and at 768 px, with one session for each sign and the longest texts that a row can hold.
-  - [ ] Waiting messages, gateway, model really served, delegated work and seat.
+  - [x] A row also says the seat, the gateway, the model that answered in place of the one that was asked, the waiting messages and the jobs, none included. The list says once that they are not live.
+  - [ ] The site relays these fields (stp-apps). Until then the touch tests add them to the list that the page reads.
