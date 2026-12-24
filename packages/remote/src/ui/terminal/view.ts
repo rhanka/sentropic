@@ -126,7 +126,9 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   host.tabIndex = -1;
   const screen = Object.assign(doc.createElement('div'), { className: 'remote-screen' });
   screen.append(host);
-  const end = action(screen, null, () => {
+  const foot = Object.assign(doc.createElement('div'), { className: 'remote-screen-foot' });
+  host.append(foot);
+  const end = action(foot, null, () => {
     surface.toEnd?.();
     if (canType() && isTerminalPaneVisible()) surface.focus();
     else host.focus({ preventScroll: true });
@@ -1054,8 +1056,9 @@ export function openTerminal(parent: HTMLElement, options: Options) {
           if (frame.gap || recovery) {
             recovery ??= { parts: [], length: 0 };
             setText(outputStatus, 'terminal.outputGap');
-            surface.hostSize?.(frame.size.cols, frame.size.rows);
           }
+          // The program places its words by the columns and the rows of its own screen: another size mixes them up.
+          surface.hostSize?.(frame.size.cols, frame.size.rows);
           if (epoch === undefined && !waiting && !stepUpRequest && !stepUpPrompt.isVisible()) {
             note(standing());
           }
