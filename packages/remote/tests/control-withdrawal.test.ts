@@ -1,0 +1,114 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { controlledPages, second, settle } from './fixtures/broker/controlled-pages.ts';
+import { terminal } from './fixtures/broker/scenario.ts';
+
+// One state machine for a session that stops being shared (BRANCH.md, « Withdrawal and removal »):
+// the workstation withdraws it on a channel, or its list names it no more. Every grant goes once,
+// and the session is not shared again until a list names it.
+
+type Harness = ReturnType<typeof controlledPages>;
+type Workstation = ReturnType<Harness['workstation']>;
+type Page = ReturnType<Harness['page']>;
+type Shown = typeof terminal;
+
+const third = { sid: 'sid-3', generation: 'gen-host-1', incarnation: 'host-3' };
+const invalidated = (h: Harness) => h.receipts.filter(({ event, reason }) =>
+  event === 'authorizations-invalidated' && reason === 'share-revoked').length;
+const revoked = (h: Harness, sid: string) => h.receipts.filter((receipt) => receipt.event === 'share-revoked' && receipt.sid === sid).length;
+const opens = (node: Workstation, sid: string) => node.socket.all('term.open').filter((frame) => frame.sid === sid).length;
+const acquires = (node: Workstation) => node.socket.all('term.ctl').filter(({ action }) => action === 'acquire').length;
+const open = (page: Page, sid: string, number: number) => page.send({
+  t: 'term.open', ch: number, sid, nodeId: 'node', mode: 'observe', afterSeq: null, receivedSegBytes: 0, cols: 80, rows: 24,
+});
+
+/** A page in control of `shown` at epoch 1, through its own passkey step. */
+async function controlling(h: Harness, node: Workstation, shown: Shown, number: number, page = h.page()) {
+  const ch = page.open(node, shown, number);
+  const acquire = (acquireChallengeId?: string) =>
+    page.send({ t: 'term.ctl', ch: number, ...shown, action: 'acquire', ...(acquireChallengeId ? { acquireChallengeId } : {}) });
+  /** Asks again with a new passkey, and the workstation grants `epoch`. */
+  const regain = async (epoch: number) => {
+    acquire();
+    await settle();
+    acquire(page.confirm().challenge);
+    await settle();
+    node.receive({ t: 'term.ctl.state', ch, ...shown, state: 'granted', epoch });
+    assert.deepEqual([page.state().state, page.grant()], ['granted', true]);
+  };
+  await regain(1);
+  return { page, ch, regain };
+}
+
+/** A page with the passkey step done for `second`, whose next request waits for its intent to be written. */
+async function holding(h: Harness, node: Workstation) {
+  const other = h.page();
+  other.open(node, second, 3);
+  const acquire = (acquireChallengeId?: string) =>
+    other.send({ t: 'term.ctl', ch: 3, ...second, action: 'acquire', ...(acquireChallengeId ? { acquireChallengeId } : {}) });
+  acquire();
+  await settle();
+  const { challenge } = other.confirm();
+  const intent = h.hold('term-ctl-intent');
+  acquire(challenge);
+  await settle();
+  assert.equal(other.grant(), true, 'the grant of the other page');
+  return { other, intent };
+}
+
+type State = 'shared' | 'withdrawn' | 'gone';
+type Event = 'withdrawal' | 'removal' | 'omission' | 'listing' | 'redial' | 'open';
+/** The table of BRANCH.md: what follows each event, in each state. Shared × gone has no removal: no list names it. */
+const table: Record<State, Partial<Record<Event, State>>> = {
+  shared: { withdrawal: 'withdrawn', removal: 'gone', omission: 'gone', listing: 'shared', redial: 'shared', open: 'shared' },
+  withdrawn: { withdrawal: 'withdrawn', removal: 'gone', omission: 'gone', listing: 'shared', redial: 'gone', open: 'withdrawn' },
+  gone: { withdrawal: 'gone', omission: 'gone', listing: 'shared', redial: 'gone', open: 'gone' },
+};
+
+// Every cell: one invalidation at most, and shared again only when a list names the session.
+for (const [state, events] of Object.entries(table) as [State, Partial<Record<Event, State>>][]) {
+  for (const [event, next] of Object.entries(events) as [Event, State][]) {
+    const cell = `${state} × ${event}`;
+    test(`withdrawal table: ${cell} → ${next}`, async () => {
+      const h = controlledPages();
+      const { node, owner, ch } = await h.inControl();
+      const b = await controlling(h, node, second, 3);
+      // The page of `second` takes control again after the first invalidation: a second one would end it (M1).
+      if (state === 'withdrawn') node.receive({ t: 'term.closed', ch, sid: terminal.sid, reason: 'opt-out' });
+      if (state === 'gone') node.changes({ removes: [terminal.sid] });
+      if (state !== 'shared') await b.regain(2);
+      const before = invalidated(h);
+      const from = node.socket.frames.length;
+      const late = h.page();
+      let link = node;
+      if (event === 'withdrawal') node.receive({ t: 'err', ch, code: 'excluded', retryable: false });
+      if (event === 'removal') node.changes({ removes: [terminal.sid] });
+      if (event === 'omission') node.snapshot([h.row(second)]);
+      if (event === 'listing') node.changes({ upserts: [h.row(terminal)] });
+      if (event === 'redial') {
+        node.drop();
+        // M3: a page that opens the session while the workstation is away, before the next list.
+        open(late, terminal.sid, 2);
+        // The workstation lists only what it shares (cluster-mesh leaves an excluded session out).
+        link = h.workstation(state === 'shared' ? [h.row(terminal), h.row(second)] : [h.row(second)]);
+        assert.equal(opens(link, terminal.sid), state === 'shared' ? 2 : 0, `${cell}: what opens on the next link`);
+        assert.equal(opens(link, second.sid), 1, `${cell}: the other terminal resumes`);
+      }
+      const revokes = state === 'shared' && ['withdrawal', 'removal', 'omission'].includes(event);
+      assert.equal(invalidated(h) - before, revokes ? 1 : 0, `${cell}: invalidations`);
+      assert.equal(b.page.grant(), !revokes, `${cell}: the grant of the other page`);
+      if (link === node) assert.deepEqual(node.socket.frames.slice(from).filter((frame) => frame.ch === ch), [], `${cell}: nothing back at once`);
+      if (state === 'shared' && (event === 'removal' || event === 'omission')) {
+        // m2: the list confirms no cause: the page reads a plain end, not a confirmed opt-out.
+        assert.deepEqual(owner.socket.all('term.exit').map(({ reason }) => reason), [undefined], cell);
+      }
+      // The state that follows: a fresh open goes to the workstation only when the session is shared.
+      const opened = opens(link, terminal.sid);
+      open(late, terminal.sid, 4);
+      if (next === 'shared') assert.equal(opens(link, terminal.sid), opened + 1, `${cell} → ${next}`);
+      else assert.deepEqual([opens(link, terminal.sid), late.socket.last('err').code], [opened, 'not-available'], `${cell} → ${next}`);
+      assert.equal(revoked(h, terminal.sid), state === 'shared' && !revokes ? 0 : 1, `${cell}: withdrawn once`);
+      assert.equal(link.socket.closed, undefined, cell);
+    });
+  }
+}

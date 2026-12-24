@@ -72,16 +72,26 @@ export function controlledPages(
     return { ...shown, operable: true, workStatus: 'working', shareRevision: 'revision-1', ...change } as CatalogueRow;
   }
 
-  function workstation() {
+  /** A workstation that dials, and lists `rows` at once. */
+  function workstation(rows = [row(terminal), row(second)]) {
     const socket = new Socket<TrunkFrame>();
     const link = broker.connectTrunk(attachment, socket, () => site.mayOperate)!;
     const receive = (record: TrunkRecord, bytes?: number) => link.receive(record, bytes);
-    receive({ v: 1, ch: 1, s: 1, catSeq: 1, t: 'cat.snapshot.part', nodeId: attachment.nodeId, snapId: 's', part: 0,
-      rows: [row(terminal), row(second)] }, 300);
-    receive({ v: 1, ch: 1, s: 2, catSeq: 2, t: 'cat.snapshot.end', nodeId: attachment.nodeId, snapId: 's',
-      partCount: 1, totalRows: 2, truncatedRows: 0 }, 180);
-    let changes = 2;
+    let changes = 0;
+    /** A whole list: what it does not name is gone. */
+    const snapshot = (shown: CatalogueRow[]) => {
+      const snapId = `s${changes}`;
+      if (shown.length) {
+        changes++;
+        receive({ v: 1, ch: 1, s: changes, catSeq: changes, t: 'cat.snapshot.part', nodeId: attachment.nodeId, snapId, part: 0, rows: shown }, 300);
+      }
+      changes++;
+      receive({ v: 1, ch: 1, s: changes, catSeq: changes, t: 'cat.snapshot.end', nodeId: attachment.nodeId, snapId,
+        partCount: shown.length ? 1 : 0, totalRows: shown.length, truncatedRows: 0 }, 180);
+    };
+    snapshot(rows);
     return {
+      snapshot,
       socket, receive, drop: () => link.disconnect(),
       /** The trunk has a ping of this workstation without its pong, or has its pong again. */
       quiet: (quiet: boolean) => link.quiet?.(quiet),
