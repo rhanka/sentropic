@@ -20,6 +20,8 @@ export interface ClaudeSession {
   readonly name?: string;
   /** As Claude Code writes it: idle, busy, waiting or shell. */
   readonly status: string;
+  readonly statusUpdatedAt?: number;
+  readonly waitingFor?: string;
   /** Null until the first message is written. */
   readonly transcript: FileIdentity | null;
 }
@@ -108,6 +110,8 @@ async function sessionOf(pid: number, options: ClaudeSessionOptions, bound: bool
   const folder = cwd.replace(/[^a-zA-Z0-9]/g, '-');
   const path = join(config, 'projects', folder, `${sessionId}.jsonl`);
   return { pid, sessionId, cwd, procStart: ticks, path, status: typeof record.status === 'string' ? record.status : '',
+    ...(typeof record.statusUpdatedAt === 'number' ? { statusUpdatedAt: record.statusUpdatedAt } : {}),
+    ...(typeof record.waitingFor === 'string' ? { waitingFor: record.waitingFor } : {}),
     ...(typeof name === 'string' && name.trim() ? { name: name.trim() } : {}) };
 }
 

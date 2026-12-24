@@ -21,7 +21,10 @@ export interface ConversationChannel {
 interface Entry {
   cliSeq: number;
   bytes: number;
-  record: Record<string, unknown>;
+  record: Record<string, unknown> & {
+    kind: TurnEvent['kind'];
+    payload: { turnId: string; sequence: number; data: TurnEvent['data'] };
+  };
 }
 
 export function bounded(watch: SxWatch): boolean {
@@ -49,6 +52,13 @@ export class ConversationJournal {
   constructor(readonly sid: string) {}
 
   get pending() { return this.#pending.length > 0; }
+
+  get withdrawing() {
+    const record = this.#pending[0]?.record;
+    if (!record) return false;
+    const { turnId, data } = record.payload;
+    return ('status' in data && data.status === 'approval_resolved') || (record.kind === 'done' && turnId.startsWith('ask:'));
+  }
 
   /** A new verified snapshot supersedes even unsent records from a replaced
    * file. It never replenishes hop credit. */
@@ -99,13 +109,17 @@ export class ConversationJournal {
 
   append(events: readonly TurnEvent[]): void {
     for (const event of events) {
-      const { turnId, kind } = event;
-      const { cliSeq, record, bytes } = this.#entry(event);
-      if (kind === 'done' || turnId.startsWith('view:')) this.#positions.delete(turnId);
-      else this.#positions.set(turnId, record.payload.sequence);
-      this.#last = cliSeq;
-      this.#pending.push({ cliSeq, bytes, record });
+      const entry = this.#entry(event);
+      this.#advance(entry);
+      this.#pending.push(entry);
     }
+  }
+
+  #advance(entry: Entry) {
+    const { kind, payload: { turnId, sequence } } = entry.record;
+    if (kind === 'done' || turnId.startsWith('view:')) this.#positions.delete(turnId);
+    else this.#positions.set(turnId, sequence);
+    this.#last = entry.cliSeq;
   }
 
   #entry({ turnId, kind, data }: TurnEvent) {
@@ -123,23 +137,29 @@ export class ConversationJournal {
   /** A provisional delta must fit now. Otherwise the next poll takes the
    * latest cumulative text, without numbering or queuing this version. */
   fits(event: TurnEvent): boolean {
-    return !!this.#watch && !this.pending && this.#records < this.#watch.sendLimitSeq &&
-      this.#bytes + this.#entry(event).bytes <= this.#watch.sendLimitBytes;
+    return !this.pending && this.#credit(this.#entry(event));
+  }
+
+  #credit(entry: Entry): boolean {
+    return !!this.#watch && this.#records < this.#watch.sendLimitSeq &&
+      this.#bytes + entry.bytes <= this.#watch.sendLimitBytes;
   }
 
   get writable(): boolean {
-    return !!this.#watch && !!this.#pending[0] && this.#records < this.#watch.sendLimitSeq &&
-      this.#bytes + this.#pending[0].bytes <= this.#watch.sendLimitBytes;
+    return !!this.#pending[0] && this.#credit(this.#pending[0]);
   }
 
   /** Synchronous dispatch immediately after the last consent check. */
-  send(channel: ConversationChannel, current: Current): boolean {
-    const entry = this.#pending[0]!;
+  send(channel: ConversationChannel, current: Current, immediate?: TurnEvent): boolean {
+    // A wait can end before the next grant. Number it only if delivered now.
+    const entry = immediate ? this.#entry(immediate) : this.#pending[0]!;
+    if (immediate && (this.pending || !this.#credit(entry))) return false;
     const bytes = channel.send(entry.record, current);
     if (bytes === 0) return false;
     this.#bytes += bytes;
     this.#acks.set(++this.#records, this.#bytes);
-    this.#pending.shift();
+    if (immediate) this.#advance(entry);
+    else this.#pending.shift();
     this.#sent = entry.cliSeq;
     this.#journal.push(entry);
     this.#journalBytes += entry.bytes;
