@@ -153,6 +153,8 @@ test('should say after a cut that the site still keeps the control of this page,
   const before = asked();
   view.acquire();
   assert.equal(asked(), before, 'the site would not answer yet');
+  receive({ ...synced(0), epoch: 2 }, { ...control('released', 2), syncEnded: true });
+  assert.equal(asked(), before, 'an answer for another epoch cannot send the request');
   receive(synced(0));
   assert.equal(asked(), before + 1);
   receive(control('refused-held'));
