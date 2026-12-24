@@ -2190,7 +2190,7 @@ export class RemoteBroker {
           sid: channel.sid,
           phase: 'intent',
         });
-        if (!committed) return fail('audit-unavailable');
+        if (!committed) return unavailable();
         if (!isStillLive()) {
           // MAJOR-4 / SAT-16: torn down while the consume intent was in
           // flight — zero consumption, and the correlated refused outcome
@@ -2262,7 +2262,7 @@ export class RemoteBroker {
           nodeId: channel.node.attachment.nodeId,
           sid: channel.sid,
         });
-        if (!committed) return fail('audit-unavailable');
+        if (!committed) return unavailable();
         this.#auditGate.recordOutcome('step-up-consumed', {
           opId: stepUpOpId, outcome: 'applied', jti: result.jti, connectionId: browser.id,
         });

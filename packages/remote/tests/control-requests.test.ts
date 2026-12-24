@@ -120,3 +120,20 @@ test('a refused request does not come back to life when the same page asks again
     assert.equal(asked(node).length, before + 1, `${path} ${point}: the second one is authorized`);
   }
 });
+
+// M1: the health of the site, a write of the audit or the read of the proof can fail during its wait.
+test('a wait that fails ends the request there: nothing is asked, and the page is told', async () => {
+  for (const path of ['grant', 'passkey'] as const) for (const point of waits[path]) {
+    const { h, node, page, click } = await ready(path);
+    const before = asked(node).length;
+    const told = page.socket.all('term.ctl.state').length;
+    const failing = h.hold(point);
+    await click();
+    await failing.fail();
+    assert.equal(asked(node).length, before, `${path} ${point}`);
+    assert.equal(page.socket.all('term.ctl.state').length, told + 1, `${path} ${point}: one answer`);
+    const { state, reason } = page.state() as { state: string; reason?: string };
+    assert.deepEqual([state, reason], ['refused-step-up-required',
+      point === 'proof' ? 'step-up-store-unavailable' : 'audit-unavailable'], `${path} ${point}`);
+  }
+});
