@@ -223,15 +223,16 @@ test('a spent proof never returns control', async () => {
 });
 
 test('a proof that ends while its use is being recorded gives no control', async () => {
-  let late = () => {};
-  const h = controlledPages({ beforeAudit: (event) => { if (event === 'step-up-consumed') late(); } });
+  const h = controlledPages();
   const owner = h.page();
   const node = h.workstation();
   owner.open(node);
   await owner.take();
   const { challenge } = owner.confirm({ expiresAtMs: h.clock.now() + 10 });
-  late = () => { late = () => {}; h.clock.advance(20); };
+  const recording = h.hold('step-up-consumed');
   await owner.take(challenge);
+  h.clock.advance(20);
+  await recording.go();
   assert.deepEqual([owner.state().state, owner.state().reason], ['refused-step-up-required', 'step-up-expired']);
   assert.equal(owner.grant(), false);
   assert.equal(node.socket.all('term.ctl').length, 0);

@@ -5,9 +5,11 @@ import { randomUUID } from 'node:crypto';
 import { BrokerAudit } from '../../../src/audit/broker.ts';
 import type { BrokerReceipt } from '../../../src/audit/broker.ts';
 import { RemoteBroker } from '../../../src/broker/broker.ts';
+import type { RemoteBrokerOptions } from '../../../src/broker/broker.ts';
 import type {
   BrowserFrame, BrowserRecord, BrowserSession, ControlState, TrunkFrame, TrunkRecord,
 } from '../../../src/broker/protocol.ts';
+import type { CatalogueRow } from '../../../src/catalogue/read-model.ts';
 import { buildOperateAcquireTargetId, passkeyFreshAcr } from '../../../src/ports/remote.ts';
 import { InMemoryControlStateStore } from '../../../src/server/control-state-store.ts';
 import { createStepUpGate } from '../../../src/server/step-up.ts';
@@ -19,40 +21,77 @@ export const proofMs = 5 * minute;
 const { sid } = terminal;
 export const settle = async () => { for (let i = 0; i < 20; i++) await new Promise<void>((done) => setImmediate(done)); };
 
-export function controlledPages(options: { sessionMs?: number; beforeAudit?: (event: string) => void | Promise<void> } = {}) {
+/** Another terminal of the same workstation. */
+export const second = { sid: 'sid-2', generation: 'gen-host-1', incarnation: 'host-2' };
+
+export function controlledPages(
+  options: { sessionMs?: number } & Pick<RemoteBrokerOptions, 'verifyWorkspace' | 'personalWorkspace'> = {},
+) {
   const clock = new Clock();
   clock.advance(Date.parse('2026-12-21T12:00:00.000Z'));
   const session: BrowserSession = {
     siteSessionId: 'site-1', expiresAt: clock.now() + (options.sessionMs ?? 8 * 60 * minute),
     meshId: attachment.meshId, tenantId: attachment.tenantId, userId: attachment.userId, loginJti: randomUUID(),
   };
+  // What the site waits for while it judges a request: its own health, each audit
+  // event that must be written first, and the passkey proof.
+  const held = new Map<string, Promise<void>>();
+  const wait = async (point: string) => {
+    const gate = held.get(point);
+    held.delete(point);
+    await gate;
+  };
+  /** The next wait at `point` lasts until `go`, or ends in a failure with `fail`. */
+  function hold(point: string) {
+    let go = () => {};
+    let fail = () => {};
+    held.set(point, new Promise<void>((resolve, reject) => { go = resolve; fail = () => reject(new Error(point)); }));
+    return { go: async () => { go(); await settle(); }, fail: async () => { fail(); await settle(); } };
+  }
+  /** Changed by a test: the health of the site, and the right of the link to be operated. */
+  const site = { healthy: true, mayOperate: true };
   const proofs = new Map<string, StepUpProof>();
   const spent = new Set<string>();
   const stepUpGate = createStepUpGate({
     clock,
-    proofSource: { readProof: async ({ targetId }) => proofs.get(targetId) ?? null },
+    proofSource: { readProof: async ({ targetId }) => { await wait('proof'); return proofs.get(targetId) ?? null; } },
     jtiStore: { consumeOnce: async (jti) => !spent.has(jti) && Boolean(spent.add(jti)), isReady: () => true },
   });
   const receipts: BrokerReceipt[] = [];
   const audit = new BrokerAudit({ log: (receipt) => { receipts.push(receipt); }, metric() {}, audit: {
-    isReady: () => true, append: async ({ event }) => { await options.beforeAudit?.(event); },
+    isReady: () => true, append: async ({ event }) => { await wait(event); },
   } });
   const broker = new RemoteBroker(clock, audit, {
     stepUpGate, durableAudit: true, termInBatchMs: 0, controlState: new InMemoryControlStateStore({ now: clock.now }),
+    canMutate: async () => { await wait('health'); return site.healthy; },
+    ...(options.verifyWorkspace ? { verifyWorkspace: options.verifyWorkspace } : {}),
+    ...(options.personalWorkspace ? { personalWorkspace: options.personalWorkspace } : {}),
   });
+
+  function row(shown: typeof terminal, change: Partial<CatalogueRow> = {}): CatalogueRow {
+    return { ...shown, operable: true, workStatus: 'working', shareRevision: 'revision-1', ...change } as CatalogueRow;
+  }
 
   function workstation() {
     const socket = new Socket<TrunkFrame>();
-    const link = broker.connectTrunk(attachment, socket, () => true)!;
+    const link = broker.connectTrunk(attachment, socket, () => site.mayOperate)!;
     const receive = (record: TrunkRecord, bytes?: number) => link.receive(record, bytes);
     receive({ v: 1, ch: 1, s: 1, catSeq: 1, t: 'cat.snapshot.part', nodeId: attachment.nodeId, snapId: 's', part: 0,
-      rows: [{ ...terminal, operable: true, workStatus: 'working' }] }, 300);
+      rows: [row(terminal), row(second)] }, 300);
     receive({ v: 1, ch: 1, s: 2, catSeq: 2, t: 'cat.snapshot.end', nodeId: attachment.nodeId, snapId: 's',
-      partCount: 1, totalRows: 1, truncatedRows: 0 }, 180);
+      partCount: 1, totalRows: 2, truncatedRows: 0 }, 180);
+    let changes = 2;
     return {
       socket, receive, drop: () => link.disconnect(),
-      opened(ch: number, epoch?: number) {
-        receive({ t: 'term.opened', ch, ...terminal, status: 'running', latestSeq: 0, gap: false, modePrefix: '',
+      /** The trunk has a ping of this workstation without its pong, or has its pong again. */
+      quiet: (quiet: boolean) => link.quiet?.(quiet),
+      /** The list of the workstation changes: a row says something else, or is gone. */
+      changes({ upserts = [], removes = [] }: { upserts?: CatalogueRow[]; removes?: string[] }) {
+        changes++;
+        receive({ v: 1, ch: 1, s: changes, catSeq: changes, t: 'cat.delta', nodeId: attachment.nodeId, upserts, removes }, 200);
+      },
+      opened(ch: number, epoch?: number, shown = terminal) {
+        receive({ t: 'term.opened', ch, ...shown, status: 'running', latestSeq: 0, gap: false, modePrefix: '',
           controllerEpoch: epoch ?? 0, holderKind: epoch === undefined ? 'none' : 'remote', size: { cols: 80, rows: 24 } });
       },
       /** A refusal or a loss as the workstation sends it: the channel and the session, not the instance. */
@@ -71,11 +110,11 @@ export function controlledPages(options: { sessionMs?: number; beforeAudit?: (ev
     return {
       id: link.connectionId, socket, send, state, drop: () => link.disconnect(),
       grant: () => socket.last('conn.state').controlGrant,
-      open(node: ReturnType<typeof workstation>) {
-        send({ t: 'term.open', ch: 2, sid, nodeId: attachment.nodeId, mode: 'observe',
+      open(node: ReturnType<typeof workstation>, shown = terminal, number = 2) {
+        send({ t: 'term.open', ch: number, sid: shown.sid, nodeId: attachment.nodeId, mode: 'observe',
           afterSeq: null, receivedSegBytes: 0, cols: 80, rows: 24 });
         const { ch } = node.socket.last('term.open');
-        node.opened(ch);
+        node.opened(ch, undefined, shown);
         return ch;
       },
       /** One click on « Take control ». */
@@ -131,5 +170,5 @@ export function controlledPages(options: { sessionMs?: number; beforeAudit?: (ev
   const typed = (node: ReturnType<typeof workstation>) => node.socket.all('term.in').length;
   const releases = (node: ReturnType<typeof workstation>) =>
     node.socket.all('term.ctl').filter(({ action }) => action === 'release').length;
-  return { broker, clock, session, spent, receipts, workstation, page, granted, inControl, typed, releases };
+  return { broker, clock, session, site, spent, receipts, hold, row, workstation, page, granted, inControl, typed, releases };
 }
