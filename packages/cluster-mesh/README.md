@@ -691,7 +691,9 @@ for each child, and two people play together only while one agreement holds
 between them: a yes on each side, given by the adult for a child. One no ends it
 for both. The module runs in the program of the app, on an SQLite base of that
 app alone, so a no closes a round at once. It keeps no e-mail, name, birth date
-or free text: a nickname is one place in each of two closed lists of words.
+or free text: a nickname is one place in each of two closed lists of words. Of an
+agreement that has ended it keeps nothing, and what is over, a session or an
+exchange that nobody has finished, leaves the base with the next write.
 
 ```ts
 const accounts = createAccounts({
@@ -729,23 +731,23 @@ reason, 413 when it is too long, and 503 when the base or the sign-in fails.
 | `POST /connections {nickname}` | everyone | asks for a friend; always 204, so nobody learns whether somebody has this nickname |
 | `POST /connections/cancel {id}` | everyone | takes a request back, or removes a friend |
 | `POST /session {}` | signed in | makes this device the one of the adult, for 30 days |
-| `POST /session/end {}` | everyone | signs this device out |
+| `POST /session/end` | everyone | signs this device out. An adult who leaves before the end of the first visit is forgotten, with their number |
 | `POST /devices {}` | nobody yet | `{digits, until}`: six digits to show, for ten minutes |
 | `GET /family` | adult | `Family`: the number, the people, their devices, the friends asked for, the agreements |
 | `POST /people/me {nickname, code, declared}` | adult | ends the first visit, once the number is in the list of the owner |
 | `POST /people/child {nickname, code, declared}` | adult | `{id}`: a child, who may play with their family at once |
-| `POST /people/erase {id}` | adult | a child or, with their own `id`, the whole family; nothing of them stays |
-| `POST /people/forgot {}` | adult | for a forgotten code: the family closes until the owner accepts a new number |
+| `POST /people/erase {id, code}` | adult | a child or, with their own `id`, the whole family; nothing of them stays. Also in a family that the owner has closed |
+| `POST /people/forgot {}` | adult | for a forgotten code: every device of the family is out, this one too, and the family closes until the owner accepts a new number, which `GET /family` shows after a new sign-in |
 | `POST /devices/attach {for, digits, code}` | adult | the device that shows these digits is now the one of this child, for 90 days |
 | `POST /devices/detach {for}` | adult | signs out every device of this person |
-| `POST /connections/digits {for}` | adult | `{digits, until}`: six digits to read to the other adult |
-| `POST /connections/accept {for, digits, code}` | adult | the first yes, and `{id, back}`: two digits to read back |
-| `POST /connections/confirm {for, id, back, code}` | adult | the second yes |
+| `POST /connections/digits {for}` | adult | `{digits, until}`: six digits to read to the other adult. No code: they open nothing, and the yes of this adult asks for it |
+| `POST /connections/accept {for, digits, code}` | adult | the first yes, and `{id, back}`: two digits to read back. When one adult answers for both, the agreement holds at once, without `back` |
+| `POST /connections/confirm {for, id, back, code}` | adult | the second yes, within ten minutes of the six digits |
 | `POST /connections/refuse {for, id}` | adult | the no |
 
-Whatever opens something asks the parent's code; stopping never does, so that a
-phone left open can only close. Five wrong tries lock the adult until an hour has
-passed since the first one.
+Whatever opens something asks the parent's code, and so does an erasure, which no
+new yes undoes. Stopping never asks it: a phone left open can only close. Five
+wrong tries lock the adult until an hour has passed since the first one.
 
 ### What the app owes
 
@@ -755,21 +757,29 @@ passed since the first one.
    session of this module takes its place. The route that gives the e-mail to a
    page stays closed.
 3. The list of the owner outside the base: a copy that is put back then brings no
-   family back. A number that leaves the list closes the whole family; look at the
-   rounds after each change of the list. When a family gets a new number, the old
-   one leaves the list.
+   family back. A number that leaves the list closes the whole family: its devices
+   stay signed in, and no agreement holds. Look at the rounds after each change of
+   the list. A number of the list is never drawn for somebody else.
 4. Look at every open round when `changed` is called, and again every few
    seconds: a call can fail, and a session can end by itself.
 5. One program on the base. The six digits and the wrong tries are in its memory,
-   and a restart forgets them.
+   and a restart forgets them. The clock of the machine must not go back: a session
+   and six digits would live longer. The version of the tables is in `user_version`,
+   which the app leaves alone; a base that a later version has written is refused.
 6. `withdrawAll(base)`, before `createAccounts`, each time that the base can be
-   older than a no: a copy that is put back, or a start that follows a crash. No
-   device comes back, and no yes between two families. The people stay, and each
-   family is whole: the adults sign in, open the devices again, and agree again
-   with their friends. Whoever was erased after the copy is there again, without a
-   device, and their adult erases them again. With a new base, every family starts
-   from the beginning, and the list too: its numbers belong to nobody any more.
-   The notice says it.
+   older than a no: a copy, or a file that somebody has put back. No device comes
+   back, and no yes, not even inside a family. The people stay: the adults sign in,
+   open the devices again, and agree again. Whoever was erased after the copy is
+   there again, without a device, and their adult erases them again. An adult who
+   was still waiting for the owner gets a new number. With a new base, every
+   family starts from the beginning, and the list too: its numbers belong to nobody
+   any more. The notice says it.
+7. A stop that was not an ordinary one makes no base older: the file has every
+   write. To tell it from a file that was put back, draw a mark each time that
+   `changed` is called, keep it in the base at once, then write it beside the
+   copies. At the start, the same mark in both places says that this file is the
+   living one. In doubt, if they differ or that place does not answer, call
+   `withdrawAll`.
 
 ### What the screens owe
 
@@ -783,7 +793,9 @@ passed since the first one.
    child or an adult, before the two digits are typed. No digits to type means no.
 3. The rule of the code, before it is chosen: four digits, not four times the same
    one, nor four in a row.
-4. Ask twice before an erasure: it asks no code.
+4. Ask twice before an erasure, even with the code.
+5. Two people of one family who agree again need one adult: the page takes the six
+   digits and types them itself, and asks the code once.
 
 The relations are also written in the language of engram, in
 `src/accounts/families.yaml`; a test compares them with the tables.

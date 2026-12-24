@@ -25,8 +25,10 @@
 ## Feedback Loop
 - [ ] `BRAC-FL1` — `attention`: the version is not chosen here, because #1335 (rooms), #1334 and #1350 change the same lines. The entry of the changelog waits under « Unreleased ». The committer gives the number, in the files that 0.48.3 changed (`4b0a3124a5`).
 - [x] `BRAC-FL2` — `clarification`: `createLoginSessions` is not used. Its methods answer by promises, while `who` and `isLive` answer in the turn in which a seat is taken; it has no way to delete, and its tables bring the whole identity schema. A table of three columns takes its place.
-- [x] `BRAC-FL3` — `clarification`: `withdrawAll` keeps the people, because the service of the games calls it after a crash too. Whoever was erased after the copy comes back with it, as two words, without a device or a yes; a copy follows each write by two seconds.
+- [x] `BRAC-FL3` — `clarification`: `withdrawAll` ends every yes and closes every device, and keeps the people. Whoever was erased after the copy comes back with it, as two words, without a device or a yes.
 - [ ] `BRAC-FL4` — `attention`: a device belongs to the child of the invited adult who types its six digits first. The parent sees a refusal and signs the device out; the screens must say so. Two digits back would close it, as for two friends, for one more step in each family.
+- [x] `BRAC-FL5` — `clarification`: a crash makes no base older. The service of the games tells it from a file that was put back by a mark drawn at each `changed` (their `96c00759`, tried with these accounts). Nothing changes in this module.
+- [x] `BRAC-FL6` — `clarification`: the requests of a child for a friend stay, because the pages of the games are written with these calls.
 
 ## AI Flaky tests
 - [x] Not applicable: no test calls a model.
@@ -48,5 +50,5 @@
   - [x] API, UI and E2E tests: not applicable, nothing is mounted there.
 - [ ] **Lot 5 — Final validation**
   - [ ] `make lint-cluster-mesh`, `make typecheck-cluster-mesh`, the scoped tests, then the whole package in the CI.
-  - [ ] Independent review.
+  - [x] Independent review of `28f9a520fd`: 1 blocker, 3 major, 11 minor; each one is corrected, or has a sentence that says why not.
   - [ ] Version, then merge: not by this branch owner.

@@ -30,11 +30,11 @@ export interface AccountsOptions {
   readonly signedIn: (request: Request) => Promise<string | undefined>;
   /** The list of the owner, kept outside the base. It is read at each question: a number that leaves it closes the whole family. */
   readonly isInvited: (number: string) => boolean;
-  /** After each write, so that the app looks at its rounds and copies the base. */
+  /** After each write and before its answer, so that the app looks at its rounds and copies the base. */
   readonly changed?: () => void;
   /** Fixed words: never a person, a number or a code. */
   readonly log?: (message: string) => void;
-  /** For tests. */
+  /** For tests. A clock that goes back makes a session and six digits live longer. */
   readonly now?: () => number;
 }
 
