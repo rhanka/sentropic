@@ -2,12 +2,13 @@ import { existsSync, readFileSync, renameSync, symlinkSync, unlinkSync, utimesSy
 import { expect, it, vi } from 'vitest';
 import { join } from 'node:path';
 import * as control from '../../../src/workstation/local/h2a/runtime/remote-agent/terminal-input.js';
+import * as delivery from '../../../src/workstation/conversation/answers.js';
 import { shared, until } from './broker.js';
 import { type FakeClaude, temporaryFolder, user } from './fixtures.js';
-import { checkRegistration, host } from './plugin-host.js';
+import { checkRegistration, host, modulePath } from './plugin-host.js';
 
 const examples = JSON.parse(readFileSync(new URL('../../fixtures/ANSWER-EXAMPLES.json', import.meta.url), 'utf8'));
-const source = readFileSync(new URL('../../../assets/claude-live-text/hooks/register.js', import.meta.url), 'utf8');
+const source = readFileSync(modulePath, 'utf8');
 const enabled = source.replace('const SEND_ANSWERS = false', 'const SEND_ANSWERS = true');
 checkRegistration(enabled);
 const plugin = await import(/* @vite-ignore */ 'data:text/javascript;base64,' + Buffer.from(enabled).toString('base64'));
@@ -162,6 +163,83 @@ it('leaves an expired answer alone when the workstation cannot retract it', asyn
   expect(existsSync(h.file(id + '.taken'))).toBe(false);
   expect(await result).toEqual({});
 });
+
+it.each(['current', 'replaced', 'stale', 'expires during validation'])(
+  'answers only the displayed request during a terminal repair (%s)', async situation => {
+    const validate = vi.fn(async () => true);
+    const write = vi.fn();
+    const port: control.TerminalControlPort = {
+      async acquire(id, controllerId) {
+        return { granted: true, lease: { role: 'controller', generation: 'g1', incarnation: 'i1', id, controllerId, epoch: 7 } };
+      },
+      validateRemoteOperation: validate, write, release: vi.fn(), close: vi.fn(), resize: vi.fn(), stopIfIncarnation: vi.fn(),
+      state: async () => ({ ...native, holderKind: 'remote', controllerEpoch: 7, controlled: true }),
+    };
+    const { broker, sid, native, watch, claude, replay, readNativeInventory, catalogueNow } =
+      await shared(true, 'demo', () => 100_000 + Math.floor(performance.now()), undefined, port);
+    const events = () => broker.of('sx.event').map(e => e.payload.data);
+    claude.append(user('u2', 'go', { promptId: 'prompt-1' }));
+    watch();
+    await until(() => events().length === 5);
+    const { h, result } = await trial('question', 'off', {}, claude);
+    await until(() => events().at(-1)?.status === 'approval_required');
+    const { requestId, argsDigest } = events().at(-1)!.metadata;
+    const address = { ch: 2, sid, generation: native.generation, incarnation: native.incarnation };
+    const grantExpiresAtMs = Date.now() + 60_000;
+    broker.say({ ...address, t: 'term.ctl', action: 'acquire', leaseExpiresAtMs: grantExpiresAtMs });
+    await until(() => broker.of('term.ctl.state').length > 0 || broker.of('err').length > 0);
+    expect(broker.of('err')).toEqual([]);
+    expect(broker.of('term.ctl.state')).toMatchObject([{ state: 'granted', epoch: 7 }]);
+
+    // Hold the final segment back throughout delivery. Ordinary typing is closed.
+    native.latestSeq = 3;
+    replay.gap = { fromSeq: 1, toSeq: 2 };
+    replay.chunks.push({ seq: 3, data: 'z'.repeat(20_000) });
+    broker.say({ t: 'credit', ch: 2, receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 1, sendLimitBytes: 131072 });
+    await until(() => broker.of('term.out').length === 1);
+    expect(broker.of('term.out')[0]).toMatchObject({ segLast: false });
+    broker.say({ ...address, t: 'term.in', epoch: 7, inSeq: 1, ackThrough: 0, origin: 'user', dataB64: 'eA==' });
+    await until(() => broker.of('term.in.ack').length === 1);
+    expect(broker.of('term.in.ack')).toMatchObject([{ result: 'refused', reason: 'channel-not-ready' }]);
+
+    const expire = () => {
+      readNativeInventory.mockImplementation(() => new Promise(() => {}));
+      catalogueNow.mockReturnValue(Date.now() + 10_000);
+    };
+    if (situation === 'stale') expire();
+    if (situation === 'expires during validation') validate.mockImplementationOnce(async () => { expire(); return true; });
+    const other = examples.cards.bash.ask.asks[0].id;
+    if (situation === 'replaced') validate.mockImplementationOnce(async () => {
+      const ask = h.read('ask');
+      ask.asks[0].id = other;
+      writeFileSync(h.file('ask'), JSON.stringify(ask));
+      return true;
+    });
+    const sample = examples.answers.find((a: any) => a.record.answers);
+    const attempt = vi.spyOn(delivery, 'deliver');
+    try {
+      broker.say({ ...sample.record, sid, requestId, argsDigest, grantExpiresAtMs });
+      if (situation === 'stale') {
+        broker.say({ ...address, t: 'term.in', epoch: 7, inSeq: 2, ackThrough: 1, origin: 'user', dataB64: 'Aw==' });
+        await until(() => broker.of('term.in.ack').length === 2);
+        expect(broker.of('term.in.ack')[1]).toMatchObject({ inSeq: 2, result: 'refused', reason: 'catalogue-stale' });
+      }
+      await until(() => attempt.mock.calls.length === 1);
+      const outcome = attempt.mock.results[0]!.value;
+      if (situation === 'current') {
+        await until(() => existsSync(h.file(requestId + '.answer')));
+        await h.advance(Math.max(125, Date.now() - h.now()));
+        expect(await result).toEqual({ decision: sample.claude });
+        expect(await outcome).toEqual({ disposition: 'applied', reason: 'taken' });
+      } else {
+        expect(await outcome).toEqual({ disposition: 'refused', reason: situation === 'replaced' ? 'stale-request' : 'control-lost' });
+        expect(validate).toHaveBeenCalledTimes(situation === 'stale' ? 0 : 1);
+        for (const id of [requestId, other]) expect(existsSync(h.file(id + '.answer'))).toBe(false);
+        h.state('idle');
+      }
+      expect(write).not.toHaveBeenCalled();
+    } finally { attempt.mockRestore(); }
+  });
 
 it('carries one option through the framed link, lease callback, private files and original hook', async () => {
   const create = control.createTerminalInput;

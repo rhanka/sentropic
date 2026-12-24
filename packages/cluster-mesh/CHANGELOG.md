@@ -32,6 +32,19 @@
   parent their registry row declares: writers on the workstation are trusted for
   this.
 
+## 0.52.0
+
+- A phone can answer a shared Claude session's pending permission request
+  once. The plugin checks the request ID and choice. No keystrokes are sent.
+  Answers remain disabled by default on the workstation and in the plugin.
+- After ten seconds without a confirmed session list, the workstation closes
+  the terminal with the retryable error `catalogue-stale`. Try again once
+  the list is current. Withdrawing a share closes access immediately with
+  `excluded`. Terminal and chat requests keep that reason across missed polls.
+- The workstation reconnects automatically when the site finishes recovery
+  or confirms its broker generation, even if an older site marked the refusal
+  as final. Remote input stays blocked until the new link is active.
+
 ## 0.51.0
 
 - Remote reads the conversation of a shared Claude session: live text (through
