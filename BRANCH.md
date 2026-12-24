@@ -31,7 +31,8 @@
   - Include reason, impact, and rollback strategy.
 
 ## Feedback Loop
-- [ ] `BRIS-FL1` — `attention`: `0.48.5` is not mirrored yet in `src/memory/host-entry.ts`, `tests/workstation/package-surface.spec.ts`, `tests/packaging/fixtures/selected/`, `package-lock.json`, `api/package-lock.json` and `packages/remote/package.json`. The last three need an exception.
+- [x] `BRIS-FL1` — `acknowledge`: `0.48.5` is mirrored in `src/memory/host-entry.ts`, `tests/workstation/package-surface.spec.ts`, `tests/packaging/fixtures/selected/`, `package-lock.json`, `api/package-lock.json` and `packages/remote/package.json`.
+- [x] `BRIS-EX1` — `attention`: `package-lock.json`, `api/package-lock.json`, `packages/remote/package.json`. Reason: a version of cluster-mesh is written there; versions only. Impact: none on behaviour. Rollback: revert the commit.
 - [ ] `BRIS-FL2` — `attention`: an alias index built by `0.48.3` is ignored until it is rebuilt; a running `0.48.3` process keeps its own reader.
 - [ ] `BRIS-FL3` — `attention`: an unreadable first claim still lets the next valid claimant inherit the inbox, as in `0.48.3`.
 - [ ] `BRIS-FL4` — `attention`: the review of the last correction (old alias indexes) has no recorded verdict yet.
@@ -56,15 +57,19 @@
   - [x] Scan one stable alias revision, count the skipped rows and refuse on an uncertain read.
 - [x] **Lot 2 — Old alias indexes**
   - [x] An unmarked alias index falls back to the full log until it is rebuilt.
-- [ ] **Lot 3 — Release `0.48.5`**
+- [x] **Lot 3 — Release `0.48.5`**
   - [x] Package version and changelog.
-  - [ ] Other mirrors of the version (`BRIS-FL1`).
+  - [x] Other mirrors of the version (`BRIS-FL1`, `BRIS-EX1`).
 - [x] **Lot N-2 — UAT**
   - [x] N-A.
 - [x] **Lot N-1 — Docs consolidation**
   - [x] N-A: no `spec/BRANCH_SPEC_EVOL.md` in this branch.
 - [ ] **Lot N — Final validation**
   - [x] Author run on the sources before the commits: `local-h2a-inbox-scan.spec.ts` 28/28, strict types and lint.
+  - [x] Run after the version mirrors: `package-surface.spec.ts` 4/4, `local-h2a-inbox-scan.spec.ts` 28/28.
+  - [ ] Mistral's review of the last correction (`BRIS-FL4`).
+  - [ ] CI: `memory-service.spec.ts`, which needs a packed package (3 tests skipped locally).
+  - [ ] CI: `h2a-registry-entry.spec.ts`, which needs `@sentropic/mcp-platform` (not resolvable locally).
   - [ ] Typecheck and lint through `make`.
   - [ ] PR with this file as body.
   - [ ] Branch CI green.
