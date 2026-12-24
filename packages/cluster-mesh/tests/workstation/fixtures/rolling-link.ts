@@ -12,7 +12,7 @@ export const identity = { brokerGeneration: '4', bootId: 'b', stateGeneration: '
 
 // The boot clock advances even when callbacks are frozen. Deliver complete wire
 // frames either before or after overdue timers, as both orders occur in Node.
-export async function rollingLink(options: Partial<TrunkClientOptions> = {}, hardMs = 120_000, box = createRemoteAgentSandbox()) {
+export async function rollingLink(options: Partial<TrunkClientOptions> = {}, hardMs = 120_000, box = createRemoteAgentSandbox(), stateRevision = 1) {
   onTestFinished(() => box.dispose());
   const { root, configDir, env, nodeId } = box;
   let elapsed = 0;
@@ -53,12 +53,16 @@ export async function rollingLink(options: Partial<TrunkClientOptions> = {}, har
   }
   const renew = (ms: number, fields = {}) =>
     send('authority.renew', { ...identity, authorityExpiresAtMs: epoch + ms, ...fields });
+  const syncGeneration = 1;
+  function welcome(linkGeneration: number) {
+    s = 0;
+    send('hello', { ...FAKE_ENROLMENT, nonce: 'n'.repeat(43), serverTime: now(), protocolVersions: [1, 2] });
+    send('ready', { ...identity, linkGeneration, syncGeneration, stateSync: 'full', bindNonce: 'a'.repeat(22),
+      serverTime: new Date(now()).toISOString(), hardExpiresAt: new Date(epoch + hardMs).toISOString(),
+      authorityExpiresAtMs: now() + 5800 });
+  }
   expect(client.start().ok).toBe(true);
-  send('hello', { ...FAKE_ENROLMENT, nonce: 'n'.repeat(43), serverTime: now(), protocolVersions: [1, 2] });
-  const syncGeneration = 1, stateRevision = 1;
-  send('ready', { ...identity, linkGeneration: 1, syncGeneration, stateSync: 'full', bindNonce: 'a'.repeat(22),
-    serverTime: new Date(now()).toISOString(), hardExpiresAt: new Date(now() + hardMs).toISOString(),
-    authorityExpiresAtMs: now() + 5800 });
+  welcome(1);
   const begin = send('state.begin', { syncGeneration, stateRevision, partCount: 0, grantCount: 0, revocationCount: 0 });
   const imageSha256 = createHash('sha256').update(contract.canonicalStateRecordBytes(begin)).digest('hex');
   send('state.end', { syncGeneration, stateRevision, partCount: 0, imageSha256 });
@@ -66,5 +70,5 @@ export async function rollingLink(options: Partial<TrunkClientOptions> = {}, har
   await Promise.resolve();
   expect(client.getState()).toBe('ready');
   sent.length = 0;
-  return { box, client, store, advance, send, renew, sent, open, peer };
+  return { box, client, store, advance, send, renew, sent, open, peer, welcome, nextSeq: () => s + 1 };
 }
