@@ -276,6 +276,80 @@ test('should lead to the question also from the lines that a person went to abov
   assert.equal(await end.isVisible(), false);
 });
 
+/** A request on a short phone, and its question in the terminal. */
+async function asking(t: TestContext) {
+  const session = await opened(t, saveReport(), short);
+  const { page, desk, conversation } = session;
+  const request = conversation.getByRole('group', { name: ASKS, exact: true }).getByRole('button');
+  await request.waitFor({ timeout: 5_000 });
+  desk.output('Saving the chart.\r\n'.repeat(30) + QUESTION);
+  const key = page.getByRole('button', { name: '1', exact: true });
+  const offer = (name: MessageKey) => page.locator('[slot=header-actions]').getByRole('button', { name: fr(name), exact: true });
+  return {
+    ...session, request, key, offer,
+    /** The first tap on the request opens the window of the passkey too. */
+    async answer() {
+      const popup = page.waitForEvent('popup', { timeout: 5_000 });
+      await request.tap();
+      return popup;
+    },
+    /** The keys are closed. Why, the question and the button that opens them are in sight, without another gesture. */
+    async closed(why: MessageKey, button?: MessageKey) {
+      const said = page.locator('#terminal-panel').getByText(fr(why).replace('{button}', button ? fr(button) : ''), { exact: true });
+      await said.waitFor({ timeout: 5_000 });
+      await page.screenshot({ path: `/shots/phone-${why.replaceAll('.', '-')}.png`, animations: 'disabled' });
+      for (const [what, part] of Object.entries({
+        why: said, 'first choice': written(page, '1. Yes'), 'last choice': written(page, '3. No'), ...(button ? { button: offer(button) } : {}),
+      })) assert.equal(await inSight(part), true, what + ' in sight');
+      assert.equal(await key.isDisabled(), true);
+    },
+    /** One key answers. All of them are in sight under the question, and nothing speaks of closed keys any more. */
+    async open() {
+      await key.and(page.locator(':enabled')).waitFor({ timeout: 5_000 });
+      assert.doesNotMatch(await page.locator('#terminal-panel').innerText(), /Touches fermées/);
+      const last = page.getByRole('button', { name: fr('key.enter'), exact: true });
+      for (const [what, part] of Object.entries({ 'last choice': written(page, '3. No'), 'first key': key, 'last key': last })) {
+        assert.equal(await inSight(part), true, what + ' in sight again');
+      }
+      await key.tap();
+      const { dataB64 } = await desk.next('term.in');
+      assert.equal(Buffer.from(String(dataB64), 'base64').toString(), '1');
+    },
+  };
+}
+
+test('should say in doubt what comes before an answer, next to the keys, and which button opens them', async (t) => {
+  const { page, desk, request, offer, answer, closed, open, confirmPasskey } = await asking(t);
+  await confirmPasskey(await answer());
+  desk.says.key = 'uncertain';
+  await open();
+  await offer('control.checked').waitFor({ timeout: 5_000 });
+  await page.getByRole('button', { name: fr('pane.conversation'), exact: true }).tap();
+  await request.tap();
+  await closed('terminal.keys.check', 'control.checked');
+  desk.says.key = 'applied';
+  await offer('control.checked').tap();
+  await open();
+});
+
+test('should say that another one has control, next to the keys, and which button asks for it again', async (t) => {
+  const { page, desk, offer, answer, closed, open, confirmPasskey } = await asking(t);
+  desk.says.control = 'refused-held';
+  await confirmPasskey(await answer());
+  await closed('terminal.keys.take', 'control.take');
+  assert.equal(await page.getByText(fr('control.refused-held')).first().isVisible(), true, 'who has it is said on top');
+  desk.says.control = 'granted';
+  await offer('control.take').tap();
+  await open();
+});
+
+test('should say that the keys wait for the terminal, next to them, when the workstation leaves during the passkey step', async (t) => {
+  const { desk, answer, closed } = await asking(t);
+  await answer();
+  desk.drop();
+  await closed('terminal.keys.wait');
+});
+
 test('should keep the answer to a long request in reach, and all of its text', async (t) => {
   // As long as the workstation sends them.
   const long = (text: string) => text.repeat(150).slice(0, 2_990) + ' LAST WORD';

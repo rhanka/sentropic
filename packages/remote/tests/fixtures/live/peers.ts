@@ -29,7 +29,7 @@ function inbox(label: string) {
   };
 }
 
-/** Dials the trunk, shares `sids` and grants every acquire. With `events` it shares one conversation too. `size`: the one of a terminal when it opens. */
+/** Dials the trunk, shares `sids` and, unless `says` changes, grants every acquire. With `events` it shares one conversation too. `size`: the one of a terminal when it opens. */
 export async function workstation(t: TestContext, live: LiveRuntime, sids: readonly string[], expected = 'state.active',
   workspace: Wire = { workspaceId: 'ws-live' }, events?: readonly ChatEvent[], size = (_sid: string) => ({ cols: 80, rows: 24 })) {
   const socket = new WebSocket(`ws://127.0.0.1:${live.publicPort}/trunk/v1`);
@@ -44,6 +44,8 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
   const written: Record<string, number> = {};
   let brought = 0;
   let refusal: string | undefined;
+  /** What it answers to who asks for control, and to a key. */
+  const says: { control: 'granted' | 'refused-held'; key: 'applied' | 'uncertain' } = { control: 'granted', key: 'applied' };
   const send = (frame: Wire) => socket.send(encodeRecord({ v: 1, s: ++seq, ...frame }, 32_768), { binary: true });
   let told = [...events ?? []];
   const teller = () => storyteller(told, (record) => send({ ...record }));
@@ -85,8 +87,8 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
       brought = 0;
       open(false);
     } else if (frame.t === 'term.ctl' && frame.action === 'acquire') {
-      send({ t: 'term.ctl.state', ch, sid, ...identity, state: 'granted', epoch: ++epoch });
-    } else if (frame.t === 'term.in') send({ t: 'term.in.ack', ch, inSeq: frame.inSeq, result: 'applied' });
+      send({ t: 'term.ctl.state', ch, sid, ...identity, state: says.control, ...(says.control === 'granted' ? { epoch: ++epoch } : {}) });
+    } else if (frame.t === 'term.in') send({ t: 'term.in.ack', ch, inSeq: frame.inSeq, result: says.key });
     else if (frame.t === 'x-sx-watch') { watch = frame; tell(); }
   };
   socket.on('message', (data) => {
@@ -94,6 +96,7 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
   });
   await received.next(expected);
   return Object.assign(received, {
+    says,
     /** A page opens a terminal, and its program can write: the site ends the link of a workstation that writes before its first credit. */
     async opening() {
       const { ch } = await received.next('term.open');

@@ -105,6 +105,7 @@
 - [x] **Lot 5f — Findings of the review of the request** (one test seen failing first for each)
   - [x] Who comes to answer while the keys are closed reads next to them what closes them and which button opens them: a last input in doubt, a control that is not there, a terminal that is away. Nothing forces the doubt.
   - [x] A text or a stop that still waits for control gives way to who comes to answer: it never answers in their place.
+  - [x] Proved by touch in a real browser of 412 x 740 px: the reason, the question and the button are in sight together, then one tap opens the keys.
 - [ ] **Lot 6 — Gate**
   - [ ] `make -f packages/remote/Makefile typecheck-remote` and `test-remote`.
   - [x] Captures of the browser gate at 1440, 768 and 412 px, in a light and in a dark browser.

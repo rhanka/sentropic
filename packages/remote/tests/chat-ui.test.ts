@@ -59,7 +59,7 @@ async function fixture(t: TestContext, reply = 202) {
     button(f.root, 'Take control').click();
     socket.emit({ ...address, t: 'term.ctl.state', state: 'granted', epoch: 7 });
   }
-  return { ...f, socket, edit, input, grant, emit, posts, paint, read, card };
+  return { ...f, app, socket, edit, input, grant, emit, posts, paint, read, card };
 }
 
 test('mobile chat keeps literal drafts through panes and only clears on the native receipt', async t => {
@@ -196,6 +196,27 @@ test('one gesture leads from a request to the terminal, with control asked for',
   assert.deepEqual(moves.slice(-2), ['settle', 'end']);
   assert.equal(f.socket.sent.filter(({ t }) => t === 'term.ctl').length, 1, 'nor when it is there');
   assert.equal(f.posts.length, 0);
+});
+
+test('in doubt, the tap on a request says next to the keys what comes first and what to press, and forces nothing', async t => {
+  const f = await fixture(t, 502);
+  f.grant();
+  f.edit('pending');
+  button(f.root, 'Send message').click();
+  await f.paint();
+  f.emit(approval);
+  await f.read();
+  const key = button(f.root, '1');
+  const said = () => key.closest('.st-chatComposer')!.previousElementSibling!.textContent;
+  const asked = () => f.socket.sent.filter(({ t }) => t === 'term.ctl').length;
+  f.card()!.querySelector('button')!.click();
+  assert.equal(said(), 'The keys are closed: your last input is not confirmed. Check it in the terminal, then select “I checked, resume” at the top of this page.');
+  assert.deepEqual([asked(), key.disabled], [1, true], 'the doubt holds until the person has looked');
+  f.root.ownerDocument.documentElement.lang = 'fr';
+  f.app.localize();
+  assert.match(said()!, /^Touches fermées.*«\sJ’ai vérifié, reprendre\s» en haut de cette page\.$/, 'also in another language');
+  button(f.root, 'J’ai vérifié, reprendre').click();
+  assert.deepEqual([asked(), key.disabled, said()], [1, false, '']);
 });
 
 test('a lost response freezes the draft without reissuing the action', async t => {
