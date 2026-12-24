@@ -419,6 +419,61 @@ test('a terminal whose watch ended is given no second one, terminal only until i
   assert.deepEqual([asked().length, asked()[2].ch, asked()[2].before], [3, ch, null]);
 });
 
+test('a conversation that ends keeps no older turn, through sweeps and late pages', async (t) => {
+  for (const end of ['revoked', 'the list fails']) {
+    const { older, asked, send, list, fail, service, owner, ref } = await started(t);
+    const view = service.resolveChatView(owner, ref)!;
+    const wait = older();
+    await flow();
+    send(asked()[0], [words('t8', 'Kept while live.')], first);
+    assert.equal((await wait).status, 200);
+    assert.ok(service.chatViews.older(view), 'kept while the conversation lives');
+    const next = older(first);
+    await flow();
+    if (end === 'revoked') list([{ ...row, instanceStatus: 'revoked' }]);
+    else fail();
+    assert.equal((await next).status, 403);
+    assert.equal(service.chatViews.older(view), undefined, end + ': nothing kept once it ends');
+    // A late answer finds nothing to enter, sweep after sweep, while the row stays listed.
+    send(asked()[1], [words('t7', 'Late.')], second);
+    for (let i = 0; i < 3; i++) service.sweep();
+    assert.equal(service.chatViews.older(view), undefined, end + ': after the late page and the sweeps');
+  }
+});
+
+test('sixteen terminals whose list failed keep no older turn, and a seventeenth reads its own', async (t) => {
+  const c = await conversation(t);
+  const views = [];
+  for (let i = 0; i < 16; i++) {
+    c.tab.open(10 + i);
+    const ch = c.host.socket.last('term.open').ch;
+    c.host.opened(ch);
+    const header = { 'X-Remote-View': c.tab.socket.last('term.opened').chatViewRef };
+    assert.equal((await c.get('bootstrap', header)).status, 200, String(i));
+    c.again(ch);
+    const wait = c.older(undefined, header);
+    await flow();
+    const request = c.asked().at(-1)!;
+    c.frame(request, { ch, index: 0, last: true, partial: false, before: null, event: words('t', 'Page ' + i) });
+    assert.equal((await wait).status, 200, String(i));
+    views.push(c.service.resolveChatView(c.owner, header['X-Remote-View'])!);
+  }
+  c.fail();
+  c.list();
+  c.service.sweep();
+  assert.deepEqual(views.filter((view) => c.service.chatViews.older(view)), [], 'no terminal of the failed list keeps any');
+  c.tab.open(30);
+  const ch = c.host.socket.last('term.open').ch;
+  c.host.opened(ch);
+  const header = { 'X-Remote-View': c.tab.socket.last('term.opened').chatViewRef };
+  assert.equal((await c.get('bootstrap', header)).status, 200);
+  c.again(ch);
+  const wait = c.older(undefined, header);
+  await flow();
+  c.frame(c.asked().at(-1)!, { ch, index: 0, last: true, partial: false, before: null, event: words('t', 'The seventeenth.') });
+  assert.equal((await (await wait).json()).events[0].data.delta, 'The seventeenth.');
+  assert.equal(c.host.socket.closed, undefined);
+});
 test('a terminal opened again starts its older turns from the live conversation', async (t) => {
   const { older, asked, send, get, tab, host, again } = await started(t);
   const wait = older();

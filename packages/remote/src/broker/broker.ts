@@ -1387,11 +1387,6 @@ export class RemoteBroker {
       channel.mapping?.chat?.view !== view && !this.#lostShare.has(view);
   }
 
-  /** The view still names the mapping of its terminal, live or not. */
-  chatMapped(view: ChatView): boolean {
-    return this.#browsers.get(view.connectionId)?.channels.get(view.ch)?.mapping?.chat?.view === view;
-  }
-
   /** Asks the workstation for older turns while the watch of this view is live. The frames go to `olderPage`. */
   askOlder(view: ChatView, request: OlderRequest): boolean {
     const channel = this.#browsers.get(view.connectionId)?.channels.get(view.ch);
