@@ -7,6 +7,7 @@
  */
 
 import { createPrivateKey, createPublicKey, sign, verify, type KeyObject } from "node:crypto";
+import { validLinkRecord, type LinkQueryRecord, type LinkStateRecord } from "../../../../link/link-query.js";
 import { canonicalize } from "../../canonical.js";
 
 export const TRUNK_PROTOCOL_VERSION = 1 as const;
@@ -59,6 +60,7 @@ export interface TrunkAuthPayload {
 
 export interface TrunkHelloRecord extends TrunkEnvelope {
   readonly t: "hello";
+  readonly linkQuery?: unknown;
   readonly protocolVersions: readonly number[];
   readonly nonce: string;
   readonly meshId: string;
@@ -192,6 +194,8 @@ export type TrunkInstanceRecord =
 
 export type TrunkLinkRecord =
   | TrunkHelloRecord
+  | LinkQueryRecord
+  | LinkStateRecord
   | TrunkAuthRecord
   | TrunkReadyRecord
   | AuthorityRenewRecord
@@ -669,6 +673,9 @@ export function isTrunkRecord(value: unknown): value is TrunkRecord {
   }
 
   switch (t) {
+    case "link.query":
+    case "link.state":
+      return validLinkRecord(rec);
     case "hello":
       return (
         ch === 0 &&
