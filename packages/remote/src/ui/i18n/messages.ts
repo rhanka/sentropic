@@ -89,8 +89,8 @@ export const messages = {
   'stepUp.acquire-challenge-expired': { en: 'Confirmation timed out. Start again.', fr: 'Délai de confirmation dépassé. Recommence.' },
   'stepUp.inProgress': { en: 'Confirm with your passkey in the open window…', fr: 'Confirme avec ta passkey dans la fenêtre ouverte…' },
   'stepUp.pending': { en: 'Checking your passkey…', fr: 'Vérification de ta passkey…' },
-  // The popup reads as closed: by the person, or cut from this page by the provider.
-  'stepUp.detached': { en: 'Checking your passkey… Closed the window? Start again.', fr: 'Vérification de ta passkey… Fenêtre fermée ? Recommence.' },
+  // The popup reads as closed: by the person, or cut from this page by the provider. Or it is open, and the person left it.
+  'stepUp.detached': { en: 'Checking your passkey… No window? Start again.', fr: 'Vérification de ta passkey… Pas de fenêtre ? Recommence.' },
   'stepUp.popupClosed': { en: 'The confirmation window was closed too early. Try again.', fr: 'Fenêtre de confirmation fermée trop tôt. Réessaie.' },
   'stepUp.popupBlocked': { en: 'Allow pop-ups, then Continue.', fr: 'Autorise les fenêtres contextuelles, puis Continuer.' },
   'stepUp.timeout': { en: 'Passkey confirmation timed out. Start again.', fr: 'La confirmation passkey a expiré. Recommence.' },

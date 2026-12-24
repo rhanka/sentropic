@@ -1329,9 +1329,9 @@ test('should release a recovery whose popup closed after another tab\'s wake-up 
   await poll();
   h.popups[0].closed = true;
   await poll();
-  assert.doesNotMatch(h.fixture.root.textContent!, /Closed the window/, 'this answer may predate the close');
+  assert.doesNotMatch(h.fixture.root.textContent!, /No window\?/, 'this answer may predate the close');
   await poll();
-  assert.match(h.fixture.root.textContent!, /Closed the window/, 'the endpoint holds no proof for a closed popup');
+  assert.match(h.fixture.root.textContent!, /No window\?/, 'the endpoint holds no proof for a closed popup');
 
   button(h.fixture.root, recoveryButtonLabels['resume-after-unclean']).click();
   assert.equal(h.popups.length, 2, 'the tab can start over');
