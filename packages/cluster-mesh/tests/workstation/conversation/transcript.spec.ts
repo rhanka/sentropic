@@ -73,7 +73,7 @@ describe('bounded transcript reads', () => {
   it('refuses a link in place of the file', async () => {
     const source = await file('a\n');
     symlinkSync(source.path, source.path + '.link');
-    expect(await identifyFile(source.path + '.link')).toBeNull();
+    await expect(identifyFile(source.path + '.link')).rejects.toMatchObject({ reason: 'access-refused' });
   });
 });
 
