@@ -5,7 +5,7 @@ export type Base = Pick<DatabaseSync, 'exec' | 'prepare'>;
 
 /**
  * One step for each version of the tables; the base keeps its own in `user_version`. A published step never changes: to change the tables is to add a step.
- * `person` and `may_play_with` are the `Person` and `mayPlayWith` of families.yaml. Of a sign-in, a cookie and a code, the base has the digest alone.
+ * `person`, `may_play_with` and `withdrawn` are the `Person`, `mayPlayWith` and `withdrawn` of families.yaml. Of a sign-in, a cookie and a code, the base has the digest alone.
  */
 const STEPS = [`
   create table person (
@@ -32,6 +32,12 @@ const STEPS = [`
     unique (a, b),
     check (a < b),
     check (case when yes_a is null or yes_b is null then back is not null and until is not null else coalesce(back, until) is null end)
+  ) strict;
+  create table withdrawn (
+    a text not null references person (id) on delete cascade,
+    b text not null references person (id) on delete cascade,
+    primary key (a, b),
+    check (a < b)
   ) strict;
   create table session (
     id text primary key not null,
@@ -63,8 +69,11 @@ export function createTables(base: Base): void {
   STEPS.slice(version).forEach((step, done) => inOneGo(base, () => base.exec(`${step}; pragma user_version = ${version + done + 1}`)));
 }
 
-/** For a base that can be older than a no, a copy that is put back for instance: no device and no yes comes back with it. The people stay. */
+/** For a base that can be older than a no, a copy that is put back for instance: no device and no yes comes back with it. The people stay, and `withdrawn` keeps who agreed, only to ask them again. */
 export function withdrawAll(base: Base): void {
   createTables(base);
-  inOneGo(base, () => base.exec('delete from session; delete from may_play_with'));
+  inOneGo(base, () => base.exec(`
+    insert or ignore into withdrawn select a, b from may_play_with where yes_a is not null and yes_b is not null;
+    delete from session;
+    delete from may_play_with`));
 }

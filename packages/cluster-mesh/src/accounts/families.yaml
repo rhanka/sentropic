@@ -49,3 +49,15 @@ relation_types:
     endpoints:
       source: { fields: [a], targetFields: [id] }
       target: { fields: [b], targetFields: [id] }
+  # An agreement that the app has ended with an older base. It gives no right: it is only asked again, until a new one or a no.
+  withdrawn:
+    source: Person
+    target: Person
+    cardinality: { out: { min: 0, max: many }, in: { min: 0, max: many } }
+    key: [a, b]
+    attributes:
+      - { name: a, type: { kind: string }, nullable: false }
+      - { name: b, type: { kind: string }, nullable: false }
+    endpoints:
+      source: { fields: [a], targetFields: [id] }
+      target: { fields: [b], targetFields: [id] }

@@ -17,7 +17,7 @@ describe('accounts: the first visit', () => {
     const home = new Home(); const adult = new Adult(home, 'sign-in-n', '4821');
     expect([await adult.signIn(), adult.who, (await adult.call('/me'))[0], (await adult.call('/friends'))[1]]).toEqual([204, undefined, 404, []]);
     const family = await adult.family();
-    expect(family).toEqual({ number: expect.stringMatching(/^[1-9]\d{8}$/u), invited: false, ready: false, locked: false, people: [] });
+    expect(family).toEqual({ number: expect.stringMatching(/^[1-9]\d{8}$/u), invited: false, ready: false, locked: false, again: false, people: [] });
     const visit = { nickname: [1, 7], code: '4821', declared: true };
     expect((await adult.call('/people/me', visit))[0]).toBe(404);
     await adult.signIn(); expect((await adult.family()).number).toBe(family.number); // the same person, the same number

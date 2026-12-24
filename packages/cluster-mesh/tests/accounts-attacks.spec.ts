@@ -168,7 +168,7 @@ describe("accounts: a parent's phone left open", () => {
     expect(agreement(A.id, a)).toEqual(expect.any(String));
     expect((await A.call('/people/erase', { id: A.id, code: '2580' }))[0]).toBe(204);
     await A.signIn();
-    expect(await A.family()).toEqual({ number: expect.not.stringMatching(number), invited: false, ready: false, locked: false, people: [] });
+    expect(await A.family()).toEqual({ number: expect.not.stringMatching(number), invited: false, ready: false, locked: false, again: false, people: [] });
   });
 
   it.each(['0000', '1234', '9876', '12', '12345', 'abcd', '４８２１', 4821])('should refuse %j as the code of a parent', async (code) => {
@@ -248,6 +248,50 @@ describe('accounts: a no', () => {
     expect(agreement(a, b)).toBeUndefined();
     await A.refuse(a, b); home.invited.add(number);
     expect([agreement(a, b), agreement(B.id, b), name]).toEqual([undefined, expect.any(String), expect.any(String)]);
+  });
+});
+
+describe('accounts: an agreement that the app has ended', () => {
+  /** A new program on the same base, where these adults sign in again. */
+  const restart = async (home: Home, ...adults: Adult[]): Promise<Adult[]> => { const next = new Home(home.base, home.invited); return Promise.all(adults.map(async ({ subject, code, id }) => { const phone = Object.assign(new Adult(next, subject, code), { id }); await phone.signIn(); return phone; })); };
+  const asked = async (...adults: Adult[]): Promise<boolean[]> => Promise.all(adults.map(async (adult) => (await adult.family()).again));
+  const whom = async (adult: Adult, who: string): Promise<string[]> => (await adult.family()).people.find(({ id }) => id === who)!.withdrawn.map(({ id }) => id).sort();
+
+  it('should be asked again of each adult who had one in force, also after a restart, and of nobody else', async () => {
+    const { home, A, B, a, b } = await families(); const N = await home.adult('sign-in-n', [2, 2], '5836'); await home.agree(A, a, B, b);
+    await N.accept(N.id, await A.digits(A.id)); expect(await asked(A, B, N)).toEqual([false, false, false]); // a yes on one side only is no agreement
+    withdrawAll(home.base); const [phone, other, third] = await restart(home, A, B, N) as [Adult, Adult, Adult];
+    expect([await asked(phone, other, third), await whom(phone, a), await whom(phone, A.id), await whom(other, b), await whom(third, N.id)]).toEqual([[true, true, false], [A.id, b].sort(), [a], [B.id, a].sort(), []]);
+    const [last, closed] = await restart(home, A, B) as [Adult, Adult]; expect(await asked(last, closed)).toEqual([true, true]);
+    last.home.invited.delete((await closed.family()).number); expect([await asked(last, closed), await whom(last, a)]).toEqual([[true, false], [A.id]]); // a family that the owner has closed had none in force
+  });
+
+  it('should be asked until all of them are given again or refused, not until the first answer', async () => {
+    const { home, A, B, a, b } = await families(); await home.agree(A, a, B, b); withdrawAll(home.base); const [phone, other] = await restart(home, A, B) as [Adult, Adult];
+    await phone.accept(a, await phone.digits(A.id)); expect([await asked(phone, other), await whom(phone, a)]).toEqual([[true, true], [b]]);
+    const half = await other.accept(b, await phone.digits(a)); expect([await asked(phone, other), await whom(phone, a)]).toEqual([[true, true], [b]]); // one yes of two
+    phone.home.shift += 11 * minutes; await phone.signIn(); expect([await phone.confirm(a, b, half!.back), await whom(phone, a)]).toEqual([404, [b]]); // nobody has finished
+    await phone.home.agree(phone, a, other, b); expect([await asked(phone, other), await whom(phone, a), await whom(other, b)]).toEqual([[false, true], [], [B.id]]);
+    expect([await other.refuse(B.id, b), await asked(other), await other.refuse(B.id, b)]).toEqual([204, [false], 404]);
+  });
+
+  it('should never be asked again once a person has ended it, before or after, on either side', async () => {
+    const { home, A, B, X, a, b, x } = await families(); await home.agree(A, a, B, b); await home.agree(A, a, X, x); await A.refuse(a, A.id); await B.refuse(b, a);
+    withdrawAll(home.base); const [phone, other, third] = await restart(home, A, B, X) as [Adult, Adult, Adult]; expect([await whom(phone, a), await whom(other, b), await whom(third, x)]).toEqual([[x], [B.id], [X.id, a].sort()]);
+    await third.accept(x, await phone.digits(a)); expect([await phone.refuse(a, x), await phone.friends(a), await asked(phone), await whom(third, x)]).toEqual([204, [], [false], [X.id]]); // one no, for both, and also for what was begun
+    await phone.accept(a, await phone.digits(A.id)); await phone.refuse(a, A.id); withdrawAll(home.base); expect(await asked(...await restart(home, A, X))).toEqual([false, true]); // what waits goes on waiting, and nothing else comes
+  });
+
+  it('should never be told to a child, nor in the lists of the players, and leave with whoever is erased', async () => {
+    const { home, A, B, a, b } = await families(); await home.agree(A, a, B, b); withdrawAll(home.base); const [phone, other] = await restart(home, A, B) as [Adult, Adult]; const tablet = await phone.home.tablet(phone, a);
+    expect([(await tablet.call('/friends'))[1], (await tablet.call('/me'))[1], (await tablet.call('/family'))[0], (await phone.call('/friends'))[1], (await phone.call('/me'))[1]]).toEqual([[], { id: a, nickname: [0, 10], kind: 'child' }, 404, [], { id: A.id, nickname: [1, 7], kind: 'adult' }]);
+    expect([(await phone.call('/people/erase', { id: a, code: A.code }))[0], await asked(phone), await whom(other, b)]).toEqual([204, [false], [B.id]]);
+  });
+
+  it('should be noted in the same turn as the withdrawal, or not at all', async () => {
+    const { home, agreement, A, B, a, b } = await families(); const name = await home.agree(A, a, B, b); home.base.exec("create temp trigger fails before delete on may_play_with begin select raise(abort, 'the disk is full'); end");
+    expect(() => { withdrawAll(home.base); }).toThrow('the disk is full'); expect([await asked(A, B), agreement(a, b)]).toEqual([[false, false], name]);
+    home.base.exec('drop trigger fails; insert into withdrawn select a, b from may_play_with'); withdrawAll(home.base); expect(agreement(a, b)).toBeUndefined(); // and a note that is there already stops nothing
   });
 });
 

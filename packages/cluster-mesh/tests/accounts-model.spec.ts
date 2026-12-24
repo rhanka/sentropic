@@ -8,7 +8,7 @@ import { createTables } from '../src/accounts/tables.js';
 interface Attribute { name: string; nullable: boolean; type: { kind?: string; enumRef?: string } }
 interface Shape { key: string[]; attributes: Attribute[]; references?: { fields: string[]; targetFields: string[] }[]; endpoints?: Record<'source' | 'target', { fields: string[]; targetFields: string[] }> }
 const written = readFileSync(new URL('../src/accounts/families.yaml', import.meta.url), 'utf8');
-const model = normalizeOntologyProfile(parseOntologyProfile(written)) as unknown as { node_types: { Person: Shape }; relation_types: { mayPlayWith: Shape } };
+const model = normalizeOntologyProfile(parseOntologyProfile(written)) as unknown as { node_types: { Person: Shape }; relation_types: { mayPlayWith: Shape; withdrawn: Shape } };
 const base = new DatabaseSync(':memory:'); createTables(base);
 const rows = <T>(sql: string): T[] => base.prepare(sql).all() as T[];
 const snake = (name: string): string => name.replace(/[A-Z]/gu, (letter) => `_${letter.toLowerCase()}`);
@@ -21,7 +21,7 @@ describe('accounts: the relations in the language of engram', () => {
     expect(validateOntologyProfile(parseOntologyProfile(written.replace('source: { fields: [a], targetFields: [id] }', 'source: { fields: [a], targetFields: [nickname] }')))).not.toEqual([]);
   });
 
-  it.each([['person', model.node_types.Person], ['may_play_with', model.relation_types.mayPlayWith]] as const)('should have the columns of the table %s, no more and no less', (table, { attributes, key }) => {
+  it.each([['person', model.node_types.Person], ['may_play_with', model.relation_types.mayPlayWith], ['withdrawn', model.relation_types.withdrawn]] as const)('should have the columns of the table %s, no more and no less', (table, { attributes, key }) => {
     const columns = rows<{ name: string; type: string; notnull: number; pk: number }>(`pragma table_info(${table})`).map(({ name, type, notnull, pk }) => [name, type, notnull === 0, pk > 0]);
     expect(columns).toEqual(attributes.map(({ name, type, nullable }) => [snake(name), sqlType(type), nullable, key.includes(name)]));
   });
@@ -29,8 +29,7 @@ describe('accounts: the relations in the language of engram', () => {
   it('should have the links of the tables', () => {
     const links = (table: string) => rows<{ from: string; table: string; to: string; on_delete: string }>(`pragma foreign_key_list(${table})`).map(({ from, table: to, to: column, on_delete: end }) => [from, to, column, end]).sort();
     expect(links('person')).toEqual(model.node_types.Person.references!.map(({ fields, targetFields }) => [...fields, 'person', ...targetFields, 'CASCADE']));
-    const { source, target } = model.relation_types.mayPlayWith.endpoints!;
-    expect(links('may_play_with')).toEqual([source, target].map(({ fields, targetFields }) => [...fields, 'person', ...targetFields, 'CASCADE']));
+    for (const [table, { endpoints }] of [['may_play_with', model.relation_types.mayPlayWith], ['withdrawn', model.relation_types.withdrawn]] as const) expect(links(table)).toEqual([endpoints!.source, endpoints!.target].map(({ fields, targetFields }) => [...fields, 'person', ...targetFields, 'CASCADE']));
   });
 
   it('should refuse what the relations do not allow, even from a rule that is wrong', () => {
@@ -45,7 +44,8 @@ describe('accounts: the relations in the language of engram', () => {
     for (const wrong of ["'2', 'a', 'b', 0, 0, null, null", "'2', 'b', 'a', 0, 0, null, null", "'2', 'a', 'nobody', 0, 0, null, null"]) expect(add(`${line} (${wrong})`), wrong).toThrow();
     base.exec('delete from may_play_with');
     for (const wrong of ["'2', 'a', 'b', 0, null, null, null", "'2', 'a', 'b', 0, null, 42, null", "'2', 'a', 'b', 0, 0, 42, 9"]) expect(add(`${line} (${wrong})`), wrong).toThrow(); // an exchange has its digits and its end, an agreement has neither
-    base.exec(`${line} ('2', 'a', 'b', 0, null, 42, 9)`);
+    base.exec(`${line} ('2', 'a', 'b', 0, null, 42, 9)`); base.exec("insert into withdrawn values ('a', 'b')");
+    for (const wrong of ["'a', 'b'", "'b', 'a'", "'a', 'nobody'"]) expect(add(`insert into withdrawn values (${wrong})`), wrong).toThrow();
   });
 
   it('should keep the version of the tables in the base, change nothing twice, and refuse a base that a later version has written', () => {
