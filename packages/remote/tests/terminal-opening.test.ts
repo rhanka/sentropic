@@ -6,6 +6,7 @@ import type { BrowserFrame, BrowserRecord } from '../src/broker/protocol.ts';
 import { messages } from '../src/ui/i18n/messages.ts';
 import type { MessageKey } from '../src/ui/i18n/messages.ts';
 import { LATE_MS, SILENT_MS } from '../src/ui/terminal/opening.ts';
+import { RETURN_PAUSE_MS } from '../src/ui/terminal/submission.ts';
 import { openTerminal } from '../src/ui/terminal/view.ts';
 import { address, browserFixture, button, opened } from './fixtures/ui/browser.ts';
 import { same } from './fixtures/ui/same.ts';
@@ -16,8 +17,11 @@ const kept = (firstSeq: number, lastSeq: number, more: object = {}) =>
   ({ ...address, t: 'term.out', firstSeq, lastSeq, seg: 0, segLast: true, dataB64: btoa(`${firstSeq}-${lastSeq} `), ...more });
 const granted = { ...address, t: 'term.ctl.state', state: 'granted', epoch: 1 };
 
+/** A record on its way to the terminal: what the program can get from it by itself, and its end. */
+interface Written { reply?(data: string): void; done(): void }
+
 /** A terminal that opens on a program that has written forty records. With `writes`, what comes is on it once the test says so. */
-function opening(t: TestContext, latestSeq = 40, writes?: (() => void)[]) {
+function opening(t: TestContext, latestSeq = 40, writes?: Written[], more: Partial<Parameters<typeof openTerminal>[1]> = {}) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const f = browserFixture();
   const sent: BrowserRecord[] = [];
@@ -25,9 +29,9 @@ function opening(t: TestContext, latestSeq = 40, writes?: (() => void)[]) {
   const view = openTerminal(f.root, {
     ...address, nodeId: 'desk', title: () => 'Work', close() {}, nextChannel: () => 3,
     terminal: (host, callbacks) => Object.assign(f.terminal(host, callbacks), { setInputEnabled(on: boolean) { input = on; } }, writes && {
-      write(_bytes: Uint8Array, _reply: unknown, done: () => void) { writes.push(done); },
+      write(_bytes: Uint8Array, reply: Written['reply'], done: () => void) { writes.push({ reply, done }); },
     }),
-    send(record) { sent.push(record); return true; },
+    send(record) { sent.push(record); return true; }, ...more,
   });
   t.after(async () => { view.dispose(); await f.window.happyDOM.close(); });
   const receive = (...frames: object[]) => { for (const frame of frames) view.receive({ ...frame, v: 1, s: 1 } as unknown as BrowserFrame); };
@@ -44,6 +48,13 @@ function opening(t: TestContext, latestSeq = 40, writes?: (() => void)[]) {
     said: () => f.root.querySelectorAll('p[role=status]')[1].textContent,
     /** The keyboard types in the terminal. */
     input: () => input,
+    /** Everything that left for the program. */
+    typed: () => sent.flatMap((record) => record.t === 'term.in' ? [Buffer.from(record.dataB64, 'base64').toString()] : []),
+    /** The program has this one, and the next step of what is on its way leaves. */
+    applied(inSeq: number) {
+      receive({ t: 'term.in.ack', ch: 2, inSeq, result: 'applied' });
+      t.mock.timers.tick(RETURN_PAUSE_MS);
+    },
     lasts: (ms = LATE_MS) => t.mock.timers.tick(ms),
   };
 }
@@ -74,11 +85,11 @@ test('an opening that lasts says how far it is, and shows what it has to who doe
   receive(kept(61, 90));
   assert.deepEqual([far(), blank()], [en('terminal.past', 50), true]);
   button(root, en('terminal.pastShow')).click();
-  assert.deepEqual([blank(), far(), status()], [false, undefined, en('terminal.opening')], 'these lines are not the ones of now yet');
+  assert.deepEqual([blank(), far(), status()], [false, en('terminal.pastSeen', 50), en('terminal.opening')], 'these lines are not the ones of now yet');
   receive(kept(91, 139));
-  assert.equal(status(), en('terminal.opening'));
+  assert.deepEqual([far(), status()], [en('terminal.pastSeen', 99), en('terminal.opening')]);
   receive(kept(140, 141));
-  assert.deepEqual([status(), blank()], [en('control.released'), false]);
+  assert.deepEqual([far(), status(), blank()], [undefined, en('control.released'), false]);
 });
 
 test('an opening where nothing comes is not silent either', (t) => {
@@ -87,7 +98,7 @@ test('an opening where nothing comes is not silent either', (t) => {
   lasts();
   assert.equal(far(), en('terminal.past', 0));
   button(root, en('terminal.pastShow')).click();
-  assert.deepEqual([far(), blank()], [undefined, false]);
+  assert.deepEqual([far(), blank()], [en('terminal.pastSeen', 0), false]);
 });
 
 test('a long opening is heard once, not at each record, and its share goes from 0 to 100', (t) => {
@@ -100,6 +111,10 @@ test('a long opening is heard once, not at each record, and its share goes from 
   assert.deepEqual([far(), heard()], [en('terminal.past', 0), ['status', 'polite']]);
   receive(kept(21, 30, { seg: 1 }));
   assert.deepEqual([far(), heard()], [en('terminal.past', 50), ['status', 'off']]);
+  button(root, en('terminal.pastShow')).click();
+  assert.deepEqual([far(), heard()], [en('terminal.pastSeen', 50), ['status', 'polite']], 'that its lines are old is another sentence');
+  receive(kept(31, 35));
+  assert.deepEqual([far(), heard()], [en('terminal.pastSeen', 75), ['status', 'off']]);
   t.mock.timers.reset();
   const last = opening(t);
   last.opens();
@@ -216,18 +231,49 @@ test('a text of the terminal asks for control once the person sees where it goes
   assert.deepEqual(sent.flatMap((record) => record.t === 'term.in' ? [Buffer.from(record.dataB64, 'base64').toString()] : []), ['Yes']);
 });
 
-test('who has control and asks to see an opening before its end can type there', (t) => {
+test('who has control and asks to see an opening before its end types nothing there until the output of now', (t) => {
   const page = opening(t);
-  const { receive, opens, status, blank, view, root, lasts } = page;
+  const { receive, opens, status, blank, far, view, root, lasts, surfaces, window } = page;
+  window.happyDOM.setInnerWidth(1280);
   opens();
   view.acquire();
   receive(granted, kept(1, 20));
   lasts();
+  button(root, en('terminal.pastShow')).focus();
   button(root, en('terminal.pastShow')).click();
-  assert.deepEqual([status(), blank(), page.input()], [en('terminal.opening'), false, true], 'the page still says that these lines are not the ones of now');
+  assert.deepEqual(types(page), [], 'one of these lines can be a question of another hour');
+  assert.deepEqual([page.input(), shut(root), surfaces[0].focusCount], [false, [true, true], 0]);
+  assert.deepEqual([status(), blank(), far()], [en('terminal.opening'), false, en('terminal.pastSeen', 50)]);
+  view.suspend();
+  assert.deepEqual([blank(), far()], [false, en('terminal.pastSeen', 50)], 'nor are they the ones of now during a cut');
+  view.resume();
+  opens();
+  receive({ t: 'term.in.synced', ch: 2, sid: address.sid, epoch: 1, syncedThroughInSeq: 0, evicted: false }, kept(21, 39));
+  assert.deepEqual([types(page), far()], [[], en('terminal.pastSeen', 97)]);
+  root.querySelector<HTMLElement>('#terminal-output')!.focus();
+  receive(kept(40, 40));
+  assert.deepEqual([status(), far(), page.input(), shut(root)], [en('control.granted'), undefined, true, [false, false]]);
+  assert.equal(surfaces[0].focusCount, 1, 'who was on its lines has the keyboard');
   assert.deepEqual(types(page), ['1', 'y', 'yes', 'Yes']);
-  receive(kept(21, 40));
-  assert.equal(status(), en('control.granted'));
+});
+
+test('whatever came of an opening, and whether the person looks at it or not, what closes its keys ends by itself', (t) => {
+  // Nothing at all, some records, then all of them but the end of the last one.
+  for (const came of [[], [kept(1, 20)], [kept(1, 39), kept(40, 40, { segLast: false })]]) for (const looks of [false, true]) {
+    const page = opening(t);
+    const { receive, opens, status, far, view, root, lasts, said } = page;
+    opens();
+    view.acquire();
+    receive(granted, ...came);
+    lasts();
+    if (looks) button(root, en('terminal.pastShow')).click();
+    lasts(SILENT_MS - LATE_MS - 1);
+    assert.deepEqual([types(page), shut(root)], [[], [true, true]]);
+    lasts(1);
+    assert.deepEqual([status(), far(), said(), shut(root)], [en('control.granted'), undefined, en('terminal.outputPartial'), [false, false]]);
+    assert.deepEqual(types(page), ['1', 'y', 'yes', 'Yes'], `${came.length} records, ${looks}`);
+    t.mock.timers.reset();
+  }
 });
 
 test('an opening whose last record never ends shows what came once nothing more comes, and says that its end can be missing', (t) => {
@@ -294,15 +340,50 @@ test('a loss that takes the last record too leaves nothing to wait for: the term
   assert.equal(page.shows(), '41-41 ', 'what the program writes from now on shows as it comes');
 });
 
-test('a text of the conversation does not wait for the lines of a terminal that nobody looks at', (t) => {
-  const { receive, opens, blank, view, sent } = opening(t);
+test('the terminal says nothing by itself to its program before the output of now is there', (t) => {
+  const writes: Written[] = [];
+  const { receive, opens, view, typed } = opening(t, 40, writes);
+  opens();
+  view.acquire();
+  // The end of the last old record is lost: the opening goes on up to the end of the first new one.
+  receive(granted, kept(1, 39), kept(40, 40, { segLast: false }), kept(41, 41), kept(42, 42));
+  // In each of them, the program asks the terminal whether it is there.
+  const answers = writes.map(({ reply, done }) => { reply?.('\x1b[0n'); done(); return typed().length; });
+  assert.deepEqual(answers, [0, 0, 0, 1]);
+});
+
+test('a text of the conversation does not wait for the lines of a terminal that nobody looks at, and answers nothing that Claude asks meanwhile', (t) => {
+  for (const asks of [false, true]) {
+    const all: string[] = [];
+    const { receive, opens, blank, view, typed, applied } = opening(t, 40, undefined, { questions: () => ({ shown: [], all, coming: false, cut: false }) });
+    const left: string[] = [];
+    opens();
+    view.withControl(() => { view.submit('Now the month', (outcome) => left.push(outcome)); }, () => left.push('dropped'));
+    assert.equal(view.snapshot().send, 'asking');
+    receive(granted);
+    assert.deepEqual([blank(), view.snapshot().writable, left, typed()], [true, true, [], ['Now the month']]);
+    if (asks) all.push('Do you want to save it?');
+    applied(1);
+    if (!asks) applied(2);
+    assert.deepEqual([blank(), left, typed().slice(1)], [true, [asks ? 'uncertain' : 'sent'], asks ? [] : ['\r']], 'its return would answer');
+    t.mock.timers.reset();
+  }
+});
+
+test('a stop goes through while an opening goes on, from the conversation and from the terminal', async (t) => {
+  const stopped: string[] = [];
+  const page = opening(t, 40, undefined, { stopIfIncarnation: async ({ sid }) => { stopped.push(sid); return 'stopped'; } });
+  const { receive, opens, view, root, typed, applied, status } = page;
   const left: string[] = [];
   opens();
-  view.withControl(() => { view.submit('Now the month', (outcome) => left.push(outcome)); }, () => left.push('dropped'));
-  assert.equal(view.snapshot().send, 'asking');
-  receive(granted);
-  assert.deepEqual([blank(), view.snapshot().writable, left], [true, true, []]);
-  assert.deepEqual(sent.flatMap((record) => record.t === 'term.in' ? [Buffer.from(record.dataB64, 'base64').toString()] : []), ['Now the month']);
+  view.withControl(() => { view.interrupt((outcome) => left.push(outcome)); }, () => left.push('dropped'));
+  receive(granted, kept(1, 20));
+  applied(1);
+  applied(2);
+  assert.deepEqual([types(page), typed(), left], [[], [' \x1b', '\x7f'], ['sent']]);
+  button(root, en('terminal.stop')).click();
+  button(root, en('terminal.stopConfirm')).click();
+  assert.deepEqual([stopped, status()], [[address.sid], en('terminal.opening')]);
 });
 
 test('a cut during an opening says the cut alone, then the opening goes on from where it was', (t) => {
@@ -337,11 +418,11 @@ test('a session that ends during its opening shows what came of it, and one that
 
 test('what comes last is on its way to the terminal when the session ends: it shows, unless the session is withdrawn', (t) => {
   for (const last of [kept(1, 40), kept(1, 1, { segLast: false })]) for (const reason of [undefined, 'opt-out']) {
-    const writes: (() => void)[] = [];
+    const writes: Written[] = [];
     const { opens, receive, blank } = opening(t, 40, writes);
     opens();
     receive(last, { ...address, t: 'term.exit', reason });
-    writes.forEach((done) => done());
+    writes.forEach(({ done }) => done());
     assert.equal(blank(), !!reason);
     t.mock.timers.reset();
   }

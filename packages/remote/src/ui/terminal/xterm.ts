@@ -19,6 +19,8 @@ export interface TerminalSurface {
   /** False while the person reads above the last line. */
   readonly atEnd?: boolean;
   toEnd?(): void;
+  /** Sideways only: the column where the next letter goes is in sight. */
+  toColumn?(): void;
   write(bytes: Uint8Array, reply: ((data: string) => void) | undefined, done: () => void): void;
   reset(): void;
   /** The size of the program on the workstation: its lines are drawn as it wrote them, whatever the size of the page. */
@@ -133,6 +135,7 @@ export const createXterm: MountTerminal = (host, callbacks) => {
     get pasteMode() { return terminal.modes.bracketedPasteMode; },
     get atEnd() { return scroll.atEnd; },
     toEnd() { scroll.toEnd(); },
+    toColumn() { scroll.toColumn(); },
     write(bytes, reply, done) { queue.push({ bytes, reply, done }); drain(); },
     hostSize(cols, rows) {
       if (!gridOf({ cols, rows })) return;

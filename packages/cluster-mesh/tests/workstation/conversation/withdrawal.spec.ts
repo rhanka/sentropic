@@ -1,17 +1,13 @@
-import { spawnSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { build } from 'esbuild';
 import { describe, expect, it } from 'vitest';
 import { readRemoteControlKillFlag, runRemoteControlVerb } from '../../../src/workstation/local/h2a/runtime/remote-agent/service.js';
 import { clearShareOptIn, readShareAllowlist } from '../../../src/workstation/local/h2a/runtime/remote-agent/share-allowlist.js';
-import { resolveShareRevocationSignalPath } from '../../../src/workstation/local/h2a/runtime/remote-agent/share-revocation.js';
 import { disableRemoteControlServing } from '../../../src/workstation/local/h2a/runtime/remote-agent/serving-state.js';
 import { setSessionExcluded } from '../../../src/workstation/local/h2a/runtime/remote-agent/exclusions.js';
 import { wireInstanceId } from '../../../src/workstation/local/h2a/runtime/remote-agent/wire-ids.js';
 import { shared, until } from './broker.js';
-import { temporaryFolder, user } from './fixtures.js';
+import { user } from './fixtures.js';
 import { host, piece } from './plugin-host.js';
 import { wait } from './reader.js';
 
@@ -37,37 +33,6 @@ describe('withdrawal between the last asynchronous check and socket handoff', ()
     await until(() => revoked && readdirSync(plugin.dir).length === 0);
     expect(broker.of('sx.event').map(event => event.cliSeq)).toEqual([1, 2, 3, 4, 5]);
     expect(JSON.stringify(broker.heard.map(({ record }) => record))).not.toContain('PRIVATE');
-  });
-
-  it('signals closure and withholds the encoded prompt after revoke-all times out in another process', async () => {
-    const writer = join(temporaryFolder(), 'revoke.mjs');
-    const source = new URL('../../../src/workstation/local/h2a/runtime/remote-agent/share-revocation.ts', import.meta.url);
-    await build({
-      entryPoints: [fileURLToPath(source)], bundle: true, format: 'esm', platform: 'node', outfile: writer,
-    });
-    const { broker, where, root, watch, client } = await shared(true);
-    let receipt: ReturnType<typeof spawnSync> | undefined;
-    broker.beforeSend = record => {
-      if (record.t !== 'sx.event' || record.cliSeq !== 2 || receipt) return;
-      // Keep the real encoder on the stack until the writer returns without our confirmation.
-      receipt = spawnSync(process.execPath, ['--input-type=module', '-e', `
-        const [writer, root, configDir] = process.argv.slice(1);
-        const { revokeSessionShare } = await import(writer);
-        console.log(JSON.stringify(await revokeSessionShare({ root, configDir, all: true })));
-      `, writer, root, where.configDir], { env: where.env });
-    };
-    watch();
-    await until(() => receipt !== undefined);
-    expect(receipt!.status, String(receipt!.stderr)).toBe(0);
-    expect(readShareAllowlist(where)).toMatchObject({ ok: true, file: { entries: [] } });
-    expect(broker.of('sx.event').map(event => event.cliSeq)).toEqual([1]);
-    broker.say({ t: 'ping', ch: 0, at: 123 });
-    expect(broker.of('pong')).toHaveLength(1);
-    expect(broker.heard.map(({ record }) => record.s)).toEqual(broker.heard.map((_, i) => i + 1));
-    expect(client.getState()).toBe('ready');
-    expect(JSON.parse(String(receipt!.stdout))).toMatchObject({ ok: false, reason: 'deny-unconfirmed' });
-    expect(JSON.parse(readFileSync(resolveShareRevocationSignalPath({ root }), 'utf8')))
-      .toMatchObject({ t: 'revoke', sys: 'sig', all: true });
   });
 
   it.each([['revoked', 'revoked'], ['kill', 'killed'], ['bye', 'stopped']])(

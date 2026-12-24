@@ -6,7 +6,6 @@ import { join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import ts from 'typescript';
 import { afterEach } from 'vitest';
-import { register } from '../../../assets/claude-live-text/hooks/register.js';
 import { SESSION, temporaryFolder } from './fixtures.js';
 
 type Piece = { kind: string; index?: number; text?: string };
@@ -53,7 +52,14 @@ export function checkRegistration(source: string) {
   visit(file);
 }
 
-const modulePath = new URL('../../../assets/claude-live-text/hooks/register.js', import.meta.url);
+// The isolated Node checks copy sources into pkg/ beside the unpacked npm
+// candidate in package/. The workspace checks exercise the source assets.
+const source = new URL('../../../', import.meta.url);
+const packed = new URL('../package/', source);
+export const pluginPackage = process.env.CI_PACKAGE_CANDIDATES && existsSync(new URL('package.json', packed))
+  ? packed : source;
+export const modulePath = new URL('assets/claude-live-text/hooks/register.js', pluginPackage);
+const { register } = await import(modulePath.href);
 let checked = false;
 // Opaque versions follow size and times. Invalidate the destination on rename
 // even when the test filesystem rounds both changes to the same clock tick.

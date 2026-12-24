@@ -89,8 +89,8 @@ export const messages = {
   'stepUp.acquire-challenge-expired': { en: 'Confirmation timed out. Start again.', fr: 'Délai de confirmation dépassé. Recommence.' },
   'stepUp.inProgress': { en: 'Confirm with your passkey in the open window…', fr: 'Confirme avec ta passkey dans la fenêtre ouverte…' },
   'stepUp.pending': { en: 'Checking your passkey…', fr: 'Vérification de ta passkey…' },
-  // The popup reads as closed: by the person, or cut from this page by the provider.
-  'stepUp.detached': { en: 'Checking your passkey… Closed the window? Start again.', fr: 'Vérification de ta passkey… Fenêtre fermée ? Recommence.' },
+  // The popup reads as closed: by the person, or cut from this page by the provider. Or it is open, and the person left it.
+  'stepUp.detached': { en: 'Checking your passkey… No window? Start again.', fr: 'Vérification de ta passkey… Pas de fenêtre ? Recommence.' },
   'stepUp.popupClosed': { en: 'The confirmation window was closed too early. Try again.', fr: 'Fenêtre de confirmation fermée trop tôt. Réessaie.' },
   'stepUp.popupBlocked': { en: 'Allow pop-ups, then Continue.', fr: 'Autorise les fenêtres contextuelles, puis Continuer.' },
   'stepUp.timeout': { en: 'Passkey confirmation timed out. Start again.', fr: 'La confirmation passkey a expiré. Recommence.' },
@@ -180,6 +180,8 @@ export const messages = {
   'pane.terminal': { en: 'Terminal', fr: 'Terminal' },
   'pane.hideTerminal': { en: 'Hide terminal', fr: 'Masquer le terminal' },
   'pane.terminalOnly': { en: 'Terminal only', fr: 'Terminal uniquement' },
+  // The person stayed in the terminal when the conversation came.
+  'pane.chatReady': { en: 'Conversation ready', fr: 'Conversation prête' },
   'pane.pending': { en: '{count} pending', fr: '{count} en attente' },
 
   // Empty page
@@ -210,9 +212,14 @@ export const messages = {
   'terminal.opening': { en: 'Opening terminal…', fr: 'Ouverture du terminal…' },
   'terminal.past': {
     en: 'The terminal first gets what it has already shown: {percent}%. The screen as it is now comes after it.',
-    fr: 'Le terminal reçoit d’abord ce qu’il a déjà affiché : {percent} %. L’écran de maintenant vient après.',
+    fr: 'Le terminal reçoit d’abord ce qu’il a déjà affiché\u00a0: {percent}\u00a0%. L’écran de maintenant vient après.',
   },
   'terminal.pastShow': { en: 'See it without waiting', fr: 'Voir sans attendre' },
+  // Over the lines of who did not wait.
+  'terminal.pastSeen': {
+    en: 'These lines are old: the screen as it is now is not there yet ({percent}%). Typing is closed until then.',
+    fr: 'Ces lignes sont anciennes\u00a0: l’écran de maintenant n’est pas encore là ({percent}\u00a0%). Frappe fermée d’ici là.',
+  },
   'terminal.noAnswer': { en: 'The workstation did not open this terminal.', fr: 'Le poste n’a pas ouvert ce terminal.' },
   'terminal.retry': { en: 'Try again', fr: 'Réessayer' },
   'terminal.output': { en: 'Terminal output', fr: 'Sortie du terminal' },
@@ -332,6 +339,9 @@ export const messages = {
   'chat.takeStop': { en: 'Take control and stop', fr: 'Prendre la main et arrêter' },
   'chat.stopping': { en: 'Stopping…', fr: 'Arrêt demandé…' },
   'chat.unstopped': { en: 'The stop is not confirmed. Check the terminal.', fr: 'L’arrêt n’est pas confirmé. Vérifie le terminal.' },
+  // Nothing of it reached the program: there is nothing to check.
+  'chat.stopUnsent': { en: 'The stop was not sent: control did not come. Try again.', fr: 'L’arrêt n’est pas parti\u00a0: le contrôle n’est pas venu. Réessaie.' },
+  'chat.stopBehind': { en: 'The stop was not sent: your text was still leaving. Try again.', fr: 'L’arrêt n’est pas parti\u00a0: ton texte partait encore. Réessaie.' },
   'chat.new': { en: 'New messages', fr: 'Nouveaux messages' },
   'chat.latest': { en: 'Go to the latest message', fr: 'Aller au dernier message' },
   'chat.older': { en: 'Earlier messages', fr: 'Messages précédents' },
@@ -361,6 +371,8 @@ export const messages = {
   'chat.ask.plan': { en: '{agent} suggests a plan', fr: '{agent} te propose un plan' },
   'chat.ask.answer': { en: '{agent} is waiting for your answer', fr: '{agent} attend ta réponse' },
   'chat.ask.unknown': { en: 'The detail is in the terminal.', fr: 'Le détail est dans le terminal.' },
+  // Under a text that ends with « … »: the workstation sends no more of it.
+  'chat.ask.cut': { en: 'The rest is in the terminal.', fr: 'La suite est dans le terminal.' },
   'chat.ask.terminal': { en: 'Answer in the terminal', fr: 'Répondre dans le terminal' },
   'chat.feed.offline': { en: 'Reconnecting chat…', fr: 'Reconnexion du chat…' },
   'chat.feed.connecting': { en: 'Connecting…', fr: 'Connexion…' },

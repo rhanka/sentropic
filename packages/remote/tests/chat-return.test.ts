@@ -1,4 +1,5 @@
 // The card of a request opens the terminal, where the person answers. What it opened closes again once that is done.
+// A conversation that is known after the person began something in the terminal does not take its place.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
@@ -60,6 +61,32 @@ test('keys that go on, or another request, keep the person in the terminal until
   await told(over(3, 'other'));
   await wait(BACK_MS);
   assert.equal(sees(), 'conversation');
+});
+
+type Opening = Parameters<NonNullable<NonNullable<Parameters<typeof conversation>[1]>['before']>>[0];
+const event = (type: string, on: string) => ({ root, window }: Opening) => root.querySelector(on)!.dispatchEvent(new window.Event(type, { bubbles: true }) as unknown as Event);
+const begins: Readonly<Record<string, (page: Opening) => unknown>> = {
+  'takes control': ({ root }) => button(root, 'Take control').click(),
+  'touches its lines': event('pointerdown', '#terminal-output'),
+  'types there': event('keydown', '#terminal-output'),
+  'writes in its field': event('input', '#terminal-panel form input'),
+  'opens its field by voice': event('click', '#terminal-panel form input'),
+};
+for (const [name, before] of Object.entries(begins)) test(`whoever ${name} before any conversation is known stays in the terminal, and is told that it came`, async (t) => {
+  const { root } = await conversation(t, { story: asked, before });
+  const [chat, terminal] = ['conversation', 'terminal-panel'].map((id) => root.querySelector<HTMLElement>('#' + id)!);
+  const says = () => /Conversation ready · 1 pending/.test(root.textContent!);
+  assert.deepEqual([chat.hidden, terminal.hidden, says()], [true, false, true]);
+  button(root, 'Conversation').click();
+  assert.deepEqual([chat.hidden, terminal.hidden, says()], [false, true, false]);
+  button(root, 'Terminal').click();
+  assert.deepEqual([chat.hidden, terminal.hidden, says()], [true, false, false], 'nobody has to be told twice');
+});
+
+test('a conversation shows by itself to a person who did nothing in the terminal', async (t) => {
+  const { root } = await conversation(t, { story: asked });
+  assert.deepEqual(['conversation', 'terminal-panel'].map((id) => root.querySelector<HTMLElement>('#' + id)!.hidden), [false, true]);
+  assert.doesNotMatch(root.textContent!, /Conversation ready/);
 });
 
 type Page = Awaited<ReturnType<typeof answering>>;

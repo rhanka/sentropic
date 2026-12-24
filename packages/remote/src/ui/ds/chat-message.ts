@@ -144,6 +144,7 @@ function permission(doc: Document, answer: Answer): Part<'permission'> {
   const title = make(doc, 'p', 'st-chatPermission__title');
   const reason = make(doc, 'p', 'st-chatPermission__reason');
   const target = code(doc, ' st-chatPermission__target');
+  const notice = make(doc, 'p', 'st-chatPermission__notice');
   const button = make(doc, 'button', 'st-button st-button--sm st-button--primary st-chatPermission__fallbackAction');
   let shown: BlockOf<'permission'>;
   node.setAttribute('role', 'group');
@@ -159,8 +160,9 @@ function permission(doc: Document, answer: Answer): Part<'permission'> {
       write(reason, block.detail);
       target.setAttribute('aria-label', block.toolName);
       write(target, block.target);
+      notice.textContent = block.notice ?? '';
       button.textContent = labels.fallbackAction;
-      place(node, [title, ...(block.detail ? [reason] : []), ...(block.target ? [target] : []), button]);
+      place(node, [title, ...(block.detail ? [reason] : []), ...(block.target ? [target] : []), ...(block.notice ? [notice] : []), button]);
     },
   };
 }

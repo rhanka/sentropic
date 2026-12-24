@@ -47,6 +47,7 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
   /** What each program wrote before the page came, one text for each record, and how much of it this opening has got again. */
   const kept: Record<string, readonly string[]> = {};
   let replayed = 0;
+  let typed = '';
   let refusal: string | undefined;
   /** What it answers to who asks for control, and to a key. */
   const says: { control: 'granted' | 'refused-held'; key: 'applied' | 'uncertain' } = { control: 'granted', key: 'applied' };
@@ -92,8 +93,10 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
       open(false);
     } else if (frame.t === 'term.ctl' && frame.action === 'acquire') {
       send({ t: 'term.ctl.state', ch, sid, ...identity, state: says.control, ...(says.control === 'granted' ? { epoch: ++epoch } : {}) });
-    } else if (frame.t === 'term.in') send({ t: 'term.in.ack', ch, inSeq: frame.inSeq, result: says.key });
-    else if (frame.t === 'term.in.sync') send({ t: 'term.in.synced', ch, sid, epoch: frame.epoch, syncedThroughInSeq: frame.lastAckedInSeq, evicted: false });
+    } else if (frame.t === 'term.in') {
+      typed += Buffer.from(String(frame.dataB64), 'base64').toString();
+      send({ t: 'term.in.ack', ch, inSeq: frame.inSeq, result: says.key });
+    } else if (frame.t === 'term.in.sync') send({ t: 'term.in.synced', ch, sid, epoch: frame.epoch, syncedThroughInSeq: frame.lastAckedInSeq, evicted: false });
     else if (frame.t === 'x-sx-watch') { watch = frame; tell(); }
   };
   socket.on('message', (data) => {
@@ -102,6 +105,8 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
   await received.next(expected);
   return Object.assign(received, {
     says,
+    /** Everything that was typed in its terminals, also what `next` went past. */
+    typed: () => typed,
     /** A page opens a terminal, and its program can write: the site ends the link of a workstation that writes before its first credit. */
     async opening() {
       const { ch } = await received.next('term.open');

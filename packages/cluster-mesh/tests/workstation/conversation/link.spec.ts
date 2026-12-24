@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { trunkRecordJcsBytes } from '../../../src/trunk/wire.js';
 import { clearShareOptIn } from '../../../src/workstation/local/h2a/runtime/remote-agent/share-allowlist.js';
 import { createStaticTrunkContractProvider } from '../../../src/workstation/local/h2a/runtime/remote-agent/trunk-contract.js';
@@ -6,6 +6,59 @@ import { answer, turnEnd, user } from './fixtures.js';
 import { shared, until } from './broker.js';
 
 describe('conversation over the workstation link', () => {
+  it('keeps the same terminal and conversation during missed lists until withdrawal', async () => {
+    const { broker, watch, claude, catalogue, readNativeInventory, replay, native, sid, where } = await shared(true);
+    watch();
+    await until(() => broker.of('sx.event').length === 4);
+    const first = broker.of('sx.event')[0]!;
+    readNativeInventory.mockClear().mockResolvedValue({ complete: false, sessions: [] });
+    await until(() => readNativeInventory.mock.calls.length >= 3);
+    expect(catalogue.getProjection()?.rows[0]?.operable).toBe(true);
+    native.latestSeq = 1;
+    replay.chunks.push({ seq: 1, data: 'still here' });
+    broker.say({ t: 'credit', ch: 2, receivedThroughSeq: 0, receivedThroughBytes: 0,
+      sendLimitSeq: 8, sendLimitBytes: 131_072 });
+    claude.append(user('u2', 'go'), answer('a2', 'continuing'), turnEnd('e2'));
+    await until(() => broker.of('term.out').length === 1 && broker.of('sx.event').length === 7);
+    expect(broker.of('sx.event').at(-1)).toMatchObject({ producer: first.producer, cliSeq: 7 });
+    expect(broker.of('term.opened')).toHaveLength(1);
+    expect(broker.of('cat.delta')).toHaveLength(0);
+    expect(clearShareOptIn(sid, where).ok).toBe(true);
+    claude.append(user('u3', 'WITHDRAWN'));
+    await until(() => broker.of('cat.delta').some(record => record.removes.includes(sid)));
+    expect(broker.of('sx.event')).toHaveLength(7);
+  });
+
+  it('closes on list expiry and needs a fresh open to resume the terminal and conversation', async () => {
+    const { broker, watch, client, catalogue, readNativeInventory, native, sid, revision, claude } = await shared(true);
+    watch();
+    await until(() => broker.of('sx.event').length === 4);
+    readNativeInventory.mockClear().mockResolvedValue({ complete: false, sessions: [] });
+    await until(() => readNativeInventory.mock.calls.length > 0);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(Date.now() + 10_000);
+      broker.say({ t: 'credit', ch: 2, receivedThroughSeq: 0, receivedThroughBytes: 0,
+        sendLimitSeq: 8, sendLimitBytes: 131_072 });
+      await until(() => catalogue.getProjection()?.rows[0]?.operable === false);
+      await until(() => broker.of('term.close').length === 1);
+      expect(broker.of('err')).toMatchObject([{ ch: 2, code: 'stale-incarnation' }]);
+      expect(broker.of('term.exit')).toHaveLength(0);
+      expect(catalogue.getProjection()?.rows[0]).toMatchObject({ state: 'unknown', operable: false });
+      claude.append(user('u2', 'again'), answer('a2', 'resumed'), turnEnd('e2'));
+      readNativeInventory.mockResolvedValue({ complete: true, sessions: [native] });
+      await until(() => catalogue.getProjection()?.rows[0]?.operable === true);
+      expect(broker.of('term.opened')).toHaveLength(1);
+      expect(broker.of('sx.event')).toHaveLength(4);
+      broker.say({ t: 'term.open', ch: 3, sid, mode: 'observe', afterSeq: null, receivedSegBytes: 0, shareRevision: revision });
+      await until(() => broker.of('term.opened').length === 2);
+      broker.say({ t: 'x-sx-watch', ch: 3, sid, producer: null, afterCliSeq: 0, receivedThroughSeq: 0,
+        receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131_072 });
+      await until(() => broker.of('sx.event').some(e => e.ch === 3 && e.payload.data.delta === 'resumed'));
+      expect(client.getState()).toBe('ready');
+    } finally { vi.useRealTimers(); }
+  });
+
   it('rejects inflated follow-up watches at the link and still accepts a valid grant', async () => {
     const { broker, sid, client } = await shared(true);
     const grant = { t: 'x-sx-watch', ch: 2, sid, producer: null, afterCliSeq: 0,

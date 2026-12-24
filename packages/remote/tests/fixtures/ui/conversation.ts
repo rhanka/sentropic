@@ -9,8 +9,9 @@ import { capabilities, conversationSite, flow } from './site.ts';
 /** What a workstation says of a session today: it is read here, and written in its terminal. */
 export const readOnly = { ...capabilities, readyForInput: false, literalInput: 'unavailable' };
 
-/** The conversation of an open session, without control. */
-export async function conversation(t: TestContext, { says = readOnly, story = [], phone = false }: { says?: Fields; story?: readonly ChatEvent[]; phone?: boolean } = {}) {
+/** The conversation of an open session, without control. `before`: what the person does there while no conversation is known yet. */
+export async function conversation(t: TestContext, { says = readOnly, story = [], phone = false, before }:
+  { says?: Fields; story?: readonly ChatEvent[]; phone?: boolean; before?: (page: ReturnType<typeof browserFixture>) => void } = {}) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const f = browserFixture();
   if (phone) f.window.matchMedia = ((query: string) => ({ matches: query.includes('coarse'), addEventListener() {}, removeEventListener() {} })) as never;
@@ -24,6 +25,7 @@ export async function conversation(t: TestContext, { says = readOnly, story = []
   socket.emit(snapshotEnd(2, 'desk', 'a'));
   button(f.root, work.name!).click();
   socket.emit({ ...opened, chatViewRef: 'v'.repeat(32) });
+  before?.(f);
   await flow();
   await site.say(says);
   await site.tell(story);
