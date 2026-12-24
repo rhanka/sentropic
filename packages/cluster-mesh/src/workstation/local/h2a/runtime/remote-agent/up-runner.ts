@@ -345,6 +345,12 @@ export const REMOTE_KILL_DRAIN_MAX_MS = 1_000 as const;
 /** Q7.2: the share of the budget the lease releases may take. */
 const REMOTE_DRAIN_RELEASE_BUDGET_MS = 1_000 as const;
 
+export interface RemoteDrainOptions {
+  readonly deadlineMs?: number;
+  /** A socket stop can join a kill while its private files are being removed. */
+  readonly downPending?: () => boolean;
+}
+
 /** What a bounded drain achieved, and what it could not finish in time. */
 export interface RemoteDrainReport {
   /** True when every step completed inside the deadline. */
@@ -379,7 +385,7 @@ export interface RemoteUpRunner {
    * still observe -- the final `term.ctl.state { released }` and the `bye` --
    * given a bounded chance to travel before the process leaves.
    */
-  drain(reason?: string, options?: { readonly deadlineMs?: number }): Promise<RemoteDrainReport>;
+  drain(reason?: string, options?: RemoteDrainOptions): Promise<RemoteDrainReport>;
   /**
    * H9 (review amendment 11): be told when the link ends for good.
    *
@@ -613,7 +619,7 @@ export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRu
    */
   async function drain(
     reason = "down",
-    drainOptions: { readonly deadlineMs?: number } = {}
+    drainOptions: RemoteDrainOptions = {}
   ): Promise<RemoteDrainReport> {
     const deadlineMs = Math.min(
       REMOTE_DRAIN_MAX_MS,
@@ -621,7 +627,7 @@ export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRu
     );
     const monotonicNow = () => clock.monotonicNow?.() ?? performance.now();
     const startedAt = monotonicNow();
-    const remaining = () => Math.max(0, deadlineMs - (monotonicNow() - startedAt));
+    const remaining = (limit = deadlineMs) => Math.max(0, limit - (monotonicNow() - startedAt));
     const timedOut: ("leases" | "bye" | "conversation")[] = [];
 
     // 1. Synchronous local fence (Q7 step 1).
@@ -650,12 +656,19 @@ export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRu
     // is left of the budget rather than by a second timer of its own.
     if (bye.byeSent) await new Promise<void>((resolve) => setTimeout(resolve, 0));
 
-    // 4. A worker exits immediately after drain. Finish pending unlinks out
-    // of the same budget, without holding up the broker's acknowledgement.
+    // 4. Only the private unlinks can use a joining down's budget. The
+    // fence, release and kill acknowledgement ran on the original deadline.
+    const cleanupLimit = () => reason === "killed" && drainOptions.downPending?.() ? REMOTE_DRAIN_MAX_MS : deadlineMs;
     if (cleanup) {
       let timer: ReturnType<typeof setTimeout> | undefined;
       const timeout = new Promise<boolean>(resolve => {
-        timer = setTimeout(() => resolve(false), remaining());
+        const limit = cleanupLimit();
+        timer = setTimeout(() => {
+          // A down may have arrived while waiting. Count from the same start.
+          const current = cleanupLimit();
+          if (current > limit) timer = setTimeout(() => resolve(false), remaining(current));
+          else resolve(false);
+        }, remaining(limit));
       });
       if (!(await Promise.race([cleanup, timeout]))) timedOut.push("conversation");
       clearTimeout(timer);
@@ -667,7 +680,7 @@ export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRu
 
     const elapsedMs = monotonicNow() - startedAt;
     return {
-      drained: fenced && denied.ok && timedOut.length === 0 && elapsedMs <= deadlineMs,
+      drained: fenced && denied.ok && timedOut.length === 0 && elapsedMs <= cleanupLimit(),
       leasesReleased: releases.released,
       byeFlushed: bye.byeSent,
       elapsedMs,
