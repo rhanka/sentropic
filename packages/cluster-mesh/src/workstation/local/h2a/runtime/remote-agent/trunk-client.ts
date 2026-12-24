@@ -52,6 +52,7 @@ import {
   type QualifiedNativeClockOptions
 } from "./qualified-native-clock.js";
 import { loadNodeKey, type NodeKeyOptions } from "./node-key.js";
+import { readRemoteControlServingState } from "./serving-state.js";
 import {
   readRemoteControlKillFlag,
   remoteControlDurableKill,
@@ -702,9 +703,10 @@ export class TrunkClient {
   }
 
   getHardExpiryRemainingMs(): number | null {
-    if (this.#hardDeadlineBootMs === null) return null;
-    const bootMs = readBootMs(this.#authorityStoreOptions());
-    return bootMs === null ? 0 : Math.max(0, this.#hardDeadlineBootMs - bootMs);
+    // An explicit hard-expired notice is conclusive even without a clock.
+    if (this.#hardDeadlineBootMs === null || this.#hardDeadlineBootMs === 0) return this.#hardDeadlineBootMs;
+    const bootMs = this.#bootNowMs();
+    return bootMs === null ? null : Math.max(0, this.#hardDeadlineBootMs - bootMs);
   }
 
   /** The worker's hard timer can fire before poll or the link's own timer. */
@@ -1025,7 +1027,7 @@ export class TrunkClient {
     };
   }
 
-  #checkPreConnectGuards(): { readonly ok: true; readonly env: Readonly<Record<string, string | undefined>> } | { readonly ok: false; readonly reason: string } {
+  #checkPreConnectGuards(checkServing = false): { readonly ok: true; readonly env: Readonly<Record<string, string | undefined>> } | { readonly ok: false; readonly reason: string } {
     const env = this.#resolveEnv();
     if (isRemoteControlKilledByEnv(env)) {
       const at = this.#opts.clock.now();
@@ -1040,7 +1042,7 @@ export class TrunkClient {
       this.#notifyTermination("killed", at);
       return { ok: false, reason: "killed-by-env" };
     }
-    if (!isRemoteControlEnabled(env)) {
+    if (!isRemoteControlEnabled(env) || (checkServing && !readRemoteControlServingState(this.#opts.root).serving)) {
       this.#clearReconnectTimer();
       // Remote control is off: nothing local may keep authorizing effects.
       this.#fenceRunnerAuthority();
@@ -1068,7 +1070,11 @@ export class TrunkClient {
     return { ok: true, env };
   }
 
-  #attemptConnect(): { readonly ok: boolean; readonly reason?: string; readonly requiresEnrolment?: boolean } {
+  #loadKey(env: Readonly<Record<string, string | undefined>>) {
+    return loadNodeKey({ ...this.#opts.nodeKeyOptions, env: this.#opts.nodeKeyOptions?.env ?? env });
+  }
+
+  #attemptConnect(early = false): { readonly ok: boolean; readonly reason?: string; readonly requiresEnrolment?: boolean } {
     if (this.#terminalStopped) {
       return { ok: false, reason: "stopped" };
     }
@@ -1090,12 +1096,18 @@ export class TrunkClient {
     if (!guard.ok) {
       return guard;
     }
+    const boot = this.#bootNowMs();
+    if (boot === null) {
+      this.#state = "disconnected";
+      this.#scheduleReconnectWithDelay(RESUME_HOLD_OFF_POLL_MS);
+      return { ok: true };
+    }
+    if (this.#hardDeadlineBootMs !== null && boot >= this.#hardDeadlineBootMs) {
+      this.#handleTerminalCause(null, "hard-expired", "hard-expired");
+      return { ok: false, reason: "hard-expired" };
+    }
 
-    const keyOptions: NodeKeyOptions = {
-      ...(this.#opts.nodeKeyOptions ?? {}),
-      ...(this.#opts.nodeKeyOptions?.env === undefined ? { env: guard.env } : {})
-    };
-    const keyResult = loadNodeKey(keyOptions);
+    const keyResult = this.#loadKey(guard.env);
     if (keyResult.state === "missing") {
       this.#state = "node-key-missing";
       this.#persistStatus({
@@ -1218,6 +1230,8 @@ export class TrunkClient {
     if (!killAck && this.#fenceIfExpired(conn)) return false;
     if (partial.t === "bye") {
       // A peer can forget these denials as soon as it sees the goodbye.
+      // Even a plain stop withholds bye during an unrelated registry rewrite.
+      // The socket still closes, but the drain cannot report a flushed bye.
       this.#mergeDrainedRevocations(conn);
       if (this.#instanceManager?.revocationsDurable() === false) return false;
     }
@@ -1283,8 +1297,9 @@ export class TrunkClient {
 
     // A hard-expired notice on a bound link ends authority immediately.
     // Read the rest of the same batch for a kill before ending the worker.
-    if (conn.authority && rec.t === "enrol.lifecycle" && rec.kind === "hard-expired") {
+    if (rec.t === "enrol.lifecycle" && rec.kind === "hard-expired") {
       this.#hardDeadlineBootMs = 0;
+      if (!conn.authority) return this.#handleTerminalCause(conn, "hard-expired", "hard-expired");
     }
     if (this.#fenceIfExpired(conn)) {
       if (rec.t === "kill") return this.#handleTerminalCause(conn, "killed", rec.reason ?? "kill", rec.killId);
@@ -2389,7 +2404,7 @@ export class TrunkClient {
     this.#opts.onLinkTerminated?.({ cause, at });
   }
 
-  #handleTerminalCause(conn: ActiveConnectionState, state: "superseded" | "revoked" | "killed" | "stopped" | "hard-expired", reason: string, killId?: string): void {
+  #handleTerminalCause(conn: ActiveConnectionState | null, state: "superseded" | "revoked" | "killed" | "stopped" | "hard-expired", reason: string, killId?: string): void {
     this.#terminalStopped = true;
     this.#clearReconnectTimer();
     // A terminal cause is a DECIDED end -- superseded, revoked, killed, stopped
@@ -2409,7 +2424,7 @@ export class TrunkClient {
     let kill: RemoteControlDurableKillResult | undefined;
     if (state === "killed") {
       kill = remoteControlDurableKill(this.#opts.root, this.#exclusionsLocation(), killId === undefined ? {} : { killId });
-      if (kill.ok && !conn.closed) {
+      if (kill.ok && conn && !conn.closed) {
         if (this.#sendRecord(conn, { v: TRUNK_PROTOCOL_VERSION, ...kill.bye }, true)) {
           this.#byeFlushed = true;
           this.#emitAudit({ kind: "kill-bye", reason, linkGeneration: conn.linkGeneration });
@@ -2420,12 +2435,12 @@ export class TrunkClient {
         this.#emitAudit({
           kind: "kill-unconfirmed",
           reason: kill.reason,
-          linkGeneration: conn.linkGeneration
+          linkGeneration: conn?.linkGeneration
         });
       }
     }
 
-    this.#teardownConnection(conn, reason, { notifyLoss: false });
+    if (conn) this.#teardownConnection(conn, reason, { notifyLoss: false });
     this.#state = state;
 
     if (state === "revoked") {
@@ -2436,11 +2451,11 @@ export class TrunkClient {
     this.#persistStatus({
       state,
       reason,
-      ...(conn.linkGeneration !== undefined ? { linkGeneration: conn.linkGeneration } : {}),
+      ...(conn?.linkGeneration !== undefined ? { linkGeneration: conn.linkGeneration } : {}),
       updatedAt: at
     });
-    this.#emitAudit({ kind: `link-${state}`, reason, linkGeneration: conn.linkGeneration });
-    this.#emitLinkEvent({ kind: state, at, reason, linkGeneration: conn.linkGeneration });
+    this.#emitAudit({ kind: `link-${state}`, reason, linkGeneration: conn?.linkGeneration });
+    this.#emitLinkEvent({ kind: state, at, reason, linkGeneration: conn?.linkGeneration });
     this.#notifyTermination(state, at);
   }
 
