@@ -376,6 +376,8 @@ export interface TermGap {
   readonly sid: string;
   readonly fromSeq: number;
   readonly toSeq: number;
+  /** The following replacement covers all lines. Still reset and apply it in full. */
+  readonly filled?: true;
 }
 
 export interface TermIn {
@@ -894,7 +896,8 @@ export function isTrunkRecord(value: unknown): value is TrunkRecord {
         typeof rec["dataB64"] === "string"
       );
     case "term.gap":
-      return ch >= 2 && isNonEmptyString(rec["sid"]) && isSafeNonNegInt(rec["fromSeq"]) && isSafeNonNegInt(rec["toSeq"]);
+      return ch >= 2 && isNonEmptyString(rec["sid"]) && isSafeNonNegInt(rec["fromSeq"]) && isSafeNonNegInt(rec["toSeq"]) &&
+        (rec["filled"] === undefined || rec["filled"] === true);
     case "term.in":
       return (
         ch >= 2 &&
