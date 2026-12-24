@@ -282,6 +282,10 @@ function shareFrame(open: TermOpen): { readonly shareRevision?: string } {
   return open.shareRevision !== undefined ? { shareRevision: open.shareRevision } : {};
 }
 
+function errorAddress({ sid, generation, incarnation }: ChannelState) {
+  return generation && incarnation ? { sid, generation, incarnation } : { sid };
+}
+
 export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBridge {
   const catalogue = options.catalogue;
   const clock = options.clock ?? DEFAULT_CLOCK;
@@ -394,7 +398,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
     const wasOpened = sendTermClose;
     teardownChannelLocal(chState, code === "excluded" ? "excluded" : "error");
     audit("channel-error", chState, code);
-    chState.ctx.sendControl({ t: "err", code, retryable });
+    chState.ctx.sendControl({ t: "err", ...errorAddress(chState), code, retryable });
     if (wasOpened) {
       chState.ctx.sendControl({ t: "term.close", sid: chState.sid });
     }
@@ -1031,6 +1035,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
           case "term.stop":
             chState.ctx.sendControl({
               t: "err",
+              ...errorAddress(chState),
               code: "channel-not-ready",
               retryable: true
             });
@@ -1072,6 +1077,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
         case "term.stop":
           chState.ctx.sendControl({
             t: "err",
+            ...errorAddress(chState),
             code: "control-unavailable",
             retryable: false
           });
