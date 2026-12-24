@@ -25,7 +25,14 @@ One per session of a workstation, held on its node (`#withdraw` in `packages/rem
 | **C**: successful check without a new listing of this SID | Keep lease and grant. End any workspace grace. → Shared | Keep the channel mark. → Withdrawn | A retained raw row is shown again. It still needs a new passkey. → Shared |
 | **D**: offline and same-identity redial, before the first list | Show offline. Queue authorized opens. Reopen on admission and sync surviving epochs. First omission is R. → Shared | Deny opens during both phases. Other terminals resume. → Withdrawn | Deny opens during both phases. Other terminals resume. → Left out |
 | **O**: a page opens or resumes | Forward only if the row is verified, operable and authorized. No new view during workspace grace. → Shared | Return `not-available` on that channel. No forward. A listed row is inoperable and excluded. → Withdrawn | Return `not-available` on that channel. No forward. → Left out |
+| **S** — snapshot in progress, then W before its end | Use the prior list until W. W wins over that snapshot. → Withdrawn | No unmask at end. → Withdrawn | W promotes the mark. No unmask at end. → Withdrawn |
+| **T** — watch stops and restarts | Keep the last checked state. Apply an already credited removal as R. → Shared absent R | Keep the mark. → Withdrawn | Keep the mark. → Left out |
+| **V** — verification pending | Keep the last checked row only while the same share and workspace remain operable. A raw omission is R immediately. | Deny access. A fresh N permits checking, with no access until success. | Deny access until the check succeeds. |
+| **G** — verifier timeout or unavailable database | Keep the previous verified row and existing terminal control for at most 10 s from the first miss. No new control, approval or preview. Repeated misses keep the original deadline. → Shared in grace | No new rights. → Withdrawn | No new rights. → Left out |
+| **X** — 10 s without a fresh verdict | Apply R even offline. → Left out | No second drop. → Withdrawn | No second drop. → Left out |
+| **E** — catalogue error on channel 1 | Clear displayed rows, deny opens, keep any deadline and wait for a fresh snapshot. | Same failure handling. Keep the mark until N. | Same failure handling. Keep the mark until N. |
 
+- A refusal includes a missing membership or malformed identity record. It applies immediately even during grace. A successful check of a newer list supersedes a late timeout. Rows without a verified predecessor never enter grace. Credit failure after publication puts the link offline after applying R. A W received on a retained binding after a new listing is authoritative for its SID because it carries no revision.
 - `tests/control-withdrawal.test.ts` exercises both forms of N, both wire forms of R, W, D and O with verification enabled. Each case probes both open and resume on fresh channels, counts per-session revocations, checks the global fence and tests input on B. The workspace stories cover C, refusal and a legal removal after refusal. Separate cases check held proofs, tickets, delayed closes, an unopened SID, multiple losses, identity replacement, explicit global revocation and emergency stop.
 - Not part of it: `revokeShare(sid)` of the server API (`h2a remote off` known to the site, with no node), unchanged.
 
@@ -102,6 +109,7 @@ One per session of a workstation, held on its node (`#withdraw` in `packages/rem
   - [x] Round 6, R1 B2 and B1. A returning row waits for verification. An omission still counts after a failed catalogue.
   - [x] Round 6, Table audit. Check grants, tickets, pending proofs, both open forms, offline delivery, resumed input and full snapshots.
   - [x] Round 6, Bound repeated timeouts during catalogue churn, preserve deadlines across channel-1 errors and schedule delayed closes after async refusals.
+  - [x] Round 6, Exercise S, T, V, G, X and E for all three states. The withdrawal suite passes 61 tests.
   - [ ] Lot gate:
     - [x] `make -f packages/remote/Makefile typecheck-remote ENV=test-remote-retake`
     - [x] `make -f packages/remote/Makefile lint-remote ENV=test-remote-retake`

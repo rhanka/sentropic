@@ -607,9 +607,9 @@ async function verifying(personal = false) {
   const row = h.row(terminal, personal ? {} : { workspaceId: 'lab' });
   const node = h.workstation([row]);
   await settle();
-  const check = async (next: typeof answer) => {
+  const check = async (next: typeof answer, name = true) => {
     answer = next;
-    node.changes({ upserts: [{ ...row, name: 'unchecked' }] });
+    node.changes({ upserts: name ? [{ ...row, name: 'unchecked' }] : [] });
     await settle();
   };
   return { h, owner, node, check };
@@ -829,3 +829,63 @@ test('a workspace refusal schedules its delayed close without further traffic', 
   h.clock.advance(1);
   assert.deepEqual(node.socket.all('term.close').map(frame => frame.ch), [ch]);
 });
+
+for (const state of ['shared', 'withdrawn', 'left out'] as const) {
+  async function start() {
+    const fixture = await verifying();
+    const { owner, node, check } = fixture;
+    const ch = owner.open(node);
+    if (state === 'withdrawn') node.receive({ t: 'err', ch, code: 'excluded', retryable: false });
+    if (state === 'left out') await check('no');
+    return { ...fixture, ch };
+  }
+
+  test(`withdrawal table: ${state} × no answer, expiry and successful check`, async () => {
+    const { h, node, owner, check } = await start();
+    await check('miss', false);
+    denied(owner);
+    h.clock.advance(9_999);
+    assert.equal(revoked(h, terminal.sid), state === 'shared' ? 0 : 1);
+    h.clock.advance(1);
+    denied(owner);
+    assert.equal(revoked(h, terminal.sid), 1);
+    await check('yes', false);
+    if (state === 'withdrawn') denied(owner);
+    else owner.open(node);
+    assert.equal(opens(node, terminal.sid), state === 'withdrawn' ? 1 : 2);
+    assert.equal(h.broker.authorizationFence(), 0);
+  });
+
+  test(`withdrawal table: ${state} × watch restart and withdrawal in a staged snapshot`, async () => {
+    const { h, node, owner, ch, check } = await start();
+    owner.drop();
+    assert.equal(node.socket.all('watch.stop').length, 1);
+    const late = h.page();
+    assert.equal(node.socket.all('watch.start').length, 2);
+    const end = node.stage([h.row(terminal, { workspaceId: 'lab' })]);
+    if (state === 'shared') late.open(node);
+    else denied(late);
+    node.receive({ t: 'err', ch, code: 'excluded', retryable: false });
+    end();
+    await settle();
+    await check('yes', false);
+    denied(late);
+    assert.deepEqual([revoked(h, terminal.sid), invalidations(h), node.socket.closed], [1, 0, undefined]);
+  });
+
+  test(`withdrawal table: ${state} × catalogue failure and verified recovery`, async () => {
+    const { h, node, owner, check } = await start();
+    const before = revoked(h, terminal.sid);
+    await check('timeout', false);
+    node.receive({ t: 'err', ch: 1, code: 'catalogue-too-large', retryable: false });
+    h.clock.advance(2_000);
+    await settle();
+    denied(owner);
+    assert.deepEqual([revoked(h, terminal.sid), invalidations(h), node.socket.closed], [before, 0, undefined]);
+    node.snapshot([h.row(terminal, { workspaceId: 'lab' })]);
+    denied(owner);
+    await check('yes');
+    h.page().open(node);
+    assert.equal(opens(node, terminal.sid), 2);
+  });
+}
