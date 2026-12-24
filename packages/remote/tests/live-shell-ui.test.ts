@@ -287,7 +287,8 @@ test('should fence quick-prompt bar by control lease and send a UTF-8 line, then
   const input = fixture.root.querySelector<HTMLInputElement>('input[aria-label="Send line to terminal"]')!;
   const keys = ['1', '2', '3', 'Esc', 'Tab', '↑', '↓', 'Ctrl-C', 'Enter'];
   const off = (...labels: string[]) => labels.map((label) => button(fixture.root, label).disabled);
-  assert.deepEqual([input.disabled, ...off('Take control and send')], [false, false], 'a text can be written before control');
+  const send = input.form!.querySelector('button')!;
+  assert.deepEqual([input.disabled, send.textContent, send.disabled], [false, 'Take control and send', false], 'a text can be written before control');
   assert.ok(off(...keys).every(Boolean));
   button(fixture.root, 'Take control').click();
   fixture.sockets[0].emit({ ...address, t: 'term.ctl.state', state: 'granted', epoch: 1 });
@@ -308,7 +309,7 @@ test('should fence quick-prompt bar by control lease and send a UTF-8 line, then
   fixture.sockets[0].emit({ t: 'term.in.ack', ch: 2, inSeq: 3, result: 'uncertain' });
   assert.ok(off('Send', ...keys).every(Boolean));
   fixture.sockets[0].emit({ ...address, t: 'term.ctl.state', state: 'taken-back', epoch: 1 });
-  assert.equal(button(fixture.root, 'Take control and send').disabled, false);
+  assert.deepEqual([send.textContent, send.disabled], ['Take control and send', false]);
   assert.ok(off(...keys).every(Boolean));
 });
 test('should reconnect with bounded backoff, confirm Stop all, and build CSP-clean bundle', async (t) => {

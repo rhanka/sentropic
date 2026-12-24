@@ -64,12 +64,15 @@ async function fixture(t: TestContext, reply = 202) {
 test('mobile chat keeps literal drafts through panes and only clears on the native receipt', async t => {
   const { root, posts, edit, input, socket, surfaces, grant, window, emit, paint } = await fixture(t);
   const message = '  café 👋  ';
+  const send = root.querySelector<HTMLButtonElement>('st-chat-composer button')!;
+  assert.ok(send.disabled);
   edit(message);
-  const send = button(root, 'Send message');
   const sources: string[] = [];
   root.addEventListener('st-submit', event => sources.push((event as CustomEvent).detail.source));
-  assert.ok(send.disabled);
+  assert.equal(send.getAttribute('aria-label'), 'Take control and send');
+  assert.ok(!send.disabled);
   grant();
+  assert.equal(button(root, 'Send message'), send);
   assert.ok(!send.disabled);
   assert.equal(input.ownerDocument.activeElement, input);
   surfaces[0].callbacks.key('x');
@@ -134,6 +137,8 @@ test('a permission without CLI-supplied choices stays read-only on the phone', a
     }));
   }
   card.dispatchEvent(new f.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  f.edit('yes');
+  f.input.dispatchEvent(new f.window.KeyboardEvent('keydown', { key: 'Enter' }));
   assert.equal(f.posts.length, 0);
   assert.ok(button(f.root, 'Send message').disabled);
   assert.match(f.root.textContent!, /A permission is pending/);
@@ -142,10 +147,11 @@ test('a permission without CLI-supplied choices stays read-only on the phone', a
   await f.paint();
   assert.match(card.textContent!, /Decision made on the workstation/);
   assert.equal(f.posts.length, 0);
-  assert.equal(button(f.root, 'Send message').disabled, true);
-  f.edit('next');
+  assert.equal(button(f.root, 'Send message').disabled, true, 'the answer goes on');
+  f.emit({ finishReason: 'stop' }, 'done');
   await f.paint();
   assert.equal(button(f.root, 'Send message').disabled, false);
+  assert.equal(f.input.value, 'yes');
 });
 
 test('a workstation-only resolution retires the card without offering a decision', async t => {
