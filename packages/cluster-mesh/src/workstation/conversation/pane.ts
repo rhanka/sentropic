@@ -1,6 +1,8 @@
 import type { PluginFacts } from './pane-file.js';
 import type { Fields } from './claude-record.js';
 
+export const PANE_SAMPLE_MS = 30000;
+
 export type Loop = 'armed' | 'suspended' | 'none';
 export interface PaneFacts {
   status?: string;

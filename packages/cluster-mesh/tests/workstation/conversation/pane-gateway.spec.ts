@@ -57,7 +57,7 @@ it.each([true, false])('reads the exact native client behind consent %s', async 
     }
     await until(() => last()?.served === 'gpt-5.4');
     expect(JSON.stringify(last())).not.toContain('PRIVATE');
-    vi.spyOn(performance, 'now').mockReturnValue(performance.now() + 10001);
+    vi.spyOn(performance, 'now').mockReturnValue(performance.now() + 30001);
     get.mockImplementation(async () => Response.json({ ...row, state: 'active', inFlightRequests: 1 }));
     await until(() => last()?.gateway === 'active');
     expect(last()).not.toHaveProperty('served');
@@ -81,7 +81,7 @@ it('limits route changes and never reuses a served model for a different request
   const cache = new GatewaySample();
   try {
     expect(await cache.sample('demo', base, 1, model)).toHaveProperty('served');
-    now = 9999;
+    now = 29999;
     expect(await cache.sample('demo', base, 1, model)).toHaveProperty('served');
     expect(await cache.sample('demo', base, 1, 'claude-opus-4')).toEqual({ gateway: 'unknown' });
     expect(get).toHaveBeenCalledTimes(1);

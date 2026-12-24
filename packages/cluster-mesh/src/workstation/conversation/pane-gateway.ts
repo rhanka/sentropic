@@ -1,4 +1,4 @@
-import { pane } from './pane.js';
+import { pane, PANE_SAMPLE_MS } from "./pane.js";
 
 type State = 'off' | 'unknown' | 'unavailable' | 'active' | 'idle' | 'rate-limited';
 type Reading = { gateway: State; served?: string };
@@ -87,7 +87,7 @@ export class GatewaySample {
     if (!base) return { gateway: 'off' };
     const now = performance.now();
     if (now < this.next) return this.value ?? unknown;
-    this.next = now + 10000;
+    this.next = now + PANE_SAMPLE_MS;
     this.key = key;
     this.value = await gateway(client, base, startedAt, model);
     return this.value;
