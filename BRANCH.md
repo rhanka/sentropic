@@ -144,6 +144,6 @@
   - [x] Each figure that a workstation measures is read by itself: one that is wrong is dropped, never its row, and what is absent is not shown.
   - [x] One sign for each state, the first that fits, as in the pane. It has a name and a shape, never its colour alone; red is the one that needs the person.
   - [x] A row says the short name of the model, what is left of the context and of the quota, and when the session last went forward. A finished one keeps its last line, its model and its time.
-  - [x] Beside a session, the list has the whole height of its column between 768 and 1023 px too.
+  - [x] The list has the whole height of its column at every width. On a phone it takes the place that the card under it leaves, and its rows have 24 px more.
   - [x] Read at 360 px and at 768 px, with one session for each sign and the longest texts that a row can hold.
   - [ ] Waiting messages, gateway, model really served, delegated work and seat.
