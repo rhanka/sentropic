@@ -225,6 +225,56 @@ describe('Claude Code turn.step plugin', () => {
     expect(child.requests).toEqual([{ ...request, agentId: 'child' }, request]);
   });
 
+  it.each([2_000, 5_000])('resumes the same step after %i ms away, including words written while away', async ms => {
+    const h = host();
+    h.ask();
+    let restored;
+    h.beforePiece(async i => {
+      if (i === 1) {
+        expect(h.read()).toEqual(sample('one '));
+        h.withdraw();
+      }
+      if (i === 2) await h.advance(200);
+      if (i === 3) {
+        await h.advance(ms - 200);
+        expect(h.calls.filter(name => name === 'write')).toHaveLength(1);
+        expect(readdirSync(h.dir)).toEqual([]);
+        h.ask();
+        await h.advance(200);
+        if (existsSync(h.file('live'))) restored = h.read();
+      }
+    });
+    expect(await h.run(['one ', 'two ', 'three ', 'four '].map(word => piece(word)))).toEqual([0, 1, 2, 3]);
+    expect(restored).toEqual(sample('one two three '));
+    await h.advance(200);
+    expect(h.read()).toEqual(sample('one two three four '));
+    expect(h.early).toEqual([]);
+    await h.end();
+    expect(h.timers).toHaveLength(0);
+  });
+
+  it('restores a quiet step once after a lost request, then stops even while nobody is watching', async () => {
+    const h = host();
+    h.ask();
+    await h.run([piece('already read ')]);
+    await h.advance(200);
+    h.withdraw();
+    await h.advance(5000);
+    h.ask();
+    await h.advance(200);
+    expect(existsSync(h.file('live'))).toBe(true);
+    expect(h.read()).toEqual(sample('already read '));
+    await h.advance(200);
+    expect(h.calls.filter(name => name === 'write')).toHaveLength(2);
+    h.withdraw();
+    await h.advance(200);
+    h.abort();
+    h.ask();
+    await h.advance(200);
+    expect(h.timers).toHaveLength(0);
+    expect(existsSync(h.file('live'))).toBe(false);
+  });
+
   it('stops at withdrawal, between write and rename, and ten seconds after the last renewal', async () => {
     for (const why of ['detach', 'expired', 'race']) {
       const h = host();
