@@ -150,6 +150,111 @@ test('older parts of a turn that all begin with text keep apart, whatever comes 
   assert.equal(new Set(now.map(({ key }) => key)).size, now.length);
 });
 
+test('a newer reading takes the place of the turns that it tells again, and nothing else', () => {
+  const [a, b, c, d] = ['a', 'b', 'c', 'd'].map((id) => { const turn = tape(id); turn.user('Ask ' + id); turn.words('What there is to say of ' + id); return turnsOf(turn.events); });
+  const shown = [...a, ...b, ...c];
+  assert.deepEqual([keysOf(above(shown, [...c, ...d]).messages), above(shown, [...c, ...d]).near], [keysOf([...a, ...b]), true]);
+  assert.deepEqual([keysOf(above(shown, [c[1], ...d]).messages), above(shown, [c[1]]).near], [keysOf([...a, ...b, c[0]]), true], 'a turn told without its question');
+  assert.deepEqual([keysOf(above(shown, d).messages), above(shown, d).near], [keysOf(shown), false], 'nothing proves that they follow each other');
+  assert.deepEqual([keysOf(above([...a, ...c], [...b, ...c]).messages), above([...a, ...c], [...b, ...c]).near], [keysOf(a), false]);
+  assert.deepEqual(above([], a).messages, []);
+});
+
+/** The one answer that a newer reading makes with what is on screen, and its names. Without a proof of the place where it begins, everything stays. */
+const continued = (before: readonly Message[], newer: readonly Message[]) => {
+  const { messages, near } = above(before, newer);
+  if (!near) { assert.deepEqual(told(messages), told(before)); return undefined; }
+  const [answer, ...others] = joined([messages, newer], true);
+  assert.equal(others.length, 0);
+  return { words: told([answer])[0].slice(1), names: [answer.key, ...answer.blocks.map(({ key }) => key)] };
+};
+const events = (tell: (turn: ReturnType<typeof tape>) => void, streamId = 't') => { const turn = tape(streamId); tell(turn); return turn.events; };
+const reading = (...one: Parameters<typeof events>) => turnsOf(events(...one));
+const say = (...texts: string[]) => (turn: ReturnType<typeof tape>) => { for (const delta of texts) turn.emit('content_delta', { delta }); };
+const asks = (displayId: string, target: string) => ({ state: 'approval_required', displayId, toolName: 'Bash', detail: 'Bash', target, scope: target, expiresAt: 1 });
+const CHART = 'Then the chart of the week, with one point for each of its days and the total of all seven under it.';
+const LOOK = 'I look at the next one of these files, and at the numbers that it gives for the whole week.';
+
+test('an answer that is told again from inside a text is the same text, whatever spaces and names the newer reading gives it', () => {
+  const names = ['assistant:t', 'tool:a', 'after:tool:a'];
+  const words = ['Read completed', `First the numbers.\n\n${CHART} Done.`];
+  for (const [between, again] of [['\n\n', '\n\n' + CHART], ['\n\n', CHART], ['\n\n', CHART.slice('Then '.length)], [' ', '\n\n' + CHART]]) {
+    const before = reading((turn) => { turn.tool('a', 'Read', {}, 'ok'); say('First the numbers.', between + CHART)(turn); });
+    assert.deepEqual(continued(before, reading(say(again, ' Done.'), 'other')), { words, names }, JSON.stringify([between, again]));
+  }
+  const before = reading((turn) => { turn.tool('a', 'Read', {}, 'ok'); say(CHART)(turn); });
+  assert.deepEqual(continued(before, reading(say(CHART, ' Done.'), 'other')), { words: ['Read completed', CHART + ' Done.'], names }, 'also from its first word on');
+});
+
+test('a few words prove nothing, unless they end an answer of the same name', () => {
+  const short = (words: string, name = 't') => reading(say(words), name);
+  assert.deepEqual(continued(short('It is done.'), short('It is done. The chart is there.'))?.words, ['It is done. The chart is there.']);
+  assert.deepEqual(continued(short('It is done.'), short('done.'))?.words, ['It is done.']);
+  assert.equal(continued(short('It is done.'), short('It is done. The chart is there.', 'other')), undefined);
+  assert.equal(continued(short('It is done. The chart is there.'), short('done.')), undefined);
+  assert.equal(continued(short(CHART), short('the total of all seven under it. Done.')), undefined);
+});
+
+test('the same words said several times are found where the calls after them are the same, or else the last time', () => {
+  const check = (...ids: string[]) => reading((turn) => { for (const id of ids) { say(LOOK)(turn); turn.tool(id, 'Read', {}, 'ok'); } });
+  const calls = (...ids: string[]) => continued(check('a', 'b', 'c', 'd'), check(...ids))?.words.filter((word) => word === 'Read completed').length;
+  assert.deepEqual([calls('c', 'd', 'e'), calls('a', 'b', 'c', 'd', 'e')], [5, 5]);
+  assert.equal(continued(check('a'), check('x')), undefined, 'the words alone do not make them the same calls');
+  const twice = reading(say(LOOK, ' ' + LOOK));
+  assert.deepEqual(continued(twice, reading(say(LOOK, ' I fix it.')))?.words, [`${LOOK} ${LOOK} I fix it.`]);
+  assert.deepEqual(continued(twice, reading(say(LOOK)))?.words, [`${LOOK} ${LOOK}`]);
+});
+
+test('calls whose beginning is not told again keep it, in the order of the screen', () => {
+  const whole = events((turn) => {
+    for (const id of ['a', 'b']) turn.emit('tool_call_start', { tool_call_id: id, name: 'Read ' + id, args: '' });
+    for (const id of ['b', 'a']) turn.emit('tool_call_result', { tool_call_id: id, result: { status: 'completed', output: 'ok' } });
+    say(CHART)(turn);
+  });
+  const again = turnsOf(whole.slice(2).map((event) => ({ ...event, streamId: 'other' })));
+  assert.deepEqual(continued(turnsOf(whole), again)?.words, ['Read a completed', 'Read b completed', CHART]);
+});
+
+test('words that were taken back while they were written leave, and so does a request whose end nobody will say', () => {
+  const found = 'the export skips Monday, and the total of the week is the one of six days instead of seven. ';
+  const before = reading((turn) => {
+    say('I need to look at the numbers.')(turn);
+    turn.tool('a', 'Read', {}, 'ok');
+    turn.emit('status', asks('over', 'pwd'));
+    turn.emit('status', { state: 'approval_resolved', displayId: 'over', outcome: 'cancelled' });
+    turn.emit('status', asks('open', 'ls'));
+    say('So ' + found + 'The first try')(turn);
+  });
+  const now = ['I need to look at the numbers.', 'Read completed', 'pwd', `So ${found}I fix it.`];
+  assert.deepEqual(continued(before, reading(say(found + 'I fix it.')))?.words, now);
+  // A request in a turn of its own comes after the answer. It does not hide where that one goes on.
+  const asked = reading((turn) => turn.emit('status', asks('own', 'ls')), 'ask');
+  assert.deepEqual(continued([...before, ...asked], reading(say(found + 'I fix it.')))?.words, now);
+});
+
+test('a reading that begins before a missing part brings it, and one that begins with its turn leaves the answer above alone', () => {
+  const [head, tail] = [reading(say('First the numbers. ', LOOK)), reading(say(CHART))];
+  const newer = reading(say(LOOK, ' It is right. ', CHART, ' Done.'), 'other');
+  assert.deepEqual(continued([...head, { ...tail[0], key: 'assistant:t +', gap: true }], newer)?.words, [`First the numbers. ${LOOK} It is right. ${CHART} Done.`]);
+  // Two answers can follow each other. The second one has not said a word yet: its name tells where it is.
+  const begun = reading((turn) => turn.emit('status', { state: 'started' }), 'next');
+  const { messages, near } = above([...head, ...begun], reading(say(LOOK, ' Done.'), 'next'));
+  assert.deepEqual([told(messages), near], [told(head), true]);
+});
+
+test('an answer that took the names on screen gives each of them once, and still loses its oldest blocks once it is too long', () => {
+  const model = read(events(say(LOOK, ' Monday is right.'), 'other'));
+  assert.equal(above(reading(say('Before that. ', LOOK)), model.messages).near, true);
+  assert.deepEqual(keysOf(model.messages), ['assistant:t']);
+  for (let sequence = 1; sequence <= 300; sequence++) model.apply({ type: 'content_delta', streamId: 'next', sequence, data: { delta: 'x'.repeat(4096) } } as ChatEvent);
+  assert.deepEqual(keysOf(model.messages), ['assistant:next']);
+  // The call that names the text on screen has left it. The newer reading tells the end of this call after the same text.
+  const [{ blocks, ...answer }] = reading((turn) => { turn.tool('a', 'Read', {}, 'ok'); say(LOOK, CHART)(turn); });
+  const newer = reading((turn) => { say(LOOK)(turn); turn.emit('tool_call_result', { tool_call_id: 'a', result: { status: 'completed', output: 'ok' } }); say(CHART)(turn); });
+  assert.equal(above([{ ...answer, blocks: blocks.slice(1) }], newer).near, true);
+  assert.equal(new Set(newer[0].blocks.map(({ key }) => key)).size, 3);
+});
+
 test('older pages that name the turn otherwise are one answer with it, and no name is given twice', () => {
   const events = weeklyReport();
   const other = (streamId: string, from: number, to: number) => turnsOf(events.slice(from, to).map((event) => ({ ...event, streamId })));
@@ -161,16 +266,6 @@ test('older pages that name the turn otherwise are one answer with it, and no na
   const hole = [{ ...live[0], gap: true }];
   assert.deepEqual(keysOf(joined([other('x', 10, 25), hole])), ['assistant:x', 'assistant:weekly'], 'nor does one over a missing part');
   assert.deepEqual(keysOf(distinct([...turnsOf(events.slice(0, 10)), ...hole])), ['user:weekly', 'assistant:weekly', 'assistant:weekly +']);
-});
-
-test('a newer reading takes the place of the turns that it tells again, and nothing else', () => {
-  const [a, b, c, d] = ['a', 'b', 'c', 'd'].map((id) => { const turn = tape(id); turn.user('Ask ' + id); turn.words('Say ' + id); return turnsOf(turn.events); });
-  const shown = [...a, ...b, ...c];
-  assert.deepEqual([keysOf(above(shown, [...c, ...d]).messages), above(shown, [...c, ...d]).near], [keysOf([...a, ...b]), true]);
-  assert.deepEqual([keysOf(above(shown, [c[1], ...d]).messages), above(shown, [c[1]]).near], [keysOf([...a, ...b, c[0]]), true], 'a turn told without its question');
-  assert.deepEqual([keysOf(above(shown, d).messages), above(shown, d).near], [keysOf(shown), false], 'nothing proves that they follow each other');
-  assert.deepEqual([keysOf(above([...a, ...c], [...b, ...c]).messages), above([...a, ...c], [...b, ...c]).near], [keysOf(a), false]);
-  assert.deepEqual(above([], a).messages, []);
 });
 
 test('the same turns told again go on from what is on screen', () => {
