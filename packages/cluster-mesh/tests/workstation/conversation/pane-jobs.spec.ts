@@ -28,7 +28,7 @@ function setup(root = temporaryFolder()) {
   const attest = vi.spyOn(ports, 'readMcpDelegationAttestations').mockReturnValue({ known: true, values: [] });
   let now = 0;
   const queue = new JobQueue(root, {}, () => now);
-  const poll = async (pid = 123, advance = 10000) => {
+  const poll = async (pid = 123, advance = 30000) => {
     now += advance;
     return (await queue.snapshot(new Map([['worker', [{ pid, status: 'running' }]]])))?.('demo', owner);
   };
@@ -91,15 +91,16 @@ it.each([true, false])('reads only behind sharing %s and clears lost evidence', 
   expect(last()?.jobs).toEqual({ open: 1, attention: 1 });
   expect(JSON.stringify(last())).not.toContain('PRIVATE');
   save([worker]);
+  vi.spyOn(performance, 'now').mockReturnValue(performance.now() + 30001);
   await until(() => last()?.jobs === undefined);
 });
 
-it('reuses an incomplete snapshot until either authority changes', async () => {
+it('retries an incomplete snapshot at the next period', async () => {
   const { save, poll, read } = setup();
   save([cli], [{}]);
   expect(await poll()).toBeUndefined();
   expect(await poll()).toBeUndefined();
-  expect(read).toHaveBeenCalledTimes(1);
+  expect(read).toHaveBeenCalledTimes(2);
   save([cli]);
   expect(await poll()).toEqual({ open: 1, attention: 1 });
 });
@@ -113,14 +114,19 @@ it('keeps a proven unrelated CLI owner separate even without live pane evidence'
   expect(await poll()).toEqual({ open: 0, attention: 0 });
 });
 
-it('invalidates changed inputs immediately but limits decoding to once in ten seconds', async () => {
+it('holds the pair for thirty seconds and retries after a failed read', async () => {
   const { save, poll, read } = setup();
   save([cli]);
   expect(await poll()).toEqual({ open: 1, attention: 1 });
   save([]);
-  expect(await poll(123, 9999)).toBeUndefined();
+  expect(await poll(123, 29999)).toEqual({ open: 1, attention: 1 });
   expect(read).toHaveBeenCalledTimes(1);
   expect(await poll(123, 1)).toEqual({ open: 0, attention: 0 });
+  save([cli]);
+  read.mockRejectedValueOnce(new Error('temporary'));
+  expect(await poll()).toBeUndefined();
+  expect(await poll(123, 29999)).toBeUndefined();
+  expect(await poll(123, 1)).toEqual({ open: 1, attention: 1 });
   save([{ id: 'future', kind: 'local-native', role: 'new' }]);
   expect(await poll()).toBeUndefined();
 });
@@ -175,4 +181,26 @@ it('runs the host decoder outside the publisher thread and stops it on abort', a
   const read = ports.registryWorker(pathToFileURL(module));
   expect((await read('normal', AbortSignal.timeout(1000))).state).toBe('ok');
   await expect(read('slow', AbortSignal.timeout(100))).rejects.toMatchObject({ name: 'TimeoutError' });
+});
+
+it('reuses a warm worker once then releases it', async () => {
+  const module = join(temporaryFolder(), 'warm.mjs');
+  writeFileSync(module, `
+    let calls = 0;
+    export const readTempAuditRegistry = () => ({ state: 'ok', entries: [++calls], unreadable: [] });
+  `);
+  const read = ports.registryWorker(pathToFileURL(module));
+  for (const count of [1, 2, 1, 2]) {
+    expect((await read('demo', AbortSignal.timeout(1000))).entries).toEqual([count]);
+  }
+});
+
+it('samples a changing queue only seven times across three minutes', async () => {
+  const { save, poll, read } = setup();
+  for (let i = 0; i <= 36; i++) {
+    save(Array.from({ length: i }, (_, j) => ({ ...cli, id: String(j) })));
+    const count = i - i % 6;
+    expect(await poll(123, 5000)).toEqual({ open: count, attention: count });
+  }
+  expect(read).toHaveBeenCalledTimes(7);
 });
