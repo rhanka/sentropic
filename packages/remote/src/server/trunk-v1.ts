@@ -70,6 +70,11 @@ export interface TrunkServer {
 export interface TrunkConnection {
   receive(record: TrunkRecord, encodedCatalogueBytes?: number): void;
   disconnect(): void;
+  /**
+   * RESULTS #15: a ping is still without a pong `QUIET_AFTER_MS` after it left (`true`), then a
+   * pong came (`false`). The link itself stays until its pong timeout.
+   */
+  quiet?(quiet: boolean): void;
 }
 
 export interface TrunkTransport {
@@ -140,6 +145,12 @@ const NONCE_TTL_MS = 60_000;
 const APPLIED_DEADLINE_MS = 15_000;
 const PING_INTERVAL_MS = 15_000;
 const PONG_TIMEOUT_MS = 45_000;
+/**
+ * A pong comes back in one round trip. Without one this long after its ping, the workstation is
+ * told away to its pages, 10 to 25 s after a silent cut instead of 35 to 45 s. A pause of 5 s,
+ * which a link often survives, is never told.
+ */
+const QUIET_AFTER_MS = 10_000;
 const CUSTODY_PROBE_MS = 2_000;
 const KILL_BYE_WAIT_MS = 1_500;
 const REFUSAL_SAMPLE_LIMIT = 5;
@@ -292,6 +303,7 @@ interface Link {
   cancelPreAuth?: () => void;
   cancelPing?: () => void;
   cancelPong?: () => void;
+  cancelQuiet?: () => void;
   cancelProbe?: () => void;
   pendingProbeId?: string;
   awaitingKillBye?: () => void;
@@ -311,6 +323,8 @@ interface Link {
   /** r4 M4: no authority renewal while the link is being probed after a duplicate. */
   authoritySuppressed?: boolean;
   lastPongAt: number;
+  /** The broker was told that a ping of this link has no answer. */
+  quiet?: boolean;
   connection?: TrunkConnection;
   live: boolean;
   probing: boolean;
@@ -444,6 +458,8 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
     link.cancelPing = undefined;
     link.cancelPong?.();
     link.cancelPong = undefined;
+    link.cancelQuiet?.();
+    link.cancelQuiet = undefined;
     link.cancelProbe?.();
     link.cancelProbe = undefined;
   }
@@ -481,7 +497,17 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
       link.cancelPing = clock.schedule(PING_INTERVAL_MS, () => {
         link.cancelPing = undefined;
         if (link.closed || !link.live) return;
-        emit(link, { t: 'ping', ch: 0, at: clock.now() });
+        const pingAt = clock.now();
+        emit(link, { t: 'ping', ch: 0, at: pingAt });
+        if (link.closed) return;
+        // A question without an answer is said at once, not at the end of the pong timeout.
+        link.cancelQuiet?.();
+        link.cancelQuiet = clock.schedule(QUIET_AFTER_MS, () => {
+          link.cancelQuiet = undefined;
+          if (link.closed || !link.live || link.quiet || link.lastPongAt >= pingAt) return;
+          link.quiet = true;
+          link.connection?.quiet?.(true);
+        });
         armPing();
       });
     };
@@ -687,7 +713,13 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
         }
         return true;
       }
-      if (link.live) reschedulePongTimeout(link);
+      if (link.live) {
+        reschedulePongTimeout(link);
+        if (link.quiet) {
+          link.quiet = false;
+          link.connection?.quiet?.(false);
+        }
+      }
       return true;
     }
     if (t === 'bye') {
