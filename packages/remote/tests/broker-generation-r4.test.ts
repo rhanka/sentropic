@@ -136,11 +136,10 @@ test('r4 §4.3.9 M3: a delayed heartbeat response cannot renew authority from it
   qc.set(sample(11_000, startMs + 16_000, 100));
   fake.releaseHeartbeat();
   await new Promise((r) => setTimeout(r, 10));
-  // The late response cannot extend authority to its receipt time: the window
-  // stays anchored at the request sample and is already expired.
-  assert.equal(gen.state().authorityExpiresAtMs, requestAnchored, 'never re-anchored at receipt time');
-  assert.ok(gen.state().authorityExpiresAtMs! < startMs + 16_000);
+  // Retire the expired window even if the response beats the watchdog.
+  assert.equal(gen.state().authorityExpiresAtMs, null, 'never re-anchored at receipt time');
   assert.equal(gen.authorityValid(), false, 'the expired window is not valid');
+  assert.equal(gen.isConfirmed(), false, 'a stale response cannot reopen the site');
   await gen.close();
 });
 

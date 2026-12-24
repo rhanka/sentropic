@@ -355,17 +355,11 @@ export function createBrokerGeneration(options: BrokerGenerationOptions = {}): B
         // the heartbeat hook (which renews native authority on every live
         // link) reads the fresh window instead of lagging one heartbeat
         // behind. The merge itself still carries the full durable row.
-        // m1-r2: a heartbeat landing in [expires-bound, expires) must not
-        // confirm — it would resurrect a clamped window the watchdog may
-        // already have announced as hard-expired (checkUnconfirmed resets
-        // the latch on `confirmed`). A response arriving after its window
-        // (`receivedAtMs >= expires`) keeps the legacy M3 behaviour: nothing
-        // is installed, the expired anchored window stays put for inspection.
-        const expires = windowExpiresAt(requestSample);
-        const inBoundWindow = receivedAtMs < expires &&
-          receivedAtMs + requestSample.utcErrorBoundMs >= expires;
-        installAuthority(requestSample, receivedAtMs);
-        confirmed = !inBoundWindow;
+        // A paused event loop can deliver a query before the overdue watchdog.
+        // Retire expired grants before installing any new window. A late answer
+        // may contribute restrictions but cannot reconfirm this boot.
+        checkAuthority();
+        confirmed = installAuthority(requestSample, receivedAtMs);
         if (confirmed) lastConfirmedAt = receivedAtMs;
         mergeRow(row);
       }
