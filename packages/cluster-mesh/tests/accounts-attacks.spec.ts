@@ -373,6 +373,7 @@ describe('accounts: an erasure, and the copies of before', () => {
       expect([part, await erase(A, a), erasedIn(home.base), (await A.family()).people.length]).toEqual([part, 503, [], 2]); home.base.exec('drop trigger fails');
     }
     home.base.prepare('insert into erased values (?)').run(a); expect([await erase(A, a), erasedIn(home.base)]).toEqual([204, [a]]); // an id that is there already stops nothing
+    withdrawAll(home.base); expect(erasedIn(home.base)).toEqual([a]); // a copy can have it too, with a mark that has never left
     home.shift += 400 * 1_440 * minutes; await A.signIn(); const phone = new Adult(new Home(home.base, home.invited), 'sign-in-b', B.code); await phone.signIn(); expect(erasedIn(home.base)).toEqual([a]);
     expect(await erase(phone, B.id)).toBe(204); eraseAgain(home.base, [a]); expect(erasedIn(home.base)).toEqual([B.id]);
   });
@@ -386,6 +387,11 @@ describe('accounts: an erasure, and the copies of before', () => {
     eraseAgain(copy, [B.id]); expect([left(B.id, b, c, d), left(A.id, a), left(X.id, x)]).toEqual([[], ['person', 'session', 'withdrawn'], ['person', 'withdrawn']]);
     const after = allKept(copy); eraseAgain(copy, [d, c, B.id, 'A'.repeat(16)]); expect(allKept(copy)).toBe(after); // nobody has these ids here
     const phone = new Adult(new Home(copy, home.invited), 'sign-in-b', B.code); await phone.signIn(); expect(await phone.family()).toMatchObject({ invited: false, ready: false, people: [] }); // somebody new for this service
+  });
+
+  it('should obey any mark, also for a family that nobody has erased: only the app may write in the place of the marks', async () => {
+    const { home, A, B, a, b } = await families(); await home.agree(A, a, B, b); const people = (): unknown[] => home.base.prepare('select id from person order by id').all().map(({ id }) => id); const others = people().filter((id) => id !== B.id && id !== b);
+    eraseAgain(home.base, [B.id]); expect([B.who, people(), erasedIn(home.base), home.accounts.agreement(a, b), home.accounts.agreement(A.id, a)]).toEqual([undefined, others, [], undefined, expect.any(String)]);
   });
 
   it('should be done again at each start, on a base of any version, and touch nothing when one id has another form', async () => {

@@ -93,7 +93,7 @@ const isId = /^[\w-]{16}$/;
 
 /**
  * For the ids that are marked outside the base, and for no other. Whoever has come back with a copy goes again, an adult with their whole family, and the base keeps the id no longer.
- * Twice, or for somebody who is not here, it changes nothing. If one id has another form, all are refused and nothing changes either.
+ * Twice, or for somebody who is not here, it changes nothing. If one id has another form, all are refused and nothing changes either. Whether a mark is a true one is not known here.
  */
 export function eraseAgain(base: Base, ids: readonly string[]): void {
   if (!ids.every((id) => isId.test(id))) throw new Error('Accounts: this is not the id of a person');
