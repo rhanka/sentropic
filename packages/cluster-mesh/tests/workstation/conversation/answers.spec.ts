@@ -139,6 +139,81 @@ it('each refusedByWorkstation gives its receipt, and leaves no file behind', asy
   }
 });
 
+it('delivers every refusal after credit runs out, even with more than eight queued', async () => {
+  const t = await showing();
+  const ids = Array.from({ length: 14 }, (_, i) => 'stale-' + i);
+  for (const requestId of ids) await t.answer({ ...answers[0].record, requestId });
+  expect(t.sent).toHaveLength(8);
+  for (const s of [2, 3]) {
+    const bytes = t.sent.reduce((sum, record) => sum + Buffer.byteLength(JSON.stringify(record)), 0);
+    t.stream.grant({ ...t.watch, s, receivedThroughSeq: t.sent.length, receivedThroughBytes: bytes,
+      sendLimitSeq: t.sent.length + 8, sendLimitBytes: bytes + 131072 });
+    await t.poll();
+  }
+  expect(t.sent.slice(3).map(metadata)).toEqual(ids.map(requestId =>
+    ({ requestId, disposition: 'refused', reason: 'stale-request' })));
+});
+
+it('refuses a repeat but waits for the first handoff before delivering the next request', async () => {
+  const t = await showing();
+  const next = answers.find((a: any) => a.card === 'edit');
+  const second = (suffix: string) => join(t.dir, SESSION + '.' + next.record.requestId + '.' + suffix);
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  try {
+    const first = t.answer();
+    await until(() => existsSync(t.path('answer')));
+    await t.answer(answers[1].record);
+    expect(t.last()).toMatchObject({ requestId: request('bash').id, reason: 'already-answered' });
+    renameSync(t.path('answer'), t.path('taken'));
+    t.status({ statusUpdatedAt: t.now() });
+    t.put({ pid: t.claude.pid, since: t.now(), at: t.now(), asks: [request('edit')] });
+    await t.poll();
+    expect(t.last().requestId).toBe(next.record.requestId);
+    let finished = false;
+    const reply = t.answer(next.record).then(() => { finished = true; });
+    await vi.advanceTimersByTimeAsync(50);
+    await first;
+    await until(() => existsSync(second('answer')) || finished);
+    expect(existsSync(second('answer'))).toBe(true);
+    renameSync(second('answer'), second('taken'));
+    await vi.advanceTimersByTimeAsync(50);
+    await reply;
+    await t.poll();
+    expect(t.sent.slice(-2).map(metadata)).toEqual([answers[0], next].map(a => metadata(a.receipt.record)));
+  } finally { vi.useRealTimers(); }
+});
+
+it.each(['ask', 'want'])('reports a missing .%s inside the lease as a stale request', async suffix => {
+  const t = await showing();
+  t.channel.withLease = async (_record, send) => {
+    unlinkSync(join(t.dir, SESSION + '.' + suffix));
+    send();
+    return true;
+  };
+  await t.answer();
+  expect(t.sent.map(metadata)).toContainEqual({ requestId: request('bash').id, disposition: 'refused', reason: 'stale-request' });
+  expect(existsSync(t.path('answer'))).toBe(false);
+});
+
+it('accepts an unchanged ask refreshed during the session lookup', async () => {
+  const t = await showing();
+  const lookup = t.lookup.getMockImplementation()!;
+  t.lookup.mockImplementationOnce(async (...args) => {
+    const session = await lookup(...args);
+    const path = join(t.dir, SESSION + '.ask');
+    writeFileSync(path + '.part', readFileSync(path), { mode: 0o600 });
+    renameSync(path + '.part', path);
+    return session;
+  });
+  t.channel.withLease = async (_record, send) => {
+    send();
+    renameSync(t.path('answer'), t.path('taken'));
+    return true;
+  };
+  await t.answer();
+  expect(t.last()).toEqual(metadata(answers[0].receipt.record));
+});
+
 it('a take-back, a share or a stop known before the file: nothing written, learnt after: taken back', async () => {
   for (const after of [false, true]) for (const loss of ['control', 'share', 'stop']) {
     const t = await showing();
