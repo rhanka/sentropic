@@ -1,4 +1,4 @@
-import { agentProgress, changedMeasures, minuteUpdate } from './pane-progress.js';
+import { changedMeasures, minuteUpdate } from './pane-progress.js';
 import { fields } from './claude-record.js';
 import { pane, type Loop, type PaneFacts } from './pane.js';
 import { sourceStop } from './transcript-file.js';
@@ -66,7 +66,6 @@ async function summary(session: ClaudeSession, target: SummaryTarget) {
   const lastLine = label(last.trim().split(/\r?\n/).at(-1) ?? '', 160, ids);
   facts.loop = target.loop?.();
   if (facts.loop === 'none') facts.loop = undefined;
-  facts.progress = await agentProgress(session.transcript.path);
   facts.now = target.sampledAt;
   const projection = pane(facts);
   return { ...projection, t: 'x-sx-summary', ch: 0, sid: target.sid, shareRevision: target.shareRevision, name, state, lastLine };
@@ -79,6 +78,7 @@ export class SummaryPublisher {
   readonly #previous = new Map<string, string>();
   readonly #sessions = new Map<string, ClaudeSession>();
   readonly #measured = new Map<string, number>();
+  #cursor = 0;
   #busy = false;
   #stopped = false;
 
@@ -98,8 +98,11 @@ export class SummaryPublisher {
     for (const sid of this.#sessions.keys()) if (!visible.has(sid)) this.#sessions.delete(sid);
     for (const sid of this.#measured.keys()) if (!visible.has(sid)) this.#measured.delete(sid);
     try {
-      for (const target of targets) {
-        if (this.#stopped) break;
+      const deadline = performance.now() + 1000;
+      for (let i = 0; i < Math.min(32, targets.length); i++) {
+        if (this.#stopped || performance.now() >= deadline) break;
+        this.#cursor %= targets.length;
+        const target = targets[this.#cursor++]!;
         try {
           if (!await this.authorized() || !await target.allowed()) continue;
           const next = await this.read(target);
@@ -124,7 +127,7 @@ export class SummaryPublisher {
   private async read(target: SummaryTarget): Promise<Record<string, unknown> | null> {
     const cached = this.cache.get(target.sid);
     const prior = cached?.shareRevision === target.shareRevision ? cached : undefined;
-    let finished = !!target.finished || prior?.activity === 'finished';
+    let finished = !!target.finished;
     if (!target.finished) {
       const session = await this.find(target.pid).catch(() => null);
       if (session) {
@@ -138,7 +141,7 @@ export class SummaryPublisher {
         if (record) return record;
         if (!this.cache.has(target.sid)) return null;
         finished = false;
-      } else if (prior && !finished) {
+      } else if (prior) {
         // Only the bound lookup can distinguish a lost process from a missed read.
         const bound = this.#sessions.get(target.sid);
         if (bound) {
@@ -148,9 +151,9 @@ export class SummaryPublisher {
       }
     }
     if (!prior) return null;
-    const { t, ch, sid, shareRevision, name, lastLine, model, lastProgressAt, quota } = prior;
+    const { t, ch, sid, shareRevision, name, lastLine, model, lastProgressAt } = prior;
     return { t, ch, sid, shareRevision, name, lastLine, state: 'unknown',
-      ...pane({ finished, model: finished ? model : undefined, refused: finished ? quota : undefined,
+      ...pane({ finished, model: finished ? model : undefined,
         progress: finished && typeof lastProgressAt === 'number' ? lastProgressAt : undefined }) };
   }
 }
