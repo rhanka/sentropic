@@ -179,11 +179,28 @@ pending restrictions, pinned key revocation or audit saturation. It returns
 Keep Kubernetes on `/readyz` for routing and `/livez` for liveness so the owner
 can still reach the emergency stop and passkey recovery routes.
 
-When a heartbeat expires, grants and leases end. The same running boot can
+The next heartbeat starts two seconds after the previous request. Checkout
+and execution share a 1.5 second deadline. A failed attempt discards its
+connection and retries once immediately with a fresh clock sample. Only a
+timely response matching the running generation and boot can renew authority.
+
+When authority expires, grants and leases end. The same running boot can
 accept fresh control after a timely heartbeat confirms its generation and boot
 ID and any failed audit writer commits a probe. A replacement waits seven
 seconds to outlive earlier authority and requires passkey recovery if the
 previous boot was still marked running. Heartbeats never remove restrictions.
+
+Read `payload.reason` in `audit.events` for `broker-authority-expired`,
+`broker-generation-unconfirmed`, `clock-uncertain` and `broker-superseded`.
+The server also logs each cause locally. If the writer fails, the next
+durable `audit-probe` carries the last unwritten lease cause for that boot.
+
+| Reason | Meaning |
+| --- | --- |
+| `no-answer` | A connection or query failed without a usable reply. |
+| `timeout` | The renewal missed its deadline. |
+| `clock` | Clock qualification failed or the configured time limit was reached. |
+| `superseded` | The conditional renewal matched no running row for this generation and boot. |
 
 The page receives the current restriction in `conn.state.reason`. The optional
 `conn.state.lastStop` contains `{ reason: "owner-kill" | "recovery", at: number }`.

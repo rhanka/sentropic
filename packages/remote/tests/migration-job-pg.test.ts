@@ -235,7 +235,7 @@ async function take(t: TestContext, live: LiveRuntime) {
   return () => phone.type(Number(grant.epoch), ++sequence);
 }
 
-async function recover(t: TestContext, live: LiveRuntime, op: 'resume-after-unclean' | 'reactivate') {
+async function recoveryPage(t: TestContext, live: LiveRuntime, op: 'resume-after-unclean' | 'reactivate') {
   const socket = new WebSocket(`ws://127.0.0.1:${live.publicPort}/ws/v1`, { headers: live.headers() });
   t.after(() => socket.terminate());
   const receive = async () => JSON.parse(String((await once(socket, 'message', { signal: AbortSignal.timeout(5_000) }))[0]));
@@ -243,9 +243,20 @@ async function recover(t: TestContext, live: LiveRuntime, op: 'resume-after-uncl
   assert.equal(state.mode, 'restricted');
   assert.deepEqual(state.latches, [op === 'reactivate' ? 'killed' : 'recovery-required']);
   assert.equal(state.recoveryAvailable, true);
-  socket.send(JSON.stringify({ v: 1, s: 1, t: 'ctl.recover', ch: 0, op }));
-  const challenge = await receive();
-  assert.equal(challenge.state, 'step-up-required');
+  return {
+    state,
+    async start() {
+      socket.send(JSON.stringify({ v: 1, s: 1, t: 'ctl.recover', ch: 0, op }));
+      const challenge = await receive();
+      assert.equal(challenge.state, 'step-up-required');
+      return challenge;
+    },
+  };
+}
+
+async function recover(t: TestContext, live: LiveRuntime, op: 'resume-after-unclean' | 'reactivate') {
+  const page = await recoveryPage(t, live, op);
+  const challenge = await page.start();
   const start = await live.request('/auth/step-up/start', {
     method: 'POST', body: new URLSearchParams({ startTicket: challenge.startTicket }),
   });
@@ -258,7 +269,7 @@ async function recover(t: TestContext, live: LiveRuntime, op: 'resume-after-uncl
   assert.equal(response.status, 200);
   assert.deepEqual((await response.json()).latches, []);
   assert.equal((await health(live, 'readyz/control')).status, 200);
-  return state;
+  return page.state;
 }
 
 test('one silent heartbeat backend for 10 seconds preserves the original grant', { skip }, async t => {
@@ -388,6 +399,29 @@ test('a server taking the lease under the lock permanently fences the old server
   assert.equal((await health(old, 'readyz/control')).status, 503);
   assert.equal((await status()).superseded, true);
   assert.equal((await workstation(t, old, [], 'err')).first.code, 'broker-generation-unconfirmed');
+});
+
+test('resume-after-unclean works after 10 seconds of PostgreSQL silence without restarting the broker', { skip }, async t => {
+  await setup();
+  // A real running predecessor leaves the successor restricted before the outage.
+  await asRole(app, client => client.query(brokerClaimSql, ['interrupted-boot']));
+  const live = await site(t);
+  const owner = () => inspect(async client => (await client.query(
+    'select broker_generation, boot_id from remote.v1_control_state')).rows[0]);
+  const before = await owner();
+  const page = await recoveryPage(t, live, 'resume-after-unclean');
+  const status = async () => (await health(live, 'healthz/control')).json();
+  await silence(10, async () => {
+    await page.start(); // The challenge's audit INSERT will time out under the lock.
+    await sleep(7_000);
+    assert.equal((await status()).audit, false);
+  });
+  await eventually(async () => (await status()).audit, 'the writer did not recover');
+  const probes = await inspect(client => client.query("select 1 from audit.events where event = 'audit-probe'"));
+  assert.ok(probes.rowCount! > 0);
+  assert.equal((await health(live, 'readyz/control')).status, 503, 'the existing latch still needs the owner');
+  await recover(t, live, 'resume-after-unclean');
+  assert.deepEqual(await owner(), before);
 });
 
 test('an owner stop during an audit outage needs a durable probe then a passkey', { skip }, async t => {
