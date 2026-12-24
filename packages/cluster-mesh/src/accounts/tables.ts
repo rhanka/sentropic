@@ -37,7 +37,10 @@ const STEPS = [`
     id text primary key not null,
     person text not null references person (id) on delete cascade,
     until integer not null
-  ) strict`];
+  ) strict;
+  create index person_guardian on person (guardian);
+  create index session_person on session (person);
+  create index may_play_with_b on may_play_with (b)`];
 
 /** All or nothing. */
 export function inOneGo<T>(base: Base, act: () => T): T {

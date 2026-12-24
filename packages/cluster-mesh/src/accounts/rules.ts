@@ -10,7 +10,7 @@ export const limits = { digits: 10 * minute, locked: 60 * minute, adult: 30 * da
 export type Nickname = readonly [number, number];
 /** All that a family ever learns of somebody else. The id is opaque. */
 export interface Person { readonly id: string; readonly nickname: Nickname; readonly kind: 'adult' | 'child' }
-/** `yes`: they may play together now. `waiting`: asked for by this player; nobody says whether somebody has this nickname, so its `kind` means nothing. */
+/** `yes`: they may play together now. `waiting`: asked for by this player; nobody says whether somebody has this nickname, so its `kind` means nothing. It is there because the pages leave out whoever has none. */
 export interface Contact extends Person { readonly state: 'yes' | 'waiting' }
 /** For the adult who answers. `confirm`: the other adult has said yes, and reads two digits to type here. `read`: these two digits are to read to the other adult. */
 export interface Friend extends Person { readonly state: 'yes' | 'confirm' | 'read'; readonly back?: number }
@@ -51,11 +51,13 @@ export function createRules({ base, words, isInvited, changed, log, now }: Rules
   const get = <T>(sql: string) => { const statement = base.prepare(sql); return (...values: Value[]): T | undefined => statement.get(...values) as T | undefined; };
   const all = <T>(sql: string) => { const statement = base.prepare(sql); return (...values: Value[]): T[] => statement.all(...values) as T[]; };
   const run = (sql: string) => { const statement = base.prepare(sql); return (...values: Value[]): number => Number(statement.run(...values).changes); };
+  /** One id for two columns. Written `? in (a, b)`, SQLite would use no index and read the whole table. */
+  const twice = <T>(ask: (...values: Value[]) => T) => (id: string): T => ask(id, id);
 
   const personOf = get<Row>('select * from person where id = ?');
   const adultOf = get<Row>('select * from person where sign_in = ?');
   const isTaken = get('select id from person where number = ?');
-  const familyOf = all<Row>('select * from person where ? in (id, guardian) order by kind, declared_at, id');
+  const familyOf = twice(all<Row>('select * from person where id = ? or guardian = ? order by kind, declared_at, id'));
   const addPerson = run('insert into person (id, kind, nickname, guardian, declared_at, wishes, sign_in, number) values (?, ?, ?, ?, ?, ?, ?, ?)');
   const setAdult = run('update person set nickname = ?, code = ?, declared_at = ? where id = ?');
   const setNumber = run('update person set number = ?, code = null where id = ?');
@@ -66,9 +68,9 @@ export function createRules({ base, words, isInvited, changed, log, now }: Rules
   const addSession = run('insert into session (id, person, until) values (?, ?, ?)');
   const dropSession = run('delete from session where id = ?');
   const dropSessions = run('delete from session where person = ?');
-  const dropFamilySessions = run('delete from session where person in (select id from person where ? in (id, guardian))');
+  const dropFamilySessions = twice(run('delete from session where person in (select id from person where id = ? or guardian = ?)'));
   const lineOf = get<Line>('select * from may_play_with where a = ? and b = ?');
-  const linesOf = all<Line>('select * from may_play_with where ? in (a, b) order by max(yes_a, yes_b), id');
+  const linesOf = twice(all<Line>('select * from may_play_with where a = ? or b = ? order by max(yes_a, yes_b), id'));
   const addLine = run('insert into may_play_with (id, a, b, yes_a, yes_b, back, until) values (?, ?, ?, ?, ?, ?, ?)');
   const sayYes = run('update may_play_with set yes_a = coalesce(yes_a, ?), yes_b = coalesce(yes_b, ?), back = null, until = null where id = ?');
   const dropLine = run('delete from may_play_with where a = ? and b = ?');

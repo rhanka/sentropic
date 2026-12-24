@@ -51,4 +51,5 @@
 - [ ] **Lot 5 — Final validation**
   - [ ] `make lint-cluster-mesh`, `make typecheck-cluster-mesh`, the scoped tests, then the whole package in the CI.
   - [x] Independent review of `28f9a520fd`: 1 blocker, 3 major, 11 minor; each one is corrected, or has a sentence that says why not.
+  - [x] Second review, of these corrections at `32fa5016b8`: 0 blocker, 0 major, 5 minor; corrected, or one sentence each.
   - [ ] Version, then merge: not by this branch owner.
