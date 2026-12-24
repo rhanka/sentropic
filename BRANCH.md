@@ -28,7 +28,7 @@ One per session of a workstation, held on its node (`#withdraw` in `packages/rem
 | **S** — snapshot in progress, then W before its end | Use the prior list until W. W wins over that snapshot. → Withdrawn | No unmask at end. → Withdrawn | W promotes the mark. No unmask at end. → Withdrawn |
 | **T** — watch stops and restarts | Keep the last checked state. Apply an already credited removal as R. → Shared absent R | Keep the mark. → Withdrawn | Keep the mark. → Left out |
 | **V** — verification pending | Keep the last checked row only while the same share and workspace remain operable. A raw omission or refusal of that row is R immediately, even during a newer pending check. A newer verified row supersedes an old answer. | Deny access. A fresh N permits checking, with no access until success. | Deny access until the check succeeds. |
-| **G** — verifier timeout or unavailable database | Keep the previous verified row and existing terminal control for at most 10 s from the first miss. No new control, approval or preview. Repeated misses keep the original deadline. → Shared in grace | No new rights. → Withdrawn | No new rights. → Left out |
+| **G** — verifier timeout or unavailable database | Keep the previous verified row and existing terminal control for at most 10 s from the first miss. No new control, approval or preview. Repeated misses keep the original deadline. Other verified workspaces have independent checks and deadlines. → Shared in grace | No new rights. → Withdrawn | No new rights. → Left out |
 | **X** — 10 s without a fresh verdict | Apply R even offline. → Left out | No second drop. → Withdrawn | No second drop. → Left out |
 | **E** — catalogue error on channel 1 | Clear displayed rows, deny opens, keep any deadline and wait for a fresh snapshot. | Same failure handling. Keep the mark until N. | Same failure handling. Keep the mark until N. |
 
@@ -96,6 +96,7 @@ One per session of a workstation, held on its node (`#withdraw` in `packages/rem
   - [x] Round 5, FL12 reversed: a session that leaves the list takes only what is its own (section « Round 5 » below).
   - [x] Round 6. Resolve the round 4 findings and partial cases, narrow W and bound workspace grace. See the Round 6 results below.
   - [x] Round 6. Apply an overlapping refusal while the same checked row is still current. Preserve a newer verified row.
+  - [x] Round 6. Check already verified workspaces independently so an unanswered lookup cannot postpone another refusal or keep an unchecked session usable.
   - [ ] Lot gate:
     - [x] `make -f packages/remote/Makefile typecheck-remote ENV=test-remote-retake`
     - [x] `make -f packages/remote/Makefile lint-remote ENV=test-remote-retake`

@@ -940,3 +940,64 @@ test('a refused workspace withdraws the same verified row even when a newer chec
     }
   }
 });
+
+test('continuous lists cannot leave a later workspace unchecked behind a timeout', async () => {
+  let offline = false;
+  const h = controlledPages({
+    verifyWorkspace: async ({ workspaceId }) => {
+      if (offline) return new Promise<never>(() => {});
+      return { workspaceId, name: 'Lab' };
+    },
+  });
+  const page = h.page();
+  const node = h.workstation([h.row(terminal, { workspaceId: 'a' }), h.row(second, { workspaceId: 'b' })]);
+  await settle();
+  await both(h, node, page);
+  offline = true;
+  for (let i = 0; i < 12; i++) {
+    node.changes({});
+    await settle();
+    h.clock.advance(1_000);
+    await settle();
+    if (i === 1) {
+      const viewer = h.page();
+      open(viewer, second.sid, 3);
+      assert.deepEqual(viewer.socket.all('err').map(({ ch, code }) => [ch, code]), [[3, 'not-available']]);
+    }
+    if (i < 11) assert.deepEqual([held(page, 2), held(page, 3)], ['granted', 'granted']);
+  }
+  assert.deepEqual([revoked(h, terminal.sid), revoked(h, second.sid)], [1, 1]);
+});
+
+test('a slow workspace cannot delay another workspace’s refusal or supersede its newer success', async () => {
+  for (const outcome of ['refusal', 'success']) {
+    let phase = 'initial';
+    const h = controlledPages({
+      verifyWorkspace: async ({ workspaceId }) => {
+        if (phase === 'timeout' || (phase !== 'initial' && workspaceId === 'a')) return new Promise<never>(() => {});
+        if (phase === 'refusal') return null;
+        return { workspaceId, name: 'Lab' };
+      },
+    });
+    const page = h.page();
+    const node = h.workstation([h.row(terminal, { workspaceId: 'a' }), h.row(second, { workspaceId: 'b' })]);
+    await settle();
+    await both(h, node, page);
+    phase = 'timeout';
+    node.changes({});
+    await settle();
+    h.clock.advance(1_000);
+    phase = outcome;
+    node.changes({});
+    await settle();
+    assert.equal(held(page, 3), outcome === 'refusal' ? 'released' : 'granted');
+    h.clock.advance(1_000);
+    await settle();
+    const viewer = h.page();
+    open(viewer, second.sid, 3);
+    assert.equal(opens(node, second.sid), outcome === 'refusal' ? 1 : 2);
+    denied(viewer);
+    await page.type(1);
+    assert.equal(h.typed(node), 1);
+  }
+});

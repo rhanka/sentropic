@@ -503,6 +503,8 @@ export class RemoteBroker {
   readonly #onRecoveryChallenge?: (challenge: RecoveryChallenge) => void;
   readonly #revokeStepUp?: (siteSessionId: string) => void;
   readonly #verifyWorkspace?: WorkspaceVerifier;
+  /** A recheck can succeed while another workspace still holds up publication of the list. */
+  readonly #verifiedThrough = new WeakMap<CatalogueRow, number>();
   readonly #personalWorkspace?: PersonalWorkspaceResolver;
   readonly #tickets: ReturnType<typeof createStartTicketRegistry>;
   /** Recovery challenges minted over `/ws/v1`, redeemed by the HTTP routes (§2.4). */
@@ -3938,8 +3940,11 @@ export class RemoteBroker {
       groups.set(row.workspaceId, group);
     }
     const checked = new Map<string, CatalogueRow>();
-    const prior = new Set(node.verifiedSlice?.rows);
-    for (const [workspaceId, group] of groups) {
+    const prior = new Map(node.verifiedSlice?.rows.map(row => [row.sid, row]));
+    const current = () => node.link === link && link.catalogueReady && node.verifySeq === seq;
+    const applies = (row: CatalogueRow) =>
+      prior.get(row.sid) === row && (this.#verifiedThrough.get(row) ?? 0) <= seq;
+    const check = async (workspaceId: string | undefined, group: CatalogueRow[]) => {
       // Only an absent id is personal. A malformed or unknown id is refused.
       const answer = workspaceId === undefined
         ? await this.#answerInTime(async () => this.#personalWorkspace?.(node.attachment) ?? null)
@@ -3951,34 +3956,49 @@ export class RemoteBroker {
         const grace = node.workspaceGrace ??= new Map();
         for (const { sid } of group) {
           const old = node.verifiedSlice?.rows.find(row => row.sid === sid);
-          // A faster stream of lists must not postpone the first timeout. A newer
-          // verification replaces the row object, so an older miss cannot override it.
-          if (old && prior.has(old) && !node.withdrawn?.has(sid) && !grace.has(sid)) {
+          if (old && applies(old) && !node.withdrawn?.has(sid) && !grace.has(sid)) {
             grace.set(sid, this.#clock.now() + workspaceGraceMs);
           }
         }
         this.#schedule();
-        if (node.verifySeq !== seq) return;
-        continue;
+        return;
       }
       if (!answer || (typeof answer !== 'string' && answer.workspaceId !== workspaceId)) {
         // A newer request alone cannot supersede a refusal of the still-verified row.
         // A newer verdict replaces that row, so the old refusal no longer applies.
         const refused = new Set(group.map(row => row.sid));
         if (node.verifySeq !== seq) {
-          for (const row of node.verifiedSlice?.rows ?? []) if (!prior.has(row)) refused.delete(row.sid);
+          for (const row of node.verifiedSlice?.rows ?? []) if (!applies(row)) refused.delete(row.sid);
           if (node.verifiedSlice) this.#omitVerified(node, refused);
           return;
         }
-        this.#omitVerified(node, refused);
-        continue;
+        return this.#omitVerified(node, refused);
       }
       if (node.verifySeq !== seq) return;
-      for (const { sid } of group) node.workspaceGrace?.delete(sid);
+      for (const { sid } of group) {
+        const old = prior.get(sid);
+        if (old) this.#verifiedThrough.set(old, seq);
+        node.workspaceGrace?.delete(sid);
+      }
       const fields = typeof answer === 'string' ? { workspaceId: answer }
         : { workspaceId: answer.workspaceId, workspaceName: answer.name };
       for (const row of group) checked.set(row.sid, Object.freeze({ ...row, ...fields }));
+    };
+
+    // An unanswered check must not prevent rechecking other live rows on every
+    // subsequent list. Rows without a verified predecessor can wait their turn.
+    const rechecks = [];
+    for (const [workspaceId, group] of groups) {
+      if (!group.some(row => prior.has(row.sid))) continue;
+      groups.delete(workspaceId);
+      rechecks.push(check(workspaceId, group));
     }
+    if (rechecks.length) await Promise.all(rechecks);
+    for (const [workspaceId, group] of groups) {
+      if (!current()) return;
+      await check(workspaceId, group);
+    }
+    if (!current()) return;
     // A deadline can expire while a different workspace is still being checked.
     for (const row of node.verifiedSlice?.rows ?? []) {
       if (node.workspaceGrace?.has(row.sid)) checked.set(row.sid, row);
