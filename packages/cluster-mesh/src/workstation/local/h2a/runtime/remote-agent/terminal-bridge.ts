@@ -735,9 +735,13 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
       const aligned = above && above.seq === seq && (above.cols ?? width) === cols;
       const lines = aligned && above.incarnation === shot.incarnation &&
         (above.generation === undefined || above.generation === shot.generation) ? above : undefined;
+      // The relay expects K immediately after gap.toSeq. When K is already
+      // next, only a partial prefix needs a reset marker at the cursor.
+      const gap = open.afterSeq === null || (open.afterSeq === seq - 1 && open.receivedSegBytes === 0)
+        ? null
+        : { fromSeq: Math.min(open.afterSeq + 1, seq - 1), toSeq: seq - 1 };
       best = {
-        generation: shot.generation, incarnation: shot.incarnation, latestSeq: seq,
-        gap: open.afterSeq === null ? null : { fromSeq: 1, toSeq: seq - 1 },
+        generation: shot.generation, incarnation: shot.incarnation, latestSeq: seq, gap,
         chunks: [{ seq, data: withLinesAbove(lines, rows, paint.data) }],
         // An exit sampled after K+1 still has retained output to deliver.
         state: { ...state, latestSeq: seq, cols, rows,
