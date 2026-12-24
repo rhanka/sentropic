@@ -1361,8 +1361,14 @@ export class RemoteBroker {
     const channel = this.#browsers.get(view.connectionId)?.channels.get(view.ch);
     const mapping = channel?.mapping;
     if (!channel || !mapping?.chat || !this.#chatLive(channel, view)) return false;
-    // Keep a retired receiver for in-flight records until a fresh authorized bootstrap.
-    if (mapping.chat.watch && !mapping.chat.watch.closed) return false;
+    if (mapping.chat.watch) {
+      if (!mapping.chat.watch.closed) return false;
+      // One watch a channel (FL5, review r2 M4): the workstation reads a second `x-sx-watch` on an open channel as
+      // credit and refuses a reset, so a retired watch never starts again. Its receiver stays for the records in
+      // flight, and the conversation of this mapping is terminal only until the terminal opens again on a new one.
+      sink.onUnavailable();
+      return true;
+    }
     const watch = new ChatWatch(mapping.ch, channel.sid, sink,
       () => this.#chatLive(channel, view), frame => this.#sendTrunk(mapping.link, frame), checkpoint);
     mapping.chat.watch = watch;
