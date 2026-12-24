@@ -692,7 +692,8 @@ export function createMondayRemoteRuntime(
         }
         server.refreshConnState();
       },
-      onHeartbeatRow: (row, reconfirmed) => {
+      needsReconfirmation: () => server.needsReconfirmation(),
+      onHeartbeatRow: (row, reconfirmed, restored) => {
         // The socket can run before the first sweep after waking up.
         checkClock();
         // §4.3.9: merge the full durable row. A restrictive transition written
@@ -703,7 +704,7 @@ export function createMondayRemoteRuntime(
         const snap = controlState.snapshot();
         // A browser may have connected between a rejected query and the
         // next heartbeat, before the lease watchdog fired.
-        const resumed = (generationLost || reconfirmed) && brokerGeneration.authorityValid();
+        const resumed = (generationLost || restored) && brokerGeneration.authorityValid();
         if (resumed) generationLost = false;
         if (snap.killed || snap.quarantined || snap.recoveryRequired) {
           server.releaseAllLeases();
@@ -724,6 +725,7 @@ export function createMondayRemoteRuntime(
             trunkId: '',
             authorityExpiresAtMs: st.authorityExpiresAtMs,
           });
+          if (reconfirmed && generationConfirmed()) server.reconfirmObservations();
         }
       },
       onBarrierComplete: () => {

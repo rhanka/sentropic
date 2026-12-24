@@ -375,7 +375,7 @@ interface Channel {
   size: { cols: number; rows: number };
   delivered: Cursor;
   /** The workstation may be ahead. Reopen from delivered before relaying any more output. */
-  waitingForObserve?: boolean;
+  waitingForObserve?: 'heartbeat' | 'catalogue';
   credit: CreditLedger;
   browserReady: boolean;
   epochFloor: number;
@@ -616,7 +616,7 @@ export class RemoteBroker {
    */
   sweep(): void {
     this.#expire();
-    this.#retryObservations(true);
+    this.#closeRestrictedChannels();
     this.#schedule();
   }
 
@@ -628,10 +628,7 @@ export class RemoteBroker {
     if (!this.#auditGate || this.#auditGate.isHealthy()) return true;
     const reopened = await this.#auditGate.probe();
     // Startup, a control request or the background sweep can win this race.
-    if (reopened) {
-      this.#publishAllConnStates();
-      this.#retryObservations();
-    }
+    if (reopened) this.#publishAllConnStates();
     return reopened;
   }
 
@@ -818,6 +815,11 @@ export class RemoteBroker {
       }
       this.#tickets.revokeConnection(browser.id);
       for (const channel of browser.channels.values()) {
+        // Idle channels have no output frame on which to notice the cut.
+        if (reason === 'authority-expired' || reason === 'generation-unconfirmed') {
+          channel.waitingForObserve = 'heartbeat';
+          channel.acquireOnOpen = false;
+        }
         // MAJOR-2: a request that the workstation was asked stays for its answer: a
         // delayed `granted` must release the workstation epoch and answer the browser
         // with a loss state, not drop the link. The bumped fence above makes it stale.
@@ -974,7 +976,6 @@ export class RemoteBroker {
     this.#publishAllConnStates();
     this.#closeRestrictedChannels();
     if (this.restrictedReason() !== undefined) this.closeTrunk();
-    this.#retryObservations();
     this.#schedule();
   }
 
@@ -1687,7 +1688,7 @@ export class RemoteBroker {
   }
 
   #retryChannel(channel: Channel, code: BrowserErrorCode): void {
-    channel.waitingForObserve = true;
+    channel.waitingForObserve = 'heartbeat';
     channel.acquireOnOpen = false;
     this.#sendChannel(channel, { t: 'err', ch: channel.ch, code, retryable: true, resuming: true });
   }
@@ -1709,32 +1710,39 @@ export class RemoteBroker {
     }
   }
 
-  #waitForObserve(channel: Channel, decision: PredicateDecision): boolean {
+  #waitForObserve(channel: Channel, decision: PredicateDecision, opening = false): boolean {
     if (decision.ok || !temporaryRefusal(decision.reason)) return false;
-    if (!channel.waitingForObserve) {
-      channel.waitingForObserve = true;
-      channel.acquireOnOpen = false;
-      // A terminal error makes the page abandon its channel. The existing
-      // restricted hint keeps the screen and disables writes while we wait.
-      if (channel.browserReady) this.#sendBrowser(channel.browser, this.#connState(channel.browser, true));
-    }
+    channel.waitingForObserve = 'heartbeat';
+    channel.acquireOnOpen = false;
+    if (channel.browserReady) this.#sendBrowser(channel.browser, this.#connState(channel.browser, true));
+    if (opening) this.#retryChannel(channel, this.#observeErrorCode(decision));
     return true;
   }
 
-  #retryObservations(fromSweep = false): void {
-    if (!this.#accepting) return;
+  needsReconfirmation(): boolean {
+    for (const node of this.#nodes.values()) {
+      for (const channel of node.channels) if (channel.waitingForObserve === 'heartbeat') return true;
+    }
+    return false;
+  }
+
+  /** Called synchronously from the locked renewal, after merging all restrictions. */
+  reconfirmObservations(): void {
+    if (!this.#accepting || !this.isAuditHealthy()) return;
     for (const node of this.#nodes.values()) {
       for (const channel of node.channels) {
-        if (!channel.waitingForObserve) continue;
+        if (channel.waitingForObserve !== 'heartbeat' || !this.#base(channel.browser).ok) continue;
+        // A redial still owes its first verified list. Neither this transition
+        // nor the list grants authority: every forward and relay checks it live.
+        channel.waitingForObserve = 'catalogue';
         this.#openMapping(channel);
-        // A sweep can win the race with the heartbeat or audit notification.
-        if (fromSweep && !channel.waitingForObserve) this.#publishConnState(channel.browser);
+        this.#publishConnState(channel.browser);
       }
     }
   }
 
   #allowMapping(channel: Channel, observe: PredicateDecision): boolean {
-    if (this.#waitForObserve(channel, observe)) return false;
+    if (this.#waitForObserve(channel, observe, true)) return false;
     if (!observe.ok) {
       if (channel.waitingForObserve) this.#endObservation(channel, observe.reason);
       else {
@@ -1756,7 +1764,7 @@ export class RemoteBroker {
     const link = channel.node.link;
     if ((!link || channel.mapping) && !channel.waitingForObserve) return;
     if (!channel.browserReady || !channel.browser.socket) return;
-    if (channel.waitingForObserve && !link?.catalogueChecked && this.#base(channel.browser).ok) return;
+    if (channel.waitingForObserve === 'heartbeat' || (channel.waitingForObserve && !link?.catalogueChecked)) return;
     // MAJOR-1: the observe predicate is re-evaluated at forward time — an
     // authority, barrier or clock loss between admission and this forward must
     // not leak a `term.open` onto an already-admitted link.
@@ -1765,7 +1773,7 @@ export class RemoteBroker {
     if (channel.waitingForObserve) {
       // A heartbeat can succeed before the watchdog drops the link. Only
       // replace the workstation mapping, never the page's channel or credit.
-      channel.waitingForObserve = false;
+      channel.waitingForObserve = undefined;
       if (channel.mapping) {
         this.#release(channel, 'released');
         this.#unmap(channel, true);
@@ -3829,7 +3837,7 @@ export class RemoteBroker {
             if (!expired.has(channel.sid)) continue;
             this.#release(channel, 'released');
             channel.mapping?.chat?.watch?.close('closed');
-            if (!channel.waitingForObserve) this.#retryChannel(channel, 'not-available');
+            this.#retryChannel(channel, 'not-available');
           }
           node.revision = ++this.#catalogueRevision;
           for (const browser of this.#browsers.values()) {
@@ -3958,8 +3966,8 @@ export class RemoteBroker {
     });
     // Exclusion ends the subscription with the same cause on every page, including this one.
     if (withdrawn(record)) return this.#withdraw(link.node, [channel.sid], 'opt-out');
-    // The peer may already have freed this mapping. Retry on the next sweep
-    // or link, never in the peer's error handler or with the old lease.
+    // The peer may already have freed this mapping. Retry after reconfirmation,
+    // never in the peer's error handler or with the old lease.
     if (temporaryRefusal(record.code) || retryableTerminalError(record)) {
       this.#retire(channel);
       return this.#retryChannel(channel, browserErrorCode(record.code));

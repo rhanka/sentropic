@@ -155,8 +155,10 @@ export interface BrokerGenerationHooks {
    * the generation-unconfirmed close.
    */
   readonly onAuthorityExpired?: (info: { readonly hardExpiry: boolean; readonly reason: RenewalFailure }) => void;
-  /** Every successful full-row heartbeat: merge newly discovered restrictions. */
-  readonly onHeartbeatRow?: (row: ControlStateFullRow, reconfirmed: boolean) => void;
+  /** A held observation needs a locked row even if the original lease still holds. */
+  readonly needsReconfirmation?: () => boolean;
+  /** Only a locked read can reconfirm observations. Restored authority also updates status hints. */
+  readonly onHeartbeatRow?: (row: ControlStateFullRow, reconfirmed: boolean, restored: boolean) => void;
   /** The predecessor barrier completed and the watermark committed. */
   readonly onBarrierComplete?: (fencedThroughGeneration: number) => void;
 }
@@ -226,7 +228,7 @@ function renewalFailure(error: unknown): RenewalFailure {
 
 /** One deadline covers checkout and execution. Only the winner can return a row. */
 async function heartbeatQuery(pool: BrokerGenerationPool, clock: BrokerClock, generation: number, boot: string,
-  resuming: () => boolean, accept: (row: ControlStateFullRow | undefined) => void) {
+  resuming: () => boolean, accept: (row: ControlStateFullRow | undefined, locked: boolean) => void) {
   const elapsed = () => clock.monotonicMs?.() ?? performance.now();
   const deadline = elapsed() + queryTimeoutMs;
   let client: pg.PoolClient | undefined;
@@ -256,7 +258,8 @@ async function heartbeatQuery(pool: BrokerGenerationPool, clock: BrokerClock, ge
     let result = await Promise.race([query(), failure]);
     // After a stalled event loop the socket can run before the overdue timer.
     if (elapsed() >= deadline) throw heartbeatTimeout;
-    if (result.rows.length && resuming() && client) {
+    const reconfirming = result.rows.length > 0 && resuming();
+    if (reconfirming && client) {
       // The UPDATE can have committed before a takeover or stop while its
       // reply was in transit. At reopening only, hold the current row through
       // synchronous acceptance. Closing this client releases the read lock.
@@ -265,7 +268,7 @@ async function heartbeatQuery(pool: BrokerGenerationPool, clock: BrokerClock, ge
       result = await Promise.race([client.query<ControlStateFullRow>(resumeSql, [generation, boot]), failure]);
       if (elapsed() >= deadline) throw heartbeatTimeout;
     } else reusable = true;
-    accept(result.rows[0]);
+    accept(result.rows[0], reconfirming && !!client);
   } finally {
     finished = true;
     cancel();
@@ -366,12 +369,12 @@ export function createBrokerGeneration(options: BrokerGenerationOptions = {}): B
     if (!closeBegun) options.hooks?.onSuperseded();
   }
 
-  function mergeRow(row: ControlStateFullRow, reconfirmed = false): void {
+  function mergeRow(row: ControlStateFullRow, reconfirmed = false, restored = false): void {
     if (row.state_generation !== undefined) stateGeneration = Math.max(stateGeneration, toNumber(row.state_generation));
     if (row.fenced_through_generation !== undefined) {
       fencedThroughGeneration = Math.max(fencedThroughGeneration, toNumber(row.fenced_through_generation));
     }
-    options.hooks?.onHeartbeatRow?.(row, reconfirmed);
+    options.hooks?.onHeartbeatRow?.(row, reconfirmed, restored);
   }
 
   /**
@@ -421,12 +424,13 @@ export function createBrokerGeneration(options: BrokerGenerationOptions = {}): B
           await heartbeatQuery(pool, clock, brokerGeneration, bootId, () => {
             // A socket can beat an overdue watchdog. Retire expired grants first.
             checkAuthority();
-            return !confirmed || authorityBootDeadline === null || clockUnqualified;
-          }, row => {
+            return !confirmed || authorityBootDeadline === null || clockUnqualified ||
+              options.hooks?.needsReconfirmation?.() === true;
+          }, (row, locked) => {
             applying = true;
             if (!row) return fenceSelf();
             // The extra read can itself straddle the previous window.
-            if (!confirmed) checkAuthority();
+            if (locked) checkAuthority();
             const receivedAtMs = clock.now();
             const wasConfirmed = confirmed;
             // The row hook renews native links using the newly installed window.
@@ -435,7 +439,7 @@ export function createBrokerGeneration(options: BrokerGenerationOptions = {}): B
               lastConfirmedAt = receivedAtMs;
               lastFailure = undefined;
             }
-            mergeRow(row, confirmed && !wasConfirmed);
+            mergeRow(row, confirmed && locked, confirmed && !wasConfirmed);
           });
           return;
         } catch (error) {

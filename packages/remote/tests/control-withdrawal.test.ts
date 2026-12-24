@@ -646,6 +646,8 @@ test('an admitted observer waits through a missed workspace check and a remap un
   assert.deepEqual(owner.socket.all('term.exit'), []);
   await check('yes');
   h.broker.sweep();
+  assert.equal(opens(node, terminal.sid), 1);
+  h.broker.reconfirmObservations();
   assert.equal(opens(node, terminal.sid), 2);
   node.opened(node.socket.last('term.open').ch, 0, terminal);
   assert.deepEqual(owner.socket.all('term.opened').map(f => f.ch), [2]);
@@ -827,6 +829,8 @@ test('workspace grace expiry stops keys and output until rechecked on the same l
   assert.equal(opens(node, terminal.sid), 1);
   assert.deepEqual(node.socket.all('credit').filter(f => f.ch === ch), before.filter(f => f.ch === ch));
   assert.equal(owner.socket.all('term.out').length, 1);
+  h.broker.reconfirmObservations();
+  assert.equal(opens(node, terminal.sid), 1);
   await check('yes');
   const request = node.socket.last('term.open');
   assert.deepEqual([request.afterSeq, request.mode], [1, 'observe']);
@@ -918,6 +922,7 @@ for (const state of ['shared', 'withdrawn', 'left out'] as const) {
     h.clock.advance(1);
     denied(owner);
     assert.equal(revoked(h, terminal.sid), state === 'shared' ? 0 : 1);
+    h.broker.reconfirmObservations();
     await check('yes', false);
     if (state === 'withdrawn') denied(owner);
     if (state === 'left out') owner.open(node);

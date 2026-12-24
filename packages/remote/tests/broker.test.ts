@@ -575,6 +575,8 @@ test('should relay a workstation terminal error on the same browser channel and 
 
   // The broker retries the first open without a second browser request.
   s.service.sweep();
+  assert.equal(node.socket.last('term.open').ch, refused);
+  s.service.reconfirmObservations();
   const failed = node.socket.last('term.open').ch;
   assert.notEqual(failed, refused);
   node.opened(failed);
