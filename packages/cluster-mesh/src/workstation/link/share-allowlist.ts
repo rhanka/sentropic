@@ -35,7 +35,7 @@ import {
   validateSessionTarget,
   type ExclusionsLocationOptions
 } from "./exclusions.js";
-import { isShareRevision } from "./authority-ids.js";
+import { parseShareAllowlistFile } from '../local/h2a/runtime/remote-agent/share-allowlist.js';
 import { isCanonicalCatalogueSid, nativeCatalogueSid } from "../shared/wire-ids.js";
 
 export const SHARE_MODE_OPT_IN = "opt-in" as const;
@@ -53,6 +53,7 @@ export interface StoredShareOptInEntry {
    */
   readonly shareRevision: string;
   readonly liveChatRevision?: string;
+  readonly historyRevision?: string;
 }
 
 /** Mint the 128-bit base64url revision of one successful opt-in. */
@@ -61,7 +62,7 @@ export function mintShareRevision(): string {
 }
 
 export interface StoredShareAllowlistFile {
-  readonly version: 1 | 2;
+  readonly version: 1 | 2 | 3;
   readonly entries: readonly StoredShareOptInEntry[];
 }
 
@@ -171,67 +172,9 @@ function atomicWriteJson0600(
   }
 }
 
-function isNonEmptyString(value: unknown): value is string {
-  return typeof value === "string" && value.length > 0;
-}
-
 // Keep the v1 layout readable by terminal-only installations whenever possible.
 function shareFile(entries: readonly StoredShareOptInEntry[]): StoredShareAllowlistFile {
-  return { version: entries.some(e => e.liveChatRevision !== undefined) ? 2 : 1, entries };
-}
-
-function parseShareAllowlistFile(raw: string): StoredShareAllowlistFile | null {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return null;
-  }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
-  const obj = parsed as Record<string, unknown>;
-  for (const key of Object.keys(obj)) {
-    if (key !== "version" && key !== "entries") return null;
-  }
-  const version = obj["version"];
-  if ((version !== 1 && version !== 2) || !Array.isArray(obj["entries"])) return null;
-  const entries: StoredShareOptInEntry[] = [];
-  for (const item of obj["entries"] as unknown[]) {
-    if (!item || typeof item !== "object" || Array.isArray(item)) return null;
-    const rec = item as Record<string, unknown>;
-    const live = version === 2 && Object.hasOwn(rec, "liveChatRevision");
-    if (live && rec["liveChatRevision"] !== rec["shareRevision"]) return null;
-    const keys = Object.keys(rec).filter(key => !live || key !== "liveChatRevision").sort();
-    if (keys.length !== 5) return null;
-    if (
-      keys[0] !== "hostGeneration" ||
-      keys[1] !== "incarnation" ||
-      keys[2] !== "optedInAt" ||
-      keys[3] !== "shareRevision" ||
-      keys[4] !== "sid"
-    ) {
-      return null;
-    }
-    if (!isNonEmptyString(rec["sid"]) || !isCanonicalCatalogueSid(rec["sid"])) return null;
-    if (!isNonEmptyString(rec["hostGeneration"]) || !isNonEmptyString(rec["incarnation"])) return null;
-    if (!isNonEmptyString(rec["optedInAt"])) return null;
-    // A half-written or hand-edited revision is not a revision: the store
-    // refuses rather than authorizing on a malformed identity.
-    if (!isShareRevision(rec["shareRevision"])) return null;
-    entries.push({
-      sid: rec["sid"],
-      hostGeneration: rec["hostGeneration"],
-      incarnation: rec["incarnation"],
-      optedInAt: rec["optedInAt"],
-      shareRevision: rec["shareRevision"],
-      ...(live ? { liveChatRevision: rec["shareRevision"] } : {})
-    });
-  }
-  const seen = new Set<string>();
-  for (const entry of entries) {
-    if (seen.has(entry.sid)) return null;
-    seen.add(entry.sid);
-  }
-  return { version, entries };
+  return { version: entries.some(e => e.historyRevision) ? 3 : entries.some(e => e.liveChatRevision !== undefined) ? 2 : 1, entries };
 }
 
 function readShareAllowlistUnlocked(filePath: string): ShareAllowlistReadResult {
