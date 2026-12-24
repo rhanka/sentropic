@@ -239,6 +239,8 @@ interface Node {
   verifiedSlice?: CatalogueSlice;
   /** Monotonic sequence guarding async workspace verification against stale overwrites. */
   verifySeq?: number;
+  /** The slice that the pages are given while sessions are withdrawn, for the slice it was made from. */
+  shown?: { from: CatalogueSlice; withdrawn: ReadonlySet<string>; slice: CatalogueSlice };
 }
 
 interface Link {
@@ -253,6 +255,8 @@ interface Link {
    * closes one that the workstation may still have open: see `#closeLater`.
    */
   retired: Map<number, { sid: string; at?: number; opened: boolean }>;
+  /** B1 (r2): sessions withdrawn on a channel of this link, not shared until its list names them again. */
+  withdrawn?: ReadonlySet<string>;
   nextCh: number;
   watching: boolean;
   /** Undefined until the first list of this link, false once the workstation withdrew its list. */
@@ -794,24 +798,31 @@ export class RemoteBroker {
   }
 
   /**
-   * B2: the workstation says that it no longer shares `sid`, on any of its channels, open,
-   * left behind or already closed here. Every page of it loses it at once, and every grant
-   * goes. The workstation retires these channels itself: a frame for one it has already
-   * retired cuts its link, and every session on it (M4), so nothing goes back at once.
-   * As for `revokeShare`, the grants go when a page had the session (`touched`).
+   * B2: the workstation says that it no longer shares `sid`, on one of its channels, open, left
+   * behind or already closed here, or its list does not name it any more. Every page of it loses
+   * it at once. The workstation retires these channels itself: a frame for one it has already
+   * retired cuts its link, and every session on it (M4, FL8), so nothing goes back at once.
+   * B1 (r2): that channel shows that the session was shared, even with no page left on it: every
+   * grant goes, once, and the session is not shared until the list of the link names it again.
    */
-  #withdraw(link: Link, sid: string, touched = false): void {
+  #withdraw(link: Link, sid: string, reason: 'opt-out' | undefined = 'opt-out'): void {
     for (const channel of [...link.node.channels]) {
       if (channel.sid !== sid) continue;
-      touched = true;
       this.#retire(channel);
       // Closed later, unless the workstation closes it first or ends its open with an error.
       this.#unmap(channel, true, true);
-      this.#sendChannel(channel, { t: 'term.exit', ch: channel.ch, sid, reason: 'opt-out' });
+      this.#sendChannel(channel, { t: 'term.exit', ch: channel.ch, sid, ...(reason ? { reason } : {}) });
       this.#remove(channel);
     }
-    if (touched) this.#shareRevoked(sid);
-    else this.#audit.record('share-revoked', 1, { sid });
+    if (link.withdrawn?.has(sid)) return;
+    link.withdrawn = new Set([...(link.withdrawn ?? []), sid]);
+    this.#shareRevoked(sid);
+    const node = link.node;
+    if (!node.revision || node.link !== link) return;
+    node.revision = ++this.#catalogueRevision;
+    for (const browser of this.#browsers.values()) {
+      if (sameScope(browser.session, node.attachment)) this.#publish(browser);
+    }
   }
 
   /**
@@ -1036,10 +1047,17 @@ export class RemoteBroker {
    * every forwarded session operation carries the current share revision.
    */
   #visibleSlice(attachment: CatalogueAttachment): CatalogueSlice | undefined {
-    if (!this.#verifyWorkspace) return this.#readModel.read(attachment);
     const { meshId, tenantId, userId, enrolmentRef, nodeId } = attachment;
-    const key = JSON.stringify([meshId, tenantId, userId, enrolmentRef, nodeId]);
-    return this.#nodes.get(key)?.verifiedSlice;
+    const node = this.#nodes.get(JSON.stringify([meshId, tenantId, userId, enrolmentRef, nodeId]));
+    const base = this.#verifyWorkspace ? node?.verifiedSlice : this.#readModel.read(attachment);
+    // B1 (r2): a session withdrawn on a channel is not shared, whatever an older row says.
+    const withdrawn = node?.link?.withdrawn;
+    if (!base || !node || !withdrawn?.size) return base;
+    if (node.shown?.from !== base || node.shown.withdrawn !== withdrawn) {
+      const rows = base.rows.map((row) => withdrawn.has(row.sid) ? Object.freeze({ ...row, operable: false, excluded: true }) : row);
+      node.shown = { from: base, withdrawn, slice: Object.freeze({ ...base, rows: Object.freeze(rows) }) };
+    }
+    return node.shown.slice;
   }
 
   #shareRevisionOf(
@@ -1628,7 +1646,7 @@ export class RemoteBroker {
       if (record.t === 'err') {
         if (mapping.opened) this.#closeLater(link, record.ch, channel.sid);
         this.#trunkError(channel, record);
-        if (withdrawn(record)) this.#withdraw(link, channel.sid, true);
+        if (withdrawn(record)) this.#withdraw(link, channel.sid);
         return;
       }
       this.#sendChannel(channel, { t: 'term.exit', ch: channel.ch, sid: channel.sid });
@@ -1664,7 +1682,7 @@ export class RemoteBroker {
       });
       this.#retire(channel);
       this.#remove(channel);
-      if (record.t === 'term.closed' && record.reason === 'opt-out') this.revokeShare(record.sid);
+      if (withdrawn(record)) this.#withdraw(link, channel.sid);
       return;
     }
     if (!mapping.opened) return this.#dropLink(link, 'protocol-error');
@@ -3691,6 +3709,12 @@ export class RemoteBroker {
     const result = link.catalogue.receive(record, bytes);
     if (result.kind === 'protocol-error') return this.#dropLink(link, 'protocol-error');
     link.credit.sent(bytes);
+    // B1 (r2): what the list says of a withdrawn session after the withdrawal holds again. A whole
+    // list says it of every session.
+    if (result.kind === 'published' && link.withdrawn) {
+      const named = record.t === 'cat.delta' ? new Set([...record.upserts.map(({ sid }) => sid), ...record.removes]) : undefined;
+      link.withdrawn = named ? new Set([...link.withdrawn].filter((sid) => !named.has(sid))) : undefined;
+    }
     if (link.watching) this.#grantCatalogue(link);
     if (result.kind === 'published' && link.watching) {
       if (result.omissionChanged !== undefined) this.#audit.record('catalogue-omitted', result.omissionChanged);
