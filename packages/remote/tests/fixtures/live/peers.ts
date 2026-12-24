@@ -43,8 +43,9 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
   let written = 0;
   let refusal: string | undefined;
   const send = (frame: Wire) => socket.send(encodeRecord({ v: 1, s: ++seq, ...frame }, 32_768), { binary: true });
-  const tellerOf = (told: readonly ChatEvent[]) => storyteller(told, (record) => send({ ...record }));
-  let story = events && tellerOf(events);
+  let told = [...events ?? []];
+  const teller = () => storyteller(told, (record) => send({ ...record }));
+  let story = events && teller();
   let watch: Wire | undefined;
   const tell = () => { if (watch) story?.read(watch as unknown as Parameters<typeof story.read>[0]); };
   const answer = (frame: Wire) => {
@@ -84,14 +85,9 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
       send({ ...screen, t: 'term.out', firstSeq: written, lastSeq: written, seg: 0, segLast: true, dataB64: Buffer.from(text).toString('base64') });
     },
     /** The chat of the session is shared from now on, with what is already written in it. */
-    share(told: readonly ChatEvent[]) { story = tellerOf(told); tell(); },
-    /** The first question of a session that had none, then what follows it. */
-    begin([question, ...others]: readonly ChatEvent[]) {
-      const told = [question];
-      this.share(told);
-      told.push(...others);
-      story!.tell();
-    },
+    share(written: readonly ChatEvent[]) { told = [...written]; story = teller(); tell(); },
+    /** Its conversation goes on. */
+    goOn(more: readonly ChatEvent[]) { told.push(...more); story!.tell(); },
     /** It opens no terminal any more, for this reason; without one it opens them again. */
     refuse(code?: string) { refusal = code; },
     /** Someone on the workstation takes the control back. */

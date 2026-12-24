@@ -90,6 +90,29 @@ test('should show the lines of a change and of a written file, and the whole pat
   assert.doesNotMatch(await conversation.innerText(), /\\n|\{"|"(?:file_path|old_string|new_string|content)"/, 'nothing that only a program reads');
 });
 
+test('should keep the place of who reads the lines of a file while it is written', async (t) => {
+  const line = (day: number) => `day ${day}: the total of its sales`;
+  const request = JSON.stringify({ file_path: 'data/days.txt', content: Array.from({ length: 90 }, (_, at) => line(at + 1)).join('\n') });
+  const turn = tape('days');
+  turn.user('Write one line for each day.');
+  turn.emit('tool_call_start', { tool_call_id: 'w', name: 'Write', args: request.slice(0, request.indexOf('day 60') + 9) });
+  const { page, desk, thread, call, open } = await opened(t, turn.events);
+  await open('Write');
+  const frame = call('Write').getByRole('group', { name: 'content' });
+  const place = async () => ({ top: await frame.evaluate((node) => node.scrollTop), line: (await frame.getByText(line(30), { exact: true }).boundingBox())!.y });
+  const [{ x, y, width, height }, edge] = [(await frame.boundingBox())!, (await thread.boundingBox())!];
+  const from = Math.min(y + height, edge.y + edge.height) - 20;
+  await swipe(page, { x: x + width / 2, y: from }, { y: y + 20 - from });
+  const before = await place();
+  assert.ok(before.top > 200, 'the finger went down in the file');
+  desk.goOn([{ type: 'tool_call_delta', streamId: 'days', sequence: turn.events.length + 1, data: { tool_call_id: 'w', delta: request.slice(request.indexOf('day 60') + 9) } }]);
+  await frame.getByText(line(90), { exact: true }).waitFor({ state: 'attached', timeout: 5_000 });
+  await page.screenshot({ path: '/shots/phone-being-written.png' });
+  assert.deepEqual(await place(), before, 'the same line, at the same place');
+  await open('Write');
+  assert.equal(await frame.count(), 0);
+});
+
 test('should open the line under the finger, also when it is the last one in sight', async (t) => {
   const turn = tape('files');
   turn.user('Read each file of the report.');
@@ -210,7 +233,9 @@ test('should not ask to check the share of a session that has no message yet', a
   await page.screenshot({ path: '/shots/phone-no-message.png' });
   assert.doesNotMatch(await page.locator('body').innerText(), /[Vv]érifie/);
   const answered = page.waitForResponse('**/history*', { timeout: 10_000 });
-  desk.begin(weeklyReport());
+  const [question, ...answer] = weeklyReport();
+  desk.share([question]);
+  desk.goOn(answer);
   await conversation.getByText('All three checks passed.').waitFor({ timeout: 5_000 });
   await answered;
   await page.waitForTimeout(500);
