@@ -43,8 +43,8 @@ st-chat-code-workspace {
 st-chat-code-workspace > * { min-inline-size: 0; min-block-size: 0; overflow: auto; }
 /* No name of the list makes it wider than its place. */
 st-chat-code-workspace > aside { grid-template-columns: minmax(0, 1fr); }
-/* Beside a session the list has the height of the page. The design system cuts it under 64rem, where its own panels are stacked. */
-@media (min-width: 48rem) { #remote-root st-chat-code-workspace > aside > .st-appShell__panelRegion { max-block-size: none; } }
+/* The list has the whole height of its column. The design system cuts it under 64rem, where its own panels are stacked. */
+#remote-root st-chat-code-workspace > aside > .st-appShell__panelRegion { max-block-size: none; }
 @media (max-width: 47.999rem) {
   .st-appShell__body > st-chat-code-workspace { grid-template-columns: minmax(0, 1fr); }
 }
@@ -114,6 +114,10 @@ st-chat-composer p { flex: 1 0 100%; }
   }
   st-chat-code-workspace:has([slot=empty]:not([hidden])) { grid-template-rows: auto minmax(0, 1fr); }
   st-chat-code-workspace:has([slot=empty]:not([hidden])) > aside { max-block-size: 48dvh; }
+  /* While a session can be opened, the card under the list only says so: the list takes the place that it leaves. */
+  st-chat-code-workspace:has([slot=empty]:not([hidden])):has(.st-chatSessionList__item:not([aria-disabled])) > aside {
+    max-block-size: max(48dvh, 100dvh - 16rem);
+  }
 }
 #remote-root st-chat-code-workspace > aside.st-appShell__navigationPanel {
   inline-size: 100%;
@@ -179,7 +183,7 @@ st-chat-composer textarea:focus { outline: none; }
    design system publishes both. A line is at least 44 px high, and its text never pushes the page. */
 st-chat-session-list, st-chat-thread { display: block; min-inline-size: 0; }
 
-.st-chatSessionList { display: grid; gap: var(--st-spacing-4, 1rem); padding: var(--st-spacing-3, .75rem); }
+.st-chatSessionList { display: grid; gap: var(--st-spacing-4, 1rem); padding-block: var(--st-spacing-3, .75rem); }
 .st-chatSessionList__group { display: grid; gap: var(--st-spacing-1, .25rem); }
 .st-chatSessionList__groupHeading {
   color: var(--st-semantic-text-secondary); font-size: .75rem; font-weight: 650; margin: 0; padding: 0 var(--st-spacing-2, .5rem);
