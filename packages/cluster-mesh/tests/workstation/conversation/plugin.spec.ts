@@ -1,0 +1,119 @@
+import { existsSync, lstatSync, readFileSync, readdirSync, renameSync, symlinkSync, unlinkSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+import { sample } from './fixtures.js';
+import { host, piece } from './plugin-host.js';
+
+const chunks = [piece('one '), { kind: 'thinking', text: 'PRIVATE' }, piece('two '), { kind: 'stop' }];
+const request = { index: 0, turnId: 't', model: 'test', effort: 'high', messageCount: 3 };
+
+describe('Claude Code turn.step plugin', () => {
+  it('ships a single turn.step module in the package', () => {
+    const json = (name: string) => JSON.parse(readFileSync(new URL('../../../' + name, import.meta.url), 'utf8'));
+    expect(json('package.json').files).toContain('assets/claude-live-text');
+    expect(json('assets/claude-live-text/.claude-plugin/plugin.json').name).toBe('sentropic-live-text');
+    expect(json('assets/claude-live-text/hooks/hooks.json')).toEqual({ modules: ['./register.js'] });
+    expect(host().events).toEqual(['turn.step']);
+  });
+
+  it('passes every original piece first and the same request once, even on each throw or rejection', async () => {
+    const trial = async (failAt: number, reject = false, withdraw = false) => {
+      const h = host(failAt, reject);
+      h.ask();
+      if (withdraw) h.afterWrite(() => unlinkSync(h.file('want')));
+      expect(await h.run(chunks)).toEqual([0, 1, 2, 3]);
+      await h.advance(200);
+      expect(h.early).toEqual([]);
+      expect(h.requests).toEqual([request]);
+      return h;
+    };
+    const baseline = await trial(-1);
+    expect(baseline.read()).toEqual(sample('one two '));
+    expect(baseline.calls).toEqual(expect.arrayContaining(['kind', 'text', 'timer', 'write', 'rename']));
+    for (let i = 1; i <= baseline.calls.length; i++) {
+      await trial(i);
+      await trial(i, true);
+    }
+    const cleanup = (await trial(-1, false, true)).calls.indexOf('remove') + 1;
+    expect(cleanup).toBeGreaterThan(0);
+    await trial(cleanup, false, true);
+    await trial(cleanup, true, true);
+  });
+
+  it('publishes the cumulative text at most every 200 ms, detecting retries and block changes', async () => {
+    const h = host();
+    h.ask();
+    await h.run(chunks);
+    expect(h.read()).toEqual(sample('one '));
+    await h.advance(199);
+    expect(h.read()).toEqual(sample('one '));
+    await h.advance(1);
+    expect(h.read()).toEqual(sample('one two '));
+    expect(lstatSync(h.file('live')).mode & 0o777).toBe(0o600);
+    expect(existsSync(h.file('part'))).toBe(false);
+    for (const index of [0, 1]) {
+      const retry = host();
+      retry.ask();
+      await retry.run([piece('first'), { kind: 'engine' }, piece('next', index)]);
+      await retry.advance(200);
+      expect(retry.read()).toEqual(sample('next', { attempt: index === 0 ? 1 : 0, block: index }));
+    }
+  });
+
+  it('can start in mid-answer and ignores agents, unasked sessions and oversized UTF-8 envelopes', async () => {
+    const h = host();
+    await h.run(chunks);
+    expect(h.calls).not.toContain('write');
+    h.ask();
+    await h.advance(200);
+    expect(h.read()).toEqual(sample('one two '));
+    const child = host();
+    child.ask();
+    expect(await child.run(chunks, 'child')).toEqual([0, 1, 2, 3]);
+    await child.run([piece('🌱'.repeat(16_384))]);
+    expect(child.calls).not.toContain('write');
+    expect(child.requests).toEqual([{ ...request, agentId: 'child' }, request]);
+  });
+
+  it('stops at withdrawal, between write and rename, and ten seconds after the last renewal', async () => {
+    for (const why of ['detach', 'expired', 'race']) {
+      const h = host();
+      h.ask();
+      if (why === 'race') h.afterWrite(() => unlinkSync(h.file('want')));
+      await h.run(chunks);
+      if (why === 'detach') h.withdraw();
+      await h.advance(10_001);
+      expect(h.calls.filter(name => name === 'write')).toHaveLength(1);
+      if (why === 'expired') expect(h.read()).toEqual(sample('one '));
+      else expect(readdirSync(h.dir)).toEqual([]);
+      if (why === 'race') expect(h.calls).not.toContain('rename');
+    }
+  });
+
+  it('refuses a withdrawn request even if the answer is in flight', async () => {
+    const h = host();
+    h.ask();
+    h.beforeList(h.withdraw);
+    expect(await h.run(chunks)).toEqual([0, 1, 2, 3]);
+    expect(h.calls).not.toContain('write');
+  });
+
+  it('never writes through a linked request, folder, live file or part', async () => {
+    for (const ext of ['want', 'part', 'live', 'dir']) {
+      const h = host();
+      h.ask();
+      const path = ext === 'dir' ? h.dir : h.file(ext);
+      if (ext === 'want') {
+        renameSync(path, h.file('other'));
+        symlinkSync(h.file('other'), path);
+      } else if (ext === 'dir') {
+        renameSync(path, path + '.other');
+        symlinkSync(path + '.other', path);
+      } else symlinkSync(h.file('want'), path);
+      await h.run(chunks);
+      expect(h.calls).not.toContain('rename');
+      expect(lstatSync(path).isSymbolicLink()).toBe(true);
+      expect(h.calls).not.toContain('write');
+      expect(readFileSync(h.file('want'), 'utf8')).toBe('');
+    }
+  });
+});
