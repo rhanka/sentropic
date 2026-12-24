@@ -55,7 +55,8 @@ describe('accounts: the first visit', () => {
     await adult.signIn(); const before = adult.cookies.get('__Host-accounts'); await adult.signIn();
     expect(adult.cookies.get('__Host-accounts')).not.toBe(before);
     expect(home.base.prepare('select count(*) as sessions from session').get()).toEqual({ sessions: 1 });
-    expect([(await adult.call('/session/end', {}))[0], adult.cookies.size, (await adult.call('/family'))[0]]).toEqual([204, 0, 401]);
+    expect([(await adult.call('/session/end', '', {}))[0], adult.cookies.size, (await adult.call('/family'))[0]]).toEqual([204, 0, 401]); // without JSON too
+    adult.cookies.set('__Host-accounts', before!); expect([(await adult.call('/session/end', '', {}))[0], adult.cookies.size]).toEqual([401, 0]);
   });
 });
 
@@ -76,7 +77,7 @@ describe('accounts: what a player sees', () => {
     await tablet.call('/connections', { nickname: [3, 3], message: 'meet me at the park' });
     await A.call('/people/child', { nickname: [2, 2], code: A.code, declared: true, name: 'Made Up' });
     const all = ['person', 'may_play_with', 'session'].map((table) => JSON.stringify(home.base.prepare(`select * from ${table}`).all())).join();
-    for (const secret of ['park', 'Made', '"4821', '4821"', A.cookies.get('__Host-accounts')!, tablet.cookies.get('__Host-accounts')!]) expect(all).not.toContain(secret);
+    for (const secret of ['park', 'Made', 'sign-in', '"4821', '4821"', A.cookies.get('__Host-accounts')!, tablet.cookies.get('__Host-accounts')!]) expect(all).not.toContain(secret);
     expect(home.logs).toEqual([]);
   });
 });
