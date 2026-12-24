@@ -53,6 +53,8 @@ export interface ChatLine {
 }
 /** Ask: an argument of a call, made to be read. A text goes on under itself, never past the side. */
 export type ChatArgument = { readonly name?: string } & ({ readonly text: string } | { readonly lines: readonly ChatLine[] });
+/** An answer that the person can give with one tap. `description`: under the button, for an option of the agent. */
+export interface ChatChoice { readonly value: string; readonly label: string; readonly description?: string }
 export type ChatBlock =
   | {
     readonly type: 'text'; readonly id: string; readonly text: string;

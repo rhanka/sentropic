@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { requestOf } from '../src/ui/chat/request.ts';
+import { askedOf, requestOf } from '../src/ui/chat/request.ts';
 
 const ask = (args: unknown) => requestOf(JSON.stringify(args), 'File');
 /** The lines of a change as a person reads them: what goes, what comes, what stays. */
@@ -74,4 +74,28 @@ test('a request of any depth and of any shape can be read, at once', () => {
   assert.ok(performance.now() - start < 2_000, 'a person who opens it does not wait');
   assert.deepEqual(read('{"old_string":{"toString":1},"new_string":[{"a":1}]}'), ['- toString: 1\n+ -\n+   a: 1']);
   assert.deepEqual(read('{"file_path":{"toString":null},"edits":[null,{"edits":"b"}]}'), ['File: toString: null', 'edit: null', 'edits: b']);
+});
+
+test('a request that is answered on the page is shown whole: what this page does not know leaves it without a button', () => {
+  const asked = (tool: string, args: unknown) => askedOf(tool, typeof args === 'string' ? args : JSON.stringify(args), 'File');
+  const names = (tool: string, args: unknown) => asked(tool, args)!.args.map((arg) => arg.name ?? 'change');
+  const edit = { replace_all: false, file_path, old_string: 'a', new_string: 'b' };
+  assert.deepEqual(names('Edit', edit), ['File', 'change', 'replace_all'], 'what is off makes nothing wider');
+  assert.deepEqual(names('Edit', { ...edit, replace_all: true }), ['replace_all', 'File', 'change']);
+  assert.deepEqual(names('Bash', { command: 'ls', timeout: 5, run_in_background: 'yes' }), ['run_in_background', 'command', 'timeout']);
+  assert.deepEqual(asked('Bash', { command: 'ls\r\nrm x\r' })!.args, [{ name: 'command', lines: [{ text: 'ls\\r' }, { text: 'rm x\\r' }] }]);
+  assert.deepEqual(asked('Edit', { ...edit, old_string: 'a\n', new_string: 'a\r\n' })!.args[1],
+    { lines: [{ text: 'a', change: 'removed' }, { text: 'a\\r', change: 'added' }, { text: '' }] }, 'a change that no eye would see');
+  const question = { question: 'Which one?', header: 'Base', multiSelect: false, options: [{ label: 'A\u200b', description: 'First' }, { label: 'B' }] };
+  assert.deepEqual(asked('AskUserQuestion', { questions: [question] }), { args: [{ name: 'Base', text: 'Which one?' }],
+    options: [{ value: '0', label: 'A\\u200b', description: 'First' }, { value: '1', label: 'B', description: '' }] });
+  const [option] = question.options;
+  for (const [tool, args] of [
+    ['Bash', '{"command":"ls"'], ['Bash', '{"command":"ls",}'], ['Bash', ''], ['Bash', 'null'], ['Bash', '["ls"]'], ['Bash', '{"command":"ls","__proto__":1}'],
+    ['Bash', {}], ['Bash', { command: ['ls'] }], ['Bash', { command: 'ls', timeout: null }], ['Bash', { command: 'ls', timeout: { a: 1 } }], ['Bash', { command: 'ls', env: 'A=1' }],
+    ['Edit', { file_path, old_string: 'a' }], ['Write', { content: 'a' }], ['WebFetch', { url: 'a', prompt: 'b', headers: 'c' }], ['Read', { file_path }], ['constructor', { command: 'ls' }],
+    ...[{ questions: [] }, { questions: [question, question] }, { questions: question }, { questions: [question], answers: {} }, { questions: [null] },
+      ...[{ multiSelect: true }, { options: [] }, { options: 'A' }, { options: [{ ...option, preview: 'x' }] }, { options: [option, 'B'] }, { header: 1 }, { more: 'x' }]
+        .map((other) => ({ questions: [{ ...question, ...other }] }))].map((args) => ['AskUserQuestion', args] as const),
+  ] as const) assert.equal(asked(tool, args), undefined, tool + ' ' + JSON.stringify(args));
 });

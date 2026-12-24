@@ -12,6 +12,8 @@ export interface Permission {
   readonly detail: string; readonly scope: string; readonly expiresAt: number; outcome?: string;
   /** Its texts are not whole: the terminal has the rest. */
   readonly cut: boolean;
+  /** What an answer given here names, and the request as it came: `answers.ts`. Without it, the terminal answers. */
+  readonly card?: { readonly approvalId: string; readonly argsDigest: string; readonly request: string };
 }
 export type Block = Text | Tool | Permission;
 
@@ -79,6 +81,8 @@ function ask(tool: Tool, more: string): Tool {
 /** The words of a call or of a request, as a person can judge them: what is not seen is written out, so a command never looks like another one. */
 export const plain = (words: string) => words.replaceAll('\r\n', '\n').replace(UNSEEN, (letter) =>
   letter.replace(/[^]/g, (unit) => '\\u' + unit.charCodeAt(0).toString(16).padStart(4, '0')));
+/** The same with every sign: a return of the carriage is written out too. For a request that is answered here. */
+export const exact = (words: string) => plain(words.replaceAll('\r', '\\r'));
 const named = (name: string) => {
   const letters = [...name];
   return plain(letters.length > NAME ? letters.slice(0, NAME).join('') + '…' : name);
@@ -95,7 +99,7 @@ function reduce(turns: Turns, { type, streamId, data }: Piece): void {
       side(turns, 'assistant', streamId);
     } else if (data.state === 'started') side(turns, 'assistant', streamId);
     else if (data.state === 'approval_required') {
-      const { displayId, toolName, scope, expiresAt } = data;
+      const { displayId, toolName, scope, expiresAt, approvalId, argsDigest } = data;
       const [name, target, detail] = [toolName, data.target, data.detail].map((words) => typeof words === 'string' ? words : '');
       side(turns, 'assistant', streamId).blocks.push({
         type: 'permission', key: 'permission:' + displayId,
@@ -103,6 +107,7 @@ function reduce(turns: Turns, { type, streamId, data }: Piece): void {
         tool: name && target && detail ? named(name) : 'unknown',
         target: plain(target), detail: plain(detail), scope: String(scope), expiresAt: Number(expiresAt),
         cut: shortened(target) || shortened(detail),
+        ...(typeof approvalId === 'string' && typeof argsDigest === 'string' ? { card: { approvalId, argsDigest, request: target } } : {}),
       });
     } else if (data.state === 'approval_resolved') {
       for (const message of turns.values()) for (const block of message.blocks) {
