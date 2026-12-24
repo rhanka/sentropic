@@ -907,3 +907,36 @@ test('a miss retains even a disabled verified row but never previews an unverifi
   h.clock.advance(10_000);
   assert.equal(page.socket.last('cat.snapshot.end').totalRows, 0);
 });
+
+test('a refused workspace withdraws the same verified row even when a newer check is pending', async () => {
+  for (const newer of ['pending', 'verified']) {
+    let refuse = () => {};
+    let phase = 'initial';
+    const h = controlledPages({
+      verifyWorkspace: async ({ workspaceId }) => {
+        if (phase === 'held') return new Promise<null>(resolve => { refuse = () => resolve(null); });
+        if (phase === 'pending') return new Promise<never>(() => {});
+        return { workspaceId, name: 'Lab' };
+      },
+    });
+    const page = h.page();
+    const node = h.workstation([h.row(terminal, { workspaceId: 'lab' })]);
+    await settle();
+    await controlling(h, node, terminal, 2, page);
+    phase = 'held';
+    node.changes({});
+    await settle();
+    phase = newer;
+    node.changes({});
+    await settle();
+    refuse();
+    await settle();
+    if (newer === 'pending') {
+      assert.deepEqual([held(page, 2), revoked(h, terminal.sid)], ['released', 1]);
+      denied(page);
+    } else {
+      await page.type(1);
+      assert.deepEqual([h.typed(node), revoked(h, terminal.sid)], [1, 0]);
+    }
+  }
+});
