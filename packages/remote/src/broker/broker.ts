@@ -159,6 +159,8 @@ const recoveryWireOp: Readonly<Record<RecoveryOp, RecoveryOpWire>> = Object.free
 const graceMs = 30_000;
 const idleMs = 15 * 60_000;
 const drainMs = 5_000;
+/** How long the site leaves the workstation to close a channel itself: see `#closeLater`. */
+const closeAfterMs = 5_000;
 const maxBrowsers = 256;
 const maxNodes = 128;
 const maxBrowserChannels = 32;
@@ -168,6 +170,12 @@ const maxTrunkChannels = 24;
 const maxSegmentBytes = 4 * 1024 * 1024;
 const offlineCatalogue = { rows: [], truncatedRows: 0, offline: true };
 const emptyCatalogue: CatalogueSlice = { rows: [], truncatedRows: 0 };
+/** The ends of a lease the workstation can report, and the answers to an acquire that are not a grant. */
+const losses: ReadonlySet<string> = new Set(['taken-back', 'idle-released', 'lost-link', 'released', 'lease-expired', 'clock-jump']);
+const refusals: ReadonlySet<string> = new Set(['refused-recent-human', 'refused-held', 'refused-step-up-required']);
+/** The workstation says that a session is not shared any more. */
+const withdrawn = (record: TrunkRecord) => (record.t === 'term.closed' && record.reason === 'opt-out') ||
+  (record.t === 'err' && record.code === 'excluded');
 
 interface Identity {
   generation: Generation;
@@ -238,12 +246,14 @@ interface Link {
   catalogue: CatalogueLink;
   credit: CreditLedger;
   channels: Map<number, Channel>;
-  /** Channels of pages that are gone, kept until the workstation has ended their lease. */
-  ending: Map<number, (record?: TrunkRecord) => void>;
+  /** Channels that no page uses any more and that the workstation may be closing itself. */
+  closing: Map<number, { sid: string; at: number; opened: boolean }>;
   nextCh: number;
   watching: boolean;
   /** Undefined until the first list of this link, false once the workstation withdrew its list. */
   catalogueReady?: boolean;
+  /** The workstation has not answered the last question of the site: its pages are told so. */
+  quiet?: boolean;
 }
 
 /** Server-internal snapshot. Re-resolve the reference before each delivery or effect. */
@@ -276,6 +286,8 @@ interface Mapping {
   opened: boolean;
   wire: Cursor;
   segment: number;
+  /** The acquire sent on this channel and not answered yet. There is one at most: an answer names no request. */
+  asking?: Attempt;
 }
 
 interface Lease {
@@ -292,6 +304,21 @@ interface Lease {
   leaseExpiresAtMs: number;
   /** One dedicated timer per lease, independent of the 1 s sweep. */
   cancelExpiry?: () => void;
+}
+
+/**
+ * One request for control, from its receipt to the answer of the workstation. Every check, refusal
+ * and answer goes through this object. Once it is not the attempt of its channel any more, the
+ * request does nothing, whatever a later request does on the same channel.
+ */
+interface Attempt {
+  /** The authorization fence at receipt: a revocation moves the fence. */
+  readonly fence: number;
+  /** The exact grant it uses. A passkey step sets its own. */
+  grant?: ConnectionControlGrant;
+  opId?: string;
+  /** Set when the workstation is asked: how long it may take, and the deadline its lease will have. */
+  asked?: { readonly until: number; readonly leaseExpiresAtMs?: number };
 }
 
 interface Sync {
@@ -315,23 +342,7 @@ interface Channel {
   mapping?: Mapping;
   parked?: Mapping;
   lease?: Lease;
-  acquireUntil?: number;
-  acquireChecking?: boolean;
-  /**
-   * The grant the in-flight acquire will use. `source` is opaque here: the
-   * grant was already validated before the await, and the post-audit recheck
-   * reads this field synchronously instead of awaiting `stepUpGate` again.
-   */
-  acquireGrantSource?: unknown;
-  pendingCtlOpId?: string;
-  /**
-   * MAJOR-2: the authorization fence captured when the acquire was forwarded.
-   * A workstation `granted` that arrives after an invalidation installs no
-   * lease: the fence no longer matches, and the epoch is released instead.
-   */
-  pendingCtlFence?: number;
-  /** The deadline forwarded with the acquire: the lease installed on `granted` ends exactly there. */
-  pendingLeaseExpiresAtMs?: number;
+  attempt?: Attempt;
   acquireOnOpen?: boolean;
   resume?: Pick<Resume, 'epoch' | 'lastAckedInSeq'>;
   sync?: Sync;
@@ -591,8 +602,11 @@ export class RemoteBroker {
         this.#schedule();
       },
       disconnect: () => {
-        this.#tickets.revokeConnection(browser.id);
-        if (this.#accepting && browser.socket === socket) this.#dropBrowser(browser, 'disconnected');
+        // A late close of a socket already replaced under the same id leaves the tickets of the new one.
+        if (browser.socket === socket) {
+          this.#tickets.revokeConnection(browser.id);
+          if (this.#accepting) this.#dropBrowser(browser, 'disconnected');
+        }
         this.#schedule();
       },
     };
@@ -633,7 +647,7 @@ export class RemoteBroker {
     this.#nodes.set(key, node);
     const link: Link = {
       node, socket, mayOperate, catalogue: this.#catalogue.onAdmitted(node.attachment),
-      credit: new CreditLedger(), channels: new Map(), ending: new Map(), nextCh: 2, watching: false,
+      credit: new CreditLedger(), channels: new Map(), closing: new Map(), nextCh: 2, watching: false,
     };
     node.link = link;
     this.#audit.record('trunk-connected', 1, { nodeId });
@@ -652,7 +666,34 @@ export class RemoteBroker {
         if (this.#accepting && link.node.link === link) this.#dropLink(link, 'disconnected');
         this.#schedule();
       },
+      quiet: (quiet: boolean) => {
+        this.#expire();
+        if (this.#accepting && link.node.link === link) this.#quiet(link, quiet);
+        this.#schedule();
+      },
     };
+  }
+
+  /**
+   * RESULTS #15: the workstation left a question of the site without an answer. Its pages are
+   * told at once that it is away, as when its link ends, instead of 45 s later; what it sends
+   * meanwhile is not shown, so that nothing is lost on the screen. If it answers again, this
+   * link ends: the workstation dials again at once, and each page takes up its terminal, and
+   * its control, from what it last received, as after any cut of the link.
+   */
+  #quiet(link: Link, quiet: boolean): void {
+    if (!quiet) {
+      if (link.quiet) this.#dropLink(link, 'disconnected');
+      return;
+    }
+    if (link.quiet) return;
+    link.quiet = true;
+    this.#audit.record('link-quiet', 1, { nodeId: link.node.attachment.nodeId });
+    if (!link.node.revision) return;
+    link.node.revision = ++this.#catalogueRevision;
+    for (const browser of this.#browsers.values()) {
+      if (sameScope(browser.session, link.node.attachment)) this.#publish(browser);
+    }
   }
 
   /** Releases every active remote controller lease without terminating local CLI processes (SAT-12). */
@@ -682,12 +723,10 @@ export class RemoteBroker {
       }
       this.#tickets.revokeConnection(browser.id);
       for (const channel of browser.channels.values()) {
-        channel.acquireChecking = undefined;
-        channel.acquireGrantSource = undefined;
-        // MAJOR-2: `acquireUntil` and the `pendingCtl*`/`pendingLease*` fields are left
-        // for the `granted` path to consume: a delayed `granted` must release
-        // the workstation epoch and answer the browser with a loss state,
-        // not drop the link. The bumped fence above is what makes it stale.
+        // MAJOR-2: a request that the workstation was asked stays for its answer: a
+        // delayed `granted` must release the workstation epoch and answer the browser
+        // with a loss state, not drop the link. The bumped fence above makes it stale.
+        if (!channel.attempt?.asked) channel.attempt = undefined;
       }
     }
     this.releaseAllLeases('released');
@@ -724,17 +763,41 @@ export class RemoteBroker {
         this.#remove(channel);
       }
     }
-    if (touched) {
-      // r4 M7/M8: a broker-known opt-out invalidates ALL browser control grants
-      // and pending ceremonies on this broker (the v1 conservative global rule),
-      // plus the session's library step-up authorizations.
-      this.invalidateAuthorizations('share-revoked');
-      for (const browser of this.#browsers.values()) {
-        try { this.#revokeStepUp?.(browser.session.siteSessionId); } catch { /* best-effort */ }
-      }
+    if (touched) this.#shareRevoked(sid);
+    else this.#audit.record('share-revoked', 1, { sid });
+    this.#schedule();
+  }
+
+  #shareRevoked(sid: string): void {
+    // r4 M7/M8: a broker-known opt-out invalidates ALL browser control grants
+    // and pending ceremonies on this broker (the v1 conservative global rule),
+    // plus the session's library step-up authorizations.
+    this.invalidateAuthorizations('share-revoked');
+    for (const browser of this.#browsers.values()) {
+      try { this.#revokeStepUp?.(browser.session.siteSessionId); } catch { /* best-effort */ }
     }
     this.#audit.record('share-revoked', 1, { sid });
-    this.#schedule();
+  }
+
+  /**
+   * B2: the workstation says that it no longer shares `sid`, on any of its channels, open,
+   * left behind or already closed here. Every page of it loses it at once, and every grant
+   * goes. The workstation retires these channels itself: a frame for one it has already
+   * retired cuts its link, and every session on it (M4), so nothing goes back at once.
+   * As for `revokeShare`, the grants go when a page had the session (`touched`).
+   */
+  #withdraw(link: Link, sid: string, touched = false): void {
+    for (const channel of [...link.node.channels]) {
+      if (channel.sid !== sid) continue;
+      touched = true;
+      this.#retire(channel);
+      // Closed later, unless the workstation closes it first or ends its open with an error.
+      this.#unmap(channel, true, true);
+      this.#sendChannel(channel, { t: 'term.exit', ch: channel.ch, sid, reason: 'opt-out' });
+      this.#remove(channel);
+    }
+    if (touched) this.#shareRevoked(sid);
+    else this.#audit.record('share-revoked', 1, { sid });
   }
 
   /**
