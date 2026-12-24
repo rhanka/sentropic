@@ -82,6 +82,12 @@ it.each(['missing', 'late', 'early', 'expired', 'future', 'agent', 'multiple', '
     await poll();
     expect(kinds()).toEqual([]);
     await poll(2);
+    if (why === 'late' || why === 'expired') {
+      // This wait already predates the first poll by more than 500 ms.
+      expect(kinds()).toEqual([]);
+      now.mockReturnValue(now() + 1250);
+      await poll();
+    }
     expect(kinds()).toEqual(['approval_required']);
     expect(last()).toMatchObject({ toolName: 'unknown', target: 'terminal', detail: 'input needed',
       argsDigest: digest('') });

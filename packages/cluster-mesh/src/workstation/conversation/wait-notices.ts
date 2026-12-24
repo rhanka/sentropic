@@ -5,12 +5,15 @@ import type { LiveAsk } from './live-text.js';
 import { details, unknown, type Details } from './approval.js';
 
 const MONTH = 30 * 24 * 60 * 60 * 1000;
+// On open the reader can beat the plugin at the one-second refresh by one poll.
+const REFRESH_WAIT_MS = 1_250;
 let serial = randomBytes(8).readBigUInt64BE();
 
 type Wait = {
   stamp: number;
   reason: string;
   readings: number;
+  fallbackAt?: number;
   since?: number;
   signature?: string;
   ambiguous: boolean;
@@ -29,6 +32,7 @@ export function waiting(session: ClaudeSession): boolean {
  * evidence, never queued behind credit, a transcript page or a failed pin. */
 export class WaitNotices {
   #wait?: Wait;
+  #opening = true;
   #retired = 0;
   #offer?: Offer;
   #open?: Open;
@@ -42,6 +46,11 @@ export class WaitNotices {
 
   restart() {
     this.#open = this.#offer = this.#shown = undefined;
+    this.#opening = true;
+    if (this.#wait) {
+      this.#wait.readings = 0;
+      this.#wait.shown = undefined;
+    }
     this.volatile = false;
   }
 
@@ -56,8 +65,13 @@ export class WaitNotices {
     }
     this.#offer = undefined;
     const wait = this.#wait;
+    const opening = this.#opening;
+    this.#opening = false;
     if (!wait) return this.end();
-    if (poll) wait.readings++;
+    if (poll) {
+      if (!wait.readings && (opening || now - stamp > 500)) wait.fallbackAt = now + REFRESH_WAIT_MS;
+      wait.readings++;
+    }
     // The one-second windows of consecutive waits can overlap. A refresh
     // predating the new wait cannot disambiguate them.
     if (file && file.since > this.#retired && (!this.#retired || file.at >= stamp) && Math.abs(file.since - stamp) <= 1000 &&
@@ -74,8 +88,9 @@ export class WaitNotices {
         if (!wait.ambiguous && (!prompt || request.prompt === prompt)) this.#offer = { content, until: file.at + 3000 };
       }
     }
-    // Give the plugin two readings to catch up with the session record.
-    if (!this.#offer && !this.settling) {
+    // Credit and history can trigger extra reads before the next plugin tick.
+    const settling = wait.fallbackAt && !wait.shown ? now < wait.fallbackAt : this.settling;
+    if (!this.#offer && !settling) {
       this.#offer = { content: unknown(reason), until: Infinity };
     }
     return changed || (this.#open && this.#shown !== JSON.stringify(this.#offer?.content)) ? this.end() : [];

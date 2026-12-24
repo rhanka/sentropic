@@ -29,7 +29,7 @@ it('never queues a question behind credit and never replays a delivered one, eve
 });
 
 it.each(['pin', 'update', 'refusal'])('requires a fresh handoff for the wait on %s', async why => {
-  const { poll, put, kinds, handoff, closed, claude, status, at, last } = await waiting();
+  const { poll, put, kinds, handoff, closed, claude, status, at, now, last } = await waiting();
   put();
   if (why === 'refusal') handoff.mockReturnValueOnce(false);
   else handoff.mockImplementationOnce(() => {
@@ -46,6 +46,9 @@ it.each(['pin', 'update', 'refusal'])('requires a fresh handoff for the wait on 
   expect(kinds()).toEqual([]);
   status({ statusUpdatedAt: at - 5000 });
   await poll(3);
+  expect(kinds()).toEqual([]);
+  now.mockReturnValue(at + 1250);
+  await poll();
   expect(kinds()).toEqual([required]);
   expect(last().toolName).toBe('unknown');
   expect(closed).not.toHaveBeenCalled();
