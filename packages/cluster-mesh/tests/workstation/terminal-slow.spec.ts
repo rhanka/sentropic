@@ -71,3 +71,123 @@ it.each([20, 240])('coalesces evictions every %i ms and sends the final prompt w
   await advance(32);
   expect(p.text().endsWith('live')).toBe(true);
 });
+
+it('serializes a pending capture and a second eviction across partial credit', async () => {
+  const { p, client, evict, shot } = await slow(undefined, 2);
+  let complete!: () => void;
+  evict(100, 'a'.repeat(segment));
+  const first = reset + composeScreenPaint(shot.frame);
+  client.snapshot.mockImplementationOnce(() => new Promise(resolve => { complete = () => resolve(shot); }));
+  await advance(16);
+  await p.grant(1);
+  await advance(32);
+  expect(p.heard).toEqual([]);
+  expect(client.readOutput).toHaveBeenCalledOnce();
+  complete();
+  await tick();
+  expect(p.out()).toMatchObject([{ firstSeq: 100, seg: 0, segLast: false }]);
+  evict(200);
+  await advance(250);
+  expect(client.readOutput).toHaveBeenCalledOnce();
+  await p.grant();
+  await advance(500);
+  expect(p.out().map(r => [r.firstSeq, r.seg])).toEqual([[100, 0], [100, 1], [200, 0]]);
+  expect(p.text()).toBe(first + reset + composeScreenPaint(shot.frame));
+});
+
+it.each(['partial', 'stale', 'foreign', 'timeout'])('keeps the real gap and retained bytes on %s screen', async issue => {
+  const { p, shot, client, state } = await slow();
+  if (issue === 'partial') shot.frame = { ...shot.frame, coverage: 'partial' };
+  if (issue === 'stale') shot.frame = { ...shot.frame, seq: state.latestSeq - 1 };
+  if (issue === 'foreign') shot.state = { ...shot.state, pid: 7 };
+  if (issue === 'timeout') client.snapshot.mockImplementation(() => new Promise(() => {}));
+  await advance(issue === 'timeout' ? 8020 : 16);
+  expect(client.snapshot).toHaveBeenCalledOnce();
+  expect(p.heard).toMatchObject([
+    { t: 'term.gap', fromSeq: 9, toSeq: 9396 }, { t: 'term.opened', latestSeq: 9398, modePrefix: 'prefix' },
+    { t: 'term.out', firstSeq: 9397, lastSeq: 9398 },
+  ]);
+  expect(p.text()).toBe('oldtail');
+});
+
+it.each(['screen', 'no screen', 'snapshot pending', 'queued'])('logs refused typing until the last segment of the %s repair', async kind => {
+  const address = { sid: 'session', generation: 'g', incarnation: 'i' };
+  const { input, port, acquire } = controls({
+    async acquire(id, controllerId) {
+      return { granted: true, lease: { ...address, role: 'controller', id, controllerId, epoch: 1 } };
+    },
+  });
+  const { p, client, bridge, evict, chunks, shot } = await slow(input, 2);
+  acquire(2, address);
+  await tick();
+  expect(p.heard.at(-1)).toMatchObject({ state: 'granted' });
+  const key = async (inSeq: number) => {
+    bridge.onRecord?.(2, { ...address, v: 1, ch: 2, t: 'term.in', s: 2, epoch: 1, inSeq,
+      origin: 'user', ackThrough: 0, dataB64: 'DQ==' });
+    await tick();
+  };
+  let finish!: () => void;
+  evict(100, 'a'.repeat(segment));
+  if (kind === 'snapshot pending') {
+    client.snapshot.mockImplementation(() => new Promise(resolve => { finish = () => resolve(shot); }));
+  }
+  if (kind === 'queued') {
+    vi.mocked(port.write).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    await key(1);
+    await key(2);
+  }
+  if (kind === 'no screen') {
+    Object.assign(client, { snapshot: undefined });
+    chunks[0]!.data = 'z'.repeat(segment);
+  }
+  await advance(16);
+  const blocked = kind === 'queued' ? 2 : 1;
+  if (kind !== 'queued') {
+    await key(blocked);
+    expect(port.write).not.toHaveBeenCalled();
+    expect(p.heard.at(-1)).toMatchObject({ t: 'term.in.ack', result: 'refused', reason: 'channel-not-ready', inSeq: 1 });
+  }
+  if (kind === 'snapshot pending') {
+    expect(p.out()).toHaveLength(0);
+    finish();
+    await tick();
+  }
+  expect(p.out()).toHaveLength(1);
+  await p.grant(1);
+  expect(p.out().at(-1)).toMatchObject({ lastSeq: 100 });
+  if (kind === 'no screen') {
+    expect(p.heard[1]).toMatchObject({ fromSeq: 9, toSeq: 98 });
+    expect(p.heard[2]).toMatchObject({ latestSeq: 100, modePrefix: 'prefix' });
+    expect(p.text()).toBe('z'.repeat(segment) + 'tail');
+  }
+  if (kind === 'queued') {
+    finish();
+    await tick();
+  }
+  await key(blocked);
+  expect(p.heard.at(-1)).toMatchObject({ t: 'term.in.ack', result: 'refused', inSeq: blocked });
+  expect(port.write).toHaveBeenCalledTimes(blocked - 1);
+  await key(blocked + 1);
+  expect(port.write).toHaveBeenCalledTimes(blocked);
+  expect(port.write).toHaveBeenLastCalledWith(expect.anything(), '\r');
+});
+
+it.each(['term.gap', 'term.opened'])('sends no bytes after a refused live %s', async kind => {
+  const { p, bridge } = await slow();
+  const send = p.ctx.sendControl;
+  p.ctx.sendControl = r => r.t !== kind && send(r);
+  await advance(32);
+  expect(p.types()).toEqual(kind === 'term.gap' ? [] : ['term.gap']);
+  expect(bridge.activeChannelCount()).toBe(0);
+});
+
+it('rechecks the grant after capture and at every resumed segment', async () => {
+  const { p, evict, withdraw, bridge } = await slow(undefined, 2);
+  evict(100, 'z'.repeat(segment));
+  await advance(16);
+  withdraw();
+  await p.grant();
+  expect(p.types()).toEqual(['term.gap', 'term.opened', 'term.out', 'err', 'term.close']);
+  expect(p.out()[0]).toMatchObject({ firstSeq: 100, segLast: false });
+  expect(bridge.activeChannelCount()).toBe(0);
+});
