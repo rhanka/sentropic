@@ -63,6 +63,40 @@ it.each([true, false])('waits for closure after the signal rename even if direct
   }
 });
 
+it.each([false, true])('signals only a published withdrawal when the store sync fails (all=%s)', async all => {
+  const box = createRemoteAgentSandbox();
+  const sid = nativeCatalogueSid('demo');
+  const dir = dirname(resolveShareAllowlistFilePath(box));
+  const signal = resolveShareRevocationSignalPath(box);
+  const closed = vi.fn();
+  const controller = createShareRevocationController({
+    root: box.root, getServedSids: () => [sid], getTermChannels: () => [2], onTermChannelClose: closed,
+    onLeaseRelease() {}, onCatalogueRemove() {}, onTermClosed() {},
+  });
+  try {
+    expect(setShareOptIn({ ...box, sid, hostGeneration: 'g', incarnation: 'i' }).ok).toBe(true);
+    const off = () => revokeSessionShare({ ...box, sid, all, ackTimeoutMs: 0 });
+    io.sync.mockImplementation(path => {
+      if (path.startsWith(join(dir, '.tmp-'))) throw new Error('file sync failed');
+    });
+    expect(await off()).toMatchObject({ ok: false, reason: 'share-allowlist-unavailable' });
+    expect(readShareOptIn({ ...box, sid })).toBeDefined();
+    expect(existsSync(signal)).toBe(false);
+
+    io.sync.mockImplementation(path => {
+      if (path === dir && !readShareOptIn({ ...box, sid })) throw new Error('directory sync failed');
+    });
+    const result = await off();
+    expect(readShareOptIn({ ...box, sid })).toBeUndefined();
+    controller.start();
+    expect(closed).toHaveBeenCalledExactlyOnceWith(sid, 2);
+    expect(result).toMatchObject({ ok: false, reason: 'deny-unconfirmed', message: expect.stringContaining('directory sync failed') });
+  } finally {
+    controller.stop();
+    box.dispose();
+  }
+});
+
 it.each(['single', 'all', 'failed sig', 'failed ack'])('syncs the signal and acknowledgement around closure (%s)', async mode => {
   const box = createRemoteAgentSandbox();
   const sid = nativeCatalogueSid('demo');

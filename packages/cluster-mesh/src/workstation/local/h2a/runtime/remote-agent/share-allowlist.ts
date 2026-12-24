@@ -162,7 +162,7 @@ function ensurePrivateDir(dir: string): void {
   }
 }
 
-function atomicWriteJson0600(dir: string, targetPath: string, payload: unknown): boolean {
+function atomicWriteJson0600(dir: string, targetPath: string, payload: unknown, onRenamed?: () => void): boolean {
   ensurePrivateDir(dir);
   const tmpPath = join(dir, `.tmp-${process.pid}-${randomUUID()}.json`);
   const body = `${JSON.stringify(payload, null, 2)}\n`;
@@ -170,7 +170,7 @@ function atomicWriteJson0600(dir: string, targetPath: string, payload: unknown):
   // Cancel old sends first. Wait only after releasing the lock because
   // a sender can itself be waiting for that lock.
   drainHandoffs(dir, "immediate");
-  replaceDurably(tmpPath, targetPath, body);
+  replaceDurably(tmpPath, targetPath, body, onRenamed);
   return drainHandoffs(dir, "immediate");
 }
 
@@ -559,6 +559,7 @@ export function setShareOptIn(
 export function clearShareOptIn(target: string, options: ShareAllowlistOptions): ShareOptOutResult {
   const pre = preflight(target, options);
   if (!("filePath" in pre)) return pre;
+  let published = false;
   try {
     ensurePrivateDir(pre.dir);
     let confirmed = false;
@@ -567,14 +568,22 @@ export function clearShareOptIn(target: string, options: ShareAllowlistOptions):
       if (!current.ok) return current;
       const remaining = current.file.entries.filter((e) => e.sid !== pre.sid);
       const removed = remaining.length !== current.file.entries.length;
-      confirmed = atomicWriteJson0600(pre.dir, pre.filePath, shareFile(remaining));
+      confirmed = atomicWriteJson0600(pre.dir, pre.filePath, shareFile(remaining), () => { published = true; });
       return { ok: true, sessionId: pre.sid, removed, entries: remaining };
     });
     if (!result.ok || confirmed || drainHandoffs(pre.dir)) return result;
     return { ok: false, reason: "deny-unconfirmed", message: WITHDRAWAL_PENDING };
   } catch (err) {
-    return { ok: false, reason: "share-allowlist-unavailable", message: unavailable(err) };
+    return withdrawalFailure(err, published);
   }
+}
+
+// A rename makes the denial visible. Signal the agent even if durability
+// could not be confirmed, without reporting a successful withdrawal.
+function withdrawalFailure(err: unknown, published: boolean) {
+  return published
+    ? { ok: false, reason: "deny-unconfirmed", message: `Withdrawal published but unconfirmed. ${unavailable(err)}` } as const
+    : { ok: false, reason: "share-allowlist-unavailable", message: unavailable(err) } as const;
 }
 
 /** `h2a remote down` / `h2a remote kill` revoke every entry. */
@@ -584,18 +593,19 @@ export function revokeAllShareOptIns(
   const dir = resolveExclusionsDir(options);
   const filePath = resolveShareAllowlistFilePath(options);
   const lockPath = join(dir, ".exclusions.lock");
+  let published = false;
   try {
     ensurePrivateDir(dir);
     let confirmed = false;
     const result = withLockSync(lockPath, (): ShareRevokeAllResult => {
       const current = readShareAllowlistUnlocked(filePath);
       if (!current.ok) return current;
-      confirmed = atomicWriteJson0600(dir, filePath, { version: 1, entries: [] });
+      confirmed = atomicWriteJson0600(dir, filePath, { version: 1, entries: [] }, () => { published = true; });
       return { ok: true, revoked: current.file.entries.length, entries: [] };
     });
     if (!result.ok || confirmed || (confirmation === "wait" && drainHandoffs(dir))) return result;
     return { ok: false, reason: "deny-unconfirmed", message: WITHDRAWAL_PENDING };
   } catch (err) {
-    return { ok: false, reason: "share-allowlist-unavailable", message: unavailable(err) };
+    return withdrawalFailure(err, published);
   }
 }
