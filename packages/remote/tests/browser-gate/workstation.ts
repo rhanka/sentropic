@@ -29,7 +29,8 @@ export interface WorkstationOptions {
   readonly privateKey: KeyObject;
   readonly ca: string;
   readonly record: RecordEvent;
-  readonly sessions: readonly { readonly sid: string; readonly name: string }[];
+  /** What is shared now. Only the id of a workspace leaves the workstation: its name is the one of the authority. */
+  readonly sessions: () => readonly { readonly sid: string; readonly name: string; readonly workspaceId: string }[];
   readonly refusesAcquire: () => boolean;
   /** What each opened terminal runs; an interactive bash when absent. */
   readonly shell?: readonly [string, ...string[]];
@@ -38,8 +39,8 @@ export interface WorkstationOptions {
 const enrolmentRef = 'remote-pinned-node';
 const protocolVersions = [1, 2];
 
-/** Resolves once the trunk is active; rejects when the link ends before that. */
-export function dialWorkstation(options: WorkstationOptions): Promise<void> {
+/** Resolves once the trunk is active, with the way to share another list; rejects when the link ends before that. */
+export function dialWorkstation(options: WorkstationOptions): Promise<() => void> {
   const { tier, record } = options;
   const url = `wss://${new URL(tier.origin).host}/trunk/v1`;
   return new Promise((resolve, reject) => {
@@ -82,8 +83,8 @@ export function dialWorkstation(options: WorkstationOptions): Promise<void> {
 
     const publishCatalogue = () => {
       const snapId = `snap-${++snapshots}`;
-      const rows = options.sessions.map(({ sid, name }) => ({
-        sid, name, operable: true, generation: 1, incarnation: 'inc-1', workStatus: 'working', cliHost: 'gate-host', workspaceId: 'ws-gate',
+      const rows = options.sessions().map(({ sid, name, workspaceId }) => ({
+        sid, name, operable: true, generation: 1, incarnation: 'inc-1', workStatus: 'working', cliHost: 'gate-host', workspaceId,
       }));
       sendCredited({ t: 'cat.snapshot.part', ch: 1, catSeq: ++catSeq, nodeId: tier.nodeId, snapId, part: 0, rows });
       sendCredited({
@@ -155,7 +156,7 @@ export function dialWorkstation(options: WorkstationOptions): Promise<void> {
           send({ t: 'state.applied', ch: 0, syncGeneration: 1, stateRevision: 0, imageSha256 });
           return;
         }
-        case 'state.active': resolve(); return;
+        case 'state.active': resolve(publishCatalogue); return;
         case 'credit': {
           const credit = creditOf(frame.ch as number);
           credit.limitSeq = Math.max(credit.limitSeq, frame.sendLimitSeq as number);

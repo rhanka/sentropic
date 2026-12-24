@@ -1,0 +1,173 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import type { TestContext } from 'node:test';
+import type { BrowserErrorCode } from '../src/broker/protocol.ts';
+import { mountRemote } from '../src/ui/catalogue/index.ts';
+import { messages } from '../src/ui/i18n/messages.ts';
+import type { MessageKey } from '../src/ui/i18n/messages.ts';
+import { AWAY_MS } from '../src/ui/terminal/view.ts';
+import { address, browserFixture, button, opened, snapshotEnd, snapshotPart, work } from './fixtures/ui/browser.ts';
+
+const en = (key: MessageKey) => messages[key].en;
+// What each reason of the site leads to: the name of the button that helps, next to « Back to the list ».
+const WAYS: Readonly<Record<BrowserErrorCode, string | undefined>> = {
+  'not-available': 'Try again', capacity: 'Try again', 'stale-incarnation': undefined, excluded: undefined, 'not-controller': 'Take control again',
+  'step-up-required': 'Confirm with your passkey', 'timebox-expired': 'Reconnect', killed: 'Try again', 'node-quarantined': 'Try again',
+  'recovery-required': 'Try again', 'audit-unavailable': 'Try again', 'broker-generation-unconfirmed': 'Try again', 'protocol-error': 'Reload the page',
+};
+const CONTROL = ['not-controller', 'step-up-required'];
+const output = { ...address, t: 'term.out', firstSeq: 1, lastSeq: 1, seg: 0, segLast: true, dataB64: btoa('hello') } as const;
+
+/** The whole page, with one session open on the site. */
+function open(t: TestContext) {
+  const f = browserFixture();
+  const waits: (() => void)[] = [];
+  const app = mountRemote(f.root, { ...f, autoReconnect: true, schedule(_ms, retry) { waits.push(retry); return () => {}; } });
+  t.after(async () => { app.dispose(); await f.window.happyDOM.close(); });
+  const list = (index: number) => {
+    f.sockets[index].ready();
+    f.sockets[index].emit(snapshotPart(1, 'desk', 'a', [work]));
+    f.sockets[index].emit(snapshotEnd(2, 'desk', 'a'));
+  };
+  list(0);
+  button(f.root, work.name!).click();
+  const bar = f.root.querySelector<HTMLElement>('[slot=header-actions]')!;
+  return {
+    ...f, list, retry: () => waits.pop()!(),
+    refuse: (code: string, retryable = false, ch = 2) => f.sockets.at(-1)!.emit({ t: 'err', ch, code, retryable } as never),
+    said: () => bar.querySelector('[role=status]')!.textContent!.split(' · ')[0],
+    tap: (name: string) => [...bar.querySelectorAll('button')].find(({ textContent }) => textContent === name)!.click(),
+    clock: () => { const node = bar.querySelector<HTMLElement>('[aria-hidden=true]')!; return node.hidden ? undefined : node.textContent; },
+    offered: () => [...bar.querySelectorAll('button')].filter((node) => !node.closest('[hidden]') && !node.disabled).map((node) => node.textContent),
+    screen: () => f.root.querySelector<HTMLElement>('.remote-screen')!,
+    sent: (type: string, index = f.sockets.length - 1) => f.sockets[index].sent.filter((record) => record.t === type),
+  };
+}
+
+test('each reason of the site has its own sentence and a way out, in both languages, and never its code', (t) => {
+  for (const [code, way] of Object.entries(WAYS)) {
+    const page = open(t);
+    if (CONTROL.includes(code)) page.sockets[0].emit(opened);
+    page.refuse(code);
+    assert.equal(page.said(), en(`refused.${code}` as MessageKey));
+    assert.ok(page.offered().includes(CONTROL.includes(code) ? 'Close terminal' : 'Back to the list'), code);
+    if (way) assert.ok(page.offered().includes(way), `${code}: ${page.offered()}`);
+    else assert.equal(page.offered().includes('Try again'), false, code);
+    assert.equal(page.root.textContent!.includes(code), false, code);
+  }
+  for (const language of ['en', 'fr'] as const) {
+    const sentences = Object.keys(WAYS).map((code) => messages[`refused.${code}` as MessageKey][language]);
+    assert.equal(new Set(sentences).size, 13);
+  }
+});
+
+test('a reason that this page does not know still has a sentence, and can be tried again when the site says so', (t) => {
+  const page = open(t);
+  page.refuse('host-unavailable', true);
+  assert.equal(page.said(), en('refused.unknown'));
+  assert.deepEqual(page.offered().slice(0, 2), ['Back to the list', 'Try again']);
+  page.refuse('toString', false, 3);
+  assert.deepEqual([page.said(), page.offered().includes('Try again')], [en('refused.unknown'), false]);
+});
+
+test('another try takes another channel, and what was written waits in its field', (t) => {
+  const page = open(t);
+  const field = page.root.querySelector<HTMLInputElement>('#terminal-panel form input')!;
+  field.value = 'make report';
+  page.refuse('capacity', true);
+  assert.deepEqual(page.sent('term.close').map(({ ch }) => ch), [2], 'the site forgets the first one');
+  assert.equal(page.root.querySelector('#conversation [role=status]')!.textContent, '', 'nothing is on its way any more');
+  page.tap('Try again');
+  assert.deepEqual([page.said(), page.sent('term.open').map(({ ch }) => ch)], ['Opening terminal…', [2, 3]]);
+  assert.ok(page.offered().includes('Close terminal'));
+  page.refuse('capacity', true);
+  assert.equal(page.said(), 'Opening terminal…', 'a late answer to the first try says nothing of this one');
+  page.sockets[0].emit({ ...opened, ch: 3 });
+  assert.deepEqual([page.said(), field.value], ['Viewing only', 'make report']);
+});
+
+test('a refusal goes back to the list, on another connection or on a new page, as its button says', (t) => {
+  const page = open(t);
+  page.refuse('excluded');
+  assert.equal(button(page.root, 'Back to the list').className.includes('primary'), true, 'the only way out is in evidence');
+  page.tap('Back to the list');
+  assert.equal(page.root.querySelector<HTMLElement>('#terminal-panel')!.hidden, true);
+
+  const late = open(t);
+  late.refuse('timebox-expired');
+  late.tap('Reconnect');
+  assert.equal(late.said(), 'Connecting…');
+  late.list(1);
+  assert.deepEqual([late.said(), late.sent('term.open').length], ['Opening terminal…', 1]);
+
+  const old = open(t);
+  let loaded = 0;
+  Object.defineProperty(old.window.location, 'reload', { configurable: true, value: () => { loaded++; } });
+  old.refuse('protocol-error');
+  old.tap('Reload the page');
+  assert.equal(loaded, 1);
+});
+
+test('who loses control without a cut keeps the terminal, and one tap asks for it again', (t) => {
+  const page = open(t);
+  const [socket] = page.sockets;
+  socket.emit(opened);
+  socket.emit(output);
+  button(page.root, 'Take control').click();
+  socket.emit({ ...address, t: 'term.ctl.state', state: 'granted', epoch: 1 });
+  assert.equal(page.said(), 'You have control');
+  page.refuse('not-controller');
+  assert.equal(page.said(), en('refused.not-controller'));
+  assert.equal(page.surfaces[0].disposed, false);
+  assert.equal(page.sent('term.close').length, 0);
+  page.tap('Take control again');
+  assert.equal(page.sent('term.ctl').length, 2);
+});
+
+test('nothing dark is on the page before something is written on it, and a cut or a refusal keeps what was', (t) => {
+  const page = open(t);
+  const blank = () => page.screen().classList.contains('remote-screen-blank');
+  assert.equal(blank(), true);
+  page.refuse('not-available', true);
+  assert.deepEqual([blank(), page.screen().hidden], [true, true], 'and no empty place under the sentence');
+  page.tap('Try again');
+  assert.equal(page.screen().hidden, false, 'its size is measured again');
+  page.sockets[0].emit({ ...opened, ch: 3 });
+  assert.equal(blank(), true);
+  page.sockets[0].emit({ ...output, ch: 3 });
+  assert.equal(blank(), false);
+  page.refuse('not-available', true, 3);
+  assert.deepEqual([blank(), page.screen().hidden, Buffer.concat(page.surfaces[0].chunks).toString()], [false, false, 'hello']);
+
+  const silent = open(t);
+  silent.sockets[0].emit(opened);
+  button(silent.root, 'Take control').click();
+  silent.sockets[0].emit({ ...address, t: 'term.ctl.state', state: 'granted', epoch: 1 });
+  assert.equal(silent.screen().classList.contains('remote-screen-blank'), false, 'who types sees where');
+});
+
+test('a cut says what happens from its first second, and how long it lasts', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: 1_000_000 });
+  const page = open(t);
+  const [socket] = page.sockets;
+  socket.emit(opened);
+  socket.emit(output);
+  assert.equal(page.clock(), undefined);
+  socket.emit({ ...snapshotEnd(3, 'desk', 'cut'), partCount: 0, totalRows: 0, offline: true } as never);
+  assert.deepEqual([page.said(), page.clock()], [en('terminal.cut'), 'for 0 s']);
+  t.mock.timers.tick(12_000);
+  assert.equal(page.clock(), 'for 12 s');
+  t.mock.timers.tick(AWAY_MS - 12_000);
+  assert.deepEqual([page.said(), page.clock()], [en('terminal.away'), 'for 47 s']);
+  t.mock.timers.tick(80_000);
+  assert.equal(page.clock(), 'for 2 min');
+
+  // Then the page loses its own link: another sentence, and the same cut.
+  socket.handlers.close();
+  assert.deepEqual([page.said(), page.clock()], [en('terminal.offline'), 'for 2 min']);
+  assert.equal(Buffer.concat(page.surfaces[0].chunks).toString(), 'hello', 'the content stays');
+  page.retry();
+  page.list(1);
+  page.sockets[1].emit(opened);
+  assert.deepEqual([page.said(), page.clock()], ['Viewing only', undefined]);
+});
