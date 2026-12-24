@@ -66,7 +66,7 @@ test('should replay output, guard paste and stop, and fence input loss at 390 px
   assert.doesNotMatch(fixture.root.textContent!, /resend/i);
   callbacks.key('x');
   assert.equal(input().length, 1);
-  button(fixture.root, 'Take control').click();
+  button(fixture.root, 'I checked, resume').click();
   socket.emit({ ...address, t: 'term.ctl.state', state: 'granted', epoch: 2 });
   callbacks.paste('\x1b[201~echo unsafe');
   assert.equal(input().length, 1);
@@ -397,7 +397,7 @@ test('should name every way the broker ends control, and give the control back t
     socket.emit({ ...address, t: 'term.ctl.state', state: 'granted', epoch: 1 });
     socket.emit({ ...address, t: 'term.ctl.state', state, epoch: 1 });
     assert.ok(f.root.textContent!.includes(messages[`control.${state}`].en), state);
-    assert.equal(button(f.root, 'Take control').disabled, false, state);
+    assert.equal(button(f.root, 'Take control again').disabled, false, state);
   }
 });
 

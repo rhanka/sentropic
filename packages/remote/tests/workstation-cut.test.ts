@@ -103,9 +103,11 @@ test('after 30 seconds the page says so, keeps the content, and still resumes, w
   back.opened();
   back.catalogue();
   j.output(back, 2, ', after it');
-  assert.deepEqual(j.shown(), { panels: 1, text: 'before the cut, after it', status: 'Viewing only' });
+  assert.deepEqual(j.shown(), { panels: 1, text: 'before the cut, after it',
+    status: 'The link is back. Control was released during the cut.' });
   j.type();
   assert.equal(back.socket.all('term.in').length, 0, 'the control ended with the 30 seconds');
+  assert.equal(button(j.f.root, 'Take control again').disabled, false);
 });
 
 test('a page that reconnects while the workstation is away waits for it too', { timeout }, async t => {

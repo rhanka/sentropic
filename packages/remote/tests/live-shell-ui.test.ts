@@ -309,7 +309,7 @@ test('should fence quick-prompt bar by control lease and send a UTF-8 line, then
   fixture.sockets[0].emit({ t: 'term.in.ack', ch: 2, inSeq: 3, result: 'uncertain' });
   assert.ok(off('Send', ...keys).every(Boolean));
   fixture.sockets[0].emit({ ...address, t: 'term.ctl.state', state: 'taken-back', epoch: 1 });
-  assert.deepEqual([send.textContent, send.disabled], ['Take control and send', false]);
+  assert.deepEqual([send.textContent, send.disabled], ['Send', true], 'the person looks at the terminal first');
   assert.ok(off(...keys).every(Boolean));
 });
 test('should reconnect with bounded backoff, confirm Stop all, and build CSP-clean bundle', async (t) => {
