@@ -1,0 +1,52 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { requestOf } from '../src/ui/chat/request.ts';
+
+const ask = (args: unknown) => requestOf(JSON.stringify(args), 'File');
+/** The lines of a change as a person reads them: what goes, what comes, what stays. */
+const read = (json: string) => requestOf(json, 'File').map((part) => 'text' in part ? `${part.name}: ${part.text}`
+  : part.lines.map(({ text, change }) => (change === 'removed' ? '- ' : change === 'added' ? '+ ' : '  ') + text).join('\n'));
+const file_path = '/home/zoe/report/src/weekly.ts';
+
+test('a change shows its file, then the lines that go and the ones that come, between those that stay', () => {
+  const change = { replace_all: false, file_path, old_string: 'open();\nrows.slice(-6);\nclose();\n', new_string: 'open();\nrows.slice(-7);\nsum(rows);\nclose();\n' };
+  assert.deepEqual(read(JSON.stringify(change)), [
+    `File: ${file_path}`, '  open();\n- rows.slice(-6);\n+ rows.slice(-7);\n+ sum(rows);\n  close();\n  ',
+  ]);
+  const linesOf = (old_string: string, new_string: string) => read(JSON.stringify({ old_string, new_string }));
+  assert.deepEqual(linesOf('a\nb', ''), ['- a\n- b'], 'lines that go');
+  assert.deepEqual(linesOf('', 'a'), ['+ a'], 'lines that come');
+  assert.deepEqual(linesOf('a', 'a\na'), ['  a\n+ a'], 'no line is told twice');
+  assert.deepEqual(linesOf('a\r\nb', 'a\r\nc'), ['  a\n- b\n+ c']);
+  assert.deepEqual(read(JSON.stringify({ ...change, replace_all: true })).slice(0, 2), [`File: ${file_path}`, 'replace_all: true']);
+  assert.deepEqual(read(JSON.stringify({ file_path, edits: [{ old_string: 'a', new_string: 'b' }, { old_string: 'c', new_string: 'd', replace_all: true }] })),
+    [`File: ${file_path}`, '- a\n+ b', 'replace_all: true', '- c\n+ d']);
+});
+
+test('a written file shows its lines, and any other request its arguments, without a brace', () => {
+  assert.deepEqual(ask({ content: '# Legend\n\n"Seven" days', file_path }), [
+    { name: 'File', text: file_path }, { name: 'content', lines: [{ text: '# Legend' }, { text: '' }, { text: '"Seven" days' }] },
+  ]);
+  assert.deepEqual(ask({ cell_id: 'c1', notebook_path: 'week.ipynb', new_source: 'sum(rows)' }).map(({ name }) => name), ['File', 'cell_id', 'new_source']);
+  assert.deepEqual(read('{"command":"make test","timeout":5000,"run_in_background":false}'), ['command: make test', 'timeout: 5000', 'run_in_background: false']);
+  assert.deepEqual(read(JSON.stringify({ todos: [{ content: 'Count the days', status: 'pending' }, 'Draw'], none: [], nothing: null })), [
+    '  -\n    content: Count the days\n    status: pending\n  - Draw', 'none: ', 'nothing: null',
+  ]);
+  assert.deepEqual([ask({}), requestOf('', 'File')], [[], []], 'nothing was asked');
+  assert.deepEqual([read('make test'), ask(['a', 'b'])], [['undefined: make test'], [{ name: '0', text: 'a' }, { name: '1', text: 'b' }]]);
+});
+
+test('a request whose end is missing shows what came', () => {
+  const whole = JSON.stringify({ file_path, old_string: 'say("\\é");\nb', new_string: 'c' });
+  for (let length = 0; length <= whole.length; length++) {
+    const shown = read(whole.slice(0, length)).join('\n');
+    assert.doesNotMatch(shown, /[{}]|undefined|_string/, whole.slice(0, length));
+  }
+  assert.deepEqual(read(whole.slice(0, whole.indexOf('\\nb'))), [`File: ${file_path}`, '- say("\\é");']);
+  assert.deepEqual(read('{"command":"caf\\u00'), ['command: caf']);
+  assert.deepEqual(read('{"command":"a\\'), ['command: a']);
+  assert.deepEqual(read('{"command":"C:\\\\'), ['command: C:\\']);
+  assert.deepEqual(read('{"command":"ls","descr'), ['command: ls']);
+  assert.deepEqual(read('{"command":"ls","timeout":'), ['command: ls']);
+  assert.deepEqual(read('{"edits":[{"old_string":"a","new_string":"b"},{"old_st'), ['- a\n+ b']);
+});

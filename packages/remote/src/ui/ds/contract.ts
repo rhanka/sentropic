@@ -46,6 +46,13 @@ export interface SessionListMethods {
   focusSession(id?: string): boolean;
 }
 
+/** Ask: a line of a file. `change`: what is done to it. */
+export interface ChatLine {
+  readonly text: string;
+  readonly change?: 'removed' | 'added';
+}
+/** Ask: an argument of a call, made to be read. A text goes on under itself, never past the side. */
+export type ChatArgument = { readonly name?: string } & ({ readonly text: string } | { readonly lines: readonly ChatLine[] });
 export type ChatBlock =
   | {
     readonly type: 'text'; readonly id: string; readonly text: string;
