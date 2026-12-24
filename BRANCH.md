@@ -110,6 +110,7 @@ One per session of a workstation, held on its node (`#withdraw` in `packages/rem
   - [x] Round 6, Table audit. Check grants, tickets, pending proofs, both open forms, offline delivery, resumed input and full snapshots.
   - [x] Round 6, Bound repeated timeouts during catalogue churn, preserve deadlines across channel-1 errors and schedule delayed closes after async refusals.
   - [x] Round 6, Exercise S, T, V, G, X and E for all three states. The withdrawal suite passes 61 tests.
+  - [x] Round 6, Preserve a disabled verified row during grace without revealing unverified names or new rows. Withdrawal suite 62 of 62.
   - [ ] Lot gate:
     - [x] `make -f packages/remote/Makefile typecheck-remote ENV=test-remote-retake`
     - [x] `make -f packages/remote/Makefile lint-remote ENV=test-remote-retake`

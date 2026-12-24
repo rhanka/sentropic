@@ -3953,7 +3953,7 @@ export class RemoteBroker {
           const old = node.verifiedSlice?.rows.find(row => row.sid === sid);
           // A faster stream of lists must not postpone the first timeout. A newer
           // verification replaces the row object, so an older miss cannot override it.
-          if (old?.operable && prior.has(old) && !node.withdrawn?.has(sid) && !grace.has(sid)) {
+          if (old && prior.has(old) && !node.withdrawn?.has(sid) && !grace.has(sid)) {
             grace.set(sid, this.#clock.now() + workspaceGraceMs);
           }
         }
@@ -3974,7 +3974,7 @@ export class RemoteBroker {
     }
     // A deadline can expire while a different workspace is still being checked.
     for (const row of node.verifiedSlice?.rows ?? []) {
-      if (node.workspaceGrace?.has(row.sid) && row.operable) checked.set(row.sid, row);
+      if (node.workspaceGrace?.has(row.sid)) checked.set(row.sid, row);
     }
     const verified = raw.rows.flatMap(row => checked.get(row.sid) ?? []);
     const refused = raw.rows.length - verified.length;

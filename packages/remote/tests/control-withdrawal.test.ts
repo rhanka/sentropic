@@ -889,3 +889,21 @@ for (const state of ['shared', 'withdrawn', 'left out'] as const) {
     assert.equal(opens(node, terminal.sid), 2);
   });
 }
+
+test('a miss retains even a disabled verified row but never previews an unverified replacement', async () => {
+  let available = true;
+  const h = controlledPages({ verifyWorkspace: async ({ workspaceId }) => available ? { workspaceId, name: 'Lab' } : undefined });
+  const page = h.page();
+  const row = h.row(terminal, { workspaceId: 'lab', operable: false, name: 'Verified' });
+  const node = h.workstation([row]);
+  await settle();
+  available = false;
+  node.changes({ upserts: [{ ...row, name: 'Unchecked', operable: true }, h.row(second, { workspaceId: 'lab' })] });
+  await settle();
+  page.send({ t: 'credit', ch: 1, receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131_072 });
+  assert.deepEqual(page.socket.all('cat.snapshot.part').flatMap(part => part.rows.map(r => [r.sid, r.name, r.operable])),
+    [[terminal.sid, 'Verified', false]]);
+  denied(page);
+  h.clock.advance(10_000);
+  assert.equal(page.socket.last('cat.snapshot.end').totalRows, 0);
+});
