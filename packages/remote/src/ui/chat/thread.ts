@@ -111,7 +111,7 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
     const known = block.tool !== 'unknown';
     const asks = ASKS.get(block.tool);
     const title = t(doc, asks ?? (known || block.detail !== 'input needed' ? 'chat.ask.permission' : 'chat.ask.answer'), { agent: who });
-    const asked = block.card && askedOf(block.tool, block.card.request, t(doc, 'chat.file'));
+    const asked = block.card && askedOf(block.tool, block.card.request, t(doc, 'chat.file'), (code) => t(doc, 'chat.unseen', { code }));
     if (asked) {
       cards.set(id, block);
       const choices = asked.options ? [{ value: 'deny', label: t(doc, 'chat.answer.none') }]
