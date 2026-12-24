@@ -11,15 +11,17 @@ const says = (key: MessageKey) => messages[key].en;
 const control = (state: string, epoch?: number) => ({ ...address, t: 'term.ctl.state', state, ...(epoch && { epoch }) });
 const out = (seq: number, more: object = {}) => ({ ...address, t: 'term.out', firstSeq: seq, lastSeq: seq, seg: 0, segLast: true, dataB64: btoa('x'), ...more });
 const synced = (through: number, evicted = false) => ({ ...address, t: 'term.in.synced', epoch: 1, syncedThroughInSeq: through, evicted });
-const ack = (inSeq: number, result = 'applied') => ({ t: 'term.in.ack', ch: 2, inSeq, result });
+const ack = (inSeq: number, result = 'applied', reason?: string) => ({ t: 'term.in.ack', ch: 2, inSeq, result, reason });
+/** The records up to this one are lost: the terminal opens again, and its whole screen comes in the next record. */
+const repair = (through: number) => [{ t: 'term.gap', ch: 2, fromSeq: through, toSeq: through }, { ...opened, gap: true, latestSeq: through + 1 }];
 
 /** A terminal under control. After each event, what it says of the control is true. */
-function terminal(t: TestContext) {
+function terminal(t: TestContext, more: Partial<Parameters<typeof openTerminal>[1]> = {}) {
   const f = browserFixture();
   const sent: BrowserRecord[] = [];
   const view = openTerminal(f.root, {
     ...address, nodeId: 'desk', title: () => 'Work', close() {}, nextChannel: () => 3, terminal: f.terminal,
-    send(record) { sent.push(record); return true; },
+    send(record) { sent.push(record); return true; }, ...more,
   });
   t.after(async () => { view.dispose(); await f.window.happyDOM.close(); });
   const status = () => f.root.querySelector('[role="status"]')!.textContent;
@@ -37,7 +39,7 @@ function terminal(t: TestContext) {
   view.acquire();
   receive(control('granted', 1));
   assert.equal(status(), says('control.granted'));
-  return { ...f, view, status, after, receive, type, typed, asked: () => sent.filter((record) => record.t === 'term.ctl').length };
+  return { ...f, view, sent, status, after, receive, type, typed, asked: () => sent.filter((record) => record.t === 'term.ctl').length };
 }
 
 test('should open the typing again in one tap, once the person has looked at the terminal', (t) => {
@@ -197,4 +199,60 @@ test('should tell a gesture that another one took its place, and nothing to the 
   assert.deepEqual(said, ['first']);
   receive(control('granted', 2));
   assert.deepEqual(said, ['first', 'run']);
+});
+
+test('during a repair of the terminal a Ctrl-C goes through, and nothing else that would reach the program', (t) => {
+  const { receive, root, window, view, type, typed, sent, surfaces: [surface] } = terminal(t);
+  let drawn = () => {};
+  Object.assign(surface, { write(_bytes: Uint8Array, _reply: unknown, done: () => void) { drawn = done; } });
+  const keys = () => [...root.querySelectorAll<HTMLButtonElement>('.st-filterBar[role=group] button')];
+  const open = () => keys().filter((key) => !key.disabled).map((key) => key.textContent);
+  const part = { ...out(9), segLast: false, dataB64: btoa('x'.repeat(16_384)) };
+  const all = open();
+  assert.equal(all.length, 11);
+  receive(repair(8)[0]);
+  type('\x03');
+  assert.deepEqual([open(), typed()], [[], []], 'the site takes no key before the terminal is open again, nor its number');
+  const steps: Record<string, object[]> = {
+    'the terminal is open again': [repair(8)[1]],
+    'its screen comes in parts': [part],
+    'the page draws it': [{ ...part, seg: 1, segLast: true, dataB64: btoa('x') }],
+    'more is lost meanwhile': repair(20),
+  };
+  for (const [name, frames] of Object.entries(steps)) {
+    receive(...frames);
+    const before = typed().length;
+    assert.deepEqual([open(), view.snapshot().writable], [['Ctrl-C'], false], name);
+    for (const data of ['a', '\r', '\x1b', '\x03\x03', 'a\x03']) type(data);
+    surface.callbacks.paste('b');
+    assert.deepEqual([view.submit('c', () => {}), view.interrupt(() => {})], [false, false], name);
+    for (const key of keys()) key.dispatchEvent(new window.MouseEvent('click', { bubbles: true }) as unknown as Event);
+    type('\x03');
+    assert.deepEqual(typed().slice(before), [[before + 1, '\x03'], [before + 2, '\x03']], name + ': its button, then its key');
+  }
+  assert.deepEqual([...new Set(sent.map((record) => record.t === 'term.in' && record.origin + ' ' + record.dataB64))], [false, 'user Aw==']);
+  receive(out(21));
+  drawn();
+  assert.deepEqual([open(), view.snapshot().writable], [all, true]);
+});
+
+test('a workstation that refuses the Ctrl-C of a repair takes this key alone away: control stays, and so does the link', (t) => {
+  const { receive, root, type, typed, sent, status } = terminal(t);
+  const said = () => root.textContent!.includes(says('terminal.interruptRefused'));
+  const others = () => sent.filter(({ t: kind }) => kind !== 'credit' && kind !== 'term.in').length;
+  const before = others();
+  // It can close its keys a few seconds before this page hears of what is lost.
+  type('\x03');
+  receive(...repair(8), ack(1, 'refused', 'channel-not-ready'));
+  type('\x03');
+  assert.equal(said(), false, 'the words were about the one before');
+  receive(ack(2, 'refused', 'channel-not-ready'));
+  assert.deepEqual([said(), status()], [true, says('terminal.resuming')]);
+  receive(out(9));
+  assert.deepEqual([status(), others()], [says('control.granted'), before], 'nothing is given back nor opened again');
+  type('a');
+  assert.deepEqual([typed().at(-1), said()], [[3, 'a'], false]);
+  receive(ack(3, 'refused', 'channel-not-ready'));
+  assert.deepEqual([sent.at(-1), root.textContent!.includes(says('terminal.inputRefused'))],
+    [{ ...address, t: 'term.ctl', action: 'release', epoch: 1 }, true], 'a text without one of its letters does not go on');
 });

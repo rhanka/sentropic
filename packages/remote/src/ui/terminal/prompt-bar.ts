@@ -24,11 +24,12 @@ export interface PromptBarOptions {
   focusTerminal(): void;
 }
 
+const INTERRUPT = '\x03';
 // The label of a key is its symbol, or a message when its name depends on the language.
 const quickChips: readonly (readonly [MessageKey | { readonly text: string }, string])[] = [
   [{ text: '1' }, '1'], [{ text: '2' }, '2'], [{ text: '3' }, '3'], ['key.escape', '\x1b'], [{ text: 'Tab' }, '\t'],
   [{ text: '↑' }, '\x1b[A'], [{ text: '↓' }, '\x1b[B'], [{ text: '←' }, '\x1b[D'], [{ text: '→' }, '\x1b[C'],
-  [{ text: 'Ctrl-C' }, '\x03'], ['key.enter', '\r'],
+  [{ text: 'Ctrl-C' }, INTERRUPT], ['key.enter', '\r'],
 ];
 
 export function mountPromptBar(parent: HTMLElement, options: PromptBarOptions) {
@@ -54,6 +55,8 @@ export function mountPromptBar(parent: HTMLElement, options: PromptBarOptions) {
   setLabel(chips, 'terminal.keys');
   let state: SendState;
   let keys: boolean;
+  let interrupt: boolean;
+  const opens = (data: string) => data === INTERRUPT ? interrupt : keys;
   form.addEventListener('submit', (event) => {
     event.preventDefault();
     if (sendButton.disabled || (state !== 'send' && state !== 'take')) return;
@@ -70,7 +73,7 @@ export function mountPromptBar(parent: HTMLElement, options: PromptBarOptions) {
   }
   const chipButtons = quickChips.map(([label, data]) =>
     action(chips, label, () => {
-      if (keys && options.sendKey(data)) options.focusTerminal();
+      if (opens(data) && options.sendKey(data)) options.focusTerminal();
     }),
   );
   bar.append(form, chips);
@@ -78,15 +81,17 @@ export function mountPromptBar(parent: HTMLElement, options: PromptBarOptions) {
   /**
    * The field is always open: a text can wait in it for control, or for the workstation. The keys need control.
    * `early`: nothing leaves before the output of now is there. The button has its words already: nothing moves then.
+   * `stops`: a Ctrl-C can go through when no other key does.
    */
-  function show(next: SendState, control: boolean, early = false) {
+  function show(next: SendState, control: boolean, early = false, stops = control) {
     state = next;
     keys = control;
+    interrupt = stops;
     setText(sendButton, sendLabels[next]);
     sendButton.disabled = early || next === 'off' || next === 'over';
     input.readOnly = next === 'over';
-    chips.setAttribute('aria-disabled', String(!control));
-    for (const chip of chipButtons) chip.disabled = !control;
+    chips.setAttribute('aria-disabled', String(!control && !stops));
+    chipButtons.forEach((chip, at) => { chip.disabled = !opens(quickChips[at][1]); });
   }
   show('off', false);
   return {
