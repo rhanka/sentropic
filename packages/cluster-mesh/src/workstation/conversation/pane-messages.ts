@@ -1,6 +1,6 @@
 import { watch, type FSWatcher } from 'node:fs';
 import { lstat, opendir, realpath } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { isH2AEnvelope } from '../local/h2a/envelope.js';
 import { canonicalAddress, inboxDir, inboxDirRaw, localStorePaths } from '../local/h2a/runtime/local-files/paths.js';
 import { identifyFile, readRange, withFile } from './transcript-file.js';
@@ -26,9 +26,10 @@ export async function messages(root: string, owner: string, counter?: MessageCou
     return text;
   }
   try {
+    counter?.observe(root, new Set([paths.inbox, paths.registry]));
     if (!owner || !(await lstat(paths.inbox)).isDirectory() || await realpath(paths.inbox) !== paths.inbox) return;
-    counter?.observe(paths.subagents);
-    counter?.observe(paths.subagentAudit);
+    if (!(await lstat(paths.registry)).isDirectory() || await realpath(paths.registry) !== paths.registry) return;
+    counter?.observe(paths.registry, new Set([paths.subagents, paths.subagentAudit]));
     for (const line of (await read(paths.subagents)).split('\n')) {
       if (!line.trim()) continue;
       const { id, name, parentInstance, createdAt } = JSON.parse(line);
@@ -98,15 +99,15 @@ export class MessageCounter {
     this.invalidate();
   }
 
-  observe(path: string, children?: ReadonlyMap<string, string>) {
+  observe(path: string, children?: { has(path: string): boolean }) {
     if (this.dirty || this.stopped) throw new Error('Invalidated scan');
     try {
       const watcher = watch(path, { persistent: false }, (_, name) => {
-        if (children && name && !children.has(join(path, name)) && name !== 'inbox') return;
+        if (children && name && !children.has(join(path, name)) && name !== basename(path)) return;
         if (this.watchers.has(watcher)) this.invalidate();
       });
       this.watchers.add(watcher);
-      watcher.on('error', () => this.invalidate());
+      watcher.on('error', () => { if (this.watchers.has(watcher)) this.invalidate(); });
     } catch (error) {
       this.invalidate();
       throw error;

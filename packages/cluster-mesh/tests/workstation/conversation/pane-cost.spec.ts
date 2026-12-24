@@ -27,10 +27,12 @@ it('publishes peers independently and reuses unchanged readings for forty sessio
   const get = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(null, { status: 404 }));
   const sent = new Map<string, number>();
   const publisher = new SummaryPublisher(async pid => sessions[pid]!, record => {
+    if (record.sid === 'demo0') heavyCount = record.messages ?? 'unknown';
     if (!sent.has(String(record.sid))) sent.set(String(record.sid), performance.now());
     return true;
   }, async () => true);
   let scans = 0;
+  let heavyCount: unknown = 'unknown';
   const targets: SummaryTarget[] = sessions.map(({ pid, route }) => ({
     pid, sid: route.client, shareRevision: 'r', native: { id: route.client, startedAt: 1 },
     allowed: async () => true, handoff: async send => send(() => true),
@@ -47,7 +49,7 @@ it('publishes peers independently and reuses unchanged readings for forty sessio
     await publisher.refresh(targets);
     await publisher.refresh(targets);
     console.info({ cold: warm - start, warm: performance.now() - warm, peer: sent.get('demo1')! - start,
-      heavy: sent.get('demo0')! - start, published: sent.size, scans, requests: get.mock.calls.length });
+      heavy: sent.get('demo0')! - start, published: sent.size, heavyCount, scans, requests: get.mock.calls.length });
     expect(sent.size).toBe(40);
     expect(sent.get('demo1')!).toBeLessThan(sent.get('demo0')!);
     expect(scans).toBe(40);

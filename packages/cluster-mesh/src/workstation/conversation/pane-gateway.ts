@@ -71,7 +71,7 @@ export async function gateway(client: string, base: string, startedAt: number, m
         served !== model.split('[')[0]) return { gateway: 'idle', served };
     return { gateway: 'idle' };
   } catch (error) {
-    return signal.aborted || (error instanceof Error && error.name === "TimeoutError") ? unknown : unavailable;
+    return signal.aborted || (error instanceof Error && error.name === 'TimeoutError') ? unknown : unavailable;
   }
 }
 

@@ -1,4 +1,4 @@
-import { readFile } from 'node:fs/promises';
+import { pathToFileURL } from "node:url";
 import { mkdirSync, truncateSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -20,7 +20,10 @@ function setup(root = temporaryFolder()) {
   mkdirSync(join(root, 'registry'), { recursive: true });
   const save = (entries: unknown[], unreadable: unknown[] = []) =>
     writeFileSync(path, JSON.stringify({ state: 'ok', entries, unreadable }));
-  const read = vi.fn(async () => JSON.parse(await readFile(path, 'utf8')));
+  const decoder = join(root, 'decode.mjs');
+  writeFileSync(decoder, `import { readFileSync } from 'node:fs';
+    export const readTempAuditRegistry = path => JSON.parse(readFileSync(path, 'utf8'));`);
+  const read = vi.fn(ports.registryWorker(pathToFileURL(decoder)));
   vi.spyOn(ports, 'loadH2aRuntime').mockResolvedValue({ resolveRegistryPath: () => path, readTempAuditRegistryAsync: read });
   const attest = vi.spyOn(ports, 'readMcpDelegationAttestations').mockReturnValue({ known: true, values: [] });
   let now = 0;
@@ -157,4 +160,19 @@ it('does not invoke the synchronous registry port on the publisher thread', asyn
   save([]);
   expect(await poll()).toBeUndefined();
   expect(sync).not.toHaveBeenCalled();
+});
+
+it('runs the host decoder outside the publisher thread and stops it on abort', async () => {
+  const root = temporaryFolder();
+  const module = join(root, 'synthetic.mjs');
+  writeFileSync(module, `
+    import { isMainThread } from 'node:worker_threads';
+    export function readTempAuditRegistry(path) {
+      if (path === 'slow') Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2000);
+      return { state: isMainThread ? 'wrong' : 'ok', entries: [], unreadable: [] };
+    }
+  `);
+  const read = ports.registryWorker(pathToFileURL(module));
+  expect((await read('normal', AbortSignal.timeout(1000))).state).toBe('ok');
+  await expect(read('slow', AbortSignal.timeout(100))).rejects.toMatchObject({ name: 'TimeoutError' });
 });
