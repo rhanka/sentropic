@@ -18,6 +18,10 @@ const GRID: Grid = { cols: 150, rows: 45 };
 const mark = (at: number) => 'end-' + String(at).padStart(4, '0');
 const line = (at: number) => `${String(at).padStart(4, '0')} The total of the day, from its first hour to its last one `.padEnd(138, '. ') + mark(at);
 const lines = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, at) => line(from + at));
+/** Every row of a screen of this size, from its first column to its last one. On another size they run into each other. */
+const whole = ({ cols, rows }: Grid) => Array.from({ length: rows }, (_, at) => `Row ${at + 1} of ${cols} columns `.padEnd(cols - 4, '. ') + String(at + 1).padStart(4, '0'));
+/** What a program writes to draw them again after a change of size: each one at its place. */
+const redraw = (size: Grid) => '\x1b[2J' + whole(size).map((text, at) => `\x1b[${at + 1};1H${text}`).join('');
 
 /** The open terminal of a session: what a program draws there, and what the page shows of it. `size`: the one of a session when it opens. */
 async function terminal(t: TestContext, screen?: BrowserContextOptions, conversation?: readonly ChatEvent[], size = (_sid: string) => GRID) {
@@ -125,14 +129,12 @@ test('should draw the terminal as the workstation does on a phone, and move it w
 });
 
 test('should keep the lines that a finger went to while others come under them', async (t) => {
-  const { page, frame, drawn, seen, tell, shot } = await terminal(t, PHONE);
-  const { x, y, width, height } = (await frame.boundingBox())!;
-  const end = page.locator('.remote-screen-end');
+  const { end, drawn, seen, tell, shot, pull } = await terminal(t, PHONE);
   const reading = async () => (await seen()).rows.slice(0, 5);
   await tell(1, 120);
   // Less than the grid, then more than the page keeps, which is 2,000 lines above it: the oldest ones leave.
   for (const [from, to] of [[121, 140], [141, 2_100], [2_101, 2_130]]) {
-    await swipe(page, { x: x + width / 2, y: y + height / 3 }, { y: 100 });
+    await pull({ y: 100 });
     await end.waitFor();
     const read = await reading();
     await tell(from, to);
@@ -143,6 +145,8 @@ test('should keep the lines that a finger went to while others come under them',
     assert.equal((await seen(line(to).slice(0, 24))).whole, true, 'the way back leads to the last line');
     assert.equal(await end.isVisible(), false);
   }
+  await tell(2_131, 2_160);
+  assert.equal((await seen(line(2_160).slice(0, 24))).whole, true, 'who is at the last line stays there, also when the oldest ones leave');
 });
 
 test('should be at its last line when a person comes from the conversation, where a session opens on a phone', async (t) => {
@@ -150,16 +154,116 @@ test('should be at its last line when a person comes from the conversation, wher
   turn.user('Add up the totals of the week.');
   turn.words('The seven days add up to 1,284 sales.');
   turn.done();
-  const { page, frame, drawn, seen, tell } = await terminal(t, PHONE, turn.events);
+  const { page, frame, drawn, seen, tell, pull } = await terminal(t, PHONE, turn.events);
   await page.locator('#conversation').getByText('1,284 sales').waitFor();
   assert.equal(await frame.isVisible(), false, 'the program writes while nobody sees it');
   await tell(1, 120);
-  await page.getByRole('button', { name: messages['pane.terminal'].fr, exact: true }).tap();
+  await page.getByRole('button', { name: fr('pane.terminal'), exact: true }).tap();
   await drawn();
   assert.equal((await seen(line(120).slice(0, 24))).whole, true);
-  const { x, y, width, height } = (await frame.boundingBox())!;
-  await swipe(page, { x: x + width / 2, y: y + height / 3 }, { y: height / 2 });
+  await pull({ y: 200 });
   assert.ok((await seen()).rows[0] < line(95), 'a finger goes up from there');
+});
+
+test('should keep the line that a finger went to through a cut, also when the workstation comes back with another size', async (t) => {
+  let size = GRID;
+  const { end, rows, drawn, seen, tell, write, pull, cut, shot } = await terminal(t, PHONE, undefined, () => size);
+  const first = async () => (await seen()).rows[0].slice(0, 4);
+  await tell(1, 120);
+  await pull({ y: 200 });
+  await end.waitFor();
+  const read = await first();
+  // Its lines are too long for the new size: each one takes two rows there.
+  size = { cols: 120, rows: 30 };
+  await cut();
+  await write(redraw(size));
+  assert.equal(await first(), read, 'the line at the top of the frame');
+  await shot('phone-terminal-cut');
+  await end.tap();
+  await drawn();
+  assert.deepEqual(await rows(), whole(size), 'the screen of the program');
+  assert.equal((await seen('0030')).whole, true, 'the way back leads to its last row, where the next letter goes');
+});
+
+test('should start over at the size of the workstation, at the last line, when a part of what its program wrote is lost', async (t) => {
+  let size = GRID;
+  const { page, end, rows, seen, tell, pull, startOver, shot } = await terminal(t, PHONE, undefined, () => size);
+  await tell(1, 120);
+  await pull({ y: 200 });
+  await end.waitFor();
+  size = { cols: 100, rows: 50 };
+  await startOver(redraw(size));
+  assert.deepEqual(await rows(), whole(size));
+  assert.equal((await seen('Row 50 of 100')).whole, true);
+  assert.equal(await end.isVisible(), false);
+  assert.equal(await page.getByText(fr('terminal.outputGap'), { exact: true }).isVisible(), true, 'the page says that lines are missing');
+  await pull({ y: 300 });
+  await shot('phone-terminal-lost');
+  assert.match((await seen()).rows[0], /^Row /, 'nothing is left above it');
+});
+
+test('should draw each session at the size of its own terminal, one after the other', async (t) => {
+  const sizes: Record<string, Grid> = { 'shell-1': GRID, 'shell-2': { cols: 90, rows: 60 } };
+  const { page, open, rows, seen, write } = await terminal(t, PHONE, undefined, (sid) => sizes[sid]);
+  for (const next of ['shell-2', 'shell-1']) {
+    await page.getByRole('button', { name: fr('sessions.title'), exact: true }).tap();
+    await open(next);
+    await write(redraw(sizes[next]));
+    assert.deepEqual(await rows(), whole(sizes[next]), next);
+    assert.equal((await seen(`Row ${sizes[next].rows} of`)).whole, true, 'its last row');
+  }
+});
+
+test('should say that a size of the workstation is of no use on this page, until it gives a good one', async (t) => {
+  // What a terminal says when nobody has given it a size.
+  let size: Grid = { cols: 65_535, rows: 65_535 };
+  const { page, rows, write, cut, shot } = await terminal(t, PHONE, undefined, () => size);
+  const why = page.getByText(fr('terminal.sizeUnusable'), { exact: true });
+  await write('Ready');
+  assert.equal(await why.isVisible(), true);
+  await shot('phone-terminal-size');
+  size = { cols: 120, rows: 30 };
+  await cut();
+  await write(redraw(size));
+  assert.equal(await why.isVisible(), false);
+  assert.deepEqual(await rows(), whole(size));
+});
+
+test('should show the line where a person writes when their keyboard takes a half of the phone', async (t) => {
+  const { page, desk, end, frame, drawn, seen, tell, write, takeControl, pull, shot } = await terminal(t, PHONE);
+  await tell(1, 120);
+  await write('> ');
+  await takeControl();
+  await frame.tap();
+  assert.equal(await page.evaluate(() => document.activeElement!.className), 'xterm-helper-textarea');
+  await page.setViewportSize({ width: 412, height: 480 });
+  // The browser of a phone does this by itself once the keyboard is there: it shows the place where a letter goes.
+  await page.evaluate(() => document.activeElement!.scrollIntoView({ block: 'nearest' }));
+  await drawn();
+  assert.equal((await seen('>')).whole, true, 'the keyboard is there');
+  await shot('phone-terminal-keyboard');
+
+  /** Where the page is around the terminal. */
+  const around = () => frame.evaluate((node) => {
+    const places = [scrollY];
+    for (let part = node.parentElement; part; part = part.parentElement) places.push(part.scrollTop);
+    return places;
+  });
+  const before = await around();
+  await pull({ y: 100 });
+  await end.waitFor();
+  assert.deepEqual(await around(), before, 'the terminal alone follows the finger');
+  await page.keyboard.type('x');
+  const { dataB64 } = await desk.next('term.in');
+  assert.equal(Buffer.from(String(dataB64), 'base64').toString(), 'x');
+  await drawn();
+  assert.equal((await seen('>')).whole, true, 'a letter leads back to its line');
+  assert.equal(await end.isVisible(), false);
+
+  await pull({ y: -160 });
+  await shot('phone-terminal-field');
+  const [field, panel] = [(await page.getByRole('textbox', { name: fr('terminal.sendLine') }).boundingBox())!, (await page.locator('#terminal-panel').boundingBox())!];
+  assert.ok(field.y >= panel.y && field.y + field.height <= panel.y + panel.height, 'past its last line, the finger goes on to the field');
 });
 
 test('should draw the terminal as the workstation does on a wide screen, and move it with a wheel', async (t) => {
@@ -181,7 +285,7 @@ test('should draw the terminal as the workstation does on a wide screen, and mov
 });
 
 test('should show the place where the program writes, and find again the lines of who comes back', async (t) => {
-  const { page, frame, drawn, seen, write, tell } = await terminal(t, PHONE);
+  const { page, frame, drawn, seen, write, tell, pull } = await terminal(t, PHONE);
   const shows = async (words: string, message: string) => assert.equal((await seen(words)).whole, true, message);
   await write('Ready\r\n> ');
   await shows('Ready', 'a program that begins at the top of its screen');
@@ -194,21 +298,28 @@ test('should show the place where the program writes, and find again the lines o
   await write('\x1b[?1049l');
   await page.waitForTimeout(300);
   await shows('Only this', 'one that gives it back');
+  await write('\x1b[2J\x1b[45;1HWorking\x1b[30;1H> ');
+  await page.waitForTimeout(300);
+  await shows('> ', 'one that writes above its last row');
+  await shows('Working', 'and that row too');
 
   await tell(1, 120);
-  const { x, y, width, height } = (await frame.boundingBox())!;
-  await swipe(page, { x: x + width / 2, y: y + height / 3 }, { y: height / 2 });
-  await swipe(page, { x: x + width / 2, y: y + height / 3 }, { x: -100 });
+  await pull({ y: 200 });
+  await pull({ x: -100 });
   const place = async () => ({ ...(await frame.evaluate(({ scrollTop, scrollLeft }) => ({ scrollTop, scrollLeft }))), rows: (await seen()).rows });
   const before = await place();
   assert.ok(before.scrollLeft > 50 && before.rows[0] < line(90), 'the finger went up, and to the side');
-  await page.getByRole('button', { name: messages['pane.conversation'].fr, exact: true }).tap();
+  await page.getByRole('button', { name: fr('pane.conversation'), exact: true }).tap();
   await frame.waitFor({ state: 'hidden' });
   await tell(121, 130);
-  await page.getByRole('button', { name: messages['pane.terminal'].fr, exact: true }).tap();
+  await page.getByRole('button', { name: fr('pane.terminal'), exact: true }).tap();
   await frame.waitFor();
   await drawn();
   assert.deepEqual(await place(), before);
+  await write('\x1b[?1049h' + redraw(GRID));
+  assert.match((await seen()).rows.at(-1)!, /^Row 45 of 150/, 'a program that takes the whole screen while a person reads');
+  await write('\x1b[?1049l');
+  assert.deepEqual(await place(), before, 'it gives them their lines back');
 });
 
 test('should follow the keyboard: a page up, a page down, and the column where the next letter goes', async (t) => {
