@@ -849,6 +849,15 @@ export class RemoteBroker {
     ];
     // 2. Release every lease, without terminating any local CLI process.
     this.#audit.record('draining');
+    // m3: a request still waiting ends now, and says so before what was written is flushed.
+    // Its channel closes below: no answer of the workstation can give it control any more.
+    for (const browser of this.#browsers.values()) {
+      for (const channel of browser.channels.values()) {
+        const attempt = channel.attempt;
+        channel.attempt = undefined;
+        if (attempt?.asked) this.#ctlOutcome(channel, attempt, 'refused', 'draining');
+      }
+    }
     for (const node of this.#nodes.values()) {
       for (const channel of node.channels) this.#remove(channel);
       node.link?.catalogue.disconnect();
@@ -1552,32 +1561,55 @@ export class RemoteBroker {
     }
     const channel = link.channels.get(record.ch);
     if (!channel) {
-      const ending = link.ending.get(record.ch);
-      if (ending) return ending(record);
-      if (!ordinal(record.ch, 2) || record.ch >= link.nextCh) this.#dropLink(link, 'protocol-error');
+      if (!ordinal(record.ch, 2) || record.ch >= link.nextCh) return this.#dropLink(link, 'protocol-error');
+      // A channel that no page uses any more: the workstation closes it itself, or tells
+      // that its session is not shared any more (B2).
+      const closing = link.closing.get(record.ch);
+      if (record.t === 'term.close' || record.t === 'term.exit' || record.t === 'term.closed') {
+        if (closing && closing.sid !== record.sid) return this.#dropLink(link, 'protocol-error');
+        link.closing.delete(record.ch);
+      } else if (record.t === 'err' && closing && !closing.opened) {
+        // A channel still opening there ends with its error, and nothing closes it after.
+        link.closing.delete(record.ch);
+      }
+      const sid = record.t === 'term.closed' ? record.sid : closing?.sid;
+      if (sid !== undefined && withdrawn(record)) this.#withdraw(link, sid);
       return;
     }
     // A resume can leave two mappings for one terminal on the same link.
     // Only retire the mapping addressed by this link and channel number.
-    if (channel.parked?.link === link && channel.parked.ch === record.ch) {
-      if (record.t === 'err' || (record.t === 'term.close' && record.sid === channel.sid)) {
-        link.channels.delete(record.ch);
-        channel.parked = undefined;
+    const parked = channel.parked;
+    if (parked?.link === link && parked.ch === record.ch) {
+      if (record.t === 'term.ctl.state') {
+        if (record.state !== 'granted' && statesControlOf(channel, record)) this.#controlState(channel, parked, record);
         return;
       }
-      if (record.t === 'term.ctl.state' && record.epoch !== undefined && record.state !== 'granted' &&
-          statesControlOf(channel, record)) this.#controlState(channel, record);
+      if (record.t !== 'err' && record.t !== 'term.close' && record.t !== 'term.exit' && record.t !== 'term.closed') return;
+      if (record.t !== 'err' && record.sid !== channel.sid) return this.#dropLink(link, 'protocol-error');
+      // The workstation retires this channel, or refuses what was sent on it: nothing goes back at once.
+      link.channels.delete(record.ch);
+      channel.parked = undefined;
+      if (record.t === 'err' && parked.opened) this.#closeLater(link, record.ch, channel.sid);
+      if (withdrawn(record)) this.#withdraw(link, channel.sid);
       return;
     }
     const mapping = channel.mapping;
     if (mapping?.link !== link || mapping.ch !== record.ch) return;
     if (record.t === 'err' || record.t === 'term.close') {
       if (record.t === 'term.close' && record.sid !== channel.sid) return this.#dropLink(link, 'protocol-error');
-      // The peer already retired this channel. Detach before cleanup so neither
-      // a release nor a close goes back to an unallocated workstation channel.
+      // The peer already retired this channel, or it is about to say so: an error of an
+      // open channel can also be the refusal of one operation, and then the workstation keeps
+      // the channel and its lease. Detach before cleanup so neither a release nor a close
+      // goes back at once to a channel that may not exist there any more.
       this.#unmap(channel, false);
-      if (record.t === 'err') return this.#trunkError(channel, record);
+      if (record.t === 'err') {
+        if (mapping.opened) this.#closeLater(link, record.ch, channel.sid);
+        this.#trunkError(channel, record);
+        if (withdrawn(record)) this.#withdraw(link, channel.sid, true);
+        return;
+      }
       this.#sendChannel(channel, { t: 'term.exit', ch: channel.ch, sid: channel.sid });
+      this.#retire(channel);
       this.#remove(channel);
       return;
     }
@@ -1604,6 +1636,7 @@ export class RemoteBroker {
         t: 'term.exit', ch: channel.ch, sid: channel.sid,
         ...(record.reason !== undefined ? { reason: record.reason } : {}),
       });
+      this.#retire(channel);
       this.#remove(channel);
       if (record.t === 'term.closed' && record.reason === 'opt-out') this.revokeShare(record.sid);
       return;
@@ -1614,7 +1647,7 @@ export class RemoteBroker {
         this.#output(channel, mapping, record);
         return;
       case 'term.ctl.state':
-        if (statesControlOf(channel, record)) this.#controlState(channel, record);
+        if (statesControlOf(channel, record)) this.#controlState(channel, mapping, record);
         return;
       case 'term.in.ack':
         this.#ack(channel, record);
@@ -1628,10 +1661,13 @@ export class RemoteBroker {
         // r4 (M7): the browser exit keeps the confirmed cause so the UI renders
         // the opt-out distinctly; any other closure stays cause-less.
         if (record.reason === 'opt-out') this.revokeShare(record.sid);
+        // Any other closure retires this channel there: nothing goes back to it.
+        else this.#unmap(channel, false);
         this.#sendChannel(channel, {
           t: 'term.exit', ch: channel.ch, sid: channel.sid,
           ...(record.reason !== undefined ? { reason: record.reason } : {}),
         });
+        this.#retire(channel);
         this.#remove(channel);
         return;
     }
@@ -1763,7 +1799,9 @@ export class RemoteBroker {
       }
     }
     mapping.credit.sent(bytes);
-    const browserOpen = channel.browserReady && channel.browser.socket !== undefined;
+    // A page told that its workstation is away does not show what it says meanwhile: the
+    // output is sent again after the return, from what the page last received.
+    const browserOpen = channel.browserReady && channel.browser.socket !== undefined && !mapping.link.quiet;
     if (browserOpen && !channel.credit.canSend(bytes)) return this.#dropLink(mapping.link, 'protocol-error');
     const written = browserOpen && this.#sendBrowser(channel.browser, { ...record, ch: channel.ch });
     if (written) channel.credit.sent(bytes);
@@ -1854,8 +1892,9 @@ export class RemoteBroker {
     const browser = channel.browser;
     if (!mapping?.opened || !channel.browserReady || !browser.socket || channel.sync) return;
     const holder = this.#controller(channel);
-    if ((holder && !this.#leftBehind(holder, browser)) || [...channel.node.channels].some((peer) =>
-      (peer.acquireUntil !== undefined || peer.acquireChecking) && sameTerminal(peer, record))) {
+    // One request at a time for a terminal, until the workstation has answered it (M5).
+    if ((holder && !this.#leftBehind(holder, channel)) || [...channel.node.channels].some((peer) =>
+      sameTerminal(peer, record) && (peer.attempt !== undefined || peer.mapping?.asking !== undefined))) {
       this.#refuseControl(channel, 'refused-held');
       return;
     }
@@ -1979,37 +2018,33 @@ export class RemoteBroker {
       }
     }
 
-    // Resolve the grant source once, before the audit wait, so the recheck is
-    // a pure synchronous read (§4.3.2: no await between recheck and forward).
-    // The recheck after the audit wait compares grant identity: the object that
-    // was valid at receipt must still be the live grant, so a revocation during
-    // the wait fails the recheck. A ceremony-path grant is attached below,
-    // right after the proof is consumed.
-    channel.acquireGrantSource = grant;
-
-    if (!holder && !needsStepUp && this.#canMutate === undefined && !this.#durableAudit) {
-      channel.acquireUntil = this.#clock.now() + graceMs;
-      // MAJOR-2: capture the fence here too — the `granted` path rechecks it.
-      channel.pendingCtlFence = this.#authorizationFence;
-      channel.pendingLeaseExpiresAtMs = leaseExpiresAtMs;
-      const identity = channel.identity;
-      const forward: Extract<TrunkFrame, { t: 'term.ctl' }> = {
-        t: 'term.ctl', ch: mapping.ch, sid: record.sid,
-        generation: identity?.generation ?? recordGeneration(record),
-        incarnation: identity?.incarnation ?? record.incarnation,
-        // r4 §4.3.4: the forwarded op carries the captured current share revision.
-        ...(identity?.shareRevision !== undefined ? { shareRevision: identity.shareRevision } : {}),
-        action: 'acquire',
-        ...(leaseExpiresAtMs !== undefined ? { leaseExpiresAtMs } : {}),
-      };
-      this.#sendTrunk(mapping.link, forward);
+    // The grant valid at receipt must still be the live one when the workstation is asked
+    // and when it answers: the checks compare the object itself.
+    const attempt: Attempt = { fence: this.#authorizationFence, grant };
+    channel.attempt = attempt;
+    if (this.#canMutate === undefined && !this.#durableAudit) {
+      if (holder) this.#endLeftBehind(holder, browser);
+      this.#ask(channel, mapping, attempt, leaseExpiresAtMs);
       return;
     }
-
-    // Review #10: use `acquireChecking` during async gates; set `acquireUntil` only on trunk send.
-    channel.acquireChecking = true;
     this.#schedule();
-    void this.#authorizeAcquire(channel, mapping, record, ceremony);
+    void this.#authorizeAcquire(channel, mapping, attempt, ceremony);
+  }
+
+  /** The authorized request goes to the workstation, and waits for its answer. */
+  #ask(channel: Channel, mapping: Mapping, attempt: Attempt, leaseExpiresAtMs?: number): void {
+    const { generation, incarnation, shareRevision } = channel.identity!;
+    attempt.asked = { until: this.#clock.now() + graceMs, leaseExpiresAtMs };
+    mapping.asking = attempt;
+    // Review #12: a clean outbound object. r4 §4.3.4: it carries the captured identity
+    // and share revision. §4.3.2: and the per-lease deadline in server time, so the
+    // end of the browser session ends each workstation lease.
+    this.#sendTrunk(mapping.link, {
+      t: 'term.ctl', ch: mapping.ch, sid: channel.sid, generation, incarnation,
+      ...(shareRevision !== undefined ? { shareRevision } : {}), action: 'acquire',
+      ...(leaseExpiresAtMs !== undefined ? { leaseExpiresAtMs } : {}),
+    });
+    this.#schedule();
   }
 
   /** §4.3.2 per-lease deadline for a grant, in server time; `undefined` when too short. */
@@ -2029,10 +2064,14 @@ export class RemoteBroker {
     return this.#leaseDeadlineFor(browser, this.#hasValidControlGrant(browser) ? browser.controlGrant : undefined);
   }
 
-  /** §4.3.7 acquire/mutate recheck, evaluated with **no await** before the forward. */
-  #recheck(channel: Channel, browser: Browser, grantSource: unknown, leaseNeeded: boolean): PredicateDecision {
-    const now = this.#clock.now();
-    const base = this.#base(browser, now);
+  /**
+   * §4.3.7 acquire predicate, evaluated with **no await** before the workstation is
+   * asked, and again when it answers: a request can end, and a row can change, meanwhile.
+   */
+  #mayAcquire(channel: Channel, attempt: Attempt): PredicateDecision {
+    const browser = channel.browser;
+    const base = this.#base(browser);
+    if (!base.ok) return base;
     const mapping = channel.mapping;
     if (!mapping) return { ok: false, reason: 'not-controller' };
     let allowed = false;
@@ -2043,11 +2082,9 @@ export class RemoteBroker {
       shareRevision: channel.identity?.shareRevision,
     });
     if (!optIn.ok) return optIn;
-    // Re-read the grant synchronously: if it was revoked during the audit wait,
-    // the source no longer matches.
-    if (grantSource !== undefined) {
-      const current = this.#hasValidControlGrant(browser) ? browser.controlGrant : undefined;
-      if (grantSource !== current) return { ok: false, reason: 'step-up-required' };
+    if (attempt.fence !== this.#authorizationFence || (this.#stepUpGate !== undefined &&
+        (attempt.grant === undefined || !this.#hasValidControlGrant(browser) || browser.controlGrant !== attempt.grant))) {
+      return { ok: false, reason: 'step-up-required' };
     }
     if (!leaseNeeded) return base;
     return evaluateMutate(base, {
