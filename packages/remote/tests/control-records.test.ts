@@ -312,3 +312,63 @@ test('on an open channel, an exit or a withdrawal that names no session ends the
     assert.equal(node.socket.closed, 'protocol-error', JSON.stringify(record));
   }
 });
+
+/** A page with the passkey step done for `second`, whose next request waits for its intent to be written. */
+async function holding(h: ReturnType<typeof controlledPages>, node: ReturnType<ReturnType<typeof controlledPages>['workstation']>) {
+  const other = h.page();
+  other.open(node, second, 3);
+  const acquire = (acquireChallengeId?: string) =>
+    other.send({ t: 'term.ctl', ch: 3, ...second, action: 'acquire', ...(acquireChallengeId ? { acquireChallengeId } : {}) });
+  acquire();
+  await settle();
+  const { challenge } = other.confirm();
+  const intent = h.hold('term-ctl-intent');
+  acquire(challenge);
+  await settle();
+  assert.equal(other.grant(), true, 'the grant of the other page');
+  return { other, intent };
+}
+
+// B1 (r2): the workstation withdraws a session as cluster-mesh does, after the last page of it left.
+test('a session withdrawn after its last page left still takes every grant, and a request held meanwhile asks nothing', async () => {
+  const h = controlledPages();
+  const { node, owner, ch } = await h.inControl();
+  const { other, intent } = await holding(h, node);
+  const asked = node.socket.all('term.ctl').filter(({ action }) => action === 'acquire').length;
+  owner.drop();
+  node.states(ch, 'released', 1);
+  node.receive({ t: 'err', ch, code: 'excluded', retryable: false });
+  node.receive({ t: 'term.close', ch, sid: terminal.sid });
+  await intent.go();
+  assert.equal(other.grant(), false, 'every grant goes');
+  assert.equal(node.socket.all('term.ctl').filter(({ action }) => action === 'acquire').length, asked, 'nothing is asked');
+  // Until the list of the workstation says it again, the session is not shared.
+  const late = h.page();
+  late.send({ t: 'term.open', ch: 2, sid: terminal.sid, nodeId: 'node', mode: 'observe', afterSeq: null, receivedSegBytes: 0, cols: 80, rows: 24 });
+  assert.equal(late.socket.last('err').code, 'not-available');
+  node.changes({ upserts: [h.row(terminal, { shareRevision: 'revision-2' })] });
+  late.send({ t: 'term.open', ch: 4, sid: terminal.sid, nodeId: 'node', mode: 'observe', afterSeq: null, receivedSegBytes: 0, cols: 80, rows: 24 });
+  assert.equal(node.socket.last('term.open').sid, terminal.sid, 'shared again');
+  assert.equal(node.socket.closed, undefined);
+});
+
+// M (r2): a channel the site closed at once still names its session: what ends it must name the same.
+test('after a close of the site, a record that ends the channel names its session, and a withdrawal counts', async () => {
+  for (const record of [
+    { t: 'term.closed', sid: second.sid, reason: 'opt-out' }, { t: 'term.closed', reason: 'opt-out' }, { t: 'term.exit' },
+    { t: 'err', code: 'excluded', retryable: false },
+  ] as const) {
+    const h = controlledPages();
+    const { node, owner, ch } = await h.inControl();
+    const viewer = h.page();
+    viewer.open(node, second, 3);
+    owner.send({ t: 'term.close', ch: 2, sid: terminal.sid });
+    node.receive({ ...record, ch } as never);
+    const name = JSON.stringify(record);
+    if (record.t === 'err') {
+      assert.equal(node.socket.closed, undefined, name);
+      assert.equal(viewer.socket.all('term.exit').length, 0, `${name}: the other session stays`);
+      assert.equal(viewer.grant(), false, `${name}: every grant goes`);
+    } else assert.equal(node.socket.closed, 'protocol-error', name);
+  }
+});
