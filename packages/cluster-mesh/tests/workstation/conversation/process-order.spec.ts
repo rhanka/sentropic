@@ -5,9 +5,9 @@ import { dirname, join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { stalled } from './stalled.js';
 import { createRemoteAgentSandbox } from '../fixtures/remote-agent-sandbox.js';
-import { nativeCatalogueSid } from '../../../src/workstation/local/h2a/runtime/remote-agent/catalogue.js';
+import { nativeCatalogueSid, presenceCatalogueSid } from '../../../src/workstation/local/h2a/runtime/remote-agent/catalogue.js';
 import { clearShareOptIn, resolveShareAllowlistFilePath, setShareOptIn } from '../../../src/workstation/local/h2a/runtime/remote-agent/share-allowlist.js';
-import { clearSessionExcluded, setSessionExcluded } from '../../../src/workstation/local/h2a/runtime/remote-agent/exclusions.js';
+import { clearSessionExcluded, linkExclusionAlias, setSessionExcluded, setSessionExcludedAsync } from '../../../src/workstation/local/h2a/runtime/remote-agent/exclusions.js';
 import * as shares from '../../../src/workstation/link/share-allowlist.js';
 import * as exclusions from '../../../src/workstation/link/exclusions.js';
 
@@ -42,6 +42,30 @@ it('waits for a finishing sender and cancels its record before acknowledging', a
     await exit;
   }
 });
+
+it.each(['one', 'all', 'exclude', 'async', 'alias', 'link exclude', 'link async', 'link alias'])(
+  'confirms %s while a pinned sender is waiting for the terminal lock', async action => {
+    const { where, sid } = shared();
+    const alias = presenceCatalogueSid('other');
+    if (action.endsWith('alias')) expect(setSessionExcluded(alias, where).ok).toBe(true);
+    const file = resolveShareAllowlistFilePath(where);
+    const receipt = join(where.root, 'receipt');
+    const sender = fork(new URL('./pending-sender.mjs', import.meta.url), [file, where.root, receipt, 'terminal'],
+      { execArgv: [], env: where.env });
+    const exit = once(sender, 'exit');
+    try {
+      expect((await Promise.race([once(sender, 'message'), exit]))[0]).toBe('checked');
+      const store = action.startsWith('link ') ? exclusions : { setSessionExcluded, setSessionExcludedAsync, linkExclusionAlias };
+      const result = action === 'one' ? clearShareOptIn(sid, where)
+        : action === 'all' ? shares.revokeAllShareOptIns(where)
+        : action.endsWith('alias') ? store.linkExclusionAlias(alias, sid, where)
+        : action.endsWith('async') ? await store.setSessionExcludedAsync(sid, where)
+        : store.setSessionExcluded(sid, where);
+      expect(result).toMatchObject({ ok: true });
+      expect(readFileSync(receipt, 'utf8')).toBe('withheld');
+      expect((await exit)[0]).toBe(0);
+    } finally { await exit; }
+  });
 
 it('keeps the live pin but prevents dispatch after a timed-out withdrawal', async () => {
   const { where, sid } = shared();
