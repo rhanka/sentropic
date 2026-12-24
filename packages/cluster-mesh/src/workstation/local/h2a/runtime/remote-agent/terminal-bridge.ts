@@ -56,6 +56,7 @@ export const TERMINAL_BRIDGE_ABOVE_LINES = 1_000 as const;
 const SCREEN_RESET = "\x18\x1bc\x1b[?2026h";
 const MAX_SCREEN_BYTES = 512 * 1024;
 const MIN_SCREEN_SEQ = 3;
+const GAP_PROBE_MS = 150;
 
 export interface NativeObserverSessionState {
   readonly id: string;
@@ -288,6 +289,10 @@ interface ChannelState {
   closed: boolean;
   openedSent: boolean;
   attachedToInput: boolean;
+  /** Input waits for the last segment at this head. Null while choosing a repair. */
+  inputAfterSeq: number | null;
+  lastBurstOutputAt?: number;
+  gapProbe?: { seq: number; unchanged: boolean };
   exitSent: boolean;
   readInFlight: boolean;
   capture?: { threadId: string; originAgentSessionId: string };
@@ -377,6 +382,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
           continue;
         }
         if (chState.openedSent) {
+          // The catalogue removes the identity as soon as this callback returns.
           pumpSend(chState, true);
           emitExitOnceAndClose(chState, ev.exit ?? null);
         } else {
@@ -435,6 +441,8 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
     chState.attachedToInput = true;
     input.attachChannel({
       ch: chState.ch,
+      outputBoundary: () => !chState.closed && chState.inputAfterSeq !== null &&
+        chState.assembler!.lastSentSeq >= chState.inputAfterSeq ? chState.inputAfterSeq : null,
       sid: chState.sid,
       nativeId: chState.nativeId,
       socketPath: chState.socketPath,
@@ -552,7 +560,16 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
       chState.pollTimer = null;
       if (chState.closed) return;
       void performReadAndEmit(chState);
-    }, pollIntervalMs);
+    }, chState.gapProbe ? GAP_PROBE_MS : pollIntervalMs);
+  }
+
+  // The first live eviction repaints immediately. On another, discard the
+  // stale ring and sample only the head until it settles, even with eager
+  // credit. Two quiet intervals cover even bursts arriving four times a second.
+  function waitForQuiet(channel: ChannelState, seq: number, unchanged = false): void {
+    channel.gapProbe = { seq, unchanged };
+    channel.readInFlight = false;
+    schedulePoll(channel);
   }
 
   function pauseForCredit(chState: ChannelState): void {
@@ -702,9 +719,9 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
     }
   }
 
-  /** Only a validated frame can confirm that a numbered cursor is still at the head. */
+  /** Live repairs need only the grid. Never chase a moving history page during a flood. */
   async function presentScreen(
-    channel: ChannelState, initial: ValidatedLh04State
+    channel: ChannelState, initial: ValidatedLh04State, repairFloor?: number
   ): Promise<NativeObserverReplay | undefined> {
     const { client, nativeId, open } = channel;
     if (!client?.snapshot || !nativeId) return undefined;
@@ -714,7 +731,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
     let width = initial.cols;
     let best: NativeObserverReplay | undefined;
     for (let tries = 0; tries < TERMINAL_BRIDGE_ABOVE_TRIES; tries++) {
-      const above = client.readHistory && await readUntil(channel, linesUntil,
+      const above = repairFloor === undefined && client.readHistory && await readUntil(channel, linesUntil,
         ms => client.readHistory!(nativeId, { count: TERMINAL_BRIDGE_ABOVE_LINES }, ms));
       if (best && !above) return best;
       const shot: NativeObserverScreen | undefined = await readUntil(channel,
@@ -727,27 +744,28 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
       let paint;
       try { paint = boundedTerminalPaint(shot); } catch { return best; }
       // A retry can improve history alignment, but cannot invalidate or rewind a good screen.
-      if (!paint || paint.seq < Math.max(initial.latestSeq, open.afterSeq ?? 0, best?.latestSeq ?? 0) ||
+      if (!paint || paint.seq < Math.max(initial.latestSeq, repairFloor ?? open.afterSeq ?? 0, best?.latestSeq ?? 0) ||
           paint.seq > state.latestSeq || Buffer.byteLength(SCREEN_RESET + paint.data) > MAX_SCREEN_BYTES) return best;
 
       // The host samples state after the frame. Only the frame fixes K and the grid at K.
       const { seq, cols, rows } = paint;
-      const current = seq === open.afterSeq;
+      const current = repairFloor === undefined && seq === open.afterSeq;
       if (current && open.receivedSegBytes > 0) return best;
       const aligned = above && above.seq === seq && (above.cols ?? width) === cols;
       const lines = aligned && above.incarnation === shot.incarnation &&
         (above.generation === undefined || above.generation === shot.generation) ? above : undefined;
       // Even a contiguous resume needs a reset marker. A cut after term.opened
       // must leave the peer at K-1 until it can apply the screen at K.
-      const gap = open.afterSeq === null || current
-        ? null
+      const gap = repairFloor !== undefined ? { fromSeq: seq - 1, toSeq: seq - 1 }
+        : open.afterSeq === null || current ? null
         : { fromSeq: Math.min(open.afterSeq + 1, seq - 1), toSeq: seq - 1 };
       best = {
         generation: shot.generation, incarnation: shot.incarnation, latestSeq: seq, gap,
         chunks: current ? [] : [{ seq, data: withLinesAbove(lines, rows, paint.data) }],
         // An exit sampled after K+1 still has retained output to deliver.
         state: { ...state, latestSeq: seq, cols, rows,
-          status: state.status === "exited" && state.latestSeq > seq ? initial.status : state.status }
+          status: state.status === "exited" && state.latestSeq > seq
+            ? (initial.status === "exited" ? "stopping" : initial.status) : state.status }
       };
       if (current || !above || aligned || clock.now() >= linesUntil) break;
       width = cols;
@@ -779,19 +797,36 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
     chState.readInFlight = true;
     let replay: NativeObserverReplay;
     try {
+      const probe = chState.gapProbe;
+      if (probe) {
+        const state = await chState.client.state(chState.nativeId);
+        if (chState.closed) return;
+        if (state.generation !== chState.generation || state.incarnation !== chState.incarnation) {
+          return emitExitOnceAndClose(chState, null);
+        }
+        const unchanged = state.latestSeq === probe.seq;
+        if (state.status !== "exited" && !(unchanged && probe.unchanged)) {
+          return waitForQuiet(chState, state.latestSeq, unchanged);
+        }
+        chState.gapProbe = undefined;
+        chState.lastBurstOutputAt = undefined;
+      }
       replay = screen ?? await chState.client.readOutput(
         chState.nativeId,
         chState.assembler.nextReadAfterSeq,
         readTimeoutMs
       );
     } catch {
-      chState.readInFlight = false;
       await handleReadFailure(chState);
       return;
     }
-    chState.readInFlight = false;
     if (chState.closed) return;
 
+    if (chState.openedSent && replay.gap !== null) {
+      chState.inputAfterSeq = null;
+      clearChannelTimers(chState);
+      chState.assembler.resetForGap(chState.assembler.lastSentSeq);
+    }
     let rawState = replay.state;
     if (!rawState) {
       try {
@@ -805,8 +840,8 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
       if (chState.closed) return;
     }
 
-    const validState = validateLh04State(rawState);
-    if (!validState) {
+    const initial = validateLh04State(rawState);
+    if (!initial) {
       abortChannelWithErr(chState, "host-upgrade-required", false, chState.openedSent);
       return;
     }
@@ -815,8 +850,8 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
     if (
       replay.generation !== chState.generation ||
       replay.incarnation !== chState.incarnation ||
-      validState.generation !== chState.generation ||
-      validState.incarnation !== chState.incarnation
+      initial.generation !== chState.generation ||
+      initial.incarnation !== chState.incarnation
     ) {
       if (chState.openedSent) {
         pumpSend(chState, true);
@@ -827,19 +862,35 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
       return;
     }
 
-    if (!chState.openedSent) {
-      if (chState.open.receivedSegBytes > 0 && !screen) {
-        if (replay.gap !== null || !chState.assembler.validateResumeFirstChunk(replay.chunks[0])) {
-          abortChannelWithErr(chState, "resume-unavailable", false, false);
-          return;
-        }
+    if (!chState.openedSent && chState.open.receivedSegBytes > 0 && !screen &&
+        (replay.gap !== null || !chState.assembler.validateResumeFirstChunk(replay.chunks[0]))) {
+      abortChannelWithErr(chState, "resume-unavailable", false, false);
+      return;
+    }
+    if (!screen && replay.gap) {
+      // The K-1 reset marker cannot prune another reader's coalesced ranges.
+      rangeIndex.pruneBefore(chState.sid, initial.generation, initial.incarnation, replay.gap.toSeq + 1);
+    }
+    if (chState.openedSent && replay.gap !== null) {
+      if (chState.lastBurstOutputAt !== undefined && initial.status !== "exited") {
+        return waitForQuiet(chState, initial.latestSeq);
       }
-
-      if (replay.gap !== null) {
-        // Another reader can still resume from the output covered by this screen.
-        if (!screen) rangeIndex.pruneBefore(chState.sid, chState.generation!, chState.incarnation!, replay.gap.toSeq + 1);
-        chState.assembler.resetForGap(replay.gap.toSeq);
-      }
+      const after = chState.assembler.lastSentSeq;
+      screen = await presentScreen(chState, initial, Math.max(
+        MIN_SCREEN_SEQ, after + 1, replay.latestSeq, replay.gap.toSeq, replay.chunks.at(-1)?.seq ?? 0
+      ));
+      if (chState.closed) return;
+      if (screen) replay = screen;
+      chState.lastBurstOutputAt = clock.now();
+    } else if (chState.lastBurstOutputAt !== undefined) {
+      // A caught-up reader gets another immediate repair on the next burst.
+      if (initial.latestSeq > chState.assembler.lastSentSeq) chState.lastBurstOutputAt = clock.now();
+      else if (clock.now() - chState.lastBurstOutputAt >= 2 * GAP_PROBE_MS) chState.lastBurstOutputAt = undefined;
+    }
+    const validState = screen ? validateLh04State(screen.state)! : initial;
+    if (!chState.openedSent || replay.gap !== null) {
+      if (replay.gap || screen) chState.inputAfterSeq = validState.latestSeq;
+      if (replay.gap !== null) chState.assembler.resetForGap(replay.gap.toSeq);
 
       let opened = false;
       const shareRes = catalogue.withShareAllowed(chState.sid, () => {
@@ -859,7 +910,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
         });
       }, shareFrame(chState.open));
       if (!shareRes.allowed) {
-        abortChannelWithErr(chState, shareRes.reason, false, false);
+        abortChannelWithErr(chState, shareRes.reason, false, chState.openedSent);
         return;
       }
       if (chState.closed) return;
@@ -871,27 +922,8 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
       chState.openedSent = true;
       chState.lastShareCheckAtMs = clock.now();
       attachChannelToInput(chState);
-    } else if (replay.gap !== null) {
-      rangeIndex.pruneBefore(chState.sid, chState.generation!, chState.incarnation!, replay.gap.toSeq + 1);
-      chState.assembler.resetForGap(replay.gap.toSeq);
-      const shareRes = catalogue.withShareAllowed(chState.sid, () => {
-        if (chState.closed) return;
-        chState.ctx.sendControl({
-          t: "term.gap",
-          sid: chState.sid,
-          fromSeq: replay.gap!.fromSeq,
-          toSeq: replay.gap!.toSeq
-        });
-        chState.ctx.sendControl({
-          t: "term.opened",
-          ...buildTermOpened(chState, validState, replay.gap, replay.terminalModePrefix)
-        });
-      }, shareFrame(chState.open));
-      if (!shareRes.allowed) {
-        abortChannelWithErr(chState, shareRes.reason, false, true);
-        return;
-      }
     }
+    chState.readInFlight = false;
 
     // A native replay gives one size for the batch. A gap already supplied it
     // in term.opened. Otherwise finish old output (including a partially sent
@@ -920,12 +952,14 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
     else chState.assembler.pushChunks(replay.chunks, clock.now());
 
     const isExited = validState.status === "exited";
+    if (isExited) clearChannelTimers(chState);
     const drained = pumpSend(chState, isExited);
     if (chState.closed) return;
 
     if (isExited) {
-      if (screen && chState.assembler.hasPendingData()) chState.exitAfterScreen = validState.exit;
-      else emitExitOnceAndClose(chState, validState.exit);
+      if (!chState.assembler.hasPendingData()) emitExitOnceAndClose(chState, validState.exit);
+      else if (screen) chState.exitAfterScreen = validState.exit;
+      else pauseForCredit(chState); // Reread only the unsent native suffix on credit.
       return;
     }
 
@@ -1187,6 +1221,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
         closed: false,
         openedSent: false,
         attachedToInput: false,
+        inputAfterSeq: 0,
         exitSent: false,
         readInFlight: false,
         client: null,
@@ -1205,6 +1240,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
       if (!chState || chState.closed || !hasUsableCredit(available)) return;
 
       if (chState.openedSent && chState.assembler) {
+        if (chState.gapProbe) return schedulePoll(chState);
         if (chState.exitAfterScreen !== undefined) {
           pumpSend(chState, true);
           if (!chState.closed && !chState.assembler.hasPendingData()) emitExitOnceAndClose(chState, chState.exitAfterScreen);

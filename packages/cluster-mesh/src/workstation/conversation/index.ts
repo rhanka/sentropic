@@ -37,7 +37,7 @@ export const CONVERSATION_POLL_MS = 250;
 /** The site keeps its own copy for the same time. */
 const PARK_MS = 120_000;
 const MAX_PARKED = 16;
-// Enable only after the page removes resolved cards, including "cancelled".
+// BRCV-FL4: removal of resolved and cancelled cards on the page remains unverified.
 const SEND_WAIT_NOTICES = true;
 
 export function createConversationModule(options: ConversationOptions): ConversationModule {
@@ -60,7 +60,8 @@ export function createConversationModule(options: ConversationOptions): Conversa
         current = { boot, mono };
       }
     } catch { /* A failed reading invalidates every parked reader. */ }
-    lastBoot = current?.boot ?? Infinity; // A broken clock cannot establish continuity again for this reader pool.
+    // A failed reading drops every parked reader below. New readers can start a new interval.
+    lastBoot = current?.boot ?? 0;
     for (const [stream, since] of parked) {
       if (!current || current.boot - since.boot >= PARK_MS ||
           current.mono < since.mono || current.mono - since.mono >= PARK_MS) drop(stream);
