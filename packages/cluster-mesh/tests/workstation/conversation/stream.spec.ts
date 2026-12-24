@@ -53,6 +53,55 @@ async function opened(limit = 8, first: string | null = user('u', 'go'), live = 
 
 function updating(): never { throw new ShareUpdateInProgress('writing'); }
 
+describe('a handoff that fails before any decision', () => {
+  function fault(): never { throw Object.assign(new Error('pin'), { code: 'EMFILE' }); }
+
+  it('sends nothing, ignores grants until the next poll and resets its budget on success', async () => {
+    const { stream, claude, watch, sent, closed, handoff, lookup } = await opened();
+    for (const text of ['first', 'second']) {
+      claude.append(answer(text, text, null));
+      const count = sent.length;
+      for (let i = 0; i < 3; i++) {
+        handoff.mockImplementationOnce(fault);
+        await stream.tick();
+        const polls = lookup.mock.calls.length;
+        stream.grant({ ...watch, s: polls });
+        expect(lookup).toHaveBeenCalledTimes(polls);
+        expect(sent).toHaveLength(count);
+        expect(closed).not.toHaveBeenCalled();
+      }
+      await stream.tick();
+      expect(sent.at(-1)?.payload.data.delta).toContain(text);
+    }
+  });
+
+  it('bounds a persistent fault without reporting a refusal', async () => {
+    const { stream, claude, closed, handoff, sent } = await opened();
+    claude.append(answer('a', 'private'));
+    handoff.mockImplementation(fault);
+    for (let i = 0; i < 5; i++) await stream.tick();
+    expect(handoff).toHaveBeenCalledTimes(6);
+    expect(closed).toHaveBeenCalledExactlyOnceWith('transcript-unavailable');
+    expect(sent).toHaveLength(2);
+  });
+
+  it('resumes a history page at the failed handoff, even when pin cleanup then throws', async () => {
+    const rows = user('old', 'question') + answer('a', 'answer') + turnEnd('end') +
+      Array.from({ length: 20 }, (_, i) => user('u' + i, 'recent')).join('');
+    const { stream, pages, older, closed, handoff, channel } = await opened(2, rows);
+    handoff.mockReturnValueOnce(true).mockImplementationOnce(fault);
+    older();
+    await until(() => handoff.mock.calls.length === 4);
+    expect(pages).toHaveLength(1);
+    expect(closed).not.toHaveBeenCalled();
+    channel.handoff = async send => { send(() => true); fault(); };
+    await stream.tick();
+    await stream.tick();
+    expect(pages.map(p => p.index)).toEqual([0, 1, 2]);
+    expect(closed).not.toHaveBeenCalled();
+  });
+});
+
 describe('a sharing store being updated', () => {
   it.each(['permission', 'handoff'])('defers queued records at %s even across a grant', async gate => {
     const { stream, sent, claude, allowed, handoff, watch, closed } = await opened(2);
