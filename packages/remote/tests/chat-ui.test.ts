@@ -232,6 +232,25 @@ test('a request of a session that was closed leads nowhere, also not in the next
   assert.equal(f.socket.sent.filter(({ t }) => t === 'term.ctl').length, 0);
 });
 
+test('a request that comes again in a turn of its own is there until its end, however it ends', async t => {
+  const f = await fixture(t);
+  // The workstation can say nothing of its outcome. Of the last one it says only that its turn is over.
+  for (const [at, outcome] of ['allow', 'deny', 'cancelled', 'expired', undefined, null].entries()) {
+    const turn = 'again-' + at;
+    let sequence = 0;
+    const tell = (data: object, type?: string) => f.emit(data, type, turn, ++sequence);
+    const over = () => tell({ finishReason: 'stop' }, 'done');
+    tell({ state: 'started' });
+    tell({ ...approval, displayId: turn });
+    if (!at) await f.read(); else await f.paint();
+    assert.ok(f.card(), 'it waits');
+    if (outcome === null) over(); else tell({ state: 'approval_resolved', displayId: turn, outcome });
+    await f.paint();
+    same(f.card(), null, `its end: ${outcome}`);
+    if (outcome !== null) over();
+  }
+});
+
 test('a lost response freezes the draft without reissuing the action', async t => {
   const f = await fixture(t, 502);
   f.grant();
