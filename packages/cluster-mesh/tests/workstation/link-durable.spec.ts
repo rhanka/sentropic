@@ -10,8 +10,10 @@ import { persistRevokedInstancesRegistry, readRevokedInstancesRegistry } from '.
 import { readRemoteControlKillFlag, runRemoteControlVerbAsync } from '../../src/workstation/local/h2a/runtime/remote-agent/service.js';
 import { readRemoteControlServingState } from '../../src/workstation/local/h2a/runtime/remote-agent/serving-state.js';
 import {
-  readShareOptIn, resolveShareAllowlistFilePath, revokeAllShareOptIns, setShareOptIn,
+  readShareOptIn, resolveShareAllowlistFilePath, revokeAllShareOptIns, setShareOptIn, withShareGateDecision,
 } from '../../src/workstation/local/h2a/runtime/remote-agent/share-allowlist.js';
+import { createTerminalBridge } from '../../src/workstation/local/h2a/runtime/remote-agent/terminal-bridge.js';
+import { controls, identity, settle } from './fixtures/control-link.js';
 import { createRemoteAgentSandbox } from './fixtures/remote-agent-sandbox.js';
 import { epoch, rollingLink } from './fixtures/rolling-link.js';
 
@@ -94,6 +96,71 @@ it.each([false, true])('signals only a published withdrawal when the store sync 
   } finally {
     controller.stop();
     box.dispose();
+  }
+});
+
+it.each([false, true])('releases on published opt-out without peer assistance (crossing close=%s)', async crossing => {
+  const box = createRemoteAgentSandbox();
+  const target = { id: 'demo', generation: identity.generation, incarnation: identity.incarnation };
+  const sid = nativeCatalogueSid(target.id);
+  const share = { ...box, sid, hostGeneration: target.generation, incarnation: target.incarnation };
+  const release = vi.fn(async () => ({ ...target, controllerEpoch: 2 }));
+  const { input, port } = controls({ release });
+  const observerClosed = vi.fn();
+  const bridge = createTerminalBridge({
+    input,
+    catalogue: {
+      resolveOpen: async () => ({ ...target, sid, nativeId: target.id, socketPath: 'fake', ok: true }),
+      onUnavailable: () => () => {},
+      withShareAllowed(id, enqueue, frame) { return withShareGateDecision({ ...share, ...frame, sid: id }, enqueue); },
+    },
+    connectNativeClient: async () => ({
+      attachObserver: async () => ({ ...target, role: 'observer', controllerEpoch: 0 }),
+      state: async () => ({ ...target, status: 'running', latestSeq: 0, cols: 80, rows: 24,
+        holderKind: 'none', exit: null, stopSignal: null, controlled: false }),
+      readOutput: async () => ({ ...target, latestSeq: 0, gap: null, chunks: [] }),
+      close: observerClosed,
+    }),
+  });
+  const { send, client, advance, sent } = await rollingLink({ terminalConsumer: bridge }, 120_000, box);
+  const controller = createShareRevocationController({
+    root: box.root, getTermChannels: id => bridge.revokeLocal(id, readShareOptIn({ ...box, sid: id })),
+    onLeaseRelease() {}, onTermChannelClose() {}, onCatalogueRemove() {}, onTermClosed() {},
+  });
+  try {
+    const result = setShareOptIn(share);
+    if (!result.ok) throw new Error(result.message);
+    const address = { sid, ch: 3, shareRevision: result.entry.shareRevision };
+    send('term.open', { ...address, mode: 'observe', afterSeq: null, receivedSegBytes: 0 });
+    await settle();
+    send('term.ctl', { ...identity, ...address, action: 'acquire' });
+    await settle();
+    expect(input.heldLeaseCount()).toBe(1);
+    const dir = dirname(resolveShareAllowlistFilePath(box));
+    io.sync.mockImplementation(path => {
+      if (path === dir && !readShareOptIn(share)) throw new Error('directory sync failed');
+    });
+    await revokeSessionShare({ ...box, sid, ackTimeoutMs: 0 });
+    expect(readShareOptIn(share)).toBeUndefined();
+    controller.start();
+    await settle();
+    expect(input.heldLeaseCount()).toBe(0);
+    expect(release).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: target.id, epoch: 1 }));
+    expect(port.close).toHaveBeenCalledOnce();
+    expect(observerClosed).toHaveBeenCalledOnce();
+    expect(bridge.servedSids()).toEqual([]);
+    expect(sent.slice(-2)).toEqual(['err', 'term.close']);
+    if (crossing) {
+      advance(5000, false);
+      send('term.close', { ch: 3, sid });
+      expect(client.getDroppedLateRecordCount()).toBe(1);
+      expect(release).toHaveBeenCalledOnce();
+    }
+    expect(client.getState()).toBe('ready');
+  } finally {
+    controller.stop();
+    client.stop();
+    bridge.dispose();
   }
 });
 
