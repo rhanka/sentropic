@@ -37,8 +37,8 @@
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**
   - [x] Design, both reviews and the five points of stp-games read; their service read at `7263c07f`.
-- [ ] **Lot 1 — Relations**
-  - [ ] `src/accounts/families.yaml`, the profile in the language of engram, and `src/accounts/tables.ts`; `accounts-model.spec.ts` compares them.
+- [x] **Lot 1 — Relations**
+  - [x] `src/accounts/families.yaml`, the profile in the language of engram, and `src/accounts/tables.ts`; `accounts-model.spec.ts` compares them.
 - [ ] **Lot 2 — Rules**
   - [ ] `src/accounts/rules.ts`: the family, the parent's code, the six digits, the yes on each side, the no.
 - [ ] **Lot 3 — Calls**
