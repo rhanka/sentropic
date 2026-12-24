@@ -1,7 +1,7 @@
 import { olderTurns } from './history.ts';
 import type { OlderState } from './history.ts';
 import { above, joined, projection } from './model.ts';
-import type { Message, Projection } from './model.ts';
+import type { Message, Permission, Projection } from './model.ts';
 import { connectChat } from './reader.ts';
 import type { ChatEvent, FeedState, Fields } from './reader.ts';
 
@@ -34,6 +34,10 @@ interface Options {
 export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
   let state: FeedState = 'connecting';
   let view: string | undefined;
+  // What was told to this view: the word of the workstation on itself, and the handles of its requests. Nothing that was told to a
+  // former one counts: another program can be there by now, and the site forgot these handles.
+  let word: Fields | undefined;
+  let handles = new Set<unknown>();
   let cursor: string | undefined;
   let stop: (() => string | undefined) | undefined;
   let closing: ReturnType<typeof setTimeout> | undefined;
@@ -112,15 +116,25 @@ export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
   }
 
   function apply(event: ChatEvent) {
-    if (!(incoming ?? live).apply(event)) return;
+    const { state, approvalId } = event.type === 'status' ? event.data : {};
+    if (state === 'capabilities') word = event.data;
+    if (state === 'approval_required') handles.add(approvalId);
+    // What was told to a former view, and is told again to this one, counts from now on.
+    if (!(incoming ?? live).apply(event)) { if (state) changed(); return; }
     if (event.type === 'status') receipt(event.data);
     if (incoming) settle(); else changed();
+  }
+
+  function forgetWord() {
+    word = undefined;
+    handles = new Set();
   }
 
   function erase() {
     clearTimeout(closing);
     clearTimers();
     forgetPages();
+    forgetWord();
     earlier = { messages: [], near: true };
     live = projection();
     incoming = cursor = answer = first = undefined;
@@ -143,6 +157,7 @@ export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
       changed();
     },
     start({ continued, truncated, events }: { readonly continued: boolean; readonly truncated: boolean; readonly events: readonly ChatEvent[] }) {
+      forgetWord();
       keepPages();
       if (!continued) {
         // The same turns told again, and nothing else: the thread does not move.
@@ -170,6 +185,7 @@ export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
       if (next === view) return;
       cursor = halt() ?? cursor;
       view = next;
+      forgetWord();
       if (view) stop = connectChat(fetcher, sid, view, consumer, cursor);
       else { state = 'offline'; changed(); }
     },
@@ -224,6 +240,9 @@ export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
     get last() { return (incoming?.messages.length ? incoming : live).messages.at(-1); },
     get older() { return older(); },
     get capabilities() { return (incoming ?? live).capabilities; },
+    /** Whether this request can be answered here: the workstation shows its requests whole and takes the answers, and the site has this handle. */
+    takes: ({ card }: Permission) => card !== undefined && handles.has(card.approvalId) &&
+      word?.completePermissionContext === QUALIFIED && word.permissionResponse === QUALIFIED,
     /** The last turns are on their way: they show in one drawing. */
     get reading() { return incoming !== undefined; },
     /** The same, for a few seconds at most: a source that tells nothing more keeps nobody waiting. */
