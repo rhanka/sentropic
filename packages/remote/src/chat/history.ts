@@ -34,6 +34,15 @@ const STATUSES: readonly unknown[] = ['started', 'user_message'];
 
 const isObject = (value: unknown): value is Fields => typeof value === 'object' && value !== null && !Array.isArray(value);
 
+/** The rules of one frame, wherever it comes in its page: exact keys, the fields and the place of the last one only. */
+function wellFormed(record: OlderRecord, bytes: number): boolean {
+  const { index, last, partial, before, event } = record;
+  return bytes <= RECORD_BYTES && Number.isSafeInteger(index) && (index as number) >= 0 && typeof last === 'boolean' &&
+    typeof partial === 'boolean' && Object.keys(record).every((key) => KEYS.has(key)) &&
+    (last ? before === null || isPlace(before) : before === undefined) &&
+    (event === undefined ? last && index === 0 : isObject(event) && Object.keys(event).sort().join() === EVENT_KEYS);
+}
+
 type Answer = (answer: OlderPage | OlderRefusal) => void;
 type Over = 'invalid-reply' | 'limit';
 interface Asked {
@@ -103,13 +112,17 @@ export class OlderTurns {
     if (!asked || record.producer !== this.#producer || record.requestId !== asked.requestId) return;
     // Asked again, the workstation sends the page again from its first frame.
     if (record.index === 0 && asked.again) Object.assign(asked, { events: [], frames: [], bytes: 0, partial: undefined, again: false });
-    const frame = JSON.stringify([record.index, record.last, record.partial, record.before, record.event]);
-    if (typeof record.index === 'number' && record.index < asked.frames.length) {
-      // The same frame twice changes nothing. Another one in its place breaks the page.
-      if (asked.frames[record.index] !== frame) this.#settle('invalid-reply');
+    // Judged as any frame first: one that breaks the rules is never taken for a frame already received (review r2 M7).
+    if (!wellFormed(record, bytes)) return this.#settle('invalid-reply');
+    // The whole frame but its hop sequence, every field and its presence: the same frame twice changes nothing and
+    // is paid for once, another one in its place breaks the page.
+    const { s: _, ...logical } = record as OlderRecord & { s?: unknown };
+    const frame = JSON.stringify(logical);
+    if ((record.index as number) < asked.frames.length) {
+      if (asked.frames[record.index as number] !== frame) this.#settle('invalid-reply');
       return;
     }
-    const event = this.#eventOf(record, asked, bytes);
+    const event = this.#eventOf(record, asked);
     if (event === undefined) return this.#settle('invalid-reply');
     asked.frames.push(frame);
     if (event) asked.events.push(event);
@@ -154,15 +167,12 @@ export class OlderTurns {
     for (const answer of [...asked?.waiting ?? []]) answer(value);
   }
 
-  /** The event of one frame: null for the frame of an empty page, undefined for a frame that breaks the rules. */
-  #eventOf(record: OlderRecord, asked: Asked, bytes: number): OlderEvent | null | undefined {
-    const { index, last, partial, before, event } = record;
-    if (!(bytes <= RECORD_BYTES) || index !== asked.frames.length || asked.events.length >= EVENTS ||
-        typeof last !== 'boolean' || typeof partial !== 'boolean' || (asked.partial ??= partial) !== partial ||
-        Object.keys(record).some((key) => !KEYS.has(key)) ||
-        (last ? before !== null && !isPlace(before) : before !== undefined)) return undefined;
-    if (event === undefined) return last && index === 0 ? null : undefined;
-    if (!isObject(event) || Object.keys(event).sort().join() !== EVENT_KEYS) return undefined;
+  /** The event of a well-formed frame: null for the frame of an empty page, undefined for one out of its place. */
+  #eventOf(record: OlderRecord, asked: Asked): OlderEvent | null | undefined {
+    const { index, event } = record;
+    const partial = record.partial as boolean;
+    if (index !== asked.frames.length || asked.events.length >= EVENTS || (asked.partial ??= partial) !== partial) return undefined;
+    if (!isObject(event)) return null;
     asked.bytes += Buffer.byteLength(JSON.stringify(event));
     // Each event is checked as the live conversation checks it, then projected the same way.
     const source = { v: 1, t: 'sx.event', ch: record.ch, s: 1, sid: record.sid, producer: record.producer, cliSeq: 1,
