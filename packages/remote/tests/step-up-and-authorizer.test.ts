@@ -1596,6 +1596,8 @@ async function controlledChat() {
   mountChatRoutes(app, {
     ...common, now: clock.now, stream: reader => chatStream(reader, clock),
     receipts: view => store.receipts(view, clock.now()),
+    // A broker without the server keeps no older turns.
+    older: async () => 'not-live',
     start(_, view, feed) {
       feed.controllerEpoch = () => broker.chatControllerEpoch(view);
       return broker.watchChat(view, { onEvent: event => feed.accept(event, clock.now()),

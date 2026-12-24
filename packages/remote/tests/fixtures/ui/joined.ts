@@ -23,6 +23,7 @@ function chatRoutes({ service, clock }: Scenario): typeof fetch {
   mountChatRoutes(app, {
     origin, now: clock.now, views: service.chatViews, receipts: service.chatReceipts, start: service.startChat,
     resolveChatView: service.resolveChatView, stream: (reader) => chatStream(reader, clock),
+    older: service.olderChat, moved: service.chatMoved,
     verifyOwnerSession: async ({ headers }) => headers.get('cookie') === cookie ? owner : null,
   });
   return async (path, init) => app.request(String(path), { ...init, headers: { ...init?.headers, cookie, 'sec-fetch-site': 'same-origin' } });
