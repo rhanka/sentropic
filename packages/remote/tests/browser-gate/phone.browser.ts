@@ -262,10 +262,14 @@ test('should say what Claude asks, lead to the terminal with control in one tap,
   const { dataB64 } = await desk.next('term.in');
   assert.equal(Buffer.from(String(dataB64), 'base64').toString(), '1', 'then one key answers');
 
+  assert.equal(await conversation.isVisible(), false);
   desk.goOn([answeredThere(events)]);
-  await page.getByRole('button', { name: fr('pane.conversation'), exact: true }).tap();
-  await request.waitFor({ state: 'detached', timeout: 5_000 });
+  await conversation.waitFor({ timeout: 5_000 });
+  await page.screenshot({ path: '/shots/phone-request-answered.png', animations: 'disabled' });
+  assert.equal(await page.locator('#terminal-output').isVisible(), false, 'the conversation is back by itself');
+  assert.equal(await request.count(), 0);
   assert.doesNotMatch(await conversation.innerText(), /Décision|annulée|reports\/weekly\.svg/, 'nothing stays in its place');
+  assert.equal(await conversation.getByRole('textbox').evaluate((node) => node === document.activeElement), false, 'nor opens the keyboard');
 });
 
 test('should lead to the question also from the lines that a person went to above it', async (t) => {
@@ -329,6 +333,22 @@ async function asking(t: TestContext) {
     },
   };
 }
+
+test('should leave the person in the terminal when their finger moved its lines after the answer', async (t) => {
+  const { page, desk, conversation, key, answer, confirmPasskey } = await asking(t);
+  await confirmPasskey(await answer());
+  await key.and(page.locator(':enabled')).tap({ timeout: 5_000 });
+  await desk.next('term.in');
+  const screen = page.locator('#terminal-output');
+  const { x, y, width } = (await screen.boundingBox())!;
+  desk.goOn([answeredThere(saveReport())]);
+  await swipe(page, { x: x + 0.8 * width, y: y + 60 }, { x: -160 });
+  // Longer than the page waits before it goes back by itself.
+  await page.waitForTimeout(1_500);
+  assert.deepEqual([await screen.isVisible(), await conversation.isVisible()], [true, false]);
+  await page.getByRole('button', { name: fr('pane.conversation'), exact: true }).tap();
+  assert.equal(await conversation.getByRole('group', { name: ASKS, exact: true }).count(), 0, 'the request was over');
+});
 
 test('should say in doubt what comes before an answer, next to the keys, and which button opens them', async (t) => {
   const { page, desk, request, offer, answer, closed, open, confirmPasskey } = await asking(t);
