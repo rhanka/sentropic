@@ -136,7 +136,7 @@ test('should emit each keystroke and IME commit once and intercept native paste'
   });
   const keys: string[] = [];
   const pastes: string[] = [];
-  surface = createXterm(root, { key: (key) => keys.push(key), paste: (data) => pastes.push(data) });
+  surface = createXterm(root, { key: (key) => keys.push(key), paste: (data) => pastes.push(data), scrolled() {} });
   surface.setInputEnabled(true);
   const keyboard = window.document.querySelector('textarea')!;
 

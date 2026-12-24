@@ -80,6 +80,26 @@ test('should never say that the person has control while the typing is closed', 
   assert.equal(status(), says('control.unsure'));
 });
 
+test('should lead back to the last line who reads above it, and say that something came there', (t) => {
+  const { receive, root, surfaces: [surface], type } = terminal(t);
+  const end = root.querySelector<HTMLButtonElement>('.remote-screen-end')!;
+  const shown = () => end.hidden ? '' : end.textContent;
+  const read = (atEnd: boolean) => { Object.assign(surface, { atEnd }); surface.callbacks.scrolled(); };
+  Object.assign(surface, { toEnd: () => read(true) });
+  receive(out(2));
+  assert.equal(shown(), '', 'the last line is on screen');
+  read(false);
+  assert.equal(shown(), says('terminal.toEnd'));
+  receive(out(3));
+  assert.equal(shown(), says('terminal.newOutput'));
+  end.click();
+  assert.equal(shown(), '');
+  read(false);
+  assert.equal(shown(), says('terminal.toEnd'), 'what came was read');
+  type('a');
+  assert.equal(shown(), '', 'who writes reads the answer');
+});
+
 test('should say why control went during a cut, and offer to take it again', (t) => {
   const { receive, status, view, root, type } = terminal(t);
   type('a');

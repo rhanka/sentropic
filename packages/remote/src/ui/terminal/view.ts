@@ -5,6 +5,7 @@ import { inputBytes, inputRecords, recordBytes } from '../../broker/flow.ts';
 import { receiveWindow } from '../catalogue/transport.ts';
 import type { BrowserTransport } from '../catalogue/transport.ts';
 import type { Draft } from '../chat/drafts.ts';
+import { icon } from '../ds/icons.ts';
 import { action, confirmation } from '../session-controls/view.ts';
 import type { StopIfIncarnation } from '../session-controls/view.ts';
 import { classifyStepUpRefusal, readStepUpChallenge, readStepUpPending } from '../step-up/port.ts';
@@ -106,10 +107,22 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   host.id = 'terminal-output';
   host.setAttribute('role', 'region');
   setLabel(host, 'terminal.output');
+  host.tabIndex = -1;
+  const screen = Object.assign(doc.createElement('div'), { className: 'remote-screen' });
+  screen.append(host);
+  const end = action(screen, null, () => {
+    surface.toEnd?.();
+    if (canType() && isTerminalPaneVisible()) surface.focus();
+    else host.focus({ preventScroll: true });
+  });
+  end.classList.add('remote-screen-end', 'remote-touch');
+  end.hidden = true;
+  const endName = doc.createElement('span');
+  end.append(icon(doc, 'down'), endName);
   const controls = doc.createElement('div');
   controls.className = 'st-filterBar';
   // What became of a text is said next to the field where it was written.
-  view.append(header, status, outputStatus, host, controls, delivery);
+  view.append(header, status, outputStatus, screen, controls, delivery);
   parent.append(view);
 
   let opened: Opened | undefined;
@@ -319,6 +332,18 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     for (const listener of listeners) listener(snapshot());
   }
 
+  // Output came while the person was reading above it.
+  let news = false;
+  /** Above the last line, the way back to it, and whether something came there. */
+  function offerEnd(came = false) {
+    const above = surface.atEnd === false;
+    news = above && (news || came);
+    end.hidden = !above;
+    end.classList.toggle('st-button--primary', news);
+    end.classList.toggle('st-button--secondary', !news);
+    setText(endName, news ? 'terminal.newOutput' : 'terminal.toEnd');
+  }
+
   function clearStepUpError() {
     delete status.dataset.stepUpError;
   }
@@ -440,6 +465,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     inSeq = next;
     pending.set(next, bytes.length);
     pendingBytes += bytes.length;
+    // Who writes reads the answer.
+    if (origin === 'user') surface.toEnd?.();
     return next;
   }
 
@@ -661,7 +688,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     }
   }
 
-  const surface = options.terminal(host, { key, paste: stagePaste });
+  const surface = options.terminal(host, { key, paste: stagePaste, scrolled: () => offerEnd() });
   refresh();
 
   function clearPending() {
@@ -979,6 +1006,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
           } : undefined;
           const window = credit;
           surface.write(bytes, reply, () => {
+            if (!disposed) offerEnd(true);
             // A write finished after a cut belongs to the window of the old connection.
             if (!disposed && !ended && credit === window) window.consumed(bytes.length);
           });
