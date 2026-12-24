@@ -101,6 +101,16 @@ it('cancels an unidentifiable sender without probing, removing or waiting for it
   expect(clearShareOptIn(sid, where)).toMatchObject({ ok: true, removed: false });
 });
 
+it.each(['one', 'all'])('reports an unconfirmed link withdrawal for %s after publishing the deny', async scope => {
+  const { where, sid } = shared(shares.setShareOptIn);
+  const withdraw = () => scope === 'one' ? shares.clearShareOptIn(sid, where) : shares.revokeAllShareOptIns(where);
+  await stalled(where, () => {
+    expect(withdraw()).toMatchObject({ ok: false, reason: 'deny-unconfirmed', message: expect.stringMatching(/in force/) });
+    expect(shares.readShareAllowlist(where)).toMatchObject({ ok: true, file: { entries: [] } });
+  });
+  expect(withdraw().ok).toBe(true);
+});
+
 it.each([
   { store: 'agent', optIn: setShareOptIn, exclude: setSessionExcluded, allow: clearSessionExcluded },
   { store: 'link', optIn: shares.setShareOptIn, exclude: exclusions.setSessionExcluded, allow: exclusions.clearSessionExcluded },
