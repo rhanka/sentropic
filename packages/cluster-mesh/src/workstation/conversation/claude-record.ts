@@ -31,7 +31,9 @@ export function blocksText(content: unknown): string {
 }
 
 // A URL parser also accepts a data URI split across text blocks or lines.
-export const hasInlineImage = (text: string): boolean => /data:image\//i.test(text.replace(/[\t\r\n]/g, ''));
+const urlText = (text: string) => text.replace(/[\t\r\n]/g, '');
+export const hasInlineImage = (text: string): boolean => /data:image\//i.test(urlText(text));
+export const inlineImageTail = (text: string): string => urlText(text).slice(-'data:image'.length);
 
 /** Reject a whole tool call if a nested provider block could expose private data.
  * Its result is then an orphan and the translator drops it as well. */

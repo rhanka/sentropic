@@ -1,5 +1,5 @@
 import type { SxData } from '../../trunk/index.js';
-import { blocksText, fields, hasInlineImage, parseRecord, promptText, string, visibleText, visibleTool, type Fields, type Line } from './claude-record.js';
+import { blocksText, fields, hasInlineImage, inlineImageTail, parseRecord, promptText, string, visibleText, visibleTool, type Fields, type Line } from './claude-record.js';
 import { extractText, splitText, wireId, wireToolName } from './wire-text.js';
 
 export type TurnEvent = {
@@ -15,7 +15,9 @@ const FINISH = new Map<string, FinishReason>([
 export class ClaudeTurns {
   #turn: string | null = null;
   #ending: FinishReason | null = null;
-  #afterText = false;
+  // Consecutive text records render together. Keep at most one incomplete
+  // image marker from the finished text before the current cumulative preview.
+  #textTail: string | null = null;
   readonly #tools = new Set<string>();
   readonly #finished = new Set<string>();
   #preview: { id: string; text: string } | null = null;
@@ -26,9 +28,9 @@ export class ClaudeTurns {
 
   preview(id: string, text: string): TurnEvent[] {
     if (!this.#turn || this.#ending || this.#finished.has(id) || this.#tools.size) return [];
-    if (hasInlineImage(text)) return [];
+    if (hasInlineImage((this.#textTail ?? '') + text)) return [];
     if (this.#preview && (this.#preview.id !== id || !text.startsWith(this.#preview.text))) return [];
-    const delta = this.#preview ? text.slice(this.#preview.text.length) : (this.#afterText ? '\n\n' : '') + text;
+    const delta = this.#preview ? text.slice(this.#preview.text.length) : (this.#textTail !== null ? '\n\n' : '') + text;
     this.#preview = { id, text };
     return splitText(delta).map(piece => ({ turnId: this.#turn!, kind: 'content_delta', data: { delta: piece } }));
   }
@@ -36,7 +38,7 @@ export class ClaudeTurns {
   end(reason: FinishReason = this.#ending ?? 'unknown'): TurnEvent[] {
     const turnId = this.#turn;
     this.#turn = this.#ending = null;
-    this.#afterText = false;
+    this.#textTail = null;
     this.#tools.clear();
     this.#preview = null;
     return turnId === null ? [] : [{ turnId, kind: 'done', data: { finishReason: reason } }];
@@ -65,6 +67,9 @@ export class ClaudeTurns {
     const shown = blocks.filter(block =>
       (block.type === 'text' && visibleText(string(block.text))) ||
       visibleTool(block));
+    // A marker can straddle text blocks or the end of an already sent preview.
+    // Screen the complete visible text before slicing off that prefix.
+    const withholdText = hasInlineImage((this.#textTail ?? '') + blocksText(shown));
     const events: TurnEvent[] = [];
     if (shown.length || record.isApiErrorMessage) {
       if (!this.#turn) events.push({ turnId: id, kind: 'status', data: { status: 'started', metadata: {} } });
@@ -77,8 +82,15 @@ export class ClaudeTurns {
         const id = string(message.id);
         this.#finished.add(id);
         if (this.#finished.size > 64) this.#finished.delete(this.#finished.values().next().value!);
+        if (withholdText) {
+          if (this.#preview?.id === id) {
+            this.#textTail = inlineImageTail((this.#textTail ?? '') + this.#preview.text);
+            this.#preview = null;
+          }
+          continue;
+        }
         const final = visibleText(string(block.text));
-        let text = (this.#afterText ? '\n\n' : '') + final;
+        let text = (this.#textTail !== null ? '\n\n' : '') + final;
         if (this.#preview) {
           if (id !== this.#preview.id || !final.startsWith(this.#preview.text)) {
             this.#preview = null;
@@ -89,9 +101,9 @@ export class ClaudeTurns {
           this.#preview = null;
         }
         for (const delta of splitText(text)) events.push({ turnId, kind: 'content_delta', data: { delta } });
-        this.#afterText = true;
+        this.#textTail = inlineImageTail((this.#textTail ?? '') + final);
       } else {
-        this.#afterText = false;
+        this.#textTail = null;
         events.push(...this.#tool(turnId, block));
       }
     }
@@ -121,7 +133,7 @@ export class ClaudeTurns {
   #result(block: Fields): TurnEvent[] {
     const toolCallId = wireId(string(block.tool_use_id));
     if (!this.#turn || !this.#tools.delete(toolCallId)) return [];
-    this.#afterText = false;
+    this.#textTail = null;
     const result = blocksText(block.content);
     const { text: output, ...cut } = extractText(hasInlineImage(result) ? '' : result);
     return [{ turnId: this.#turn, kind: 'tool_call_result', data: {

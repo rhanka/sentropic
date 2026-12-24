@@ -62,20 +62,27 @@ export async function withHandoff(
 
 /** A PID that cannot be probed might still be alive. Only ESRCH proves death
  * in the shared PID namespace. Never follow a replacement symlink. */
-function cancelRemote(pin: string, pid: number): boolean {
+function cancelRemote(pin: string, pid?: string): 'gone' | 'live' | 'unknown' {
   const info = lstatSync(pin, { throwIfNoEntry: false });
-  if (!info?.isDirectory() || info.uid !== process.getuid!()) return false;
-  try { process.kill(pid, 0); } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ESRCH') {
-      rmdirSync(pin);
-      return false;
+  if (!info?.isDirectory() || info.uid !== process.getuid!()) return 'gone';
+  let live = false;
+  // Never pass an invalid PID (especially zero or a process group) to kill.
+  if (pid && /^[1-9][0-9]*$/.test(pid) && Number(pid) <= 0x7fffffff) {
+    try {
+      process.kill(Number(pid), 0);
+      live = true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ESRCH') {
+        rmdirSync(pin);
+        return 'gone';
+      }
     }
   }
   const fd = openSync(pin, constants.O_DIRECTORY | constants.O_NOFOLLOW);
   try {
     if (fstatSync(fd).uid === process.getuid!()) fchmodSync(fd, 0o500);
   } finally { closeSync(fd); }
-  return true;
+  return live ? 'live' : 'unknown';
 }
 
 /** Cancel before publication, then catch readers racing publication. Only
@@ -102,21 +109,25 @@ function cancelAndCheck(directory: string, mayWait: boolean): boolean {
       state.cancelled = true;
       continue;
     }
-    if (!pid || !/^[1-9][0-9]*$/.test(pid)) continue;
     try {
-      if (cancelRemote(pin, Number(pid))) pending.push(pin);
+      const status = cancelRemote(pin, pid);
+      if (status === 'live') pending.push(pin);
+      if (status === 'unknown') complete = false;
     } catch (error) {
       // A completed sender can remove its registration during the scan.
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') complete = false;
     }
   }
   if (!pending.length) return complete;
-  if (!mayWait) return false;
+  // An unprobeable registration can persist indefinitely. It is cancelled,
+  // never acknowledged, and costs no polling delay on this or later denies.
+  if (!complete || !mayWait) return false;
   const deadline = performance.now() + 250;
   const wait = new Int32Array(new SharedArrayBuffer(4));
   while (pending.some(pin => lstatSync(pin, { throwIfNoEntry: false }))) {
-    if (performance.now() >= deadline) return false;
-    Atomics.wait(wait, 0, 0, 2);
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) return false;
+    Atomics.wait(wait, 0, 0, Math.min(2, remaining));
   }
-  return complete;
+  return true;
 }
