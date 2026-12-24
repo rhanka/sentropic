@@ -26,30 +26,8 @@ export function register(on) {
       if (current === observer) current = undefined
     }
   })
-  observeWait(on, () => current?.finalWrite())
-}
 
-const LIMIT = 65_536
-
-function schedule($, ms, run) {
-  // A transient timer failure must not stop a long wait or a growing answer.
-  for (let i = 0; i < 2; i++) {
-    try { return $.clock.after(ms, run) } catch {}
-  }
-}
-
-function observeWait(on, finalWrite) {
   let wait, pending = []
-  // Returning the original dispatch is the entire synchronous hook. Neither
-  // inspecting the event nor a stalled host call can hold up the question.
-  function observe(name, receive) {
-    on(name, ($, e, next) => {
-      const result = next(e)
-      void Promise.resolve().then(() => receive($, e)).catch(() => reset())
-      return result
-    })
-  }
-
   function reset() {
     const old = wait
     wait = undefined
@@ -59,27 +37,36 @@ function observeWait(on, finalWrite) {
     void old.file.clear().catch(() => {})
   }
 
-  // The classic event can arrive on either side of the state change.
-  // Keep at most two entries: the second is proof of ambiguity forever.
-  observe('classic.PermissionRequest', ($, e) => {
-    const requests = wait?.requests ?? pending
-    if (requests.length >= 2) return
-    const agent = e.agent_id ?? null
-    const ask = { prompt: e.prompt_id, agent, tool: e.tool_name, input: agent === null ? e.tool_input : {} }
-    requests.push({ session: e.session_id, ask, at: time($) })
-    if (wait) refresh(wait)
+  // Claude checks literal names and inline handlers before loading the module.
+  // Return the original dispatch before touching the event or the host.
+  on('classic.PermissionRequest', ($, e, next) => {
+    const result = next(e)
+    void Promise.resolve().then(() => {
+      // The request can arrive on either side of the state change.
+      // Two entries prove ambiguity for the rest of this wait.
+      const requests = wait?.requests ?? pending
+      if (requests.length >= 2) return
+      const agent = e.agent_id ?? null
+      const ask = { prompt: e.prompt_id, agent, tool: e.tool_name, input: agent === null ? e.tool_input : {} }
+      requests.push({ session: e.session_id, ask, at: time($) })
+      if (wait) refresh(wait)
+    }).catch(reset)
+    return result
   })
-  observe('session.state', ($, e) => {
-    if (e.status !== 'waiting' || !['permission prompt', 'input needed'].includes(e.waitingFor)) return reset()
-    if (wait) return
-    wait = { $, file: publication($, '.ask'), since: time($), requests: pending }
-    pending = []
-    refresh(wait)
+  on('session.state', ($, e, next) => {
+    const result = next(e)
+    void Promise.resolve().then(() => {
+      if (e.status !== 'waiting' || !['permission prompt', 'input needed'].includes(e.waitingFor)) return reset()
+      if (wait) return
+      wait = {
+        file: publication($, '.ask'), since: time($), requests: pending,
+        now: () => time($), later: run => schedule($, 1000, run),
+      }
+      pending = []
+      refresh(wait)
+    }).catch(reset)
+    return result
   })
-
-  async function time($) {
-    try { return await $.clock.now() } catch { return null }
-  }
 
   function refresh(item) {
     if (item.busy) { item.dirty = true; return }
@@ -89,7 +76,7 @@ function observeWait(on, finalWrite) {
       item.busy = false
       if (wait !== item) return
       if (item.dirty) { item.dirty = false; return refresh(item) }
-      item.timer = schedule(item.$, 1000, () => { if (wait === item) refresh(item) })
+      item.timer = item.later(() => { if (wait === item) refresh(item) })
     })
   }
 
@@ -100,16 +87,29 @@ function observeWait(on, finalWrite) {
     const active = () => wait === item && requests.length === item.requests.length
     if (requests.length > 1) await item.file.clear()
     // Only our file waits for the sentence. The terminal already has the event.
-    await finalWrite()
+    await current?.finalWrite()
     const first = await requests[0].at
     if (!first || first < since - 1000 || !active()) return
-    const at = await time(item.$)
+    const at = await item.now()
     if (!at || !active()) return
     const wrote = await item.file.put(session => {
       if (requests.some(r => r.session !== session)) return
       return { since, at, asks: requests.map(r => r.ask) }
     }, active)
     if (!wrote) await item.file.clear()
+  }
+}
+
+const LIMIT = 65_536
+
+async function time($) {
+  try { return await $.clock.now() } catch { return null }
+}
+
+function schedule($, ms, run) {
+  // A transient timer failure must not stop a long wait or a growing answer.
+  for (let i = 0; i < 2; i++) {
+    try { return $.clock.after(ms, run) } catch {}
   }
 }
 
@@ -153,7 +153,8 @@ function publication($, suffix, displaced) {
       if (!root.startsWith('/') || typeof session !== 'string' || !/^[a-z0-9][a-z0-9-]{7,63}$/i.test(session)) return
       base = root.replace(/\/+$/, '') + '/sentropic/live-text'
     }
-    const request = await wanted(version)
+    // Compare a destination only within this flush, before replacing it.
+    const request = await wanted()
     if (!request || !active()) return false
     if (unchanged && request.version) return true
     const fields = value(session)
@@ -170,21 +171,28 @@ function publication($, suffix, displaced) {
       part = await $.fs.write(temp, raw, { ifVersion: 0 })
     }
     if (!part.isSet || !Number.isInteger(part.version) || part.version <= 0) return
+    let renamed = false
     try {
       // Detach may have removed the part and a new writer reused its name.
       const current = await $.fs.stat(temp)
       if (current.kind === 'file' && !current.isLink && current.version === part.version &&
           await wanted(request.version) && active()) {
         await $.fs.rename(temp, path + suffix)
-        temp = path + suffix
-        // Withdrawal can remove the old live file during the rename.
-        if (await wanted(part.version) && active()) {
-          version = part.version
-          return true
-        }
+        renamed = true
+        version = undefined
+        const keep = await wanted().catch(() => false)
+        if (suffix === '.live' && keep && active()) return true
+        // Only withdrawals and .ask need a removal token. A rename changes
+        // the version, and another writer may already have replaced the file.
+        const target = await $.fs.stat(path + suffix)
+        if (target.kind !== 'file' || target.isLink || !Number.isInteger(target.version) || target.version <= 0 ||
+            target.size !== current.size || await $.fs.read(path + suffix) !== raw) return false
+        version = target.version
+        if (keep && active()) return true
       }
     } catch {}
-    await $.fs.remove(temp, { ifVersion: part.version })
+    if (renamed) await clear()
+    else await $.fs.remove(temp, { ifVersion: part.version })
     return false
   }
   return { put, clear }
