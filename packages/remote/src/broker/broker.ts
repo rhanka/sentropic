@@ -183,8 +183,10 @@ function shapeCatalogue(
   if (record.t === 'cat.snapshot.part') {
     const told = (row: CatalogueRow) => 'summary' in row;
     if (!record.rows.some(told)) return record;
+    // The very summary kept now for this share, on a row that may still be read: a forgotten one is not revived.
+    const kept = (row: CatalogueRow) => notices?.said(row.sid, row.shareRevision) === (row as { summary?: unknown }).summary;
     return { ...record, rows: record.rows.map((row) => {
-      if (!told(row) || (notices && readable(row))) return row;
+      if (!told(row) || (notices && kept(row) && readable(row))) return row;
       const { summary: _, ...rest } = row as CatalogueRow & { summary: unknown };
       return rest;
     }) };
