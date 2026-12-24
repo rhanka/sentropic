@@ -1,15 +1,14 @@
 import { existsSync, lstatSync, readFileSync, readdirSync, renameSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { sample, SESSION, temporaryFolder } from './fixtures.js';
-import { checkRegistration, host, piece } from './plugin-host.js';
+import { checkRegistration, host, modulePath, piece, pluginPackage } from './plugin-host.js';
 
 const chunks = [piece('one '), { kind: 'thinking', text: 'PRIVATE' }, piece('two '), { kind: 'stop' }];
 const request = { index: 0, turnId: 't', model: 'test', effort: 'high', messageCount: 3 };
 
 describe('Claude Code turn.step plugin', () => {
   it('registers literal events with inline hooks and passes $ only to top-level helpers', () => {
-    const path = new URL('../../../assets/claude-live-text/hooks/register.js', import.meta.url);
-    checkRegistration(readFileSync(path, 'utf8'));
+    checkRegistration(readFileSync(modulePath, 'utf8'));
     const check = (body: string) => () => checkRegistration(`export function register(on) { ${body} }`);
     expect(check('on(name, ($) => {})')).toThrow('string literal');
     expect(check("on('turn.step', handler)")).toThrow('inline function');
@@ -59,7 +58,7 @@ describe('Claude Code turn.step plugin', () => {
   });
 
   it('ships a single turn.step module in the package', () => {
-    const json = (name: string) => JSON.parse(readFileSync(new URL('../../../' + name, import.meta.url), 'utf8'));
+    const json = (name: string) => JSON.parse(readFileSync(new URL(name, pluginPackage), 'utf8'));
     expect(json('package.json').files).toContain('assets/claude-live-text');
     expect(json('assets/claude-live-text/.claude-plugin/plugin.json').name).toBe('sentropic-live-text');
     expect(json('assets/claude-live-text/hooks/hooks.json')).toEqual({ modules: ['./register.js'] });
