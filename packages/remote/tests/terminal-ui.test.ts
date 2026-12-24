@@ -66,7 +66,7 @@ test('should replay output, guard paste and stop, and fence input loss at 390 px
   assert.doesNotMatch(fixture.root.textContent!, /resend/i);
   callbacks.key('x');
   assert.equal(input().length, 1);
-  button(fixture.root, 'Take control').click();
+  button(fixture.root, 'I checked, resume').click();
   socket.emit({ ...address, t: 'term.ctl.state', state: 'granted', epoch: 2 });
   callbacks.paste('\x1b[201~echo unsafe');
   assert.equal(input().length, 1);
@@ -136,7 +136,7 @@ test('should emit each keystroke and IME commit once and intercept native paste'
   });
   const keys: string[] = [];
   const pastes: string[] = [];
-  surface = createXterm(root, { key: (key) => keys.push(key), paste: (data) => pastes.push(data) });
+  surface = createXterm(root, { key: (key) => keys.push(key), paste: (data) => pastes.push(data), scrolled() {} });
   surface.setInputEnabled(true);
   const keyboard = window.document.querySelector('textarea')!;
 
@@ -210,7 +210,7 @@ test('should guard disabled key-bar chips and focus terminal only when pane is v
   let unitKeys = 0;
   let unitFocus = 0;
   const bar = mountPromptBar(unit.root, {
-    sendLine: () => true,
+    withControl() {}, submit() {},
     sendKey: () => { unitKeys++; return true; },
     focusTerminal: () => { unitFocus++; },
   });
@@ -319,7 +319,7 @@ test('chat and terminal share one view, grant and revocation boundary', async (t
   const f = browserFixture();
   const sent: string[] = [];
   const controller = openTerminal(f.root, {
-    ...address, nodeId: 'desk', title: 'Work', close() {}, terminal: f.terminal,
+    ...address, nodeId: 'desk', title: () => 'Work', close() {}, terminal: f.terminal,
     send(frame) { sent.push(frame.t); return true; },
   });
   t.after(async () => { controller.dispose(); await f.window.happyDOM.close(); });
@@ -397,7 +397,7 @@ test('should name every way the broker ends control, and give the control back t
     socket.emit({ ...address, t: 'term.ctl.state', state: 'granted', epoch: 1 });
     socket.emit({ ...address, t: 'term.ctl.state', state, epoch: 1 });
     assert.ok(f.root.textContent!.includes(messages[`control.${state}`].en), state);
-    assert.equal(button(f.root, 'Take control').disabled, false, state);
+    assert.equal(button(f.root, 'Take control again').disabled, false, state);
   }
 });
 
@@ -418,11 +418,11 @@ test('should show raw key chips only and send single digits without Enter across
   t.after(async () => { await fixture.window.happyDOM.close(); });
   const sent: string[] = [];
   const bar = mountPromptBar(fixture.root, {
-    sendLine: () => false,
+    withControl() {}, submit() {},
     sendKey: (data) => { sent.push(data); return true; },
     focusTerminal: () => {},
   });
-  bar.setEnabled(true);
+  bar.show('send', true);
   for (const lang of ['fr', 'en']) {
     fixture.window.document.documentElement.lang = lang;
     localizeTexts(fixture.root);
@@ -452,7 +452,7 @@ test('an open grants its window at once, survives a cut and offers a retry when 
   button(f.root, work.name!).click();
   assert.deepEqual(channel(0), ['term.open', 'credit']);
   f.sockets[0].handlers.close();
-  assert.equal(text(), 'Reconnecting…');
+  assert.equal(text(), messages['terminal.offline'].en);
   reconnects.at(-1)!();
   list(1);
   assert.deepEqual(channel(1), ['term.open', 'credit']);
@@ -486,7 +486,7 @@ test('a write finished after a cut credits nothing on the next connection', asyn
   const written: (() => void)[] = [];
   const sent: BrowserRecord[] = [];
   const view = openTerminal(f.root, {
-    ...address, nodeId: 'desk', title: 'Work', close() {},
+    ...address, nodeId: 'desk', title: () => 'Work', close() {},
     terminal: (host, callbacks) => Object.assign(f.terminal(host, callbacks), {
       write(_bytes: Uint8Array, _reply: unknown, done: () => void) { written.push(done); },
     }),
@@ -508,7 +508,7 @@ test('the wait for an answer ends with its open: closed, cut or restricted', asy
   for (const end of ['dispose', 'suspend', 'restrict'] as const) {
     const f = browserFixture();
     const view = openTerminal(f.root, {
-      ...address, nodeId: 'desk', title: 'Work', close() {}, nextChannel: () => 3, terminal: f.terminal, send: () => true,
+      ...address, nodeId: 'desk', title: () => 'Work', close() {}, nextChannel: () => 3, terminal: f.terminal, send: () => true,
     });
     const retry = button(f.root, 'Try again');
     view.start();
@@ -527,7 +527,7 @@ test('another try after a resume without an answer gives up control and keeps th
   const f = browserFixture();
   const sent: BrowserRecord[] = [];
   const view = openTerminal(f.root, {
-    ...address, nodeId: 'desk', title: 'Work', close() {}, nextChannel: () => 3, terminal: f.terminal,
+    ...address, nodeId: 'desk', title: () => 'Work', close() {}, nextChannel: () => 3, terminal: f.terminal,
     send(record) { sent.push(record); return true; },
   });
   t.after(async () => { view.dispose(); await f.window.happyDOM.close(); });
@@ -551,7 +551,7 @@ test('a control withdrawn during an open stays on screen when nothing answers', 
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const f = browserFixture();
   const view = openTerminal(f.root, {
-    ...address, nodeId: 'desk', title: 'Work', close() {}, nextChannel: () => 3, terminal: f.terminal, send: () => true,
+    ...address, nodeId: 'desk', title: () => 'Work', close() {}, nextChannel: () => 3, terminal: f.terminal, send: () => true,
   });
   t.after(async () => { view.dispose(); await f.window.happyDOM.close(); });
   const shown = () => [...f.root.querySelectorAll('p[role="status"]')].map((node) => node.textContent).filter(Boolean);

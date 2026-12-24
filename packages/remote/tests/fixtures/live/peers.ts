@@ -6,6 +6,8 @@ import type { TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { WebSocket } from 'ws';
 import { canonicalBytes, encodeRecord, FrameDecoder } from '../../../src/server/jcs-wire.ts';
+import type { ChatEvent } from '../../../src/ui/chat/reader.ts';
+import { storyteller } from '../ui/story.ts';
 import type { LiveRuntime } from './runtime.ts';
 
 type Wire = Record<string, unknown>;
@@ -27,9 +29,9 @@ function inbox(label: string) {
   };
 }
 
-/** Dials the trunk, shares `sids` and grants every acquire. */
+/** Dials the trunk, shares `sids` and grants every acquire. With `events` it shares one conversation too. */
 export async function workstation(t: TestContext, live: LiveRuntime, sids: readonly string[], expected = 'state.active',
-  workspace: Wire = { workspaceId: 'ws-live' }) {
+  workspace: Wire = { workspaceId: 'ws-live' }, events?: readonly ChatEvent[]) {
   const socket = new WebSocket(`ws://127.0.0.1:${live.publicPort}/trunk/v1`);
   t.after(() => socket.terminate());
   const decoder = new FrameDecoder();
@@ -37,7 +39,11 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
   const { nodeId, enrollmentRef: enrolmentRef } = live.config;
   let seq = 0;
   let epoch = 0;
+  let screen: Wire = {};
+  let written = 0;
+  let refusal: string | undefined;
   const send = (frame: Wire) => socket.send(encodeRecord({ v: 1, s: ++seq, ...frame }, 32_768), { binary: true });
+  const story = events && storyteller(events, (record) => send({ ...record }));
   const answer = (frame: Wire) => {
     const { ch, sid } = frame;
     if (frame.t === 'hello') {
@@ -51,19 +57,36 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
       send({ t: 'pong', ch: 0, at: frame.at, ...(frame.probeId === undefined ? {} : { probeId: frame.probeId }) });
     } else if (frame.t === 'credit' && ch === 1 && seq === 2) {
       const rows = sids.map((id) => ({ sid: id, name: id, workStatus: 'idle', cliHost: 'claude', operable: true, ...workspace, ...identity }));
-      send({ t: 'cat.snapshot.part', ch, catSeq: 1, nodeId, snapId: 's1', part: 0, rows });
-      send({ t: 'cat.snapshot.end', ch, catSeq: 2, nodeId, snapId: 's1', partCount: 1, totalRows: rows.length, truncatedRows: 0 });
+      const partCount = Math.min(rows.length, 1);
+      if (partCount) send({ t: 'cat.snapshot.part', ch, catSeq: 1, nodeId, snapId: 's1', part: 0, rows });
+      send({ t: 'cat.snapshot.end', ch, catSeq: partCount + 1, nodeId, snapId: 's1', partCount, totalRows: rows.length, truncatedRows: 0 });
+    } else if (frame.t === 'term.open' && refusal) {
+      send({ t: 'err', ch, code: refusal, retryable: true });
     } else if (frame.t === 'term.open') {
+      screen = { ch, sid, incarnation: identity.incarnation };
       send({ t: 'term.opened', ch, sid, ...identity, status: 'running', latestSeq: 0, gap: false, modePrefix: '', controllerEpoch: 0, holderKind: 'none', size: { cols: 80, rows: 24 } });
     } else if (frame.t === 'term.ctl' && frame.action === 'acquire') {
       send({ t: 'term.ctl.state', ch, sid, ...identity, state: 'granted', epoch: ++epoch });
-    }
+    } else if (frame.t === 'term.in') send({ t: 'term.in.ack', ch, inSeq: frame.inSeq, result: 'applied' });
+    else if (frame.t === 'x-sx-watch') story?.read(frame as unknown as Parameters<typeof story.read>[0]);
   };
   socket.on('message', (data) => {
     for (const frame of decoder.push(new Uint8Array(data as Buffer))) { received.push(frame); answer(frame); }
   });
   await received.next(expected);
-  return received;
+  return Object.assign(received, {
+    /** What the program of the open terminal writes. */
+    output(text: string) {
+      written++;
+      send({ ...screen, t: 'term.out', firstSeq: written, lastSeq: written, seg: 0, segLast: true, dataB64: Buffer.from(text).toString('base64') });
+    },
+    /** It opens no terminal any more, for this reason; without one it opens them again. */
+    refuse(code?: string) { refusal = code; },
+    /** Someone on the workstation takes the control back. */
+    takeBack() { send({ ...screen, ...identity, t: 'term.ctl.state', state: 'taken-back', epoch }); },
+    /** Its link breaks. */
+    drop() { socket.terminate(); },
+  });
 }
 
 /** One browser tab with `sid` open for observation, ready to ask for control. */

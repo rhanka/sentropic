@@ -1,0 +1,118 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import type { TestContext } from 'node:test';
+import type { BrowserFrame, BrowserRecord } from '../src/broker/protocol.ts';
+import { messages } from '../src/ui/i18n/messages.ts';
+import type { MessageKey } from '../src/ui/i18n/messages.ts';
+import { openTerminal } from '../src/ui/terminal/view.ts';
+import { address, browserFixture, button, opened } from './fixtures/ui/browser.ts';
+
+const says = (key: MessageKey) => messages[key].en;
+const control = (state: string, epoch?: number) => ({ ...address, t: 'term.ctl.state', state, ...(epoch && { epoch }) });
+const out = (seq: number, more: object = {}) => ({ ...address, t: 'term.out', firstSeq: seq, lastSeq: seq, seg: 0, segLast: true, dataB64: btoa('x'), ...more });
+const synced = (through: number, evicted = false) => ({ ...address, t: 'term.in.synced', epoch: 1, syncedThroughInSeq: through, evicted });
+const ack = (inSeq: number, result = 'applied') => ({ t: 'term.in.ack', ch: 2, inSeq, result });
+
+/** A terminal under control. After each event, what it says of the control is true. */
+function terminal(t: TestContext) {
+  const f = browserFixture();
+  const sent: BrowserRecord[] = [];
+  const view = openTerminal(f.root, {
+    ...address, nodeId: 'desk', title: () => 'Work', close() {}, nextChannel: () => 3, terminal: f.terminal,
+    send(record) { sent.push(record); return true; },
+  });
+  t.after(async () => { view.dispose(); await f.window.happyDOM.close(); });
+  const status = () => f.root.querySelector('[role="status"]')!.textContent;
+  const after = (run: () => void) => {
+    run();
+    if (status() === says('control.granted')) assert.equal(view.snapshot().writable, true, 'a key would arrive');
+  };
+  const receive = (...frames: object[]) => {
+    for (const frame of frames) after(() => view.receive({ ...frame, v: 1, s: 1 } as unknown as BrowserFrame));
+  };
+  const type = (data: string) => f.surfaces[0].callbacks.key(data);
+  const typed = () => sent.filter((record) => record.t === 'term.in').map(({ inSeq, dataB64 }) => [inSeq, atob(dataB64)]);
+  view.start();
+  receive(opened);
+  view.acquire();
+  receive(control('granted', 1));
+  assert.equal(status(), says('control.granted'));
+  return { ...f, view, status, after, receive, type, typed, asked: () => sent.filter((record) => record.t === 'term.ctl').length };
+}
+
+test('should open the typing again in one tap, once the person has looked at the terminal', (t) => {
+  const { receive, status, type, typed, asked, root, view } = terminal(t);
+  type('a');
+  receive(opened, synced(0));
+  assert.deepEqual([status(), view.snapshot().writable], [says('control.unsure'), false]);
+  type('b');
+  assert.equal(button(root, 'Send').disabled, true, 'what may have arrived is not sent twice by mistake');
+  const requests = asked();
+  button(root, says('control.checked')).click();
+  assert.deepEqual([status(), asked()], [says('control.granted'), requests], 'the control never went');
+  assert.equal(root.textContent!.includes(says('terminal.inputUncertain')), false);
+  type('c');
+  assert.deepEqual(typed(), [[1, 'a'], [1, 'c']], 'nothing goes twice, and the numbers follow the ones of the site');
+  receive(ack(1, 'uncertain'), control('released', 1));
+  assert.deepEqual([status(), button(root, says('control.checked')).disabled], [says('control.released'), false]);
+  button(root, says('control.checked')).click();
+  receive(control('granted', 2));
+  assert.equal(status(), says('control.granted'));
+});
+
+test('should never say that the person has control while the typing is closed', (t) => {
+  const { receive, after, status, view, type } = terminal(t);
+  receive({ t: 'term.gap', ch: 2, fromSeq: 2, toSeq: 8 });
+  assert.equal(status(), says('terminal.resuming'));
+  receive({ ...opened, gap: true }, out(9), opened, synced(0), out(10));
+  assert.equal(status(), says('control.granted'));
+  after(() => view.hold());
+  receive(opened, synced(0));
+  after(() => view.back());
+  assert.equal(status(), says('control.granted'));
+  after(() => view.suspend());
+  after(() => view.resume());
+  receive(opened);
+  assert.equal(status(), says('terminal.inputChecking'));
+  receive(synced(0));
+  type('a');
+  receive(ack(1, 'uncertain'));
+  assert.equal(status(), says('control.unsure'));
+});
+
+test('should lead back to the last line who reads above it, and say that something came there', (t) => {
+  const { receive, root, surfaces: [surface], type } = terminal(t);
+  const end = root.querySelector<HTMLButtonElement>('.remote-screen-end')!;
+  const shown = () => end.hidden ? '' : end.textContent;
+  const read = (atEnd: boolean) => { Object.assign(surface, { atEnd }); surface.callbacks.scrolled(); };
+  Object.assign(surface, { toEnd: () => read(true) });
+  receive(out(2));
+  assert.equal(shown(), '', 'the last line is on screen');
+  read(false);
+  assert.equal(shown(), says('terminal.toEnd'));
+  receive(out(3));
+  assert.equal(shown(), says('terminal.newOutput'));
+  end.click();
+  assert.equal(shown(), '');
+  read(false);
+  assert.equal(shown(), says('terminal.toEnd'), 'what came was read');
+  type('a');
+  assert.equal(shown(), '', 'who writes reads the answer');
+});
+
+test('should say why control went during a cut, and offer to take it again', (t) => {
+  const { receive, status, view, root, type } = terminal(t);
+  type('a');
+  view.hold();
+  const cut = status();
+  receive(ack(1, 'refused'), control('lost-link', 1));
+  assert.equal(status(), cut, 'the sentence of the cut stays');
+  view.back();
+  receive(opened);
+  assert.deepEqual([status(), button(root, says('control.takeAgain')).disabled], [says('control.lost-link'), false]);
+  button(root, says('control.takeAgain')).click();
+  receive(control('granted', 2));
+  button(root, says('control.release')).click();
+  receive(control('released', 2));
+  assert.deepEqual([status(), button(root, says('control.take')).disabled], [says('control.released'), false], 'who gives it back knows why');
+});

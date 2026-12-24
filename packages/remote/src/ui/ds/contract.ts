@@ -1,0 +1,134 @@
+// The elements of `@sentropic/design-system-elements/chat-code` as this page uses them. No published
+// version gives the lines marked « ask » yet: `elements.ts` draws both elements here until one does.
+// An element says nothing by itself: every word comes from the page, in the one language of the page.
+
+export type Tone = 'neutral' | 'info' | 'success' | 'warning' | 'error';
+type Words = Readonly<Record<string, string>>;
+
+export interface ChatSession {
+  readonly id: string;
+  readonly title: string;
+  readonly agent?: string;
+  readonly status?: string;
+  readonly disabled?: boolean;
+  /** Ask: after the agent, what tells this row from its neighbours: its workspace, its start. */
+  readonly detail?: string;
+  /** Ask: the last line of the conversation, on one line cut by the element. */
+  readonly preview?: string;
+  /** Ask: something was said since the session was last open. Apart from its state. */
+  readonly unread?: boolean;
+  /** Ask: how many requests wait for an answer. */
+  readonly pendingCount?: number;
+}
+export interface ChatSessionGroup {
+  readonly id: string;
+  /** Empty: no heading. */
+  readonly label: string;
+  readonly sessions: readonly ChatSession[];
+  /** Ask: the sessions that the site left out, said under the group. */
+  readonly omittedCount?: number;
+}
+export interface SessionListProperties {
+  readonly label: string;
+  readonly groups: readonly ChatSessionGroup[];
+  readonly activeId: string | undefined;
+  readonly controlled: true;
+  readonly statusLabels: Words;
+  readonly statusTones: Readonly<Record<string, Tone>>;
+  readonly locale: string;
+  readonly emptyLabel: string;
+  /** Ask. */
+  readonly labels: { readonly unread: string; pending(count: number): string; omitted(count: number): string };
+}
+/** Ask: the focus follows its row, also when the row goes to another group. */
+export interface SessionListMethods {
+  /** Ask: this row, else the open one, else the first one. False when there is none. */
+  focusSession(id?: string): boolean;
+}
+
+export type ChatBlock =
+  | {
+    readonly type: 'text'; readonly id: string; readonly text: string;
+    /** Ask: a line under the text: the workstation cut it. */
+    readonly notice?: string;
+  }
+  | {
+    readonly type: 'tool-call'; readonly id: string; readonly toolCallId: string; readonly toolName: string;
+    readonly status: 'running' | 'completed' | 'failed'; readonly summary?: string; readonly args?: string; readonly result?: string;
+    readonly truncated: boolean; readonly expanded: boolean; readonly statusLabels: Words;
+    readonly labels: { readonly args: string; readonly result: string; readonly truncated: string };
+  }
+  | {
+    /** Read only: no choice, no answer, and where the person answers. */
+    readonly type: 'permission'; readonly id: string; readonly toolCallId: string; readonly toolName: string;
+    readonly choices: readonly []; readonly controlled: true; readonly cancelValue: null; readonly disabled: true;
+    readonly target: string; readonly detail: string; readonly scope: string; readonly expiresAt: number;
+    /** Said after `labels.decision`: the request is over. */
+    readonly value?: string;
+    readonly fallbackReason: string;
+    readonly labels: { readonly title: string; readonly tool: string; readonly decision: string; readonly target: string; readonly expired: string; readonly fallbackAction: string };
+  };
+export interface ChatMessage {
+  readonly id: string;
+  readonly role: 'user' | 'assistant';
+  readonly status: 'processing' | 'completed' | 'failed';
+  readonly variant: 'code';
+  readonly blocks: readonly ChatBlock[];
+  /** Ask: who speaks, for a screen reader. */
+  readonly authorLabel: string;
+  /** Ask: a line above the message: something is missing before it. */
+  readonly notice?: string;
+  /** Ask: a line under the message: why its turn did not end well. */
+  readonly outcome?: string;
+}
+/** Ask: a place in the reading. `offset`: from the top of the thread to the top of that block. */
+export interface ThreadAnchor {
+  readonly messageId: string;
+  readonly blockId?: string;
+  readonly offset: number;
+  /** In a long text: its first visible character. */
+  readonly character?: number;
+}
+export interface ThreadProperties {
+  readonly label: string;
+  /** Ask: a message that is the same object is not drawn again. */
+  readonly messages: readonly ChatMessage[];
+  /** Ask: `latest` while the person reads above the end, `newActivity` once something arrives. */
+  readonly labels: { readonly latest: string; readonly newActivity: string; readonly older: string; readonly loadingOlder: string };
+  /** Ask: a control above the oldest message. It sends `st-thread-older`, and so does the top of the thread once it is in sight. */
+  readonly hasOlder: boolean;
+  /** Ask: the control waits, and asks for nothing. */
+  readonly loadingOlder: boolean;
+}
+export interface ThreadMethods {
+  /** Ask: at most 3 px from the end, read before an addition. */
+  readonly atBottom: boolean;
+  /** Ask. */
+  captureAnchor(): ThreadAnchor | null;
+  /** Ask: false when that message is not there. */
+  restoreAnchor(anchor: ThreadAnchor): boolean;
+  /** Ask. */
+  scrollToLatest(options?: { readonly focus?: boolean }): void;
+}
+
+/** The `detail` of each event. The last one is asked for. */
+export interface ElementEvents {
+  'st-session-select': { readonly id: string };
+  'st-tool-toggle': { readonly toolCallId: string; readonly expanded: boolean };
+  /** `byHand`: the person used the control or went up. Otherwise the top was in sight without a gesture. */
+  'st-thread-older': { readonly byHand: boolean };
+}
+
+/** `assign` sets several properties with one drawing. */
+type Drawn<Properties, Methods> = HTMLElement & Methods & { assign(values: Partial<Properties>): void };
+export interface Elements {
+  'st-chat-session-list': Drawn<SessionListProperties, SessionListMethods>;
+  'st-chat-thread': Drawn<ThreadProperties, ThreadMethods>;
+}
+
+export function element<Tag extends keyof Elements>(parent: HTMLElement, tag: Tag): Elements[Tag] {
+  return parent.appendChild(parent.ownerDocument.createElement(tag)) as unknown as Elements[Tag];
+}
+export function listen<Type extends keyof ElementEvents>(node: Pick<EventTarget, 'addEventListener'>, type: Type, run: (detail: ElementEvents[Type]) => void): void {
+  node.addEventListener(type, (event) => run((event as CustomEvent<ElementEvents[Type]>).detail));
+}
