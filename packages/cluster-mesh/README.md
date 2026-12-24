@@ -692,8 +692,8 @@ between them: a yes on each side, given by the adult for a child. One no ends it
 for both. The module runs in the program of the app, on an SQLite base of that
 app alone, so a no closes a round at once. It keeps no e-mail, name, birth date
 or free text: a nickname is one place in each of two closed lists of words. Of an
-agreement that has ended it keeps nothing, and what is over, a session or an
-exchange that nobody has finished, leaves the base with the next write.
+agreement that a person has ended it keeps nothing, and what is over, a session
+or an exchange that nobody has finished, leaves the base with the next write.
 
 ```ts
 const accounts = createAccounts({
@@ -733,7 +733,7 @@ reason, 413 when it is too long, and 503 when the base or the sign-in fails.
 | `POST /session {}` | signed in | makes this device the one of the adult, for 30 days |
 | `POST /session/end` | everyone | signs this device out. An adult who leaves before the end of the first visit is forgotten, with their number |
 | `POST /devices {}` | nobody yet | `{digits, until}`: six digits to show, for ten minutes |
-| `GET /family` | adult | `Family`: the number, the people, their devices, the friends asked for, the agreements |
+| `GET /family` | adult | `Family`: the number, the people, their devices, the friends asked for, the agreements, and `again`: some of them are to give again |
 | `POST /people/me {nickname, code, declared}` | adult | ends the first visit, once the number is in the list of the owner |
 | `POST /people/child {nickname, code, declared}` | adult | `{id}`: a child, who may play with their family at once |
 | `POST /people/erase {id, code}` | adult | a child or, with their own `id`, the whole family; nothing of them stays. Also in a family that the owner has closed |
@@ -770,7 +770,8 @@ wrong tries lock the adult until an hour has passed since the first one.
 6. `withdrawAll(base)`, before `createAccounts`, each time that the base can be
    older than a no: a copy, or a file that somebody has put back. No device comes
    back, and no yes, not even inside a family. The people stay: the adults sign in,
-   open the devices again, and agree again. Whoever was erased after the copy is
+   open the devices again, and agree again: `again` tells it to each adult who had
+   an agreement in force. Whoever was erased after the copy is
    there again, without a device, and their adult erases them again. An adult who
    was still waiting for the owner gets a new number. With a new base, every
    family starts from the beginning, and the list too: its numbers belong to nobody
@@ -804,6 +805,15 @@ wrong tries lock the adult until an hour has passed since the first one.
    digits and types them itself, and asks the code once.
 6. In `GET /friends`, the `kind` of a request that waits says nothing, since nobody
    tells who has this nickname: do not show it.
+7. After `withdrawAll`, `again` in `Family` is `true` for each adult who had an
+   agreement in force. It is `false` once all of them are given again or refused, by
+   one side or the other: one answer is not enough. Absent means `false`. In
+   `people`, `withdrawn` has the people who wait for an answer; whoever is in
+   `friends` too is halfway, one yes of two. Beside each of them, the page offers
+   the six digits, as for a new friend, and the no: `/connections/refuse {for, id}`.
+   It never agrees by itself, and does not say « you had agreed »: the base can be
+   older than a no, so somebody who was refused since can be there too. A child sees
+   nothing of it.
 
 The relations are also written in the language of engram, in
 `src/accounts/families.yaml`; a test compares them with the tables.

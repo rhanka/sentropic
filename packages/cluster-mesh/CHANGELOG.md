@@ -12,9 +12,11 @@
   digits. Two adults agree with six digits one way and two back, so
   digits that somebody overhears open nothing.
 - No e-mail, name, birth date or free text is kept, and nothing of an
-  agreement that has ended. An erasure asks the parent's code.
+  agreement that a person has ended. An erasure asks the parent's code.
 - `withdrawAll` is for a base that can be older than a no, a copy that is
-  put back for instance: no device and no yes comes back with it.
+  put back for instance: no device and no yes comes back with it. `again` in
+  `GET /family` then asks each adult for the agreements that were in force,
+  until all of them are given again or refused.
 - The base keeps the version of its tables in `user_version`.
 - No new dependency, and nothing changes for the other entries.
 
