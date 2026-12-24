@@ -52,6 +52,8 @@ async function terminal(t: TestContext, screen?: BrowserContextOptions, conversa
     end: page.locator('.remote-screen-end'),
     /** The workstation has lost a part of what the program wrote: the terminal starts over with this. */
     startOver: (text: string) => shown(desk.lose(40, text)),
+    /** The workstation sends again what the program wrote before the page came, up to this record. */
+    replay: (through: number) => shown(desk.replay(through)),
     /** The phone is without a network for a moment. The page asks for its terminal again by itself. */
     async cut() {
       await context.setOffline(true);
@@ -342,4 +344,41 @@ test('should follow the keyboard: a page up, a page down, and the column where t
   await shot('wide-terminal-typed');
   assert.equal((await seen('word word word word')).whole, false);
   assert.ok(await frame.evaluate((node) => node.scrollLeft > 100), 'the end of the line is in sight');
+});
+
+test('should show a terminal once the output of now is there, say how far a long opening is, and show its lines to who asks', async (t) => {
+  const { page, desk, open, frame, rows, seen, replay, shot } = await terminal(t, PHONE);
+  const says = (key: MessageKey) => page.locator('[slot=header-actions]').getByText(fr(key));
+  const far = (percent: number) => page.locator('#terminal-panel').getByText(fr('terminal.past').replace('{percent}', String(percent)), { exact: true });
+  // Nine records of the past, then the screen of now.
+  desk.keep('shell-2', [...Array.from({ length: 9 }, (_, at) => lines(at * 40 + 1, at * 40 + 40).join('\r\n') + '\r\n'), redraw(GRID)]);
+  const openAgain = async () => {
+    await page.getByRole('button', { name: fr('terminal.close'), exact: true }).tap();
+    await open('shell-2');
+  };
+  await openAgain();
+  await replay(8);
+  assert.deepEqual([await frame.isVisible(), await says('terminal.opening').isVisible()], [false, true], 'the lines of the past are not on screen');
+  await replay(10);
+  await frame.waitFor();
+  assert.deepEqual([await rows(), await says('control.released').isVisible()], [whole(GRID), true]);
+
+  await openAgain();
+  await replay(5);
+  await far(50).waitFor({ timeout: 5_000 });
+  const keys = page.getByRole('group', { name: fr('terminal.keys') });
+  const place = await keys.boundingBox();
+  await shot('phone-terminal-opening');
+  await replay(8);
+  await far(80).waitFor({ timeout: 1_000 });
+  assert.equal(await frame.isVisible(), false);
+  await page.getByRole('button', { name: fr('terminal.pastShow'), exact: true }).tap();
+  await frame.waitFor();
+  assert.equal((await seen(line(320).slice(0, 24))).whole, true, 'the last line that came');
+  assert.deepEqual([await far(80).isVisible(), await says('terminal.opening').isVisible()], [false, true], 'it is still not the screen of now');
+  assert.deepEqual(await keys.boundingBox(), place, 'the keys did not move');
+  await shot('phone-terminal-past');
+  await replay(10);
+  await says('control.released').waitFor({ timeout: 1_000 });
+  assert.deepEqual(await rows(), whole(GRID));
 });

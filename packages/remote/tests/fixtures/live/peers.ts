@@ -43,6 +43,9 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
   /** The last record of each program. This opening has brought so many to the page. */
   const written: Record<string, number> = {};
   let brought = 0;
+  /** What each program wrote before the page came, one text for each record, and how much of it this opening has got again. */
+  const kept: Record<string, readonly string[]> = {};
+  let replayed = 0;
   let refusal: string | undefined;
   /** What it answers to who asks for control, and to a key. */
   const says: { control: 'granted' | 'refused-held'; key: 'applied' | 'uncertain' } = { control: 'granted', key: 'applied' };
@@ -59,11 +62,11 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
       controllerEpoch: 0, holderKind: 'none', size: size(sid),
     });
   };
-  const output = (text: string) => {
-    const last = ++written[String(screen.sid)];
-    send({ ...screen, t: 'term.out', firstSeq: last, lastSeq: last, seg: 0, segLast: true, dataB64: Buffer.from(text).toString('base64') });
+  const record = (at: number, text: string) => {
+    send({ ...screen, t: 'term.out', firstSeq: at, lastSeq: at, seg: 0, segLast: true, dataB64: Buffer.from(text).toString('base64') });
     return { ch: screen.ch, count: ++brought };
   };
+  const output = (text: string) => record(++written[String(screen.sid)], text);
   const answer = (frame: Wire) => {
     const { ch, sid } = frame;
     if (frame.t === 'hello') {
@@ -84,7 +87,7 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
       send({ t: 'err', ch, code: refusal, retryable: true });
     } else if (frame.t === 'term.open') {
       screen = { ch, sid, incarnation: identity.incarnation };
-      brought = 0;
+      brought = replayed = 0;
       open(false);
     } else if (frame.t === 'term.ctl' && frame.action === 'acquire') {
       send({ t: 'term.ctl.state', ch, sid, ...identity, state: says.control, ...(says.control === 'granted' ? { epoch: ++epoch } : {}) });
@@ -104,6 +107,15 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
     },
     /** What the program of the open terminal writes. The page has shown it once its credit is past this count, on this channel. */
     output,
+    /** The program of this session writes this before the page opens its terminal: each opening gets it again, from the first record. */
+    keep(sid: string, texts: readonly string[]) { kept[sid] = texts; written[sid] = texts.length; },
+    /** Sends it to the open terminal, up to this record. */
+    replay(through: number) {
+      const texts = kept[String(screen.sid)];
+      let last = { ch: screen.ch, count: brought };
+      while (replayed < through) last = record(++replayed, texts[replayed - 1]);
+      return last;
+    },
     /** The next records of the program are gone before they leave. The terminal opens again, with the `rest` that is left of it. */
     lose(records: number, rest: string) {
       const sid = String(screen.sid);
