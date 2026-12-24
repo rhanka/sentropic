@@ -1,8 +1,9 @@
 import { existsSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { CONVERSATION_POLL_MS } from '../../../src/workstation/conversation/index.js';
 import { ConversationStream } from '../../../src/workstation/conversation/stream.js';
+import * as transcript from '../../../src/workstation/conversation/transcript-file.js';
 import { answer, sample, toolResult, toolUse, turnEnd, user } from './fixtures.js';
 import { ask, waiting } from './poll.js';
 import { host, piece } from './plugin-host.js';
@@ -96,6 +97,35 @@ it('does not adopt a previous wait’s late file when the first reading had no c
   expect(last().toolName).toBe('unknown');
 });
 
+it('never adopts a previous request as a clock 600 ms ahead comes back into range', async () => {
+  const { at, put, status, poll, now, kinds, last, sent } = await waiting();
+  // The first wait fits between polls. Its delayed cleanup overlaps the next wait.
+  put({ since: at + 600, at: at + 610 }, { input: { command: 'PRIVATE' } });
+  status({ statusUpdatedAt: at + 200 });
+  for (const ms of [250, 500, 750, 1000]) {
+    now.mockReturnValue(at + ms);
+    await poll();
+  }
+  expect(kinds()).toEqual([required]);
+  expect(last().toolName).toBe('unknown');
+  expect(JSON.stringify(sent)).not.toContain('PRIVATE');
+
+  // A different wait may match at the inclusive one-second boundary.
+  status({ statusUpdatedAt: at + 2000 });
+  now.mockReturnValue(at + 2250);
+  put({ since: at + 1000, at: at + 2000 });
+  await poll();
+  expect(last().toolName).toBe('Bash');
+});
+
+it('withholds an unobserved earlier wait when the plugin clock is 600 ms behind', async () => {
+  const { at, put, poll, last, sent } = await waiting();
+  put({ since: at - 800, at: at - 600 }, { input: { command: 'PRIVATE' } });
+  await poll(3);
+  expect(last().toolName).toBe('unknown');
+  expect(JSON.stringify(sent)).not.toContain('PRIVATE');
+});
+
 it('does not promote a lone main request after observing an agent during that wait', async () => {
   const { put, poll, kinds, last } = await waiting();
   put({}, { agent: 'sub' });
@@ -158,8 +188,56 @@ it('publishes consecutive waits together but never borrows a recent file from th
   expect(last().toolName).toBe('unknown');
 });
 
-it.each(['second', 'subagent', 'different', 'expired', 'missing'])('withdraws the content at once on %s', async why => {
+it('keeps the same card across a rename during the read, only until the last confirmed refresh expires', async () => {
   const { at, now, put, path, last, poll, kinds } = await waiting();
+  put();
+  await poll();
+  const id = last().displayId;
+  now.mockReturnValue(at + 1000);
+  const read = transcript.readRange;
+  const refresh = vi.spyOn(transcript, 'readRange').mockImplementation(async (...args) => {
+    const bytes = await read(...args);
+    if (bytes.includes('"asks":')) {
+      writeFileSync(path('part'), JSON.stringify({ ...JSON.parse(bytes.toString()), at: at + 1000 }), { mode: 0o600 });
+      renameSync(path('part'), path('ask'));
+    }
+    return bytes;
+  });
+  try { await poll(); } finally { refresh.mockRestore(); }
+  expect(kinds()).toEqual([required]);
+  await poll(); // This time the refresh can be verified.
+  now.mockReturnValue(at + 3999);
+  await poll();
+  expect(kinds()).toEqual([required]);
+  expect(last().displayId).toBe(id);
+  renameSync(path('ask'), path('old'));
+  now.mockReturnValue(at + 4000);
+  await poll();
+  expect(kinds()).toEqual([required, resolved, required]);
+  expect(last().toolName).toBe('unknown');
+});
+
+it('tolerates only one missing reading and only for the same wait', async () => {
+  const { at, put, path, status, last, poll, kinds } = await waiting();
+  put();
+  await poll();
+  renameSync(path('ask'), path('old'));
+  await poll();
+  expect(kinds()).toEqual([required]);
+  await poll();
+  expect(kinds()).toEqual([required, resolved, required]);
+  expect(last().toolName).toBe('unknown');
+  put();
+  await poll();
+  expect(last().toolName).toBe('Bash');
+  renameSync(path('ask'), path('old'));
+  status({ statusUpdatedAt: at + 1 });
+  await poll();
+  expect(kinds().at(-1)).toBe(resolved);
+});
+
+it.each(['second', 'subagent', 'different', 'expired'])('withdraws the content at once on %s', async why => {
+  const { at, now, put, last, poll, kinds } = await waiting();
   put();
   await poll();
   expect(kinds()).toEqual([required]);
@@ -168,7 +246,6 @@ it.each(['second', 'subagent', 'different', 'expired', 'missing'])('withdraws th
   if (why === 'subagent') put({ asks: [ask, { ...ask, agent: 'child' }] });
   if (why === 'different') put({}, { input: { command: 'other' } });
   if (why === 'expired') now.mockReturnValue(at + 3000);
-  if (why === 'missing') renameSync(path('ask'), path('old'));
   await poll();
   expect(kinds()[1]).toBe(resolved);
   await poll(2);
