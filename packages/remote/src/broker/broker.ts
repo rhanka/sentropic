@@ -294,6 +294,13 @@ interface Link {
   nextCh: number;
   /** What the workstation said beside its list during this watch, since its last list failure. */
   notices?: Notices;
+  /**
+   * The rows, by session, of the last list of this link and watch whose workspaces were checked. None before it, nor
+   * for a session that left the list since: nothing is said or read of it beyond its row (review r3 B8, M14, M15).
+   */
+  approved?: Map<string, CatalogueRow>;
+  /** The sessions of the last list of this watch, to forget at once one that leaves it (review r3 M15). */
+  listed?: ReadonlySet<string>;
   watching: boolean;
   /** Undefined until the first list of this link, false once the workstation withdrew its list. */
   catalogueReady?: boolean;
@@ -494,8 +501,6 @@ export class RemoteBroker {
   readonly #verifyWorkspace?: WorkspaceVerifier;
   readonly #personalWorkspace?: PersonalWorkspaceResolver;
   readonly #olderPage?: RemoteBrokerOptions['olderPage'];
-  /** The list of the workstation that the last checked list of each node came from, and the link that sent it. */
-  readonly #verifiedFrom = new WeakMap<Node, { readonly link: Link; readonly raw: CatalogueSlice }>();
   /**
    * The shares that a workstation withdrew, by session: nothing is read again under these revisions (B6), each kept
    * while a list of its node still gives it (review r3 M16).
@@ -1009,8 +1014,10 @@ export class RemoteBroker {
   }
 
   /**
-   * What a conversation may read of a share: its exact row, operable, neither excluded nor revoked. While the
-   * workspaces of a new list are checked, the current list of the workstation must still give the same row.
+   * The one gate of what is said or read of a share beyond its row: a summary, older turns, a size. Its exact row,
+   * operable, neither excluded nor revoked, under a revision that its workstation did not withdraw. With workspaces
+   * checked, the list of the current link and watch must have been checked with this row (review r3: B8, M15), and,
+   * while a newer list is checked, the list of the workstation must still give the same row.
    */
   #readable(node: Node, sid: string, view: Pick<CatalogueRow, 'generation' | 'incarnation' | 'shareRevision'>): boolean {
     // A generation of the wire can be anything, even a value without a string form: only a canonical one compares.
@@ -1022,9 +1029,8 @@ export class RemoteBroker {
     if (!same(this.#visibleSlice(node.attachment)?.rows.find((row) => row.sid === sid))) return false;
     if (!this.#verifyWorkspace) return true;
     const raw = this.#readModel.read(node.attachment)?.rows.find((row) => row.sid === sid);
-    // Approved on this link only: a list checked for the previous link proves nothing of the next one (B5).
-    const approved = this.#verifiedFrom.get(node);
-    const from = approved && approved.link === node.link ? approved.raw.rows.find((row) => row.sid === sid) : undefined;
+    // Approved on this link and watch only: a list checked for the previous link or watch proves nothing (B5, B8).
+    const from = node.link?.approved?.get(sid);
     return same(raw) && !!from && raw.workspaceId === from.workspaceId;
   }
 
@@ -3585,11 +3591,20 @@ export class RemoteBroker {
     const watching = [...this.#browsers.values()].some((browser) => browser.socket && sameScope(browser.session, node.attachment));
     if (watching === link.watching) return;
     link.watching = watching;
-    // The workstation says its name and each summary again after its next `watch.start`.
-    link.notices = undefined;
+    // The workstation says its name and each summary again after its next `watch.start`, and the list of the next
+    // watch is checked again: no check of this one, even one that answers later, holds for it (review r3 B8).
+    this.#forgetWatch(link);
     if (this.#sendTrunk(link, { t: watching ? 'watch.start' : 'watch.stop', ch: 1 }) && watching) {
       this.#grantCatalogue(link);
     }
+  }
+
+  /** What a watch said and had checked: none of it holds for the next watch, nor after a failed list. */
+  #forgetWatch(link: Link): void {
+    link.notices = undefined;
+    link.approved = undefined;
+    link.listed = undefined;
+    link.node.verifySeq = (link.node.verifySeq ?? 0) + 1;
   }
 
   /** A notice of a retired watch or list changes nothing. */
@@ -3622,10 +3637,9 @@ export class RemoteBroker {
     const node = link.node;
     this.#readModel.invalidate(node.attachment);
     node.verifiedSlice = undefined;
-    node.verifySeq = (node.verifySeq ?? 0) + 1;
     link.catalogueReady = false;
-    // Nothing proves that what was said before still holds: the workstation says it again (FL3 rejected).
-    link.notices = undefined;
+    // Nothing proves that what was said or checked before still holds: the workstation says it again (FL3 rejected).
+    this.#forgetWatch(link);
     for (const channel of node.channels) channel.mapping?.chat?.watch?.close('closed');
     this.#audit.record('catalogue-invalidated', 1, {
       nodeId: node.attachment.nodeId,
@@ -3675,7 +3689,17 @@ export class RemoteBroker {
     const link = node.link;
     // What this list ended stops now, not once the workspaces are checked.
     if (link?.catalogueReady) {
-      link.notices?.retire(this.#readModel.read(node.attachment)?.rows ?? []);
+      const rows = this.#readModel.read(node.attachment)?.rows ?? [];
+      const listed = new Set(rows.map(({ sid }) => sid));
+      // A session that leaves the list loses now what was said and checked of it: if it comes back, it is checked
+      // and said again before anything beyond its row (review r3 M15). One said before its first row waits for it.
+      for (const sid of link.listed ?? []) {
+        if (listed.has(sid)) continue;
+        link.approved?.delete(sid);
+        link.notices?.forget(sid);
+      }
+      link.listed = listed;
+      link.notices?.retire(rows);
       this.#compactUnshared(node);
       this.#retireChats(node);
     }
@@ -3734,7 +3758,8 @@ export class RemoteBroker {
     if (refused > 0) this.#audit.record('catalogue-omitted', refused, { nodeId: node.attachment.nodeId, reason: 'workspace-refused' });
     const slice = Object.freeze({ rows: Object.freeze(verified), truncatedRows: raw.truncatedRows + refused });
     node.verifiedSlice = slice;
-    this.#verifiedFrom.set(node, { link, raw });
+    link.approved = new Map();
+    for (const row of raw.rows) if (!link.approved.has(row.sid)) link.approved.set(row.sid, row);
     this.#commitCatalogue(node, slice);
   }
 
@@ -3786,7 +3811,9 @@ export class RemoteBroker {
       const link = node.link;
       // A dropped link is marked offline until the first list of the next one; a link up
       // with a failed catalogue clears the rows without proposing a reconnect `up`.
-      const slice = node.link?.catalogueReady ? this.#visibleSlice(node.attachment)
+      // Until a list of this link and watch is checked, the page keeps what it had, offline after a cut: the
+      // list checked for the previous link or watch is not said again online (review r3 M14).
+      const slice = node.link?.catalogueReady ? (this.#verifyWorkspace && !node.link.approved ? undefined : this.#visibleSlice(node.attachment))
         : node.link?.catalogueReady === false ? emptyCatalogue
         : offlineCatalogue;
       if (!slice) continue;
