@@ -838,10 +838,10 @@ export function createCatalogueProjector(
             queue ??= jobs.snapshot(nativesById, revision);
             return (await queue)?.(target.nativeId, owner);
           },
-          waiting: async () => {
+          waiting: async counter => {
             const owners = presencesByNativeId.get(target.nativeId)?.filter(item => item.fresh);
             const owner = owners?.length === 1 && owners[0]?.session.instance;
-            return owner ? messages(root, owner) : undefined;
+            return owner ? counter.sample(owner, () => messages(root, owner, counter)) : undefined;
           },
           loop: () => loops(winnerByNativeId.get(target.nativeId)?.session.instance),
           native: { id: target.nativeId, startedAt: nativesById.get(target.nativeId)?.[0]?.startedAt },

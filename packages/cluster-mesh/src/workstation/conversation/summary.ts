@@ -3,7 +3,8 @@ import { changedMeasures, minuteUpdate, QuietPolls } from './pane-progress.js';
 import { readPane } from './pane-file.js';
 import { fields } from './claude-record.js';
 import { freshPlugin, pane, type Loop, type PaneFacts } from './pane.js';
-import { gateway } from './pane-gateway.js';
+import { MessageCounter } from './pane-messages.js';
+import { GatewaySample } from './pane-gateway.js';
 import { sourceStop } from './transcript-file.js';
 import type { ClaudeSession } from './claude-session.js';
 import { readPage } from './snapshot.js';
@@ -19,7 +20,7 @@ export interface SummaryTarget {
   readonly env?: NodeJS.ProcessEnv;
   readonly sampledAt?: number;
   readonly loop?: () => Loop | undefined;
-  readonly waiting?: () => Promise<number | undefined>;
+  readonly waiting?: (counter: MessageCounter) => Promise<number | undefined>;
   readonly jobs?: () => Promise<{ open: number; attention: number } | undefined>;
   readonly allowed: () => Promise<boolean>;
   readonly handoff: Handoff;
@@ -103,7 +104,8 @@ export class SummaryPublisher {
   readonly #polls = new Map<string, QuietPolls>();
   readonly #measured = new Map<string, number>();
   #cursor = 0;
-  #busy = false;
+  readonly #busy = new Set<string>();
+  readonly #samples = new Map<string, { key: string; messages: MessageCounter; gateway: GatewaySample }>();
   #stopped = false;
 
   constructor(readonly find: (pid: number, prior?: ClaudeSession) => Promise<ClaudeSession | null>, readonly send: SummarySink,
@@ -112,45 +114,55 @@ export class SummaryPublisher {
   stop(): void {
     this.#stopped = true;
     this.#previous.clear();
+    for (const sample of this.#samples.values()) sample.messages.close();
+    this.#samples.clear();
   }
 
   async refresh(targets: readonly SummaryTarget[]): Promise<void> {
-    if (this.#busy || this.#stopped) return;
-    this.#busy = true;
+    if (this.#stopped) return;
     const visible = new Set(targets.map(item => item.sid));
     for (const sid of this.#previous.keys()) if (!visible.has(sid)) this.#previous.delete(sid);
     for (const sid of this.#sessions.keys()) if (!visible.has(sid)) this.#sessions.delete(sid);
     for (const sid of this.#polls.keys()) if (!visible.has(sid)) this.#polls.delete(sid);
     for (const sid of this.#measured.keys()) if (!visible.has(sid)) this.#measured.delete(sid);
+    for (const [sid, sample] of this.#samples) {
+      if (visible.has(sid)) continue;
+      sample.messages.close();
+      this.#samples.delete(sid);
+    }
+    const batch = [];
+    for (let i = 0; i < Math.min(32, targets.length); i++) {
+      this.#cursor %= targets.length;
+      const target = targets[this.#cursor++]!;
+      if (!this.#busy.has(target.sid)) batch.push(this.publish(target));
+    }
+    await Promise.all(batch);
+  }
+
+  private async publish(target: SummaryTarget) {
+    this.#busy.add(target.sid);
     try {
-      const deadline = performance.now() + 1000;
-      for (let i = 0; i < Math.min(32, targets.length); i++) {
-        if (this.#stopped || performance.now() >= deadline) break;
-        this.#cursor %= targets.length;
-        const target = targets[this.#cursor++]!;
-        try {
-          if (!await this.authorized() || !await target.allowed()) continue;
-          const next = await this.read(target);
-          if (!next) continue;
-          if (target.waiting && next.activity !== 'finished') {
-            const count = await target.waiting();
-            if (count !== undefined) next.messages = count;
-          }
-          const prior = this.cache.get(target.sid);
-          const elapsed = Date.now() - (this.#measured.get(target.sid) ?? -Infinity);
-          const record = minuteUpdate(prior, next, elapsed);
-          const stamp = JSON.stringify(record);
-          if (this.#previous.get(target.sid) === stamp || this.#stopped) continue;
-          await target.handoff(current => {
-            if (!this.#stopped && this.send(record, current)) {
-              this.#previous.set(target.sid, stamp);
-              this.cache.set(target.sid, record);
-              if (changedMeasures(prior, record)) this.#measured.set(target.sid, Date.now());
-            }
-          });
-        } catch { /* A busy or disappearing source can be rechecked next poll. */ }
+      if (!await this.authorized() || !await target.allowed()) return;
+      const next = await this.read(target);
+      if (!next) return;
+      if (target.waiting && this.#samples.has(target.sid) && next.activity !== 'finished') {
+        const count = await target.waiting(this.#samples.get(target.sid)!.messages);
+        if (count !== undefined) next.messages = count;
       }
-    } finally { this.#busy = false; }
+      const prior = this.cache.get(target.sid);
+      const elapsed = Date.now() - (this.#measured.get(target.sid) ?? -Infinity);
+      const record = minuteUpdate(prior, next, elapsed);
+      const stamp = JSON.stringify(record);
+      if (this.#previous.get(target.sid) === stamp || this.#stopped) return;
+      await target.handoff(current => {
+        if (!this.#stopped && this.send(record, current)) {
+          this.#previous.set(target.sid, stamp);
+          this.cache.set(target.sid, record);
+          if (changedMeasures(prior, record)) this.#measured.set(target.sid, Date.now());
+        }
+      });
+    } catch { /* A busy or disappearing source can be rechecked next poll. */ }
+    finally { this.#busy.delete(target.sid); }
   }
 
   private async read(target: SummaryTarget): Promise<Record<string, unknown> | null> {
@@ -165,6 +177,14 @@ export class SummaryPublisher {
           this.#measured.delete(target.sid);
           this.cache.delete(target.sid);
         }
+        if (this.#stopped) return null;
+        const key = JSON.stringify([target.shareRevision, session.sessionId, session.pid, session.procStart]);
+        let sample = this.#samples.get(target.sid);
+        if (sample?.key !== key) {
+          sample?.messages.close();
+          sample = { key, messages: new MessageCounter(), gateway: new GatewaySample() };
+          this.#samples.set(target.sid, sample);
+        }
         this.#sessions.set(target.sid, session);
         const polls = this.#polls.get(target.sid) ?? new QuietPolls();
         this.#polls.set(target.sid, polls);
@@ -177,7 +197,7 @@ export class SummaryPublisher {
           const { native } = target;
           const route = session.route;
           if (!native || !route || route.client !== native.id) return record;
-          return { ...record, ...await gateway(native.id, route.base, native.startedAt ?? 0, record.model) };
+          return { ...record, ...await sample.gateway.sample(native.id, route.base, native.startedAt ?? 0, record.model) };
         }
         if (!this.cache.has(target.sid)) return null;
         finished = false;
@@ -190,6 +210,8 @@ export class SummaryPublisher {
         }
       }
     }
+    this.#samples.get(target.sid)?.messages.close();
+    this.#samples.delete(target.sid);
     if (!prior) return null;
     this.#polls.delete(target.sid);
     const { t, ch, sid, shareRevision, name, lastLine, model, lastProgressAt } = prior;
