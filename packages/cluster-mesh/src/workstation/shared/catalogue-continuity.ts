@@ -1,7 +1,16 @@
 import type { CatalogueClock, CatalogueTimerHandle } from '../link/catalogue-watch.js';
 import type { CatalogueSessionRow } from '../link/catalogue-types.js';
+import type { ShareAllowlistReadResult } from '../link/share-allowlist.js';
 
 const MAX_AGE_MS = 10_000;
+
+// A missed poll can discard the private owner after withdrawal. This read
+// only explains the denial. A new grant still needs a confirmed owner.
+export function denyMissingOwner(sid: string, shares: ShareAllowlistReadResult) {
+  if (!shares.ok) return { allowed: false, reason: shares.reason } as const;
+  const listed = shares.file.entries.some(entry => entry.sid === sid);
+  return { allowed: false, reason: listed ? 'not-operable' : 'excluded' } as const;
+}
 
 /** Only a complete native poll can add an operable identity or extend its lifetime. */
 export class CatalogueContinuity {
@@ -15,6 +24,7 @@ export class CatalogueContinuity {
     if (this.timer !== null) this.clock.clearTimeout(this.timer);
     this.timer = null;
     this.confirmed.clear();
+    this.confirmedAt = -Infinity;
   }
 
   update(rows: readonly CatalogueSessionRow[], complete: boolean, now: number, expire: () => void) {
@@ -42,10 +52,23 @@ export class CatalogueContinuity {
     return this.confirmed.get(sid)?.instanceId;
   }
 
+  /** A busy event loop can delay the expiry callback beyond the next effect. */
+  stale(): boolean {
+    const age = this.clock.now() - this.confirmedAt;
+    return !(age >= 0 && age < MAX_AGE_MS);
+  }
+
+  /** A terminal without credit has no output poll to discover the expiry. */
+  expiredSessions(previous: readonly CatalogueSessionRow[], current: readonly CatalogueSessionRow[]): string[] {
+    if (!this.stale()) return [];
+    const unknown = new Set(current.filter(row => row.state === 'unknown').map(row => row.sessionId));
+    return previous.filter(row => row.operable && row.shareRevision && unknown.has(row.sessionId))
+      .map(row => row.sessionId);
+  }
+
   keeps(sid: string, target: { generation?: string; incarnation?: string }, revision?: string): boolean {
     const prior = this.confirmed.get(sid);
-    const age = this.clock.now() - this.confirmedAt;
-    return age >= 0 && age < MAX_AGE_MS && !!prior && prior.generation === target.generation &&
+    return !this.stale() && !!prior && prior.generation === target.generation &&
       prior.incarnation === target.incarnation && prior.shareRevision === revision;
   }
 }

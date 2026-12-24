@@ -3,7 +3,10 @@ import { EventEmitter } from 'node:events';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { computeKeyFingerprint, InMemoryControlStateStore } from '../../../remote/src/server/control-state-store.ts';
 import { createTrunkAdapter } from '../../../remote/src/server/trunk-v1.ts';
+import { nativeCatalogueSid, setShareOptIn } from '../../src/workstation/link/index.js';
+import { createRunnerEffectGate } from '../../src/workstation/local/h2a/runtime/remote-agent/native-effect-gate.js';
 import { loadNodeKey } from '../../src/workstation/local/h2a/runtime/remote-agent/node-key.js';
+import { acquireRunnerLock } from '../../src/workstation/local/h2a/runtime/remote-agent/runner-lock.js';
 import { TrunkClient } from '../../src/workstation/local/h2a/runtime/remote-agent/trunk-client.js';
 import { createStaticTrunkContractProvider } from '../../src/workstation/local/h2a/runtime/remote-agent/trunk-contract.js';
 import { createWebSocketTrunkConnector } from '../../src/workstation/local/h2a/runtime/remote-agent/trunk-websocket.js';
@@ -31,9 +34,11 @@ function pair(first: 'normal' | 'lost' | 'late and lost' | 'quarantine at activa
     schedule(ms: number, fn: () => void) { clock.setTimeout(fn, ms); return () => timers.delete(fn); },
   };
   const controlState = new InMemoryControlStateStore({ now });
+  let unavailableUntil = 0;
   const authority = () => ({ brokerGeneration: 1, stateGeneration: 1, bootId: 'b', trunkId: '', authorityExpiresAtMs: now() + 5800 });
   const site = createTrunkAdapter({
-    ...FAKE_ENROLMENT, userId: 'owner', publicKey, clock, controlState, authority,
+    ...FAKE_ENROLMENT, userId: 'owner', publicKey, clock, controlState,
+    authority: () => elapsed < unavailableUntil ? undefined : authority(),
     lookup: () => ({ publicKey, operate: true, expiresAt: epoch + 120_000 }),
     v1ExpiresAtMs: epoch + 120_000, audit: { record: vi.fn() } as never,
   });
@@ -73,8 +78,12 @@ function pair(first: 'normal' | 'lost' | 'late and lost' | 'quarantine at activa
       close() { if (route.reachable && close) wire.push(close); },
     };
   } });
+  const lock = acquireRunnerLock(box);
+  if (!lock.ok) throw new Error(lock.reason);
+  onTestFinished(() => lock.handle.release());
   const client = new TrunkClient({
     ...box, connector, clock, random: () => 0.5, enrolment: { ...FAKE_ENROLMENT, nodeId: box.nodeId },
+    runnerIncarnation: lock.handle.owner.token, runnerAuthority: createRunnerEffectGate({ ...box, readBootMs: boot }),
     authorityStore: { ...box, readBootMs: boot }, nodeKeyOptions: box, contract: createStaticTrunkContractProvider(),
     catalogue: createEmptyCatalogueSource(), qualifiedClockSources: { bootTimeMs: boot, utcMs: now, utcErrorBoundMs: () => 10 },
   });
@@ -89,9 +98,38 @@ function pair(first: 'normal' | 'lost' | 'late and lost' | 'quarantine at activa
   tick(0);
   if (first !== 'quarantine at activation') expect(client.getState()).toBe(dropActivation ? 'syncing' : 'ready');
   return { client, box, sockets, site, tick, controlState, ended, until: (ms: number) => tick(ms - elapsed),
+    loseAuthority(ms: number) { unavailableUntil = elapsed + ms; site.closeTrunk('unconfirmed'); tick(0); },
     unlock: () => controlState.permit('unquarantine', controlState.snapshot().stateGeneration, computeKeyFingerprint(publicKey)),
     buffer() { elapsed += 2000; expect(site.renewAuthority(authority())).toBe(1); } };
 }
+
+it('survives ten seconds without broker authority and denies native input until a fresh activation', async () => {
+  const { client, box, loseAuthority, until, ended, site, sockets } = pair();
+  await Promise.resolve();
+  const sid = nativeCatalogueSid('demo');
+  const grant = setShareOptIn({ ...box, sid, hostGeneration: 'g', incarnation: 'i' });
+  if (!grant.ok) throw new Error(grant.message);
+  const input = { sid, generation: 'g', incarnation: 'i', shareRevision: grant.entry.shareRevision, operation: 'term.in' as const };
+  const original = client.getRunnerAuthority()!;
+  expect(original(input).allowed).toBe(true);
+  loseAuthority(10_000);
+  for (const ms of [0, 1000, 3000, 7000, 14_999]) {
+    until(ms);
+    expect(client.readLinkStatus()).toMatchObject({ state: 'disconnected', reason: 'broker-generation-unconfirmed' });
+    expect(ended).not.toHaveBeenCalled();
+    expect(site.activeLinkCount()).toBe(0);
+    expect(client.getRunnerAuthority()!(input).allowed).toBe(false);
+    expect(original(input).allowed).toBe(false);
+  }
+  expect(sockets).toHaveLength(4);
+  until(15_000);
+  await Promise.resolve();
+  expect(site.activeLinkCount()).toBe(1);
+  expect(client.getState()).toBe('ready');
+  expect(client.getRunnerAuthority()!(input).allowed).toBe(true);
+  expect(original(input).allowed).toBe(false);
+  client.stop();
+});
 
 it('protects the first link when the broker activated but its state.active never arrived', () => {
   const { site, sockets, controlState, client, until } = pair('lost');
