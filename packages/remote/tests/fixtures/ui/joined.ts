@@ -110,6 +110,8 @@ export async function joined(t: TestContext, events?: readonly ChatEvent[]) {
   pump();
   node.opened();
   output(node, 1, 'before the cut');
+  // Whoever takes control before a conversation is known stays in the terminal: here it is there first.
+  if (events) await settle();
   button(f.root, 'Take control').click();
   node.receive({ t: 'term.ctl.state', ch: node.socket.last('term.open').ch, ...terminal, state: 'granted', epoch: 7 });
   pump();
