@@ -60,10 +60,11 @@ interface Asked {
 }
 
 /**
- * The older turns of one view, and so of one mapping, whatever happens to its watch and its feed. The workstation
- * gives each place once, forward only, and the page starts again from the live conversation whenever it comes
- * back: what was read is kept here and served again. One request at a time, which belongs to the view and not to
- * the HTTP call that sent it. No credit, journal or log.
+ * The older turns of one view, held by its feed: they live and end with the feed of the single watch of its mapping
+ * (`ChatFeed.close`, review r2 M10). The workstation gives each place once, forward only, and the page starts again
+ * from the live conversation whenever it comes back: what was read is kept here and served again while the feed
+ * lives. One request at a time, which belongs to the view and not to the HTTP call that sent it. No credit, journal
+ * or log.
  */
 export class OlderTurns {
   readonly #pages = new Map<string, OlderPage>();
@@ -145,7 +146,7 @@ export class OlderTurns {
     if (producer !== this.#producer) this.#restart(producer);
   }
 
-  /** Who waits is told now. The pages stay with the view, for the same producer. */
+  /** Who waits is told now. The pages stay for the same producer while the feed lives; its end takes them along. */
   stop(): void {
     for (const answer of [...this.#asked?.waiting ?? []]) answer('replaced');
   }
