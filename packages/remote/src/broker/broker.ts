@@ -1991,12 +1991,20 @@ export class RemoteBroker {
         !mapping.credit.canSend(bytes)) return this.#dropLink(mapping.link, 'protocol-error');
     if (!this.#mayRelay(channel)) return;
     mapping.credit.sent(bytes);
+    // The workstation replays a split chunk from segment zero. Its prefix
+    // already reached this page, possibly ending inside a UTF-8 character.
+    const repeated = Math.min(bytes, Math.max(0, channel.delivered.bytes - wire.bytes));
+    const fresh = bytes - repeated;
     // A page told that its workstation is away does not show what it says meanwhile: the
     // output is sent again after the return, from what the page last received.
     const browserOpen = channel.browserReady && channel.browser.socket !== undefined && !mapping.link.quiet;
-    if (browserOpen && !channel.credit.canSend(bytes)) return this.#dropLink(mapping.link, 'protocol-error');
-    const written = browserOpen && this.#sendBrowser(channel.browser, { ...record, ch: channel.ch });
-    if (written) channel.credit.sent(bytes);
+    let written = false;
+    if (browserOpen && fresh > 0) {
+      if (!channel.credit.canSend(fresh)) return this.#dropLink(mapping.link, 'protocol-error');
+      const dataB64 = repeated ? Buffer.from(record.dataB64, 'base64').subarray(repeated).toString('base64') : record.dataB64;
+      written = this.#sendBrowser(channel.browser, { ...record, ch: channel.ch, dataB64 });
+      if (written) channel.credit.sent(fresh);
+    }
     if (segLast) {
       mapping.wire = copyCursor(lastSeq, 0);
       mapping.segment = 0;
@@ -2005,9 +2013,9 @@ export class RemoteBroker {
       if (wire.seq === null) wire.seq = firstSeq - 1;
       wire.bytes += bytes;
       mapping.segment++;
-      if (written) channel.delivered.bytes = Math.max(channel.delivered.bytes, wire.bytes);
+      if (written) channel.delivered = copyCursor(wire.seq, wire.bytes);
     }
-    if (written) this.#grantTerminal(channel);
+    if (written || (browserOpen && !fresh)) this.#grantTerminal(channel);
   }
 
   #grantTerminal(channel: Channel): void {
@@ -2015,9 +2023,12 @@ export class RemoteBroker {
     // Also before `term.opened`: a workstation with output to replay answers an open only
     // once it holds credit. Nothing reaches the page before the checks of `#opened`.
     if (!mapping || channel.waitingForObserve || !channel.browserReady || !channel.browser.socket) return;
+    // An already delivered segment needs workstation credit only. Drain it
+    // one record at a time even with a nearly exhausted browser window.
+    const prefix = Math.max(0, channel.delivered.bytes - mapping.wire.bytes);
     const credit = mapping.credit.grant(mapping.ch,
-      channel.credit.limitSeq - channel.credit.seq,
-      Math.min(recordBytes, channel.credit.limitBytes - channel.credit.bytes));
+      prefix ? 1 : channel.credit.limitSeq - channel.credit.seq,
+      Math.min(recordBytes, prefix + channel.credit.limitBytes - channel.credit.bytes));
     if (credit) this.#sendTrunk(mapping.link, credit);
   }
 

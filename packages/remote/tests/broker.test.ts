@@ -102,6 +102,7 @@ test('should reopen mid-segment at the last delivered per-browser cursor and syn
   assert.equal(replacement.socket.last('term.in').inSeq, 3);
   send(replacement, reopen.ch, 3, 3, 0, false, seg0);
   send(replacement, reopen.ch, 3, 3, 1, true, seg1);
+  assert.deepEqual(browser.socket.all('term.out').map(f => [f.firstSeq, f.seg]), [[1, 0], [3, 0], [3, 1]]);
   assert.equal(browser.socket.last('term.out').segLast, true);
   replacement.drop();
   const next = s.node().socket.last('term.open');
