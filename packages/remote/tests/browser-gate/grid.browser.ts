@@ -499,8 +499,11 @@ test('should take a stop and a message of the conversation while its terminal br
   await conversation.getByText(fr('terminal.send.refused')).waitFor({ timeout: 5_000 });
   await shot('phone-chat-opening-question');
   await gets('');
+  // On a slow machine too: a past that stays silent for long would end by itself.
+  await replay(6);
   await button('chat.stop').tap();
   await gets(' \x1b\x7f');
+  await replay(7);
 
   const told = save.events.length;
   save.emit('status', { state: 'approval_resolved', displayId: 'save', outcome: 'cancelled' });
