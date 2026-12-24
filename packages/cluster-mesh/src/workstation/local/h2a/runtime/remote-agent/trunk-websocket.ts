@@ -83,7 +83,8 @@ export function createWebSocketTrunkConnector(
         handlers.onMessage(bytes);
       };
       const onClose = (event: unknown): void => {
-        if (closed) return;
+        socket.removeEventListener("close", onClose);
+        if (closed && (event as { wasClean?: boolean } | null)?.wasClean === false) return;
         closed = true;
         const code = (event as { code?: unknown } | null)?.code;
         handlers.onClose(typeof code === "number" && code !== 1005 ? `ws-close-${code}` : undefined);
@@ -106,7 +107,9 @@ export function createWebSocketTrunkConnector(
           if (closed) return;
           closed = true;
           socket.removeEventListener("message", onBinary);
-          socket.removeEventListener("close", onClose);
+          // Keep just the close reply for a local expiry. The client checks
+          // the connection ID before shortening this socket's hold-off.
+          if (reason !== "authority-expired") socket.removeEventListener("close", onClose);
           socket.removeEventListener("error", onError);
           try {
             socket.close(1000, reason?.slice(0, 120));

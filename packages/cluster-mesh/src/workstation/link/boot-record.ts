@@ -76,13 +76,25 @@ export function bootRecordPath(
 }
 
 export function clearBootRecord(disk: string, env?: Readonly<Record<string, string | undefined>>): void {
-  const path = bootRecordPath(disk, 'read', env);
-  const current = path === disk && readMarker(disk);
-  if (current) {
-    // An unsafe slot cannot be unlinked safely. Rotate its identity so even
-    // restoring the original permissions cannot reveal the old record.
-    publishMarker(disk, current.marker);
-    return;
+  try {
+    const path = bootRecordPath(disk, 'read', env);
+    if (path !== disk) {
+      try {
+        rmSync(path, { force: true });
+        return;
+      } catch {
+        // A runtime slot we cannot remove needs the same fence as an unsafe one.
+      }
+    }
+    const current = readMarker(disk);
+    if (current) {
+      // Rotate the slot so restoring permissions cannot uncover an old grant.
+      publishMarker(disk, current.marker);
+    } else if (path === disk) {
+      rmSync(disk, { force: true });
+    }
+  } catch {
+    // Never interrupt a stop or teardown. A failed marker read or replacement
+    // must leave the disk guard in place.
   }
-  rmSync(path, { force: true });
 }
