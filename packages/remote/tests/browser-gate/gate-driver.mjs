@@ -3,8 +3,8 @@
 // the tier edge, with the identity provider on its own origin.
 //   sign-in, success (plus a visible terminal), refusal, cancellation, two tabs at once, then
 //   challenge expiry and control outliving its passkey proof, waited for together on two pages.
-// Every ceremony that ends without control, and every release, must leave the input
-// disabled and nothing typed may reach the workstation.
+// Every ceremony that ends without control, and every release, must leave the keys disabled:
+// the field stays open, and nothing typed may reach the workstation before control is taken.
 //
 // Started by scripts/candidate-gate.sh. One PASS line per ceremony; a failure
 // prints the page console and the gate events and exits nonzero.
@@ -19,7 +19,10 @@ import { checkLogin } from './login-check.mjs';
 
 const control = 'http://127.0.0.1:7443/';
 const artifacts = join(process.env.REMOTE_JOB_RUN_DIR, 'gate');
-const shells = { main: { sid: 'gate-shell', name: 'Gate shell' }, grant: { sid: 'gate-grant-shell', name: 'Gate grant shell' } };
+const shells = {
+  main: { sid: 'gate-shell', name: 'Gate shell', workspace: 'Gate Workspace' },
+  grant: { sid: 'gate-grant-shell', name: 'Gate grant shell', workspace: 'Grant Workspace' },
+};
 
 // Verified UI copy (src/ui/i18n/messages.ts).
 const copy = {
@@ -31,6 +34,8 @@ const copy = {
   granted: 'You have control',
   released: 'Viewing only',
   refused: 'Someone recently used this terminal locally. Try again in a moment.',
+  send: 'Send',
+  takeSend: 'Take control and send',
 };
 
 // The acquire challenge and the passkey proof both live 300 s.
@@ -115,23 +120,30 @@ async function typeInTerminal(page, line) {
   await page.keyboard.press('Enter');
 }
 
-const promptControls = ['.st-chatComposer input', '.st-chatComposer form button', '.st-chatComposer [role="group"] button'];
+const field = '.st-chatComposer input';
+const sendButton = '.st-chatComposer form button';
+const keys = '.st-chatComposer [role="group"] button';
 
+/** In control: the keys work, and the field sends at once. */
 async function assertInput(page) {
-  await page.waitForFunction(() => document.querySelector('.st-chatComposer input')?.disabled === false, undefined, { timeout: 10_000 });
+  await page.waitForFunction(([send, name, all]) => {
+    const buttons = [...document.querySelectorAll(all)];
+    return buttons.length > 0 && buttons.every((button) => !button.disabled) && document.querySelector(send)?.textContent === name;
+  }, [sendButton, copy.send, keys], { timeout: 10_000 });
 }
 
-/** Every write control is disabled, and typing reaches nobody. */
+/** Without control the keys are disabled, the field says that it takes control first, and writing reaches nobody. */
 async function assertNoInput(page, shell) {
-  for (const selector of promptControls) {
-    const disabled = await page.locator(selector).evaluateAll((nodes) => nodes.map((node) => node.disabled));
-    assert.ok(disabled.length > 0 && disabled.every(Boolean), `${selector} is disabled`);
-  }
+  const disabled = await page.locator(keys).evaluateAll((nodes) => nodes.map((node) => node.disabled));
+  assert.ok(disabled.length > 0 && disabled.every(Boolean), 'the keys are disabled');
+  assert.equal(await page.locator(sendButton).textContent(), copy.takeSend);
   assert.equal(await page.locator('#terminal-output textarea').evaluate((node) => node.readOnly), true, 'the terminal keyboard is read-only');
   const before = (await eventsOf('term-in', shell.sid)).length;
+  await page.locator(field).fill('echo MUST-NOT-ARRIVE');
   await typeInTerminal(page, 'echo MUST-NOT-ARRIVE');
   await sleep(1_000);
-  assert.equal((await eventsOf('term-in', shell.sid)).length, before, 'nothing typed without control reaches the workstation');
+  assert.equal((await eventsOf('term-in', shell.sid)).length, before, 'nothing written without control reaches the workstation');
+  await page.locator(field).fill('');
 }
 
 const channels = (color) => color.match(/[\d.]+/gu).slice(0, 3).map(Number);
@@ -236,8 +248,12 @@ async function signIn(page) {
   assert.equal(page.url(), `${origin}/`);
   assert.equal(await page.locator('.st-appShell--workspace').count(), 1);
   assert.equal(await page.locator('.remote-signin, .remote-cta').count(), 0);
-  // The label comes from cm_identity: the workstation only sends the workspace id.
-  assert.match(await page.locator('.st-navGroup[data-workspace-id="ws-gate"]').textContent(), /Gate Workspace/u);
+  // The label comes from cm_identity: the workstation only sends the workspace id. A row shows it
+  // because the sessions are in two workspaces.
+  for (const { name, workspace } of Object.values(shells)) {
+    const label = page.getByRole('button', { name, exact: true }).getByText(workspace, { exact: true });
+    assert.equal(await label.isVisible(), true, `the row of ${name} names ${workspace}`);
+  }
   const font = await page.evaluate(async () => {
     const faces = await document.fonts.load('16px Inter');
     return { loaded: faces.length, family: getComputedStyle(document.body).fontFamily };
@@ -245,17 +261,23 @@ async function signIn(page) {
   assert.ok(font.loaded > 0, 'the browser loaded the self-hosted Inter font');
   assert.match(font.family, /^Inter,/);
 
-  // The first desktop width must fit both actions, even with the longer French labels.
+  // The first desktop width must fit every action, even with the longer French labels.
   const viewport = page.viewportSize();
   await page.setViewportSize({ width: 769, height: 844 });
-  const language = page.locator('header select');
-  await language.selectOption('fr');
-  await page.getByRole('button', { name: 'Se déconnecter', exact: true }).waitFor();
+  const speak = async (language) => {
+    await page.locator('header [aria-controls="language-choices"]').click();
+    await page.locator('#language-choices').getByText(language, { exact: true }).click();
+  };
+  await speak('Français');
+  await page.getByText('Tout arrêter', { exact: true }).waitFor();
   assert.ok(await page.locator('header.st-appChrome').evaluate((header) =>
     header.scrollWidth <= header.clientWidth &&
     header.querySelector('.st-appChrome__brand').getBoundingClientRect().right <=
-      header.querySelector('select').getBoundingClientRect().left));
-  await language.selectOption('en');
+      header.querySelector('.st-appHeader__actions').getBoundingClientRect().left));
+  await page.getByRole('button', { name: 'Compte', exact: true }).click();
+  await page.getByRole('button', { name: 'Se déconnecter', exact: true }).waitFor();
+  await page.keyboard.press('Escape');
+  await speak('English');
   await page.setViewportSize(viewport);
 }
 
@@ -297,7 +319,7 @@ async function success(page) {
   await page.getByRole('button', { name: 'Terminal', exact: true }).click();
   await page.setViewportSize(viewport);
   await assertInput(page);
-  const input = page.locator('.st-chatComposer input');
+  const input = page.locator(field);
   await input.fill('echo RC3-PROMPT-$((40+2))');
   await input.press('Enter');
   await assertVisibleOutput(page, 'RC3-PROMPT-42');
@@ -413,6 +435,13 @@ async function controlLasts(page) {
   await waitStatus(page, copy.granted, 20_000);
   await typeInTerminal(page, 'echo AGAIN-$((40+2))');
   await assertVisibleOutput(page, 'AGAIN-42');
+
+  await page.getByRole('button', { name: 'Release control', exact: true }).click();
+  await waitStatus(page, copy.released, 15_000);
+  await page.locator(field).fill('echo ONE-TAP-$((40+2))');
+  await page.locator('#terminal-panel').getByRole('button', { name: copy.takeSend, exact: true }).click();
+  await assertVisibleOutput(page, 'ONE-TAP-42');
+  assert.equal(await page.locator(field).inputValue(), '', 'what left does not stay in the field');
   assert.equal(popups, 0, 'taking control back asks for no passkey');
   await closeTerminal(page);
 }
