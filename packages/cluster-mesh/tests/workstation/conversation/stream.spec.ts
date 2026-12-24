@@ -11,6 +11,7 @@ import { ConversationStream } from '../../../src/workstation/conversation/stream
 import { answer, fakeClaude, sample, SESSION, toolResult, toolUse, turnEnd, user } from './fixtures.js';
 import { idle, Reader, start, until, wait } from './reader.js';
 import { opened } from './poll.js';
+import { host, piece } from './plugin-host.js';
 
 function updating(): never { throw new ShareUpdateInProgress('writing'); }
 
@@ -152,6 +153,34 @@ describe('live text under the same consent, handoff and journal as finished text
     const deltas = () => test.sent.filter(e => e.kind === 'content_delta').map(e => e.payload.data.delta);
     return { ...test, dir, want, put, deltas };
   }
+
+  it('resumes a delivered preview after a cut with the same producer and only the unseen suffix', async () => {
+    const { stream, claude, channel, dir, want, watch, sent, deltas, producer } = await live();
+    const h = host(-1, false, join(claude.env.HOME, '.config'));
+    try {
+      await h.run([piece('on the '), piece('train ')]);
+      await stream.tick();
+      expect(deltas()).toEqual(['on the ']);
+      stream.detach();
+      await until(() => readdirSync(dir).length === 0);
+      await h.advance(5000);
+      expect(readdirSync(dir)).toEqual([]);
+      expect(stream.attach(channel, { ...watch, producer, afterCliSeq: 3 }, true)).toBe(true);
+      await stream.tick();
+      expect(existsSync(want)).toBe(true);
+      await h.advance(200);
+      expect(h.read()).toEqual(sample('on the train '));
+      await stream.tick();
+      expect(deltas()).toEqual(['on the ', 'train ']);
+      await h.end();
+      claude.append(answer('a', 'on the train now'), turnEnd('end'));
+      await stream.tick();
+      expect(sent.map(e => e.payload.data.status ?? e.payload.data.delta ?? e.kind))
+        .toEqual(['capabilities', 'user_message', 'on the ', 'capabilities', 'train ', 'now', 'done']);
+      expect(sent.map(e => e.cliSeq)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+      expect(sent.every(e => e.producer === producer)).toBe(true);
+    } finally { stream.close(); }
+  });
 
   it('holds credit, history and live samples through a miss and a racing live consent check', async () => {
     const { stream, claude, want, allowed, watch, lookup, older, deltas, sent, closed } = await live(2);
