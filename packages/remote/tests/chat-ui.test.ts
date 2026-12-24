@@ -219,6 +219,19 @@ test('in doubt, the tap on a request says next to the keys what comes first and 
   assert.deepEqual([asked(), key.disabled, said()], [1, false, '']);
 });
 
+test('a request of a session that was closed leads nowhere, also not in the next one', async t => {
+  const f = await fixture(t);
+  f.emit(approval);
+  await f.read();
+  const answer = f.card()!.querySelector('button')!;
+  f.socket.emit({ t: 'cat.delta', ch: 1, catSeq: 3, nodeId: 'desk', upserts: [{ ...work, sid: 'session-2', name: 'Another work' }], removes: [] });
+  button(f.root, 'Another work').click();
+  f.socket.emit({ ...opened, ch: 3, sid: 'session-2' });
+  assert.equal(button(f.root, 'Take control').disabled, false);
+  answer.click();
+  assert.equal(f.socket.sent.filter(({ t }) => t === 'term.ctl').length, 0);
+});
+
 test('a lost response freezes the draft without reissuing the action', async t => {
   const f = await fixture(t, 502);
   f.grant();

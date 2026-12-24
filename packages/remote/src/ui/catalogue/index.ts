@@ -256,6 +256,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
       agent: () => catalogue.current()?.agent ?? '',
       waiting: () => catalogue.current()?.state === 'waiting',
       answer() {
+        if (activeRow !== current) return;
         intent('st-pane-change', { pane: 'terminal', open: true });
         active?.answer();
       },
