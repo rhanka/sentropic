@@ -107,6 +107,7 @@ class Request {
   #dir?: FileHandle;
   #want?: FileHandle;
   #first = true;
+  #issued = false;
   #scan?: Dir;
   #nextScan = 0;
   constructor(readonly folder: string, readonly session: string) {}
@@ -158,16 +159,18 @@ class Request {
       // successor to close or stop renewing, even if an exclusive open races.
       const first = this.#first;
       this.#first = false;
+      if (this.#want) await removeOrphanAsk(this.path);
       await this.#want?.close();
       this.#want = undefined;
       const other = await lookup(path);
       if (other && ((!first && !expired(other)) || !await requestMode(path, other) ||
           !await removePrivate(path, other))) return;
       await removePrivate(this.path + '.live');
-      await removePrivate(this.path + '.ask');
+      await removeOrphanAsk(this.path);
       await removePrivate(this.path + '.part');
       if (!this.users) return;
       this.#want = await open(path, file | constants.O_CREAT | constants.O_EXCL | constants.O_RDWR, 0o600);
+      this.#issued = true;
       current = await this.current();
       if (!current) return;
     }
@@ -206,11 +209,13 @@ class Request {
       if (await removePrivate(this.path + '.want', await this.#want.stat())) {
         await removePrivate(this.path + '.part');
         await removePrivate(this.path + '.live');
-        await removePrivate(this.path + '.ask');
       }
       await this.#want.close();
       this.#want = undefined;
     }
+    // A late rename can follow displacement even after renewal closed #want.
+    if (this.#issued) await removeOrphanAsk(this.path);
+    this.#issued = false;
     this.#first = true;
     await this.#scan?.close();
     this.#scan = undefined;

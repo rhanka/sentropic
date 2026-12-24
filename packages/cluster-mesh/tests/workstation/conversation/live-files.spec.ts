@@ -163,16 +163,36 @@ describe('one private request per followed Claude session', () => {
     } finally { await reader.close(); await newer.close(); }
   });
 
+  it.each(['removal', 'replacement', 'displacement on renewal', 'late rename'])('removes an orphaned ask after %s', async why => {
+    const { file, reader } = setup(true);
+    await reader.renew();
+    writeFileSync(file('ask'), 'PRIVATE', { mode: 0o600 });
+    unlinkSync(file('want'));
+    if (why !== 'removal') writeFileSync(file('want'), '', { mode: 0o600 });
+    const replacement = why === 'removal' ? null : lstatSync(file('want')).ino;
+    if (why === 'displacement on renewal' || why === 'late rename') {
+      await reader.renew();
+      expect(existsSync(file('ask'))).toBe(false);
+      if (why === 'late rename') writeFileSync(file('ask'), 'late', { mode: 0o600 });
+    }
+    await reader.close();
+    expect(existsSync(file('ask'))).toBe(false);
+    if (replacement) expect(lstatSync(file('want')).ino).toBe(replacement);
+    else expect(existsSync(file('want'))).toBe(false);
+  });
+
   it('leaves the serving program’s files intact when the displaced reader exits', async () => {
-    const { root, file, reader, write } = setup();
-    const newer = new LiveTextFiles({ XDG_CONFIG_HOME: root }).follow(SESSION);
+    const { root, file, reader, write } = setup(true);
+    const newer = new LiveTextFiles({ XDG_CONFIG_HOME: root }).follow(SESSION, true);
     await reader.renew();
     await newer.renew();
     write(JSON.stringify(sample('still mine ')));
     writeFileSync(file('part'), 'pending', { mode: 0o600 });
+    writeFileSync(file('ask'), 'successor', { mode: 0o600 });
     await reader.close();
     expect(await newer.read()).toEqual(sample('still mine '));
     expect(existsSync(file('part'))).toBe(true);
+    expect(existsSync(file('ask'))).toBe(true);
     await newer.close();
   });
 
