@@ -28,6 +28,7 @@ import type {
 } from "./terminal-input.js";
 import type { ConversationModule } from "../../../../conversation/index.js";
 import { boundedTerminalPaint, type HistoryPage, type ScreenFrame } from "../../../../terminal/screen-shadow.js";
+import { coversAllLines } from "../../../../terminal/screen-lines.js";
 import type { StoredShareOptInEntry } from "./share-allowlist.js";
 import type { ShareRevocationController } from "./share-revocation.js";
 import type {
@@ -106,7 +107,10 @@ type NativeHistory = HistoryPage & {
   readonly incarnation: string;
   readonly generation?: string;
   readonly cols?: number;
+  readonly rows?: number;
 };
+
+type PresentScreen = NativeObserverReplay & { readonly filled: boolean };
 
 export interface NativeTerminalObserverClient {
   attachObserver(id: string): Promise<NativeObserverAttachment>;
@@ -330,10 +334,10 @@ function errorAddress({ sid, generation, incarnation }: ChannelState) {
 }
 
 /** Reset, scroll the last lines that fit above the grid, then paint the frame. */
-function withLinesAbove(above: NativeHistory | undefined, rows: number, screen: string): string {
+function withLinesAbove(above: NativeHistory | undefined, rows: number, screen: string) {
   const only = SCREEN_RESET + screen;
   if (!above || !Array.isArray(above.lines) || !isSafeNonNegInt(above.from) ||
-      above.from + above.lines.length !== above.total) return only;
+      above.from + above.lines.length !== above.total) return { data: only, complete: false };
   // Charge the reset, CRLFs and scrolling too. History never adds another credit window.
   let room = MAX_CREDIT_WINDOW_BYTES - Buffer.byteLength(only) - (rows - 1);
   const lines = above.lines;
@@ -343,8 +347,9 @@ function withLinesAbove(above: NativeHistory | undefined, rows: number, screen: 
     if (typeof line !== "string" || (room -= Buffer.byteLength(line) + 2) < 0) break;
     from--;
   }
-  if (from === lines.length) return only;
-  return SCREEN_RESET + lines.slice(from).join("\r\n") + "\r\n" + "\n".repeat(rows - 1) + screen;
+  const data = from === lines.length ? only
+    : SCREEN_RESET + lines.slice(from).join("\r\n") + "\r\n" + "\n".repeat(rows - 1) + screen;
+  return { data, complete: above.from === 0 && from === 0 };
 }
 
 export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBridge {
@@ -720,14 +725,14 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
   /** Live repairs need only the grid. Never chase a moving history page during a flood. */
   async function presentScreen(
     channel: ChannelState, initial: ValidatedLh04State, repairFloor?: number
-  ): Promise<NativeObserverReplay | undefined> {
+  ): Promise<PresentScreen | undefined> {
     const { client, nativeId, open } = channel;
     if (!client?.snapshot || !nativeId) return undefined;
     const start = clock.now();
     const linesUntil = start + TERMINAL_BRIDGE_ABOVE_TIMEOUT_MS;
     const screenUntil = start + TERMINAL_BRIDGE_SCREEN_TIMEOUT_MS;
     let width = initial.cols;
-    let best: NativeObserverReplay | undefined;
+    let best: PresentScreen | undefined;
     for (let tries = 0; tries < TERMINAL_BRIDGE_ABOVE_TRIES; tries++) {
       const above = repairFloor === undefined && client.readHistory && await readUntil(channel, linesUntil,
         ms => client.readHistory!(nativeId, { count: TERMINAL_BRIDGE_ABOVE_LINES }, ms));
@@ -757,9 +762,13 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
       const gap = repairFloor !== undefined ? { fromSeq: seq - 1, toSeq: seq - 1 }
         : open.afterSeq === null || current ? null
         : { fromSeq: Math.min(open.afterSeq + 1, seq - 1), toSeq: seq - 1 };
+      const replacement = current ? undefined : withLinesAbove(lines, rows, paint.data);
+      const filled = !!gap && !!replacement?.complete && !!lines && (lines.rows ?? rows) === rows &&
+        initial.cols === cols && initial.rows === rows && state.cols === cols && state.rows === rows &&
+        coversAllLines(shot.frame, lines.lines);
       best = {
-        generation: shot.generation, incarnation: shot.incarnation, latestSeq: seq, gap,
-        chunks: current ? [] : [{ seq, data: withLinesAbove(lines, rows, paint.data) }],
+        generation: shot.generation, incarnation: shot.incarnation, latestSeq: seq, gap, filled,
+        chunks: replacement ? [{ seq, data: replacement.data }] : [],
         // An exit sampled after K+1 still has retained output to deliver.
         state: { ...state, latestSeq: seq, cols, rows,
           status: state.status === "exited" && state.latestSeq > seq
@@ -771,7 +780,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
     return best;
   }
 
-  async function performReadAndEmit(chState: ChannelState, screen?: NativeObserverReplay): Promise<void> {
+  async function performReadAndEmit(chState: ChannelState, screen?: PresentScreen): Promise<void> {
     if (chState.closed || chState.readInFlight) return;
     chState.readInFlight = true;
     let next: "poll" | void;
@@ -787,7 +796,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
     if (next === "poll") schedulePoll(chState);
   }
 
-  async function dispatchNextBatch(chState: ChannelState, screen?: NativeObserverReplay): Promise<"poll" | void> {
+  async function dispatchNextBatch(chState: ChannelState, screen?: PresentScreen): Promise<"poll" | void> {
     if (!chState.client || !chState.nativeId || !chState.assembler) return;
     const nowMs = clock.now();
     if (chState.openedSent && nowMs - chState.lastShareCheckAtMs >= TERMINAL_BRIDGE_SHARE_CHECK_INTERVAL_MS) {
@@ -914,7 +923,8 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
             t: "term.gap",
             sid: chState.sid,
             fromSeq: replay.gap.fromSeq,
-            toSeq: replay.gap.toSeq
+            toSeq: replay.gap.toSeq,
+            ...(screen?.filled ? { filled: true } : {})
           });
           if (!sent || chState.closed) return;
         }

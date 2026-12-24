@@ -139,6 +139,7 @@
   - [x] Tests: the complete terminal line stream is bound to its sequence.
   - [x] The screen keeps a local digest of the appended lines at each sequence; it stays off the trunk.
   - [x] Tests: a terminal reset is marked filled only with proof; every other case keeps the warning.
+  - [x] A terminal reset carries filled on term.gap only when the replacement holds every line.
   - [ ] Lot gate: as Lot 1.
 
 - [ ] **Lot N-2 — UAT**

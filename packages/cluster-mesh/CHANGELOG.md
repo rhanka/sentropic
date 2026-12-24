@@ -34,6 +34,9 @@
   and one warning is logged. Pending and failed CLI jobs are counted for the
   parent their registry row declares: writers on the workstation are trusted for
   this.
+- A terminal reset can carry `filled: true` on `term.gap` when the replacement
+  includes every line. Older sites keep the existing warning. Missing proof,
+  screen rewrites, a resize or truncated history keep the loss indication.
 
 ## 0.52.0
 
