@@ -4,11 +4,13 @@ import type { SxApproval } from '../../trunk/sx.js';
 import { fields, string, visibleTool, type Fields } from './claude-record.js';
 import { extractText } from './wire-text.js';
 
-export type Details = Pick<SxApproval, 'toolName' | 'target' | 'detail' | 'scope' | 'argsDigest'>;
+export const SEND_ANSWERS = false;
+export type Details = Pick<SxApproval, 'toolName' | 'target' | 'detail' | 'scope' | 'argsDigest' | 'requestId'>;
+type Description = { prompt: string; id?: string; content: Details; exact?: Details; options?: number };
 
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 const identifier = /^[\x21\x23-\x5b\x5d-\x7e]{1,64}$/;
-const keys = new Set(['prompt', 'agent', 'tool', 'input']);
+const keys = new Set(['prompt', 'agent', 'tool', 'input', 'id']);
 const invisible = /[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\p{Zl}\p{Zp}\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]/gu;
 
 function literal(value: string, keepLines = false): string {
@@ -106,6 +108,7 @@ function describe(input: Fields, cwd: string, toolName: string, json: string) {
   return {
     target: plan.trim() ? literal(plan, true) : literal(target.trim() ? target : json),
     detail: literal([...qualifiers(input, toolName), summary].join(' · ')),
+    summary: literal(summary),
   };
 }
 
@@ -115,7 +118,7 @@ export function unknown(reason: string): Details {
 
 /** The plugin is only evidence of the arguments. Screen the whole call before
  * deriving even one label or hashing the input. Never synthesize a call id. */
-export function details(value: unknown, cwd: string): { prompt: string; content: Details } | null {
+export function details(value: unknown, cwd: string): Description | null {
   const request = fields(value);
   const prompt = string(request.prompt);
   const toolName = string(request.tool);
@@ -125,7 +128,52 @@ export function details(value: unknown, cwd: string): { prompt: string; content:
       !identifier.test(toolName) || input !== request.input ||
       !visibleTool({ type: 'tool_use', id: 'display', name: toolName, input })) return null;
   const json = JSON.stringify(input);
-  const { target, detail } = describe(input, cwd, toolName, json);
+  const { target, detail, summary } = describe(input, cwd, toolName, json);
   const word = target.trimStart().split(/\s/, 1)[0]!;
-  return { prompt, content: { toolName, target, detail, scope: identifier.test(word) ? word : 'once', argsDigest: digest(json) } };
+  const content = { toolName, target, detail, scope: identifier.test(word) ? word : 'once', argsDigest: digest(json) };
+  const id = string(request.id);
+  const options = allowedInput(toolName, input);
+  if (!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(id) || options === null) {
+    return { prompt, content, id };
+  }
+  return { prompt, content, id, options, exact: { ...content, requestId: id, target: json, detail: summary } };
+}
+
+const nonblank = (value: unknown) => !!string(value).trim();
+const flag = (value: unknown) => value === undefined || typeof value === 'boolean';
+const natural = (value: unknown) => Number.isSafeInteger(value) && Number(value) >= 0;
+
+// Zero denotes a permission, positive counts a single choice. Unknown or
+// ambiguous arguments retain only the screened terminal notice.
+function allowedInput(tool: string, data: Fields): number | null {
+  switch (tool) {
+    case 'Bash':
+      return only(data, 'command', 'description', 'timeout', 'run_in_background', 'dangerouslyDisableSandbox') &&
+        nonblank(data.command) && (data.description === undefined || typeof data.description === 'string') &&
+        (data.timeout === undefined || natural(data.timeout)) && flag(data.run_in_background) &&
+        flag(data.dangerouslyDisableSandbox) ? 0 : null;
+    case 'Edit':
+      return only(data, 'file_path', 'old_string', 'new_string', 'replace_all') && nonblank(data.file_path) &&
+        typeof data.old_string === 'string' && typeof data.new_string === 'string' && flag(data.replace_all) ? 0 : null;
+    case 'Write':
+      return only(data, 'file_path', 'content') && nonblank(data.file_path) && typeof data.content === 'string' ? 0 : null;
+    case 'WebFetch':
+      return only(data, 'url', 'prompt', 'offset') && nonblank(data.url) && nonblank(data.prompt) &&
+        (data.offset === undefined || natural(data.offset)) ? 0 : null;
+    case 'AskUserQuestion': {
+      if (!only(data, 'questions') || !Array.isArray(data.questions) || data.questions.length !== 1) return null;
+      const q = fields(data.questions[0]);
+      if (!only(q, 'header', 'question', 'multiSelect', 'options') || q.multiSelect !== false ||
+          !nonblank(q.question) || !nonblank(q.header) || !Array.isArray(q.options) ||
+          !q.options.length || q.options.length > 64) return null;
+      const labels = new Set<string>();
+      for (const option of q.options.map(fields)) {
+        if (!only(option, 'label', 'description') || !nonblank(option.label) ||
+            typeof option.description !== 'string') return null;
+        labels.add(string(option.label));
+      }
+      return labels.size === q.options.length ? labels.size : null;
+    }
+    default: return null;
+  }
 }
