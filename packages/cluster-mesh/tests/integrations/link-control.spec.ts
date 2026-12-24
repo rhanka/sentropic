@@ -1,7 +1,7 @@
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { scenario } from '../../../remote/tests/fixtures/broker/scenario.ts';
 import { createStaticTrunkContractProvider } from '../../src/workstation/local/h2a/runtime/remote-agent/trunk-contract.js';
-import { controls, identity, settle } from './fixtures/control-link.js';
+import { controls, identity, settle } from '../workstation/fixtures/control-link.js';
 
 vi.mock('#cluster-mesh/trunk', () => import('../../src/trunk/index.js'));
 

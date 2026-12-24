@@ -8,8 +8,8 @@ import { TrunkClient } from '../../src/workstation/local/h2a/runtime/remote-agen
 import { createStaticTrunkContractProvider } from '../../src/workstation/local/h2a/runtime/remote-agent/trunk-contract.js';
 import { createWebSocketTrunkConnector } from '../../src/workstation/local/h2a/runtime/remote-agent/trunk-websocket.js';
 import { createEmptyCatalogueSource } from '../../src/workstation/local/h2a/runtime/remote-agent/up-runner.js';
-import { createRemoteAgentSandbox, FAKE_ENROLMENT } from './fixtures/remote-agent-sandbox.js';
-import { epoch } from './fixtures/rolling-link.js';
+import { createRemoteAgentSandbox, FAKE_ENROLMENT } from '../workstation/fixtures/remote-agent-sandbox.js';
+import { epoch } from '../workstation/fixtures/rolling-link.js';
 
 // Remote normally imports the published trunk codec. Exercise the source under test.
 vi.mock('#cluster-mesh/trunk', () => import('../../src/trunk/index.js'));
