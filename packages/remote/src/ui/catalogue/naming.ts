@@ -1,13 +1,20 @@
 import type { CatalogueRow } from '../../catalogue/read-model.ts';
 import { localeOf, t } from '../i18n/text.ts';
 
-/** What a workstation adds to a row once it reads the conversation. Absent today: see `BRANCH.md`. */
+/** What a workstation adds to a row once it reads the conversation. Any of it can be missing. */
 export interface SessionSummary {
   /** The title of the conversation, else its first message. One line. */
   readonly name?: string;
   readonly state?: 'idle' | 'busy' | 'waiting' | 'shell' | 'unknown';
   /** The last visible line of the conversation. */
   readonly lastLine?: string;
+  // What it measures, as it came: `status.ts` drops each field that is not in its form.
+  readonly activity?: unknown;
+  readonly loop?: unknown;
+  readonly lastProgressAt?: unknown;
+  readonly model?: unknown;
+  readonly contextUsed?: unknown;
+  readonly quota?: unknown;
 }
 export type SessionRow = CatalogueRow & { readonly summary?: SessionSummary };
 
@@ -72,13 +79,19 @@ export function agentOf(row: SessionRow): string {
   return known ? known[0].toUpperCase() + known.slice(1).toLowerCase() : host;
 }
 
-/** The hour a session started, with its day when that was not today. */
-export function startOf(doc: Document, row: SessionRow, now = new Date()): string {
-  const start = new Date(row.startedAt ?? NaN);
-  if (Number.isNaN(start.getTime())) return '';
-  const day = start.toDateString() === now.toDateString() ? {} : { day: 'numeric', month: 'short' } as const;
-  return new Intl.DateTimeFormat(localeOf(doc), { ...day, hour: '2-digit', minute: '2-digit' }).format(start);
+const HOUR = { hour: '2-digit', minute: '2-digit' } as const;
+const DAY = { day: 'numeric', month: 'short' } as const;
+
+/** An hour of today. Of another day: that day with its hour, or the day alone where there is little room. */
+export function hourOf(doc: Document, time: string | number | undefined, now = new Date(), brief = false): string {
+  const date = new Date(time ?? NaN);
+  if (Number.isNaN(date.getTime())) return '';
+  const form = date.toDateString() === now.toDateString() ? HOUR : brief ? DAY : { ...DAY, ...HOUR };
+  return new Intl.DateTimeFormat(localeOf(doc), form).format(date);
 }
+
+/** The hour a session started. */
+export const startOf = (doc: Document, row: SessionRow, now?: Date) => hourOf(doc, row.startedAt, now);
 
 /**
  * The one name of a session: the one a person gave, else the title of its conversation, else its
