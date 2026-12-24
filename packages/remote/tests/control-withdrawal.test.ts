@@ -56,13 +56,16 @@ async function holding(h: Harness, node: Workstation) {
   return { other, intent };
 }
 
-type State = 'shared' | 'withdrawn' | 'gone';
+type State = 'shared' | 'withdrawn' | 'left out';
 type Event = 'withdrawal' | 'removal' | 'omission' | 'listing' | 'redial' | 'open';
-/** The table of BRANCH.md: what follows each event, in each state. Shared × gone has no removal: no list names it. */
+/**
+ * The table of BRANCH.md: what follows each event, in each state, on a list the site does not check.
+ * A session left out has no removal: the last list shows it no more. The check column is below.
+ */
 const table: Record<State, Partial<Record<Event, State>>> = {
-  shared: { withdrawal: 'withdrawn', removal: 'gone', omission: 'gone', listing: 'shared', redial: 'shared', open: 'shared' },
-  withdrawn: { withdrawal: 'withdrawn', removal: 'gone', omission: 'gone', listing: 'shared', redial: 'gone', open: 'withdrawn' },
-  gone: { withdrawal: 'gone', omission: 'gone', listing: 'shared', redial: 'gone', open: 'gone' },
+  shared: { withdrawal: 'withdrawn', removal: 'left out', omission: 'left out', listing: 'shared', redial: 'shared', open: 'shared' },
+  withdrawn: { withdrawal: 'withdrawn', removal: 'withdrawn', omission: 'withdrawn', listing: 'shared', redial: 'withdrawn', open: 'withdrawn' },
+  'left out': { withdrawal: 'withdrawn', omission: 'left out', listing: 'shared', redial: 'left out', open: 'left out' },
 };
 
 // Every cell: one invalidation at most, and shared again only when a list names the session.
@@ -75,7 +78,7 @@ for (const [state, events] of Object.entries(table) as [State, Partial<Record<Ev
       const b = await controlling(h, node, second, 3);
       // The page of `second` takes control again after the first invalidation: a second one would end it (M1).
       if (state === 'withdrawn') node.receive({ t: 'term.closed', ch, sid: terminal.sid, reason: 'opt-out' });
-      if (state === 'gone') node.changes({ removes: [terminal.sid] });
+      if (state === 'left out') node.changes({ removes: [terminal.sid] });
       if (state !== 'shared') await b.regain(2);
       const before = invalidated(h);
       const from = node.socket.frames.length;
@@ -166,5 +169,38 @@ test('sessions that leave one list end first, then every grant goes once, and no
     h.clock.advance(5_000);
     assert.deepEqual(said().slice(1).sort(), [`term.close ${a.ch}`, `term.close ${b.ch}`], 'closed later');
     assert.equal(node.socket.closed, undefined);
+  }
+});
+
+// The check column: a session that only the list left out, here by a check of its workspace that
+// failed, is shared again when a check passes. One that the workstation withdrew is not.
+test('withdrawal table: a check of its workspace that passes again shares only a session that the list alone left out', async () => {
+  for (const story of ['the check only', 'the workstation, then the check', 'the check, then the workstation'] as const) {
+    let refusing = false;
+    const h = controlledPages({
+      verifyWorkspace: async ({ workspaceId }) => refusing && workspaceId === 'w-a' ? null : { workspaceId, name: 'Work' },
+      personalWorkspace: async () => 'workspace-1',
+    });
+    const owner = h.page();
+    const node = h.workstation([h.row(terminal, { workspaceId: 'w-a' }), h.row(second)]);
+    await settle();
+    const ch = owner.open(node);
+    /** Any list makes the site check the workspace of every row again. */
+    const check = async (refuse: boolean) => {
+      refusing = refuse;
+      node.changes({ upserts: [h.row(second)] });
+      await settle();
+    };
+    if (story === 'the workstation, then the check') node.receive({ t: 'term.closed', ch, sid: terminal.sid, reason: 'opt-out' });
+    await check(true);
+    if (story === 'the check, then the workstation') node.receive({ t: 'err', ch, code: 'excluded', retryable: false });
+    await check(false);
+    assert.equal(invalidated(h), 1, `${story}: once`);
+    const late = h.page();
+    const before = opens(node, terminal.sid);
+    open(late, terminal.sid, 2);
+    if (story === 'the check only') assert.equal(opens(node, terminal.sid), before + 1, `${story}: shared again`);
+    else assert.deepEqual([opens(node, terminal.sid), late.socket.last('err').code], [before, 'not-available'], story);
+    assert.equal(node.socket.closed, undefined, story);
   }
 });

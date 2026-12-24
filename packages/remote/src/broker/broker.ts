@@ -242,13 +242,21 @@ interface Node {
   /** Monotonic sequence guarding async workspace verification against stale overwrites. */
   verifySeq?: number;
   /** The slice that the pages are given while sessions are withdrawn, for the slice it was made from. */
-  shown?: { from: CatalogueSlice; withdrawn: ReadonlySet<string>; slice: CatalogueSlice };
+  shown?: { from: CatalogueSlice; withdrawn: ReadonlyMap<string, Mark>; slice: CatalogueSlice };
   /**
-   * Sessions withdrawn on a channel or left out of a list, each once: not shared until a list
-   * names them again. On the node, with the list it masks, so that a new link keeps it (M3).
+   * Sessions withdrawn once, each with what withdrew it: not shared until a list names them again.
+   * On the node, with the list it masks, so that a new link keeps it (M3).
    */
-  withdrawn?: ReadonlySet<string>;
+  withdrawn?: ReadonlyMap<string, Mark>;
 }
+
+/**
+ * What withdrew a session: the workstation, on one of its channels, or the list shown, which left
+ * it out. A session that only the list left out is shared again as soon as a list shows it, as
+ * after a check of its workspace that failed and then passes; one that the workstation withdrew
+ * waits until the workstation names it again.
+ */
+type Mark = 'channel' | 'list';
 
 interface Link {
   node: Node;
@@ -827,9 +835,13 @@ export class RemoteBroker {
       this.#sendChannel(channel, { t: 'term.exit', ch: channel.ch, sid: channel.sid, ...(reason ? { reason } : {}) });
       this.#remove(channel);
     }
-    const fresh = sids.filter((sid) => !node.withdrawn?.has(sid));
+    const marks = new Map(node.withdrawn);
+    const fresh = sids.filter((sid) => !marks.has(sid));
+    // A withdrawal on a channel holds over a mark that the list left.
+    const marked = reason ? sids.filter((sid) => marks.get(sid) !== 'channel') : fresh;
+    for (const sid of marked) marks.set(sid, reason ? 'channel' : 'list');
+    if (marked.length) node.withdrawn = new Map([...marks].slice(-maxWithdrawn));
     if (!fresh.length) return;
-    node.withdrawn = new Set([...(node.withdrawn ?? []), ...fresh].slice(-maxWithdrawn));
     this.#shareRevoked(fresh);
     if (!node.revision || node.link !== link) return;
     node.revision = ++this.#catalogueRevision;
@@ -3742,8 +3754,8 @@ export class RemoteBroker {
     if (result.kind === 'published' && marked) {
       const named = new Set((record.t === 'cat.delta' ? record.upserts : this.#readModel.read(link.node.attachment)?.rows ?? [])
         .map(({ sid }) => sid));
-      const kept = [...marked].filter((sid) => !named.has(sid));
-      if (kept.length < marked.size) link.node.withdrawn = kept.length ? new Set(kept) : undefined;
+      const kept = [...marked].filter(([sid]) => !named.has(sid));
+      if (kept.length < marked.size) link.node.withdrawn = kept.length ? new Map(kept) : undefined;
     }
     if (link.watching) this.#grantCatalogue(link);
     if (result.kind === 'published' && link.watching) {
@@ -3862,6 +3874,9 @@ export class RemoteBroker {
       const sids = new Set((slice?.rows ?? []).map((row) => row.sid));
       const removed = [...node.lastSids ?? []].filter((sid) => !sids.has(sid));
       node.lastSids = sids;
+      const marks = [...node.withdrawn ?? []];
+      const kept = marks.filter(([sid, mark]) => mark === 'channel' || !sids.has(sid));
+      if (kept.length < marks.length) node.withdrawn = kept.length ? new Map(kept) : undefined;
       if (removed.length) this.#withdraw(link, removed, null);
       for (const channel of node.channels) {
         const chat = channel.mapping?.chat;
