@@ -156,9 +156,46 @@ test('the workstation stops sharing a terminal that a page controls: every page 
       }
       ws.exclude();
       await until('every page is told', () => viewer.socket.all('term.exit').length + viewer.socket.all('err').length > 0);
-      for (let i = 0; i < 40; i++) await turn();
+      // Past the delay after which the site closes a channel that the workstation did not close.
+      await pass(h, 6_000);
       kept();
       assert.equal(viewer.grant(), false);
     });
   }
+});
+
+// Server need 1: the workstation refuses one operation with `err not-controller` and keeps the channel.
+test('a page in control that comes back after a short cut keeps its terminal, and one press gives control back', async (t) => {
+  const { h, ws, native, inControl, kept } = await desk(t);
+  const owner = await inControl();
+  owner.drop();
+  await pass(h, 5_000);
+  // A new connection: the former one keeps its lease and its channel, bound at the workstation.
+  const back = h.page();
+  back.send({ t: 'resume', ch: 2, nodeId: ws.nodeId, ...terminal, epoch: 1, lastAckedInSeq: 0, afterSeq: null, receivedSegBytes: 0 });
+  await until('the sync is refused', () => ws.client.some(({ t: type, code }) => type === 'err' && code === 'not-controller'));
+  for (let i = 0; i < 40; i++) await turn();
+  assert.deepEqual([back.socket.all('err'), back.socket.all('term.exit'), back.state().state], [[], [], 'released']);
+  await back.take();
+  await back.take(back.confirm().challenge);
+  await until('control', () => back.state().state === 'granted');
+  await back.type(2);
+  await until('written', () => native.written.length === 1);
+  assert.deepEqual(native.written.map(({ epoch }) => epoch), [2]);
+  kept();
+});
+
+test('a page that gives control back as a person takes it at the workstation keeps its terminal', async (t) => {
+  const { h, ws, native, inControl, kept } = await desk(t);
+  const phone = await inControl();
+  native.humanTakes();
+  h.clock.advance(250);
+  // The release crosses the loss: the workstation has no lease left to release.
+  phone.send({ t: 'term.ctl', ch: 2, ...terminal, action: 'release', epoch: 1 });
+  await until('the release is refused', () => ws.client.some(({ t: type, code }) => type === 'err' && code === 'not-controller'));
+  for (let i = 0; i < 40; i++) await turn();
+  assert.deepEqual([phone.socket.all('err'), phone.socket.all('term.exit')], [[], []]);
+  await phone.take();
+  await until('refused while the person types', () => phone.state().state === 'refused-recent-human');
+  kept();
 });
