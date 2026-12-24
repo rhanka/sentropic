@@ -4,12 +4,12 @@
  * an in-memory peer; the terminal host and the Claude folder are invented.
  */
 import { createHash } from 'node:crypto';
-import { afterEach, expect } from 'vitest';
+import { afterEach, expect, vi } from 'vitest';
 import { trunkRecordJcsBytes } from '../../../src/trunk/wire.js';
 import { findClaudeSession } from '../../../src/workstation/conversation/claude-session.js';
 import { createConversationModule } from '../../../src/workstation/conversation/index.js';
 import { nativeCatalogueSid } from '../../../src/workstation/local/h2a/runtime/remote-agent/catalogue.js';
-import { createCatalogueProjector } from '../../../src/workstation/local/h2a/runtime/remote-agent/catalogue-watch.js';
+import { createCatalogueProjector, type RemoteNativeInventoryReader } from '../../../src/workstation/local/h2a/runtime/remote-agent/catalogue-watch.js';
 import { setShareOptIn } from '../../../src/workstation/local/h2a/runtime/remote-agent/share-allowlist.js';
 import { TrunkClient, type TrunkClientOptions, type TrunkConnectionHandlers } from '../../../src/workstation/local/h2a/runtime/remote-agent/trunk-client.js';
 import { createStaticTrunkContractProvider } from '../../../src/workstation/local/h2a/runtime/remote-agent/trunk-contract.js';
@@ -94,9 +94,9 @@ export async function shared(agreed: boolean, label = 'demo', readBootMs?: () =>
     exit: null, stopSignal: null, controlled: false };
   const sid = nativeCatalogueSid('demo');
   const presences: Fields[] = [];
+  const readNativeInventory = vi.fn<RemoteNativeInventoryReader>(async () => ({ complete: true, sessions: [native] }));
   const catalogue = createCatalogueProjector({ root: sandbox.root, ...where, readPresences: () => presences as never,
-    pollIntervalMs: 25, findConversation: pid => findClaudeSession(pid, claude),
-    readNativeInventory: async () => ({ complete: true, sessions: [native] }) as never });
+    pollIntervalMs: 25, findConversation: pid => findClaudeSession(pid, claude), readNativeInventory });
   const replay = {
     chunks: [] as { seq: number; data: string }[],
     gap: null as null | { fromSeq: number; toSeq: number },
@@ -147,6 +147,6 @@ export async function shared(agreed: boolean, label = 'demo', readBootMs?: () =>
   await attach();
   const watch = (producer: string | null = null, afterCliSeq = 0) => broker.say({ t: 'x-sx-watch', ch: 2, sid, producer, afterCliSeq,
     receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131_072 });
-  return { broker, claude, client, sid, where, watch, native, replay, presences, catalogue, runner, attach, bridge: effects.bridge,
+  return { broker, claude, client, sid, where, watch, native, replay, presences, catalogue, readNativeInventory, runner, attach, bridge: effects.bridge,
     root: sandbox.root, revision: share.entry.shareRevision, contract: options.contract! };
 }
