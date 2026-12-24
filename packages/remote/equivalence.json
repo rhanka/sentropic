@@ -180,6 +180,7 @@
     "tests/chat-view.test.ts",
     "tests/chat-watch.test.ts",
     "tests/chat/cursor.test.ts",
+    "tests/chat/older.test.ts",
     "tests/chat/projection.test.ts",
     "tests/chat/routes.test.ts",
     "tests/chat/store.test.ts",
