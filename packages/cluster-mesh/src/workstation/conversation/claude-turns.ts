@@ -1,5 +1,8 @@
 import type { SxData } from '../../trunk/index.js';
-import { blocksText, fields, hasInlineImage, inlineImageTail, parseRecord, promptText, string, visibleText, visibleTool, type Fields, type Line } from './claude-record.js';
+import {
+  blocksText, fields, hasInlineImage, inlineImageTail, parseRecord, promptText, resultBlocks, resultText,
+  string, visibleText, visibleTool, type Fields, type Line,
+} from './claude-record.js';
 import { extractText, splitText, wireId, wireToolName } from './wire-text.js';
 
 export type TurnEvent = {
@@ -54,7 +57,7 @@ export class ClaudeTurns {
     const blocks = Array.isArray(message.content) ? message.content.map(fields) : [];
     if (record.type === 'user') {
       if (/^\[Request interrupted by user/.test(blocksText(message.content))) return this.end('cancelled');
-      const results = blocks.filter(block => block.type === 'tool_result');
+      const results = resultBlocks(record, blocks);
       if (results.length) return results.flatMap(block => this.#result(block));
       const prompt = promptText(message.content);
       if (prompt === null) return [];
@@ -134,8 +137,7 @@ export class ClaudeTurns {
     const toolCallId = wireId(string(block.tool_use_id));
     if (!this.#turn || !this.#tools.delete(toolCallId)) return [];
     this.#textTail = null;
-    const result = blocksText(block.content);
-    const { text: output, ...cut } = extractText(hasInlineImage(result) ? '' : result);
+    const { text: output, ...cut } = extractText(resultText(block));
     return [{ turnId: this.#turn, kind: 'tool_call_result', data: {
       toolCallId, output, isError: block.is_error === true, ...cut,
     } as SxData['tool_call_result'] }];
