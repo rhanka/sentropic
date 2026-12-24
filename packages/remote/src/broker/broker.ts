@@ -1323,6 +1323,15 @@ export class RemoteBroker {
       if (channel?.sid === record.sid) this.#remove(channel);
       return;
     }
+    // A managed retry owns the existing page's cursor. A duplicate resume
+    // cannot replace it, and no command is queued behind the missing list.
+    if (channel?.waitingForObserve && channel.browserReady && !(record.t === 'term.ctl' && record.action === 'release')) {
+      const base = this.#base(browser);
+      if (!base.ok && terminalRestriction(base.reason)) return this.#endObservation(channel, base.reason);
+      this.#sendChannel(channel, { t: 'err', ch: channel.ch, retryable: true, resuming: true,
+        code: base.ok ? 'not-available' : this.#observeErrorCode(base) });
+      return;
+    }
     if (restriction !== undefined) {
       if (record.t === 'term.ctl' && record.action === 'release') {
         if (channel?.lease?.epoch === record.epoch) this.#release(channel, 'released');
@@ -1574,7 +1583,8 @@ export class RemoteBroker {
 
   #chatLive(channel: Channel, view: ChatView): boolean {
     const { browser, mapping, node, identity, sid } = channel;
-    return this.#accepting && !node.workspaceGrace?.has(sid) && channel.browserReady && !!browser.socket && !!identity &&
+    return this.#accepting && !channel.waitingForObserve && !node.workspaceGrace?.has(sid) &&
+      channel.browserReady && !!browser.socket && !!identity &&
       !!mapping?.opened && mapping.chat?.view === view && mapping.chat.socket === browser.socket &&
       node.link === mapping.link && mapping.link.catalogueReady === true && mapping.link.channels.get(mapping.ch) === channel &&
       browser.channels.get(view.ch) === channel && browser.id === view.connectionId &&
@@ -2346,7 +2356,7 @@ export class RemoteBroker {
     const base = this.#base(browser);
     if (!base.ok) return base;
     const mapping = channel.mapping;
-    if (!mapping) return { ok: false, reason: 'not-controller' };
+    if (!mapping || channel.waitingForObserve) return { ok: false, reason: 'not-controller' };
     let allowed = false;
     try { allowed = mapping.link.mayOperate(); } catch { allowed = false; }
     if (!allowed) return { ok: false, reason: 'timebox-expired' };
@@ -2385,7 +2395,7 @@ export class RemoteBroker {
         channel.identity !== undefined && sameShare(ceremony, { sid: channel.sid, ...channel.identity }));
     const isStillLive = () =>
       this.#accepting && channel.attempt === attempt && attempt.fence === this.#authorizationFence &&
-      channel.mapping === mapping && mapping.opened && channel.browserReady &&
+      channel.mapping === mapping && mapping.opened && channel.browserReady && !channel.waitingForObserve &&
       browser.socket === socket && !channel.sync &&
       browser.channels.get(channel.ch) === channel && ceremonyValid();
     // Every way out goes through here: the request is over, a later one is left alone.
@@ -3161,6 +3171,7 @@ export class RemoteBroker {
     const now = this.#clock.now();
     const base = this.#base(browser, now);
     if (!base.ok) return base;
+    if (channel.waitingForObserve) return { ok: false, reason: 'not-controller' };
     const terminal: TerminalTarget = {
       sid: channel.sid,
       generation: channel.identity?.generation ?? '',
@@ -4199,7 +4210,17 @@ export class RemoteBroker {
       for (const channel of node.channels) {
         const chat = channel.mapping?.chat;
         if (chat?.watch && !this.#chatLive(channel, chat.view)) chat.watch.close('closed');
-        if (checkedLink && channel.waitingForObserve) this.#openMapping(channel);
+        if (!channel.waitingForObserve) continue;
+        // An explicit loss of operability or identity takes effect even
+        // before the asynchronous workspace checks finish.
+        if (channel.identity) {
+          const shared = evaluateOptIn(this.#optInOf(node.attachment), { sid: channel.sid, ...channel.identity });
+          if (!shared.ok) {
+            this.#endObservation(channel, shared.reason);
+            continue;
+          }
+        }
+        if (checkedLink) this.#openMapping(channel);
       }
     }
     for (const browser of this.#browsers.values()) {

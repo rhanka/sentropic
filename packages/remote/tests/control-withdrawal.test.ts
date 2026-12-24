@@ -853,6 +853,44 @@ test('continuous lists cannot outrun unanswered workspace checks', async () => {
   assert.deepEqual([revoked(h, terminal.sid), held(owner, 2)], [0, 'released']);
 });
 
+test('a returning link cannot take a new cursor or send credit before its first checked list', async () => {
+  const { h, node, owner } = await verifying();
+  const ch = owner.open(node);
+  owner.send({ t: 'credit', ch: 2, receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 4, sendLimitBytes: 8192 });
+  node.receive({ t: 'term.out', ch, sid: terminal.sid, incarnation: terminal.incarnation,
+    firstSeq: 1, lastSeq: 1, seg: 0, segLast: true, dataB64: 'YQ==' });
+  h.broker.invalidateAuthorizations('authority-expired');
+  node.drop();
+  h.broker.reconfirmObservations();
+  const next = h.workstation(null);
+  owner.send({ t: 'resume', ch: 2, nodeId: 'node', ...terminal, epoch: null, lastAckedInSeq: 0,
+    afterSeq: 99, receivedSegBytes: 0 });
+  owner.send({ t: 'term.resize', ch: 2, sid: terminal.sid, cols: 90, rows: 24 });
+  const finish = next.stage([h.row(terminal, { workspaceId: 'lab' })]);
+  h.broker.sweep();
+  h.broker.refreshConnState();
+  assert.deepEqual(next.socket.all('term.open'), []);
+  assert.deepEqual(next.socket.all('credit').filter(f => f.ch !== 1), []);
+  finish();
+  assert.deepEqual(next.socket.all('term.open'), [], 'the workspace recheck is pending');
+  await settle();
+  assert.deepEqual(next.socket.all('term.open').map(f => f.afterSeq), [1]);
+  assert.equal(next.socket.all('credit').filter(f => f.ch !== 1).length, 1);
+  assert.deepEqual(owner.socket.all('err').map(f => f.resuming), [true, true]);
+});
+
+test('a list disabling a held share ends it even while the next workspace query is unanswered', async () => {
+  const { h, node, owner, check } = await verifying();
+  owner.open(node);
+  await check('miss');
+  h.clock.advance(10_000);
+  node.changes({ upserts: [h.row(terminal, { workspaceId: 'lab', operable: false })] });
+  assert.deepEqual(owner.socket.all('term.exit').map(f => f.ch), [2]);
+  await settle();
+  h.broker.reconfirmObservations();
+  assert.equal(opens(node, terminal.sid), 1);
+});
+
 test('a catalogue error cannot erase a workspace deadline or revive an expired lease', async () => {
   const { h, node, owner, check } = await verifying();
   await controlling(h, node, terminal, 2, owner);
