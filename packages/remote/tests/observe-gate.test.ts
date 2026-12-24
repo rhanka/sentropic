@@ -271,6 +271,68 @@ test('output waits for a successful durable audit probe and resumes without anot
   assert.equal(h.trunkFrames.findLast(f => f.t === 'term.open')?.afterSeq, null);
 });
 
+for (const cause of ['session-expired', 'timebox-expired', 'restrictive-pending'] as const) {
+  test(`a held observation still closes on ${cause}`, () => {
+    const controlState = new InMemoryControlStateStore();
+    const h = observeHarness({ controlState, v1ExpiresAtMs: cause === 'timebox-expired' ? 1_000 : undefined });
+    openChannel(h);
+    h.setBarrier(false);
+    h.receive({ t: 'term.gap', ch: 2, fromSeq: 1, toSeq: 3 });
+    assert.equal(h.broker.needsReconfirmation(), true);
+    if (cause === 'restrictive-pending') {
+      controlState.setDbAvailable(false);
+      h.receive({ t: 'term.out', ch: 2, sid: 'sess-1', incarnation: 'inc-1',
+        firstSeq: 4, lastSeq: 4, seg: 0, segLast: true, dataB64: 'YQ==' });
+      assert.equal(h.frames.findLast(f => f.t === 'term.exit')?.reason, cause);
+    } else {
+      h.clock.advance(cause === 'session-expired' ? 8 * 3_600_000 : 1_000);
+      assert.deepEqual(h.closed, ['session-ended']);
+    }
+    h.setBarrier(true);
+    h.broker.reconfirmObservations();
+    assert.equal(h.broker.needsReconfirmation(), false);
+    assert.equal(h.trunkFrames.filter(f => f.t === 'term.open').length, 1);
+    assert.equal(h.frames.some(f => f.t === 'term.out' || f.t === 'term.gap'), false);
+  });
+}
+
+for (const lost of ['generation', 'authority', 'barrier']) {
+  test(`the first output after reconfirmation rechecks ${lost} at delivery`, () => {
+    let valid = true;
+    const h = observeHarness({
+      isGenerationConfirmed: () => lost !== 'generation' || valid,
+      authorityValid: () => lost !== 'authority' || valid,
+    });
+    openChannel(h);
+    h.conn.receive({ t: 'credit', ch: 2, receivedThroughSeq: 0, receivedThroughBytes: 0,
+      sendLimitSeq: 8, sendLimitBytes: 131_072 });
+    const opened = { t: 'term.opened', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1',
+      status: 'running', latestSeq: 0, gap: false, modePrefix: '', controllerEpoch: 0, holderKind: 'none',
+      size: { cols: 80, rows: 24 } } as const;
+    h.receive(opened);
+    const send = (ch: number) => h.receive({ t: 'term.out', ch, sid: 'sess-1', incarnation: 'inc-1',
+      firstSeq: 1, lastSeq: 1, seg: 0, segLast: true, dataB64: 'YQ==' });
+    h.setBarrier(false);
+    send(2);
+    h.setBarrier(true);
+    h.broker.reconfirmObservations();
+    const { ch } = h.trunkFrames.findLast(f => f.t === 'term.open')!;
+    assert.notEqual(ch, 2);
+    h.receive({ ...opened, ch });
+    const credits = h.trunkFrames.filter(f => f.t === 'credit');
+    valid = false;
+    if (lost === 'barrier') h.setBarrier(false);
+    send(ch);
+    assert.deepEqual(h.trunkFrames.filter(f => f.t === 'credit'), credits);
+    assert.equal(h.frames.some(f => f.t === 'term.out' || f.t === 'term.exit'), false);
+    assert.equal(h.broker.needsReconfirmation(), true);
+    valid = true;
+    h.setBarrier(true);
+    h.broker.reconfirmObservations();
+    assert.equal(h.trunkFrames.findLast(f => f.t === 'term.open')!.afterSeq, null);
+  });
+}
+
 test('MAJOR-1: term.opened with a rebooted incarnation is refused until opted in', () => {
   const h = observeHarness();
   openChannel(h);

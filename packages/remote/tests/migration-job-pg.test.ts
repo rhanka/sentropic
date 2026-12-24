@@ -590,6 +590,41 @@ for (const reason of ['broker-superseded', 'killed', 'public-key-revoked'] as co
   });
 }
 
+test('a held open inside a valid lease waits for the locked heartbeat even when readiness is green', { skip }, async t => {
+  const pool = new pg.Pool({ connectionString: url(app), max: 1 });
+  const { live, phone, desk, clock, ready } = await controlledSite(t, pool);
+  desk.refuse('host-unavailable');
+  phone.observe(3);
+  const waiting = await phone.received.next('err', frame => frame.ch === 3);
+  assert.deepEqual([waiting.retryable, waiting.resuming], [true, true]);
+  desk.refuse();
+  const client = await pool.connect();
+  const query = client.query.bind(client);
+  const release = Promise.withResolvers<void>();
+  let locked = false;
+  t.mock.method(client, 'query', async (sql: string, args?: unknown[]) => {
+    const answer = await query(sql, args);
+    if (sql.endsWith('for share')) {
+      locked = true;
+      await release.promise;
+    }
+    return answer;
+  });
+  client.release();
+  try {
+    clock.advance(2_000);
+    await eventually(async () => locked, 'the held open did not require a locked read');
+    await asRole(app, actor => assert.rejects(actor.query('select * from remote.v1_control_state for update nowait'),
+      { code: '55P03' }));
+    assert.equal((await health(live, 'readyz')).status, 200);
+    assert.equal(await ready(), 200);
+    assert.equal(desk.all('term.open').length, 2);
+    assert.equal(phone.received.all('term.opened').length, 1);
+  } finally { release.resolve(); }
+  await phone.received.next('term.opened', frame => frame.ch === 3);
+  assert.equal(desk.all('term.open').length, 3);
+});
+
 test('the same browser resumes read-only and needs fresh control and step-up', { skip }, async t => {
   const site = await controlledSite(t);
   const { live, phone, epoch, acquire } = site;
@@ -969,6 +1004,7 @@ test('30 seconds of idle PostgreSQL silence: the first list resumes one tab and 
   for (const page of [kept, removed]) {
     assert.deepEqual(page.received.all('term.exit'), []);
     assert.ok(page.received.all('conn.state').some(frame => frame.reason === 'broker-generation-unconfirmed'));
+    assert.ok(page.received.all('err').some(frame => frame.ch === 2 && frame.retryable && frame.resuming));
   }
   await eventually(async () => (await health(live, 'readyz/control')).status === 200, 'no recovery after silence');
   const next = await workstation(t, live, null);
