@@ -2766,6 +2766,9 @@ export class RemoteBroker {
     bytes: number,
   ): Promise<void> {
     const auditGate = this.#auditGate!;
+    // B2 (r2): the page numbers the inputs of a new lease from 1 again. A refusal of an input of the
+    // lease before it would name one of them, and the page would end the new lease for it.
+    const replaced = () => channel.lease !== undefined && channel.lease !== lease;
     const refuseAndRelease = (reason: string, opId?: string) => {
       lease.pending.delete(outbound.inSeq);
       lease.pendingBytes = Math.max(0, lease.pendingBytes - bytes);
@@ -2783,7 +2786,7 @@ export class RemoteBroker {
           connectionId: browser.id,
         });
       }
-      if (browser.socket && channel.browserReady) {
+      if (browser.socket && channel.browserReady && !replaced()) {
         this.#sendBrowser(browser, {
           t: 'term.in.ack', ch: channel.ch, inSeq: outbound.inSeq, result: 'refused', reason,
         });
@@ -2856,7 +2859,7 @@ export class RemoteBroker {
         byteCount: bytes,
         connectionId: browser.id,
       });
-      if (browser.socket && channel.browserReady) {
+      if (browser.socket && channel.browserReady && !replaced()) {
         this.#sendBrowser(browser, {
           t: 'term.in.ack', ch: channel.ch, inSeq: outbound.inSeq, result: 'refused', reason: 'revoked-during-audit-wait',
         });
@@ -3092,9 +3095,12 @@ export class RemoteBroker {
       }
     };
     // m1: as for an input, a page that left meanwhile ends nothing: its lease keeps its grace.
+    // B2 (r2): the operation belongs to the lease it was asked under. Once that lease is over, it
+    // does nothing, and nothing of it touches the next lease of the same page.
     const socket = browser.socket;
+    const lease = channel.lease;
     const left = () => socket === undefined || browser.socket !== socket || !channel.browserReady ||
-      channel.lease?.graceAt !== undefined;
+      channel.lease !== lease || channel.mapping !== mapping || lease?.graceAt !== undefined;
     if (this.#canMutate) {
       let healthy = false;
       try { healthy = await this.#canMutate(); } catch { healthy = false; }
@@ -3112,16 +3118,18 @@ export class RemoteBroker {
         opId,
         nodeId: channel.node.attachment.nodeId,
         sid: channel.sid,
-        epoch: channel.lease?.epoch,
+        epoch: lease?.epoch,
         connectionId: browser.id,
       });
       if (!committed) {
+        // The failure takes every lease itself: a later lease of this page is not this one's to end.
+        if (channel.lease !== undefined && channel.lease !== lease) return;
         sendErr('audit-unavailable');
         if (channel.lease) this.#release(channel, 'released');
         return;
       }
     }
-    if (!this.#accepting || channel.mapping !== mapping || !mapping.opened || !channel.lease || left()) {
+    if (!this.#accepting || !mapping.opened || !lease || left()) {
       // MAJOR-4 / SAT-16: torn down while the intent was in flight (kill,
       // logout, opt-out, lease loss) — zero bytes forwarded, and the
       // correlated refused outcome closes the intent so reconciliation
@@ -3133,7 +3141,7 @@ export class RemoteBroker {
           reason: 'revoked-during-audit-wait',
           nodeId: channel.node.attachment.nodeId,
           sid: channel.sid,
-          epoch: channel.lease?.epoch,
+          epoch: lease?.epoch,
           connectionId: browser.id,
         });
       }
