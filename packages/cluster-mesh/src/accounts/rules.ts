@@ -45,7 +45,7 @@ export const shown = ({ id, nickname, kind }: Row): Person | undefined => (nickn
 
 /**
  * The rules of the families, each act in one turn. Who acts comes from a session, never from what a page says. Whatever opens something asks the parent's
- * code, for a phone left open is not a parent; stopping never does. A refusal never says why.
+ * code, for a phone left open is not a parent, and so does erasing, which no new yes undoes. Stopping never does. A refusal never says why.
  */
 export function createRules({ base, words, isInvited, changed, now }: RulesOptions) {
   createTables(base);
@@ -67,6 +67,7 @@ export function createRules({ base, words, isInvited, changed, now }: RulesOptio
   const dropSession = run('delete from session where id = ?');
   const hideStranger = run('update session set id = ? where id = ? and person in (select id from person where nickname is null)');
   const dropSessions = run('delete from session where person = ?');
+  const dropFamilySessions = run('delete from session where person in (select id from person where ? in (id, guardian))');
   const lineOf = get<Line>('select * from may_play_with where a = ? and b = ?');
   const linesOf = all<Line>('select * from may_play_with where ? in (a, b) order by max(yes_a, yes_b), id');
   const addLine = run('insert into may_play_with (id, a, b, yes_a, yes_b, back, until) values (?, ?, ?, ?, ?, ?, ?)');
@@ -111,13 +112,15 @@ export function createRules({ base, words, isInvited, changed, now }: RulesOptio
     if (own && own.until > now()) own.wrong += 1; else tries.set(id, { wrong: 1, until: now() + limits.locked });
     return undefined;
   };
-  const isParent = (adult: Row, code: unknown): boolean => {
-    if (!isOpen(adult) || isLocked(adult)) return false;
-    const [salt, kept] = adult.code!.split('.') as [string, string];
-    const right = typeof code === 'string' && timingSafeEqual(scryptSync(code, salt, 32), Buffer.from(kept, 'base64url'));
+  const knowsCode = (adult: Row, code: unknown): boolean => {
+    if (adult.code === null || isLocked(adult)) return false;
+    const [salt = '', hash = ''] = adult.code.split('.');
+    const kept = Buffer.from(hash, 'base64url');
+    const right = typeof code === 'string' && kept.length === 32 && timingSafeEqual(scryptSync(code, salt, 32), kept);
     if (!right) wrong(adult);
     return right;
   };
+  const isParent = (adult: Row, code: unknown): boolean => isOpen(adult) && knowsCode(adult, code);
 
   // Six digits: in memory only, ten minutes, one use. Alone they open nothing.
   const waiting = new Map<string, Waiting>();
@@ -183,8 +186,8 @@ export function createRules({ base, words, isInvited, changed, now }: RulesOptio
       const salt = token(16);
       return write(() => setAdult(JSON.stringify(nickname), `${salt}.${scryptSync(code, salt, 32).toString('base64url')}`, now(), adult.id)) === 1;
     },
-    /** A forgotten code: the family closes until the owner says yes to a new number. */
-    forget: (adult: Row): boolean => adult.code !== null && write(() => setNumber(drawNumber(), adult.id)) === 1,
+    /** A forgotten code: every device is out, and the family closes until the owner says yes to a new number. */
+    forget: (adult: Row): boolean => adult.code !== null && write(() => { dropFamilySessions(adult.id); return setNumber(drawNumber(), adult.id); }) === 1,
     /** The whole family may play together at once: the same adult answers for all of them. */
     addChild(adult: Row, code: unknown, nickname: unknown): { id: string } | undefined {
       if (!isNickname(nickname) || !isParent(adult, code)) return undefined;
@@ -196,8 +199,8 @@ export function createRules({ base, words, isInvited, changed, now }: RulesOptio
       });
       return { id };
     },
-    /** A child, or the adult with their whole family: nothing of them stays in the base. */
-    erase: (adult: Row, id: string): boolean => answers(adult, id) && write(() => dropPerson(id)) === 1,
+    /** A child, or the adult with their whole family: nothing of them stays in the base. Also for a family that the owner has closed. */
+    erase: (adult: Row, code: unknown, id: string): boolean => answers(adult, id) && knowsCode(adult, code) && write(() => dropPerson(id)) === 1,
 
     /** On the device of a child: a secret for its cookie, and six digits to show. */
     showDevice(before: string | undefined): { secret: string; digits: string; until: number } | undefined {

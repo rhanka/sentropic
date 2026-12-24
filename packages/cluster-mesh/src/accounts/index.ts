@@ -115,7 +115,7 @@ export function createAccounts(options: AccountsOptions): Accounts {
   get('/family', (person) => person.kind === 'adult' && rules.family(person));
   adult('/people/me', (own, { nickname, code, declared }) => declared === true && rules.enter(own, nickname, code));
   adult('/people/child', (own, { nickname, code, declared }) => (declared === true ? rules.addChild(own, code, nickname) : undefined));
-  adult('/people/erase', (own, { id }) => rules.erase(own, text(id)));
+  adult('/people/erase', (own, { id, code }) => rules.erase(own, code, text(id)));
   adult('/people/forgot', rules.forget);
 
   // The two adults: six digits one way, two digits back.
