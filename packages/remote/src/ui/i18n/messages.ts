@@ -374,6 +374,18 @@ export const messages = {
   // Under a text that ends with « … »: the workstation sends no more of it.
   'chat.ask.cut': { en: 'The rest is in the terminal.', fr: 'La suite est dans le terminal.' },
   'chat.ask.terminal': { en: 'Answer in the terminal', fr: 'Répondre dans le terminal' },
+  // Answered here, with one tap
+  'chat.unseen': { en: 'unseen character {code}', fr: 'caractère invisible {code}' },
+  'chat.answer.once': { en: 'Yes, this time', fr: 'Oui, cette fois' },
+  'chat.answer.no': { en: 'No', fr: 'Non' },
+  'chat.answer.none': { en: 'Do not answer', fr: 'Ne pas répondre' },
+  'chat.answer.more': { en: 'More below', fr: 'Suite plus bas' },
+  'chat.answer.others': { en: 'Other choices in the terminal', fr: 'Autres choix dans le terminal' },
+  'chat.answer.sent': { en: 'Sent…', fr: 'Envoyé…' },
+  'chat.answer.applied': { en: 'Answer handed to {agent}.', fr: 'Réponse remise à {agent}.' },
+  'chat.answer.refused': { en: 'This answer was not taken. Answer in the terminal.', fr: 'Cette réponse n’a pas été prise. Réponds au terminal.' },
+  'chat.answer.uncertain': { en: 'Sent, without confirmation. Look at the terminal.', fr: 'Envoyée, sans confirmation. Regarde le terminal.' },
+  'chat.answer.unsent': { en: 'Nothing was sent.', fr: 'Rien n’est parti.' },
   'chat.feed.offline': { en: 'Reconnecting chat…', fr: 'Reconnexion du chat…' },
   'chat.feed.connecting': { en: 'Connecting…', fr: 'Connexion…' },
   // The site does not tell a session without a message from one whose chat is not shared.
