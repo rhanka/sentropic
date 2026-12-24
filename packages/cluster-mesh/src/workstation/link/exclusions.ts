@@ -86,6 +86,8 @@ export type ShareAllowedResult =
       readonly reason:
         | "excluded"
         | "exclusion-state-unavailable"
+        | "catalogue-stale"
+        | "not-operable"
         | "stale-incarnation"
         | "stale-share-revision"
         | "share-allowlist-unavailable"
