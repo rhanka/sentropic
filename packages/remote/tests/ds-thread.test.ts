@@ -151,6 +151,22 @@ test('a conversation shorter than its place asks by itself for what comes before
   assert.equal(rest(), 3, 'nor out of the page');
 });
 
+test('while nobody knows whether something came before, the top asks and shows no button', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { thread, draw, scroll, asked } = laidOut(t);
+  const buttons = () => [...thread.querySelectorAll('.st-chatThread__older')].map(({ textContent }) => textContent);
+  draw(many(2), { hasOlder: undefined });
+  t.mock.timers.tick(REST_MS);
+  assert.deepEqual([asked, buttons(), thread.atTop], [['st-thread-older'], [], true]);
+  draw(many(8, 20), { hasOlder: undefined });
+  scroll(200);
+  assert.equal(thread.atTop, false);
+  scroll(0);
+  assert.deepEqual([asked.length, buttons(), thread.atTop], [2, [], true]);
+  draw(many(8, 20), { hasOlder: true });
+  assert.deepEqual(buttons(), ['Earlier']);
+});
+
 test('a thread out of sight comes back to its place, or to its end', (t) => {
   const { draw, scroll, resize, at } = laidOut(t);
   draw(many(8));
