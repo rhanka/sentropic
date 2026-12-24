@@ -250,3 +250,56 @@ test('a share revision that goes or comes ends what the lease may do, once the l
     assert.equal(h.typed(node), 0, `${change}, checked ${verified}: nothing typed under another share`);
   }
 });
+
+// B2 (r2): a stop or a resize waits for the site; the lease it was asked under can end meanwhile,
+// and the same page can hold the next one.
+test('a stop or a resize asked under a lease that ended meanwhile does nothing to the next lease', async () => {
+  for (const op of ['stop', 'resize'] as const) for (const wait of ['health', 'written', 'not written'] as const) {
+    for (const loss of ['refused', 'taken back'] as const) {
+      const h = controlledPages();
+      const { node, owner, ch } = await h.inControl();
+      const event = op === 'stop' ? 'term-stop-intent' : 'term-resize-intent';
+      const held = h.hold(wait === 'health' ? 'health' : event);
+      owner.send(op === 'stop' ? { t: 'term.stop', ch: 2, ...terminal, confirm: 'terminate-cli' }
+        : { t: 'term.resize', ch: 2, sid: terminal.sid, cols: 100, rows: 30 });
+      await settle();
+      if (loss === 'refused') node.receive({ t: 'err', ch, code: 'not-controller', retryable: false });
+      else node.states(ch, 'taken-back', 1);
+      await owner.take();
+      h.granted(node, 2);
+      assert.deepEqual([owner.state().state, owner.state().epoch], ['granted', 2]);
+      const seen = owner.socket.frames.length;
+      if (wait === 'health') h.site.healthy = false;
+      await (wait === 'not written' ? held.fail() : held.go());
+      const name = `${op}, ${wait}, ${loss}`;
+      assert.equal(node.socket.all(op === 'stop' ? 'term.stop' : 'term.resize').length, 0, `${name}: nothing goes`);
+      if (wait === 'not written') continue;
+      // A write that fails takes every lease; a site that does not answer for the old one takes none.
+      assert.equal(node.socket.all('term.ctl').filter(({ action, epoch }) => action === 'release' && epoch === 2).length, 0, name);
+      assert.deepEqual(owner.socket.frames.slice(seen), [], `${name}: the page hears nothing of it`);
+      if (wait === 'written') {
+        const { opId } = h.receipts.filter((receipt) => receipt.event === event).at(-1)!;
+        assert.deepEqual(h.receipts.filter((receipt) => receipt.opId === opId && receipt.phase === 'outcome')
+          .map(({ outcome, reason, epoch }) => [outcome, reason, epoch]), [['refused', 'revoked-during-audit-wait', 1]], name);
+      }
+    }
+  }
+});
+
+test('an input of a lease that ended while it was recorded is not refused to the page under the next lease', async () => {
+  for (const point of ['health', 'term-in-intent'] as const) {
+    const h = controlledPages();
+    const { node, owner, ch } = await h.inControl();
+    const recording = h.hold(point);
+    await owner.type(1);
+    node.states(ch, 'taken-back', 1);
+    await owner.take();
+    h.granted(node, 2);
+    const seen = owner.socket.frames.length;
+    await recording.go();
+    // The page numbers the inputs of epoch 2 from 1 again: a refusal of « 1 » would be read as one of them.
+    assert.deepEqual([owner.socket.frames.slice(seen), h.typed(node)], [[], 0], point);
+    await owner.type(2);
+    assert.equal(h.typed(node), 1, `${point}: the next lease goes on`);
+  }
+});
