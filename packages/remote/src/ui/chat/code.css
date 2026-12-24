@@ -118,8 +118,13 @@ st-chat-composer p { flex: 1 0 100%; }
   position: relative;
 }
 #remote-root st-chat-code-workspace > #main-panel { inline-size: 100%; }
-#terminal-panel { --remote-frame: clamp(12rem, 44dvh, 42rem); overscroll-behavior: contain; }
-@media (min-width: 48rem) { #terminal-panel { --remote-frame: clamp(12rem, 56dvh, 42rem); } }
+#terminal-panel { --remote-share: 44dvh; --remote-frame: clamp(12rem, var(--remote-share), 42rem); overscroll-behavior: contain; }
+@media (min-width: 48rem) { #terminal-panel { --remote-share: 56dvh; } }
+/* With a part of a pixel in its height, the frame would never be at its very end: the first pull of a finger there would
+   do nothing, instead of moving the page on to the field. */
+@supports (block-size: round(down, 1dvh, 1px)) {
+  #terminal-panel { --remote-frame: round(down, clamp(12rem, var(--remote-share), 42rem), 1px); }
+}
 st-chat-code-workspace #terminal-panel #terminal-output { block-size: var(--remote-frame); }
 /* A small grid leaves nothing empty under it but the place of a scrollbar. */
 st-chat-code-workspace #terminal-panel #terminal-output[data-host-grid=true] {
