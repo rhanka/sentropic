@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
+import { CONVERSATION_POLL_MS } from '../../../src/workstation/conversation/index.js';
 import { ConversationStream } from '../../../src/workstation/conversation/stream.js';
 import { answer, sample, toolResult, toolUse, turnEnd, user } from './fixtures.js';
 import { ask, waiting } from './poll.js';
@@ -9,6 +10,60 @@ import { until } from './reader.js';
 
 const required = 'approval_required';
 const resolved = 'approval_resolved';
+
+it.each(['open', 'recent open', 'resume', 'recent resume', 'no plugin'])('shows just one first card on %s during a wait', async mode => {
+  const { claude, stream, channel, watch, producer, now, poll, status, path, kinds, last } = await waiting();
+  const h = host(-1, false, join(claude.env.HOME, '.config'));
+  status({ statusUpdatedAt: h.now() });
+  const resume = mode.endsWith('resume');
+  if (resume) await poll(2); // Already looked twice before the cut, with no delivery.
+  stream.detach();
+  await until(() => !existsSync(path('want')));
+  if (mode !== 'no plugin') {
+    h.permission();
+    h.state();
+    await h.advance(0);
+  }
+  if (!mode.startsWith('recent')) await h.advance(1000);
+  expect(existsSync(path('ask'))).toBe(false);
+
+  const current = resume ? stream : new ConversationStream(stream.identity, channel.sid, stream.options);
+  try {
+    expect(current.attach(channel, resume ? { ...watch, producer, afterCliSeq: 2 } : watch, resume)).toBe(true);
+    const start = h.now();
+    // At the one-second boundary the reader wins the race with the plugin's timer.
+    for (let ms = 0; ms <= 1000; ms += CONVERSATION_POLL_MS) {
+      now.mockReturnValue(start + ms);
+      await current.tick();
+      if (ms === 250) await current.tick(); // Extra work for credit must not consume the refresh interval.
+      if (ms) await h.advance(CONVERSATION_POLL_MS);
+    }
+    expect(kinds()).not.toContain(required);
+    expect(existsSync(path('ask'))).toBe(mode !== 'no plugin');
+    now.mockReturnValue(start + 1250);
+    await current.tick();
+    expect(kinds().filter(kind => kind === required)).toHaveLength(1);
+    expect(last()).toMatchObject(mode === 'no plugin'
+      ? { toolName: 'unknown', target: 'terminal' } : { toolName: 'Bash', target: 'ls' });
+  } finally { current.close(); }
+});
+
+it('waits for a refresh only when an unseen wait is already over 500 ms old on an active reader', async () => {
+  const { at, now, status, poll, kinds, last } = await waiting();
+  now.mockReturnValue(at + 500);
+  await poll(3);
+  expect(kinds()).toEqual([required]);
+  status({ statusUpdatedAt: at + 1000 });
+  for (const ms of [1501, 1751, 2001, 2251, 2501]) {
+    now.mockReturnValue(at + ms);
+    await poll();
+  }
+  expect(kinds()).toEqual([required, resolved]);
+  now.mockReturnValue(at + 2751);
+  await poll();
+  expect(kinds()).toEqual([required, resolved, required]);
+  expect(last().toolName).toBe('unknown');
+});
 
 it('carries the plugin files through the real reader and the journal while the terminal decides', async () => {
   const { claude, poll, status, now, kinds, last, path } = await waiting();
