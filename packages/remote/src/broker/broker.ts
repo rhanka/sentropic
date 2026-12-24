@@ -45,7 +45,7 @@ import {
 import type {
   BrowserErrorCode, BrowserFrame, BrowserMessage, BrowserRecord, BrowserSession, BrokerClock, BrokerSocket,
   ConnLatch, ConnState, Control, ControlRefusalReason, ControlState, Err, Generation, Input, InputAck, InputSync,
-  Loss, LossOrLeaseExpired, Open, Opened, Output,
+  Loss, LossOrLeaseExpired, OlderRequest, Open, Opened, Output,
   RecoverRequest, RecoveryOpWire, Resize, Resume, Stop, TrunkFrame, TrunkRecord,
 } from './protocol.ts';
 import { leaseExpiredLoss, stepUpPendingState } from './protocol.ts';
@@ -1311,6 +1311,14 @@ export class RemoteBroker {
     return watch.start(this.#clock, this.#chatDiscoveryMs);
   }
 
+  /** Asks the workstation for older turns while the watch of this view is live. The frames come back to its sink. */
+  askOlder(view: ChatView, request: OlderRequest): boolean {
+    const channel = this.#browsers.get(view.connectionId)?.channels.get(view.ch);
+    const mapping = channel?.mapping;
+    if (!channel || !mapping?.chat?.watch || mapping.chat.watch.closed || !this.#chatLive(channel, view)) return false;
+    return this.#sendTrunk(mapping.link, { t: 'x-sx-history', ch: mapping.ch, sid: channel.sid, ...request });
+  }
+
   #chatLive(channel: Channel, view: ChatView): boolean {
     const { browser, mapping, node, identity, sid } = channel;
     return this.#accepting && channel.browserReady && !!browser.socket && !!identity &&
@@ -1516,6 +1524,7 @@ export class RemoteBroker {
       }
       return;
     }
+    if (record.t === 'x-sx-page') return mapping.chat?.watch?.page(record, encodedBytes);
     if (record.t === 'term.opened') return this.#opened(channel, mapping, record);
     if (record.t === 'term.gap') {
       mapping.opened = false;
