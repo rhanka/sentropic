@@ -32,6 +32,7 @@ import {
 import type { TrunkChannelContext, TrunkTerminalConsumer } from "./trunk-client.js";
 import {
   TERMINAL_INPUT_MAX_BYTES,
+  type ControlState,
   type TermCtl,
   type TermIn,
   type TermInSync,
@@ -80,10 +81,8 @@ const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
 /**
  * H9: resolve with the work's value, or with `null` once `ms` has passed.
  *
- * The timer is REAL (`globalThis.setTimeout`, unref'd) because this is only used
- * on the exit path, where the injected clock is about to stop being driven: a
- * budget that only fires when a test advances the clock would not bound a
- * process that is leaving.
+ * Use an unref'd timer so a silent native port cannot hold the process open.
+ * On exit the injected clock may already have stopped.
  */
 function settlesWithin<T>(work: Promise<T>, ms: number): Promise<T | null> {
   return new Promise<T | null>((resolve) => {
@@ -295,8 +294,8 @@ interface ActiveLeaseState {
   readonly shareRevision?: string;
   allocation: symbol;
   boundCh: number | null;
-  ctx: TrunkChannelContext | null;
   queue: Promise<void>;
+  releasing?: Promise<boolean>;
   closing: boolean;
   incarnationEnded: boolean;
   writeInFlight: boolean;
@@ -512,10 +511,25 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
     }
   }
 
+  function channelIdentity({ sid, generation, incarnation }: AttachedChannelState) {
+    return { sid, generation, incarnation };
+  }
+
+  function sendControlState(channel: AttachedChannelState, state: ControlState, epoch?: number): void {
+    if (channel.closed || channels.get(channel.ch) !== channel) return;
+    channel.ctx.sendControl({
+      t: "term.ctl.state",
+      ...channelIdentity(channel),
+      state,
+      ...(epoch !== undefined ? { epoch } : {})
+    });
+  }
+
   function sendErr(chState: AttachedChannelState, code: string, retryable = false): void {
-    if (chState.closed || disposed) return;
+    if (chState.closed || disposed || channels.get(chState.ch) !== chState) return;
     chState.ctx.sendControl({
       t: "err",
+      ...channelIdentity(chState),
       code,
       retryable
     });
@@ -733,7 +747,7 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
     lease.idleTimer = clock.setTimeout(() => {
       lease.idleTimer = null;
       if (lease.closing || lease.incarnationEnded || disposed) return;
-      closeEpoch(lease, "idle-released");
+      void releaseLease(lease, "idle-released");
     }, REMOTE_CONTROL_IDLE_TIMEOUT_MS);
   }
 
@@ -780,7 +794,6 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
         leasesBySid.delete(sid);
       }
       lease.boundCh = null;
-      lease.ctx = null;
     }
     deleteIncarnationLogFiles(sid, generation, incarnation);
   }
@@ -805,12 +818,7 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
       lease.shareRevision !== undefined ? { shareRevision: lease.shareRevision } : {}
     );
     if (!shareRes.allowed) {
-      try {
-        void lease.port.release(lease.lease).catch(() => {});
-      } catch {
-        // ignore
-      }
-      closeEpoch(lease, "released");
+      void releaseLease(lease);
       return;
     }
     lease.watchInFlight = true;
@@ -830,7 +838,7 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
         scheduleWatch(lease);
         return;
       }
-      closeEpoch(lease, "released");
+      closeEpoch(lease, "lost-link");
       return;
     }
     lease.watchInFlight = false;
@@ -848,9 +856,7 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
 
     // Cas 2: Lease lost.
     if (st.controllerEpoch !== lease.lease.epoch || st.holderKind !== "remote") {
-      const reason: EpochEndReason =
-        st.holderKind === "human" || st.holderKind === "automation" ? "taken-back" : "released";
-      closeEpoch(lease, reason);
+      closeEpoch(lease, observedLoss(lease.lease, st));
       return;
     }
 
@@ -858,8 +864,47 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
     scheduleWatch(lease);
   }
 
+  // The host invalidates the matching controller and advances its epoch
+  // before replying. A local socket destroy has no such acknowledgement.
+  function releaseConfirmed(lease: TerminalControlLease, reply: unknown): boolean {
+    if (!reply || typeof reply !== "object") return false;
+    const state = reply as Partial<NativeObserverSessionState>;
+    return state.id === lease.id && state.generation === lease.generation && state.incarnation === lease.incarnation &&
+      typeof state.controllerEpoch === "number" && Number.isSafeInteger(state.controllerEpoch) && state.controllerEpoch > lease.epoch;
+  }
+
+  function observedLoss(lease: TerminalControlLease, state: NativeObserverSessionState): EpochEndReason {
+    if (state.id !== lease.id || state.generation !== lease.generation || state.incarnation !== lease.incarnation) return "lost-link";
+    if (state.holderKind === "human" || state.holderKind === "automation") return "taken-back";
+    return state.holderKind === "none" || releaseConfirmed(lease, state) ? "released" : "lost-link";
+  }
+
+  function releaseLease(
+    lease: ActiveLeaseState, reason: "released" | "idle-released" = "released", after?: Promise<void>
+  ): Promise<boolean> {
+    if (lease.releasing) return lease.releasing;
+    lease.releasing = (async () => {
+      if (after) await after;
+      if (lease.closing || lease.incarnationEnded) return false;
+      lease.closing = true;
+      clearLeaseTimers(lease);
+      let confirmed = false;
+      try {
+        const answer = await settlesWithin(lease.port.release(lease.lease), TERMINAL_CONTROL_PORT_TIMEOUT_MS);
+        confirmed = releaseConfirmed(lease.lease, answer);
+      } catch {
+        // A port may also throw before returning its promise.
+      }
+      if (leasesBySid.get(lease.sid) !== lease) return false;
+      closeEpoch(lease, confirmed ? reason : "lost-link");
+      return confirmed;
+    })();
+    lease.queue = lease.releasing.then(() => {});
+    return lease.releasing;
+  }
+
   function closeEpoch(lease: ActiveLeaseState, reason: EpochEndReason): void {
-    if (lease.closing || lease.incarnationEnded) return;
+    if (lease.incarnationEnded || leasesBySid.get(lease.sid) !== lease) return;
     lease.closing = true;
     const boundCh = lease.boundCh;
 
@@ -869,32 +914,17 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
     // 2. Stop timers and surveillance.
     clearLeaseTimers(lease);
 
-    // 3. Emit term.ctl.state on bound channel if still accepting sends.
-    if (boundCh !== null && lease.ctx) {
-      const chState = channels.get(boundCh);
-      if (chState && !chState.closed) {
-        lease.ctx.sendControl({
-          t: "term.ctl.state",
-          sid: lease.sid,
-          state: reason,
-          epoch: lease.lease.epoch
-        });
-      }
-    }
-
-    // 4. Close port (host releases lease with the connection).
+    // 3. Close and unbind before sending any final state.
     try {
       lease.port.close();
     } catch {
       // ignore
     }
 
-    // 5. Unbind lease.
-    if (leasesBySid.get(lease.sid) === lease) {
-      leasesBySid.delete(lease.sid);
-    }
+    leasesBySid.delete(lease.sid);
     lease.boundCh = null;
-    lease.ctx = null;
+    const channel = boundCh === null ? undefined : channels.get(boundCh);
+    if (channel?.allocation === lease.allocation) sendControlState(channel, reason, lease.lease.epoch);
     audit("control-closed", boundCh ?? 0, lease.sid, { reason });
   }
 
@@ -931,6 +961,14 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
     if (!matchesChannelIncarnation(chState, rec)) {
       sendErr(chState, "stale-incarnation", false);
       return;
+    }
+    // A close and the next acquire can arrive in the same poll. Wait only
+    // for this session and run all authorization checks after the wait.
+    const pending = leasesBySid.get(chState.sid)?.releasing;
+    if (pending) {
+      const released = await pending;
+      if (disposed || chState.closed || channels.get(chState.ch) !== chState) return;
+      if (!released) return sendControlState(chState, "refused-held");
     }
     if (!connectControlPort) {
       sendErr(chState, "control-unavailable", false);
@@ -989,36 +1027,15 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
         existing.generation === chState.generation &&
         existing.incarnation === chState.incarnation
       ) {
-        if (!chState.closed && !disposed) {
-          chState.ctx.sendControl({
-            t: "term.ctl.state",
-            sid: chState.sid,
-            state: "granted",
-            epoch: existing.lease.epoch,
-            generation: chState.generation,
-            incarnation: chState.incarnation
-          });
-        }
+        sendControlState(chState, "granted", existing.lease.epoch);
         return;
       }
-      if (!chState.closed && !disposed) {
-        chState.ctx.sendControl({
-          t: "term.ctl.state",
-          sid: chState.sid,
-          state: "refused-held"
-        });
-      }
+      sendControlState(chState, "refused-held");
       return;
     }
 
     if (acquireInFlight.has(chState.sid)) {
-      if (!chState.closed && !disposed) {
-        chState.ctx.sendControl({
-          t: "term.ctl.state",
-          sid: chState.sid,
-          state: "refused-held"
-        });
-      }
+      sendControlState(chState, "refused-held");
       return;
     }
 
@@ -1085,7 +1102,6 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
           ...(chState.shareRevision !== undefined ? { shareRevision: chState.shareRevision } : {}),
           allocation: chState.allocation,
           boundCh: chState.ch,
-          ctx: chState.ctx,
           queue: Promise.resolve(),
           closing: false,
           incarnationEnded: false,
@@ -1101,27 +1117,14 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
         resetIdleTimer(leaseState);
         scheduleWatch(leaseState);
         armDeadlineTimer(leaseState);
-        chState.ctx.sendControl({
-          t: "term.ctl.state",
-          sid: chState.sid,
-          state: "granted",
-          epoch: res.lease.epoch,
-          generation: chState.generation,
-          incarnation: chState.incarnation
-        });
+        sendControlState(chState, "granted", res.lease.epoch);
         audit("control-acquired", chState.ch, chState.sid, { result: "granted" });
         return;
       }
 
       port.close();
       const state = res.reason === "recent-human" ? "refused-recent-human" : "refused-held";
-      if (!chState.closed && !disposed) {
-        chState.ctx.sendControl({
-          t: "term.ctl.state",
-          sid: chState.sid,
-          state
-        });
-      }
+      sendControlState(chState, state);
       audit("control-refused", chState.ch, chState.sid, { reason: res.reason });
     } catch (err) {
       if (port) {
@@ -1157,15 +1160,7 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
       sendErr(chState, "not-controller", false);
       return;
     }
-    existing.queue = existing.queue.then(async () => {
-      if (existing.closing || disposed) return;
-      try {
-        await existing.port.release(existing.lease);
-      } catch {
-        // Closing the port releases the lease on the host connection as well.
-      }
-      closeEpoch(existing, "released");
-    });
+    void releaseLease(existing, "released", existing.queue);
   }
 
   async function processTermIn(
@@ -1342,14 +1337,11 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
         }
         sendTermInAck(chState, rec.inSeq, "refused", "stale-epoch");
         if (!lease.incarnationEnded) {
-          let closeReason: EpochEndReason = "released";
+          let closeReason: EpochEndReason = "lost-link";
           try {
-            const st = await lease.port.state(chState.nativeId);
-            if (st.holderKind === "human" || st.holderKind === "automation") {
-              closeReason = "taken-back";
-            }
+            closeReason = observedLoss(lease.lease, await lease.port.state(chState.nativeId));
           } catch {
-            closeReason = "released";
+            // No confirmation from the host.
           }
           closeEpoch(lease, closeReason);
         }
@@ -1358,7 +1350,7 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
         sendTermInAck(chState, rec.inSeq, "uncertain");
         audit("terminal-input", chState.ch, chState.sid, { result: "uncertain" });
         if (!lease.incarnationEnded) {
-          closeEpoch(lease, "released");
+          closeEpoch(lease, "lost-link");
         }
       }
     }
@@ -1426,7 +1418,6 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
         clearGraceTimer(liveLease);
         liveLease.allocation = chState.allocation;
         liveLease.boundCh = chState.ch;
-        liveLease.ctx = chState.ctx;
       }
       // REVUE PR #691 P2-2: a sync does not write to the PTY, but it decides
       // what the peer REPLAYS, and a replay is a batch of `term.in`. Authorizing
@@ -1482,12 +1473,7 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
           syncedThroughInSeq: replay.syncedThroughInSeq,
           evicted: false
         });
-        chState.ctx.sendControl({
-          t: "term.ctl.state",
-          sid: chState.sid,
-          state: status.reason,
-          epoch: rec.epoch
-        });
+        sendControlState(chState, status.reason, rec.epoch);
       }
       return;
     }
@@ -1501,12 +1487,7 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
           syncedThroughInSeq: rec.lastAckedInSeq,
           evicted: true
         });
-        chState.ctx.sendControl({
-          t: "term.ctl.state",
-          sid: chState.sid,
-          state: "released",
-          epoch: rec.epoch
-        });
+        sendControlState(chState, "lost-link", rec.epoch);
       }
       return;
     }
@@ -1742,38 +1723,31 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
         } catch {
           // ignore
         }
-        closeEpoch(lease, "released");
       }
+      // A stop preempts even an outstanding native request.
+      closeEpoch(lease, "lost-link");
     }
   }
 
   /**
    * H9 (ruling Q7 step 2): the same release, awaited.
    *
-   * The bound is REAL time, not the injected clock: this runs on the exit path,
-   * where the process is about to leave and a `setTimeout` on a test clock would
-   * never fire. `closeEpoch` still runs for a lease whose host never answered,
-   * so the port is closed and the epoch logged even when `timedOut` is set --
-   * what the caller loses in that case is the host's confirmation, not the
-   * release.
+   * The drain has its own real-time budget. It preempts pending releases
+   * and reports an unconfirmed loss if a new request outlasts that budget.
    */
   async function releaseAllAsync(budgetMs: number): Promise<TerminalLeaseReleaseReport> {
-    const held = [...leasesBySid.values()].filter((lease) => !lease.closing && !lease.incarnationEnded);
+    const held = [...leasesBySid.values()];
     if (held.length === 0) return { released: 0, timedOut: false };
     let released = 0;
     let timedOut = false;
     await Promise.all(
       held.map(async (lease) => {
-        const answered = await settlesWithin(
-          (async (): Promise<boolean> => {
-            await lease.port.release(lease.lease);
-            return true;
-          })(),
-          budgetMs
-        );
+        const answered = lease.releasing ? false : await settlesWithin(releaseLease(lease), budgetMs);
         if (answered) released += 1;
-        else timedOut = true;
-        closeEpoch(lease, "released");
+        else {
+          timedOut = true;
+          closeEpoch(lease, "lost-link");
+        }
       })
     );
     return { released, timedOut };
@@ -1932,24 +1906,17 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
         return;
       }
 
-      // For excluded, error, dispose: close epoch(s) BEFORE removing channel from channels so term.ctl.state can emit.
       if (reason === "dispose") {
         releaseAll("dispose");
       } else if (reason === "peer-close" || reason === "excluded" || reason === "error") {
         for (const lease of [...leasesBySid.values()]) {
           if (lease.boundCh !== ch) continue;
-          try {
-            void lease.port.release(lease.lease).catch(() => {});
-          } catch {
-            // ignore
-          }
-          closeEpoch(lease, "released");
+          void releaseLease(lease);
         }
       } else if (reason === "link") {
         for (const lease of [...leasesBySid.values()]) {
           if (lease.boundCh !== ch || lease.closing || lease.incarnationEnded) continue;
           lease.boundCh = null;
-          lease.ctx = null;
           armGraceTimer(lease);
         }
       }
@@ -1964,7 +1931,6 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
       for (const lease of [...leasesBySid.values()]) {
         if (lease.boundCh === null || lease.closing || lease.incarnationEnded) continue;
         lease.boundCh = null;
-        lease.ctx = null;
         armGraceTimer(lease);
       }
     },
