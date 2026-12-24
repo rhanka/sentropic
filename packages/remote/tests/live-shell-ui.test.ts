@@ -132,7 +132,8 @@ test('should show an inert retry message without redirecting on 503 and network 
     await settleProbe();
     assert.equal(calls(), 3);
     assert.deepEqual(fixture.redirects, []);
-    assert.equal(fixture.root.querySelector('[role="alert"]'), null);
+    // The account menu keeps the place of its own alert, out of sight until a sign-out fails.
+    assert.equal(fixture.root.querySelectorAll('[role="alert"]:not([hidden])').length, 0);
     assert.equal(button(fixture.root, 'Sign out').hidden, false);
     assert.equal(fixture.sockets.length, 1);
   }

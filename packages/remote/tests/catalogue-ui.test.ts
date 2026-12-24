@@ -119,7 +119,7 @@ test('the list marks what was said since a session was open, and holds its place
   const update = (...upserts: object[]) => socket.emit({ t: 'cat.delta', ch: 1, catSeq: ++catSeq, nodeId: 'desk', upserts, removes: [] } as any);
   socket.ready();
   socket.emit(snapshotPart(1, 'desk', 'a', [work, { ...other, summary: { lastLine: 'Draft ready' } } as any]));
-  socket.emit(snapshotEnd(2, 'desk', 'a'));
+  socket.emit({ ...snapshotEnd(2, 'desk', 'a'), totalRows: 2 });
   assert.match(row('Release notes'), /Draft ready$/, 'nothing is new on arrival');
   list.dispatchEvent(new f.window.Event('pointerenter'));
   update({ ...other, summary: { lastLine: 'Which version?', state: 'waiting' } });

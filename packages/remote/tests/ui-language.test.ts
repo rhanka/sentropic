@@ -186,7 +186,7 @@ test('a screen never mixes the two languages, before and after a change of langu
   button(root, messages['sessions.unnamed'].fr).click();
   oneLanguage('session without a name');
   assert.equal(root.querySelector('#terminal-heading')!.textContent, messages['sessions.unnamed'].fr);
-  assert.equal((root.querySelector('st-chat-thread') as unknown as { label: string }).label, messages['pane.conversation'].fr);
+  assert.equal(root.querySelector('st-chat-thread [role=log]')!.getAttribute('aria-label'), messages['pane.conversation'].fr);
   socket.handlers.close({ code: 1006 });
   oneLanguage('disconnected');
   assert.ok(checked > 200, `${checked} texts of the catalogue were on screen`);
