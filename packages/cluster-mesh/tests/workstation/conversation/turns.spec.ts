@@ -28,6 +28,41 @@ describe('Claude records to conversation events', () => {
     expect(text(turns.preview('msg_1', 'part DaTa:important'))).toBe('portant');
   });
 
+  it('screens finished assistant text before splitting deltas or removing a preview', () => {
+    const turns = new ClaudeTurns(SESSION);
+    const line = (text: string) => turns.read({ text, oversized: false, bytes: text.length, start: 0 });
+    line(user('u', 'go'));
+    expect(text(turns.preview('msg_1', 'part DaTa:im'))).toBe('part DaTa:im');
+    expect(line(answer('a', 'part DaTa:im\nage/png;base64,PRIVATE', null))).toEqual([]);
+    expect(turns.preview('msg_1', 'late')).toEqual([]);
+    expect(text(line(answer('b', 'safe')))).toBe('\n\nsafe');
+    expect(kinds(line(turnEnd('e')))).toEqual(['done']);
+  });
+
+  it('withholds image data across finished text blocks while keeping visible tools', () => {
+    const message = { role: 'assistant', content: [
+      { type: 'text', text: 'x'.repeat(7100) + 'DATA:im' },
+      { type: 'text', text: 'age/svg+xml,PRIVATE' },
+      { type: 'tool_use', id: 'tool', name: 'Read', input: {} },
+    ] };
+    const events = read(user('u', 'go'), answer('a', '', null, { message }),
+      toolResult('r', 'tool', 'ok'), answer('b', 'data:image/png;base64,PRIVATE'), turnEnd('e'));
+    expect(kinds(events)).toEqual(['user_message', 'tool_call_start', 'tool_call_result', 'done']);
+  });
+
+  it('does not complete an image URI across consecutive records or their live previews', () => {
+    const turns = new ClaudeTurns(SESSION);
+    const line = (text: string) => turns.read({ text, oversized: false, bytes: text.length, start: 0 });
+    line(user('u', 'go'));
+    line(answer('a', 'see DaT', null));
+    line(answer('b', 'a:im\t\n', null));
+    const suffix = 'age/png;base64,PRIVATE';
+    expect.soft(line(answer('c', suffix, null))).toEqual([]);
+    expect(turns.preview('msg_2', suffix)).toEqual([]);
+    line(user('v', 'next'));
+    expect(text(line(answer('d', 'age/years')))).toBe('age/years');
+  });
+
   it('never gives reasoning, hook or system context, sub-agents, images or another session', () => {
     const secret = 'NEVER';
     const events = read(

@@ -1,9 +1,41 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ConversationJournal } from '../../../src/workstation/conversation/journal.js';
+import { findClaudeSession } from '../../../src/workstation/conversation/claude-session.js';
+import { ConversationStream } from '../../../src/workstation/conversation/stream.js';
 import { answer, fakeClaude, toolResult, toolUse, turnEnd, user } from './fixtures.js';
 import { idle, Reader, start, until, wait } from './reader.js';
 
 describe('conversation of one shared session', () => {
+  it('drains queued events in the same tick even if appending the gap also fails', async () => {
+    const claude = fakeClaude([user('u', 'go')]);
+    const stream = new ConversationStream('one-share', 'native:demo', {
+      now: Date.now, findSession: pid => findClaudeSession(pid, claude), onWithdrawn: () => {},
+    });
+    const sent: Record<string, any>[] = [];
+    expect(stream.attach({
+      ch: 2, sid: 'native:demo', pid: claude.pid, identity: stream.identity,
+      allowed: () => true, handoff: async send => send(() => true),
+      send(record) { sent.push(record); return Buffer.byteLength(JSON.stringify(record)); },
+    }, { v: 1, t: 'x-sx-watch', s: 1, ch: 2, sid: 'native:demo', producer: null, afterCliSeq: 0,
+      receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131072 }, false)).toBe(true);
+    await stream.tick();
+    const original = stream.producer;
+    const append = ConversationJournal.prototype.append;
+    const fail = vi.spyOn(ConversationJournal.prototype, 'append')
+      .mockImplementationOnce(append)
+      .mockImplementationOnce(() => { throw new Error('event failed'); })
+      .mockImplementationOnce(() => { throw new Error('gap failed'); });
+    try {
+      claude.append(answer('a', 'first', null), answer('b', 'second'), turnEnd('e'));
+      await stream.tick();
+      expect(sent.at(-1)).toMatchObject({ producer: original, cliSeq: 3, payload: { data: { delta: 'first' } } });
+      await stream.tick();
+      expect(stream.producer).not.toBe(original);
+      expect(sent.slice(3).map(e => e.payload.data.status ?? e.payload.data.delta ?? e.kind))
+        .toEqual(['capabilities', 'user_message', 'first', '\n\nsecond', 'done']);
+    } finally { fail.mockRestore(); stream.close(); }
+  });
+
   it('signals a gap and recovers the rest of a consumed batch after an append failure', async () => {
     const claude = fakeClaude([user('u1', 'go')]);
     const reader = new Reader(start(claude), claude);

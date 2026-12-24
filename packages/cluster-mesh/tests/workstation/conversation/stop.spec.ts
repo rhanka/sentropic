@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createRemoteAgentSandbox, FAKE_ENROLMENT } from '../fixtures/remote-agent-sandbox.js';
 import { handleRemoteKillAsync, handleRemoteOffAsync } from '../../../src/workstation/local/h2a/runtime/mcp/handlers.js';
@@ -13,7 +13,7 @@ import { readRemoteControlKillFlag, remoteControlDurableKill, runRemoteControlVe
 import { readRemoteControlServingState } from '../../../src/workstation/local/h2a/runtime/remote-agent/serving-state.js';
 import { readShareAllowlist, setShareOptIn } from '../../../src/workstation/local/h2a/runtime/remote-agent/share-allowlist.js';
 import { resolveShareRevocationSignalPath } from '../../../src/workstation/local/h2a/runtime/remote-agent/share-revocation.js';
-import { readLinkStatusFile, TrunkClient } from '../../../src/workstation/local/h2a/runtime/remote-agent/trunk-client.js';
+import { readLinkStatusFile, TrunkClient, writeLinkStatusFile } from '../../../src/workstation/local/h2a/runtime/remote-agent/trunk-client.js';
 import { createStaticTrunkContractProvider } from '../../../src/workstation/local/h2a/runtime/remote-agent/trunk-contract.js';
 import { createEmptyCatalogueSource, createRemoteUpRunner } from '../../../src/workstation/local/h2a/runtime/remote-agent/up-runner.js';
 import { Broker, until } from './broker.js';
@@ -42,19 +42,31 @@ function setup(fromEnvironment = false) {
   return { where, root, nodeId, share, checkFence };
 }
 
+it('withdraws the shares on down even if the link status directory cannot be created', () => {
+  const { where, root } = setup();
+  expect(setShareOptIn({ ...where, sid: nativeCatalogueSid('demo'), hostGeneration: 'g', incarnation: 'i' }).ok).toBe(true);
+  writeFileSync(root + '/remote-control', 'not a directory');
+  runRemoteControlVerb('down', where);
+  expect(readShareAllowlist(where)).toMatchObject({ ok: true, file: { entries: [] } });
+  expect(writeLinkStatusFile(root, { state: 'stopped' })).toEqual({ ok: false });
+});
+
 it.each(['off', 'down', 'revoke'])('reports a committed %s awaiting confirmation and accepts a retry', async verb => {
   const { where, root, share, checkFence } = setup();
   share();
   const run = () => runRemoteControlVerbAsync(verb, { ...where, session: nativeCatalogueSid('demo'),
     isInteractive: true, confirm: verb, ackTimeoutMs: 0 });
   await stalled(where, async () => {
-    expect(await run()).toMatchObject({ ok: false, message: expect.stringMatching(/withdrawal is in force.*retry.*confirm/i) });
+    expect(await run()).toMatchObject({ ok: false, reason: 'deny-unconfirmed',
+      message: expect.stringMatching(/withdrawal is in force.*retry.*confirm/i) });
     expect(readShareAllowlist(where)).toMatchObject({ ok: true, file: { entries: [] } });
     if (verb === 'down') {
       expect(readLinkStatusFile(root)?.state).toBe('stopped');
       checkFence();
     }
-    if (verb === 'off') expect(existsSync(resolveShareRevocationSignalPath(where))).toBe(true);
+    expect(JSON.parse(readFileSync(resolveShareRevocationSignalPath(where), 'utf8'))).toMatchObject({
+      t: 'revoke', sys: 'sig', ...(verb === 'off' ? { sid: nativeCatalogueSid('demo') } : { all: true }),
+    });
   });
   expect((await run()).ok).toBe(true);
 });
