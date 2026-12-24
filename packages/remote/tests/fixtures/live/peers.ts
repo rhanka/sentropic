@@ -166,7 +166,9 @@ export async function tab(t: TestContext, live: LiveRuntime, sid: string) {
   const send = (frame: Wire) => socket.send(JSON.stringify({ v: 1, s: ++seq, ...frame }));
   send({ t: 'credit', ch: 1, receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131_072 });
   await received.next('cat.snapshot.end');
-  send({ t: 'term.open', ch: 2, sid, nodeId: live.config.nodeId, mode: 'observe', afterSeq: null, receivedSegBytes: 0, cols: 80, rows: 24 });
+  const observe = (ch: number) => send({ t: 'term.open', ch, sid, nodeId: live.config.nodeId,
+    mode: 'observe', afterSeq: null, receivedSegBytes: 0, cols: 80, rows: 24 });
+  observe(2);
   const opened = await received.next('term.opened');
   const acquire = (acquireChallengeId?: unknown) => {
     send({ t: 'term.ctl', ch: 2, sid, ...identity, action: 'acquire', ...(acquireChallengeId ? { acquireChallengeId } : {}) });
@@ -174,6 +176,7 @@ export async function tab(t: TestContext, live: LiveRuntime, sid: string) {
   return {
     received,
     opened,
+    observe,
     credit() {
       send({ t: 'credit', ch: 2, receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131_072 });
     },
