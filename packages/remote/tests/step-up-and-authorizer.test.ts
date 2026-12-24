@@ -1375,12 +1375,13 @@ test('MAJOR-2: a workstation granted arriving after invalidation installs no lea
   });
   await new Promise((r) => setTimeout(r, 15));
 
-  // No lease, no fake "in control": the browser answers with a loss state and
-  // the workstation epoch is released for the next legitimate acquire.
+  // No lease, no fake "in control": the browser, which has no epoch yet, is answered with one
+  // refusal that names none, and the workstation epoch is released for the next legitimate acquire.
   assert.equal(a.frames.some((f) => f.t === 'term.ctl.state' && f.state === 'granted'), false);
   const loss = a.frames.findLast((f) => f.t === 'term.ctl.state');
   assert.ok(loss && loss.t === 'term.ctl.state');
-  assert.equal(loss.state, 'released');
+  const { reason, epoch } = loss as { reason?: string; epoch?: number };
+  assert.deepEqual([loss.state, reason, epoch], ['refused-step-up-required', 'step-up-required', undefined]);
   const release = h.trunkFrames.findLast((f) => f.t === 'term.ctl' && f.action === 'release');
   assert.ok(release && release.t === 'term.ctl');
   assert.equal(release.epoch, 1);
