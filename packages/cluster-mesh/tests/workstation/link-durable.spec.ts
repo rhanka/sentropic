@@ -33,9 +33,51 @@ it.each(['quiet', 'kill'])('coalesces revocations past the cap and keeps every d
   expect(writes).toEqual([[]]);
   if (end === 'kill') send('kill', { killId: 'stop' });
   else advance(50);
-  expect(writes).toEqual([[], end === 'kill' ? ['bye'] : []]);
+  expect(writes).toEqual([[], []]);
+  expect(sent).toEqual(end === 'kill' ? ['bye'] : []);
   expect(Object.values(readRevokedInstancesRegistry(box.root).entries)).toEqual([{ stateRevision: 5, revoked: ids }]);
   expect(client.getState()).toBe(end === 'kill' ? 'killed' : 'disconnected');
+});
+
+it.each(['quiet', 'kill', 'failed sync'])('keeps denials in a fenced initial sync through %s', async end => {
+  const { box, advance, send, sent, client, peer, welcome } = await rollingLink();
+  peer.onClose('ws-close-1000');
+  advance(1000);
+  welcome(2);
+  expect(client.getState()).toBe('syncing');
+  sent.length = 0;
+  advance(5800);
+  const ids = ['3', '4'].map(digit => 'i-' + digit.repeat(32));
+  const writes: string[][] = [];
+  io.sync.mockImplementation(path => {
+    if (!path.startsWith(join(box.root, 'remote-control', '.revoked-instances.'))) return;
+    writes.push([...sent]);
+    advance(2100, false);
+    if (end === 'failed sync' && writes.length > 1) throw new Error('disk unavailable');
+  });
+  for (const [i, instanceId] of ids.entries()) {
+    send('instance.revoked', { instanceId, stateRevision: 5 - i, revokedBy: 'user', revokedAt: new Date(epoch).toISOString() });
+  }
+  if (end === 'quiet') advance(50);
+  else send('kill', { killId: 'stop' });
+  expect(writes).toEqual([[], []]);
+  expect(sent).toEqual(end === 'kill' ? ['bye'] : []);
+  if (end !== 'quiet') expect(readRemoteControlKillFlag(box.root).kill).toBe(true);
+  expect(Object.values(readRevokedInstancesRegistry(box.root).entries)).toEqual([
+    { stateRevision: 5, revoked: end === 'failed sync' ? ids.slice(0, 1) : ids },
+  ]);
+});
+
+it('withholds the kill reply when the first denial is still not durable', async () => {
+  const { box, advance, send, sent } = await rollingLink();
+  advance(8000);
+  io.sync.mockImplementation(path => {
+    if (path.startsWith(join(box.root, 'remote-control', '.revoked-instances.'))) throw new Error('disk unavailable');
+  });
+  send('instance.revoked', { instanceId: 'i-' + '6'.repeat(32), stateRevision: 2, revokedBy: 'user', revokedAt: new Date(epoch).toISOString() });
+  send('kill', { killId: 'stop' });
+  expect(readRemoteControlKillFlag(box.root).kill).toBe(true);
+  expect(sent).toEqual([]);
 });
 
 it.each([75, 6500])('scans past a %i ms revocation sync even when timers run before the next frame', async delay => {

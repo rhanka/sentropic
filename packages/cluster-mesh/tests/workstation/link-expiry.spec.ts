@@ -1,8 +1,48 @@
-import { expect, it, vi } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import { readRunnerAuthority } from '../../src/workstation/local/h2a/runtime/remote-agent/runner-authority-store.js';
 import { readPublishedQualifiedClock } from '../../src/workstation/local/h2a/runtime/remote-agent/qualified-clock-anchor.js';
 import { readRemoteControlKillFlag } from '../../src/workstation/local/h2a/runtime/remote-agent/service.js';
-import { epoch, rollingLink } from './fixtures/rolling-link.js';
+import { createRemoteUpRunner } from '../../src/workstation/local/h2a/runtime/remote-agent/up-runner.js';
+import { createStaticTrunkContractProvider } from '../../src/workstation/local/h2a/runtime/remote-agent/trunk-contract.js';
+import type { TrunkConnectionHandlers } from '../../src/workstation/local/h2a/runtime/remote-agent/trunk-client.js';
+import { createRemoteAgentSandbox, FAKE_ENROLMENT } from './fixtures/remote-agent-sandbox.js';
+import { epoch, identity, rollingLink } from './fixtures/rolling-link.js';
+
+it('lets a queued kill win when the worker lifetime timer fires before poll', async () => {
+  const box = createRemoteAgentSandbox();
+  const contract = createStaticTrunkContractProvider();
+  let peer!: TrunkConnectionHandlers;
+  let boot = 100_000;
+  const now = () => epoch + boot - 100_000;
+  const sent: string[] = [];
+  const options = {
+    ...box, now, readBootMs: () => boot, contract,
+    connector: { open(_endpoint: string, handlers: TrunkConnectionHandlers) {
+      peer = handlers;
+      return { send(frame: Uint8Array) {
+        const record = contract.decodeFrame(frame);
+        if (record.ok) sent.push(record.record.t);
+      }, close() {} };
+    } },
+  };
+  const runner = createRemoteUpRunner(options);
+  onTestFinished(() => { runner.stop(); box.dispose(); });
+  expect(runner.start().ok).toBe(true);
+  const send = (s: number, t: string, fields: object) =>
+    peer.onMessage(contract.encodeFrame({ s, t, v: 1, ch: 0, ...fields }));
+  send(1, 'hello', { ...FAKE_ENROLMENT, nonce: 'n'.repeat(43), serverTime: epoch, protocolVersions: [1] });
+  send(2, 'ready', { ...identity, linkGeneration: 1, syncGeneration: 1, stateSync: 'full', bindNonce: 'a'.repeat(22),
+    serverTime: new Date(epoch).toISOString(), hardExpiresAt: new Date(epoch + 7500).toISOString(),
+    authorityExpiresAtMs: epoch + 5800 });
+  expect(runner.client?.getState()).toBe('syncing');
+  boot += 7500;
+  const drain = runner.drain('lifetime-exceeded');
+  await new Promise<void>(resolve => setImmediate(resolve));
+  send(3, 'kill', { killId: 'queued' });
+  expect((await drain).byeFlushed).toBe(true);
+  expect(sent).toEqual(['auth', 'bye']);
+  expect(readRemoteControlKillFlag(box.root).kill).toBe(true);
+});
 
 it.each(['silence', 'hard', 'new socket', 'data'])(
   'cuts without publishing after a freeze with %s', async scenario => {
