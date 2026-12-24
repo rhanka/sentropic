@@ -162,6 +162,23 @@ test('each receipt is told once, and nothing comes after the end', async (t) => 
   assert.equal(shown(), '');
 });
 
+test('a request that the person made in a closed session is not shown in the next one', async (t) => {
+  const { site, feed, wait } = await opened(t, 'b');
+  const silence = () => { site.next.pages = [new Promise<number>(() => {})]; };
+  silence();
+  void feed.askOlder();
+  assert.equal(feed.older, 'loading');
+  feed.close();
+  feed.open('v2');
+  await flow();
+  await site.say(capabilities);
+  await site.tell(turn('c'));
+  await wait(QUIET_MS);
+  silence();
+  void feed.askOlder(false);
+  assert.deepEqual([site.asked('history').length, feed.older], [2, 'unknown'], 'this one is asked for by the top of the thread alone');
+});
+
 test('older turns come on demand, one request at a time, until the start', async (t) => {
   const { site, feed, shown } = await opened(t, 'd');
   site.next.pages = [{ events: pageOf(turns('b', 'c')), before: place(1), partial: false }, { events: [], before: place(2), partial: false },
