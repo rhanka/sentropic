@@ -117,3 +117,100 @@ it('constant off: no id, no bit, all refused', async () => {
     }
   } finally { enabled.value = true; }
 });
+
+it('each refusedByWorkstation gives its receipt, and leaves no file behind', async () => {
+  for (const { name, card, record, receipt } of examples.refusedByWorkstation) {
+    const t = await showing(card);
+    const expected = metadata(receipt.record);
+    if (name.includes('cannot be read')) unlinkSync(join(t.dir, SESSION + '.ask'));
+    if (name.includes('link lost')) t.channel.withLease = async () => false;
+    if (expected.reason === 'already-answered') writeFileSync(t.path('answer'), 'first');
+    const before = readdirSync(t.dir);
+    await t.answer(record);
+    // The first example has a mismatched receipt ID. Never credit the live card for someone else's reply.
+    if (record.requestId !== expected.requestId) {
+      expect(record.requestId).toBe('00000099-1111-4222-8333-444444444499');
+      expect(expected.requestId).toBe(request('bash').id);
+    }
+    expect(t.last(), name).toEqual({ ...expected, requestId: record.requestId });
+    expect(readdirSync(t.dir), name).toEqual(before);
+  }
+});
+
+it('a take-back, a share or a stop known before the file: nothing written, learnt after: taken back', async () => {
+  for (const after of [false, true]) for (const loss of ['control', 'share', 'stop']) {
+    const t = await showing();
+    let published = false;
+    t.channel.withLease = async (_record, send) => {
+      if (!after || published) return false;
+      send();
+      published = existsSync(t.path('answer'));
+      if (loss === 'stop') t.stream.close();
+      if (loss === 'share') t.allowed.mockReturnValue(false);
+      return true;
+    };
+    await t.answer();
+    expect(published, loss).toBe(after);
+    expect(existsSync(t.path('answer'))).toBe(false);
+    if (loss === 'control') expect(t.last()).toMatchObject({ disposition: 'refused', reason: 'control-lost' });
+  }
+});
+
+it('an answer never replaces a file', async () => {
+  const t = await showing();
+  t.channel.withLease = async (_record, send) => {
+    writeFileSync(t.path('answer'), 'first', { flag: 'wx', mode: 0o600 });
+    send();
+    return true;
+  };
+  await t.answer();
+  expect(t.last()).toMatchObject({ disposition: 'refused', reason: 'already-answered' });
+  expect(readFileSync(t.path('answer'), 'utf8')).toBe('first');
+});
+
+it('taken, taken back, neither: applied, refused, uncertain', async () => {
+  for (const { card, record, file, receipt } of answers) {
+    const t = await showing(card);
+    t.channel.withLease = async (_record, send) => {
+      send();
+      expect(lstatSync(t.path('answer')).mode & 0o777).toBe(0o600);
+      expect(JSON.parse(readFileSync(t.path('answer'), 'utf8'))).toEqual(file.content);
+      renameSync(t.path('answer'), t.path('taken'));
+      throw new Error('late failure in the lease');
+    };
+    await t.answer(record);
+    expect(t.last()).toEqual(metadata(receipt.record));
+    expect(existsSync(t.path('taken'))).toBe(false);
+  }
+  const t = await showing();
+  t.channel.withLease = async (_record, send) => {
+    send();
+    unlinkSync(t.path('answer'));
+    return true;
+  };
+  await t.answer();
+  expect(t.last()).toEqual(metadata(examples.unconfirmed.workstation.record));
+  const timeout = await showing();
+  await timeout.answer();
+  expect(timeout.last()).toMatchObject({ disposition: 'refused', reason: 'not-taken' });
+});
+
+it('requires an unexpired grant and fresh evidence at publication, even after the host accepts the lease', async () => {
+  for (const why of ['missing', 'expired', 'swapped', 'ended']) {
+    const t = await showing();
+    const cmd = { ...answers[0].record };
+    if (why === 'missing') delete cmd.grantExpiresAtMs;
+    if (why === 'expired') cmd.grantExpiresAtMs = t.at;
+    if (why === 'ended') t.status({ status: 'busy' });
+    let wrote = false;
+    t.channel.withLease = async (_record, send) => {
+      if (why === 'swapped') t.put({ pid: t.claude.pid, asks: [request('write')] });
+      send();
+      wrote = existsSync(t.path('answer'));
+      return true;
+    };
+    await t.answer(cmd);
+    expect(wrote, why).toBe(false);
+    expect(t.sent.some(row => metadata(row)?.disposition === 'refused'), why).toBe(true);
+  }
+});
