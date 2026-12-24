@@ -225,6 +225,11 @@ interface Browser {
   catalogue: BrowserCatalogue;
   /** S1: strictly connection-bound step-up grant, never shared across sockets. */
   controlGrant?: ConnectionControlGrant;
+  /**
+   * The sessions that a list left since this connection last proved a passkey on them: its grant
+   * covers them no more, and only a passkey on one of them lifts it (the table of BRANCH.md, R).
+   */
+  left?: Set<string>;
   /** r4 M2: at most one live ceremony record per connection. */
   ceremony?: CeremonyRecord;
 }
@@ -657,6 +662,10 @@ export class RemoteBroker {
       socket.close('draining');
       return undefined;
     }
+    // r5: a workstation known under another identity (its node id with another key or owner, in
+    // the same mesh and tenant) takes every grant, lease and passkey step, once.
+    const replaced = [...this.#nodes.values()].some(({ attachment: known, key: was }) =>
+      known.nodeId === nodeId && known.meshId === meshId && known.tenantId === tenantId && was !== key);
     for (const stale of this.#nodes.values()) {
       if (stale.link || stale.key === key || stale.attachment.nodeId !== nodeId ||
           !sameScope(stale.attachment, attachment)) continue;
@@ -667,6 +676,7 @@ export class RemoteBroker {
       this.#readModel.removeAttachment(stale.attachment);
       this.#nodes.delete(stale.key);
     }
+    if (replaced) this.invalidateAuthorizations('workstation-replaced');
     let node = this.#nodes.get(key);
     if (!node && this.#nodes.size >= maxNodes) {
       socket.close('protocol-error');
@@ -821,8 +831,9 @@ export class RemoteBroker {
    * it on one of its channels, open, opening, left behind or retired (`opt-out`), or its list
    * names it no more (`null`: no cause is confirmed, m2). Every page of these sessions leaves
    * first, and their channels with no frame back: the workstation retires them itself, and a
-   * frame for one it has retired cuts its link (M4, FL8). Then every grant goes, once for all of
-   * them (M2), also when no channel of the session is left (B1). A session is withdrawn once
+   * frame for one it has retired cuts its link (M4, FL8). A withdrawal then takes every grant,
+   * once for all of them (M2); a list takes only what is theirs, also when no channel of them is
+   * left (B1, r5): the other sessions keep their grant and lease. A session is withdrawn once
    * until a list names it again (M1); the mark is on the node, which a new link keeps (M3).
    */
   #withdraw(link: Link, sids: readonly string[], reason: 'opt-out' | null): void {
@@ -842,12 +853,38 @@ export class RemoteBroker {
     for (const sid of marked) marks.set(sid, reason ? 'channel' : 'list');
     if (marked.length) node.withdrawn = new Map([...marks].slice(-maxWithdrawn));
     if (!fresh.length) return;
-    this.#shareRevoked(fresh);
+    if (reason) this.#shareRevoked(fresh);
+    else this.#left(fresh);
     if (!node.revision || node.link !== link) return;
     node.revision = ++this.#catalogueRevision;
     for (const browser of this.#browsers.values()) {
       if (sameScope(browser.session, node.attachment)) this.#publish(browser);
     }
+  }
+
+  /**
+   * Sessions that a list left (r5): each takes only what is its own. Their pages and channels have
+   * ended (`#withdraw`), and with them their leases and the requests they held; their passkey
+   * steps end here. No grant covers them any more until a passkey on each, and the grants, leases
+   * and steps of every other session stay as they are: no passkey is asked again on those.
+   */
+  #left(sids: readonly string[]): void {
+    for (const browser of this.#browsers.values()) {
+      const left = new Set(browser.left);
+      for (const sid of sids) {
+        left.delete(sid);
+        left.add(sid);
+      }
+      // As many as the node remembers; past them, the grant goes whole rather than cover one again.
+      if (left.size > maxWithdrawn) browser.controlGrant = undefined;
+      browser.left = new Set([...left].slice(-maxWithdrawn));
+      if (browser.ceremony && sids.includes(browser.ceremony.sid)) {
+        browser.ceremony.state = 'cancelled';
+        browser.ceremony = undefined;
+      }
+    }
+    this.#tickets.sweep((intent) => intent.kind !== 'operate-acquire' || !sids.includes(intent.sid));
+    for (const sid of sids) this.#audit.record('share-revoked', 1, { sid });
   }
 
   /**
@@ -936,7 +973,7 @@ export class RemoteBroker {
     }
   }
 
-  #hasValidControlGrant(browser: Browser): boolean {
+  #hasValidControlGrant(browser: Browser, sid?: string): boolean {
     const grant = browser.controlGrant;
     if (!grant) return false;
     const now = this.#clock.now();
@@ -952,7 +989,8 @@ export class RemoteBroker {
       browser.controlGrant = undefined;
       return false;
     }
-    return true;
+    // The grant still holds for the other sessions: a session that a list left asks its own passkey.
+    return sid === undefined || !browser.left?.has(sid);
   }
 
   /**
@@ -2003,7 +2041,7 @@ export class RemoteBroker {
       return;
     }
 
-    const grant = this.#hasValidControlGrant(browser) ? browser.controlGrant : undefined;
+    const grant = this.#hasValidControlGrant(browser, channel.sid) ? browser.controlGrant : undefined;
     const leaseExpiresAtMs = this.#leaseDeadlineFor(browser, grant);
     // r4 M1: initiation eligibility is separate from execution authorization.
     // `acquire-init` needs no grant, no lease and no proof; the lease bound it
@@ -2162,7 +2200,7 @@ export class RemoteBroker {
     });
     if (!optIn.ok) return optIn;
     if (attempt.fence !== this.#authorizationFence || (this.#stepUpGate !== undefined &&
-        (attempt.grant === undefined || !this.#hasValidControlGrant(browser) || browser.controlGrant !== attempt.grant))) {
+        (attempt.grant === undefined || !this.#hasValidControlGrant(browser, channel.sid) || browser.controlGrant !== attempt.grant))) {
       return { ok: false, reason: 'step-up-required' };
     }
     return base;
@@ -2251,7 +2289,7 @@ export class RemoteBroker {
       if (!healthy) return unavailable();
     }
 
-    if (ceremony && this.#stepUpGate && !this.#hasValidControlGrant(browser)) {
+    if (ceremony && this.#stepUpGate && !this.#hasValidControlGrant(browser, channel.sid)) {
       // r4 M2 step 3: the write-ahead `step_up.consume` intent is committed
       // BEFORE the durable JTI consumption; a pending check records only its
       // own metadata.
@@ -2372,6 +2410,7 @@ export class RemoteBroker {
       };
       // The challenge path now holds a grant: the last checks compare identity.
       attempt.grant = browser.controlGrant;
+      browser.left?.delete(channel.sid);
       // §2.4 step 0: push `conn.state` (`controlGrant: true`) so the live UI lifts its write-fence hint.
       this.#publishConnState(browser);
     }
@@ -2738,7 +2777,7 @@ export class RemoteBroker {
       return;
     }
     // S1: verify active connection-bound step-up grant on every term.in when gate is configured.
-    if (this.#stepUpGate !== undefined && !this.#hasValidControlGrant(browser)) {
+    if (this.#stepUpGate !== undefined && !this.#hasValidControlGrant(browser, channel.sid)) {
       refuse('not-controller');
       this.#release(channel, 'released');
       return;
@@ -2972,7 +3011,7 @@ export class RemoteBroker {
     };
     const optIn = evaluateOptIn(this.#optInOf(channel.node.attachment), terminal);
     if (!optIn.ok) return optIn;
-    if (this.#stepUpGate !== undefined && !this.#hasValidControlGrant(browser)) {
+    if (this.#stepUpGate !== undefined && !this.#hasValidControlGrant(browser, channel.sid)) {
       return { ok: false, reason: 'step-up-required' };
     }
     let allowed = false;
