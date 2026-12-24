@@ -2,8 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { joined, projection, turnsOf } from '../src/ui/chat/model.ts';
-import type { Message } from '../src/ui/chat/model.ts';
-import type { ChatEvent } from '../src/ui/chat/reader.ts';
+import type { Message, Permission } from '../src/ui/chat/model.ts';
 import { subjectOf, threadView } from '../src/ui/chat/thread.ts';
 import type { Reading } from '../src/ui/chat/thread.ts';
 import { defineElements } from '../src/ui/ds/elements.ts';
@@ -11,14 +10,14 @@ import { browserFixture, button } from './fixtures/ui/browser.ts';
 import { same } from './fixtures/ui/same.ts';
 import { saveReport, tape, weeklyReport } from './fixtures/ui/tape.ts';
 
-function mounted(t: TestContext, older = () => {}) {
+function mounted(t: TestContext, older = () => {}, answer = () => {}) {
   const { root, window } = browserFixture();
   t.after(() => window.happyDOM.close());
   defineElements(root.ownerDocument.defaultView!);
   root.ownerDocument.documentElement.lang = 'en';
-  const view = threadView(root, older);
+  const view = threadView(root, older, answer);
   const element = root.querySelector('st-chat-thread') as any;
-  const render = (messages: readonly Message[], more: Partial<Reading> = {}) => view.render({ messages, agent: 'Claude', working: false, older: 'none', ...more });
+  const render = (messages: readonly Message[], more: Partial<Reading> = {}) => view.render({ messages, agent: 'Claude', working: false, older: 'none', requests: [], ...more });
   return { root, view, element, render, line: (name: string) => button(root, name) };
 }
 
@@ -118,23 +117,83 @@ test('the end of a turn is said when it needs a word, and a silent turn is nothi
   assert.ok(button(root, 'Read · completed'), 'a turn that is over runs nothing');
 });
 
-test('a permission is read here and answered elsewhere', (t) => {
-  const { root, element, render } = mounted(t);
-  const card = () => element.props.messages[1].blocks.at(-1);
-  render(turnsOf(saveReport()), { working: true });
-  assert.deepEqual([card().choices, card().controlled, card().cancelValue, card().disabled, card().value], [[], true, null, true, undefined]);
-  assert.match(root.textContent!, /Permission requested.*Write.*reports\/weekly\.svg.*Its choices do not reach this page.*Answer in the terminal or on the workstation/s);
-  const resolved = (outcome: string) => {
-    const event = { type: 'status', streamId: 'report', sequence: 99, data: { state: 'approval_resolved', displayId: 'save', outcome } } as ChatEvent;
-    render(turnsOf([...saveReport(), event]), { working: true });
-    return card().value;
+const requestsIn = (messages: readonly Message[]) =>
+  messages.flatMap(({ blocks }) => blocks).filter((block): block is Permission => block.type === 'permission');
+
+test('a request says what the agent waits for, and leads to the terminal', (t) => {
+  let answers = 0;
+  const { root, element, render, line } = mounted(t, undefined, () => { answers++; });
+  const said = (toolName: string, detail: string, target: string, agent = 'Claude') => {
+    const messages = turnsOf(saveReport({ toolName, detail, target }));
+    render(messages, { working: true, requests: requestsIn(messages), agent });
+    return [...root.querySelector('.st-chatPermission')!.children].map(({ textContent }) => textContent);
   };
-  assert.equal(resolved('allow-once'), 'made on the workstation', 'a choice is not said without its words');
-  assert.equal(resolved('cancelled'), 'cancelled');
-  render(turnsOf(saveReport('late', Date.now() - 1)), { working: true });
-  assert.match(card().value, /expired/);
-  render(turnsOf(saveReport('over')));
-  assert.match(card().value, /expired/, 'nor after the end of its turn');
+  const long = 'make chart && '.repeat(214) + 'end…';
+  const [terminal, away] = ['Answer in the terminal', 'The detail is in the terminal.'];
+  assert.deepEqual(said('Bash', 'Draw the charts', long), ['Claude is waiting for your permission', 'Draw the charts', long, terminal]);
+  assert.deepEqual(said('AskUserQuestion', 'Which week?', 'This one\nThe last one'), ['Claude is asking you a question', 'Which week?', 'This one\nThe last one', terminal]);
+  assert.deepEqual(said('ExitPlanMode', 'ExitPlanMode', '{"plan":"1. Draw"}'), ['Claude suggests a plan', 'ExitPlanMode', '{"plan":"1. Draw"}', terminal]);
+  assert.deepEqual(said('unknown', 'permission prompt', 'terminal'), ['Claude is waiting for your permission', away, terminal]);
+  assert.deepEqual(said('unknown', 'input needed', 'terminal'), ['Claude is waiting for your answer', away, terminal]);
+  assert.deepEqual(said('Bash', 'input needed', 'ls', ''), ['The agent is waiting for your permission', 'input needed', 'ls', terminal]);
+  const { choices, controlled, cancelValue, disabled } = element.props.messages[1].blocks.at(-1);
+  assert.deepEqual([choices, controlled, cancelValue, disabled], [[], true, null, true], 'it is not answered here');
+  line(terminal).click();
+  assert.equal(answers, 1);
+});
+
+test('a request shows what an eye cannot see, and no command passes for another one', (t) => {
+  const { root, render } = mounted(t);
+  const said = (toolName: unknown, detail: unknown, target: unknown) => {
+    const messages = turnsOf(saveReport({ toolName, detail, target }));
+    render(messages, { working: true, requests: requestsIn(messages) });
+    const [, reason, code] = [...root.querySelector('.st-chatPermission')!.children];
+    return [code.getAttribute('aria-label'), reason.textContent, code.textContent];
+  };
+  // The order of the letters turned round, a letter without a width or without ink, a key of the terminal, half a letter.
+  for (const [hidden, shown] of [
+    ['\u202e', '\\u202e'], ['\u2066', '\\u2066'], ['\u200f', '\\u200f'], ['\u200b', '\\u200b'], ['\ufeff', '\\ufeff'], ['\u00ad', '\\u00ad'],
+    ['\u3164', '\\u3164'], ['\ufe0f', '\\ufe0f'], ['\u00a0', '\\u00a0'], ['\u2800', '\\u2800'], ['\u2028', '\\u2028'], ['\0', '\\u0000'],
+    ['\b', '\\u0008'], ['\x1b', '\\u001b'], ['\r', '\\u000d'], ['\x7f', '\\u007f'], ['\x85', '\\u0085'], ['\ue000', '\\ue000'],
+    ['\u{e0041}', '\\udb40\\udc41'], ['\ud800', '\\ud800'],
+  ]) {
+    assert.deepEqual(said(`Ba${hidden}sh`, `Read${hidden} it`, `rm ${hidden}x # ls`), [`Ba${shown}sh`, `Read${shown} it`, `rm ${shown}x # ls`], shown);
+  }
+  // The lines and the tabs of a plan stay, and so do the letters of every language.
+  const plan = '1. Dessine l’été en « bleu »\n\t- 図表 και Привет 👋\n2. Fini';
+  assert.deepEqual(said('ExitPlanMode', plan, plan.replaceAll('\n', '\r\n')), ['ExitPlanMode', plan, plan]);
+  const [name] = said('\u202e'.repeat(60_000), 'Read it', 'ls');
+  assert.ok(name!.startsWith('\\u202e') && name!.length < 500, 'a name is short, whatever it holds');
+});
+
+test('a request that lacks its tool, its reason or its content leads to the terminal, where the detail is', (t) => {
+  const { root, render } = mounted(t);
+  const whole = { toolName: 'Bash', detail: 'Remove the old charts', target: 'rm -r charts' };
+  for (const lack of Object.keys(whole)) for (const nothing of [undefined, null, '', 7]) {
+    const messages = turnsOf(saveReport({ ...whole, [lack]: nothing }));
+    render(messages, { working: true, requests: requestsIn(messages) });
+    assert.deepEqual([...root.querySelector('.st-chatPermission')!.children].map(({ textContent }) => textContent),
+      ['Claude is waiting for your permission', 'The detail is in the terminal.', 'Answer in the terminal'], `${lack}: ${nothing}`);
+  }
+});
+
+test('a request that no longer waits leaves nothing in its place', (t) => {
+  const { root, render } = mounted(t);
+  const ask = saveReport().at(-1)!.data;
+  const turn = tape('t');
+  turn.words('Before.');
+  turn.emit('status', ask);
+  turn.words('After.');
+  const messages = turnsOf(turn.events);
+  render(messages, { working: true, requests: requestsIn(messages) });
+  assert.match(root.textContent!, /^Before\..*Create the weekly sales chart.*After\.$/s);
+  render(messages, { working: true });
+  assert.deepEqual([...root.querySelectorAll('article p')].map(({ textContent }) => textContent), ['Before.', 'After.'], 'two sentences stay two');
+  const alone = tape('alone');
+  alone.emit('status', ask);
+  alone.done();
+  render(turnsOf(alone.events));
+  same(root.querySelector('article'), null, 'a turn that only asked is nothing to read');
 });
 
 test('the top of the conversation offers what comes before, or says that it cannot be read', (t) => {
