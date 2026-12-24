@@ -1506,6 +1506,16 @@ export class RemoteBroker {
       if (!mapping.chat?.watch?.receive(record, encodedBytes)) this.#dropLink(link, 'protocol-error');
       return;
     }
+    if (record.t === 'x-term-size') {
+      // A size and nothing else: no credit, no control, never a `term.resize`. Any other one is ignored.
+      const { cols, rows } = { ...record.size };
+      if (mapping.opened && record.sid === channel.sid && record.incarnation === channel.identity?.incarnation &&
+          [cols, rows].every((value) => ordinal(value, 1) && value <= 65_535)) {
+        channel.size = { cols, rows };
+        this.#sendChannel(channel, { t: 'x-term-size', ch: channel.ch, sid: channel.sid, incarnation: record.incarnation, size: { ...channel.size } });
+      }
+      return;
+    }
     if (record.t === 'term.opened') return this.#opened(channel, mapping, record);
     if (record.t === 'term.gap') {
       mapping.opened = false;

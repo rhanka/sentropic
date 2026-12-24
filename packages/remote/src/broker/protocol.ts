@@ -102,6 +102,12 @@ export interface Opened extends TerminalAddress {
   holderKind: 'remote' | 'local' | 'automation' | 'none';
   size: { cols: number; rows: number };
 }
+/** The terminal of the workstation changed size. Sent once, before its first output at that size; it grants nothing. */
+export interface Resized extends ChannelAddress {
+  t: 'x-term-size';
+  incarnation: string;
+  size: { cols: number; rows: number };
+}
 export interface Output extends ChannelAddress {
   t: 'term.out';
   incarnation: string;
@@ -357,6 +363,7 @@ export type BrowserMessage =
   | RecoverState
   | (Opened & { chatViewRef: string })
   | Output
+  | Resized
   | InputAck
   | InputSynced
   | ControlState
@@ -369,6 +376,7 @@ export type TrunkRecord =
   | CatalogueRecord
   | Opened
   | Output
+  | Resized
   | InputAck
   | InputSynced
   | ControlState
