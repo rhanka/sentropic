@@ -440,6 +440,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     for (const listener of listeners) listener(snapshot());
   }
 
+  let shown = false;
   // Output came while the person was reading above it.
   let news = false;
   /** Above the last line, the way back to it, and whether something came there. */
@@ -1021,7 +1022,13 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     localize() { localizeTexts(view); entitle(); refresh(); },
     /** The session has another name, or another language names it. */
     renamed: entitle,
-    visibilityChanged() { surface.setInputEnabled(canType() && !host.closest('[hidden], [inert]')); },
+    visibilityChanged() {
+      const before = shown;
+      shown = !host.closest('[hidden], [inert]');
+      surface.setInputEnabled(canType() && shown);
+      // When a window opens in the same gesture, a browser can keep the new size of the terminal for itself.
+      if (shown && !before) surface.settle?.();
+    },
     snapshot,
     subscribe(listener: (state: TerminalState) => void) {
       listeners.add(listener);
@@ -1034,8 +1041,9 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     /** The program asks something: the person comes here to answer it with one key. The same tap asks for control. */
     answer() {
       focusScreen();
-      promptBar.reveal();
       if (!wish) withControl(focusScreen, () => {});
+      // The bar above says that control is asked for: the place under it is known.
+      promptBar.reveal();
     },
     submit,
     interrupt,
