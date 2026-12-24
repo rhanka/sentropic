@@ -2742,9 +2742,26 @@ export class RemoteBroker {
       this.#schedule();
     };
 
+    // m1: the page left while this input waited. Its grant went with its socket, and its lease
+    // keeps its grace: the input is dropped without ending the lease.
+    const socket = browser.socket;
+    const left = (opId?: string) => {
+      if (socket !== undefined && browser.socket === socket && channel.browserReady && lease.graceAt === undefined) return false;
+      lease.pending.delete(outbound.inSeq);
+      lease.pendingBytes = Math.max(0, lease.pendingBytes - bytes);
+      if (opId) {
+        auditGate.recordOutcome('term-in-outcome', {
+          opId, outcome: 'refused', reason: 'revoked-during-audit-wait', nodeId: channel.node.attachment.nodeId,
+          sid: channel.sid, epoch: lease.epoch, inSeq: outbound.inSeq, origin: outbound.origin, byteCount: bytes,
+          connectionId: browser.id,
+        });
+      }
+      return true;
+    };
     if (!this.#accepting || channel.lease !== lease || channel.mapping !== mapping || !mapping.opened) {
       return;
     }
+    if (left()) return;
     const mutate = this.#mutateDecision(browser, channel, 1);
     if (!mutate.ok) {
       return refuseAndRelease(mutate.reason === 'lease-expired' ? 'timebox-expired' : this.#refusalReason(mutate));
@@ -2752,6 +2769,7 @@ export class RemoteBroker {
     if (this.#canMutate) {
       let healthy = false;
       try { healthy = await this.#canMutate(); } catch { healthy = false; }
+      if (left()) return;
       if (!healthy) return refuseAndRelease('audit-unavailable');
     }
 
@@ -2795,6 +2813,7 @@ export class RemoteBroker {
       }
       return;
     }
+    if (left(opId)) return;
     // §4.3.2 / SAT-16: the full mutate predicate is re-evaluated here and the
     // forward follows in the SAME synchronous turn — no await in between. A
     // kill, a lease deadline, an opt-out or a logout during the audit wait
@@ -3022,9 +3041,14 @@ export class RemoteBroker {
         this.#sendBrowser(browser, { t: 'err', ch: channel.ch, code, retryable: false });
       }
     };
+    // m1: as for an input, a page that left meanwhile ends nothing: its lease keeps its grace.
+    const socket = browser.socket;
+    const left = () => socket === undefined || browser.socket !== socket || !channel.browserReady ||
+      channel.lease?.graceAt !== undefined;
     if (this.#canMutate) {
       let healthy = false;
       try { healthy = await this.#canMutate(); } catch { healthy = false; }
+      if (left()) return;
       if (!healthy) {
         sendErr('audit-unavailable');
         if (channel.lease) this.#release(channel, 'released');
@@ -3047,7 +3071,7 @@ export class RemoteBroker {
         return;
       }
     }
-    if (!this.#accepting || channel.mapping !== mapping || !mapping.opened || !channel.lease) {
+    if (!this.#accepting || channel.mapping !== mapping || !mapping.opened || !channel.lease || left()) {
       // MAJOR-4 / SAT-16: torn down while the intent was in flight (kill,
       // logout, opt-out, lease loss) — zero bytes forwarded, and the
       // correlated refused outcome closes the intent so reconciliation
@@ -3285,27 +3309,47 @@ export class RemoteBroker {
     this.#closeParked(channel);
   }
 
-  #closeParked(channel: Channel): void {
+  /**
+   * M4: the workstation retires a channel of this terminal, and can be retiring all of them in
+   * the same turn: the lease and the channel left behind end here, with no frame now.
+   */
+  #retire(channel: Channel): void {
+    this.#forgetLease(channel, 'released', true);
+    this.#closeParked(channel, true);
+  }
+
+  #closeParked(channel: Channel, later = false): void {
     const parked = channel.parked;
     if (!parked) return;
     channel.parked = undefined;
     parked.link.channels.delete(parked.ch);
-    this.#sendTrunk(parked.link, { t: 'term.close', ch: parked.ch, sid: channel.sid });
+    if (later) this.#closeLater(parked.link, parked.ch, channel.sid, parked.opened);
+    else this.#sendTrunk(parked.link, { t: 'term.close', ch: parked.ch, sid: channel.sid });
   }
 
-  #unmap(channel: Channel, close: boolean): void {
+  /**
+   * When the workstation ends a channel, it says so in several records of one turn: the loss of the
+   * lease, an error, its own close. A close that answers the first of them reaches a channel that
+   * is already gone there, and that cuts the link for every session. So this close waits, and is
+   * not sent at all when the workstation closes the channel meanwhile.
+   */
+  #closeLater(link: Link, ch: number, sid: string, opened = true): void {
+    link.closing.set(ch, { sid, at: this.#clock.now() + closeAfterMs, opened });
+  }
+
+  #unmap(channel: Channel, close: boolean, later = false): void {
     const mapping = channel.mapping;
     channel.mapping = undefined;
     channel.sync = undefined;
-    channel.acquireUntil = undefined;
-    channel.acquireChecking = undefined;
-    channel.pendingCtlOpId = undefined;
-    channel.pendingCtlFence = undefined;
-    channel.pendingLeaseExpiresAtMs = undefined;
+    // The acquire asked on this channel can be answered no more: its request ends without control.
+    const asked = mapping?.asking;
+    if (asked !== undefined && channel.attempt === asked) this.#answered(channel, asked, 'refused-held', 'channel-closed', false);
+    channel.attempt = undefined;
     if (!mapping) return;
     mapping.chat?.watch?.close(mapping.link.node.link === mapping.link ? 'closed' : 'parked');
     mapping.link.channels.delete(mapping.ch);
-    if (close) this.#sendTrunk(mapping.link, { t: 'term.close', ch: mapping.ch, sid: channel.sid });
+    if (close && later) this.#closeLater(mapping.link, mapping.ch, channel.sid, mapping.opened);
+    else if (close) this.#sendTrunk(mapping.link, { t: 'term.close', ch: mapping.ch, sid: channel.sid });
   }
 
   #remove(channel: Channel): void {
@@ -3345,6 +3389,7 @@ export class RemoteBroker {
     const socket = browser.socket;
     browser.socket = undefined;
     browser.controlGrant = undefined;
+    this.#tickets.revokeConnection(browser.id);
     if (browser.ceremony) browser.ceremony.state = 'cancelled';
     browser.ceremony = undefined;
     browser.catalogue = new BrowserCatalogue();
@@ -3364,6 +3409,7 @@ export class RemoteBroker {
     const socket = browser.socket;
     browser.socket = undefined;
     browser.controlGrant = undefined;
+    this.#tickets.revokeConnection(browser.id);
     if (browser.ceremony) browser.ceremony.state = 'cancelled';
     browser.ceremony = undefined;
     for (const channel of [...browser.channels.values()]) this.#remove(channel);
@@ -3379,6 +3425,8 @@ export class RemoteBroker {
       if (channel.lease) this.#suspend(channel.lease);
       if (channel.parked?.link === link) channel.parked = undefined;
       if (channel.mapping?.link === link) {
+        const asked = channel.mapping.asking;
+        if (asked !== undefined && channel.attempt === asked) this.#answered(channel, asked, 'refused-held', 'link-lost');
         if (channel.sync && !channel.lease) {
           channel.resume = { epoch: channel.sync.epoch, lastAckedInSeq: channel.sync.lastAckedInSeq };
         }
@@ -3386,7 +3434,6 @@ export class RemoteBroker {
       }
     }
     link.channels.clear();
-    for (const ending of [...link.ending.values()]) ending();
     link.socket.close(reason);
     this.#audit.record(reason === 'protocol-error' ? reason : 'link-disconnected', 1, {
       nodeId: link.node.attachment.nodeId,
@@ -3426,6 +3473,13 @@ export class RemoteBroker {
       for (const browser of [...this.#browsers.values()]) this.#endBrowser(browser);
       return;
     }
+    for (const { link } of this.#nodes.values()) {
+      for (const [ch, { sid, at }] of link?.closing ?? []) {
+        if (at > now) continue;
+        link!.closing.delete(ch);
+        this.#sendTrunk(link!, { t: 'term.close', ch, sid });
+      }
+    }
     for (const browser of [...this.#browsers.values()]) {
       if (browser.session.expiresAt <= now) {
         this.#endBrowser(browser);
@@ -3437,9 +3491,10 @@ export class RemoteBroker {
         this.#publishConnState(browser);
       }
       for (const channel of [...browser.channels.values()]) {
-        if (channel.acquireUntil !== undefined && channel.acquireUntil <= now && channel.mapping) {
-          this.#dropLink(channel.mapping.link, 'protocol-error');
-        }
+        // RESULTS #14: no answer in time ends this request only. The link and every other session
+        // on it go on; the answer, when it comes, finds no request (`#granted`).
+        const attempt = channel.attempt;
+        if (attempt?.asked && attempt.asked.until <= now) this.#answered(channel, attempt, 'refused-held', 'no-answer');
         const lease = channel.lease;
         if (!lease) continue;
         if (grantExpired || (channel.mapping && !channel.mapping.link.mayOperate())) {
@@ -3466,12 +3521,15 @@ export class RemoteBroker {
     let next = this.#v1ExpiresAtMs !== undefined && this.#browsers.size > 0
       ? this.#v1ExpiresAtMs
       : Infinity;
+    for (const { link } of this.#nodes.values()) {
+      for (const { at } of link?.closing.values() ?? []) next = Math.min(next, at);
+    }
     for (const browser of this.#browsers.values()) {
       next = Math.min(next, browser.session.expiresAt, browser.controlGrant?.expiresAtMs ?? Infinity);
       for (const channel of browser.channels.values()) {
         next = Math.min(
           next,
-          channel.acquireUntil ?? Infinity,
+          channel.attempt?.asked?.until ?? Infinity,
           channel.lease?.idleAt ?? Infinity,
           channel.lease?.graceAt ?? Infinity,
           channel.lease?.leaseExpiresAtMs ?? Infinity,
@@ -3538,6 +3596,8 @@ export class RemoteBroker {
       code: browserErrorCode(record.code),
       retryable: record.retryable,
     });
+    // M4: the workstation can be retiring every channel of this terminal in this turn.
+    this.#retire(channel);
     this.#remove(channel);
   }
 
@@ -3561,10 +3621,48 @@ export class RemoteBroker {
       if (!raw) return;
       const seq = (node.verifySeq ?? 0) + 1;
       node.verifySeq = seq;
+      this.#withholdWithdrawn(node, raw);
       void this.#verifySlice(node, link, raw, seq);
       return;
     }
     this.#commitCatalogue(node, node.link?.catalogueReady ? this.#readModel.read(node.attachment) : undefined);
+  }
+
+  /**
+   * B2: the check of a new list takes time, and the last checked one must not speak for a session
+   * the workstation withdrew meanwhile. A row that is gone leaves the checked list at once. One
+   * that can no longer be operated, or that names another instance, share or workspace, stays as
+   * it was checked, but no longer operable. A new row waits for the check. Nothing is published
+   * when nothing of this kind changed.
+   */
+  #withholdWithdrawn(node: Node, raw: CatalogueSlice): void {
+    const checked = node.verifiedSlice;
+    if (!checked) return;
+    const now = new Map(raw.rows.map((row) => [row.sid, row]));
+    let changed = false;
+    const rows: CatalogueRow[] = [];
+    for (const row of checked.rows) {
+      const next = now.get(row.sid);
+      if (!next) {
+        changed = true;
+        continue;
+      }
+      // A personal row is checked under the id of the personal workspace, with no workspace name.
+      const sameWorkspace = next.workspaceId === undefined ? row.workspaceName === undefined : next.workspaceId === row.workspaceId;
+      const same = sameWorkspace && String(next.generation ?? '') === String(row.generation ?? '') &&
+        next.incarnation === row.incarnation && next.shareRevision === row.shareRevision;
+      const operable = row.operable && next.operable && same;
+      if (operable === row.operable && (row.excluded || !next.excluded)) {
+        rows.push(row);
+        continue;
+      }
+      changed = true;
+      rows.push(Object.freeze({ ...row, operable, ...(next.excluded ? { excluded: next.excluded } : {}) }));
+    }
+    if (!changed) return;
+    const slice = Object.freeze({ rows: Object.freeze(rows), truncatedRows: checked.truncatedRows });
+    node.verifiedSlice = slice;
+    this.#commitCatalogue(node, slice);
   }
 
   /** Null on an error or past the deadline. A later answer is discarded. */
@@ -3652,7 +3750,8 @@ export class RemoteBroker {
       if (!node.revision || !sameScope(browser.session, node.attachment)) continue;
       // A dropped link is marked offline until the first list of the next one; a link up
       // with a failed catalogue clears the rows without proposing a reconnect `up`.
-      const slice = node.link?.catalogueReady ? this.#visibleSlice(node.attachment)
+      const slice = node.link?.quiet ? offlineCatalogue
+        : node.link?.catalogueReady ? this.#visibleSlice(node.attachment)
         : node.link?.catalogueReady === false ? emptyCatalogue
         : offlineCatalogue;
       if (slice) {
