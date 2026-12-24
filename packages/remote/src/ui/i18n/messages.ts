@@ -172,6 +172,29 @@ export const messages = {
   'quota.five_hour': { en: '5\u00a0h', fr: '5\u00a0h' },
   'quota.seven_day': { en: '7\u00a0d', fr: '7\u00a0j' },
   'quota.spend_limit': { en: 'spending', fr: 'dépense' },
+  // Behind a gateway, the model that answered in place of the one that was asked.
+  'sessions.served': { en: 'served by {model}', fr: 'servi par {model}' },
+  'sessions.seat': { en: 'seat\u00a0{seat}', fr: 'siège\u00a0{seat}' },
+  'sessions.gateway': { en: 'gateway: {state}', fr: 'passerelle\u00a0: {state}' },
+  'gateway.off': { en: 'none', fr: 'aucune' },
+  'gateway.idle': { en: 'idle', fr: 'au repos' },
+  'gateway.active': { en: 'active', fr: 'active' },
+  'gateway.rate-limited': { en: 'limit reached', fr: 'limite atteinte' },
+  'gateway.unavailable': { en: 'unavailable', fr: 'indisponible' },
+  'gateway.unknown': { en: 'state unknown', fr: 'état inconnu' },
+  // None is said too, in fewer words: a figure that is not there is unknown. A number comes after its words, which are then
+  // right for one or many. Neither count of the jobs is a part of the other.
+  'sessions.messages': { en: 'messages waiting:\u00a0{count}', fr: 'messages en attente\u00a0:\u00a0{count}' },
+  'sessions.messagesNone': { en: 'messages:\u00a00', fr: 'messages\u00a0:\u00a00' },
+  'sessions.jobs': { en: 'open jobs:\u00a0{open}, to\u00a0check:\u00a0{attention}', fr: 'travaux ouverts\u00a0:\u00a0{open}, à\u00a0voir\u00a0:\u00a0{attention}' },
+  'sessions.jobsNone': { en: 'jobs:\u00a00', fr: 'travaux\u00a0:\u00a00' },
+  // Once under the list, for the figures that its rows show.
+  'sessions.sampled': {
+    en: 'Gateway, messages from other agents and jobs: read about every 30\u00a0s, not live.',
+    fr: 'Passerelle, messages d’autres agents et travaux\u00a0: relevés toutes les 30\u00a0s environ, pas en direct.',
+  },
+  'sessions.overlap': { en: 'An open job can also be one to check.', fr: 'Un travail ouvert peut aussi être à voir.' },
+  'sessions.seats': { en: 'On one workstation, same seat means same quota.', fr: 'Sur un même poste, même siège veut dire même quota.' },
   'sessions.requestsOne': { en: '{count} request', fr: '{count} demande' },
   'sessions.requests': { en: '{count} requests', fr: '{count} demandes' },
   'sessions.sharingOff': { en: 'Sharing off', fr: 'Partage désactivé' },

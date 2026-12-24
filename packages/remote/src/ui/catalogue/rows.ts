@@ -90,16 +90,34 @@ function noteOf(doc: Document, { row, away }: Entry, state: State): string {
   return key ? t(doc, key) : WORDS.has(word) ? '' : word;
 }
 
-/** What is left of the context of a session, then of its quota. */
-function factsOf(doc: Document, { context, quota }: Measured): string[] {
+/** The means of a session and the work around it. A finished one has none any more, and nobody follows one that does not open. */
+const figuresOf = (entry: Entry): Partial<Measured> =>
+  entry.away || !openable(entry.row) || stateOf(entry) === 'finished' ? {} : measured(entry.row);
+
+function factsOf(doc: Document, { context, quota, seat, messages, gateway, jobs }: Partial<Measured>): string[] {
   const windows = quota?.map(({ kind, left, reset }) => {
     const window = t(doc, `quota.${kind}`);
     return left ? t(doc, 'quota.left', { left, window }) : t(doc, 'quota.over', { window, time: hourOf(doc, reset) });
   });
+  // In this order the short ones share a line on a phone.
   return [
-    ...(context === undefined ? [] : [t(doc, 'sessions.context', { left: context })]),
-    ...(windows ? [t(doc, 'sessions.quota', { windows: windows.join(', ') })] : []),
-  ];
+    context !== undefined && t(doc, 'sessions.context', { left: context }),
+    windows && t(doc, 'sessions.quota', { windows: windows.join(', ') }),
+    seat && t(doc, 'sessions.seat', { seat }),
+    gateway && t(doc, 'sessions.gateway', { state: t(doc, `gateway.${gateway}`) }),
+    messages !== undefined && (messages ? t(doc, 'sessions.messages', { count: messages }) : t(doc, 'sessions.messagesNone')),
+    jobs && (jobs.open || jobs.attention ? t(doc, 'sessions.jobs', jobs) : t(doc, 'sessions.jobsNone')),
+  ].filter((text) => typeof text === 'string');
+}
+
+/** What a person has to know of these figures, once for all the rows, and only of those that a row shows. */
+export function legendOf(doc: Document, entries: readonly Entry[]): string {
+  const shown = entries.map(figuresOf);
+  const keys: MessageKey[] = [];
+  if (shown.some(({ messages, gateway, jobs }) => messages !== undefined || gateway || jobs)) keys.push('sessions.sampled');
+  if (shown.some(({ jobs }) => jobs?.open && jobs.attention)) keys.push('sessions.overlap');
+  if (shown.some(({ seat }) => seat)) keys.push('sessions.seats');
+  return t(doc, keys);
 }
 
 export function nameOf(doc: Document, { row, named }: Pick<Entry, 'row' | 'named'>): string {
@@ -126,13 +144,16 @@ export function sessionGroups(doc: Document, entries: readonly Entry[], omitted:
       titles.indexOf(title) !== titles.lastIndexOf(title) && startOf(doc, row)].filter(Boolean).join(' · ');
     const place = places.get(id)?.group ?? (needsYou(entry) ? 'needs-you' : 'others');
     const status = stateOf(entry);
-    const finished = status === 'finished';
-    // Of a session whose workstation is absent, only what names it stays. A finished one has no means any more, and takes no answer.
+    // Of a session whose workstation is absent, only what names it stays.
     const known = away ? undefined : measured(row);
+    const figures = figuresOf(entry);
     groups[place as keyof typeof groups].push({
       id, title, agent: agentOf(row) || undefined, status, note: noteOf(doc, entry, status) || undefined, disabled: closed(entry),
-      model: known?.model, detail: detail || undefined, facts: known && !finished ? factsOf(doc, known) : undefined,
-      preview: away ? undefined : lineOf(row.summary?.lastLine) || undefined, unread, pendingCount: (!finished && pending) || undefined,
+      model: known?.model, served: figures.served && t(doc, 'sessions.served', { model: figures.served }),
+      detail: detail || undefined, facts: factsOf(doc, figures),
+      preview: away ? undefined : lineOf(row.summary?.lastLine) || undefined, unread,
+      // Nobody answers a session that is finished.
+      pendingCount: (status !== 'finished' && pending) || undefined,
       relativeTime: hourOf(doc, known?.progress, undefined, true) || undefined,
     });
   });

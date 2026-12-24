@@ -189,9 +189,10 @@ st-chat-session-list, st-chat-thread { display: block; min-inline-size: 0; }
   color: var(--st-semantic-text-secondary); font-size: .75rem; font-weight: 650; margin: 0; padding: 0 var(--st-spacing-2, .5rem);
 }
 .st-chatSessionList__list { display: grid; gap: .125rem; list-style: none; margin: 0; padding: 0; }
-.st-chatSessionList__empty, .st-chatSessionList__omitted {
+.st-chatSessionList__empty, .st-chatSessionList__omitted, .st-chatSessionList__legend {
   color: var(--st-semantic-text-secondary); font-size: .875rem; margin: 0; padding: var(--st-spacing-2, .5rem);
 }
+.st-chatSessionList__legend { font-size: .75rem; }
 .st-chatSessionList__item {
   align-items: center; background: transparent; border-radius: var(--st-radius-small, .375rem);
   color: var(--st-component-sideNav-itemText, var(--st-semantic-text-secondary)); cursor: pointer; display: grid;
@@ -233,11 +234,11 @@ st-chat-session-list, st-chat-thread { display: block; min-inline-size: 0; }
 .st-chatSessionList__unread {
   background: var(--st-semantic-action-primary); block-size: .5rem; border-radius: 50%; inline-size: .5rem; overflow: hidden; text-indent: 1rem;
 }
-.st-chatSessionList__meta { align-items: center; display: flex; flex-wrap: wrap; font-size: .75rem; gap: var(--st-spacing-1, .25rem) var(--st-spacing-2, .5rem); grid-area: 2 / 2 / auto / -1; }
+.st-chatSessionList__meta { align-items: center; display: flex; flex-wrap: wrap; font-size: .75rem; gap: var(--st-spacing-1, .25rem) var(--st-spacing-3, .75rem); grid-area: 2 / 2 / auto / -1; overflow-wrap: anywhere; }
 .st-chatSessionList__meta:empty, .st-chatSessionList__last:empty { display: none; }
 .st-chatSessionList__note { color: var(--st-semantic-text-primary); font-weight: 550; }
 .st-chatSessionList__agent { border: 1px solid var(--st-semantic-border-subtle); border-radius: var(--st-radius-pill, 999px); font-size: .6875rem; line-height: 1.4; padding: 0 .375rem; }
-.st-chatSessionList__model { max-inline-size: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.st-chatSessionList__model, .st-chatSessionList__served { max-inline-size: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .st-chatSessionList__last { align-items: baseline; display: flex; font-size: .8125rem; gap: var(--st-spacing-2, .5rem); grid-area: 3 / 2 / auto / -1; }
 .st-chatSessionList__time { flex: none; font-size: .75rem; margin-inline-start: auto; }
 
