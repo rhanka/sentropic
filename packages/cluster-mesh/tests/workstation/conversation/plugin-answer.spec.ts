@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, renameSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { expect, it, vi } from 'vitest';
 import { join } from 'node:path';
 import * as control from '../../../src/workstation/local/h2a/runtime/remote-agent/terminal-input.js';
@@ -49,7 +49,7 @@ async function trial(card = 'bash', why = '', earlier = {}, claude?: FakeClaude)
   if (!claude) await advance();
   const answer = (file: object, id: string) => writeFileSync(h.file(id + '.answer'),
     JSON.stringify({ ...file, id }), { mode: 0o600 });
-  return { h, result, advance, answer, run, ask };
+  return { h, result, advance, answer, run, ask, root };
 }
 
 it('each answer of the examples gives Claude its decision', async () => {
@@ -95,6 +95,27 @@ it('an answer to A leaves B asked', async () => {
   expect(await h.reply()).toEqual({});
   expect(existsSync(h.file(a + '.answer')) && existsSync(h.file(b + '.answer'))).toBe(true);
   h.state('busy');
+});
+
+it('refuses an alias into the workspace during the private folder check with the sandbox off', async () => {
+  const { h, result, advance, answer, root } = await trial('bash', 'off');
+  const { id } = h.read('ask').asks[0];
+  const info = h.engine.session.info;
+  const stat = h.engine.fs.stat;
+  vi.spyOn(h.engine.session, 'info').mockImplementationOnce(async () => {
+    // The ordinary lease checks see the original path on both sides of this check.
+    renameSync(h.dir, h.dir + '.saved');
+    symlinkSync(root, h.dir);
+    vi.spyOn(h.engine.fs, 'stat').mockImplementationOnce(async (...args) => {
+      try { return await stat(...args); }
+      finally { unlinkSync(h.dir); renameSync(h.dir + '.saved', h.dir); }
+    });
+    return info();
+  });
+  answer(examples.answers[0].file.content, id);
+  await advance();
+  expect(await result).toEqual({});
+  expect(existsSync(h.file(id + '.answer'))).toBe(true);
 });
 
 it("the person's own hook comes first", async () => {
