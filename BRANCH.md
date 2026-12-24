@@ -1,34 +1,27 @@
-# Feature: Remote screen — conversation first, terminal second (`feat/remote-screen-ds-lot1`)
+# Feature: Remote server — the page shows what the new workstation says (`feat/remote-history-notices`)
 
 ## Objective
-- [ ] The Remote page opens a session on its conversation, without waiting for the terminal: a list with one human name for each session, a reading that stays in place while text arrives, a field that is always open and sends in one gesture, and the terminal one tap away.
+- [ ] The site serves three things that the conversation program of the workstation already sends: older messages can be read (need 2), a new size of the terminal reaches the page (need 4, the relay), and the list says that a session waits for an answer (need 5).
 
 ## Scope / Guardrails
-- [x] Transfer `TRANSFER-REMOTE-PAGES-2312`, column « ds: screen » of lots 1, 3 and 4; owner requirements R1, R4, R5 and R6. Base form: the Opus proposal of ds, enriched by Astra (`DS-CHOICE-REMOTE-2312`).
-- [x] Started from `origin/main` at `fab25f9dcd`, moved to `e2b5bfb286` before the first commit, because the merged #1342 rewrote the same terminal files.
-- [x] Not changed: the server, the workstation, who may see or control a session, the step-up proof, the CSP, the locks of the dependencies.
-- [x] The ds extensions are not published: the page is written against their contract, `packages/remote/src/ui/ds/contract.ts`, and draws the list and the thread itself until then (`src/ui/ds/elements.ts`), a temporary debt.
-- [x] Order of the owner: one container at a time, no image build, no new dependency. Every run is capped at 3 GB of memory.
-- [x] Commits of at most 150 changed lines; no attribution trailer; nothing pushed and nothing merged from this session.
+- [x] Spec: `.tmp/rv/remote-journey/SERVER-NEEDS.md` of 24 December 2026, sections "Start here", 2, 4 (relay only), 5, "Against #1343" and "What the lab replays"; the wire of the records is `CM-RECORDS.md`.
+- [x] Started from `origin/main` at `24df3b2542`.
+- [x] Not in this branch: need 1 and the size limit of need 4 (pull request 1, "The terminal stays open"), need 3 (`REMOTE_LINK_QUERY`), need 5b (the answer in one gesture), the page, the workstation, and the control and acquire paths of `broker/broker.ts` that #1343 rewrites.
+- [x] The unreviewed draft `server-patches/2-workstation-says.patch` is the starting point; each lot says what changed from it.
+- [x] Nothing changes with a workstation that does not send these records: each one is an `x-` extension that today's workstations never send.
+- [x] Make-only: `make -f packages/remote/Makefile <target> ENV=test-remote-history-notices`; no port bound, no image build.
+- [x] Commits of at most about 150 changed lines; no attribution trailer; nothing merged from this session.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths**:
   - `BRANCH.md`
-  - `packages/remote/src/ui/**`
-  - `packages/remote/tests/**`
-  - `packages/remote/equivalence.json`
-- **Forbidden Paths**: every other path, including the root `Makefile`, `docker-compose*.yml`, `.cursor/rules/**`, `.github/**`, `apps/**`, `packages/cluster-mesh/**` and the server side of `packages/remote/src`.
-- **Conditional Paths**: `packages/remote/package.json` and its lock, for the ds elements bump (`BRRS-EX1`); `packages/remote/Makefile`, for the memory limit of its containers (`BRRS-EX2`); `apps/joint/tests/image/fixtures/terminal.ts`, for the sessions it gives to the workstation of the browser gate (`BRRS-EX3`).
-- **Exception process**: `BRRS-EXn`, reported to the conductor with rationale, impact and rollback before use.
+  - `packages/remote/**`, except `packages/remote/src/ui/**`
+- **Forbidden Paths**: every other path, including `packages/remote/src/ui/**`, the root `Makefile`, `docker-compose*.yml`, `.github/**` and `packages/cluster-mesh/**`.
+- **Conditional Paths**: none.
+- **Exception process**: `BRHN-EXn`, reported to the conductor with rationale, impact and rollback before use.
 
 ## Feedback Loop
-- [x] `BRRS-FL1` — `attention`: the ds release that carries the « ask » lines is not published. The page no longer waits for it: no bump and no lock change in this branch; the swap is one file, `src/ui/ds/elements.ts`.
-- [ ] `BRRS-FL2` — `attention`: five server contracts are written on the page side and are not served yet: the conversation without a terminal view, the history page, the stop of a turn, the summary of a session in the list, the name of the workstation (`workstationName` on `cat.snapshot.end`).
-- [x] `BRRS-FL3` — `clarification`: `fix/remote-followups` (`fad844e739`) is taken over here line by line; that branch closes without a merge.
-- [x] `BRRS-FL4` — `clarification`: the CI does not recognize `packages/remote/build.mjs` as an area and then asks for every suite. The file stays the one of the base, out of the allowed paths; the temporary rules of the two elements end `src/ui/chat/code.css`.
-
-- [x] `BRRS-EX2` — `decision`: the sentropic conductor accepted `--memory 3g --memory-swap 3g` in `packages/remote/Makefile`. Rationale: a failed assertion printed a whole page and took the memory of the machine. Impact: each container of `REMOTE_CONTAINER` ends at 3 GB, without swap; no image, command or test changes. Rollback: remove `REMOTE_MEMORY` and its two options.
-- [x] `BRRS-EX3` — `decision`: the sentropic conductor, who owns the file, agreed to one line in `apps/joint/tests/image/fixtures/terminal.ts`. Rationale: `dialWorkstation` now calls `sessions` and reads the workspace of each one, and the joint test still gave a fixed list, so its page never received a session (`validate-joint` red). Impact: the joint test shares the same row as before, in `ws-gate`; no image, command or assertion changes. Rollback: give the list back, together with `sessions` in `packages/remote/tests/browser-gate/workstation.ts`.
+- [ ] `BRHN-FL1` — `attention`: older messages also need the workstation fix `655c4ad1e2` (`fix/cluster-mesh-late-channel-record`); without it, a request that crosses the end of a terminal cuts the link of every session.
 
 ## AI Flaky tests
 - [x] N-A: no AI provider in this scope.
@@ -36,60 +29,23 @@
 ## Orchestration Mode (AI-selected)
 - [x] **Mono-branch + cherry-pick**
 - [ ] **Multi-branch**
-- Rationale: one screen, one test cycle; one agent at a time by order of the owner.
-
-## UAT Management (in orchestration context)
-- The owner recognises his sessions by name on his phone, opens one, reads while it answers, sends in one gesture, stops the turn, finds his draft again, and looks at the terminal in one tap.
+- Rationale: three small server changes on the same files, one test cycle.
 
 ## Plan / Todo (lot-based)
-- [x] **Lot 0 — Baseline & constraints**
-  - [x] Read the transfer, the Astra design, the conversation contract and the ds components.
-  - [x] Take over `fix/remote-followups`: the texts of an unconfirmed stop and of a recovery that a lock interrupts, the captures at three widths and in two themes.
-- [ ] **Lot 1 — Header and list**
-  - [x] One compact row: brand, services, then on the right safety, language and identity. The language of the browser by default.
-  - [x] One human name for each session, a state only when it helps, the requests first, never an identifier.
-- [ ] **Lot 3 — Conversation first**
-  - [x] The conversation opens at once and stays in place while text arrives; the older turns load on demand.
-  - [x] On a conflict the page freezes, reads again and restores the place by its stable identifier.
-  - [x] A tool that gives no conversation is named, with the terminal as the way out.
-- [ ] **Lot 3b — Corrections of the review**
-  - [x] B0: the built page draws the list and the thread without the ds release.
-  - [x] B1: the opened session runs on the conversation that survives the cuts, proved on the real page and the real broker.
-  - [x] M1: the heading of the terminal carries the human title, never an identifier.
-  - [x] M2: an empty list always says why and what to do next.
-  - [x] M3: the browser gate waits for the human title and captures the conversation; the published theme has light colours only.
-  - [x] R2-M1: a closed conversation is watched by nothing any more, and one put back in the page finds its place again.
-  - [x] The name that a person chose for the workstation shows next to the title of the list, whole or not at all, only once it comes; among several workstations each row carries its own. No identifier stands in for it, and one workstation is not a group. The commands to type show whole on a phone.
-  - [x] CI: the browser gate follows the new list, the language menu and the open field; with two workspaces it proves that the name kept by the identity service reaches the right row.
-  - [x] CI: the older turns load by themselves when the first turn is on screen, also when the whole conversation fits there and nothing can scroll; what does not come without a gesture stays on offer.
-- [ ] **Lot 4 — Field always open**
-  - [x] One tap on « Send » in the terminal submits: the text goes first, its return alone once the workstation wrote it; a text that did not arrive stays in the field.
-  - [x] A refusal of control is final: the passkey step and its window close at once, and the person can ask again.
-  - [x] The field of the terminal is always open, and one tap takes control and sends; a refusal, a cut or a change of mind sends nothing, then or later.
-  - [x] The same gesture in the conversation, through the terminal; nothing leaves while the session waits for an answer of the person.
-  - [x] A square takes the place of the arrow while the agent works: one tap stops the answer, the draft stays, and a stop without effect says so.
-  - [x] A text that was not sent waits in its session: opening another one, or going back to the list, loses none. The memory of the page alone holds it, and it leaves with its share or its account.
-  - [x] The whole gesture proved with a real Claude session, on the shipped page, with a mouse and with a finger: 18 texts of 1 to 13 lines answered after one tap, 2 stops. A stopped question stays in the conversation, and the input area of Claude stays empty.
-  - [x] The page says that the person has control only while a key would arrive. After a doubt, « I checked, resume » opens the typing again in one tap, without a new request; after a cut, the reason stays on return next to « Take control again ».
-  - [x] Each of the 13 reasons of the site has its own sentence and its way out: try again, reconnect, reload, ask for control again or go back to the list. A reason that the page does not know has one too. The bar says it above the conversation and the terminal, once.
-  - [x] Who reads above the last line of the terminal keeps the place, is told when something comes there, and goes back in one tap; a text that leaves leads back to the end, in the terminal and in the conversation. The keyboard then stays in the field.
-- [ ] **Lot 5 — Terminal as the second view**
-  - [x] A cut says what happens from its first second, for how long, and that the typing is closed; the last content stays. The page tells its own lost link from the one of the workstation.
-  - [x] Nothing dark is on the page before something is written in the terminal; a session that does not open leaves no empty frame.
-- [ ] **Lot 5b — Usable after a real conversation** (trial of 23 December on a phone, one browser test at 412 px for each defect)
-  - [x] The doubt about the session goes away as soon as something proves that it works.
-  - [x] The way back to the end has its own place under the thread: no line to open is ever behind it.
-  - [x] A change shows its old and new lines, a written file its lines, every request the whole path of its file; never the JSON.
-  - [x] Older messages are on offer only once the site says that there are some; what does not come is said, and what cannot be read here is said once.
-  - [x] A session without a message yet says that its conversation opens with the first one, and asks to check nothing.
-- [x] **Lot 5c — Findings of the review of lot 5b** (one test seen failing first for each)
-  - [x] Older messages that did not come are still said after a cut, with the way to ask for them again.
-  - [x] A late answer to an old question about the session neither hides a newer doubt nor brings one back.
-  - [x] Only a conversation that begins with its first question has nothing before it: one that is shared late says that what came before cannot be read.
-  - [x] An answer that the page cannot read does not condemn the older messages: they can be asked for again.
-  - [x] A request of any size, depth or shape is drawn at once: its start stays, a cut number is not shown as a whole one, and the end of a request whose start is missing is not shown.
-  - [x] What a person reads of a request keeps its place while the rest of it comes; only the request of an open call is read.
-  - [x] What the page says of the messages before has its place from the first drawing on: no line moves under a finger when it comes.
-- [ ] **Lot 6 — Gate**
+- [ ] **Lot 1 — The size of the terminal reaches the page (§4, relay)**
+  - [ ] `x-term-size` of an open terminal, of its session and incarnation, with two integers from 1 to 65,535, updates the size and goes to the page in order with the output: no credit, never a `term.resize`. Anything else is ignored and cuts nothing.
+  - [ ] Tests: `tests/workstation-size-relay.test.ts`, seen red first. Pull request 1 owns `tests/workstation-size.test.ts`; a separate file keeps the two pull requests apart.
+- [ ] **Lot 2 — Older messages can be read (§2)**
+  - [ ] `GET /api/v1/chat/sessions/:sid/history[?before=<16 hex>]`, after the checks of the two other actions; `authorized()` again after the wait.
+  - [ ] `chat/history.ts`: one object per feed, one request at a time, the pages kept and served again, bounds per page and per view, every record checked, only `started` and `user_message` among the statuses.
+  - [ ] `x-sx-history` only while the watch is live; `x-sx-page` back through the watch. No credit, no journal, no live cursor, no log.
+  - [ ] Tests: `tests/chat/older.test.ts`, seen red first.
+- [ ] **Lot 3 — The list says that a session waits (§5)**
+  - [ ] The trunk adapter lets `x-sx-summary` and `x-workstation-name` of channel 0 through on a live link, and nothing else.
+  - [ ] `broker/notices.ts`: summaries by session, 512 at most, shown on a row of the same share only; the name rules of `CM-RECORDS.md`. Cleared with the watch, the list and the link; a summary leaves with its row.
+  - [ ] The list goes out once a second at most; a row that a summary would take above 7 KiB goes without it.
+  - [ ] Tests: `tests/workstation-notices.test.ts` and one more in `tests/trunk-v1.test.ts`, seen red first.
+- [ ] **Lot 4 — Gate**
   - [ ] `make -f packages/remote/Makefile typecheck-remote` and `test-remote`.
-  - [x] Captures of the browser gate at 1440, 768 and 412 px, in a light and in a dark browser.
+  - [ ] `make -f packages/remote/Makefile test-remote-db`.
+  - [ ] Lab replay, after merge of the image: see "What the lab replays" in the spec.
