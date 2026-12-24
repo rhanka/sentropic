@@ -577,6 +577,42 @@ for (const order of ['before the first successor heartbeat', 'after the first su
   });
 }
 
+test('the resume read excludes a competing writer only within the original heartbeat budget', { skip }, async t => {
+  const pool = new pg.Pool({ connectionString: url(app), max: 1 });
+  const old = await controlledSite(t, pool);
+  const release = Promise.withResolvers<void>();
+  t.after(() => release.resolve());
+  let locked = false;
+  pool.once('connect', client => {
+    const query = client.query.bind(client);
+    t.mock.method(client, 'query', async (sql: string, args?: unknown[]) => {
+      const result = await query(sql, args);
+      if (sql === brokerHeartbeatSql) old.clock.advance(900);
+      if (sql.endsWith('for share')) {
+        assert.equal(result.rowCount, 1);
+        locked = true;
+        await release.promise;
+      }
+      return result;
+    });
+  });
+  await cut(old);
+  await eventually(async () => locked, 'no confirmation read');
+  old.clock.advance(599);
+  assert.equal(await old.ready(), 503);
+  const compete = 'select 1 from remote.v1_control_state for update nowait';
+  await asRole(app, client => assert.rejects(client.query(compete), { code: '55P03' }));
+  old.clock.advance(1);
+  await eventually(async () => pool.totalCount === 0, 'the 1500 ms deadline did not discard the socket');
+  const successor = await timedSite(t);
+  assert.equal(successor.live.controlState.snapshot().recoveryRequired, true);
+  release.resolve();
+  assert.equal(await old.ready(), 503);
+  old.clock.advance(500);
+  await eventually(async () => (await old.status()).superseded, 'the successor must fence the old boot');
+  assert.equal(await old.ready(), 503);
+});
+
 test('one silent heartbeat backend for 10 seconds preserves the original grant', { skip }, async t => {
   await setup();
   const pool = new pg.Pool({ connectionString: url(app), max: 1 });
