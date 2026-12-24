@@ -10,7 +10,7 @@ import type { Duplex } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import type { TestContext } from 'node:test';
 import { chromium } from 'playwright';
-import type { Page } from 'playwright';
+import type { BrowserContextOptions, Page } from 'playwright';
 import type { MondayRuntimeDeps } from '../../../src/main.ts';
 import { InMemoryControlStateStore } from '../../../src/server/control-state-store.ts';
 import { createEdge } from '../../browser-gate/edge.ts';
@@ -31,7 +31,25 @@ export const screenshots = async (page: Page, name: string) => {
   await page.setViewportSize({ width: 1440, height: 900 });
 };
 
-export async function liveBrowser(t: TestContext, overrides: MondayRuntimeDeps = {}, locale = 'fr-CA', colorScheme: 'light' | 'dark' = 'light') {
+/** A phone, held by one hand. */
+export const PHONE = { viewport: { width: 412, height: 900 }, hasTouch: true, isMobile: true } as const;
+/** One finger goes from a point of the page to another, and leaves the screen at rest. */
+export async function swipe(page: Page, from: { readonly x: number; readonly y: number }, by: { readonly x?: number; readonly y?: number }) {
+  const session = await page.context().newCDPSession(page);
+  const touch = (type: 'touchStart' | 'touchMove' | 'touchEnd', part: number) => session.send('Input.dispatchTouchEvent', {
+    type, touchPoints: type === 'touchEnd' ? [] : [{ x: from.x + (by.x ?? 0) * part, y: from.y + (by.y ?? 0) * part }],
+  });
+  await touch('touchStart', 0);
+  for (let step = 1; step <= 20; step++) { await touch('touchMove', step / 20); await page.waitForTimeout(16); }
+  // A finger that stops before it leaves throws nothing: the page rests where it was put.
+  await page.waitForTimeout(100);
+  await touch('touchMove', 1);
+  await touch('touchEnd', 1);
+  await session.detach();
+}
+
+export async function liveBrowser(t: TestContext, overrides: MondayRuntimeDeps = {}, locale = 'fr-CA', colorScheme: 'light' | 'dark' = 'light',
+  screen: BrowserContextOptions = { viewport: { width: 1440, height: 900 } }) {
   const live = await liveRuntime(t, { REMOTE_PUBLIC_PORT: '8080' }, undefined, overrides);
   const origin = live.config.base.publicOrigin;
   const issuer = live.config.base.oidcIssuer;
@@ -63,7 +81,7 @@ export async function liveBrowser(t: TestContext, overrides: MondayRuntimeDeps =
     args: ['--disable-dev-shm-usage', '--host-resolver-rules=MAP ' + hosts.remote + ' 127.0.0.1,MAP ' + hosts.issuer + ' 127.0.0.1,MAP * ~NOTFOUND,EXCLUDE 127.0.0.1'],
   });
   t.after(() => browser.close());
-  const context = await browser.newContext({ ignoreHTTPSErrors: true, locale, colorScheme, viewport: { width: 1440, height: 900 } });
+  const context = await browser.newContext({ ignoreHTTPSErrors: true, locale, colorScheme, ...screen });
   const page = await context.newPage();
   const confirmPasskey = (target: Page) => target.getByRole('button', { name: 'Passkey', exact: true }).click();
   await page.goto(origin + '/');

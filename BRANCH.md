@@ -76,6 +76,8 @@
 - [ ] **Lot 5 — Terminal as the second view**
   - [x] A cut says what happens from its first second, for how long, and that the typing is closed; the last content stays. The page tells its own lost link from the one of the workstation.
   - [x] Nothing dark is on the page before something is written in the terminal; a session that does not open leaves no empty frame.
+- [ ] **Lot 5b — Usable after a real conversation** (trial of 23 December on a phone, one browser test at 412 px for each defect)
+  - [x] The doubt about the session goes away as soon as something proves that it works.
 - [ ] **Lot 6 — Gate**
   - [ ] `make -f packages/remote/Makefile typecheck-remote` and `test-remote`.
   - [x] Captures of the browser gate at 1440, 768 and 412 px, in a light and in a dark browser.
