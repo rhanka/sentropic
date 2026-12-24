@@ -337,7 +337,7 @@
     "src/server/step-up.ts": "8915cf4f4f37c16a2410ae0732b97920f16e02478f3964e37db515752c6d5d19",
     "src/ui/catalogue/transport.ts": "d60c1f23ef56ea5d1d7da9224d0ccb86fd9e7a73d31486ae0a70b2eb0157439a",
     "src/ui/session-controls/view.ts": "3e0ac7c50568f24ca29768d91114796f56dad73b603a8a48e4ee2e4c3507f936",
-    "src/ui/terminal/view.ts": "e3d04a979c1010be01657d376b6aae65142c1d184380abaeddd217da7709ccf3",
+    "src/ui/terminal/view.ts": "f6a57c9fb74288c8eb4d71e16d2ddd33cccef850fbaad94f351553b02de0d1b6",
     "src/ui/terminal/xterm-modules.d.ts": "09e03d5fd947b27b81ab6e65f62e5f0a18fdfa8a6bf83b96684b87c5e45c720f",
     "src/ui/terminal/xterm.ts": "859a48477fb6b9e8637dfffeec2d96d209fdc4b985e23f37875b059ceb0ae824",
     "tests/audit-http-sink.test.ts": "9f191f80166998107c012bba43e7151bb840d7bc89270c6751a0e1be25e64b4c",
