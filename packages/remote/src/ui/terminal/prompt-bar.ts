@@ -1,3 +1,4 @@
+import type { Draft } from '../chat/drafts.ts';
 import type { MessageKey } from '../i18n/messages.ts';
 import { setLabel, setText } from '../i18n/text.ts';
 import { action } from '../session-controls/view.ts';
@@ -11,6 +12,8 @@ const sendLabels: Record<SendState, MessageKey> = {
 };
 
 export interface PromptBarOptions {
+  /** What was written here and has not been sent. It outlives this field. */
+  draft?: Draft;
   /** Runs now, or once control is there: taking control and sending is one gesture. */
   withControl(run: () => void): void;
   /** Sends a text and its return, then says once what became of it. */
@@ -36,6 +39,9 @@ export function mountPromptBar(parent: HTMLElement, options: PromptBarOptions) {
     type: 'text', className: 'st-control st-control--md',
     autocomplete: 'off', spellcheck: false, enterKeyHint: 'send',
   });
+  const draft = options.draft ?? { text: '' };
+  input.value = draft.text;
+  input.addEventListener('input', () => { draft.text = input.value; });
   setLabel(input, 'terminal.command', 'placeholder');
   setLabel(input, 'terminal.sendLine');
   const sendButton = Object.assign(doc.createElement('button'), { type: 'submit', className: 'st-button st-button--primary st-button--md' });
@@ -54,10 +60,10 @@ export function mountPromptBar(parent: HTMLElement, options: PromptBarOptions) {
   });
   function send() {
     // Read when it leaves: what goes is what the field shows.
-    const text = input.value;
+    const text = draft.text = input.value;
     options.submit(text, (outcome) => {
       // Only what left goes: a text written meanwhile stays, and so does one that did not arrive.
-      if (outcome === 'sent' && input.value.startsWith(text)) input.value = input.value.slice(text.length);
+      if (outcome === 'sent' && input.value.startsWith(text)) draft.text = input.value = input.value.slice(text.length);
     });
   }
   const chipButtons = quickChips.map(([label, data]) =>
@@ -78,5 +84,9 @@ export function mountPromptBar(parent: HTMLElement, options: PromptBarOptions) {
     for (const chip of chipButtons) chip.disabled = !control;
   }
   show('off', false);
-  return { show, dispose() { show('over', false); input.value = ''; bar.remove(); } };
+  return {
+    show,
+    clear() { draft.text = input.value = ''; },
+    dispose() { show('over', false); bar.remove(); },
+  };
 }

@@ -2,6 +2,7 @@ import { setText } from '../i18n/text.ts';
 import type { openTerminal } from '../terminal/view.ts';
 import { commands } from './commands.ts';
 import { controls } from './controls.ts';
+import type { Draft } from './drafts.ts';
 import { conversationFeed } from './feed.ts';
 import type { Message, Permission } from './model.ts';
 import type { FeedState, Fields } from './reader.ts';
@@ -14,6 +15,8 @@ interface Options {
   readonly terminal: ReturnType<typeof openTerminal>;
   readonly sid: string;
   readonly fetcher: typeof fetch;
+  /** What was written here and has not been sent. It outlives this conversation. */
+  readonly draft: Draft;
   /** Who answers: « Claude ». Empty when unknown. */
   agent(): string;
   /** The list says that this session waits for the person. */
@@ -28,7 +31,7 @@ const requestsOf = (message?: Message) =>
   (message?.blocks ?? []).filter((block): block is Permission => block.type === 'permission' && !block.outcome && block.expiresAt > Date.now());
 
 /** The conversation of the open session, and the field to answer. A cut takes nothing off the screen. */
-export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, agent, waiting, panes }: Options) {
+export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft, agent, waiting, panes }: Options) {
   const doc = parent.ownerDocument;
   const win = doc.defaultView!;
   const banner = Object.assign(doc.createElement('p'), { slot: 'status' });
@@ -46,7 +49,7 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, agent
   const changed = () => { frame ||= win.requestAnimationFrame(draw); };
   const feed = conversationFeed({ sid, fetcher, changed, receipt: heard });
   const log = threadView(parent, () => void feed.askOlder());
-  const actions = commands(sid, fetcher, terminal, () => {
+  const actions = commands(sid, fetcher, terminal, draft, () => {
     const turn = current(feed.messages);
     // Nobody answers what the screen does not show yet.
     const state = feed.unseen ? 'connecting' : stateNow(!feed.messages.length);

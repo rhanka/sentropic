@@ -63,7 +63,8 @@
   - [x] The field of the terminal is always open, and one tap takes control and sends; a refusal, a cut or a change of mind sends nothing, then or later.
   - [x] The same gesture in the conversation, through the terminal; nothing leaves while the session waits for an answer of the person.
   - [x] A square takes the place of the arrow while the agent works: one tap stops the answer, the draft stays, and a stop without effect says so.
-  - [ ] A draft that survives every state; the whole gesture proved with a real Claude session.
+  - [x] A text that was not sent waits in its session: opening another one, or going back to the list, loses none. The memory of the page alone holds it, and it leaves with its share or its account.
+  - [ ] The whole gesture proved with a real Claude session.
 - [ ] **Lot 5 — Terminal as the second view**
   - [ ] Five states; the last content stays during a cut.
 - [ ] **Lot 6 — Gate**

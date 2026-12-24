@@ -1,4 +1,5 @@
 import type { openTerminal } from '../terminal/view.ts';
+import type { Draft } from './drafts.ts';
 import type { Message } from './model.ts';
 import { sessionPath } from './reader.ts';
 import type { FeedState, Fields } from './reader.ts';
@@ -21,7 +22,7 @@ interface Context {
 }
 
 /** What the person writes, sends and stops in the conversation. */
-export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, context: () => Context, changed: () => void) {
+export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, draft: Draft, context: () => Context, changed: () => void) {
   let request: AbortController | undefined;
   let deadline: ReturnType<typeof setTimeout> | undefined;
   /** What was sent and has no answer yet. `key`: it left by the route of the messages. */
@@ -29,10 +30,9 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, co
   let halt: { readonly turn: string; silent?: string; timer?: ReturnType<typeof setTimeout> } | undefined;
   let fencedEpoch: number | undefined;
   let outcome = '';
-  let draft = '';
 
   /** The program takes this text by itself. Any other text is typed in its terminal, as from a keyboard. */
-  const direct = () => context().capabilities?.literalInput === qualified && !/[\t\n]/.test(draft);
+  const direct = () => context().capabilities?.literalInput === qualified && !/[\t\n]/.test(draft.text);
 
   /** The turn that keeps the button for its stop. One that was stopped and says nothing more leaves it. */
   function running(): Message | undefined {
@@ -63,7 +63,7 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, co
     request = undefined;
     outcome = value;
     // Only what left goes: a text written meanwhile stays, and so does one that did not arrive.
-    if (value === 'applied' && draft.startsWith(current.content)) draft = draft.slice(current.content.length);
+    if (value === 'applied' && draft.text.startsWith(current.content)) draft.text = draft.text.slice(current.content.length);
     if (value !== 'uncertain') current = undefined;
     changed();
   }
@@ -71,7 +71,7 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, co
   async function post(path: string, body: Fields) {
     const { epoch, view } = terminal.snapshot();
     const key = epoch + ':' + crypto.randomUUID();
-    current = { key, content: draft };
+    current = { key, content: draft.text };
     outcome = 'pending';
     const operation = request = new AbortController();
     deadline = setTimeout(() => finish('uncertain'), 30000);
@@ -101,14 +101,15 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, co
 
   function leave() {
     // Control can take a while: what was true at the tap is read again.
-    if (blocked() || !draft.trim()) { changed(); return; }
+    const content = draft.text;
+    if (blocked() || !content.trim()) { changed(); return; }
     if (direct()) {
-      void post(sessionPath(sid) + '/messages', { content: draft, clientCapabilities: { serverToolApproval: true } });
+      void post(sessionPath(sid) + '/messages', { content, clientCapabilities: { serverToolApproval: true } });
       return;
     }
-    current = { content: draft };
+    current = { content };
     outcome = 'pending';
-    const left = terminal.submit(draft, (result) => finish(result === 'sent' ? 'applied' : result === 'refused' ? 'kept' : 'unconfirmed'));
+    const left = terminal.submit(content, (result) => finish(result === 'sent' ? 'applied' : result === 'refused' ? 'kept' : 'unconfirmed'));
     if (!left) finish('kept');
     changed();
   }
@@ -125,7 +126,7 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, co
       if (current?.key) finish('uncertain');
     },
     get outcome() { return outcome; },
-    get draft() { return draft; },
+    get draft() { return draft.text; },
     /** What a tap does now: it can take control first. */
     get reach() { return terminal.snapshot().send; },
     get running() { return running() !== undefined; },
@@ -133,11 +134,11 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, co
     get stopping() { return halt !== undefined && halt.silent === undefined && context().turn?.key === halt.turn; },
     edit(value: string) {
       if (current && outcome === 'uncertain') return;
-      draft = value;
+      draft.text = value;
       if (!current) outcome = '';
     },
     send(message: string) {
-      if (blocked() || message !== draft || !message.trim()) { changed(); return; }
+      if (blocked() || message !== draft.text || !message.trim()) { changed(); return; }
       if (new TextEncoder().encode(message).length > 8192 || /[\x00-\x08\x0b-\x1f\x7f-\x9f\ud800-\udfff]/u.test(message)) {
         outcome = 'invalid';
         changed();
@@ -176,7 +177,7 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, co
       forgetHalt();
       request?.abort();
       request = current = undefined;
-      draft = outcome = '';
+      outcome = '';
     },
   };
 }
