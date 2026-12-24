@@ -53,7 +53,9 @@ export async function readPage(
     let looking = !!observe;
     let inspected = 0;
     const scan = await readBack(handle, boundary, line => {
-      const record = parseRecord(line, sessionId, cwd);
+      const record = parseRecord(line, sessionId, cwd, marker => {
+        if (looking) looking = !!observe?.(marker);
+      });
       if (!record && !line.oversized) return true;
       if (record) verified = true;
       // A summary can look past the current prompt for the last model. Keep
