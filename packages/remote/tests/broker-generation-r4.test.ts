@@ -170,6 +170,31 @@ test('the heartbeat budget expires on monotonic time even if UTC steps back befo
   await gen.close();
 });
 
+test('a query-only renewal can update status but cannot reconfirm held observations', async () => {
+  const clock = new Clock();
+  clock.advance(startMs);
+  const fake = createPool();
+  const rows: boolean[][] = [];
+  const gen = createBrokerGeneration({
+    pool: fake.pool, clock, qualifiedClock: { sample: () => sample(clock.now() - startMs, clock.now()) },
+    hooks: {
+      onGenerationLost() {}, onSuperseded() {}, needsReconfirmation: () => true,
+      onHeartbeatRow: (_row, locked, restored) => rows.push([locked, restored]),
+    },
+  });
+  await gen.claim();
+  gen.start();
+  fake.setFail(true);
+  clock.advance(2_000);
+  await new Promise(r => setImmediate(r));
+  assert.equal(gen.isConfirmed(), false);
+  fake.setFail(false);
+  clock.advance(2_000);
+  await new Promise(r => setImmediate(r));
+  assert.deepEqual(rows.at(-1), [false, true]);
+  await gen.close();
+});
+
 test('two full heartbeat attempts fit even after a slow renewal at maximum clock uncertainty', async () => {
   const clock = new Clock();
   clock.advance(startMs);
