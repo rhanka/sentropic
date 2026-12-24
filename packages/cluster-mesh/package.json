@@ -1346,6 +1346,7 @@
     "docs/memory-workstation.md",
     "scripts/install-lane-pilot.sh",
     "contracts",
+    "assets/claude-live-text",
     "assets/local",
     "assets/memory-host",
     "assets/storage",

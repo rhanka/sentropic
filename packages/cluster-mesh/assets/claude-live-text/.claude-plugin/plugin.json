@@ -1,0 +1,5 @@
+{
+  "name": "sentropic-live-text",
+  "version": "0.1.0",
+  "description": "Show growing answers to the workstation while it follows this Claude Code session."
+}
