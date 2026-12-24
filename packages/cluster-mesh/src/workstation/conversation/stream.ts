@@ -41,6 +41,7 @@ export class ConversationStream {
   #updating = false; // Only a scheduled poll can retry a contested share read.
   #handoffFailures = 0;
   #misses = 0;
+  #readAfterSnapshot = false;
   #openingBytes = 0;
   #lastLineAt = 0;
   #running = false;
@@ -69,10 +70,12 @@ export class ConversationStream {
   }
 
   grant(watch: SxWatch): void {
-    if (this.#log.grant(watch) && !this.#misses && !this.#updating && this.#log.writable) {
+    if (this.#log.grant(watch) && !this.#misses && !this.#updating && (this.#log.writable || this.#openingReady)) {
       void this.tick().catch(() => undefined);
     }
   }
+
+  get #openingReady() { return this.#readAfterSnapshot && !!this.#live && this.#log.canSample; }
 
   #stopLive(): void {
     void this.#live?.close();
@@ -267,6 +270,7 @@ export class ConversationStream {
     const channel = this.#channel;
     if (this.#running || !channel) return;
     this.#running = true;
+    if (this.#openingReady) this.#readAfterSnapshot = false;
     this.#updating = false;
     try {
       if (!await this.#permitted(channel)) return;
@@ -317,6 +321,7 @@ export class ConversationStream {
         this.#history = new History(next, this.#start, this.producer);
         this.#log.capabilities(page.events.length, page.partial);
         this.#log.append(page.events);
+        this.#readAfterSnapshot = !this.#turns && next.status === 'busy';
         this.#turns = page.turns;
         this.#follower = new Follower(next.transcript, page.boundary, page.skipFragment);
         this.#lastLineAt = this.options.now();
@@ -363,5 +368,9 @@ export class ConversationStream {
           record => this.#handoff(channel, current => channel.send(record, current) > 0));
       }
     } finally { this.#running = false; }
+    // The plugin can publish while the opening snapshot waits for credit.
+    // Once it drains, make one fresh, authorized reading without waiting
+    // for the next timer, even if the last grant arrived during dispatch.
+    if (this.#openingReady && this.#channel === channel && !this.#updating) await this.tick();
   }
 }

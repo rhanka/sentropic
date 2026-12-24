@@ -182,6 +182,54 @@ describe('live text under the same consent, handoff and journal as finished text
     } finally { stream.close(); }
   });
 
+  it.each([
+    { when: 'during dispatch', during: true, full: false },
+    { when: 'after dispatch', during: false, full: false },
+    { when: 'after exactly eight records', during: false, full: true },
+  ])('reads a republished word on reopen when credit arrives $when', async ({ during, full }) => {
+    // With capabilities and the current question, eight records use the entire first window.
+    const history = full ? idle : [...idle, user('prev', 'before'), answer('old', 'three'), turnEnd('end')];
+    const { stream, channel, watch, claude, sent } = await opened(2,
+      history.join('') + user('current', 'go', { promptId: 'prompt-1' }), true);
+    claude.setSession({ status: 'busy' });
+    const h = host(-1, false, join(claude.env.HOME, '.config'));
+    h.beforePiece(async i => {
+      if (!i) return;
+      stream.detach();
+      await until(() => readdirSync(h.dir).length === 0);
+    });
+    await h.run([piece('first '), piece('more ')]);
+    for (let ms = 0; ms < 2000; ms += 200) await h.advance(200);
+    expect(existsSync(h.file('live'))).toBe(false);
+
+    const back = new ConversationStream(stream.identity, channel.sid, stream.options);
+    const rows = () => sent.slice(2);
+    try {
+      const start = { ...watch, ch: 3, sendLimitSeq: 8 };
+      const grant = async () => {
+        expect(existsSync(h.file('want'))).toBe(true);
+        await h.advance(200);
+        expect(h.read().text).toBe('first more ');
+        await h.advance(CONVERSATION_POLL_MS - 200);
+        if (!during) await back.tick();
+        expect(rows()).toHaveLength(8);
+        const bytes = rows().reduce((sum, record) => sum + Buffer.byteLength(JSON.stringify(record)), 0);
+        back.grant({ ...start, s: 2, receivedThroughSeq: 8, receivedThroughBytes: bytes,
+          sendLimitSeq: 16, sendLimitBytes: bytes + 131072 });
+      };
+      expect(back.attach({ ...channel, ch: 3, handoff: async send => {
+        await channel.handoff(send);
+        if (during && rows().length === 8) await grant();
+      } }, start, false)).toBe(true);
+      await back.tick();
+      if (!during) await grant();
+      // No further timer tick. The grant alone can finish the snapshot and read the word.
+      await until(() => rows().length === history.length + 3);
+      expect(rows().slice(-2).map(e => e.payload.data.status ?? e.payload.data.delta))
+        .toEqual(['user_message', 'first more ']);
+    } finally { back.close(); }
+  });
+
   it.each(['live', 'finished', 'changed'])('validates in-flight deltas against the %s text before replay', async source => {
     const { stream, channel, watch, producer, sent, put, claude, want } = await live();
     try {
