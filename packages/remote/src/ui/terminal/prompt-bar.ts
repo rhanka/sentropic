@@ -1,9 +1,23 @@
+import type { Draft } from '../chat/drafts.ts';
 import type { MessageKey } from '../i18n/messages.ts';
 import { setLabel, setText } from '../i18n/text.ts';
 import { action } from '../session-controls/view.ts';
+import type { Outcome } from './submission.ts';
+
+/** What one tap on the send button does now. `over`: this session takes nothing any more. */
+export type SendState = 'send' | 'take' | 'asking' | 'sending' | 'off' | 'over';
+const sendLabels: Record<SendState, MessageKey> = {
+  send: 'terminal.send', take: 'terminal.takeSend', asking: 'control.requesting', sending: 'terminal.sending',
+  off: 'terminal.send', over: 'terminal.send',
+};
 
 export interface PromptBarOptions {
-  sendLine(data: string): boolean;
+  /** What was written here and has not been sent. It outlives this field. */
+  draft?: Draft;
+  /** Runs now, or once control is there: taking control and sending is one gesture. */
+  withControl(run: () => void): void;
+  /** Sends a text and its return, then says once what became of it. */
+  submit(text: string, done: (outcome: Outcome) => void): boolean;
   sendKey(data: string): boolean;
   focusTerminal(): void;
 }
@@ -23,36 +37,56 @@ export function mountPromptBar(parent: HTMLElement, options: PromptBarOptions) {
   form.className = 'st-chatComposer__actions';
   const input = Object.assign(doc.createElement('input'), {
     type: 'text', className: 'st-control st-control--md',
-    autocomplete: 'off', spellcheck: false,
+    autocomplete: 'off', spellcheck: false, enterKeyHint: 'send',
   });
+  const draft = options.draft ?? { text: '' };
+  input.value = draft.text;
+  input.addEventListener('input', () => { draft.text = input.value; });
   setLabel(input, 'terminal.command', 'placeholder');
   setLabel(input, 'terminal.sendLine');
   const sendButton = Object.assign(doc.createElement('button'), { type: 'submit', className: 'st-button st-button--primary st-button--md' });
-  setText(sendButton, 'terminal.send');
   form.append(input, sendButton);
   const chips = doc.createElement('div');
   chips.className = 'st-filterBar';
   chips.setAttribute('role', 'group');
   setLabel(chips, 'terminal.keys');
-  let enabled = false;
+  let state: SendState;
+  let keys: boolean;
   form.addEventListener('submit', (event) => {
     event.preventDefault();
-    if (enabled && input.value.length && options.sendLine(input.value + '\r')) input.value = '';
+    if (state !== 'send' && state !== 'take') return;
+    if (input.value) options.withControl(send);
+    else input.focus();
   });
+  function send() {
+    // Read when it leaves: what goes is what the field shows.
+    const text = draft.text = input.value;
+    options.submit(text, (outcome) => {
+      // Only what left goes: a text written meanwhile stays, and so does one that did not arrive.
+      if (outcome === 'sent' && input.value.startsWith(text)) draft.text = input.value = input.value.slice(text.length);
+    });
+  }
   const chipButtons = quickChips.map(([label, data]) =>
     action(chips, label, () => {
-      if (!enabled) return;
-      if (options.sendKey(data)) options.focusTerminal();
+      if (keys && options.sendKey(data)) options.focusTerminal();
     }),
   );
   bar.append(form, chips);
   parent.append(bar);
-  function setEnabled(next: boolean) {
-    enabled = next;
-    input.disabled = sendButton.disabled = !next;
-    chips.setAttribute('aria-disabled', String(!next));
-    for (const chip of chipButtons) chip.disabled = !next;
+  /** The field is always open: a text can wait in it for control, or for the workstation. The keys need control. */
+  function show(next: SendState, control: boolean) {
+    state = next;
+    keys = control;
+    setText(sendButton, sendLabels[next]);
+    sendButton.disabled = next === 'off' || next === 'over';
+    input.readOnly = next === 'over';
+    chips.setAttribute('aria-disabled', String(!control));
+    for (const chip of chipButtons) chip.disabled = !control;
   }
-  setEnabled(false);
-  return { setEnabled, dispose() { setEnabled(false); input.value = ''; bar.remove(); } };
+  show('off', false);
+  return {
+    show,
+    clear() { draft.text = input.value = ''; },
+    dispose() { show('over', false); bar.remove(); },
+  };
 }

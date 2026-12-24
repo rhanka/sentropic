@@ -4,6 +4,8 @@ import type { ConnStateHint } from '../catalogue/conn-state.ts';
 import { inputBytes, inputRecords, recordBytes } from '../../broker/flow.ts';
 import { receiveWindow } from '../catalogue/transport.ts';
 import type { BrowserTransport } from '../catalogue/transport.ts';
+import type { Draft } from '../chat/drafts.ts';
+import { icon } from '../ds/icons.ts';
 import { action, confirmation } from '../session-controls/view.ts';
 import type { StopIfIncarnation } from '../session-controls/view.ts';
 import { classifyStepUpRefusal, readStepUpChallenge, readStepUpPending } from '../step-up/port.ts';
@@ -12,16 +14,29 @@ import { createStepUpPrompt } from '../step-up/prompt.ts';
 import type { MessageKey } from '../i18n/messages.ts';
 import { localizeTexts, setLabel, setText, shows } from '../i18n/text.ts';
 import { mountPromptBar } from './prompt-bar.ts';
+import type { SendState } from './prompt-bar.ts';
+import { refusalOf } from './refusals.ts';
+import type { Refusal } from './refusals.ts';
+import { createSubmission, records, RETURN, STOP } from './submission.ts';
+import type { Outcome } from './submission.ts';
 import type { MountTerminal } from './xterm.ts';
 
 export interface TerminalState {
   readonly mapped: boolean;
   readonly ended: boolean;
+  /** The site said no, and why. Nothing goes on by itself. */
+  readonly refused: boolean;
   readonly view?: string;
   readonly epoch?: number;
   readonly writable: boolean;
   readonly canAcquire: boolean;
   readonly canRelease: boolean;
+  /** The name of the gesture that gives control. */
+  readonly take: MessageKey;
+  /** Some input is not confirmed: nothing more leaves before the person has looked at the terminal. */
+  readonly unsure: boolean;
+  /** What one tap on « Send » does now, here and in the conversation. */
+  readonly send: SendState;
   readonly status: string;
 }
 
@@ -31,8 +46,8 @@ interface Options {
   nextChannel(): number;
   nodeId: string;
   sid: string;
-  /** The name of the session, absent when it has none. */
-  title?: string;
+  /** The human name of the session, as the list shows it now. */
+  title(): string;
   send: BrowserTransport['send'];
   terminal: MountTerminal;
   toolbar?: HTMLElement;
@@ -44,15 +59,29 @@ interface Options {
   getConnState?: () => ConnStateHint | undefined;
   /** The list says that the workstation of this terminal is not connected. */
   away?: () => boolean;
+  /** What was written here and has not been sent. It outlives this terminal. */
+  draft?: Draft;
+  /** The session left the site: nothing that was written for it stays. */
+  forget?(): void;
+  /** Another connection to the site: this terminal opens again on it. */
+  reconnect?(): void;
+  /** Where the time of a cut passes. */
+  clock?: HTMLElement;
   close(): void;
 }
 
 const encoder = new TextEncoder();
 const maxInput = 4096;
+/** In a text, they act on the program instead of being written in it. Its return comes apart. */
+const ACTING = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/u;
+/** The button of each way out. The list has its own. */
+const WAYS = { retry: 'terminal.retry', take: 'terminal.retry', reconnect: 'link.reconnect', reload: 'refused.reload' } as const;
+/** What the status can say while the person has control. */
+const HELD: readonly MessageKey[] = ['control.granted', 'control.unsure', 'control.requesting', 'terminal.inputChecking', 'terminal.resuming'];
 /** An open the workstation leaves unanswered this long ends in a message and a retry. */
 export const OPEN_TIMEOUT_MS = 10_000;
-// The site and the workstation keep a control for as long.
-export const AWAY_MS = 30_000;
+/** A workstation whose link broke without a word is back at most this long after. A control lasts 30 s. */
+export const AWAY_MS = 47_000;
 
 function encode(bytes: Uint8Array): string {
   return btoa(String.fromCharCode(...bytes));
@@ -68,11 +97,11 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   const heading = doc.createElement('h2');
   heading.id = 'terminal-heading';
   heading.className = 'st-panelSection__heading st-typography--h4 st-navItem__title';
-  if (options.title) heading.textContent = heading.title = options.title;
-  else {
-    setText(heading, 'sessions.unnamed');
-    setLabel(heading, 'sessions.unnamed', 'title');
-  }
+  const entitle = () => {
+    const title = options.title();
+    if (heading.textContent !== title) heading.textContent = heading.title = title;
+  };
+  entitle();
   const header = doc.createElement('header');
   header.className = 'st-panelSection__header';
   header.append(heading);
@@ -80,6 +109,12 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   const status = doc.createElement('p');
   status.setAttribute('role', 'status');
   setText(status, 'terminal.opening');
+  // The bar says it above the conversation too: it is not said twice.
+  status.hidden = options.toolbar !== undefined;
+  const clock = options.clock ?? doc.createElement('small');
+  clock.hidden = true;
+  // A person hears the sentence of a cut, not each second of it.
+  clock.setAttribute('aria-hidden', 'true');
   const delivery = doc.createElement('p');
   delivery.setAttribute('role', 'status');
   const outputStatus = doc.createElement('p');
@@ -88,9 +123,23 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   host.id = 'terminal-output';
   host.setAttribute('role', 'region');
   setLabel(host, 'terminal.output');
+  host.tabIndex = -1;
+  const screen = Object.assign(doc.createElement('div'), { className: 'remote-screen' });
+  screen.append(host);
+  const end = action(screen, null, () => {
+    surface.toEnd?.();
+    if (canType() && isTerminalPaneVisible()) surface.focus();
+    else host.focus({ preventScroll: true });
+  });
+  end.classList.add('remote-screen-end', 'remote-touch');
+  end.hidden = true;
+  const endName = doc.createElement('span');
+  end.append(icon(doc, 'down'), endName);
   const controls = doc.createElement('div');
   controls.className = 'st-filterBar';
-  view.append(header, status, delivery, outputStatus, host, controls);
+  // What became of a text is said next to the field where it was written.
+  view.append(header, status, outputStatus, screen, controls, delivery);
+  if (!options.clock) status.after(clock);
   parent.append(view);
 
   let opened: Opened | undefined;
@@ -105,6 +154,9 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   let ended = false;
   let disposed = false;
   let uncertain = false;
+  // Why the last control ended, unless the person gave it back.
+  let lost: MessageKey | undefined;
+  let leaving = false;
   // MINOR-5: fires when the held grant lease lapses with no fresh `conn.state` frame,
   // so a stale in-control display cannot outlive the lease while the tab sits idle.
   let grantExpiryCancel: (() => void) | undefined;
@@ -121,6 +173,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   let ceremony: StepUpCeremony | undefined;
   // Its popup reads as closed after the handoff: the retries go on, and « Take control » starts over.
   let detached = false;
+  // What one tap asked for, to do once control is there: taking control and sending is one gesture.
+  let wish: { run(): void; dropped(): void } | undefined;
   let afterSeq: number | null = null;
   let receivedSegBytes = 0;
   let recovery: { parts: Uint8Array[]; length: number; through?: number } | undefined;
@@ -133,37 +187,78 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   let cancelOpenTimeout: (() => void) | undefined;
   // The workstation is away while this page stays connected: the terminal keeps its content.
   let onHold = false;
-  // What the status says once the workstation is back.
-  let afterHold: MessageKey | undefined;
   let cancelAway: (() => void) | undefined;
   // The site no longer knows this channel, or what it was painting is incomplete.
   let mustRequest = false;
-  const reopen = action(view, 'terminal.retry', () => {
+  let refused: Refusal | undefined;
+  let cutAt: number | undefined;
+  let ticking: ReturnType<typeof setInterval> | undefined;
+  // Nothing dark is on the page before something is written on it.
+  let painted = false;
+  const reopen = action(options.toolbar ?? view, 'terminal.retry', () => {
     if (mapped || ended || disposed) return;
-    if (epoch !== undefined) fenceWrites();
-    if (!send({ t: 'term.close', ch, sid })) return;
-    // An answer to the abandoned open can still arrive: it must not pass for the new one.
-    ch = options.nextChannel();
-    request();
-  });
+    if (refused?.way === 'reload') { doc.defaultView!.location.reload(); return; }
+    if (refused?.way === 'reconnect' && options.reconnect) {
+      setText(status, 'link.connecting');
+      refresh();
+      options.reconnect();
+      return;
+    }
+    if (refused || leaveOpen()) request();
+  }, 'primary');
   reopen.hidden = true;
-  status.after(reopen);
+  if (!options.toolbar) status.after(reopen);
 
   function settleOpen() {
     cancelOpenTimeout?.();
     cancelOpenTimeout = undefined;
     if (shows(outputStatus, 'terminal.noAnswer')) outputStatus.textContent = '';
+    if (doc.activeElement === reopen) close.focus();
     reopen.hidden = true;
   }
 
+  function uncover(now: boolean) {
+    painted = now;
+    screen.classList.toggle('remote-screen-blank', !now);
+  }
+  uncover(false);
+
+  /** A cut says since when. */
+  function count() {
+    cutAt ??= Date.now();
+    const seconds = Math.max(0, Math.floor((Date.now() - cutAt) / 1000));
+    setText(clock, seconds < 60 ? 'terminal.seconds' : 'terminal.minutes', { count: seconds < 60 ? seconds : Math.floor(seconds / 60) });
+    clock.hidden = false;
+    ticking ??= setInterval(count, 1000);
+    (ticking as unknown as { unref?: () => void }).unref?.();
+  }
+  function mend() {
+    clearInterval(ticking);
+    ticking = cutAt = undefined;
+    clock.hidden = true;
+  }
+
+  /** Says something of the control. During a cut the status speaks of the cut: `standing` says the rest on return. */
   function note(message: MessageKey) {
-    if (onHold) afterHold = message;
-    else setText(status, message);
+    if (!onHold) setText(status, message);
+  }
+
+  /** What the status says of an open terminal: « You have control » only while a key would arrive. */
+  function standing(): MessageKey {
+    if (epoch === undefined) return lost ?? (uncertain ? 'control.unsure' : 'control.released');
+    if (uncertain) return 'control.unsure';
+    if (syncing) return 'terminal.inputChecking';
+    if (recovery || applying) return 'terminal.resuming';
+    return canType() ? 'control.granted' : 'control.requesting';
+  }
+
+  function takeName(): MessageKey {
+    if (uncertain) return 'control.checked';
+    return lost === 'refused.step-up-required' ? 'control.confirm' : lost ? 'control.takeAgain' : 'control.take';
   }
 
   function endHold() {
     onHold = false;
-    afterHold = undefined;
     cancelAway?.();
     cancelAway = undefined;
   }
@@ -174,11 +269,58 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     mustRequest = true;
   }
 
+  /** The same, when the site can still hold it. A late answer never passes for the one to the next request. */
+  function leaveOpen(): boolean {
+    if (epoch !== undefined) fenceWrites('control.lost-link');
+    if (!send({ t: 'term.close', ch, sid })) return false;
+    leaveChannel();
+    return true;
+  }
+
+  /** Half a screen cannot be continued: it starts over on return, and the last one stays in place. */
+  function dropHalf() {
+    if (!recovery && !applying) return;
+    recovery = opened = undefined;
+    applying = false;
+    afterSeq = null;
+    receivedSegBytes = 0;
+  }
+
+  /** The site said no: why, and the one gesture that can help. What is on screen stays. */
+  function refuse({ say: reason, way }: Refusal) {
+    settleOpen();
+    endHold();
+    mend();
+    if (!leaveOpen()) return;
+    dropHalf();
+    submission.lose();
+    stopRequest?.abort();
+    challenge = undefined;
+    cancelStepUp();
+    clearStepUpError();
+    mapped = waiting = syncing = false;
+    // Nobody controls a terminal that did not open.
+    refused = { say: reason, way: way === 'take' ? 'retry' : way };
+    setText(status, reason);
+    if (way !== 'list') setText(reopen, WAYS[way]);
+    reopen.hidden = way === 'list';
+    refresh();
+  }
+
+  /** The terminal stays open, and its control can be asked for again. */
+  function loseControl(reason: MessageKey) {
+    fenceWrites(reason);
+    lost = reason;
+    note(reason);
+    refresh();
+  }
+
   // The window leaves right behind the open: a workstation with output to replay
   // waits for it before it answers.
   function request() {
+    refused = undefined;
     settleOpen();
-    if (mustRequest && !opened) surface.reset();
+    if (mustRequest && !opened) { surface.reset(); uncover(false); }
     mustRequest = false;
     credit = receiveWindow(ch, send);
     resuming = !!opened;
@@ -198,6 +340,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       if (mapped || ended || disposed) return;
       // A control withdrawn meanwhile stays on screen, next to the missing answer.
       setText(shows(status, 'control.revoked') ? outputStatus : status, 'terminal.noAnswer');
+      mend();
+      setText(reopen, 'terminal.retry');
       reopen.hidden = false;
       refresh();
     }, OPEN_TIMEOUT_MS);
@@ -226,24 +370,81 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   function snapshot(): TerminalState {
     const live = mapped && !onHold && !disposed && !ended;
     return Object.freeze({
-      mapped: live, ended: ended || disposed || revoked, view: live && !revoked ? viewRef : undefined,
+      mapped: live, ended: ended || disposed || revoked, refused: refused !== undefined, view: live && !revoked ? viewRef : undefined,
       epoch: live ? epoch : undefined, writable: canType(), status: status.textContent ?? '',
-      canAcquire: live && !take.disabled, canRelease: live && !release.disabled,
+      canAcquire: live && !take.disabled, canRelease: live && !release.disabled, take: takeName(), unsure: uncertain, send: sendState(),
     });
   }
 
+  /** A request for control goes on: it waits for the site, for the workstation or for the passkey of the person. */
+  function acquiring() {
+    return mapped && !onHold && (waiting || stepUpRequest !== undefined || (epoch !== undefined && !uncertain) ||
+      (stepUpPrompt.isVisible() && challenge?.startTicket !== undefined));
+  }
+
+  function sendState(): SendState {
+    if (ended || disposed) return 'over';
+    if (submission.active) return 'sending';
+    if (wish && !detached) return 'asking';
+    if (canType()) return 'send';
+    return !uncertain && !revoked && (!take.disabled || acquiring()) ? 'take' : 'off';
+  }
+
+  /** Runs now, or as soon as control is there. A refusal, a cut or a change of mind drops it. */
+  function withControl(run: () => void, dropped: () => void) {
+    if (canType()) { run(); return; }
+    const free = snapshot().canAcquire;
+    if (uncertain || (!free && !acquiring())) { dropped(); return; }
+    wish = { run, dropped };
+    delivery.textContent = '';
+    if (free) acquire();
+    else refresh();
+  }
+
+  function settleWish() {
+    const ready = canType();
+    if (!wish || (!ready && acquiring())) return;
+    const { run, dropped } = wish;
+    wish = undefined;
+    if (ready) run();
+    else dropped();
+  }
+
   function refresh() {
+    settleWish();
+    if (mapped && epoch !== undefined && !waiting && !onHold && HELD.some((message) => shows(status, message))) setText(status, standing());
+    // With a doubt, control can be there with its typing closed: one gesture opens it again.
+    const held = epoch !== undefined && !uncertain;
     // A click that starts a flow keeps the button disabled until the flow releases the popup.
-    take.disabled = !!recovery || applying || !mapped || onHold || epoch !== undefined || waiting || syncing || ended || (!!stepUpRequest && !detached);
+    take.disabled = !!recovery || applying || !mapped || onHold || held || waiting || syncing || ended || (!!stepUpRequest && !detached);
+    setText(take, takeName());
     release.disabled = epoch === undefined || waiting || ended || onHold;
-    if (options.toolbar) { take.hidden = epoch !== undefined; release.hidden = epoch === undefined; }
+    const shut = refused !== undefined || ended;
+    if (options.toolbar) { take.hidden = held || shut; release.hidden = epoch === undefined || shut; }
+    // Out of a session that opens no more, one name and one place for the way back.
+    setText(close, shut ? 'refused.toList' : 'terminal.close');
+    close.classList.toggle('st-button--primary', shut && reopen.hidden);
+    close.classList.toggle('st-button--ghost', !shut || !reopen.hidden);
+    screen.hidden = shut && !painted;
     stop.disabled = !stopIfIncarnation || !canType() || !!stopRequest;
     const enabled = canType();
     const visible = !host.closest('[hidden], [inert]');
     surface.setInputEnabled(enabled && visible);
-    promptBar.setEnabled(enabled);
+    promptBar.show(sendState(), enabled);
     if (!enabled) clearConfirmations();
     for (const listener of listeners) listener(snapshot());
+  }
+
+  // Output came while the person was reading above it.
+  let news = false;
+  /** Above the last line, the way back to it, and whether something came there. */
+  function offerEnd(came = false) {
+    const above = surface.atEnd === false;
+    news = above && (news || came);
+    end.hidden = !above;
+    end.classList.toggle('st-button--primary', news);
+    end.classList.toggle('st-button--secondary', !news);
+    setText(endName, news ? 'terminal.newOutput' : 'terminal.toEnd');
   }
 
   function clearStepUpError() {
@@ -352,26 +553,59 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     stopPrompt.hide();
   }
 
-  function sendInput(bytes: Uint8Array, origin: 'user' | 'terminal-reply'): boolean {
+  /** One record of input: its number, or nothing when it did not leave. */
+  function record(bytes: Uint8Array, origin: 'user' | 'terminal-reply'): number | undefined {
     const target = address();
-    if (host.closest('[hidden], [inert]') || !target || !canType() || epoch === undefined || !bytes.length || bytes.length > maxInput) return false;
+    if (!target || !canType() || epoch === undefined || !bytes.length || bytes.length > maxInput) return undefined;
     // Never keep the bytes of submitted input for a retry. These counters only bound in-flight input.
     if (pending.size >= inputRecords || pendingBytes + bytes.length > inputBytes) {
       if (origin === 'user') setText(delivery, 'terminal.inputFull');
-      return false;
+      return undefined;
     }
-    if (origin === 'terminal-reply' && pending.size) return false;
+    if (origin === 'terminal-reply' && pending.size) return undefined;
     const next = inSeq + 1;
-    if (send({ ...target, t: 'term.in', epoch, inSeq: next, ackThrough, origin, dataB64: encode(bytes) }) && !disposed) {
-      inSeq = next;
-      pending.set(next, bytes.length);
-      pendingBytes += bytes.length;
-      return true;
-    }
-    return false;
+    if (!send({ ...target, t: 'term.in', epoch, inSeq: next, ackThrough, origin, dataB64: encode(bytes) }) || disposed) return undefined;
+    inSeq = next;
+    pending.set(next, bytes.length);
+    pendingBytes += bytes.length;
+    // Who writes reads the answer.
+    if (origin === 'user') surface.toEnd?.();
+    return next;
+  }
+
+  const submission = createSubmission((bytes) => record(bytes, 'user'), refresh);
+  // Nothing gets between a text and its return.
+  function sendInput(bytes: Uint8Array, origin: 'user' | 'terminal-reply'): boolean {
+    return !submission.active && !host.closest('[hidden], [inert]') && record(bytes, origin) !== undefined;
   }
 
   function key(data: string) { return sendInput(encoder.encode(data), 'user'); }
+  /** Sends a text and its return. `done` says once what became of it. False: it did not even start. */
+  function submit(text: string, done: (outcome: Outcome) => void): boolean {
+    if (!text || !canType() || submission.active) return false;
+    // Several lines are one paste for a program that can tell it, and nothing in them submits before the return.
+    const parts = records(/[\t\n]/.test(text) && surface.pasteMode ? `\x1b[200~${text}\x1b[201~` : text, maxInput);
+    const bytes = parts.reduce((sum, { length }) => sum + length, 0);
+    const trouble = ACTING.test(text) ? 'terminal.send.blocked' : bytes >= inputBytes ? 'terminal.tooLong'
+      : pendingBytes + bytes > inputBytes ? 'terminal.inputFull' : undefined;
+    if (trouble) { setText(delivery, trouble); return false; }
+    delivery.textContent = '';
+    submission.start([parts, [RETURN]], (outcome) => {
+      // What is left of it in the program would join the next text.
+      if (outcome === 'uncertain') uncertain = true;
+      if (outcome !== 'sent') setText(delivery, `terminal.send.${outcome}`);
+      done(outcome);
+    });
+    refresh();
+    return true;
+  }
+  /** Stops the answer of the program. What was asked stays asked. */
+  function interrupt(done: (outcome: Outcome) => void): boolean {
+    if (!canType() || submission.active) return false;
+    submission.start(STOP, done);
+    refresh();
+    return true;
+  }
   function stagePaste(data: string) {
     if (host.closest('[hidden], [inert]') || !canType() || !data) return;
     paste = undefined;
@@ -391,6 +625,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   function acquire() {
     const target = address();
     if (!target || !snapshot().canAcquire) return;
+    if (epoch !== undefined) { trust(); return; }
     cancelStepUp();
     clearStepUpError();
     challenge = undefined;
@@ -403,13 +638,25 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     refresh();
     send({ ...target, t: 'term.ctl', action: 'acquire' });
   }
+  /** The person has looked at the terminal, and control is still there: typing opens again. Nothing is sent again. */
+  function trust() {
+    uncertain = false;
+    delivery.textContent = '';
+    setText(status, standing());
+    refresh();
+    focusInput();
+  }
+  function focusInput() {
+    if (!options.focusChat?.() && isTerminalPaneVisible()) surface.focus();
+  }
   const release = action(options.toolbar ?? controls, 'control.release',
-    () => options.sessionAction ? options.sessionAction('release') : releaseControl());
-  function releaseControl() {
+    () => options.sessionAction ? options.sessionAction('release') : releaseControl(true));
+  function releaseControl(byHand = false) {
     const target = address();
     if (!target || epoch === undefined || waiting) return;
     waiting = true;
-    setText(status, 'control.releasing');
+    leaving = byHand;
+    note('control.releasing');
     refresh();
     send({ ...target, t: 'term.ctl', action: 'release', epoch });
   }
@@ -431,7 +678,9 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   }
 
   const promptBar = mountPromptBar(view, {
-    sendLine: key, sendKey: key, focusTerminal: () => { if (isTerminalPaneVisible()) surface.focus(); },
+    draft: options.draft,
+    withControl: (run) => withControl(run, () => setText(delivery, 'terminal.send.refused')),
+    submit, sendKey: key, focusTerminal: () => { if (isTerminalPaneVisible()) surface.focus(); },
   });
 
   const pastePrompt = confirmation(view, 'terminal.pasteSend', 'terminal.pasteCancel', () => {
@@ -542,13 +791,14 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     }
   }
 
-  const surface = options.terminal(host, { key, paste: stagePaste });
+  const surface = options.terminal(host, { key, paste: stagePaste, scrolled: () => offerEnd() });
   refresh();
 
   function clearPending() {
     if (pending.size) markUncertain();
     pending.clear();
     pendingBytes = 0;
+    submission.lose();
   }
 
   function markUncertain() {
@@ -563,9 +813,12 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       if (!waiting || epoch !== undefined) return;
       clearPending();
       uncertain = false;
+      lost = undefined;
       delivery.textContent = '';
       inSeq = ackThrough = 0;
       epoch = frame.epoch;
+      // Who types sees where, even in a program that has written nothing yet.
+      uncover(true);
       // A fresh acquire-execute granted a new epoch: the M8 write fence lifts with it.
       writeFenced = false;
       challenge = undefined;
@@ -578,6 +831,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       clearPending();
       epoch = undefined;
       syncing = false;
+      lost = leaving ? undefined : `control.${frame.state}`;
+      if (leaving) uncertain = leaving = false;
       stopRequest?.abort();
     } else if (frame.state === stepUpPendingState) {
       // r4 (M2): non-terminal, but only when the frame names the held challenge and is
@@ -642,19 +897,26 @@ export function openTerminal(parent: HTMLElement, options: Options) {
         handleStepUpRefusal(stepUpCode);
         return;
       }
+      // This answer is final: no ticket will come, so the passkey step and its window close now.
+      challenge = undefined;
       clearStepUpError();
-      stepUpPrompt.hide();
+      cancelStepUp();
     }
     waiting = false;
-    note(frame.state === 'refused-step-up-required' ? 'stepUp.step-up-required' : `control.${frame.state}`);
+    const refused = frame.state !== 'granted' && frame.epoch === undefined;
+    note(!refused ? standing() : frame.state === 'refused-step-up-required' ? 'stepUp.step-up-required' : `control.${frame.state}`);
+    // Who took control by sending stays in the field.
+    const stays = wish !== undefined;
     refresh();
-    if (frame.state === 'granted' && !options.focusChat?.() && isTerminalPaneVisible()) surface.focus();
+    if (frame.state === 'granted' && !stays) focusInput();
   }
 
   function finish(message: MessageKey) {
     ended = true;
+    refused = undefined;
     settleOpen();
     endHold();
+    mend();
     cancelGrantExpiry();
     clearPending();
     challenge = undefined;
@@ -679,7 +941,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     const timer = setTimeout(() => {
       grantExpiryCancel = undefined;
       if (disposed || ended || epoch === undefined) return;
-      fenceWrites();
+      fenceWrites('control.revoked');
       setText(status, 'control.revoked');
       refresh();
     }, Math.min(expiresAtMs - Date.now(), 2_147_483_647));
@@ -690,7 +952,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   // r4 (M8): the shared core of every authorization invalidation on this connection. Queued
   // mutations are cancelled (never resent automatically), the lease epoch is dropped and
   // write controls stay disabled until a fresh acquire grants a new epoch.
-  function fenceWrites() {
+  function fenceWrites(reason: MessageKey) {
+    if (epoch !== undefined) lost = reason;
     cancelGrantExpiry();
     waiting = false;
     clearPending();
@@ -706,22 +969,18 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   // and opens it again by itself; until its list confirms the session, nothing can be typed.
   function hold() {
     if (disposed || ended) return;
+    refused = undefined;
     settleOpen();
+    submission.lose();
     if (recovery || applying) {
-      // Half a screen cannot be continued: start over on return, and leave the last one in place.
-      if (epoch !== undefined) fenceWrites();
-      if (!send({ t: 'term.close', ch, sid })) return;
-      leaveChannel();
-      recovery = opened = undefined;
-      applying = false;
-      afterSeq = null;
-      receivedSegBytes = 0;
+      if (!leaveOpen()) return;
+      dropHalf();
     }
     resuming = !!opened;
     mapped = waiting = syncing = false;
     if (!onHold) {
       onHold = true;
-      if (!revoked) say('terminal.reconnecting');
+      if (!revoked) { say('terminal.cut'); count(); }
       const timer = setTimeout(() => {
         if (!revoked) say('terminal.away');
         refresh();
@@ -735,11 +994,9 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   // The list of the workstation is back and still holds this session.
   function back() {
     if (!onHold || disposed || ended) return;
-    const next = afterHold;
     endHold();
     if (mustRequest) { request(); return; }
-    if (mapped) say(next ?? 'control.released');
-    else {
+    if (mapped) { mend(); say(standing()); } else {
       say(opened ? 'terminal.resuming' : 'terminal.opening');
       awaitOpen();
     }
@@ -751,7 +1008,9 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   }
 
   return {
-    localize() { localizeTexts(view); refresh(); },
+    localize() { localizeTexts(view); entitle(); refresh(); },
+    /** The session has another name, or another language names it. */
+    renamed: entitle,
     visibilityChanged() { surface.setInputEnabled(canType() && !host.closest('[hidden], [inert]')); },
     snapshot,
     subscribe(listener: (state: TerminalState) => void) {
@@ -760,7 +1019,16 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       return () => { listeners.delete(listener); };
     },
     acquire,
-    release() { if (snapshot().canRelease) releaseControl(); },
+    release() { if (snapshot().canRelease) releaseControl(true); },
+    withControl,
+    submit,
+    interrupt,
+    /** Another way in may have reached the terminal: the person looks at it before anything else leaves. */
+    doubt() {
+      if (disposed || ended || uncertain) return;
+      markUncertain();
+      refresh();
+    },
     start: request,
     receive(frame: BrowserFrame) {
       if (frame.ch !== ch || disposed || ended) return;
@@ -778,6 +1046,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
             if (epoch === undefined) waiting = false;
           }
           revoked = false;
+          if (!onHold) mend();
           opened = frame;
           viewRef = typeof frame.chatViewRef === 'string' && /^[A-Za-z0-9_-]{32}$/.test(frame.chatViewRef)
             ? frame.chatViewRef : undefined;
@@ -788,7 +1057,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
             surface.hostSize?.(frame.size.cols, frame.size.rows);
           }
           if (epoch === undefined && !waiting && !stepUpRequest && !stepUpPrompt.isVisible()) {
-            note('control.released');
+            note(standing());
           }
           refresh();
           return;
@@ -821,6 +1090,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
               if (disposed || ended || !mapped || recovery || credit !== window) return;
               if (afterSeq === null || afterSeq < frame.lastSeq) afterSeq = frame.lastSeq;
               applying = false;
+              uncover(true);
               refresh();
               window.consumed(bytes.length);
             });
@@ -839,6 +1109,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
           } : undefined;
           const window = credit;
           surface.write(bytes, reply, () => {
+            if (!disposed) { uncover(true); offerEnd(true); }
             // A write finished after a cut belongs to the window of the old connection.
             if (!disposed && !ended && credit === window) window.consumed(bytes.length);
           });
@@ -858,6 +1129,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
             if (!uncertain) setText(delivery, 'terminal.inputRefused');
             releaseControl();
           }
+          submission.answered(frame.inSeq, frame.result);
           refresh();
           return;
         }
@@ -867,7 +1139,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
           if (frame.evicted) markUncertain();
           inSeq = ackThrough = frame.syncedThroughInSeq;
           syncing = false;
-          note('control.granted');
+          note(standing());
           refresh();
           return;
         case 'term.gap':
@@ -877,6 +1149,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
           afterSeq = frame.toSeq;
           receivedSegBytes = 0;
           cancelStepUp();
+          if (epoch !== undefined) note('terminal.resuming');
           setText(outputStatus, 'terminal.outputLost');
           surface.reset();
           refresh();
@@ -888,29 +1161,37 @@ export function openTerminal(parent: HTMLElement, options: Options) {
           // workstation; a delayed broker notification is never reported as a
           // failed local revocation. Any other closure stays cause-less.
           if (frame.reason === 'opt-out') {
+            options.forget?.();
+            promptBar.clear();
             surface.reset();
+            uncover(false);
             close.focus();
           }
           finish(frame.reason === 'opt-out' ? 'terminal.optOut' : 'terminal.ended');
           return;
-        case 'err':
+        case 'err': {
           if (frame.code === 'not-available' && options.away?.()) {
             leaveChannel();
             hold();
             return;
           }
-          finish('terminal.unavailable');
+          const refusal = refusalOf(frame.code, frame.retryable);
+          if (refusal.way === 'take' && mapped) loseControl(refusal.say); else refuse(refusal);
+        }
       }
     },
     // A restrictive transition on this connection (kill, quarantine, revocation) clears any
     // pending ceremony and acquire challenge: recovery never restores the previous grant.
     restrict() {
       if (disposed || ended) return;
+      refused = undefined;
       settleOpen();
       cancelAway?.();
-      fenceWrites();
+      mend();
+      fenceWrites('control.revoked');
       revoked = true;
       surface.reset();
+      uncover(false);
       close.focus();
       setText(status, 'stepUp.restricted');
       refresh();
@@ -919,7 +1200,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     // grants, ceremonies and leases are invalidated immediately at the UI too.
     grantRevoked() {
       if (disposed || ended) return;
-      fenceWrites();
+      fenceWrites('control.revoked');
       setText(status, 'control.revoked');
       refresh();
     },
@@ -933,24 +1214,25 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     back,
     suspend() {
       if (disposed || ended) return;
+      refused = undefined;
       endHold();
+      submission.lose();
       mapped = false;
       waiting = false;
       syncing = false;
       if (recovery || applying) {
-        recovery = opened = undefined;
-        applying = false;
-        afterSeq = null;
-        receivedSegBytes = 0;
+        dropHalf();
         surface.reset();
-        fenceWrites();
+        uncover(false);
+        fenceWrites('control.lost-link');
       }
       settleOpen();
       credit = receiveWindow(ch, () => false);
       dropConnectionCeremony();
       stopRequest?.abort();
       if (!stepUpRequest && !stepUpPrompt.isVisible()) {
-        setText(status, 'terminal.reconnecting');
+        setText(status, 'terminal.offline');
+        count();
       }
       refresh();
     },
@@ -969,11 +1251,13 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       listeners.clear();
       settleOpen();
       endHold();
+      mend();
       cancelGrantExpiry();
       challenge = undefined;
       clearConfirmations();
       cancelStepUp();
       stopRequest?.abort();
+      submission.lose();
       promptBar.dispose();
       surface.dispose();
       view.remove();
