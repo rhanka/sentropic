@@ -118,7 +118,7 @@
   - [x] Control is offered as soon as the terminal is back; a request made at once is not lost, and the page says when the site still keeps the control from before the cut.
   - [x] When the open session leaves the list, the list says which one, and whether it can be opened again.
   - [x] No empty place stays above the first message once the last older page came.
-- [ ] **Lot 5h — After the review of the small lot** (one test seen failing first for each defect)
+- [x] **Lot 5h — After the review of the small lot** (one test seen failing first for each defect)
   - [x] Nothing typed in the terminal leaves while an opening shows nothing yet, whoever has control, unless the person asks to see it.
   - [x] An opening whose last record never ends shows what came once nothing more comes, and says that its end can be missing.
   - [x] A text of the terminal answers no question that the screen does not show yet, and stays while the conversation is told again.
@@ -126,6 +126,7 @@
   - [x] A name and a line of a call are cut between two letters, never inside one that is written out.
   - [x] A request that bears the name of the one before is another question, and a gesture says that it stays when another one takes its place.
   - [x] A terminal that lost all of its output shows, empty, and says so.
+  - [x] The keys stay in their place, and the keyboard comes back to the terminal, when the screen of an opening shows; read at 412 × 740.
 - [ ] **Lot 6 — Gate**
   - [ ] `make -f packages/remote/Makefile typecheck-remote` and `test-remote`.
   - [x] Captures of the browser gate at 1440, 768 and 412 px, in a light and in a dark browser.

@@ -462,12 +462,10 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       (stepUpPrompt.isVisible() && challenge?.startTicket !== undefined));
   }
 
-  /** `here`: in the field of the terminal, where nothing leaves before its screen shows. */
-  function sendState(here = false): SendState {
+  function sendState(): SendState {
     if (ended || disposed) return 'over';
     if (submission.active) return 'sending';
     if (wish && !detached) return 'asking';
-    if (here && unseen()) return 'off';
     if (canType()) return 'send';
     return !uncertain && !revoked && (!take.disabled || acquiring()) ? 'take' : 'off';
   }
@@ -529,7 +527,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     const enabled = keysOpen();
     const visible = !host.closest('[hidden], [inert]');
     surface.setInputEnabled(enabled && visible);
-    promptBar.show(sendState(true), enabled);
+    promptBar.show(sendState(), enabled, unseen());
     advise(enabled);
     if (!canType()) clearConfirmations();
     for (const listener of listeners) listener(snapshot());
