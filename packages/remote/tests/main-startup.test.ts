@@ -1080,8 +1080,17 @@ async function runtimeWithFakeGeneration(
   await runtime.start();
   t.after(async () => { const stopping = runtime.stop(); clock.advance(5_000); await stopping; });
   const flush = () => new Promise((r) => setTimeout(r, 0));
-  return { runtime, clock, row, controlStateStore, heartbeatFailure, auditEvents, flush };
+  return { runtime, clock, row, controlStateStore, heartbeatFailure, auditEvents, qualifiedClock, flush };
 }
+
+test('losing the qualified clock records the cause on the lease receipt', async t => {
+  const { runtime, clock, qualifiedClock, flush } = await runtimeWithFakeGeneration(t, Date.parse(validExpiresAt));
+  const records = t.mock.method(runtime.audit, 'record');
+  t.mock.method(qualifiedClock, 'sample', () => null);
+  for (let i = 0; i < 4; i++) { clock.advance(1_500); await flush(); }
+  const loss = records.mock.calls.find(call => call.arguments[0] === 'broker-generation-unconfirmed');
+  assert.equal(loss?.arguments[2]?.reason, 'clock');
+});
 
 test('should announce the end of the predecessor barrier to a page opened during the barrier', async (t) => {
   const clock = new Clock();

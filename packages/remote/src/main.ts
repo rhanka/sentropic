@@ -10,7 +10,7 @@ import { Hono } from 'hono';
 import { parseAccept } from 'hono/utils/accept';
 import { createStubStepUpCeremonyBackend } from './auth/auth-hono-adapter.ts';
 import type { StepUpCeremonyBackend } from './auth/auth-hono-adapter.ts';
-import { BrokerAudit } from './audit/broker.ts';
+import { BrokerAudit, isBrokerLeaseLoss } from './audit/broker.ts';
 import type { BrokerReceipt } from './audit/broker.ts';
 import { AuditHttpSink } from './audit/http-sink.ts';
 import { AuditPgSink } from './audit/pg-sink.ts';
@@ -471,7 +471,9 @@ export function createMondayRemoteRuntime(
 
   const auditSink = deps.auditSink ?? createAuditSink(config.base, readCredential, clock, log);
   const audit = new BrokerAudit({
-    log: () => {},
+    log: ({ event, reason }) => {
+      if (isBrokerLeaseLoss(event)) log(`Remote ${event} (${reason})`);
+    },
     metric: () => {},
     audit: auditSink,
     // MAJOR-4: audit saturation fences write control at once — grants,
@@ -636,17 +638,17 @@ export function createMondayRemoteRuntime(
       onSuperseded: () => {
         if (superseded) return;
         superseded = true;
-        audit.record('broker-superseded');
+        audit.record('broker-superseded', 1, { ...brokerIdentity(), reason: 'superseded' });
         server.invalidateAuthorizations('superseded');
         server.releaseAllLeases();
         trunk.closeTrunk('superseded');
         host.closeBrowsers(1001);
         deps.onSuperseded?.();
       },
-      onGenerationLost: () => {
+      onGenerationLost: (reason) => {
         if (generationLost || superseded) return;
         generationLost = true;
-        audit.record('broker-generation-unconfirmed');
+        audit.record('broker-generation-unconfirmed', 1, { ...brokerIdentity(), reason });
         server.invalidateAuthorizations('generation-unconfirmed');
         trunk.closeTrunk('unconfirmed');
         server.closeTrunk();
@@ -655,7 +657,7 @@ export function createMondayRemoteRuntime(
         // Silence revokes all local authority. Only a timely conditional
         // heartbeat can reopen this boot. A takeover fences it permanently
         // and the running predecessor forces recovery on the successor.
-        audit.record('broker-authority-expired');
+        audit.record('broker-authority-expired', 1, { ...brokerIdentity(), reason: info.reason });
         server.invalidateAuthorizations('authority-expired');
         server.releaseAllLeases();
         // Single hard-expiry close path: when the timebox ceiling itself is
@@ -714,6 +716,10 @@ export function createMondayRemoteRuntime(
       },
     },
   });
+  function brokerIdentity() {
+    const { brokerGeneration: generation, bootId } = brokerGeneration.state();
+    return generation !== null && bootId !== null ? { brokerGeneration: generation, bootId } : undefined;
+  }
   const reconciler = deps.reconciler ?? createAuditReconciler({
     connectionString: dbConnectionString,
     log,
@@ -939,12 +945,7 @@ export function createMondayRemoteRuntime(
     authorityValid: () => brokerGeneration.authorityValid(),
     authorityExpiresAtMs: () => brokerGeneration.state().authorityExpiresAtMs,
     clockQualified: () => clockQualified(),
-    brokerCaller: () => {
-      const st = brokerGeneration.state();
-      return st.brokerGeneration !== null && st.bootId !== null
-        ? { brokerGeneration: st.brokerGeneration, bootId: st.bootId }
-        : undefined;
-    },
+    brokerCaller: brokerIdentity,
     verifyOwnerSession: (request) => siteLogin.verifyOwnerSession(request),
     clock,
     auditTimeoutMs: deps.auditTimeoutMs,
@@ -976,12 +977,7 @@ export function createMondayRemoteRuntime(
     authorityValid: () => brokerGeneration.authorityValid(),
     authorityExpiresAtMs: () => brokerGeneration.state().authorityExpiresAtMs,
     barrierComplete: () => brokerGeneration.barrierComplete(),
-    brokerIdentity: () => {
-      const st = brokerGeneration.state();
-      return st.brokerGeneration !== null && st.bootId !== null
-        ? { brokerGeneration: st.brokerGeneration, bootId: st.bootId }
-        : undefined;
-    },
+    brokerIdentity,
     revokeStepUpAuthorizations: (siteSessionId) => {
       void stepUpCeremony.revokeStepUpAuthorizations(siteSessionId).catch(() => undefined);
     },
@@ -1073,7 +1069,7 @@ export function createMondayRemoteRuntime(
         }
         if (clockFenced || superseded) return;
         clockFenced = true;
-        audit.record('clock-uncertain');
+        audit.record('clock-uncertain', 1, { ...brokerIdentity(), reason: 'clock' });
         server.invalidateAuthorizations('clock-uncertain');
         server.releaseAllLeases();
         void controlState.restrict('recovery_required', { reason: 'clock-uncertain' }).catch(() => undefined);

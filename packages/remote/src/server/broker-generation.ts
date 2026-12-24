@@ -139,11 +139,13 @@ export type BrokerGenerationOutcome =
   /** PostgreSQL was unreachable: the broker serves the emergency plane only. */
   | { readonly kind: 'unavailable' };
 
+type RenewalFailure = 'no-answer' | 'timeout' | 'clock';
+
 export interface BrokerGenerationHooks {
   /** Called once when the generation cannot be confirmed any more (superseded). */
   readonly onSuperseded: () => void;
   /** Called once when the 6 s unconfirmed window elapses. */
-  readonly onGenerationLost: () => void;
+  readonly onGenerationLost: (reason: RenewalFailure) => void;
   /**
    * Called once when the request-anchored authority window expires.
    * `hardExpiry` is true when the window was clamped to the v1 timebox
@@ -151,7 +153,7 @@ export interface BrokerGenerationHooks {
    * then take its single hard-expiry close path (notice, then 1008), not
    * the generation-unconfirmed close.
    */
-  readonly onAuthorityExpired?: (info: { readonly hardExpiry: boolean }) => void;
+  readonly onAuthorityExpired?: (info: { readonly hardExpiry: boolean; readonly reason: RenewalFailure }) => void;
   /** Every successful full-row heartbeat: merge newly discovered restrictions. */
   readonly onHeartbeatRow?: (row: ControlStateFullRow, reconfirmed: boolean) => void;
   /** The predecessor barrier completed and the watermark committed. */
@@ -214,6 +216,12 @@ export interface BrokerGeneration {
 // 5.9 s minus the two worst-case 250 ms UTC uncertainties.
 const queryTimeoutMs = 1_500;
 const heartbeatTimeout = new Error('heartbeat timeout');
+
+function renewalFailure(error: unknown): RenewalFailure {
+  // The transport timer, TCP and PostgreSQL's statement timeout can race.
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  return error === heartbeatTimeout || code === 'ETIMEDOUT' || code === '57014' ? 'timeout' : 'no-answer';
+}
 
 /** One deadline covers checkout and execution. Only the winner can return a row. */
 async function heartbeatQuery(pool: BrokerGenerationPool, clock: BrokerClock, generation: number, boot: string) {
@@ -293,6 +301,7 @@ export function createBrokerGeneration(options: BrokerGenerationOptions = {}): B
   let barrierDone = false;
   let barrierBootDeadline: number | null = null;
   let clockUnqualified = false;
+  let lastFailure: RenewalFailure | undefined;
   // MINOR-6: once shutdown begins, completions landing late fence silently —
   // they must not fire the superseded hook during an orderly stop.
   let closeBegun = false;
@@ -390,6 +399,7 @@ export function createBrokerGeneration(options: BrokerGenerationOptions = {}): B
         const requestSample = qualifiedSample();
         if (requestSample === null) {
           clockUnqualified = true;
+          lastFailure = 'clock';
           confirmed = false;
           return;
         }
@@ -397,7 +407,8 @@ export function createBrokerGeneration(options: BrokerGenerationOptions = {}): B
         let result;
         try {
           result = await heartbeatQuery(pool, clock, brokerGeneration, bootId);
-        } catch {
+        } catch (error) {
+          lastFailure = renewalFailure(error);
           // The previous authority still has its original deadlines while we retry.
           if (attempt === 0 && started && !closed) continue;
           confirmed = false;
@@ -418,7 +429,10 @@ export function createBrokerGeneration(options: BrokerGenerationOptions = {}): B
         checkAuthority();
         const wasConfirmed = confirmed;
         confirmed = installAuthority(requestSample, receivedAtMs);
-        if (confirmed) lastConfirmedAt = receivedAtMs;
+        if (confirmed) {
+          lastConfirmedAt = receivedAtMs;
+          lastFailure = undefined;
+        }
         mergeRow(row, confirmed && !wasConfirmed);
         return;
       }
@@ -444,7 +458,7 @@ export function createBrokerGeneration(options: BrokerGenerationOptions = {}): B
     lostAnnounced = true;
     authorityExpiresAtMs = null;
     authorityBootDeadline = null;
-    options.hooks?.onGenerationLost();
+    options.hooks?.onGenerationLost(clockUnqualified ? 'clock' : lastFailure ?? 'timeout');
   }
 
   /** Authority-expiry watchdog: an expired window cannot be extended by a late heartbeat. */
@@ -465,7 +479,7 @@ export function createBrokerGeneration(options: BrokerGenerationOptions = {}): B
     authorityExpiresAtMs = null;
     authorityBootDeadline = null;
     confirmed = false;
-    options.hooks?.onAuthorityExpired?.({ hardExpiry });
+    options.hooks?.onAuthorityExpired?.({ hardExpiry, reason: hardExpiry ? 'clock' : lastFailure ?? 'timeout' });
     checkUnconfirmed();
   }
 

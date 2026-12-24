@@ -28,6 +28,11 @@ export type BrokerEvent =
   // cond5 row 16: the workstation released a live lease because its clock jumped.
   | 'clock-jump' | 'enrollment';
 
+export function isBrokerLeaseLoss(event: BrokerEvent): boolean {
+  return event === 'broker-generation-unconfirmed' || event === 'broker-authority-expired' ||
+    event === 'broker-superseded' || event === 'clock-uncertain';
+}
+
 /**
  * Strictly allowlisted metadata carried on durable audit receipts (S5).
  * Never carries `dataB64`, typed bytes, prompts, pastes, tokens, keys, or raw IPs.
@@ -215,6 +220,7 @@ export class BrokerAudit {
   #sinks: Sinks;
   #saturated = false;
   #failures = 0;
+  #missingLeaseReason?: string;
 
   constructor(sinks: Sinks) {
     this.#sinks = sinks;
@@ -238,6 +244,9 @@ export class BrokerAudit {
     // capacity, not saturation.
     const write = Promise.resolve().then(() => this.#sinks.audit.append(receipt))
       .catch(() => {
+        // The same outage can prevent recording the loss. Preserve its cause
+        // on the next durable probe without replaying an ambiguous INSERT.
+        if (isBrokerLeaseLoss(event)) this.#missingLeaseReason = receipt.reason;
         this.#fail();
       })
       .finally(() => {
@@ -257,14 +266,15 @@ export class BrokerAudit {
     meta?: BrokerReceiptMeta,
     options: { readonly count?: number; readonly timeoutMs?: number } = {},
   ): Promise<boolean> {
-    const receipt = sanitizeReceipt(event, options.count ?? 1, meta);
+    const probe = event === 'audit-probe';
+    const receipt = sanitizeReceipt(event, options.count ?? 1, probe && this.#missingLeaseReason
+      ? { ...meta, reason: this.#missingLeaseReason } : meta);
     this.#emit(receipt);
     // MAJOR-4: bounded pending registry — at REAL capacity (before
     // admitting this write) refuse the new mutation instead of appending
     // another row or shedding. The caller fails closed (no forward) and
     // the fence fires here, at the refusal point. A just-admitted write
     // never fires the fence for its own occupancy.
-    const probe = event === 'audit-probe';
     const failures = this.#failures;
     if (this.#saturated && !probe) return false;
     if (this.#pending.size >= maxPending) {
@@ -294,6 +304,7 @@ export class BrokerAudit {
         this.#fail();
       } else if (probe) {
         if (failures !== this.#failures) return false;
+        this.#missingLeaseReason = undefined;
         this.#saturated = false;
       }
       return committed;

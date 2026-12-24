@@ -337,6 +337,12 @@ test('a discarded heartbeat result cannot merge its PostgreSQL row after the ret
   assert.equal(generation.state().authorityExpiresAtMs, deadline);
 });
 
+async function assertLeaseCause(reason: string) {
+  const receipts = await inspect(client => client.query(`select event, payload->>'reason' as cause from audit.events
+    where event in ('broker-authority-expired', 'broker-generation-unconfirmed', 'broker-superseded', 'audit-probe')`));
+  assert.ok(receipts.rows.some(row => row.cause === reason), JSON.stringify(receipts.rows));
+}
+
 test('a server refused new PostgreSQL connections can resume only its own boot', { skip }, async t => {
   await setup();
   const live = await site(t, new pg.Pool({ connectionString: url(app), max: 1, maxUses: 1 }));
@@ -350,6 +356,7 @@ test('a server refused new PostgreSQL connections can resume only its own boot',
     assert.equal((await desk.next('err')).retryable, true);
   } finally { await admin(client => client.query(`alter role ${app} login`)); }
   await eventually(async () => (await health(live, 'readyz/control')).ok, 'the same boot should resume');
+  await assertLeaseCause('no-answer');
   await workstation(t, live, []);
 });
 
@@ -372,6 +379,7 @@ test('a server taking the lease under the lock permanently fences the old server
   });
   const status = async () => (await health(old, 'healthz/control')).json();
   assert.equal((await status()).superseded, true);
+  await assertLeaseCause('superseded');
   assert.equal((await health(successor, 'readyz/control')).status, 503);
   assert.equal((await health(successor, 'readyz')).status, 200);
   const state = await recover(t, successor, 'resume-after-unclean');
@@ -469,6 +477,7 @@ for (const seconds of [3, 5, 10]) {
     if (seconds === 10) {
       const probes = await inspect(client => client.query("select 1 from audit.events where event = 'audit-probe'"));
       assert.ok(probes.rowCount! > 0, 'a fresh durable probe must precede the new passkey grant');
+      await assertLeaseCause('timeout');
     }
     // Reconnect the same terminal. Its next grant must advance past the
     // lost epoch, which the broker quite deliberately refuses to reuse.
