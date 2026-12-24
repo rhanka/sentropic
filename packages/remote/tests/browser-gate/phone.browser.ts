@@ -3,14 +3,14 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
-import type { Page } from 'playwright';
+import type { Locator, Page } from 'playwright';
 import type { ChatEvent } from '../../src/ui/chat/reader.ts';
 import { messages } from '../../src/ui/i18n/messages.ts';
 import type { MessageKey } from '../../src/ui/i18n/messages.ts';
 import { REST_MS } from '../../src/ui/ds/chat-thread.ts';
 import { PHONE, liveBrowser, swipe } from '../fixtures/live/chromium.ts';
 import { workstation } from '../fixtures/live/peers.ts';
-import { pageOf, tape, weeklyReport } from '../fixtures/ui/tape.ts';
+import { pageOf, saveReport, tape, weeklyReport } from '../fixtures/ui/tape.ts';
 
 const name = 'Weekly report';
 const fr = (key: MessageKey) => messages[key].fr;
@@ -200,6 +200,86 @@ for (const [length, lines] of [['that fits on the screen', 1], ['that scrolls', 
     assert.equal(await conversation.getByRole('button', { name: /[Mm]essages précédents/ }).count(), 0, 'no button that can only fail');
   });
 }
+
+/** The end of what Claude asks: the workstation never says how it was answered. */
+const answeredThere = (events: readonly ChatEvent[]) =>
+  ({ type: 'status', streamId: 'report', sequence: events.length + 1, data: { state: 'approval_resolved', displayId: 'save', outcome: 'cancelled' } }) as ChatEvent;
+const ASKS = 'Claude attend ton autorisation';
+/** What the bars of a browser leave of the screen of a phone. */
+const short = (page: Page) => page.setViewportSize({ width: PHONE.viewport.width, height: 740 });
+/** Whether it is on the screen from its top to its bottom, and not only in the page. */
+const inSight = (part: Locator) => part.evaluate((node) => new Promise<boolean>((resolve) => {
+  new IntersectionObserver(([{ boundingClientRect, intersectionRect }], observer) => {
+    observer.disconnect();
+    resolve(intersectionRect.width > 0 && intersectionRect.height > boundingClientRect.height - 1);
+  }).observe(node);
+}));
+
+test('should say what Claude asks, lead to the terminal with control in one tap, and leave nothing once it is answered', async (t) => {
+  const events = saveReport();
+  const { page, desk, conversation, confirmPasskey } = await opened(t, events, short);
+  const request = conversation.getByRole('group', { name: ASKS, exact: true });
+  await request.waitFor({ timeout: 5_000 });
+  assert.deepEqual((await request.innerText()).split(/\n+/), [ASKS, 'Create the weekly sales chart?', 'reports/weekly.svg', 'Répondre dans le terminal']);
+  await page.screenshot({ path: '/shots/phone-request.png', animations: 'disabled' });
+
+  const question = 'Do you want to create weekly.svg?\r\n> 1. Yes\r\n  2. Yes, for this whole session\r\n  3. No, and tell Claude what to do';
+  desk.output('Saving the chart.\r\n'.repeat(30) + question);
+  const popup = page.waitForEvent('popup', { timeout: 5_000 });
+  await request.getByRole('button').tap();
+  await page.locator('#terminal-output').waitFor({ timeout: 2_000 });
+  await confirmPasskey(await popup);
+  const yes = page.getByRole('button', { name: '1', exact: true });
+  await yes.and(page.locator(':enabled')).waitFor({ timeout: 5_000 });
+  await page.screenshot({ path: '/shots/phone-request-terminal.png', animations: 'disabled' });
+  for (const part of [page.locator('.xterm-rows > div', { hasText: '1. Yes' }), page.locator('.xterm-rows > div', { hasText: '3. No' }), yes]) {
+    assert.equal(await inSight(part), true, 'the question and its keys are there, without another gesture');
+  }
+  await yes.tap();
+  const { dataB64 } = await desk.next('term.in');
+  assert.equal(Buffer.from(String(dataB64), 'base64').toString(), '1', 'then one key answers');
+
+  desk.goOn([answeredThere(events)]);
+  await page.getByRole('button', { name: fr('pane.conversation'), exact: true }).tap();
+  await request.waitFor({ state: 'detached', timeout: 5_000 });
+  assert.doesNotMatch(await conversation.innerText(), /Décision|annulée|reports\/weekly\.svg/, 'nothing stays in its place');
+});
+
+test('should keep the answer to a long request in reach, and all of its text', async (t) => {
+  // As long as the workstation sends them.
+  const long = (text: string) => text.repeat(150).slice(0, 2_990) + ' LAST WORD';
+  const [command, detail] = [long('make chart DAY=1 && '), long('Draw one chart for each day. ')];
+  const { page, conversation } = await opened(t, saveReport({ toolName: 'Bash', target: command, detail }), short);
+  const request = conversation.getByRole('group', { name: ASKS, exact: true });
+  await request.waitFor({ timeout: 5_000 });
+  await page.screenshot({ path: '/shots/phone-request-long.png', animations: 'disabled' });
+  assert.equal(await inSight(request), true, 'from its title to its button');
+  for (const [text, part] of [[detail, request.getByText('Draw one chart')], [command, request.locator('pre')]] as const) {
+    assert.equal(await part.textContent(), text);
+    const { x, y, width, height } = (await part.boundingBox())!;
+    await swipe(page, { x: x + width / 2, y: y + height - 10 }, { y: 20 - height });
+    assert.ok(await part.evaluate((node) => node.scrollTop) > height / 2, 'a finger goes on reading it');
+  }
+  assert.equal(await inSight(request), true, 'and moves nothing else');
+});
+
+test('should show no request while the link is cut: nobody knows whether it still waits', async (t) => {
+  const events = saveReport();
+  const session = await opened(t, events);
+  const { page, desk, conversation } = session;
+  const request = conversation.getByRole('group', { name: ASKS, exact: true });
+  await request.waitFor({ timeout: 5_000 });
+  await cut(session, async () => {
+    await conversation.getByText(fr('chat.feed.offline')).waitFor({ timeout: 5_000 });
+    assert.equal(await request.count(), 0);
+    assert.doesNotMatch(await page.locator('#main-panel').innerText(), /1 en attente/);
+  });
+  await request.waitFor({ timeout: 5_000 });
+  await cut(session, async () => { desk.goOn([answeredThere(events)]); await request.waitFor({ state: 'detached', timeout: 5_000 }); });
+  await conversation.getByText(fr('chat.feed.offline')).waitFor({ state: 'hidden', timeout: 5_000 });
+  await page.waitForTimeout(500);
+  assert.equal(await request.count(), 0, 'it was answered meanwhile');
+});
 
 test('should offer no older messages when nothing came before', async (t) => {
   const { page, conversation } = await opened(t, weeklyReport(), async (ready) => {

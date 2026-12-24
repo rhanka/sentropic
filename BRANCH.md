@@ -96,7 +96,7 @@
   - [x] Past the last line of the terminal, the first pull of a finger moves the page on to the field.
   - [x] The page draws no size of the workstation that it cannot use, and says so until it gets a good one.
   - [x] Proved in a real browser at 412 px: a cut, a part of the output that is lost, a second session of another size, the keyboard of the phone.
-- [ ] **Lot 5e — The request that waits for the person** (three browser tests at 412 px, one test seen failing first for each rule)
+- [x] **Lot 5e — The request that waits for the person** (three browser tests at 412 px, one test seen failing first for each rule)
   - [x] The conversation says what the agent waits for, a permission, an answer or a plan, with its reason and the whole of what it asks; without the detail it says where to find it.
   - [x] One tap leads to the terminal with control asked for: the question and its keys are both in sight, also on a short screen.
   - [x] A request of 3,000 characters stays whole on a phone, from its title to its button, and a finger reads it to its end.
