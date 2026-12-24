@@ -635,6 +635,24 @@ for (const personal of [false, true]) {
   });
 }
 
+test('an admitted observer waits through a missed workspace check and a remap until a real answer', async () => {
+  const { h, node, owner, check } = await verifying();
+  open(owner, terminal.sid, 2);
+  await check('miss');
+  node.opened(node.socket.last('term.open').ch, 0, terminal);
+  h.broker.sweep();
+  assert.deepEqual(owner.socket.all('err').map(f => [f.retryable, f.resuming]), [[true, true]]);
+  assert.equal(opens(node, terminal.sid), 1);
+  assert.deepEqual(owner.socket.all('term.exit'), []);
+  await check('yes');
+  h.broker.sweep();
+  assert.equal(opens(node, terminal.sid), 2);
+  node.opened(node.socket.last('term.open').ch, 0, terminal);
+  assert.deepEqual(owner.socket.all('term.opened').map(f => f.ch), [2]);
+  await check('no');
+  assert.deepEqual(owner.socket.all('term.exit').map(f => f.ch), [2]);
+});
+
 test('repeated misses cannot extend ten seconds of control, even offline or with no more lists', async () => {
   for (const offline of [false, true]) {
     const { h, node, owner, check } = await verifying();

@@ -507,7 +507,8 @@ test('SAT-06: write-ahead audit outage fails mutating ops closed, releases lease
   h.setAuditMode('throw');
   a.conn.receive({ t: 'term.resize', ch: 2, sid: 'sess-1', cols: 120, rows: 40 });
   await new Promise((r) => setTimeout(r, 15));
-  assert.equal(a.frames.findLast((f) => f.t === 'err')?.code, 'audit-unavailable');
+  const denied = a.frames.findLast((f) => f.t === 'err');
+  assert.deepEqual([denied?.code, denied?.retryable, denied?.resuming], ['audit-unavailable', true, true]);
   assert.equal(h.trunkFrames.filter((f) => f.t === 'term.resize').length, 0);
 
   const drained = h.broker.drain();
