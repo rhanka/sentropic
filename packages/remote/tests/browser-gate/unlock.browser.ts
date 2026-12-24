@@ -94,7 +94,8 @@ test('should ask to take control again when the connection changes during the co
   await passkeyOf(page, () => page.getByRole('button', { name: 'Take control', exact: true }).click());
   const back = reconnection(page);
   dropConnections();
-  const message = page.getByText('The connection changed during the confirmation. Take control again.').last();
+  // One visible place says the state of the session, the bar: a hidden status is not found by its role.
+  const message = page.getByRole('status').filter({ hasText: 'The connection changed during the confirmation. Take control again.' });
   await message.waitFor({ timeout: 5_000 });
   await back;
   await page.waitForTimeout(1_000);
