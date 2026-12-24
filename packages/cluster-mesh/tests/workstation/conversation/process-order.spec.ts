@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readFileSync, rmdirSync, statSync } from 'node:f
 import { dirname, join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { stalled } from './stalled.js';
+import { withHandoff } from '../../../src/workstation/conversation/handoff.js';
 import { createRemoteAgentSandbox } from '../fixtures/remote-agent-sandbox.js';
 import { nativeCatalogueSid, presenceCatalogueSid } from '../../../src/workstation/local/h2a/runtime/remote-agent/catalogue.js';
 import { clearShareOptIn, resolveShareAllowlistFilePath, setShareOptIn } from '../../../src/workstation/local/h2a/runtime/remote-agent/share-allowlist.js';
@@ -66,6 +67,27 @@ it.each(['one', 'all', 'exclude', 'async', 'alias', 'link exclude', 'link async'
       expect((await exit)[0]).toBe(0);
     } finally { await exit; }
   });
+
+it('does not confirm an immediate withdrawal while a sender is still finishing', async () => {
+  const { where, grant } = shared();
+  const withdraw = () => shares.revokeAllShareOptIns(where, 'immediate');
+  const wait = vi.spyOn(Atomics, 'wait');
+  try {
+    await stalled(where, () => {
+      expect(withdraw()).toMatchObject({ ok: false, reason: 'deny-unconfirmed' });
+    });
+    expect(shares.setShareOptIn(grant).ok).toBe(true);
+    await withHandoff(dirname(resolveShareAllowlistFilePath(where)), where.root, async current => {
+      expect(current()).toBe(true);
+      const result = withdraw();
+      expect(current()).toBe(false);
+      expect(shares.readShareAllowlist(where)).toMatchObject({ ok: true, file: { entries: [] } });
+      expect(result).toMatchObject({ ok: false, reason: 'deny-unconfirmed' });
+    });
+    expect(wait).not.toHaveBeenCalled();
+    expect(withdraw()).toMatchObject({ ok: true, revoked: 0 });
+  } finally { wait.mockRestore(); }
+});
 
 it('keeps the live pin but prevents dispatch after a timed-out withdrawal', async () => {
   const { where, sid } = shared();

@@ -107,6 +107,9 @@ function cancelAndCheck(directory: string, mayWait: boolean): boolean {
     const state = local.get(pin);
     if (state) {
       state.cancelled = true;
+      // An immediate stop reports outstanding senders, even on this event
+      // loop. Cancellation alone does not mean the handoff has returned.
+      if (!mayWait) complete = false;
       continue;
     }
     try {
