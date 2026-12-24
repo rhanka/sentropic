@@ -24,7 +24,7 @@
 ## Plan / Todo
 - [x] Test failed entry, activation and sweep in `trunk-v1.test.ts` and preserve definitive denials on real answers. Five failures before the change, all 23 trunk tests passing afterwards.
 - [x] Add PostgreSQL entry and controlled input cases for 3, 5 and 10 second locks in `migration-job-pg.test.ts`.
-- [ ] Exercise refused connections, competing claim and passkey recovery in `migration-job-pg.test.ts`.
+- [x] Exercise refused connections, competing claim and passkey recovery in `migration-job-pg.test.ts`.
 - [ ] Fence stale authority and verify renewal, clock and hard expiry in `broker-generation-r4.test.ts` and `main-startup.test.ts`.
 - [x] Probe a saturated writer with a durable receipt and cover concurrent failures in `audit-saturation.test.ts`. Passed all 36 focused audit and authorization cases.
 - [ ] Verify discovery, permit ordering and unchanged challenges in `main-startup.test.ts`.
