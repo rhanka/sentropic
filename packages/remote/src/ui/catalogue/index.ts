@@ -14,6 +14,7 @@ import { hasRestrictiveLatch, isRecoveryOp, readConnStateHint } from './conn-sta
 import type { RecoveryOp } from './conn-state.ts';
 import { AUTH_CLOSE_CODES, connectBrowser, receiveWindow } from './transport.ts';
 import type { BrowserTransport, ConnectBrowser } from './transport.ts';
+import { openable } from './rows.ts';
 import { catalogueView } from './view.ts';
 import { draftBook } from '../chat/drafts.ts';
 import { sessionChat } from '../chat/session.ts';
@@ -128,6 +129,8 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   // The card of a request opened the terminal, and the person did nothing there but answer.
   let visit: 'opened' | 'answered' | undefined;
   let homeward: ReturnType<typeof setTimeout> | undefined;
+  // The open session left the list. The list names it, until the person opens one.
+  let left: { readonly nodeId: string; readonly sid: string; readonly name: string } | undefined;
   let activeRow: { row: CatalogueRow; ch: number; nodeId: string; sid: string } | undefined;
   // Latest validated `conn.state` hint of the live connection (display hint only).
   let lastConnState: ConnState | undefined;
@@ -157,7 +160,10 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
       options.onUnlinked?.();
     }
     // An empty list says why by itself. This line speaks for the rows of an absent workstation.
-    if (ready && (catalogue.linked || !catalogue.size)) status.textContent = '';
+    if (ready && left && (catalogue.linked || !catalogue.size)) {
+      const row = catalogue.row(left.nodeId, left.sid);
+      setText(status, row && openable(row) ? 'sessions.replaced' : 'sessions.gone', { name: left.name });
+    } else if (ready && (catalogue.linked || !catalogue.size)) status.textContent = '';
     else if (ready) setText(status, catalogue.announced ? 'sessions.noWorkstation' : 'sessions.loading');
     notice.classList.toggle('st-navShell__body', status.textContent !== '');
     station.textContent = station.title = catalogue.station;
@@ -251,6 +257,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     drawer = false;
     syncPane();
     if (back) { sessions.focus(); return; }
+    left = undefined;
     const ch = nextChannel++;
     if (active) closeTerminal();
     const current = activeRow = { row, ch, nodeId, sid: row.sid };
@@ -368,6 +375,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     // The hint belongs to the old connection; a fresh one arrives on the new socket.
     lastConnState = undefined;
     if (!preserveTerminal) {
+      left = undefined;
       drafts.clear();
       closeTerminal();
       catalogue.clear(false);
@@ -468,9 +476,10 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
               } else if (activeRow?.nodeId === frame.nodeId) {
                 const currentRow = catalogue.row(frame.nodeId, activeRow.sid);
                 const { row } = activeRow;
-                if (!currentRow?.operable || currentRow.excluded || currentRow.instanceStatus === 'revoked' ||
+                if (!currentRow || !openable(currentRow) ||
                     currentRow.generation !== row.generation || currentRow.incarnation !== row.incarnation ||
                     currentRow.shareRevision !== row.shareRevision) {
+                  left = { nodeId: frame.nodeId, sid: activeRow.sid, name: caption.textContent! };
                   drafts.forget(frame.nodeId, activeRow.sid);
                   closeTerminal();
                 } else active?.back();

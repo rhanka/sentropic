@@ -116,6 +116,7 @@
   - [x] What the card of a request opened closes by itself once the person has answered there, did nothing else there, and nothing is asked any more.
   - [x] A page whose link was cut tries again within four seconds while the person looks at it.
   - [x] Control is offered as soon as the terminal is back; a request made at once is not lost, and the page says when the site still keeps the control from before the cut.
+  - [x] When the open session leaves the list, the list says which one, and whether it can be opened again.
 - [ ] **Lot 6 — Gate**
   - [ ] `make -f packages/remote/Makefile typecheck-remote` and `test-remote`.
   - [x] Captures of the browser gate at 1440, 768 and 412 px, in a light and in a dark browser.

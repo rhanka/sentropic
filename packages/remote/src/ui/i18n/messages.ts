@@ -149,6 +149,12 @@ export const messages = {
     fr: 'Ton poste est connecté, mais aucune session n’est partagée. Après un redémarrage, il faut les partager de nouveau sur le poste.',
   },
   'sessions.lost': { en: 'The sessions from before the interruption are no longer shared.', fr: 'Les sessions d’avant la coupure ne sont plus partagées.' },
+  // The open session is not the one of the list any more: the person comes back to the list.
+  'sessions.gone': { en: 'The session “{name}” ended or is no longer shared.', fr: 'La session «\u00a0{name}\u00a0» est terminée ou n’est plus partagée.' },
+  'sessions.replaced': {
+    en: 'The session “{name}” restarted or was shared again. Open it again from the list.',
+    fr: 'La session «\u00a0{name}\u00a0» a redémarré ou a été repartagée. Rouvre-la depuis la liste.',
+  },
   'sessions.unnamed': { en: 'Unnamed session', fr: 'Session sans nom' },
   // The name of last resort, « Claude, 14:51 ».
   'sessions.startedAt': { en: '{agent}, {time}', fr: '{agent}, {time}' },
