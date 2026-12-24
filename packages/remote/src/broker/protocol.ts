@@ -12,11 +12,14 @@ export interface BrokerSocket<Frame> {
 
 export interface BrokerClock {
   now(): number;
+  /** Elapsed time excluding Linux suspend, for comparison with CLOCK_BOOTTIME only. */
+  monotonicMs?(): number;
   schedule(delayMs: number, callback: () => void): () => void;
 }
 
 export const systemClock: BrokerClock = {
   now: Date.now,
+  monotonicMs: () => performance.now(),
   schedule(delayMs, callback) {
     const timer = setTimeout(callback, Math.min(delayMs, 2_147_483_647));
     timer.unref();
