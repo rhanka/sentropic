@@ -655,6 +655,7 @@ interface ActiveConnectionState {
   delivered: CatalogueProjection | null;
   latest: CatalogueProjection | null;
   refused: CatalogueProjection | null;
+  catalogueRetry?: unknown;
   catalogueInvalid?: boolean;
   inFlight: InFlightCatalogueSeries | null;
 }
@@ -2420,6 +2421,8 @@ export class TrunkClient {
 
   #stopWatch(conn: ActiveConnectionState): void {
     if (!conn.watching) return;
+    if (conn.catalogueRetry !== undefined) this.#opts.clock.clearTimeout(conn.catalogueRetry);
+    conn.catalogueRetry = undefined;
     conn.watching = false;
     conn.delivered = null;
     conn.latest = null;
@@ -2450,7 +2453,8 @@ export class TrunkClient {
       }
 
       if (conn.inFlight === null) {
-        if (conn.refused && planCatalogueUpdate(conn.refused, conn.latest).kind === "none") return;
+        if (conn.refused && conn.catalogueRetry !== undefined &&
+            planCatalogueUpdate(conn.refused, conn.latest).kind === "none") return;
 
         const plan = planCatalogueUpdate(conn.delivered, conn.latest);
         if (plan.kind === "none") {
@@ -2468,6 +2472,12 @@ export class TrunkClient {
           ) {
             conn.delivered = null;
             conn.refused = conn.latest;
+            // A transient planning failure can leave an unchanged list silent.
+            if (conn.catalogueRetry !== undefined) this.#opts.clock.clearTimeout(conn.catalogueRetry);
+            conn.catalogueRetry = this.#opts.clock.setTimeout(() => {
+              conn.catalogueRetry = undefined;
+              if (this.#activeConn === conn && conn.refused && !this.#fenceIfExpired(conn)) this.#pumpCatalogue(conn);
+            }, 60_000);
             // The peer retires every chat receiver on this error. End the
             // readers synchronously, leaving terminal channels and credit alone.
             if (!conn.catalogueInvalid) {
@@ -2488,7 +2498,7 @@ export class TrunkClient {
           }
           if (conn.refused) {
             // The site discarded the list, name and summaries. Restart once
-            // a changed list fits, taking fresh readings of every share.
+            // the list fits, taking fresh readings of every share.
             this.#stopWatch(conn);
             this.#startWatch(conn);
             return;
