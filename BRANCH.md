@@ -13,6 +13,7 @@
 
 ## Round 4
 - [x] Reproduce the false end at `5e41286be4`. All five focused PostgreSQL cases in `tests/migration-job-pg.test.ts` received `term.exit` on channel 2. The 5,900 ms test had required this false exit. The four new cases verify that both 1,500 ms attempts reach distinct PostgreSQL backends before the workstation writes at 5,000 ms. Only the clock is synthetic.
+- [x] At the same baseline `src/broker/broker.ts:1657-1662,1857-1862,1932-1944` deletes the subscription on any failed observation. Lines 1763–1769 can advance through a gap without checking observation. Lines 1110–1144 do not check the durable audit gate. All five regression cases in `tests/observe-gate.test.ts` failed, including a second record in flight, a gap and an unsuccessful audit probe.
 - [ ] Keep the browser subscription and its delivery cursor while observation is temporarily refused. Check both a surviving link and a signed redial, withdrawal and an owner kill during the wait.
 - [ ] Audit channel retirement, then run the serial gates with pinned images and `ENV=test-remote-dboutage-r4`.
 
