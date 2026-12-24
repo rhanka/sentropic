@@ -335,6 +335,21 @@ test('what a person asks for during a repair never leaves by itself later: they 
   assert.deepEqual(typed().slice(1), [[2, 'yes']], 'the screen is there: the person knows what they send it to');
 });
 
+test('who comes to answer a request during a repair has the keyboard in the terminal once its screen is there, unless they went elsewhere', (t) => {
+  for (const elsewhere of [false, true]) {
+    const { receive, type, view, window, root, surfaces: [surface] } = terminal(t);
+    window.happyDOM.setInnerWidth(1280);
+    type('a');
+    receive(missed(1));
+    view.answer();
+    if (elsewhere) root.querySelector<HTMLInputElement>('form input')!.focus();
+    receive(...repair(8));
+    const before = surface.focusCount;
+    receive(out(9));
+    assert.equal(surface.focusCount - before, elsewhere ? 0 : 1);
+  }
+});
+
 test('a key refused while the terminal opens again closes the keys until the output of now is there, and nothing once it is', (t) => {
   // The screen stays during a cut. What the program wrote meanwhile comes on it, and no key is taken before its end.
   for (const [frames, open] of [

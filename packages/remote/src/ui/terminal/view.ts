@@ -535,6 +535,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     if (answering && !quiet) {
       setText(delivery, take.disabled ? 'terminal.keys.wait' : uncertain ? 'terminal.keys.check' : 'terminal.keys.take', { button: take.textContent! });
     } else if (CLOSED.some((message) => shows(delivery, message))) delivery.textContent = '';
+    // Their keyboard goes to the program as soon as it can, unless they went elsewhere.
+    if (answering && enabled && doc.activeElement === host) focusScreen();
     answering &&= !enabled;
   }
 
