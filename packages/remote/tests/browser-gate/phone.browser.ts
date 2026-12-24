@@ -402,7 +402,9 @@ test('should say that another one has control, next to the keys, and which butto
 });
 
 test('should offer to start over to who comes back to the page while the window of the passkey is still open', async (t) => {
-  const { page, provider, confirmPasskey } = await opened(t, weeklyReport(), short);
+  const { page, provider, conversation, confirmPasskey } = await opened(t, weeklyReport(), short);
+  // Before it is known, whoever takes control stays in the terminal, and the bar says more than the words of the passkey.
+  await conversation.getByText('All three checks passed.').waitFor({ timeout: 5_000 });
   // A window that shows something else than the pages of the provider stays bound to this one, which waits for it.
   provider.cuts = false;
   const bar = page.locator('[slot=header-actions]');
