@@ -1677,8 +1677,10 @@ export class RemoteBroker {
     }
     // A record that ends the channel names its session: one that names another, or none, is not
     // the workstation's (M5).
-    if (('sid' in record || record.t === 'term.exit' || record.t === 'term.closed') &&
-        (record as { sid?: unknown }).sid !== channel.sid) return this.#dropLink(link, 'protocol-error');
+    const named = record as { t: string; sid?: unknown };
+    if (('sid' in named || named.t === 'term.exit' || named.t === 'term.closed') && named.sid !== channel.sid) {
+      return this.#dropLink(link, 'protocol-error');
+    }
     if (record.t === 'term.exit' || (record.t === 'term.closed' && !mapping.opened)) {
       // Also before `term.opened`: the session can end, or its share be withdrawn, during its
       // open. The workstation has retired the channel: a close sent back would cut its link.
