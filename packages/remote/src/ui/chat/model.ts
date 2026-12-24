@@ -37,6 +37,10 @@ const REQUEST = 2 ** 16;
 /** The positions in which an exact repeat is told from a conflict. */
 const WINDOW = 512;
 const EVENT = 65536;
+/** The name of the tool of a request. A workstation gives as many characters at most. */
+const NAME = 64;
+/** What an eye does not see, or what turns the order of the letters round. A line break and a tab are seen. */
+const UNSEEN = /(?![\n\t ])[\p{C}\p{Z}\p{DI}\u2800]/gu;
 // They speak of the feed, not of a turn. The last one counts.
 const NOTICES: readonly unknown[] = ['capabilities', 'delivery'];
 
@@ -66,6 +70,10 @@ function ask(tool: Tool, more: string): Tool {
   return tool;
 }
 
+/** The words of a request, as a person can judge them: what is not seen is written out, so a command never looks like another one. */
+const plain = (words: string) => words.replaceAll('\r\n', '\n').replace(UNSEEN, (letter) =>
+  letter.replace(/[^]/g, (unit) => '\\u' + unit.charCodeAt(0).toString(16).padStart(4, '0')));
+
 /** Adds one event to its turn. */
 function reduce(turns: Turns, { type, streamId, data }: Piece): void {
   if (type === 'status') {
@@ -77,10 +85,13 @@ function reduce(turns: Turns, { type, streamId, data }: Piece): void {
       side(turns, 'assistant', streamId);
     } else if (data.state === 'started') side(turns, 'assistant', streamId);
     else if (data.state === 'approval_required') {
-      const { displayId, toolName, target, detail, scope, expiresAt } = data;
+      const { displayId, toolName, scope, expiresAt } = data;
+      const [name, target, detail] = [toolName, data.target, data.detail].map((words) => typeof words === 'string' ? words : '');
       side(turns, 'assistant', streamId).blocks.push({
-        type: 'permission', key: 'permission:' + displayId, tool: String(toolName), target: String(target),
-        detail: String(detail), scope: String(scope), expiresAt: Number(expiresAt),
+        type: 'permission', key: 'permission:' + displayId,
+        // Without one of the three, the page does not know what is asked.
+        tool: name && target && detail ? plain(name.length > NAME ? name.slice(0, NAME) + '…' : name) : 'unknown',
+        target: plain(target), detail: plain(detail), scope: String(scope), expiresAt: Number(expiresAt),
       });
     } else if (data.state === 'approval_resolved') {
       for (const message of turns.values()) for (const block of message.blocks) {
