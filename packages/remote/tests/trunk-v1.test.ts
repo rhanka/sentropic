@@ -7,7 +7,7 @@ import type { BrokerAudit } from '../src/audit/broker.ts';
 import type { BrokerSocket, TrunkFrame } from '../src/broker/protocol.ts';
 import { canonicalBytes, encodeRecord, FrameDecoder } from '../src/server/jcs-wire.ts';
 import { createTrunkAdapter } from '../src/server/trunk-v1.ts';
-import type { TrunkAdapter, TrunkTransport, UpgradeSocket } from '../src/server/trunk-v1.ts';
+import type { TrunkAdapter, TrunkConfig, TrunkTransport, UpgradeSocket } from '../src/server/trunk-v1.ts';
 import { Clock } from './fixtures/broker/scenario.ts';
 
 const keys = generateKeyPairSync('ed25519');
@@ -46,9 +46,8 @@ class Peer implements UpgradeSocket {
   }
 }
 
-function harness(authority?: () => {
-  brokerGeneration: number; bootId: string; stateGeneration: number; trunkId: string; authorityExpiresAtMs: number;
-}, expiresAt = Infinity, operate = true, beforeLookup: () => void | Promise<undefined> = () => {}) {
+function harness(authority?: TrunkConfig['authority'], expiresAt = Infinity, operate = true,
+  beforeLookup: () => void | Promise<undefined> = () => {}) {
   const clock = new Clock();
   const events: string[] = [];
   const received: { record: unknown; bytes: number | undefined }[] = [];
@@ -196,7 +195,18 @@ test('should distinguish an empty answer from a synchronous database failure', a
   }
 });
 
-test('should mark a missing authority at ready and a lost generation as retryable', () => {
+test('should let a workstation retry when authority is missing before ready', () => {
+  const { adapter, admissions } = harness(() => undefined);
+  const { peer } = connected(adapter);
+  peer.send(auth(challenge(peer.last('hello'))));
+  const error = peer.last('err');
+  assert.equal(error.code, 'broker-generation-unconfirmed');
+  assert.equal(error.retryable, true);
+  assert.equal(admissions.length, 0);
+  assert.equal(peer.closes, 1);
+});
+
+test('should mark expired authority at ready and a lost generation as retryable', () => {
   const { adapter } = harness(() => ({
     brokerGeneration: 1, bootId: 'boot', stateGeneration: 1, trunkId: '', authorityExpiresAtMs: 0,
   }));
@@ -456,6 +466,7 @@ test('should close a trunk link instead of renewing it under a drifted state gen
   assert.equal(renewed, 0, 'no link may be renewed under a drifted state generation');
   assert.deepEqual(peer.records().filter((record) => record.t === 'authority.renew'), []);
   assert.equal(peer.records().at(-1)?.code, 'broker-generation-unconfirmed');
+  assert.equal(peer.last('err').retryable, true);
   assert.ok(peer.closes > 0, 'the link is closed so the workstation re-handshakes');
   assert.equal(h.adapter.activeLinkCount(), 0);
 });

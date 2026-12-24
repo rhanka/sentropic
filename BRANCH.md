@@ -4,12 +4,19 @@
 - [x] Keep grants fenced during an outage and allow fresh control only after the same broker proves ownership again.
 
 ## Scope / Guardrails
-- [x] Stacked on #1355 at `4d240c74c5`. One branch, one test process, pinned local images, no public ports, `ENV=test-remote-dboutage`. Production needs owner approval.
+- [x] Merged `origin/main` at `d5e4dedd48` after #1355 and retargeted draft #1356 to main. One branch, one test process, pinned local images, no public ports, `ENV=test-remote-dboutage`. Production needs owner approval.
 
 ## Branch Scope Boundaries
 - **Allowed Paths**: `BRANCH.md`, `packages/remote/src/main.ts`, `packages/remote/src/server/**`, `packages/remote/src/audit/**`, `packages/remote/src/broker/**`, `packages/remote/src/health/probes.ts`, `packages/remote/src/ui/catalogue/conn-state.ts`, `packages/remote/tests/**`, `packages/remote/README.md`, `packages/remote/Makefile`, `packages/remote/deploy/sql/step-up-schema.sql`, `packages/remote/equivalence.json`
 - **Forbidden Paths**: `Makefile`, `docker-compose*.yml`, `.cursor/rules/**`, `.github/**`, `packages/cluster-mesh/**`
 - **Conditional Paths**: none
+
+## Round 2
+- [x] Reproduce the isolated backend stall. At `46c5cbde1c`, `server/broker-generation.ts:212,226-232,350,514-522` allows five seconds for the one socket after two seconds of waiting, past the request's 5.9 s cap. The PostgreSQL test saw 503 at six seconds, and the late-result test saw no discarded client.
+- [x] Check the workstation at `server/trunk-v1.ts:841-844`. Round one already makes this refusal retryable at line 474. Cover absent authority independently of expired authority and check retryability on generation drift.
+- [ ] Bound checkout and heartbeat together, discard the failed connection and retry on a fresh one with its own clock sample. Preserve the generation, boot and running-state conditions.
+- [ ] Record the reason for every lease loss and verify recovery after a ten-second database outage and a durable probe.
+- [ ] Run the serial gates and check the draft against main.
 
 ## Feedback Loop
 - [x] Baseline references below are relative to `packages/remote/src` at #1355. The lab journal shows `audit-saturated` and repeated `audit-unavailable` while diagnostics say audit is up.

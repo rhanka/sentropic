@@ -8,7 +8,7 @@ import { test, type TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { systemClock } from '../src/broker/protocol.ts';
 import type { LiveRuntime } from './fixtures/live/runtime.ts';
-import { brokerClaimSql, type BrokerGenerationPool } from '../src/server/broker-generation.ts';
+import { brokerClaimSql, brokerHeartbeatSql, createBrokerGeneration, type BrokerGenerationPool } from '../src/server/broker-generation.ts';
 import { WebSocket } from 'ws';
 import { once } from 'node:events';
 import pg from 'pg';
@@ -261,6 +261,82 @@ async function recover(t: TestContext, live: LiveRuntime, op: 'resume-after-uncl
   return state;
 }
 
+test('one silent heartbeat backend for 10 seconds preserves the original grant', { skip }, async t => {
+  await setup();
+  const pool = new pg.Pool({ connectionString: url(app), max: 1 });
+  const live = await site(t, pool);
+  const { tenantId, ownerUserId: userId } = live.config;
+  await asMigration(client => seedWorkspace(client, { tenantId, userId, workspaceId: 'ws-live', name: 'Live' }));
+  const desk = await workstation(t, live, ['s1']);
+  const key = await take(t, live);
+  const pid = (await pool.query('select pg_backend_pid() as pid')).rows[0].pid;
+  await inspect(async client => {
+    // Block only this PID, before UPDATE takes a row lock. The discarded
+    // backend can finish its statement only after this session disconnects.
+    await client.query('select pg_advisory_lock($1)', [pid]);
+    await client.query(`create function remote.hold_heartbeat() returns trigger language plpgsql as $$
+      begin
+        if pg_backend_pid() = ${pid} then perform pg_advisory_xact_lock(${pid}); end if;
+        return null;
+      end $$;
+      create trigger hold_heartbeat before update of heartbeat_at on remote.v1_control_state
+        for each statement execute function remote.hold_heartbeat()`);
+    const waiting = async () => (await client.query(
+      "select 1 from pg_locks where pid = $1 and locktype = 'advisory' and not granted", [pid])).rowCount === 1;
+    await eventually(waiting, 'the original heartbeat must be waiting on its own backend');
+    const start = Date.now();
+    for (const offset of [2_000, 6_000, 10_000]) {
+      await sleep(Math.max(0, start + offset - Date.now()));
+      assert.ok(await waiting());
+      assert.equal((await health(live, 'readyz/control')).status, 200);
+      key();
+      await desk.next('term.in');
+    }
+    assert.equal(desk.typed(), 'aaa');
+    assert.notEqual((await pool.query('select pg_backend_pid() as pid')).rows[0].pid, pid);
+  });
+  assert.deepEqual((await (await health(live, 'healthz/control')).json()).latches, []);
+});
+
+test('a discarded heartbeat result cannot merge its PostgreSQL row after the retry', { skip }, async t => {
+  await setup();
+  const pool = new pg.Pool({ connectionString: url(app), max: 1 });
+  const release = Promise.withResolvers<void>();
+  const merged: unknown[] = [];
+  const discarded: pg.Client[] = [];
+  pool.on('remove', client => discarded.push(client));
+  const generation = createBrokerGeneration({ pool, hooks: {
+    onHeartbeatRow: row => merged.push(row.heartbeat_at),
+    onGenerationLost: () => assert.fail('unexpected loss'),
+    onSuperseded: () => assert.fail('unexpected takeover'),
+  } });
+  t.after(async () => { release.resolve(); await generation.close(); });
+  assert.equal((await generation.claim()).kind, 'claimed');
+  const first = await pool.connect();
+  const query = first.query.bind(first);
+  // Hold delivery after the real CAS committed, even across release(true).
+  const held = t.mock.method(first, 'query', async (sql: string, values: unknown[],
+    callback?: (error: null, result: pg.QueryResult) => void) => {
+    const reply = await query(sql, values);
+    assert.equal(sql, brokerHeartbeatSql);
+    await release.promise;
+    callback?.(null, reply);
+    return reply;
+  }, { times: 1 });
+  first.release();
+  generation.start();
+  await eventually(async () => held.mock.callCount() === 1, 'the heartbeat was not sent');
+  await sleep(1_750);
+  assert.ok(discarded.includes(first));
+  assert.equal(merged.length, 2, 'the claim and immediate retry must both have committed');
+  const deadline = generation.state().authorityExpiresAtMs;
+  release.resolve();
+  const old = await held.mock.calls[0].result;
+  await sleep(20);
+  assert.ok(!merged.includes(old.rows[0].heartbeat_at));
+  assert.equal(generation.state().authorityExpiresAtMs, deadline);
+});
+
 test('a server refused new PostgreSQL connections can resume only its own boot', { skip }, async t => {
   await setup();
   const live = await site(t, new pg.Pool({ connectionString: url(app), max: 1, maxUses: 1 }));
@@ -374,6 +450,7 @@ for (const seconds of [3, 5, 10]) {
         }
         assert.equal((await health(live, 'readyz/control')).status, 503);
         assert.equal((await health(live, 'livez')).status, 200);
+        assert.equal((await client.query("select 1 from audit.events where event = 'audit-probe'")).rowCount, 0);
       }
     });
     await eventually(async () => {
@@ -389,6 +466,10 @@ for (const seconds of [3, 5, 10]) {
       return;
     }
     assert.equal(desk.typed(), '');
+    if (seconds === 10) {
+      const probes = await inspect(client => client.query("select 1 from audit.events where event = 'audit-probe'"));
+      assert.ok(probes.rowCount! > 0, 'a fresh durable probe must precede the new passkey grant');
+    }
     // Reconnect the same terminal. Its next grant must advance past the
     // lost epoch, which the broker quite deliberately refuses to reuse.
     const next = await workstation(t, live, ['s1'], 'state.active', undefined, undefined, undefined, 1);
