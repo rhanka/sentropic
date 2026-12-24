@@ -1,7 +1,7 @@
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, readFileSync, rmdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, rmdirSync, statSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { stalled } from './stalled.js';
 import { createRemoteAgentSandbox } from '../fixtures/remote-agent-sandbox.js';
@@ -65,17 +65,40 @@ it('removes the registration of a sender that died before dispatch', async () =>
   } finally { if (existsSync(pin)) rmdirSync(pin); }
 });
 
-it('cancels but keeps a registration when the OS refuses the liveness probe', async () => {
+it('cancels but keeps a registration without waiting when the OS refuses the liveness probe', async () => {
   const { where, sid } = shared();
   await stalled(where, pins => {
-    const probe = vi.spyOn(process, 'kill').mockImplementationOnce(() => {
+    const probe = vi.spyOn(process, 'kill').mockImplementation(() => {
       throw Object.assign(new Error('unknown liveness'), { code: 'EPERM' });
     });
+    const wait = vi.spyOn(Atomics, 'wait');
     try {
       expect(clearShareOptIn(sid, where)).toMatchObject({ ok: false, message: expect.stringMatching(/in force/) });
       expect(pins()).toHaveLength(1);
-    } finally { probe.mockRestore(); }
+      expect(clearShareOptIn(sid, where)).toMatchObject({ ok: false, reason: 'deny-unconfirmed' });
+      expect(wait).not.toHaveBeenCalled();
+    } finally { probe.mockRestore(); wait.mockRestore(); }
   });
+});
+
+it('cancels an unidentifiable sender without probing, removing or waiting for it', () => {
+  const { where, sid } = shared();
+  const { dev, ino } = statSync(dirname(resolveShareAllowlistFilePath(where)), { bigint: true });
+  const pin = join('/dev/shm', `.sentropic-sx-${process.getuid!()}.${dev}-${ino}.1-1.invalid.test`);
+  mkdirSync(pin, { mode: 0o700 });
+  const wait = vi.spyOn(Atomics, 'wait');
+  const probe = vi.spyOn(process, 'kill');
+  try {
+    expect(clearShareOptIn(sid, where)).toMatchObject({ ok: false, reason: 'deny-unconfirmed' });
+    expect(statSync(pin).mode & 0o200).toBe(0);
+    expect(probe).not.toHaveBeenCalled();
+    expect(wait).not.toHaveBeenCalled();
+  } finally {
+    probe.mockRestore();
+    wait.mockRestore();
+    rmdirSync(pin);
+  }
+  expect(clearShareOptIn(sid, where)).toMatchObject({ ok: true, removed: false });
 });
 
 it.each([
