@@ -18,6 +18,7 @@
 - [x] Check the first returning row after another login writes an owner stop with all latches, quarantine, recovery or a pinned key revocation. Each blocks a fresh open and workstation admission. A boot clock jump with the retry already in flight stays restricted and the sweep persists recovery.
 - [x] At `3140a50` the retry could reopen control before the sweep after a clock jump (HTTP 200). Sleep also advances UTC and BOOTTIME together. Compare with Linux monotonic elapsed time in `server/broker-generation.ts`, check continuity on every returning row in `main.ts` and latch recovery before publishing. Nine focused tests passed including all three clock orders.
 - [x] At `5f4f51e` an old heartbeat committed just before a successor claimed the lease could reopen control (HTTP 200) if the reply was still inside 1.5 s. On reconfirmation, read the running owner and full state again under a PostgreSQL share lock. Keep the original timeout through this read and release the lock after applying the row. The four takeover orders passed together with the other nine heartbeat cases.
+- [x] Exercise the new lock in PostgreSQL. After 900 ms for the update and another 599 ms waiting for the read, a competing writer gets `55P03`. At 1,500 ms the socket is discarded. The successor claims and the late answer cannot reopen the old broker. All 14 focused heartbeat cases passed.
 - [ ] Run all four serial gates.
 
 ## Round 2
