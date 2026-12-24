@@ -392,11 +392,14 @@ test('at 5900 ms the lease cuts keys, output, approvals, answers and stop until 
       assert.equal(response.status, 403);
       assert.deepEqual(await response.json(), { reason: 'view' });
     }
-    phone.type(epoch, 2);
-    phone.stop();
-    for (let i = 0; i < 2; i++) assert.equal((await phone.received.next('err')).code, 'broker-generation-unconfirmed');
     desk.output('secret');
     await phone.received.next('conn.state', frame => frame.reason === 'broker-generation-unconfirmed');
+    phone.type(epoch, 2);
+    phone.stop();
+    for (let i = 0; i < 2; i++) {
+      const denied = await phone.received.next('err');
+      assert.deepEqual([denied.code, denied.retryable, denied.resuming], ['broker-generation-unconfirmed', true, true]);
+    }
     assert.deepEqual(phone.received.all('term.exit'), []);
     clock.advance(1_100);
     assert.equal((await desk.next('err')).code, 'broker-generation-unconfirmed');
@@ -478,10 +481,16 @@ for (const outcome of ['live link', 'redial', 'withdrawal', 'owner stop'] as con
   });
 }
 
-async function cut(site: Awaited<ReturnType<typeof controlledSite>>, change?: (actor: pg.Client) => Promise<void>) {
+async function cut(site: Awaited<ReturnType<typeof controlledSite>>, change?: (actor: pg.Client) => Promise<void>, writing = false) {
   const { clock, phone, desk, ready } = site;
   await blockHeartbeat(clock, async actor => {
-    clock.advance(5_000);
+    if (writing) {
+      clock.advance(3_900);
+      desk.output('withheld');
+      await phone.received.next('conn.state', frame => frame.reason === 'broker-generation-unconfirmed');
+      assert.deepEqual(phone.received.all('term.exit'), []);
+    }
+    clock.advance(writing ? 1_100 : 5_000);
     await phone.received.next('conn.state', frame => frame.reason === 'broker-generation-unconfirmed');
     assert.equal((await desk.next('err')).code, 'broker-generation-unconfirmed');
     assert.equal(await ready(), 503);
@@ -511,7 +520,7 @@ for (const [change, refusal, latches] of [
       const changed = await actor.query(controlStateRestrictSql, [stop, quarantine, recovery, quarantine, revoked, new Date(), history]);
       assert.equal(Number(changed.rows[0].state_generation), before.stateGeneration + 1);
       assert.equal(live.controlState.snapshot().stateGeneration, before.stateGeneration);
-    });
+    }, true);
     await eventually(async () => (await status()).brokerGenerationConfirmedAgeMs === 0, 'no returning heartbeat');
     const snap = live.controlState.snapshot();
     assert.equal(snap.bootId, before.bootId);
@@ -527,6 +536,7 @@ for (const [change, refusal, latches] of [
     assert.ok(phone.received.all('conn.state').slice(states).every(frame => !frame.controlGrant && (!latches.length || frame.mode === 'restricted')));
     phone.observe(3);
     assert.equal((await phone.received.next('err', frame => frame.ch === 3)).code, latches.length ? refusal : 'not-available');
+    assert.deepEqual(phone.received.all('term.exit').map(frame => frame.ch), [2]);
     const rejected = await workstation(t, live, ['s1'], 'err');
     assert.equal(rejected.first.code, refusal);
     assert.deepEqual(rejected.all('state.active'), []);
