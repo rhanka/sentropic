@@ -26,13 +26,15 @@ import { drainHandoffs, WITHDRAWAL_PENDING } from "../../../../conversation/hand
 
 import { replaceDurably } from "../identity/durable.js";
 import { LockTimeoutError, withLockSync } from "../local-files/locks.js";
+// The public link shares this store. Its exclusion reader uses the same
+// files and aliases without importing the local presence and server stack.
 import {
   isSidExcluded,
   readExclusions,
   resolveExclusionsDir,
   validateSessionTarget,
   type ExclusionsLocationOptions
-} from "./exclusions.js";
+} from "../../../../link/exclusions.js";
 import { isShareRevision } from "./authority-ids.js";
 import {
   isRemoteControlEnabled,
