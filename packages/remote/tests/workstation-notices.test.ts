@@ -479,3 +479,60 @@ test('a share withdrawn while its list still gives it stays refused, however man
   assert.deepEqual([s.shown().length, s.shown()[0].summary], [1, undefined]);
   assert.deepEqual([s.node.socket.closed, s.page.socket.closed], [undefined, undefined]);
 });
+
+test('a share given and withdrawn again and again says only its current revision, to a stalled page and after a redial', async (t) => {
+  const revision = (k: number) => ('r' + String(k).padStart(3, '0')).padEnd(22, 'x');
+  const fillers = Array.from({ length: 17 }, (_, i) => row({ sid: 'other-' + String(i).padStart(2, '0') }));
+  const at = (k: number) => [...fillers, row({ shareRevision: revision(k) })];
+  const s = await listed(t, at(0));
+  s.node.receive(summary({ shareRevision: revision(0), lastLine: 'Said of ' + revision(0) }));
+  s.settle(1_000);
+  // A second page reads the first part of its list; the part of the session waits through every rotation.
+  const stalled = await s.browser();
+  const late = reader(stalled, false);
+  late.room(1);
+  let host: Pick<typeof s.node, 'receive' | 'socket'> = s.node;
+  let list = (rows: CatalogueRow[]) => { s.list(s.node, rows); };
+  const withdrawn: { revision: string; from: [number, number] }[] = [];
+  for (let k = 0; k < 24; k++) {
+    if (k === 12) {
+      // The link goes and comes back in the middle; the next one numbers its lists from 1.
+      s.node.drop();
+      const back = s.dialTrunk();
+      host = { receive: (record, bytes) => back.link!.receive(record, bytes), socket: back.socket };
+      let catSeq = 0, snapshots = 0;
+      list = (wanted) => {
+        const snapId = 'back-' + ++snapshots;
+        const parts = Array.from({ length: Math.ceil(wanted.length / 16) }, (_, part) => wanted.slice(part * 16, part * 16 + 16));
+        parts.forEach((part, index) => host.receive({ v: 1, ch: 1, s: 1, catSeq: ++catSeq, t: 'cat.snapshot.part', nodeId: attachment.nodeId, snapId, part: index, rows: part } as TrunkRecord, 300));
+        host.receive({ v: 1, ch: 1, s: 2, catSeq: ++catSeq, t: 'cat.snapshot.end', nodeId: attachment.nodeId, snapId, partCount: parts.length, totalRows: wanted.length, truncatedRows: 0 } as TrunkRecord, 180);
+      };
+    }
+    list(at(k));
+    host.receive(summary({ shareRevision: revision(k), lastLine: 'Said of ' + revision(k) }));
+    s.settle(1_000);
+    const opens = host.socket.all('term.open').length;
+    s.page.open(2 + k);
+    assert.equal(host.socket.all('term.open').length, opens + 1, 'opened again at ' + revision(k));
+    const ch = host.socket.last('term.open').ch;
+    withdrawn.push({ revision: revision(k), from: [s.page.socket.frames.length, stalled.socket.frames.length] });
+    host.receive({ v: 1, t: 'err', ch, s: 40, code: k % 2 ? 'excluded' : 'stale-share-revision', retryable: false } as unknown as TrunkRecord);
+    s.settle(1_000);
+  }
+  list(at(24));
+  host.receive(summary({ shareRevision: revision(24), lastLine: 'Said of ' + revision(24) }));
+  s.settle(1_000);
+  for (let i = 0; i < 40; i++) { late.room(8); s.clock.advance(100); }
+  const told = (frames: readonly { t: string }[]) => frames.filter(({ t: type }) => type === 'cat.snapshot.part')
+    .flatMap((part) => (part as unknown as { rows: Shown }).rows).filter(({ sid, summary: said }) => sid === terminal.sid && said)
+    .map(({ shareRevision, summary: said }) => [shareRevision, (said as { lastLine: string }).lastLine]);
+  for (const { revision: gone, from: [page, other] } of withdrawn) {
+    assert.ok(told(s.page.socket.frames.slice(0, page)).some(([shown]) => shown === gone), gone + ' was said before');
+    const after = [...told(s.page.socket.frames.slice(page)), ...told(stalled.socket.frames.slice(other))];
+    assert.deepEqual(after.filter(([shown]) => shown === gone), [], gone + ' is said no more once withdrawn');
+  }
+  assert.ok([...told(s.page.socket.frames), ...told(stalled.socket.frames)].every(([shown, line]) => line === 'Said of ' + shown));
+  assert.deepEqual([s.shown().at(-1)!.summary, late.shown().at(-1)!.summary], [{ ...said, lastLine: 'Said of ' + revision(24) },
+    { ...said, lastLine: 'Said of ' + revision(24) }]);
+  assert.deepEqual([s.page.socket.closed, stalled.socket.closed], [undefined, undefined]);
+});
