@@ -180,7 +180,7 @@ Keep Kubernetes on `/readyz` for routing and `/livez` for liveness so the owner
 can still reach the emergency stop and passkey recovery routes.
 
 The next heartbeat starts two seconds after the previous request. Checkout
-and execution share a 1.5 second deadline. A failed attempt discards its
+and execution share a 1.5 second monotonic deadline. A failed attempt discards its
 connection and retries once immediately with a fresh clock sample. Only a
 timely response matching the running generation and boot can renew authority.
 
@@ -189,6 +189,17 @@ accept fresh control after a timely heartbeat confirms its generation and boot
 ID and any failed audit writer commits a probe. A replacement waits seven
 seconds to outlive earlier authority and requires passkey recovery if the
 previous boot was still marked running. Heartbeats never remove restrictions.
+
+When a previously verified workspace stops answering, the first missed check
+starts a ten-second grace period. Expiry releases control and pauses the open
+terminal. New opens remain blocked. The page keeps its last delivered position
+and receives a retryable error with `resuming: true`. No input is replayed.
+
+Only a heartbeat that reads the running owner and restrictions under a share
+lock can restart a held observation. A replacement workstation link must also
+provide its first verified list. An unchanged share resumes from the page's
+cursor. A missing share or explicit refusal closes the terminal immediately.
+Readiness checks, state refreshes and the periodic sweep cannot restart replay.
 
 Read `payload.reason` in `audit.events` for `broker-authority-expired`,
 `broker-generation-unconfirmed`, `clock-uncertain` and `broker-superseded`.
