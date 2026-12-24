@@ -3453,7 +3453,13 @@ export class RemoteBroker {
   #bind(link: Link, ch: number, bound: { sid: string; at?: number; opened: boolean }): void {
     link.retired.delete(ch);
     link.retired.set(ch, bound);
-    if (link.retired.size > maxRetired) link.retired.delete(link.retired.keys().next().value!);
+    if (link.retired.size <= maxRetired) return;
+    // m1 (r3): the oldest channel that waits for nothing goes. When every one waits for its close,
+    // the oldest close goes now: what waits stays bounded, and no channel stays open there.
+    const done = [...link.retired].find(([, entry]) => entry.at === undefined);
+    const [old, entry] = done ?? link.retired.entries().next().value!;
+    link.retired.delete(old);
+    if (!done) this.#sendTrunk(link, { t: 'term.close', ch: old, sid: entry.sid });
   }
 
   #unmap(channel: Channel, close: boolean, later = false): void {
