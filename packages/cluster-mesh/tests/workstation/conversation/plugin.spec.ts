@@ -1,6 +1,6 @@
 import { existsSync, lstatSync, readFileSync, readdirSync, renameSync, symlinkSync, unlinkSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { sample } from './fixtures.js';
+import { sample, SESSION } from './fixtures.js';
 import { host, piece } from './plugin-host.js';
 
 const chunks = [piece('one '), { kind: 'thinking', text: 'PRIVATE' }, piece('two '), { kind: 'stop' }];
@@ -57,6 +57,48 @@ describe('Claude Code turn.step plugin', () => {
       await retry.advance(200);
       expect(retry.read()).toEqual(sample('next', { attempt: index === 0 ? 1 : 0, block: index }));
     }
+  });
+
+  it('continues publishing in the same step when scheduling throws', async () => {
+    const h = host();
+    h.ask();
+    h.faults.add('timer');
+    expect(await h.run(chunks)).toEqual([0, 1, 2, 3]);
+    await h.advance(199);
+    expect(h.read()).toEqual(sample('one '));
+    await h.advance(1);
+    expect(h.read()).toEqual(sample('one two '));
+    await h.end();
+    expect(h.timers).toHaveLength(0);
+  });
+
+  it.each(['end', 'break', 'throw', 'abort'] as const)('drops pending text and timers on %s', async exit => {
+    const h = host();
+    h.ask();
+    if (exit === 'abort') {
+      await h.run(chunks);
+      expect(h.timers).toHaveLength(1);
+      h.abort(); // The engine can still be waiting for another piece.
+    } else if (exit === 'throw') await expect(h.run(chunks, undefined, exit)).rejects.toThrow('engine stopped');
+    else await h.run(chunks, undefined, exit);
+    expect(h.read()).toEqual(sample('one '));
+    expect(h.timers).toHaveLength(0);
+    await h.advance(200);
+    expect(h.calls.filter(name => name === 'write')).toHaveLength(1);
+    if (exit === 'abort') await h.end();
+  });
+
+  it('discards an in-flight write if the step ends before it returns', async () => {
+    const h = host();
+    h.ask();
+    let release!: () => void;
+    h.afterWrite(() => new Promise<void>(resolve => { release = resolve; }));
+    expect(await h.run(chunks, undefined, 'end')).toEqual([0, 1, 2, 3]);
+    release();
+    await h.advance(0);
+    expect(h.calls).not.toContain('rename');
+    expect(readdirSync(h.dir)).toEqual([SESSION + '.want']);
+    expect(h.timers).toHaveLength(0);
   });
 
   it('can start in mid-answer and ignores agents, unasked sessions and oversized UTF-8 envelopes', async () => {

@@ -1,32 +1,51 @@
 // The engine records what we yield. Even inspecting a piece must come second.
 export function register(on) {
-  let generation = 0
+  let current
   on('turn.step', async function* ($, e, next) {
-    let see
-    for await (const piece of next(e)) {
-      yield piece
-      try {
-        if (e.agentId !== undefined) continue
-        if (!see) {
-          const id = ++generation
-          see = follow($, e.index, () => generation === id)
+    let observer
+    try {
+      for await (const piece of next(e)) {
+        yield piece
+        try {
+          if (observer === null || e.agentId !== undefined) continue
+          if (!observer) {
+            current?.stop()
+            current = observer = follow($, e.index, next.signal)
+          }
+          observer.see(piece)
+        } catch {
+          // A missed piece invalidates the prefix. Keep passing the original stream.
+          observer?.stop()
+          if (current === observer) current = undefined
+          observer = null
         }
-        see(piece)
-      } catch {
-        // A missed piece invalidates the prefix. Keep passing the original stream.
-        see = () => {}
       }
+    } finally {
+      observer?.stop()
+      if (current === observer) current = undefined
     }
   })
 }
 
 const LIMIT = 65_536
 
-function follow($, step, active) {
+function follow($, step, signal) {
   let block = -1, attempt = 0, text = '', apart = false, busy = false, dirty = false
-  let base, session, prompt, asked = false, stopped = false
+  let base, session, prompt, timer, asked = false, stopped = false
+
+  function stop() {
+    stopped = true
+    busy = dirty = false
+    text = ''
+    try { timer?.cancel() } catch {}
+    timer = undefined
+    try { signal?.removeEventListener('abort', stop) } catch {}
+  }
+  if (signal?.aborted) stop()
+  else signal?.addEventListener('abort', stop, { once: true })
 
   async function wanted() {
+    if (stopped) return false
     const dir = await $.fs.stat(base, { resolve: true })
     if (dir.kind !== 'dir' || dir.isLink || dir.realPath !== base) return false
     // list describes entries themselves, even for a dangling link.
@@ -36,7 +55,7 @@ function follow($, step, active) {
       (entry.isLink || entry.kind !== 'file'))
     if (unsafe || !request || request.kind !== 'file' || request.isLink || request.size !== 0) return false
     const age = await $.clock.now() - request.mtimeMs
-    return age >= -1 && age <= 10_000 && active()
+    return age >= -1 && age <= 10_000 && !stopped
   }
 
   async function put() {
@@ -49,7 +68,7 @@ function follow($, step, active) {
       base = root.replace(/\/+$/, '') + '/sentropic/live-text'
     }
     if (!await wanted()) {
-      if (asked) { stopped = true; text = '' }
+      if (asked) stop()
       return
     }
     asked = true
@@ -74,15 +93,24 @@ function follow($, step, active) {
     busy = true
     dirty = false
     try { await put() } catch {}
-    try {
-      $.clock.after(200, () => {
-        busy = false
-        if (dirty && !stopped && active()) void flush()
-      })
-    } catch {}
+    if (stopped) return
+    function ready() {
+      timer = undefined
+      busy = false
+      if (dirty && !stopped) void flush()
+    }
+    // Retry a failed timer once at the same cadence. If timers stay
+    // unavailable, let the next piece try again.
+    for (let i = 0; i < 2; i++) {
+      try {
+        timer = $.clock.after(200, ready)
+        return
+      } catch {}
+    }
+    busy = dirty = false
   }
 
-  return piece => {
+  function see(piece) {
     if (stopped) return
     if (piece.kind === 'engine') apart = true
     if (piece.kind !== 'text') return
@@ -90,9 +118,10 @@ function follow($, step, active) {
     if (apart || piece.index !== block) text = ''
     apart = false
     block = piece.index
-    if (text.length + piece.text.length > LIMIT) { stopped = true; text = ''; return }
+    if (text.length + piece.text.length > LIMIT) return stop()
     text += piece.text
     if (busy) dirty = true
     else void flush()
   }
+  return { see, stop }
 }
