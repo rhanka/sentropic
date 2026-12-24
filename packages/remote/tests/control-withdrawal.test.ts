@@ -665,7 +665,9 @@ test('repeated misses cannot extend ten seconds of control, even offline or with
     if (offline) node.drop();
     assert.equal(held(owner, 2), 'granted');
     h.clock.advance(1);
-    assert.deepEqual([held(owner, 2), revoked(h, terminal.sid)], ['released', 1]);
+    assert.deepEqual([held(owner, 2), revoked(h, terminal.sid)], ['released', 0]);
+    assert.deepEqual(owner.socket.all('term.exit'), []);
+    assert.equal(owner.socket.last('err').resuming, true);
     denied(owner);
     if (offline) assert.equal(opens(h.workstation(null), terminal.sid), 0);
     else {
@@ -804,6 +806,36 @@ for (const how of ['withdrawal', 'removal']) {
   });
 }
 
+test('workspace grace expiry stops keys and output until rechecked on the same link', async () => {
+  const { h, node, owner, check } = await verifying();
+  const { ch } = await controlling(h, node, terminal, 2, owner);
+  owner.send({ t: 'credit', ch: 2, receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 4, sendLimitBytes: 8192 });
+  const output = { t: 'term.out', ch, sid: terminal.sid, incarnation: terminal.incarnation,
+    firstSeq: 1, lastSeq: 1, seg: 0, segLast: true, dataB64: 'YQ==' } as const;
+  node.receive(output);
+  const before = node.socket.all('credit');
+  await check('miss');
+  h.clock.advance(10_000);
+  const second = { ...output, firstSeq: 2, lastSeq: 2 };
+  node.receive(second);
+  await owner.type(1);
+  await check('miss');
+  h.broker.sweep();
+  assert.deepEqual(owner.socket.all('term.exit'), []);
+  assert.equal(owner.socket.last('err').resuming, true);
+  assert.equal(h.typed(node), 0);
+  assert.equal(opens(node, terminal.sid), 1);
+  assert.deepEqual(node.socket.all('credit').filter(f => f.ch === ch), before.filter(f => f.ch === ch));
+  assert.equal(owner.socket.all('term.out').length, 1);
+  await check('yes');
+  const request = node.socket.last('term.open');
+  assert.deepEqual([request.afterSeq, request.mode], [1, 'observe']);
+  node.opened(request.ch);
+  node.receive({ ...second, ch: request.ch });
+  assert.deepEqual(owner.socket.all('term.out').map(f => f.firstSeq), [1, 2]);
+  assert.equal(held(owner, 2), 'released');
+});
+
 test('continuous lists cannot outrun unanswered workspace checks', async () => {
   const { h, node, owner, check } = await verifying();
   await controlling(h, node, terminal, 2, owner);
@@ -814,7 +846,7 @@ test('continuous lists cannot outrun unanswered workspace checks', async () => {
     if (i === 1) denied(h.page());
     if (i < 11) assert.equal(held(owner, 2), 'granted');
   }
-  assert.deepEqual([revoked(h, terminal.sid), held(owner, 2)], [1, 'released']);
+  assert.deepEqual([revoked(h, terminal.sid), held(owner, 2)], [0, 'released']);
 });
 
 test('a catalogue error cannot erase a workspace deadline or revive an expired lease', async () => {
@@ -823,7 +855,7 @@ test('a catalogue error cannot erase a workspace deadline or revive an expired l
   await check('miss');
   node.receive({ t: 'err', ch: 1, code: 'catalogue-too-large', retryable: false });
   h.clock.advance(10_000);
-  assert.deepEqual([revoked(h, terminal.sid), held(owner, 2)], [1, 'released']);
+  assert.deepEqual([revoked(h, terminal.sid), held(owner, 2)], [0, 'released']);
   denied(owner);
 });
 
@@ -885,10 +917,10 @@ for (const state of ['shared', 'withdrawn', 'left out'] as const) {
     assert.equal(revoked(h, terminal.sid), state === 'shared' ? 0 : 1);
     h.clock.advance(1);
     denied(owner);
-    assert.equal(revoked(h, terminal.sid), 1);
+    assert.equal(revoked(h, terminal.sid), state === 'shared' ? 0 : 1);
     await check('yes', false);
     if (state === 'withdrawn') denied(owner);
-    else owner.open(node);
+    if (state === 'left out') owner.open(node);
     assert.equal(opens(node, terminal.sid), state === 'withdrawn' ? 1 : 2);
     assert.equal(h.broker.authorizationFence(), 0);
   });
@@ -1003,7 +1035,8 @@ test('continuous lists cannot leave a later workspace unchecked behind a timeout
     }
     if (i < 11) assert.deepEqual([held(page, 2), held(page, 3)], ['granted', 'granted']);
   }
-  assert.deepEqual([revoked(h, terminal.sid), revoked(h, second.sid)], [1, 1]);
+  assert.deepEqual([held(page, 2), held(page, 3)], ['released', 'released']);
+  assert.deepEqual([revoked(h, terminal.sid), revoked(h, second.sid)], [0, 0]);
 });
 
 test('a slow workspace cannot delay another workspace’s refusal or supersede its newer success', async () => {
@@ -1126,6 +1159,7 @@ test('a check that times out offline starts the same fixed workspace deadline', 
   h.clock.advance(9_999);
   assert.equal(held(owner, 2), 'granted');
   h.clock.advance(1);
-  assert.deepEqual([held(owner, 2), revoked(h, terminal.sid)], ['released', 1]);
+  assert.deepEqual([held(owner, 2), revoked(h, terminal.sid)], ['released', 0]);
+  assert.deepEqual(owner.socket.all('term.exit'), []);
   assert.equal(opens(h.workstation(null), terminal.sid), 0);
 });
