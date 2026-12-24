@@ -22,7 +22,7 @@ interface Context {
 }
 
 /** What the person writes, sends and stops in the conversation. */
-export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, draft: Draft, context: () => Context, changed: () => void) {
+export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, draft: Draft, context: () => Context, changed: () => void, follow: () => void) {
   let request: AbortController | undefined;
   let deadline: ReturnType<typeof setTimeout> | undefined;
   /** What was sent and has no answer yet. `key`: it left by the route of the messages. */
@@ -106,6 +106,8 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
     // Control can take a while: what was true at the tap is read again.
     const content = draft.text;
     if (blocked() || !content.trim()) { changed(); return; }
+    // Who writes reads the answer.
+    follow();
     if (direct()) {
       void post(sessionPath(sid) + '/messages', { content, clientCapabilities: { serverToolApproval: true } });
       return;

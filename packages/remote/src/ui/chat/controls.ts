@@ -81,7 +81,10 @@ export function controls(parent: HTMLElement, commands: Commands) {
     setLabel(main, said, 'title');
     setText(words, said);
     words.hidden = said === 'chat.send' || said === 'chat.stop';
+    const held = doc.activeElement === main;
     main.disabled = closed || reach === 'off' || reach === 'over' || (running ? stopping : !!reason || !input.value.trim());
+    // A closed button drops the keyboard: the next text can be written at once. A phone would open its own over the answer.
+    if (held && main.disabled && !touch?.matches) input.focus();
     hint.textContent = [...new Set([label(outcome), label(reason)])].filter(Boolean).join(' ');
     Object.assign(composer, { value: input.value, busy: busy || running, stoppable: running, disabled: main.disabled, sendLabel: t(doc, said),
       stopLabel: t(doc, said), placeholder: input.placeholder, inputAriaLabel: input.placeholder, error: hint.textContent || undefined });

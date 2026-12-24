@@ -54,7 +54,7 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     // Nobody answers what the screen does not show yet.
     const state = feed.unseen ? 'connecting' : stateNow(!feed.messages.length);
     return { state, capabilities: feed.capabilities, requests: requestsOf(turn).length, waiting: waiting(), turn };
-  }, draw);
+  }, draw, () => log.latest());
   const panel = controls(parent, actions);
 
   function heard(data: Fields) {

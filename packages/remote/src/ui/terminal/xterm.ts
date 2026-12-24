@@ -5,6 +5,8 @@ import { setLabel } from '../i18n/text.ts';
 export interface TerminalCallbacks {
   key(data: string): void;
   paste(data: string): void;
+  /** Other lines are on screen. */
+  scrolled(): void;
 }
 
 export interface TerminalSurface {
@@ -12,6 +14,9 @@ export interface TerminalSurface {
   readonly rows: number;
   /** The program asked to be told where a paste begins and ends. */
   readonly pasteMode?: boolean;
+  /** False while the person reads above the last line. */
+  readonly atEnd?: boolean;
+  toEnd?(): void;
   write(bytes: Uint8Array, reply: ((data: string) => void) | undefined, done: () => void): void;
   reset(): void;
   hostSize?(cols: number, rows: number): void;
@@ -93,6 +98,7 @@ export const createXterm: MountTerminal = (host, callbacks) => {
     if (event.isTrusted) callbacks.paste(event.clipboardData?.getData('text/plain') ?? '');
   }, { capture: true, signal: events.signal });
 
+  terminal.onScroll(() => callbacks.scrolled());
   // Serialize writes so an asynchronous parser never inherits a later chunk's policy.
   const queue: { bytes: Uint8Array; reply?: (data: string) => void; done?: () => void }[] = [];
   let writing = false;
@@ -113,6 +119,8 @@ export const createXterm: MountTerminal = (host, callbacks) => {
     get cols() { return terminal.cols; },
     get rows() { return terminal.rows; },
     get pasteMode() { return terminal.modes.bracketedPasteMode; },
+    get atEnd() { return terminal.buffer.active.viewportY >= terminal.buffer.active.baseY; },
+    toEnd() { terminal.scrollToBottom(); },
     write(bytes, reply, done) { queue.push({ bytes, reply, done }); drain(); },
     hostSize(cols, rows) {
       if (cols < 1 || rows < 1 || cols > 1000 || rows > 1000) return;
@@ -124,7 +132,7 @@ export const createXterm: MountTerminal = (host, callbacks) => {
       // CAN cancels a partial escape sequence before RIS resets the display.
       replyToOutput = undefined;
       for (const item of queue) item.reply = undefined;
-      queue.push({ bytes: Uint8Array.of(0x18, 0x1b, 0x63) });
+      queue.push({ bytes: Uint8Array.of(0x18, 0x1b, 0x63), done: callbacks.scrolled });
       drain();
     },
     setInputEnabled(enabled) {

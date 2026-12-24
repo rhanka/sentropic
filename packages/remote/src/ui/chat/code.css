@@ -115,8 +115,13 @@ st-chat-composer p { flex: 1 0 100%; }
 #remote-root st-chat-code-workspace > #main-panel { inline-size: 100%; }
 st-chat-code-workspace #terminal-panel #terminal-output { block-size: clamp(12rem, 44dvh, 42rem); }
 st-chat-code-workspace #terminal-panel #terminal-output[data-host-grid=true] { block-size: 50dvh; }
+/* The way back to the last line lies over the terminal: nothing moves when it shows. */
+.remote-screen { position: relative; }
+.remote-screen > #terminal-output { isolation: isolate; }
+.remote-screen-end { inset-block-end: var(--st-spacing-2); inset-inline-start: 50%; max-inline-size: 100%; position: absolute; transform: translateX(-50%); }
+.remote-screen-end:not([hidden]) { align-items: center; display: flex; gap: var(--st-spacing-1); inline-size: max-content; justify-content: center; }
 [slot=header-actions] small { color: var(--st-semantic-text-secondary); }
-st-chat-composer:focus-within { outline: 2px solid var(--st-semantic-text-link, currentColor); }
+st-chat-composer:focus-within { outline: 2px solid var(--st-semantic-text-link, currentColor); outline-offset: -2px; }
 st-chat-composer textarea:focus { outline: none; }
 
 /* The field keeps its width on a phone: the words of its button go under it. */

@@ -203,6 +203,8 @@ export const messages = {
   'terminal.noAnswer': { en: 'The workstation did not open this terminal.', fr: 'Le poste n’a pas ouvert ce terminal.' },
   'terminal.retry': { en: 'Try again', fr: 'Réessayer' },
   'terminal.output': { en: 'Terminal output', fr: 'Sortie du terminal' },
+  'terminal.toEnd': { en: 'Back to the bottom', fr: 'Revenir en bas' },
+  'terminal.newOutput': { en: 'New output, back to the bottom', fr: 'Nouveau contenu, revenir en bas' },
   'terminal.keyboard': { en: 'Terminal keyboard', fr: 'Clavier du terminal' },
   'terminal.keys': { en: 'Terminal keys', fr: 'Touches du terminal' },
   'terminal.command': { en: 'Type a command…', fr: 'Écris une commande…' },
