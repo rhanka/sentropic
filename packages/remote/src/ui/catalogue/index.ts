@@ -168,7 +168,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     caption.textContent = catalogue.current()?.title ?? '';
     active?.renamed();
     Object.assign(workspace, { activeId: activeRow && 'view-' + activeRow.ch, sessionActionDisabled: !state?.canAcquire && !state?.canRelease,
-      sessionActionLabel: t(doc, state?.epoch ? 'control.release' : 'control.take'), activePane: current, terminalOpen: !detail.hidden, sidePaneOpen: !list.hidden,
+      sessionActionLabel: t(doc, state?.epoch && !state.unsure ? 'control.release' : state?.take ?? 'control.take'), activePane: current, terminalOpen: !detail.hidden, sidePaneOpen: !list.hidden,
       pendingCount: pending, locale: localeOf(doc), title: caption.textContent });
     active?.visibilityChanged();
   };

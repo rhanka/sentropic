@@ -520,7 +520,7 @@ test('should disable write controls immediately when the grant is invalidated on
   socket.emit(full({ stateGeneration: '13', grantExpiresAtMs: Date.now() + 60_000 }));
   assert.equal(keys.disabled, true, 'a new hint alone never lifts the write fence');
   // ...the click sends a new acquire (the hint says the grant is held, so no popup)...
-  button(fixture.root, 'Take control').click();
+  button(fixture.root, 'Take control again').click();
   assert.equal(acquireFrames(socket).length, acquiresBefore + 1);
   socket.emit({ ...address, t: 'term.ctl.state', state: 'granted', epoch: 9 });
   assert.equal(keys.disabled, false, 'a fresh granted epoch lifts the write fence');

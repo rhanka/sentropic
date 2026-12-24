@@ -112,14 +112,18 @@ export const messages = {
 
   // Control of a terminal, named after the states of the broker
   'control.take': { en: 'Take control', fr: 'Prendre le contrôle' },
+  'control.takeAgain': { en: 'Take control again', fr: 'Reprendre le contrôle' },
+  'control.checked': { en: 'I checked, resume', fr: 'J’ai vérifié, reprendre' },
   'control.release': { en: 'Release control', fr: 'Rendre le contrôle' },
   'control.requesting': { en: 'Requesting control…', fr: 'Demande de contrôle…' },
   'control.releasing': { en: 'Releasing control…', fr: 'Libération du contrôle…' },
   'control.revoked': { en: 'Control revoked on this connection. Take control again with your passkey.', fr: 'Contrôle révoqué sur cette connexion. Reprends-le avec ta passkey.' },
   'control.granted': { en: 'You have control', fr: 'Tu as le contrôle' },
+  'control.unsure': { en: 'Typing is closed: first check your last input in the terminal.', fr: 'Frappe fermée : vérifie d’abord ta dernière saisie dans le terminal.' },
   'control.released': { en: 'Viewing only', fr: 'Lecture seule' },
   'control.taken-back': { en: 'Control taken back on the workstation', fr: 'Contrôle repris sur le poste' },
-  'control.lost-link': { en: 'Control lost with the workstation connection', fr: 'Contrôle perdu avec la connexion du poste' },
+  // The site says it on return, whichever side was away.
+  'control.lost-link': { en: 'The link is back. Control was released during the cut.', fr: 'Liaison revenue. Le contrôle a été rendu pendant la coupure.' },
   'control.idle-released': { en: 'Control released after inactivity', fr: 'Contrôle rendu après inactivité' },
   // §4.3.2: the broker ended the lease at its deadline.
   'control.lease-expired': { en: 'Control ended: its time limit was reached', fr: 'Contrôle terminé : durée maximale atteinte' },
