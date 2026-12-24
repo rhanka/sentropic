@@ -181,3 +181,23 @@ test('returning to the page or to the network reconnects at once, and only a wai
   show();
   assert.equal(f.sockets.length, 3);
 });
+
+test('a page tries its link again within four seconds while the person looks at it, and less often out of sight', { timeout }, async t => {
+  const f = browserFixture();
+  const waits: number[] = [];
+  let retry = () => {};
+  const app = mountRemote(f.root, { ...f, autoReconnect: true, schedule(ms, run) { waits.push(ms); retry = run; return () => {}; } });
+  t.after(async () => { app.dispose(); await f.window.happyDOM.close(); });
+  let sight = 'visible';
+  Object.defineProperty(f.window.document, 'visibilityState', { get: () => sight });
+  const fails = (times: number) => {
+    for (let time = 0; time < times; time++) { f.sockets.at(-1)!.handlers.close(); retry(); }
+    return waits.splice(0);
+  };
+  f.sockets[0].ready();
+  assert.deepEqual(fails(6), [1000, 2000, 4000, 4000, 4000, 4000]);
+  sight = 'hidden';
+  assert.deepEqual(fails(1), [15000]);
+  f.sockets.at(-1)!.ready();
+  assert.deepEqual(fails(6), [1000, 2000, 4000, 8000, 15000, 15000]);
+});
