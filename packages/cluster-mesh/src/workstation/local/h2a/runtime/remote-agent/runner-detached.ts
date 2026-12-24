@@ -191,6 +191,16 @@ export async function stopDetachedRunner(
   durable?: () => { readonly killFlagFile?: string }
 ): Promise<StopDetachedRunnerResult> {
   const outcome = await stopDetachedRunnerOrReport(options, durable);
+  // The detached worker's stderr does not reach the person who typed down.
+  const { response } = outcome;
+  if (response?.ok && response.op === "stop" &&
+      Array.isArray(response.timedOut) && response.timedOut.includes("conversation")) {
+    process.stderr.write(
+      "Sharing stopped. We could not confirm removal of private conversation files before the deadline. " +
+      "Files ending in .want, .live, .ask or .part may remain in ~/.config/sentropic/live-text " +
+      "(or $XDG_CONFIG_HOME/sentropic/live-text if configured). They can contain live text or approval requests.\n"
+    );
+  }
   if (outcome.stopped) return outcome;
   // A stop nobody confirmed still must not leave the workstation serving. The
   // authority is already retired durably (STEP 2), so the effect gate is
