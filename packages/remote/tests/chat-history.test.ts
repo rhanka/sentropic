@@ -45,6 +45,9 @@ test('each refusal says whether the same can be asked again', async () => {
   for (const reason of ['stale-cursor', 'replaced']) assert.equal(await kind(409, reason), 'restart');
   assert.equal(await kind(400, 'invalid-request'), 'restart');
   for (const [status, reason] of [[429, 'busy'], [504, 'timeout'], [503, undefined], [403, undefined]] as const) assert.equal(await kind(status, reason), 'later');
+  // The pairs that the site gives (`src/server/chat-routes.ts`): a fifth waiting call, a share that may not be read.
+  for (const [status, reason] of [[503, 'busy'], [403, 'forbidden']] as const) assert.equal(await kind(status, reason), 'later', reason);
+  assert.equal(await kind(404, 'limit'), 'none', 'the view read all it may keep');
   assert.equal(await kind(502, 'invalid-reply'), 'none');
   assert.equal(await kind(404), 'none', 'a site that has no older turns to give');
   assert.equal((await ask(() => Promise.reject(new Error('offline')))).kind, 'later');
