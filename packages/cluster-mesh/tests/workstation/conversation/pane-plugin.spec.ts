@@ -1,5 +1,5 @@
 import { shared, until } from './broker.js';
-import { utimesSync, writeFileSync, chmodSync, existsSync, readFileSync, statSync } from 'node:fs';
+import { mkdirSync, utimesSync, writeFileSync, chmodSync, existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { host, piece } from './plugin-host.js';
@@ -168,6 +168,10 @@ it('sweeps private leftovers of dead and replaced processes only', async () => {
   const reused = put('old-session', 4242, '776', 'part');
   const live = put(SESSION, 4242, '777');
   const unsafe = put('unsafe-file', 5555, '777', 'json', 0o644);
+  await sweepPane(env, proc);
+  expect(existsSync(dead)).toBe(true);
+  mkdirSync(join(proc, "self"));
+  writeFileSync(join(proc, "self", "stat"), "readable");
   await sweepPane(env, proc);
   expect([dead, reused, live, unsafe].map(file => existsSync(file))).toEqual([false, false, true, true]);
 });

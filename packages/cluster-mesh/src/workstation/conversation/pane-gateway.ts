@@ -25,9 +25,10 @@ export async function gateway(client: string, base: string, startedAt: number, m
   const origin = localOrigin(base);
   if (!origin) return unavailable;
   if (!client || client === '.' || client === '..' || !Number.isFinite(startedAt) || startedAt <= 0) return unknown;
+  const signal = AbortSignal.timeout(400);
   try {
     const response = await get(origin + '/v1/status/client/' + encodeURIComponent(client), {
-      signal: AbortSignal.timeout(400), redirect: 'error', credentials: 'omit',
+      signal, redirect: 'error', credentials: 'omit',
     });
     if (!response.ok || !response.body) {
       await response.body?.cancel();
@@ -69,5 +70,26 @@ export async function gateway(client: string, base: string, startedAt: number, m
         typeof model === 'string' && modelId(entry.requestedModel) === model.split('[')[0] &&
         served !== model.split('[')[0]) return { gateway: 'idle', served };
     return { gateway: 'idle' };
-  } catch { return unavailable; }
+  } catch (error) {
+    return signal.aborted || (error instanceof Error && error.name === "TimeoutError") ? unknown : unavailable;
+  }
+}
+
+/** Per shared session. A route or model change immediately hides old evidence. */
+export class GatewaySample {
+  private next = -Infinity;
+  private key?: string;
+  private value?: Reading;
+
+  async sample(client: string, base: string, startedAt: number, model: unknown) {
+    const key = JSON.stringify([client, base, startedAt, model]);
+    if (key !== this.key) this.value = undefined;
+    if (!base) return { gateway: 'off' };
+    const now = performance.now();
+    if (now < this.next) return this.value ?? unknown;
+    this.next = now + 10000;
+    this.key = key;
+    this.value = await gateway(client, base, startedAt, model);
+    return this.value;
+  }
 }
