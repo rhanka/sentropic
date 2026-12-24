@@ -64,6 +64,19 @@ describe('accounts: the yes of two adults', () => {
     expect(await B.accept(b, late)).toBeUndefined();
   });
 
+  it('should count ten minutes from the six digits to the second yes', async () => {
+    const { home, agreement, A, B, a, b } = await families();
+    const digits = await A.digits(a); home.shift += 9 * minutes;
+    const said = await B.accept(b, digits); home.shift += 2 * minutes;
+    expect([await A.confirm(a, b, said!.back), agreement(a, b)]).toEqual([404, undefined]);
+  });
+
+  it('should take one yes for two people of one family, with nothing to read back', async () => {
+    const { agreement, A, a } = await families(); const c = await A.addChild([2, 2]); await A.refuse(a, c);
+    expect(agreement(a, c)).toBeUndefined();
+    expect([await A.accept(c, await A.digits(a)), agreement(a, c)]).toEqual([{ id: a }, expect.any(String)]);
+  });
+
   it('should never add two halves: a no ends both yes, and an exchange left unfinished is over after ten minutes', async () => {
     const { home, agreement, A, B, a, b } = await families();
     const first = await home.agree(A, a, B, b);
@@ -76,9 +89,9 @@ describe('accounts: the yes of two adults', () => {
     expect((await A.friends(a)).filter(({ id }) => id === b)).toEqual([]);
     const second = await home.agree(A, a, B, b);
     expect(second).toEqual(expect.any(String)); expect(second).not.toBe(first); // a room keeps the name with which it began
-    // Each adult writes their own yes alone, even on a line that has lost the other one.
-    const last = await B.accept(b, await A.digits(a)); home.base.exec(`update may_play_with set yes_a = null, yes_b = null where back = ${last!.back} and ended_at is null`);
-    expect([await A.confirm(a, b, last!.back), agreement(a, b)]).toEqual([204, undefined]);
+    // Each adult writes their own yes alone: on a line that has lost the other one, the base refuses to end the exchange.
+    const last = await B.accept(b, await A.digits(a)); home.base.exec(`update may_play_with set yes_a = null, yes_b = null where back = ${last!.back}`);
+    expect([await A.confirm(a, b, last!.back), agreement(a, b)]).toEqual([503, undefined]);
   });
 
   it('should take every signer from the session: nobody acts for the child of another family', async () => {
@@ -213,17 +226,18 @@ describe('accounts: a no', () => {
 });
 
 describe('accounts: a base that was lost, or put back', () => {
-  it('should bring back no device and no yes between two families from a copy, and keep each family whole', async () => {
+  it('should bring back no device and no yes from a copy, not even inside a family, and keep the people', async () => {
     const { home, A, B, a, b } = await families(); const [name, tablet] = [await home.agree(A, a, B, b), await home.tablet(A, a)]; expect(await home.agree(A, A.id, B, B.id)).toBeDefined();
-    const c = await A.addChild([2, 2]); await A.refuse(a, c);
+    const c = await A.addChild([2, 2]);
     const folder = mkdtempSync(join(tmpdir(), 'accounts-')); home.base.prepare('vacuum into ?').run(join(folder, 'copy')); const copy = new DatabaseSync(join(folder, 'copy'));
-    expect(await B.refuse(b, a)).toBe(204); // after the copy, which still has both yes
+    expect([await B.refuse(b, a), await A.refuse(a, c)]).toEqual([204, 204]); // after the copy, which still has every yes
     withdrawAll(copy);
     const again = new Home(copy, home.invited); const [phone, other] = [new Adult(again, 'sign-in-a', '4821'), new Adult(again, 'sign-in-b', '7350')];
     for (const device of [A, tablet]) { const back = new Browser(again); for (const [key, value] of device.cookies) back.cookies.set(key, value); expect([back.who, (await back.call('/me'))[0]]).toEqual([undefined, 401]); }
     await phone.signIn(); await other.signIn();
-    expect((await phone.family()).people.map(({ id, devices, friends }) => [id, devices, friends.map((friend) => friend.id)])).toEqual([[A.id, 1, [a, c]], [a, 0, [A.id]], [c, 0, [A.id]]]);
-    expect([again.accounts.agreement(a, b), again.accounts.agreement(A.id, B.id), again.accounts.agreement(a, c)]).toEqual([undefined, undefined, undefined]);
+    expect((await phone.family()).people.map(({ id, devices, friends }) => [id, devices, friends])).toEqual([[A.id, 1, []], [a, 0, []], [c, 0, []]]);
+    expect([again.accounts.agreement(a, b), again.accounts.agreement(A.id, a), again.accounts.agreement(a, c)]).toEqual([undefined, undefined, undefined]);
+    expect([await phone.accept(c, await phone.digits(a)), again.accounts.agreement(a, c)]).toEqual([{ id: a }, expect.any(String)]);
     expect((await again.tablet(phone, a)).who?.person).toBe(a); // the code of before still opens
     const last = await again.agree(phone, a, other, b); expect(last).toEqual(expect.any(String)); expect(last).not.toBe(name);
     copy.close(); rmSync(folder, { recursive: true });
@@ -233,6 +247,16 @@ describe('accounts: a base that was lost, or put back', () => {
     const { home, A, a, b } = await families(); await home.agree(A, a, A, b);
     const empty = new Home(new DatabaseSync(':memory:'), home.invited); const phone = new Adult(empty, 'sign-in-a', '4821'); await phone.signIn();
     expect([empty.accounts.agreement(a, b), empty.accounts.agreement(A.id, a), empty.accounts.isLive('x'), (await phone.family()).invited]).toEqual([undefined, undefined, false, false]);
+  });
+
+  it('should keep nothing of an agreement that has ended, of an exchange that was left, or of a session that is too old', async () => {
+    const { home, A, B, a, b } = await families(); const count = (table: string) => (home.base.prepare(`select count(*) as n from ${table}`).get() as { n: number }).n;
+    const [lines, sessions] = [count('may_play_with'), count('session')];
+    await home.agree(A, a, B, b); expect(home.base.prepare('select back, until from may_play_with').all()).toEqual(Array(lines + 1).fill({ back: null, until: null }));
+    await A.refuse(a, b); expect(count('may_play_with')).toBe(lines);
+    await B.accept(b, await A.digits(a)); await home.tablet(A, a); expect([count('may_play_with'), count('session')]).toEqual([lines + 1, sessions + 1]);
+    home.shift += 91 * 1_440 * minutes; await A.signIn(); // the next write, whatever it is
+    expect([count('may_play_with'), count('session')]).toEqual([lines, 1]);
   });
 
   it('should keep nothing of a child who is erased, nor of a family whose adult leaves', async () => {

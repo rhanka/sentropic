@@ -22,14 +22,14 @@ const TABLES = `
     id text primary key not null,
     a text not null references person (id) on delete cascade,
     b text not null references person (id) on delete cascade,
-    asked_at integer not null,
     yes_a integer,
     yes_b integer,
     back integer,
-    ended_at integer,
-    check (a < b)
+    until integer,
+    unique (a, b),
+    check (a < b),
+    check (case when yes_a is null or yes_b is null then back is not null and until is not null else coalesce(back, until) is null end)
   ) strict;
-  create unique index if not exists one_live_line on may_play_with (a, b) where ended_at is null;
   create table if not exists session (
     id text primary key not null,
     person text not null references person (id) on delete cascade,
@@ -38,16 +38,8 @@ const TABLES = `
 
 export const createTables = (base: Base): void => base.exec(TABLES);
 
-/**
- * For a base that can be older than a no: a copy that is put back, or a file after a stop that was not an ordinary one. No device comes back with it, and no yes
- * between two families. The people stay, and each family is whole: nobody plays before an adult has opened the devices again.
- */
+/** For a base that can be older than a no, a copy that is put back for instance: no device and no yes comes back with it. The people stay. */
 export function withdrawAll(base: Base): void {
   createTables(base);
-  base.exec(`
-    begin immediate;
-    delete from session;
-    update may_play_with set ended_at = unixepoch() * 1000 where ended_at is null
-      and (select coalesce(guardian, id) from person where id = a) <> (select coalesce(guardian, id) from person where id = b);
-    commit`);
+  base.exec('begin immediate; delete from session; delete from may_play_with; commit');
 }

@@ -29,7 +29,7 @@ relation_types:
     source: Person
     target: Person
     cardinality: { out: { min: 0, max: 1 }, in: { min: 0, max: many } }
-  # The consent itself: one live line for a pair, with a yes for each side. A no ends the whole line.
+  # The consent itself: one line for a pair, with a yes for each side. A no takes the whole line away.
   mayPlayWith:
     source: Person
     target: Person
@@ -39,12 +39,11 @@ relation_types:
       - { name: id, type: { kind: string }, nullable: false }
       - { name: a, type: { kind: string }, nullable: false }
       - { name: b, type: { kind: string }, nullable: false }
-      - { name: askedAt, type: { kind: timestamptz }, nullable: false }
       - { name: yesA, type: { kind: timestamptz }, nullable: true }
       - { name: yesB, type: { kind: timestamptz }, nullable: true }
-      # The two digits that one adult reads back to the other.
+      # Only until the second yes: the two digits that one adult reads back to the other, and the end of the exchange.
       - { name: back, type: { kind: int }, nullable: true }
-      - { name: endedAt, type: { kind: timestamptz }, nullable: true }
+      - { name: until, type: { kind: timestamptz }, nullable: true }
     endpoints:
       source: { fields: [a], targetFields: [id] }
       target: { fields: [b], targetFields: [id] }
