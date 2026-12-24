@@ -10,6 +10,8 @@ export const RECEIPT_MS = 30_000;
 const BACK = new Map<unknown, readonly MessageKey[]>([
   ['not-controller', ['refused.not-controller']], ['reacquire-control', ['chat.reacquire']], ['not-ready', []],
 ]);
+/** The site has no such way, or cannot read what came: it passed nothing on, also when it does not say why. */
+const NO_WAY: readonly number[] = [400, 404];
 type Step = 'asking' | 'sent' | 'applied' | 'refused' | 'uncertain' | 'unsent';
 const SAID: Readonly<Record<Step, MessageKey>> = {
   asking: 'control.requesting', sent: 'chat.answer.sent', applied: 'chat.answer.applied', refused: 'chat.answer.refused',
@@ -65,6 +67,7 @@ export function answers(sid: string, fetcher: typeof fetch, terminal: Pick<Reach
     // What has not left by then never does.
     answer.deadline = setTimeout(() => { turn(answer, 'uncertain'); answer.post!.abort(); changed(); }, RECEIPT_MS);
     let reply: { readonly ok: boolean; readonly said: Fields } | undefined;
+    let status = 0;
     try {
       const response = await fetcher(sessionPath(sid) + '/answers', {
         method: 'POST', mode: 'same-origin', credentials: 'same-origin', redirect: 'error', cache: 'no-store', signal,
@@ -72,6 +75,7 @@ export function answers(sid: string, fetcher: typeof fetch, terminal: Pick<Reach
         headers: { 'Content-Type': 'application/json', 'Idempotency-Key': epoch + ':' + crypto.randomUUID(),
           'X-Remote-View': view, 'X-Remote-Epoch': String(epoch), 'X-Remote-Revision': String(revision) },
       });
+      status = response.status;
       reply = { ok: response.ok, said: Object(await response.json()) };
     } catch { /* nobody knows whether it arrived */ }
     if (signal.aborted) return;
@@ -79,7 +83,7 @@ export function answers(sid: string, fetcher: typeof fetch, terminal: Pick<Reach
     else if (changes(answer)) {
       const reason = reply?.said.reason;
       if (BACK.has(reason)) turn(answer, 'unsent', BACK.get(reason));
-      else turn(answer, typeof reason === 'string' ? 'refused' : 'uncertain');
+      else turn(answer, typeof reason === 'string' || NO_WAY.includes(status) ? 'refused' : 'uncertain');
     }
     changed();
   }
