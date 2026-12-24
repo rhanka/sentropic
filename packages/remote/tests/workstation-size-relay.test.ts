@@ -147,6 +147,9 @@ test('a size of a share that may not be read any more is neither relayed nor kep
     // The list changed its workspace: until it is checked, the share approved before proves nothing.
     'workspace being checked': { first: { workspaceId: 'ws-a' }, next: { workspaceId: 'ws-b' }, extra: { verifyWorkspace } },
   };
+  const reopened: Record<string, [number[][], boolean]> = {
+    revoked: [[[80, 24]], false], excluded: [[[80, 24]], false], 'revision gone': [[[80, 24]], false], 'workspace being checked': [[[80, 24]], false],
+  };
   for (const [change, { first = {}, next, extra = {} }] of Object.entries(changes)) {
     const s = scenario(t, undefined, extra);
     const node = s.node(), page = await s.browser();
@@ -166,9 +169,12 @@ test('a size of a share that may not be read any more is neither relayed nor kep
     await flow();
     node.receive(resized(ch, { cols: 110, rows: 40 }));
     assert.deepEqual(sizes(page.socket.frames), [], change);
+    const ended = page.socket.frames.length;
     node.drop();
     const opens = s.node().socket.all('term.open').map(({ cols, rows }) => [cols, rows]);
-    assert.ok(opens.every(([cols, rows]) => cols === 80 && rows === 24), change + ': ' + JSON.stringify(opens));
+    // Each case says what it expects: the terminal opened again at the size it was opened with, or refused (review r3 m8).
+    const refused = page.socket.frames.slice(ended).some(({ t: type }) => type === 'err' || type === 'term.exit');
+    assert.deepEqual([opens, refused], reopened[change], change);
   }
 });
 
