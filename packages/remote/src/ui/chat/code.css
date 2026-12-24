@@ -32,6 +32,7 @@ st-chat-code-workspace {
 .st-appShell__body > st-chat-code-workspace {
   grid-column: 1 / -1;
   display: grid;
+  flex: 1 1 auto;
   grid-template-columns: minmax(14rem, 20%) minmax(0, 1fr);
   min-block-size: 0;
   inline-size: 100%;
@@ -60,6 +61,9 @@ st-chat-code-workspace > #main-panel {
 #main-panel > [slot=header-actions] { grid-column: 1 / -1; flex-wrap: wrap; }
 #main-panel > [slot=empty] { grid-row: 1 / -1; align-self: center; min-inline-size: 0; }
 #main-panel pre, #main-panel strong { white-space: pre-wrap; overflow-wrap: anywhere; }
+/* A command stays inside its card on a phone. */
+#main-panel > [slot=empty] pre { inline-size: 100%; min-inline-size: 0; padding-inline: .875rem; }
+#main-panel > [slot=empty] code { white-space: inherit; }
 #main-panel > [slot=header-actions] strong { flex: 1 1 12rem; }
 #main-panel > [slot=header-actions] > div { display: flex; flex-wrap: wrap; gap: var(--st-spacing-1); }
 #conversation, #terminal-panel { min-block-size: 0; min-inline-size: 0; overflow: auto; }

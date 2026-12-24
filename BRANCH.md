@@ -46,7 +46,7 @@
   - [x] One compact row: brand, services, then on the right safety, language and identity. The language of the browser by default.
   - [x] One human name for each session, a state only when it helps, the requests first, never an identifier.
 - [ ] **Lot 3 — Conversation first**
-  - [ ] The conversation opens at once and stays in place while text arrives; the older turns load on demand.
+  - [x] The conversation opens at once and stays in place while text arrives; the older turns load on demand.
   - [x] On a conflict the page freezes, reads again and restores the place by its stable identifier.
   - [x] A tool that gives no conversation is named, with the terminal as the way out.
 - [ ] **Lot 3b — Corrections of the review**
@@ -54,11 +54,11 @@
   - [x] B1: the opened session runs on the conversation that survives the cuts, proved on the real page and the real broker.
   - [x] M1: the heading of the terminal carries the human title, never an identifier.
   - [x] M2: an empty list always says why and what to do next.
-  - [ ] M3: the browser gate waits for the human title and captures the conversation.
+  - [x] M3: the browser gate waits for the human title and captures the conversation; the published theme has light colours only.
 - [ ] **Lot 4 — Field always open**
   - [ ] Take control and send in one gesture, a square to stop, a draft that survives every state.
 - [ ] **Lot 5 — Terminal as the second view**
   - [ ] Five states; the last content stays during a cut.
 - [ ] **Lot 6 — Gate**
   - [ ] `make -f packages/remote/Makefile typecheck-remote` and `test-remote`.
-  - [ ] Captures of the browser gate at 1440, 768 and 412 px, light and dark.
+  - [x] Captures of the browser gate at 1440, 768 and 412 px, in a light and in a dark browser.

@@ -127,7 +127,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   let cancelReconnect: (() => void) | undefined;
   let announce: ReturnType<typeof setTimeout> | undefined;
   // The site had time to name its workstations.
-  const settle = () => { if (ready) { catalogue.settle(); syncPane(); } };
+  const settle = () => { if (ready && !catalogue.announced) { catalogue.settle(); syncPane(); } };
   const win = doc.defaultView;
   const schedule = options.schedule ?? defaultSchedule;
   const catalogue = catalogueView(nodes, open);
@@ -145,7 +145,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     // An empty list says why by itself. This line speaks for the rows of an absent workstation.
     if (ready && (catalogue.linked || !catalogue.size)) status.textContent = '';
     else if (ready) setText(status, catalogue.announced ? 'sessions.noWorkstation' : 'sessions.loading');
-    notice.className = status.textContent ? 'st-navShell__body st-filterBar' : 'st-filterBar';
+    notice.classList.toggle('st-navShell__body', status.textContent !== '');
     list.hidden = Boolean(active) && !isWide() && !drawer;
     bar.hidden = !active;
     const dual = isWide() && (win?.innerWidth ?? 0) >= 1200;

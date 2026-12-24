@@ -84,6 +84,8 @@ st-chat-thread > .st-chatThread {
 .st-chatToolCall__name { flex: none; font-weight: 600; max-inline-size: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .st-chatToolCall__summary { color: var(--st-semantic-text-secondary); flex: 1 1 0; font-family: var(--st-font-mono, monospace); font-size: .8125rem; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .st-chatToolCall__state { flex: none; margin-inline-start: auto; }
+/* The sheet of the design system leaves the size of a dot to an inline style, which the policy of the page refuses. */
+.st-statusDot__dot { block-size: .5rem; inline-size: .5rem; }
 .st-chatToolCall__body { border-block-start: 1px solid var(--st-semantic-border-subtle); display: grid; gap: var(--st-spacing-3, .75rem); grid-template-columns: minmax(0, 1fr); padding: var(--st-spacing-3, .75rem); }
 .st-chatToolCall__sectionLabel { color: var(--st-semantic-text-secondary); font-size: .75rem; font-weight: 600; margin: 0; }
 .st-chatToolCall__notice { padding: var(--st-spacing-2, .5rem); }
