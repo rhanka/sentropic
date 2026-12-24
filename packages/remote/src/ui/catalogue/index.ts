@@ -94,7 +94,9 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   const bar = Object.assign(doc.createElement('div'), { slot: 'header-actions', className: 'st-filterBar', hidden: true });
   const caption = doc.createElement('strong');
   const toolbar = Object.assign(doc.createElement('div'), { className: 'st-filterBar' });
+  // The one place that says the state of the open session, whatever is shown under it.
   const feedback = doc.createElement('small');
+  feedback.setAttribute('role', 'status');
   const conversation = Object.assign(doc.createElement('section'), { id: 'conversation', hidden: true });
   const tabs = doc.createElement('div');
   bar.append(caption, feedback, toolbar, tabs);
@@ -166,8 +168,9 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     toggle.setAttribute('aria-controls', detail.hidden ? detail.id : conversation.id);
     const state = active?.snapshot();
     const terminalOnly = state?.mapped && !available && conversation.hidden;
-    feedback.textContent = [state?.status, terminalOnly && t(doc, 'pane.terminalOnly'), pending && t(doc, 'pane.pending', { count: pending })]
+    const said = [state?.status, terminalOnly && t(doc, 'pane.terminalOnly'), pending && t(doc, 'pane.pending', { count: pending })]
       .filter(Boolean).join(' · ');
+    if (feedback.textContent !== said) feedback.textContent = said;
     caption.textContent = catalogue.current()?.title ?? '';
     active?.renamed();
     Object.assign(workspace, { activeId: activeRow && 'view-' + activeRow.ch, sessionActionDisabled: !state?.canAcquire && !state?.canRelease,
@@ -235,7 +238,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
       ch, nodeId, sid: row.sid, title: () => catalogue.current()?.title ?? '', send, draft: draft.terminal,
       nextChannel: () => current.ch = nextChannel++,
       terminal: options.terminal ?? createXterm, stopIfIncarnation: options.stopIfIncarnation,
-      stepUp: options.stepUp, close: closeTerminal, forget: () => drafts.forget(nodeId, row.sid),
+      stepUp: options.stepUp, close: closeTerminal, reconnect: renew, forget: () => drafts.forget(nodeId, row.sid),
       getConnState: () => lastConnState, away: () => catalogue.away(nodeId), toolbar,
       sessionAction(action) {
         if (activeRow !== current || drawer) return;

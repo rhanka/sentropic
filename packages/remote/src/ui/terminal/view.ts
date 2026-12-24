@@ -15,6 +15,8 @@ import type { MessageKey } from '../i18n/messages.ts';
 import { localizeTexts, setLabel, setText, shows } from '../i18n/text.ts';
 import { mountPromptBar } from './prompt-bar.ts';
 import type { SendState } from './prompt-bar.ts';
+import { refusalOf } from './refusals.ts';
+import type { Refusal } from './refusals.ts';
 import { createSubmission, records, RETURN, STOP } from './submission.ts';
 import type { Outcome } from './submission.ts';
 import type { MountTerminal } from './xterm.ts';
@@ -22,6 +24,8 @@ import type { MountTerminal } from './xterm.ts';
 export interface TerminalState {
   readonly mapped: boolean;
   readonly ended: boolean;
+  /** The site said no, and why. Nothing goes on by itself. */
+  readonly refused: boolean;
   readonly view?: string;
   readonly epoch?: number;
   readonly writable: boolean;
@@ -59,6 +63,8 @@ interface Options {
   draft?: Draft;
   /** The session left the site: nothing that was written for it stays. */
   forget?(): void;
+  /** Another connection to the site: this terminal opens again on it. */
+  reconnect?(): void;
   close(): void;
 }
 
@@ -66,6 +72,8 @@ const encoder = new TextEncoder();
 const maxInput = 4096;
 /** In a text, they act on the program instead of being written in it. Its return comes apart. */
 const ACTING = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/u;
+/** The button of each way out. The list has its own. */
+const WAYS = { retry: 'terminal.retry', take: 'terminal.retry', reconnect: 'link.reconnect', reload: 'refused.reload' } as const;
 /** What the status can say while the person has control. */
 const HELD: readonly MessageKey[] = ['control.granted', 'control.unsure', 'control.requesting', 'terminal.inputChecking', 'terminal.resuming'];
 /** An open the workstation leaves unanswered this long ends in a message and a retry. */
@@ -99,6 +107,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   const status = doc.createElement('p');
   status.setAttribute('role', 'status');
   setText(status, 'terminal.opening');
+  // The bar says it above the conversation too: it is not said twice.
+  status.hidden = options.toolbar !== undefined;
   const delivery = doc.createElement('p');
   delivery.setAttribute('role', 'status');
   const outputStatus = doc.createElement('p');
@@ -173,21 +183,26 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   let cancelAway: (() => void) | undefined;
   // The site no longer knows this channel, or what it was painting is incomplete.
   let mustRequest = false;
-  const reopen = action(view, 'terminal.retry', () => {
+  let refused: Refusal | undefined;
+  const reopen = action(options.toolbar ?? view, 'terminal.retry', () => {
     if (mapped || ended || disposed) return;
-    if (epoch !== undefined) fenceWrites('control.lost-link');
-    if (!send({ t: 'term.close', ch, sid })) return;
-    // An answer to the abandoned open can still arrive: it must not pass for the new one.
-    ch = options.nextChannel();
-    request();
-  });
+    if (refused?.way === 'reload') { doc.defaultView!.location.reload(); return; }
+    if (refused?.way === 'reconnect' && options.reconnect) {
+      setText(status, 'link.connecting');
+      refresh();
+      options.reconnect();
+      return;
+    }
+    if (refused || leaveOpen()) request();
+  }, 'primary');
   reopen.hidden = true;
-  status.after(reopen);
+  if (!options.toolbar) status.after(reopen);
 
   function settleOpen() {
     cancelOpenTimeout?.();
     cancelOpenTimeout = undefined;
     if (shows(outputStatus, 'terminal.noAnswer')) outputStatus.textContent = '';
+    if (doc.activeElement === reopen) close.focus();
     reopen.hidden = true;
   }
 
@@ -206,7 +221,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   }
 
   function takeName(): MessageKey {
-    return uncertain ? 'control.checked' : lost ? 'control.takeAgain' : 'control.take';
+    if (uncertain) return 'control.checked';
+    return lost === 'refused.step-up-required' ? 'control.confirm' : lost ? 'control.takeAgain' : 'control.take';
   }
 
   function endHold() {
@@ -221,9 +237,55 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     mustRequest = true;
   }
 
+  /** The same, when the site can still hold it. A late answer never passes for the one to the next request. */
+  function leaveOpen(): boolean {
+    if (epoch !== undefined) fenceWrites('control.lost-link');
+    if (!send({ t: 'term.close', ch, sid })) return false;
+    leaveChannel();
+    return true;
+  }
+
+  /** Half a screen cannot be continued: it starts over on return, and the last one stays in place. */
+  function dropHalf() {
+    if (!recovery && !applying) return;
+    recovery = opened = undefined;
+    applying = false;
+    afterSeq = null;
+    receivedSegBytes = 0;
+  }
+
+  /** The site said no: why, and the one gesture that can help. What is on screen stays. */
+  function refuse({ say: reason, way }: Refusal) {
+    settleOpen();
+    endHold();
+    if (!leaveOpen()) return;
+    dropHalf();
+    submission.lose();
+    stopRequest?.abort();
+    challenge = undefined;
+    cancelStepUp();
+    clearStepUpError();
+    mapped = waiting = syncing = false;
+    // Nobody controls a terminal that did not open.
+    refused = { say: reason, way: way === 'take' ? 'retry' : way };
+    setText(status, reason);
+    if (way !== 'list') setText(reopen, WAYS[way]);
+    reopen.hidden = way === 'list';
+    refresh();
+  }
+
+  /** The terminal stays open, and its control can be asked for again. */
+  function loseControl(reason: MessageKey) {
+    fenceWrites(reason);
+    lost = reason;
+    note(reason);
+    refresh();
+  }
+
   // The window leaves right behind the open: a workstation with output to replay
   // waits for it before it answers.
   function request() {
+    refused = undefined;
     settleOpen();
     if (mustRequest && !opened) surface.reset();
     mustRequest = false;
@@ -245,6 +307,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       if (mapped || ended || disposed) return;
       // A control withdrawn meanwhile stays on screen, next to the missing answer.
       setText(shows(status, 'control.revoked') ? outputStatus : status, 'terminal.noAnswer');
+      setText(reopen, 'terminal.retry');
       reopen.hidden = false;
       refresh();
     }, OPEN_TIMEOUT_MS);
@@ -273,7 +336,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   function snapshot(): TerminalState {
     const live = mapped && !onHold && !disposed && !ended;
     return Object.freeze({
-      mapped: live, ended: ended || disposed || revoked, view: live && !revoked ? viewRef : undefined,
+      mapped: live, ended: ended || disposed || revoked, refused: refused !== undefined, view: live && !revoked ? viewRef : undefined,
       epoch: live ? epoch : undefined, writable: canType(), status: status.textContent ?? '',
       canAcquire: live && !take.disabled, canRelease: live && !release.disabled, take: takeName(), unsure: uncertain, send: sendState(),
     });
@@ -322,7 +385,12 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     take.disabled = !!recovery || applying || !mapped || onHold || held || waiting || syncing || ended || (!!stepUpRequest && !detached);
     setText(take, takeName());
     release.disabled = epoch === undefined || waiting || ended || onHold;
-    if (options.toolbar) { take.hidden = held; release.hidden = epoch === undefined; }
+    const shut = refused !== undefined || ended;
+    if (options.toolbar) { take.hidden = held || shut; release.hidden = epoch === undefined || shut; }
+    // Out of a session that opens no more, one name and one place for the way back.
+    setText(close, shut ? 'refused.toList' : 'terminal.close');
+    close.classList.toggle('st-button--primary', shut && reopen.hidden);
+    close.classList.toggle('st-button--ghost', !shut || !reopen.hidden);
     stop.disabled = !stopIfIncarnation || !canType() || !!stopRequest;
     const enabled = canType();
     const visible = !host.closest('[hidden], [inert]');
@@ -808,6 +876,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
 
   function finish(message: MessageKey) {
     ended = true;
+    refused = undefined;
     settleOpen();
     endHold();
     cancelGrantExpiry();
@@ -862,17 +931,12 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   // and opens it again by itself; until its list confirms the session, nothing can be typed.
   function hold() {
     if (disposed || ended) return;
+    refused = undefined;
     settleOpen();
     submission.lose();
     if (recovery || applying) {
-      // Half a screen cannot be continued: start over on return, and leave the last one in place.
-      if (epoch !== undefined) fenceWrites('control.lost-link');
-      if (!send({ t: 'term.close', ch, sid })) return;
-      leaveChannel();
-      recovery = opened = undefined;
-      applying = false;
-      afterSeq = null;
-      receivedSegBytes = 0;
+      if (!leaveOpen()) return;
+      dropHalf();
     }
     resuming = !!opened;
     mapped = waiting = syncing = false;
@@ -1065,19 +1129,22 @@ export function openTerminal(parent: HTMLElement, options: Options) {
           }
           finish(frame.reason === 'opt-out' ? 'terminal.optOut' : 'terminal.ended');
           return;
-        case 'err':
+        case 'err': {
           if (frame.code === 'not-available' && options.away?.()) {
             leaveChannel();
             hold();
             return;
           }
-          finish('terminal.unavailable');
+          const refusal = refusalOf(frame.code, frame.retryable);
+          if (refusal.way === 'take' && mapped) loseControl(refusal.say); else refuse(refusal);
+        }
       }
     },
     // A restrictive transition on this connection (kill, quarantine, revocation) clears any
     // pending ceremony and acquire challenge: recovery never restores the previous grant.
     restrict() {
       if (disposed || ended) return;
+      refused = undefined;
       settleOpen();
       cancelAway?.();
       fenceWrites('control.revoked');
@@ -1105,16 +1172,14 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     back,
     suspend() {
       if (disposed || ended) return;
+      refused = undefined;
       endHold();
       submission.lose();
       mapped = false;
       waiting = false;
       syncing = false;
       if (recovery || applying) {
-        recovery = opened = undefined;
-        applying = false;
-        afterSeq = null;
-        receivedSegBytes = 0;
+        dropHalf();
         surface.reset();
         fenceWrites('control.lost-link');
       }
