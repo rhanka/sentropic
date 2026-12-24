@@ -71,7 +71,8 @@
   - [x] Each of the 13 reasons of the site has its own sentence and its way out: try again, reconnect, reload, ask for control again or go back to the list. A reason that the page does not know has one too. The bar says it above the conversation and the terminal, once.
   - [x] Who reads above the last line of the terminal keeps the place, is told when something comes there, and goes back in one tap; a text that leaves leads back to the end, in the terminal and in the conversation. The keyboard then stays in the field.
 - [ ] **Lot 5 — Terminal as the second view**
-  - [ ] Five states; the last content stays during a cut.
+  - [x] A cut says what happens from its first second, for how long, and that the typing is closed; the last content stays. The page tells its own lost link from the one of the workstation.
+  - [x] Nothing dark is on the page before something is written in the terminal; a session that does not open leaves no empty frame.
 - [ ] **Lot 6 — Gate**
   - [ ] `make -f packages/remote/Makefile typecheck-remote` and `test-remote`.
   - [x] Captures of the browser gate at 1440, 768 and 412 px, in a light and in a dark browser.

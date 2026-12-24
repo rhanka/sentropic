@@ -5,8 +5,10 @@ import { terminal } from './fixtures/broker/scenario.ts';
 import { address, browserFixture, button, opened, snapshotEnd, snapshotPart, work } from './fixtures/ui/browser.ts';
 import { joined } from './fixtures/ui/joined.ts';
 import { mountRemote } from '../src/ui/catalogue/index.ts';
+import { messages } from '../src/ui/i18n/messages.ts';
 
 const timeout = 5_000;
+const CUT = messages['terminal.cut'].en;
 const offline = (catSeq: number) => ({ t: 'cat.snapshot.end', ch: 1, catSeq, nodeId: 'desk', snapId: 'cut', partCount: 0,
   totalRows: 0, truncatedRows: 0, offline: true }) as const;
 
@@ -16,7 +18,7 @@ test('a short cut of the workstation keeps the terminal, its content and its con
   const before = page.sent.length;
   const given = () => page.sent.slice(before).filter(record => record.t !== 'credit');
   j.drop();
-  assert.deepEqual(j.shown(), { panels: 1, text: 'before the cut', status: 'Reconnecting…' });
+  assert.deepEqual(j.shown(), { panels: 1, text: 'before the cut', status: CUT });
   assert.deepEqual(given(), [], 'the page gives nothing up');
   j.type();
   assert.deepEqual(given(), [], 'nothing typed leaves during the cut');
@@ -28,7 +30,7 @@ test('a short cut of the workstation keeps the terminal, its content and its con
   back.receive({ t: 'term.in.ack', ch: again.ch, inSeq: 1, result: 'applied' });
   back.receive({ t: 'term.in.synced', ch: again.ch, sid: terminal.sid, epoch: 7, syncedThroughInSeq: 1, evicted: false });
   j.output(back, 2, ', after it');
-  assert.equal(j.shown().status, 'Reconnecting…', 'the list has not confirmed the session yet');
+  assert.equal(j.shown().status, CUT, 'the list has not confirmed the session yet');
   j.type();
   assert.equal(back.socket.all('term.in').length, 0);
 
@@ -71,7 +73,7 @@ test('a stop during the cut empties the screen, and the wait says nothing over i
   const status = () => f.root.querySelector('#terminal-panel [role="status"]')?.textContent;
   const stopped = status();
   assert.equal(f.surfaces[0].chunks.length, 0);
-  assert.notEqual(stopped, 'Reconnecting…');
+  assert.notEqual(stopped, CUT);
   t.mock.timers.tick(AWAY_MS);
   assert.equal(status(), stopped);
 });
@@ -90,7 +92,7 @@ test('a control withdrawn during the cut does not come back with the workstation
   assert.equal(back.socket.all('term.in').length, 0);
 });
 
-test('after 30 seconds the page says so, keeps the content, and still resumes, without control', { timeout }, async t => {
+test('after the longest return of a link the page says so, keeps the content, and still resumes, without control', { timeout }, async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const j = await joined(t);
   j.drop();
@@ -123,7 +125,7 @@ test('a page that reconnects while the workstation is away waits for it too', { 
     const early = listed ? j.s.node() : undefined;
     j.retries.pop()!();
     await j.pages[1].open();
-    assert.deepEqual(j.shown(), { panels: 1, text: 'before the cut', status: 'Reconnecting…' }, `listed ${listed}`);
+    assert.deepEqual(j.shown(), { panels: 1, text: 'before the cut', status: CUT }, `listed ${listed}`);
     const back = early ?? j.s.node();
     back.catalogue();
     j.pump();

@@ -97,9 +97,10 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   // The one place that says the state of the open session, whatever is shown under it.
   const feedback = doc.createElement('small');
   feedback.setAttribute('role', 'status');
+  const clock = doc.createElement('small');
   const conversation = Object.assign(doc.createElement('section'), { id: 'conversation', hidden: true });
   const tabs = doc.createElement('div');
-  bar.append(caption, feedback, toolbar, tabs);
+  bar.append(caption, feedback, clock, toolbar, tabs);
   mainPanel.append(empty.panel, bar, conversation, detail);
   const workspace = Object.assign(doc.createElement('st-chat-code-workspace'), {
     layout: 'embedded', controlled: true, mainId: mainPanel.id, compactBreakpoint: 768, className: 'st-appShell__body',
@@ -238,7 +239,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
       ch, nodeId, sid: row.sid, title: () => catalogue.current()?.title ?? '', send, draft: draft.terminal,
       nextChannel: () => current.ch = nextChannel++,
       terminal: options.terminal ?? createXterm, stopIfIncarnation: options.stopIfIncarnation,
-      stepUp: options.stepUp, close: closeTerminal, reconnect: renew, forget: () => drafts.forget(nodeId, row.sid),
+      stepUp: options.stepUp, close: closeTerminal, reconnect: renew, clock, forget: () => drafts.forget(nodeId, row.sid),
       getConnState: () => lastConnState, away: () => catalogue.away(nodeId), toolbar,
       sessionAction(action) {
         if (activeRow !== current || drawer) return;
