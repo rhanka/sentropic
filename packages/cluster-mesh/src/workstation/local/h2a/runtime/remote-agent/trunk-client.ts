@@ -136,8 +136,9 @@ const RESUME_HOLD_OFF_POLL_MS = 1_000;
  * proxy may still be holding its own connection to the broker.
  */
 const RESUME_HOLD_OFF_CLEAN_CLOSE = /^ws-close-(?!1005|1006|1015)\d{4}$/;
-/** Refusals that already prove the broker dropped the old link. */
-const RESUME_HOLD_OFF_CLEAN_ERR: ReadonlySet<string> = new Set([
+// These refusals confirm the broker dropped the link. Older sites can mark
+// them final even though they say nothing about the workstation's credentials.
+const SITE_STATE_REFUSALS: ReadonlySet<string> = new Set([
   "broker-fence-pending",
   "recovery-required",
   "broker-generation-unconfirmed"
@@ -1688,7 +1689,8 @@ export class TrunkClient {
       this.#scheduleReconnectWithDelay(retryDelay);
       return;
     }
-    if (!err.retryable || DEFINITIVE_AUTH_ERRORS.has(code)) {
+    const retryable = err.retryable || SITE_STATE_REFUSALS.has(code);
+    if (!retryable || DEFINITIVE_AUTH_ERRORS.has(code)) {
       const at = this.#opts.clock.now();
       this.#terminalStopped = true;
       this.#clearReconnectTimer();
@@ -2910,7 +2912,7 @@ export class TrunkClient {
   #holdOffAfterLoss(reason: string, origin: "local" | "transport"): void {
     const clean =
       (origin === "transport" && RESUME_HOLD_OFF_CLEAN_CLOSE.test(reason)) ||
-      RESUME_HOLD_OFF_CLEAN_ERR.has(reason) ||
+      SITE_STATE_REFUSALS.has(reason) ||
       (origin === "local" && !RESUME_HOLD_OFF_LOST_LIVENESS.has(reason));
     if (clean && this.#queryMode !== "offered") {
       this.#resumeHoldOffUntilBootMs = null;

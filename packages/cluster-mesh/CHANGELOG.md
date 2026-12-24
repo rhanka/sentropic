@@ -8,6 +8,9 @@
 - After ten seconds without a confirmed session list, the workstation closes
   the terminal with the retryable error `catalogue-stale`. Try again once
   the list is current. Withdrawing a share still closes access immediately.
+- The workstation reconnects automatically when the site finishes recovery
+  or confirms its broker generation, even if an older site marked the refusal
+  as final. Remote input stays blocked until the new link is active.
 
 ## 0.51.0
 
