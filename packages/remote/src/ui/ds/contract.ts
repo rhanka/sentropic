@@ -95,7 +95,7 @@ export interface ThreadProperties {
   readonly messages: readonly ChatMessage[];
   /** Ask: `latest` while the person reads above the end, `newActivity` once something arrives. */
   readonly labels: { readonly latest: string; readonly newActivity: string; readonly older: string; readonly loadingOlder: string };
-  /** Ask: a control above the oldest message. It sends `st-thread-older`, and so does the top of the thread. */
+  /** Ask: a control above the oldest message. It sends `st-thread-older`, and so does the top of the thread once it is in sight. */
   readonly hasOlder: boolean;
   /** Ask: the control waits, and asks for nothing. */
   readonly loadingOlder: boolean;
@@ -115,7 +115,8 @@ export interface ThreadMethods {
 export interface ElementEvents {
   'st-session-select': { readonly id: string };
   'st-tool-toggle': { readonly toolCallId: string; readonly expanded: boolean };
-  'st-thread-older': undefined;
+  /** `byHand`: the person used the control or went up. Otherwise the top was in sight without a gesture. */
+  'st-thread-older': { readonly byHand: boolean };
 }
 
 /** `assign` sets several properties with one drawing. */

@@ -10,6 +10,8 @@ import { letterAt, lineOf } from './reading.ts';
 const NEAR = 3;
 /** This close to the top, the person asks for what comes before. */
 const TOP = 48;
+/** The top stays in sight this long before it asks by itself: a session opened in passing asks for nothing. */
+export const REST_MS = 1_000;
 /** How far under the top edge the first line in sight is looked for. */
 const LINE = 10;
 
@@ -30,6 +32,9 @@ export function chatThread(win: Win) {
     #hidden = false;
     #news = false;
     #byHand = false;
+    #rest: ReturnType<typeof setTimeout> | undefined;
+    /** The first message above which something was already asked for. */
+    #asked: string | undefined;
     readonly #sizes = new win.ResizeObserver(() => this.#resized());
 
     connectedCallback() {
@@ -40,6 +45,8 @@ export function chatThread(win: Win) {
     /** Out of the page nothing watches it: the window would keep the whole conversation of a closed session. */
     disconnectedCallback() {
       this.#sizes.disconnect();
+      clearTimeout(this.#rest);
+      this.#rest = undefined;
       this.#hidden = true; // The browser forgets the place of what leaves the page: it is put back on the way in.
     }
 
@@ -54,7 +61,7 @@ export function chatThread(win: Win) {
       };
       const log = make(doc, 'section', 'st-chatThread');
       const list = make(doc, 'div', 'st-chatThread__list');
-      const older = button('ghost', 'older', () => this.#askOlder());
+      const older = button('ghost', 'older', () => this.#askOlder(true));
       const jump = button('secondary', 'newMessages', () => this.scrollToLatest({ focus: true }));
       const news = make(doc, 'span');
       jump.append(icon(doc, 'down'), news);
@@ -88,6 +95,7 @@ export function chatThread(win: Win) {
       if (follow) this.#follow(); else this.#measure();
       this.#offerEnd();
       if (held && !this.contains(held)) log.focus({ preventScroll: true });
+      this.#atRest();
     }
 
     get atBottom(): boolean {
@@ -172,16 +180,37 @@ export function chatThread(win: Win) {
       const up = log.scrollTop < this.#from;
       this.#from = log.scrollTop;
       if (this.atBottom === this.contains(this.#dom.jump)) this.#offerEnd();
-      if (up && log.scrollTop <= TOP) this.#askOlder();
+      if (up && log.scrollTop <= TOP) this.#askOlder(true);
     }
 
     #resized() {
       if (!this.#dom.log.clientHeight) { this.#hidden = true; return; }
       if (this.atBottom) this.#follow(); else this.#measure();
       this.#offerEnd();
+      this.#atRest();
     }
 
-    #askOlder() { if (this.props.hasOlder && !this.props.loadingOlder) this.emit('st-thread-older'); }
+    #askOlder(byHand: boolean) {
+      const { hasOlder, loadingOlder, messages } = this.props;
+      if (!hasOlder || loadingOlder) return;
+      this.#asked = messages[0]?.id;
+      this.emit('st-thread-older', { byHand });
+    }
+
+    get #topInSight(): boolean {
+      const { log } = this.#dom;
+      const { hasOlder, messages } = this.props;
+      return hasOlder && messages[0]?.id !== this.#asked && log.clientHeight > 0 && log.scrollTop <= TOP;
+    }
+
+    /** A conversation shorter than its place cannot be scrolled: its top asks too, once for each first message. */
+    #atRest() {
+      if (this.#rest !== undefined || !this.#topInSight) return;
+      this.#rest = setTimeout(() => {
+        this.#rest = undefined;
+        if (this.#topInSight) this.#askOlder(false);
+      }, REST_MS);
+    }
 
     /** What a person opens stays under their eyes: the thread does not run to its end. */
     #toggle(detail: ElementEvents['st-tool-toggle']) {

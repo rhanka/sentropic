@@ -62,12 +62,8 @@ for (const theme of ['light', 'dark'] as const) {
     for (const secret of [sid, sid.slice(0, 8), live.config.nodeId]) assert.equal(html.includes(secret), false, 'no identifier on the page');
     await shoot(page, 'turn');
 
-    // Who goes up to the first turn, on a small phone, reads on: what comes before it loads by itself, once.
-    await page.setViewportSize({ width: 412, height: 600 });
-    await conversation.getByRole('log').hover();
-    await page.mouse.wheel(0, -4_000);
-    await said('Which report goes out on Friday?').waitFor({ timeout: 5_000 });
-    await page.setViewportSize({ width: 1440, height: 900 });
+    // The first turn is on screen: what comes before it loads by itself, once.
+    await said('Which report goes out on Friday?').waitFor();
     assert.equal(await conversation.locator('article').count(), 4);
     await shoot(page, 'older');
     const tools = conversation.getByRole('button', { expanded: false });

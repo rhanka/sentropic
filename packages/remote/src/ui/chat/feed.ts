@@ -165,8 +165,8 @@ export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
       changed();
     },
     dispose() { halt(); erase(); },
-    /** Asks for older turns, until one shows at the top. */
-    async askOlder() {
+    /** Asks for older turns, until one shows at the top. Without a gesture, those that do not come stay on offer, and nothing says so. */
+    async askOlder(byHand = true) {
       if (!view || !['offered', 'failed'].includes(older())) return;
       const request = asking = new AbortController();
       const [top] = messages();
@@ -185,7 +185,7 @@ export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
           continue;
         }
         if (page.kind !== 'page') {
-          answer = page.kind === 'none' ? 'refused' : 'failed';
+          if (byHand) answer = page.kind === 'none' ? 'refused' : 'failed';
           break;
         }
         before = page.before;

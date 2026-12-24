@@ -48,7 +48,7 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
   // Many events of one moment make one drawing.
   const changed = () => { frame ||= win.requestAnimationFrame(draw); };
   const feed = conversationFeed({ sid, fetcher, changed, receipt: heard });
-  const log = threadView(parent, () => void feed.askOlder());
+  const log = threadView(parent, (byHand) => void feed.askOlder(byHand));
   const actions = commands(sid, fetcher, terminal, draft, () => {
     const turn = current(feed.messages);
     // Nobody answers what the screen does not show yet.

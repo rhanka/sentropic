@@ -58,6 +58,7 @@
   - [x] R2-M1: a closed conversation is watched by nothing any more, and one put back in the page finds its place again.
   - [x] The name that a person chose for the workstation shows next to the title of the list, whole or not at all, only once it comes; among several workstations each row carries its own. No identifier stands in for it, and one workstation is not a group. The commands to type show whole on a phone.
   - [x] CI: the browser gate follows the new list, the language menu and the open field; with two workspaces it proves that the name kept by the identity service reaches the right row.
+  - [x] CI: the older turns load by themselves when the first turn is on screen, also when the whole conversation fits there and nothing can scroll; what does not come without a gesture stays on offer.
 - [ ] **Lot 4 — Field always open**
   - [x] One tap on « Send » in the terminal submits: the text goes first, its return alone once the workstation wrote it; a text that did not arrive stays in the field.
   - [x] A refusal of control is final: the passkey step and its window close at once, and the person can ask again.
