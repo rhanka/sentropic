@@ -300,6 +300,7 @@
     "tests/terminal-csp.test.ts",
     "tests/terminal-control.test.ts",
     "tests/terminal-refusal.test.ts",
+    "tests/terminal-scroll.test.ts",
     "tests/terminal-send.test.ts",
     "tests/terminal-take-send.test.ts",
     "tests/terminal-ui.test.ts",
