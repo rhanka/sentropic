@@ -254,6 +254,17 @@ async function signIn(page) {
     const label = page.getByRole('button', { name, exact: true }).getByText(workspace, { exact: true });
     assert.equal(await label.isVisible(), true, `the row of ${name} names ${workspace}`);
   }
+  // With one workspace alone, the row still shows its session, the state and the tool; a name that tells nothing apart stays out.
+  const [row, other] = [shells.main, shells.grant].map(({ name }) => page.getByRole('button', { name, exact: true }));
+  await gate({ workspace: 'ws-gate' });
+  await other.waitFor({ state: 'detached', timeout: 5_000 });
+  for (const text of [shells.main.name, 'working', 'gate-host']) {
+    assert.equal(await row.getByText(text, { exact: true }).isVisible(), true, `the only row shows ${text}`);
+  }
+  assert.equal(await page.getByText(shells.main.workspace, { exact: true }).count(), 0);
+  await page.screenshot({ path: join(artifacts, 'one-workspace.png') });
+  await gate({});
+  await other.waitFor({ timeout: 5_000 });
   const font = await page.evaluate(async () => {
     const faces = await document.fonts.load('16px Inter');
     return { loaded: faces.length, family: getComputedStyle(document.body).fontFamily };
