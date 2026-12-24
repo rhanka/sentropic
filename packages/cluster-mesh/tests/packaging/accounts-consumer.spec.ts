@@ -7,11 +7,12 @@ const FIXTURE = 'pages-consumer';
 const CONSUMER = `
 import type { IncomingMessage } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
-import { createAccounts, withdrawAll, type Accounts, type AccountsOptions, type Base, type Contact, type Family, type Friend, type Member, type Nickname, type Person } from '@sentropic/cluster-mesh/accounts';
+import { createAccounts, eraseAgain, erasedIn, withdrawAll, type Accounts, type AccountsOptions, type Base, type Contact, type Family, type Friend, type Member, type Nickname, type Person } from '@sentropic/cluster-mesh/accounts';
 declare const app: Omit<AccountsOptions, 'base' | 'changed'>;
 declare const request: IncomingMessage;
 const base: Base = new DatabaseSync(':memory:');
 withdrawAll(base);
+eraseAgain(base, erasedIn(base));
 const accounts: Accounts = createAccounts({ ...app, base, changed: () => undefined });
 const who: { readonly person: string; readonly session: string } | undefined = accounts.who(request);
 const name: string | undefined = who && accounts.agreement(who.person, 'somebody');

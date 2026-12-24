@@ -64,6 +64,7 @@ export function createRules({ base, words, isInvited, changed, log, now }: Rules
   const setNumber = run('update person set number = ?, code = null where id = ?');
   const setWishes = run('update person set wishes = ? where id = ?');
   const dropPerson = run('delete from person where id = ?');
+  const noteErased = run('insert or ignore into erased (id) values (?)');
   const sessionOf = get<{ id: string; person: string }>('select id, person from session where id = ? and until > ?');
   const devicesOf = all('select id from session where person = ? and until > ?');
   const addSession = run('insert into session (id, person, until) values (?, ?, ?)');
@@ -208,8 +209,8 @@ export function createRules({ base, words, isInvited, changed, log, now }: Rules
       });
       return { id };
     },
-    /** A child, or the adult with their whole family: nothing of them stays in the base. Also for a family that the owner has closed. */
-    erase: (adult: Row, code: unknown, id: string): boolean => answers(adult, id) && knowsCode(adult, code) && write(() => dropPerson(id)) === 1,
+    /** A child, or the adult with their whole family: nothing of them stays in the base but this id, until the app has marked it outside. Also for a family that the owner has closed. */
+    erase: (adult: Row, code: unknown, id: string): boolean => answers(adult, id) && knowsCode(adult, code) && write(() => { noteErased(id); return dropPerson(id); }) === 1,
 
     /** On the device of a child: a secret for its cookie, and six digits to show. */
     showDevice(before: string | undefined): { secret: string; digits: string; until: number } | undefined {
