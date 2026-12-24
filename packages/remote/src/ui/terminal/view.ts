@@ -1,7 +1,7 @@
 import type { BrowserFrame, ControlState, Opened, StepUpPendingFrame } from '../../broker/protocol.ts';
 import { stepUpPendingState } from '../../broker/protocol.ts';
 import type { ConnStateHint } from '../catalogue/conn-state.ts';
-import { inputBytes, inputRecords, recordBytes } from '../../broker/flow.ts';
+import { inputBytes, inputRecords, ordinal, recordBytes } from '../../broker/flow.ts';
 import { receiveWindow } from '../catalogue/transport.ts';
 import type { BrowserTransport } from '../catalogue/transport.ts';
 import type { Draft } from '../chat/drafts.ts';
@@ -265,15 +265,22 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     uncover(false);
   }
 
+  /** The end of an opening: its screen shows, and has the focus that nothing holds any more. */
+  function showNow() {
+    uncover(true);
+    if (shows(status, 'terminal.opening')) note(standing());
+    refresh();
+    // Its holder went meanwhile: the button of the control, or the card that led here.
+    if (doc.activeElement === doc.body) focusScreen();
+  }
+
   /** Nothing more of an opening comes, and its end is missing: what came is all that there is to see. */
   function giveUp() {
     // A cut has its own words, and the rest can come after it.
     if (!mapped || onHold) { opening.goOn(); return; }
     opening.stop();
-    uncover(true);
     setText(outputStatus, 'terminal.outputPartial');
-    if (shows(status, 'terminal.opening')) note(standing());
-    refresh();
+    showNow();
   }
 
   /** This record is on the terminal. An opening shows nothing before the output of now. */
@@ -281,10 +288,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     const first = opening.going;
     if (record.segLast && opened && record.lastSeq >= opened.latestSeq && shows(outputStatus, 'terminal.outputPartial')) outputStatus.textContent = '';
     if (!opening.written(record)) return;
-    uncover(true);
-    if (!first) return;
-    if (shows(status, 'terminal.opening')) note(standing());
-    refresh();
+    if (first) showNow(); else uncover(true);
   }
 
   /** A cut says since when. */
@@ -516,7 +520,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     close.classList.toggle('st-button--primary', shut && reopen.hidden);
     close.classList.toggle('st-button--ghost', !shut || !reopen.hidden);
     screen.hidden = shut && !painted;
-    if (opening.offer(!painted && mapped && !onHold)) focusScreen();
+    // A blank screen takes no focus.
+    if (opening.offer(!painted && mapped && !onHold)) { if (painted) focusScreen(); else close.focus(); }
     stop.disabled = !stopIfIncarnation || !canType() || !!stopRequest;
     const enabled = keysOpen();
     const visible = !host.closest('[hidden], [inert]');
@@ -1218,7 +1223,12 @@ export function openTerminal(parent: HTMLElement, options: Options) {
             ? frame.chatViewRef : undefined;
           mapped = true;
           // What is on screen stays there: only an empty one waits for the output of now.
-          if (!painted || opening.going) opening.start(afterSeq ?? 0, frame.latestSeq);
+          if (!painted || opening.going) {
+            const end = ordinal(frame.latestSeq) ? frame.latestSeq : undefined;
+            opening.start(afterSeq ?? 0, end ?? 0);
+            // Without its place the output of now cannot be told from the past: the lines show as they come.
+            if (end === undefined) setText(outputStatus, 'terminal.outputUnmarked');
+          }
           if (frame.gap || recovery) {
             recovery ??= { parts: [], length: 0 };
             setText(outputStatus, 'terminal.outputGap');
