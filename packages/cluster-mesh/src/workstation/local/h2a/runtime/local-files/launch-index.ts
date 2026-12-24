@@ -15,6 +15,7 @@ import {
 import { dirname, join } from "node:path";
 import { withLockSync } from "./locks.js";
 import { getActiveMcpTrace } from "../mcp/phase-trace.js";
+import { parseIdentityAlias } from "../identity/migration.js";
 
 export type LaunchLogKind = "instances" | "bindings" | "aliases" | "keys";
 type Row = Record<string, unknown>;
@@ -52,6 +53,7 @@ function keys(kind: LaunchLogKind, row: Row): string[] {
 }
 
 function decode(kind: LaunchLogKind, line: string): Row | undefined {
+  if (kind === "aliases") return parseIdentityAlias(line) as Row | undefined;
   if (!line.trim()) return undefined;
   let row: unknown;
   try { row = JSON.parse(line); }
