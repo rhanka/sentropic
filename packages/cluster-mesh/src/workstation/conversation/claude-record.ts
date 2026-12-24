@@ -35,6 +35,54 @@ const urlText = (text: string) => text.replace(/[\t\r\n]/g, '');
 export const hasInlineImage = (text: string): boolean => /data:image\//i.test(urlText(text));
 export const inlineImageTail = (text: string): string => urlText(text).slice(-'data:image'.length);
 
+const resultKeys = new Set(['type', 'tool_use_id', 'content', 'is_error']);
+const knownResult = (block: Fields) => Object.keys(block).every(key => resultKeys.has(key)) &&
+  (block.is_error === undefined || typeof block.is_error === 'boolean');
+
+/** Claude Code can leave an empty tool_result in the message and put its
+ * output in hostContent. A host block can never introduce a call or replace
+ * nonempty (including screened) content. Ambiguous ids have no usable match. */
+export function resultBlocks(record: Fields, blocks: Fields[]): Fields[] {
+  const results = blocks.filter(block => block.type === 'tool_result');
+  if (!results.length || !Array.isArray(record.hostContent) ||
+      (record.toolResultScreened !== undefined && record.toolResultScreened !== false) ||
+      (record.visibleToRemoteClients !== undefined && record.visibleToRemoteClients !== true)) return results;
+  const host = new Map<string, Fields | null>();
+  for (const raw of record.hostContent) {
+    const block = fields(raw);
+    const id = string(block.tool_use_id);
+    if (!id || block.type !== 'tool_result') continue;
+    host.set(id, host.has(id) ? null : block);
+  }
+  return results.map(block => {
+    if (block.content !== '' || !knownResult(block)) return block;
+    const match = host.get(string(block.tool_use_id));
+    if (!match || !knownResult(match)) return block;
+    return { ...block, content: match.content, is_error: block.is_error === true || match.is_error === true };
+  });
+}
+
+/** Both sources have the same text-only allowlist. Screen the whole output
+ * before taking the wire preview, including markers across text blocks. */
+export function resultText(result: Fields): string {
+  const withheld = '[Result withheld]';
+  if (!knownResult(result)) return withheld;
+  let content = result.content;
+  if (Array.isArray(content)) {
+    const parts: string[] = [];
+    for (const value of content) {
+      const block = fields(value);
+      if (block.type !== 'text' || typeof block.text !== 'string' ||
+          Object.keys(block).some(key => key !== 'type' && key !== 'text')) return withheld;
+      parts.push(block.text);
+    }
+    // A hook's opening and closing tags can be in different blocks.
+    content = parts.join('\n');
+  }
+  const text = visibleText(string(content));
+  return !text || hasInlineImage(text) ? withheld : text;
+}
+
 /** Reject a whole tool call if a nested provider block could expose private data.
  * Its result is then an orphan and the translator drops it as well. */
 export function visibleTool(block: Fields): boolean {

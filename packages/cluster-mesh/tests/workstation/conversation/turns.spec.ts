@@ -108,6 +108,64 @@ describe('Claude records to conversation events', () => {
     expect(text(events)).toBe('safe');
   });
 
+  // Claude Code 2.1.357 dispatches a virtual call with its own id. Only the
+  // user record has both the empty result and the host's matching block.
+  const call = (id: string, name = 'Read') => JSON.stringify({
+    ...JSON.parse(toolUse('call', id, name === 'Read' ? { file_path: 'test.js' } : { command: 'ls' }, name)),
+    isVirtual: true, visibleToRemoteClients: true, ranByToolUseId: 'toolu_parent',
+  });
+  const result = (id: string, content: unknown, is_error = false) =>
+    ({ type: 'tool_result', tool_use_id: id, content, is_error });
+  const hosted = (id: string, hostContent: unknown, more = {}) => user('r', '', {
+    isVirtual: true, visibleToRemoteClients: true, toolResultScreened: false,
+    message: { role: 'user', content: [result(id, '')] }, hostContent, ...more,
+  });
+  const outputs = (...lines: string[]) => read(user('q', 'check'), ...lines)
+    .filter(e => e.kind === 'tool_call_result').map(e => e.data);
+
+  it('pairs virtual Read and Bash outputs once, keeping direct results and failures', () => {
+    const file = '1\tline one\n2\tline two\n3\t';
+    expect(outputs(call('repl_a'), call('repl_b', 'Bash'),
+      hosted('repl_b', [result('repl_b', 'a.js\nb.js')]), hosted('repl_a', [result('repl_a', file)]),
+      hosted('repl_a', [result('repl_a', 'duplicate')]), call('repl_c', 'Bash'),
+      toolResult('r3', 'repl_c', 'Exit code 1', true), toolUse('t', 'direct', {}, 'Read'),
+      hosted('direct', [result('direct', 'PRIVATE')], { message: { role: 'user', content: [result('direct', file)] } }),
+    )).toEqual([
+      { toolCallId: 'repl_b', output: 'a.js\nb.js', isError: false },
+      { toolCallId: 'repl_a', output: file, isError: false },
+      { toolCallId: 'repl_c', output: 'Exit code 1', isError: true },
+      { toolCallId: 'direct', output: file, isError: false },
+    ]);
+  });
+
+  it('screens before the same escaped byte cut for either source', () => {
+    const file = '1\t🌐\n'.repeat(1_500);
+    const raw = '<system-reminder>PRIVATE</system-reminder>' + file;
+    const direct = outputs(call('t'), toolResult('r', 't', raw));
+    expect(outputs(call('t'), hosted('t', [result('t', raw)]))).toEqual(direct);
+    expect(direct[0]).toMatchObject({ truncated: true, originalBytes: Buffer.byteLength(file) });
+    expect(JSON.stringify(direct)).not.toContain('PRIVATE');
+  });
+
+  it('withholds unknown, ambiguous, hidden or screened results without revealing host metadata', () => {
+    const hidden = result('t', 'PRIVATE');
+    const blocks = [{ type: 'text', text: 'DaTa:im' }, { type: 'text', text: 'age/png,PRIVATE' }];
+    for (const line of [
+      hosted('t', hidden), hosted('t', [result('other', 'PRIVATE')]), hosted('t', [hidden, hidden]),
+      hosted('t', [hidden], { toolResultScreened: true }), hosted('t', [hidden], { visibleToRemoteClients: false }),
+      hosted('t', [{ ...hidden, agentId: 'child' }]), hosted('t', [{ ...hidden, is_error: 'unknown' }]),
+      hosted('t', [result('t', [{ type: 'text', text: 'PRIVATE', isMeta: true }])]),
+      hosted('t', [result('t', [{ type: 'text', text: '<hook-additional-context>' },
+        { type: 'text', text: 'PRIVATE</hook-additional-context>' }])]),
+      hosted('t', [result('t', blocks)]), hosted('t', [result('t', 'PRIVATE' + 'x'.repeat(8000) + 'data:image/png')]),
+      hosted('t', [result('t', [{ type: 'image', source: 'PRIVATE' }])]),
+      hosted('t', [hidden], { message: { role: 'user', content: [result('t', { unknown: 'PRIVATE' })] } }),
+      user('r', '', { message: { role: 'user', content: [{ ...hidden, is_error: 'unknown' }] } }),
+      toolResult('r', 't', [{ type: 'unknown', text: 'PRIVATE' }]),
+    ]) expect(outputs(call('t'), line)).toEqual([{ toolCallId: 't', output: '[Result withheld]', isError: false }]);
+    expect(outputs(toolUse('a', 't', {}, 'Agent'), hosted('t', [hidden]), hosted('other', [hidden]))).toEqual([]);
+  });
+
   it('withholds inline image data from string and block tool results before truncation', () => {
     for (const content of ['prefix DATA:image/png;base64,PRIVATE', [
       { type: 'text', text: 'data:image/svg+xml,PRIVATE' }, { type: 'text', text: 'PRIVATE' },
@@ -117,7 +175,7 @@ describe('Claude records to conversation events', () => {
       const events = read(user('q', 'check'), toolUse('a', 't', {}), toolResult('r', 't', content, true),
         toolUse('b', 's', {}), toolResult('ok', 's', 'visible'));
       expect(events.filter(e => e.kind === 'tool_call_result').map(e => e.data)).toEqual([
-        { toolCallId: 't', output: '', isError: true }, { toolCallId: 's', output: 'visible', isError: false },
+        { toolCallId: 't', output: '[Result withheld]', isError: true }, { toolCallId: 's', output: 'visible', isError: false },
       ]);
     }
   });
