@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
-import type { BrowserContextOptions, Page } from 'playwright';
+import type { BrowserContextOptions, Locator, Page } from 'playwright';
 import { windowRecords } from '../../src/broker/flow.ts';
 import type { ChatEvent } from '../../src/ui/chat/reader.ts';
 import { messages } from '../../src/ui/i18n/messages.ts';
@@ -24,6 +24,13 @@ const whole = ({ cols, rows }: Grid) => Array.from({ length: rows }, (_, at) => 
 /** What a program writes to draw them again after a change of size: each one at its place. */
 const redraw = (size: Grid) => '\x1b[2J' + whole(size).map((text, at) => `\x1b[${at + 1};1H${text}`).join('');
 
+/** Whether the window shows the whole of it, without a scroll. */
+async function inWindow(part: Locator) {
+  const [box, window] = [await part.boundingBox(), part.page().viewportSize()!];
+  return box !== null && box.x >= 0 && box.y >= 0 && box.x + box.width <= window.width && box.y + box.height <= window.height;
+}
+/** A phone whose browser keeps a part of the screen for its own bar. */
+const SHORT = { ...PHONE, viewport: { width: 412, height: 740 } };
 /** Nine records of the past, then the screen of now. */
 const PAST = [...Array.from({ length: 9 }, (_, at) => lines(at * 40 + 1, at * 40 + 40).join('\r\n') + '\r\n'), redraw(GRID)];
 
@@ -353,7 +360,7 @@ test('should follow the keyboard: a page up, a page down, and the column where t
 });
 
 test('should show a terminal once the output of now is there, say how far a long opening is, and show its lines to who asks', async (t) => {
-  const { page, desk, open, frame, rows, seen, replay, shot } = await terminal(t, PHONE);
+  const { page, desk, open, frame, rows, seen, replay, shot } = await terminal(t, SHORT);
   const says = (key: MessageKey) => page.locator('[slot=header-actions]').getByText(fr(key));
   const far = (percent: number) => page.locator('#terminal-panel').getByText(fr('terminal.past').replace('{percent}', String(percent)), { exact: true });
   desk.keep('shell-2', PAST);
@@ -377,7 +384,9 @@ test('should show a terminal once the output of now is there, say how far a long
   await replay(8);
   await far(80).waitFor({ timeout: 1_000 });
   assert.equal(await frame.isVisible(), false);
-  await page.getByRole('button', { name: fr('terminal.pastShow'), exact: true }).tap();
+  const show = page.getByRole('button', { name: fr('terminal.pastShow'), exact: true });
+  assert.deepEqual([await inWindow(far(80)), await inWindow(show)], [true, true], 'how far it is, and the way to its lines');
+  await show.tap();
   await frame.waitFor();
   assert.equal((await seen(line(320).slice(0, 24))).whole, true, 'the last line that came');
   assert.deepEqual([await far(80).isVisible(), await says('terminal.opening').isVisible()], [false, true], 'it is still not the screen of now');
@@ -416,7 +425,7 @@ test('should take no key and no text while the terminal shows nothing yet, even 
 });
 
 test('should show what came of a terminal whose last record never ends, and say that its end can be missing', async (t) => {
-  const { page, desk, open, frame, takeControl, replay, seen, shot } = await terminal(t, PHONE);
+  const { page, desk, open, frame, takeControl, replay, seen, shot } = await terminal(t, SHORT);
   desk.keep('shell-2', PAST);
   await page.getByRole('button', { name: fr('terminal.close'), exact: true }).tap();
   await page.clock.install();
@@ -427,12 +436,26 @@ test('should show what came of a terminal whose last record never ends, and say 
   await page.clock.fastForward(SILENT_MS);
   await frame.waitFor({ timeout: 2_000 });
   const said = page.locator('#terminal-panel').getByText(fr('terminal.outputPartial'), { exact: true });
-  const { x, y, width, height } = (await said.boundingBox())!;
-  assert.ok(x >= 0 && x + width <= 412 && y >= 0 && y + height <= 900, 'in sight');
+  assert.equal(await inWindow(said), true);
   assert.equal((await seen(whole(GRID).at(-1)!.slice(0, 20))).whole, true, 'its last line');
   await shot('phone-terminal-partial');
   await takeControl();
   await page.locator('#terminal-panel').getByRole('button', { name: '1', exact: true }).tap();
   const { dataB64 } = await desk.next('term.in');
   assert.equal(Buffer.from(String(dataB64), 'base64').toString(), '1', 'the terminal can be used');
+});
+
+test('should give the keyboard to the terminal at the end of its opening when control came before', async (t) => {
+  const { page, desk, open, frame, takeControl, replay } = await terminal(t);
+  desk.keep('shell-2', PAST);
+  await page.getByRole('button', { name: fr('terminal.close'), exact: true }).click();
+  await open('shell-2');
+  await replay(5);
+  await takeControl(false);
+  await page.keyboard.type('y');
+  await replay(10);
+  await frame.waitFor();
+  await page.keyboard.type('x');
+  const { dataB64 } = await desk.next('term.in');
+  assert.equal(Buffer.from(String(dataB64), 'base64').toString(), 'x', 'without a click, and nothing before');
 });

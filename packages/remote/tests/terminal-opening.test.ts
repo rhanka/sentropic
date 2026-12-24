@@ -161,7 +161,8 @@ function types({ root, surfaces, sent }: ReturnType<typeof opening>) {
 }
 
 /** Whether the keys are closed, and the button of the field. */
-const shut = (root: HTMLElement) => [button(root, '1'), root.querySelector<HTMLButtonElement>('form button')!].map(({ disabled }) => disabled);
+const doors = (root: HTMLElement) => [button(root, '1'), root.querySelector<HTMLButtonElement>('form button')!];
+const shut = (root: HTMLElement) => doors(root).map(({ disabled }) => disabled);
 
 test('while an opening shows nothing, nothing can be typed there: control opens the keys with the screen of now', (t) => {
   const page = opening(t);
@@ -182,8 +183,10 @@ test('a text of the terminal asks for control once the person sees where it goes
   const asked = () => sent.filter((record) => record.t === 'term.ctl').length;
   opens();
   types(page);
-  assert.deepEqual([asked(), shut(root)], [0, [true, true]]);
+  const words = doors(root)[1].textContent;
+  assert.deepEqual([asked(), shut(root), words], [0, [true, true], en('terminal.takeSend')]);
   receive(kept(1, 40));
+  assert.deepEqual([shut(root), doors(root)[1].textContent], [[true, false], words], 'other words would move the keys when the screen comes');
   types(page);
   assert.equal(asked(), 1);
   receive(granted);

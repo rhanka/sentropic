@@ -56,7 +56,7 @@ export function mountPromptBar(parent: HTMLElement, options: PromptBarOptions) {
   let keys: boolean;
   form.addEventListener('submit', (event) => {
     event.preventDefault();
-    if (state !== 'send' && state !== 'take') return;
+    if (sendButton.disabled || (state !== 'send' && state !== 'take')) return;
     if (input.value) options.withControl(send);
     else input.focus();
   });
@@ -75,12 +75,15 @@ export function mountPromptBar(parent: HTMLElement, options: PromptBarOptions) {
   );
   bar.append(form, chips);
   parent.append(bar);
-  /** The field is always open: a text can wait in it for control, or for the workstation. The keys need control. */
-  function show(next: SendState, control: boolean) {
+  /**
+   * The field is always open: a text can wait in it for control, or for the workstation. The keys need control.
+   * `blank`: nothing leaves before the screen shows. The button has its words already: nothing moves when it does.
+   */
+  function show(next: SendState, control: boolean, blank = false) {
     state = next;
     keys = control;
     setText(sendButton, sendLabels[next]);
-    sendButton.disabled = next === 'off' || next === 'over';
+    sendButton.disabled = blank || next === 'off' || next === 'over';
     input.readOnly = next === 'over';
     chips.setAttribute('aria-disabled', String(!control));
     for (const chip of chipButtons) chip.disabled = !control;
