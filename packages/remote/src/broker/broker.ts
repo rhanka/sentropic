@@ -3729,7 +3729,8 @@ export class RemoteBroker {
       entries.push({
         nodeId: node.attachment.nodeId, revision: node.revision,
         slice: notices?.beside(slice, readable, this.#readModel.read(node.attachment)) ?? slice,
-        shape: (record: CatalogueRecord) => shapeCatalogue(record, slice.offline === true, said(), readable),
+        // A link that went meanwhile is offline at the end of its list, as its next list says (review r2 M12).
+        shape: (record: CatalogueRecord) => shapeCatalogue(record, slice.offline === true || node.link !== link, said(), readable),
       });
     }
     const write = (record: CatalogueRecord) => this.#sendBrowser(browser, record);
