@@ -101,6 +101,10 @@ test('a row says what is left, and a finished one only its model and its time', 
   assert.deepEqual(shown({ summary }, { away: true }), away);
   assert.deepEqual(shown({}), { ...away, status: 'idle' }, 'nothing is invented');
   assert.deepEqual(shown({ summary: { contextUsed: 100 } }).facts, ['contexte\u00a0: reste 0\u00a0%'], 'nothing left is not unknown');
+  const later = new Date(now.getTime() + 3 * 86_400_000);
+  const [back] = shown({ summary: { quota: [{ kind: 'seven_day', used: 100, reset: later.getTime() }] } }).facts!;
+  assert.equal(back, `quota\u00a0: reste 0\u00a0%\u00a0(7\u00a0j, retour ${hourOf(doc, later.getTime(), now)})`);
+  assert.match(back, new RegExp(`retour ${later.getDate()} .*\\d\\d:\\d\\d\\)$`), 'the day comes with the hour when it is not today');
   const yesterday = new Date(now.getTime() - 86_400_000);
   assert.equal(shown({ summary: { lastProgressAt: yesterday.getTime() } }).relativeTime, hourOf(doc, yesterday.getTime(), now, true));
 });
