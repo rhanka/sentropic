@@ -58,7 +58,7 @@ async function terminal(t: TestContext, screen?: BrowserContextOptions, conversa
   }
   const write = (text: string) => shown(desk.output(text));
   return {
-    page, desk, open, frame, rows, drawn, write,
+    page, desk, open, frame, rows, drawn, write, confirmPasskey,
     /** The way back to the last line. */
     end: page.locator('.remote-screen-end'),
     /** The workstation has lost a part of what the program wrote: the terminal starts over with this. */
@@ -400,7 +400,7 @@ test('should show a terminal once the output of now is there, say how far a long
   assert.deepEqual([await page.locator('.remote-screen-wait').isVisible(), await keys.boundingBox()], [false, place]);
 });
 
-test('should let nothing in from the lines of the past, by any way, until the output of now is there', async (t) => {
+test('should let nothing in from the lines of the past, by any way of the terminal, until the output of now is there', async (t) => {
   const { page, desk, open, frame, takeControl, replay, shot } = await terminal(t, SHORT);
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
   const past = [...PAST.slice(0, -1), ...PAST];
@@ -459,6 +459,57 @@ test('should let nothing in from the lines of the past, by any way, until the ou
     while (typed.length < text.length) typed += Buffer.from(String((await desk.next('term.in')).dataB64), 'base64').toString();
     assert.equal(typed, text, `${name} is a way in once the output of now is there`);
   }
+});
+
+test('should take a stop and a message of the conversation while its terminal brings the past again, and no message over a question of Claude', async (t) => {
+  const day = tape('day');
+  day.user('Count the sales.');
+  day.words('There are 1,284 sales.');
+  day.done();
+  const { page, desk, open, replay, confirmPasskey, shot } = await terminal(t, SHORT, day.events);
+  desk.keep('shell-2', PAST);
+  await page.getByRole('button', { name: fr('terminal.close'), exact: true }).tap();
+  await open('shell-2');
+  await replay(5);
+  const conversation = page.locator('#conversation');
+  const button = (name: MessageKey) => conversation.getByRole('button', { name: fr(name), exact: true });
+  const field = conversation.getByRole('textbox', { name: fr('chat.message'), exact: true });
+  let got = '';
+  /** The program gets this, and nothing else came before it. */
+  const gets = async (words: string) => {
+    got += words;
+    while (desk.typed().length < got.length) await desk.next('term.in');
+    assert.equal(desk.typed(), got);
+  };
+  await conversation.getByText('1,284 sales').waitFor({ timeout: 5_000 });
+
+  await field.fill('Yes');
+  const popup = page.waitForEvent('popup', { timeout: 5_000 });
+  await button('terminal.takeSend').tap();
+  // The question comes while the person is at the passkey.
+  const save = tape('save');
+  save.user('Save the chart.');
+  save.emit('status', {
+    state: 'approval_required', displayId: 'save', toolName: 'Write', toolCallId: 'save', detail: 'Create the chart?',
+    target: 'reports/weekly.svg', scope: 'reports/', argsDigest: 'example', expiresAt: Date.now() + 86_400_000,
+  });
+  desk.goOn(save.events);
+  await conversation.getByText('Create the chart?').waitFor({ timeout: 5_000 });
+  await confirmPasskey(await popup);
+  await conversation.getByText(fr('terminal.send.refused')).waitFor({ timeout: 5_000 });
+  await shot('phone-chat-opening-question');
+  await gets('');
+  await button('chat.stop').tap();
+  await gets(' \x1b\x7f');
+
+  const told = save.events.length;
+  save.emit('status', { state: 'approval_resolved', displayId: 'save', outcome: 'cancelled' });
+  save.done('cancelled');
+  desk.goOn(save.events.slice(told));
+  await field.fill('Now the month');
+  await button('chat.send').tap({ timeout: 5_000 });
+  await gets('Now the month\r');
+  assert.equal(await page.locator('[slot=header-actions]').getByText(fr('terminal.opening')).isVisible(), true, 'the past is still on its way');
 });
 
 test('should take no key and no text while the terminal shows nothing yet, even with control', async (t) => {
