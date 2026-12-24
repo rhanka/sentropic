@@ -759,3 +759,61 @@ test('should keep the page whose window arrives after its open was refused', { t
   assert.equal(browser.socket.closed, undefined);
   assert.deepEqual(node.socket.all('credit').filter(({ ch }) => ch !== 1), []);
 });
+
+// The workstation retires the channel itself when it says that a session ended or is no
+// longer shared: a close sent back would cut its whole link, and every other session with it.
+for (const opened of [false, true]) test(`should end one channel when the session ends ${opened ? 'after' : 'during'} its open`, { timeout }, async (t) => {
+  const s = scenario(t);
+  const node = s.node();
+  const [kept, browser] = [await s.browser(), await s.browser()];
+  node.catalogue();
+  kept.open();
+  node.opened();
+  browser.open();
+  browser.credit();
+  const { ch } = node.socket.last('term.open');
+  if (opened) node.opened(ch);
+  node.receive({ t: 'term.exit', ch, sid: terminal.sid, incarnation: terminal.incarnation, exit: null });
+  assert.equal(browser.socket.last('term.exit').ch, 2);
+  assert.deepEqual(node.socket.all('term.close'), []);
+  assert.equal(node.socket.closed, undefined);
+  assert.deepEqual(kept.socket.all('term.exit'), []);
+  browser.open(3);
+  assert.notEqual(node.socket.last('term.open').ch, ch, 'the page can open again on the same link');
+});
+
+test('should say that a share was withdrawn during its open and keep the link', { timeout }, async (t) => {
+  const s = scenario(t);
+  const node = s.node();
+  const browser = await s.browser();
+  node.catalogue();
+  browser.open();
+  browser.credit();
+  node.receive({ t: 'term.closed', ch: node.socket.last('term.open').ch, sid: terminal.sid, reason: 'opt-out' });
+  assert.deepEqual(browser.socket.all('term.exit').map(({ ch, reason }) => [ch, reason]), [[2, 'opt-out']]);
+  assert.deepEqual(node.socket.all('term.close'), []);
+  assert.equal(node.socket.closed, undefined);
+});
+
+test('should show nothing before the checks of an open, although credit left with it', { timeout }, async (t) => {
+  const s = scenario(t);
+  const first = s.node();
+  const browser = await s.browser();
+  first.catalogue();
+  browser.open();
+  browser.credit();
+  const content = { ...terminal, firstSeq: 1, lastSeq: 1, seg: 0, segLast: true, dataB64: b64(output) };
+  first.receive({ t: 'term.out', ch: first.socket.last('term.open').ch, ...content });
+  assert.ok(first.socket.closed, 'output before the answer is refused');
+
+  const node = s.node();
+  const { ch } = node.socket.last('term.open');
+  node.receive({
+    t: 'term.opened', ch, ...terminal, incarnation: 'another', status: 'running', latestSeq: 1, gap: false,
+    modePrefix: '', controllerEpoch: 0, holderKind: 'none', size: { cols: 80, rows: 24 },
+  });
+  node.receive({ t: 'term.out', ch, ...content, incarnation: 'another' });
+  assert.equal(browser.socket.last('term.exit').ch, 2);
+  assert.deepEqual([browser.socket.all('term.opened'), browser.socket.all('term.out')], [[], []]);
+  assert.equal(node.socket.closed, undefined);
+});

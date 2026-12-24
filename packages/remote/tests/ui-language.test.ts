@@ -3,9 +3,9 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import ts from 'typescript';
 import { messages } from '../src/ui/i18n/messages.ts';
-import { preferredLocale } from '../src/ui/i18n/text.ts';
+import { chosenLocale, preferredLocale, rememberLocale } from '../src/ui/i18n/text.ts';
 import { bootstrapRemoteShell } from '../src/ui/shell/app.ts';
-import { browserFixture, button, opened, snapshotEnd, snapshotPart, work } from './fixtures/ui/browser.ts';
+import { browserFixture, button, opened, snapshotEnd, snapshotPart, speak, work } from './fixtures/ui/browser.ts';
 import { foreignTexts } from './fixtures/ui/language.ts';
 
 const entries = Object.entries(messages);
@@ -104,9 +104,28 @@ test('the page starts in the remembered language, else in the first of the brows
   assert.equal(start(['en-US', 'fr']), 'en');
   assert.equal(start(['de-DE', 'en-GB', 'fr']), 'en');
   assert.equal(start(['de-DE']), 'fr');
+  assert.equal(start(['enm-GB', 'de']), 'fr', 'a tag that only starts like ours is another language');
   assert.equal(start(['en-US'], 'fr'), 'fr');
   assert.equal(start(['en-US'], 'de'), 'en', 'an unknown stored value is ignored');
   assert.equal(preferredLocale({ navigator: { languages: ['en'] }, get localStorage() { throw new Error('refused'); } } as unknown as Window), 'en');
+});
+
+test('a detected language is never a choice, and a choice can be taken back', () => {
+  const stored = new Map<string, string>();
+  const win = {
+    navigator: { languages: ['en-US'] },
+    localStorage: {
+      getItem: (key: string) => stored.get(key) ?? null,
+      setItem: (key: string, value: string) => { stored.set(key, value); },
+      removeItem: (key: string) => { stored.delete(key); },
+    },
+  } as unknown as Window;
+  assert.deepEqual([preferredLocale(win), chosenLocale(win), stored.size], ['en', undefined, 0]);
+  rememberLocale(win, 'fr');
+  assert.deepEqual([preferredLocale(win), chosenLocale(win)], ['fr', 'fr']);
+  rememberLocale(win);
+  assert.deepEqual([preferredLocale(win), chosenLocale(win), stored.size], ['en', undefined, 0]);
+  assert.doesNotThrow(() => rememberLocale(null, 'fr'));
 });
 
 test('a screen never mixes the two languages, before and after a change of language', async (t) => {
@@ -121,7 +140,6 @@ test('a screen never mixes the two languages, before and after a change of langu
       : answer({ fenced: true, persisted: false, workstationAcked: false, stateGeneration: '42' })) as typeof fetch,
   });
   t.after(async () => { shell.dispose(); await window.happyDOM.close(); });
-  const select = root.querySelector('select')!;
   const [socket] = fixture.sockets;
   const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -134,8 +152,7 @@ test('a screen never mixes the two languages, before and after a change of langu
   let checked = 0;
   const oneLanguage = (screen: string) => {
     for (const lang of ['en', 'fr'] as const) {
-      select.value = lang;
-      select.dispatchEvent(new window.Event('change') as unknown as Event);
+      speak(root, lang);
       const own = texts(lang);
       const seen = spoken();
       checked += seen.filter((text) => own.has(text)).length;
@@ -169,7 +186,7 @@ test('a screen never mixes the two languages, before and after a change of langu
   button(root, messages['sessions.unnamed'].fr).click();
   oneLanguage('session without a name');
   assert.equal(root.querySelector('#terminal-heading')!.textContent, messages['sessions.unnamed'].fr);
-  assert.equal((root.querySelector('st-chat-thread') as unknown as { label: string }).label, messages['pane.conversation'].fr);
+  assert.equal(root.querySelector('st-chat-thread [role=log]')!.getAttribute('aria-label'), messages['pane.conversation'].fr);
   socket.handlers.close({ code: 1006 });
   oneLanguage('disconnected');
   assert.ok(checked > 200, `${checked} texts of the catalogue were on screen`);

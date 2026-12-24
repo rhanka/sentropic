@@ -22,6 +22,8 @@ const passkeyOf = async (page: Page, click: () => Promise<void>) => {
   await page.waitForTimeout(1_500);
   return popup;
 };
+/** The next connection of the page, once the site has spoken on it. */
+const reconnection = (page: Page) => page.waitForEvent('websocket', { timeout: 15_000 }).then((socket) => socket.waitForEvent('framereceived'));
 const chromeText = (page: Page) => page.locator('.st-appShell__topChrome').innerText();
 
 for (const [latch, path] of [
@@ -55,8 +57,8 @@ for (const [latch, path] of [
 
 test('should give control of a session once the passkey is confirmed', async (t) => {
   const { live, page, confirmPasskey } = await liveBrowser(t);
-  await workstation(t, live, ['shell-1']);
-  await page.getByRole('button', { name: 'shell-1', exact: true }).click();
+  await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name: 'Weekly report' });
+  await page.getByRole('button', { name: 'Weekly report', exact: true }).click();
   const status = page.locator('#terminal-panel > section p[role="status"]').first();
   const take = page.getByRole('button', { name: 'Prendre le contrôle', exact: true });
   const popup = await passkeyOf(page, () => take.click());
@@ -73,10 +75,11 @@ test('should say to start over when the connection changes during the confirmati
   const card = page.locator('.remote-latch-banner');
   await card.waitFor();
   await passkeyOf(page, () => card.getByRole('button').first().click());
+  const back = reconnection(page);
   dropConnections();
   await page.getByText(`${messages['recover.now.resume-after-unclean'].fr} ${messages['recover.connection-lost'].fr}`, { exact: true }).waitFor({ timeout: 5_000 });
   // The new connection must not erase it, and offers a fresh confirmation.
-  await page.locator('.st-badge', { hasText: 'en ligne' }).waitFor({ timeout: 15_000 });
+  await back;
   await page.waitForTimeout(1_000);
   assert.ok((await chromeText(page)).includes(messages['recover.connection-lost'].fr));
   await shoot(page, 'connection-changed');
@@ -86,13 +89,15 @@ test('should say to start over when the connection changes during the confirmati
 
 test('should ask to take control again when the connection changes during the confirmation', async (t) => {
   const { live, dropConnections, page } = await liveBrowser(t, {}, 'en-US');
-  await workstation(t, live, ['shell-1']);
-  await page.getByRole('button', { name: 'shell-1', exact: true }).click();
+  await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name: 'Weekly report' });
+  await page.getByRole('button', { name: 'Weekly report', exact: true }).click();
   await passkeyOf(page, () => page.getByRole('button', { name: 'Take control', exact: true }).click());
+  const back = reconnection(page);
   dropConnections();
-  const message = page.getByText('The connection changed during the confirmation. Take control again.').last();
+  // One visible place says the state of the session, the bar: a hidden status is not found by its role.
+  const message = page.getByRole('status').filter({ hasText: 'The connection changed during the confirmation. Take control again.' });
   await message.waitFor({ timeout: 5_000 });
-  await page.locator('.st-badge', { hasText: 'live' }).waitFor({ timeout: 15_000 });
+  await back;
   await page.waitForTimeout(1_000);
   assert.equal(await message.isVisible(), true, 'the new connection does not erase it');
   assert.equal(await page.getByRole('button', { name: 'Take control', exact: true }).isEnabled(), true);

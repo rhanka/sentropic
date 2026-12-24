@@ -60,10 +60,17 @@ export function browserFixture() {
   };
 }
 
+/** A button by its name or by its visible words: a name can say more than them. */
 export function button(root: HTMLElement, label: string): HTMLButtonElement {
-  const element = [...root.querySelectorAll('button')].find((item) => (item.getAttribute('aria-label') ?? item.textContent) === label);
+  const element = [...root.querySelectorAll('button')].find((item) => [item.getAttribute('aria-label'), item.textContent].includes(label));
   if (!element) throw new Error('Missing button ' + label);
   return element;
+}
+
+/** Chooses a language in the header, as a person does. */
+export function speak(root: HTMLElement, choice: 'fr' | 'en' | 'browser'): void {
+  root.querySelector<HTMLButtonElement>('button[aria-controls="language-choices"]')!.click();
+  root.querySelectorAll<HTMLButtonElement>('#language-choices button')[['fr', 'en', 'browser'].indexOf(choice)].click();
 }
 
 export const work: CatalogueRow = { sid: 'session-1', name: 'Build review', operable: true, workStatus: 'working', cliHost: 'Codex' };
@@ -77,8 +84,9 @@ export function snapshotEnd(catSeq: number, nodeId: string, snapId: string, trun
 }
 
 export const address = { ch: 2, sid: work.sid, incarnation: 'fixture-instance', generation: 3 };
+/** A program that has written nothing yet. */
 export const opened = {
-  ...address, t: 'term.opened', status: 'live', latestSeq: 1, gap: false, modePrefix: '',
+  ...address, t: 'term.opened', status: 'live', latestSeq: 0, gap: false, modePrefix: '',
   controllerEpoch: 0, holderKind: 'none', size: { cols: 80, rows: 24 },
 } as const;
 

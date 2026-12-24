@@ -17,7 +17,7 @@ import { Clock, controlled, scenario } from './fixtures/broker/scenario.ts';
 import { identityClient, identityTables } from './fixtures/identity-client.ts';
 import { liveRuntime } from './fixtures/live/runtime.ts';
 import { tab, workstation } from './fixtures/live/peers.ts';
-import { browserFixture, snapshotEnd, snapshotPart } from './fixtures/ui/browser.ts';
+import { browserFixture, button, snapshotEnd, snapshotPart } from './fixtures/ui/browser.ts';
 
 test('CatalogueReadModel copies workspaceId and ignores workstation workspaceName', () => {
   const model = new CatalogueReadModel();
@@ -88,7 +88,7 @@ test('broker verifies row workspaceId, omits unauthorized rows, audits refusals 
   assert.equal(frames.some((f) => f.t === 'err' && f.ch === 2 && f.code === 'not-available'), true);
 });
 
-test('catalogue UI groups sessions across multiple verified Sentropic workspaces', async (t) => {
+test('the list names the verified workspace of each session when there are several', async (t) => {
   const fixture = browserFixture();
   const app = mountRemote(fixture.root, fixture);
   t.after(async () => { app.dispose(); await fixture.window.happyDOM.close(); });
@@ -101,13 +101,10 @@ test('catalogue UI groups sessions across multiple verified Sentropic workspaces
   ];
   socket.emit(snapshotPart(1, 'studio', 'snap-1', rows));
   socket.emit({ ...snapshotEnd(2, 'studio', 'snap-1'), totalRows: 3 });
-  const groups = [...fixture.root.querySelectorAll<HTMLElement>('.st-navGroup')];
-  assert.equal(groups.length, 2);
-  assert.equal(groups[0].dataset.workspaceId, 'ws-alpha');
-  assert.equal(groups[1].dataset.workspaceId, 'ws-beta');
-  assert.match(groups[0].textContent!, /Alpha Workspace2API fix.*UI polish/s);
-  assert.match(groups[1].textContent!, /Beta Workspace1Docs pass/s);
-  assert.doesNotMatch(fixture.root.textContent!, /spoof-alpha/);
+  for (const [name, workspace] of [['API fix', 'Alpha Workspace'], ['UI polish', 'Alpha Workspace'], ['Docs pass', 'Beta Workspace']]) {
+    assert.ok(button(fixture.root, name).textContent!.endsWith(workspace), name);
+  }
+  assert.doesNotMatch(fixture.root.innerHTML, /spoof-alpha|ws-alpha|ws-beta/);
 });
 
 test('createRemoteServer forwards verifyWorkspace to RemoteBroker and fails closed when verifier rejects', async () => {
@@ -199,28 +196,25 @@ test('a runtime without a workspace authority shows no session', async (t) => {
   await assert.rejects(tab(t, live, 's1'), /not-available/u);
 });
 
-test('catalogue UI groups personal sessions and keeps their repository label', async (t) => {
+test('the list names a personal session by its repository, never by the person', async (t) => {
   const fixture = browserFixture();
   const app = mountRemote(fixture.root, fixture);
   t.after(async () => { app.dispose(); await fixture.window.happyDOM.close(); });
   const [socket] = fixture.sockets;
   socket.ready();
-  const row = { operable: true, workStatus: 'idle', cliHost: 'Claude' };
-  const personal = { ...row, workspaceId: 'personal:owner-1' };
+  const idle = { operable: true, workStatus: 'idle', cliHost: 'Claude' };
+  const personal = { ...idle, workspaceId: 'personal:owner-1' };
   socket.emit(snapshotPart(1, 'studio', 'a', [
     { ...personal, sid: 's1', name: 'First', workspaceLabel: 'repo-a' },
     { ...personal, sid: 's2', name: 'Second', workspaceLabel: 'repo-b' },
-    { ...row, sid: 's3', name: 'Third', workspaceId: 'ws-1', workspaceName: 'Core API', workspaceLabel: 'spoof' },
+    { ...idle, sid: 's3', name: 'Third', workspaceId: 'ws-1', workspaceName: 'Core API', workspaceLabel: 'spoof' },
   ]));
   socket.emit({ ...snapshotEnd(2, 'studio', 'a'), totalRows: 3 });
-  const groups = () => [...fixture.root.querySelectorAll<HTMLElement>('.st-navGroup')].map((node) => node.textContent!);
-  assert.equal(groups().length, 2);
-  assert.match(groups()[0], /^Personal2First.*repo-a.*Second.*repo-b/su);
-  assert.match(groups()[1], /^Core API1Third/u);
-  assert.doesNotMatch(fixture.root.textContent!, /spoof|owner-1/u);
-  fixture.window.document.documentElement.lang = 'fr';
+  const row = (name: string) => button(fixture.root, name).textContent!;
+  assert.deepEqual(['First', 'Second', 'Third'].map(row), ['FirstClauderepo-a', 'SecondClauderepo-b', 'ThirdClaudeCore API']);
+  assert.doesNotMatch(fixture.root.innerHTML, /spoof|owner-1|personal/u);
   socket.emit({ t: 'cat.delta', ch: 1, catSeq: 3, nodeId: 'studio', upserts: [{ ...personal, sid: 's1', name: 'First' }], removes: [] });
-  assert.match(groups()[0], /^Personnel2/u);
+  assert.equal(row('First'), 'FirstClaude');
 });
 
 /** What the owner's browser receives for `rows`, and how a direct open of each one ends. */
