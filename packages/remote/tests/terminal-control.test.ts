@@ -4,6 +4,7 @@ import type { TestContext } from 'node:test';
 import type { BrowserFrame, BrowserRecord } from '../src/broker/protocol.ts';
 import { messages } from '../src/ui/i18n/messages.ts';
 import type { MessageKey } from '../src/ui/i18n/messages.ts';
+import { RETURN_PAUSE_MS } from '../src/ui/terminal/submission.ts';
 import { openTerminal } from '../src/ui/terminal/view.ts';
 import { address, browserFixture, button, opened } from './fixtures/ui/browser.ts';
 
@@ -12,6 +13,8 @@ const control = (state: string, epoch?: number) => ({ ...address, t: 'term.ctl.s
 const out = (seq: number, more: object = {}) => ({ ...address, t: 'term.out', firstSeq: seq, lastSeq: seq, seg: 0, segLast: true, dataB64: btoa('x'), ...more });
 const synced = (through: number, evicted = false) => ({ ...address, t: 'term.in.synced', epoch: 1, syncedThroughInSeq: through, evicted });
 const ack = (inSeq: number, result = 'applied', reason?: string) => ({ t: 'term.in.ack', ch: 2, inSeq, result, reason });
+/** The workstation repairs the terminal: the key is lost, its number is not. */
+const missed = (inSeq: number) => ack(inSeq, 'refused', 'channel-not-ready');
 /** The records up to this one are lost: the terminal opens again, and its whole screen comes in the next record. */
 const repair = (through: number) => [{ t: 'term.gap', ch: 2, fromSeq: through, toSeq: through }, { ...opened, gap: true, latestSeq: through + 1 }];
 
@@ -39,7 +42,10 @@ function terminal(t: TestContext, more: Partial<Parameters<typeof openTerminal>[
   view.acquire();
   receive(control('granted', 1));
   assert.equal(status(), says('control.granted'));
-  return { ...f, view, sent, status, after, receive, type, typed, asked: () => sent.filter((record) => record.t === 'term.ctl').length };
+  return {
+    ...f, view, sent, status, after, receive, type, typed, asked: () => sent.filter((record) => record.t === 'term.ctl').length,
+    said: (...keys: MessageKey[]) => keys.map((key) => f.root.textContent!.includes(says(key))),
+  };
 }
 
 test('should open the typing again in one tap, once the person has looked at the terminal', (t) => {
@@ -237,24 +243,90 @@ test('during a repair of the terminal a Ctrl-C goes through, and nothing else th
 });
 
 test('a workstation that refuses the Ctrl-C of a repair takes this key alone away: control stays, and so does the link', (t) => {
-  const { receive, root, type, typed, sent, status } = terminal(t);
-  const said = () => root.textContent!.includes(says('terminal.interruptRefused'));
+  const { receive, type, typed, sent, status, said } = terminal(t);
   const others = () => sent.filter(({ t: kind }) => kind !== 'credit' && kind !== 'term.in').length;
   const before = others();
   // It can close its keys a few seconds before this page hears of what is lost.
   type('\x03');
-  receive(...repair(8), ack(1, 'refused', 'channel-not-ready'));
+  receive(...repair(8), missed(1));
   type('\x03');
-  assert.equal(said(), false, 'the words were about the one before');
-  receive(ack(2, 'refused', 'channel-not-ready'));
-  assert.deepEqual([said(), status()], [true, says('terminal.resuming')]);
+  assert.deepEqual(said('terminal.interruptRefused'), [false], 'the words were about the one before');
+  receive(missed(2));
+  assert.deepEqual([said('terminal.interruptRefused'), status()], [[true], says('terminal.resuming')]);
   receive(out(9));
   assert.deepEqual([status(), others()], [says('control.granted'), before], 'nothing is given back nor opened again');
+  type('\r');
+  assert.deepEqual([typed().at(-1), said('terminal.interruptRefused')], [[3, '\r'], [false]]);
+});
+
+test('an endless scroll takes no key but a Ctrl-C, which goes without taking control again', (t) => {
+  const { receive, type, typed, sent, status, said, view } = terminal(t);
+  const others = () => sent.filter(({ t: kind }) => kind !== 'credit' && kind !== 'term.in').length;
+  const before = others();
+  // The workstation closes its keys at the first loss, and tells it only once the program is quiet.
+  for (const data of 'ls') type(data);
+  receive(missed(1), missed(2));
+  assert.deepEqual([status(), view.snapshot().writable, said('terminal.inputMissed', 'terminal.inputRefused')],
+    [says('terminal.resuming'), false, [true, false]]);
+  type('\r');
+  assert.deepEqual(typed(), [[1, 'l'], [2, 's']], 'the end of a line does not go without its beginning');
+  type('\x03');
+  assert.deepEqual([typed().at(-1), said('terminal.inputMissed')], [[3, '\x03'], [false]]);
+  receive(ack(3), ...repair(8), out(9));
+  type('p');
+  assert.deepEqual([typed().at(-1), status(), others()], [[4, 'p'], says('control.granted'), before], 'nothing is given back nor asked for again');
+});
+
+test('a key that a repair took is told until its line is over, and closes nothing once the screen is there', (t) => {
+  const { receive, type, typed, status, said } = terminal(t);
+  type('l');
+  receive(...repair(8), out(9), missed(1));
+  assert.deepEqual([status(), said('terminal.inputMissed')], [says('control.granted'), [true]]);
+  type('s');
+  assert.deepEqual([typed().at(-1), said('terminal.inputMissed')], [[2, 's'], [true]], 'the line misses a letter');
+  type('\r');
+  assert.deepEqual([typed().at(-1), said('terminal.inputMissed')], [[3, '\r'], [false]]);
+});
+
+test('the keys that a repair closes before its word open again with the output that goes on, or with control taken again', (t) => {
+  const { receive, root, type, view } = terminal(t);
+  const open = () => view.snapshot().writable;
   type('a');
-  assert.deepEqual([typed().at(-1), said()], [[3, 'a'], false]);
-  receive(ack(3, 'refused', 'channel-not-ready'));
-  assert.deepEqual([sent.at(-1), root.textContent!.includes(says('terminal.inputRefused'))],
-    [{ ...address, t: 'term.ctl', action: 'release', epoch: 1 }, true], 'a text without one of its letters does not go on');
+  receive(missed(1), { ...out(1), segLast: false, dataB64: btoa('x'.repeat(16_384)) });
+  assert.equal(open(), false);
+  receive({ ...out(1), seg: 1 });
+  assert.equal(open(), true);
+  type('b');
+  receive(missed(2));
+  assert.equal(open(), false);
+  button(root, says('control.release')).click();
+  receive(control('released', 1));
+  button(root, says('control.take')).click();
+  receive(control('granted', 2));
+  assert.equal(open(), true);
+});
+
+test('a text that a repair refuses stays here without its return, and what the terminal answers by itself is not told', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { receive, typed, status, said, view, surfaces: [surface] } = terminal(t);
+  const outcomes: string[] = [];
+  view.submit('ls', (outcome) => outcomes.push(outcome));
+  receive(missed(1));
+  t.mock.timers.tick(RETURN_PAUSE_MS);
+  assert.deepEqual([outcomes, typed(), said('terminal.send.refused', 'terminal.inputMissed')], [['refused'], [[1, 'ls']], [true, false]]);
+  receive(...repair(8), out(9));
+  Object.assign(surface, { write(_bytes: Uint8Array, reply: ((data: string) => void) | undefined, done: () => void) { reply?.('\x1b[1;1R'); done(); } });
+  receive(out(10), missed(2));
+  assert.deepEqual([typed().at(-1), status(), said('terminal.send.refused', 'terminal.inputMissed')], [[2, '\x1b[1;1R'], says('terminal.resuming'), [true, false]]);
+});
+
+test('a key refused for any other reason still ends the control', (t) => {
+  for (const reason of [undefined, 'not-controller', 'log-full']) {
+    const { receive, type, sent, said } = terminal(t);
+    type('a');
+    receive(ack(1, 'refused', reason));
+    assert.deepEqual([sent.at(-1), said('terminal.inputRefused')], [{ ...address, t: 'term.ctl', action: 'release', epoch: 1 }, [true]], reason);
+  }
 });
 
 test('the stop of a session stays within reach during a repair, also between its two taps', async (t) => {

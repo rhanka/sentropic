@@ -272,6 +272,10 @@ export const messages = {
   'terminal.pasteBlocked': { en: 'Paste blocked. Use up to 4 KiB of text without terminal control characters.', fr: 'Collage bloqué. Utilise 4 Kio de texte au plus, sans caractères de contrôle.' },
   'terminal.inputFull': { en: 'Input buffer full. Wait for the terminal to catch up.', fr: 'Saisie saturée. Attends que le terminal rattrape son retard.' },
   'terminal.inputRefused': { en: 'Input refused. Take control again to continue.', fr: 'Saisie refusée. Reprends le contrôle pour continuer.' },
+  'terminal.inputMissed': {
+    en: 'Some of your input did not arrive: the terminal is catching up. Check the line before you go on.',
+    fr: 'Une partie de ta saisie n’est pas arrivée : le terminal rattrape son retard. Vérifie la ligne avant de continuer.',
+  },
   'terminal.interruptRefused': { en: 'Ctrl-C did not arrive: the terminal is catching up. Try again in a moment.', fr: 'Ctrl-C n’est pas arrivé : le terminal rattrape son retard. Réessaie dans un moment.' },
   'terminal.inputUncertain': { en: 'Input may have been delivered. Check the terminal: nothing is resent automatically.', fr: 'Saisie peut-être reçue. Vérifie le terminal : rien n’est renvoyé automatiquement.' },
   'terminal.inputChecking': { en: 'Checking input delivery…', fr: 'Vérification de la saisie…' },
