@@ -1,9 +1,15 @@
 import type { TerminalState } from '../terminal/view.ts';
-import type { Permission, Projection } from './model.ts';
 import { sessionPath, type Fields } from './reader.ts';
 
 const qualified = 'installed-qualified';
-interface Context { model: Projection; controller: TerminalState; live: boolean }
+interface Context {
+  /** What the workstation said that this session accepts. */
+  capabilities: Fields | undefined;
+  /** The permissions that wait for an answer. */
+  requests: number;
+  controller: TerminalState;
+  live: boolean;
+}
 
 export function commands(sid: string, fetcher: typeof fetch, context: () => Context, changed: () => void) {
   let request: AbortController | undefined;
@@ -12,18 +18,14 @@ export function commands(sid: string, fetcher: typeof fetch, context: () => Cont
   let fencedEpoch: number | undefined;
   let outcome = '';
   let draft = '';
-  function blocked(card?: Permission): string {
-    // The source carries no ordered choices from the running CLI. A fixed phone menu cannot match
-    // every upstream request, so each permission stays on the workstation and the card is read-only.
-    if (card) return card.expiresAt <= Date.now() || !Number.isSafeInteger(card.expiresAt) ? 'expired' : 'native';
-    const { controller, model, live } = context();
-    const caps = model.capabilities;
+  function blocked(): string {
+    const { controller, capabilities: caps, requests, live } = context();
     if (!live || !controller.view || caps?.structuredDeltas !== qualified) return 'unavailable';
     if (current) return outcome;
     if (caps.literalInput !== qualified) return 'literal';
     if (!controller.writable || !controller.epoch || !Number.isSafeInteger(caps.revision)) return 'observe';
     if (controller.epoch === fencedEpoch) return 'reacquire';
-    if (model.pending.size) return 'approval';
+    if (requests) return 'approval';
     if (caps.readyForInput !== true) return 'busy';
     return '';
   }
@@ -40,7 +42,7 @@ export function commands(sid: string, fetcher: typeof fetch, context: () => Cont
   }
 
   async function dispatch(path: string, body: Fields) {
-    const { controller, model } = context();
+    const { controller, capabilities } = context();
     const key = controller.epoch + ':' + crypto.randomUUID();
     current = { key, content: draft };
     outcome = 'pending';
@@ -53,7 +55,7 @@ export function commands(sid: string, fetcher: typeof fetch, context: () => Cont
         cache: 'no-store', signal: operation.signal, body: JSON.stringify(body),
         headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key,
           'X-Remote-View': controller.view!, 'X-Remote-Epoch': String(controller.epoch),
-          'X-Remote-Revision': String(model.capabilities!.revision) },
+          'X-Remote-Revision': String(capabilities!.revision) },
       });
       if (request !== operation) return;
       if (response.status === 413) return finish('oversize');

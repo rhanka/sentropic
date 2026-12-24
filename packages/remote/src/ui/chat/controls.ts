@@ -3,7 +3,6 @@ import type { MessageKey } from '../i18n/messages.ts';
 import { setLabel, setText, t } from '../i18n/text.ts';
 import { action } from '../session-controls/view.ts';
 import type { Commands } from './commands.ts';
-import type { Permission } from './model.ts';
 
 export function controls(parent: HTMLElement, commands: Commands) {
   const doc = parent.ownerDocument;
@@ -38,8 +37,8 @@ export function controls(parent: HTMLElement, commands: Commands) {
   });
   composer.addEventListener('st-submit', event => commands.send((event as CustomEvent).detail.message));
 
-  function render(revoked = false) {
-    input.disabled = revoked;
+  function render(closed = false) {
+    input.disabled = closed;
     const reason = commands.blocked();
     const busy = commands.outcome === 'pending';
     input.readOnly = busy || commands.outcome === 'uncertain';
@@ -53,20 +52,5 @@ export function controls(parent: HTMLElement, commands: Commands) {
       placeholder: input.placeholder, inputAriaLabel: input.placeholder, error: hint.textContent || undefined });
   }
 
-  function permission(node: HTMLElement, card: Permission) {
-    const reason = commands.blocked(card);
-    if (!node.childElementCount) node.append(doc.createElement('strong'), doc.createElement('pre'), doc.createElement('p'));
-    node.children[0].textContent = card.toolName + ' · ' + card.scope;
-    node.children[1].textContent = card.target + '\n' + card.detail;
-    const notice = label(card.value ? (['expired', 'cancelled'].includes(card.value) ? card.value : 'resolved') : reason);
-    node.children[2].textContent = notice;
-    // Zero choices: the renderer offers no button and emits no intent for this request.
-    const properties = { choices: [], controlled: true, cancelValue: null, disabled: true, pending: false,
-      toolName: card.toolName, reason: card.target, detail: card.detail, scope: card.scope,
-      error: card.value ? undefined : notice || undefined,
-      approvalId: undefined, toolCallId: card.toolCallId, value: card.value, expiresAt: card.expiresAt };
-    Object.assign(node, properties);
-    return properties;
-  }
-  return { render, permission, focus() { input.focus(); } };
+  return { render, focus() { input.focus(); } };
 }

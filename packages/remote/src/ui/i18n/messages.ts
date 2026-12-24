@@ -259,8 +259,7 @@ export const messages = {
   'chat.feed.offline': { en: 'Reconnecting chat…', fr: 'Reconnexion du chat…' },
   'chat.feed.connecting': { en: 'Connecting…', fr: 'Connexion…' },
   'chat.feed.unavailable': { en: 'Terminal only. Check live chat sharing on the workstation.', fr: 'Terminal uniquement. Vérifie le partage du chat sur le poste.' },
-  'chat.feed.revoked': { en: 'Chat access closed.', fr: 'Accès au chat fermé.' },
-  'chat.feed.gap': { en: 'Earlier messages are missing.', fr: 'Des messages antérieurs manquent.' },
+  'chat.feed.closed': { en: 'Conversation closed.', fr: 'Conversation fermée.' },
   'chat.feed.live': { en: 'Waiting for the next message', fr: 'En attente du prochain message' },
   'chat.reacquire': { en: 'Release and take control again after an agent change.', fr: 'Relâche puis reprends le contrôle après le changement d’agent.' },
   'chat.observe': { en: 'Take control to continue.', fr: 'Prends le contrôle pour continuer.' },
@@ -273,10 +272,8 @@ export const messages = {
   'chat.oversize': { en: 'Message too large for the connection. Shorten it and retry.', fr: 'Message trop long pour la connexion. Raccourcis-le puis réessaie.' },
   'chat.refused': { en: 'Request refused. Check control and try again.', fr: 'Demande refusée. Vérifie le contrôle et réessaie.' },
   'chat.uncertain': { en: 'Delivery unknown. Check the workstation before continuing.', fr: 'Résultat inconnu. Vérifie le poste avant de continuer.' },
-  'chat.resolved': { en: 'Resolved on the workstation.', fr: 'Décision prise sur le poste.' },
   'chat.applied': { en: 'Confirmed by the workstation.', fr: 'Confirmation reçue du poste.' },
   'chat.invalid': { en: 'Use one line of plain text up to 8 KiB.', fr: 'Utilise une ligne de texte de 8 Kio maximum.' },
-  'chat.cancelled': { en: 'Cancelled', fr: 'Annulée' },
 
   // Enrolment of a workstation
   'enrol.title': { en: 'Enroll this workstation', fr: 'Inscrire ce poste' },
