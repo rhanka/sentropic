@@ -227,3 +227,26 @@ test('a workstation that leaves a question unanswered is away for its pages at o
   await owner.type(1);
   assert.equal(h.typed(back), 1, 'the page keeps control');
 });
+
+// M1: a share revision that goes, or one that comes, names another share than the one the lease has.
+test('a share revision that goes or comes ends what the lease may do, once the list is checked too', async () => {
+  for (const verified of [false, true]) for (const change of ['goes', 'comes'] as const) {
+    const h = controlledPages(verified ? {
+      verifyWorkspace: async ({ workspaceId }) => ({ workspaceId, name: 'Work' }), personalWorkspace: async () => 'workspace-1',
+    } : {});
+    const owner = h.page();
+    const node = h.workstation();
+    await settle();
+    if (change === 'comes') node.changes({ upserts: [h.row(terminal, { shareRevision: undefined })] });
+    await settle();
+    owner.open(node);
+    await owner.take();
+    await owner.take(owner.confirm().challenge);
+    h.granted(node, 1);
+    assert.equal(owner.state().state, 'granted', `${change} ${verified}`);
+    node.changes({ upserts: [h.row(terminal, { shareRevision: change === 'goes' ? undefined : 'revision-2' })] });
+    await settle();
+    await owner.type(1);
+    assert.equal(h.typed(node), 0, `${change}, checked ${verified}: nothing typed under another share`);
+  }
+});

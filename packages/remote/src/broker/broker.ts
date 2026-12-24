@@ -1723,7 +1723,8 @@ export class RemoteBroker {
         sid: channel.sid,
         generation,
         incarnation: record.incarnation,
-        ...(record.shareRevision !== undefined ? { shareRevision: record.shareRevision } : {}),
+        // An old peer can omit the echoed revision: the live row speaks for it.
+        shareRevision: record.shareRevision ?? revision,
       });
       const observe = evaluateObserve(this.#base(channel.browser), shared);
       if (!observe.ok) {
@@ -2333,6 +2334,11 @@ export class RemoteBroker {
       });
       if (!committed) return unavailable();
     }
+    // M1: the health read before the waits can be over: it is read again before the last checks.
+    let healthy = true;
+    if (this.#canMutate) {
+      try { healthy = await this.#canMutate(); } catch { healthy = false; }
+    }
 
     // MAJOR-4 / SAT-16: an acquire that is not forwarded closes its intent, so
     // that reconciliation never appends `uncertain` for it.
@@ -2353,6 +2359,10 @@ export class RemoteBroker {
     if (!isStillLive()) {
       closeIntent('revoked-during-audit-wait');
       return end();
+    }
+    if (!healthy) {
+      closeIntent('audit-unavailable');
+      return unavailable();
     }
     const decision = this.#mayAcquire(channel, attempt);
     if (!decision.ok) {
