@@ -190,7 +190,9 @@ st-chat-thread > .st-chatThread {
 }
 .st-chatThread:focus-visible { outline: 2px solid var(--st-semantic-border-interactive); outline-offset: -2px; }
 .st-chatThread__list { display: flex; flex-direction: column; gap: var(--st-spacing-4, 1rem); }
-.st-chatThread__older { display: flex; margin: 0 auto var(--st-spacing-3, .75rem); min-block-size: 2.75rem; }
+.st-chatThread__past { align-items: center; display: flex; justify-content: center; margin-block-end: var(--st-spacing-3, .75rem); min-block-size: 2.75rem; text-align: center; }
+.st-chatThread__older { min-block-size: 2.75rem; }
+.st-chatThread__notice { text-wrap: balance; }
 .st-chatThread__older[aria-disabled] { cursor: progress; opacity: .7; }
 /* The way back to the end has its own place under the thread: a finger that aims at a line meets nothing else. */
 .st-chatThread__newMessages {
@@ -204,7 +206,7 @@ st-chat-thread > .st-chatThread {
 .st-chatMessage--code.st-chatMessage--assistant .st-chatMessage__body { flex: 1 1 auto; max-inline-size: min(48rem, 100%); }
 .st-chatMessage--code.st-chatMessage--assistant .st-chatMessage__bubble { background: transparent; border-color: transparent; padding-inline: 0; }
 .st-chatMessage--code.st-chatMessage--user .st-chatMessage__body { max-inline-size: min(42rem, 88%); }
-.st-chatMessage__notice, .st-chatMessage__outcome, .st-chatToolCall__notice { color: var(--st-semantic-text-secondary); font-size: .8125rem; margin: 0; }
+.st-chatThread__notice, .st-chatMessage__notice, .st-chatMessage__outcome, .st-chatToolCall__notice { color: var(--st-semantic-text-secondary); font-size: .8125rem; margin: 0; }
 .st-chatMessage--user .st-chatMessage__bubble .st-chatMessage__notice { color: inherit; opacity: .85; }
 .st-chatMessage--failed .st-chatMessage__outcome { color: var(--st-semantic-feedback-error); }
 
