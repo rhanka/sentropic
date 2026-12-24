@@ -182,9 +182,12 @@ export function createRemoteServer<Router>(options: Options<Router>) {
     },
     /** Older turns of a live conversation, from `place`: '' for the first page, else the `before` of the last one. */
     async olderChat(view: ChatView, place: string, signal?: AbortSignal): Promise<OlderPage | OlderRefusal> {
+      // The workstation reads a share of its own shape only (22 base64url characters).
+      if (!/^[A-Za-z0-9_-]{22}$/.test(view.shareRevision ?? '')) return 'forbidden';
       const feed = chatViews.get(view);
-      const producer = feed?.reason === 'live' ? feed.store.head.producer : null;
-      if (!feed?.older || !producer) return 'not-live';
+      const { producer, cliSeq } = feed?.store.head ?? {};
+      // Only once the opening snapshot is read, up to its boundary (CM-RECORDS.md).
+      if (!feed?.older || feed.reason !== 'live' || !producer || !(Number(cliSeq) >= Number(feed.capabilities?.liveBoundary))) return 'not-live';
       const answer = await feed.older.read(place, producer, (request) => broker.askOlder(view, request), clock, signal);
       // The conversation can change hands during the wait, even in the batch that brought the page.
       return chatViews.get(view) === feed && feed.reason === 'live' && feed.store.head.producer === producer ? answer : 'replaced';

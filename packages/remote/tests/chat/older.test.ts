@@ -17,21 +17,25 @@ const question = (turnId: string, text: string) =>
   ({ turnId, kind: 'status', data: { status: 'user_message', metadata: { messageId: 'm-' + turnId, text } } });
 
 type Fields = Record<string, unknown>;
+const share = 'aaaaaaaaaaaaaaaaaaaaaa';
+/** The row of the session, with a share revision of the shape the workstation gives. */
+const row = { sid: terminal.sid, operable: true, workStatus: 'working', generation: terminal.generation, incarnation: terminal.incarnation, shareRevision: share };
 interface Asked { ch: number; sid: string; producer: string; requestId: string; before: string | null }
 
-async function conversation(t: TestContext) {
-  const s = scenario(t);
+async function conversation(t: TestContext, shared: object = row, extra: Parameters<typeof scenario>[2] = {}) {
+  const s = scenario(t, undefined, extra);
   const host = s.node(), tab = await s.browser();
   let catSeq = 0;
   /** A whole list of the workstation, as it sends one after a failure too. */
-  const list = (rows: object[] = [{ sid: terminal.sid, operable: true, workStatus: 'working', generation: terminal.generation, incarnation: terminal.incarnation }]) => {
+  const list = (rows: object[] = [row]) => {
     const snapId = 'list-' + catSeq;
     if (rows.length) host.receive({ v: 1, ch: 1, s: 1, catSeq: ++catSeq, t: 'cat.snapshot.part', nodeId: attachment.nodeId, snapId, part: 0, rows } as TrunkRecord, 300);
     host.receive({ v: 1, ch: 1, s: 2, catSeq: ++catSeq, t: 'cat.snapshot.end', nodeId: attachment.nodeId, snapId, partCount: rows.length ? 1 : 0,
       totalRows: rows.length, truncatedRows: 0 } as TrunkRecord, 180);
   };
   const fail = () => host.receive({ v: 1, t: 'err', ch: 1, s: 3, code: 'catalogue-too-large', retryable: false } as unknown as TrunkRecord);
-  list();
+  list([shared]);
+  await flow();
   tab.open(9);
   const ch = host.socket.last('term.open').ch;
   host.opened(ch);
@@ -84,8 +88,8 @@ async function conversation(t: TestContext) {
   return { ...s, host, tab, ch, ref, owner, get, older, said, feed, live, asked, frame, send, goesOn, list, fail, again };
 }
 
-async function started(t: TestContext) {
-  const c = await conversation(t);
+async function started(t: TestContext, ...options: Parameters<typeof conversation> extends [unknown, ...infer R] ? R : never) {
+  const c = await conversation(t, ...options);
   assert.equal((await c.get('bootstrap')).status, 200);
   c.live();
   return c;
@@ -410,6 +414,63 @@ test('a terminal opened again starts its older turns from the live conversation'
   void older(undefined, view);
   await flow();
   assert.deepEqual([asked().length, asked()[1].ch, asked()[1].before], [2, ch, null]);
+});
+
+test('older turns are asked only once the opening snapshot is read', async (t) => {
+  const c = await conversation(t);
+  await c.get('bootstrap');
+  const [, user, delta] = sxWireVectors().nodeToApp;
+  const data = snapshot.payload.data as Fields;
+  c.live(snapshot.producer, { ...snapshot, payload: { ...snapshot.payload, data: { ...data, metadata: { ...data.metadata as Fields, liveBoundary: 3 } } } });
+  assert.equal(await soon(c.older()), 409);
+  c.live(snapshot.producer, user);
+  assert.deepEqual(await c.said(c.older()), [409, 'not-live']);
+  c.live(snapshot.producer, delta);
+  void c.older();
+  await flow();
+  assert.equal(c.asked().length, 1);
+});
+
+test('older turns need a share revision of the shape the workstation gives', async (t) => {
+  for (const shareRevision of [undefined, 'r', 'a'.repeat(21) + '=']) {
+    const c = await started(t, { ...row, shareRevision });
+    assert.equal(await soon(c.older()), 403, String(shareRevision));
+    assert.deepEqual(c.asked(), []);
+  }
+});
+
+test('a share that its workstation revokes or excludes gives no older turn, and its conversation ends', async (t) => {
+  for (const withdrawn of [{ instanceStatus: 'revoked' }, { excluded: true }]) {
+    const { older, asked, send, list, get, service, owner, ref } = await started(t);
+    const view = service.resolveChatView(owner, ref)!;
+    const wait = older();
+    await flow();
+    send(asked()[0], [words('t8', 'Secret.')], first);
+    assert.equal((await wait).status, 200);
+    list([{ ...row, ...withdrawn }]);
+    const answer = await older();
+    assert.equal(answer.status, 403, JSON.stringify(withdrawn));
+    assert.doesNotMatch(await answer.text(), /Secret/);
+    assert.equal(service.chatViews.get(view), undefined, 'the live conversation ends');
+    assert.equal((await get('bootstrap')).status, 403, 'and does not start again');
+  }
+});
+
+test('a share that leaves the list or changes while its workspaces are checked gives no older turn', async (t) => {
+  for (const rows of [[{ ...row, sid: 'sid-b', workspaceId: 'ws-b' }], [{ ...row, workspaceId: 'ws-b' }]]) {
+    const verifyWorkspace = async ({ workspaceId }: { workspaceId: string }) =>
+      workspaceId === 'ws-a' ? { workspaceId, name: 'A' } : await new Promise<null>(() => {});
+    const { older, asked, send, list } = await started(t, { ...row, workspaceId: 'ws-a' }, { verifyWorkspace });
+    const wait = older();
+    await flow();
+    send(asked()[0], [words('t8', 'Secret.')], first);
+    assert.equal((await wait).status, 200);
+    list(rows);
+    await flow();
+    const answer = await older();
+    assert.equal(answer.status, 403, JSON.stringify(rows));
+    assert.doesNotMatch(await answer.text(), /Secret/);
+  }
 });
 
 test('a page that nobody asked for, foreign or late, changes nothing', async (t) => {

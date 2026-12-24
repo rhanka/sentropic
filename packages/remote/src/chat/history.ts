@@ -12,7 +12,7 @@ export interface OlderPage {
   readonly before: string | null;
   readonly partial: boolean;
 }
-export type OlderRefusal = 'stale-cursor' | 'replaced' | 'not-live' | 'timeout' | 'invalid-reply' | 'limit' | 'busy';
+export type OlderRefusal = 'stale-cursor' | 'replaced' | 'not-live' | 'timeout' | 'invalid-reply' | 'limit' | 'busy' | 'forbidden';
 
 /** The opaque place of a page: 16 lowercase hexadecimal digits. */
 export const isPlace = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{16}$/.test(value);

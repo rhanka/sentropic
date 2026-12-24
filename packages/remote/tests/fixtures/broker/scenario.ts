@@ -71,7 +71,7 @@ export class Socket<T extends { t: string }> implements BrokerSocket<T> {
   }
 }
 
-export function scenario(t: TestContext, clock = new Clock()) {
+export function scenario(t: TestContext, clock = new Clock(), extra: Partial<Parameters<typeof createRemoteServer>[0]> = {}) {
   const logs: BrokerReceipt[] = [];
   const metrics: BrokerReceipt[] = [];
   const audit: BrokerReceipt[] = [];
@@ -102,6 +102,7 @@ export function scenario(t: TestContext, clock = new Clock()) {
     },
     browser: { install: (path, handler) => { mounted.push(path); upgrade = handler; } },
     trunk: { install: (handler, path) => { mounted.push(path); trunk = handler; } },
+    ...extra,
   });
   t.after(async () => {
     const drained = service.drain();
