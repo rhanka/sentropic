@@ -684,6 +684,110 @@ probe is authoritative across pid namespaces. Offline recovery is an
 operator action: confirm that no registration is running, then remove
 `ledger.sqlite3.lock`; the next registration proceeds normally.
 
+## Accounts
+
+`./accounts` keeps the families of an app where children play. An adult answers
+for each child, and two people play together only while one agreement holds
+between them: a yes on each side, given by the adult for a child. One no ends it
+for both. The module runs in the program of the app, on an SQLite base of that
+app alone, so a no closes a round at once. It keeps no e-mail, name, birth date
+or free text: a nickname is one place in each of two closed lists of words.
+
+```ts
+const accounts = createAccounts({
+  base, // a `DatabaseSync` that the app has opened
+  path: '/api/games/v1', // where the app mounts `accounts.router`
+  words: [animals.length, traits.length],
+  signedIn: async (request) => (await login.readSession(request))?.userId, // `site-login` of auth-hono
+  isInvited: (number) => invited.has(number), // the list of the owner
+  changed: () => { lookAtTheRounds(); copyTheBase(); },
+});
+```
+
+At each round the app asks three things. The answers come at once, from the base,
+and an exception is never a yes.
+
+- `who(request)`: the person who holds this device, adult or child, and the
+  session of the device, from its cookie alone.
+- `agreement(one, two)`: the name of the agreement in force between two people.
+  After a no and two new yes it is another name. A round keeps the name with
+  which it began, and ends when the answer is no longer this one.
+- `isLive(session)`: `false` once the device is detached, signed out or too old.
+
+### Calls of the pages
+
+A write is JSON, 1 KB at most. `for` is the adult or one of their children, `code`
+is the parent's code, and `declared: true` says that a box was ticked: this adult
+has read what is kept and, for a child, « I am their parent or guardian ». The
+answers are 401 when nobody holds the device, 404 for every refusal, without the
+reason, 413 when it is too long, and 503 when the base or the sign-in fails.
+
+| Call | Who | What it does |
+| --- | --- | --- |
+| `GET /me` | everyone | `Person`; 404 until the first visit is over |
+| `GET /friends` | everyone | `Contact[]`: who may play now, then the friends asked for |
+| `POST /connections {nickname}` | everyone | asks for a friend; always 204, so nobody learns whether somebody has this nickname |
+| `POST /connections/cancel {id}` | everyone | takes a request back, or removes a friend |
+| `POST /session {}` | signed in | makes this device the one of the adult, for 30 days |
+| `POST /session/end {}` | everyone | signs this device out |
+| `POST /devices {}` | nobody yet | `{digits, until}`: six digits to show, for ten minutes |
+| `GET /family` | adult | `Family`: the number, the people, their devices, the friends asked for, the agreements |
+| `POST /people/me {nickname, code, declared}` | adult | ends the first visit, once the number is in the list of the owner |
+| `POST /people/child {nickname, code, declared}` | adult | `{id}`: a child, who may play with their family at once |
+| `POST /people/erase {id}` | adult | a child or, with their own `id`, the whole family; nothing of them stays |
+| `POST /people/forgot {}` | adult | for a forgotten code: the family closes until the owner accepts a new number |
+| `POST /devices/attach {for, digits, code}` | adult | the device that shows these digits is now the one of this child, for 90 days |
+| `POST /devices/detach {for}` | adult | signs out every device of this person |
+| `POST /connections/digits {for}` | adult | `{digits, until}`: six digits to read to the other adult |
+| `POST /connections/accept {for, digits, code}` | adult | the first yes, and `{id, back}`: two digits to read back |
+| `POST /connections/confirm {for, id, back, code}` | adult | the second yes |
+| `POST /connections/refuse {for, id}` | adult | the no |
+
+Whatever opens something asks the parent's code; stopping never does, so that a
+phone left open can only close. Five wrong tries lock the adult until an hour has
+passed since the first one.
+
+### What the app owes
+
+1. Refuse every write whose `Origin` is not exactly its own, before the router.
+   Pass it `cookie` and `content-type`, and give `set-cookie` back to the page.
+2. A sign-in that lives one minute, `sessionTtlSeconds: 60` for `site-login`: the
+   session of this module takes its place. The route that gives the e-mail to a
+   page stays closed.
+3. The list of the owner outside the base: a copy that is put back then brings no
+   family back. A number that leaves the list closes the whole family; look at the
+   rounds after each change of the list. When a family gets a new number, the old
+   one leaves the list.
+4. Look at every open round when `changed` is called, and again every few
+   seconds: a call can fail, and a session can end by itself.
+5. One program on the base. The six digits and the wrong tries are in its memory,
+   and a restart forgets them.
+6. `withdrawAll(base)`, before `createAccounts`, each time that the base can be
+   older than a no: a copy that is put back, or a start that follows a crash. No
+   device comes back, and no yes between two families. The people stay, and each
+   family is whole: the adults sign in, open the devices again, and agree again
+   with their friends. Whoever was erased after the copy is there again, without a
+   device, and their adult erases them again. With a new base, every family starts
+   from the beginning, and the list too: its numbers belong to nobody any more.
+   The notice says it.
+
+### What the screens owe
+
+1. A parent types only the digits that they read themselves on the device of the
+   child: those that somebody sends them open the device of somebody else. The
+   device is the one of the child only when the phone of the parent has answered
+   204. After a refusal, sign the device out and show new digits: another invited
+   adult may have typed the first ones. Then the device shows the nickname of the
+   child, and the one of the adult, who is among the friends.
+2. `confirm` in `Family` shows the nickname of the other side, and whether it is a
+   child or an adult, before the two digits are typed. No digits to type means no.
+3. The rule of the code, before it is chosen: four digits, not four times the same
+   one, nor four in a row.
+4. Ask twice before an erasure: it asks no code.
+
+The relations are also written in the language of engram, in
+`src/accounts/families.yaml`; a test compares them with the tables.
+
 ## Workstation subpaths (0.37.0)
 
 Version `0.37.0` completes the PR-S-CM2 takeover on top of `0.33.0`:
