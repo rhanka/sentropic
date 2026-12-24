@@ -2,7 +2,6 @@
  * The conversations this workstation sends, one stream per open channel.
  * The site asks with `x-sx-watch`. Nothing is read before it asks.
  */
-import { listenForDisplay } from './display.js';
 import { isSxWatch } from '../../trunk/index.js';
 import { findClaudeSession } from './claude-session.js';
 import { bounded, type ConversationChannel } from './journal.js';
@@ -39,10 +38,6 @@ export function createConversationModule(options: ConversationOptions): Conversa
   const live = new Map<number, ConversationStream>();
   const parked = new Map<ConversationStream, number>();
   let timer: NodeJS.Timeout | null = null;
-  const path = options.env.SENTROPIC_MESSAGE_DISPLAY_SOCKET;
-  const stopDisplay = path && listenForDisplay(path, update => {
-    for (const stream of live.values()) stream.display(update);
-  });
 
   function schedule(): void {
     if (timer !== null || (live.size === 0 && parked.size === 0)) return;
@@ -108,7 +103,6 @@ export function createConversationModule(options: ConversationOptions): Conversa
     },
     detach,
     dispose() {
-      if (stopDisplay) stopDisplay();
       if (timer !== null) clearTimeout(timer);
       timer = null;
       for (const stream of [...live.values(), ...parked.keys()]) stream.close();
