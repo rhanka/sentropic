@@ -1,5 +1,5 @@
 import { expect, onTestFinished, vi } from 'vitest';
-import { createTerminalBridge, type NativeObserverSessionState, type TerminalBridgeOptions } from '../../../src/workstation/local/h2a/runtime/remote-agent/terminal-bridge.js';
+import { createTerminalBridge, type NativeObserverReplay, type NativeObserverSessionState, type TerminalBridgeOptions } from '../../../src/workstation/local/h2a/runtime/remote-agent/terminal-bridge.js';
 import type { TrunkChannelContext } from '../../../src/workstation/local/h2a/runtime/remote-agent/trunk-client.js';
 import type { ScreenFrame } from '../../../src/workstation/terminal/screen-shadow.js';
 
@@ -9,7 +9,7 @@ export const open = (ch: number, afterSeq: number | null = null, receivedSegByte
 export const segment = 16_384;
 export const reset = '\x18\x1bc\x1b[?2026h';
 
-export function observer() {
+export function observer(input?: TerminalBridgeOptions['input'], coalesceMs = 0) {
   const target = { id: 'demo', generation: 'g', incarnation: 'i' };
   const state = { ...target, status: 'running', latestSeq: 8, cols: 80, rows: 2, holderKind: 'none' as const,
     pid: 42, startedAt: 123, controlled: false, exit: null, stopSignal: null };
@@ -24,7 +24,7 @@ export function observer() {
     state: async () => ({ ...state }),
     snapshot: vi.fn(async () => shot),
     readHistory: vi.fn(async () => history),
-    readOutput: vi.fn(async (_id: string, after: number) => ({
+    readOutput: vi.fn(async (_id: string, after: number): Promise<NativeObserverReplay> => ({
       ...target, latestSeq: state.latestSeq, state: { ...state }, gap: null, chunks: chunks.filter(c => c.seq > after),
     })),
     close: vi.fn(),
@@ -32,9 +32,10 @@ export function observer() {
   let allowed = true;
   let shareRevision = 'rev';
   let gated = false;
+  let unavailable!: Parameters<TerminalBridgeOptions['catalogue']['onUnavailable']>[0];
   const catalogue: TerminalBridgeOptions['catalogue'] = {
     resolveOpen: async sid => ({ ok: true, ...target, sid, nativeId: target.id, socketPath: 'fake' }),
-    onUnavailable: () => () => {},
+    onUnavailable(listener) { unavailable = listener; return () => {}; },
     withShareAllowed(_sid, send, revision) {
       if (!allowed || revision?.shareRevision !== shareRevision) return { allowed: false, reason: 'excluded' };
       gated = true;
@@ -42,7 +43,7 @@ export function observer() {
       return { allowed: true };
     },
   };
-  const bridge = createTerminalBridge({ catalogue, connectNativeClient: async () => client, coalesceMs: 0 });
+  const bridge = createTerminalBridge({ catalogue, input, connectNativeClient: async () => client, coalesceMs });
   onTestFinished(() => bridge.dispose());
 
   async function page(ch = 2, records = 8, after: number | null = null, received = 0) {
@@ -66,7 +67,7 @@ export function observer() {
     await tick();
     const out = () => heard.filter(r => r.t === 'term.out');
     return {
-      heard, out, result, types: () => heard.map(r => r.t),
+      heard, out, result, ctx, types: () => heard.map(r => r.t),
       text: () => Buffer.concat(out().map(r => Buffer.from(String(r.dataB64), 'base64'))).toString(),
       grant: async (count = 8) => {
         available.records = count;
@@ -76,7 +77,7 @@ export function observer() {
       },
     };
   }
-  return { client, state, frame, shot, history, chunks, bridge, page, catalogue,
+  return { client, state, frame, shot, history, chunks, bridge, page, catalogue, unavailable,
     withdraw: () => { allowed = false; },
     reshare: () => { allowed = true; shareRevision = 'new-revision'; } };
 }
