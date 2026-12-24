@@ -163,6 +163,7 @@ export function createRemoteServer<Router>(options: Options<Router>) {
     chatReceipts: (view: ChatView) => commands.receipts(view, clock.now()),
     isAccepting: () => broker.isAccepting(),
     resolveChatView: broker.resolveChatView.bind(broker),
+    chatMoved: broker.chatMoved.bind(broker),
     watchChat: broker.watchChat.bind(broker),
     chatViews,
     startChat(session: BrowserSession, view: ChatView, feed: ChatFeed) {
@@ -184,7 +185,9 @@ export function createRemoteServer<Router>(options: Options<Router>) {
       const feed = chatViews.get(view);
       const producer = feed?.reason === 'live' ? feed.store.head.producer : null;
       if (!feed?.older || !producer) return 'not-live';
-      return feed.older.read(place, producer, (request) => broker.askOlder(view, request), clock, signal);
+      const answer = await feed.older.read(place, producer, (request) => broker.askOlder(view, request), clock, signal);
+      // The conversation can change hands during the wait, even in the batch that brought the page.
+      return chatViews.get(view) === feed && feed.reason === 'live' && feed.store.head.producer === producer ? answer : 'replaced';
     },
     /** §4.3.2: the 1 s deadline sweep, driven by the composition root. */
     sweep: () => {

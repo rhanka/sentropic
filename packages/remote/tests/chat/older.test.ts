@@ -41,7 +41,7 @@ async function conversation(t: TestContext) {
   mountChatRoutes(app, {
     origin, now: s.clock.now, views: s.service.chatViews, stream: () => new Response('stream'), start: s.service.startChat,
     verifyOwnerSession: async (request) => request.headers.get('cookie') === 'owner' ? owner : null,
-    resolveChatView: s.service.resolveChatView, older: s.service.olderChat,
+    resolveChatView: s.service.resolveChatView, older: s.service.olderChat, moved: s.service.chatMoved,
   } as Parameters<typeof mountChatRoutes>[1]);
   const get = async (action: string, extra = {}, signal?: AbortSignal) => await app.request('/api/v1/chat/sessions/' + terminal.sid + '/' + action,
     { headers: { cookie: 'owner', 'X-Remote-View': ref, ...extra }, signal });
@@ -207,6 +207,41 @@ test('another conversation of the workstation ends the request and begins the pa
   assert.deepEqual([asked()[1].producer, asked()[1].before], ['another', null]);
   send(asked()[1], [words('new', 'Yes.')], null);
   assert.equal((await (await next).json()).events[0].streamId, 'new');
+});
+
+test('a page of a conversation that another one replaced during the wait is not given, nor kept', async (t) => {
+  const { older, asked, frame, live } = await started(t);
+  const wait = older();
+  await flow();
+  // In one batch of the link: the last frame of the page, then the snapshot of another conversation.
+  frame(asked()[0], { index: 0, last: true, partial: false, before: first, event: words('t8', 'Of the first one.') });
+  live('another');
+  const answer = await wait;
+  assert.equal(answer.status, 409);
+  assert.doesNotMatch(await answer.text(), /first one/);
+  void older();
+  await flow();
+  assert.deepEqual([asked().length, asked()[1].producer, asked()[1].before], [2, 'another', null]);
+});
+
+test('a gap of the same conversation keeps what was read', async (t) => {
+  const { older, asked, send, live } = await started(t);
+  const wait = older();
+  await flow();
+  send(asked()[0], [words('t8', 'Before the gap.')], first);
+  assert.equal((await wait).status, 200);
+  live(snapshot.producer, { ...snapshot, kind: 'status', payload: { turnId: 'view:gap', sequence: 1, data: { status: 'gap', metadata: { reason: 'cut', liveBoundary: 0 } } } });
+  live();
+  assert.equal((await (await older()).json()).events[0].data.delta, 'Before the gap.');
+  assert.equal(asked().length, 1);
+});
+
+test('a terminal that loses its workstation during the wait is told replaced, not 403', async (t) => {
+  const { older, said, host } = await started(t);
+  const wait = older();
+  await flow();
+  host.drop();
+  assert.deepEqual(await said(wait), [409, 'replaced']);
 });
 
 test('a page that breaks the rules is refused, and the live conversation goes on', async (t) => {

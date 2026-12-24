@@ -26,6 +26,8 @@ interface Options {
   stream(reader: ChatReader): Response;
   /** Older turns from `place`: '' for the first page, else the `before` of the last one. */
   older(view: ChatView, place: string, signal?: AbortSignal): Promise<OlderPage | OlderRefusal>;
+  /** The owner keeps every right, but the terminal of the view moved or lost its workstation. */
+  moved?(session: BrowserSession, view: ChatView): boolean;
 }
 
 const headers = { 'Cache-Control': 'no-store, no-transform', 'Sentropic-Chat-Protocol': '1' };
@@ -76,8 +78,9 @@ export function mountChatRoutes(app: Hono, options: Options) {
         const place = context.req.query('before');
         if (place !== undefined && !isPlace(place)) return refuse(400, 'invalid-request');
         const page = await options.older(view, place ?? '', request.signal);
-        // The share, the view or the session can end during the wait.
-        if (!authorized()) return refuse(403);
+        // The share, the view or the session can end during the wait: no text after either. A terminal that
+        // moved, or lost its workstation, starts again from the live conversation; a right that ended is 403.
+        if (!authorized()) return !request.signal.aborted && options.moved?.(session, view) ? refuse(409, 'replaced') : refuse(403);
         return typeof page === 'string' ? refuse(olderStatus[page], page) : Response.json(page, { headers });
       }
       const result = options.views.open(session, view, options.now(), cursor);

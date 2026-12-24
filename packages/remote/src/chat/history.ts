@@ -127,6 +127,11 @@ export class OlderTurns {
     this.#settle(page);
   }
 
+  /** Another conversation took over: nothing of the previous one stays, even before the next call. */
+  follow(producer: string): void {
+    if (producer !== this.#producer) this.#restart(producer);
+  }
+
   /** Who waits is told now. The pages stay with the view, for the same producer. */
   stop(): void {
     for (const answer of [...this.#asked?.waiting ?? []]) answer('replaced');

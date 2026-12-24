@@ -148,6 +148,7 @@ export class ChatFeed {
     const metadata = source.payload.data.metadata as Fields;
     if (state === 'gap') return this.unavailable('gap');
     if (state === 'capabilities') {
+      this.older?.follow(source.producer);
       // A remapped reader can replay a historical ready snapshot before the
       // workstation confirms catch-up. Keep that frame inert on both sides.
       if (row.cliSeq <= this.#replayThrough) {
