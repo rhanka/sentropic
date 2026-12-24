@@ -16,6 +16,7 @@ import { once } from 'node:events';
 import pg from 'pg';
 import { parse } from 'yaml';
 import { createWorkspaceAuthority } from '../src/server/workspace-verifier.ts';
+import { computeKeyFingerprint, controlStateRestrictSql } from '../src/server/control-state-store.ts';
 
 /**
  * Disposable-database witness for the migration Job probes (r4 review MAJOR-4:
@@ -394,6 +395,114 @@ test('at 5900 ms the lease cuts keys, output, approvals, answers and stop until 
   assert.equal(desk.typed(), 'a');
   for (const type of ['term.stop', 'sx.permission', 'sx.input']) assert.equal(desk.all(type).length, 1, type);
   assert.equal(phone.received.all('term.out').length, 1);
+});
+
+async function cut(site: Awaited<ReturnType<typeof controlledSite>>, change?: (actor: pg.Client) => Promise<void>) {
+  const { clock, phone, desk, ready } = site;
+  await blockHeartbeat(clock, async actor => {
+    clock.advance(5_000);
+    await phone.received.next('conn.state', frame => frame.reason === 'broker-generation-unconfirmed');
+    assert.equal((await desk.next('err')).code, 'broker-generation-unconfirmed');
+    assert.equal(await ready(), 503);
+    await change?.(actor);
+  });
+}
+
+for (const [change, refusal, latches] of [
+  ['owner stop', 'killed', ['killed', 'quarantined', 'recovery-required']],
+  ['quarantine', 'node-quarantined', ['quarantined']],
+  ['recovery requirement', 'recovery-required', ['recovery-required']],
+  ['pinned key revocation', 'public-key-revoked', []],
+] as const) {
+  test(`the first returning heartbeat enforces an external ${change} before any output`, { skip }, async t => {
+    const site = await controlledSite(t);
+    const { live, desk, phone, ready, status } = site;
+    const before = live.controlState.snapshot();
+    const stop = change === 'owner stop';
+    const quarantine = stop || change === 'quarantine';
+    const recovery = stop || change === 'recovery requirement';
+    const history = stop ? { reason: 'owner-kill', at: site.clock.now() } : null;
+    const revoked = latches.length ? ['other-key'] : [computeKeyFingerprint(live.config.publicKey)];
+    const states = phone.received.all('conn.state').length;
+    await cut(site, async actor => {
+      // The other writer holds the row lock. Its commit lets the waiting
+      // heartbeat proceed. No refresh, second heartbeat or permit can intervene.
+      const changed = await actor.query(controlStateRestrictSql, [stop, quarantine, recovery, quarantine, revoked, new Date(), history]);
+      assert.equal(Number(changed.rows[0].state_generation), before.stateGeneration + 1);
+      assert.equal(live.controlState.snapshot().stateGeneration, before.stateGeneration);
+    });
+    await eventually(async () => (await status()).brokerGenerationConfirmedAgeMs === 0, 'no returning heartbeat');
+    const snap = live.controlState.snapshot();
+    assert.equal(snap.bootId, before.bootId);
+    assert.equal(snap.brokerGeneration, before.brokerGeneration);
+    assert.equal(snap.stateGeneration, before.stateGeneration + 1);
+    assert.deepEqual([snap.killed, snap.quarantined, snap.recoveryRequired, snap.overlapObserved], [stop, quarantine, recovery, quarantine]);
+    assert.deepEqual(snap.revokedNodeFingerprints, revoked);
+    assert.deepEqual(snap.lastStop ?? null, history);
+    assert.equal(await ready(), 503);
+    const first = await phone.received.next('conn.state', frame => !frame.brokerFencePending);
+    assert.equal(first.stateGeneration, String(snap.stateGeneration));
+    assert.deepEqual(first.latches, latches);
+    assert.ok(phone.received.all('conn.state').slice(states).every(frame => !frame.controlGrant && (!latches.length || frame.mode === 'restricted')));
+    phone.observe(3);
+    assert.equal((await phone.received.next('err', frame => frame.ch === 3)).code, latches.length ? refusal : 'not-available');
+    const rejected = await workstation(t, live, ['s1'], 'err');
+    assert.equal(rejected.first.code, refusal);
+    assert.deepEqual(rejected.all('state.active'), []);
+    assert.deepEqual(rejected.all('term.open'), []);
+    assert.deepEqual(phone.received.all('term.out'), []);
+    assert.equal(desk.typed(), '');
+  });
+}
+
+test('the same browser resumes read-only and needs fresh control and step-up', { skip }, async t => {
+  const site = await controlledSite(t);
+  const { live, phone, epoch, acquire } = site;
+  const owner = live.controlState.snapshot();
+  assert.equal(phone.received.all('conn.state').at(-1)?.controlGrant, true);
+  await cut(site);
+  const resumed = await phone.received.next('conn.state', frame => frame.mode === 'full');
+  assert.equal(resumed.controlGrant, false);
+  assert.equal(resumed.grantExpiresAtMs, undefined);
+  assert.equal(live.controlState.snapshot().bootId, owner.bootId);
+  assert.equal(live.controlState.snapshot().brokerGeneration, owner.brokerGeneration);
+  const next = await workstation(t, live, ['s1'], 'state.active', undefined, undefined, undefined, epoch);
+  await next.opening();
+  next.output('read only');
+  const output = await phone.received.next('term.out');
+  assert.equal(Buffer.from(String(output.dataB64), 'base64').toString(), 'read only');
+  phone.type(epoch, 1);
+  assert.equal((await phone.received.next('term.in.ack')).reason, 'stale-epoch');
+  assert.deepEqual(next.all('term.ctl'), []);
+  assert.equal(next.typed(), '');
+  const fresh = await acquire(); // This same socket must receive refused-step-up-required first.
+  assert.ok(fresh > epoch);
+  assert.equal(next.all('term.ctl').length, 1);
+  phone.type(fresh, 1);
+  assert.equal((await next.next('term.in')).epoch, fresh);
+  assert.equal(next.typed(), 'a');
+});
+
+test('a boot clock jump at reconfirmation stays clock-uncertain until owner recovery', { skip }, async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const site = await controlledSite(t);
+  const { live, status, ready, phone } = site;
+  t.mock.timers.tick(1_000); // Establish continuity before the machine sleeps.
+  const states = phone.received.all('conn.state').length;
+  await cut(site, async () => site.jump(10_000));
+  await eventually(async () => (await status()).brokerGenerationConfirmedAgeMs === 0, 'no returning heartbeat');
+  // The socket can run before the overdue one-second sweep.
+  assert.equal(await ready(), 503);
+  t.mock.timers.tick(1_000);
+  await site.beat();
+  assert.equal(await ready(), 503);
+  assert.ok(phone.received.all('conn.state').slice(states).every(frame => frame.mode === 'restricted'));
+  await eventually(async () => inspect(async client => {
+    const row = (await client.query(`select recovery_required, exists(select from audit.events
+      where event = 'clock-uncertain' and payload->>'reason' = 'clock') as logged from remote.v1_control_state`)).rows[0];
+    return row.recovery_required && row.logged;
+  }), 'the clock loss must be audited and latched durably');
+  assert.equal((await workstation(t, live, [], 'err')).first.code, 'recovery-required');
 });
 
 test('one silent heartbeat backend for 10 seconds preserves the original grant', { skip }, async t => {
