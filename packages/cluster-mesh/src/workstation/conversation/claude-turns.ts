@@ -52,6 +52,7 @@ export class ClaudeTurns {
 
   constructor(readonly sessionId: string, readonly cwd?: string) {}
 
+  get hasOpenTool() { return this.#tools.size > 0; }
   get endingSoon(): boolean { return this.#ending !== null; }
   get turnId() { return this.#turn; }
   get promptId() { return this.#prompt; }

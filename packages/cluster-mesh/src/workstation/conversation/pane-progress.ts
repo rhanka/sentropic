@@ -22,6 +22,43 @@ export async function agentProgress(transcript: string) {
   }
 }
 
+/** A gap discards the run. Never put these observations on the trunk. */
+export class QuietPolls {
+  private nextSample = 0;
+  private sample?: Promise<number | undefined>;
+  private source?: string;
+
+  // Only the silent observer waits for this result. Publication never does.
+  sampleAgents(path: string, now: number) {
+    if (!this.sample || this.source !== path || now >= this.nextSample) {
+      this.source = path;
+      this.nextSample = now + 60_000;
+      this.sample = agentProgress(path);
+    }
+    return this.sample;
+  }
+
+  private token?: string;
+  private at = 0;
+  private count = 0;
+  constructor(private readonly log: (word: 'stalled' | 'stuck') => void = word => console.info(word)) {}
+
+  observe(now: number, token: string, working: boolean, open: boolean, plugin: boolean) {
+    if (now < this.at) {
+      this.count = 0;
+      this.at = now;
+      return;
+    }
+    const gap = now - this.at;
+    const continuous = gap >= 1900 && gap < 4000 && this.token === token;
+    this.at = now;
+    this.token = token;
+    this.count = working && !open && plugin ? (continuous ? this.count + 1 : 1) : 0;
+    if (this.count === 150) this.log('stalled');
+    if (this.count === 300) this.log('stuck');
+  }
+}
+
 type Summary = Record<string, unknown>;
 const measures = ['contextUsed', 'quota', 'lastProgressAt'];
 
