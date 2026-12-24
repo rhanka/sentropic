@@ -536,13 +536,57 @@ for (const [change, refusal, latches] of [
     assert.ok(phone.received.all('conn.state').slice(states).every(frame => !frame.controlGrant && (!latches.length || frame.mode === 'restricted')));
     phone.observe(3);
     assert.equal((await phone.received.next('err', frame => frame.ch === 3)).code, latches.length ? refusal : 'not-available');
-    assert.deepEqual(phone.received.all('term.exit').map(frame => frame.ch), [2]);
+    assert.deepEqual(phone.received.all('term.exit').map(frame => [frame.ch, frame.reason]), [[2, refusal]]);
     const rejected = await workstation(t, live, ['s1'], 'err');
     assert.equal(rejected.first.code, refusal);
     assert.deepEqual(rejected.all('state.active'), []);
     assert.deepEqual(rejected.all('term.open'), []);
     assert.deepEqual(phone.received.all('term.out'), []);
     assert.equal(desk.typed(), '');
+  });
+}
+
+for (const reason of ['broker-superseded', 'killed', 'public-key-revoked'] as const) {
+  test(`held output closes on ${reason} before the first returning workstation record`, { skip }, async t => {
+    const links = t.mock.method(RemoteBroker.prototype, 'connectTrunk');
+    const { live, clock, phone, desk, status, ready } = await controlledSite(t);
+    const oldLink = links.mock.calls[0].result!;
+    await blockHeartbeat(clock, async (actor, first) => {
+      clock.advance(1_500);
+      await blockedBackend(actor, first);
+      clock.advance(1_500);
+      assert.equal(await ready(), 503);
+      desk.output('withheld');
+      await phone.received.next('conn.state', frame => frame.reason === 'broker-generation-unconfirmed');
+      assert.deepEqual(phone.received.all('term.exit'), []);
+      assert.equal((await status()).superseded, false);
+      if (reason !== 'broker-superseded') {
+        const keys = reason === 'public-key-revoked' ? [computeKeyFingerprint(live.config.publicKey)] : [];
+        await actor.query(controlStateRestrictSql, [reason === 'killed', false, false, false, keys, new Date(), null]);
+      }
+    });
+    const takeover = reason === 'broker-superseded';
+    if (takeover) {
+      const next = await timedSite(t);
+      assert.equal(next.live.controlState.snapshot().brokerGeneration, live.controlState.snapshot().brokerGeneration + 1);
+    }
+    // The old socket is still live at 5 s. Return before the lease watchdog.
+    clock.advance(500);
+    await eventually(async () => {
+      const state = await status();
+      return takeover ? state.superseded : state.brokerGenerationConfirmedAgeMs === 0;
+    }, 'the old heartbeat did not return');
+    assert.equal((await status()).superseded, takeover);
+    desk.output('after');
+    // Also deliver an already decoded record even if the transport has closed.
+    oldLink.receive({ t: 'term.out', ch: 2, sid: 's1', incarnation: 'inc-1',
+      firstSeq: 2, lastSeq: 2, seg: 0, segLast: true, dataB64: 'YQ==' });
+    if (takeover) await eventually(async () => phone.closed(), 'supersession left the browser open');
+    else await phone.received.next('term.exit');
+    assert.deepEqual(phone.received.all('term.exit').map(f => [f.ch, f.reason]), [[2, reason]]);
+    assert.deepEqual(phone.received.all('term.out'), []);
+    assert.equal(desk.all('term.open').length, 1);
+    assert.equal(await ready(), 503);
   });
 }
 
