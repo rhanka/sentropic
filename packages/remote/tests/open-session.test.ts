@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { joined } from './fixtures/ui/joined.ts';
+import { sameAll } from './fixtures/ui/same.ts';
 import { tape, weeklyReport } from './fixtures/ui/tape.ts';
 
 const timeout = 10_000;
@@ -22,7 +23,7 @@ test('a person opens a session on its conversation, and a cut of its workstation
   await j.settle();
   const cut = written(j);
   assert.equal(cut.conversation.hidden, false);
-  assert.deepEqual(cut.turns, before.turns, 'the same turns, in the same place');
+  sameAll(cut.turns, before.turns, 'the same turns, in the same place');
   assert.match(cut.text, /All three checks passed\./);
   assert.match(cut.text, /Reconnecting/, 'and the page says that it waits');
 
@@ -38,7 +39,7 @@ test('a person opens a session on its conversation, and a cut of its workstation
   back.catalogue();
   await j.settle();
   const after = written(j);
-  assert.deepEqual(after.turns.slice(0, 2), before.turns, 'still the same turns');
+  sameAll(after.turns.slice(0, 2), before.turns, 'still the same turns');
   assert.match(after.text, /All three checks passed\..*And the week before\?.*1,190 sales\./s);
   assert.doesNotMatch(after.text, /Reconnecting/);
   assert.equal(after.turns.length, 4, 'nothing is told twice');
@@ -52,13 +53,13 @@ test('a page that loses its own connection keeps the conversation, and goes on f
   assert.equal(before.turns.length, 2);
   j.pages[0].cut();
   await j.settle();
-  assert.deepEqual(written(j).turns, before.turns);
+  sameAll(written(j).turns, before.turns);
   j.retries.pop()!();
   await j.pages[1].open();
   j.node.opened(undefined, 7);
   await j.settle();
   const after = written(j);
-  assert.deepEqual(after.turns, before.turns);
+  sameAll(after.turns, before.turns);
   assert.doesNotMatch(after.text, /Reconnecting/);
 });
 

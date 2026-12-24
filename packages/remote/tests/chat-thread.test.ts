@@ -8,6 +8,7 @@ import { subjectOf, threadView } from '../src/ui/chat/thread.ts';
 import type { Reading } from '../src/ui/chat/thread.ts';
 import { defineElements } from '../src/ui/ds/elements.ts';
 import { browserFixture, button } from './fixtures/ui/browser.ts';
+import { same } from './fixtures/ui/same.ts';
 import { saveReport, tape, weeklyReport } from './fixtures/ui/tape.ts';
 
 function mounted(t: TestContext, older = () => {}) {
@@ -35,8 +36,8 @@ test('a tool is one line, opens under the finger and keeps its focus while it ru
   tool.focus();
   assert.ok(root.textContent!.includes(JSON.stringify({ command })));
   read(started + 2, all.length - 1);
-  assert.equal(line(`Bash · ${command} · failed`), tool, 'the same button');
-  assert.equal(root.ownerDocument.activeElement, tool);
+  same(line(`Bash · ${command} · failed`), tool, 'the same button');
+  same(root.ownerDocument.activeElement, tool);
   assert.equal(tool.getAttribute('aria-expanded'), 'true');
   assert.match(root.textContent!, /Expected 6 points, received 7.*One test still expects six points/s);
   tool.click();
@@ -82,7 +83,7 @@ test('the end of a turn is said when it needs a word, and a silent turn is nothi
   const silent = tape('silent');
   silent.done();
   render(turnsOf(silent.events));
-  assert.equal(root.querySelector('article'), null);
+  same(root.querySelector('article'), null);
   const cut = tape('cut');
   cut.tool('x', 'Read', {});
   render(turnsOf(cut.events));
@@ -122,7 +123,7 @@ test('the top of the conversation offers what comes before, or says that it cann
   assert.equal(asked, 2);
   render(messages, { older: 'refused' });
   assert.match(root.querySelector('article')!.textContent!, /^Earlier messages cannot be read here/);
-  assert.equal(root.querySelector('button:not([aria-expanded])'), null);
+  same(root.querySelector('button:not([aria-expanded])'), null);
   render([{ ...messages[0], gap: true }, messages[1]]);
   assert.match(root.querySelector('article')!.textContent!, /^Messages are missing here/);
 });

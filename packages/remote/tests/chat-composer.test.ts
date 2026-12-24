@@ -8,6 +8,7 @@ import type { ChatEvent, Fields } from '../src/ui/chat/reader.ts';
 import { messages } from '../src/ui/i18n/messages.ts';
 import { RETURN_PAUSE_MS } from '../src/ui/terminal/submission.ts';
 import { address, browserFixture, button, opened, snapshotEnd, snapshotPart, work } from './fixtures/ui/browser.ts';
+import { same } from './fixtures/ui/same.ts';
 import { capabilities, conversationSite, flow } from './fixtures/ui/site.ts';
 import { saveReport, tape, weeklyReport } from './fixtures/ui/tape.ts';
 
@@ -72,7 +73,7 @@ test('one tap takes control and writes in the terminal, where this session is an
   assert.deepEqual([typed(), field.value, hint()], [['Now the month', '\r'], '', says('chat.applied')]);
   assert.equal(root.ownerDocument.activeElement?.tagName, 'TEXTAREA', 'the next text can be written');
   assert.deepEqual(site.asked('messages'), []);
-  assert.equal(button(root, 'Send message'), main());
+  same(button(root, 'Send message'), main());
   assert.equal(main().querySelector('span')!.hidden, true, 'an arrow says it');
 });
 
