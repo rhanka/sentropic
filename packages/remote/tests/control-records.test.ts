@@ -80,11 +80,15 @@ test('a channel that the page and the workstation close at the same moment gets 
   ] as const) {
     const h = controlledPages();
     const { node, owner, ch } = await h.inControl();
-    owner.send({ t: 'term.close', ch: 2, sid: terminal.sid });
+    // M4 (r2): counted from before the close of the page, which crosses the end of the workstation.
+    // The page asks for it: the release of its lease and the close go at once, and only once.
     const from = node.socket.frames.length;
+    owner.send({ t: 'term.close', ch: 2, sid: terminal.sid });
+    const closed = node.socket.frames.slice(from);
+    assert.deepEqual(closed.map((frame) => frame.t), ['term.ctl', 'term.close'], end.t);
     node.receive({ ...end, ch });
     h.clock.advance(5_000);
-    assert.deepEqual([node.socket.frames.slice(from), node.socket.closed], [[], undefined], end.t);
+    assert.deepEqual([node.socket.frames.slice(from + closed.length), node.socket.closed], [[], undefined], end.t);
   }
 });
 
@@ -406,4 +410,63 @@ test('a session that leaves the list closes its channels later, and not at all o
     assert.equal(viewer.socket.all('term.exit').length, 0, `${order}: the other terminal stays`);
     assert.equal(node.socket.all('term.close').some((frame) => frame.ch === live), false);
   }
+});
+
+// M5 (r2): a refusal that names the epoch of its channel is the answer to the request; a record
+// that names its terminal in part answers nothing.
+test('a refusal with the epoch of the channel answers the request, and a record that names its terminal in part answers nothing', async () => {
+  const h = controlledPages();
+  const { node, owner, ch } = await h.inControl();
+  const asked = () => node.socket.all('term.ctl').filter(({ action }) => action === 'acquire').length;
+  for (const named of [{ generation: terminal.generation }, { incarnation: terminal.incarnation }]) {
+    node.receive({ t: 'term.ctl.state', ch, sid: terminal.sid, ...named, state: 'taken-back', epoch: 1 } as never);
+  }
+  assert.equal(owner.state().state, 'granted', 'a loss named in part ends nothing');
+  node.states(ch, 'taken-back', 1);
+  await owner.take();
+  assert.equal(asked(), 2);
+  node.states(ch, 'refused-held', 2);
+  node.receive({ t: 'term.ctl.state', ch, sid: terminal.sid, incarnation: terminal.incarnation, state: 'refused-held', epoch: 1 } as never);
+  assert.notEqual(owner.state().state, 'refused-held', 'neither answers the request');
+  node.states(ch, 'refused-held', 1);
+  assert.equal(owner.state().state, 'refused-held', 'the epoch of the channel answers it');
+  await owner.take();
+  assert.equal(asked(), 3, 'the next press asks');
+  assert.equal(node.socket.closed, undefined);
+});
+
+// Residual (r2, timeout): the workstation never answers a request; another terminal of the link
+// keeps its control and its input meanwhile, and after.
+test('a request that the workstation never answers ends for its page only, and another terminal goes on', async () => {
+  const h = controlledPages();
+  // The list travels only while a page watches.
+  const owner = h.page();
+  const node = h.workstation();
+  const other = h.page();
+  const chB = other.open(node, second, 3);
+  const acquire = (acquireChallengeId?: string) =>
+    other.send({ t: 'term.ctl', ch: 3, ...second, action: 'acquire', ...(acquireChallengeId ? { acquireChallengeId } : {}) });
+  acquire();
+  await settle();
+  acquire(other.confirm().challenge);
+  await settle();
+  node.receive({ t: 'term.ctl.state', ch: chB, ...second, state: 'granted', epoch: 1 });
+  let inSeq = 0;
+  const typedB = async () => {
+    other.send({ t: 'term.in', ch: 3, ...second, epoch: 1, inSeq: ++inSeq, ackThrough: 0, origin: 'user', dataB64: b64('b') });
+    await settle();
+    return node.socket.all('term.in').filter(({ ch }) => ch === chB).length;
+  };
+  const chA = owner.open(node);
+  await owner.take();
+  await owner.take(owner.confirm().challenge);
+  const asked = () => node.socket.all('term.ctl').filter(({ ch, action }) => ch === chA && action === 'acquire').length;
+  assert.equal(asked(), 1);
+  assert.equal(await typedB(), 1, 'the other terminal types while the request waits');
+  h.clock.advance(30_000);
+  assert.equal(owner.state().state, 'refused-held', 'the request ends for its page');
+  assert.equal(await typedB(), 2, 'the other terminal types after');
+  await owner.take();
+  assert.equal(asked(), 1, 'the terminal asks nothing more until the workstation answers (FL10)');
+  assert.deepEqual([node.socket.closed, other.socket.last('term.ctl.state').state], [undefined, 'granted']);
 });
