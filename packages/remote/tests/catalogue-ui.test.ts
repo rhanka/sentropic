@@ -4,6 +4,9 @@ import { mountRemote } from '../src/ui/catalogue/index.ts';
 import { browserFixture, button, opened, snapshotEnd, snapshotPart, work } from './fixtures/ui/browser.ts';
 import { same } from './fixtures/ui/same.ts';
 
+/** The name of the sign of a row, as a screen reader says it. */
+const signOf = (row: Element) => row.querySelector('[role="img"]')!.getAttribute('aria-label');
+
 test('should publish independent node snapshots atomically and display omitted sessions', async (t) => {
   const fixture = browserFixture();
   const app = mountRemote(fixture.root, fixture);
@@ -68,12 +71,13 @@ test('session navigation retains focus and marks only the selected workstation a
   socket.emit(snapshotPart(3, 'studio', 'b', [other]));
   socket.emit(snapshotEnd(4, 'studio', 'b'));
   const updated = () => button(fixture.root, other.name);
-  assert.match(updated().textContent!, /^Nightly run.*working.*Codex$/);
+  assert.equal(updated().textContent, 'Nightly runCodex', 'a sign has no word next to it');
+  assert.equal(signOf(updated()), 'working');
   assert.doesNotMatch(fixture.root.innerHTML, /desk|studio/, 'the identifier of a workstation is not its name');
   updated().focus();
   socket.emit({ t: 'cat.delta', ch: 1, catSeq: 5, nodeId: 'studio', upserts: [{ ...other, workStatus: 'idle' }], removes: [] });
   same(fixture.root.ownerDocument.activeElement, updated());
-  assert.doesNotMatch(updated().textContent!, /working|idle/, 'a quiet session says nothing of its state');
+  assert.equal(signOf(updated()), 'idle');
   updated().click();
   socket.emit(opened);
   assert.equal(updated().getAttribute('aria-current'), 'true');
@@ -158,14 +162,44 @@ test('the list marks what was said since a session was open, and holds its place
   assert.match(row('Release notes'), /Draft ready$/, 'nothing is new on arrival');
   list.dispatchEvent(new f.window.Event('pointerenter'));
   update({ ...other, summary: { lastLine: 'Which version?', state: 'waiting' } });
-  assert.match(row('Release notes'), /waiting for your answer.*Which version\?.*New activity$/);
+  assert.match(row('Release notes'), /Which version\?.*New activity$/);
+  assert.equal(signOf(button(list, 'Release notes')), 'waiting for your answer');
   const order = () => [...list.querySelectorAll('li button')].map((item: any) => item.getAttribute('aria-label'));
   assert.deepEqual(order(), ['Build review', 'Release notes']);
   list.dispatchEvent(new f.window.Event('pointerleave'));
   assert.deepEqual(order(), ['Release notes', 'Build review']);
-  assert.match(list.textContent!, /^Your answer is needed.*Other sessions/s);
+  assert.match(list.textContent!, /^Needs you.*Other sessions/s);
   button(list, 'Release notes').click();
   assert.doesNotMatch(row('Release notes'), /New activity/);
+});
+
+test('a session that ends keeps its row and its last words, says so, and does not open any more', async t => {
+  const f = browserFixture();
+  const app = mountRemote(f.root, f);
+  t.after(async () => { app.dispose(); await f.window.happyDOM.close(); });
+  const [socket] = f.sockets;
+  const row = () => button(f.root, 'Build review');
+  const change = (catSeq: number, upsert: object) =>
+    socket.emit({ t: 'cat.delta', ch: 1, catSeq, nodeId: 'desk', upserts: [{ ...work, ...upsert } as typeof work], removes: [] });
+  const summary = { model: 'claude-opus-5-6', contextUsed: 38, lastLine: 'Tests pass' };
+  socket.ready();
+  socket.emit(snapshotPart(1, 'desk', 'a', [{ ...work, summary: { ...summary, activity: 'working' } } as typeof work]));
+  socket.emit(snapshotEnd(2, 'desk', 'a'));
+  assert.equal(row().textContent, 'Build reviewCodexOpus 5.6context left: 62%Tests pass');
+  row().click();
+  socket.emit(opened);
+  change(3, { operable: false, workStatus: 'done', summary: { ...summary, activity: 'finished', state: 'unknown' } });
+  assert.match(f.root.querySelector('aside [role="status"]')!.textContent!, /“Build review” ended/);
+  assert.equal(f.surfaces[0].disposed, true);
+  assert.deepEqual([signOf(row()), row().textContent], ['finished', 'Build reviewCodexOpus 5.6Tests pass'], 'nothing more is left of it');
+  assert.equal(row().getAttribute('aria-disabled'), 'true');
+  row().click();
+  assert.equal(f.surfaces.length, 1);
+  // Claude has left, and its terminal lives: the row opens.
+  change(4, { summary: { ...summary, activity: 'finished', state: 'unknown' } });
+  assert.deepEqual([signOf(row()), row().hasAttribute('aria-disabled')], ['finished', false]);
+  row().click();
+  assert.equal(f.surfaces.length, 2);
 });
 
 test('the terminal is headed by the name of the list, never by an identifier', async t => {
