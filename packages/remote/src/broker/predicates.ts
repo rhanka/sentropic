@@ -150,10 +150,8 @@ export function evaluateOptIn(resolve: OptInResolver, target: TerminalTarget): P
   if (!lookup.row.operable) return deny('not-opted-in');
   const sameGeneration = String(lookup.row.generation ?? '') === String(target.generation);
   if (!sameGeneration || (lookup.row.incarnation ?? '') !== target.incarnation) return deny('stale-incarnation');
-  if (lookup.row.shareRevision !== undefined && target.shareRevision !== undefined &&
-      lookup.row.shareRevision !== target.shareRevision) {
-    return deny('not-opted-in');
-  }
+  // Exactly the same revision, or none on either side: one that goes or comes is another share.
+  if (lookup.row.shareRevision !== target.shareRevision) return deny('not-opted-in');
   return allow;
 }
 

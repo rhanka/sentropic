@@ -29,6 +29,11 @@
       "types": "./src/server/upgrade-bridge.d.ts",
       "cluster-mesh-sources": "./.cm/hono/upgrade-bridge.ts",
       "default": "@sentropic/cluster-mesh/hono/upgrade-bridge"
+    },
+    "#cluster-mesh/workstation": {
+      "types": "./.cm/workstation/local/h2a/runtime/remote-agent/index.d.ts",
+      "cluster-mesh-sources": "./.cm/workstation/local/h2a/runtime/remote-agent/index.js",
+      "default": "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/index"
     }
   },
   "scripts": {
