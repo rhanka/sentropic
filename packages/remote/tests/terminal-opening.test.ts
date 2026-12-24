@@ -108,20 +108,43 @@ test('a long opening is heard once, not at each record, and its share goes from 
   assert.equal(last.far(), en('terminal.past', 0));
 });
 
-test('who was on the button of a long opening keeps a place when the link is cut, and so does who finds the screen of now', (t) => {
+test('the name of a terminal keeps the focus while its screen is blank, and gives it back to its lines', (t) => {
   const { receive, opens, lasts, root, view } = opening(t);
   const here = () => root.ownerDocument.activeElement;
+  const name = root.querySelector('h2');
   opens();
   lasts();
   button(root, en('terminal.pastShow')).focus();
   view.suspend();
-  same(here(), button(root, en('terminal.close')), 'a blank screen takes no focus');
+  same(here(), name, 'a blank screen takes no focus');
   view.resume();
   opens();
-  // What had the focus has gone: the button of the control, or the card of a request.
-  (here() as HTMLElement).blur();
   receive(kept(1, 40));
   assert.equal(here()!.id, 'terminal-output');
+  receive({ t: 'term.gap', ch: 2, fromSeq: 41, toSeq: 41 });
+  view.suspend();
+  same(here(), name, 'a cut in the middle of a loss leaves nothing on the terminal that the person reads');
+  view.resume();
+  opens({ latestSeq: 42 });
+  receive(kept(1, 42));
+  assert.equal(here()!.id, 'terminal-output');
+});
+
+test('the keyboard comes to the terminal at the end of its opening, and stays with who went elsewhere meanwhile', (t) => {
+  for (const elsewhere of [false, true]) {
+    const { receive, opens, root, view, surfaces, window } = opening(t);
+    window.happyDOM.setInnerWidth(1280);
+    const here = () => root.ownerDocument.activeElement as HTMLElement;
+    opens();
+    view.acquire();
+    receive(granted);
+    same(here(), root.querySelector('h2'), 'control came: the name of the terminal waits for its screen');
+    if (elsewhere) here().blur();
+    receive(kept(1, 40));
+    assert.equal(surfaces[0].focusCount, elsewhere ? 0 : 1, String(elsewhere));
+    if (elsewhere) same(here(), root.ownerDocument.body, 'nor do its lines take the focus');
+    t.mock.timers.reset();
+  }
 });
 
 test('a workstation that does not say where the output of now begins is not waited for, and the page says that its lines can be old', (t) => {

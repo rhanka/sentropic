@@ -459,3 +459,21 @@ test('should give the keyboard to the terminal at the end of its opening when co
   const { dataB64 } = await desk.next('term.in');
   assert.equal(Buffer.from(String(dataB64), 'base64').toString(), 'x', 'without a click, and nothing before');
 });
+
+test('should leave the keyboard to a person who went elsewhere while the terminal opened', async (t) => {
+  const { page, desk, open, frame, takeControl, replay } = await terminal(t);
+  desk.keep('shell-2', PAST);
+  await page.getByRole('button', { name: fr('terminal.close'), exact: true }).click();
+  await open('shell-2');
+  await replay(5);
+  await takeControl(false);
+  // They choose a word of the page, to copy it.
+  await page.locator('[slot=header-actions]').getByText(fr('terminal.opening')).dblclick();
+  await replay(10);
+  await frame.waitFor();
+  await page.keyboard.press('Control+C');
+  await frame.click();
+  await page.keyboard.type('x');
+  const { dataB64 } = await desk.next('term.in');
+  assert.equal(Buffer.from(String(dataB64), 'base64').toString(), 'x', 'the copy of a word does not stop the program');
+});
