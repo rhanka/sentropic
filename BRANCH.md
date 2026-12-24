@@ -101,6 +101,7 @@ One per session of a workstation, held on its node (`#withdraw` in `packages/rem
   - [x] Round 6, Workspace grace races. Exercise each passkey wait, late workstation grants, approval after audit and preview admission.
   - [x] Round 6, R1 B2 and B1. A returning row waits for verification. An omission still counts after a failed catalogue.
   - [x] Round 6, Table audit. Check grants, tickets, pending proofs, both open forms, offline delivery, resumed input and full snapshots.
+  - [x] Round 6, Bound repeated timeouts during catalogue churn, preserve deadlines across channel-1 errors and schedule delayed closes after async refusals.
   - [ ] Lot gate:
     - [x] `make -f packages/remote/Makefile typecheck-remote ENV=test-remote-retake`
     - [x] `make -f packages/remote/Makefile lint-remote ENV=test-remote-retake`

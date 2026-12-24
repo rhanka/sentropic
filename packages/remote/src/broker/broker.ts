@@ -858,6 +858,8 @@ export class RemoteBroker {
       if (lease) this.#notifyLoss(channel, lease.epoch, 'released');
       this.#sendChannel(channel, { t: 'term.exit', ch: channel.ch, sid: channel.sid, ...(reason ? { reason } : {}) });
     }
+    // An asynchronous workspace refusal can be the last event on this link.
+    if (detached.size) this.#schedule();
     if (reason) for (const sid of sids) link?.snapshotWithdrawals?.add(sid);
     const marks = new Map(node.withdrawn);
     const fresh = sids.filter((sid) => !marks.has(sid));
@@ -3875,9 +3877,7 @@ export class RemoteBroker {
     const now = new Map(raw.rows.map((row) => [row.sid, row]));
     if (!checked) {
       // A channel-1 failure clears the cache but retains the last shown SIDs.
-      const gone = [...node.lastSids ?? []].filter(sid => !now.has(sid));
-      for (const sid of gone) node.lastSids?.delete(sid);
-      if (gone.length) this.#withdraw(node, gone, null);
+      this.#omitVerified(node, new Set([...node.lastSids ?? []].filter(sid => !now.has(sid))));
       return;
     }
     let changed = false;
@@ -3916,7 +3916,11 @@ export class RemoteBroker {
 
   #omitVerified(node: Node, sids: ReadonlySet<string>): void {
     const checked = node.verifiedSlice;
-    if (!checked) return;
+    if (!checked) {
+      const gone = [...sids].filter(sid => node.lastSids?.delete(sid));
+      if (gone.length) this.#withdraw(node, gone, null);
+      return;
+    }
     const rows = checked.rows.filter(row => !sids.has(row.sid));
     const removed = checked.rows.length - rows.length;
     if (!removed) return;
@@ -3934,25 +3938,30 @@ export class RemoteBroker {
       groups.set(row.workspaceId, group);
     }
     const checked = new Map<string, CatalogueRow>();
+    const prior = new Set(node.verifiedSlice?.rows);
     for (const [workspaceId, group] of groups) {
       // Only an absent id is personal. A malformed or unknown id is refused.
       const answer = workspaceId === undefined
         ? await this.#answerInTime(async () => this.#personalWorkspace?.(node.attachment) ?? null)
         : workspaceId ? await this.#answerInTime(() => verify({ userId, tenantId, workspaceId })) : null;
-      if (node.link !== link || !link.catalogueReady || node.verifySeq !== seq) return;
+      if (node.link !== link || !link.catalogueReady) return;
       if (answer === undefined) {
         // Only the last checked rows can survive. #withholdWithdrawn already removed
         // departures and disabled changed shares. Never copy new fields from the wire.
         const grace = node.workspaceGrace ??= new Map();
         for (const { sid } of group) {
           const old = node.verifiedSlice?.rows.find(row => row.sid === sid);
-          if (old?.operable && !node.withdrawn?.has(sid) && !grace.has(sid)) {
+          // A faster stream of lists must not postpone the first timeout. A newer
+          // verification replaces the row object, so an older miss cannot override it.
+          if (old?.operable && prior.has(old) && !node.withdrawn?.has(sid) && !grace.has(sid)) {
             grace.set(sid, this.#clock.now() + workspaceGraceMs);
           }
         }
         this.#schedule();
+        if (node.verifySeq !== seq) return;
         continue;
       }
+      if (node.verifySeq !== seq) return;
       for (const { sid } of group) node.workspaceGrace?.delete(sid);
       if (!answer || (typeof answer !== 'string' && answer.workspaceId !== workspaceId)) {
         // A refusal applies to this workspace now, even if the next one never answers.
