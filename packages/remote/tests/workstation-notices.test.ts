@@ -329,3 +329,12 @@ test('a row without a share revision takes no summary and keeps that of the othe
   assert.deepEqual(shown().map(({ summary: told }) => told), [said, undefined]);
   assert.equal(page.socket.closed, undefined);
 });
+
+test('a row whose generation no terminal can have takes no summary, and its notice throws nothing from the timer', async (t) => {
+  // As it can come from the wire: an object whose `toString` is not a function has no string form.
+  const { node, settle, shown, page } = await listed(t, [row({ generation: { toString: 1 } })]);
+  node.receive(summary());
+  assert.doesNotThrow(() => settle(5_000));
+  assert.equal(shown()[0].summary, undefined);
+  assert.deepEqual([page.socket.closed, node.socket.closed], [undefined, undefined]);
+});
