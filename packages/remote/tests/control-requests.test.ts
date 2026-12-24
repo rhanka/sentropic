@@ -142,3 +142,21 @@ test('a wait that fails ends the request there: nothing is asked, and the page i
       point === 'proof' ? 'step-up-store-unavailable' : 'audit-unavailable'], `${path} ${point}`);
   }
 });
+
+// M1: the site can stop being healthy between its first read and the last checks of a request.
+test('a site that is not healthy any more once the intent is written asks nothing, and the page is told', async () => {
+  for (const path of ['grant', 'passkey'] as const) {
+    const { h, node, page, click } = await ready(path);
+    const before = asked(node).length;
+    const intent = h.hold('term-ctl-intent');
+    await click();
+    h.site.healthy = false;
+    await intent.go();
+    assert.equal(asked(node).length, before, path);
+    const { state, reason } = page.state() as { state: string; reason?: string };
+    assert.deepEqual([state, reason], ['refused-step-up-required', 'audit-unavailable'], path);
+    const { opId } = h.receipts.filter(({ event }) => event === 'term-ctl-intent').at(-1)!;
+    assert.deepEqual(h.receipts.filter((receipt) => receipt.opId === opId && receipt.event === 'term-ctl-outcome')
+      .map(({ outcome, reason: why }) => [outcome, why]), [['refused', 'audit-unavailable']], path);
+  }
+});
