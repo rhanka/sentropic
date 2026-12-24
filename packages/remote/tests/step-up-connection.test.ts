@@ -10,6 +10,7 @@ import {
   STEP_UP_DONE_MESSAGE,
   STEP_UP_POPUP_NAME,
   STEP_UP_START_MESSAGE,
+  STEP_UP_TIMEOUT_MS,
 } from '../src/ui/step-up/port.ts';
 import type { StepUpBroadcastChannel, StepUpPopupWindow } from '../src/ui/step-up/port.ts';
 import {
@@ -682,6 +683,27 @@ test('should fence writes when the grant lease lapses with no fresh hint', async
   assert.equal(input.disabled, true, 'write controls fenced at the lease expiry');
   assert.match(fixture.root.textContent!, /Control revoked/);
   assert.equal(socket.sent.filter((record) => record.t === 'term.in').length, 0, 'no mutation is sent past expiry');
+});
+
+test('should close the passkey step at once when the site refuses control for good, and let the person ask again', async (t) => {
+  const { fixture, scheduler, popups, app } = harness();
+  t.after(async () => { app.dispose(); await fixture.window.happyDOM.close(); });
+
+  const socket = openSession(fixture);
+  const take = button(fixture.root, 'Take control');
+  for (const state of ['refused-held', 'refused-recent-human'] as const) {
+    take.click();
+    assert.deepEqual([popups.at(-1)!.closed, take.disabled], [false, true], state);
+    socket.emit({ ...address, t: 'term.ctl.state', state });
+    await flushMicrotasks();
+    // No ticket will come for this request: a window left open would keep the button off for a minute.
+    assert.deepEqual([popups.at(-1)!.closed, take.disabled], [true, false], state);
+    scheduler.advance(STEP_UP_TIMEOUT_MS);
+    await flushMicrotasks();
+    assert.ok(fixture.root.textContent!.includes(messages[`control.${state}`].en), 'the reason stays on screen');
+    assert.equal(fixture.root.querySelector<HTMLElement>('.remote-step-up')!.hidden, true);
+  }
+  assert.equal(popups.length, 2, 'each request opens its own window');
 });
 
 test('should keep asking and offer to start over when the popup reads as closed after the handoff', async (t) => {
