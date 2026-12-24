@@ -110,22 +110,57 @@ it.each(['partial', 'stale', 'foreign', 'timeout'])('keeps the real gap and reta
   expect(p.text()).toBe('oldtail');
 });
 
-it.each(['screen', 'no screen', 'snapshot pending', 'queued'])('logs refused typing until the last segment of the %s repair', async kind => {
+async function controlledSlow() {
   const address = { sid: 'session', generation: 'g', incarnation: 'i' };
-  const { input, port, acquire } = controls({
+  const { input, port, acquire, withShareAllowed, runnerAuthority } = controls({
     async acquire(id, controllerId) {
       return { granted: true, lease: { ...address, role: 'controller', id, controllerId, epoch: 1 } };
     },
   });
-  const { p, client, bridge, evict, chunks, shot } = await slow(input, 2);
+  const host = await slow(input, 2);
   acquire(2, address);
   await tick();
-  expect(p.heard.at(-1)).toMatchObject({ state: 'granted' });
-  const key = async (inSeq: number) => {
-    bridge.onRecord?.(2, { ...address, v: 1, ch: 2, t: 'term.in', s: 2, epoch: 1, inSeq,
-      origin: 'user', ackThrough: 0, dataB64: 'DQ==' });
+  expect(host.p.heard.at(-1)).toMatchObject({ state: 'granted' });
+  const key = async (inSeq: number, text = '\r', epoch = 1) => {
+    host.bridge.onRecord?.(2, { ...address, v: 1, ch: 2, t: 'term.in', s: 2, epoch, inSeq,
+      origin: 'user', ackThrough: 0, dataB64: Buffer.from(text).toString('base64') });
     await tick();
+    return host.p.heard.at(-1);
   };
+  return { ...host, key, port, address, withShareAllowed, runnerAuthority };
+}
+
+it('accepts exactly one Ctrl-C during repeated evictions, once per authorized sequence', async () => {
+  const { p, evict, port, key, bridge, address, withShareAllowed, runnerAuthority } = await controlledSlow();
+  await advance(16);
+  evict(15_000);
+  await p.grant();
+  await advance(16);
+  evict(30_000);
+  await advance(150);
+  expect(p.out()).toHaveLength(1);
+  expect(await key(1, '\x03', 2)).toMatchObject({ result: 'refused', reason: 'not-controller' });
+  expect(await key(2, '\x03')).toMatchObject({ result: 'refused', reason: 'out-of-order' });
+  let seq = 0;
+  withShareAllowed.mockReturnValueOnce({ allowed: false, reason: 'excluded' });
+  expect(await key(++seq, '\x03')).toMatchObject({ result: 'refused', reason: 'excluded' });
+  runnerAuthority.mockReturnValueOnce({ allowed: false, reason: 'stale-share-revision' });
+  expect(await key(++seq, '\x03')).toMatchObject({ result: 'refused', reason: 'stale-share-revision' });
+  for (const text of ['\r', ' \x1b', '\x7f', 'a\x03', '\x03\r', '\x03\x03', '\ufeff\x03']) {
+    expect(await key(++seq, text)).toMatchObject({ result: 'refused', reason: 'channel-not-ready' });
+  }
+  expect(port.write).not.toHaveBeenCalled();
+  expect(await key(++seq, '\x03')).toMatchObject({ result: 'applied', inSeq: seq });
+  expect(await key(seq, '\x03')).toMatchObject({ result: 'applied', inSeq: seq });
+  expect(await key(++seq)).toMatchObject({ result: 'refused', reason: 'channel-not-ready' });
+  expect(port.write).toHaveBeenCalledExactlyOnceWith(expect.anything(), '\x03');
+  bridge.onRecord?.(2, { ...address, v: 1, ch: 2, t: 'term.stop', s: 3 });
+  await tick();
+  expect(port.stopIfIncarnation).toHaveBeenCalledExactlyOnceWith('demo', 'g', 'i');
+});
+
+it.each(['screen', 'no screen', 'snapshot pending', 'queued'])('logs refused typing until the last segment of the %s repair', async kind => {
+  const { p, client, evict, chunks, shot, key, port } = await controlledSlow();
   let finish!: () => void;
   evict(100, 'a'.repeat(segment));
   if (kind === 'snapshot pending') {
