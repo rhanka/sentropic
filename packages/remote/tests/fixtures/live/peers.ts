@@ -92,6 +92,7 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
     } else if (frame.t === 'term.ctl' && frame.action === 'acquire') {
       send({ t: 'term.ctl.state', ch, sid, ...identity, state: says.control, ...(says.control === 'granted' ? { epoch: ++epoch } : {}) });
     } else if (frame.t === 'term.in') send({ t: 'term.in.ack', ch, inSeq: frame.inSeq, result: says.key });
+    else if (frame.t === 'term.in.sync') send({ t: 'term.in.synced', ch, sid, epoch: frame.epoch, syncedThroughInSeq: frame.lastAckedInSeq, evicted: false });
     else if (frame.t === 'x-sx-watch') { watch = frame; tell(); }
   };
   socket.on('message', (data) => {

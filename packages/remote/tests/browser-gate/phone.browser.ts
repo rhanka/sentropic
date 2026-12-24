@@ -375,6 +375,19 @@ test('should say that another one has control, next to the keys, and which butto
   await open();
 });
 
+test('should offer control again as soon as the link of the phone is back, and say that the site still keeps the one from before', async (t) => {
+  const session = await asking(t);
+  const { page, key, offer, answer, confirmPasskey } = session;
+  await confirmPasskey(await answer());
+  await key.and(page.locator(':enabled')).waitFor({ timeout: 5_000 });
+  const bar = page.locator('[slot=header-actions]');
+  await cut(session, () => bar.getByText(fr('terminal.offline')).waitFor({ timeout: 5_000 }));
+  await offer('control.takeAgain').and(page.locator(':enabled')).tap({ timeout: 2_000 });
+  await bar.getByText(fr('control.refused-kept')).waitFor({ timeout: 5_000 });
+  await page.screenshot({ path: '/shots/phone-control-kept.png', animations: 'disabled' });
+  assert.equal(await offer('control.takeAgain').isEnabled(), true);
+});
+
 test('should say that the keys wait for the terminal, next to them, when the workstation leaves during the passkey step', async (t) => {
   const { desk, answer, closed } = await asking(t);
   await answer();
