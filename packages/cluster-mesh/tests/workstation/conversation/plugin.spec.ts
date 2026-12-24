@@ -14,6 +14,25 @@ describe('Claude Code turn.step plugin', () => {
     expect(check('on(name, ($) => {})')).toThrow('string literal');
     expect(check("on('turn.step', handler)")).toThrow('inline function');
     expect(check("function local($) {} on('turn.step', ($) => local($))")).toThrow('top-level');
+    expect(() => checkRegistration('export function register(listen) { listen(name, handler) }')).toThrow();
+    expect(() => checkRegistration(`
+      function read(h) { h.fs['read'](path) }
+      export function register(on) { on('turn.step', ($) => read($)) }
+    `)).toThrow();
+  });
+
+  it.each([
+    "const listen = on; listen(name, handler)",
+    "on['call'](null, name, handler)",
+    "on.call(null, name, handler)",
+    "on.bind(null)(name, handler)",
+    "on('turn.step', ($) => { const { read } = $.fs; read(path) })",
+    "on('turn.step', ($) => { const f = $.fs.read; f(path) })",
+    "on('turn.step', ($) => $.fs['read'](path))",
+    "on('turn.step', ($) => $.fs.read.call(null, path))",
+    "on('turn.step', (host) => local(host))",
+  ])('rejects indirect registration or host access in %s', body => {
+    expect(() => checkRegistration('export function register(on) { ' + body + ' }')).toThrow();
   });
 
   it('publishes each growing prefix across renames through all forty lines and the final tool', async () => {
