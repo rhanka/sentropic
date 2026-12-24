@@ -367,8 +367,8 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
     if (disposed) return;
     for (const chState of [...channels.values()]) {
       if (chState.closed || chState.sid !== ev.sid) continue;
-      if (ev.reason === "excluded") {
-        abortChannelWithErr(chState, "excluded", false, chState.openedSent);
+      if (ev.reason === "excluded" || ev.reason === "catalogue-stale") {
+        abortChannelWithErr(chState, ev.reason, false, chState.openedSent);
         continue;
       }
       if (ev.reason === "exit") {
@@ -465,7 +465,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
     const wasOpened = sendTermClose;
     teardownChannelLocal(chState, code === "excluded" ? "excluded" : "error");
     audit("channel-error", chState, code);
-    chState.ctx.sendControl({ t: "err", ...errorAddress(chState), code, retryable });
+    chState.ctx.sendControl({ t: "err", ...errorAddress(chState), code, retryable: retryable || code === "catalogue-stale" });
     if (wasOpened) {
       chState.ctx.sendControl({ t: "term.close", sid: chState.sid });
     }

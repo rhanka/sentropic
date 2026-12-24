@@ -534,7 +534,7 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
       t: "err",
       ...channelIdentity(chState),
       code,
-      retryable
+      retryable: retryable || code === "catalogue-stale"
     });
   }
 
@@ -1420,6 +1420,9 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
       return;
     }
 
+    // A sync can rebind control. Check before rebinding or replaying the log.
+    const guard = checkLocalControlGuard(chState.sid, chState.shareRevision);
+    if (guard !== null) return sendErr(chState, guard);
     const log = getOrOpenLog(chState.sid, chState.generation, chState.incarnation);
     const liveLease = leasesBySid.get(chState.sid);
 

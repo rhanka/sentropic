@@ -23,7 +23,6 @@
 import { readPublishedQualifiedClock } from "./qualified-clock-anchor.js";
 import { checkQualifiedClock } from "./qualified-clock.js";
 import {
-  readShareOptIn,
   withShareGateDecision,
   type ShareGateFailureReason
 } from "./share-allowlist.js";
@@ -39,6 +38,7 @@ import type { RemoteRunnerAuthorityIds } from "./authority-ids.js";
 
 export interface NativeEffectGateOptions extends RunnerAuthorityStoreOptions {
   readonly root: string;
+  readonly catalogueStale?: () => boolean;
   /**
    * The authenticated trunk identity this workstation serves under. Without it
    * the durable record alone would be enough, and a record left by another
@@ -82,7 +82,7 @@ export type NativeEffectGateRefusal =
  * a mismatch has no business authorizing a production effect.
  */
 export function createRunnerEffectGate(
-  options: RunnerAuthorityStoreOptions & { readonly root: string }
+  options: Omit<NativeEffectGateOptions, "identity">
 ): RunnerAuthorityCheck {
   const read = readRunnerAuthority(options);
   const identity =
@@ -176,10 +176,10 @@ export function createNativeEffectGate(options: NativeEffectGateOptions): Runner
     // effect passed to `enqueue` is empty on purpose: the boundary performs its
     // own dispatch after the gate returns, and running it inside this critical
     // section would let a revocation block a PTY write it already authorized.
-    const entry = readShareOptIn({ sid: request.sid, configDir: options.configDir, env: options.env });
-    const gate = withShareGateDecision(
+    return withShareGateDecision(
       {
         sid: request.sid,
+        catalogueStale: options.catalogueStale,
         ...(chat ? { liveChat: true } : {}),
         hostGeneration: request.generation,
         incarnation: request.incarnation,
@@ -189,11 +189,5 @@ export function createNativeEffectGate(options: NativeEffectGateOptions): Runner
       },
       () => {}
     );
-    if (!gate.allowed) return { allowed: false, reason: gate.reason };
-    // A `sid` with no entry at all is not shared: `withShareGateDecision`
-    // answers `stale-incarnation`, and an entry that exists but names another
-    // revision cannot slip through the three-field match above.
-    if (entry === undefined) return { allowed: false, reason: "stale-incarnation" };
-    return { allowed: true };
   };
 }

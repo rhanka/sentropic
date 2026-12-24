@@ -1,4 +1,7 @@
-import { expect, it } from 'vitest';
+import { expect, it, onTestFinished } from 'vitest';
+import { createCatalogueProjector } from '../../src/workstation/local/h2a/runtime/remote-agent/catalogue-watch.js';
+import { acquireRunnerLock } from '../../src/workstation/local/h2a/runtime/remote-agent/runner-lock.js';
+import { createRemoteUpNativeEffects } from '../../src/workstation/local/h2a/runtime/remote-agent/up-native-effects.js';
 import { clearShareOptIn, nativeCatalogueSid, setShareOptIn, withShareGateDecision } from '../../src/workstation/link/index.js';
 import { createStaticTrunkContractProvider } from '../../src/workstation/local/h2a/runtime/remote-agent/trunk-contract.js';
 import { createRemoteAgentSandbox } from './fixtures/remote-agent-sandbox.js';
@@ -6,6 +9,32 @@ import { rollingLink } from './fixtures/rolling-link.js';
 import { observer, open, tick } from './fixtures/terminal-observer.js';
 
 const credit = { ch: 2, receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131_072 };
+
+it('checks catalogue age separately from the native identity and the runner deadline', async () => {
+  const box = createRemoteAgentSandbox();
+  const lock = acquireRunnerLock(box);
+  if (!lock.ok) throw new Error(lock.reason);
+  const { store, client } = await rollingLink({ runnerIncarnation: lock.handle.owner.token }, 120_000, box);
+  const native = { id: 'demo', generation: 'g', incarnation: 'i', socketPath: '/demo', status: 'running' as const };
+  const sid = nativeCatalogueSid(native.id);
+  const share = setShareOptIn({ ...box, sid, hostGeneration: 'g', incarnation: 'i' });
+  if (!share.ok) throw new Error(share.message);
+  let now = Date.now();
+  const catalogue = createCatalogueProjector({ ...box, readPresences: () => [],
+    clock: { now: () => now, setTimeout: () => ({}), clearTimeout() {} },
+    readNativeInventory: async () => ({ complete: true, sessions: [native] }) });
+  catalogue.startWatch(() => {});
+  const effects = createRemoteUpNativeEffects({ ...store, root: box.root, scope: box.root, catalogue });
+  onTestFinished(() => { effects.dispose(); catalogue.stopWatch(); client.stop('test'); lock.handle.release(); });
+  await tick();
+  const request = { sid, generation: 'g', incarnation: 'i', shareRevision: share.entry.shareRevision, operation: 'term.in' as const };
+  expect(effects.runnerAuthority(request)).toEqual({ allowed: true });
+  now += 10_000;
+  expect(effects.runnerAuthority(request)).toEqual({ allowed: false, reason: 'catalogue-stale' });
+  expect(effects.runnerAuthority({ ...request, incarnation: 'other' })).toEqual({ allowed: false, reason: 'stale-incarnation' });
+  expect(clearShareOptIn(sid, box).ok).toBe(true);
+  expect(effects.runnerAuthority(request)).toEqual({ allowed: false, reason: 'excluded' });
+});
 
 it.each(['off', 'off/on'])('requires the original share revision under the store lock after %s', async action => {
   const { client, bridge, catalogue, shot } = observer();
