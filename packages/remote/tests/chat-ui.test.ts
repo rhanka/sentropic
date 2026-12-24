@@ -130,8 +130,7 @@ test('a permission without CLI-supplied choices stays read-only on the phone', a
   assert.deepEqual([block.controlled, block.cancelValue, block.disabled, block.target, block.choices], [true, null, true, approval.target, []]);
   assert.doesNotMatch(JSON.stringify(block), /argsDigest|alias/, 'what only the workstation needs stays out of the page');
   const card = f.card()!;
-  assert.equal(card.querySelectorAll('button').length, 0);
-  assert.match(card.textContent!, /Answer in the terminal or on the workstation/);
+  assert.deepEqual([...card.querySelectorAll('button')].map((button) => button.textContent), ['Answer in the terminal']);
   for (const value of ['allow', 'allow-once', 'allow-always', 'deny']) {
     card.dispatchEvent(new f.window.CustomEvent('st-permission-choice', {
       bubbles: true, detail: { approvalId: approval.approvalId, toolCallId: approval.toolCallId, value },
@@ -146,7 +145,7 @@ test('a permission without CLI-supplied choices stays read-only on the phone', a
   // A matching display outcome is not a phone delivery receipt.
   f.emit({ state: 'approval_resolved', displayId: approval.displayId, outcome: 'allow' });
   await f.paint();
-  assert.match(card.textContent!, /Decision made on the workstation/);
+  same(f.card(), null);
   assert.equal(f.posts.length, 0);
   assert.equal(button(f.root, 'Stop the answer').disabled, false, 'the answer goes on');
   f.emit({ finishReason: 'stop' }, 'done');
@@ -155,27 +154,43 @@ test('a permission without CLI-supplied choices stays read-only on the phone', a
   assert.equal(f.input.value, 'yes');
 });
 
-test('a workstation-only resolution retires the card without offering a decision', async t => {
+test('a request that was answered, whose date has passed or whose turn is over is nothing to read', async t => {
   const f = await fixture(t);
   f.grant();
+  f.emit({ delta: 'I need your permission.' }, 'content_delta');
   f.emit(approval);
   f.emit({ state: 'approval_resolved', displayId: approval.displayId, outcome: 'allow-always' });
+  f.emit({ ...approval, displayId: 'late', expiresAt: Date.now() - 1 });
   await f.read();
-  const card = f.card()!;
-  assert.match(card.textContent!, /Decision made on the workstation/);
-  assert.doesNotMatch(card.textContent!, /allow.always/i);
-  assert.equal(card.querySelectorAll('button').length, 0);
+  same(f.card(), null);
+  f.emit({ ...approval, displayId: 'left' });
+  await f.paint();
+  assert.ok(f.card());
+  f.emit({ finishReason: 'stop' }, 'done');
+  await f.paint();
+  same(f.card(), null);
+  assert.equal(f.root.querySelector('article')!.textContent, 'I need your permission.');
   assert.equal(f.posts.length, 0);
 });
 
-test('an expired request says so and offers no action', async t => {
+test('one gesture leads from a request to the terminal, with control asked for', async t => {
   const f = await fixture(t);
-  f.grant();
-  f.emit({ ...approval, expiresAt: Date.now() - 1 });
+  f.emit(approval);
   await f.read();
-  const card = f.card()!;
-  assert.match(card.textContent!, /the request expired/);
-  assert.equal(card.querySelectorAll('button').length, 0);
+  const answer = f.card()!.querySelector('button')!;
+  const terminal = f.root.querySelector<HTMLElement>('#terminal-panel')!;
+  assert.equal(terminal.hidden, true);
+  answer.click();
+  assert.deepEqual([terminal.hidden, f.root.querySelector<HTMLElement>('#conversation')!.hidden], [false, true]);
+  assert.deepEqual(f.socket.sent.at(-1), { ...address, t: 'term.ctl', action: 'acquire' });
+  answer.click();
+  assert.equal(f.socket.sent.filter(({ t }) => t === 'term.ctl').length, 1, 'control is asked for once');
+  f.socket.emit({ ...address, t: 'term.ctl.state', state: 'granted', epoch: 7 });
+  assert.ok(terminal.contains(f.root.ownerDocument.activeElement), 'the person stays in front of the question');
+  button(f.root, 'Conversation').click();
+  answer.click();
+  assert.equal(terminal.hidden, false);
+  assert.equal(f.socket.sent.filter(({ t }) => t === 'term.ctl').length, 1, 'nor when it is there');
   assert.equal(f.posts.length, 0);
 });
 

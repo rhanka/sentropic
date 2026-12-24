@@ -363,7 +363,7 @@
     "tests/r3-acceptance.test.ts": "af5b5d5cd92c4ad216d7b6e10fb8f30bedde80ae66b9e2c844e519802fabf7de",
     "tests/sat-fault-harness.test.ts": "1716d90efc925adec6aca28286a5bcb88967513aa2cfc30b038bb2d225e12dea",
     "tests/site-login-live.test.ts": "1a01f33491309442efd5f5697b114a6fd8da82cab30355c32774916ed28a3044",
-    "tests/step-up-and-authorizer.test.ts": "a704b9ae5673baa3d0fd1f1b47bed35d0fd51c0f542c81164740ed040d987ca0",
+    "tests/step-up-and-authorizer.test.ts": "d002f36452103b1b148ccde3f9f07aba5b6ef693159445505b4eec30c2f512c0",
     "tests/step-up-gate.test.ts": "0a02933176d34cd0366e256e512b4bfdd04d46a66afe99f7d5662e3fb91fa262",
     "tests/step-up-pg.test.ts": "d4a1073d2aed6b356f0784228fd90e6e0aac59bafab95eacb4df9a1730cf6178",
     "tsconfig.json": "9f76fb6a13bbc24cdb727ca6190d793c9afe8dbd1b827c563976e40184da0177"

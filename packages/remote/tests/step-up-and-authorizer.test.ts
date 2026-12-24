@@ -1727,8 +1727,7 @@ test('mobile UI through HTTP and the controlled broker keeps a permission on the
   status('a', 6, 'approval_required', metadata);
   await paint();
   const card = f.root.querySelector('.st-chatPermission')!;
-  assert.equal(card.querySelectorAll('button').length, 0);
-  assert.match(card.textContent!, /Answer in the terminal or on the workstation/);
+  assert.deepEqual([...card.querySelectorAll('button')].map(({ textContent }) => textContent), ['Answer in the terminal']);
   card.dispatchEvent(new f.window.CustomEvent('st-permission-choice', {
     bubbles: true, detail: { approvalId: 'any', toolCallId: 'c', value: 'allow' },
   }));
@@ -1736,7 +1735,7 @@ test('mobile UI through HTTP and the controlled broker keeps a permission on the
   assert.equal(h.trunkFrames.some(frame => frame.t === 'sx.permission'), false);
   status('a', 7, 'approval_resolved', { displayId: 'card', outcome: 'deny' });
   await paint();
-  assert.match(card.textContent!, /Decision made on the workstation/);
+  assert.ok(!f.root.querySelector('.st-chatPermission'), 'the request goes once it is answered, and says nothing of the decision');
   assert.equal(f.surfaces.length, 1);
   assert.deepEqual(h.auditRows.filter(r => r.event.startsWith('sx-')).map(r => r.outcome), [undefined, 'applied']);
 });

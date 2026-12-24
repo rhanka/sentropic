@@ -35,14 +35,14 @@ export function weeklyReport(streamId = 'weekly') {
   return turn.events;
 }
 
-/** « Save the report », the example that waits for a permission. */
-export function saveReport(streamId = 'report', expiresAt = Date.now() + 3_600_000) {
-  const turn = tape(streamId);
+/** « Save the report », the example that waits for the person. `ask`: what its request says instead. */
+export function saveReport(ask: Fields = {}) {
+  const turn = tape('report');
   turn.user('Save the chart in the reports folder.');
   turn.words('I’ve prepared the chart. I need your permission to save a new file.');
   turn.emit('status', {
     state: 'approval_required', displayId: 'save', toolName: 'Write', toolCallId: 'save', detail: 'Create the weekly sales chart?',
-    target: 'reports/weekly.svg', scope: 'reports/', argsDigest: 'example', expiresAt,
+    target: 'reports/weekly.svg', scope: 'reports/', argsDigest: 'example', expiresAt: Date.now() + 30 * 86_400_000, ...ask,
   });
   return turn.events;
 }
