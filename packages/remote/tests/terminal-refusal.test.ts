@@ -5,6 +5,7 @@ import type { BrowserErrorCode } from '../src/broker/protocol.ts';
 import { mountRemote } from '../src/ui/catalogue/index.ts';
 import { messages } from '../src/ui/i18n/messages.ts';
 import type { MessageKey } from '../src/ui/i18n/messages.ts';
+import { AWAY_MS } from '../src/ui/terminal/view.ts';
 import { address, browserFixture, button, opened, snapshotEnd, snapshotPart, work } from './fixtures/ui/browser.ts';
 
 const en = (key: MessageKey) => messages[key].en;
@@ -20,7 +21,8 @@ const output = { ...address, t: 'term.out', firstSeq: 1, lastSeq: 1, seg: 0, seg
 /** The whole page, with one session open on the site. */
 function open(t: TestContext) {
   const f = browserFixture();
-  const app = mountRemote(f.root, { ...f, autoReconnect: true, schedule: () => () => {} });
+  const waits: (() => void)[] = [];
+  const app = mountRemote(f.root, { ...f, autoReconnect: true, schedule(_ms, retry) { waits.push(retry); return () => {}; } });
   t.after(async () => { app.dispose(); await f.window.happyDOM.close(); });
   const list = (index: number) => {
     f.sockets[index].ready();
@@ -31,11 +33,13 @@ function open(t: TestContext) {
   button(f.root, work.name!).click();
   const bar = f.root.querySelector<HTMLElement>('[slot=header-actions]')!;
   return {
-    ...f, list,
+    ...f, list, retry: () => waits.pop()!(),
     refuse: (code: string, retryable = false, ch = 2) => f.sockets.at(-1)!.emit({ t: 'err', ch, code, retryable } as never),
     said: () => bar.querySelector('[role=status]')!.textContent!.split(' · ')[0],
     tap: (name: string) => [...bar.querySelectorAll('button')].find(({ textContent }) => textContent === name)!.click(),
+    clock: () => { const node = bar.querySelector<HTMLElement>('[aria-hidden=true]')!; return node.hidden ? undefined : node.textContent; },
     offered: () => [...bar.querySelectorAll('button')].filter((node) => !node.closest('[hidden]') && !node.disabled).map((node) => node.textContent),
+    screen: () => f.root.querySelector<HTMLElement>('.remote-screen')!,
     sent: (type: string, index = f.sockets.length - 1) => f.sockets[index].sent.filter((record) => record.t === type),
   };
 }
@@ -118,4 +122,52 @@ test('who loses control without a cut keeps the terminal, and one tap asks for i
   assert.equal(page.sent('term.close').length, 0);
   page.tap('Take control again');
   assert.equal(page.sent('term.ctl').length, 2);
+});
+
+test('nothing dark is on the page before something is written on it, and a cut or a refusal keeps what was', (t) => {
+  const page = open(t);
+  const blank = () => page.screen().classList.contains('remote-screen-blank');
+  assert.equal(blank(), true);
+  page.refuse('not-available', true);
+  assert.deepEqual([blank(), page.screen().hidden], [true, true], 'and no empty place under the sentence');
+  page.tap('Try again');
+  assert.equal(page.screen().hidden, false, 'its size is measured again');
+  page.sockets[0].emit({ ...opened, ch: 3 });
+  assert.equal(blank(), true);
+  page.sockets[0].emit({ ...output, ch: 3 });
+  assert.equal(blank(), false);
+  page.refuse('not-available', true, 3);
+  assert.deepEqual([blank(), page.screen().hidden, Buffer.concat(page.surfaces[0].chunks).toString()], [false, false, 'hello']);
+
+  const silent = open(t);
+  silent.sockets[0].emit(opened);
+  button(silent.root, 'Take control').click();
+  silent.sockets[0].emit({ ...address, t: 'term.ctl.state', state: 'granted', epoch: 1 });
+  assert.equal(silent.screen().classList.contains('remote-screen-blank'), false, 'who types sees where');
+});
+
+test('a cut says what happens from its first second, and how long it lasts', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: 1_000_000 });
+  const page = open(t);
+  const [socket] = page.sockets;
+  socket.emit(opened);
+  socket.emit(output);
+  assert.equal(page.clock(), undefined);
+  socket.emit({ ...snapshotEnd(3, 'desk', 'cut'), partCount: 0, totalRows: 0, offline: true } as never);
+  assert.deepEqual([page.said(), page.clock()], [en('terminal.cut'), 'for 0 s']);
+  t.mock.timers.tick(12_000);
+  assert.equal(page.clock(), 'for 12 s');
+  t.mock.timers.tick(AWAY_MS - 12_000);
+  assert.deepEqual([page.said(), page.clock()], [en('terminal.away'), 'for 47 s']);
+  t.mock.timers.tick(80_000);
+  assert.equal(page.clock(), 'for 2 min');
+
+  // Then the page loses its own link: another sentence, and the same cut.
+  socket.handlers.close();
+  assert.deepEqual([page.said(), page.clock()], [en('terminal.offline'), 'for 2 min']);
+  assert.equal(Buffer.concat(page.surfaces[0].chunks).toString(), 'hello', 'the content stays');
+  page.retry();
+  page.list(1);
+  page.sockets[1].emit(opened);
+  assert.deepEqual([page.said(), page.clock()], ['Viewing only', undefined]);
 });

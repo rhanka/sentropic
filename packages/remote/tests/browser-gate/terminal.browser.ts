@@ -1,5 +1,6 @@
 // An open terminal and its conversation in a real browser: a place where the person reads is never taken
-// from them, and one tap, or a text that leaves, leads back to the last line.
+// from them, one tap, or a text that leaves, leads back to the last line, and what goes wrong is said
+// with its way out.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Page } from 'playwright';
@@ -68,4 +69,39 @@ test('should keep the place of who reads above, and lead back to the last line',
   await page.keyboard.type('And the year');
   assert.equal(await composer.locator('textarea').inputValue(), 'And the year', 'the next text can be written');
   await screenshots(page, 'terminal-sent');
+});
+
+test('should say why a session does not open, who took control and what a cut does, each with its way out', async (t) => {
+  const { live, page, confirmPasskey } = await liveBrowser(t);
+  const desk = await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name });
+  const bar = page.locator('[slot=header-actions]');
+  const says = (key: MessageKey) => bar.getByText(fr(key)).waitFor({ timeout: 5_000 });
+  const offer = (key: MessageKey) => bar.getByRole('button', { name: fr(key), exact: true });
+  const screen = page.locator('#terminal-output');
+  desk.refuse('capacity');
+  await page.getByRole('button', { name, exact: true }).click();
+  await says('refused.capacity');
+  assert.equal(await screen.isVisible(), false, 'nothing dark when nothing opened');
+  await screenshots(page, 'terminal-refused');
+  desk.refuse();
+  await offer('terminal.retry').click();
+  await says('control.released');
+  assert.equal(await screen.isVisible(), false, 'nor before something is written');
+  desk.output('report ready');
+  await screen.getByText('report ready').waitFor();
+
+  const popup = page.waitForEvent('popup', { timeout: 5_000 });
+  await offer('control.take').click();
+  await confirmPasskey(await popup);
+  await says('control.granted');
+  desk.takeBack();
+  await says('control.taken-back');
+  assert.equal(await offer('control.takeAgain').isEnabled(), true);
+  await screenshots(page, 'terminal-taken-back');
+
+  desk.drop();
+  await bar.getByText(fr('terminal.cut')).waitFor({ timeout: 1_000 });
+  await bar.getByText('depuis 2 s').waitFor({ timeout: 5_000 });
+  assert.equal(await screen.getByText('report ready').isVisible(), true, 'a cut takes nothing off the screen');
+  await screenshots(page, 'terminal-cut');
 });
