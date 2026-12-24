@@ -1,0 +1,44 @@
+import { readFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import { hashOntologyProfile, normalizeOntologyProfile, parseOntologyProfile, validateOntologyProfile } from '@sentropic/engram';
+import { describe, expect, it } from 'vitest';
+import { createTables } from '../src/accounts/tables.js';
+
+// The relations are written once in the language of engram and once in SQL: this fails when one moves without the other.
+interface Attribute { name: string; nullable: boolean; type: { kind?: string; enumRef?: string } }
+interface Shape { key: string[]; attributes: Attribute[]; references?: { fields: string[]; targetFields: string[] }[]; endpoints?: Record<'source' | 'target', { fields: string[]; targetFields: string[] }> }
+const written = readFileSync(new URL('../src/accounts/families.yaml', import.meta.url), 'utf8');
+const model = normalizeOntologyProfile(parseOntologyProfile(written)) as unknown as { node_types: { Person: Shape }; relation_types: { mayPlayWith: Shape } };
+const base = new DatabaseSync(':memory:'); createTables(base);
+const rows = <T>(sql: string): T[] => base.prepare(sql).all() as T[];
+const snake = (name: string): string => name.replace(/[A-Z]/gu, (letter) => `_${letter.toLowerCase()}`);
+const sqlType = ({ kind }: Attribute['type']): string => (kind === 'timestamptz' || kind === 'int' ? 'INTEGER' : 'TEXT');
+
+describe('accounts: the relations in the language of engram', () => {
+  it('should be a profile that engram accepts, and refuse a wrong end', () => {
+    expect(validateOntologyProfile(parseOntologyProfile(written))).toEqual([]);
+    expect(hashOntologyProfile(parseOntologyProfile(written))).toMatch(/[0-9a-f]{64}/u);
+    expect(validateOntologyProfile(parseOntologyProfile(written.replace('source: { fields: [a], targetFields: [id] }', 'source: { fields: [a], targetFields: [nickname] }')))).not.toEqual([]);
+  });
+
+  it.each([['person', model.node_types.Person], ['may_play_with', model.relation_types.mayPlayWith]] as const)('should have the columns of the table %s, no more and no less', (table, { attributes, key }) => {
+    const columns = rows<{ name: string; type: string; notnull: number; pk: number }>(`pragma table_info(${table})`).map(({ name, type, notnull, pk }) => [name, type, notnull === 0, pk > 0]);
+    expect(columns).toEqual(attributes.map(({ name, type, nullable }) => [snake(name), sqlType(type), nullable, key.includes(name)]));
+  });
+
+  it('should have the links of the tables', () => {
+    const links = (table: string) => rows<{ from: string; table: string; to: string; on_delete: string }>(`pragma foreign_key_list(${table})`).map(({ from, table: to, to: column, on_delete: end }) => [from, to, column, end]).sort();
+    expect(links('person')).toEqual(model.node_types.Person.references!.map(({ fields, targetFields }) => [...fields, 'person', ...targetFields, 'CASCADE']));
+    const { source, target } = model.relation_types.mayPlayWith.endpoints!;
+    expect(links('may_play_with')).toEqual([source, target].map(({ fields, targetFields }) => [...fields, 'person', ...targetFields, 'CASCADE']));
+  });
+
+  it('should refuse what the relations do not allow, even from a rule that is wrong', () => {
+    const add = (sql: string) => () => { base.exec(sql); };
+    const person = "insert into person (id, kind, guardian, sign_in, wishes) values"; const line = "insert into may_play_with (id, a, b, asked_at, yes_a) values";
+    base.exec(`${person} ('a', 'adult', null, 'sign-in-a', '[]'), ('b', 'child', 'a', null, '[]')`); base.exec(`${line} ('1', 'a', 'b', 0, 0)`);
+    for (const wrong of [`${person} ('c', 'child', null, null, '[]')`, `${person} ('c', 'adult', 'a', 'sign-in-c', '[]')`, `${person} ('c', 'child', 'nobody', null, '[]')`, `${person} ('c', 'robot', 'a', null, '[]')`, `${person} ('c', 'adult', null, 'sign-in-a', '[]')`]) expect(add(wrong), wrong).toThrow();
+    for (const wrong of [`${line} ('2', 'a', 'b', 0, 0)`, `${line} ('2', 'b', 'a', 0, 0)`, `${line} ('2', 'a', 'nobody', 0, 0)`]) expect(add(wrong), wrong).toThrow();
+    base.exec(`update may_play_with set ended_at = 1; ${line} ('2', 'a', 'b', 2, 2)`); // one live line, and those that have ended
+  });
+});
