@@ -93,13 +93,11 @@ export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
   function replace(forced: boolean) {
     if (!incoming) return;
     const shown = messages();
-    // What came from an older page is not told again.
-    const last = live.messages.at(-1) ?? shown.at(-1);
     const told = incoming.messages;
     // An empty reading never erases a conversation. It is one once the source had the time to speak.
-    if (!told.length && (last || !incoming.capabilities || !forced)) return;
+    if (!told.length && (shown.length || !incoming.capabilities || !forced)) return;
     // It has not come back yet to the last words on screen: drawn without them, a person would lose the line that they read.
-    if (last && !tellsAgain(told, last) && !(forced && state === 'live')) return;
+    if (!tellsAgain(told, shown) && !(forced && state === 'live')) return;
     clearTimers();
     earlier = above(shown, told);
     forgetPages();

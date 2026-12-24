@@ -108,6 +108,7 @@
     "src/ui/chat/drafts.ts",
     "src/ui/chat/feed.ts",
     "src/ui/chat/history.ts",
+    "src/ui/chat/line.ts",
     "src/ui/chat/model.ts",
     "src/ui/chat/reader.ts",
     "src/ui/chat/request.ts",
