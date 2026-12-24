@@ -11,6 +11,9 @@
 - **Forbidden Paths**: `Makefile`, `docker-compose*.yml`, `.cursor/rules/**`, `.github/**`, `packages/cluster-mesh/**`
 - **Conditional Paths**: `packages/remote/src/ui/terminal/view.ts` under BRDB-EX3
 
+## Round 5
+- [x] At `0e4841878c`, lock all application tables for 30 real seconds and confirm a blocked workspace query in PostgreSQL. Two idle tabs share the cut. The tab still shared got a reasonless `term.exit` on channel 2 before redial. The other share was withdrawn offline. The test delays the new link's first list past a renewal. BRDB-EX1 adds one case to the exact database total.
+
 ## Round 4
 - [x] Reproduce the false end at `5e41286be4`. All five focused PostgreSQL cases in `tests/migration-job-pg.test.ts` received `term.exit` on channel 2. The 5,900 ms test had required this false exit. The four new cases verify that both 1,500 ms attempts reach distinct PostgreSQL backends before the workstation writes at 5,000 ms. Only the clock is synthetic.
 - [x] At the same baseline `src/broker/broker.ts:1657-1662,1857-1862,1932-1944` deletes the subscription on any failed observation. Lines 1763–1769 can advance through a gap without checking observation. Lines 1110–1144 do not check the durable audit gate. All five regression cases in `tests/observe-gate.test.ts` failed, including a second record in flight, a gap and an unsuccessful audit probe.

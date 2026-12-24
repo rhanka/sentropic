@@ -33,7 +33,7 @@ function inbox(label: string) {
 }
 
 /** Dials the trunk, shares `sids` and, unless `says` changes, grants every acquire. With `events` it shares one conversation too. `size`: the one of a terminal when it opens. */
-export async function workstation(t: TestContext, live: LiveRuntime, sids: readonly string[], expected = 'state.active',
+export async function workstation(t: TestContext, live: LiveRuntime, sids: readonly string[] | null, expected = 'state.active',
   workspace: Wire = { workspaceId: 'ws-live' }, events?: readonly ChatEvent[], size = (_sid: string) => ({ cols: 80, rows: 24 }),
   previousEpoch = 0) {
   const socket = new WebSocket(`ws://127.0.0.1:${live.publicPort}/trunk/v1`);
@@ -74,6 +74,12 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
     return { ch: screen.ch, count: ++brought };
   };
   const output = (text: string) => record(++written[String(screen.sid)], text);
+  const list = (shared: readonly string[]) => {
+    const rows = shared.map(id => ({ sid: id, name: 'Work in ' + id, workStatus: 'idle', cliHost: 'claude', operable: true, ...workspace, ...identity }));
+    const partCount = Math.min(rows.length, 1);
+    if (partCount) send({ t: 'cat.snapshot.part', ch: 1, catSeq: ++catSeq, nodeId, snapId: 's1', part: 0, rows });
+    send({ t: 'cat.snapshot.end', ch: 1, catSeq: ++catSeq, nodeId, snapId: 's1', partCount, totalRows: rows.length, truncatedRows: 0 });
+  };
   const answer = (frame: Wire) => {
     const { ch, sid } = frame;
     if (frame.t === 'hello') {
@@ -86,10 +92,7 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
     } else if (frame.t === 'ping') {
       send({ t: 'pong', ch: 0, at: frame.at, ...(frame.probeId === undefined ? {} : { probeId: frame.probeId }) });
     } else if (frame.t === 'credit' && ch === 1 && seq === 2) {
-      const rows = sids.map((id) => ({ sid: id, name: 'Work in ' + id, workStatus: 'idle', cliHost: 'claude', operable: true, ...workspace, ...identity }));
-      const partCount = Math.min(rows.length, 1);
-      if (partCount) send({ t: 'cat.snapshot.part', ch, catSeq: ++catSeq, nodeId, snapId: 's1', part: 0, rows });
-      send({ t: 'cat.snapshot.end', ch, catSeq: ++catSeq, nodeId, snapId: 's1', partCount, totalRows: rows.length, truncatedRows: 0 });
+      if (sids) list(sids);
     } else if (frame.t === 'term.open' && refusal) {
       send({ t: 'err', ch, code: refusal, retryable: true });
     } else if (frame.t === 'term.open') {
@@ -113,6 +116,8 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
   const first = await received.next(expected);
   return Object.assign(received, {
     first,
+    list,
+    recheck() { send({ t: 'cat.delta', ch: 1, catSeq: ++catSeq, nodeId, upserts: [], removes: [] }); },
     says,
     grant: () => grant(),
     /** Everything that was typed in its terminals, also what `next` went past. */
