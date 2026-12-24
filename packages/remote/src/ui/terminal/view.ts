@@ -164,7 +164,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   let resuming = false;
   let epoch: number | undefined;
   let syncing = false;
-  // The site answers no request for control until the workstation has confirmed the last keys.
+  // The site answers no request for control on this channel until the workstation has confirmed the last keys.
   let settling = false;
   let waiting = false;
   // Until then, who holds control can be this page itself, from before a cut of its link.
@@ -366,6 +366,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   // waits for it before it answers.
   function request() {
     refused = undefined;
+    settling = false;
     settleOpen();
     if (mustRequest && !opened) empty();
     mustRequest = false;
@@ -1172,10 +1173,10 @@ export function openTerminal(parent: HTMLElement, options: Options) {
           settleOpen();
           if (!firstOpen && (mapped || wasResuming)) {
             syncing = epoch !== undefined;
+            settling ||= syncing;
             if (syncing) note('terminal.inputChecking');
             if (epoch === undefined) waiting = false;
           }
-          settling = syncing;
           revoked = false;
           if (!onHold) mend();
           opened = frame;
