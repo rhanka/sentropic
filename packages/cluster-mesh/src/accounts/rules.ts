@@ -19,7 +19,7 @@ export interface Member extends Person { readonly devices: number; readonly wish
 export interface Family { readonly number: string; readonly invited: boolean; readonly ready: boolean; readonly locked: boolean; readonly people: readonly Member[] }
 
 export interface Row { readonly id: string; readonly kind: 'adult' | 'child'; readonly nickname: string | null; readonly guardian: string | null; readonly wishes: string; readonly number: string | null; readonly code: string | null }
-interface Line { readonly id: string; readonly a: string; readonly b: string; readonly asked_at: number; readonly yes_a: number | null; readonly yes_b: number | null; readonly back: number | null }
+interface Line { readonly id: string; readonly a: string; readonly b: string; readonly yes_a: number | null; readonly yes_b: number | null; readonly back: number | null; readonly until: number | null }
 type Value = string | number | null;
 /** What six digits stand for: a device that shows them, by the digest of its cookie, or the person for whom an adult has asked for them. */
 interface Waiting { readonly use: 'device' | 'friend'; readonly of: string; readonly until: number }
@@ -61,26 +61,29 @@ export function createRules({ base, words, isInvited, changed, now }: RulesOptio
   const setNumber = run('update person set number = ?, code = null where id = ?');
   const setWishes = run('update person set wishes = ? where id = ?');
   const dropPerson = run('delete from person where id = ?');
-  const dropStrangers = run('delete from person where nickname is null and id not in (select person from session)');
   const sessionOf = get<{ id: string; person: string }>('select id, person from session where id = ? and until > ?');
   const devicesOf = all('select id from session where person = ? and until > ?');
   const addSession = run('insert into session (id, person, until) values (?, ?, ?)');
   const dropSession = run('delete from session where id = ?');
   const hideStranger = run('update session set id = ? where id = ? and person in (select id from person where nickname is null)');
   const dropSessions = run('delete from session where person = ?');
+  const lineOf = get<Line>('select * from may_play_with where a = ? and b = ?');
+  const linesOf = all<Line>('select * from may_play_with where ? in (a, b) order by max(yes_a, yes_b), id');
+  const addLine = run('insert into may_play_with (id, a, b, yes_a, yes_b, back, until) values (?, ?, ?, ?, ?, ?, ?)');
+  const sayYes = run('update may_play_with set yes_a = coalesce(yes_a, ?), yes_b = coalesce(yes_b, ?), back = null, until = null where id = ?');
+  const dropLine = run('delete from may_play_with where a = ? and b = ?');
+  // What is over: a session that is too old, an exchange that nobody has finished, and an adult who has left before the end of the first visit.
   const dropOldSessions = run('delete from session where until <= ?');
-  const lineOf = get<Line>('select * from may_play_with where a = ? and b = ? and ended_at is null');
-  const linesOf = all<Line>('select * from may_play_with where ? in (a, b) and ended_at is null order by asked_at, id');
-  const addLine = run('insert into may_play_with (id, a, b, asked_at, yes_a, yes_b, back) values (?, ?, ?, ?, ?, ?, ?)');
-  const sayYes = run('update may_play_with set yes_a = coalesce(yes_a, ?), yes_b = coalesce(yes_b, ?) where id = ?');
-  const endLine = run('update may_play_with set ended_at = ? where a = ? and b = ? and ended_at is null');
+  const dropOldLines = run('delete from may_play_with where until <= ?');
+  const dropStrangers = run('delete from person where nickname is null and id not in (select person from session)');
 
-  /** All or nothing, then the app is told. If that fails, what an adult has just said still holds: the app also looks by itself. */
+  /** All or nothing; what is over leaves the base with each write. Then the app is told. If that fails, what an adult has just said still holds: the app also looks by itself. */
   const write = <T>(act: () => T): T => {
     base.exec('begin immediate');
     let done: T;
     try {
       done = act();
+      dropOldSessions(now()); dropOldLines(now()); dropStrangers();
       base.exec('commit');
     } catch (error) {
       try { base.exec('rollback'); } catch { /* SQLite has done it already */ }
@@ -128,24 +131,24 @@ export function createRules({ base, words, isInvited, changed, now }: RulesOptio
     waiting.set(digits, { use, of, until });
     return { digits, until };
   };
-  const take = (adult: Row, digits: unknown, use: Waiting['use']): string | undefined => {
+  const take = (adult: Row, digits: unknown, use: Waiting['use']): Waiting | undefined => {
     const found = typeof digits === 'string' ? waiting.get(digits) : undefined;
     if (found?.use !== use || found.until <= now()) return wrong(adult);
     waiting.delete(digits as string);
-    return found.of;
+    return found;
   };
 
-  /** One live line for two people: the one before ends, with its two yes. */
-  const join = (one: string, two: string, adult: Row, back: number | null): void => {
+  /** One line for two people: the one before goes, with its two yes. The second yes comes before the end of the six digits; without `exchange`, one adult answers for both. */
+  const join = (one: string, two: string, adult: Row, exchange?: { readonly back: number; readonly until: number }): void => {
     const [a, b] = sorted(one, two);
-    endLine(now(), a, b);
-    addLine(token(12), a, b, now(), answers(adult, a) ? now() : null, answers(adult, b) ? now() : null, back);
+    dropLine(a, b);
+    addLine(token(12), a, b, answers(adult, a) ? now() : null, answers(adult, b) ? now() : null, exchange?.back ?? null, exchange?.until ?? null);
   };
   const dropWish = (id: string, nickname: string | null | undefined): void => {
     const wishes = JSON.parse(personOf(id)!.wishes) as Nickname[];
     setWishes(JSON.stringify(wishes.filter((wish) => JSON.stringify(wish) !== nickname)), id);
   };
-  const isFresh = (line: Line): boolean => line.asked_at + limits.digits > now();
+  const isFresh = (line: Line): boolean => line.until !== null && line.until > now();
   const agreement = (one: string, two: string): string | undefined => {
     const line = lineOf(...sorted(one, two));
     return line && line.yes_a !== null && line.yes_b !== null && isOpen(adultFor(one)) && isOpen(adultFor(two)) ? line.id : undefined;
@@ -169,8 +172,6 @@ export function createRules({ base, words, isInvited, changed, now }: RulesOptio
         if (!known?.nickname) dropSessions(adult); // a stranger fills no base by signing in again and again
         addSession(digest(secret), adult, now() + limits.adult);
         if (before) endSession(before);
-        dropOldSessions(now());
-        dropStrangers();
       });
       return secret;
     },
@@ -191,7 +192,7 @@ export function createRules({ base, words, isInvited, changed, now }: RulesOptio
       write(() => {
         const others = familyOf(adult.id);
         addPerson(id, 'child', JSON.stringify(nickname), adult.id, now(), '[]', null, null);
-        for (const other of others) join(id, other.id, adult, null);
+        for (const other of others) join(id, other.id, adult);
       });
       return { id };
     },
@@ -206,8 +207,8 @@ export function createRules({ base, words, isInvited, changed, now }: RulesOptio
     },
     attach(adult: Row, code: unknown, digits: unknown, child: string): boolean {
       if (child === adult.id || !answers(adult, child) || !isParent(adult, code)) return false;
-      const session = take(adult, digits, 'device');
-      return session !== undefined && write(() => addSession(session, child, now() + limits.child)) === 1;
+      const found = take(adult, digits, 'device');
+      return found !== undefined && write(() => addSession(found.of, child, now() + limits.child)) === 1;
     },
     /** All the devices of this child, or all those of the adult. */
     detach: (adult: Row, id: string): boolean => answers(adult, id) && write(() => dropSessions(id)) > 0,
@@ -215,12 +216,13 @@ export function createRules({ base, words, isInvited, changed, now }: RulesOptio
     /** Six digits that this adult reads to the other one, for themselves or for one child. */
     giveDigits: (adult: Row, who: string) => (isOpen(adult) && answers(adult, who) ? give('friend', who) : undefined),
     /** The other adult types them for their own side: that is their yes. Two digits come back, to read to the first adult. */
-    accept(adult: Row, code: unknown, digits: unknown, who: string): { id: string; back: number } | undefined {
+    accept(adult: Row, code: unknown, digits: unknown, who: string): { id: string; back: number | undefined } | undefined {
       if (!answers(adult, who) || !isParent(adult, code)) return undefined;
-      const other = take(adult, digits, 'friend');
-      if (!other || other === who || !personOf(other)) return undefined;
-      const back = randomInt(10, 100);
-      write(() => join(who, other, adult, back));
+      const found = take(adult, digits, 'friend');
+      if (!found || found.of === who || !personOf(found.of)) return undefined;
+      const { of: other, until } = found;
+      const back = answers(adult, other) ? undefined : randomInt(10, 100); // one adult for both: there is nobody to read them to
+      write(() => join(who, other, adult, back === undefined ? undefined : { back, until }));
       return { id: other, back };
     },
     /** The first adult types the two digits: that is their yes, to that very person. */
@@ -235,8 +237,8 @@ export function createRules({ base, words, isInvited, changed, now }: RulesOptio
       });
       return true;
     },
-    /** A no, without any code, by the player or by the adult who answers for them: the whole line ends, both yes with it. */
-    refuse: (by: Row, who: string, other: string): boolean => (by.id === who || answers(by, who)) && write(() => endLine(now(), ...sorted(who, other))) === 1,
+    /** A no, without any code, by the player or by the adult who answers for them: the whole line goes, both yes with it. */
+    refuse: (by: Row, who: string, other: string): boolean => (by.id === who || answers(by, who)) && write(() => dropLine(...sorted(who, other))) === 1,
 
     wish(person: Row, nickname: unknown): void {
       const wishes = JSON.parse(person.wishes) as Nickname[];

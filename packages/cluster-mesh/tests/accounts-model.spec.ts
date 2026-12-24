@@ -35,10 +35,12 @@ describe('accounts: the relations in the language of engram', () => {
 
   it('should refuse what the relations do not allow, even from a rule that is wrong', () => {
     const add = (sql: string) => () => { base.exec(sql); };
-    const person = "insert into person (id, kind, guardian, sign_in, wishes) values"; const line = "insert into may_play_with (id, a, b, asked_at, yes_a) values";
-    base.exec(`${person} ('a', 'adult', null, 'sign-in-a', '[]'), ('b', 'child', 'a', null, '[]')`); base.exec(`${line} ('1', 'a', 'b', 0, 0)`);
+    const person = "insert into person (id, kind, guardian, sign_in, wishes) values"; const line = 'insert into may_play_with (id, a, b, yes_a, yes_b, back, until) values';
+    base.exec(`${person} ('a', 'adult', null, 'sign-in-a', '[]'), ('b', 'child', 'a', null, '[]')`); base.exec(`${line} ('1', 'a', 'b', 0, 0, null, null)`);
     for (const wrong of [`${person} ('c', 'child', null, null, '[]')`, `${person} ('c', 'adult', 'a', 'sign-in-c', '[]')`, `${person} ('c', 'child', 'nobody', null, '[]')`, `${person} ('c', 'robot', 'a', null, '[]')`, `${person} ('c', 'adult', null, 'sign-in-a', '[]')`]) expect(add(wrong), wrong).toThrow();
-    for (const wrong of [`${line} ('2', 'a', 'b', 0, 0)`, `${line} ('2', 'b', 'a', 0, 0)`, `${line} ('2', 'a', 'nobody', 0, 0)`]) expect(add(wrong), wrong).toThrow();
-    base.exec(`update may_play_with set ended_at = 1; ${line} ('2', 'a', 'b', 2, 2)`); // one live line, and those that have ended
+    for (const wrong of ["'2', 'a', 'b', 0, 0, null, null", "'2', 'b', 'a', 0, 0, null, null", "'2', 'a', 'nobody', 0, 0, null, null"]) expect(add(`${line} (${wrong})`), wrong).toThrow();
+    base.exec('delete from may_play_with');
+    for (const wrong of ["'2', 'a', 'b', 0, null, null, null", "'2', 'a', 'b', 0, null, 42, null", "'2', 'a', 'b', 0, 0, 42, 9"]) expect(add(`${line} (${wrong})`), wrong).toThrow(); // an exchange has its digits and its end, an agreement has neither
+    base.exec(`${line} ('2', 'a', 'b', 0, null, 42, 9)`);
   });
 });
