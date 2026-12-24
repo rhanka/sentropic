@@ -7,6 +7,7 @@ import { History } from './history.js';
 import { Follower } from './follower.js';
 import { READ_WINDOW_BYTES, sourceStop, type SourceStopped } from './transcript-file.js';
 import { ShareUpdateInProgress } from './read-gate.js';
+import type { Current } from './handoff.js';
 import { ConversationJournal, type ConversationChannel } from './journal.js';
 
 export type CloseReason = SourceStopped['reason'] | 'transcript-unavailable' | 'closed';
@@ -33,6 +34,7 @@ export class ConversationStream {
   #blocked: ClaudeTurns['liveStep'] = null;
   #conflicts = 0;
   #resync = false;
+  #updating = false; // Only a scheduled poll can retry a contested share read.
   #misses = 0;
   #openingBytes = 0;
   #lastLineAt = 0;
@@ -54,7 +56,9 @@ export class ConversationStream {
   }
 
   grant(watch: SxWatch): void {
-    if (this.#log.grant(watch) && !this.#misses && this.#log.writable) void this.tick().catch(() => undefined);
+    if (this.#log.grant(watch) && !this.#misses && !this.#updating && this.#log.writable) {
+      void this.tick().catch(() => undefined);
+    }
   }
 
   #stopLive(): void {
@@ -130,27 +134,34 @@ export class ConversationStream {
     this.options.onWithdrawn(reason);
   }
 
-  async #permitted(channel: ConversationChannel): Promise<boolean> {
-    if (this.#channel !== channel) return false;
+  async #permitted(channel: ConversationChannel, check = () => channel.allowed()): Promise<boolean> {
+    if (this.#channel !== channel || this.#updating) return false;
     let allowed = false;
-    try { allowed = await channel.allowed(); }
-    catch (error) { if (error instanceof ShareUpdateInProgress) return false; }
+    try { allowed = await check(); }
+    catch (error) {
+      if (error instanceof ShareUpdateInProgress) {
+        if (this.#channel === channel) this.#updating = true;
+        return false;
+      }
+    }
     if (this.#channel !== channel) return false;
     if (!allowed) this.close('access-refused');
     return allowed;
   }
 
+  async #handoff(channel: ConversationChannel, send: (current: Current) => boolean): Promise<boolean> {
+    return this.#permitted(channel, async () => {
+      let sent = false;
+      await channel.handoff(current => {
+        if (this.#channel === channel && current()) sent = send(current);
+      });
+      return sent;
+    });
+  }
+
   async #drain(channel: ConversationChannel): Promise<void> {
     while (this.#log.writable && this.#channel === channel) {
-      let sent = false;
-      try {
-        await channel.handoff(current => {
-          if (this.#channel === channel && current()) sent = this.#log.send(channel, current);
-        });
-      } catch (error) {
-        if (error instanceof ShareUpdateInProgress) return;
-      }
-      if (!sent && this.#channel === channel) return this.close('access-refused');
+      if (!await this.#handoff(channel, current => this.#log.send(channel, current))) return;
     }
   }
 
@@ -160,21 +171,25 @@ export class ConversationStream {
     if (stop) return this.close(stop.reason);
     this.#stopLive();
     // Only the normal poll timer retries. Grants cannot use the retry budget.
-    if (++this.#misses <= READ_RETRIES) return;
-    try {
-      // Never announce an unverified source, bypass credit or flush stale text.
-      if (this.#turns && !this.#log.pending && await this.#permitted(channel)) {
-        this.#log.append([{ turnId: 'view:transcript-gap', kind: 'status',
-          data: { status: 'gap', metadata: { reason: 'transcript-unavailable', liveBoundary: 0 } } }]);
-        await this.#drain(channel);
-      }
-    } finally { this.close('transcript-unavailable'); }
+    if (this.#misses < READ_RETRIES) { this.#misses++; return; }
+    if (this.#turns && !this.#log.pending) {
+      if (!await this.#permitted(channel)) return;
+      // A busy handoff must leave no stale gap if the source recovers next poll.
+      const gap: TurnEvent = { turnId: 'view:transcript-gap', kind: 'status',
+        data: { status: 'gap', metadata: { reason: 'transcript-unavailable', liveBoundary: 0 } } };
+      if (this.#log.fits(gap) && !await this.#handoff(channel, current => {
+        this.#log.append([gap]);
+        return this.#log.send(channel, current);
+      })) return;
+    }
+    this.close('transcript-unavailable');
   }
 
   async tick(): Promise<void> {
     const channel = this.#channel;
     if (this.#running || !channel) return;
     this.#running = true;
+    this.#updating = false;
     try {
       if (!await this.#permitted(channel)) return;
       const prior = this.#session;
