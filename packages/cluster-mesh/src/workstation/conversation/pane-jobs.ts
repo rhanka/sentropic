@@ -1,3 +1,4 @@
+import { PANE_SAMPLE_MS } from './pane.js';
 import { setImmediate } from 'node:timers/promises';
 import { lstat } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -67,12 +68,7 @@ async function index(entries: Job[], proofs: McpDelegationAttestationRecord[], s
     if (state === 'pending' || state === 'failed' || state === 'throttled') count.attention++;
     owners.set(key, count);
   }
-  let last: object | undefined;
-  let lookup: ((session: string, instance: string) => Counts | undefined) | undefined;
-  return (inventory: Inventory, revision: object) => {
-    if (revision === last) return lookup;
-    last = revision;
-    lookup = undefined;
+  return (inventory: Inventory) => {
     const stale = new Set<string>();
     for (const [worker, { pid, key, mcp }] of workers) {
       const rows = inventory.get(worker);
@@ -80,11 +76,10 @@ async function index(entries: Job[], proofs: McpDelegationAttestationRecord[], s
       if (mcp) return; // Without the live binding even the parent is uncertain.
       stale.add(key);
     }
-    lookup = (session: string, instance: string) => {
+    return (session: string, instance: string) => {
       const key = parent(session, instance);
       if (!unverified.has(key) && !stale.has(key)) return owners.get(key) ?? { open: 0, attention: 0 };
     };
-    return lookup;
   };
 }
 
@@ -102,7 +97,7 @@ export class JobQueue {
   private cached?: { version: string; project: Awaited<ReturnType<typeof index>> };
   private next = -Infinity;
   private warned = false;
-  private busy = false;
+  private reading?: ReturnType<JobQueue["refresh"]>;
 
   constructor(private readonly root: string, private readonly env: NodeJS.ProcessEnv,
     private readonly now = () => performance.now()) {}
@@ -113,23 +108,30 @@ export class JobQueue {
     console.warn('Pane jobs unavailable. Check registry and attestation readability, format and size.');
   }
 
-  async snapshot(inventory: Inventory, revision: object = {}) {
-    if (this.busy) return;
-    this.busy = true;
+  snapshot(inventory: Inventory) {
+    const now = this.now();
+    if (!this.reading || now >= this.next) {
+      this.next = now + PANE_SAMPLE_MS;
+      this.reading = this.refresh(inventory);
+    }
+    return this.reading;
+  }
+
+  private async refresh(inventory: Inventory) {
     const controller = new AbortController();
     let timer: NodeJS.Timeout | undefined;
     try {
       return await Promise.race([
-        this.lookup(inventory, revision, controller.signal),
+        this.lookup(inventory, controller.signal),
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => { controller.abort(); reject(new Error('Registry deadline')); }, 400);
         }),
       ]);
     } catch { this.warn(); return; }
-    finally { clearTimeout(timer); this.busy = false; }
+    finally { clearTimeout(timer); }
   }
 
-  private async lookup(inventory: Inventory, revision: object, signal: AbortSignal) {
+  private async lookup(inventory: Inventory, signal: AbortSignal) {
     const runtime = await loadH2aRuntime();
     const path = runtime.resolveRegistryPath?.(this.env);
     if (!path || !runtime.readTempAuditRegistryAsync) { this.warn(); return; }
@@ -138,9 +140,6 @@ export class JobQueue {
     const version = await versionOf();
     signal.throwIfAborted();
     if (this.cached?.version !== version) {
-      const now = this.now();
-      if (now < this.next) return;
-      this.next = now + 10000;
       const registry = await runtime.readTempAuditRegistryAsync(path, signal);
       signal.throwIfAborted();
       const proofs = readMcpDelegationAttestations(this.root, []);
@@ -149,9 +148,9 @@ export class JobQueue {
       const project = known ? await index(registry.entries as Job[], proofs.values, signal) : undefined;
       if (await versionOf() !== version) return;
       signal.throwIfAborted();
-      if (!project) this.warn();
+      if (!project) { this.warn(); return; }
       this.cached = { version, project };
     }
-    return this.cached.project?.(inventory, revision);
+    return this.cached.project?.(inventory);
   }
 }
