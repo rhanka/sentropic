@@ -516,6 +516,67 @@ for (const fault of ['a boot clock jump during retry', 'a boot clock jump before
   });
 }
 
+for (const order of ['before the first successor heartbeat', 'after the first successor heartbeat',
+  'with a delayed committed reply', 'with a discarded reply'] as const) {
+  test(`the old boot fences itself when it returns ${order}`, { skip }, async t => {
+    const pool = new pg.Pool({ connectionString: url(app), max: 1 });
+    const old = await controlledSite(t, pool);
+    const owner = old.live.controlState.snapshot();
+    const states = old.phone.received.all('conn.state').length;
+    const delayResponse = order.startsWith('with');
+    const release = Promise.withResolvers<void>();
+    t.after(() => release.resolve());
+    let held = false;
+    let reply: pg.QueryResult | undefined;
+    // The first attempt is blocked in PG. Intercept only the fresh socket
+    // that replaces it, either before the CAS or after the real commit.
+    pool.once('connect', client => {
+      const query = client.query.bind(client);
+      t.mock.method(client, 'query', async (sql: string, args: unknown[]) => {
+        assert.equal(sql, brokerHeartbeatSql);
+        if (delayResponse) reply = await query(sql, args);
+        held = true;
+        await release.promise;
+        reply ??= await query(sql, args);
+        return reply;
+      }, { times: 1 });
+    });
+    await cut(old);
+    await eventually(async () => held, 'the retry did not reach the new connection');
+    if (delayResponse) assert.equal(reply?.rows[0].boot_id, owner.bootId);
+    const successor = await timedSite(t);
+    const next = successor.live.controlState.snapshot();
+    assert.equal(next.brokerGeneration, owner.brokerGeneration + 1);
+    assert.notEqual(next.bootId, owner.bootId);
+    assert.equal(next.recoveryRequired, true);
+    assert.equal(await successor.ready(), 503);
+    if (order === 'after the first successor heartbeat') await successor.beat();
+    if (order === 'with a discarded reply') {
+      old.clock.advance(1_500);
+      await eventually(async () => pool.totalCount === 0, 'the late connection was not discarded');
+    }
+    assert.equal(await old.ready(), 503);
+    release.resolve();
+    if (order === 'with a discarded reply') {
+      assert.equal(await old.ready(), 503);
+      old.clock.advance(500);
+    }
+    await eventually(async () => {
+      assert.equal(await old.ready(), 503, 'a stale reply reopened the old site');
+      return (await old.status()).superseded;
+    }, 'the old broker did not fence itself');
+    assert.equal(reply?.rowCount, delayResponse ? 1 : 0);
+    await old.phone.received.next('conn.state', frame => frame.reason === 'broker-superseded');
+    assert.ok(old.phone.received.all('conn.state').slice(states).every(frame => frame.mode === 'restricted'));
+    if (order !== 'after the first successor heartbeat') await successor.beat();
+    old.clock.advance(10_000);
+    assert.equal((await old.status()).superseded, true);
+    assert.equal(await old.ready(), 503);
+    assert.equal((await workstation(t, old.live, [], 'err')).first.code, 'broker-generation-unconfirmed');
+    await assertLeaseCause('superseded');
+  });
+}
+
 test('one silent heartbeat backend for 10 seconds preserves the original grant', { skip }, async t => {
   await setup();
   const pool = new pg.Pool({ connectionString: url(app), max: 1 });
