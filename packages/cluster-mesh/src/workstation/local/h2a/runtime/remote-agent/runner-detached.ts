@@ -27,7 +27,7 @@
  */
 
 import { readdirSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import { removeLockOfEndedProcess, withLocksAsync } from "../local-files/locks.js";
 import { endedInThisBoot, me, procStartInfo, type LockIdent } from "../local-files/succession-lock.js";
@@ -47,7 +47,7 @@ import { isRunnerLockOwnerDead, readRunnerLockOwner, removeDeadRunnerLock } from
 import { disableRemoteControlServing } from "./serving-state.js";
 import { revokeAllShareOptIns } from "./share-allowlist.js";
 import { inputLogDir } from "./terminal-input-log.js";
-import { readLinkStatusFile, writeLinkStatusFile } from "./trunk-client.js";
+import { linkStatusFilePath, readLinkStatusFile, writeLinkStatusFile } from "./trunk-client.js";
 import { remoteControlLockPath } from "./trunk-instance.js";
 
 /** §2.3: how long the socket gets to answer a `stop` before the fallback. */
@@ -277,7 +277,8 @@ async function stopDetachedRunnerOrReport(
       ...(options.configDir !== undefined ? { configDir: options.configDir } : {}),
       ...(options.env !== undefined ? { env: options.env } : {})
     }),
-    remoteControlLockPath(options.root)
+    remoteControlLockPath(options.root),
+    join(dirname(linkStatusFilePath(options.root)), ".lock")
   ];
   const signalled = await signalBetweenWrites(target, locks, () => {
     if (fallbackSignal === undefined) {

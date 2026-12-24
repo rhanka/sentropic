@@ -8,14 +8,13 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync 
 import { hostname } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { removeLockOfEndedProcess } from '../../src/workstation/local/h2a/runtime/local-files/locks.js';
 import { makeLockRec, procStartInfo } from '../../src/workstation/local/h2a/runtime/local-files/succession-lock.js';
 import { readRemoteRunnerRecord } from '../../src/workstation/local/h2a/runtime/remote-agent/runner-control.js';
 import { stopDetachedRunner } from '../../src/workstation/local/h2a/runtime/remote-agent/runner-detached.js';
 import { acquireRunnerLock } from '../../src/workstation/local/h2a/runtime/remote-agent/runner-lock.js';
-import { readLinkStatusFile } from '../../src/workstation/local/h2a/runtime/remote-agent/trunk-client.js';
-import { remoteControlLockPath } from '../../src/workstation/local/h2a/runtime/remote-agent/trunk-instance.js';
+import { linkStatusFilePath, readLinkStatusFile } from '../../src/workstation/local/h2a/runtime/remote-agent/trunk-client.js';
 import { emitRemoteAgent } from './fixtures/emit-remote-agent.js';
 import { pidAlive, remoteAgentProcesses } from './fixtures/remote-agent-processes.js';
 import { createRemoteAgentSandbox, type RemoteAgentSandbox } from './fixtures/remote-agent-sandbox.js';
@@ -33,8 +32,10 @@ beforeAll(() => {
 afterAll(() => rmSync(distRoot, { recursive: true, force: true }));
 beforeEach(() => {
   sandbox = createRemoteAgentSandbox();
+  vi.stubEnv('XDG_RUNTIME_DIR', sandbox.env.XDG_RUNTIME_DIR);
 });
 afterEach(() => {
+  vi.unstubAllEnvs();
   if (worker !== undefined && pidAlive(worker)) process.kill(worker, 'SIGKILL');
   worker = undefined;
   sandbox.dispose();
@@ -61,6 +62,7 @@ async function expectNothingLeft(pid: number): Promise<void> {
   // Reading the status takes the state lock: it would quarantine a dead one.
   const link = readLinkStatusFile(sandbox.root);
   const names = [
+    ...readdirSync(dirname(linkStatusFilePath(sandbox.root))),
     ...readdirSync(join(sandbox.root, 'remote-control')),
     ...readdirSync(sandbox.configDir),
     ...readdirSync(join(sandbox.configDir, 'remote-control')),
@@ -118,7 +120,8 @@ describe('ending a worker that does not answer in time', () => {
 
   it('down: a worker frozen while it holds the state lock is still ended, and its lock removed', async () => {
     const pid = await slowWorker(600);
-    const lock = remoteControlLockPath(sandbox.root);
+    const lock = join(dirname(linkStatusFilePath(sandbox.root)), '.lock');
+    expect(lock.startsWith(sandbox.env.XDG_RUNTIME_DIR + '/')).toBe(true);
     // Its next refused handshake writes the status again.
     const deadline = Date.now() + 20_000;
     while (!existsSync(lock) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 5));
