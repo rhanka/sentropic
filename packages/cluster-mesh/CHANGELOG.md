@@ -6,7 +6,7 @@
   the plugin in `assets/claude-live-text`), older messages after an agreement
   typed on the workstation terminal, stop and withdrawal. The conversation is
   sent as written: passwords and keys are not hidden.
-- Notices of what Claude waits for are built and switched off.
+- Notices of what Claude waits for are sent to the page.
 - A terminal opens at the present: the screen of now with the last lines above,
   then live output. Without a screen from the host, the kept output is sent.
 - The link recovers after a sleep or a network change, and admits the
