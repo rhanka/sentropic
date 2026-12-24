@@ -32,6 +32,7 @@
 
 ## Feedback Loop
 - [x] `BRCV-EX1` — `attention`: `package-lock.json`, `api/package-lock.json`, `packages/remote/package.json` (`clusterMeshCandidate`). Reason: the CI asks for a version bump of cluster-mesh and these files mirror that number. Impact: version strings only, no dependency change. Rollback: restore `0.48.3` in the three files.
+- [x] `BRCV-EX2` — `attention`: the comments leaf accepts cluster-mesh below `0.52.0` (`packages/cluster-mesh/src/modules/catalog.ts`, `packages/cluster-mesh/tests/modules/registry.spec.ts`), as each release raised it before. Reason: `validate-cluster-mesh (comments installed)` refused `0.51.0`. Both files are already in the allowed paths; this line records the change of an accepted range. Impact: one range and its test. Rollback: revert the commit.
 - [ ] `BRCV-FL1` — `attention` (review, minor): the first stop cause sets the reason and deadline of the shared drain; `killed` then `down` ends at 1,000 ms instead of 1,500 ms, and `down` then `lifetime-exceeded` loses the hard-expiry scan.
 - [ ] `BRCV-FL2` — `attention` (review, minor): after an unreadable boot time, parking starts again from zero; a later reading from another clock would be trusted and only delay the drop of a reader.
 - [ ] `BRCV-FL3` — `attention` (review, minor): a failed directory sync after the rename of the share list reports a published grant or withdrawal as unavailable; `revoke` then returns before signalling the agent. Closed in both cases.
@@ -42,7 +43,7 @@
 - [ ] `BRCV-FL8` — `attention`: mixed versions are unchanged; an older CLI or worker can leave private files without warning, and refuses the whole share list once a history agreement is recorded.
 - [ ] `BRCV-FL9` — `attention` (review of the sentence lot, five minors): in two fault cases the notice can precede the sentence within one refresh; an unchanged file skips the replay binding, with no disclosure; a finished file without removal token stays until the reader removes it; with a misaligned transcript the end of a sentence is left out behind a gap.
 - [ ] `BRCV-FL10` — `attention`: terminal opening limits: output is not masked, as before; unshown gaps are remembered in memory only (256 at most); a change of height alone can lose lines above until h2a refreshes its history; live resize needs the relay of stp-apps and the page; tmux sessions stay not operable.
-- [ ] `BRCV-FL11` — `attention`: the independent review of the terminal lots is not in yet.
+- [ ] `BRCV-FL11` — `attention`: review of the terminal commits rendered: 0 blocker, 2 majors in correction, 7 minors. Majors: a computed screen is dropped on the whole-cursor path; unshown cursors are forgotten after a withdrawal, a restart or an eviction.
 
 ## AI Flaky tests
 - [x] N-A: no AI provider in the automated tests of this scope.
