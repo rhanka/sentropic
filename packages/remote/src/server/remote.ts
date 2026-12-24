@@ -179,7 +179,7 @@ export function createRemoteServer<Router>(options: Options<Router>) {
     /** §4.3.2: the 1 s deadline sweep, driven by the composition root. */
     sweep: () => { broker.sweep(); chatViews.sweep(clock.now()); },
     isAuditHealthy: () => broker.isAuditHealthy(),
-    resetAuditHealthy: () => broker.resetAuditHealthy(),
+    probeAudit: () => broker.probeAudit(),
     releaseAllLeases: () => broker.releaseAllLeases(),
     /** r4 §4.3.8/§4.3.9 M8: fence every grant, ceremony, ticket and checking reservation. */
     invalidateAuthorizations: (reason: string) => broker.invalidateAuthorizations(reason),

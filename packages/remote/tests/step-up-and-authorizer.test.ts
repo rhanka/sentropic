@@ -491,7 +491,7 @@ test('SAT-06: write-ahead audit outage fails mutating ops closed, releases lease
   // mints a FRESH ceremony (nothing is forwarded until a new proof is consumed),
   // then resize fails closed when audit breaks again -> release still works.
   h.setAuditMode('ok');
-  h.broker.resetAuditHealthy();
+  assert.equal(await h.broker.probeAudit(), true);
   const acquireForwardsBefore = h.trunkFrames.filter((f) => f.t === 'term.ctl' && f.action === 'acquire').length;
   a.conn.receive({ t: 'term.ctl', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1', action: 'acquire' });
   await new Promise((r) => setTimeout(r, 15));

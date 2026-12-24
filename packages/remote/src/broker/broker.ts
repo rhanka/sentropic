@@ -523,8 +523,8 @@ export class RemoteBroker {
     return this.#auditGate?.isHealthy() ?? true;
   }
 
-  resetAuditHealthy(): void {
-    this.#auditGate?.resetHealthy();
+  probeAudit(): Promise<boolean> {
+    return this.#auditGate?.probe() ?? Promise.resolve(true);
   }
 
   connectBrowser(session: BrowserSession, socket: BrokerSocket<BrowserFrame>, previousId?: string) {

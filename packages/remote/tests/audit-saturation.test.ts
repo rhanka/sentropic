@@ -40,7 +40,7 @@ test('MAJOR-4: audit saturation fences instead of dropping silently', async () =
   assert.equal(saturated, 1, 'the fence hook fires once for the episode');
 
   const gate = new WriteAheadAuditGate({ audit, timeoutMs: 10 });
-  assert.equal(gate.isHealthy(), true);
+  assert.equal(gate.isHealthy(), false, 'a newly constructed gate sees existing saturation');
   gate.recordOutcome('term-ctl-outcome', { opId: 'shed-1', outcome: 'applied' });
   assert.equal(gate.isHealthy(), false, 'a saturated outcome fences write control');
   await new Promise<void>((resolve) => setTimeout(resolve, 0));
@@ -235,8 +235,59 @@ test('NEW-MAJOR-2: the fence episode ends only on a deliberate health signal', a
   await new Promise<void>((resolve) => setTimeout(resolve, 10));
   assert.equal(audit.isSaturated(), true, 'a concurrent success does not end the episode');
   assert.equal(saturated, 1, 'no flap, no re-fire');
-  // The deliberate health signal (sink readiness probe) ends it.
-  gate.resetHealthy();
-  assert.equal(audit.isSaturated(), false, 'resetHealthy ends the episode');
+  failMode = true;
+  assert.equal(await gate.probe(), false, 'readiness alone cannot establish durable writes');
+  assert.equal(await gate.commitIntent('site-reactivate', {}), false);
+  failMode = false;
+  assert.equal(await gate.probe(), true);
+  assert.equal(audit.isSaturated(), false, 'a committed probe ends the episode');
   assert.equal(gate.isHealthy(), true);
+  assert.equal(await gate.commitIntent('site-reactivate', {}), true);
+});
+
+test('a failed outcome closes the gate even without a failed intent and defeats an older probe', async () => {
+  let finish!: () => void;
+  let probes = 0;
+  const audit = new BrokerAudit({
+    log() {}, metric() {},
+    audit: {
+      isReady: () => true,
+      async append(receipt) {
+        if (receipt.event !== 'audit-probe') throw new Error('lost outcome');
+        probes++;
+        await new Promise<void>(resolve => { finish = resolve; });
+      },
+    },
+  });
+  const gate = new WriteAheadAuditGate({ audit });
+  audit.record('site-kill-all');
+  await audit.flush();
+  assert.equal(gate.isHealthy(), false);
+  const attempts = [gate.probe(), gate.probe()];
+  audit.record('term-ctl-outcome');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(probes, 1);
+  finish();
+  assert.deepEqual(await Promise.all(attempts), [false, false]);
+  assert.equal(gate.isHealthy(), false);
+});
+
+test('a timed-out probe cannot reopen the gate with a late commit', async () => {
+  let finish!: () => void;
+  const audit = new BrokerAudit({
+    log() {}, metric() {},
+    audit: {
+      isReady: () => true,
+      async append(receipt) {
+        if (receipt.event !== 'audit-probe') throw new Error('lost intent');
+        await new Promise<void>(resolve => { finish = resolve; });
+      },
+    },
+  });
+  const gate = new WriteAheadAuditGate({ audit, timeoutMs: 10 });
+  assert.equal(await gate.commitIntent('term-in-intent', {}), false);
+  assert.equal(await gate.probe(), false);
+  finish();
+  await audit.flush();
+  assert.equal(gate.isHealthy(), false);
 });

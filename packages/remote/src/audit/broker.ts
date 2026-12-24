@@ -17,7 +17,7 @@ export type BrokerEvent =
   | 'term-stop-intent' | 'term-stop-outcome'
   // r3 durable lifecycle and reconciliation events (MONDAY.md §4.3.5, §4.3.9).
   | 'reconciled-no-outcome' | 'share-revoked' | 'broker-superseded'
-  | 'broker-generation-unconfirmed' | 'clean-stop' | 'recovery-required'
+  | 'broker-generation-unconfirmed' | 'clean-stop' | 'recovery-required' | 'audit-probe'
   | 'control-state-persist-failed' | 'control-recover-challenged'
   // r4 §4.3.9/§4.3.2: authority window expiry, barrier completion, clock uncertainty.
   | 'broker-authority-expired' | 'predecessor-barrier-complete' | 'clock-uncertain'
@@ -208,13 +208,13 @@ export const maxPending = 256;
  * paths that produce outcomes. Saturation and an outcome-append failure
  * share one fence: write control is invalidated through `onSaturated`
  * exactly once per episode, and the episode ends only on a deliberate
- * health signal (`clearSaturated`, reached through `resetHealthy` on a
- * successful readiness probe) — never on a concurrent append's settle.
+ * durable probe that commits before its deadline with no intervening failure.
  */
 export class BrokerAudit {
   readonly #pending = new Set<Promise<unknown>>();
   #sinks: Sinks;
   #saturated = false;
+  #failures = 0;
 
   constructor(sinks: Sinks) {
     this.#sinks = sinks;
@@ -223,16 +223,6 @@ export class BrokerAudit {
   /** `true` while the fence episode is active; new mutations are refused. */
   isSaturated(): boolean {
     return this.#saturated;
-  }
-
-  /**
-   * Ends a fence episode on a deliberate health signal (a successful sink
-   * readiness probe): the flag clears and `onSaturated` may fire again on
-   * the next failure/refusal. Never called on append settle — a concurrent
-   * success must not flap the episode back to healthy.
-   */
-  clearSaturated(): void {
-    this.#saturated = false;
   }
 
   record(event: BrokerEvent, count = 1, meta?: BrokerReceiptMeta): void {
@@ -273,7 +263,10 @@ export class BrokerAudit {
     // another row or shedding. The caller fails closed (no forward) and
     // the fence fires here, at the refusal point. A just-admitted write
     // never fires the fence for its own occupancy.
-    if (this.#saturated || this.#pending.size >= maxPending) {
+    const probe = event === 'audit-probe';
+    const failures = this.#failures;
+    if (this.#saturated && !probe) return false;
+    if (this.#pending.size >= maxPending) {
       this.#fail();
       return false;
     }
@@ -298,6 +291,9 @@ export class BrokerAudit {
       const committed = await Promise.race([appendTracked, timeout]);
       if (!committed) {
         this.#fail();
+      } else if (probe) {
+        if (failures !== this.#failures) return false;
+        this.#saturated = false;
       }
       return committed;
     } finally {
@@ -323,6 +319,7 @@ export class BrokerAudit {
 
   /** Telemetry + fence, shared by saturation and append failures. */
   #fail(): void {
+    this.#failures++;
     this.#unavailable();
     this.#fence();
   }
