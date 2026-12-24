@@ -86,6 +86,8 @@ export function mountPromptBar(parent: HTMLElement, options: PromptBarOptions) {
   show('off', false);
   return {
     show,
+    /** The keys come into sight, under the end of the terminal. */
+    reveal() { chips.scrollIntoView({ block: 'nearest' }); },
     clear() { draft.text = input.value = ''; },
     dispose() { show('over', false); bar.remove(); },
   };

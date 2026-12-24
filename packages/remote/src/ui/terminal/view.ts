@@ -134,8 +134,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   host.append(foot);
   const end = action(foot, null, () => {
     surface.toEnd?.();
-    if (canType() && isTerminalPaneVisible()) surface.focus();
-    else host.focus({ preventScroll: true });
+    focusScreen();
   });
   end.classList.add('remote-screen-end', 'remote-touch');
   end.hidden = true;
@@ -655,6 +654,11 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   function focusInput() {
     if (!options.focusChat?.() && isTerminalPaneVisible()) surface.focus();
   }
+  /** The keys go to the program if one would arrive there, and to the lines on screen otherwise. */
+  function focusScreen() {
+    if (canType() && isTerminalPaneVisible()) surface.focus();
+    else host.focus({ preventScroll: true });
+  }
   const release = action(options.toolbar ?? controls, 'control.release',
     () => options.sessionAction ? options.sessionAction('release') : releaseControl(true));
   function releaseControl(byHand = false) {
@@ -1027,6 +1031,12 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     acquire,
     release() { if (snapshot().canRelease) releaseControl(true); },
     withControl,
+    /** The program asks something: the person comes here to answer it with one key. The same tap asks for control. */
+    answer() {
+      focusScreen();
+      promptBar.reveal();
+      if (!wish) withControl(focusScreen, () => {});
+    },
     submit,
     interrupt,
     /** Another way in may have reached the terminal: the person looks at it before anything else leaves. */
