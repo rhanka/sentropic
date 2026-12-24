@@ -31,8 +31,8 @@ interface Options {
   nextChannel(): number;
   nodeId: string;
   sid: string;
-  /** The name of the session, absent when it has none. */
-  title?: string;
+  /** The human name of the session, as the list shows it now. */
+  title(): string;
   send: BrowserTransport['send'];
   terminal: MountTerminal;
   toolbar?: HTMLElement;
@@ -68,11 +68,11 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   const heading = doc.createElement('h2');
   heading.id = 'terminal-heading';
   heading.className = 'st-panelSection__heading st-typography--h4 st-navItem__title';
-  if (options.title) heading.textContent = heading.title = options.title;
-  else {
-    setText(heading, 'sessions.unnamed');
-    setLabel(heading, 'sessions.unnamed', 'title');
-  }
+  const entitle = () => {
+    const title = options.title();
+    if (heading.textContent !== title) heading.textContent = heading.title = title;
+  };
+  entitle();
   const header = doc.createElement('header');
   header.className = 'st-panelSection__header';
   header.append(heading);
@@ -751,7 +751,9 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   }
 
   return {
-    localize() { localizeTexts(view); refresh(); },
+    localize() { localizeTexts(view); entitle(); refresh(); },
+    /** The session has another name, or another language names it. */
+    renamed: entitle,
     visibilityChanged() { surface.setInputEnabled(canType() && !host.closest('[hidden], [inert]')); },
     snapshot,
     subscribe(listener: (state: TerminalState) => void) {
