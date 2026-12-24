@@ -19,6 +19,7 @@ function parent(session: string, instance: string) {
 
 function index(entries: Job[], proofs: McpDelegationAttestationRecord[]) {
   const owners = new Map<string, Counts>();
+  const unverified = new Set<string>();
   const workers = new Map<string, { pid: number; key: string; mcp: boolean }>();
   const ids = new Set<string>();
   const byWorker = new Map(proofs.map(value => [value.workerTmuxSession, value]));
@@ -34,11 +35,16 @@ function index(entries: Job[], proofs: McpDelegationAttestationRecord[]) {
     const proof = worker ? byWorker.get(worker) : undefined;
     if (proof ? proof.origin !== 'mcp:h2a_run' : row.delegationOrigin !== 'cli:h2a-delegate') return;
     const source = proof ?? row;
-    const key = parent(source.delegatorTmuxSession!, source.delegatorInstance!);
+    if (!source.delegatorTmuxSession?.trim() || !source.delegatorInstance?.trim()) return;
+    const key = parent(source.delegatorTmuxSession, source.delegatorInstance);
     if (proof || (state !== 'pending' && state !== 'failed')) {
       const pid = row.pid;
       if (!worker || !pid || !Number.isSafeInteger(pid) || pid < 2 || workers.has(worker) ||
-          row.kind !== 'local-native' || row.endedAt !== undefined || (proof && proof.workerPid !== pid)) return;
+          row.kind !== 'local-native' || row.endedAt !== undefined || (proof && proof.workerPid !== pid)) {
+        if (proof || (worker && workers.has(worker))) return;
+        unverified.add(key);
+        continue;
+      }
       workers.set(worker, { pid, key, mcp: !!proof });
     }
     const count = owners.get(key) ?? { open: 0, attention: 0 };
@@ -46,7 +52,12 @@ function index(entries: Job[], proofs: McpDelegationAttestationRecord[]) {
     if (state === 'pending' || state === 'failed' || state === 'throttled') count.attention++;
     owners.set(key, count);
   }
-  return (inventory: Inventory) => {
+  let last: object | undefined;
+  let lookup: ((session: string, instance: string) => Counts | undefined) | undefined;
+  return (inventory: Inventory, revision: object) => {
+    if (revision === last) return lookup;
+    last = revision;
+    lookup = undefined;
     const stale = new Set<string>();
     for (const [worker, { pid, key, mcp }] of workers) {
       const rows = inventory.get(worker);
@@ -54,10 +65,11 @@ function index(entries: Job[], proofs: McpDelegationAttestationRecord[]) {
       if (mcp) return; // Without the live binding even the parent is uncertain.
       stale.add(key);
     }
-    return (session: string, instance: string) => {
+    lookup = (session: string, instance: string) => {
       const key = parent(session, instance);
-      if (!stale.has(key)) return owners.get(key) ?? { open: 0, attention: 0 };
+      if (!unverified.has(key) && !stale.has(key)) return owners.get(key) ?? { open: 0, attention: 0 };
     };
+    return lookup;
   };
 }
 
@@ -76,7 +88,7 @@ export class JobQueue {
 
   constructor(private readonly root: string, private readonly env: NodeJS.ProcessEnv) {}
 
-  async snapshot(inventory: Inventory) {
+  async snapshot(inventory: Inventory, revision: object = {}) {
     try {
       const runtime = await loadH2aRuntime();
       const path = runtime.resolveRegistryPath?.(this.env);
@@ -87,11 +99,12 @@ export class JobQueue {
       if (this.cached?.version !== version) {
         const registry = runtime.readTempAuditRegistry(path);
         const proofs = readMcpDelegationAttestations(this.root, []);
-        if (registry?.state !== 'ok' || registry.unreadable?.length !== 0 || !Array.isArray(registry.entries) ||
-            !proofs.known || await versionOf() !== version) return;
-        this.cached = { version, project: index(registry.entries, proofs.values) };
+        if (await versionOf() !== version) return;
+        const known = registry?.state === 'ok' && registry.unreadable?.length === 0 &&
+          Array.isArray(registry.entries) && proofs.known;
+        this.cached = { version, project: known ? index(registry.entries, proofs.values) : undefined };
       }
-      return this.cached.project?.(inventory);
+      return this.cached.project?.(inventory, revision);
     } catch { return; }
   }
 }
