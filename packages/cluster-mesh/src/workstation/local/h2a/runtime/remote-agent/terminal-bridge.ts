@@ -288,6 +288,8 @@ interface ChannelState {
   closed: boolean;
   openedSent: boolean;
   attachedToInput: boolean;
+  /** Input waits for the last segment at this head. Null while choosing a repair. */
+  inputAfterSeq: number | null;
   exitSent: boolean;
   readInFlight: boolean;
   capture?: { threadId: string; originAgentSessionId: string };
@@ -436,6 +438,8 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
     chState.attachedToInput = true;
     input.attachChannel({
       ch: chState.ch,
+      outputBoundary: () => !chState.closed && chState.inputAfterSeq !== null &&
+        chState.assembler!.lastSentSeq >= chState.inputAfterSeq ? chState.inputAfterSeq : null,
       sid: chState.sid,
       nativeId: chState.nativeId,
       socketPath: chState.socketPath,
@@ -793,6 +797,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
     if (chState.closed) return;
 
     if (chState.openedSent && replay.gap !== null) {
+      chState.inputAfterSeq = null;
       clearChannelTimers(chState);
       chState.assembler.resetForGap(chState.assembler.lastSentSeq);
     }
@@ -850,6 +855,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
     }
     const validState = screen ? validateLh04State(screen.state)! : initial;
     if (!chState.openedSent || replay.gap !== null) {
+      if (replay.gap || screen) chState.inputAfterSeq = validState.latestSeq;
       if (replay.gap !== null) chState.assembler.resetForGap(replay.gap.toSeq);
 
       let opened = false;
@@ -1181,6 +1187,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
         closed: false,
         openedSent: false,
         attachedToInput: false,
+        inputAfterSeq: 0,
         exitSent: false,
         readInFlight: false,
         client: null,
