@@ -92,9 +92,14 @@ for (const path of ['grant', 'passkey'] as const) {
       const epoch = path === 'grant' ? 2 : 1;
       interrupt({ h, node, page, ch });
       if (node.socket.closed === undefined) {
+        const seen = page.socket.all('term.ctl.state').length;
         node.receive({ t: 'term.ctl.state', ch, ...terminal, state: 'granted', epoch });
         assert.equal(node.socket.closed, undefined, 'the link is kept');
         assert.ok(ended(node, ch, epoch), 'the workstation is told');
+        // The page has no epoch yet: an answer that named one would leave it waiting.
+        const answers = page.socket.all('term.ctl.state').slice(seen) as { state: string; epoch?: number }[];
+        assert.ok(answers.length <= 1 && answers.every(({ state, epoch }) => state !== 'granted' && epoch === undefined),
+          JSON.stringify(answers));
       }
       if (page.socket.closed === undefined) await page.type(epoch);
       assert.equal(h.typed(node), 0);

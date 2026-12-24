@@ -2469,16 +2469,21 @@ export class RemoteBroker {
     const gated = this.#stepUpGate !== undefined;
     // Only a check that a lease is still possible now: recomputing it here
     // would move the 2 h cap by the time the workstation took to answer.
-    if (!attempt || attempt.asked!.until <= grantedAtMs || !this.#mayAcquire(channel, attempt).ok ||
+    const late = attempt !== undefined && attempt.asked!.until <= grantedAtMs;
+    const decision = attempt && !late ? this.#mayAcquire(channel, attempt) : undefined;
+    if (!attempt || late || !decision!.ok ||
         (gated && (forwardedDeadline === undefined || this.#lateLeaseDeadline(channel.browser) === undefined))) {
       this.#sendTrunk(mapping.link, {
         t: 'term.ctl', action: 'release', ch: mapping.ch, sid: channel.sid, ...channel.identity!, epoch: record.epoch,
       });
       this.#rememberLoss(channel, record.epoch, 'released');
-      // A request already answered, by its deadline or its end, is not answered twice.
-      if (attempt) {
-        this.#notifyLoss(channel, record.epoch, 'released');
-        this.#ctlOutcome(channel, attempt, 'refused', 'step-up-required', record.epoch);
+      // A request already answered, by its deadline or its end, is not answered twice. The page
+      // has no epoch yet: it is answered by one refusal that names none, with its real cause.
+      if (late) this.#answered(channel, attempt!, 'refused-held', 'no-answer');
+      else if (attempt) {
+        const reason = decision!.ok ? 'lease-too-short' : this.#refusalReason(decision!);
+        this.#ctlOutcome(channel, attempt, 'refused', reason, record.epoch);
+        this.#refuseControl(channel, 'refused-step-up-required', reason);
       }
       this.#schedule();
       return;
