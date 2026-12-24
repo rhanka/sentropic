@@ -114,6 +114,7 @@ export const messages = {
   'control.take': { en: 'Take control', fr: 'Prendre le contrôle' },
   'control.takeAgain': { en: 'Take control again', fr: 'Reprendre le contrôle' },
   'control.checked': { en: 'I checked, resume', fr: 'J’ai vérifié, reprendre' },
+  'control.confirm': { en: 'Confirm with your passkey', fr: 'Confirmer avec ta passkey' },
   'control.release': { en: 'Release control', fr: 'Rendre le contrôle' },
   'control.requesting': { en: 'Requesting control…', fr: 'Demande de contrôle…' },
   'control.releasing': { en: 'Releasing control…', fr: 'Libération du contrôle…' },
@@ -242,7 +243,33 @@ export const messages = {
   'terminal.ended': { en: 'Session ended', fr: 'Session terminée' },
   // r4 (M7): confirmed by the broker, distinct from a disconnected workstation.
   'terminal.optOut': { en: 'Session no longer shared: the site confirms that the workstation withdrew it.', fr: 'Session retirée du partage : le site confirme que le poste ne la partage plus.' },
-  'terminal.unavailable': { en: 'Terminal unavailable', fr: 'Terminal indisponible' },
+
+  // Why the site refuses, one sentence for each reason
+  'refused.not-available': {
+    en: 'This session does not answer: its workstation is away, or it is no longer shared.',
+    fr: 'Cette session ne répond pas : son poste est absent, ou elle n’est plus partagée.',
+  },
+  'refused.capacity': {
+    en: 'Too many terminals are open at once. Close one in another tab or on another device, then try again.',
+    fr: 'Trop de terminaux sont ouverts en même temps. Ferme celui d’un autre onglet ou d’un autre appareil, puis réessaie.',
+  },
+  'refused.stale-incarnation': { en: 'This session restarted on the workstation. Open it again from the list.', fr: 'Cette session a redémarré sur le poste. Rouvre-la depuis la liste.' },
+  'refused.excluded': { en: 'This session is no longer shared. Share it again on the workstation to open it here.', fr: 'Cette session n’est plus partagée. Partage-la de nouveau sur le poste pour l’ouvrir ici.' },
+  'refused.not-controller': { en: 'You no longer have control of this session.', fr: 'Tu n’as plus le contrôle de cette session.' },
+  'refused.step-up-required': { en: 'The site asks for your passkey before it goes on.', fr: 'Le site demande ta passkey avant de continuer.' },
+  'refused.timebox-expired': { en: 'This connection reached its time limit. Reconnect to go on.', fr: 'Cette connexion a atteint sa durée maximale. Reconnecte-toi pour continuer.' },
+  'refused.killed': {
+    en: 'The general stop is active: nothing opens any more. Lift it at the top of this page, then try again.',
+    fr: 'L’arrêt général est actif : plus rien ne s’ouvre. Lève-le en haut de cette page, puis réessaie.',
+  },
+  'refused.node-quarantined': { en: 'This workstation is in quarantine. Lift it at the top of this page, then try again.', fr: 'Ce poste est en quarantaine. Lève-la en haut de cette page, puis réessaie.' },
+  'refused.recovery-required': { en: 'The site restarted and stays locked. Unlock it at the top of this page, then try again.', fr: 'Le site a redémarré et reste verrouillé. Déverrouille-le en haut de cette page, puis réessaie.' },
+  'refused.audit-unavailable': { en: 'The site cannot write this in its log, so it refuses. Try again in a moment.', fr: 'Le site ne peut pas l’écrire dans son journal, donc il refuse. Réessaie dans un moment.' },
+  'refused.broker-generation-unconfirmed': { en: 'The site just restarted and still checks itself. Try again in a moment.', fr: 'Le site vient de redémarrer et se vérifie encore. Réessaie dans un moment.' },
+  'refused.protocol-error': { en: 'This page and the site no longer understand each other. Reload the page.', fr: 'Cette page et le site ne se comprennent plus. Recharge la page.' },
+  'refused.unknown': { en: 'The site refused, for a reason that this page does not know.', fr: 'Le site a refusé, pour une raison que cette page ne connaît pas.' },
+  'refused.toList': { en: 'Back to the list', fr: 'Revenir à la liste' },
+  'refused.reload': { en: 'Reload the page', fr: 'Recharger la page' },
   'key.escape': { en: 'Esc', fr: 'Échap' },
   'key.enter': { en: 'Enter', fr: 'Entrée' },
 
