@@ -30,12 +30,13 @@ export function observer() {
     close: vi.fn(),
   };
   let allowed = true;
+  let shareRevision = 'rev';
   let gated = false;
   const catalogue: TerminalBridgeOptions['catalogue'] = {
     resolveOpen: async sid => ({ ok: true, ...target, sid, nativeId: target.id, socketPath: 'fake' }),
     onUnavailable: () => () => {},
     withShareAllowed(_sid, send, revision) {
-      if (!allowed || revision?.shareRevision !== 'rev') return { allowed: false, reason: 'excluded' };
+      if (!allowed || revision?.shareRevision !== shareRevision) return { allowed: false, reason: 'excluded' };
       gated = true;
       try { send(); } finally { gated = false; }
       return { allowed: true };
@@ -61,7 +62,7 @@ export function observer() {
         return 'sent';
       },
     };
-    const result = bridge.onOpen(open(ch, after, received), ctx);
+    const result = bridge.onOpen({ ...open(ch, after, received), shareRevision }, ctx);
     await tick();
     const out = () => heard.filter(r => r.t === 'term.out');
     return {
@@ -75,5 +76,7 @@ export function observer() {
       },
     };
   }
-  return { client, state, frame, shot, history, chunks, bridge, page, catalogue, withdraw: () => { allowed = false; } };
+  return { client, state, frame, shot, history, chunks, bridge, page, catalogue,
+    withdraw: () => { allowed = false; },
+    reshare: () => { allowed = true; shareRevision = 'new-revision'; } };
 }
