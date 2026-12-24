@@ -1,6 +1,7 @@
 import { uptime } from 'node:os';
-import { lstat } from 'node:fs/promises';
-import { openFolder } from './live-files.js';
+import { constants } from 'node:fs';
+import { lstat, open, opendir, readFile } from 'node:fs/promises';
+import { openFolder, removePrivate } from './live-files.js';
 import { join, isAbsolute } from 'node:path';
 import { identifyFile, readRange, withFile } from './transcript-file.js';
 import { fields } from './claude-record.js';
@@ -19,11 +20,9 @@ function warnFolder(): undefined {
 
 export async function preparePane(env: NodeJS.ProcessEnv) {
   const path = folder(env);
-  if (!path) return;
+  if (!path) return warnFolder();
   try { await (await openFolder(path)).close(); }
-  catch {
-    if (await lstat(path).catch(() => undefined)) warnFolder();
-  }
+  catch { warnFolder(); }
 }
 
 export interface PluginFacts {
@@ -64,4 +63,37 @@ export async function readPane(env: NodeJS.ProcessEnv, id: string, pid: number, 
       return facts;
     }) ?? undefined;
   } catch { return; }
+}
+
+async function reap(path: string, id: string, proc: string) {
+  const handle = await open(path, constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const info = await handle.stat();
+    if (!info.isFile() || info.uid !== process.getuid?.() || info.nlink !== 1 ||
+        (info.mode & 0o7777) !== 0o600 || info.size >= 500 || Date.now() - info.mtimeMs < 60000) return;
+    const data = fields(JSON.parse((await readRange(handle, 0, info.size)).toString()));
+    const pid = data.pid;
+    if (data.id !== id || typeof pid !== 'number' || !Number.isSafeInteger(pid) || pid < 2) return;
+    const stat = await readFile(join(proc, String(pid), 'stat'), 'utf8').catch(error => {
+      if (error.code !== 'ENOENT' && error.code !== 'ESRCH') throw error;
+    });
+    if (stat !== undefined) {
+      const ticks = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19];
+      if (!ticks || !/^\d+$/.test(ticks) || typeof data.procStart !== 'string' || data.procStart === ticks) return;
+    }
+    await removePrivate(path, info);
+  } finally { await handle.close(); }
+}
+
+export async function sweepPane(env: NodeJS.ProcessEnv, proc = '/proc') {
+  const path = folder(env);
+  if (!path) return;
+  const dir = await openFolder(path);
+  try {
+    const pinned = '/proc/self/fd/' + dir.fd;
+    for await (const entry of await opendir(pinned)) {
+      const match = /^([a-z0-9][a-z0-9-]{7,63})\.(json|part)$/i.exec(entry.name);
+      if (match && entry.isFile()) await reap(join(pinned, entry.name), match[1]!, proc).catch(() => {});
+    }
+  } finally { await dir.close(); }
 }

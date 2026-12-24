@@ -39,7 +39,7 @@ import { readShareAllowlist, readShareOptIn, withShareGateDecision } from "./sha
 import { isConversationAllowed } from "./conversation-consent.js";
 import { findClaudeSession, type ClaudeSession } from "../../../../conversation/claude-session.js";
 import { readLoops } from "../../../../conversation/pane-loops.js";
-import { preparePane } from "../../../../conversation/pane-file.js";
+import { preparePane, sweepPane } from "../../../../conversation/pane-file.js";
 import { FinishedRows } from "./finished-rows.js";
 import { SummaryPublisher, type SummarySink, type SummaryTarget } from "../../../../conversation/summary.js";
 import { withHandoff, type Handoff } from "../../../../conversation/handoff.js";
@@ -265,6 +265,7 @@ export function createCatalogueProjector(
   let watching = false;
   const finished = new FinishedRows();
   void preparePane(env ?? process.env);
+  let nextSweep = 0;
   let summaries: SummaryPublisher | undefined;
   let watchCycleId = 0;
   let emitFn: ((message: CatalogueEmitMessage) => void) | null = null;
@@ -788,6 +789,10 @@ export function createCatalogueProjector(
     finished.observe(visibleRows, sidAliases);
     publishOrSchedule(projection, now, cycleId, isNativePoll && inventory.complete);
     if (summaries && isNativePoll) {
+      if (now >= nextSweep) {
+        nextSweep = Infinity;
+        void sweepPane(env ?? process.env).catch(() => {}).finally(() => { nextSweep = clock.now() + 60000; });
+      }
       const publisher = summaries;
       const loops = readLoops(root, env ?? process.env, now);
       void publisher.refresh(projection.rows.flatMap<SummaryTarget>(row => {

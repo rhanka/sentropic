@@ -3,8 +3,8 @@ import { utimesSync, writeFileSync, chmodSync, existsSync, readFileSync, statSyn
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { host, piece } from './plugin-host.js';
-import { SESSION, temporaryFolder } from './fixtures.js';
-import { preparePane, readPane } from '../../../src/workstation/conversation/pane-file.js';
+import { fakeClaude, SESSION, temporaryFolder } from './fixtures.js';
+import { preparePane, readPane, sweepPane } from '../../../src/workstation/conversation/pane-file.js';
 import { pane } from '../../../src/workstation/conversation/pane.js';
 
 it('publishes only private facts without a live text request and removes them at session end', async () => {
@@ -131,9 +131,13 @@ it('requires a first answer at startup and again after clear', async () => {
 it('reports an unsafe pane directory once and refuses its files', async () => {
   const env = { XDG_CONFIG_HOME: temporaryFolder() };
   await preparePane(env);
-  chmodSync(join(env.XDG_CONFIG_HOME, 'sentropic', 'pane'), 0o755);
+  const missing = { XDG_CONFIG_HOME: join(env.XDG_CONFIG_HOME, 'blocked') };
+  writeFileSync(missing.XDG_CONFIG_HOME, '');
   const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
   try {
+    await preparePane(missing);
+    expect(warn).toHaveBeenCalledTimes(1);
+    chmodSync(join(env.XDG_CONFIG_HOME, 'sentropic', 'pane'), 0o755);
     await preparePane(env);
     expect(await readPane(env, SESSION, 4242, '777')).toBeUndefined();
     expect(warn).toHaveBeenCalledTimes(1);
@@ -149,4 +153,21 @@ it('rejects a snapshot predating the process when procfs was unavailable to the 
   expect((await readPane(env, SESSION, 4242, '1'))?.context).toBe(7);
   utimesSync(file, 1, 1);
   expect(await readPane(env, SESSION, 4242, '1')).toBeUndefined();
+});
+
+it('sweeps private leftovers of dead and replaced processes only', async () => {
+  const { env, proc } = fakeClaude([]);
+  await preparePane(env);
+  const put = (id: string, pid: number, procStart: string, ext = 'json', mode = 0o600) => {
+    const file = join(env.HOME, '.config', 'sentropic', 'pane', id + '.' + ext);
+    writeFileSync(file, JSON.stringify({ id, pid, procStart }), { mode });
+    utimesSync(file, 1, 1);
+    return file;
+  };
+  const dead = put('dead-session', 5555, '777');
+  const reused = put('old-session', 4242, '776', 'part');
+  const live = put(SESSION, 4242, '777');
+  const unsafe = put('unsafe-file', 5555, '777', 'json', 0o644);
+  await sweepPane(env, proc);
+  expect([dead, reused, live, unsafe].map(file => existsSync(file))).toEqual([false, false, true, true]);
 });
