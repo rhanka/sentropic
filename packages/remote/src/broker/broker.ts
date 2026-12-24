@@ -247,7 +247,7 @@ interface Node {
   lastSids?: Set<string>;
   /** Authoritatively verified slice when `verifyWorkspace` is configured. */
   verifiedSlice?: CatalogueSlice;
-  /** Fixed deadline per previously verified session, measured from its first unanswered check. */
+  /** First unanswered check starts a fixed deadline. Infinity means suspended until a real answer. */
   workspaceGrace?: Map<string, number>;
   /** Monotonic sequence guarding async workspace verification against stale overwrites. */
   verifySeq?: number;
@@ -286,6 +286,8 @@ interface Link {
   snapshotWithdrawals?: Set<string>;
   /** Undefined until the first list of this link, false once the workstation withdrew its list. */
   catalogueReady?: boolean;
+  /** A complete list on this link has passed through workspace verification. */
+  catalogueChecked?: boolean;
   /** The workstation has not answered the last question of the site: its pages are told so. */
   quiet?: boolean;
 }
@@ -912,6 +914,7 @@ export class RemoteBroker {
     if (marked.length) node.withdrawn = marks;
     if (!fresh.length) return;
     this.#left(fresh);
+    for (const sid of fresh) this.#audit.record('share-revoked', 1, { sid });
     if (!node.revision || node.link !== link) return;
     node.revision = ++this.#catalogueRevision;
     for (const browser of this.#browsers.values()) {
@@ -920,8 +923,7 @@ export class RemoteBroker {
   }
 
   /**
-   * Sessions withdrawn on a channel or by the list take only their own rights. Their channels have
-   * ended (`#withdraw`), and with them their leases and the requests they held; their passkey
+   * A withdrawal or workspace timeout takes only the affected sessions' rights. Their passkey
    * steps end here. No grant covers them any more until a passkey on each, and the grants, leases
    * and steps of every other session stay as they are: no passkey is asked again on those.
    */
@@ -941,7 +943,6 @@ export class RemoteBroker {
       }
     }
     this.#tickets.sweep((intent) => intent.kind !== 'operate-acquire' || !sids.includes(intent.sid));
-    for (const sid of sids) this.#audit.record('share-revoked', 1, { sid });
   }
 
   /**
@@ -1717,8 +1718,7 @@ export class RemoteBroker {
       this.#remove(channel);
       return false;
     }
-    // A missed check on a previously verified workspace has its own
-    // deadline. An actual refusal or expiry still withdraws the share.
+    // A missed check blocks new mappings. A real refusal withdraws the share.
     if (channel.node.workspaceGrace?.has(channel.sid) && !channel.lease) {
       if (!channel.waitingForObserve) this.#retryChannel(channel, 'not-available');
       return false;
@@ -1730,6 +1730,7 @@ export class RemoteBroker {
     const link = channel.node.link;
     if ((!link || channel.mapping) && !channel.waitingForObserve) return;
     if (!channel.browserReady || !channel.browser.socket) return;
+    if (channel.waitingForObserve && !link?.catalogueChecked && this.#base(channel.browser).ok) return;
     // MAJOR-1: the observe predicate is re-evaluated at forward time — an
     // authority, barrier or clock loss between admission and this forward must
     // not leak a `term.open` onto an already-admitted link.
@@ -3790,10 +3791,24 @@ export class RemoteBroker {
         const expired = new Set<string>();
         for (const [sid, until] of workspaceGrace) {
           if (now < until) continue;
-          workspaceGrace.delete(sid);
+          workspaceGrace.set(sid, Infinity);
           expired.add(sid);
         }
-        if (expired.size) this.#omitVerified(node, expired);
+        if (expired.size) {
+          // Silence ends control, never the subscription. Keep the checked
+          // identity for the next list's diff and the cursor for replay.
+          this.#left([...expired]);
+          for (const channel of node.channels) {
+            if (!expired.has(channel.sid)) continue;
+            this.#release(channel, 'released');
+            channel.mapping?.chat?.watch?.close('closed');
+            if (!channel.waitingForObserve) this.#retryChannel(channel, 'not-available');
+          }
+          node.revision = ++this.#catalogueRevision;
+          for (const browser of this.#browsers.values()) {
+            if (sameScope(browser.session, node.attachment)) this.#publish(browser);
+          }
+        }
       }
       for (const [ch, bound] of link?.retired ?? []) {
         if (bound.at === undefined || bound.at > now) continue;
@@ -3890,6 +3905,7 @@ export class RemoteBroker {
     node.verifiedSlice = undefined;
     node.verifySeq = (node.verifySeq ?? 0) + 1;
     link.catalogueReady = false;
+    link.catalogueChecked = false;
     for (const channel of node.channels) channel.mapping?.chat?.watch?.close('closed');
     this.#audit.record('catalogue-invalidated', 1, {
       nodeId: node.attachment.nodeId,
@@ -3974,7 +3990,7 @@ export class RemoteBroker {
       void this.#verifySlice(node, link, raw, seq);
       return;
     }
-    this.#commitCatalogue(node, node.link?.catalogueReady ? this.#readModel.read(node.attachment) : undefined);
+    this.#commitCatalogue(node, link?.catalogueReady ? this.#readModel.read(node.attachment) : undefined, link);
   }
 
   /**
@@ -4126,10 +4142,10 @@ export class RemoteBroker {
     if (refused > 0) this.#audit.record('catalogue-omitted', refused, { nodeId: node.attachment.nodeId, reason: 'workspace-refused' });
     const slice = Object.freeze({ rows: Object.freeze(verified), truncatedRows: raw.truncatedRows + refused });
     node.verifiedSlice = slice;
-    this.#commitCatalogue(node, slice);
+    this.#commitCatalogue(node, slice, link);
   }
 
-  #commitCatalogue(node: Node, slice: CatalogueSlice | undefined): void {
+  #commitCatalogue(node: Node, slice: CatalogueSlice | undefined, checkedLink?: Link): void {
     node.revision = ++this.#catalogueRevision;
     // §4.3.4 / SAT-19: a `cat.delta` removal (e.g. `h2a remote off <sid>`)
     // closes the browser subscriptions and revokes the lease at once. An
@@ -4143,9 +4159,12 @@ export class RemoteBroker {
       const kept = marks.filter(([sid, mark]) => mark === 'channel' || !sids.has(sid));
       if (kept.length < marks.length) node.withdrawn = kept.length ? new Map(kept) : undefined;
       if (removed.length) this.#withdraw(node, removed, null);
+      // Intermediate removals during verification cannot authorize a replay.
+      if (checkedLink && node.link === checkedLink) checkedLink.catalogueChecked = true;
       for (const channel of node.channels) {
         const chat = channel.mapping?.chat;
         if (chat?.watch && !this.#chatLive(channel, chat.view)) chat.watch.close('closed');
+        if (checkedLink && channel.waitingForObserve) this.#openMapping(channel);
       }
     }
     for (const browser of this.#browsers.values()) {
@@ -4169,10 +4188,17 @@ export class RemoteBroker {
       if (!node.revision || !sameScope(browser.session, node.attachment)) continue;
       // A dropped link is marked offline until the first list of the next one; a link up
       // with a failed catalogue clears the rows without proposing a reconnect `up`.
-      const slice = node.link?.quiet ? offlineCatalogue
+      let slice = node.link?.quiet ? offlineCatalogue
         : node.link?.catalogueReady ? this.#visibleSlice(node.attachment)
         : node.link?.catalogueReady === false ? emptyCatalogue
         : offlineCatalogue;
+      if (slice && node.workspaceGrace?.size) {
+        // The page treats omission as a withdrawal. Only its existing
+        // subscription may retain the old checked row while it waits.
+        const rows = slice.rows.filter(row => node.workspaceGrace?.get(row.sid) !== Infinity ||
+          [...browser.channels.values()].some(c => c.node === node && c.sid === row.sid && c.browserReady));
+        slice = { ...slice, rows, truncatedRows: slice.truncatedRows + slice.rows.length - rows.length };
+      }
       if (slice) {
         entries.push({ nodeId: node.attachment.nodeId, revision: node.revision, slice });
         if (slice.offline) offlineNodes.add(node.attachment.nodeId);
