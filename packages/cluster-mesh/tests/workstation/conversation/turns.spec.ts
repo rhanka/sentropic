@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ClaudeTurns, type TurnEvent } from '../../../src/workstation/conversation/claude-turns.js';
-import { answer, SESSION, thinking, toolResult, toolUse, turnEnd, user } from './fixtures.js';
+import { answer, sample, SESSION, thinking, toolResult, toolUse, turnEnd, user } from './fixtures.js';
 
 const text = (events: readonly TurnEvent[]) =>
   events.map(event => event.kind === 'content_delta' ? event.data.delta : '').join('');
@@ -22,21 +22,18 @@ describe('Claude records to conversation events', () => {
 
   it('checks cumulative live text for image URIs even across preview boundaries', () => {
     const turns = new ClaudeTurns(SESSION);
-    turns.read({ text: user('u', 'go'), oversized: false, bytes: 100, start: 0 });
-    expect(text(turns.preview('msg_1', 'part DaTa:im'))).toBe('part DaTa:im');
-    expect(turns.preview('msg_1', 'part DaTa:im\nage/png;base64,PRIVATE')).toEqual([]);
-    expect(text(turns.preview('msg_1', 'part DaTa:important'))).toBe('portant');
+    turns.read({ text: user('u', 'go', { promptId: 'prompt-1' }), oversized: false, bytes: 100, start: 0 });
+    expect(text(turns.preview(sample('part DaTa:im')))).toBe('part ');
+    expect(turns.preview(sample('part DaTa:im\nage/png;base64,PRIVATE'))).toEqual([]);
+    expect(text(turns.preview(sample('part DaTa:important ')))).toBe('DaTa:important ');
   });
 
   it('screens finished assistant text before splitting deltas or removing a preview', () => {
     const turns = new ClaudeTurns(SESSION);
     const line = (text: string) => turns.read({ text, oversized: false, bytes: text.length, start: 0 });
-    line(user('u', 'go'));
-    expect(text(turns.preview('msg_1', 'part DaTa:im'))).toBe('part DaTa:im');
-    expect(line(answer('a', 'part DaTa:im\nage/png;base64,PRIVATE', null))).toEqual([]);
-    expect(turns.preview('msg_1', 'late')).toEqual([]);
-    expect(text(line(answer('b', 'safe')))).toBe('\n\nsafe');
-    expect(kinds(line(turnEnd('e')))).toEqual(['done']);
+    line(user('u', 'go', { promptId: 'prompt-1' }));
+    expect(text(turns.preview(sample('part DaTa:im')))).toBe('part ');
+    expect(kinds(line(answer('a', 'part DaTa:im\nage/png;base64,PRIVATE', null)))).toEqual(['gap']);
   });
 
   it('withholds image data across finished text blocks while keeping visible tools', () => {
@@ -53,12 +50,13 @@ describe('Claude records to conversation events', () => {
   it('does not complete an image URI across consecutive records or their live previews', () => {
     const turns = new ClaudeTurns(SESSION);
     const line = (text: string) => turns.read({ text, oversized: false, bytes: text.length, start: 0 });
-    line(user('u', 'go'));
+    line(user('u', 'go', { promptId: 'prompt-1' }));
     line(answer('a', 'see DaT', null));
     line(answer('b', 'a:im\t\n', null));
     const suffix = 'age/png;base64,PRIVATE';
+    expect(turns.preview(sample(suffix + ' '))).toEqual([]);
     expect.soft(line(answer('c', suffix, null))).toEqual([]);
-    expect(turns.preview('msg_2', suffix)).toEqual([]);
+    expect(turns.preview(sample(suffix + ' '))).toEqual([]);
     line(user('v', 'next'));
     expect(text(line(answer('d', 'age/years')))).toBe('age/years');
   });
