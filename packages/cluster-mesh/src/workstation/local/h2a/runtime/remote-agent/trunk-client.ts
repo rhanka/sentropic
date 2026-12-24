@@ -594,7 +594,8 @@ interface SyncConnectionState {
 }
 
 interface ChannelAllocation {
-  address?: Pick<TermOpened, "sid" | "generation" | "incarnation">;
+  readonly sid: string;
+  attachment?: Pick<TermOpened, "generation" | "incarnation">;
 }
 
 interface ActiveConnectionState {
@@ -984,17 +985,18 @@ export class TrunkClient {
     }
     const closed = conn.recentCloses.get(rec.ch);
     const now = this.#bootNowMs();
+    const control = rec.t === "term.ctl" || rec.t === "term.in.sync";
     if (!closed || now === null || now < closed.at || now - closed.at >= LOCAL_CLOSE_GRACE_MS ||
-        (!closed.address && !rec.t.startsWith("x-"))) {
+        (!closed.attachment && !control && !rec.t.startsWith("x-"))) {
       this.#closeProtocolError(conn, "unallocated-channel");
       return;
     }
     this.#droppedLateRecords++;
-    if (rec.t === "term.ctl" || rec.t === "term.in.sync") {
+    if (control) {
       // Refuse the outstanding operation without dispatching it to the host
-      // or claiming a release. Never echo a stale command's identity.
+      // or claiming a release. Before term.opened only the original sid is known.
       this.#sendRecord(conn, {
-        t: "err", ch: rec.ch, ...closed.address, code: "channel-not-ready", retryable: false
+        t: "err", ch: rec.ch, sid: closed.sid, ...closed.attachment, code: "channel-not-ready", retryable: false
       });
     }
   }
@@ -2312,7 +2314,7 @@ export class TrunkClient {
     const gen = conn.linkGeneration!;
     // Allocate channel & credit ledger immediately so initial credit can arrive even before term.opened.
     conn.recentCloses.delete(ch);
-    const allocation: ChannelAllocation = {};
+    const allocation: ChannelAllocation = { sid: open.sid };
     conn.activeChannels.set(ch, allocation);
     conn.credit.openChannel(ch);
 
@@ -2325,7 +2327,7 @@ export class TrunkClient {
       sendControl: (record) => {
         if (!active()) return false;
         if (record.t === "term.opened" && typeof record.generation === "string" && typeof record.incarnation === "string") {
-          allocation.address = { sid: open.sid, generation: record.generation, incarnation: record.incarnation };
+          allocation.attachment = { generation: record.generation, incarnation: record.incarnation };
         }
         return this.sendControl(ch, record);
       },
