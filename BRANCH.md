@@ -23,7 +23,7 @@
 
 ## Feedback Loop
 - [x] `BRRS-FL1` — `attention`: the ds release that carries the « ask » lines is not published. The page no longer waits for it: no bump and no lock change in this branch; the swap is one file, `src/ui/ds/elements.ts`.
-- [ ] `BRRS-FL2` — `attention`: four server contracts are written on the page side and are not served yet: the conversation without a terminal view, the history page, the stop of a turn, the summary of a session in the list.
+- [ ] `BRRS-FL2` — `attention`: five server contracts are written on the page side and are not served yet: the conversation without a terminal view, the history page, the stop of a turn, the summary of a session in the list, the name of the workstation (`workstationName` on `cat.snapshot.end`).
 - [x] `BRRS-FL3` — `clarification`: `fix/remote-followups` (`fad844e739`) is taken over here line by line; that branch closes without a merge.
 - [x] `BRRS-FL4` — `clarification`: the CI does not recognize `packages/remote/build.mjs` as an area and then asks for every suite. The file stays the one of the base, out of the allowed paths; the temporary rules of the two elements end `src/ui/chat/code.css`.
 
@@ -56,6 +56,7 @@
   - [x] M2: an empty list always says why and what to do next.
   - [x] M3: the browser gate waits for the human title and captures the conversation; the published theme has light colours only.
   - [x] R2-M1: a closed conversation is watched by nothing any more, and one put back in the page finds its place again.
+  - [x] The name that a person chose for the workstation shows next to the title of the list, whole or not at all, only once it comes; among several workstations each row carries its own. No identifier stands in for it, and one workstation is not a group. The commands to type show whole on a phone.
   - [x] CI: the browser gate follows the new list, the language menu and the open field; with two workspaces it proves that the name kept by the identity service reaches the right row.
 - [ ] **Lot 4 — Field always open**
   - [x] One tap on « Send » in the terminal submits: the text goes first, its return alone once the workstation wrote it; a text that did not arrive stays in the field.

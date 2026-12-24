@@ -71,7 +71,9 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   title.className = 'st-panelSection__heading st-typography--h4';
   setText(title, 'sessions.title');
   const header = Object.assign(doc.createElement('div'), { className: 'st-navShell__header' });
-  header.append(title);
+  // Next to the title, on its line: a name that comes or goes moves nothing.
+  const station = Object.assign(doc.createElement('small'), { className: 'remote-station', dir: 'auto' });
+  header.append(title, station);
   const status = Object.assign(doc.createElement('p'), { className: 'st-navShell__subtitle' });
   status.setAttribute('role', 'status');
   const mainPanel = doc.createElement('main');
@@ -148,6 +150,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     if (ready && (catalogue.linked || !catalogue.size)) status.textContent = '';
     else if (ready) setText(status, catalogue.announced ? 'sessions.noWorkstation' : 'sessions.loading');
     notice.classList.toggle('st-navShell__body', status.textContent !== '');
+    station.textContent = station.title = catalogue.station;
     list.hidden = Boolean(active) && !isWide() && !drawer;
     bar.hidden = !active;
     const dual = isWide() && (win?.innerWidth ?? 0) >= 1200;

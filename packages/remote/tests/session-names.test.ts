@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { agentOf, readable, startOf, titleOf } from '../src/ui/catalogue/naming.ts';
+import { agentOf, readable, startOf, stationOf, titleOf } from '../src/ui/catalogue/naming.ts';
 import type { SessionRow } from '../src/ui/catalogue/naming.ts';
 
 const page = (lang: string) => ({ documentElement: { lang } }) as unknown as Document;
@@ -41,6 +41,15 @@ test('the words of a person are kept as they are', () => {
   for (const name of ['Revue PR 1342', 'Passage à C#', 'feat/remote-screen', 'v2.1.0', 'Façade', '🚀', '东京 2']) assert.equal(readable(name), name);
   const long = readable('Une phrase longue '.repeat(3) + 'et encore des mots pour dépasser la limite du titre');
   assert.ok([...long].length <= 80 && long.endsWith('…') && !long.includes(' …'), long);
+});
+
+test('the name of a workstation is shown whole, or not at all', () => {
+  for (const name of ['Bureau de Zoé 🌻', 'Bora Bora', 'Poste 12', 'C# / F#', '東京の机', 'x'.repeat(64)]) assert.equal(stationOf(name, 'desk'), name);
+  assert.equal(stationOf('  Atelier ', 'desk'), 'Atelier');
+  for (const unfit of [
+    undefined, null, 42, {}, '', '  ', '---', 'desk', ' DESK ', '1342', sid, `Bureau ${sid}`, 'node-7f3a9c21', 'é'.repeat(33), 'x'.repeat(60) + '     ',
+    'Bureau\nde Zoé', 'Bureau\u2028', 'a\u202eb', 'a\u200bb', '\ud83c', 'a\u0000',
+  ]) assert.equal(stationOf(unfit, 'desk'), '', JSON.stringify(unfit));
 });
 
 test('a known tool has its name, any other one the word of its workstation', () => {

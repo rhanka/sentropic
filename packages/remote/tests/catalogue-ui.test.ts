@@ -84,6 +84,40 @@ test('session navigation retains focus and marks only the selected workstation a
   assert.equal(fixture.root.querySelector('[aria-current]'), null);
 });
 
+test('the name of the workstation shows once it comes, next to the title, and leaves with its link', async t => {
+  const f = browserFixture();
+  const app = mountRemote(f.root, { ...f, autoReconnect: true, schedule: () => () => {} });
+  t.after(async () => { app.dispose(); await f.window.happyDOM.close(); });
+  const [socket] = f.sockets;
+  const station = () => f.root.querySelector('.remote-station')!.textContent;
+  let catSeq = 0;
+  const list = (workstationName?: string, nodeId = 'desk') => {
+    socket.emit(snapshotPart(++catSeq, nodeId, 'a', [work]));
+    socket.emit({ ...snapshotEnd(++catSeq, nodeId, 'a'), workstationName } as ReturnType<typeof snapshotEnd>);
+  };
+  socket.ready();
+  list();
+  assert.equal(station(), '', 'nothing waits for it, and nothing stands in for it');
+  list('desk');
+  assert.equal(station(), '', 'an identifier is not a name');
+  list('<b>Bureau</b>');
+  assert.equal(station(), '<b>Bureau</b>', 'as text');
+  assert.equal(f.root.querySelector('b'), null);
+  list('Bureau de Zoé 🌻');
+  socket.emit({ t: 'cat.delta', ch: 1, catSeq: ++catSeq, nodeId: 'desk', upserts: [{ ...work, workStatus: 'idle' }], removes: [] });
+  assert.equal(station(), 'Bureau de Zoé 🌻');
+  assert.equal(f.root.querySelectorAll('st-chat-session-list h2, st-chat-session-list h3').length, 0, 'one workstation is not a group');
+  socket.emit({ t: 'cat.snapshot.end', ch: 1, catSeq: ++catSeq, nodeId: 'desk', snapId: 'b', partCount: 0, totalRows: 0, truncatedRows: 0, offline: true });
+  assert.equal(station(), '');
+  assert.match(f.root.textContent!, /Build review.*workstation away/s, 'its sessions stay');
+  list('Bureau de Zoé 🌻');
+  list('Portable', 'laptop');
+  assert.equal(station(), '');
+  assert.deepEqual([...f.root.querySelectorAll('.st-chatSessionList__meta')].map((row) => /Bureau de Zoé 🌻|Portable/u.exec(row.textContent!)?.[0]), ['Bureau de Zoé 🌻', 'Portable']);
+  socket.handlers.close();
+  assert.doesNotMatch(f.root.textContent!, /Zoé|Portable/);
+});
+
 test('excluded and replaced rows have no usable selection handle', async t => {
   const f = browserFixture();
   const app = mountRemote(f.root, f);

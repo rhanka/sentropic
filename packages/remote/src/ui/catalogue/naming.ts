@@ -22,6 +22,9 @@ const TECHNICAL = /(?:^|[\s._:#@/([-]+)(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f
 const EDGES = /^[\s._:#@/-]+|[\s._:#@/-]+$/g;
 const REPEATED = /^(.+?)(?:[\s·:/_-]+\1)+$/iu;
 const AGENTS = /^(claude|codex|gemini|muse|vibe)(?![a-z])/i;
+// What the name of a workstation cannot hold: a control, a hidden sign, a broken letter, a line end.
+const UNFIT = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u;
+const encoder = new TextEncoder();
 
 /** One visible line of a text that comes from a workstation. */
 export const lineOf = (value: unknown): string =>
@@ -39,6 +42,18 @@ export function readable(value: unknown, id?: string): string {
   if (!bare || name === id || IDENTIFIER.test(bare)) return '';
   const letters = [...name];
   return letters.length <= LONGEST ? name : letters.slice(0, LONGEST - 1).join('').replace(/\s+\S*$/, '') + '…';
+}
+
+/**
+ * The name that a person chose for a workstation, whole or not at all: up to 64 bytes on one line. Empty
+ * when it is not one, and nothing else stands in for it.
+ */
+export function stationOf(value: unknown, nodeId: string): string {
+  if (typeof value !== 'string' || UNFIT.test(value) || encoder.encode(value).length > 64) return '';
+  const name = value.trim();
+  const bare = name.replace(/[^\p{L}\p{N}\p{So}]+/gu, '');
+  const technical = IDENTIFIER.test(bare) || name.replace(TECHNICAL, '') !== name || name.toLowerCase() === nodeId.toLowerCase();
+  return bare && !technical ? name : '';
 }
 
 /** Whether two names say the same thing, whatever their case, accents and separators. */

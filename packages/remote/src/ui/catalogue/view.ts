@@ -2,7 +2,7 @@ import type { CatalogueRecord, CatalogueRow } from '../../catalogue/read-model.t
 import type { ChatSessionGroup, Elements } from '../ds/contract.ts';
 import { listen } from '../ds/contract.ts';
 import { localeOf, t } from '../i18n/text.ts';
-import { agentOf, lineOf } from './naming.ts';
+import { agentOf, lineOf, stationOf } from './naming.ts';
 import type { SessionRow } from './naming.ts';
 import { closed, nameOf, needsYou, openable, sessionGroups, stateOf, statusLabels, statusTones } from './rows.ts';
 import type { Entry } from './rows.ts';
@@ -14,7 +14,11 @@ interface Slice {
   readonly offline: boolean;
   /** Read before a cut of this page: the site did not speak of this workstation since. */
   readonly stale?: boolean;
+  /** The name that a person chose for it. Empty until it comes, and again as soon as its link is lost. */
+  readonly station: string;
 }
+/** The end of a list. The site does not send the name of the workstation yet: see `BRANCH.md`. */
+type Ended = Extract<CatalogueRecord, { t: 'cat.snapshot.end' }> & { readonly workstationName?: unknown };
 
 export function catalogueView(list: Elements['st-chat-session-list'], open: (nodeId: string, row: CatalogueRow) => void) {
   const doc = list.ownerDocument;
@@ -58,7 +62,10 @@ export function catalogueView(list: Elements['st-chat-session-list'], open: (nod
       const current = isActive(nodeId, row.sid) ? active : undefined;
       const line = lineOf(row.summary?.lastLine);
       if (current || !read.has(id)) read.set(id, line);
-      return { id, nodeId, row, away: slice.offline, named: current?.named, pending: current?.requests, unread: line !== '' && line !== read.get(id) };
+      return {
+        id, nodeId, row, away: slice.offline, station: slice.station, named: current?.named, pending: current?.requests,
+        unread: line !== '' && line !== read.get(id),
+      };
     }));
     const omitted = [...published.values()].reduce((sum, slice) => sum + slice.omitted, 0);
     const held = under || list === doc.activeElement || list.contains(doc.activeElement);
@@ -89,7 +96,7 @@ export function catalogueView(list: Elements['st-chat-session-list'], open: (nod
     phase = 'announced';
     const last = published.get(nodeId);
     // Without its workstation the site has no list to give: the last one stays, marked away.
-    if (slice.offline && !slice.rows.size && last) slice = { ...last, offline: true, stale: false };
+    if (slice.offline && !slice.rows.size && last) slice = { ...last, offline: true, stale: false, station: '' };
     else if (!slice.offline) {
       for (const [id, known] of published) {
         if (id !== nodeId && !known.stale) continue;
@@ -133,7 +140,9 @@ export function catalogueView(list: Elements['st-chat-session-list'], open: (nod
           if (record.partCount !== (stage?.part ?? 0) || (stage && stage.id !== record.snapId) ||
               record.totalRows !== rows.size || !Number.isSafeInteger(record.truncatedRows) || record.truncatedRows < 0) return false;
           pending.delete(nodeId);
-          publish(nodeId, { rows, omitted: record.truncatedRows, offline: record.offline === true });
+          publish(nodeId, {
+            rows, omitted: record.truncatedRows, offline: record.offline === true, station: stationOf((record as Ended).workstationName, nodeId),
+          });
           return true;
         }
         case 'cat.delta': {
@@ -183,6 +192,11 @@ export function catalogueView(list: Elements['st-chat-session-list'], open: (nod
       phase = 'announced';
       draw();
     },
+    /** The name of the only workstation. Among several, each row carries its own. */
+    get station() {
+      const [one, other] = published.values();
+      return one && !other ? one.station : '';
+    },
     /** The rows on screen, those of an absent workstation included. */
     get size() { return entries.length; },
     away(nodeId: string) { return published.get(nodeId)?.offline !== false; },
@@ -193,7 +207,7 @@ export function catalogueView(list: Elements['st-chat-session-list'], open: (nod
     localize: draw,
     /** After a cut the same sessions come back: they stay, marked away. Without `preserve` nothing is kept of them. */
     clear(preserve = false) {
-      if (preserve) for (const [nodeId, slice] of published) published.set(nodeId, { ...slice, offline: true, stale: true });
+      if (preserve) for (const [nodeId, slice] of published) published.set(nodeId, { ...slice, offline: true, stale: true, station: '' });
       else {
         active = undefined;
         ids.clear();

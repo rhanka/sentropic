@@ -50,6 +50,9 @@ test('the second line says only what tells two sessions apart', () => {
   assert.deepEqual(detail(entry('a', alpha), entry('b', alpha)), [undefined, undefined]);
   assert.deepEqual(detail(entry('a', alpha), entry('b', { workspaceName: 'Beta', name: 'Beta' })), ['Alpha', undefined], 'nor twice the same word');
   assert.deepEqual(detail(entry('a'), entry('b', {}, { nodeId: 'studio' })), [undefined, undefined], 'the identifier of a workstation is not its name');
+  const named = { station: 'Bureau de Zoé' };
+  assert.deepEqual(detail(entry('a', alpha, named), entry('b', {}, named)), [undefined, undefined], 'one workstation is named above the list');
+  assert.deepEqual(detail(entry('a', alpha, named), entry('b', { workspaceName: 'Beta' }, { nodeId: 'studio' })), ['Bureau de Zoé · Alpha', 'Beta']);
   const [first, second] = detail(entry('a', { name: 'Revue', startedAt: '2026-01-02T10:00:00Z' }), entry('b', { name: 'Revue', startedAt: '2026-01-03T11:00:00Z' }));
   assert.ok(first && second && first !== second, 'two sessions of the same name show their start');
 });
