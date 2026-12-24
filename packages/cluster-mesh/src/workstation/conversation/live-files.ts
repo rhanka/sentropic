@@ -25,7 +25,7 @@ function lookup(path: string): Promise<Stats | undefined> {
 
 /** Walk from the root with each parent pinned. No user-provided component
  * can redirect even a mkdir, unlink or first open through a symbolic link. */
-async function openFolder(path: string): Promise<FileHandle> {
+export async function openFolder(path: string): Promise<FileHandle> {
   let parent = await open('/', directory);
   try {
     for (const part of path.split('/').filter(Boolean)) {
