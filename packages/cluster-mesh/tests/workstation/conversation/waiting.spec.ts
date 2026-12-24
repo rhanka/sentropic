@@ -126,3 +126,98 @@ it.each(['second', 'subagent', 'different', 'expired', 'missing'])('withdraws th
   }
 });
 
+it('upgrades a late observation and keeps one card and its original expiry through refreshes', async () => {
+  const { at, now, put, last, poll, kinds } = await waiting();
+  await poll(3);
+  expect(kinds()).toEqual([required]);
+  expect(last().toolName).toBe('unknown');
+  now.mockReturnValue(at + 600_000);
+  put({ at: at + 600_000 });
+  await poll();
+  expect(kinds()).toEqual([required, resolved, required]);
+  expect(last().target).toBe('ls -l');
+  for (const delta of [601_000, 602_000, 800_000]) {
+    now.mockReturnValue(at + delta);
+    put({ at: at + delta });
+    await poll();
+  }
+  expect(kinds()).toEqual([required, resolved, required]);
+});
+
+it('releases a complete live sentence first, then lets the file confirm it and carry the result', async () => {
+  const { put, path, claude, poll, kinds, sent } = await waiting();
+  const sentence = 'Let me check';
+  writeFileSync(path('live'), JSON.stringify(sample('Let me ch')), { mode: 0o600 });
+  await poll();
+  put();
+  writeFileSync(path('live'), JSON.stringify(sample(sentence, { end: true })));
+  await poll();
+  expect(kinds()).toEqual(['Let me ', 'check', required]);
+  claude.setSession({ status: 'busy' });
+  claude.append(answer('a', sentence, null), toolUse('t', 'call', ask.input), toolResult('r', 'call', 'ok'), turnEnd('e'));
+  await poll();
+  expect(kinds()).toEqual(['Let me ', 'check', required, resolved, 'tool_call_start', 'tool_call_result']);
+  expect(sent.slice(1).map(e => e.payload.sequence)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+});
+
+it.each(['end', 'question'])('resolves before a turn %s and repeats a continuing wait in its own turn', async why => {
+  const { poll, put, kinds, sent, claude, watch, stream } = await waiting();
+  put();
+  await poll();
+  claude.append(why === 'end' ? turnEnd('e') : user('v', 'again', { promptId: 'other' }));
+  await poll();
+  const middle = why === 'end' ? [] : ['user_message'];
+  expect(kinds()).toEqual([required, resolved, 'done', ...middle, 'started', required]);
+  const own = sent.at(-1)!.payload;
+  expect(own.turnId).not.toBe('u');
+  expect(own.turnId).not.toBe('v');
+  expect(own.data.metadata.displayId).not.toBe(sent[2]!.payload.data.metadata.displayId);
+  claude.setSession({});
+  const bytes = sent.reduce((sum, record) => sum + Buffer.byteLength(JSON.stringify(record)), 0);
+  stream.grant({ ...watch, s: 2, receivedThroughSeq: sent.length, receivedThroughBytes: bytes,
+    sendLimitSeq: sent.length + 8, sendLimitBytes: bytes + 131072 });
+  await poll();
+  expect(kinds().slice(-4)).toEqual(['started', required, resolved, 'done']);
+  expect(sent.slice(-4).map(e => [e.payload.turnId, e.payload.sequence])).toEqual(
+    [1, 2, 3, 4].map(seq => [own.turnId, seq]));
+});
+
+it('opens its own turn for a wait with no turn, then refuses a parked replay', async () => {
+  const { claude, stream, put, poll, kinds, channel, watch, producer, path } = await waiting();
+  claude.append(turnEnd('end'));
+  put();
+  await poll();
+  expect(kinds()).toEqual(['done', 'started', required]);
+  stream.detach();
+  await until(() => !existsSync(path('want')));
+  expect(stream.attach(channel, { ...watch, producer, afterCliSeq: 3 }, true)).toBe(false);
+  expect(stream.producer).not.toBe(producer);
+});
+
+it.each([true, false])('rereads turns before the current wait when reconnecting, still waiting = %s', async still => {
+  const { stream, claude, sent, put, poll, watch, channel, producer, kinds, last, path } = await waiting();
+  put();
+  await poll();
+  expect(kinds()).toEqual([required]);
+  const old = last().displayId;
+  stream.detach();
+  await until(() => !existsSync(path('want')));
+  if (!still) claude.setSession({});
+  claude.append(answer('a', 'during cut', null));
+  const resume = { ...watch, producer, afterCliSeq: 2 };
+  expect(stream.attach(channel, resume, true)).toBe(false);
+  const current = new ConversationStream(stream.identity, channel.sid, stream.options);
+  try {
+    expect(current.attach(channel, resume, false)).toBe(true);
+    await current.tick();
+    expect(sent.slice(3).map(e => e.payload.data.status ?? e.payload.data.delta))
+      .toEqual(['capabilities', 'user_message', 'during cut']);
+    expect(sent[3]).toMatchObject({ producer: current.producer, cliSeq: 1 });
+    put();
+    for (let i = 0; i < 3; i++) await current.tick();
+    if (still) {
+      expect(kinds().at(-1)).toBe(required);
+      expect(last().displayId).not.toBe(old);
+    } else expect(kinds().at(-1)).toBe('during cut');
+  } finally { current.close(); }
+});
