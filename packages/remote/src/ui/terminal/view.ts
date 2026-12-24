@@ -106,6 +106,8 @@ export const AWAY_MS = 47_000;
 const KEPT_MS = 30_000;
 /** A program moves its cursor once it has read what a person wrote: at most this long after. */
 const FOLLOW_MS = 1_000;
+/** It can draw in several steps, its cursor anywhere between two of them. This long after the last one, it is at its place. */
+const REST_MS = 50;
 
 function encode(bytes: Uint8Array): string {
   return btoa(String.fromCharCode(...bytes));
@@ -699,8 +701,15 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     if (left) options.acted?.(ANSWER.test(data));
     return left;
   }
-  // Until then the lines go with the cursor: the end of what a person wrote at once is in sight. A finger that moves them ends it.
+  // Until then the end of what a person wrote at once comes in sight, however long its line is. A finger that moves the lines ends it.
   let followed = 0;
+  let rest: ReturnType<typeof setTimeout> | undefined;
+  function follow() {
+    const left = followed - Date.now();
+    if (left <= 0) return;
+    clearTimeout(rest);
+    rest = setTimeout(() => { if (followed) surface.toColumn?.(); }, Math.min(REST_MS, left));
+  }
   const elsewhere = () => {
     followed = 0;
     options.acted?.(false);
@@ -1320,9 +1329,9 @@ export function openTerminal(parent: HTMLElement, options: Options) {
           const before = emptied;
           surface.write(bytes, reply, () => {
             if (!disposed && before === emptied) {
-              if (Date.now() < followed) surface.toEnd?.();
               arrived(frame);
               offerEnd(true);
+              follow();
             }
             // A write finished after a cut belongs to the window of the old connection.
             if (!disposed && !ended && credit === window) window.consumed(bytes.length);
@@ -1476,6 +1485,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       stopRequest?.abort();
       submission.lose();
       promptBar.dispose();
+      clearTimeout(rest);
       surface.dispose();
       view.remove();
     },

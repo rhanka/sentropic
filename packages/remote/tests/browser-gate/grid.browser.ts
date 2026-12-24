@@ -369,16 +369,18 @@ test('should show the end of a line that a person says at once, and leave the li
     await page.keyboard.insertText(words);
     assert.equal(Buffer.from(String((await desk.next('term.in')).dataB64), 'base64').toString(), words);
   };
+  /** What the program writes, once it rests. */
+  const draws = async (text: string) => { await write(text); await page.waitForTimeout(150); };
   const said = 'Count the sales of each day of the week, then draw them on one chart';
   await says(said);
-  await write(said);
+  await draws(said);
   assert.equal((await seen('on one chart')).whole, true, 'the program has written it, and its end is in sight');
   await shot('phone-terminal-said');
 
   await says(' for me');
   await pull({ x: 200 });
   const place = await frame.evaluate((node) => node.scrollLeft);
-  await write(' for me');
+  await draws(' for me');
   assert.equal(await frame.evaluate((node) => node.scrollLeft), place, 'who goes back to its beginning stays there');
 });
 
