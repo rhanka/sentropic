@@ -6,6 +6,20 @@ import { readRevokedInstancesRegistry } from '../../src/workstation/local/h2a/ru
 import { readLinkStatusFile } from '../../src/workstation/local/h2a/runtime/remote-agent/trunk-client.js';
 import { epoch, rollingLink } from './fixtures/rolling-link.js';
 
+it.each([false, true])('drains a queued stop at the exact deadline, unreadable clock = %s', async unreadable => {
+  const { advance, send, sent, store, box, client } = await rollingLink();
+  advance(5799);
+  expect(sent.splice(0)).toEqual(['x-liveness']);
+  if (unreadable) store.readBootMs = () => NaN;
+  advance(1);
+  expect(client.getAuthority()).toBeNull();
+  expect(readRunnerAuthority(store).state).toBe('invalid');
+  send('kill', { killId: 'queued' });
+  expect(readRemoteControlKillFlag(box.root).kill).toBe(true);
+  expect(client.getState()).toBe('killed');
+  expect(sent).toEqual(['bye']);
+});
+
 for (const timersFirst of [true, false]) {
   it.each(['kill', 'revoked'])('applies %s before effects on wake (timers first = ' + timersFirst + ')', async (order) => {
     const revoked = vi.fn();
@@ -132,6 +146,38 @@ it('limits the scan to two seconds even when the peer never goes quiet', async (
   expect(lost).toHaveBeenCalledTimes(1);
   expect(client.readLinkStatus()?.reason).toBe('authority-expired');
   expect(sent).toEqual([]);
+});
+
+it.each(['recovers', 'stays unreadable'])('keeps the scan open for a split stop if boot time %s', async mode => {
+  const { store, advance, send, box, sent } = await rollingLink();
+  const boot = store.readBootMs;
+  store.readBootMs = () => NaN;
+  advance(8000, false);
+  send('ping', { at: epoch });
+  if (mode === 'recovers') store.readBootMs = boot;
+  for (let i = 0; i < 20; ++i) {
+    advance(40);
+    send('ping', { at: epoch });
+  }
+  send('kill', { killId: 'split' });
+  expect(readRemoteControlKillFlag(box.root).kill).toBe(true);
+  expect(sent).toEqual(['bye']);
+});
+
+it('retains the original scan cap across an unreadable boot clock', async () => {
+  const lost = vi.fn();
+  const { store, advance, send } = await rollingLink({ terminalConsumer: { onOpen: vi.fn(), onLinkLost: lost } });
+  const boot = store.readBootMs;
+  store.readBootMs = () => NaN;
+  advance(8000, false);
+  send('ping', { at: epoch });
+  for (let i = 0; i < 50; ++i) {
+    if (i === 10) store.readBootMs = boot;
+    send('ping', { at: epoch });
+    advance(40);
+    if (i < 49) expect(lost).not.toHaveBeenCalled();
+  }
+  expect(lost).toHaveBeenCalledTimes(1);
 });
 
 it('does not let a simultaneous clock discontinuity cut off a queued stop', async () => {

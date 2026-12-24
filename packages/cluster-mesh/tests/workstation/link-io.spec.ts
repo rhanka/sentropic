@@ -7,14 +7,22 @@ import { acquireRunnerLock } from '../../src/workstation/local/h2a/runtime/remot
 import { readPublishedQualifiedClock, resolveQualifiedClockPath } from '../../src/workstation/local/h2a/runtime/remote-agent/qualified-clock-anchor.js';
 import { readTrunkPongAnchorBootMs } from '../../src/workstation/local/h2a/runtime/remote-agent/trunk-pong-anchor.js';
 import { resolveExclusionsDir } from '../../src/workstation/local/h2a/runtime/remote-agent/exclusions.js';
+import { readRemoteControlKillFlag } from '../../src/workstation/local/h2a/runtime/remote-agent/service.js';
 import { linkStatusFilePath, readLinkStatusFile, writeLinkStatusFile } from '../../src/workstation/local/h2a/runtime/remote-agent/trunk-client.js';
 import { createRemoteAgentSandbox } from './fixtures/remote-agent-sandbox.js';
 import { epoch, identity, rollingLink } from './fixtures/rolling-link.js';
 
 const probe = vi.hoisted(() => vi.fn<(path: string) => void>());
+const clearing = vi.hoisted(() => vi.fn<(operation: string, path: string) => void>());
 vi.mock('node:fs', async (original) => {
   const fs = await original<typeof import('node:fs')>();
-  return { ...fs, fsyncSync(fd: number) {
+  return { ...fs, readFileSync(path: string, options: BufferEncoding) {
+    clearing('read', path);
+    return fs.readFileSync(path, options);
+  }, rmSync(path: string, options: Parameters<typeof fs.rmSync>[1]) {
+    clearing('remove', path);
+    fs.rmSync(path, options);
+  }, fsyncSync(fd: number) {
     probe(readlinkSync(`/proc/self/fd/${fd}`));
     fs.fsyncSync(fd);
   }, renameSync(from: string, to: string) {
@@ -31,7 +39,39 @@ function locations() {
   return { base };
 }
 
-afterEach(() => { probe.mockReset(); vi.unstubAllEnvs(); });
+afterEach(() => { probe.mockReset(); clearing.mockReset(); vi.unstubAllEnvs(); });
+
+it.each(['read', 'replace', 'remove'])('finishes the fence and durable kill despite failed marker or slot %s', async fault => {
+  const box = createRemoteAgentSandbox();
+  vi.stubEnv('XDG_RUNTIME_DIR', box.env.XDG_RUNTIME_DIR);
+  const { advance, send, sent, client, store } = await rollingLink({}, 120_000, box);
+  const disk = join(resolveExclusionsDir(box), 'runner-authority.json');
+  const marker = readFileSync(disk, 'utf8');
+  const slot = resolveRunnerAuthorityPath(store);
+  let failures = 0;
+  function fail() {
+    failures++;
+    throw Object.assign(new Error(fault), { code: fault === 'replace' ? 'ENOSPC' : 'EACCES' });
+  }
+  if (fault === 'replace') {
+    rmSync(dirname(slot), { recursive: true });
+    probe.mockImplementation(path => { if (path === disk) fail(); });
+  } else {
+    clearing.mockImplementation((op, path) => {
+      if (op === fault && path === (op === 'read' ? disk : slot)) fail();
+    });
+  }
+  advance(8000);
+  expect(failures).toBeGreaterThan(0);
+  expect(client.getAuthority()).toBeNull();
+  send('kill', { killId: 'queued' });
+  expect(readRemoteControlKillFlag(box.root).kill).toBe(true);
+  expect(client.getState()).toBe('killed');
+  expect(sent).toEqual(['bye']);
+  clearing.mockReset();
+  expect(readFileSync(disk, 'utf8')).toBe(marker);
+  if (fault === 'remove') expect(readRunnerAuthority(store).state).toBe('invalid');
+});
 
 it('keeps all four guards if the runtime base vanishes and only republishes in a private base', async () => {
   const box = createRemoteAgentSandbox();
