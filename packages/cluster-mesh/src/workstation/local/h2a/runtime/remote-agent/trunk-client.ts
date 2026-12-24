@@ -569,7 +569,7 @@ interface PendingAuthoritySnapshot {
 
 interface SyncConnectionState {
   generation: number;
-  state: "idle" | "staging" | "discarded" | "applied" | "active";
+  state: "idle" | "staging" | "applied" | "active";
   initialCompleted: boolean;
   stager: AuthoritySyncStager | null;
   pending: PendingAuthoritySnapshot | null;
@@ -1434,7 +1434,6 @@ export class TrunkClient {
     conn.authority = parse.authority;
     conn.hardDeadlineFloor = createDeadlineFloor(parse.hardExpiresAtMs);
     const boundExpiresAtMs = Math.min(parse.authority.authorityExpiresAtMs, conn.hardDeadlineFloor.current());
-    void this.#qualifyClock(conn, boundExpiresAtMs, true).catch(() => undefined);
     // Keep the earliest accepted hard ceiling across transport loss and reconnect.
     const deadline = server.bootMs + (parse.hardExpiresAtMs - server.serverNowMs);
     this.#hardDeadlineBootMs = Math.min(this.#hardDeadlineBootMs ?? deadline, deadline);
@@ -1566,17 +1565,12 @@ export class TrunkClient {
     }
   }
 
-  #invalidateAuthoritySyncByFloor(conn: ActiveConnectionState): void {
+  #invalidateAuthoritySyncByFloor(conn: ActiveConnectionState): boolean {
     const sync = conn.sync;
-    if (!sync || !this.#instanceManager) return;
-    const floor = this.#instanceManager.currentRevisionFloor();
-    if (sync.state === "staging" && sync.stager && floor > sync.stager.getStateRevision()) {
-      sync.state = "discarded";
-      sync.stager = null;
-    } else if (sync.state === "applied" && sync.pending && floor > sync.pending.stateRevision) {
-      sync.state = "discarded";
-      sync.pending = null;
-    }
+    const revision = sync?.stager?.getStateRevision() ?? sync?.pending?.stateRevision;
+    if (revision === undefined || !this.#instanceManager || revision >= this.#instanceManager.currentRevisionFloor()) return false;
+    this.#closeSyncFault(conn, "sync-revision-stale");
+    return true;
   }
 
   #dispatchSyncingRecord(conn: ActiveConnectionState, rec: TrunkRecord): void {
@@ -1663,7 +1657,6 @@ export class TrunkClient {
         this.#closeSyncFault(conn);
         return;
       }
-      if (sync.state === "discarded") return;
       if (sync.state !== "staging" || !sync.stager) {
         this.#closeSyncFault(conn);
         return;
@@ -1680,7 +1673,6 @@ export class TrunkClient {
         this.#closeSyncFault(conn);
         return;
       }
-      if (sync.state === "discarded") return;
       if (sync.state !== "staging" || !sync.stager) {
         this.#closeSyncFault(conn);
         return;
@@ -1692,6 +1684,8 @@ export class TrunkClient {
       }
       const revokedIds = res.revocations.map((r) => r.instanceId);
       const effectiveRevoked = this.#instanceManager.applyAuthorityRevocations(revokedIds, res.stateRevision);
+      if (!this.#instanceManager.revocationsDurable()) return this.#closeSyncFault(conn, "instance-registry-unavailable");
+      if (this.#invalidateAuthoritySyncByFloor(conn)) return;
       this.#opts.catalogue.applyRevokedInstances(effectiveRevoked);
 
       sync.stager = null;
@@ -1738,11 +1732,18 @@ export class TrunkClient {
     };
 
     if (!sync.initialCompleted) {
+      if (!conn.authority || !conn.hardDeadlineFloor) return this.#closeSyncFault(conn);
       sync.initialCompleted = true;
-      conn.phase = "ready";
       // H7: the broker has just heard from us, so this is the reading its own
       // pong window starts from if this link is later lost without a close.
       this.#noteBrokerPongSent();
+      if (this.#fenceIfExpired(conn)) return;
+      // Starting the sampler can itself block. Keep it and publication
+      // outside admission, using the absolute deadline accepted at ready.
+      const bound = Math.min(conn.authority.authorityExpiresAtMs, conn.hardDeadlineFloor.current());
+      void this.#qualifyClock(conn, bound, true).catch(() => undefined);
+      if (this.#fenceIfExpired(conn)) return;
+      conn.phase = "ready";
       this.#linkGeneration = conn.linkGeneration;
       this.#state = "ready";
       this.#backoffAttempt = 0;
@@ -2370,11 +2371,11 @@ export class TrunkClient {
     this.#notifyTermination(state, at);
   }
 
-  #closeSyncFault(conn: ActiveConnectionState): void {
-    if (!conn.closed) {
-      this.#sendRecord(conn, { t: "err", ch: 0, code: "sync-state-invalid", retryable: false });
-    }
-    this.#closeProtocolError(conn, "sync-state-invalid");
+  #closeSyncFault(conn: ActiveConnectionState, code = "sync-state-invalid"): void {
+    // A slow revocation write may have crossed expiry. Let the stop scan
+    // finish in that case so a queued kill still takes precedence.
+    this.#sendRecord(conn, { t: "err", ch: 0, code, retryable: false });
+    if (!conn.closed && !conn.draining) this.#closeProtocolError(conn, code);
   }
 
   #closeProtocolError(conn: ActiveConnectionState, code: string): void {
@@ -2595,6 +2596,9 @@ export class TrunkClient {
 
   #persistStatus(patch: Partial<TrunkLinkStatus>): void {
     this.#pendingStatusPatch = { ...(this.#pendingStatusPatch ?? {}), ...patch };
+    // Coalesce syncing into activation or failure. Even the status lock
+    // can require a disk sync.
+    if (this.#state === "syncing") return;
     // A runtime cleanup can leave a clock-only update as the first write.
     // Seed the link fields only if there is no status under the lock.
     const res = writeLinkStatusFile(this.#opts.root, this.#pendingStatusPatch, {
