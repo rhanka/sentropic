@@ -104,6 +104,8 @@ export const OPEN_TIMEOUT_MS = 10_000;
 export const AWAY_MS = 47_000;
 /** The site keeps the control of a page whose link was cut this long, and lets nobody have it. */
 const KEPT_MS = 30_000;
+/** A program moves its cursor once it has read what a person wrote: at most this long after. */
+const FOLLOW_MS = 1_000;
 
 function encode(bytes: Uint8Array): string {
   return btoa(String.fromCharCode(...bytes));
@@ -672,7 +674,10 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     pending.set(next, bytes.length);
     pendingBytes += bytes.length;
     // Who writes reads the answer.
-    if (origin === 'user') surface.toEnd?.();
+    if (origin === 'user') {
+      surface.toEnd?.();
+      followed = Date.now() + FOLLOW_MS;
+    }
     return next;
   }
 
@@ -694,7 +699,12 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     if (left) options.acted?.(ANSWER.test(data));
     return left;
   }
-  const elsewhere = () => options.acted?.(false);
+  // Until then the lines go with the cursor: the end of what a person wrote at once is in sight. A finger that moves them ends it.
+  let followed = 0;
+  const elsewhere = () => {
+    followed = 0;
+    options.acted?.(false);
+  };
   // A finger that scrolls is taken away from the page.
   for (const sign of ['wheel', 'pointercancel']) view.addEventListener(sign, elsewhere, { capture: true, passive: true });
   /** Sends a text and its return, as long as it is `open`. `done` says once what became of it. False: it did not even start. */
@@ -1309,7 +1319,11 @@ export function openTerminal(parent: HTMLElement, options: Options) {
           const window = credit;
           const before = emptied;
           surface.write(bytes, reply, () => {
-            if (!disposed && before === emptied) { arrived(frame); offerEnd(true); }
+            if (!disposed && before === emptied) {
+              if (Date.now() < followed) surface.toEnd?.();
+              arrived(frame);
+              offerEnd(true);
+            }
             // A write finished after a cut belongs to the window of the old connection.
             if (!disposed && !ended && credit === window) window.consumed(bytes.length);
           });

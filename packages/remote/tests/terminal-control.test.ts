@@ -100,6 +100,25 @@ test('should lead back to the last line who reads above it, and say that somethi
   assert.equal(shown(), '', 'who writes reads the answer');
 });
 
+test('should go with the cursor for as long as the program writes what a person has just written, unless they move the lines', (t) => {
+  t.mock.timers.enable({ apis: ['Date'] });
+  const { receive, root, window, surfaces: [surface], type } = terminal(t);
+  let moves = 0;
+  Object.assign(surface, { toEnd() { moves++; } });
+  /** How many times the lines went to the cursor meanwhile. */
+  const during = (run: () => void) => { const before = moves; run(); return moves - before; };
+  assert.equal(during(() => receive(out(2))), 0, 'nobody wrote');
+  assert.equal(during(() => type('a long line, said at once')), 1);
+  assert.equal(during(() => receive(out(3), out(4))), 2, 'the program moves its cursor now only');
+  t.mock.timers.tick(1_000);
+  assert.equal(during(() => receive(out(5))), 0, 'what comes a second later is not for what the person wrote');
+  for (const sign of ['wheel', 'pointercancel']) {
+    type('b');
+    root.querySelector('#terminal-output')!.dispatchEvent(new window.Event(sign, { bubbles: true }) as unknown as Event);
+    assert.equal(during(() => receive(out(6))), 0, 'the lines stay where a finger has put them: ' + sign);
+  }
+});
+
 test('should say why control went during a cut, and offer to take it again', (t) => {
   const { receive, status, view, root, type } = terminal(t);
   type('a');

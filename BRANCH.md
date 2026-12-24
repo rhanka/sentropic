@@ -135,6 +135,7 @@
   - [x] Who comes back to the page while the window of the passkey is still open can start over at once, and a proof that comes after all is still taken.
   - [x] A stop that never left says so, and what kept it: no control, or a text that was still leaving.
   - [x] A plan or another request that the workstation cut says that its rest is in the terminal; no name of a tool stands above a plan in place of a reason.
+  - [x] The end of a line written at once, by a dictation or a paste, is in sight once the program has written it, unless a finger moved the lines.
 - [ ] **Lot 6 — Gate**
   - [ ] `make -f packages/remote/Makefile typecheck-remote` and `test-remote`.
   - [x] Captures of the browser gate at 1440, 768 and 412 px, in a light and in a dark browser.
