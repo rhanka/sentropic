@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.51.0
+
+- Remote reads the conversation of a shared Claude session: live text (through
+  the plugin in `assets/claude-live-text`), older messages after an agreement
+  typed on the workstation terminal, stop and withdrawal. The conversation is
+  sent as written: passwords and keys are not hidden.
+- Notices of what Claude waits for are built and switched off.
+- A terminal opens at the present: the screen of now with the last lines above,
+  then live output. Without a screen from the host, the kept output is sent.
+- The link recovers after a sleep or a network change, and admits the
+  workstation without disk writes during synchronisation.
+- Upgrade: an older program refuses the whole share list once a history
+  agreement is recorded.
+
 ## 0.48.3
 
 - The package now ships `dist/package.json`, written by the build:

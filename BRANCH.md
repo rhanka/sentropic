@@ -127,7 +127,7 @@
   - [ ] Typecheck & Lint
   - [x] Retest UI, API and e2e: N-A, no change under `ui`, `api/src` or `e2e`.
   - [ ] Full cluster-mesh suite in the CI.
-  - [ ] Bump `packages/cluster-mesh` to `0.51.0` (`BRCV-EX1`).
+  - [x] Bump `packages/cluster-mesh` to `0.51.0` (`BRCV-EX1`).
   - [ ] Final gate step 1: create/update PR using `BRANCH.md` text as PR body (source of truth).
   - [ ] Final gate step 2: run/verify branch CI on that PR and resolve remaining blockers.
   - [ ] Final gate step 3: once UAT + CI are both `OK`, commit removal of `BRANCH.md`, push, and merge.
