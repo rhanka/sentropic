@@ -4,7 +4,7 @@
 - [ ] From Remote, a person reads the conversation of a shared Claude session running on their workstation, sees what it writes and what it waits for, and opens its terminal at the present; the workstation decides what may leave.
 
 ## Scope / Guardrails
-- [x] Scope limited to `packages/cluster-mesh`, release version strings (`BRCV-EX1`) and the structured chat specification (`BRCV-EX3`).
+- [x] Scope limited to `packages/cluster-mesh`, the structured chat specification (`BRCV-EX4`), the release versions (`BRCV-EX1`) and the Remote unlock test (`BRCV-EX3`).
 - [x] No migration, no route, no new runtime dependency.
 - [x] Make-only workflow; `ENV=test-cm-conversation` as the last argument; heavy gates run in the CI.
 - [x] Isolated worktree `tmp/cm-integration`; the root workspace stays untouched.
@@ -16,12 +16,13 @@
   - `BRANCH.md`
   - `packages/cluster-mesh/**`
   - `spec/SPEC_EVOL_REMOTE_FASTLANE.md`
+  - `packages/remote/tests/browser-gate/unlock.browser.ts`
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`
   - `docker-compose*.yml`
   - `.cursor/rules/**`
   - `plan/NN-BRANCH_*.md`
-  - `api/**`, `ui/**`, `apps/**` and `packages/remote/**`, except under `BRCV-EX1`
+  - `api/**`, `ui/**`, `apps/**` and `packages/remote/**`, except under `BRCV-EX1` and `BRCV-EX3`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
   - `package-lock.json`
   - `api/package-lock.json`
@@ -32,7 +33,8 @@
   - Include reason, impact, and rollback strategy.
 
 ## Feedback Loop
-- [x] `BRCV-EX3` — `attention` Update section 7.6 of `spec/SPEC_EVOL_REMOTE_FASTLANE.md` with A1 as requested in the answer contract. The change documents Claude's one-time choices and the link limit. Revert the section with the grammar to roll back.
+- [x] `BRCV-EX3` — `attention` (CM-CI-3) — `packages/remote/tests/browser-gate/unlock.browser.ts`. The socket can hide the banner before the recovery POST completes. Wait for the reply and its visible confirmation within the same deadline. Test only. Revert this patch to restore the banner-only wait.
+- [x] `BRCV-EX4` — `attention` Update section 7.6 of `spec/SPEC_EVOL_REMOTE_FASTLANE.md` with A1 as requested in the answer contract. The change documents Claude's one-time choices and the link limit. Revert the section with the grammar to roll back.
 - [x] `BRCV-EX1` — `attention`: `package-lock.json`, `api/package-lock.json`, `packages/remote/package.json` (`clusterMeshCandidate`). Reason: the CI asks for a version bump of cluster-mesh and these files mirror that number. Impact: version strings only, no dependency change. Rollback: restore `0.48.3` in the three files.
 - [x] `BRCV-EX2` — `attention`: the comments leaf accepts cluster-mesh below `0.52.0` (`packages/cluster-mesh/src/modules/catalog.ts`, `packages/cluster-mesh/tests/modules/registry.spec.ts`), as each release raised it before. Reason: `validate-cluster-mesh (comments installed)` refused `0.51.0`. Both files are already in the allowed paths; this line records the change of an accepted range. Impact: one range and its test. Rollback: revert the commit.
 - [ ] `BRCV-FL1` — `attention` (review, minor): a `down` that joins a `killed` stop now keeps 1,500 ms for its private cleanup; `down` then `lifetime-exceeded` still loses the hard-expiry scan.
@@ -45,7 +47,8 @@
 - [ ] `BRCV-FL8` — `attention`: mixed versions are unchanged; an older CLI or worker can leave private files without warning, and refuses the whole share list once a history agreement is recorded.
 - [ ] `BRCV-FL9` — `attention` (review of the sentence lot, five minors): in two fault cases the notice can precede the sentence within one refresh; an unchanged file skips the replay binding, with no disclosure; a finished file without removal token stays until the reader removes it; with a misaligned transcript the end of a sentence is left out behind a gap.
 - [ ] `BRCV-FL10` — `attention`: terminal opening limits: output is not masked, as before; a whole cursor of 2 or more needs a validated screen, otherwise the resume is refused and a fresh open is needed; a change of height alone can lose lines above until h2a refreshes its history; live resize needs the relay of stp-apps and the page; tmux sessions stay not operable.
-- [ ] `BRCV-FL11` — `attention`: second review of the terminal commits rendered: 0 blocker; both majors of the first review are closed; the last case is in correction (a cut after `term.opened` and before the screen, then a resume at the same number); 7 minors.
+- [x] `BRCV-FL11` — `acknowledge`: terminal reviews closed. Second review: 0 blocker, and its last major is corrected in this branch (a contiguous replacement screen is marked before its first byte). Review of the follow-up lot and of its join: PASS, 0 blocker, 0 major, 4 minors (`BRCV-FL12`). The last lot (CI and terminal corrections) has no independent review of its own.
+- [ ] `BRCV-FL12` — `attention` (review, four minors): a refused catalogue that stays unchanged keeps conversations closed until a change or a reconnection; one unreadable boot time disables parking until the worker restarts; a dead sender whose process id is reused can block the confirmation of a stop; the comment above `SEND_WAIT_NOTICES` still states the former precondition.
 
 ## AI Flaky tests
 - [x] N-A: no AI provider in the automated tests of this scope.
@@ -60,8 +63,17 @@
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**
-  - [x] Started from `origin/main` at `fab25f9dcd`; `origin/main` at `7c1d3b4714` merged in.
+  - [x] Started from `origin/main` at `fab25f9dcd`; `origin/main` at `7c1d3b4714`, `9b22468562` and `9b5c28451d`, merged in.
   - [x] Scope validated: before `BRCV-EX1`, every file of `origin/main...HEAD` is under `packages/cluster-mesh`.
+- [x] From `origin/main` at `9b5c28451d`, the remote screen and no work of this branch: **Lot 5i — After the trials of the small lot** (one test seen failing first for each defect)
+  - [x] The lines of the past that a person asks to see let nothing in, by any way, until the output of now is there: the page says so over them, and what closes the keys ends by itself.
+  - [x] Whoever takes control or types in the terminal before a conversation is known stays there: the page says that the conversation is ready, and one tap shows it.
+  - [x] Nor does a text of the terminal that waited for control leave once the terminal opened again, or the terminal answer its program by itself. A message of the conversation and a stop do not wait for the lines of the terminal, and a message never answers a question of Claude.
+  - [x] Who comes back to the page while the window of the passkey is still open can start over at once, and a proof that comes after all is still taken.
+  - [x] A stop that never left says so, and what kept it: no control, or a text that was still leaving.
+  - [x] A plan or another request that the workstation cut says that its rest is in the terminal; no name of a tool stands above a plan in place of a reason.
+  - [x] The end of a line written at once, by a dictation or a paste, is in sight once the program has written it, unless a finger moved the lines.
+  - [x] No sign of the French words of a long opening goes alone to the next line.
 
 - [ ] **Lot 1 — Conversation of a Claude session**
   - [x] Find the transcript of one running Claude process and read it within bounds.

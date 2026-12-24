@@ -77,13 +77,13 @@ export function mountPromptBar(parent: HTMLElement, options: PromptBarOptions) {
   parent.append(bar);
   /**
    * The field is always open: a text can wait in it for control, or for the workstation. The keys need control.
-   * `blank`: nothing leaves before the screen shows. The button has its words already: nothing moves when it does.
+   * `early`: nothing leaves before the output of now is there. The button has its words already: nothing moves then.
    */
-  function show(next: SendState, control: boolean, blank = false) {
+  function show(next: SendState, control: boolean, early = false) {
     state = next;
     keys = control;
     setText(sendButton, sendLabels[next]);
-    sendButton.disabled = blank || next === 'off' || next === 'over';
+    sendButton.disabled = early || next === 'off' || next === 'over';
     input.readOnly = next === 'over';
     chips.setAttribute('aria-disabled', String(!control));
     for (const chip of chipButtons) chip.disabled = !control;

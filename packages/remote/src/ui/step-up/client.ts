@@ -27,10 +27,14 @@ export type StepUpSchedule = (delayMs: number, callback: () => void) => () => vo
 type PopupWindow = Pick<Window, 'closed' | 'close' | 'postMessage'>;
 
 const START_TICKET = /^[A-Za-z0-9_-]{22}$/;
+/** The person is back on this page: from another window, or from another tab of a phone. */
+const FRONT = ['focus', 'visibilitychange'] as const;
 
 export interface MessageTarget {
   addEventListener(type: 'message', listener: (event: MessageEvent) => void): void;
   removeEventListener(type: 'message', listener: (event: MessageEvent) => void): void;
+  addEventListener(type: typeof FRONT[number], listener: (event: Event) => void): void;
+  removeEventListener(type: typeof FRONT[number], listener: (event: Event) => void): void;
 }
 
 export interface BrowserStepUpClientOptions {
@@ -42,7 +46,7 @@ export interface BrowserStepUpClientOptions {
   readonly retryMs?: number;
   readonly ticketTtlMs?: number;
   readonly baseHref?: string;
-  /** The window whose `message` events are read: the page the popup talks back to. */
+  /** The window of this page: the popup talks back to it, and the person comes back to it. */
   readonly messageTarget?: MessageTarget;
   readonly window?: Pick<Window, 'location' | 'open'> & {
     readonly BroadcastChannel?: typeof BroadcastChannel;
@@ -150,9 +154,12 @@ export function createBrowserStepUpClient(
     // `pending()` reports the close when it came from another tab instead. A wake-up seen
     // before any handoff is untrusted and suppresses nothing.
     let wakeAfterHandoff = false;
-    // `step-up-pending` answers received since our popup closed: see `pending()`.
+    // `step-up-pending` answers received since our popup closed, or since `front`: see `pending()`.
     let pendingSinceClose = 0;
     let detached = false;
+    // The person came back to this page after a wake-up, and the popup is still open: see `pending()`.
+    let front = false;
+    let cancelFront: (() => void) | undefined;
     let cancelTimeout: (() => void) | undefined;
     let cancelPoll: (() => void) | undefined;
     let cancelGrace: (() => void) | undefined;
@@ -168,12 +175,15 @@ export function createBrowserStepUpClient(
       cancelGrace = undefined;
       cancelRetry?.();
       cancelRetry = undefined;
+      cancelFront?.();
+      cancelFront = undefined;
       for (const channel of channels) {
         channel?.removeEventListener('message', onChannelMessage);
         detach(channel);
       }
       channels.length = 0;
       messageTarget?.removeEventListener('message', onWindowMessage);
+      for (const type of FRONT) messageTarget?.removeEventListener(type, onFront);
       signal.removeEventListener('abort', onAbort);
       flowOpen = false;
       if (closePopup) closeQuietly(popup);
@@ -246,6 +256,21 @@ export function createBrowserStepUpClient(
       handlers.onDetached?.();
     }
 
+    // The person is back on this page and the popup is still open: it can be lost behind other
+    // windows, or show a page that failed. The ceremony goes on, and starting over is offered at
+    // once. Our done page wakes this one up before it closes and gives the focus back, hence the
+    // grace. A popup that reads as closed is told by its own poll.
+    function onFront({ target }: Event) {
+      if ((target as Document | null)?.visibilityState === 'hidden') return;
+      cancelFront?.();
+      cancelFront = schedule(closedGraceMs, () => {
+        cancelFront = undefined;
+        if (!started) return;
+        if (wakeAfterHandoff) front = true;
+        else if (!popupClosed()) reportDetached();
+      });
+    }
+
     // One wake-up triggers exactly one retry and never settles the ceremony. A wake-up
     // seen while the ticket is handed off reads as our done page, so a closed popup
     // afterwards is its self-close: arm suppression and drop any armed close grace. A
@@ -313,6 +338,7 @@ export function createBrowserStepUpClient(
     } else {
       signal.addEventListener('abort', onAbort, { once: true });
       messageTarget?.addEventListener('message', onWindowMessage);
+      for (const type of FRONT) messageTarget?.addEventListener(type, onFront);
       // The closed-poll and the timeout run from the open: the popup may sit blank until
       // the ticket arrives over the socket.
       cancelTimeout = schedule(timeoutMs, () => {
@@ -363,7 +389,7 @@ export function createBrowserStepUpClient(
         postTicketIfHeld();
       },
       pending() {
-        if (settled || !posted || !popupClosed()) return;
+        if (settled || !posted || !(front || popupClosed())) return;
         pendingSinceClose += 1;
         if (pendingSinceClose > 1) reportDetached();
       },

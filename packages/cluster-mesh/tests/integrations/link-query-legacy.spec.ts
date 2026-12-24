@@ -3,9 +3,9 @@ import { expect, it, vi } from 'vitest';
 import { createTrunkAdapter } from '../../../remote/src/server/trunk-v1.ts';
 import { InMemoryControlStateStore } from '../../../remote/src/server/control-state-store.ts';
 import { loadNodeKey } from '../../src/workstation/local/h2a/runtime/remote-agent/node-key.js';
-import { querySite } from './fixtures/query-site.js';
-import { FAKE_ENROLMENT } from './fixtures/remote-agent-sandbox.js';
-import { epoch } from './fixtures/rolling-link.js';
+import { querySite } from '../workstation/fixtures/query-site.js';
+import { FAKE_ENROLMENT } from '../workstation/fixtures/remote-agent-sandbox.js';
+import { epoch } from '../workstation/fixtures/rolling-link.js';
 
 vi.mock('#cluster-mesh/trunk', () => import('../../src/trunk/index.js'));
 

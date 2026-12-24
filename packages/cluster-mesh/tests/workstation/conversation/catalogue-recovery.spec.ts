@@ -26,6 +26,55 @@ async function watched() {
   return { ...link, summaries, starts, fail, recover: (truncatedRows = 0) => emit({ ...original, truncatedRows }) };
 }
 
+it('retries a stable refusal after a minute and reads grants again', async () => {
+  const { broker, sid, where, starts, fail, contract } = await watched();
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    fail();
+    expect(clearShareOptIn(sid, where).ok).toBe(true);
+    vi.advanceTimersByTime(59_999);
+    expect(starts).toHaveBeenCalledTimes(1);
+    vi.mocked(contract.planCatalogueSnapshot).mockImplementationOnce(() => { throw new Error('busy'); });
+    vi.advanceTimersByTime(1);
+    expect(broker.of('err')).toHaveLength(1);
+    expect(starts).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(60_000);
+    expect(starts).toHaveBeenCalledTimes(2);
+  } finally { vi.useRealTimers(); }
+  await until(() => broker.of('cat.snapshot.end').length === 3);
+  expect(broker.of('cat.snapshot.end')[2]!.totalRows).toBe(0);
+});
+
+it('reports each changed refusal once and cancels its retry on watch stop', async () => {
+  const { broker, fail, recover, contract, starts, onAudit } = await watched();
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const schedule = vi.spyOn(globalThis, 'setTimeout');
+  const cancel = vi.spyOn(globalThis, 'clearTimeout');
+  try {
+    fail();
+    const plan = vi.mocked(contract.planCatalogueSnapshot).mockReturnValue({ partCount: 1000, totalEncodedBytes: 500_000 });
+    vi.advanceTimersByTime(120_000);
+    expect(plan).toHaveBeenCalledTimes(3);
+    expect(broker.of('err')).toHaveLength(1);
+    recover(2);
+    recover(2);
+    vi.advanceTimersByTime(60_000);
+    expect(broker.of('err')).toHaveLength(2);
+    expect(onAudit.mock.calls.filter(([event]) => event.kind === 'catalogue-too-large')).toHaveLength(2);
+    const retry = schedule.mock.calls.map(([, delay]) => delay).lastIndexOf(60_000);
+    expect(retry).toBeGreaterThanOrEqual(0);
+    broker.say({ t: 'watch.stop', ch: 1 });
+    expect(cancel).toHaveBeenCalledWith(schedule.mock.results[retry]!.value);
+    vi.advanceTimersByTime(60_000);
+    expect(plan).toHaveBeenCalledTimes(5);
+    expect(starts).toHaveBeenCalledTimes(1);
+  } finally {
+    schedule.mockRestore();
+    cancel.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
 it.each([false, true])('restores the whole list and fresh notices once after refusal (withdrawn=%s)', async withdrawn => {
   const { broker, client, sid, where, summaries, starts, fail, recover } = await watched();
   fail();
