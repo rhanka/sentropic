@@ -3,6 +3,7 @@ import type { ChatArgument, ChatBlock, ChatMessage, ThreadAnchor } from '../ds/c
 import type { MessageKey } from '../i18n/messages.ts';
 import { localeOf, t } from '../i18n/text.ts';
 import type { OlderState } from './history.ts';
+import { plain } from './model.ts';
 import type { Block, Message, Permission, Tool } from './model.ts';
 import { requestOf } from './request.ts';
 
@@ -34,7 +35,7 @@ export function subjectOf(args: string): string | undefined {
   let text = '';
   try { text = JSON.parse(literal.replace(/\\u[0-9a-f]{0,3}$/i, '') + '"'); } catch { return undefined; }
   if (name.endsWith('path')) text = text.split(/[/\\]/).filter(Boolean).at(-1) ?? '';
-  const line = text.trim().split('\n', 1)[0];
+  const line = plain(text).trim().split('\n', 1)[0];
   return line ? [...line].slice(0, 120).join('') : undefined;
 }
 

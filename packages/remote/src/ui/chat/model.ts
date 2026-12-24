@@ -37,7 +37,7 @@ const REQUEST = 2 ** 16;
 /** The positions in which an exact repeat is told from a conflict. */
 const WINDOW = 512;
 const EVENT = 65536;
-/** The name of the tool of a request. A workstation gives as many characters at most. */
+/** The name of a tool. A workstation gives as many characters at most. */
 const NAME = 64;
 /** What an eye does not see, or what turns the order of the letters round. A line break and a tab are seen. */
 const UNSEEN = /(?![\n\t ])[\p{C}\p{Z}\p{DI}\u2800]/gu;
@@ -70,9 +70,10 @@ function ask(tool: Tool, more: string): Tool {
   return tool;
 }
 
-/** The words of a request, as a person can judge them: what is not seen is written out, so a command never looks like another one. */
-const plain = (words: string) => words.replaceAll('\r\n', '\n').replace(UNSEEN, (letter) =>
+/** The words of a call or of a request, as a person can judge them: what is not seen is written out, so a command never looks like another one. */
+export const plain = (words: string) => words.replaceAll('\r\n', '\n').replace(UNSEEN, (letter) =>
   letter.replace(/[^]/g, (unit) => '\\u' + unit.charCodeAt(0).toString(16).padStart(4, '0')));
+const named = (name: string) => plain(name.length > NAME ? name.slice(0, NAME) + '…' : name);
 
 /** Adds one event to its turn. */
 function reduce(turns: Turns, { type, streamId, data }: Piece): void {
@@ -90,7 +91,7 @@ function reduce(turns: Turns, { type, streamId, data }: Piece): void {
       side(turns, 'assistant', streamId).blocks.push({
         type: 'permission', key: 'permission:' + displayId,
         // Without one of the three, the page does not know what is asked.
-        tool: name && target && detail ? plain(name.length > NAME ? name.slice(0, NAME) + '…' : name) : 'unknown',
+        tool: name && target && detail ? named(name) : 'unknown',
         target: plain(target), detail: plain(detail), scope: String(scope), expiresAt: Number(expiresAt),
       });
     } else if (data.state === 'approval_resolved') {
@@ -110,7 +111,7 @@ function reduce(turns: Turns, { type, streamId, data }: Piece): void {
     const key = 'tool:' + data.tool_call_id;
     let tool = blocks.find((block): block is Tool => block.key === key);
     if (!tool) blocks.push(tool = { type: 'tool-call', key, name: '', args: '', status: 'running', cut: false });
-    if (type === 'tool_call_start') { tool.name = String(data.name); tool.args = ''; ask(tool, String(data.args ?? '')); }
+    if (type === 'tool_call_start') { tool.name = named(String(data.name)); tool.args = ''; ask(tool, String(data.args ?? '')); }
     else if (type === 'tool_call_delta') ask(tool, String(data.delta));
     else if (type === 'tool_call_result' && tool.status === 'running') {
       const { status, output } = data.result as Fields;

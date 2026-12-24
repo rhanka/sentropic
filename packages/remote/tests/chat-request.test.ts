@@ -36,6 +36,15 @@ test('a written file shows its lines, and any other request its arguments, witho
   assert.deepEqual([read('make test'), ask(['a', 'b'])], [['undefined: make test'], [{ name: '0', text: 'a' }, { name: '1', text: 'b' }]]);
 });
 
+test('a request writes out what an eye cannot see, in a name, in a text and in a change', () => {
+  assert.deepEqual(read(JSON.stringify({ file_path: 'work/\u202etxt.exe', ['no\u200bte']: 'one\u00a0day\r\ntwo\tdays', list: [{ ['\u2066key']: '\x1b[2K' }] })), [
+    'File: work/\\u202etxt.exe', '  one\\u00a0day\n  two\tdays', '  -\n    \\u2066key: \\u001b[2K',
+  ]);
+  assert.deepEqual(ask({ ['no\u200bte']: 'x' }), [{ name: 'no\\u200bte', text: 'x' }]);
+  assert.deepEqual(read(JSON.stringify({ old_string: 'ls\nrm x', new_string: 'ls\nrm\u200b x' })), ['  ls\n- rm x\n+ rm\\u200b x']);
+  assert.deepEqual(read('ma\u202eke'), ['undefined: ma\\u202eke']);
+});
+
 test('a request whose end is missing shows what came', () => {
   const whole = JSON.stringify({ file_path, old_string: 'say("\\é");\nb', new_string: 'c' });
   for (let length = 0; length <= whole.length; length++) {

@@ -76,6 +76,7 @@ test('the line of a tool says what it is about, without the rest of its path', (
     ['{"command":"npm run build\\nnpm run lint"}', 'npm run build'], ['{"file_path":"/home/someone/work/src/weekly.ts","content":"x"}', 'weekly.ts'],
     ['{"file_path":"C:\\\\work\\\\weekly.ts"}', 'weekly.ts'], ['{"pattern":"TODO","path":"src"}', 'TODO'],
     ['{"command":"npm ru', 'npm ru'], ['{"command":"caf\\u00', 'caf'], ['{"command":"a\\', 'a'],
+    ['{"command":"ls\\r\\nrm x"}', 'ls'], ['{"file_path":"/work/\\u202etxt.exe"}', '\\u202etxt.exe'],
     ['{"other":1}', undefined], ['', undefined], ['{"command":""}', undefined],
   ] as const) assert.equal(subjectOf(args), subject, args);
   assert.equal(subjectOf(JSON.stringify({ command: '👋'.repeat(300) })), '👋'.repeat(120));
@@ -142,6 +143,14 @@ test('a request says what the agent waits for, and leads to the terminal', (t) =
   assert.equal(answers, 1);
 });
 
+/** The order of the letters turned round, a letter without a width or without ink, a key of the terminal, half a letter. */
+const HIDDEN = [
+  ['\u202e', '\\u202e'], ['\u2066', '\\u2066'], ['\u200f', '\\u200f'], ['\u200b', '\\u200b'], ['\ufeff', '\\ufeff'], ['\u00ad', '\\u00ad'],
+  ['\u3164', '\\u3164'], ['\ufe0f', '\\ufe0f'], ['\u00a0', '\\u00a0'], ['\u2800', '\\u2800'], ['\u2028', '\\u2028'], ['\0', '\\u0000'],
+  ['\b', '\\u0008'], ['\x1b', '\\u001b'], ['\r', '\\u000d'], ['\x7f', '\\u007f'], ['\x85', '\\u0085'], ['\ue000', '\\ue000'],
+  ['\u{e0041}', '\\udb40\\udc41'], ['\ud800', '\\ud800'],
+];
+
 test('a request shows what an eye cannot see, and no command passes for another one', (t) => {
   const { root, render } = mounted(t);
   const said = (toolName: unknown, detail: unknown, target: unknown) => {
@@ -150,13 +159,7 @@ test('a request shows what an eye cannot see, and no command passes for another 
     const [, reason, code] = [...root.querySelector('.st-chatPermission')!.children];
     return [code.getAttribute('aria-label'), reason.textContent, code.textContent];
   };
-  // The order of the letters turned round, a letter without a width or without ink, a key of the terminal, half a letter.
-  for (const [hidden, shown] of [
-    ['\u202e', '\\u202e'], ['\u2066', '\\u2066'], ['\u200f', '\\u200f'], ['\u200b', '\\u200b'], ['\ufeff', '\\ufeff'], ['\u00ad', '\\u00ad'],
-    ['\u3164', '\\u3164'], ['\ufe0f', '\\ufe0f'], ['\u00a0', '\\u00a0'], ['\u2800', '\\u2800'], ['\u2028', '\\u2028'], ['\0', '\\u0000'],
-    ['\b', '\\u0008'], ['\x1b', '\\u001b'], ['\r', '\\u000d'], ['\x7f', '\\u007f'], ['\x85', '\\u0085'], ['\ue000', '\\ue000'],
-    ['\u{e0041}', '\\udb40\\udc41'], ['\ud800', '\\ud800'],
-  ]) {
+  for (const [hidden, shown] of HIDDEN) {
     assert.deepEqual(said(`Ba${hidden}sh`, `Read${hidden} it`, `rm ${hidden}x # ls`), [`Ba${shown}sh`, `Read${shown} it`, `rm ${shown}x # ls`], shown);
   }
   // The lines and the tabs of a plan stay, and so do the letters of every language.
@@ -164,6 +167,24 @@ test('a request shows what an eye cannot see, and no command passes for another 
   assert.deepEqual(said('ExitPlanMode', plan, plan.replaceAll('\n', '\r\n')), ['ExitPlanMode', plan, plan]);
   const [name] = said('\u202e'.repeat(60_000), 'Read it', 'ls');
   assert.ok(name!.startsWith('\\u202e') && name!.length < 500, 'a name is short, whatever it holds');
+});
+
+test('the line of a call shows what an eye cannot see too, and so does what it asks for', (t) => {
+  const { root, render, line } = mounted(t);
+  const calls = tape('t');
+  HIDDEN.forEach(([hidden], at) => calls.tool('call-' + at, `Ba${hidden}sh`, { command: `${hidden}rm ${hidden}x # ls`, [`no${hidden}te`]: [`Read${hidden} it`] }));
+  render(turnsOf(calls.events));
+  for (const [, shown] of HIDDEN) {
+    const call = line(`Ba${shown}sh · ${shown}rm ${shown}x # ls · completed`);
+    call.click();
+    assert.equal(root.querySelector('.st-chatToolCall__body')!.textContent, `Requestcommand${shown}rm ${shown}x # lsno${shown}te- Read${shown} it`);
+    call.click();
+  }
+  const long = tape('long');
+  long.tool('long', '\u202e'.repeat(60_000), { command: 'ls' });
+  render(turnsOf(long.events));
+  const name = root.querySelector('.st-chatToolCall__name')!.textContent!;
+  assert.ok(name.startsWith('\\u202e') && name.length < 500, 'a name is short, whatever it holds');
 });
 
 test('a request that lacks its tool, its reason or its content leads to the terminal, where the detail is', (t) => {

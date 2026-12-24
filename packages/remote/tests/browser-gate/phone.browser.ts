@@ -98,6 +98,18 @@ test('should show the lines of a change and of a written file, and the whole pat
   assert.doesNotMatch(await conversation.innerText(), /\\n|\{"|"(?:file_path|old_string|new_string|content)"/, 'nothing that only a program reads');
 });
 
+test('should write out what an eye cannot see in a call, on its line and in what it asks for', async (t) => {
+  const turn = tape('hidden');
+  turn.user('Remove the old chart.');
+  turn.tool('clean', 'Bash', { command: 'rm \u202egvs.dlo\u202c # chart', description: 'Remove\u200b the chart' }, 'done');
+  turn.done();
+  const { page, conversation } = await opened(t, turn.events);
+  const command = 'rm \\u202egvs.dlo\\u202c # chart';
+  await conversation.getByRole('button', { name: ['Bash', command, fr('chat.tool.completed')].join(' · '), exact: true }).tap({ timeout: 5_000 });
+  for (const text of [command, 'Remove\\u200b the chart']) assert.equal(await shows(page, text), true, text);
+  await page.screenshot({ path: '/shots/phone-unseen.png' });
+});
+
 test('should keep the place of who reads the lines of a file while it is written', async (t) => {
   const line = (day: number) => `day ${day}: the total of its sales`;
   const request = JSON.stringify({ file_path: 'data/days.txt', content: Array.from({ length: 90 }, (_, at) => line(at + 1)).join('\n') });
