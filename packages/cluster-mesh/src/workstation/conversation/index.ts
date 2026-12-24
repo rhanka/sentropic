@@ -60,7 +60,7 @@ export function createConversationModule(options: ConversationOptions): Conversa
         current = { boot, mono };
       }
     } catch { /* A failed reading invalidates every parked reader. */ }
-    lastBoot = current?.boot ?? 0;
+    lastBoot = current?.boot ?? Infinity; // A broken clock cannot establish continuity again for this reader pool.
     for (const [stream, since] of parked) {
       if (!current || current.boot - since.boot >= PARK_MS ||
           current.mono < since.mono || current.mono - since.mono >= PARK_MS) drop(stream);
