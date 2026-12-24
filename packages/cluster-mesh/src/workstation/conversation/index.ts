@@ -31,6 +31,8 @@ export const CONVERSATION_POLL_MS = 250;
 /** The site keeps its own copy for the same time. */
 const PARK_MS = 120_000;
 const MAX_PARKED = 16;
+// Enable only after the page removes resolved cards, including "cancelled".
+const SEND_WAIT_NOTICES = false;
 
 export function createConversationModule(options: ConversationOptions): ConversationModule {
   const now = options.now ?? Date.now;
@@ -69,7 +71,7 @@ export function createConversationModule(options: ConversationOptions): Conversa
 
   function open(channel: ConversationChannel): ConversationStream {
     const stream = new ConversationStream(channel.identity, channel.sid, {
-      findSession, now, liveText,
+      findSession, now, liveText, sendWaitNotices: SEND_WAIT_NOTICES,
       onWithdrawn: reason => {
         for (const [ch, item] of live) if (item === stream) {
           live.delete(ch);

@@ -9,11 +9,13 @@ import { READ_WINDOW_BYTES, sourceStop, type SourceStopped } from './transcript-
 import { ShareUpdateInProgress } from './read-gate.js';
 import type { Current } from './handoff.js';
 import { ConversationJournal, type ConversationChannel } from './journal.js';
+import { waiting, WaitNotices } from './wait-notices.js';
 
 export type CloseReason = SourceStopped['reason'] | 'transcript-unavailable' | 'closed';
 
 export interface StreamOptions {
   readonly liveText?: LiveTextFiles;
+  readonly sendWaitNotices?: boolean;
   readonly findSession: (pid: number, prior: ClaudeSession | null) => Promise<ClaudeSession | null>;
   readonly now: () => number;
   readonly onWithdrawn: (reason: CloseReason) => void;
@@ -24,6 +26,7 @@ const READ_RETRIES = 3;
 /** One reader per mapping. Read at most one batch ahead of site credit. */
 export class ConversationStream {
   readonly #log: ConversationJournal;
+  readonly #notices?: WaitNotices;
   #channel: ConversationChannel | null = null;
   #session: ClaudeSession | null = null;
   #turns: ClaudeTurns | null = null;
@@ -45,6 +48,7 @@ export class ConversationStream {
 
   constructor(readonly identity: string, sid: string, readonly options: StreamOptions) {
     this.#log = new ConversationJournal(sid);
+    if (options.sendWaitNotices) this.#notices = new WaitNotices();
   }
 
   get producer() { return this.#log.producer; }
@@ -77,7 +81,7 @@ export class ConversationStream {
 
   #append(events: TurnEvent[], step: ClaudeTurns['liveStep']): void {
     try {
-      this.#log.append(events);
+      this.#log.append(this.#notices?.before(events) ?? events);
     } catch {
       // The follower or preview has already advanced. Drain the old producer
       // and recover from the file, even if its gap cannot be appended either.
@@ -96,7 +100,7 @@ export class ConversationStream {
     if (++this.#conflicts >= 2) this.#stopLive();
   }
 
-  async #sample(channel: ConversationChannel, caughtUp: boolean): Promise<void> {
+  async #sample(channel: ConversationChannel, caughtUp: boolean): Promise<boolean | undefined> {
     if (!this.options.liveText || !this.#session || this.#resync || this.#conflicts >= 2 ||
         !await this.#permitted(channel) || this.#channel !== channel) return;
     const live = this.#live ??= this.options.liveText.follow(this.#session.sessionId);
@@ -108,6 +112,9 @@ export class ConversationStream {
     const step = this.#turns.liveStep;
     const events = this.#turns.preview(update, event => this.#log.fits(event));
     if (events.length) this.#append(events, step);
+    // The final rename can follow .ask. Bound the wait for an old or failed
+    // text writer by the same two readings as missing permission details.
+    return this.#turns.moreText || (!update.end && this.#notices?.settling && update.prompt === this.#turns.promptId);
   }
 
   history(record: unknown): void {
@@ -121,13 +128,14 @@ export class ConversationStream {
     this.#channel = null;
     this.#history = null;
     this.#stopLive();
-    if (this.#turns?.liveStep || this.#resync) {
-      // Never park provisional text for replay. A reconnect reads the file.
+    if (this.#turns?.liveStep || this.#resync || this.#notices?.volatile) {
+      // A resume cursor can precede even a resolved notice. Read the file.
       this.#log.restart();
       this.#turns = this.#follower = null;
       this.#start = undefined;
       this.#resync = false;
     }
+    this.#notices?.restart(); // also forget an offer that never received credit
   }
 
   close(reason: CloseReason = 'closed'): void {
@@ -176,8 +184,8 @@ export class ConversationStream {
     });
   }
 
-  async #drain(channel: ConversationChannel): Promise<void> {
-    while (this.#log.writable && this.#channel === channel) {
+  async #drain(channel: ConversationChannel, withdrawalsOnly = false): Promise<void> {
+    while (this.#log.writable && this.#channel === channel && (!withdrawalsOnly || this.#log.withdrawing)) {
       if (!await this.#handoff(channel, current => {
         const producer = this.producer;
         if (!this.#log.send(channel, current)) return false;
@@ -192,6 +200,12 @@ export class ConversationStream {
     const stop = sourceStop(error);
     if (stop) return this.close(stop.reason);
     this.#stopLive();
+    if (this.#notices) {
+      const end = this.#notices.end();
+      if (end.length) this.#append(end, null);
+      if (this.#log.withdrawing && await this.#permitted(channel)) await this.#drain(channel, true);
+      if (this.#channel !== channel || this.#updating) return;
+    }
     // Only the normal poll timer retries. Grants cannot use the retry budget.
     if (this.#misses < READ_RETRIES) { this.#misses++; return; }
     if (this.#turns && !this.#log.pending) {
@@ -199,12 +213,53 @@ export class ConversationStream {
       // A busy handoff must leave no stale gap if the source recovers next poll.
       const gap: TurnEvent = { turnId: 'view:transcript-gap', kind: 'status',
         data: { status: 'gap', metadata: { reason: 'transcript-unavailable', liveBoundary: 0 } } };
-      if (this.#log.fits(gap) && !await this.#handoff(channel, current => {
-        this.#log.append([gap]);
-        return this.#log.send(channel, current);
-      })) return;
+      if (this.#log.fits(gap) && !await this.#handoff(channel, current => this.#log.send(channel, current, gap))) return;
     }
     this.close('transcript-unavailable');
+  }
+
+  #sameSession(prior: ClaudeSession | null, next: ClaudeSession): boolean {
+    if (next.status === 'ended' || next.status === 'exited') this.close('session-ended');
+    else if (prior && (prior.sessionId !== next.sessionId || prior.pid !== next.pid ||
+        prior.procStart !== next.procStart || prior.cwd !== next.cwd ||
+        (prior.transcript && next.transcript && (prior.transcript.path !== next.transcript.path ||
+          prior.transcript.dev !== next.transcript.dev)))) this.close('identity-changed');
+    return !this.#closed;
+  }
+
+  async #observe(channel: ConversationChannel, session: ClaudeSession, poll: boolean): Promise<boolean> {
+    const file = waiting(session) && this.#live ? await this.#live.readAsk() : null;
+    if (this.#channel !== channel) return false;
+    const end = this.#notices!.observe(session, file, this.#turns?.promptId ?? '', this.options.now(), poll);
+    if (end.length) this.#append(end, null);
+    if (this.#log.withdrawing) await this.#drain(channel, true);
+    return this.#channel === channel && !this.#updating;
+  }
+
+  async #offer(channel: ConversationChannel, session: ClaudeSession): Promise<void> {
+    const notices = this.#notices!;
+    // A separate turn needs two independently authorized records. Recheck
+    // after a slow file read, text delivery or the first handoff.
+    for (let i = 0; i < 2 && notices.ready; i++) {
+      if (!await this.#permitted(channel)) return;
+      let latest;
+      try { latest = await this.options.findSession(channel.pid, session); }
+      catch (error) { return this.#miss(channel, error); }
+      if (this.#channel !== channel) return;
+      if (!latest) return this.#miss(channel);
+      if (!this.#sameSession(session, latest) || latest.transcript?.ino !== session.transcript?.ino ||
+          !await this.#observe(channel, latest, false) || !this.#turns) return;
+      if (latest.statusUpdatedAt !== session.statusUpdatedAt || latest.waitingFor !== session.waitingFor) return;
+      const event = notices.next(this.#turns.turnId, this.options.now());
+      if (!event || !this.#log.fits(event)) return;
+      if (!await this.#handoff(channel, current => {
+        if (!notices.fresh(this.options.now())) return true; // granted, but the evidence aged out
+        if (!this.#log.send(channel, current, event)) return false;
+        notices.delivered(event);
+        this.#deliveredProducer = this.producer;
+        return true;
+      })) return;
+    }
   }
 
   async tick(): Promise<void> {
@@ -220,11 +275,8 @@ export class ConversationStream {
       catch (error) { return await this.#miss(channel, error); }
       if (this.#channel !== channel) return;
       if (!next) return await this.#miss(channel);
-      if (next.status === 'ended' || next.status === 'exited') return this.close('session-ended');
-      if (prior && (prior.sessionId !== next.sessionId || prior.pid !== next.pid ||
-          prior.procStart !== next.procStart || prior.cwd !== next.cwd ||
-          (prior.transcript && next.transcript && (prior.transcript.path !== next.transcript.path ||
-            prior.transcript.dev !== next.transcript.dev)))) return this.close('identity-changed');
+      if (!this.#sameSession(prior, next)) return;
+      if (this.#notices && !await this.#observe(channel, next, true)) return;
       if (!next.transcript) {
         if (prior?.transcript) return await this.#miss(channel);
         this.#session = next; // A new session may wait indefinitely for its first prompt.
@@ -253,7 +305,10 @@ export class ConversationStream {
         }
         // A replacement must qualify on its own. Never reuse the old file's
         // partial line, preview, pending events or history offsets.
-        if (this.#turns) this.#log.restart();
+        if (this.#turns) {
+          this.#log.restart();
+          this.#notices?.restart();
+        }
         this.#session = next;
         this.#resync = false;
         if (replaced) this.#stopLive();
@@ -294,8 +349,12 @@ export class ConversationStream {
         }
       }
       this.#misses = 0;
-      await this.#sample(channel, caughtUp);
+      if (caughtUp && this.#notices?.ready && this.#log.pending) await this.#drain(channel);
+      const moreText = await this.#sample(channel, caughtUp);
       await this.#drain(channel);
+      if (caughtUp && !moreText && this.#notices?.ready && !this.#resync && !this.#log.pending) {
+        await this.#offer(channel, next);
+      }
       const history = this.#history;
       if (history && !this.#resync && this.#channel === channel) {
         await history.drain(channel,
