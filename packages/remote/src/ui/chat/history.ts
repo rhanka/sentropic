@@ -12,8 +12,8 @@ export type Older =
   | { readonly kind: 'page'; readonly messages: readonly Message[]; readonly before: string | null }
   | { readonly kind: 'restart' | 'none' | 'later' };
 
-/** What the top of the conversation offers. `refused`: older turns cannot be read here. */
-export type OlderState = 'none' | 'offered' | 'loading' | 'failed' | 'refused';
+/** What the top of the conversation offers. `unknown`: nobody said whether something came before. `refused`: older turns cannot be read here. */
+export type OlderState = 'none' | 'unknown' | 'offered' | 'loading' | 'failed' | 'refused';
 
 const PLACE = /^[0-9a-f]{16}$/;
 const EVENTS = 48;

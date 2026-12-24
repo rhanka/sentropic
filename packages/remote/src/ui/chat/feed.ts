@@ -47,7 +47,12 @@ export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
   let pages: (readonly Message[])[] = [];
   let before: string | null | undefined;
   let asking: AbortController | undefined;
+  // The person knows of the request: they made it, or older turns were on offer.
+  let shown = false;
   let answer: 'failed' | 'refused' | undefined;
+  // The site had no conversation to give, then its first question came alone: nothing was said before it.
+  let empty = false;
+  let first: string | undefined;
 
   /** Everything above the live turns, then these ones. */
   function under(turns: readonly Message[]): Message[] {
@@ -60,7 +65,9 @@ export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
 
   function forgetPages() {
     asking?.abort();
-    asking = before = answer = undefined;
+    asking = before = undefined;
+    // A site that cannot give them says it once, not after each cut.
+    if (answer === 'failed') answer = undefined;
     pages = [];
   }
 
@@ -90,6 +97,8 @@ export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
     forgetPages();
     live = incoming;
     incoming = undefined;
+    if (empty && told.length <= 2) first = told[0]?.key;
+    empty = false;
     changed();
   }
 
@@ -111,7 +120,8 @@ export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
     forgetPages();
     earlier = { messages: [], near: true };
     live = projection();
-    incoming = cursor = undefined;
+    incoming = cursor = answer = first = undefined;
+    empty = false;
   }
 
   function halt() {
@@ -126,6 +136,7 @@ export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
       clearTimeout(closing);
       if (value === 'closed') closing = setTimeout(() => { erase(); state = 'closed'; changed(); }, CLOSED_MS);
       state = value === 'closed' ? 'offline' : value;
+      empty ||= value === 'unavailable' && !messages().length;
       changed();
     },
     start({ continued, truncated, events }: { readonly continued: boolean; readonly truncated: boolean; readonly events: readonly ChatEvent[] }) {
@@ -142,9 +153,11 @@ export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
   };
 
   const older = (): OlderState => {
-    if (answer === 'refused') return 'refused';
-    if (state !== 'live' || incoming || before === null || !messages().length) return 'none';
-    return asking ? 'loading' : answer ?? 'offered';
+    const shows = messages();
+    if (answer === 'refused' && shows[0]?.key !== first) return 'refused';
+    if (state !== 'live' || incoming || before === null || answer === 'refused' || !shows.length) return 'none';
+    if (asking && shown) return 'loading';
+    return answer ?? (before === undefined ? 'unknown' : 'offered');
   };
 
   return {
@@ -165,9 +178,12 @@ export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
       changed();
     },
     dispose() { halt(); erase(); },
-    /** Asks for older turns, until one shows at the top. Without a gesture, those that do not come stay on offer, and nothing says so. */
+    /** Asks for older turns, until one shows at the top. Without a gesture nothing says so before the answer. */
     async askOlder(byHand = true) {
-      if (!view || !['offered', 'failed'].includes(older())) return;
+      const offer = older();
+      if (!view || !['unknown', 'offered', 'failed'].includes(offer)) return;
+      shown = byHand || offer !== 'unknown';
+      if (asking) { changed(); return; }
       const request = asking = new AbortController();
       const [top] = messages();
       const covered = earlier.messages.length > 0;
@@ -185,7 +201,7 @@ export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
           continue;
         }
         if (page.kind !== 'page') {
-          if (byHand) answer = page.kind === 'none' ? 'refused' : 'failed';
+          answer = page.kind === 'none' ? 'refused' : 'failed';
           break;
         }
         before = page.before;

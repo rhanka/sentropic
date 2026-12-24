@@ -291,7 +291,7 @@ export const messages = {
   'chat.older': { en: 'Earlier messages', fr: 'Messages précédents' },
   'chat.olderLoading': { en: 'Loading earlier messages…', fr: 'Chargement des messages précédents…' },
   'chat.olderFailed': { en: 'Earlier messages did not load. Try again', fr: 'Messages précédents non chargés. Réessayer' },
-  'chat.olderNone': { en: 'Earlier messages cannot be read here.', fr: 'Les messages précédents ne peuvent pas être lus ici.' },
+  'chat.olderNone': { en: 'If there are messages before this one, they cannot be read here.', fr: 'S’il y a des messages avant celui-ci, ils ne peuvent pas être lus ici.' },
   'chat.gap': { en: 'Messages are missing here.', fr: 'Des messages manquent ici.' },
   'chat.you': { en: 'You', fr: 'Toi' },
   'chat.assistant': { en: 'Assistant', fr: 'Assistant' },

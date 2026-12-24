@@ -122,8 +122,10 @@ test('the top of the conversation offers what comes before, or says that it cann
   render(messages, { older: 'failed' });
   line('Earlier messages did not load. Try again').click();
   assert.equal(asked, 2);
+  render(messages, { older: 'unknown' });
+  same(root.querySelector('button:not([aria-expanded])'), null, 'nothing is offered before the site says that something came before');
   render(messages, { older: 'refused' });
-  assert.match(root.querySelector('article')!.textContent!, /^Earlier messages cannot be read here/);
+  assert.match(root.querySelector('article')!.textContent!, /^If there are messages before this one, they cannot be read here/);
   same(root.querySelector('button:not([aria-expanded])'), null);
   render([{ ...messages[0], gap: true }, messages[1]]);
   assert.match(root.querySelector('article')!.textContent!, /^Messages are missing here/);
@@ -139,8 +141,10 @@ test('a reader above the end keeps the same line, also when the beginning of its
   const anchor = { messageId: id, blockId, offset: -40, character: 7 };
   const restored: object[] = [];
   let atBottom = true;
+  let atTop = false;
   Object.defineProperties(element, {
-    atBottom: { get: () => atBottom }, captureAnchor: { value: () => anchor }, restoreAnchor: { value: (place: object) => restored.push(place) },
+    atBottom: { get: () => atBottom }, atTop: { get: () => atTop },
+    captureAnchor: { value: () => anchor }, restoreAnchor: { value: (place: object) => restored.push(place) },
   });
   view.keep(undefined, () => render(turnsOf(end.events)));
   assert.deepEqual([restored, view.place], [[], undefined], 'at the end, the thread follows by itself');
@@ -150,4 +154,10 @@ test('a reader above the end keeps the same line, also when the beginning of its
   whole.words('first half, second half');
   view.keep(undefined, () => render(turnsOf(whole.events)));
   assert.deepEqual(restored, [{ ...anchor, character: 7 + 'first half, '.length }]);
+  // At the very top, a word on what came before shows above the first line, unless older messages take that place.
+  atTop = true;
+  view.keep(undefined, () => render(turnsOf(whole.events), { older: 'failed' }));
+  assert.equal(restored.length, 1);
+  view.keep(undefined, () => render([...turnsOf(weeklyReport()), ...turnsOf(whole.events)]));
+  assert.deepEqual(restored[1], anchor);
 });
