@@ -28,7 +28,7 @@ test('should keep the place of who reads above, and lead back to the last line',
   await page.getByRole('button', { name, exact: true }).click();
   const line = (text: string) => page.locator('#terminal-output .xterm-rows > div').getByText(text, { exact: true });
   const end = page.locator('.remote-screen-end');
-  await desk.next('term.open');
+  await desk.opening();
   desk.output(lines(200));
   await line('line 200').waitFor();
   assert.equal(await end.isVisible(), false, 'the last line is on screen');
