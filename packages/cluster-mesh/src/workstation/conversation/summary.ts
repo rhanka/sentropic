@@ -114,7 +114,6 @@ export class SummaryPublisher {
   stop(): void {
     this.#stopped = true;
     this.#previous.clear();
-    for (const sample of this.#samples.values()) sample.messages.close();
     this.#samples.clear();
   }
 
@@ -125,11 +124,7 @@ export class SummaryPublisher {
     for (const sid of this.#sessions.keys()) if (!visible.has(sid)) this.#sessions.delete(sid);
     for (const sid of this.#polls.keys()) if (!visible.has(sid)) this.#polls.delete(sid);
     for (const sid of this.#measured.keys()) if (!visible.has(sid)) this.#measured.delete(sid);
-    for (const [sid, sample] of this.#samples) {
-      if (visible.has(sid)) continue;
-      sample.messages.close();
-      this.#samples.delete(sid);
-    }
+    for (const sid of this.#samples.keys()) if (!visible.has(sid)) this.clearSample(sid);
     const batch = [];
     for (let i = 0; i < Math.min(32, targets.length); i++) {
       this.#cursor %= targets.length;
@@ -139,10 +134,23 @@ export class SummaryPublisher {
     await Promise.all(batch);
   }
 
+  private clearSample(sid: string) {
+    this.#samples.delete(sid);
+    // A finished row may still be waiting for its catalogue handoff.
+    const prior = this.cache.get(sid);
+    if (!prior) return;
+    const { t, ch, shareRevision, name, lastLine, model, lastProgressAt } = prior;
+    this.cache.set(sid, { t, ch, sid, shareRevision, name, lastLine, model, lastProgressAt });
+  }
+
   private async publish(target: SummaryTarget) {
     this.#busy.add(target.sid);
     try {
-      if (!await this.authorized() || !await target.allowed()) return;
+      if (!await this.authorized() || !await target.allowed()) {
+        this.#previous.delete(target.sid);
+        this.clearSample(target.sid);
+        return;
+      }
       const next = await this.read(target);
       if (!next) return;
       if (target.waiting && this.#samples.has(target.sid) && next.activity !== 'finished') {
@@ -181,7 +189,6 @@ export class SummaryPublisher {
         const key = JSON.stringify([target.shareRevision, session.sessionId, session.pid, session.procStart]);
         let sample = this.#samples.get(target.sid);
         if (sample?.key !== key) {
-          sample?.messages.close();
           sample = { key, messages: new MessageCounter(), gateway: new GatewaySample() };
           this.#samples.set(target.sid, sample);
         }
@@ -199,7 +206,6 @@ export class SummaryPublisher {
           if (!native || !route || route.client !== native.id) return record;
           return { ...record, ...await sample.gateway.sample(native.id, route.base, native.startedAt ?? 0, record.model) };
         }
-        if (!this.cache.has(target.sid)) return null;
         finished = false;
       } else if (prior) {
         // Only the bound lookup can distinguish a lost process from a missed read.
@@ -210,7 +216,6 @@ export class SummaryPublisher {
         }
       }
     }
-    this.#samples.get(target.sid)?.messages.close();
     this.#samples.delete(target.sid);
     if (!prior) return null;
     this.#polls.delete(target.sid);

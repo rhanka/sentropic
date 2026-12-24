@@ -38,7 +38,6 @@ import { readRemoteControlServingState } from "./serving-state.js";
 import { readShareAllowlist, readShareOptIn, withShareGateDecision } from "./share-allowlist.js";
 import { isConversationAllowed } from "./conversation-consent.js";
 import { findClaudeSession, type ClaudeSession } from "../../../../conversation/claude-session.js";
-import { messages } from "../../../../conversation/pane-messages.js";
 import { readLoops } from "../../../../conversation/pane-loops.js";
 import { preparePane, sweepPane } from "../../../../conversation/pane-file.js";
 import { FinishedRows } from "./finished-rows.js";
@@ -285,7 +284,6 @@ export function createCatalogueProjector(
   const unavailableListeners = new Set<(event: CatalogueUnavailableEvent) => void>();
 
   let lastNativeInventory: RemoteNativeInventory = { complete: false, sessions: [] };
-  let workerRevision = {};
   const knownLiveNatives = new Map<string, LiveNativeRecord>();
   const notifiedExitIncarnations = new Set<string>();
   const exitedTombstones = new Map<string, { readonly generation: string; readonly incarnation: string }>();
@@ -798,8 +796,6 @@ export function createCatalogueProjector(
         void sweepPane(env ?? process.env).catch(() => {}).finally(() => { nextSweep = clock.now() + 60000; });
       }
       const publisher = summaries;
-      const revision = workerRevision;
-      let queue: ReturnType<JobQueue["snapshot"]> | undefined;
       const loops = readLoops(root, env ?? process.env, now);
       void publisher.refresh(projection.rows.flatMap<SummaryTarget>(row => {
         const { sessionId: sid, shareRevision, generation, incarnation } = row;
@@ -834,14 +830,13 @@ export function createCatalogueProjector(
           jobs: async () => {
             const owners = presencesByNativeId.get(target.nativeId)?.filter(item => item.fresh);
             const owner = owners?.length === 1 && owners[0]?.session.instance;
-            if (!owner || !inventory.complete) return;
-            queue ??= jobs.snapshot(nativesById, revision);
-            return (await queue)?.(target.nativeId, owner);
+            if (!owner || !inventory.complete || !visible()) return;
+            return (await jobs.snapshot(nativesById))?.(target.nativeId, owner);
           },
           waiting: async counter => {
             const owners = presencesByNativeId.get(target.nativeId)?.filter(item => item.fresh);
             const owner = owners?.length === 1 && owners[0]?.session.instance;
-            return owner ? counter.sample(owner, () => messages(root, owner, counter)) : undefined;
+            return counter.sample(root, owner || undefined);
           },
           loop: () => loops(winnerByNativeId.get(target.nativeId)?.session.instance),
           native: { id: target.nativeId, startedAt: nativesById.get(target.nativeId)?.[0]?.startedAt },
@@ -882,12 +877,6 @@ export function createCatalogueProjector(
     try {
       const inventory = await readNativeInventory({ env, signal });
       if (!watching || cycleId !== watchCycleId || signal?.aborted) return;
-      // Recheck live worker bindings only when the native inventory changes.
-      const previous = lastNativeInventory.sessions;
-      if (previous.length !== inventory.sessions.length || inventory.sessions.some((row, i) =>
-        row.id !== previous[i]?.id || row.pid !== previous[i]?.pid || row.status !== previous[i]?.status)) {
-        workerRevision = {};
-      }
       lastNativeInventory = inventory;
       let presences: readonly H2ASession[] = [];
       try {
