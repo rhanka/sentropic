@@ -2,11 +2,13 @@ import { exerciseEnrollment } from './fixtures/enrollment-pg.ts';
 import { seedWorkspace } from './fixtures/identity-pg.ts';
 import { tab, workstation } from './fixtures/live/peers.ts';
 import { liveRuntime } from './fixtures/live/runtime.ts';
+import { Clock } from './fixtures/broker/scenario.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test, type TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { systemClock } from '../src/broker/protocol.ts';
+import { RemoteBroker, type ChatMutation } from '../src/broker/broker.ts';
 import type { LiveRuntime } from './fixtures/live/runtime.ts';
 import { brokerClaimSql, brokerHeartbeatSql, createBrokerGeneration, type BrokerGenerationPool } from '../src/server/broker-generation.ts';
 import { WebSocket } from 'ws';
@@ -210,6 +212,65 @@ async function site(t: TestContext, brokerGenerationPool?: BrokerGenerationPool)
   return live;
 }
 
+// Drive the production claim, watchdog, barrier and heartbeat on exact ticks.
+// Only the clock is synthetic. The runtime owns its real PostgreSQL stores.
+async function timedSite(t: TestContext, brokerGenerationPool?: BrokerGenerationPool) {
+  const clock = new Clock();
+  let bootOffset = 0;
+  const live = await liveRuntime(t, {}, { app: url(app), writer: url(writer) }, {
+    clock, brokerGeneration: undefined, brokerGenerationPool, controlStateStore: undefined,
+    qualifiedClock: { sample: () => ({ bootTimeMs: clock.now() + bootOffset, utcMs: clock.now(), utcErrorBoundMs: 0 }) },
+  });
+  const status = async () => (await health(live, 'healthz/control')).json();
+  const ready = async () => (await health(live, 'readyz/control')).status;
+  async function beat(ms = 2_000) {
+    clock.advance(ms);
+    await eventually(async () => (await status()).brokerGenerationConfirmedAgeMs === 0, 'no heartbeat confirmation');
+  }
+  async function activate() {
+    for (let i = 0; i < 4; i++) await beat();
+    await eventually(async () => !(await status()).brokerFencePending, 'no watermark');
+    assert.equal(await ready(), 200);
+  }
+  return { live, clock, status, ready, beat, activate, jump: (ms: number) => { bootOffset += ms; } };
+}
+
+async function controlledSite(t: TestContext, pool?: BrokerGenerationPool) {
+  await setup();
+  const site = await timedSite(t, pool);
+  const { live, clock } = site;
+  await site.activate();
+  const { tenantId, ownerUserId: userId } = live.config;
+  await asMigration(client => seedWorkspace(client, { tenantId, userId, workspaceId: 'ws-live', name: 'Live' }));
+  const desk = await workstation(t, live, ['s1']);
+  const phone = await tab(t, live, 's1');
+  phone.credit();
+  await desk.opening();
+  async function acquire() {
+    const challenge = await phone.startCeremony();
+    assert.equal((await live.request(live.provider.approve(challenge.location, clock.now()))).status, 303);
+    const grant = await phone.retry(challenge.id);
+    assert.equal(grant.state, 'granted');
+    return Number(grant.epoch);
+  }
+  return { ...site, desk, phone, acquire, epoch: await acquire() };
+}
+
+async function blockHeartbeat(clock: Clock, during: (actor: pg.Client) => Promise<void>) {
+  await asRole(app, async actor => {
+    await actor.query('begin');
+    await actor.query('select * from remote.v1_control_state for update');
+    clock.advance(2_000);
+    await eventually(async () => {
+      await actor.query('select pg_stat_clear_snapshot()');
+      return (await actor.query(`select 1 from pg_stat_activity
+        where pg_backend_pid() = any(pg_blocking_pids(pid)) and query = $1`, [brokerHeartbeatSql])).rowCount! > 0;
+    }, 'the heartbeat must reach PostgreSQL and wait on the other actor');
+    await during(actor);
+    await actor.query('commit');
+  });
+}
+
 async function silence(seconds: number, during: (client: pg.Client) => Promise<void>, entry = false) {
   await inspect(async client => {
     const tables = await client.query<{ name: string }>(`select format('%I.%I', schemaname, tablename) as name
@@ -271,6 +332,69 @@ async function recover(t: TestContext, live: LiveRuntime, op: 'resume-after-uncl
   assert.equal((await health(live, 'readyz/control')).status, 200);
   return page.state;
 }
+
+test('at 5900 ms the lease cuts keys, output, approvals, answers and stop until confirmation', { skip }, async t => {
+  const views = t.mock.method(RemoteBroker.prototype, 'resolveChatView');
+  const { live, clock, desk, phone, epoch, ready } = await controlledSite(t);
+  const headers = { 'X-Remote-View': String(phone.opened.chatViewRef), 'X-Remote-Epoch': String(epoch),
+    'X-Remote-Revision': '1', 'Content-Type': 'application/json' };
+  const chat = '/api/v1/chat/sessions/s1/';
+  assert.equal((await live.request(chat + 'bootstrap', { headers })).status, 200);
+  // v1 issues no HTTP approval handles. Also exercise the actual mutation
+  // gate with the authenticated session and view captured at bootstrap.
+  const { this: broker, arguments: [session], result: view } = views.mock.calls[0];
+  assert.ok(view);
+  const submit = (payload: ChatMutation['payload']) => (broker as RemoteBroker).mutateChat(session, view, {
+    epoch, payload, byteCount: 180, current: () => true,
+    dispatch: () => () => assert.fail('lost command'),
+  });
+  const commands = [
+    { t: 'sx.permission', requestId: 'request', decision: 'allow', argsDigest: 'a'.repeat(64) },
+    { t: 'sx.input', inputId: epoch + ':abcdefghijklmnop', text: 'yes' },
+  ] as const;
+  for (const command of commands) {
+    assert.equal(await submit(command), 202);
+    await desk.next(command.t);
+  }
+  phone.stop();
+  await desk.next('term.stop');
+  await blockHeartbeat(clock, async () => {
+    // Deliver the first timeout late. The retry is now outstanding across
+    // the deadline, before the watchdog has had a chance to close the link.
+    clock.advance(3_899);
+    assert.equal(await ready(), 200);
+    phone.type(epoch, 1);
+    await desk.next('term.in');
+    desk.output('before');
+    await phone.received.next('term.out');
+    clock.advance(1);
+    assert.equal(await ready(), 503);
+    for (const command of commands) assert.equal(await submit(command), 409);
+    for (const [path, body] of [
+      ['/api/v1/chat/messages/turn/approvals/choice', { decision: 'allow-once', argsDigest: 'a'.repeat(64) }],
+      [chat + 'messages', { content: 'yes' }],
+    ] as const) {
+      const response = await live.request(path, { method: 'POST', body: JSON.stringify(body),
+        headers: { ...headers, 'Idempotency-Key': epoch + ':abcdefghijklmnop' } });
+      assert.equal(response.status, 403);
+      assert.deepEqual(await response.json(), { reason: 'view' });
+    }
+    phone.type(epoch, 2);
+    phone.stop();
+    for (let i = 0; i < 2; i++) assert.equal((await phone.received.next('err')).code, 'broker-generation-unconfirmed');
+    desk.output('secret');
+    await phone.received.next('term.exit');
+    clock.advance(1_100);
+    assert.equal((await desk.next('err')).code, 'broker-generation-unconfirmed');
+    phone.type(epoch, 3);
+    assert.equal((await phone.received.next('err')).code, 'broker-generation-unconfirmed');
+    assert.equal(await ready(), 503);
+  });
+  await eventually(async () => await ready() === 200, 'the same boot should resume');
+  assert.equal(desk.typed(), 'a');
+  for (const type of ['term.stop', 'sx.permission', 'sx.input']) assert.equal(desk.all(type).length, 1, type);
+  assert.equal(phone.received.all('term.out').length, 1);
+});
 
 test('one silent heartbeat backend for 10 seconds preserves the original grant', { skip }, async t => {
   await setup();

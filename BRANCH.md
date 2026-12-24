@@ -13,7 +13,8 @@
 
 ## Round 3
 - [x] Run the application queries from main at `956133ccc4` on the migrated singleton in `tests/control-state-schema-pg.test.ts`. Check the old permit CAS and the survival of both quarantine and stop history through a clean drain.
-- [ ] Exercise the lease boundary, grant cancellation and reauthorization with live peers.
+- [x] Block the actual PostgreSQL renewal in `tests/migration-job-pg.test.ts`. Accept input and output at 5,899 ms and refuse both at 5,900 ms with the sockets still open. Confirm the terminal stop, structured input and permission paths before the cut and reject them afterwards. The v1 feed cannot issue a permission handle, so test the broker with the authenticated view as well as the HTTP refusal.
+- [ ] Check grant cancellation and reauthorization with the same browser.
 - [ ] Check every durable restriction on the first returning heartbeat and distinguish clock discontinuity from database silence.
 - [ ] Order two brokers around takeover and delayed replies. Run all four serial gates.
 
