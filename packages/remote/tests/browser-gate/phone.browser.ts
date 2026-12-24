@@ -350,6 +350,33 @@ test('should say that the keys wait for the terminal, next to them, when the wor
   await closed('terminal.keys.wait');
 });
 
+test('should keep the text of the terminal when a question comes before control, and say so', async (t) => {
+  const events = saveReport();
+  const { page, desk, confirmPasskey } = await opened(t, events.slice(0, -1), short);
+  await page.getByRole('button', { name: fr('pane.terminal'), exact: true }).tap();
+  desk.output('Saving the chart.\r\n'.repeat(30));
+  await written(page, 'Saving the chart.').first().waitFor({ timeout: 2_000 });
+  const panel = page.locator('#terminal-panel');
+  const field = panel.getByRole('textbox', { name: fr('terminal.sendLine'), exact: true });
+  await field.fill('Then send it to the team');
+  const popup = page.waitForEvent('popup', { timeout: 5_000 });
+  await panel.getByRole('button', { name: fr('terminal.takeSend'), exact: true }).tap();
+  desk.output(QUESTION);
+  desk.goOn(events.slice(-1));
+  await page.locator('#main-panel').getByText(/1 en attente/).waitFor({ timeout: 5_000 });
+  await confirmPasskey(await popup);
+  const said = panel.getByText(fr('terminal.send.asked'), { exact: true });
+  await said.waitFor({ timeout: 5_000 });
+  await page.screenshot({ path: '/shots/phone-question-first.png', animations: 'disabled' });
+  assert.deepEqual([desk.count('term.in'), await field.inputValue()], [0, 'Then send it to the team']);
+  for (const [what, part] of Object.entries({ words: said, field, 'first choice': written(page, '1. Yes'), 'last choice': written(page, '3. No') })) {
+    assert.equal(await inSight(part), true, what + ' in sight');
+  }
+  await panel.getByRole('button', { name: fr('terminal.send'), exact: true }).tap();
+  const { dataB64 } = await desk.next('term.in');
+  assert.equal(Buffer.from(String(dataB64), 'base64').toString(), 'Then send it to the team', 'who sends it now has seen the question');
+});
+
 test('should keep the answer to a long request in reach, and all of its text', async (t) => {
   // As long as the workstation sends them.
   const long = (text: string) => text.repeat(150).slice(0, 2_990) + ' LAST WORD';
