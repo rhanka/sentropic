@@ -36,8 +36,6 @@ const digest = (secret: string): string => createHash('sha256').update(secret).d
 const token = (length: number): string => randomBytes(length).toString('base64url');
 /** What a child tries first on a phone left open: four times the same digit, or four in a row. */
 const isEasy = (code: string): boolean => /^(\d)\1+$/.test(code) || '0123456789'.includes(code) || '9876543210'.includes(code);
-/** What the owner writes in the list: drawn, so it says nothing of anybody. */
-const drawNumber = (): string => String(randomInt(100_000_000, 1_000_000_000));
 const wishId = (nickname: Nickname): string => `wish-${nickname.join('-')}`;
 const sorted = (one: string, two: string): [string, string] => (one < two ? [one, two] : [two, one]);
 
@@ -55,6 +53,7 @@ export function createRules({ base, words, isInvited, changed, now }: RulesOptio
 
   const personOf = get<Row>('select * from person where id = ?');
   const adultOf = get<Row>('select * from person where sign_in = ?');
+  const isTaken = get('select id from person where number = ?');
   const familyOf = all<Row>('select * from person where ? in (id, guardian) order by kind, declared_at, id');
   const addPerson = run('insert into person (id, kind, nickname, guardian, declared_at, wishes, sign_in, number) values (?, ?, ?, ?, ?, ?, ?, ?)');
   const setAdult = run('update person set nickname = ?, code = ?, declared_at = ? where id = ?');
@@ -65,7 +64,6 @@ export function createRules({ base, words, isInvited, changed, now }: RulesOptio
   const devicesOf = all('select id from session where person = ? and until > ?');
   const addSession = run('insert into session (id, person, until) values (?, ?, ?)');
   const dropSession = run('delete from session where id = ?');
-  const hideStranger = run('update session set id = ? where id = ? and person in (select id from person where nickname is null)');
   const dropSessions = run('delete from session where person = ?');
   const dropFamilySessions = run('delete from session where person in (select id from person where ? in (id, guardian))');
   const lineOf = get<Line>('select * from may_play_with where a = ? and b = ?');
@@ -94,8 +92,13 @@ export function createRules({ base, words, isInvited, changed, now }: RulesOptio
     return done;
   };
 
-  /** Out. Somebody who is not known yet keeps their line, and so their number, until this session would have ended: nobody can draw numbers until one is in the list. */
-  const endSession = (session: string): number => hideStranger(token(32), session) || dropSession(session);
+  /** What the owner writes in the list: drawn, so it says nothing of anybody. Never one that is in the list already: nobody gets a yes by drawing again and again. */
+  const newNumber = (): string => {
+    let number: string;
+    let left = 9; // a list that says yes to everything has no other number
+    do number = String(randomInt(100_000_000, 1_000_000_000)); while (isTaken(number) || (isInvited(number) && (left -= 1) > 0));
+    return number;
+  };
 
   /** The adult who answers for this person: the guardian of a child, or the adult themselves. */
   const adultFor = (id: string): Row | undefined => { const person = personOf(id); return person?.guardian ? personOf(person.guardian) : person; };
@@ -171,14 +174,14 @@ export function createRules({ base, words, isInvited, changed, now }: RulesOptio
       write(() => {
         const known = adultOf(subject);
         const adult = known?.id ?? token(12);
-        if (!known) addPerson(adult, 'adult', null, null, null, '[]', subject, drawNumber());
+        if (!known) addPerson(adult, 'adult', null, null, null, '[]', subject, newNumber());
         if (!known?.nickname) dropSessions(adult); // a stranger fills no base by signing in again and again
+        if (before) dropSession(before);
         addSession(digest(secret), adult, now() + limits.adult);
-        if (before) endSession(before);
       });
       return secret;
     },
-    signOut: (session: string): boolean => write(() => endSession(session)) === 1,
+    signOut: (session: string): boolean => write(() => dropSession(session)) === 1,
 
     /** The end of the first visit: a nickname, and the parent's code that only this adult knows. */
     enter(adult: Row, nickname: unknown, code: unknown): boolean {
@@ -187,7 +190,7 @@ export function createRules({ base, words, isInvited, changed, now }: RulesOptio
       return write(() => setAdult(JSON.stringify(nickname), `${salt}.${scryptSync(code, salt, 32).toString('base64url')}`, now(), adult.id)) === 1;
     },
     /** A forgotten code: every device is out, and the family closes until the owner says yes to a new number. */
-    forget: (adult: Row): boolean => adult.code !== null && write(() => { dropFamilySessions(adult.id); return setNumber(drawNumber(), adult.id); }) === 1,
+    forget: (adult: Row): boolean => adult.code !== null && write(() => { dropFamilySessions(adult.id); return setNumber(newNumber(), adult.id); }) === 1,
     /** The whole family may play together at once: the same adult answers for all of them. */
     addChild(adult: Row, code: unknown, nickname: unknown): { id: string } | undefined {
       if (!isNickname(nickname) || !isParent(adult, code)) return undefined;

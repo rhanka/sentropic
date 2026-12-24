@@ -1,6 +1,13 @@
-import { describe, expect, it } from 'vitest';
-import type { Family, Nickname } from '../src/accounts/index.js';
+import { describe, expect, it, vi } from 'vitest';
+import type { Nickname } from '../src/accounts/index.js';
 import { Adult, Browser, families, Home } from './fixtures/accounts/homes.js';
+
+/** The next numbers for the list of the owner, in place of chance. */
+const next = vi.hoisted(() => [] as number[]);
+vi.mock('node:crypto', async (load) => {
+  const real = await load<typeof import('node:crypto')>();
+  return { ...real, default: real, randomInt: (from: number, to?: number) => (to === undefined ? real.randomInt(from) : (to === 1_000_000_000 ? next.shift() : undefined) ?? real.randomInt(from, to)) };
+});
 
 /** The calls that take something. */
 const withParts = ['/devices/attach', '/devices/detach', '/people/me', '/people/child', '/people/erase', '/connections/cancel', '/connections/digits', '/connections/accept', '/connections/confirm', '/connections/refuse'];
@@ -21,19 +28,19 @@ describe('accounts: the first visit', () => {
     expect((await adult.call('/people/child', { nickname: [0, 0], code: '4821' }))[0]).toBe(404); // « I am their parent or guardian » is not ticked
   });
 
-  it('should draw one number for a sign-in, whatever it tries: nobody can look for one that is still in the list', async () => {
-    const phone = new Browser(new Home()); const numberOf = async (subject: string) => { phone.cookies.set('site', subject); await phone.call('/session', {}); return ((await phone.call('/family'))[1] as Family).number; };
-    const first = await numberOf('sign-in-n');
-    await numberOf('sign-in-m'); expect(await numberOf('sign-in-n')).toBe(first); // another account on the same phone
-    expect([(await phone.call('/session/end', {}))[0], (await phone.call('/family'))[0], await numberOf('sign-in-n')]).toEqual([204, 401, first]);
-    expect([(await phone.call('/people/forgot', {}))[0], await numberOf('sign-in-n')]).toEqual([404, first]); // there is no code to forget
+  it('should never draw a number that somebody has, nor one that is still in the list: nobody can look for a yes', async () => {
+    const { home, A } = await families(); home.invited.add('222222222'); // of a family that is gone
+    const [first, adult] = [new Adult(home, 'sign-in-m', '4821'), new Adult(home, 'sign-in-n', '4821')]; await first.signIn(); // the owner has not said yes to them
+    next.push(Number((await first.family()).number), 222_222_222, 333_333_333); expect(await adult.signIn()).toBe(204);
+    expect([(await adult.family()).number, next]).toEqual(['333333333', []]);
+    next.push(222_222_222, 444_444_444); expect((await A.call('/people/forgot', {}))[0]).toBe(204); await A.signIn(); expect((await A.family()).number).toBe('444444444');
+    home.invited.has = () => true; expect(await new Adult(home, 'sign-in-o', '4821').signIn()).toBe(204); // a list that says yes to everybody stops nobody
   });
 
-  it('should forget an adult who never finished it, once their session is over', async () => {
-    const home = new Home(); const adult = new Adult(home, 'sign-in-n', '4821'); await adult.signIn(); const { number } = await adult.family();
-    home.shift += 31 * 86_400_000; await new Adult(home, 'sign-in-m', '4821').signIn();
-    expect(home.base.prepare('select sign_in from person').all()).toEqual([{ sign_in: 'sign-in-m' }]);
-    await adult.signIn(); expect((await adult.family()).number).not.toBe(number);
+  it('should forget at once an adult who leaves before the end of it, and the others when their session is too old', async () => {
+    const home = new Home(); const people = (): unknown => home.base.prepare('select count(*) as people from person').get(); const adult = new Adult(home, 'sign-in-n', '4821'); await adult.signIn();
+    expect([people(), (await adult.call('/people/forgot', {}))[0], (await adult.call('/session/end', {}))[0], people()]).toEqual([{ people: 1 }, 404, 204, { people: 0 }]); // there is no code to forget
+    await adult.signIn(); home.shift += 31 * 86_400_000; await new Adult(home, 'sign-in-m', '4821').signIn(); expect(people()).toEqual({ people: 1 });
   });
 
   it('should keep one session for an adult whom nobody knows yet, and one for each phone of the others', async () => {
