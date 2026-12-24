@@ -30,6 +30,18 @@ export function chatThread(win: Win) {
     #hidden = false;
     #news = false;
     #byHand = false;
+    readonly #sizes = new win.ResizeObserver(() => this.#resized());
+
+    connectedCallback() {
+      this.#sizes.observe(this.#dom.log);
+      this.#sizes.observe(this.#dom.list);
+      super.connectedCallback();
+    }
+    /** Out of the page nothing watches it: the window would keep the whole conversation of a closed session. */
+    disconnectedCallback() {
+      this.#sizes.disconnect();
+      this.#hidden = true; // The browser forgets the place of what leaves the page: it is put back on the way in.
+    }
 
     get #dom(): Dom { return this.#built ??= this.#build(); }
     #build(): Dom {
@@ -49,9 +61,6 @@ export function chatThread(win: Win) {
       log.setAttribute('role', 'log');
       log.tabIndex = 0;
       log.addEventListener('scroll', () => this.#scrolled());
-      const sizes = new win.ResizeObserver(() => this.#resized());
-      sizes.observe(log);
-      sizes.observe(list);
       return { log, list, older, jump, news };
     }
 

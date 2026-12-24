@@ -55,6 +55,7 @@
   - [x] M1: the heading of the terminal carries the human title, never an identifier.
   - [x] M2: an empty list always says why and what to do next.
   - [x] M3: the browser gate waits for the human title and captures the conversation; the published theme has light colours only.
+  - [x] R2-M1: a closed conversation is watched by nothing any more, and one put back in the page finds its place again.
 - [ ] **Lot 4 — Field always open**
   - [ ] Take control and send in one gesture, a square to stop, a draft that survives every state.
 - [ ] **Lot 5 — Terminal as the second view**
