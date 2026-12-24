@@ -6,29 +6,24 @@ import { answer, fakeClaude, turnEnd, user } from './fixtures.js';
 import { idle, Reader, start, until, wait } from './reader.js';
 
 describe('flow control and independent readers', () => {
-  it.each(['available', 'missing', 'regressed'])('parks for two minutes across wall clock jumps (boot time %s)', async state => {
+  it('parks for two minutes across wall clock jumps with a continuous boot clock', async () => {
     const claude = fakeClaude(null);
     let wall = 1_700_000_000_000;
     const bootAtDetach = 900_000;
-    let boot: number | null = bootAtDetach;
-    let mono = 100;
+    let boot = bootAtDetach;
     const module = createConversationModule({ env: claude.env, findSession: async () => null,
-      now: () => wall, readBootMs: () => boot, monotonicNow: () => mono });
+      now: () => wall, readBootMs: () => boot });
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
       const reader = new Reader(module, claude);
       reader.grant();
       module.detach(reader.ch);
-      if (state === 'missing') boot = null;
-      if (state === 'regressed') boot = 0;
       wall += 3_600_000;
-      if (state === 'available') boot = bootAtDetach + 119_999;
-      else mono += 119_999;
+      boot = bootAtDetach + 119_999;
       vi.advanceTimersByTime(CONVERSATION_POLL_MS);
       expect(module.parkedSids()).toEqual([reader.channel.sid]);
       wall -= 7_200_000;
-      if (state === 'available') boot = bootAtDetach + 120_000;
-      else mono++;
+      boot = bootAtDetach + 120_000;
       vi.advanceTimersByTime(CONVERSATION_POLL_MS);
       expect(module.parkedSids()).toEqual([]);
     } finally {
@@ -37,9 +32,39 @@ describe('flow control and independent readers', () => {
     }
   });
 
-  it('starts a new producer if the parking deadline passed before the next poll', async () => {
+  it.each(['missing at detach', 'missing at poll', 'regressed', 'invalid', 'throws'])(
+    'drops the reader when suspend time is unknown (boot clock %s)', async fault => {
+      const claude = fakeClaude(null);
+      let boot: number | null = fault === 'missing at detach' ? null : 10_000;
+      let asleep = false;
+      const module = createConversationModule({ env: claude.env, findSession: async () => null,
+        monotonicNow: () => 100, readBootMs: () => {
+          if (asleep && fault === 'throws') throw new Error('clock unavailable');
+          return boot;
+        } });
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        const reader = new Reader(module, claude);
+        reader.grant();
+        module.detach(reader.ch);
+        if (fault !== 'missing at detach') {
+          boot = 11_000;
+          vi.advanceTimersByTime(CONVERSATION_POLL_MS);
+          expect(module.parkedSids()).toEqual([reader.channel.sid]);
+          asleep = true;
+          boot = fault === 'regressed' ? 10_500 : fault === 'invalid' ? NaN : null;
+          vi.advanceTimersByTime(CONVERSATION_POLL_MS);
+        }
+        expect(module.parkedSids()).toEqual([]);
+      } finally {
+        vi.useRealTimers();
+        await module.dispose();
+      }
+    });
+
+  it.each(['expired', 'unavailable'])('starts a new producer before the next poll if the deadline is %s', async state => {
     const claude = fakeClaude(idle);
-    let boot = 10_000;
+    let boot: number | null = 10_000;
     const module = createConversationModule({ env: claude.env, readBootMs: () => boot,
       findSession: pid => findClaudeSession(pid, claude) });
     try {
@@ -48,7 +73,7 @@ describe('flow control and independent readers', () => {
       await until(() => first.text === 'onetwo');
       first.open = false;
       module.detach(first.ch);
-      boot += 120_000;
+      boot = state === 'expired' ? boot + 120_000 : null;
       const next = new Reader(module, claude, 3);
       next.producer = first.events[0]!.producer;
       next.grant();

@@ -110,7 +110,8 @@ export async function shared(agreed: boolean, label = 'demo', readBootMs?: () =>
           const gap = replay.gap && replay.gap.toSeq > after ? replay.gap : null;
           return { ...native, state: { ...native }, chunks: replay.chunks.filter(c => c.seq > after), gap };
         }, resize: () => { replay.resizes++; }, close: () => undefined }) as never,
-      conversation: createConversationModule({ env: claude.env, intervalMs: 5, findSession: pid => findClaudeSession(pid, claude) }),
+      conversation: createConversationModule({ env: claude.env, intervalMs: 5, readBootMs: readBootMs ?? (() => 100_000),
+        findSession: pid => findClaudeSession(pid, claude) }),
     },
   } as never);
   const broker = new Broker(withRunner);
