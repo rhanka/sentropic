@@ -392,7 +392,7 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
   /** The extensions of the conversation workstation (CM-RECORDS.md): at most 8,192 bytes of JSON each. */
   const extensionTypes: ReadonlySet<unknown> = new Set(['x-sx-summary', 'x-workstation-name', 'x-term-size', 'x-sx-page']);
   /** Each one keeps the bytes it came in, and is judged once its sequence is consumed. */
-  const extensions = new WeakMap<Record<string, unknown>, { bytes: number; text: boolean }>();
+  const extensions = new WeakMap<Record<string, unknown>, { bytes: number; text: boolean; body: Buffer }>();
 
   /** Deeper than any extension (a page holds a status with its metadata), or a number that is not finite. */
   function bounded(value: unknown, depth = 8): boolean {
@@ -401,15 +401,25 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
     return typeof value === 'object' && depth > 0 && Object.values(value).every((item) => bounded(item, depth - 1));
   }
 
+  /** The bytes it came in are its canonical form, as the workstation writes it (CM-RECORDS.md). Never throws. */
+  function canonical(record: Record<string, unknown>, body: Buffer): boolean {
+    try {
+      return body.equals(canonicalBytes(record));
+    } catch {
+      return false;
+    }
+  }
+
   /**
-   * An extension within 8,192 bytes as it came, in strict UTF-8 and bounded, goes to the broker with that length.
+   * An extension within 8,192 bytes as it came, in strict UTF-8, bounded and canonical, goes to the broker with that length.
    * Another one is ignored; a page that still names its request is told malformed, so that the view that asked
    * answers 502 invalid-reply. None ends the link, nor escapes the adapter.
    */
-  function deliverExtension(link: Link, record: Record<string, unknown>, raw: { bytes: number; text: boolean }): void {
+  function deliverExtension(link: Link, record: Record<string, unknown>, raw: { bytes: number; text: boolean; body: Buffer }): void {
     const { t, ch, s, sid, producer, requestId } = record;
     const named = [sid, producer, requestId].every((value) => typeof value === 'string' && value.length <= 64);
-    const delivered = raw.bytes <= 8_192 && raw.text && bounded(record) ? record
+    // Bounded before it is made canonical: the depth and the numbers cannot throw there (review r2 m7).
+    const delivered = raw.bytes <= 8_192 && raw.text && bounded(record) && canonical(record, raw.body) ? record
       : t === 'x-sx-page' && named ? { v: 1, t, ch, s, sid, producer, requestId, malformed: true } : undefined;
     try {
       if (delivered) link.connection?.receive(delivered as unknown as TrunkRecord, raw.bytes);
@@ -421,7 +431,8 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
   // Check before x-* extension handling, casts and recursive canonicalization.
   function acceptInbound(frame: Record<string, unknown>, bytes: Buffer): boolean {
     if (extensionTypes.has(frame.t)) {
-      extensions.set(frame, { bytes: bytes.length, text: isUtf8(bytes) });
+      // A copy: the decoder may reuse its buffer before the extension is judged.
+      extensions.set(frame, { bytes: bytes.length, text: isUtf8(bytes), body: Buffer.from(bytes) });
       return true;
     }
     if (!structured(frame.t)) return true;

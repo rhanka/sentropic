@@ -556,11 +556,19 @@ test('an extension that breaks its limits ends nothing: a notice or a size is ig
   assert.equal(received.length, 1);
   assert.deepEqual(received[0], { record: { v: 1, t: 'x-sx-page', ch: 2, s: s - 1, sid: 'a', producer: 'p', requestId: 'r', malformed: true },
     bytes: Buffer.byteLength(page) });
-  // A notice padded as the workstation wrote it is counted as it came.
-  const said = `{ "ch": 0, "lastLine": "l", "name": "n", "s": ${next()}, "shareRevision": "${share}", "sid": "a", "state": "idle", "t": "x-sx-summary", "v": 1 }`;
+  // Canonical JSON only (CM-RECORDS.md), as the workstation writes it (review r2 m7): a notice padded or out of key
+  // order is ignored, a page that names its request is told malformed.
+  peer.raw(`{ "ch": 0, "lastLine": "l", "name": "n", "s": ${next()}, "shareRevision": "${share}", "sid": "a", "state": "idle", "t": "x-sx-summary", "v": 1 }`);
+  peer.raw(`{"t":"x-sx-summary","ch":0,"lastLine":"l","name":"n","s":${next()},"shareRevision":"${share}","sid":"a","state":"idle","v":1}`);
+  peer.raw(`{"ch":2,"incarnation":"i","s":${next()},"sid":"a","size":{"rows":24,"cols":80},"t":"x-term-size","v":1}`);
+  assert.equal(received.length, 1, 'none of them is given to the broker');
+  peer.raw(`{"ch":2,"index":0,"before":null,"last":true,"partial":false,"producer":"p","requestId":"r","s":${next()},"sid":"a","t":"x-sx-page","v":1}`);
+  assert.deepEqual(received[1]?.record, { v: 1, t: 'x-sx-page', ch: 2, s: s - 1, sid: 'a', producer: 'p', requestId: 'r', malformed: true });
+  // The same notice in canonical form is given, with the length it came in.
+  const said = `{"ch":0,"lastLine":"l","name":"n","s":${next()},"shareRevision":"${share}","sid":"a","state":"idle","t":"x-sx-summary","v":1}`;
   peer.raw(said);
-  assert.equal(received.length, 2);
-  assert.equal(received[1].bytes, Buffer.byteLength(said));
+  assert.equal(received.length, 3);
+  assert.equal(received[2].bytes, Buffer.byteLength(said));
   assert.equal(peer.closes, 0, 'the link stays');
 });
 
