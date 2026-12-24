@@ -285,6 +285,7 @@ export function createCatalogueProjector(
   const unavailableListeners = new Set<(event: CatalogueUnavailableEvent) => void>();
 
   let lastNativeInventory: RemoteNativeInventory = { complete: false, sessions: [] };
+  let workerRevision = {};
   const knownLiveNatives = new Map<string, LiveNativeRecord>();
   const notifiedExitIncarnations = new Set<string>();
   const exitedTombstones = new Map<string, { readonly generation: string; readonly incarnation: string }>();
@@ -797,6 +798,7 @@ export function createCatalogueProjector(
         void sweepPane(env ?? process.env).catch(() => {}).finally(() => { nextSweep = clock.now() + 60000; });
       }
       const publisher = summaries;
+      const revision = workerRevision;
       let queue: ReturnType<JobQueue["snapshot"]> | undefined;
       const loops = readLoops(root, env ?? process.env, now);
       void publisher.refresh(projection.rows.flatMap<SummaryTarget>(row => {
@@ -833,7 +835,7 @@ export function createCatalogueProjector(
             const owners = presencesByNativeId.get(target.nativeId)?.filter(item => item.fresh);
             const owner = owners?.length === 1 && owners[0]?.session.instance;
             if (!owner || !inventory.complete) return;
-            queue ??= jobs.snapshot(nativesById);
+            queue ??= jobs.snapshot(nativesById, revision);
             return (await queue)?.(target.nativeId, owner);
           },
           waiting: async () => {
@@ -880,6 +882,12 @@ export function createCatalogueProjector(
     try {
       const inventory = await readNativeInventory({ env, signal });
       if (!watching || cycleId !== watchCycleId || signal?.aborted) return;
+      // Recheck live worker bindings only when the native inventory changes.
+      const previous = lastNativeInventory.sessions;
+      if (previous.length !== inventory.sessions.length || inventory.sessions.some((row, i) =>
+        row.id !== previous[i]?.id || row.pid !== previous[i]?.pid || row.status !== previous[i]?.status)) {
+        workerRevision = {};
+      }
       lastNativeInventory = inventory;
       let presences: readonly H2ASession[] = [];
       try {
