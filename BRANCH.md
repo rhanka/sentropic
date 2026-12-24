@@ -11,6 +11,12 @@
 - **Forbidden Paths**: `Makefile`, `docker-compose*.yml`, `.cursor/rules/**`, `.github/**`, `packages/cluster-mesh/**`
 - **Conditional Paths**: none
 
+## Round 3
+- [x] Run the application queries from main at `956133ccc4` on the migrated singleton in `tests/control-state-schema-pg.test.ts`. Check the old permit CAS and the survival of both quarantine and stop history through a clean drain.
+- [ ] Exercise the lease boundary, grant cancellation and reauthorization with live peers.
+- [ ] Check every durable restriction on the first returning heartbeat and distinguish clock discontinuity from database silence.
+- [ ] Order two brokers around takeover and delayed replies. Run all four serial gates.
+
 ## Round 2
 - [x] Reproduce the isolated backend stall. At `46c5cbde1c`, `server/broker-generation.ts:212,226-232,350,514-522` allows five seconds for the one socket after two seconds of waiting, past the request's 5.9 s cap. The PostgreSQL test saw 503 at six seconds, and the late-result test saw no discarded client.
 - [x] Check the workstation at `server/trunk-v1.ts:880-883`. Round one already makes this refusal retryable at line 492 after #1343. Cover absent authority independently of expired authority and check retryability on generation drift.
