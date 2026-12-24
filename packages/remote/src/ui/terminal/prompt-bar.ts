@@ -19,6 +19,8 @@ export interface PromptBarOptions {
   /** Sends a text and its return, then says once what became of it. */
   submit(text: string, done: (outcome: Outcome) => void): boolean;
   sendKey(data: string): boolean;
+  /** The person writes a text. */
+  edited?(): void;
   focusTerminal(): void;
 }
 
@@ -41,7 +43,7 @@ export function mountPromptBar(parent: HTMLElement, options: PromptBarOptions) {
   });
   const draft = options.draft ?? { text: '' };
   input.value = draft.text;
-  input.addEventListener('input', () => { draft.text = input.value; });
+  input.addEventListener('input', () => { draft.text = input.value; options.edited?.(); });
   setLabel(input, 'terminal.command', 'placeholder');
   setLabel(input, 'terminal.sendLine');
   const sendButton = Object.assign(doc.createElement('button'), { type: 'submit', className: 'st-button st-button--primary st-button--md' });

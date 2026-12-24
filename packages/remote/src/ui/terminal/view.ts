@@ -57,6 +57,8 @@ interface Options {
   focusChat?(): boolean;
   /** What the program asks the person now, one key for each question. */
   questions?(): readonly string[];
+  /** The person answered the program with a key, or did anything else in this terminal. */
+  acted?(answer: boolean): void;
   stopIfIncarnation?: StopIfIncarnation;
   stepUp?: StepUpClientPort;
   /** r3 hint (`conn.state`): decides whether the click must open the popup. Display hint only. */
@@ -78,6 +80,8 @@ const encoder = new TextEncoder();
 const maxInput = 4096;
 /** In a text, they act on the program instead of being written in it. Its return comes apart. */
 const ACTING = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/u;
+/** The keys that answer a question: a choice or its letter, the way to it, and its end. */
+const ANSWER = /^(?:[\dyn \t\r\x1b]|\x1b[[O][A-DZ])$/i;
 /** The button of each way out. The list has its own. */
 const WAYS = { retry: 'terminal.retry', take: 'terminal.retry', reconnect: 'link.reconnect', reload: 'refused.reload' } as const;
 /** What the status can say while the person has control. */
@@ -492,6 +496,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   /** Above the last line, the way back to it, and whether something came there. */
   function offerEnd(came = false) {
     const above = surface.atEnd === false;
+    if (above) elsewhere();
     news = above && (news || came);
     end.hidden = !above;
     end.classList.toggle('st-button--primary', news);
@@ -636,7 +641,14 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     return !submission.active && !host.closest('[hidden], [inert]') && record(bytes, origin) !== undefined;
   }
 
-  function key(data: string) { return sendInput(encoder.encode(data), 'user'); }
+  function key(data: string) {
+    const left = sendInput(encoder.encode(data), 'user');
+    if (left) options.acted?.(ANSWER.test(data));
+    return left;
+  }
+  const elsewhere = () => options.acted?.(false);
+  // A finger that scrolls is taken away from the page.
+  for (const sign of ['wheel', 'pointercancel']) view.addEventListener(sign, elsewhere, { capture: true, passive: true });
   /** Sends a text and its return. `done` says once what became of it. False: it did not even start. */
   function submit(text: string, done: (outcome: Outcome) => void): boolean {
     if (!text || !canType() || submission.active) return false;
@@ -668,6 +680,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   }
   function stagePaste(data: string) {
     if (host.closest('[hidden], [inert]') || !canType() || !data) return;
+    elsewhere();
     paste = undefined;
     stopPrompt.hide();
     pastePrompt.hide();
@@ -725,6 +738,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     if (!target || epoch === undefined || waiting) return;
     waiting = true;
     leaving = byHand;
+    if (byHand) elsewhere();
     note('control.releasing');
     refresh();
     send({ ...target, t: 'term.ctl', action: 'release', epoch });
@@ -732,6 +746,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
 
   const stop = action(controls, 'terminal.stop', () => {
     if (stop.disabled) return;
+    elsewhere();
     paste = undefined;
     pastePrompt.hide();
     stopPrompt.show('terminal.stopExplain');
@@ -748,7 +763,9 @@ export function openTerminal(parent: HTMLElement, options: Options) {
 
   const promptBar = mountPromptBar(view, {
     draft: options.draft,
+    edited: elsewhere,
     withControl(run) {
+      elsewhere();
       known = questions();
       withControl(() => {
         if (!asked()) { run(); return; }
