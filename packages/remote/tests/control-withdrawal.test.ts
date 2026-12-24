@@ -466,3 +466,37 @@ for (const when of ['credit fails', 'watch stopped']) {
     }
   });
 }
+
+test('a staged row cannot undo a later withdrawal at snapshot end or on verification', async () => {
+  let check = Promise.resolve();
+  const h = controlledPages({
+    verifyWorkspace: async ({ workspaceId }) => ({ workspaceId, name: 'Work' }),
+    personalWorkspace: async () => { await check; return 'workspace-1'; },
+  });
+  const page = h.page();
+  const node = h.workstation();
+  await settle();
+  const ch = page.open(node);
+  const end = node.stage([h.row(terminal), h.row(second)]);
+  node.receive({ t: 'err', ch, code: 'excluded', retryable: false });
+  const b = await controlling(h, node, second, 3);
+  let finish = () => {};
+  check = new Promise<void>((resolve) => { finish = resolve; });
+  end();
+  denied(page);
+  finish();
+  await settle();
+  denied(page);
+  node.snapshot([h.row(second)]);
+  await settle();
+  assert.deepEqual([revoked(h, terminal.sid), b.page.grant(), held(b.page, 3)], [1, true, 'granted']);
+  assert.equal(opens(node, terminal.sid), 1);
+  node.snapshot([h.row(terminal), h.row(second)]);
+  await settle();
+  page.open(node);
+  assert.equal(opens(node, terminal.sid), 2);
+  // W received after N still names this SID. The peer sends no share revision with it.
+  node.receive({ t: 'term.closed', ch, sid: terminal.sid, reason: 'opt-out' });
+  denied(page);
+  assert.equal(revoked(h, terminal.sid), 2);
+});
