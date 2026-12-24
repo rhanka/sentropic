@@ -4,8 +4,8 @@ import { controlledPages, second, settle } from './fixtures/broker/controlled-pa
 import { terminal } from './fixtures/broker/scenario.ts';
 
 // One state machine for a session that stops being shared (BRANCH.md, « Withdrawal and removal »):
-// the workstation withdraws it on a channel, or its list names it no more. Every grant goes once,
-// and the session is not shared again until a list names it.
+// the workstation withdraws it on a channel, and every grant goes once; or its list names it no
+// more, and it takes only what is its own (r5). It is not shared again until a list names it.
 
 type Harness = ReturnType<typeof controlledPages>;
 type Workstation = ReturnType<Harness['workstation']>;
@@ -18,6 +18,9 @@ const invalidated = (h: Harness) => h.receipts.filter(({ event, reason }) =>
 const revoked = (h: Harness, sid: string) => h.receipts.filter((receipt) => receipt.event === 'share-revoked' && receipt.sid === sid).length;
 const opens = (node: Workstation, sid: string) => node.socket.all('term.open').filter((frame) => frame.sid === sid).length;
 const acquires = (node: Workstation) => node.socket.all('term.ctl').filter(({ action }) => action === 'acquire').length;
+const invalidations = (h: Harness) => h.receipts.filter(({ event }) => event === 'authorizations-invalidated').length;
+/** The last control state that the page read on its channel `number`. */
+const held = (page: Page, number: number) => page.socket.all('term.ctl.state').filter(({ ch }) => ch === number).at(-1)?.state;
 const open = (page: Page, sid: string, number: number) => page.send({
   t: 'term.open', ch: number, sid, nodeId: 'node', mode: 'observe', afterSeq: null, receivedSegBytes: 0, cols: 80, rows: 24,
 });
@@ -76,10 +79,11 @@ for (const [state, events] of Object.entries(table) as [State, Partial<Record<Ev
       const h = controlledPages();
       const { node, owner, ch } = await h.inControl();
       const b = await controlling(h, node, second, 3);
-      // The page of `second` takes control again after the first invalidation: a second one would end it (M1).
+      // The page of `second` takes control again after the invalidation: a second one would end it (M1).
+      // A session that the list left takes nothing of it (r5).
       if (state === 'withdrawn') node.receive({ t: 'term.closed', ch, sid: terminal.sid, reason: 'opt-out' });
       if (state === 'left out') node.changes({ removes: [terminal.sid] });
-      if (state !== 'shared') await b.regain(2);
+      if (state === 'withdrawn') await b.regain(2);
       const before = invalidated(h);
       const from = node.socket.frames.length;
       const late = h.page();
@@ -97,9 +101,12 @@ for (const [state, events] of Object.entries(table) as [State, Partial<Record<Ev
         assert.equal(opens(link, terminal.sid), state === 'shared' ? 2 : 0, `${cell}: what opens on the next link`);
         assert.equal(opens(link, second.sid), 1, `${cell}: the other terminal resumes`);
       }
-      const revokes = state === 'shared' && ['withdrawal', 'removal', 'omission'].includes(event);
+      const leaves = state === 'shared' && ['withdrawal', 'removal', 'omission'].includes(event);
+      // r5: only a withdrawal takes every grant; a list takes the session's own.
+      const revokes = state === 'shared' && event === 'withdrawal';
       assert.equal(invalidated(h) - before, revokes ? 1 : 0, `${cell}: invalidations`);
       assert.equal(b.page.grant(), !revokes, `${cell}: the grant of the other page`);
+      assert.equal(b.page.state().state === 'granted', !revokes, `${cell}: the lease of the other page`);
       if (link === node) assert.deepEqual(node.socket.frames.slice(from).filter((frame) => frame.ch === ch), [], `${cell}: nothing back at once`);
       if (state === 'shared' && (event === 'removal' || event === 'omission')) {
         // m2: the list confirms no cause: the page reads a plain end, not a confirmed opt-out.
@@ -119,14 +126,15 @@ for (const [state, events] of Object.entries(table) as [State, Partial<Record<Ev
       open(late, terminal.sid, 4);
       if (next === 'shared') assert.equal(opens(link, terminal.sid), opened + 1, `${cell} → ${next}`);
       else assert.deepEqual([opens(link, terminal.sid), late.socket.last('err').code], [opened, 'not-available'], `${cell} → ${next}`);
-      assert.equal(revoked(h, terminal.sid), state === 'shared' && !revokes ? 0 : 1, `${cell}: withdrawn once`);
+      assert.equal(revoked(h, terminal.sid), state === 'shared' && !leaves ? 0 : 1, `${cell}: withdrawn once`);
       assert.equal(link.socket.closed, undefined, cell);
     });
   }
 }
 
-// B1: the list is the evidence. No channel of the session, or one the site forgot, is needed.
-test('a session that leaves the list takes every grant even with no channel of it, and a request held meanwhile asks nothing', async () => {
+// B1: the list is the evidence. No channel of the session, or one the site forgot, is needed. r5: it
+// takes the grant of that session only, and a request held on it meanwhile asks nothing.
+test('a session that leaves the list takes its grant even with no channel of it, and a request held on it meanwhile asks nothing', async () => {
   for (const history of ['never opened', 'closed and forgotten'] as const) {
     const h = controlledPages();
     const owner = h.page();
@@ -144,15 +152,48 @@ test('a session that leaves the list takes every grant even with no channel of i
     const asked = acquires(node);
     node.changes({ removes: [terminal.sid] });
     await intent.go();
-    assert.equal(other.grant(), false, `${history}: every grant goes`);
-    assert.equal(acquires(node), asked, `${history}: the held request asks nothing`);
-    assert.equal(invalidated(h), 1, history);
+    // The request held is on the session still listed: it goes on.
+    assert.equal(acquires(node), asked + 1, `${history}: the request on the other session goes on`);
+    assert.equal(invalidated(h), 0, history);
+    // The grant covers the session that left no more: listed again, it asks a passkey.
+    node.changes({ upserts: [h.row(terminal)] });
+    other.open(node, terminal, 5);
+    other.send({ t: 'term.ctl', ch: 5, ...terminal, action: 'acquire' });
+    await settle();
+    assert.deepEqual([acquires(node), held(other, 5), other.grant()], [asked + 1, 'refused-step-up-required', true],
+      `${history}: a passkey on the session that left`);
   }
 });
 
-// M2: one list can remove several sessions. All of them end here first: the one invalidation then
-// finds no lease of theirs to release on a channel that the workstation has retired.
-test('sessions that leave one list end first, then every grant goes once, and nothing goes back to them', async () => {
+// r5: a held request on the session that leaves the list asks nothing, and the other keeps its grant.
+test('a request held on a session that leaves the list asks nothing, and the session still listed keeps its grant', async () => {
+  const h = controlledPages();
+  const page = h.page();
+  const node = h.workstation();
+  page.open(node, terminal, 2);
+  page.send({ t: 'term.ctl', ch: 2, ...terminal, action: 'acquire' });
+  await settle();
+  const { challenge } = page.confirm();
+  const intent = h.hold('term-ctl-intent');
+  page.send({ t: 'term.ctl', ch: 2, ...terminal, action: 'acquire', acquireChallengeId: challenge });
+  await settle();
+  const asked = acquires(node);
+  node.changes({ removes: [terminal.sid] });
+  await intent.go();
+  assert.equal(acquires(node), asked, 'the held request asks nothing');
+  assert.equal(invalidated(h), 0);
+  // The grant of the passkey holds for the session still listed: no passkey on it.
+  const chB = page.open(node, second, 3);
+  page.send({ t: 'term.ctl', ch: 3, ...second, action: 'acquire' });
+  await settle();
+  assert.equal(acquires(node), asked + 1, 'the other session is taken with no passkey');
+  node.receive({ t: 'term.ctl.state', ch: chB, ...second, state: 'granted', epoch: 1 });
+  assert.equal(page.state().state, 'granted');
+});
+
+// M2: one list can remove several sessions. All of them end here first, and nothing goes back on a
+// channel that the workstation has retired. r5: the session still listed keeps its lease.
+test('sessions that leave one list end first, the one still listed keeps its lease, and nothing goes back to them', async () => {
   for (const write of ['written', 'not written'] as const) {
     const h = controlledPages();
     const first = h.page();
@@ -167,19 +208,17 @@ test('sessions that leave one list end first, then every grant goes once, and no
     }
     node.changes({ removes: [terminal.sid, second.sid] });
     const said = () => node.socket.frames.slice(from).filter((frame) => frame.ch !== 1).map(({ t, ch }) => `${t} ${ch}`);
-    assert.deepEqual(said(), write === 'written' ? [`term.ctl ${c.ch}`] : [], `${write}: only the terminal still shared is released`);
-    assert.deepEqual([invalidated(h), revoked(h, terminal.sid), revoked(h, second.sid)], [1, 1, 1], write);
+    assert.deepEqual(said(), [], `${write}: nothing goes at once, not even a release of the terminal still shared`);
+    assert.deepEqual([invalidated(h), revoked(h, terminal.sid), revoked(h, second.sid)], [0, 1, 1], write);
     for (const gone of [a, b]) assert.deepEqual(gone.page.socket.all('term.exit').map(({ reason }) => reason), [undefined], write);
     assert.equal(c.page.socket.all('term.exit').length, 0, `${write}: the third terminal stays`);
-    if (write === 'not written') {
-      assert.equal(node.socket.closed, 'disconnected', 'a release that cannot be written ends the link, and nothing else');
-      continue;
-    }
+    assert.deepEqual([c.page.state().state, c.page.grant()], ['granted', true], `${write}: and keeps its lease and grant`);
     h.clock.advance(4_999);
-    assert.deepEqual(said(), [`term.ctl ${c.ch}`], 'not before 5 s');
+    assert.deepEqual(said(), [], 'not before 5 s');
     h.clock.advance(1);
-    assert.deepEqual(said().slice(1).sort(), [`term.close ${a.ch}`, `term.close ${b.ch}`], 'closed 5 s later');
-    assert.equal(node.socket.closed, undefined);
+    // No release is due, so none fails to be written: the link stays.
+    assert.deepEqual(said().sort(), [`term.close ${a.ch}`, `term.close ${b.ch}`], `${write}: closed 5 s later`);
+    assert.equal(node.socket.closed, undefined, write);
   }
 });
 
@@ -206,12 +245,109 @@ test('withdrawal table: a check of its workspace that passes again shares only a
     await check(true);
     if (story === 'the check, then the workstation') node.receive({ t: 'err', ch, code: 'excluded', retryable: false });
     await check(false);
-    assert.equal(invalidated(h), 1, `${story}: once`);
+    // A withdrawal of a session still shared takes every grant, once; the check takes the session's own only (r5).
+    assert.equal(invalidated(h), story === 'the workstation, then the check' ? 1 : 0, `${story}: once`);
     const late = h.page();
     const before = opens(node, terminal.sid);
     open(late, terminal.sid, 2);
     if (story === 'the check only') assert.equal(opens(node, terminal.sid), before + 1, `${story}: shared again`);
     else assert.deepEqual([opens(node, terminal.sid), late.socket.last('err').code], [before, 'not-available'], story);
     assert.equal(node.socket.closed, undefined, story);
+  }
+});
+
+/** One page in control of `terminal` (its passkey) and of `second` (the same grant, no passkey). */
+async function both(h: Harness, node: Workstation, page: Page) {
+  const a = await controlling(h, node, terminal, 2, page);
+  const chB = page.open(node, second, 3);
+  page.send({ t: 'term.ctl', ch: 3, ...second, action: 'acquire' });
+  await settle();
+  node.receive({ t: 'term.ctl.state', ch: chB, ...second, state: 'granted', epoch: 1 });
+  assert.deepEqual([held(page, 2), held(page, 3), h.spent.size], ['granted', 'granted', 1], 'one passkey for both');
+  return { page, chA: a.ch, chB };
+}
+
+// r5, FL12 reversed: a session that leaves the list takes only its own grant, lease, request and
+// channels. The other session keeps its grant and lease, and no passkey is asked on it.
+test('a session that leaves the list takes only what is its own: the other keeps its grant and lease, with no passkey', async () => {
+  for (const how of ['removal', 'omission', 'failed workspace check'] as const) {
+    let refusing = false;
+    const h = controlledPages({
+      verifyWorkspace: async ({ workspaceId }) => refusing && workspaceId === 'w-a' ? null : { workspaceId, name: 'Work' },
+      personalWorkspace: async () => 'workspace-1',
+    });
+    const page = h.page();
+    const node = h.workstation([h.row(terminal, { workspaceId: 'w-a' }), h.row(second)]);
+    await settle();
+    await both(h, node, page);
+    const before = invalidations(h);
+    if (how === 'removal') node.changes({ removes: [terminal.sid] });
+    if (how === 'omission') node.snapshot([h.row(second)]);
+    if (how === 'failed workspace check') {
+      refusing = true;
+      node.changes({ upserts: [h.row(second)] });
+    }
+    await settle();
+    assert.equal(page.socket.all('term.exit').filter(({ ch }) => ch === 2).length, 1, `${how}: the session that left ends`);
+    assert.equal(invalidations(h), before, `${how}: no grant of another session goes`);
+    assert.deepEqual([page.grant(), held(page, 3)], [true, 'granted'], `${how}: the other keeps its grant and lease`);
+    const typed = h.typed(node);
+    page.send({ t: 'term.in', ch: 3, ...second, epoch: 1, inSeq: 1, ackThrough: 0, origin: 'user', dataB64: 'YQ==' });
+    await settle();
+    assert.equal(h.typed(node), typed + 1, `${how}: the other is still typed in`);
+    assert.equal(h.spent.size, 1, `${how}: no passkey is asked on the other`);
+    // Listed again, the session that left asks its own passkey, and its first one is spent.
+    refusing = false;
+    node.changes({ upserts: [h.row(terminal, { workspaceId: 'w-a' })] });
+    await settle();
+    const asked = acquires(node);
+    page.open(node, terminal, 4);
+    page.send({ t: 'term.ctl', ch: 4, ...terminal, action: 'acquire' });
+    await settle();
+    assert.deepEqual([acquires(node), held(page, 4)], [asked, 'refused-step-up-required'], `${how}: its grant is gone`);
+    page.send({ t: 'term.ctl', ch: 4, ...terminal, action: 'acquire', acquireChallengeId: page.confirm().challenge });
+    await settle();
+    assert.deepEqual([acquires(node), h.spent.size, held(page, 3)], [asked + 1, 2, 'granted'], `${how}: one passkey, on it only`);
+    assert.equal(node.socket.closed, undefined, how);
+  }
+});
+
+// r5: everything goes only when the whole workstation goes, on an emergency stop, or when the
+// workstation comes back under another identity (its key or owner), with or without its link.
+test('a withdrawal of the whole workstation, an emergency stop and a change of its identity each take every grant and lease', async () => {
+  for (const what of ['whole withdrawal', 'emergency stop', 'another key', 'another owner', 'another key, link live'] as const) {
+    const h = controlledPages();
+    const page = h.page();
+    const node = h.workstation();
+    const { chA, chB } = await both(h, node, page);
+    const asked = acquires(node);
+    if (what === 'whole withdrawal') {
+      // `h2a remote off`: each session leaves the list, then the workstation withdraws each channel.
+      node.changes({ removes: [terminal.sid, second.sid] });
+      node.receive({ t: 'term.closed', ch: chA, sid: terminal.sid, reason: 'opt-out' });
+      node.receive({ t: 'term.closed', ch: chB, sid: second.sid, reason: 'opt-out' });
+    }
+    if (what === 'emergency stop') h.broker.killAll();
+    if (what !== 'whole withdrawal' && what !== 'emergency stop') {
+      if (what !== 'another key, link live') node.drop();
+      h.workstation(undefined, what === 'another owner' ? { userId: 'someone-else' } : { enrolmentRef: 'enrolled-again' });
+    }
+    await settle();
+    assert.notEqual(held(page, 2), 'granted', `${what}: no lease on the first`);
+    assert.notEqual(held(page, 3), 'granted', `${what}: no lease on the second`);
+    if (what === 'whole withdrawal') {
+      // Listed again, each session asks a passkey: no grant covers either.
+      node.changes({ upserts: [h.row(terminal), h.row(second)] });
+      for (const [shown, number] of [[terminal, 4], [second, 5]] as const) {
+        page.open(node, shown, number);
+        page.send({ t: 'term.ctl', ch: number, ...shown, action: 'acquire' });
+        await settle();
+        assert.equal(held(page, number), 'refused-step-up-required', `${what}: ${shown.sid} asks a passkey`);
+      }
+      assert.equal(acquires(node), asked, what);
+      continue;
+    }
+    assert.equal(page.grant(), false, `${what}: every grant goes`);
+    assert.ok(invalidations(h) >= 1, what);
   }
 });

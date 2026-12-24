@@ -72,10 +72,10 @@ export function controlledPages(
     return { ...shown, operable: true, workStatus: 'working', shareRevision: 'revision-1', ...change } as CatalogueRow;
   }
 
-  /** A workstation that dials, and lists `rows` at once. */
-  function workstation(rows = [row(terminal), row(second)]) {
+  /** A workstation that dials, and lists `rows` at once; `identity` changes its key or owner. */
+  function workstation(rows = [row(terminal), row(second)], identity: Partial<typeof attachment> = {}) {
     const socket = new Socket<TrunkFrame>();
-    const link = broker.connectTrunk(attachment, socket, () => site.mayOperate)!;
+    const link = broker.connectTrunk({ ...attachment, ...identity }, socket, () => site.mayOperate)!;
     const receive = (record: TrunkRecord, bytes?: number) => link.receive(record, bytes);
     let changes = 0;
     /** A whole list: what it does not name is gone. */
