@@ -17,7 +17,8 @@
 - [x] Keep the same browser through the cut. It reads terminal output after a signed redial but cannot type until a new request, step-up and a higher epoch.
 - [x] Check the first returning row after another login writes an owner stop with all latches, quarantine, recovery or a pinned key revocation. Each blocks a fresh open and workstation admission. A boot clock jump with the retry already in flight stays restricted and the sweep persists recovery.
 - [x] At `3140a50` the retry could reopen control before the sweep after a clock jump (HTTP 200). Sleep also advances UTC and BOOTTIME together. Compare with Linux monotonic elapsed time in `server/broker-generation.ts`, check continuity on every returning row in `main.ts` and latch recovery before publishing. Nine focused tests passed including all three clock orders.
-- [ ] Order two brokers around takeover and delayed replies. Run all four serial gates.
+- [x] At `5f4f51e` an old heartbeat committed just before a successor claimed the lease could reopen control (HTTP 200) if the reply was still inside 1.5 s. On reconfirmation, read the running owner and full state again under a PostgreSQL share lock. Keep the original timeout through this read and release the lock after applying the row. The four takeover orders passed together with the other nine heartbeat cases.
+- [ ] Run all four serial gates.
 
 ## Round 2
 - [x] Reproduce the isolated backend stall. At `46c5cbde1c`, `server/broker-generation.ts:212,226-232,350,514-522` allows five seconds for the one socket after two seconds of waiting, past the request's 5.9 s cap. The PostgreSQL test saw 503 at six seconds, and the late-result test saw no discarded client.

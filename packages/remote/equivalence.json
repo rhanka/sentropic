@@ -346,7 +346,7 @@
     "src/broker/predicates.ts": "09082ef7f83dd1914870e69cf7fe0199e9ef9dc0975676ce957e3e0e5291dcf5",
     "src/broker/protocol.ts": "ac581ac3d0abb00f32bf1cd25d487fbf937e1577009542a38d25cfca4d9940b3",
     "src/health/probes.ts": "c230f630a65a9611b2be2569e0c2b0c27be820c2c481ffe005868e9e4d3991b6",
-    "src/server/broker-generation.ts": "ca1eb787fe9b359349bb1b0ac0db9bab0fb263306cf5eb09b1f72044667370c5",
+    "src/server/broker-generation.ts": "506d29b3e5ffe9f4959730268522f502c6eaddc1931786daf8b47e6c864d7f27",
     "src/server/jcs-wire.ts": "d7832f546cf37ed02b36e71e1e07b2cc2652588636818eb9a869d9ff7e41dcde",
     "src/server/qualified-clock.ts": "8d4f79b442e76e51c63e71e6c1a267301237989e851857ed5355e5f1727f8dcb",
     "src/server/step-up.ts": "8915cf4f4f37c16a2410ae0732b97920f16e02478f3964e37db515752c6d5d19",

@@ -53,10 +53,11 @@ export const brokerClaimSql =
  * AND `run_state = 'running'`, and returns the complete row so the caller
  * merges any newly discovered restrictive transition (§4.3.8 rule 3).
  */
+const runningOwner = "where singleton_id = true and broker_generation = $1 and boot_id = $2 and run_state = 'running' ";
 export const brokerHeartbeatSql =
   'update remote.v1_control_state set heartbeat_at = clock_timestamp() ' +
-  'where singleton_id = true and broker_generation = $1 and boot_id = $2 and run_state = \'running\' ' +
-  'returning *';
+  runningOwner + 'returning *';
+const resumeSql = 'select * from remote.v1_control_state ' + runningOwner + 'for share';
 
 /**
  * Advances the durable fencing watermark after the predecessor barrier. Only a
@@ -224,7 +225,8 @@ function renewalFailure(error: unknown): RenewalFailure {
 }
 
 /** One deadline covers checkout and execution. Only the winner can return a row. */
-async function heartbeatQuery(pool: BrokerGenerationPool, clock: BrokerClock, generation: number, boot: string) {
+async function heartbeatQuery(pool: BrokerGenerationPool, clock: BrokerClock, generation: number, boot: string,
+  resuming: () => boolean, accept: (row: ControlStateFullRow | undefined) => void) {
   const deadline = clock.now() + queryTimeoutMs;
   let client: pg.PoolClient | undefined;
   let finished = false;
@@ -250,11 +252,19 @@ async function heartbeatQuery(pool: BrokerGenerationPool, clock: BrokerClock, ge
     return (client ?? pool).query<ControlStateFullRow>(brokerHeartbeatSql, [generation, boot]);
   }
   try {
-    const result = await Promise.race([query(), failure]);
+    let result = await Promise.race([query(), failure]);
     // After a stalled event loop the socket can run before the overdue timer.
     if (clock.now() >= deadline) throw heartbeatTimeout;
-    reusable = true;
-    return result;
+    if (result.rows.length && resuming() && client) {
+      // The UPDATE can have committed before a takeover or stop while its
+      // reply was in transit. At reopening only, hold the current row through
+      // synchronous acceptance. Closing this client releases the read lock.
+      await Promise.race([client.query(`begin; set local idle_in_transaction_session_timeout = '${queryTimeoutMs}ms'`), failure]);
+      if (clock.now() >= deadline) throw heartbeatTimeout;
+      result = await Promise.race([client.query<ControlStateFullRow>(resumeSql, [generation, boot]), failure]);
+      if (clock.now() >= deadline) throw heartbeatTimeout;
+    } else reusable = true;
+    accept(result.rows[0]);
   } finally {
     finished = true;
     cancel();
@@ -405,37 +415,36 @@ export function createBrokerGeneration(options: BrokerGenerationOptions = {}): B
           return;
         }
         clockUnqualified = false;
-        let result;
+        let applying = false;
         try {
-          result = await heartbeatQuery(pool, clock, brokerGeneration, bootId);
+          await heartbeatQuery(pool, clock, brokerGeneration, bootId, () => {
+            // A socket can beat an overdue watchdog. Retire expired grants first.
+            checkAuthority();
+            return !confirmed || authorityBootDeadline === null || clockUnqualified;
+          }, row => {
+            applying = true;
+            if (!row) return fenceSelf();
+            // The extra read can itself straddle the previous window.
+            if (!confirmed) checkAuthority();
+            const receivedAtMs = clock.now();
+            const wasConfirmed = confirmed;
+            // The row hook renews native links using the newly installed window.
+            confirmed = installAuthority(requestSample, receivedAtMs);
+            if (confirmed) {
+              lastConfirmedAt = receivedAtMs;
+              lastFailure = undefined;
+            }
+            mergeRow(row, confirmed && !wasConfirmed);
+          });
+          return;
         } catch (error) {
+          if (applying) throw error; // Never retry a partially applied row.
           lastFailure = renewalFailure(error);
           // The previous authority still has its original deadlines while we retry.
           if (attempt === 0 && started && !closed) continue;
           confirmed = false;
           return;
         }
-        const receivedAtMs = clock.now();
-        if (result.rows.length === 0) {
-          fenceSelf();
-          return;
-        }
-        const row = result.rows[0];
-        // MINOR-4: the authority window is installed BEFORE the row merge, so
-        // the heartbeat hook (which renews native authority on every live
-        // link) reads the fresh window instead of lagging one heartbeat
-        // behind. The merge itself still carries the full durable row.
-        // A paused event loop can deliver a query before the overdue watchdog.
-        // Retire expired grants before installing any new window.
-        checkAuthority();
-        const wasConfirmed = confirmed;
-        confirmed = installAuthority(requestSample, receivedAtMs);
-        if (confirmed) {
-          lastConfirmedAt = receivedAtMs;
-          lastFailure = undefined;
-        }
-        mergeRow(row, confirmed && !wasConfirmed);
-        return;
       }
     } catch {
       confirmed = false;
