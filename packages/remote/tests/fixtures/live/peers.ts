@@ -39,6 +39,8 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
   const { nodeId, enrollmentRef: enrolmentRef } = live.config;
   let seq = 0;
   let epoch = 0;
+  let screen: Wire = {};
+  let written = 0;
   const send = (frame: Wire) => socket.send(encodeRecord({ v: 1, s: ++seq, ...frame }, 32_768), { binary: true });
   const story = events && storyteller(events, (record) => send({ ...record }));
   const answer = (frame: Wire) => {
@@ -58,16 +60,24 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
       if (partCount) send({ t: 'cat.snapshot.part', ch, catSeq: 1, nodeId, snapId: 's1', part: 0, rows });
       send({ t: 'cat.snapshot.end', ch, catSeq: partCount + 1, nodeId, snapId: 's1', partCount, totalRows: rows.length, truncatedRows: 0 });
     } else if (frame.t === 'term.open') {
+      screen = { ch, sid, incarnation: identity.incarnation };
       send({ t: 'term.opened', ch, sid, ...identity, status: 'running', latestSeq: 0, gap: false, modePrefix: '', controllerEpoch: 0, holderKind: 'none', size: { cols: 80, rows: 24 } });
     } else if (frame.t === 'term.ctl' && frame.action === 'acquire') {
       send({ t: 'term.ctl.state', ch, sid, ...identity, state: 'granted', epoch: ++epoch });
-    } else if (frame.t === 'x-sx-watch') story?.read(frame as unknown as Parameters<typeof story.read>[0]);
+    } else if (frame.t === 'term.in') send({ t: 'term.in.ack', ch, inSeq: frame.inSeq, result: 'applied' });
+    else if (frame.t === 'x-sx-watch') story?.read(frame as unknown as Parameters<typeof story.read>[0]);
   };
   socket.on('message', (data) => {
     for (const frame of decoder.push(new Uint8Array(data as Buffer))) { received.push(frame); answer(frame); }
   });
   await received.next(expected);
-  return received;
+  return Object.assign(received, {
+    /** What the program of the open terminal writes. */
+    output(text: string) {
+      written++;
+      send({ ...screen, t: 'term.out', firstSeq: written, lastSeq: written, seg: 0, segLast: true, dataB64: Buffer.from(text).toString('base64') });
+    },
+  });
 }
 
 /** One browser tab with `sid` open for observation, ready to ask for control. */

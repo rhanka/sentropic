@@ -26,7 +26,7 @@ export const locked = (latch: 'recoveryRequired' | 'killed' | 'quarantined') => 
 export const screenshots = async (page: Page, name: string) => {
   for (const width of [1440, 768, 412]) {
     await page.setViewportSize({ width, height: 900 });
-    await page.screenshot({ path: `/shots/${name}-${width}.png` });
+    await page.screenshot({ path: `/shots/${name}-${width}.png`, animations: 'disabled' });
   }
   await page.setViewportSize({ width: 1440, height: 900 });
 };
