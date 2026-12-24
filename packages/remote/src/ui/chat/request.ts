@@ -1,4 +1,5 @@
 import type { ChatArgument, ChatLine } from '../ds/contract.ts';
+import { plain } from './model.ts';
 import type { Fields } from './reader.ts';
 
 const FILES = ['file_path', 'notebook_path'];
@@ -42,7 +43,7 @@ function read(json: string): unknown {
 }
 
 const linesOf = (text: string, change?: ChatLine['change']): ChatLine[] =>
-  text ? text.split(/\r?\n/).map((line) => ({ text: line, ...(change ? { change } : {}) })) : [];
+  text ? text.split('\n').map((line) => ({ text: line, ...(change ? { change } : {}) })) : [];
 
 /** The lines that go, then the ones that come, between those that stay. */
 function changeOf(before: string, after: string): ChatLine[] {
@@ -67,14 +68,14 @@ const listed = (value: unknown, margin = ''): string => !isObject(value) ? Strin
 export function requestOf(json: string, file: string): readonly ChatArgument[] {
   const parts: ChatArgument[] = [];
   const add = (value: unknown, name?: string) => {
-    const text = listed(value);
+    const text = plain(listed(value));
     parts.push({ ...(name ? { name } : {}), ...(text.includes('\n') ? { lines: linesOf(text) } : { text }) });
   };
   function tell({ old_string: before, new_string: after, replace_all: everywhere, ...others }: Fields) {
     for (const name of FILES) if (others[name] !== undefined) add(others[name], file);
-    for (const [name, value] of Object.entries(others)) if (!FILES.includes(name)) add(value, name);
+    for (const [name, value] of Object.entries(others)) if (!FILES.includes(name)) add(value, plain(name));
     if (everywhere) add(everywhere, 'replace_all');
-    if (before !== undefined || after !== undefined) parts.push({ lines: changeOf(listed(before ?? ''), listed(after ?? '')) });
+    if (before !== undefined || after !== undefined) parts.push({ lines: changeOf(plain(listed(before ?? '')), plain(listed(after ?? ''))) });
   }
   const args = read(json);
   if (isObject(args)) {
