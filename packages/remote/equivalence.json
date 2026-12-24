@@ -336,7 +336,7 @@
     "src/broker/flow.ts": "67660ec90bb8a73c64b9772b7760e5045c405bca127f5e735351d24a2f04d311",
     "src/broker/operation-authorizer.ts": "7a1a525f96427b0744597fa94e7bf7fdcd4f2d34a8201eb8557c139304747a6b",
     "src/broker/predicates.ts": "79910e336289efb62428e7d927f610e8baf812174c8e671c60983414af0f7865",
-    "src/broker/protocol.ts": "986923af8704be3fb11e38e8bff49bd569ef3ed018ed4ff8facb527481e2ba36",
+    "src/broker/protocol.ts": "bdd496744677fef39fe6b8ad4bcb05ec65e0c7a70916d0db0db6285fe48fd4c8",
     "src/health/probes.ts": "c230f630a65a9611b2be2569e0c2b0c27be820c2c481ffe005868e9e4d3991b6",
     "src/server/broker-generation.ts": "53ce07701a1ebbf282b1b0e6821673c4f1fbb08605572d137e9754731e065a41",
     "src/server/jcs-wire.ts": "d7832f546cf37ed02b36e71e1e07b2cc2652588636818eb9a869d9ff7e41dcde",

@@ -66,6 +66,7 @@ interface Options<Router> {
   onAuditUnavailable?: () => void;
   /** §4.3.9: `false` while the broker generation is unconfirmed. */
   isGenerationConfirmed?: () => boolean;
+  isSuperseded?: () => boolean;
   /** r4 §4.3.2/§4.3.9: the suspend-aware clock is currently qualified. */
   clockQualified?: () => boolean;
   /** r4 §4.3.9: the request-anchored generation-authority window is valid. */
@@ -114,6 +115,7 @@ export function createRemoteServer<Router>(options: Options<Router>) {
     controlState: options.controlState,
     onAuditUnavailable: options.onAuditUnavailable,
     isGenerationConfirmed: options.isGenerationConfirmed,
+    isSuperseded: options.isSuperseded,
     clockQualified: options.clockQualified,
     authorityValid: options.authorityValid,
     authorityExpiresAtMs: options.authorityExpiresAtMs,
