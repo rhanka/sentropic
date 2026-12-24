@@ -239,6 +239,21 @@ test('the top of the conversation offers what comes before, or says that it cann
   assert.match(root.querySelector('article')!.textContent!, /^Messages are missing here/);
 });
 
+test('the place above the first message goes with the last older page, and no line moves for it before', (t) => {
+  const { root, render } = mounted(t);
+  const kept = () => root.querySelector('.st-chatThread__past') !== null;
+  const turn = (id: string) => { const one = tape(id); one.user('Count the sales of ' + id + '.'); one.done(); return turnsOf(one.events); };
+  const [monday, friday, now] = ['monday', 'friday', 'today'].map(turn);
+  render(now, { older: 'unknown' });
+  render(now);
+  assert.equal(kept(), true, 'nothing came before: the line that the person reads stays where it is');
+  render([...friday, ...now], { older: 'offered' });
+  assert.equal(kept(), true);
+  render([...friday, ...now], { older: 'loading' });
+  render([...monday, ...friday, ...now]);
+  assert.equal(kept(), false);
+});
+
 test('a reader above the end keeps the same line, also when the beginning of its text arrives', (t) => {
   const { view, element, render } = mounted(t);
   const end = tape('t');
