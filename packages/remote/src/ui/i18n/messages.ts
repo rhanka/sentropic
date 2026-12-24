@@ -319,7 +319,11 @@ export const messages = {
   'chat.expired': { en: 'Request expired.', fr: 'Demande expirée.' },
   'chat.feed.offline': { en: 'Reconnecting chat…', fr: 'Reconnexion du chat…' },
   'chat.feed.connecting': { en: 'Connecting…', fr: 'Connexion…' },
-  'chat.feed.unavailable': { en: 'Terminal only. Check live chat sharing on the workstation.', fr: 'Terminal uniquement. Vérifie le partage du chat sur le poste.' },
+  // The site does not tell a session without a message from one whose chat is not shared.
+  'chat.feed.unavailable': {
+    en: 'No conversation here yet. It opens as soon as a message comes, if its chat is shared on the workstation.',
+    fr: 'Pas encore de conversation ici. Elle s’ouvre dès qu’un message arrive, si le chat est partagé sur le poste.',
+  },
   'chat.feed.closed': { en: 'Conversation closed.', fr: 'Conversation fermée.' },
   'chat.feed.live': { en: 'Waiting for the next message', fr: 'En attente du prochain message' },
   'chat.reacquire': { en: 'Release and take control again after an agent change.', fr: 'Relâche puis reprends le contrôle après le changement d’agent.' },

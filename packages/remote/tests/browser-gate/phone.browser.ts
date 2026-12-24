@@ -182,3 +182,23 @@ test('should show that older messages did not come, and load them on a tap', asy
   await conversation.getByText('Which report goes out on Friday?').waitFor({ timeout: 5_000 });
   assert.equal(await conversation.getByRole('button', { name: /[Mm]essages précédents/ }).count(), 0, 'its first message is on screen');
 });
+
+test('should not ask to check the share of a session that has no message yet', async (t) => {
+  const { live, page, desk, conversation } = await opened(t);
+  await desk.next('x-sx-watch');
+  desk.output('Welcome to Claude Code');
+  await page.locator('#terminal-output').getByText('Welcome to Claude Code').waitFor();
+  // The site waits this long for the workstation to tell a conversation.
+  await live.pass(2_000);
+  await page.getByRole('button', { name: fr('pane.conversation'), exact: true }).tap();
+  await conversation.getByText(fr('chat.feed.unavailable'), { exact: true }).waitFor({ timeout: 5_000 });
+  await page.screenshot({ path: '/shots/phone-no-message.png' });
+  assert.doesNotMatch(await page.locator('body').innerText(), /[Vv]érifie/);
+  const answered = page.waitForResponse('**/history*', { timeout: 10_000 });
+  desk.begin(weeklyReport());
+  await conversation.getByText('All three checks passed.').waitFor({ timeout: 5_000 });
+  await answered;
+  await page.waitForTimeout(500);
+  await page.screenshot({ path: '/shots/phone-first-message.png' });
+  assert.doesNotMatch(await conversation.innerText(), /avant celui-ci|précédents/, 'nothing came before its first question');
+});

@@ -81,6 +81,7 @@
   - [x] The way back to the end has its own place under the thread: no line to open is ever behind it.
   - [x] A change shows its old and new lines, a written file its lines, every request the whole path of its file; never the JSON.
   - [x] Older messages are on offer only once the site says that there are some; what does not come is said, and what cannot be read here is said once.
+  - [x] A session without a message yet says that its conversation opens with the first one, and asks to check nothing.
 - [ ] **Lot 6 — Gate**
   - [ ] `make -f packages/remote/Makefile typecheck-remote` and `test-remote`.
   - [x] Captures of the browser gate at 1440, 768 and 412 px, in a light and in a dark browser.

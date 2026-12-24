@@ -290,7 +290,7 @@ test('discovery timeout shows terminal only until a qualified live snapshot arri
   f.edit('retained');
   f.emit({ reason: 'unsupported' }, 'ping');
   await f.paint();
-  assert.match(f.root.textContent!, /Terminal only/);
+  assert.match(f.root.textContent!, /No conversation here yet/);
   assert.ok(button(f.root, 'Send message').disabled);
   assert.equal(f.root.querySelector<HTMLElement>('#terminal-panel')?.hidden, false);
   // Pings are separate from the ordered journal. Start a new capabilities stream.
