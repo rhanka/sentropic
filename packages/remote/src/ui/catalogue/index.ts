@@ -2,6 +2,7 @@ import type { CatalogueRow } from '../../catalogue/read-model.ts';
 import type { ConnStateHint } from './conn-state.ts';
 import type { StopIfIncarnation } from '../session-controls/view.ts';
 import { element } from '../ds/contract.ts';
+import { defineElements } from '../ds/elements.ts';
 import { localeOf, localizeTexts, setText, t } from '../i18n/text.ts';
 import { action } from '../session-controls/view.ts';
 import type { RecoveryChallenge, StepUpClientPort } from '../step-up/port.ts';
@@ -58,6 +59,7 @@ const defaultSchedule = (delayMs: number, callback: () => void) => {
 
 export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   const doc = root.ownerDocument;
+  defineElements(doc.defaultView!);
   const list = doc.createElement('aside');
   list.className = 'st-appShell__navigationPanel st-navShell';
   list.setAttribute('aria-labelledby', 'session-list-heading');
@@ -231,8 +233,16 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
         return true;
       },
     });
-    chat = sessionChat(conversation, active, row.sid, options.fetchImpl ?? globalThis.fetch.bind(globalThis),
-      (supported, count) => { available = supported; pending = count; syncPane(); });
+    chat = sessionChat(conversation, {
+      terminal: active, sid: row.sid, fetcher: options.fetchImpl ?? globalThis.fetch.bind(globalThis),
+      agent: () => catalogue.current()?.agent ?? '',
+      panes(supported, count) {
+        available = supported;
+        pending = count;
+        catalogue.setRequests(count);
+        syncPane();
+      },
+    });
     syncPane();
     toolbar.querySelector('button')?.focus();
     active.start();

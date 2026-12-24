@@ -7,8 +7,8 @@
 - [x] Transfer `TRANSFER-REMOTE-PAGES-2312`, column « ds: screen » of lots 1, 3 and 4; owner requirements R1, R4, R5 and R6. Base form: the Opus proposal of ds, enriched by Astra (`DS-CHOICE-REMOTE-2312`).
 - [x] Started from `origin/main` at `fab25f9dcd`, moved to `e2b5bfb286` before the first commit, because the merged #1342 rewrote the same terminal files.
 - [x] Not changed: the server, the workstation, who may see or control a session, the step-up proof, the CSP, the locks of the dependencies.
-- [x] The ds extensions are not published: the page is written against their contract, `packages/remote/src/ui/ds/contract.ts`.
-- [x] Order of the owner for this session: no install, no build, no container, no browser bench. The tests are written, not executed here.
+- [x] The ds extensions are not published: the page is written against their contract, `packages/remote/src/ui/ds/contract.ts`, and draws the list and the thread itself until then (`src/ui/ds/elements.ts`), a temporary debt.
+- [x] Order of the owner: one container at a time, no image build, no new dependency. Every run is capped at 3 GB of memory.
 - [x] Commits of at most 150 changed lines; no attribution trailer; nothing pushed and nothing merged from this session.
 
 ## Branch Scope Boundaries (MANDATORY)
@@ -23,7 +23,7 @@
 - **Exception process**: `BRRS-EXn`, reported to the conductor with rationale, impact and rollback before use.
 
 ## Feedback Loop
-- [ ] `BRRS-FL1` — `attention`: `@sentropic/design-system-elements/chat-code` needs a version above the locked 0.24.1. The bump and `make -f packages/remote/Makefile lock-remote` need the network and a container. Until then the bundle, and the one test that builds it, fail by design.
+- [x] `BRRS-FL1` — `attention`: the ds release that carries the « ask » lines is not published. The page no longer waits for it: no bump and no lock change in this branch; the swap is one file, `src/ui/ds/elements.ts`.
 - [ ] `BRRS-FL2` — `attention`: four server contracts are written on the page side and are not served yet: the conversation without a terminal view, the history page, the stop of a turn, the summary of a session in the list.
 - [x] `BRRS-FL3` — `clarification`: `fix/remote-followups` (`fad844e739`) is taken over here line by line; that branch closes without a merge.
 
@@ -47,12 +47,18 @@
   - [x] One human name for each session, a state only when it helps, the requests first, never an identifier.
 - [ ] **Lot 3 — Conversation first**
   - [ ] The conversation opens at once and stays in place while text arrives; the older turns load on demand.
-  - [ ] On a conflict the page freezes, reads again and restores the place by its stable identifier.
-  - [ ] A tool that gives no conversation is named, with the terminal as the way out.
+  - [x] On a conflict the page freezes, reads again and restores the place by its stable identifier.
+  - [x] A tool that gives no conversation is named, with the terminal as the way out.
+- [ ] **Lot 3b — Corrections of the review**
+  - [x] B0: the built page draws the list and the thread without the ds release.
+  - [x] B1: the opened session runs on the conversation that survives the cuts, proved on the real page and the real broker.
+  - [ ] M1: the heading of the terminal carries the human title, never an identifier.
+  - [ ] M2: an empty list always says why and what to do next.
+  - [ ] M3: the browser gate waits for the human title and captures the conversation.
 - [ ] **Lot 4 — Field always open**
   - [ ] Take control and send in one gesture, a square to stop, a draft that survives every state.
 - [ ] **Lot 5 — Terminal as the second view**
   - [ ] Five states; the last content stays during a cut.
 - [ ] **Lot 6 — Gate**
-  - [ ] Bump of the ds elements and lock, then `make -f packages/remote/Makefile typecheck-remote` and `test-remote`.
+  - [ ] `make -f packages/remote/Makefile typecheck-remote` and `test-remote`.
   - [ ] Captures of the browser gate at 1440, 768 and 412 px, light and dark.
