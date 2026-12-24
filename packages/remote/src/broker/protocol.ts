@@ -303,7 +303,7 @@ export interface StepUpPendingFrame {
 interface Close extends ChannelAddress {
   t: 'term.close';
 }
-interface Exit extends ChannelAddress {
+interface Exit<Reason extends string = 'opt-out'> extends ChannelAddress {
   t: 'term.exit';
   code?: number;
   signal?: string;
@@ -313,7 +313,7 @@ interface Exit extends ChannelAddress {
    * UI renders it distinctly from a disconnected or unavailable workstation —
    * never as a failed local revocation.
    */
-  reason?: 'opt-out';
+  reason?: Reason;
 }
 /**
  * §4.3.4: the workstation emits `term.closed { reason: 'opt-out' }` when
@@ -381,7 +381,9 @@ export type BrowserMessage =
   // Only the broker knows when a loss is the final answer to this page's sync.
   | (ControlState & { syncEnded?: true })
   | Gap
-  | Exit
+  // Only the broker can attest these causes. The workstation can report opt-out only.
+  | Exit<'opt-out' | 'broker-superseded' | 'killed' | 'node-quarantined' | 'recovery-required' |
+    'public-key-revoked' | 'restrictive-pending' | 'timebox-expired' | 'session-expired'>
   // The broker still owns this subscription and will reopen it on the same browser channel.
   | { t: 'err'; ch: number; code: BrowserErrorCode; retryable: boolean; resuming?: true };
 export type BrowserFrame = BrowserMessage & { v: 1; s: number };

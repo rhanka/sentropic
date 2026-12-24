@@ -477,13 +477,21 @@ function copyCursor(seq: number | null, bytes: number): Cursor {
 function temporaryRefusal(reason: string): boolean {
   return reason === 'broker-generation-unconfirmed' || reason === 'authority-expired' ||
     reason === 'lease-expired' || reason === 'barrier-pending' || reason === 'clock-unqualified' ||
-    reason === 'restrictive-pending' || reason === 'audit-unavailable';
+    reason === 'audit-unavailable';
+}
+
+function terminalRestriction(reason: string) {
+  switch (reason) {
+    case 'killed': case 'node-quarantined': case 'recovery-required': case 'public-key-revoked':
+    case 'broker-superseded': case 'timebox-expired': case 'session-expired': case 'restrictive-pending':
+      return reason;
+  }
 }
 
 function retryableTerminalError(record: Err): boolean {
+  if (terminalRestriction(record.code)) return false;
   switch (record.code) {
-    case 'killed': case 'node-quarantined': case 'recovery-required': case 'public-key-revoked':
-    case 'broker-superseded': case 'timebox-expired': case 'session-expired': case 'protocol-error':
+    case 'protocol-error':
     case 'not-operable': case 'stale-incarnation': case 'excluded': case 'not-opted-in':
       return false;
     default:
@@ -819,6 +827,7 @@ export class RemoteBroker {
     this.releaseAllLeases('released');
     this.#audit.record('authorizations-invalidated', 1, { reason });
     this.#publishAllConnStates();
+    this.#closeRestrictedChannels();
     this.#schedule();
   }
 
@@ -963,6 +972,7 @@ export class RemoteBroker {
   /** Re-reads durable control state and re-publishes `conn.state` on change. */
   refreshConnState(): void {
     this.#publishAllConnStates();
+    this.#closeRestrictedChannels();
     if (this.restrictedReason() !== undefined) this.closeTrunk();
     this.#retryObservations();
     this.#schedule();
@@ -1682,6 +1692,23 @@ export class RemoteBroker {
     this.#sendChannel(channel, { t: 'err', ch: channel.ch, code, retryable: true, resuming: true });
   }
 
+  #endObservation(channel: Channel, refusal: string): void {
+    const reason = terminalRestriction(refusal);
+    this.#sendChannel(channel, { t: 'term.exit', ch: channel.ch, sid: channel.sid, ...(reason && { reason }) });
+    this.#remove(channel);
+  }
+
+  // End subscriptions synchronously, even when a cut left no mapping or
+  // socket callback to finish them. Supersession is distinct from silence.
+  #closeRestrictedChannels(): void {
+    for (const browser of this.#browsers.values()) {
+      if (!browser.channels.size) continue;
+      const base = this.#base(browser);
+      const reason = this.#isSuperseded?.() ? 'broker-superseded' : !base.ok && terminalRestriction(base.reason);
+      if (reason) for (const channel of browser.channels.values()) this.#endObservation(channel, reason);
+    }
+  }
+
   #waitForObserve(channel: Channel, decision: PredicateDecision): boolean {
     if (decision.ok || !temporaryRefusal(decision.reason)) return false;
     if (!channel.waitingForObserve) {
@@ -1709,13 +1736,12 @@ export class RemoteBroker {
   #allowMapping(channel: Channel, observe: PredicateDecision): boolean {
     if (this.#waitForObserve(channel, observe)) return false;
     if (!observe.ok) {
-      if (channel.waitingForObserve) {
-        this.#sendChannel(channel, { t: 'term.exit', ch: channel.ch, sid: channel.sid });
-      } else {
+      if (channel.waitingForObserve) this.#endObservation(channel, observe.reason);
+      else {
         const code = this.#observeErrorCode(observe);
         this.#sendChannel(channel, { t: 'err', ch: channel.ch, code, retryable: false });
+        this.#remove(channel);
       }
-      this.#remove(channel);
       return false;
     }
     // A missed check blocks new mappings. A real refusal withdraws the share.
@@ -1846,7 +1872,11 @@ export class RemoteBroker {
     }
     // Leave the original binding live for exits and withdrawals. Ignore all
     // further stream frames, including gaps, without advancing either cursor.
-    if (channel.waitingForObserve && (record.t === 'term.out' || record.t === 'term.gap' || record.t === 'term.opened')) return;
+    if (channel.waitingForObserve && (record.t === 'term.out' || record.t === 'term.gap' || record.t === 'term.opened')) {
+      const base = this.#base(channel.browser);
+      if (!base.ok && terminalRestriction(base.reason)) this.#endObservation(channel, base.reason);
+      return;
+    }
     if (record.t === 'term.opened') return this.#opened(channel, mapping, record);
     if (record.t === 'term.gap') {
       if (!this.#mayRelay(channel)) return;
@@ -1998,10 +2028,7 @@ export class RemoteBroker {
   #mayRelay(channel: Channel): boolean {
     const observe = this.#observeOpen(channel.browser, channel.node.attachment, channel.sid, channel.identity);
     if (observe.ok) return true;
-    if (!this.#waitForObserve(channel, observe)) {
-      this.#sendChannel(channel, { t: 'term.exit', ch: channel.ch, sid: channel.sid });
-      this.#remove(channel);
-    }
+    if (!this.#waitForObserve(channel, observe)) this.#endObservation(channel, observe.reason);
     return false;
   }
 
