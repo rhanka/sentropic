@@ -30,16 +30,21 @@ export class ClaudeTurns {
   #step = 0;
   #nextBlock = 0;
   #preview: Pick<LiveText, 'step' | 'attempt' | 'block' | 'text'> | null = null;
+  #moreText = false;
 
   constructor(readonly sessionId: string, readonly cwd?: string) {}
 
   get endingSoon(): boolean { return this.#ending !== null; }
+  get turnId() { return this.#turn; }
+  get promptId() { return this.#prompt; }
+  get moreText() { return this.#moreText; }
 
   get liveStep() {
     return this.#preview && { prompt: this.#prompt, step: this.#preview.step };
   }
 
   preview(update: LiveText, fits: (event: TurnEvent) => boolean = () => true): TurnEvent[] {
+    this.#moreText = false;
     if (!this.#turn || !this.#prompt || this.#ending || this.#tools.size ||
         update.session !== this.sessionId || update.prompt !== this.#prompt) return [];
     const { step, attempt, block, text } = update;
@@ -47,15 +52,18 @@ export class ClaudeTurns {
     if (step < this.#step || (step === this.#step && block < this.#nextBlock)) return [];
     const prior = this.#preview;
     if (prior && (prior.step !== step || prior.attempt !== attempt || prior.block !== block)) return this.#gap();
-    const prefix = livePrefix(text, this.#sourceTail, this.#textTail ?? '');
+    const prefix = livePrefix(text, this.#sourceTail, this.#textTail ?? '', update.end);
     if (prefix === null || (!prior && this.#lastFinished.startsWith(prefix))) return [];
     const value = (this.#textTail === null ? '' : '\n\n') + prefix;
     const sent = prior?.text ?? '';
     if (!value.startsWith(sent)) return this.#gap();
     if (!prefix) return [];
-    const delta = livePiece(value.slice(sent.length));
+    const delta = livePiece(value.slice(sent.length), update.end);
     const event = { turnId: this.#turn, kind: 'content_delta' as const, data: { delta } };
-    if (!delta || !fits(event)) return [];
+    if (!delta) return [];
+    this.#moreText = true;
+    if (!fits(event)) return [];
+    this.#moreText = sent.length + delta.length < value.length;
     this.#preview = { step, attempt, block, text: sent + delta };
     return [event];
   }
