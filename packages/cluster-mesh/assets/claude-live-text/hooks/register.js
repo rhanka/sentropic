@@ -20,6 +20,7 @@ export function register(on) {
           observer = null
         }
       }
+      if (observer?.finishPending()) observer = undefined // let the last publication finish
     } finally {
       observer?.stop()
       if (current === observer) current = undefined
@@ -29,9 +30,79 @@ export function register(on) {
 
 const LIMIT = 65_536
 
+function schedule($, ms, run) {
+  // A transient timer failure must not stop a long wait or a growing answer.
+  for (let i = 0; i < 2; i++) {
+    try { return $.clock.after(ms, run) } catch {}
+  }
+}
+
+// Both publications belong to the same lease and use the same exclusive parts.
+function publication($, suffix) {
+  let base, session, version
+
+  async function wanted() {
+    const dir = await $.fs.stat(base, { resolve: true })
+    if (dir.kind !== 'dir' || dir.isLink || dir.realPath !== base) return false
+    // list describes entries themselves, even for a dangling link.
+    const entries = await $.fs.list(base)
+    const request = entries.find(entry => entry.name === session + '.want')
+    const unsafe = entries.some(entry => (entry.name === session + suffix || entry.name === session + '.part') &&
+      (entry.isLink || entry.kind !== 'file'))
+    if (unsafe || !request || request.kind !== 'file' || request.isLink || request.size !== 0) return false
+    const age = await $.clock.now() - request.mtimeMs
+    return age >= -1 && age <= 10_000
+  }
+
+  async function clear() {
+    if (version === undefined) return
+    await $.fs.remove(base + '/' + session + suffix, { ifVersion: version })
+    version = undefined
+  }
+
+  async function put(value, active) {
+    if (!base) {
+      const root = await $.env.get('XDG_CONFIG_HOME') || (await $.env.get('HOME')) + '/.config'
+      session = await $.session.id()
+      if (!root.startsWith('/') || typeof session !== 'string' || !/^[a-z0-9][a-z0-9-]{7,63}$/i.test(session)) return
+      base = root.replace(/\/+$/, '') + '/sentropic/live-text'
+    }
+    if (!await wanted() || !active()) return false
+    const fields = value(session)
+    if (!fields) return
+    const raw = JSON.stringify({ v: 1, source: 'claude-code', session, ...fields })
+    if (new TextEncoder().encode(raw).length > LIMIT) return
+    const path = base + '/' + session
+    // Conditional creation never writes an existing file or follows a link.
+    let temp = path + '.part'
+    let part = await $.fs.write(temp, raw, { ifVersion: 0 })
+    if (!part.isSet && await wanted() && active()) {
+      // A failed flush can leave a part, indistinguishable from a busy writer's.
+      temp = path + '.' + crypto.randomUUID() + '.part'
+      part = await $.fs.write(temp, raw, { ifVersion: 0 })
+    }
+    if (!part.isSet || !Number.isInteger(part.version) || part.version <= 0) return
+    try {
+      if (await wanted() && active()) {
+        await $.fs.rename(temp, path + suffix)
+        temp = path + suffix
+        // Withdrawal can remove the old live file during the rename.
+        if (await wanted() && active()) {
+          version = part.version
+          return true
+        }
+      }
+    } catch {}
+    await $.fs.remove(temp, { ifVersion: part.version })
+    return false
+  }
+  return { put, clear }
+}
+
 function follow($, step, signal) {
   let block = -1, attempt = 0, text = '', apart = false, busy = false, dirty = false
-  let base, session, prompt, timer, asked = false, stopped = false
+  let prompt, timer, writing, asked = false, stopped = false, end = false, finishing = false
+  const live = publication($, '.live')
 
   function stop() {
     stopped = true
@@ -44,83 +115,52 @@ function follow($, step, signal) {
   if (signal?.aborted) stop()
   else signal?.addEventListener('abort', stop, { once: true })
 
-  async function wanted() {
-    if (stopped) return false
-    const dir = await $.fs.stat(base, { resolve: true })
-    if (dir.kind !== 'dir' || dir.isLink || dir.realPath !== base) return false
-    // list describes entries themselves, even for a dangling link.
-    const entries = await $.fs.list(base)
-    const request = entries.find(entry => entry.name === session + '.want')
-    const unsafe = entries.some(entry => (entry.name === session + '.live' || entry.name === session + '.part') &&
-      (entry.isLink || entry.kind !== 'file'))
-    if (unsafe || !request || request.kind !== 'file' || request.isLink || request.size !== 0) return false
-    const age = await $.clock.now() - request.mtimeMs
-    return age >= -1 && age <= 10_000 && !stopped
+  function flush() {
+    writing = writeText()
+    return writing
   }
 
-  async function put() {
-    if (!base) {
-      const root = await $.env.get('XDG_CONFIG_HOME') || (await $.env.get('HOME')) + '/.config'
-      session = await $.session.id()
-      prompt = (await $.session.info()).promptId
-      if (!root.startsWith('/') || typeof session !== 'string' || !/^[a-z0-9][a-z0-9-]{7,63}$/i.test(session) ||
-          typeof prompt !== 'string' || !/^[a-z0-9_-]{1,128}$/i.test(prompt)) return
-      base = root.replace(/\/+$/, '') + '/sentropic/live-text'
-    }
-    if (!await wanted()) {
-      if (asked) stop()
-      return
-    }
-    asked = true
-    const raw = JSON.stringify({ v: 1, source: 'claude-code', session, prompt, step, attempt, block, text })
-    if (!text || new TextEncoder().encode(raw).length > LIMIT) return
-    const path = base + '/' + session
-    // Conditional creation never writes an existing file or follows a link.
-    let temp = path + '.part'
-    let part = await $.fs.write(temp, raw, { ifVersion: 0 })
-    if (!part.isSet && await wanted() && !stopped) {
-      // A failed flush can leave a part, indistinguishable from a busy writer's.
-      temp = path + '.' + crypto.randomUUID() + '.part'
-      part = await $.fs.write(temp, raw, { ifVersion: 0 })
-    }
-    if (!part.isSet) return
-    try {
-      if (await wanted() && !stopped) {
-        await $.fs.rename(temp, path + '.live')
-        temp = path + '.live'
-        // Withdrawal can remove the old live file during the rename.
-        if (await wanted() && !stopped) return
-      }
-      stop()
-    } catch {}
-    await $.fs.remove(temp, { ifVersion: part.version })
-  }
-
-  async function flush() {
+  async function writeText() {
     busy = true
     dirty = false
-    try { await put() } catch {}
+    try {
+      prompt ??= (await $.session.info()).promptId
+      if (typeof prompt !== 'string' || !/^[a-z0-9_-]{1,128}$/i.test(prompt)) return stop()
+      const wrote = await live.put(() => ({ prompt, step, attempt, block, text, ...(end && { end }) }), () => !stopped)
+      if (wrote) asked = true
+      else if (asked && wrote === false) return stop()
+    } catch {}
     if (stopped) return
     function ready() {
       timer = undefined
       busy = false
-      if (dirty && !stopped) void flush()
+      if (dirty && !stopped) return flush()
     }
-    // Retry a failed timer once at the same cadence. If timers stay
-    // unavailable, let the next piece try again.
-    for (let i = 0; i < 2; i++) {
-      try {
-        timer = $.clock.after(200, ready)
-        return
-      } catch {}
+    if (end) {
+      if (dirty) return ready()
+      busy = false
+      if (finishing) stop()
+      return
     }
-    busy = dirty = false
+    timer = schedule($, 200, ready)
+    if (!timer) busy = dirty = false
   }
 
   function see(piece) {
     if (stopped) return
     if (piece.kind === 'engine') apart = true
+    if (text && !end && (piece.kind === 'tool' || (piece.kind === 'stop' && piece.stopReason))) {
+      end = true
+      if (busy && !timer) dirty = true
+      else {
+        try { timer?.cancel() } catch {}
+        timer = undefined
+        void flush()
+      }
+      return
+    }
     if (piece.kind !== 'text') return
+    end = false
     if (apart && piece.index <= block) attempt++
     if (apart || piece.index !== block) text = ''
     apart = false
@@ -130,5 +170,9 @@ function follow($, step, signal) {
     if (busy) dirty = true
     else void flush()
   }
-  return { see, stop }
+  function finishPending() {
+    finishing = end && busy && !stopped
+    return finishing
+  }
+  return { see, stop, finishPending, finalWrite: () => end && busy ? writing : undefined }
 }
