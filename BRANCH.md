@@ -1,3 +1,27 @@
+# Feature: Remote recovery after an owner stop (`fix/remote-reopen-after-stop`)
+
+## Objective
+- [ ] Keep a pending recovery valid across unchanged heartbeats until its own deadline.
+
+## Scope / Guardrails
+- [x] One branch, `ENV=test-remote-reopen`, local pinned images only. Preserve the latches, audit policy and approval for production.
+
+## Branch Scope Boundaries
+- **Allowed Paths**: `BRANCH.md`, `packages/remote/src/main.ts`, `packages/remote/tests/main-startup.test.ts`
+- **Forbidden Paths**: `packages/remote/src/ui/**`, `.github/**`, `Makefile`, `docker-compose*.yml`, `.cursor/rules/**`
+- **Conditional Paths**: none
+
+## Plan / Todo
+- [x] **Lot 1 — Reproduce with the server heartbeat and an injected clock**
+  - [x] Cover 4, 10 and 60 seconds, another restriction and expiry in `main-startup.test.ts`. All seven new cases failed before the fix.
+- [ ] **Lot 2 — Invalidate on a newly discovered restriction**
+  - [ ] Check the page's kill reason and run Remote typecheck, lint, server and PostgreSQL tests.
+
+## Feedback Loop
+- [x] The owner authorized a draft PR. Production needs owner approval.
+
+---
+
 # Feature: Remote screen — conversation first, terminal second (`feat/remote-screen-ds-lot1`)
 
 ## Objective
