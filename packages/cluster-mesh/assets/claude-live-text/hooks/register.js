@@ -1,6 +1,17 @@
+const SEND_ANSWERS = false
+
 // The engine records what we yield. Even inspecting a piece must come second.
 export function register(on) {
   let current
+  let workspace
+  if (SEND_ANSWERS) on('session.start', ($, e, next) => {
+    const result = next(e)
+    workspace = undefined
+    void Promise.resolve().then(() => {
+      if (e.isInteractive && e.surface === 'terminal') workspace = e.cwd
+    }).catch(() => {})
+    return result
+  })
   on('turn.step', async function* ($, e, next) {
     let observer, finished
     try {
@@ -38,6 +49,7 @@ export function register(on) {
   let wait, pending = []
   function reset() {
     const old = wait
+    for (const r of old?.requests ?? pending) r.remote?.cancel()
     wait = undefined
     pending = []
     if (current?.done()) {
@@ -50,20 +62,26 @@ export function register(on) {
   }
 
   // Claude checks literal names and inline handlers before loading the module.
-  // Return the original dispatch before touching the event or the host.
+  // Dispatch first. Only a terminal request with no earlier decision can wait.
   on('classic.PermissionRequest', ($, e, next) => {
     const result = next(e)
-    void Promise.resolve().then(() => {
+    const observed = Promise.resolve().then(() => {
       // The request can arrive on either side of the state change.
       // Two entries prove ambiguity for the rest of this wait.
       const requests = wait?.requests ?? pending
       if (requests.length >= 2) return
       const agent = e.agent_id ?? null
       const ask = { prompt: e.prompt_id, agent, tool: e.tool_name, input: agent === null ? e.tool_input : {} }
-      requests.push({ session: e.session_id, ask, at: time($) })
+      const entry = { session: e.session_id, ask, at: time($) }
+      if (requests.length) requests[0].remote?.cancel()
+      else if (SEND_ANSWERS && workspace && agent === null && !e.mcp_server) {
+        entry.remote = response($, entry, workspace, result, next.signal)
+      }
+      requests.push(entry)
       if (wait) refresh(wait)
+      return entry
     }).catch(reset)
-    return result
+    return SEND_ANSWERS ? observed.then(entry => entry?.remote?.result ?? result).catch(() => result) : result
   })
   on('session.state', ($, e, next) => {
     const result = next(e)
@@ -73,6 +91,7 @@ export function register(on) {
       wait = {
         file: publication($, '.ask'), since: time($), requests: pending,
         now: () => time($), later: run => schedule($, 1000, run),
+        pid: SEND_ANSWERS ? $.process.hookEnv().then(env => Number(env.CLAUDE_PID)).catch(() => 0) : undefined,
       }
       pending = []
       refresh(wait)
@@ -110,17 +129,124 @@ export function register(on) {
         await sentence.again(requests[0], active)
       }
     }
+    const pid = await item.pid
+    const remote = requests.length === 1 && Number.isSafeInteger(pid) && pid > 1 && requests[0].remote
+    const path = remote && await item.file.answerPath(requests[0].session)
+    const id = path && await remote.offer(path)
     const at = await item.now()
     if (!at || !active()) return
     const wrote = await item.file.put(session => {
       if (requests.some(r => r.session !== session)) return
-      return { since, at, asks: requests.map(r => r.ask) }
+      return { pid: pid || undefined, since, at, asks: requests.map(r => id ? { id, ...r.ask } : r.ask) }
     }, active)
     if (!wrote) await item.file.clear()
+    else if (id && active()) remote.listen(path, active, item.file)
   }
 }
 
 const LIMIT = 65_536
+
+// Only a positive reply from inside an enabled sandbox proves the directory
+// is closed. A failed process can also exit nonzero, so do not infer from that.
+async function privateForSession($, workspace, base, prompt) {
+  const info = await $.session.info()
+  if (info.promptId !== prompt || info.state?.status !== 'waiting' ||
+      !['permission prompt', 'input needed'].includes(info.state.waitingFor) ||
+      !(await $.session.surfaces()).includes('terminal')) return false
+  const { value } = await $.state.get({ plugin: 'engine', key: 'rules' })
+  if (!Array.isArray(value?.directories)) return false
+  const folder = await $.fs.stat(base, { resolve: true })
+  if (folder.kind !== 'dir' || folder.isLink || folder.realPath !== base) return false
+  for (const path of [workspace, await $.session.cwd(), ...value.directories.map(d => d.path)]) {
+    if (!path?.startsWith('/')) return false
+    const dir = await $.fs.stat(path, { resolve: true })
+    if (dir.kind !== 'dir' || !dir.realPath?.startsWith('/') || dir.realPath === '/' ||
+        folder.realPath === dir.realPath || folder.realPath.startsWith(dir.realPath + '/')) return false
+  }
+  const sandbox = await $.settings.read({ key: 'sandbox' })
+  if (sandbox === undefined || sandbox?.enabled === false) return true
+  if (sandbox?.enabled !== true) return false
+  const check = 'test -d "$1" && if test -w "$1"; then echo yes; else echo no; fi'
+  const probe = await $.process.run(['/bin/sh', '-c', check, 'check', base], { sandbox: true, timeoutMs: 500 })
+  return probe.exitCode === 0 && !probe.stderr && probe.stdout.trim() === 'no'
+}
+
+function decisionFor(ask, file, id, digest) {
+  if (file.v !== 1 || file.id !== id || file.digest !== digest ||
+      Object.keys(file).some(k => !['v', 'id', 'digest', 'decision', 'answers'].includes(k))) return
+  if (file.decision === 'deny' && !('answers' in file)) return { behavior: 'deny', interrupt: true }
+  if (file.decision !== 'allow') return
+  if (ask.tool !== 'AskUserQuestion') return 'answers' in file ? undefined : { behavior: 'allow' }
+  const questions = ask.input.questions
+  if (!Array.isArray(questions) || questions.length !== 1 || questions[0].multiSelect !== false ||
+      !Array.isArray(file.answers) || file.answers.length !== 1) return
+  const { question, options } = questions[0]
+  const answer = file.answers[0]
+  if (Object.keys(answer).length !== 1 || !Array.isArray(answer.options) || answer.options.length !== 1) return
+  const index = answer.options[0]
+  if (!Number.isSafeInteger(index) || index < 0 || index >= options.length || index >= 64) return
+  return { behavior: 'allow', updatedInput: { ...ask.input, answers: { [question]: options[index].label } } }
+}
+
+// One closure per dispatch, even for identical consecutive inputs.
+function response($, entry, workspace, prior, signal) {
+  const { ask, session } = entry
+  let finish, timer, id, digest, stopped = false, listening = false
+  const done = new Promise(resolve => { finish = resolve })
+  const cancel = decision => {
+    if (stopped) return
+    stopped = true
+    finish(decision ? { decision } : {})
+    try { timer?.cancel() } catch {}
+    signal?.removeEventListener('abort', abort)
+  }
+  const abort = () => cancel()
+  signal?.addEventListener('abort', abort, { once: true })
+  const ready = prior.then(r => r && !Object.keys(r).length).catch(() => false)
+  const result = ready.then(ok => ok ? done : prior)
+  async function offer(path) {
+    if (stopped || signal?.aborted || !['Bash', 'Edit', 'Write', 'WebFetch', 'AskUserQuestion'].includes(ask.tool) ||
+        !await ready) return
+    try {
+      if (!id) {
+        if (!await privateForSession($, workspace, path.slice(0, -session.length - 1), ask.prompt)) return cancel()
+        const bytes = new TextEncoder().encode(JSON.stringify(ask.input))
+        const hash = await crypto.subtle.digest('SHA-256', bytes)
+        digest = Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, '0')).join('')
+        id = crypto.randomUUID()
+      }
+      if (!stopped) return id
+    } catch { cancel() }
+  }
+  function listen(path, active, file) {
+    if (listening || stopped) return
+    listening = true
+    const name = path + '.' + id
+    async function poll() {
+      if (stopped || !active()) return cancel()
+      try {
+        const info = await $.fs.stat(name + '.answer')
+        if (info.kind !== 'file' || info.isLink || info.size > 8192 ||
+            !Number.isInteger(info.version) || info.version <= 0) return cancel()
+        const raw = await $.fs.read(name + '.answer')
+        const decision = decisionFor(ask, JSON.parse(raw), id, digest)
+        if (!decision || !await privateForSession($, workspace, path.slice(0, -session.length - 1), ask.prompt) ||
+            await file.answerPath(session) !== path) return cancel()
+        // A take-back and a new send can cross the sandbox probe. A stopped
+        // workstation might also leave a file past its two-second deadline.
+        const age = await $.clock.now() - info.mtimeMs
+        if (!(age >= -1 && age < 2000)) return cancel()
+        const current = await $.fs.stat(name + '.answer')
+        if (current.version !== info.version || current.isLink || !active() || stopped) return cancel()
+        await $.fs.rename(name + '.answer', name + '.taken')
+        return cancel(decision)
+      } catch { /* Missing, or the workstation took it back. */ }
+      if (!stopped && !(timer = schedule($, 100, poll))) cancel()
+    }
+    void poll()
+  }
+  return { result, offer, listen, cancel }
+}
 
 async function time($) {
   try { return await $.clock.now() } catch { return null }
@@ -220,7 +346,10 @@ function publication($, suffix, displaced) {
     else await $.fs.remove(temp, { ifVersion: part.version })
     return false
   }
-  return { put, clear }
+  async function answerPath(expected) {
+    if (await wanted() && session === expected) return base + '/' + session
+  }
+  return { put, clear, answerPath }
 }
 
 function follow($, step, signal) {

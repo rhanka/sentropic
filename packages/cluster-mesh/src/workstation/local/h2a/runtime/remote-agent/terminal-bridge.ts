@@ -40,7 +40,7 @@ import type {
   TermExit,
   TermOpen,
   TermOpened,
-  TrunkExtensionRecord,
+  TrunkConversationRecord,
   TrunkTerminalRecord
 } from "./types.js";
 
@@ -1328,7 +1328,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
       }
     },
 
-    onConversationWatch(ch: number, record: TrunkExtensionRecord): void {
+    onConversationWatch(ch: number, record: TrunkConversationRecord): void {
       const chState = channels.get(ch);
       const shareRevision = chState?.open.shareRevision;
       if (disposed || !conversation || !catalogue.conversationHandoff || !chState?.openedSent || chState.closed || !shareRevision ||
@@ -1339,6 +1339,14 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
         sid: chState.sid,
         pid: chState.pid,
         identity: JSON.stringify([chState.sid, chState.generation, chState.incarnation, shareRevision]),
+        withLease: async (answer, publish) => {
+          const { epoch, grantExpiresAtMs, decision } = answer;
+          if (!input || !epoch || !grantExpiresAtMs || disposed || chState.closed || channels.get(ch) !== chState) return false;
+          return input.withChatLease(ch, {
+            sid: chState.sid, epoch, grantExpiresAtMs, operation: "sx.permission",
+            decision: decision === "allow" ? "allow-once" : "deny"
+          }, publish);
+        },
         allowed: async () => !chState.closed &&
           await catalogue.conversationAllowed?.(chState.sid, shareRevision, generation, incarnation) === true &&
           await chState.ctx.authorized() && !chState.closed,
