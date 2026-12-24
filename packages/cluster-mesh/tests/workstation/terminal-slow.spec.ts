@@ -28,6 +28,53 @@ async function slow(input?: Parameters<typeof observer>[0], records = 8) {
   return { ...host, p, evict };
 }
 
+it.each(['generation', 'incarnation'])('flushes the pending tail before exit on a gap from a new %s', async field => {
+  const { page, chunks, client, state } = observer(undefined, 16);
+  const p = await page();
+  p.heard.length = 0;
+  chunks.push({ seq: ++state.latestSeq, data: 'last line' });
+  await p.grant();
+  expect(p.heard).toEqual([]);
+
+  // The next credit arrives inside the coalescing window for chunk 9.
+  const next = { ...state, [field]: 'replacement', latestSeq: 20 };
+  client.readOutput.mockResolvedValueOnce({
+    ...next, state: next, gap: { fromSeq: 9, toSeq: 19 }, chunks: [{ seq: 20, data: 'foreign' }],
+  });
+  await p.grant();
+  await advance(32);
+  expect(p.heard).toMatchObject([
+    { t: 'term.out', incarnation: 'i', firstSeq: 9, lastSeq: 9 },
+    { t: 'term.exit', incarnation: 'i' },
+  ]);
+  expect(p.text()).toBe('last line');
+});
+
+it('closes the channel on a replay exception and allows a fresh open', async () => {
+  const { client, state, p, bridge, page } = await slow();
+  client.readOutput.mockResolvedValueOnce({
+    ...state, state, gap: { fromSeq: 9, toSeq: 9396 },
+    get chunks(): never { throw new Error('unreadable replay'); },
+  });
+  await advance(16);
+  expect(p.heard).toMatchObject([{ t: 'err', code: 'host-unavailable', retryable: true }, { t: 'term.close' }]);
+  expect(bridge.activeChannelCount()).toBe(0);
+  expect(client.close).toHaveBeenCalledOnce();
+  expect((await page(3)).out()).toMatchObject([{ lastSeq: 9398 }]);
+});
+
+it('repairs immediately after a full quiet interval without credit or polls', async () => {
+  const { p, client, evict } = await slow(undefined, 2);
+  await advance(16);
+  expect(p.out()).toHaveLength(1);
+  await advance(300);
+  expect(client.readOutput).toHaveBeenCalledOnce();
+  evict(12_000, 'fresh prompt');
+  await p.grant();
+  expect(client.snapshot).toHaveBeenCalledTimes(2);
+  expect(p.text()).toContain('fresh prompt');
+});
+
 it('replaces the entire retained ring at K, then resumes at K+1 without a history read', async () => {
   const { client, bridge, p, evict, chunks, state, shot } = await slow();
   const index = bridge.rangeIndex;
