@@ -5,24 +5,41 @@ import { controls, identity, settle } from '../workstation/fixtures/control-link
 
 vi.mock('#cluster-mesh/trunk', () => import('../../src/trunk/index.js'));
 
-it('delivers a native refusal to the page and keeps the trunk past the unanswered acquire deadline', async () => {
-  const site = scenario({ after: onTestFinished } as Parameters<typeof scenario>[0]);
+async function terminal() {
+  const site = scenario({ after: onTestFinished } as unknown as Parameters<typeof scenario>[0]);
   const node = site.node();
   const page = await site.browser();
   node.catalogue();
   page.open();
   node.opened();
+  function command() {
+    const ctl = node.socket.last('term.ctl');
+    if (typeof ctl.generation !== 'string') throw new Error('expected a canonical generation');
+    return { ...ctl, generation: ctl.generation, v: 1 as const, s: 1 };
+  }
+  const codec = createStaticTrunkContractProvider();
+  function reply(frame: Record<string, unknown>) {
+    const sent = { ...frame, v: 1, s: 1 };
+    const decoded = codec.decodeFrame(codec.encodeFrame(sent));
+    if (!decoded.ok) throw new Error(decoded.code);
+    const record = decoded.record;
+    expect(record).toEqual(sent);
+    if (record.t === 'err') return node.receive(record);
+    if (record.t !== 'term.ctl.state' || !record.generation || !record.incarnation) throw new Error('missing control identity');
+    node.receive(record as Extract<Parameters<typeof node.receive>[0], { t: 'term.ctl.state' }>);
+  }
+  return { site, node, page, command, reply };
+}
+
+it('delivers a native refusal to the page and keeps the trunk past the unanswered acquire deadline', async () => {
+  const { site, node, page, command, reply } = await terminal();
   page.acquire();
-  const ctl = node.socket.last('term.ctl');
   const { send, frames } = controls({
     async acquire() { return { granted: false, reason: 'recent-human', controllerEpoch: 9 }; },
   });
-  send({ ...ctl, v: 1, s: 1 });
+  send(command());
   await settle();
-  const codec = createStaticTrunkContractProvider();
-  const reply = codec.decodeFrame(codec.encodeFrame({ ...frames[0], v: 1, s: 1 }));
-  if (!reply.ok) throw new Error(reply.code);
-  node.receive(reply.record);
+  reply(frames[0]);
   site.clock.advance(30_001);
   expect.soft(page.socket.all('term.ctl.state')).toMatchObject([{ ...identity, state: 'refused-recent-human' }]);
   expect(node.socket.closed).toBeUndefined();
@@ -31,23 +48,37 @@ it('delivers a native refusal to the page and keeps the trunk past the unanswere
 });
 
 it('answers a stale command with the attached identity and keeps code-only errors readable', async () => {
-  const site = scenario({ after: onTestFinished } as Parameters<typeof scenario>[0]);
-  const node = site.node();
-  const page = await site.browser();
-  node.catalogue();
-  page.open();
-  node.opened();
+  const { node, page, reply } = await terminal();
   const { acquire, frames } = controls();
   acquire(2, { ...identity, generation: 'wrong', incarnation: 'wrong' });
   const codec = createStaticTrunkContractProvider();
   const legacy = { v: 1, s: 1, ch: 2, t: 'err', code: 'stale-incarnation', retryable: false };
-  for (const reply of [legacy, { ...frames[0], v: 1, s: 1 }]) {
-    expect(codec.decodeFrame(codec.encodeFrame(reply))).toMatchObject({ ok: true, record: reply });
-  }
-  node.receive(frames[0]);
+  expect(codec.decodeFrame(codec.encodeFrame(legacy))).toMatchObject({ ok: true, record: legacy });
+  reply(frames[0]);
   expect(page.socket.last('err')).toMatchObject({ code: legacy.code, ch: 2 });
   expect(node.socket.closed).toBeUndefined();
   expect(frames[0]).toEqual({ ...identity, ch: 2, t: 'err', code: legacy.code, retryable: false });
+});
+
+it('offers a retry after catalogue expiry without withdrawing the share, even on an older broker', async () => {
+  const { node, page, command, reply } = await terminal();
+  page.acquire();
+  const { send, frames, withShareAllowed, connect } = controls();
+  withShareAllowed.mockReturnValue({ allowed: false, reason: 'catalogue-stale' });
+  send(command());
+  await settle();
+  expect(connect).not.toHaveBeenCalled();
+  expect(frames).toEqual([{ ...identity, ch: 2, t: 'err', code: 'catalogue-stale', retryable: true }]);
+  reply(frames[0]);
+  node.receive({ t: 'term.close', ch: 2, sid: identity.sid });
+  const error = page.socket.last('err');
+  expect(error).toMatchObject({ ch: 2, retryable: true });
+  // Older sites map unfamiliar codes to not-available. Both sites allow a fresh open.
+  expect(['not-available', 'catalogue-stale']).toContain(error.code);
+  expect(page.socket.all('term.exit')).toEqual([]);
+  page.open();
+  expect(node.socket.all('term.open')).toHaveLength(2);
+  expect(node.socket.closed).toBeUndefined();
 });
 
 it('stamps the answering channel on refusals during and after another acquire', async () => {
@@ -65,21 +96,16 @@ it('stamps the answering channel on refusals during and after another acquire', 
 });
 
 it('relays an unconfirmed release as an epoch loss without disconnecting the page', async () => {
-  const site = scenario({ after: onTestFinished } as Parameters<typeof scenario>[0]);
-  const node = site.node();
-  const page = await site.browser();
-  node.catalogue();
-  page.open();
-  node.opened();
+  const { node, page, command, reply } = await terminal();
   page.acquire();
   const { send, frames, release } = controls({ async release() { throw new Error('lost response'); } });
-  send({ ...node.socket.last('term.ctl'), v: 1, s: 1 });
+  send(command());
   await settle();
-  node.receive(frames[0]);
+  reply(frames[0]);
   expect(page.socket.last('term.ctl.state').state).toBe('granted');
   release(1);
   await settle();
-  node.receive(frames[1]);
+  reply(frames[1]);
   expect(page.socket.last('term.ctl.state')).toMatchObject({ ...identity, epoch: 1, state: 'lost-link' });
   expect(node.socket.closed).toBeUndefined();
   expect(page.socket.closed).toBeUndefined();
