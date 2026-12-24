@@ -75,9 +75,11 @@ export class Notices {
     return said && said.shareRevision === shareRevision ? said.summary : undefined;
   }
 
-  /** The row went: what was said of its session goes with it. */
-  forget(sid: string): void {
-    if (this.#summaries.delete(sid)) this.#beside = undefined;
+  /** The row went: what was said of its session goes with it. True if something was said of it. */
+  forget(sid: string): boolean {
+    if (!this.#summaries.delete(sid)) return false;
+    this.#beside = undefined;
+    return true;
   }
 
   /** The list says that these sessions may not be read any more: what was said of them goes. */
