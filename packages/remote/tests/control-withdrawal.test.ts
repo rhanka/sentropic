@@ -59,15 +59,15 @@ async function holding(h: Harness, node: Workstation) {
 }
 
 type State = 'shared' | 'withdrawn' | 'left out';
-type Event = 'withdrawal' | 'removal' | 'omission' | 'listing' | 'redial' | 'open';
+type Event = 'withdrawal' | 'removal' | 'omission' | 'listing' | 'snapshot' | 'redial' | 'open';
 /**
- * The table of BRANCH.md: what follows each event, in each state, on a list the site does not check.
+ * The table of BRANCH.md, with the workspace verifier enabled.
  * A session left out has no removal: the last list shows it no more. The check column is below.
  */
 const table: Record<State, Partial<Record<Event, State>>> = {
-  shared: { withdrawal: 'withdrawn', removal: 'left out', omission: 'left out', listing: 'shared', redial: 'shared', open: 'shared' },
-  withdrawn: { withdrawal: 'withdrawn', removal: 'withdrawn', omission: 'withdrawn', listing: 'shared', redial: 'withdrawn', open: 'withdrawn' },
-  'left out': { withdrawal: 'withdrawn', omission: 'left out', listing: 'shared', redial: 'left out', open: 'left out' },
+  shared: { withdrawal: 'withdrawn', removal: 'left out', omission: 'left out', listing: 'shared', snapshot: 'shared', redial: 'shared', open: 'shared' },
+  withdrawn: { withdrawal: 'withdrawn', removal: 'withdrawn', omission: 'withdrawn', listing: 'shared', snapshot: 'shared', redial: 'withdrawn', open: 'withdrawn' },
+  'left out': { withdrawal: 'withdrawn', omission: 'left out', listing: 'shared', snapshot: 'shared', redial: 'left out', open: 'left out' },
 };
 
 // Every cell: one invalidation at most, and shared again only when a list names the session.
@@ -75,11 +75,15 @@ for (const [state, events] of Object.entries(table) as [State, Partial<Record<Ev
   for (const [event, next] of Object.entries(events) as [Event, State][]) {
     const cell = `${state} × ${event}`;
     test(`withdrawal table: ${cell} → ${next}`, async () => {
-      const h = controlledPages();
-      const { node, owner, ch } = await h.inControl();
+      const h = checkedPages();
+      const owner = h.page();
+      const node = h.workstation();
+      await settle();
+      const { ch } = await controlling(h, node, terminal, 2, owner);
       const b = await controlling(h, node, second, 3);
       if (state === 'withdrawn') node.receive({ t: 'term.closed', ch, sid: terminal.sid, reason: 'opt-out' });
       if (state === 'left out') node.changes({ removes: [terminal.sid] });
+      await settle();
       const before = h.broker.authorizationFence();
       const from = node.socket.frames.length;
       const late = h.page();
@@ -88,15 +92,35 @@ for (const [state, events] of Object.entries(table) as [State, Partial<Record<Ev
       if (event === 'removal') node.changes({ removes: [terminal.sid] });
       if (event === 'omission') node.snapshot([h.row(second)]);
       if (event === 'listing') node.changes({ upserts: [h.row(terminal)] });
+      if (event === 'snapshot') node.snapshot([h.row(terminal), h.row(second)]);
       if (event === 'redial') {
         node.drop();
-        // M3: a page that opens the session while the workstation is away, before the next list.
-        open(late, terminal.sid, 2);
-        // The workstation lists only what it shares (cluster-mesh leaves an excluded session out).
-        link = h.workstation(state === 'shared' ? [h.row(terminal), h.row(second)] : [h.row(second)]);
-        assert.equal(opens(link, terminal.sid), state === 'shared' ? 2 : 0, `${cell}: what opens on the next link`);
-        assert.equal(opens(link, second.sid), 1, `${cell}: the other terminal resumes`);
+        late.send({ t: 'credit', ch: 1, receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131_072 });
+        assert.equal(late.socket.last('cat.snapshot.end').offline, true);
+        if (state === 'shared') open(late, terminal.sid, 2);
+        else denied(late);
+        link = h.workstation(null);
+        if (state !== 'shared') denied(late);
+        assert.equal(opens(link, terminal.sid), state === 'shared' ? 2 : 0, cell);
+        assert.equal(opens(link, second.sid), 1, cell);
+        const resumed = link.socket.all('term.open').find(frame => frame.sid === second.sid)!.ch;
+        link.opened(resumed, 1, second);
+        assert.equal(link.socket.last('term.in.sync').ch, resumed);
+        link.receive({ t: 'term.in.synced', ch: resumed, sid: second.sid, epoch: 1, syncedThroughInSeq: 0, evicted: false });
+        link.snapshot(state === 'shared' ? [h.row(terminal), h.row(second)] : [h.row(second)]);
       }
+      await settle();
+      // O is also the postcondition of every other transition. Count only these two requests.
+      const opened = opens(link, terminal.sid);
+      if (next === 'shared') {
+        open(late, terminal.sid, 4);
+        late.send({ t: 'resume', ch: 5, nodeId: 'node', ...terminal, epoch: null, lastAckedInSeq: 0, afterSeq: null, receivedSegBytes: 0 });
+        assert.equal(late.socket.all('err').length, 0, cell);
+      } else denied(late, 4);
+      assert.equal(opens(link, terminal.sid), opened + (next === 'shared' ? 2 : 0), cell);
+      b.page.send({ t: 'term.in', ch: 3, ...second, epoch: 1, inSeq: 1, ackThrough: 0, origin: 'user', dataB64: 'YQ==' });
+      await settle();
+      assert.equal(link.socket.last('term.in').sid, second.sid, cell);
       const leaves = state === 'shared' && ['withdrawal', 'removal', 'omission'].includes(event);
       assert.equal(h.broker.authorizationFence(), before, cell);
       assert.equal(invalidated(h), 0, cell);
@@ -115,11 +139,6 @@ for (const [state, events] of Object.entries(table) as [State, Partial<Record<Ev
         const shown = rows.find((row) => row.sid === terminal.sid);
         assert.deepEqual([shown?.operable, shown?.excluded], [false, true], `${cell}: the row a new page reads`);
       }
-      // The state that follows: a fresh open goes to the workstation only when the session is shared.
-      const opened = opens(link, terminal.sid);
-      open(late, terminal.sid, 4);
-      if (next === 'shared') assert.equal(opens(link, terminal.sid), opened + 1, `${cell} → ${next}`);
-      else assert.deepEqual([opens(link, terminal.sid), late.socket.last('err').code], [opened, 'not-available'], `${cell} → ${next}`);
       assert.equal(revoked(h, terminal.sid), state === 'shared' && !leaves ? 0 : 1, `${cell}: withdrawn once`);
       assert.equal(link.socket.closed, undefined, cell);
     });
@@ -228,15 +247,24 @@ test('withdrawal table: a check of its workspace that passes again shares only a
     const owner = h.page();
     const node = h.workstation([h.row(terminal, { workspaceId: 'w-a' }), h.row(second)]);
     await settle();
-    const ch = owner.open(node);
+    const { ch } = await controlling(h, node, terminal, 2, owner);
+    const b = await controlling(h, node, second, 3);
     /** Any list makes the site check the workspace of every row again. */
     const check = async (refuse: boolean) => {
       refusing = refuse;
       node.changes({ upserts: [h.row(second)] });
       await settle();
     };
+    await check(false);
+    assert.deepEqual([held(owner, 2), revoked(h, terminal.sid)], ['granted', 0]);
+    const from = node.socket.frames.length;
     if (story === 'the workstation, then the check') node.receive({ t: 'term.closed', ch, sid: terminal.sid, reason: 'opt-out' });
     await check(true);
+    denied(owner);
+    assert.deepEqual([revoked(h, terminal.sid), held(b.page, 3), b.page.grant()], [1, 'granted', true]);
+    assert.deepEqual(node.socket.frames.slice(from).filter(frame => frame.ch === ch), []);
+    assert.deepEqual(owner.socket.all('term.exit').map(({ reason }) => reason),
+      [story === 'the workstation, then the check' ? 'opt-out' : undefined]);
     if (story === 'the check, then the workstation') node.receive({ t: 'err', ch, code: 'excluded', retryable: false });
     await check(false);
     assert.deepEqual([invalidated(h), revoked(h, terminal.sid)], [0, 1], story);
@@ -725,3 +753,35 @@ test('a failed catalogue cannot hide the next confirmed omission behind a failed
   assert.equal(node.socket.closed, 'disconnected');
   assert.deepEqual([revoked(h, terminal.sid), held(page, 2), held(page, 3)], [1, 'released', 'granted']);
 });
+
+for (const how of ['withdrawal', 'removal']) {
+  test(`${how} cancels a ticket and a waiting proof only on the departing session`, async () => {
+    const h = checkedPages();
+    const proving = h.page();
+    const node = h.workstation();
+    await settle();
+    const ch = proving.open(node);
+    const waiting = h.page();
+    waiting.open(node);
+    await waiting.take();
+    const ticket = (waiting.state() as { startTicket?: string }).startTicket;
+    assert.ok(ticket);
+    await proving.take();
+    const proof = h.hold('proof');
+    await proving.take(proving.confirm().challenge);
+    const other = h.page();
+    other.open(node, second, 3);
+    other.send({ t: 'term.ctl', ch: 3, ...second, action: 'acquire' });
+    await settle();
+    const otherTicket = (other.state() as { startTicket?: string }).startTicket;
+    if (how === 'withdrawal') node.receive({ t: 'err', ch, code: 'excluded', retryable: false });
+    else node.changes({ removes: [terminal.sid] });
+    assert.equal(h.broker.redeemStartTicket(ticket).ok, false);
+    assert.equal(h.broker.redeemStartTicket(otherTicket).ok, true);
+    await proof.go();
+    assert.deepEqual([acquires(node), proving.grant(), revoked(h, terminal.sid), h.broker.authorizationFence()], [0, false, 1, 0]);
+    other.send({ t: 'term.ctl', ch: 3, ...second, action: 'acquire', acquireChallengeId: other.confirm().challenge });
+    await settle();
+    assert.deepEqual([acquires(node), other.grant()], [1, true]);
+  });
+}
