@@ -498,6 +498,7 @@ test('should disable write controls immediately when the grant is invalidated on
   socket.emit(full({ controlGrant: false }));
   assert.equal(keys.disabled, true, 'write controls disabled immediately on controlGrant=false');
   assert.match(fixture.root.textContent!, /Control revoked/);
+  assert.equal(button(fixture.root, 'Take control and send').disabled, false, 'the one tap asks for control again');
   fixture.surfaces[0].callbacks.key('x');
   assert.equal(socket.sent.filter((record) => record.t === 'term.in').length, 0, 'no mutation is sent while fenced');
   // A late wake-up does not retry the cleared challenge.

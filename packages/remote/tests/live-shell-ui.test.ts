@@ -285,11 +285,13 @@ test('should fence quick-prompt bar by control lease and send a UTF-8 line, then
   button(fixture.root, work.name!).click();
   fixture.sockets[0].emit(opened);
   const input = fixture.root.querySelector<HTMLInputElement>('input[aria-label="Send line to terminal"]')!;
-  assert.equal(input.disabled, true);
-  for (const label of ['Send', '1', '2', '3', 'Esc', 'Tab', '↑', '↓', 'Ctrl-C', 'Enter']) assert.equal(button(fixture.root, label).disabled, true);
+  const keys = ['1', '2', '3', 'Esc', 'Tab', '↑', '↓', 'Ctrl-C', 'Enter'];
+  const off = (...labels: string[]) => labels.map((label) => button(fixture.root, label).disabled);
+  assert.deepEqual([input.disabled, ...off('Take control and send')], [false, false], 'a text can be written before control');
+  assert.ok(off(...keys).every(Boolean));
   button(fixture.root, 'Take control').click();
   fixture.sockets[0].emit({ ...address, t: 'term.ctl.state', state: 'granted', epoch: 1 });
-  assert.equal(input.disabled, false);
+  assert.ok(!off('Send', ...keys).some(Boolean));
   input.value = 'yes';
   input.form!.dispatchEvent(new fixture.window.Event('submit', { bubbles: true, cancelable: true }));
   const inputs = () => fixture.sockets[0].sent.filter((record) => record.t === 'term.in');
@@ -304,9 +306,10 @@ test('should fence quick-prompt bar by control lease and send a UTF-8 line, then
   button(fixture.root, '1').click();
   assert.equal(inputs()[2].dataB64, btoa('1'));
   fixture.sockets[0].emit({ t: 'term.in.ack', ch: 2, inSeq: 3, result: 'uncertain' });
-  assert.equal(input.disabled, true);
+  assert.ok(off('Send', ...keys).every(Boolean));
   fixture.sockets[0].emit({ ...address, t: 'term.ctl.state', state: 'taken-back', epoch: 1 });
-  assert.equal(input.disabled, true);
+  assert.equal(button(fixture.root, 'Take control and send').disabled, false);
+  assert.ok(off(...keys).every(Boolean));
 });
 test('should reconnect with bounded backoff, confirm Stop all, and build CSP-clean bundle', async (t) => {
   const fixture = desktopFixture();
@@ -404,13 +407,15 @@ test('should keep open terminal across reconnect, send resume from last seq and 
   const input = fixture.root.querySelector<HTMLInputElement>('input[aria-label="Send line to terminal"]')!;
   fixture.surfaces[0].callbacks.key('a');
   first.emit({ t: 'term.in.ack', ch: 2, inSeq: 1, result: 'applied' });
-  assert.equal(input.disabled, false);
+  const closed = () => ['Send', 'Esc'].map((label) => button(fixture.root, label).disabled);
+  assert.deepEqual(closed(), [false, false]);
+  input.value = 'written before the cut';
 
   first.handlers.close();
   assert.equal(fixture.surfaces.length, 1);
   assert.equal(fixture.surfaces[0].disposed, false);
   assert.ok(fixture.root.querySelector('#terminal-panel > section'));
-  assert.equal(input.disabled, true);
+  assert.deepEqual(closed(), [true, true]);
 
   callbacks.at(-1)!();
   assert.equal(fixture.sockets.length, 2);
@@ -429,9 +434,11 @@ test('should keep open terminal across reconnect, send resume from last seq and 
   second.emit({ ...opened, controllerEpoch: 1, holderKind: 'remote', latestSeq: 3 });
   assert.ok(second.sent.some((record) => record.t === 'credit' && record.ch === 2));
   assert.match(fixture.root.textContent!, /Checking input delivery/);
-  assert.equal(input.disabled, true);
+  assert.equal(button(fixture.root, 'Esc').disabled, true);
   second.emit({ ...address, t: 'term.in.synced', epoch: 1, syncedThroughInSeq: 1, evicted: false });
-  assert.equal(input.disabled, false);
+  assert.deepEqual(closed(), [false, false]);
+  assert.equal(input.value, 'written before the cut');
+  assert.deepEqual(second.sent.filter((record) => record.t === 'term.in'), [], 'it waits for the person');
   second.emit({ ...address, t: 'term.out', firstSeq: 3, lastSeq: 3, seg: 1, segLast: true, dataB64: btoa('ld!') });
   assert.equal(fixture.surfaces[0].chunks.map((bytes) => new TextDecoder().decode(bytes)).join(''), 'hello world!');
 });
@@ -456,7 +463,8 @@ test('should end terminal and not schedule reconnect on socket close when autoRe
   assert.equal(states.at(-1), 'closed');
   assert.match(fixture.root.textContent!, /Disconnected/);
   assert.equal(button(fixture.root, 'Reconnect').hidden, false);
-  assert.equal(fixture.root.querySelector<HTMLInputElement>('input[aria-label="Send line to terminal"]')!.disabled, true);
+  assert.equal(fixture.root.querySelector<HTMLInputElement>('input[aria-label="Send line to terminal"]')!.readOnly, true);
+  assert.equal(button(fixture.root, 'Send').disabled, true);
 });
 test('should re-probe /auth/session on every reconnect and redirect to login when session is gone', async (t) => {
   const fixture = desktopFixture();
