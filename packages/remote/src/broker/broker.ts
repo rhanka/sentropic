@@ -473,6 +473,8 @@ export class RemoteBroker {
   readonly #verifiedFrom = new WeakMap<Node, { readonly link: Link; readonly raw: CatalogueSlice }>();
   /** The shares that a workstation withdrew, by session: no conversation is read again under these revisions (B6). */
   readonly #unshared = new WeakMap<Node, Map<string, Set<string | undefined>>>();
+  /** The views whose conversation ended because their share may not be read any more: a right that ended, never a move. */
+  readonly #lostShare = new WeakSet<ChatView>();
   readonly #tickets: ReturnType<typeof createStartTicketRegistry>;
   /** Recovery challenges minted over `/ws/v1`, redeemed by the HTTP routes (§2.4). */
   readonly #recoveryChallenges = new Map<string, RecoveryChallenge>();
@@ -1376,7 +1378,7 @@ export class RemoteBroker {
     const channel = browser?.channels.get(view.ch);
     return !!browser && channel?.channelId === view.channelId && this.isConnectionLive(browser.id, session.siteSessionId) &&
       sameScope(session, browser.session) && session.expiresAt > this.#clock.now() && this.#base(browser).ok &&
-      channel.mapping?.chat?.view !== view;
+      channel.mapping?.chat?.view !== view && !this.#lostShare.has(view);
   }
 
   /** The view still names the mapping of its terminal, live or not. */
@@ -3700,7 +3702,10 @@ export class RemoteBroker {
   #retireChats(node: Node): void {
     for (const channel of node.channels) {
       const chat = channel.mapping?.chat;
-      if (chat?.watch && !this.#chatLive(channel, chat.view)) chat.watch.close('closed');
+      if (!chat?.watch || this.#chatLive(channel, chat.view)) continue;
+      // The reason stays with the view, whatever happens next to its terminal (review r2 m5).
+      if (!this.#readable(node, channel.sid, chat.view)) this.#lostShare.add(chat.view);
+      chat.watch.close('closed');
     }
   }
 
