@@ -3908,11 +3908,16 @@ export class RemoteBroker {
     this.#commitCatalogue(node, slice);
   }
 
-  /** A deadline or failed query is no answer. A later answer is discarded. */
-  #answerInTime<T>(ask: () => Promise<T>): Promise<T | undefined> {
+  /** A late success cannot authorize a row. A refusal can still end its grace. */
+  #answerInTime<T>(ask: () => Promise<T>, lateRefusal: () => void): Promise<T | undefined> {
     return new Promise((resolve) => {
-      const cancel = this.#clock.schedule(workspaceDeadlineMs, () => resolve(undefined));
-      void Promise.resolve().then(ask).catch(() => undefined).then((answer) => { cancel(); resolve(answer); });
+      let expired = false;
+      const cancel = this.#clock.schedule(workspaceDeadlineMs, () => { expired = true; resolve(undefined); });
+      void Promise.resolve().then(ask).catch(() => undefined).then((answer) => {
+        cancel();
+        if (expired && answer === null) lateRefusal();
+        else resolve(answer);
+      });
     });
   }
 
@@ -3942,14 +3947,27 @@ export class RemoteBroker {
     const checked = new Map<string, CatalogueRow>();
     const prior = new Map(node.verifiedSlice?.rows.map(row => [row.sid, row]));
     const current = () => node.link === link && link.catalogueReady && node.verifySeq === seq;
+    // A dropped link retains the checked rows for redial. Their deadlines and
+    // refusals still apply, but only this link's current list can add rights.
+    const retained = () => this.#accepting && this.#nodes.get(node.key) === node && link.catalogueReady;
     const applies = (row: CatalogueRow) =>
       prior.get(row.sid) === row && (this.#verifiedThrough.get(row) ?? 0) <= seq;
     const check = async (workspaceId: string | undefined, group: CatalogueRow[]) => {
+      const refuse = () => {
+        if (!retained()) return;
+        const refused = new Set(group.map(row => row.sid));
+        // A newer check supersedes this refusal only once it verifies the row.
+        if (node.verifySeq !== seq) {
+          if (!node.verifiedSlice) return;
+          for (const row of node.verifiedSlice.rows) if (!applies(row)) refused.delete(row.sid);
+        }
+        this.#omitVerified(node, refused);
+      };
       // Only an absent id is personal. A malformed or unknown id is refused.
       const answer = workspaceId === undefined
-        ? await this.#answerInTime(async () => this.#personalWorkspace?.(node.attachment) ?? null)
-        : workspaceId ? await this.#answerInTime(() => verify({ userId, tenantId, workspaceId })) : null;
-      if (node.link !== link || !link.catalogueReady) return;
+        ? await this.#answerInTime(async () => this.#personalWorkspace?.(node.attachment) ?? null, refuse)
+        : workspaceId ? await this.#answerInTime(() => verify({ userId, tenantId, workspaceId }), refuse) : null;
+      if (!retained()) return;
       if (answer === undefined) {
         // Only the last checked rows can survive. #withholdWithdrawn already removed
         // departures and disabled changed shares. Never copy new fields from the wire.
@@ -3963,18 +3981,8 @@ export class RemoteBroker {
         this.#schedule();
         return;
       }
-      if (!answer || (typeof answer !== 'string' && answer.workspaceId !== workspaceId)) {
-        // A newer request alone cannot supersede a refusal of the still-verified row.
-        // A newer verdict replaces that row, so the old refusal no longer applies.
-        const refused = new Set(group.map(row => row.sid));
-        if (node.verifySeq !== seq) {
-          for (const row of node.verifiedSlice?.rows ?? []) if (!applies(row)) refused.delete(row.sid);
-          if (node.verifiedSlice) this.#omitVerified(node, refused);
-          return;
-        }
-        return this.#omitVerified(node, refused);
-      }
-      if (node.verifySeq !== seq) return;
+      if (!answer || (typeof answer !== 'string' && answer.workspaceId !== workspaceId)) return refuse();
+      if (!current()) return;
       for (const { sid } of group) {
         const old = prior.get(sid);
         if (old) this.#verifiedThrough.set(old, seq);

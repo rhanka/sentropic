@@ -1052,3 +1052,62 @@ test('a channel withdrawal before list removal preserves another session’s pas
     assert.equal(held(page, 3), 'granted');
   }
 });
+
+for (const timing of ['after timeout', 'after credit failure', 'after a newer success']) {
+  test(`a real workspace refusal ${timing} applies only to the still-verified row`, async () => {
+    let refuse = () => {};
+    let heldCheck = false;
+    const h = controlledPages({
+      verifyWorkspace: async ({ workspaceId }) => heldCheck
+        ? new Promise<null>(resolve => { refuse = () => resolve(null); })
+        : { workspaceId, name: 'Lab' },
+    });
+    const page = h.page();
+    const node = h.workstation([h.row(terminal, { workspaceId: 'lab' })]);
+    await settle();
+    await controlling(h, node, terminal, 2, page);
+    heldCheck = true;
+    if (timing === 'after credit failure') {
+      const send = node.socket.write;
+      node.socket.write = frame => frame.t !== 'credit' && send(frame);
+    }
+    node.changes({});
+    await settle();
+    if (timing === 'after credit failure') assert.equal(node.socket.closed, 'disconnected');
+    else {
+      h.clock.advance(2_000);
+      await settle();
+      denied(h.page());
+    }
+    assert.equal(held(page, 2), 'granted');
+    if (timing === 'after a newer success') {
+      heldCheck = false;
+      node.changes({});
+      await settle();
+    }
+    refuse();
+    await settle();
+    if (timing === 'after a newer success') {
+      await page.type(1);
+      assert.deepEqual([h.typed(node), revoked(h, terminal.sid)], [1, 0]);
+    } else {
+      assert.deepEqual([held(page, 2), revoked(h, terminal.sid)], ['released', 1]);
+      denied(page);
+      if (timing === 'after credit failure') assert.equal(opens(h.workstation(null), terminal.sid), 0);
+    }
+  });
+}
+
+test('a check that times out offline starts the same fixed workspace deadline', async () => {
+  const { h, node, owner, check } = await verifying();
+  await controlling(h, node, terminal, 2, owner);
+  await check('timeout');
+  node.drop();
+  h.clock.advance(2_000);
+  await settle();
+  h.clock.advance(9_999);
+  assert.equal(held(owner, 2), 'granted');
+  h.clock.advance(1);
+  assert.deepEqual([held(owner, 2), revoked(h, terminal.sid)], ['released', 1]);
+  assert.equal(opens(h.workstation(null), terminal.sid), 0);
+});
