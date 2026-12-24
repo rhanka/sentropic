@@ -66,6 +66,22 @@ it('waits for a refresh only when an unseen wait is already over 500 ms old on a
   expect(last().toolName).toBe('unknown');
 });
 
+it('requests live text alone when notices are disabled, without even staging the arguments', async () => {
+  const { claude, poll, path, kinds } = await waiting(8, false);
+  const h = host(-1, false, join(claude.env.HOME, '.config'));
+  await h.run([piece('Check files'), { kind: 'tool', index: 1 }], undefined, 'end');
+  await h.advance(0);
+  const before = h.calls.length;
+  h.permission({ tool_input: { command: 'PRIVATE' } });
+  h.state();
+  await h.advance(0);
+  await h.advance(1000);
+  expect(h.calls.slice(before)).not.toContain('write');
+  expect(existsSync(path('ask'))).toBe(false);
+  await poll(3);
+  expect(kinds()).toEqual(['Check files']);
+});
+
 it('carries the plugin files through the real reader and the journal while the terminal decides', async () => {
   const { claude, poll, status, now, kinds, last, path } = await waiting();
   const h = host(-1, false, join(claude.env.HOME, '.config'));

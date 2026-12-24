@@ -103,7 +103,7 @@ export class ConversationStream {
   async #sample(channel: ConversationChannel, caughtUp: boolean): Promise<boolean | undefined> {
     if (!this.options.liveText || !this.#session || this.#resync || this.#conflicts >= 2 ||
         !await this.#permitted(channel) || this.#channel !== channel) return;
-    const live = this.#live ??= this.options.liveText.follow(this.#session.sessionId);
+    const live = this.#live ??= this.options.liveText.follow(this.#session.sessionId, !!this.#notices);
     await live.renew();
     if (!caughtUp || !this.#log.needsSource || this.#channel !== channel) return;
     const update = await live.read();

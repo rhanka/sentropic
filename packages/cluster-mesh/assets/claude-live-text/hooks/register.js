@@ -125,7 +125,12 @@ function publication($, suffix, displaced) {
     const request = entries.find(entry => entry.name === session + '.want')
     const unsafe = entries.some(entry => (entry.name === session + suffix || entry.name === session + '.part') &&
       (entry.isLink || entry.kind !== 'file'))
-    if (unsafe || !request || request.kind !== 'file' || request.isLink || request.size !== 0) return false
+    if (unsafe || !request || request.kind !== 'file' || request.isLink) return false
+    // Empty requests cover text only. Check the explicit opt-in again
+    // before every rename, including a retry through a different part.
+    if (request.size === 0) {
+      if (suffix === '.ask') return false
+    } else if (request.size !== 1 || await $.fs.read(base + '/' + request.name) !== '?') return false
     const age = await $.clock.now() - request.mtimeMs
     if (!(age >= -1 && age <= 10_000)) return false
     if (!displaced || !entries.some(entry => entry.name === session + suffix)) return { version: 0 }

@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, readdirSync, symlinkSync, unlinkSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
 import { SESSION } from './fixtures.js';
 import { host, piece } from './plugin-host.js';
@@ -6,9 +6,42 @@ import { host, piece } from './plugin-host.js';
 const passed = { received: [true], unchanged: true };
 const request = { prompt: 'prompt-1', agent: null, tool: 'Bash', input: { command: 'ls' } };
 
-it('does not let the request file overtake a slow final text publication or hold the terminal', async () => {
+it('waits for an explicit notice request and clears the file on a downgrade to text only', async () => {
   const h = host();
   h.ask();
+  h.permission();
+  h.state();
+  await h.advance(0);
+  expect(h.calls).not.toContain('write');
+  writeFileSync(h.file('want'), 'x');
+  await h.advance(1000);
+  expect(h.calls).not.toContain('write');
+  h.ask(true);
+  await h.advance(1000);
+  expect(h.read('ask').asks).toEqual([request]);
+  h.ask(false);
+  await h.advance(1000);
+  expect(existsSync(h.file('ask'))).toBe(false);
+  expect(h.calls.filter(name => name === 'write')).toHaveLength(1);
+});
+
+it('checks the request for notices again between writing the part and publishing it', async () => {
+  const h = host();
+  h.ask(true);
+  h.afterWrite(() => h.ask(false));
+  h.permission();
+  h.state();
+  await h.advance(0);
+  expect(h.calls).toContain('write');
+  expect(h.calls).not.toContain('rename');
+  expect(readdirSync(h.dir)).toEqual([SESSION + '.want']);
+  await h.advance(1000);
+  expect(h.calls.filter(call => call === 'write')).toHaveLength(1);
+});
+
+it('does not let the request file overtake a slow final text publication or hold the terminal', async () => {
+  const h = host();
+  h.ask(true);
   let release!: () => void;
   h.afterWrite(() => new Promise<void>(resolve => {
     release = resolve;
@@ -28,7 +61,7 @@ it('does not let the request file overtake a slow final text publication or hold
 it('returns the exact dispatch before touching any field or API, even on every fault or a stalled disk', async () => {
   const trial = async (fail = -1, reject = false) => {
     const h = host(fail, reject);
-    h.ask();
+    h.ask(true);
     const pending = new Promise<never>(() => {});
     expect(h.permission({}, pending)).toEqual(passed);
     expect(h.state()).toEqual(passed);
@@ -45,7 +78,7 @@ it('returns the exact dispatch before touching any field or API, even on every f
     await trial(i, true);
   }
   const h = host();
-  h.ask();
+  h.ask(true);
   let release!: () => void;
   h.afterWrite(() => new Promise<void>(resolve => { release = resolve; }));
   h.state();
@@ -60,7 +93,7 @@ it('returns the exact dispatch before touching any field or API, even on every f
 
 it.each(['request', 'state'])('publishes once asked, with %s first, refreshes and removes on exit', async first => {
   const h = host();
-  h.ask();
+  h.ask(true);
   (first === 'state' ? h.state : h.permission)();
   await h.advance(0);
   (first === 'state' ? h.permission : h.state)();
@@ -92,13 +125,13 @@ it('waits for a late reader, respects the lease and never reuses a previous requ
   await h.advance(0);
   await h.advance(600_000);
   expect(h.calls).not.toContain('write');
-  h.ask();
+  h.ask(true);
   await h.advance(1_000);
   expect(h.read('ask')).toMatchObject({ since, at: h.now(), asks: [request] });
   await h.advance(10_001);
   expect(existsSync(h.file('ask'))).toBe(false);
   h.state('busy');
-  h.ask();
+  h.ask(true);
   h.state();
   await h.advance(1_000);
   expect(existsSync(h.file('ask'))).toBe(false);
@@ -109,7 +142,7 @@ it('waits for a late reader, respects the lease and never reuses a previous requ
 
 it('recovers a failed refresh timer and ignores a different session or an unrelated dialogue', async () => {
   const h = host();
-  h.ask();
+  h.ask(true);
   h.permission({ session_id: 'wrong-session' });
   h.state();
   await h.advance(0);
@@ -132,7 +165,7 @@ it('recovers a failed refresh timer and ignores a different session or an unrela
 
 it('rejects a linked destination, an oversized request and a withdrawal during rename', async () => {
   const h = host();
-  h.ask();
+  h.ask(true);
   symlinkSync(h.file('want'), h.file('ask'));
   h.state();
   h.permission();
