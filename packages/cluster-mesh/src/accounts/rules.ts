@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomInt, scryptSync, timingSafeEqual } from 'node:crypto';
-import { createTables, type Base } from './tables.js';
+import { createTables, inOneGo, type Base } from './tables.js';
 
 const minute = 60_000;
 const day = 1_440 * minute;
@@ -77,18 +77,13 @@ export function createRules({ base, words, isInvited, changed, log, now }: Rules
   const dropOldLines = run('delete from may_play_with where until <= ?');
   const dropStrangers = run('delete from person where nickname is null and id not in (select person from session)');
 
-  /** All or nothing; what is over leaves the base with each write. Then the app is told. If that fails, what an adult has just said still holds: the app also looks by itself. */
+  /** What is over leaves the base with each write. Then the app is told: if that fails, what an adult has just said still holds, for the app also looks by itself. */
   const write = <T>(act: () => T): T => {
-    base.exec('begin immediate');
-    let done: T;
-    try {
-      done = act();
+    const done = inOneGo(base, () => {
+      const said = act();
       dropOldSessions(now()); dropOldLines(now()); dropStrangers();
-      base.exec('commit');
-    } catch (error) {
-      try { base.exec('rollback'); } catch { /* SQLite has done it already */ }
-      throw error;
-    }
+      return said;
+    });
     try { changed(); } catch { log('changed failed'); }
     return done;
   };
