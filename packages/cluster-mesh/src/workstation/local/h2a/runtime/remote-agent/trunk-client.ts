@@ -2394,11 +2394,12 @@ export class TrunkClient {
     this.#stopIdleLiveness(conn);
     conn.watching = true;
     const watch = ++conn.watchNumber;
+    const watching = () => this.#activeConn === conn && !conn.closed && conn.watching && conn.watchNumber === watch;
+    const mayPublish = () => watching() && !conn.refused;
     const name = workstationName(this.#resolveEnv().SENTROPIC_WORKSTATION_NAME, this.#opts.enrolment);
     if (name) {
       void this.#mayReadConversation(conn).then(allowed => {
-        if (allowed) this.#sendRecord(conn, { t: "x-workstation-name", ch: 0, name },
-          () => conn.watching && conn.watchNumber === watch);
+        if (allowed) this.#sendRecord(conn, { t: "x-workstation-name", ch: 0, name }, mayPublish);
       });
     }
     conn.delivered = null;
@@ -2406,13 +2407,12 @@ export class TrunkClient {
     conn.refused = null;
     conn.inFlight = null;
 
-    const watching = () => this.#activeConn === conn && !conn.closed && conn.watching && conn.watchNumber === watch;
     this.#opts.catalogue.startWatch((projection) => {
       if (!watching()) return;
       this.#onCatalogueEmit(conn, projection);
     }, (record, current) => this.#sendRecord(conn, { ...record, ch: 0 },
-      () => watching() && current()),
-    async () => watching() && await this.#mayReadConversation(conn) && watching());
+      () => mayPublish() && current()),
+    async () => mayPublish() && await this.#mayReadConversation(conn) && mayPublish());
   }
 
   #stopWatch(conn: ActiveConnectionState): void {
@@ -2447,12 +2447,7 @@ export class TrunkClient {
       }
 
       if (conn.inFlight === null) {
-        if (conn.refused !== null) {
-          if (planCatalogueUpdate(conn.refused, conn.latest).kind === "none") {
-            return;
-          }
-          conn.refused = null;
-        }
+        if (conn.refused && planCatalogueUpdate(conn.refused, conn.latest).kind === "none") return;
 
         const plan = planCatalogueUpdate(conn.delivered, conn.latest);
         if (plan.kind === "none") {
@@ -2468,6 +2463,8 @@ export class TrunkClient {
             metrics.partCount > CATALOGUE_SNAPSHOT_MAX_PARTS ||
             metrics.totalEncodedBytes > CATALOGUE_SNAPSHOT_MAX_BYTES
           ) {
+            conn.delivered = null;
+            conn.refused = conn.latest;
             this.#sendRecord(conn, {
               t: "err",
               ch: 1,
@@ -2478,7 +2475,13 @@ export class TrunkClient {
               kind: "catalogue-too-large",
               reason: `parts=${metrics.partCount},bytes=${metrics.totalEncodedBytes}`
             });
-            conn.refused = conn.latest;
+            return;
+          }
+          if (conn.refused) {
+            // The site discarded the list, name and summaries. Restart once
+            // a changed list fits, taking fresh readings of every share.
+            this.#stopWatch(conn);
+            this.#startWatch(conn);
             return;
           }
           conn.inFlight = {
