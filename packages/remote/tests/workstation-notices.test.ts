@@ -368,3 +368,35 @@ test('a link that comes back says nothing under the approval of the previous one
   assert.doesNotMatch(JSON.stringify(parts), /Said on the second link/, 'in no part, before or after the refusal');
   assert.deepEqual([s.page.socket.closed, back.socket.closed], [undefined, undefined]);
 });
+
+test('a share that its workstation withdraws says nothing more before its list, to any page or waiting part', async (t) => {
+  const told = (frames: readonly { t: string }[]) => frames.filter(({ t: type }) => type === 'cat.snapshot.part')
+    .flatMap((part) => (part as unknown as { rows: Shown }).rows).filter((shown) => shown.sid === terminal.sid && shown.summary);
+  for (const withdraw of ['excluded', 'opt-out'] as const) {
+    // The session is the 18th row, in sid order: in the second part, which waits on the second page.
+    const rows = [...Array.from({ length: 17 }, (_, i) => row({ sid: 'other-' + String(i).padStart(2, '0') })), row()];
+    const s = await listed(t, rows);
+    const second = await s.browser();
+    const other = reader(second, false);
+    for (const { sid } of rows) s.node.receive(summary({ sid }));
+    s.settle(1_000);
+    other.room(1);
+    assert.deepEqual(s.shown().at(-1)!.summary, said, withdraw);
+    assert.deepEqual(told(second.socket.frames), [], 'the part of the session waits');
+    s.page.open();
+    const ch = s.node.socket.last('term.open').ch;
+    s.node.opened(ch);
+    const mark = s.page.socket.frames.length;
+    const lists = other.lists();
+    // The workstation withdraws the share and says it before its next list, which does not come here.
+    s.node.receive((withdraw === 'excluded' ? { v: 1, t: 'err', ch, s: 40, code: 'excluded', retryable: false }
+      : { v: 1, t: 'term.closed', ch, s: 40, sid: terminal.sid, reason: 'opt-out' }) as unknown as TrunkRecord);
+    s.node.receive(summary({ lastLine: 'After the withdrawal.' }));
+    s.settle(5_000);
+    for (let i = 0; i < 6; i++) other.room(8);
+    assert.ok(other.lists() > lists, 'the waiting list went on');
+    assert.deepEqual(told(s.page.socket.frames.slice(mark)), [], withdraw + ': the page of the terminal');
+    assert.deepEqual(told(second.socket.frames), [], withdraw + ': the other page, its waiting part included');
+    assert.deepEqual([s.node.socket.closed, s.page.socket.closed, second.socket.closed], [undefined, undefined, undefined]);
+  }
+});
