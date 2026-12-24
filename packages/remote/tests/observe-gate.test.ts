@@ -38,12 +38,13 @@ interface ObserveHarness {
   setBarrier(v: boolean): void;
 }
 
-function observeHarness(options?: { authorityValid?: () => boolean }): ObserveHarness {
+function observeHarness(options?: { authorityValid?: () => boolean; audit?: BrokerAudit }): ObserveHarness {
   const clock = new Clock();
   const receipts: BrokerReceipt[] = [];
   const audit = new BrokerAudit({ log: () => {}, metric: () => {}, audit: { isReady: () => true, append: async (r) => { receipts.push(r); } } });
   let barrier = true;
-  const broker = new RemoteBroker(clock, audit, {
+  const broker = new RemoteBroker(clock, options?.audit ?? audit, {
+    durableAudit: !!options?.audit,
     barrierComplete: () => barrier,
     authorityValid: options?.authorityValid,
   });
@@ -110,7 +111,7 @@ test('MAJOR-1: fresh term.open forwards carry the captured catalogue identity', 
   assert.equal(fwd.incarnation, 'inc-1');
 });
 
-test('MAJOR-1: a fenced relay closes the channel explicitly and the link survives', () => {
+test('a fenced relay pauses through further output and reopens at the last delivery on the same link', () => {
   const h = observeHarness();
   openChannel(h);
   const ch = h.trunkFrames.find((f) => f.t === 'term.open') as unknown as { ch: number } | undefined;
@@ -131,45 +132,92 @@ test('MAJOR-1: a fenced relay closes the channel explicitly and the link survive
   });
   out(1, 'a');
   assert.equal(h.frames.filter((f) => f.t === 'term.out').length, 1, 'output relays while unfenced');
-  // A fence lands between admission and the next relay (authority loss the
-  // trunk watchdog has not closed yet): the channel closes explicitly instead
-  // of relying on the next frame's sequence error to kill the link.
+  const credits = h.trunkFrames.filter(f => f.t === 'credit').length;
   h.setBarrier(false);
   out(2, 'b');
-  assert.equal(h.frames.filter((f) => f.t === 'term.out').length, 1, 'no output streams to a fenced screen');
-  assert.equal(
-    h.frames.findLast((f) => f.t === 'term.exit')?.ch, 2,
-    'the fenced subscription ends with term.exit',
-  );
-  assert.ok(
-    h.trunkFrames.some((f) => f.t === 'term.close'),
-    'the trunk mapping closes with term.close',
-  );
-  // The link itself survives: a further frame on the closed mapping is
-  // ignored, not a protocol-error drop of a healthy trunk.
-  const exits = h.frames.filter((f) => f.t === 'term.exit').length;
   out(3, 'c');
+  h.receive({ t: 'term.gap', ch: ch.ch, fromSeq: 4, toSeq: 6 });
   assert.equal(h.frames.filter((f) => f.t === 'term.out').length, 1);
-  assert.equal(h.frames.filter((f) => f.t === 'term.exit').length, exits);
-  // Once authorized again, a fresh open resumes the subscription.
+  assert.equal(h.frames.some(f => f.t === 'term.exit' || f.t === 'term.gap' || f.t === 'err'), false);
+  assert.equal(h.frames.findLast(f => f.t === 'conn.state')?.reason, 'broker-fence-pending');
+  assert.equal(h.trunkFrames.some(f => f.t === 'term.close'), false);
+  assert.equal(h.trunkFrames.filter(f => f.t === 'credit').length, credits);
   h.setBarrier(true);
-  openChannel(h, 3);
-  const rech = h.trunkFrames.filter((f) => f.t === 'term.open').at(-1) as unknown as { ch: number } | undefined;
+  h.broker.refreshConnState();
+  const rech = h.trunkFrames.findLast(f => f.t === 'term.open');
   assert.ok(rech && rech.ch !== ch.ch, 'the reopen forwards on a new trunk channel');
+  assert.equal(rech.afterSeq, 1);
   h.receive({
     t: 'term.opened', ch: rech.ch, sid: 'sess-1', generation: 1, incarnation: 'inc-1',
     status: 'running', latestSeq: 0, gap: false, modePrefix: '', controllerEpoch: 0, holderKind: 'none',
     size: { cols: 80, rows: 24 },
   });
-  h.conn.receive({
-    t: 'credit', ch: 3, receivedThroughSeq: 0, receivedThroughBytes: 0,
-    sendLimitSeq: 8, sendLimitBytes: 131_072,
-  });
   h.receive({
     t: 'term.out', ch: rech.ch, sid: 'sess-1', incarnation: 'inc-1',
-    firstSeq: 1, lastSeq: 1, seg: 0, segLast: true, dataB64: Buffer.from('d').toString('base64'),
+    firstSeq: 2, lastSeq: 3, seg: 0, segLast: true, dataB64: Buffer.from('bc').toString('base64'),
   });
-  assert.equal(h.frames.filter((f) => f.t === 'term.out').length, 2, 'output resumes on the reopened channel');
+  assert.deepEqual(h.frames.filter(f => f.t === 'term.out').map(f => [f.ch, f.firstSeq, f.lastSeq]), [[2, 1, 1], [2, 2, 3]]);
+});
+
+for (const phase of ['forward', 'opened', 'gap'] as const) {
+  test(`a temporary refusal at ${phase} preserves the subscription and credit`, () => {
+    let checks = 0;
+    let valid = true;
+    const h = observeHarness({ authorityValid: () => valid && (phase !== 'forward' || ++checks !== 2) });
+    checks = 0; // Count only the admission and forward checks of this open.
+    openChannel(h);
+    const opened = {
+      t: 'term.opened', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1',
+      status: 'running', latestSeq: 0, gap: false, modePrefix: '', controllerEpoch: 0, holderKind: 'none',
+      size: { cols: 80, rows: 24 },
+    } as const;
+    assert.equal(h.trunkFrames.filter(f => f.t === 'term.open').length, phase === 'forward' ? 0 : 1);
+    if (phase === 'gap') h.receive(opened);
+    valid = false;
+    if (phase === 'gap') h.receive({ t: 'term.gap', ch: 2, fromSeq: 1, toSeq: 7 });
+    if (phase !== 'forward') h.receive(opened);
+    h.conn.receive({ t: 'credit', ch: 2, receivedThroughSeq: 0, receivedThroughBytes: 0,
+      sendLimitSeq: 8, sendLimitBytes: 131_072 });
+    assert.equal(h.frames.some(f => f.t === 'term.exit' || f.t === 'term.gap' || f.t === 'err'), false);
+    assert.equal(h.frames.findLast(f => f.t === 'conn.state')?.mode, 'restricted');
+    assert.equal(h.trunkFrames.some(f => f.t === 'credit' && f.ch === 2), false);
+    valid = true;
+    h.broker.refreshConnState();
+    const request = h.trunkFrames.findLast(f => f.t === 'term.open');
+    assert.ok(request);
+    assert.equal(request.afterSeq, null);
+    assert.ok(h.trunkFrames.some(f => f.t === 'credit' && f.ch === request.ch));
+    h.receive({ ...opened, ch: request.ch });
+    assert.equal(h.frames.filter(f => f.t === 'term.opened' && f.ch === 2).length, phase === 'gap' ? 2 : 1);
+  });
+}
+
+test('output waits for a successful durable audit probe and resumes without another browser open', async () => {
+  let available = true;
+  const audit = new BrokerAudit({ log() {}, metric() {}, audit: {
+    isReady: () => true, async append() { if (!available) throw new Error('offline'); },
+  } });
+  const h = observeHarness({ audit });
+  openChannel(h);
+  h.receive({
+    t: 'term.opened', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1',
+    status: 'running', latestSeq: 0, gap: false, modePrefix: '', controllerEpoch: 0, holderKind: 'none',
+    size: { cols: 80, rows: 24 },
+  });
+  h.conn.receive({ t: 'credit', ch: 2, receivedThroughSeq: 0, receivedThroughBytes: 0,
+    sendLimitSeq: 8, sendLimitBytes: 131_072 });
+  available = false;
+  assert.equal(await audit.recordDurable('term-ctl-intent'), false);
+  h.receive({ t: 'term.out', ch: 2, sid: 'sess-1', incarnation: 'inc-1',
+    firstSeq: 1, lastSeq: 1, seg: 0, segLast: true, dataB64: 'YQ==' });
+  assert.equal(h.frames.some(f => f.t === 'term.exit' || f.t === 'term.out' || f.t === 'err'), false);
+  assert.equal(h.frames.findLast(f => f.t === 'conn.state')?.reason, 'audit-unavailable');
+  assert.equal(await h.broker.probeAudit(), false);
+  assert.equal(h.trunkFrames.filter(f => f.t === 'term.open').length, 1);
+  available = true;
+  assert.equal(await h.broker.probeAudit(), true);
+  assert.equal(h.trunkFrames.filter(f => f.t === 'term.open').length, 2);
+  assert.equal(h.trunkFrames.findLast(f => f.t === 'term.open')?.afterSeq, null);
 });
 
 test('MAJOR-1: term.opened with a rebooted incarnation is refused until opted in', () => {
