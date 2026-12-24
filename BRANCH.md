@@ -1,3 +1,37 @@
+# Feature: Remote survives a short database outage (`fix/remote-db-outage-resilience`)
+
+## Objective
+- [x] Keep grants fenced during an outage and allow fresh control only after the same broker proves ownership again.
+
+## Scope / Guardrails
+- [x] Stacked on #1355 at `4d240c74c5`. One branch, one test process, pinned local images, no public ports, `ENV=test-remote-dboutage`. Production needs owner approval.
+
+## Branch Scope Boundaries
+- **Allowed Paths**: `BRANCH.md`, `packages/remote/src/main.ts`, `packages/remote/src/server/**`, `packages/remote/src/audit/**`, `packages/remote/src/broker/**`, `packages/remote/src/health/probes.ts`, `packages/remote/src/ui/catalogue/conn-state.ts`, `packages/remote/tests/**`, `packages/remote/README.md`, `packages/remote/Makefile`, `packages/remote/deploy/sql/step-up-schema.sql`
+- **Forbidden Paths**: `Makefile`, `docker-compose*.yml`, `.cursor/rules/**`, `.github/**`, `packages/cluster-mesh/**`
+- **Conditional Paths**: none
+
+## Feedback Loop
+- [x] Baseline references below are relative to `packages/remote/src` at #1355. The lab journal shows `audit-saturated` and repeated `audit-unavailable` while diagnostics say audit is up.
+- [x] 1. `server/trunk-v1.ts:767-777,910-921` turns lookup errors into identity mismatch and revocation respectively. Lines 809–815 and 952 schedule timers. Lines 474, 827 and 1270–1278 wrongly mark temporary authority loss final.
+- [x] 2. `audit/broker.ts:249-252,276-279,316-327` fences even on asynchronous outcomes. `broker/operation-authorizer.ts:129-137,236-245` has a separate health flag. `main.ts:828-836,980-987` resets only on a failed authorizer flag and sink readiness via startup or mutation checks. `audit/pg-sink.ts:95-103` can itself require a successful append.
+- [x] 3. `health/probes.ts:69-83,95-105` deliberately keeps the sole replica reachable. Use private `/readyz/control` for alerts, keep recovery and liveness accessible.
+- [x] 4. `main.ts:1090-1098,1129` ignores marker failure and skips pending or superseded drains. `server/broker-generation.ts:37-47,71-75,578-587` leaves a running predecessor on failure. `audit/broker.ts:20` only declares the event. The CLI forces exit after 15 s.
+- [x] 5. `main.ts:661-682` compares only across a heartbeat. `server/control-state-store.ts:536-539,628-644,665-671` can merge a restriction first or observe a committed permit before its local clear. Keep #1355's stable challenge on unchanged rows.
+- [x] Pure silence requires no durable latch. `main.ts:624-648` currently writes one on non-hard authority expiry. Fence locally until the conditional heartbeat (`server/broker-generation.ts:54-57`) proves the same generation, boot and running state inside its original deadline. Zero rows permanently fence the old server. The successor waits seven seconds for all earlier authority (at most 5.9 seconds) and requires owner recovery after a running predecessor. Never clear a latch on heartbeat.
+- [x] BRDB-EX1. Update only the package Makefile's exact PostgreSQL test count so new cases run under the existing gate. Revert together with those cases.
+
+## Plan / Todo
+- [ ] Test failed entry, activation and sweep in `trunk-v1.test.ts` and preserve definitive denials on real answers.
+- [ ] Exercise locks, refused connections, competing claim and passkey recovery in `migration-job-pg.test.ts`.
+- [ ] Fence stale authority and verify renewal, clock and hard expiry in `broker-generation-r4.test.ts` and `main-startup.test.ts`.
+- [ ] Probe a saturated writer with a durable receipt and cover concurrent failures in `audit-saturation.test.ts`.
+- [ ] Verify discovery, permit ordering and unchanged challenges in `main-startup.test.ts`.
+- [ ] Report control readiness, stop reasons and clean drain outcomes. Check wire parsing and PostgreSQL schema replay.
+- [ ] Run typecheck, lint, Remote and database gates serially. Review changes and open the draft.
+
+---
+
 # Feature: Remote recovery after an owner stop (`fix/remote-reopen-after-stop`)
 
 ## Objective
