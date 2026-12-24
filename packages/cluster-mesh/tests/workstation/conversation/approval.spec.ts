@@ -119,8 +119,8 @@ it.each(['missing', 'late', 'early', 'expired', 'future', 'agent', 'multiple', '
     await poll();
     expect(kinds()).toEqual([]);
     await poll(2);
-    if (why === 'late' || why === 'expired') {
-      // This wait already predates the first poll by more than 500 ms.
+    if (why === 'missing' || why === 'late' || why === 'expired') {
+      // A missing file or an older wait gets a full refresh interval.
       expect(kinds()).toEqual([]);
       now.mockReturnValue(now() + 1250);
       await poll();

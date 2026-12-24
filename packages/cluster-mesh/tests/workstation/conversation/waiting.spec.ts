@@ -49,18 +49,41 @@ it.each(['open', 'recent open', 'resume', 'recent resume', 'no plugin'])('shows 
   } finally { current.close(); }
 });
 
-it('waits for a refresh only when an unseen wait is already over 500 ms old on an active reader', async () => {
+it('shows the command first even when the first publication of a fresh wait fails', async () => {
+  const { claude, status, now, poll, kinds, last } = await waiting();
+  const h = host(-1, false, join(claude.env.HOME, '.config'));
+  status({ statusUpdatedAt: h.now() });
+  h.faults.add('write');
+  h.permission();
+  h.state();
+  await h.advance(0);
+  for (let ms = 0; ms < 1000; ms += CONVERSATION_POLL_MS) {
+    now.mockReturnValue(h.now());
+    await poll();
+    await h.advance(CONVERSATION_POLL_MS);
+  }
+  expect(kinds()).toEqual([]);
+  now.mockReturnValue(h.now());
+  await poll();
+  expect(kinds()).toEqual([required]);
+  expect(last().target).toBe('ls');
+});
+
+it('allows one refresh plus a poll for missing details on both fresh and older waits', async () => {
   const { at, now, status, poll, kinds, last } = await waiting();
   now.mockReturnValue(at + 500);
   await poll(3);
+  expect(kinds()).toEqual([]);
+  now.mockReturnValue(at + 1750);
+  await poll();
   expect(kinds()).toEqual([required]);
-  status({ statusUpdatedAt: at + 1000 });
-  for (const ms of [1501, 1751, 2001, 2251, 2501]) {
+  status({ statusUpdatedAt: at + 2000 });
+  for (const ms of [2501, 2751, 3001, 3251, 3501]) {
     now.mockReturnValue(at + ms);
     await poll();
   }
   expect(kinds()).toEqual([required, resolved]);
-  now.mockReturnValue(at + 2751);
+  now.mockReturnValue(at + 3751);
   await poll();
   expect(kinds()).toEqual([required, resolved, required]);
   expect(last().toolName).toBe('unknown');
@@ -277,6 +300,9 @@ it.each(['second', 'subagent', 'different', 'expired'])('withdraws the content a
 it('upgrades a late observation and keeps one card and its original expiry through refreshes', async () => {
   const { at, now, put, last, poll, kinds } = await waiting();
   await poll(3);
+  expect(kinds()).toEqual([]);
+  now.mockReturnValue(at + 1250);
+  await poll();
   expect(kinds()).toEqual([required]);
   expect(last().toolName).toBe('unknown');
   now.mockReturnValue(at + 600_000);
