@@ -12,12 +12,13 @@ import { pageOf, tape, weeklyReport } from '../fixtures/ui/tape.ts';
 const title = 'Weekly report';
 const sid = '7c9e6679-7425-40de-944b-e07fc1f90ae7';
 const fr = (key: MessageKey) => messages[key].fr;
-/** On a phone, nothing goes past the side of the screen, and a command shows whole, inside its card. */
+/** On a phone, nothing goes past the side of the screen, and a command shows whole, inside its card. The code of a tool scrolls in its frame. */
 const overflowing = async (page: Page) => {
   await page.setViewportSize({ width: 412, height: 900 });
   const wide = await page.evaluate(() => [document.documentElement, ...document.querySelectorAll('pre')].filter((node) => {
     const [own, card] = [node.getBoundingClientRect(), (node.parentElement ?? node).getBoundingClientRect()];
-    return node.checkVisibility() && (node.scrollWidth > node.clientWidth || own.left < card.left || own.right > card.right);
+    const cut = node.scrollWidth > node.clientWidth && !node.matches('.st-chatCode');
+    return node.checkVisibility() && (cut || own.left < card.left || own.right > card.right);
   }).map((node) => node.tagName));
   await page.setViewportSize({ width: 1440, height: 900 });
   return wide;
@@ -32,6 +33,7 @@ for (const theme of ['light', 'dark'] as const) {
     const past = tape('friday');
     past.user('Which report goes out on Friday?');
     past.words('The weekly sales, with one chart. I need the export first.');
+    past.tool('export', 'Bash', { command: 'make export REPORT=weekly FROM=2026-01-01 TO=2026-12-31 OUTPUT=reports/weekly.csv' }, 'day,total,'.repeat(40));
     past.done();
     await page.route('**/api/v1/chat/sessions/*/history*', (route) => route.fulfill({ json: { events: pageOf(past.events), before: null, partial: false } }));
     await workstation(t, live, [sid], 'state.active', { workspaceId: 'ws-live', name: title }, weeklyReport());
@@ -50,10 +52,19 @@ for (const theme of ['light', 'dark'] as const) {
     for (const secret of [sid, sid.slice(0, 8), live.config.nodeId]) assert.equal(html.includes(secret), false, 'no identifier on the page');
     await shoot(page, 'turn');
 
-    // The first turn is on screen: what comes before it loads by itself, once.
-    await said('Which report goes out on Friday?').waitFor();
+    // Who goes up to the first turn, on a small phone, reads on: what comes before it loads by itself, once.
+    await page.setViewportSize({ width: 412, height: 600 });
+    await conversation.getByRole('log').hover();
+    await page.mouse.wheel(0, -4_000);
+    await said('Which report goes out on Friday?').waitFor({ timeout: 5_000 });
+    await page.setViewportSize({ width: 1440, height: 900 });
     assert.equal(await conversation.locator('article').count(), 4);
     await shoot(page, 'older');
+    const tools = conversation.getByRole('button', { expanded: false });
+    assert.equal(await tools.count(), 5);
+    for (let left = 5; left; left--) await tools.first().click();
+    assert.ok(await conversation.locator('pre').count() > 5, 'the code of the tools is on screen');
+    await shoot(page, 'tools');
     assert.deepEqual(await overflowing(page), []);
 
     // At rest the page draws nothing: a drawing that calls itself would empty the battery of a phone.

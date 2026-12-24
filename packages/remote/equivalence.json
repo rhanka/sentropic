@@ -154,6 +154,7 @@
     "tests/browser-gate/login.browser.ts",
     "tests/browser-gate/login.html",
     "tests/browser-gate/open.browser.ts",
+    "tests/browser-gate/terminal.browser.ts",
     "tests/browser-gate/tier-hosts.ts",
     "tests/browser-gate/tier.ts",
     "tests/browser-gate/unlock.browser.ts",
