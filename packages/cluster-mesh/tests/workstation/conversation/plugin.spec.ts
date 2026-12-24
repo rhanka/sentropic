@@ -12,7 +12,26 @@ describe('Claude Code turn.step plugin', () => {
     expect(json('package.json').files).toContain('assets/claude-live-text');
     expect(json('assets/claude-live-text/.claude-plugin/plugin.json').name).toBe('sentropic-live-text');
     expect(json('assets/claude-live-text/hooks/hooks.json')).toEqual({ modules: ['./register.js'] });
-    expect(host().events).toEqual(['turn.step']);
+    expect(host().events).toEqual(['turn.step', 'classic.PermissionRequest', 'session.state']);
+  });
+
+  it('finishes the sentence before a tool, even if the engine moves on immediately', async () => {
+    const h = host();
+    h.ask();
+    expect(await h.run([piece('one '), piece('two'), { kind: 'tool', index: 1 }], undefined, 'end'))
+      .toEqual([0, 1, 2]);
+    await h.advance(0);
+    expect(h.read()).toEqual(sample('one two', { end: true }));
+    expect(h.early).toEqual([]);
+    expect(h.timers).toHaveLength(0);
+  });
+
+  it('continues observing later text in the same response after publishing a complete block', async () => {
+    const h = host();
+    h.ask();
+    await h.run([piece('one'), { kind: 'tool', index: 1 }, piece('two', 2), { kind: 'tool', index: 3 }]);
+    expect(h.read()).toEqual(sample('two', { block: 2, end: true }));
+    expect(h.timers).toHaveLength(0);
   });
 
   it('passes every original piece first and the same request once, even on each throw or rejection', async () => {
