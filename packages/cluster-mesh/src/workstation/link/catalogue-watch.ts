@@ -32,6 +32,7 @@ import {
   type ShareAllowedResult
 } from "./exclusions.js";
 import { readShareOptIn, withShareGateDecision } from "./share-allowlist.js";
+import { readOpenOwner } from "../shared/catalogue-open.js";
 
 export const CATALOGUE_DEFAULT_POLL_INTERVAL_MS = 2_000 as const;
 export const CATALOGUE_DEFAULT_COALESCE_WINDOW_MS = 250 as const;
@@ -840,29 +841,11 @@ export function createCatalogueProjector(
       return { ok: false, sid, reason: "not-operable" };
     }
 
-    // Fresh complete asynchronous inventory verification.
-    let freshInventory: RemoteNativeInventory;
-    try {
-      freshInventory = await readNativeInventory({ env });
-    } catch {
-      return { ok: false, sid, reason: "not-operable" };
-    }
-    if (!freshInventory.complete) {
-      return { ok: false, sid, reason: "not-operable" };
-    }
-
-    const matches = freshInventory.sessions.filter(
-      (s) => !isInternalCompanionNativeId(s.id) && s.id === target.nativeId
-    );
-    if (matches.length !== 1) {
-      return { ok: false, sid, reason: "not-operable" };
-    }
-    const owner = matches[0]!;
-    if (
-      owner.status !== "running" ||
-      owner.generation !== target.generation ||
-      owner.incarnation !== target.incarnation
-    ) {
+    const cycle = watchCycleId;
+    const owner = await readOpenOwner(readNativeInventory, target, clock, env, activeAbort?.signal);
+    const current = privateIndex.get(sid);
+    if (!owner || cycle !== watchCycleId || !current || current.ambiguous || current.status !== "running" ||
+        current.generation !== owner.generation || current.incarnation !== owner.incarnation) {
       return { ok: false, sid, reason: "not-operable" };
     }
 
@@ -871,7 +854,7 @@ export function createCatalogueProjector(
     if (!postExcl.ok) {
       return { ok: false, sid, reason: "exclusion-state-unavailable" };
     }
-    if (isSidExcluded(postExcl.file, sid, aliases)) {
+    if (isSidExcluded(postExcl.file, sid, [...aliases, ...(sidAliases.get(sid) ?? [])])) {
       return { ok: false, sid, reason: "excluded" };
     }
 
