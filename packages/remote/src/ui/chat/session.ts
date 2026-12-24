@@ -16,6 +16,8 @@ interface Options {
   readonly fetcher: typeof fetch;
   /** Who answers: « Claude ». Empty when unknown. */
   agent(): string;
+  /** The list says that this session waits for the person. */
+  waiting(): boolean;
   /** Whether a conversation can be read here, and how many requests wait in it. */
   panes(available: boolean, requests: number): void;
 }
@@ -26,7 +28,7 @@ const requestsOf = (message?: Message) =>
   (message?.blocks ?? []).filter((block): block is Permission => block.type === 'permission' && !block.outcome && block.expiresAt > Date.now());
 
 /** The conversation of the open session, and the field to answer. A cut takes nothing off the screen. */
-export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, agent, panes }: Options) {
+export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, agent, waiting, panes }: Options) {
   const doc = parent.ownerDocument;
   const win = doc.defaultView!;
   const banner = Object.assign(doc.createElement('p'), { slot: 'status' });
@@ -44,9 +46,12 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, agent
   const changed = () => { frame ||= win.requestAnimationFrame(draw); };
   const feed = conversationFeed({ sid, fetcher, changed, receipt: heard });
   const log = threadView(parent, () => void feed.askOlder());
-  const actions = commands(sid, fetcher, () => ({
-    capabilities: feed.capabilities, requests: requestsOf(current(feed.messages)).length, controller: terminal.snapshot(), live: feed.state === 'live',
-  }), draw);
+  const actions = commands(sid, fetcher, terminal, () => {
+    const turn = current(feed.messages);
+    // Nobody answers what the screen does not show yet.
+    const state = feed.unseen ? 'connecting' : stateNow(!feed.messages.length);
+    return { state, capabilities: feed.capabilities, requests: requestsOf(turn).length, waiting: waiting(), turn };
+  }, draw);
   const panel = controls(parent, actions);
 
   function heard(data: Fields) {
@@ -108,6 +113,8 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, agent
   });
   return {
     focus: panel.focus,
+    /** The list says something else of this session. */
+    changed,
     dispose() {
       unsubscribe();
       feed.dispose();

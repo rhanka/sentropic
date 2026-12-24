@@ -244,6 +244,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     chat = sessionChat(conversation, {
       terminal: active, sid: row.sid, fetcher: options.fetchImpl ?? globalThis.fetch.bind(globalThis),
       agent: () => catalogue.current()?.agent ?? '',
+      waiting: () => catalogue.current()?.state === 'waiting',
       panes(supported, count) {
         available = supported;
         pending = count;
@@ -422,6 +423,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
                     currentRow.generation !== row.generation || currentRow.incarnation !== row.incarnation ||
                     currentRow.shareRevision !== row.shareRevision) closeTerminal();
                 else active?.back();
+                chat?.changed();
               }
               syncPane();
             }

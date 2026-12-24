@@ -202,6 +202,8 @@ export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
     get capabilities() { return (incoming ?? live).capabilities; },
     /** The last turns are on their way: they show in one drawing. */
     get reading() { return incoming !== undefined; },
+    /** Some of them have come, and the screen does not show them yet. */
+    get unseen() { return incoming !== undefined && incoming.messages.length > 0; },
     /** Before the first word of the source, `connecting`. */
     get state(): FeedState {
       const { capabilities } = this;
