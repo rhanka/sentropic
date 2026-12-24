@@ -1,0 +1,148 @@
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { findPackageJSON } from 'node:module';
+import { homedir } from 'node:os';
+import { dirname, isAbsolute, join } from 'node:path';
+import { satisfiesRange } from '../../modules/semver.js';
+import { createApprover, ownerAbsent, presenceFacts } from './approval/index.js';
+import { createConductor, type Conductor } from './conductor/index.js';
+import { stateOf } from './conductor/changes.js';
+import { conductorSettings } from './conductor/settings.js';
+import { inside } from './hands/folder.js';
+import { gitPlaces } from './hands/git-data.js';
+import { createHands } from './hands/index.js';
+import { createMemory } from './memory/index.js';
+import { createMessages } from './messages/index.js';
+import { gatewayIdleMs } from './models/config.js';
+import { createModels, type Models } from './models/index.js';
+import type { CreateAgent } from './session/agent.js';
+import { createLoop } from './session/loop.js';
+import { masked } from './session/mask.js';
+import { createSessionStore } from './session/store.js';
+import { readArguments } from './terminal/arguments.js';
+import { askingOn, createKeyboard, createScreen, runTerminal, type TerminalParts } from './terminal/index.js';
+import { TEXTS } from './terminal/texts.js';
+import type { Loop } from './types.js';
+
+export interface ProgramOptions {
+  readonly env?: NodeJS.ProcessEnv;
+  /** Folder where stp is started. */
+  readonly start?: string;
+  /** Null when the owner is here to answer. By default, read from the terminal and the programs above this one. */
+  readonly absent?: string | null;
+  readonly createAgent?: CreateAgent;
+  readonly models?: Models;
+  /** `keyboard`, `messages`, `answer` and `screen`, for a program that has no terminal. */
+  readonly parts?: Partial<TerminalParts>;
+}
+
+const EXIT_CODES = { SIGHUP: 129, SIGTERM: 143 } as const;
+const LEAVE_MS = 4_000;
+
+/** The folder that holds `.git`, from the start folder upwards; the start folder itself when there is none. */
+export function repositoryRoot(start: string): string {
+  const real = realpathSync(start);
+  for (let path = real; ; path = dirname(path)) {
+    if (existsSync(join(path, '.git'))) return path;
+    if (dirname(path) === path) return real;
+  }
+}
+
+/** Name of the branch, or the first signs of the commit. Read without git: a repository can start programs. */
+export function branchOf(root: string): string | null {
+  try {
+    const head = readFileSync(join(gitPlaces({ root })!.own, 'HEAD'), 'utf8').trim();
+    return /^ref: refs\/heads\/(.+)$/.exec(head)?.[1] ?? head.slice(0, 9);
+  } catch { return null; }
+}
+
+/** Before 0.3.6, `createAgentSession` ignores `maxRounds` and `maxTokens` without a word: the limits of stp would not hold. */
+const AGENT_RANGE = '^0.3.6';
+/** chat-core is an optional peer, so the other users of cluster-mesh do not install it, or keep an older one. */
+export async function loadAgent(): Promise<CreateAgent> {
+  // The number first: 0.3.4 has no `agent` entry at all.
+  let manifest: string | undefined;
+  try { manifest = findPackageJSON('@sentropic/chat-core', import.meta.url); } catch (error) { throw new Error(TEXTS.agentMissing, { cause: error }); }
+  if (!manifest) throw new Error(TEXTS.agentMissing);
+  const { version: found } = JSON.parse(readFileSync(manifest, 'utf8')) as { version: string };
+  if (!satisfiesRange(found, AGENT_RANGE)) throw new Error(TEXTS.agentTooOld(AGENT_RANGE, found));
+  return (await import('@sentropic/chat-core/agent')).createAgentSession;
+}
+
+/** The program `stp`: joins its parts on this workstation, then gives them to the terminal. Gives the exit code. */
+export async function runStp(argv: readonly string[], options: ProgramOptions = {}): Promise<number> {
+  const env = options.env ?? process.env, request = readArguments(argv), script = request.do === 'answer';
+  const screen = options.parts?.screen ?? createScreen({ out: script ? process.stderr : process.stdout, env, mask: masked, withoutAnswer: script });
+  const absent = options.absent === undefined ? ownerAbsent(presenceFacts()) : options.absent;
+  const conducts = request.do === 'talk' && request.conductor === true;
+  // Nothing asks the owner in a conductor: it gets the tools that read, and no other.
+  const canAsk = absent === null && !script && !conducts;
+  let loop: Loop | null = null, leaving = false;
+  const release: (() => void)[] = [];
+  try {
+    const folder = repositoryRoot(options.start ?? process.cwd());
+    const home = env.HOME || homedir();
+    if (conducts) refuseConductor(folder, home);
+    const base = env.XDG_STATE_HOME && isAbsolute(env.XDG_STATE_HOME) ? env.XDG_STATE_HOME : join(home, '.local', 'state');
+    const stateDir = join(base, 'sentropic', 'stp');
+    // The lists of models and accounts work in any folder; a conversation needs one that stp accepts.
+    const works = script || request.do === 'talk';
+    const hands = works ? createHands({ folder, canAsk, single: conducts, closedSpace: { home, env }, command: { env } }) : null, store = works ? createSessionStore({ folder, env }) : null;
+    const createAgent = works ? options.createAgent ?? await loadAgent() : null;
+    const models = options.models ?? createModels({ stateDir, folder, env, idleMs: gatewayIdleMs(env) });
+    const { settings, notices } = conductorSettings(env);
+    const messages = options.parts?.messages === undefined ? createMessages({ folder, env, ...(conducts && { conductor: { name: settings.name } }) }) : options.parts.messages;
+    const keyboard = options.parts?.keyboard ?? (process.stdin.isTTY && process.stdout.isTTY ? createKeyboard({ input: process.stdin, output: process.stdout }) : null);
+    // Its lines come while the owner may be typing.
+    const beside: Pick<typeof screen, 'line'> = { line: (kind, text) => { if (keyboard) keyboard.aside(() => screen.line(kind, text)); else screen.line(kind, text); } };
+    const conductor: Conductor | null = conducts && messages ? createConductor({ settings, messages, screen: beside, mask: masked, state: () => stateOf(folder) }) : null;
+    if (conducts) for (const notice of notices) screen.line('notice', notice);
+
+    // A closed terminal or a polite stop: the running command must not stay behind.
+    const leave = (signal: keyof typeof EXIT_CODES): void => {
+      if (leaving) return;
+      leaving = true;
+      for (const out of [process.stdout, process.stderr]) out.on('error', () => { /* the terminal is gone */ });
+      setTimeout(() => process.exit(EXIT_CODES[signal]), LEAVE_MS);
+      void Promise.allSettled([loop?.close(), messages?.close()]).then(() => models.stop()).finally(() => process.exit(EXIT_CODES[signal]));
+    };
+    for (const signal of ['SIGHUP', 'SIGTERM'] as const) {
+      const act = (): void => leave(signal);
+      process.on(signal, act);
+      release.push(() => { process.off(signal, act); });
+    }
+
+    return await runTerminal(argv, {
+      version: version(), folder, env, stateDir, screen, mask: masked, answer: process.stdout, absent,
+      keyboard,
+      store: store!, models, conductor, branch: () => branchOf(folder),
+      memory: (provider) => createMemory({ folder, provider, env, notice: (text) => screen.line('notice', text) }),
+      commandsMissing: async () => (canAsk ? await hands!.commandsMissing() : absent ?? TEXTS.conductorReads),
+      openLoop: ({ session, model, memory, instructions }) => loop = createLoop({
+        createAgent: createAgent!, session, model, access: models, screen,
+        hands: conductor ? [...hands!.hands, conductor.hand] : hands!.hands,
+        ...(conductor && { brief: true, role: TEXTS.conductorRole(settings.coordinator), spent: conductor.spent, refused: conductor.callRefusal, finished: conductor.finished }),
+        approver: askingOn(screen, createApprover({ canAsk })),
+        ...(memory ? { memory } : {}), ...(instructions === undefined ? {} : { instructions }) }),
+      ...options.parts, messages,
+    });
+  } catch (error) {
+    screen.line('error', error instanceof Error ? error.message : String(error));
+    return 1;
+  } finally { for (const free of release) free(); }
+}
+
+const CONVERSATIONS = ['.claude', '.codex', '.vibe', '.gemini'] as const;
+/** A conductor reads all day without a question. So it works in a whole clone only, never where conversations are kept. */
+function refuseConductor(folder: string, home: string): void {
+  for (const name of CONVERSATIONS) {
+    const kept = join(realpathSync(home), name);
+    if (inside(existsSync(kept) ? realpathSync(kept) : kept, folder) !== null) throw new Error(TEXTS.conductorNotHere(name));
+  }
+  const places = gitPlaces({ root: folder });
+  if (!places || inside(folder, places.common) === null) throw new Error(TEXTS.conductorNeedsClone);
+}
+
+function version(): string {
+  const { version: number } = JSON.parse(readFileSync(new URL('../../../package.json', import.meta.url), 'utf8')) as { version: string };
+  return `stp, cluster-mesh ${number}`;
+}

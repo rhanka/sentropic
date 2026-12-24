@@ -71,7 +71,7 @@ if [ "$CM_ACTION" = candidate ]; then
   node scripts/ci/package-candidate.mjs seal "$CI_PACKAGE_CANDIDATES" cluster-mesh
   exit 0
 fi
-for package in contracts events llm-mesh oauth-verify mcp-auth auth-hono llm-gateway mcp-platform mcp-broker artifacts comments; do
+for package in contracts events chat-core llm-mesh oauth-verify mcp-auth auth-hono llm-gateway mcp-platform mcp-broker artifacts comments; do
   "$tsc" --typeRoots /tmp/cm-tools/node_modules/@types -p "packages/$package/tsconfig.json"
 done
 fi
