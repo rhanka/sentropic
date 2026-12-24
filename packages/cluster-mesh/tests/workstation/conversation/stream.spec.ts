@@ -182,6 +182,88 @@ describe('live text under the same consent, handoff and journal as finished text
     } finally { stream.close(); }
   });
 
+  it.each(['live', 'finished', 'changed'])('validates in-flight deltas against the %s text before replay', async source => {
+    const { stream, channel, watch, producer, sent, put, claude, want } = await live();
+    try {
+      for (const value of ['read ', 'read two ', 'read two 🌻 ']) {
+        put(value);
+        await stream.tick();
+      }
+      const missed = sent.slice(3);
+      expect(missed.map(e => e.payload.data.delta)).toEqual(['two ', '🌻 ']);
+      stream.detach();
+      await until(() => !existsSync(want));
+      expect(stream.attach(channel, { ...watch, producer, afterCliSeq: 3 }, true)).toBe(true);
+      await stream.tick();
+      expect(sent).toHaveLength(5);
+      const final = source === 'changed' ? 'read something else' : 'read two 🌻 more ';
+      if (source === 'live') put(final);
+      else claude.append(answer('a', final), turnEnd('e'));
+      await stream.tick();
+      await stream.tick();
+      if (source === 'changed') {
+        expect(stream.producer).not.toBe(producer);
+        expect(sent.slice(5).filter(e => e.kind === 'content_delta').map(e => e.payload.data.delta)).toEqual([final]);
+      } else {
+        expect(stream.producer).toBe(producer);
+        expect(sent.slice(5, 7)).toEqual(missed);
+        expect(sent.slice(7, 9).map(e => e.payload.data.status ?? e.payload.data.delta)).toEqual(['capabilities', 'more ']);
+      }
+    } finally { stream.close(); }
+  });
+
+  it('survives a second cut while the last handoff still needs fresh text and consent', async () => {
+    const { stream, channel, watch, producer, put, handoff, want, deltas } = await live();
+    try {
+      put('seen ');
+      await stream.tick();
+      put('seen next ');
+      handoff.mockImplementationOnce(updating);
+      await stream.tick();
+      for (let i = 0; i < 2; i++) {
+        stream.detach();
+        await until(() => !existsSync(want));
+        expect(stream.attach(channel, { ...watch, producer, afterCliSeq: 3 }, true)).toBe(true);
+        await stream.tick();
+        expect(deltas()).toEqual(['seen ']);
+      }
+      put('seen next last ');
+      await stream.tick();
+      await stream.tick();
+      expect(deltas().join('')).toBe('seen next last ');
+      expect(stream.producer).toBe(producer);
+    } finally { stream.close(); }
+  });
+
+  it.each(['match', 'conflict'])('checks the finished prefix on return to the list entry (%s)', async outcome => {
+    const claude = fakeClaude([user('u', 'go', { promptId: 'prompt-1' })]);
+    const module = start(claude);
+    const dir = join(claude.env.HOME, '.config', 'sentropic', 'live-text');
+    const first = new Reader(module, claude);
+    first.grant();
+    await until(() => existsSync(join(dir, SESSION + '.want')));
+    writeFileSync(join(dir, SESSION + '.live'), JSON.stringify(sample('hello 🌻 ')), { mode: 0o600 });
+    await until(() => first.text === 'hello 🌻 ');
+    const last = first.events.at(-1)!;
+    module.detach(2);
+    await until(() => readdirSync(dir).length === 0);
+    const final = outcome === 'match' ? 'hello 🌻 again' : 'other 🌻 again';
+    claude.append(answer('a', final), turnEnd('e'));
+    const back = new Reader(module, claude, 3);
+    back.producer = last.producer;
+    back.after = last.cliSeq;
+    back.grant();
+    await until(() => back.kinds.at(-1) === 'done');
+    expect(back.events[0]).toMatchObject({ producer: last.producer, cliSeq: last.cliSeq + 1 });
+    if (outcome === 'match') {
+      expect(back.kinds).toEqual(['capabilities', 'content_delta', 'done']);
+      expect(back.text).toBe('again');
+    } else {
+      expect(back.kinds).toEqual(['capabilities', 'gap', 'capabilities', 'user_message', 'content_delta', 'done']);
+      expect(back.text).toBe(final);
+    }
+  });
+
   it('holds credit, history and live samples through a miss and a racing live consent check', async () => {
     const { stream, claude, want, allowed, watch, lookup, older, deltas, sent, closed } = await live(2);
     claude.append(answer('a', 'confirmed'));
