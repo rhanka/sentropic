@@ -14,7 +14,7 @@ const status = (status: string, metadata: unknown, turn = 'assistant') =>
 it('every record of the examples passes, every one of neverPassTheGrammar is refused', () => {
   const raw = readFileSync(new URL('../fixtures/ANSWER-EXAMPLES.json', import.meta.url));
   expect(createHash('sha256').update(raw).digest('hex'))
-    .toBe('0dd4d961851a0a64cbde3ab1e441265a70659eb14f501f7920a1139d67801382');
+    .toBe('f6f1277b31662d693d532c8fadcbf925c7c71a0910d6860c9a48df62c3a44358');
   const { neverPassTheGrammar, ...examples } = JSON.parse(raw.toString());
   let count = 0;
   function visit(value: unknown) {

@@ -28,8 +28,6 @@ function expectedCard(key: string) {
   const { displayId, toolCallId, expiresAt, ...content } = metadata(cards[key].record);
   expect(displayId).toBe(toolCallId);
   expect(Number.isSafeInteger(expiresAt)).toBe(true);
-  // The example omits a field that widens the grant. Keep it visible on the read-only card.
-  if (key === 'fieldOutsideTheList') content.detail = '{"sandbox_policy":"none"} · Liste';
   return content;
 }
 
@@ -81,6 +79,14 @@ it('no id for each noAnswerBecause', async () => {
   }
 });
 
+it('shows the sandbox policy on the read-only notice and its page', () => {
+  const { record, page, bytes } = cards.fieldOutsideTheList;
+  expect(metadata(record).detail).toBe('{"sandbox_policy":"none"} · Liste');
+  expect(page.data.data.detail).toBe(metadata(record).detail);
+  expect(page.data.data).not.toHaveProperty('approvalId');
+  expect(trunkRecordJcsBytes({ ...record, ch: Number.MAX_SAFE_INTEGER, s: Number.MAX_SAFE_INTEGER })).toHaveLength(bytes);
+});
+
 it('the file of another process with the same session name is ignored', async () => {
   const { last, sent } = await showing('otherProcess');
   expect(last()).toMatchObject({ toolName: 'unknown', target: 'terminal' });
@@ -127,12 +133,8 @@ it('each refusedByWorkstation gives its receipt, and leaves no file behind', asy
     if (expected.reason === 'already-answered') writeFileSync(t.path('answer'), 'first');
     const before = readdirSync(t.dir);
     await t.answer(record);
-    // The first example has a mismatched receipt ID. Never credit the live card for someone else's reply.
-    if (record.requestId !== expected.requestId) {
-      expect(record.requestId).toBe('00000099-1111-4222-8333-444444444499');
-      expect(expected.requestId).toBe(request('bash').id);
-    }
-    expect(t.last(), name).toEqual({ ...expected, requestId: record.requestId });
+    expect(expected.requestId, name).toBe(record.requestId);
+    expect(t.last(), name).toEqual(expected);
     expect(readdirSync(t.dir), name).toEqual(before);
   }
 });
