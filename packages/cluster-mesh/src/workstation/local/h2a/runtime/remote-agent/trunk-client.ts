@@ -40,6 +40,7 @@ import type { RemoteRunnerAuthorityIds } from "./authority-ids.js";
 import { clearQualifiedClockAnchor, publishQualifiedClockAnchor } from "./qualified-clock-anchor.js";
 import {
   clearTrunkPongAnchor,
+  guardTrunkPongWindow,
   publishTrunkPongAnchorBootMs,
   readTrunkPongAnchorBootMs
 } from "./trunk-pong-anchor.js";
@@ -122,12 +123,10 @@ const RESUME_HOLD_OFF_MS = 47_000;
  */
 const RESUME_HOLD_OFF_POLL_MS = 1_000;
 /**
- * A close FRAME arrived, so the peer is done with the link and the broker is not
- * holding it: nothing to wait for. `trunk-websocket.ts:89` is the only source of
- * this shape, and it reports `1006` when the socket died with no frame at all —
- * the one code that proves nothing, so it is excluded here.
+ * A WebSocket close reply is evidence from this peer only. A terminating
+ * proxy may still be holding its own connection to the broker.
  */
-const RESUME_HOLD_OFF_CLEAN_CLOSE = /^ws-close-(?!1006)\d{4}$/;
+const RESUME_HOLD_OFF_CLEAN_CLOSE = /^ws-close-(?!1005|1006|1015)\d{4}$/;
 /** Refusals that already prove the broker dropped the old link. */
 const RESUME_HOLD_OFF_CLEAN_ERR: ReadonlySet<string> = new Set([
   "broker-fence-pending",
@@ -137,7 +136,7 @@ const RESUME_HOLD_OFF_CLEAN_ERR: ReadonlySet<string> = new Set([
 /**
  * A local deadline is no proof of delivery. Even a buffered renewal can
  * predate an address change. Only the peer's close can shorten the wait
- * after expiry, and only for the socket whose authority expired.
+ * after a local loss, and only for the socket that was closed.
  */
 const RESUME_HOLD_OFF_LOST_LIVENESS: ReadonlySet<string> = new Set([
   "authority-expired",
@@ -200,7 +199,7 @@ export interface TrunkConnectionHandlers {
 
 export interface TrunkConnection {
   send(frame: Uint8Array): void;
-  close(reason?: string): void;
+  close(reason?: string, awaitReply?: boolean): void;
 }
 
 export interface TrunkConnector {
@@ -608,6 +607,7 @@ interface ActiveConnectionState {
   syncDeadlineTimer: unknown;
   /** Fires at the authority deadline this link is bound to (BRIEF §4, §7). */
   authorityDeadlineTimer: unknown;
+  onScanClosed?: () => void;
   draining?: {
     readonly startedBootMs: number | null;
     readonly startedAt: number;
@@ -649,9 +649,9 @@ export class TrunkClient {
    * measured from here and not from the moment we noticed the link was gone.
    */
   #lastBrokerPongSentBootMs: number | null = null;
-  /** H7: no dial before this boot reading; `null` when nothing holds us back. */
+  /** null permits a dial. Infinity waits for the first usable boot reading. */
   #resumeHoldOffUntilBootMs: number | null = null;
-  #expiryCloseId?: number;
+  #pendingCloseId?: number;
   /**
    * H9 (review amendment 11): a `bye` left on this link, whichever path sent it.
    * The kill path writes its own acknowledged `bye` before the drain is asked to
@@ -683,10 +683,8 @@ export class TrunkClient {
     // the window is measured from THAT -- the process that has to wait is the
     // one that just started, which is exactly the process that does not
     // remember.
-    this.#lastBrokerPongSentBootMs = readTrunkPongAnchorBootMs(options.root, this.#bootNowMs());
-    if (this.#lastBrokerPongSentBootMs !== null) {
-      this.#resumeHoldOffUntilBootMs = this.#lastBrokerPongSentBootMs + RESUME_HOLD_OFF_MS;
-    }
+    const anchor = readTrunkPongAnchorBootMs(options.root, this.#bootNowMs() ?? Infinity);
+    if (anchor !== null) this.#resumeHoldOffUntilBootMs = anchor + RESUME_HOLD_OFF_MS;
     this.#clockSampler =
       options.clockSampler ??
       (options.qualifiedClockSources !== undefined
@@ -707,6 +705,21 @@ export class TrunkClient {
     if (this.#hardDeadlineBootMs === null) return null;
     const bootMs = readBootMs(this.#authorityStoreOptions());
     return bootMs === null ? 0 : Math.max(0, this.#hardDeadlineBootMs - bootMs);
+  }
+
+  /** The worker's hard timer can fire before poll or the link's own timer. */
+  waitForHardExpiryScan(budgetMs: number): Promise<void> | undefined {
+    const conn = this.#activeConn;
+    if (!conn?.authority || this.getHardExpiryRemainingMs() !== 0) return;
+    if (!conn.draining) this.#beginDrain(conn);
+    // The worker may spend only the remainder of its existing drain budget.
+    return new Promise<void>(resolve => {
+      const timer = this.#opts.clock.setTimeout(resolve, Math.max(0, budgetMs));
+      conn.onScanClosed = () => {
+        this.#opts.clock.clearTimeout(timer);
+        resolve();
+      };
+    });
   }
 
   /** Replay a handshake that completed before the worker installed its handlers. */
@@ -794,6 +807,7 @@ export class TrunkClient {
     this.#terminalStopped = true;
     this.#clearReconnectTimer();
     this.#resumeHoldOffUntilBootMs = null;
+    this.#pendingCloseId = undefined;
     this.#lastBrokerPongSentBootMs = null;
     // H7 (amendment 10): a stop is the one teardown that owes the broker
     // NOTHING -- the `bye` below and the close reach it -- so the next worker on
@@ -1112,9 +1126,18 @@ export class TrunkClient {
       return { ok: false, reason: "node-id-mismatch" };
     }
 
+    // A crash can precede state.active. The previous socket's timestamp
+    // cannot bound this admission, so replace it before opening the socket.
+    if (!guardTrunkPongWindow(this.#opts.root)) {
+      this.#state = "disconnected";
+      this.#persistStatus({ state: this.#state, reason: "pong-anchor-unavailable", updatedAt: this.#opts.clock.now() });
+      this.#scheduleReconnectBackoff();
+      return { ok: true };
+    }
+    this.#lastBrokerPongSentBootMs = null;
     this.#openingAttempt = true;
     const connId = ++this.#connSeq;
-    this.#expiryCloseId = undefined;
+    this.#pendingCloseId = undefined;
     const conn: ActiveConnectionState = {
       id: connId,
       handle: null,
@@ -1167,7 +1190,7 @@ export class TrunkClient {
     conn.handle = handle;
     if (conn.closed) {
       try {
-        handle.close("closed-during-open");
+        handle.close("closed-during-open", this.#pendingCloseId === conn.id);
       } catch {
         // ignore
       }
@@ -1193,6 +1216,11 @@ export class TrunkClient {
       return false;
     }
     if (!killAck && this.#fenceIfExpired(conn)) return false;
+    if (partial.t === "bye") {
+      // A peer can forget these denials as soon as it sees the goodbye.
+      this.#mergeDrainedRevocations(conn);
+      if (this.#instanceManager?.revocationsDurable() === false) return false;
+    }
     const nextSeq = conn.outboundSeq + 1;
     // `partial` may carry an `s` (a prepared record, or a caller that copied a
     // wire template): the stream counter is owned by the connection, so it
@@ -1214,8 +1242,8 @@ export class TrunkClient {
     conn.outboundSeq = nextSeq;
     if (partial.t === "state.applied" && conn.phase === "syncing") {
       // The broker can activate on this frame even if state.active never
-      // arrives. Keep the tentative window in memory only during admission.
-      this.#lastBrokerPongSentBootMs = this.#bootNowMs() ?? this.#lastBrokerPongSentBootMs;
+      // arrives. Keep the crash guard until activation is confirmed.
+      this.#lastBrokerPongSentBootMs = this.#bootNowMs();
     }
     if (conn.handle === null) {
       conn.earlyOutboundQueue.push(frame);
@@ -1253,6 +1281,11 @@ export class TrunkClient {
     }
     conn.expectedInboundSeq += 1;
 
+    // A hard-expired notice on a bound link ends authority immediately.
+    // Read the rest of the same batch for a kill before ending the worker.
+    if (conn.authority && rec.t === "enrol.lifecycle" && rec.kind === "hard-expired") {
+      this.#hardDeadlineBootMs = 0;
+    }
     if (this.#fenceIfExpired(conn)) {
       if (rec.t === "kill") return this.#handleTerminalCause(conn, "killed", rec.reason ?? "kill", rec.killId);
       if (rec.t === "revoked") return this.#handleTerminalCause(conn, "revoked", rec.reason ?? "revoked");
@@ -1261,9 +1294,6 @@ export class TrunkClient {
       }
       if (rec.t === "superseded") return this.#handleTerminalCause(conn, "superseded", rec.reason ?? "superseded");
       if (rec.t === "bye") return this.#handleTerminalCause(conn, "stopped", "bye");
-      if (rec.t === "enrol.lifecycle" && rec.kind === "hard-expired") {
-        return this.#handleTerminalCause(conn, "hard-expired", "hard-expired");
-      }
       // Budget on entry, arm on return. An fsync can itself outlast the
       // budget. In that case the next poll still gets one quiet interval,
       // and frames arriving past the cap can no longer reset the timer.
@@ -1276,7 +1306,7 @@ export class TrunkClient {
         ? now - scan.startedBootMs
         : (this.#opts.clock.monotonicNow?.() ?? performance.now()) - scan.startedAt;
       const remaining = WAKE_SCAN_LIMIT_MS - elapsed;
-      if (rec.t === "instance.revoked" && conn.phase === "ready") {
+      if (rec.t === "instance.revoked") {
         if (remaining <= 0 || scan.revoked.size) {
           // Already fenced. Accumulate the tail of the poll batch without
           // another blocking write ahead of a queued kill.
@@ -1338,10 +1368,7 @@ export class TrunkClient {
       return;
     }
 
-    if (rec.t === "enrol.lifecycle") {
-      if (rec.kind !== "hard-expired") return this.#closeProtocolError(conn, "invalid-record");
-      return this.#handleTerminalCause(conn, "hard-expired", "hard-expired");
-    }
+    if (rec.t === "enrol.lifecycle") return this.#closeProtocolError(conn, "invalid-record");
     if (conn.phase === "syncing") {
       this.#dispatchSyncingRecord(conn, rec);
       return;
@@ -1625,7 +1652,8 @@ export class TrunkClient {
         this.#handleAuthorityRecord(conn, rec);
         return;
       case "ping":
-        this.#noteBrokerPongSent();
+        // A ping while syncing cannot confirm the later activation time.
+        this.#lastBrokerPongSentBootMs = this.#bootNowMs();
         this.#sendRecord(conn, { t: "pong", ch: 0, at: rec.at, ...(typeof rec.probeId === "string" && rec.probeId.length > 0 ? { probeId: rec.probeId } : {}) });
         return;
       case "pong":
@@ -2382,8 +2410,12 @@ export class TrunkClient {
     if (state === "killed") {
       kill = remoteControlDurableKill(this.#opts.root, this.#exclusionsLocation(), killId === undefined ? {} : { killId });
       if (kill.ok && !conn.closed) {
-        if (this.#sendRecord(conn, { v: TRUNK_PROTOCOL_VERSION, ...kill.bye }, true)) this.#byeFlushed = true;
-        this.#emitAudit({ kind: "kill-bye", reason, linkGeneration: conn.linkGeneration });
+        if (this.#sendRecord(conn, { v: TRUNK_PROTOCOL_VERSION, ...kill.bye }, true)) {
+          this.#byeFlushed = true;
+          this.#emitAudit({ kind: "kill-bye", reason, linkGeneration: conn.linkGeneration });
+        } else if (this.#instanceManager?.revocationsDurable() === false) {
+          this.#emitAudit({ kind: "kill-unconfirmed", reason: "instance-registry-unavailable", linkGeneration: conn.linkGeneration });
+        }
       } else if (!kill.ok) {
         this.#emitAudit({
           kind: "kill-unconfirmed",
@@ -2432,8 +2464,8 @@ export class TrunkClient {
   }
 
   #onClose(connId: number, reason?: string): void {
-    if (connId === this.#expiryCloseId && reason && RESUME_HOLD_OFF_CLEAN_CLOSE.test(reason)) {
-      this.#expiryCloseId = undefined;
+    if (connId === this.#pendingCloseId && reason && RESUME_HOLD_OFF_CLEAN_CLOSE.test(reason)) {
+      this.#pendingCloseId = undefined;
       this.#resumeHoldOffUntilBootMs = null;
       return;
     }
@@ -2445,6 +2477,7 @@ export class TrunkClient {
   #teardownConnection(conn: ActiveConnectionState, reason: string, options: { notifyLoss: boolean }): void {
     if (conn.closed) return;
     conn.closed = true;
+    conn.onScanClosed?.();
     this.#clearConnectionTimers(conn);
     // A link that was bound to an authority leaves nothing readable behind it,
     // whichever way it ended: superseded, revoked, killed, auth-refused, the
@@ -2477,7 +2510,7 @@ export class TrunkClient {
 
     if (conn.handle) {
       try {
-        conn.handle.close(reason);
+        conn.handle.close(reason, this.#pendingCloseId === conn.id);
       } catch {
         // ignore
       }
@@ -2493,10 +2526,15 @@ export class TrunkClient {
       this.#opts.terminalConsumer?.onLinkLost?.({ linkGeneration: conn.linkGeneration, reason, at: now });
       this.#emitLinkEvent({ kind: "link-lost", at: now, linkGeneration: conn.linkGeneration, reason });
     }
-    // The socket is closed. Merge once, retaining the revision floor and any
-    // failed persistence obligation across the next admission.
+    this.#mergeDrainedRevocations(conn);
+  }
+
+  #mergeDrainedRevocations(conn: ActiveConnectionState): void {
     const scan = conn.draining;
-    if (scan?.revoked.size) this.#instanceManager?.applyAuthorityRevocations(scan.revoked, scan.revision);
+    if (!scan?.revoked.size || !this.#instanceManager) return;
+    // The manager retains the union and any failed persistence obligation.
+    this.#instanceManager.applyAuthorityRevocations(scan.revoked, scan.revision);
+    scan.revoked.clear();
   }
 
   /**
@@ -2510,11 +2548,16 @@ export class TrunkClient {
     origin: "local" | "transport" = "local"
   ): void {
     if (conn.closed) return;
+    if (!this.#terminalStopped && conn.draining && this.getHardExpiryRemainingMs() === 0) {
+      return this.#handleTerminalCause(conn, "hard-expired", "hard-expired");
+    }
     const wasReady = conn.phase === "ready" && !this.#terminalStopped;
     if (scheduleReconnect) {
       // Install the wait before close(), which may deliver the reply inline.
-      if (origin === "local" && reason === "authority-expired") this.#expiryCloseId = conn.id;
       this.#holdOffAfterLoss(reason, origin);
+      if ((origin === "local" && RESUME_HOLD_OFF_LOST_LIVENESS.has(reason)) || reason === "transport-error") {
+        this.#pendingCloseId = conn.id;
+      }
     }
     this.#teardownConnection(conn, reason, { notifyLoss: wasReady });
     if (this.#terminalStopped) return;
@@ -2546,11 +2589,14 @@ export class TrunkClient {
 
   /** H7: the hold-off still to serve, in milliseconds. */
   #resumeHoldOffRemainingMs(): number {
-    const until = this.#resumeHoldOffUntilBootMs;
-    if (until === null) return 0;
+    if (this.#resumeHoldOffUntilBootMs === null) return 0;
     const bootMs = this.#bootNowMs();
     if (bootMs === null) return RESUME_HOLD_OFF_POLL_MS;
-    return Math.max(0, until - bootMs);
+    if (this.#resumeHoldOffUntilBootMs === Infinity) {
+      this.#resumeHoldOffUntilBootMs = bootMs + RESUME_HOLD_OFF_MS;
+      publishTrunkPongAnchorBootMs(this.#opts.root, bootMs);
+    }
+    return Math.max(0, this.#resumeHoldOffUntilBootMs - bootMs);
   }
 
   /**
@@ -2564,8 +2610,15 @@ export class TrunkClient {
       (origin === "transport" && RESUME_HOLD_OFF_CLEAN_CLOSE.test(reason)) ||
       RESUME_HOLD_OFF_CLEAN_ERR.has(reason) ||
       (origin === "local" && !RESUME_HOLD_OFF_LOST_LIVENESS.has(reason));
-    const anchor = this.#lastBrokerPongSentBootMs;
-    this.#resumeHoldOffUntilBootMs = clean || anchor === null ? null : anchor + RESUME_HOLD_OFF_MS;
+    if (clean) {
+      this.#resumeHoldOffUntilBootMs = null;
+      return;
+    }
+    // Without a proof on this socket, count from loss. The pre-dial guard
+    // still protects a restart if even the boot clock is unavailable.
+    const anchor = this.#lastBrokerPongSentBootMs ?? this.#bootNowMs();
+    this.#resumeHoldOffUntilBootMs = (anchor ?? Infinity) + RESUME_HOLD_OFF_MS;
+    if (anchor !== null) publishTrunkPongAnchorBootMs(this.#opts.root, anchor);
   }
 
   /**
@@ -2583,28 +2636,26 @@ export class TrunkClient {
    */
   resumeRecovery(reason = "clock-jump"): { readonly ok: boolean; readonly holdOffMs: number } {
     if (this.#terminalStopped) return { ok: false, holdOffMs: 0 };
-    this.#expiryCloseId = undefined;
     this.#fenceRunnerAuthority();
     const conn = this.#activeConn;
     const at = this.#opts.clock.now();
     if (conn !== null) {
       if (conn.phase === "ready" || conn.phase === "syncing") this.#sendRecord(conn, { t: "bye", ch: 0 });
+      // A synchronous reply or send failure already decided the wait.
+      if (conn.closed) return { ok: true, holdOffMs: this.#resumeHoldOffRemainingMs() };
+      this.#holdOffAfterLoss("clock-discontinuity", "local");
       // The send gate also catches a deadline crossed during the local fence.
       // Keep the scan and its stop priority, including the original hold-off.
       if (conn.draining) {
         conn.wakeLoss ??= "clock-discontinuity";
-        this.#holdOffAfterLoss(conn.wakeLoss, "local");
         return { ok: true, holdOffMs: this.#resumeHoldOffRemainingMs() };
       }
+      this.#pendingCloseId = conn.id;
       this.#teardownConnection(conn, `resume-recovery:${reason}`, { notifyLoss: false });
-      // A synchronous close or send failure may have scheduled normal backoff.
-      this.#clearReconnectTimer();
     }
     this.#state = "disconnected";
     this.#persistStatus({ state: "disconnected", reason: `resume-recovery:${reason}`, updatedAt: at });
     this.#emitLinkEvent({ kind: "resume-recovery", at, reason });
-    const anchor = this.#lastBrokerPongSentBootMs;
-    this.#resumeHoldOffUntilBootMs = anchor === null ? null : anchor + RESUME_HOLD_OFF_MS;
     const holdOffMs = this.#resumeHoldOffRemainingMs();
     // Never synchronous: the caller is the terminal input's continuity tick, and
     // a dial inside it would race the leases that tick is still releasing.

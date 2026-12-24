@@ -630,12 +630,16 @@ export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRu
     stopAckController();
 
     // 2. Release every lease and wait for the host, while the trunk is open.
+    const stopScan = reason === "lifetime-exceeded"
+      ? client?.waitForHardExpiryScan(deadlineMs - (Date.now() - startedAt))
+      : undefined;
     const bridge = options.terminalBridge;
     const releases =
       bridge !== undefined
         ? await bridge.releaseAllLeases(Math.min(REMOTE_DRAIN_RELEASE_BUDGET_MS, deadlineMs))
         : { released: 0, timedOut: false };
     if (releases.timedOut) timedOut.push("leases");
+    if (stopScan) await stopScan;
 
     // 3. `bye` on ch 0, then the WebSocket close in the same turn.
     const bye = client?.stop(reason) ?? { byeSent: false };
