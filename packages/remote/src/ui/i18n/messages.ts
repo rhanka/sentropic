@@ -291,7 +291,7 @@ export const messages = {
   'chat.older': { en: 'Earlier messages', fr: 'Messages précédents' },
   'chat.olderLoading': { en: 'Loading earlier messages…', fr: 'Chargement des messages précédents…' },
   'chat.olderFailed': { en: 'Earlier messages did not load. Try again', fr: 'Messages précédents non chargés. Réessayer' },
-  'chat.olderNone': { en: 'Earlier messages cannot be read here.', fr: 'Les messages précédents ne peuvent pas être lus ici.' },
+  'chat.olderNone': { en: 'If there are messages before this one, they cannot be read here.', fr: 'S’il y a des messages avant celui-ci, ils ne peuvent pas être lus ici.' },
   'chat.gap': { en: 'Messages are missing here.', fr: 'Des messages manquent ici.' },
   'chat.you': { en: 'You', fr: 'Toi' },
   'chat.assistant': { en: 'Assistant', fr: 'Assistant' },
@@ -301,6 +301,7 @@ export const messages = {
   'chat.tool.failed': { en: 'failed', fr: 'échec' },
   'chat.tool.completed': { en: 'completed', fr: 'terminé' },
   'chat.args': { en: 'Request', fr: 'Demande' },
+  'chat.file': { en: 'File', fr: 'Fichier' },
   'chat.result': { en: 'Result', fr: 'Résultat' },
   // How a turn ended, when that needs a word
   'chat.end.cancelled': { en: 'Answer stopped.', fr: 'Réponse arrêtée.' },
@@ -318,7 +319,11 @@ export const messages = {
   'chat.expired': { en: 'Request expired.', fr: 'Demande expirée.' },
   'chat.feed.offline': { en: 'Reconnecting chat…', fr: 'Reconnexion du chat…' },
   'chat.feed.connecting': { en: 'Connecting…', fr: 'Connexion…' },
-  'chat.feed.unavailable': { en: 'Terminal only. Check live chat sharing on the workstation.', fr: 'Terminal uniquement. Vérifie le partage du chat sur le poste.' },
+  // The site does not tell a session without a message from one whose chat is not shared.
+  'chat.feed.unavailable': {
+    en: 'No conversation here yet. It opens as soon as a message comes, if its chat is shared on the workstation.',
+    fr: 'Pas encore de conversation ici. Elle s’ouvre dès qu’un message arrive, si le chat est partagé sur le poste.',
+  },
   'chat.feed.closed': { en: 'Conversation closed.', fr: 'Conversation fermée.' },
   'chat.feed.live': { en: 'Waiting for the next message', fr: 'En attente du prochain message' },
   'chat.reacquire': { en: 'Release and take control again after an agent change.', fr: 'Relâche puis reprends le contrôle après le changement d’agent.' },

@@ -32,6 +32,8 @@ type Piece = Pick<ChatEvent, 'type' | 'streamId' | 'data'>;
 export const LIMIT = 2 ** 20;
 const KEPT = LIMIT * 0.75;
 const BLOCK = 512;
+/** The same for the request of one call. A workstation tells 16 KiB of it at most. */
+const REQUEST = 2 ** 16;
 /** The positions in which an exact repeat is told from a conflict. */
 const WINDOW = 512;
 const EVENT = 65536;
@@ -54,6 +56,14 @@ function say(blocks: Block[], text: string, truncated: boolean) {
   if (last?.type === 'text') { last.text += text; last.cut ||= truncated; }
   // Two texts never follow each other: what comes before names a text, whatever its pieces were.
   else blocks.push({ type: 'text', key: 'after:' + (last?.key ?? ''), text, cut: truncated });
+}
+
+/** The request of a call goes on. Its start names its file: one that is too long loses its end. */
+function ask(tool: Tool, more: string): Tool {
+  const args = tool.args + more;
+  tool.args = args.slice(0, REQUEST);
+  tool.cut ||= args.length > REQUEST;
+  return tool;
 }
 
 /** Adds one event to its turn. */
@@ -89,8 +99,8 @@ function reduce(turns: Turns, { type, streamId, data }: Piece): void {
     const key = 'tool:' + data.tool_call_id;
     let tool = blocks.find((block): block is Tool => block.key === key);
     if (!tool) blocks.push(tool = { type: 'tool-call', key, name: '', args: '', status: 'running', cut: false });
-    if (type === 'tool_call_start') { tool.name = String(data.name); tool.args = String(data.args ?? ''); }
-    else if (type === 'tool_call_delta') tool.args += data.delta;
+    if (type === 'tool_call_start') { tool.name = String(data.name); tool.args = ''; ask(tool, String(data.args ?? '')); }
+    else if (type === 'tool_call_delta') ask(tool, String(data.delta));
     else if (type === 'tool_call_result' && tool.status === 'running') {
       const { status, output } = data.result as Fields;
       tool.status = status === 'completed' ? 'completed' : 'failed';
@@ -118,7 +128,7 @@ function join(head: Message, tail: Message): Message {
       blocks[blocks.length - 1] = { ...block, text: last.text + block.text, cut: last.cut || block.cut };
     } else if (at >= 0 && block.type === 'tool-call') {
       const { name, args, cut } = blocks[at] as Tool;
-      blocks[at] = { ...block, name: block.name || name, args: args + block.args, cut: cut || block.cut };
+      blocks[at] = ask({ ...block, name: block.name || name, args, cut: cut || block.cut }, block.args);
     } else blocks.push({ ...block });
   }
   // Each part names its first text alike. The one on screen keeps its name, the older one takes another.
@@ -191,7 +201,6 @@ export function projection(gap = false) {
         if (!first.blocks.length && others.length) turns.delete(first.key);
       } else {
         if (block.type === 'text') block.text = block.text.slice(-KEPT);
-        else if (block.type === 'tool-call') block.args = block.args.slice(-KEPT);
         size = KEPT;
       }
     }

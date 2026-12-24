@@ -14,6 +14,8 @@ const LONGEST_MS = 3000;
 export const CLOSED_MS = 3000;
 /** The older pages that one gesture can ask for, when the first ones are already on screen. */
 const PAGES = 8;
+/** The workstation says the place of the last event that was written before it began to tell. The first place is its own word. */
+const beganWithOneQuestion = (source: Fields | undefined) => typeof source?.liveBoundary === 'number' && source.liveBoundary <= 2;
 
 interface Options {
   readonly sid: string;
@@ -47,7 +49,13 @@ export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
   let pages: (readonly Message[])[] = [];
   let before: string | null | undefined;
   let asking: AbortController | undefined;
+  // The person knows of the request: they made it, or older turns were on offer.
+  let shown = false;
   let answer: 'failed' | 'refused' | undefined;
+  // There was no conversation to read here. When one comes with a single question already written, nothing was said
+  // before it: `first`. With more than that, the person has only shared it late.
+  let empty = false;
+  let first: string | undefined;
 
   /** Everything above the live turns, then these ones. */
   function under(turns: readonly Message[]): Message[] {
@@ -58,9 +66,11 @@ export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
   }
   const messages = () => under(live.messages);
 
+  /** What a cut leaves unanswered did not come. That stays said, with the way to ask again, and so does what the site cannot give. */
   function forgetPages() {
+    if (asking) answer = 'failed';
     asking?.abort();
-    asking = before = answer = undefined;
+    asking = before = undefined;
     pages = [];
   }
 
@@ -88,6 +98,8 @@ export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
     clearTimers();
     earlier = above(shown, told);
     forgetPages();
+    if (empty && !told[0]?.gap && beganWithOneQuestion(incoming.capabilities)) first = told[0]?.key;
+    empty = false;
     live = incoming;
     incoming = undefined;
     changed();
@@ -111,7 +123,8 @@ export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
     forgetPages();
     earlier = { messages: [], near: true };
     live = projection();
-    incoming = cursor = undefined;
+    incoming = cursor = answer = first = undefined;
+    empty = false;
   }
 
   function halt() {
@@ -126,6 +139,7 @@ export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
       clearTimeout(closing);
       if (value === 'closed') closing = setTimeout(() => { erase(); state = 'closed'; changed(); }, CLOSED_MS);
       state = value === 'closed' ? 'offline' : value;
+      empty ||= value === 'unavailable' && !messages().length;
       changed();
     },
     start({ continued, truncated, events }: { readonly continued: boolean; readonly truncated: boolean; readonly events: readonly ChatEvent[] }) {
@@ -142,9 +156,12 @@ export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
   };
 
   const older = (): OlderState => {
+    const [top] = messages();
+    if (!top || top.key === first) return 'none';
     if (answer === 'refused') return 'refused';
-    if (state !== 'live' || incoming || before === null || !messages().length) return 'none';
-    return asking ? 'loading' : answer ?? 'offered';
+    if (state !== 'live' || incoming || before === null) return 'none';
+    if (asking && shown) return 'loading';
+    return answer ?? (before === undefined ? 'unknown' : 'offered');
   };
 
   return {
@@ -165,9 +182,14 @@ export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
       changed();
     },
     dispose() { halt(); erase(); },
-    /** Asks for older turns, until one shows at the top. Without a gesture, those that do not come stay on offer, and nothing says so. */
+    /** Nobody spoke of a conversation for long enough: there is none yet. */
+    silence() { empty ||= !messages().length; },
+    /** Asks for older turns, until one shows at the top. Without a gesture nothing says so before the answer. */
     async askOlder(byHand = true) {
-      if (!view || !['offered', 'failed'].includes(older())) return;
+      const offer = older();
+      if (!view || !['unknown', 'offered', 'failed'].includes(offer)) return;
+      shown = byHand || offer !== 'unknown';
+      if (asking) { changed(); return; }
       const request = asking = new AbortController();
       const [top] = messages();
       const covered = earlier.messages.length > 0;
@@ -185,7 +207,7 @@ export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
           continue;
         }
         if (page.kind !== 'page') {
-          if (byHand) answer = page.kind === 'none' ? 'refused' : 'failed';
+          answer = page.kind === 'none' ? 'refused' : 'failed';
           break;
         }
         before = page.before;

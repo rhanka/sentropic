@@ -12,8 +12,8 @@ export type Older =
   | { readonly kind: 'page'; readonly messages: readonly Message[]; readonly before: string | null }
   | { readonly kind: 'restart' | 'none' | 'later' };
 
-/** What the top of the conversation offers. `refused`: older turns cannot be read here. */
-export type OlderState = 'none' | 'offered' | 'loading' | 'failed' | 'refused';
+/** What the top of the conversation offers. `unknown`: nobody said whether something came before. `refused`: older turns cannot be read here. */
+export type OlderState = 'none' | 'unknown' | 'offered' | 'loading' | 'failed' | 'refused';
 
 const PLACE = /^[0-9a-f]{16}$/;
 const EVENTS = 48;
@@ -31,7 +31,7 @@ function pageOf({ events, before, partial }: Fields): Older {
   const whole = Array.isArray(events) && events.length <= EVENTS && events.every((event: unknown) =>
     isObject(event) && typeof event.streamId === 'string' && typeof event.eventType === 'string' && isObject(event.data));
   // Half a page would pass for the whole past: it is dropped.
-  if (!whole || !(before === null || (typeof before === 'string' && PLACE.test(before)))) return { kind: 'none' };
+  if (!whole || !(before === null || (typeof before === 'string' && PLACE.test(before)))) return { kind: 'later' };
   const messages = turnsOf(events.map(({ streamId, eventType, data }) => ({ streamId, type: eventType as ChatEvent['type'], data })));
   // The past ends inside a turn: its beginning will not come.
   if (before === null && partial === true && messages[0]?.role === 'assistant') messages[0].gap = true;

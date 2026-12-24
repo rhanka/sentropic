@@ -7,6 +7,7 @@ import { createIssuer } from './issuer.ts';
 import { checkLogin } from './login-check.mjs';
 import './language.browser.ts';
 import './open.browser.ts';
+import './phone.browser.ts';
 import './terminal.browser.ts';
 import './unlock.browser.ts';
 

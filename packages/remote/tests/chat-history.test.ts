@@ -30,13 +30,13 @@ test('the past that ends inside a turn says that something is missing', async ()
   assert.equal(await gapOf({ events: pageOf(weeklyReport()), before: null, partial: true }), undefined);
 });
 
-test('half a page is dropped: it would pass for the whole past', async () => {
+test('half a page is dropped, as it would pass for the whole past, and can be asked for again', async () => {
   const [event] = pageOf(weeklyReport());
   for (const page of [
     {}, [], { events: [event], before: 'x' }, { events: [event] }, { events: [{ ...event, data: null }], before: null },
     { events: Array.from({ length: 49 }, () => event), before: null },
-  ]) assert.equal((await ask(() => Response.json(page))).kind, 'none', JSON.stringify(page).slice(0, 60));
-  assert.equal((await ask(() => new Response('{"events":['))).kind, 'none');
+  ]) assert.equal((await ask(() => Response.json(page))).kind, 'later', JSON.stringify(page).slice(0, 60));
+  for (const page of ['{"events":[', '<!doctype html><title>Sign in</title>']) assert.equal((await ask(() => new Response(page))).kind, 'later');
 });
 
 test('each refusal says whether the same can be asked again', async () => {
