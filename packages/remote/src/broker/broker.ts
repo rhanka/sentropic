@@ -2814,6 +2814,11 @@ export class RemoteBroker {
     // B2 (r2): the page numbers the inputs of a new lease from 1 again. A refusal of an input of the
     // lease before it would name one of them, and the page would end the new lease for it.
     const replaced = () => channel.lease !== undefined && channel.lease !== lease;
+    // m3 (r3): the page can close this channel and open another one under the same number on the
+    // same socket: a refusal for this one is not for that one.
+    const socket = browser.socket;
+    const here = () => browser.socket !== undefined && browser.socket === socket && channel.browserReady &&
+      browser.channels.get(channel.ch) === channel && !replaced();
     const refuseAndRelease = (reason: string, opId?: string) => {
       lease.pending.delete(outbound.inSeq);
       lease.pendingBytes = Math.max(0, lease.pendingBytes - bytes);
@@ -2831,7 +2836,7 @@ export class RemoteBroker {
           connectionId: browser.id,
         });
       }
-      if (browser.socket && channel.browserReady && !replaced()) {
+      if (here()) {
         this.#sendBrowser(browser, {
           t: 'term.in.ack', ch: channel.ch, inSeq: outbound.inSeq, result: 'refused', reason,
         });
@@ -2842,7 +2847,6 @@ export class RemoteBroker {
 
     // m1: the page left while this input waited. Its grant went with its socket, and its lease
     // keeps its grace: the input is dropped without ending the lease.
-    const socket = browser.socket;
     const left = (opId?: string) => {
       if (socket !== undefined && browser.socket === socket && channel.browserReady && lease.graceAt === undefined) return false;
       lease.pending.delete(outbound.inSeq);
@@ -2904,7 +2908,7 @@ export class RemoteBroker {
         byteCount: bytes,
         connectionId: browser.id,
       });
-      if (browser.socket && channel.browserReady && !replaced()) {
+      if (here()) {
         this.#sendBrowser(browser, {
           t: 'term.in.ack', ch: channel.ch, inSeq: outbound.inSeq, result: 'refused', reason: 'revoked-during-audit-wait',
         });

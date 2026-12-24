@@ -494,3 +494,23 @@ test('a close that waits goes in time, whatever number of channels end meanwhile
   assert.deepEqual(waiting.map(closes).slice(0, 2), [1, 0], 'all of them wait: the oldest goes now');
   assert.equal(node.socket.closed, undefined);
 });
+
+// m3 (r3): the page closes its terminal and opens it again under the same number while an input of
+// the old channel is still recorded: the refusal of that input is not for the new channel.
+test('an input of a channel closed and opened again under the same number is not refused on the new one', async () => {
+  for (const point of ['health', 'term-in-intent'] as const) {
+    const h = controlledPages();
+    const { node, owner } = await h.inControl();
+    const recording = h.hold(point);
+    await owner.type(1);
+    owner.send({ t: 'term.close', ch: 2, sid: terminal.sid });
+    owner.open(node);
+    await owner.take();
+    h.granted(node, 2);
+    const seen = owner.socket.frames.length;
+    await recording.go();
+    assert.deepEqual([owner.socket.frames.slice(seen), h.typed(node)], [[], 0], point);
+    await owner.type(2);
+    assert.equal(h.typed(node), 1, `${point}: the new lease goes on`);
+  }
+});
