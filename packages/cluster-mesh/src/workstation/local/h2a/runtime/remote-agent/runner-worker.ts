@@ -240,6 +240,7 @@ function handleWorkerControl(
   if (runner === null) {
     return { ok: false, op: request.op, reason: "no-runner" };
   }
+  runner.revokeSession(request.sid);
   return { ok: true, op: request.op, running: true, runnerId, ack: true };
 }
 
