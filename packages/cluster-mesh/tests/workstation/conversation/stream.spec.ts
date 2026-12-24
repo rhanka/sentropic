@@ -1,7 +1,9 @@
-import { existsSync, readdirSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, renameSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { isSxRecord } from '../../../src/trunk/sx.js';
+import { Follower } from '../../../src/workstation/conversation/follower.js';
+import { History } from '../../../src/workstation/conversation/history.js';
 import { ConversationJournal } from '../../../src/workstation/conversation/journal.js';
 import { LiveTextFiles } from '../../../src/workstation/conversation/live-files.js';
 import { findClaudeSession, type ClaudeSession } from '../../../src/workstation/conversation/claude-session.js';
@@ -138,6 +140,81 @@ describe('live text under the same consent, handoff and journal as finished text
     const deltas = () => test.sent.filter(e => e.kind === 'content_delta').map(e => e.payload.data.delta);
     return { ...test, dir, want, put, deltas };
   }
+
+  it('holds credit, history and live samples through a miss and a racing live consent check', async () => {
+    const { stream, claude, want, allowed, watch, lookup, older, deltas, sent, closed } = await live(2);
+    claude.append(answer('a', 'confirmed'));
+    await stream.tick(); // the finished text awaits credit
+    lookup.mockResolvedValueOnce(null);
+    await stream.tick();
+    await until(() => !existsSync(want));
+    const request = vi.spyOn(History.prototype, 'request');
+    try {
+      allowed.mockClear();
+      older();
+      stream.grant({ ...watch, s: 2, sendLimitSeq: 8 });
+      expect(request).not.toHaveBeenCalled();
+      expect(allowed).not.toHaveBeenCalled();
+      expect(sent).toHaveLength(2);
+      allowed.mockReturnValueOnce(true).mockReturnValueOnce(true).mockImplementationOnce(updating);
+      await stream.tick();
+      expect(existsSync(want)).toBe(false);
+      expect(deltas()).toEqual([]);
+      expect(closed).not.toHaveBeenCalled();
+      await stream.tick();
+      expect(deltas()).toEqual(['confirmed']);
+    } finally { request.mockRestore(); stream.close(); }
+  });
+
+  it('resnapshots after the follower throws past a consumed line, even across a busy handoff', async () => {
+    const { stream, claude, want, put, producer, sent, closed, older, watch, handoff, allowed } = await live();
+    put('unconfirmed ');
+    claude.append(answer('a', 'intact'), turnEnd('end'));
+    const poll = Follower.prototype.poll;
+    const fault = vi.spyOn(Follower.prototype, 'poll').mockImplementationOnce(async function (this: Follower) {
+      await poll.call(this);
+      throw Object.assign(new Error('read failed'), { code: 'EIO' });
+    });
+    try {
+      await stream.tick();
+      await until(() => !existsSync(want));
+      expect(sent).toHaveLength(2);
+      expect(closed).not.toHaveBeenCalled();
+      handoff.mockImplementationOnce(updating);
+      await stream.tick();
+      expect(stream.producer).not.toBe(producer);
+      allowed.mockClear();
+      older();
+      stream.grant({ ...watch, s: 2 });
+      expect(allowed).not.toHaveBeenCalled();
+      expect(sent).toHaveLength(2);
+      await stream.tick();
+      expect(sent.slice(2).map(e => e.payload.data.status ?? e.payload.data.delta ?? e.kind))
+        .toEqual(['capabilities', 'user_message', 'intact', 'done']);
+    } finally { fault.mockRestore(); stream.close(); }
+  });
+
+  it('does not renew live text or admit history while a conflict gap waits for the next poll', async () => {
+    const { stream, claude, put, want, older, handoff, watch, allowed, sent } = await live();
+    put('preview ');
+    await stream.tick();
+    utimesSync(want, 0, 0);
+    claude.append(answer('a', 'different'));
+    handoff.mockImplementationOnce(updating);
+    await stream.tick();
+    expect(statSync(want).mtimeMs).toBe(0);
+    const request = vi.spyOn(History.prototype, 'request');
+    try {
+      allowed.mockClear();
+      older();
+      stream.grant({ ...watch, s: 2 });
+      expect(request).not.toHaveBeenCalled();
+      expect(allowed).not.toHaveBeenCalled();
+      expect(sent).toHaveLength(3);
+      await stream.tick();
+      expect(sent.at(-1)?.payload.data.status).toBe('gap');
+    } finally { request.mockRestore(); stream.close(); }
+  });
 
   it('coalesces the latest full prefix with no credit and lets the transcript finish it', async () => {
     const { stream, put, sent, watch, claude, deltas } = await live(2);
