@@ -1411,6 +1411,11 @@ export class RemoteBroker {
       identity?.shareRevision === view.shareRevision && this.#readable(channel.node, channel.sid, view);
   }
 
+  /** The view is still the conversation of the current mapping of its terminal, with a watch or terminal only. */
+  chatBound(view: ChatView): boolean {
+    return this.#browsers.get(view.connectionId)?.channels.get(view.ch)?.mapping?.chat?.view === view;
+  }
+
   /**
    * The workstation withdrew the share of this channel. What was said of it goes, every page is told now, and
    * nothing of it is read again under the revisions it had: a share given again has a new one.
