@@ -153,7 +153,7 @@ describe("accounts: a parent's phone left open", () => {
     expect(await B.accept(b, real)).toBeUndefined();
     // So do the two digits read back.
     home.shift += 61 * minutes; const said = await B.accept(b, await A.digits(a));
-    for (let i = 1; i <= 5; i += 1) expect(await A.confirm(a, b, 10 + ((said!.back - 10 + i) % 90))).toBe(404);
+    for (let i = 1; i <= 5; i += 1) expect(await A.confirm(a, b, 10 + ((said!.back! - 10 + i) % 90))).toBe(404);
     expect([await A.confirm(a, b, said!.back), home.accounts.agreement(a, b)]).toEqual([404, undefined]);
   });
 

@@ -37,8 +37,8 @@ export class Adult extends Browser {
   async addChild(nickname: Nickname, code = this.code): Promise<string> { return ((await this.call('/people/child', { nickname, code, declared: true }))[1] as { id: string } | undefined)?.id ?? ''; }
   /** The first adult reads six digits, for themselves or for a child. */
   async digits(who: string): Promise<string> { return ((await this.call('/connections/digits', { for: who }))[1] as { digits: string } | undefined)?.digits ?? ''; }
-  async accept(who: string, digits: string, code = this.code): Promise<{ id: string; back: number } | undefined> { return (await this.call('/connections/accept', { for: who, digits, code }))[1] as { id: string; back: number } | undefined; }
-  async confirm(who: string, id: string, back: number, code = this.code): Promise<number> { return (await this.call('/connections/confirm', { for: who, id, back, code }))[0]; }
+  async accept(who: string, digits: string, code = this.code): Promise<{ id: string; back?: number } | undefined> { return (await this.call('/connections/accept', { for: who, digits, code }))[1] as { id: string; back?: number } | undefined; }
+  async confirm(who: string, id: string, back: number | undefined, code = this.code): Promise<number> { return (await this.call('/connections/confirm', { for: who, id, back, code }))[0]; }
   async refuse(who: string, id: string): Promise<number> { return (await this.call('/connections/refuse', { for: who, id }))[0]; }
   async attach(child: string, digits: string, code = this.code): Promise<number> { return (await this.call('/devices/attach', { for: child, digits, code }))[0]; }
   async detach(child: string): Promise<number> { return (await this.call('/devices/detach', { for: child }))[0]; }

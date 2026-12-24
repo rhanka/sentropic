@@ -766,6 +766,7 @@ wrong tries lock the adult until an hour has passed since the first one.
    and a restart forgets them. The clock of the machine must not go back: a session
    and six digits would live longer. The version of the tables is in `user_version`,
    which the app leaves alone; a base that a later version has written is refused.
+   So is one that has these tables and no version, from a trial: delete it.
 6. `withdrawAll(base)`, before `createAccounts`, each time that the base can be
    older than a no: a copy, or a file that somebody has put back. No device comes
    back, and no yes, not even inside a family. The people stay: the adults sign in,
@@ -780,6 +781,8 @@ wrong tries lock the adult until an hour has passed since the first one.
    copies. At the start, the same mark in both places says that this file is the
    living one. In doubt, if they differ or that place does not answer, call
    `withdrawAll`.
+8. The base keeps when an adult has ticked the box, not which notice was shown: keep
+   each notice with its dates.
 
 ### What the screens owe
 
@@ -796,6 +799,8 @@ wrong tries lock the adult until an hour has passed since the first one.
 4. Ask twice before an erasure, even with the code.
 5. Two people of one family who agree again need one adult: the page takes the six
    digits and types them itself, and asks the code once.
+6. In `GET /friends`, the `kind` of a request that waits says nothing, since nobody
+   tells who has this nickname: do not show it.
 
 The relations are also written in the language of engram, in
 `src/accounts/families.yaml`; a test compares them with the tables.
