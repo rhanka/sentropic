@@ -489,7 +489,7 @@ test('should show that older messages did not come, also after a cut, and load t
     await answered;
     await route.fulfill(down ? { status: 503 } : { json: { events: pageOf(friday.events), before: null, partial: false } });
   }));
-  const { conversation, desk } = session;
+  const { page, thread, conversation, desk } = session;
   const asked = conversation.getByText('Fix the weekly total and show me the chart.');
   await asked.waitFor();
   const reading = await asked.boundingBox();
@@ -505,6 +505,21 @@ test('should show that older messages did not come, also after a cut, and load t
   await again.tap();
   await conversation.getByText('Which report goes out on Friday?').waitFor({ timeout: 5_000 });
   assert.equal(await conversation.getByRole('button', { name: /[Mm]essages précédents/ }).count(), 0, 'its first message is on screen');
+  const empty = await thread.evaluate((log) => {
+    log.scrollTop = 0;
+    return log.querySelector('article')!.getBoundingClientRect().top - log.getBoundingClientRect().top;
+  });
+  await page.screenshot({ path: '/shots/phone-first-of-all.png', animations: 'disabled' });
+  assert.ok(empty < 20, `nothing empty above it: ${empty} px`);
+});
+
+test('should say which session is not shared any more when the phone goes back to the list', async (t) => {
+  const { page, desk, conversation } = await opened(t, weeklyReport(), short);
+  await conversation.getByText('All three checks passed.').waitFor({ timeout: 5_000 });
+  desk.withdraw('shell-1');
+  await page.getByText(fr('sessions.gone').replace('{name}', name), { exact: true }).waitFor({ timeout: 5_000 });
+  await page.screenshot({ path: '/shots/phone-session-gone.png', animations: 'disabled' });
+  assert.equal(await conversation.isVisible(), false);
 });
 
 /** A session on the phone whose workstation tells no conversation. */

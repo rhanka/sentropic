@@ -39,6 +39,7 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
   const { nodeId, enrollmentRef: enrolmentRef } = live.config;
   let seq = 0;
   let epoch = 0;
+  let catSeq = 0;
   let screen: Wire = {};
   /** The last record of each program. This opening has brought so many to the page. */
   const written: Record<string, number> = {};
@@ -81,8 +82,8 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
     } else if (frame.t === 'credit' && ch === 1 && seq === 2) {
       const rows = sids.map((id) => ({ sid: id, name: 'Work in ' + id, workStatus: 'idle', cliHost: 'claude', operable: true, ...workspace, ...identity }));
       const partCount = Math.min(rows.length, 1);
-      if (partCount) send({ t: 'cat.snapshot.part', ch, catSeq: 1, nodeId, snapId: 's1', part: 0, rows });
-      send({ t: 'cat.snapshot.end', ch, catSeq: partCount + 1, nodeId, snapId: 's1', partCount, totalRows: rows.length, truncatedRows: 0 });
+      if (partCount) send({ t: 'cat.snapshot.part', ch, catSeq: ++catSeq, nodeId, snapId: 's1', part: 0, rows });
+      send({ t: 'cat.snapshot.end', ch, catSeq: ++catSeq, nodeId, snapId: 's1', partCount, totalRows: rows.length, truncatedRows: 0 });
     } else if (frame.t === 'term.open' && refusal) {
       send({ t: 'err', ch, code: refusal, retryable: true });
     } else if (frame.t === 'term.open') {
@@ -131,6 +132,8 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
     goOn(more: readonly ChatEvent[]) { told.push(...more); story!.tell(); },
     /** It opens no terminal any more, for this reason; without one it opens them again. */
     refuse(code?: string) { refusal = code; },
+    /** This session is not shared any more. */
+    withdraw(sid: string) { send({ t: 'cat.delta', ch: 1, catSeq: ++catSeq, nodeId, upserts: [], removes: [sid] }); },
     /** Someone on the workstation takes the control back. */
     takeBack() { send({ ...screen, ...identity, t: 'term.ctl.state', state: 'taken-back', epoch }); },
     /** Its link breaks. */
