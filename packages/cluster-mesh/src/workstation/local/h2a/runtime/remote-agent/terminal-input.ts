@@ -883,22 +883,23 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
     lease: ActiveLeaseState, reason: "released" | "idle-released" = "released", after?: Promise<void>
   ): Promise<boolean> {
     if (lease.releasing) return lease.releasing;
-    lease.releasing = (async () => {
+    if (lease.closing || lease.incarnationEnded) return Promise.resolve(false);
+    // Stop accepting work now. Waiting for in-flight input and confirming
+    // release share one budget, including when the native port never answers.
+    lease.closing = true;
+    clearLeaseTimers(lease);
+    const deadline = performance.now() + TERMINAL_CONTROL_PORT_TIMEOUT_MS;
+    const request = async () => {
       if (after) await after;
-      if (lease.closing || lease.incarnationEnded) return false;
-      lease.closing = true;
-      clearLeaseTimers(lease);
-      let confirmed = false;
-      try {
-        const answer = await settlesWithin(lease.port.release(lease.lease), TERMINAL_CONTROL_PORT_TIMEOUT_MS);
-        confirmed = releaseConfirmed(lease.lease, answer);
-      } catch {
-        // A port may also throw before returning its promise.
-      }
+      if (leasesBySid.get(lease.sid) !== lease || performance.now() >= deadline) return false;
+      return releaseConfirmed(lease.lease, await lease.port.release(lease.lease));
+    };
+    lease.releasing = settlesWithin(request(), TERMINAL_CONTROL_PORT_TIMEOUT_MS).then(answer => {
       if (leasesBySid.get(lease.sid) !== lease) return false;
+      const confirmed = answer === true && performance.now() < deadline;
       closeEpoch(lease, confirmed ? reason : "lost-link");
       return confirmed;
-    })();
+    });
     lease.queue = lease.releasing.then(() => {});
     return lease.releasing;
   }
@@ -1168,6 +1169,9 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
     lease: ActiveLeaseState,
     rec: TermIn
   ): Promise<void> {
+    // An ack carries no epoch. Never send one from a timed-out queue into
+    // the next controller's input stream.
+    if (lease.closing && leasesBySid.get(chState.sid) !== lease) return;
     // Re-check step 1 inside serialized queue in case an earlier queued input closed the epoch.
     if (
       lease.closing ||
@@ -1321,6 +1325,7 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
     try {
       await lease.port.write(lease.lease, decodedText);
       lease.writeInFlight = false;
+      if (leasesBySid.get(chState.sid) !== lease) return;
       if (!lease.incarnationEnded) {
         log.settle(rec.epoch, rec.inSeq, "applied");
         if (rec.origin === "user" && !lease.closing) {
@@ -1331,6 +1336,7 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
       audit("terminal-input", chState.ch, chState.sid, { result: "applied" });
     } catch (err) {
       lease.writeInFlight = false;
+      if (leasesBySid.get(chState.sid) !== lease) return;
       if (getHostErrorCode(err) !== null) {
         if (!lease.incarnationEnded) {
           log.settle(rec.epoch, rec.inSeq, "refused", "stale-epoch");

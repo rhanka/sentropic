@@ -5,6 +5,49 @@ import { controls, identity, settle } from './fixtures/control-link.js';
 afterEach(() => vi.useRealTimers());
 const receipt = { ...identity, id: identity.sid, controllerEpoch: 2 };
 
+it.each(['write', 'reply'])('bounds the queue and native release together when the %s stalls', async stall => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  let finishWrite!: () => void;
+  let confirm!: (answer: unknown) => void;
+  const write = vi.fn(() => new Promise<void>(resolve => { finishWrite = resolve; }));
+  const native = vi.fn(() => new Promise(resolve => { confirm = resolve; }));
+  const { acquire, connect, release, send, frames, port, sync } = controls({
+    write, release: native, state: () => new Promise(() => {}),
+  });
+  acquire();
+  await settle();
+  const key = { ...identity, v: 1, s: 2, ch: 2, t: 'term.in', epoch: 1, inSeq: 1,
+    ackThrough: 0, origin: 'user', dataB64: 'YQ==' } as const;
+  send(key);
+  await settle();
+  expect(write).toHaveBeenCalledOnce();
+  send({ ...key, s: 3, inSeq: 2 });
+  release(1);
+  acquire();
+  await vi.advanceTimersByTimeAsync(TERMINAL_CONTROL_PORT_TIMEOUT_MS - 1);
+  expect(port.close).not.toHaveBeenCalled();
+  expect(connect).toHaveBeenCalledOnce();
+  if (stall === 'reply') finishWrite();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(frames.slice(-2)).toMatchObject([
+    { ...identity, state: 'lost-link', epoch: 1 }, { ...identity, state: 'refused-held' },
+  ]);
+  expect(port.close).toHaveBeenCalledOnce();
+  expect(connect).toHaveBeenCalledOnce();
+  acquire();
+  await settle();
+  expect(frames.at(-1)).toMatchObject({ ...identity, state: 'granted', epoch: 2 });
+  if (stall === 'reply') confirm(receipt);
+  else finishWrite();
+  await settle();
+  expect(native).toHaveBeenCalledTimes(stall === 'reply' ? 1 : 0);
+  expect(write).toHaveBeenCalledOnce();
+  expect(frames.at(-1)).toMatchObject({ state: 'granted', epoch: 2 });
+  expect(frames.some(f => f.state === 'released')).toBe(false);
+  sync(1);
+  expect(frames.at(-1)).toMatchObject({ ...identity, state: 'lost-link', epoch: 1 });
+});
+
 it.each(['rejected', 'refused', 'stale', 'foreign', 'lost'])('reports loss on a %s native release and replays it', async failure => {
   const { acquire, frames, input, release, sync, port } = controls({
     async release() {

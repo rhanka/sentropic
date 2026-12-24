@@ -85,18 +85,26 @@ it('relays an unconfirmed release as an epoch loss without disconnecting the pag
   expect(page.socket.closed).toBeUndefined();
 });
 
-it('preserves channel identity and epoch on loss and on replay, including eviction', async () => {
-  const { acquire, release, sync, frames } = controls();
+it('replays the loss of a release stuck behind input and distinguishes an evicted epoch', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  onTestFinished(() => { vi.useRealTimers(); });
+  const { acquire, release, sync, frames, send } = controls({
+    write: () => new Promise(() => {}), state: () => new Promise(() => {}),
+  });
   for (let epoch = 1; epoch <= 5; ++epoch) {
     acquire();
     await settle();
+    if (epoch === 5) {
+      send({ ...identity, v: 1, s: 2, ch: 2, t: 'term.in', epoch, inSeq: 1, ackThrough: 0, origin: 'user', dataB64: 'YQ==' });
+      await settle();
+    }
     release(epoch);
-    await settle();
-    expect(frames.at(-1)).toMatchObject({ ...identity, epoch, state: 'released' });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(frames.at(-1)).toMatchObject({ ...identity, epoch, state: epoch === 5 ? 'lost-link' : 'released' });
   }
-  for (const epoch of [5, 1]) {
+  for (const epoch of [5, 4, 1]) {
     sync(epoch);
     expect(frames.at(-2)).toMatchObject({ t: 'term.in.synced', evicted: epoch === 1 });
-    expect(frames.at(-1)).toMatchObject({ ...identity, epoch, t: 'term.ctl.state' });
+    expect(frames.at(-1)).toMatchObject({ ...identity, epoch, t: 'term.ctl.state', state: epoch === 4 ? 'released' : 'lost-link' });
   }
 });
