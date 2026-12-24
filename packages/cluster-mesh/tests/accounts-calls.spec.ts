@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import type { Family } from '../src/accounts/index.js';
+import type { Family, Nickname } from '../src/accounts/index.js';
 import { Adult, Browser, families, Home } from './fixtures/accounts/homes.js';
+
+/** The calls that take something. */
+const withParts = ['/devices/attach', '/devices/detach', '/people/me', '/people/child', '/people/erase', '/connections/cancel', '/connections/digits', '/connections/accept', '/connections/confirm', '/connections/refuse'];
 
 describe('accounts: the first visit', () => {
   it('should give a number to an adult whom nobody has invited, and nothing else', async () => {
@@ -46,5 +49,76 @@ describe('accounts: the first visit', () => {
     expect(adult.cookies.get('__Host-accounts')).not.toBe(before);
     expect(home.base.prepare('select count(*) as sessions from session').get()).toEqual({ sessions: 1 });
     expect([(await adult.call('/session/end', {}))[0], adult.cookies.size, (await adult.call('/family'))[0]]).toEqual([204, 0, 401]);
+  });
+});
+
+describe('accounts: what a player sees', () => {
+  it('should show the friends asked for to this player and their adult alone, five at most', async () => {
+    const { home, A, a } = await families(); const tablet = await home.tablet(A, a);
+    const wishes: Nickname[] = [[9, 9], [9, 9], [1, 1], [2, 2], [3, 3], [4, 4], [5, 5]];
+    for (const nickname of [...wishes, [99, 0], 'Max', ['06 12', '34 56'], [0, 0, 0], null]) expect(await tablet.call('/connections', { nickname })).toEqual([204, undefined]);
+    const kept = [[9, 9], [1, 1], [2, 2], [3, 3], [4, 4]];
+    expect((await A.family()).people.map((one) => one.wishes)).toEqual([[], kept]);
+    expect(((await tablet.call('/friends'))[1] as { nickname: Nickname; state: string }[]).filter(({ state }) => state === 'waiting').map(({ nickname }) => nickname)).toEqual(kept);
+    expect([(await tablet.call('/connections/cancel', { id: 'wish-9-9' }))[0], (await tablet.call('/connections/cancel', { id: 'wish-9-9' }))[0]]).toEqual([204, 404]);
+    expect((await A.family()).people[1]!.wishes).toEqual(kept.slice(1));
+  });
+
+  it('should keep no text of anybody: no cookie, no parent’s code, no word of a page', async () => {
+    const { home, A, B, a, b } = await families(); const tablet = await home.tablet(A, a); await home.agree(A, a, B, b);
+    await tablet.call('/connections', { nickname: [3, 3], message: 'meet me at the park' });
+    await A.call('/people/child', { nickname: [2, 2], code: A.code, declared: true, name: 'Made Up' });
+    const all = ['person', 'may_play_with', 'session'].map((table) => JSON.stringify(home.base.prepare(`select * from ${table}`).all())).join();
+    for (const secret of ['park', 'Made', '"4821', '4821"', A.cookies.get('__Host-accounts')!, tablet.cookies.get('__Host-accounts')!]) expect(all).not.toContain(secret);
+    expect(home.logs).toEqual([]);
+  });
+});
+
+describe('accounts: the calls', () => {
+  const said = async (who: Browser, name: string, body?: unknown, type?: string): Promise<unknown[]> =>
+    [...(await who.call(name, body, type === undefined ? undefined : { 'content-type': type })), who.last!.headers.get('cache-control')];
+
+  it('should refuse without a reason, and let no cache keep an answer', async () => {
+    const { home, A } = await families(); const nobody = new Browser(home);
+    for (const name of ['/me', '/friends', '/family']) expect([name, ...(await said(nobody, name))]).toEqual([name, 401, undefined, 'no-store']);
+    for (const name of ['/session', '/session/end', '/people/forgot', '/connections', ...withParts]) expect([name, ...(await said(nobody, name, {}))]).toEqual([name, 401, undefined, 'no-store']);
+    for (const name of [...withParts, '/nothing']) for (const body of [{}, [], null, '{"for":', { for: {}, id: 7, digits: [], code: true, nickname: {}, declared: true }]) {
+      expect([name, ...(await said(A, name, body))]).toEqual([name, 404, undefined, 'no-store']);
+    }
+    expect((await said(A, '/family'))[2]).toBe('no-store');
+    expect(home.logs).toEqual([]);
+  });
+
+  it('should take a write only as JSON, by POST, and small: a page of another site cannot send it', async () => {
+    const { home, agreement, A, B, a, b } = await families(); const name = await home.agree(A, a, B, b); const no = { for: a, id: b };
+    for (const type of ['text/plain', 'application/x-www-form-urlencoded', '']) expect((await said(A, '/connections/refuse', no, type))[0]).toBe(404);
+    expect((await said(A, '/connections/refuse', { ...no, more: 'x'.repeat(2_000) }))[0]).toBe(413);
+    expect([(await A.call('/people/forgot'))[0], (await said(new Browser(home), '/devices', {}, 'text/plain'))[0], agreement(a, b)]).toEqual([404, 404, name]);
+    expect((await said(A, '/connections/refuse', no, 'application/json; charset=utf-8'))[0]).toBe(204);
+  });
+
+  it('should give one cookie, which no page can read and no other site can send', async () => {
+    const { home, A } = await families(); const tablet = new Browser(home); const flags = 'HttpOnly; Secure; SameSite=Strict';
+    await tablet.call('/devices', {}); const shown = tablet.last!.headers.getSetCookie(); await A.signIn(); const signed = A.last!.headers.getSetCookie(); await A.call('/session/end', {});
+    expect([shown, signed, A.last!.headers.getSetCookie()]).toEqual([
+      [expect.stringMatching(new RegExp(`^__Host-accounts=[\\w-]{43}; Path=/; Max-Age=7776000; ${flags}$`, 'u'))],
+      [expect.stringMatching(new RegExp(`^__Host-accounts=[\\w-]{43}; Path=/; Max-Age=2592000; ${flags}$`, 'u'))], [`__Host-accounts=; Path=/; Max-Age=0; ${flags}`]]);
+  });
+
+  it('should say yes to nobody when the base or the sign-in fails, and say it in two words', async () => {
+    const { home, agreement, A, a } = await families();
+    expect(agreement(A.id, a)).toEqual(expect.any(String));
+    home.base.close();
+    expect(() => agreement(A.id, a)).toThrow(); expect(() => A.who).toThrow();
+    expect([await said(A, '/family'), await said(A, '/session', {}), home.logs]).toEqual([[503, undefined, 'no-store'], [401, undefined, 'no-store'], ['request failed']]);
+    expect((await A.signIn())).toBe(503);
+  });
+
+  it('should undo the whole act when one part of it fails', async () => {
+    const { home, A, a } = await families(); const count = (): unknown => home.base.prepare('select count(*) as people from person').get(); const before = count();
+    home.base.exec("create trigger broken before insert on may_play_with begin select raise(abort, 'no more room'); end");
+    expect([(await A.call('/people/child', { nickname: [2, 2], code: A.code, declared: true }))[0], count()]).toEqual([503, before]);
+    home.base.exec('drop trigger broken');
+    expect(await A.addChild([2, 2])).not.toBe(''); expect(home.accounts.agreement(A.id, a)).toEqual(expect.any(String));
   });
 });
