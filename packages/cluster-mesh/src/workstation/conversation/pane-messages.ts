@@ -1,13 +1,26 @@
-import { watch, type FSWatcher } from 'node:fs';
+import { PANE_SAMPLE_MS } from "./pane.js";
 import { lstat, opendir, realpath } from 'node:fs/promises';
-import { basename, dirname, join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { isH2AEnvelope } from '../local/h2a/envelope.js';
 import { canonicalAddress, inboxDir, inboxDirRaw, localStorePaths } from '../local/h2a/runtime/local-files/paths.js';
 import { identifyFile, readRange, withFile } from './transcript-file.js';
 
+async function stamp(path: string, directory = false) {
+  const info = await lstat(path, { bigint: true }).catch(error => {
+    if (error.code !== "ENOENT") throw error;
+  });
+  if (directory && info && !info.isDirectory()) throw new Error("invalid inbox");
+  return info ? [info.dev, info.ino, info.mtimeNs, info.ctimeNs].join(":") : "missing";
+}
+
+async function unchanged(stamps: Map<string, string>) {
+  for (const [path, value] of stamps) if (await stamp(path) !== value) return false;
+  return true;
+}
+
 // As in h2a status-surface, missing recipient directories are empty only
 // inside an initialized store. A partial scan cannot establish a count.
-export async function messages(root: string, owner: string, counter?: MessageCounter): Promise<number | undefined> {
+export async function messages(root: string, owner: string, stamps = new Map<string, string>()): Promise<number | undefined> {
   const paths = localStorePaths(root);
   const recipients = new Set([owner]);
   const seen = new Set<string>();
@@ -26,10 +39,11 @@ export async function messages(root: string, owner: string, counter?: MessageCou
     return text;
   }
   try {
-    counter?.observe(root, new Set([paths.inbox, paths.registry]));
+    for (const path of [paths.inbox, paths.registry, paths.subagents, paths.subagentAudit]) {
+      stamps.set(path, await stamp(path));
+    }
     if (!owner || !(await lstat(paths.inbox)).isDirectory() || await realpath(paths.inbox) !== paths.inbox) return;
     if (!(await lstat(paths.registry)).isDirectory() || await realpath(paths.registry) !== paths.registry) return;
-    counter?.observe(paths.registry, new Set([paths.subagents, paths.subagentAudit]));
     for (const line of (await read(paths.subagents)).split('\n')) {
       if (!line.trim()) continue;
       const { id, name, parentInstance, createdAt } = JSON.parse(line);
@@ -54,77 +68,49 @@ export async function messages(root: string, owner: string, counter?: MessageCou
         dirs.set(dir, canonical);
       }
     }
-    counter?.observe(paths.inbox, dirs);
     for (const [dir, recipient] of dirs) {
       if (--entries < 0 || performance.now() >= deadline) return;
-      const info = await lstat(dir).catch(error => {
-        if (error.code !== 'ENOENT') throw error;
-      });
-      if (!info) continue;
-      if (!info.isDirectory()) return;
-      counter?.observe(dir);
+      const version = await stamp(dir, true);
+      stamps.set(dir, version);
+      if (version === "missing") continue;
+      // Bound concurrent file handles while allowing independent reads to overlap.
+      const batch: string[] = [];
+      const flush = async () => {
+        for (const text of await Promise.all(batch.splice(0).map(read))) {
+          const value: unknown = JSON.parse(text);
+          if (!isH2AEnvelope(value) || !value.id) throw new Error("invalid envelope");
+          seen.add(JSON.stringify([recipient, value.id]));
+        }
+      };
       for await (const entry of await opendir(dir)) {
         if (--entries < 0 || performance.now() >= deadline) return;
         if (!entry.name.endsWith('.json')) continue;
-        const value: unknown = JSON.parse(await read(join(dir, entry.name)));
-        if (!isH2AEnvelope(value) || !value.id) return;
-        seen.add(JSON.stringify([recipient, value.id]));
+        batch.push(join(dir, entry.name));
+        if (batch.length === 4) await flush();
       }
+      if (batch.length) await flush();
     }
-    if (performance.now() < deadline && (await lstat(paths.inbox)).isDirectory()) return seen.size;
+    if (performance.now() < deadline && await unchanged(stamps)) return seen.size;
   } catch { return; }
 }
 
-/** Watch directory membership and in-place writes, including raw aliases and children.
- * Arm before reading so a concurrent edit invalidates the entire scan. */
 export class MessageCounter {
-  private watchers = new Set<FSWatcher>();
   private next = -Infinity;
-  private owner?: string;
-  private value?: number;
-  private stopped = false;
-  dirty = true;
+  private cached?: { owner: string; value: number; stamps: Map<string, string> };
 
   constructor(private readonly now = () => performance.now()) {}
 
-  private invalidate() {
-    this.dirty = true;
-    this.value = undefined;
-    for (const watcher of this.watchers) watcher.close();
-    this.watchers.clear();
-  }
-
-  close() {
-    this.stopped = true;
-    this.invalidate();
-  }
-
-  observe(path: string, children?: { has(path: string): boolean }) {
-    if (this.dirty || this.stopped) throw new Error('Invalidated scan');
-    try {
-      const watcher = watch(path, { persistent: false }, (_, name) => {
-        if (children && name && !children.has(join(path, name)) && name !== basename(path)) return;
-        if (this.watchers.has(watcher)) this.invalidate();
-      });
-      this.watchers.add(watcher);
-      watcher.on('error', () => { if (this.watchers.has(watcher)) this.invalidate(); });
-    } catch (error) {
-      this.invalidate();
-      throw error;
-    }
-  }
-
-  async sample(owner: string, read: () => Promise<number | undefined>) {
-    if (owner !== this.owner) this.invalidate();
-    if (this.stopped || !this.dirty) return this.value;
+  async sample(root: string, owner: string | undefined, scan = messages) {
+    if (owner !== this.cached?.owner) this.cached = undefined;
     const now = this.now();
-    if (now < this.next) return;
-    this.owner = owner;
-    this.next = now + 30000;
-    this.dirty = false;
-    const value = await read();
-    if (!this.watchers.size) this.dirty = true;
-    if (!this.dirty) this.value = value;
-    return this.value;
+    if (!owner || now < this.next) return this.cached?.value;
+    this.next = now + PANE_SAMPLE_MS;
+    try {
+      if (this.cached && await unchanged(this.cached.stamps)) return this.cached.value;
+      const stamps = new Map<string, string>();
+      const value = await scan(root, owner, stamps);
+      this.cached = value === undefined ? undefined : { owner, value, stamps };
+      return value;
+    } catch { this.cached = undefined; return; }
   }
 }
