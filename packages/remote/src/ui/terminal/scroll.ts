@@ -94,6 +94,9 @@ export function scrollTerminal(host: HTMLElement, terminal: Terminal, moved: () 
     if (hidden) {
       hidden = false;
       host.scrollLeft = left;
+      // Out of sight a letter has no width: one that is drawn there for the first time takes one cell too many. The library
+      // keeps no such width, but by itself it draws a row again only once the program has written.
+      terminal.refresh(0, terminal.rows - 1);
     }
     const now = foot();
     if (now >= end || end > host.scrollHeight - host.clientHeight) {
