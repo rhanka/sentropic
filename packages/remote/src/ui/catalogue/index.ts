@@ -248,9 +248,12 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   });
   wideQuery?.addEventListener('change', syncPane);
   win?.addEventListener('resize', syncPane);
-  // Back on this page or on the network: do not sit out the rest of the wait.
+  // Back on this page or on the network: do not sit out the rest of the wait. This try can come before the network answers,
+  // and so can the one that is on its way already: the waits that follow begin again at the shortest.
   const wake = () => {
-    if (cancelReconnect && doc.visibilityState !== 'hidden') connectSocket(false, true);
+    if (doc.visibilityState === 'hidden') return;
+    reconnectAttempt = 0;
+    if (cancelReconnect) connectSocket(false, true);
   };
   doc.addEventListener('visibilitychange', wake);
   win?.addEventListener('online', wake);
