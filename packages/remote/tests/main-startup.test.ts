@@ -418,7 +418,7 @@ test('should fail closed on real /trunk/v1 and /ws/v1 dials past REMOTE_V1_EXPIR
   assert.equal(runtime.trunk.activeLinkCount(), 0);
 });
 
-test('should flip /readyz to 503 immediately on write-ahead audit outage and recover when AuditPgSink probes healthy again', async (t) => {
+test('should keep recovery reachable and notify the page when the audit probe commits without restoring a grant', async (t) => {
   const clock = new Clock();
   clock.advance(nowMs);
   const origin = 'https://preprod.remote.sent-tech.ca';
@@ -675,6 +675,10 @@ test('should flip /readyz to 503 immediately on write-ahead audit outage and rec
   assert.equal((await fetch(`http://127.0.0.1:${ports.healthPort}/startupz`)).status, 503);
   const controlDown = await (await fetch(`http://127.0.0.1:${ports.healthPort}/healthz/control`)).json() as { audit: boolean };
   assert.equal(controlDown.audit, false);
+  assert.equal((await fetch(`http://127.0.0.1:${ports.healthPort}/readyz/control`)).status, 503);
+  const restricted = await waitBrowser(r => r.t === 'conn.state' && r.reason === 'audit-unavailable');
+  assert.equal(restricted.controlGrant, false);
+  const beforeProbe = browserReceived.length;
 
   // When AuditPgSink recovers after the 10 s probe cache expires, /startupz
   // and /healthz/control report healthy again; /readyz never left 200.
@@ -684,6 +688,10 @@ test('should flip /readyz to 503 immediately on write-ahead audit outage and rec
   assert.equal((await fetch(`http://127.0.0.1:${ports.healthPort}/startupz`)).status, 200);
   const controlUp = await (await fetch(`http://127.0.0.1:${ports.healthPort}/healthz/control`)).json() as { audit: boolean };
   assert.equal(controlUp.audit, true);
+  assert.equal((await fetch(`http://127.0.0.1:${ports.healthPort}/readyz/control`)).status, 200);
+  const reopened = await waitBrowser(r => browserReceived.indexOf(r) >= beforeProbe &&
+    r.t === 'conn.state' && r.mode === 'full');
+  assert.equal(reopened.controlGrant, false);
   // r4 §4.3.5 / §4.3.8 M8: the transition into audit-unavailable invalidated the
   // connection grant, and audit recovery does NOT restore it. The saturation
   // fence also closed the trunk link and unmapped the browser channel, so the
@@ -1076,7 +1084,7 @@ async function runtimeWithFakeGeneration(
 test('should announce the end of the predecessor barrier to a page opened during the barrier', async (t) => {
   const clock = new Clock();
   clock.advance(nowMs);
-  const { pool } = fakeGenerationPool();
+  const { pool, heartbeatFailure } = fakeGenerationPool();
   const okPool = {
     query: (async (sql: string) => {
       if (sql === auditReadinessProbeSql) return { rows: [{ has_table_privilege: true }], rowCount: 1 };
@@ -1153,6 +1161,24 @@ test('should announce the end of the predecessor barrier to a page opened during
   );
   const full = connStates().findIndex((r) => r.mode === 'full' && r.brokerFencePending === false);
   assert.ok(full > 0, 'the full hint is a second conn.state, not the open-time one');
+
+  // A page can also arrive after a single heartbeat error but before lease expiry.
+  heartbeatFailure.fail = true;
+  clock.advance(brokerHeartbeatMs);
+  await setImmediate();
+  const second = new WebSocket(browserWs.url, { headers: { origin, cookie } });
+  t.after(() => second.terminate());
+  const states: Record<string, unknown>[] = [];
+  second.on('message', data => {
+    const frame = JSON.parse(String(data));
+    if (frame.t === 'conn.state') states.push(frame);
+  });
+  await until(() => states.length > 0, 'a page opened during a failed heartbeat');
+  assert.equal(states[0].reason, 'broker-generation-unconfirmed');
+  heartbeatFailure.fail = false;
+  clock.advance(brokerHeartbeatMs);
+  await until(() => states.at(-1)?.mode === 'full', 'reconfirmation without a reload');
+  assert.equal(states.at(-1)?.lastStop, undefined);
 });
 
 test('R2 fix2 B1: watchdog in the bound window sends the hard-expiry notice, no recovery latch', async (t) => {

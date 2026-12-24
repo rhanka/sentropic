@@ -7,7 +7,7 @@
 - [x] Stacked on #1355 at `4d240c74c5`. One branch, one test process, pinned local images, no public ports, `ENV=test-remote-dboutage`. Production needs owner approval.
 
 ## Branch Scope Boundaries
-- **Allowed Paths**: `BRANCH.md`, `packages/remote/src/main.ts`, `packages/remote/src/server/**`, `packages/remote/src/audit/**`, `packages/remote/src/broker/**`, `packages/remote/src/health/probes.ts`, `packages/remote/src/ui/catalogue/conn-state.ts`, `packages/remote/tests/**`, `packages/remote/README.md`, `packages/remote/Makefile`, `packages/remote/deploy/sql/step-up-schema.sql`
+- **Allowed Paths**: `BRANCH.md`, `packages/remote/src/main.ts`, `packages/remote/src/server/**`, `packages/remote/src/audit/**`, `packages/remote/src/broker/**`, `packages/remote/src/health/probes.ts`, `packages/remote/src/ui/catalogue/conn-state.ts`, `packages/remote/tests/**`, `packages/remote/README.md`, `packages/remote/Makefile`, `packages/remote/deploy/sql/step-up-schema.sql`, `packages/remote/equivalence.json`
 - **Forbidden Paths**: `Makefile`, `docker-compose*.yml`, `.cursor/rules/**`, `.github/**`, `packages/cluster-mesh/**`
 - **Conditional Paths**: none
 
@@ -21,6 +21,9 @@
 - [x] 6. `broker/broker.ts:827-883,1056-1065` calls any unconfirmed generation superseded and labels every restricted browser error killed. Pass the actual refusal and `conn.state.lastStop` to the page. Store optional display history separately from mutable `updated_at`. Deploy the additive SQL before the server.
 - [x] Pure silence requires no durable latch. `main.ts:624-648` currently writes one on non-hard authority expiry. Fence locally until the conditional heartbeat (`server/broker-generation.ts:54-57`) proves the same generation, boot and running state inside its original deadline. Zero rows permanently fence the old server. The successor waits seven seconds for all earlier authority (at most 5.9 seconds) and requires owner recovery after a running predecessor. Never clear a latch on heartbeat.
 - [x] BRDB-EX1. Update only the package Makefile's exact PostgreSQL test count so new cases run under the existing gate. Revert together with those cases.
+- [x] BRDB-EX2. The relocation contract in `tests/relocation-equivalence.test.ts:128-141` flagged nine changed files. Refresh just their pins in `equivalence.json` alongside the code and test changes.
+- [x] A transient heartbeat failure can strand a page opened before the watchdog fires. Republish on reconfirmation. Reject malformed authentication before lookup as `invalid-record`. Both regressions reproduced, then passed in the serial suite.
+- [x] An audit probe won by `/startupz` also needs to notify live pages. Reproduced with a timed-out input receipt. All 60 focused runtime, trunk and relocation tests passed after the fix.
 
 ## Plan / Todo
 - [x] Test failed entry, activation and sweep in `trunk-v1.test.ts` and preserve definitive denials on real answers. Five failures before the change, all 23 trunk tests passing afterwards.
