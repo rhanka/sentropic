@@ -33,14 +33,30 @@ export interface FileIdentity {
   readonly ino: number;
 }
 
+/** A definite stop is different from a missing or incomplete file. */
+export class SourceStopped extends Error {
+  constructor(readonly reason: 'access-refused' | 'identity-changed' | 'session-ended') {
+    super(reason);
+  }
+}
+
+export function sourceStop(error: unknown): SourceStopped | undefined {
+  if (error instanceof SourceStopped) return error;
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  if (code === 'EACCES' || code === 'EPERM' || code === 'ELOOP') return new SourceStopped('access-refused');
+}
+
 /** A regular file of this user, reached without following a final link. */
 export async function identifyFile(path: string): Promise<FileIdentity | null> {
   try {
     const stat = await lstat(path);
-    if (!stat.isFile() || stat.uid !== process.getuid?.() || stat.nlink !== 1 || await realpath(path) !== path) return null;
+    if (!stat.isFile() || stat.uid !== process.getuid?.() || stat.nlink !== 1 || await realpath(path) !== path) {
+      throw new SourceStopped('access-refused');
+    }
     return { path, dev: stat.dev, ino: stat.ino };
-  } catch {
-    return null;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
   }
 }
 
@@ -52,13 +68,17 @@ export async function withFile<T>(
   let handle: FileHandle;
   try {
     handle = await open(file.path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  } catch {
-    return null;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
   }
   try {
     const stat = await handle.stat();
-    if (!stat.isFile() || stat.uid !== process.getuid?.() || stat.nlink !== 1 ||
-        await realpath(file.path) !== file.path || stat.dev !== file.dev || stat.ino !== file.ino) return null;
+    if (stat.nlink === 0) return null; // unlinked between open and stat
+    if (!stat.isFile() || stat.uid !== process.getuid?.() || stat.nlink !== 1 || await realpath(file.path) !== file.path) {
+      throw new SourceStopped('access-refused');
+    }
+    if (stat.dev !== file.dev || stat.ino !== file.ino) return null;
     return await use(handle, stat.size, stat.mtimeMs);
   } finally {
     await handle.close();
