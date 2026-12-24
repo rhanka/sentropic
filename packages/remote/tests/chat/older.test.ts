@@ -1,0 +1,153 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import type { TestContext } from 'node:test';
+import { Hono } from 'hono';
+import { sxWireVectors, trunkRecordJcsBytes } from '#cluster-mesh/trunk';
+import type { TrunkRecord } from '../../src/broker/protocol.ts';
+import { mountChatRoutes } from '../../src/server/chat-routes.ts';
+import { attachment, scenario, terminal } from '../fixtures/broker/scenario.ts';
+
+// Older turns of a live conversation (`x-sx-history` and `x-sx-page`, CM-RECORDS.md), read by the page
+// through `GET /history` (`src/ui/chat/history.ts`).
+const origin = 'https://remote.example.test';
+const [snapshot] = sxWireVectors().nodeToApp;
+const flow = () => new Promise((resolve) => { setImmediate(resolve); });
+const words = (turnId: string, delta: string) => ({ turnId, kind: 'content_delta', data: { delta } });
+const question = (turnId: string, text: string) =>
+  ({ turnId, kind: 'status', data: { status: 'user_message', metadata: { messageId: 'm-' + turnId, text } } });
+
+type Fields = Record<string, unknown>;
+interface Asked { ch: number; sid: string; producer: string; requestId: string; before: string | null }
+
+async function conversation(t: TestContext) {
+  const s = scenario(t);
+  const host = s.node(), tab = await s.browser();
+  host.catalogue();
+  tab.open(9);
+  const ch = host.socket.last('term.open').ch;
+  host.opened(ch);
+  const ref = tab.socket.last('term.opened').chatViewRef;
+  const owner = { ...attachment, siteSessionId: 'session', expiresAt: 60_000 };
+  const app = new Hono();
+  mountChatRoutes(app, {
+    origin, now: s.clock.now, views: s.service.chatViews, stream: () => new Response('stream'), start: s.service.startChat,
+    verifyOwnerSession: async (request) => request.headers.get('cookie') === 'owner' ? owner : null,
+    resolveChatView: s.service.resolveChatView, older: s.service.olderChat,
+  } as Parameters<typeof mountChatRoutes>[1]);
+  const get = async (action: string, extra = {}) => await app.request('/api/v1/chat/sessions/' + terminal.sid + '/' + action,
+    { headers: { cookie: 'owner', 'X-Remote-View': ref, ...extra } });
+  const older = (place?: string, extra = {}) => get('history' + (place === undefined ? '' : '?before=' + place), extra);
+  const said = async (response: Promise<Response>) => {
+    const answer = await response;
+    return [answer.status, ((await answer.json().catch(() => ({}))) as Fields).reason];
+  };
+  const feed = () => s.service.chatViews.get(s.service.resolveChatView(owner, ref)!)!;
+  let cliSeq = 0;
+  const live = (producer: string = snapshot.producer, source: object = snapshot) => {
+    const event = { ...source, producer, cliSeq: ++cliSeq, sid: terminal.sid, ch } as typeof snapshot;
+    host.receive(event, trunkRecordJcsBytes(event).length);
+  };
+  const asked = () => host.socket.frames.filter(({ t: type }) => String(type) === 'x-sx-history') as unknown as Asked[];
+  let s2 = 100;
+  /** One frame, as the workstation writes it. */
+  const frame = (request: Asked, fields: Fields) => {
+    const record = { v: 1, s: s2++, t: 'x-sx-page', ch, sid: terminal.sid, producer: request.producer, requestId: request.requestId, ...fields };
+    host.receive(record as unknown as TrunkRecord, Buffer.byteLength(JSON.stringify(record)));
+  };
+  const send = (request: Asked, events: object[], before: string | null = null, partial = false) => {
+    if (!events.length) return frame(request, { index: 0, last: true, partial, before });
+    events.forEach((event, index) => frame(request, {
+      index, last: index === events.length - 1, partial, event, ...(index === events.length - 1 ? { before } : {}),
+    }));
+  };
+  let now = 0;
+  /** The link stays, and the next live event of the conversation is applied. */
+  const goesOn = async () => {
+    assert.equal(host.socket.closed, undefined, 'the link of the workstation stays');
+    live(snapshot.producer, { ...sxWireVectors().nodeToApp[3], payload: { turnId: 'now-' + ++now, sequence: 1, data: { delta: 'still here' } } });
+    assert.deepEqual([feed().reason, feed().store.head.cliSeq], ['live', cliSeq], 'the live conversation goes on');
+  };
+  return { ...s, host, tab, ch, ref, owner, get, older, said, feed, live, asked, frame, send, goesOn };
+}
+
+async function started(t: TestContext) {
+  const c = await conversation(t);
+  assert.equal((await c.get('bootstrap')).status, 200);
+  c.live();
+  return c;
+}
+
+const first = '0123456789abcdef', second = 'fedcba9876543210';
+
+test('older turns come page by page, and again from the first one without a word to the workstation', async (t) => {
+  const { older, asked, send, ch } = await started(t);
+  const wait = older();
+  await flow();
+  assert.deepEqual(asked().map(({ before, producer }) => [before, producer]), [[null, snapshot.producer]]);
+  assert.deepEqual(Object.keys(asked()[0]).sort(), ['before', 'ch', 'producer', 'requestId', 'sid', 't'], 'the keys the workstation reads');
+  assert.deepEqual([asked()[0].ch, asked()[0].sid], [ch, terminal.sid]);
+  assert.match(asked()[0].requestId, /^[A-Za-z0-9_-]{1,32}$/);
+  send(asked()[0], [question('t8', 'What was sold?'), words('t8', 'Bread.')], first);
+  const page = await wait;
+  assert.equal(page.status, 200);
+  assert.match(page.headers.get('cache-control')!, /no-store/);
+  const body = await page.json();
+  assert.deepEqual(body, { before: first, partial: false, events: [
+    { streamId: 't8', eventType: 'status', data: { state: 'user_message', message: { id: 'm-t8', sessionId: terminal.sid, role: 'user', content: 'What was sold?' } } },
+    { streamId: 't8', eventType: 'content_delta', data: { delta: 'Bread.' } },
+  ] }, 'no date and no sequence: the workstation gave none');
+  const next = older(first);
+  await flow();
+  assert.equal(asked()[1].before, first);
+  assert.notEqual(asked()[1].requestId, asked()[0].requestId);
+  send(asked()[1], [], second, true);
+  assert.deepEqual(await (await next).json(), { events: [], before: second, partial: true }, 'an empty page can have one before it');
+  const end = older(second);
+  await flow();
+  send(asked()[2], [words('t1', 'The first words.')], null, true);
+  assert.equal((await (await end).json()).before, null);
+  // The page starts again from the live conversation after each return. The workstation gives a place once.
+  assert.deepEqual(await (await older()).json(), body);
+  assert.equal((await (await older(first)).json()).before, second);
+  assert.equal((await (await older(second)).json()).events.length, 1);
+  assert.equal(asked().length, 3);
+});
+
+test('a page that comes late is kept, and a page asked twice is asked once of the workstation', async (t) => {
+  const { older, said, asked, send, clock } = await started(t);
+  const [one, two] = [older(), older()];
+  await flow();
+  assert.equal(asked().length, 1);
+  clock.advance(8_000);
+  assert.deepEqual([await said(one), await said(two)], [[504, 'timeout'], [504, 'timeout']]);
+  send(asked()[0], [words('t8', 'Late.')], first);
+  assert.equal((await (await older()).json()).before, first);
+  assert.equal(asked().length, 1);
+});
+
+test('the same request is sent again after a silence, and its page starts again from its first event', async (t) => {
+  const { older, said, asked, send, frame, clock } = await started(t);
+  const lost = older();
+  await flow();
+  frame(asked()[0], { index: 0, last: false, partial: false, event: words('t8', 'Half') });
+  clock.advance(8_000);
+  assert.deepEqual(await said(lost), [504, 'timeout']);
+  const again = older();
+  await flow();
+  assert.deepEqual(asked()[1], asked()[0]);
+  send(asked()[1], [words('t8', 'Whole.'), words('t8', ' Page.')], null);
+  assert.deepEqual((await (await again).json()).events.map(({ data }: { data: Fields }) => data.delta), ['Whole.', ' Page.']);
+});
+
+test('each refusal has its reason, and nothing is asked of the workstation for it', async (t) => {
+  const c = await conversation(t);
+  assert.deepEqual(await c.said(c.older()), [409, 'not-live'], 'before the conversation');
+  await c.get('bootstrap');
+  assert.deepEqual(await c.said(c.older()), [409, 'not-live'], 'before the workstation has said what it can do');
+  c.live();
+  for (const place of ['', 'x', first.toUpperCase(), first + '0', '../../etc']) {
+    assert.deepEqual(await c.said(c.older(place)), [400, 'invalid-request'], place);
+  }
+  assert.deepEqual(await c.said(c.older(first)), [409, 'stale-cursor']);
+  assert.deepEqual(c.asked(), []);
+});
