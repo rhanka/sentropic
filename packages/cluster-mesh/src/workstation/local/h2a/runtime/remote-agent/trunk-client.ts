@@ -18,6 +18,8 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { bootRecordPath } from "../../../../link/boot-record.js";
+import { canonicalLinkQueryBytes, validLinkChallenge, type LinkStateRecord } from "../../../../link/link-query.js";
+import { LINK_QUERY_TIMEOUT_MS, LinkQueryWait } from "../../../../link/link-query-wait.js";
 
 import { LockTimeoutError, withLockSync } from "../local-files/locks.js";
 import { planCatalogueUpdate, type CatalogueProjection } from "./catalogue-plan.js";
@@ -582,7 +584,10 @@ interface ActiveConnectionState {
   handle: TrunkConnection | null;
   earlyOutboundQueue: Uint8Array[];
   closed: boolean;
-  phase: "awaiting-hello" | "awaiting-ready" | "syncing" | "ready";
+  phase: "awaiting-hello" | "awaiting-link-state" | "awaiting-ready" | "syncing" | "ready";
+  readonly probe: boolean;
+  queryWait?: LinkQueryWait;
+  query?: TrunkAuthPayload;
   /** Server-time reading of the last `hello`/`ready`, epoch milliseconds. */
   serverTimeMs: number;
   /** Boot time at which `serverTimeMs` was read; null when there is no usable reading. */
@@ -652,6 +657,10 @@ export class TrunkClient {
   #lastBrokerPongSentBootMs: number | null = null;
   /** null permits a dial. Infinity waits for the first usable boot reading. */
   #resumeHoldOffUntilBootMs: number | null = null;
+  // Support belongs to this process only. A restart may inspect one hello
+  // during the restored wait. Only a new offer permits a signed question.
+  #queryMode: "unknown" | "legacy" | "offered" = "unknown";
+  readonly #startedBootMs: number | null;
   #pendingCloseId?: number;
   /**
    * H9 (review amendment 11): a `bye` left on this link, whichever path sent it.
@@ -684,7 +693,8 @@ export class TrunkClient {
     // the window is measured from THAT -- the process that has to wait is the
     // one that just started, which is exactly the process that does not
     // remember.
-    const anchor = readTrunkPongAnchorBootMs(options.root, this.#bootNowMs() ?? Infinity);
+    this.#startedBootMs = this.#bootNowMs();
+    const anchor = readTrunkPongAnchorBootMs(options.root, this.#startedBootMs ?? Infinity);
     if (anchor !== null) this.#resumeHoldOffUntilBootMs = anchor + RESUME_HOLD_OFF_MS;
     this.#clockSampler =
       options.clockSampler ??
@@ -1078,11 +1088,10 @@ export class TrunkClient {
     if (this.#terminalStopped) {
       return { ok: false, reason: "stopped" };
     }
-    // H7 (amendment 10): a hold-off restored from disk belongs to the window
-    // before the FIRST dial too, because the worker that learned it is gone and
-    // the broker may still be holding its link. Dialling here is exactly the
-    // duplicate connection that gets this node durably quarantined.
-    if (this.#resumeHoldOffRemainingMs() > 0) {
+    // A restored hold-off applies even to the first admission. A probe
+    // may inspect hello but cannot send ordinary auth on a legacy site.
+    const probe = early || this.#queryMode === "offered";
+    if (!probe && this.#resumeHoldOffRemainingMs() > 0) {
       this.#state = "disconnected";
       this.#persistStatus({
         state: "disconnected",
@@ -1092,7 +1101,7 @@ export class TrunkClient {
       this.#scheduleReconnectWithDelay(0);
       return { ok: true };
     }
-    const guard = this.#checkPreConnectGuards();
+    const guard = this.#checkPreConnectGuards(probe);
     if (!guard.ok) {
       return guard;
     }
@@ -1140,12 +1149,15 @@ export class TrunkClient {
 
     // A crash can precede state.active. The previous socket's timestamp
     // cannot bound this admission, so replace it before opening the socket.
-    if (!guardTrunkPongWindow(this.#opts.root)) {
+    // Probes cannot authenticate until the guard is armed on clear. They
+    // must leave the previous worker's durable anchor alone while polling.
+    if (!probe && !guardTrunkPongWindow(this.#opts.root)) {
       this.#state = "disconnected";
       this.#persistStatus({ state: this.#state, reason: "pong-anchor-unavailable", updatedAt: this.#opts.clock.now() });
       this.#scheduleReconnectBackoff();
       return { ok: true };
     }
+    if (early) this.#queryMode = "legacy"; // Spend the one discovery dial even if the transport fails.
     this.#lastBrokerPongSentBootMs = null;
     this.#openingAttempt = true;
     const connId = ++this.#connSeq;
@@ -1156,6 +1168,7 @@ export class TrunkClient {
       earlyOutboundQueue: [],
       closed: false,
       phase: "awaiting-hello",
+      probe,
       serverTimeMs: 0,
       serverTimeAnchorBootMs: null,
       expectedInboundSeq: 1,
@@ -1184,6 +1197,7 @@ export class TrunkClient {
     };
     this.#activeConn = conn;
     this.#state = "connecting";
+    if (probe) this.#armQueryWait(conn, boot);
 
     let handle: TrunkConnection;
     try {
@@ -1336,8 +1350,8 @@ export class TrunkClient {
       return;
     }
 
-    // Unknown `x-*` extension: ignore after validating envelope, channel and `s`.
-    if (rec.t.startsWith("x-")) {
+    // A probe accepts only the hello, the answer or a handshake refusal.
+    if (rec.t.startsWith("x-") && !conn.queryWait) {
       if (rec.ch >= 2 && !conn.activeChannels.has(rec.ch)) {
         this.#closeProtocolError(conn, "unallocated-channel");
         return;
@@ -1354,6 +1368,12 @@ export class TrunkClient {
       this.#emitAudit({ kind: "auth-refused", reason: rec.code });
       this.#scheduleReconnectWithDelay(BACKOFF_MAX_MS);
       return;
+    }
+
+    if (conn.phase === "awaiting-link-state") {
+      if (rec.t === "err" && rec.ch === 0) return this.#handleHandshakeError(conn, rec);
+      if (rec.t !== "link.state") return this.#closeProtocolError(conn, "unexpected-link-state");
+      return this.#handleLinkState(conn, rec);
     }
 
     // Phase-strict validation before any dispatch.
@@ -1394,6 +1414,9 @@ export class TrunkClient {
   }
 
   #handleHello(conn: ActiveConnectionState, hello: TrunkHelloRecord): void {
+    if (conn.queryWait?.expired(this.#bootNowMs())) return this.#closeProtocolError(conn, "link-hello-timeout");
+    conn.queryWait?.cancel();
+    conn.queryWait = undefined;
     const commonVersions = hello.protocolVersions.filter((v) => this.#protocolVersions.includes(v));
     if (commonVersions.length === 0) {
       this.#closeProtocolError(conn, "unsupported-protocol-version");
@@ -1412,6 +1435,14 @@ export class TrunkClient {
       this.#closeProtocolError(conn, "hello-context-mismatch");
       return;
     }
+    const offered = hello.linkQuery === 1;
+    this.#queryMode = offered ? "offered" : "legacy";
+    if (!offered && conn.probe) {
+      // A restart probe or a rolled-back site. No outbound record, no new
+      // anchor and no close evidence about the original connection.
+      this.#handleConnectionLoss(conn, "resume-hold-off", false);
+      return this.#scheduleReconnectWithDelay(0);
+    }
     const clientTime = this.#opts.clock.now();
     // The `ready` deadlines are stamped in SERVER time, so the first moment we
     // read the server's clock is the anchor for the whole connection: a
@@ -1429,22 +1460,98 @@ export class TrunkClient {
       protocolVersions: [...this.#protocolVersions],
       clientTime
     };
-    const canonicalBytes = this.#opts.contract!.canonicalAuthBytes(authPayload);
-    const signature = signTrunkBytes(canonicalBytes, conn.loadedPrivateKeyPem);
+    if (offered) {
+      if (hello.s !== 1 || !commonVersions.includes(2) || !validLinkChallenge(authPayload)) {
+        return this.#closeProtocolError(conn, "invalid-link-challenge");
+      }
+      conn.query = authPayload;
+      const started = this.#checkQueryGuards(conn, authPayload);
+      if (started === null) return;
+      this.#resumeHoldOffUntilBootMs ??= (this.#startedBootMs ?? started) + RESUME_HOLD_OFF_MS;
+      conn.phase = "awaiting-link-state";
+      this.#armQueryWait(conn, started);
+      return this.#sendProof(conn, authPayload, "link.query");
+    }
     conn.phase = "awaiting-ready";
+    this.#sendProof(conn, authPayload, "auth");
+  }
+
+  #armQueryWait(conn: ActiveConnectionState, started: number): void {
+    const wait = new LinkQueryWait(this.#opts.clock, started, () => {
+      if (this.#activeConn === conn && conn.queryWait === wait) this.#handleConnectionLoss(conn, "link-query-timeout", true);
+    });
+    conn.queryWait = wait;
+  }
+
+  // Recheck the approved identity, serving latch and deadlines at both
+  // signatures. Use the final boot reading for the answer timeout.
+  #checkQueryGuards(conn: ActiveConnectionState, payload: TrunkAuthPayload): number | null {
+    const guard = this.#checkPreConnectGuards(true);
+    if (!guard.ok) {
+      this.#teardownConnection(conn, guard.reason, { notifyLoss: false });
+      return null;
+    }
+    const key = this.#loadKey(guard.env);
+    const current = this.#opts.enrolment;
+    if (key.state !== "present" || key.nodeId !== payload.nodeId || key.privateKeyPem !== conn.loadedPrivateKeyPem ||
+        current.nodeId !== payload.nodeId || current.enrolmentRef !== payload.enrolmentRef ||
+        current.endpoint !== payload.endpoint || current.tenantId !== payload.tenantId || current.meshId !== payload.meshId) {
+      this.#handleHandshakeError(conn, { code: "identity-mismatch", retryable: false });
+      return null;
+    }
+    const server = this.#serverClock(conn);
+    if (!server || conn.queryWait?.expired(server.bootMs)) {
+      this.#handleConnectionLoss(conn, "link-query-timeout", true);
+      return null;
+    }
+    if (this.#hardDeadlineBootMs !== null && server.bootMs >= this.#hardDeadlineBootMs) {
+      this.#handleTerminalCause(conn, "hard-expired", "hard-expired");
+      return null;
+    }
+    return !this.#terminalStopped && this.#activeConn === conn && !conn.closed ? server.bootMs : null;
+  }
+
+  #handleLinkState(conn: ActiveConnectionState, answer: LinkStateRecord): void {
+    const query = conn.query;
+    if (!query || !conn.handle || answer.nonce !== query.nonce || !conn.queryWait || conn.queryWait.expired(this.#bootNowMs())) {
+      return this.#closeProtocolError(conn, "invalid-link-state");
+    }
+    if (answer.state === "occupied") {
+      this.#handleConnectionLoss(conn, "link-occupied", false);
+      if (this.#resumeHoldOffRemainingMs() > 0) return this.#scheduleReconnectWithDelay(BACKOFF_MIN_MS);
+      return this.#scheduleReconnectBackoff();
+    }
+    // A clear is the first point at which a probe might authenticate.
+    // Even the initial dial's slot may have disappeared during the query.
+    if (!guardTrunkPongWindow(this.#opts.root)) {
+      return this.#handleConnectionLoss(conn, "pong-anchor-unavailable", true);
+    }
+    if (this.#checkQueryGuards(conn, query) === null) return;
+    conn.queryWait.cancel();
+    conn.queryWait = undefined;
+    const auth = { ...query, clientTime: this.#opts.clock.now() };
+    if (!validLinkChallenge(auth)) return this.#closeProtocolError(conn, "invalid-link-challenge");
+    conn.phase = "awaiting-ready";
+    this.#sendProof(conn, auth, "auth");
+  }
+
+  #sendProof(conn: ActiveConnectionState, authPayload: TrunkAuthPayload, t: "auth" | "link.query"): void {
+    const canonicalBytes = t === "link.query" ? canonicalLinkQueryBytes(authPayload) : this.#opts.contract!.canonicalAuthBytes(authPayload);
+    const signature = signTrunkBytes(canonicalBytes, conn.loadedPrivateKeyPem);
     this.#sendRecord(conn, {
-      t: "auth",
+      t,
       ch: 0,
       nodeId: authPayload.nodeId,
       enrolmentRef: authPayload.enrolmentRef,
       protocolVersions: authPayload.protocolVersions,
-      clientTime,
+      clientTime: authPayload.clientTime,
       signature
     });
   }
 
-  #handleHandshakeError(conn: ActiveConnectionState, err: TrunkErrorRecord): void {
+  #handleHandshakeError(conn: ActiveConnectionState, err: Pick<TrunkErrorRecord, "code" | "retryable" | "retryAfterMs">): void {
     const code = err.code;
+    if (conn.query && code === "challenge-expired") return this.#handleConnectionLoss(conn, code, true);
     this.#teardownConnection(conn, code, { notifyLoss: false });
     if (code === "handshake_busy") {
       this.#state = "handshake-busy";
@@ -1828,6 +1935,8 @@ export class TrunkClient {
       conn.phase = "ready";
       this.#linkGeneration = conn.linkGeneration;
       this.#state = "ready";
+      this.#resumeHoldOffUntilBootMs = null;
+      conn.query = undefined;
       this.#backoffAttempt = 0;
       const now = this.#opts.clock.now();
       const outageMs = this.#lastLostAt !== null ? Math.max(0, now - this.#lastLostAt) : undefined;
@@ -2376,6 +2485,8 @@ export class TrunkClient {
   }
 
   #clearConnectionTimers(conn: ActiveConnectionState): void {
+    conn.queryWait?.cancel();
+    conn.queryWait = undefined;
     if (conn.pingTimer !== null) {
       this.#opts.clock.clearTimeout(conn.pingTimer);
       conn.pingTimer = null;
