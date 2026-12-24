@@ -153,13 +153,13 @@ function parseRevokedRegistryContent(
 
 function readRevokedRegistryUnlocked(root: string): RevokedInstancesRegistryRead {
   const file = revokedInstancesFilePath(root);
-  if (!existsSync(file)) return { ok: true, entries: {}, migratedFromV1: false };
   try {
     const raw = readFileSync(file, "utf8");
     const parsed = parseRevokedRegistryContent(raw);
     if (parsed === null) return { ok: false, entries: {} };
     return { ok: true, entries: parsed.entries, migratedFromV1: parsed.migratedFromV1 };
-  } catch {
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return { ok: true, entries: {} };
     return { ok: false, entries: {} };
   }
 }
@@ -183,15 +183,11 @@ export function persistRevokedInstancesRegistry(
   scopeKey: string,
   ids: readonly string[],
   options?: { readonly timeoutMs?: number; readonly stateRevision?: number }
-): { readonly ok: boolean; readonly busy?: boolean; readonly corrupt?: boolean } {
+): { readonly ok: boolean; readonly busy?: boolean; readonly corrupt?: boolean; readonly entry?: RevokedInstancesScopeEntry } {
   const dir = join(root, "remote-control");
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
   try {
-    chmodSync(dir, 0o700);
-  } catch {
-    // ignore
-  }
-  try {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    try { chmodSync(dir, 0o700); } catch { /* mode requested on creation */ }
     return withLockSync(
       remoteControlLockPath(root),
       () => {
@@ -216,7 +212,7 @@ export function persistRevokedInstancesRegistry(
         const tmp = join(dir, `.revoked-instances.${process.pid}.${randomBytes(6).toString("hex")}.tmp`);
         const body = JSON.stringify({ version: 2, entries: nextEntries }, null, 2) + "\n";
         replaceDurably(tmp, file, body);
-        return { ok: true };
+        return { ok: true, entry: nextEntries[scopeKey] };
       },
       { timeoutMs: options?.timeoutMs ?? 250 }
     );
@@ -278,7 +274,6 @@ export class TrunkInstanceManager {
   readonly #opts: TrunkInstanceManagerOptions;
   readonly #scopeKey: string;
   readonly #revoked = new Set<string>();
-  readonly #pendingPersist = new Set<string>();
   readonly #bound = new Map<string, { status: "live" | "refused"; reason?: string; fingerprint?: string }>();
   readonly #fingerprints = new Map<string, string>();
   readonly #handles = new Map<string, string>();
@@ -287,7 +282,6 @@ export class TrunkInstanceManager {
   #bindNonce: string | null = null;
   #linksActive = false;
   #revisionFloor = 0;
-  #pendingRevision: number | null = null;
   #registryCorrupt = false;
   #needsRewrite = false;
   #persistRetryTimer: unknown = null;
@@ -303,6 +297,10 @@ export class TrunkInstanceManager {
 
   isRegistryCorrupt(): boolean {
     return this.#registryCorrupt;
+  }
+
+  revocationsDurable(): boolean {
+    return !this.#registryCorrupt && !this.#needsRewrite;
   }
 
   currentRevisionFloor(): number {
@@ -329,9 +327,10 @@ export class TrunkInstanceManager {
     this.resetConnectionState();
   }
 
-  #loadRegistryIntoMemory(): void {
-    const loaded = readRevokedInstancesRegistry(this.#opts.root, { timeoutMs: 0 });
-    const result = loaded.ok ? loaded : readRevokedRegistryUnlocked(this.#opts.root);
+  #loadRegistryIntoMemory(): RevokedInstancesScopeEntry | undefined {
+    // Writers publish by atomic rename. Taking a read lock would itself
+    // write and sync an owner record and its directory on every admission.
+    const result = readRevokedRegistryUnlocked(this.#opts.root);
     if (!result.ok) {
       this.#registryCorrupt = true;
       return;
@@ -339,6 +338,11 @@ export class TrunkInstanceManager {
     this.#registryCorrupt = false;
     if (result.migratedFromV1) this.#needsRewrite = true;
     const entry = result.entries[this.#scopeKey];
+    this.#mergeEntry(entry);
+    return entry;
+  }
+
+  #mergeEntry(entry: RevokedInstancesScopeEntry | undefined): void {
     if (entry) {
       this.#revisionFloor = Math.max(this.#revisionFloor, entry.stateRevision);
       for (const id of entry.revoked) {
@@ -354,15 +358,12 @@ export class TrunkInstanceManager {
   }
 
   applyAuthorityRevocations(ids: Iterable<string>, stateRevision: number): readonly string[] {
-    this.#loadRegistryIntoMemory();
     this.#revisionFloor = Math.max(this.#revisionFloor, stateRevision);
-    this.#pendingRevision = Math.max(this.#pendingRevision ?? 0, this.#revisionFloor);
 
     for (const rawId of ids) {
       if (!rawId) continue;
       const wireId = toWireInstanceId(rawId);
       this.#revoked.add(wireId);
-      this.#pendingPersist.add(wireId);
       if (this.#bound.has(wireId)) {
         this.#bound.set(wireId, {
           status: "refused",
@@ -380,7 +381,6 @@ export class TrunkInstanceManager {
 
   raiseRevisionFloor(stateRevision: number): void {
     this.#revisionFloor = Math.max(this.#revisionFloor, stateRevision);
-    this.#pendingRevision = Math.max(this.#pendingRevision ?? 0, this.#revisionFloor);
     this.#flushPendingRevocations();
   }
 
@@ -448,7 +448,6 @@ export class TrunkInstanceManager {
       this.#bound.set(record.instanceId, { status: "refused", reason, fingerprint: finished.fingerprint });
       if (reason === "instance-revoked") {
         this.#revoked.add(record.instanceId);
-        this.#pendingPersist.add(record.instanceId);
         this.#flushPendingRevocations();
       }
       this.#opts.onRefusalRecorded({
@@ -467,9 +466,7 @@ export class TrunkInstanceManager {
   onInstanceRevoked(record: InstanceRevokedRecord): void {
     const wireId = toWireInstanceId(record.instanceId);
     this.#revisionFloor = Math.max(this.#revisionFloor, record.stateRevision);
-    this.#pendingRevision = Math.max(this.#pendingRevision ?? 0, this.#revisionFloor);
     this.#revoked.add(wireId);
-    this.#pendingPersist.add(wireId);
     this.#bound.set(wireId, { status: "refused", reason: "instance-revoked", fingerprint: this.#fingerprints.get(wireId) });
     // Remove from pending bind queue
     for (let i = this.#queue.length - 1; i >= 0; i--) {
@@ -516,42 +513,26 @@ export class TrunkInstanceManager {
   }
 
   #refreshRegistryReadability(): void {
-    const check = readRevokedRegistryUnlocked(this.#opts.root);
-    if (!check.ok) {
-      this.#registryCorrupt = true;
-      return;
-    }
-    const entry = check.entries[this.#scopeKey];
-    if (this.#registryCorrupt) {
-      this.#registryCorrupt = false;
-      if (check.migratedFromV1) this.#needsRewrite = true;
-      if (entry) {
-        this.#revisionFloor = Math.max(this.#revisionFloor, entry.stateRevision);
-        for (const id of entry.revoked) {
-          this.#revoked.add(id);
-        }
-      }
-      if (this.#pendingPersist.size > 0 || this.#pendingRevision !== null || this.#needsRewrite) {
-        this.#flushPendingRevocations();
-      }
-    }
+    if (this.#registryCorrupt) this.#flushPendingRevocations();
+    else this.#loadRegistryIntoMemory();
   }
 
   #flushPendingRevocations(): void {
-    if (this.#pendingPersist.size === 0 && this.#pendingRevision === null && !this.#needsRewrite) return;
-    const ids = [...this.#pendingPersist];
-    const targetRev = Math.max(this.#revisionFloor, this.#pendingRevision ?? 0);
-    const res = persistRevokedInstancesRegistry(this.#opts.root, this.#scopeKey, ids, {
+    const stored = this.#loadRegistryIntoMemory();
+    if (this.#registryCorrupt) return;
+    // The set now includes every distinct stored ID. Equal sizes prove
+    // equality, including when the peer omitted a previously revoked ID.
+    if (!this.#needsRewrite && this.#revisionFloor === (stored?.stateRevision ?? 0) &&
+        this.#revoked.size === (stored?.revoked.length ?? 0)) return;
+    const res = persistRevokedInstancesRegistry(this.#opts.root, this.#scopeKey, [...this.#revoked], {
       timeoutMs: 0,
-      stateRevision: targetRev
+      stateRevision: this.#revisionFloor
     });
+    // A rename can be visible even though its directory sync failed.
+    // Only a successful durable write may clear that obligation.
+    this.#needsRewrite = !res.ok;
     if (res.ok) {
-      this.#registryCorrupt = false;
-      this.#needsRewrite = false;
-      if (this.#pendingRevision !== null && this.#pendingRevision <= targetRev) {
-        this.#pendingRevision = null;
-      }
-      for (const id of ids) this.#pendingPersist.delete(id);
+      this.#mergeEntry(res.entry);
       if (this.#persistRetryTimer !== null) {
         this.#opts.clock.clearTimeout(this.#persistRetryTimer);
         this.#persistRetryTimer = null;
