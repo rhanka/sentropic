@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -262,8 +262,10 @@ describe('accounts: an agreement that the app has ended', () => {
     await N.accept(N.id, await A.digits(A.id)); expect(await asked(A, B, N)).toEqual([false, false, false]); // a yes on one side only is no agreement
     withdrawAll(home.base); const [phone, other, third] = await restart(home, A, B, N) as [Adult, Adult, Adult];
     expect([await asked(phone, other, third), await whom(phone, a), await whom(phone, A.id), await whom(other, b), await whom(third, N.id)]).toEqual([[true, true, false], [A.id, b].sort(), [a], [B.id, a].sort(), []]);
-    const [last, closed] = await restart(home, A, B) as [Adult, Adult]; expect(await asked(last, closed)).toEqual([true, true]);
-    last.home.invited.delete((await closed.family()).number); expect([await asked(last, closed), await whom(last, a)]).toEqual([[true, false], [A.id]]); // a family that the owner has closed had none in force
+    await phone.accept(A.id, await third.digits(N.id)); withdrawAll(home.base); // the same two, with the yes on the other side
+    const [last, closed, never] = await restart(home, A, B, N) as [Adult, Adult, Adult]; expect(await asked(last, closed, never)).toEqual([true, true, false]);
+    const { number } = await closed.family(); last.home.invited.delete(number); expect([await asked(last, closed), await whom(last, a)]).toEqual([[true, false], [A.id]]); // a family that the owner has closed had none in force
+    last.home.invited.add(number); expect([await asked(last, closed), await whom(last, a)]).toEqual([[true, true], [A.id, b].sort()]); // until it is open again
   });
 
   it('should be asked until all of them are given again or refused, not until the first answer', async () => {
@@ -286,6 +288,19 @@ describe('accounts: an agreement that the app has ended', () => {
     const { home, A, B, a, b } = await families(); await home.agree(A, a, B, b); withdrawAll(home.base); const [phone, other] = await restart(home, A, B) as [Adult, Adult]; const tablet = await phone.home.tablet(phone, a);
     expect([(await tablet.call('/friends'))[1], (await tablet.call('/me'))[1], (await tablet.call('/family'))[0], (await phone.call('/friends'))[1], (await phone.call('/me'))[1]]).toEqual([[], { id: a, nickname: [0, 10], kind: 'child' }, 404, [], { id: A.id, nickname: [1, 7], kind: 'adult' }]);
     expect([(await phone.call('/people/erase', { id: a, code: A.code }))[0], await asked(phone), await whom(other, b)]).toEqual([204, [false], [B.id]]);
+    phone.home.base.prepare('update person set nickname = null where id = ?').run(B.id); expect([await whom(other, b), await asked(other)]).toEqual([[], [false]]); // no rule does this; the tables would let it, and a page never gets a person without a nickname
+  });
+
+  it('should be asked on a base of the first version too, which loses nothing when it is opened', async () => {
+    const { home, A, B, a, b } = await families(); const name = await home.agree(A, a, B, b);
+    const old = (): DatabaseSync => { // the same people, agreements and sessions, in the tables of that time
+      const base = new DatabaseSync(':memory:'); base.exec(readFileSync(new URL('./fixtures/accounts/step-1.sql', import.meta.url), 'utf8'));
+      for (const table of ['person', 'may_play_with', 'session']) for (const row of home.base.prepare(`select * from ${table}`).all()) base.prepare(`insert into ${table} values (${Object.keys(row).map(() => '?').join()})`).run(...Object.values(row));
+      return base;
+    };
+    const opened = new Home(old(), home.invited); expect([opened.accounts.agreement(a, b), Object.assign(new Browser(opened), { cookies: A.cookies }).who?.person]).toEqual([name, A.id]);
+    const late = old(); withdrawAll(late); const [phone, other] = await restart(new Home(late, home.invited), A, B) as [Adult, Adult];
+    expect([phone.home.accounts.agreement(a, b), await asked(phone, other), await whom(phone, a), await whom(other, b)]).toEqual([undefined, [true, true], [A.id, b].sort(), [B.id, a].sort()]);
   });
 
   it('should be noted in the same turn as the withdrawal, or not at all', async () => {

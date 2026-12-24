@@ -29,7 +29,7 @@
 - [ ] `BRAC-FL4` — `attention`: a device belongs to the child of the invited adult who types its six digits first. The parent sees a refusal and signs the device out; the screens must say so. Two digits back would close it, as for two friends, for one more step in each family.
 - [x] `BRAC-FL5` — `clarification`: a crash makes no base older. The service of the games tells it from a base that is older. Each copy says in its own file that it is one, and a start on a copy withdraws everything, except on the last copy of an ordinary stop, which a token names once. A mark drawn at each `changed` shows an older file. In doubt, everything is withdrawn. Tried with these accounts on their work of 24 December, 12:47, not committed yet. Nothing changes in this module.
 - [x] `BRAC-FL6` — `clarification`: the requests of a child for a friend stay, because the pages of the games are written with these calls.
-- [x] `BRAC-FL7` — `clarification`: after `withdrawAll`, `again` in `GET /family` tells an adult that agreements are to be given again, until all of them are given or refused. The base keeps the two people of each one in `withdrawn`, and no yes ever comes from there. The page gets these people too: without their `id`, an adult could not refuse them.
+- [x] `BRAC-FL7` — `clarification`: after `withdrawAll`, `again` in `GET /family` tells an adult that agreements are to be given again, until all of them are given or refused. The base keeps the two people of each one in `withdrawn`, and no yes ever comes from there. The page gets these people too: without their `id`, an adult could not refuse them. `withdrawn` is a second step of the tables: a base of the first version opens, and loses nothing.
 
 ## AI Flaky tests
 - [x] Not applicable: no test calls a model.
@@ -53,4 +53,5 @@
   - [ ] `make lint-cluster-mesh`, `make typecheck-cluster-mesh`, the scoped tests, then the whole package in the CI.
   - [x] Independent review of `28f9a520fd`: 1 blocker, 3 major, 11 minor; each one is corrected, or has a sentence that says why not.
   - [x] Second review, of these corrections at `32fa5016b8`: 0 blocker, 0 major, 5 minor; corrected, or one sentence each.
+  - [x] Third review, of `again` at `620e3bef44`: 1 blocker, 0 major, 3 minor; corrected, except the hidden entries of a closed family, which are right.
   - [ ] Version, then merge: not by this branch owner.

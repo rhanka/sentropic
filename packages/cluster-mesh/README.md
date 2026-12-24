@@ -766,7 +766,8 @@ wrong tries lock the adult until an hour has passed since the first one.
    and a restart forgets them. The clock of the machine must not go back: a session
    and six digits would live longer. The version of the tables is in `user_version`,
    which the app leaves alone; a base that a later version has written is refused.
-   So is one that has these tables and no version, from a trial: delete it.
+   So is one that has these tables and no version, from a trial: delete it, and its
+   copies, which would take its place.
 6. `withdrawAll(base)`, before `createAccounts`, each time that the base can be
    older than a no: a copy, or a file that somebody has put back. No device comes
    back, and no yes, not even inside a family. The people stay: the adults sign in,
@@ -809,11 +810,15 @@ wrong tries lock the adult until an hour has passed since the first one.
    agreement in force. It is `false` once all of them are given again or refused, by
    one side or the other: one answer is not enough. Absent means `false`. In
    `people`, `withdrawn` has the people who wait for an answer; whoever is in
-   `friends` too is halfway, one yes of two. Beside each of them, the page offers
-   the six digits, as for a new friend, and the no: `/connections/refuse {for, id}`.
-   It never agrees by itself, and does not say « you had agreed »: the base can be
-   older than a no, so somebody who was refused since can be there too. A child sees
-   nothing of it.
+   `friends` too is halfway, one yes of two. An entry also goes away without an
+   answer, and `again` with the last one: while the owner has closed one of the two
+   families, and for good when one of the two people is erased. Beside each of them,
+   the page offers the six digits, as for a new friend, and the no:
+   `/connections/refuse {for, id}`. The digits are given for the member,
+   `/connections/digits {for}`, never for the person who waits.
+   The page never agrees by itself, and does not say « you had agreed »: the base can
+   be older than a no, so somebody who was refused since can be there too. A child
+   sees nothing of it.
 
 The relations are also written in the language of engram, in
 `src/accounts/families.yaml`; a test compares them with the tables.

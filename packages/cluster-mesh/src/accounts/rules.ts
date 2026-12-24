@@ -279,7 +279,7 @@ export function createRules({ base, words, isInvited, changed, log, now }: Rules
       };
       const members = familyOf(adult.id).flatMap((row): Member[] => {
         const person = shown(row);
-        const withdrawn = withdrawnOf(row.id).filter(({ a, b }) => areOpen(a, b)).map(({ a, b }) => shown(personOf(a === row.id ? b : a)!)!);
+        const withdrawn = withdrawnOf(row.id).filter(({ a, b }) => areOpen(a, b)).flatMap(({ a, b }) => shown(personOf(a === row.id ? b : a)!) ?? []);
         return person ? [{ ...person, devices: devicesOf(row.id, now()).length, wishes: JSON.parse(row.wishes) as Nickname[], friends: linesOf(row.id).flatMap((line) => friend(line, row.id)), withdrawn }] : [];
       });
       return { number: adult.number!, invited: isInvited(adult.number!), ready: adult.code !== null, locked: isLocked(adult), again: members.some((member) => member.withdrawn.length > 0), people: members };
