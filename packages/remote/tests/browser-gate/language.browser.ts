@@ -33,11 +33,11 @@ for (const [locale, lang, theme] of [
     await page.getByRole('button', { name: messages['stop.confirm'][lang], exact: true }).waitFor();
     await check('stop');
     await page.getByRole('button', { name: messages['stop.cancel'][lang], exact: true }).click();
-    await workstation(t, live, ['shell-1']);
-    await page.getByRole('button', { name: 'shell-1', exact: true }).click();
+    await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name: 'Weekly report' });
+    await page.getByRole('button', { name: 'Weekly report', exact: true }).click();
     await page.getByRole('button', { name: messages['control.take'][lang], exact: true }).waitFor();
     assert.equal(await page.locator('#terminal-panel').isVisible(), true);
-    await page.getByText(messages['work.idle'][lang], { exact: true }).waitFor();
+    await page.locator('#terminal-heading').getByText('Weekly report', { exact: true }).waitFor();
     await check('session');
     // The stop that was just sent: its facts, then the lock that the next connection shows.
     await page.getByRole('button', { name: messages['stop.allName'][lang], exact: true }).click();
