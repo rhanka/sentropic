@@ -105,8 +105,9 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
   socket.on('message', (data) => {
     for (const frame of decoder.push(new Uint8Array(data as Buffer))) { received.push(frame); answer(frame); }
   });
-  await received.next(expected);
+  const first = await received.next(expected);
   return Object.assign(received, {
+    first,
     says,
     grant: () => grant(),
     /** Everything that was typed in its terminals, also what `next` went past. */

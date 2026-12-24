@@ -4,7 +4,10 @@ import { tab, workstation } from './fixtures/live/peers.ts';
 import { liveRuntime } from './fixtures/live/runtime.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { systemClock } from '../src/broker/protocol.ts';
+import type { LiveRuntime } from './fixtures/live/runtime.ts';
 import pg from 'pg';
 import { parse } from 'yaml';
 import { createWorkspaceAuthority } from '../src/server/workspace-verifier.ts';
@@ -181,6 +184,97 @@ async function setup(): Promise<void> {
     await client.query(boundAudit);
     await client.query(boundEnrollment);
     await client.query(boundIdentity);
+  });
+}
+
+const health = async (live: LiveRuntime, path: string) =>
+  fetch(`http://127.0.0.1:${live.healthPort}/${path}`);
+
+async function eventually(check: () => Promise<boolean>, message: string) {
+  const deadline = Date.now() + 12_000;
+  while (!await check()) {
+    assert.ok(Date.now() < deadline, message);
+    await sleep(100);
+  }
+}
+
+async function site(t: TestContext) {
+  const live = await liveRuntime(t, {}, { app: url(app), writer: url(writer) }, {
+    clock: systemClock, qualifiedClock: undefined, brokerGeneration: undefined, controlStateStore: undefined,
+  });
+  await eventually(async () => !(await (await health(live, 'healthz/control')).json()).brokerFencePending,
+    'the real seven-second predecessor barrier did not complete');
+  return live;
+}
+
+async function silence(seconds: number, during: (client: pg.Client) => Promise<void>, entry = false) {
+  await inspect(async client => {
+    const tables = await client.query<{ name: string }>(`select format('%I.%I', schemaname, tablename) as name
+      from pg_tables where schemaname not in ('pg_catalog', 'information_schema') order by 1`);
+    await client.query('begin');
+    const names = entry ? ['remote.cme_enrolments'] : tables.rows.map(row => row.name);
+    await client.query(`lock table ${names.join(',')} in access exclusive mode`);
+    const end = Date.now() + seconds * 1_000;
+    try {
+      await during(client);
+      await sleep(Math.max(0, end - Date.now()));
+    } finally { await client.query('commit'); }
+  });
+}
+
+async function take(t: TestContext, live: LiveRuntime) {
+  const phone = await tab(t, live, 's1');
+  const challenge = await phone.startCeremony();
+  assert.equal((await live.request(live.provider.approve(challenge.location, Date.now()))).status, 303);
+  const grant = await phone.retry(challenge.id);
+  assert.equal(grant.state, 'granted');
+  return () => phone.type(Number(grant.epoch), 1);
+}
+
+test('a silent enrollment read during entry permits a retry, a missing enrollment refuses it', { skip }, async t => {
+  await setup();
+  const live = await site(t);
+  await silence(5, async () => {
+    const { first } = await workstation(t, live, [], 'err');
+    assert.equal(first.code, 'broker-generation-unconfirmed');
+    assert.equal(first.retryable, true);
+  }, true);
+  const desk = await workstation(t, live, []);
+  await inspect(client => client.query('delete from remote.cme_enrolments'));
+  const revoked = await desk.next('err');
+  assert.equal(revoked.code, 'public-key-revoked');
+  assert.equal(revoked.retryable, false);
+});
+
+for (const seconds of [3, 5, 10]) {
+  test(`a controlled workstation survives ${seconds} seconds of PostgreSQL silence without replaying input`, { skip }, async t => {
+    await setup();
+    const live = await site(t);
+    const { tenantId, ownerUserId: userId } = live.config;
+    await asMigration(client => seedWorkspace(client, { tenantId, userId, workspaceId: 'ws-live', name: 'Live' }));
+    const desk = await workstation(t, live, ['s1']);
+    const key = await take(t, live);
+    await silence(seconds, async client => {
+      await sleep(2_000);
+      key();
+      await sleep(700);
+      const waiting = await client.query(`select count(*)::int as n from pg_stat_activity
+        where datname = current_database() and wait_event_type = 'Lock'`);
+      assert.ok(waiting.rows[0].n > 0);
+      assert.equal(desk.typed(), '');
+    });
+    await eventually(async () => {
+      const status = await (await health(live, 'healthz/control')).json();
+      assert.deepEqual(status.latches, []);
+      return status.audit && status.brokerGenerationConfirmedAgeMs < 2_000;
+    }, 'the same boot did not regain authority and a working audit writer');
+    assert.equal(desk.typed(), '');
+    const next = await workstation(t, live, ['s1']);
+    const freshKey = await take(t, live);
+    freshKey();
+    await next.next('term.in');
+    assert.equal(next.typed(), 'a');
+    assert.equal((await health(live, 'readyz/control')).status, 200);
   });
 }
 
