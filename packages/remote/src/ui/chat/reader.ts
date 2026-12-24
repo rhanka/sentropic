@@ -3,22 +3,38 @@ import { createParser } from 'eventsource-parser';
 
 export type Fields = Record<string, unknown>;
 export type ChatEvent = Extract<StreamHubEvent, { streamId: string }> & { data: Fields };
-export type FeedState = 'connecting' | 'live' | 'offline' | 'unavailable' | 'revoked' | 'gap';
+/** `unavailable`: this session gives no conversation. `closed`: this view of it is over. */
+export type FeedState = 'connecting' | 'live' | 'offline' | 'unavailable' | 'closed';
+export interface Start {
+  /** The site goes on from the last event of this page. */
+  readonly continued: boolean;
+  /** What happened before the first event is lost on the site. */
+  readonly truncated: boolean;
+  readonly events: readonly ChatEvent[];
+}
 export interface Consumer {
   state(value: FeedState): void;
-  reset(continued: boolean): void;
+  /** The answer of the site to a page that opens the conversation, or that lost its place in it. */
+  start(from: Start): void;
   apply(event: ChatEvent): void;
   receipt?(data: Fields): void;
 }
 
 export const sessionPath = (sid: string) => '/api/v1/chat/sessions/' + encodeURIComponent(sid);
+/** What each request of the conversation carries. The view is a secret of this page. */
+export const requestOptions = (view: string): RequestInit & { headers: Record<string, string> } => ({
+  credentials: 'same-origin', cache: 'no-store', redirect: 'error', mode: 'same-origin', headers: { 'X-Remote-View': view },
+});
 const cursorPattern = /^[A-Za-z0-9_-]{1,511}$/;
 class Resync extends Error {}
 
 /** How long the page waits for one answer. */
 export const REQUEST_LIMIT_MS = 10_000;
+// A stream that ends at once is not a sound one: the wait before the next try goes on growing.
+const SOUND_MS = 10_000;
+const FIRST_RETRY_MS = 250;
 
-async function bounded(response: Response, signal: AbortSignal, limit: number, accept: (chunk: string) => void) {
+export async function bounded(response: Response, signal: AbortSignal, limit: number, accept: (chunk: string) => void) {
   if (!response.body) throw new Error('No body');
   const reader = response.body.getReader();
   const cancel = () => { void reader.cancel().catch(() => {}); };
@@ -38,30 +54,33 @@ async function bounded(response: Response, signal: AbortSignal, limit: number, a
 export function connectChat(fetcher: typeof fetch, sid: string, view: string, consumer: Consumer, previous?: string) {
   let cursor = previous;
   let bootstrap = true;
+  let unsupported = false;
   let stopped = false;
   let attempt = 0;
   let retry: ReturnType<typeof setTimeout>;
   let request: AbortController;
-  const apply = (event: ChatEvent) => {
+  // What the page refuses is not read: the cursor stays, and the conversation is asked for again.
+  const give = (run: () => void) => {
     if (stopped) return;
-    try { consumer.apply(event); } catch { throw new Resync(); }
+    try { run(); } catch { throw new Resync(); }
   };
 
   async function read() {
     request = new AbortController();
+    let since = Infinity;
     const timer = () => setTimeout(() => request.abort(), bootstrap ? REQUEST_LIMIT_MS : 60000);
     let deadline = timer();
-    const get = (endpoint: string, accept: string) => fetcher(sessionPath(sid) + endpoint, {
-      signal: request.signal, credentials: 'same-origin', cache: 'no-store', redirect: 'error', mode: 'same-origin',
-      headers: { Accept: accept, 'X-Remote-View': view, 'X-Remote-Server-Tool-Approval': '1',
-        ...(cursor ? { 'Last-Event-ID': cursor } : {}) },
-    });
+    const get = (endpoint: string, accept: string) => {
+      const { headers, ...options } = requestOptions(view);
+      return fetcher(sessionPath(sid) + endpoint, { ...options, signal: request.signal,
+        headers: { ...headers, Accept: accept, 'X-Remote-Server-Tool-Approval': '1', ...(cursor ? { 'Last-Event-ID': cursor } : {}) } });
+    };
     const check = (response: Response) => {
       if (stopped) return false;
       if (response.ok) return true;
       if (response.status === 409) throw new Resync();
       if (response.status >= 500) throw new Error('Unavailable');
-      consumer.state(response.status === 404 ? 'unavailable' : 'revoked');
+      consumer.state(response.status === 404 ? 'unavailable' : 'closed');
       return false;
     };
     try {
@@ -76,21 +95,21 @@ export function connectChat(fetcher: typeof fetch, sid: string, view: string, co
           consumer.state('unavailable');
           return;
         }
-        consumer.reset(data.continued === true);
-        if (data.truncated || data.reason === 'gap') consumer.state('gap');
-        for (const frame of data.events) apply({ ...frame, type: frame.eventType });
+        const events = data.events.map(({ eventType, ...frame }: Fields) => ({ ...frame, type: eventType }) as ChatEvent);
+        give(() => consumer.start({ continued: data.continued === true, truncated: data.truncated === true, events }));
         if (Array.isArray(data.receipts)) {
           for (const receipt of data.receipts) consumer.receipt?.(receipt);
         }
         cursor = data.cursor;
         bootstrap = false;
+        unsupported = data.reason === 'unsupported';
+        if (unsupported) consumer.state('unavailable');
       }
       clearTimeout(deadline);
       deadline = timer();
       const response = await get('/stream', 'text/event-stream');
       if (!check(response)) return;
       if (!response.headers.get('content-type')?.startsWith('text/event-stream')) throw new Resync();
-      let unsupported = false;
       const parser = createParser({
         maxBufferSize: 65536,
         onError() { throw new Resync(); },
@@ -109,11 +128,11 @@ export function connectChat(fetcher: typeof fetch, sid: string, view: string, co
             if (row.resync || row.data?.resync) throw new Resync();
             unsupported = row.data?.reason === 'unsupported';
             consumer.state(unsupported ? 'unavailable' : 'live');
-            attempt = 0;
+            since = Date.now();
             return;
           }
           if (!event || !id || !cursorPattern.test(id)) throw new Resync();
-          apply({ ...row, type: event });
+          give(() => consumer.apply({ ...row, type: event }));
           cursor = id;
           if (unsupported && event === 'status' && row.data?.state === 'capabilities' &&
               row.data.structuredDeltas === 'installed-qualified') {
@@ -132,12 +151,15 @@ export function connectChat(fetcher: typeof fetch, sid: string, view: string, co
       if (error instanceof Resync || error instanceof SyntaxError) {
         bootstrap = true;
         cursor = undefined;
-        consumer.state('gap');
       }
     } finally { clearTimeout(deadline); request.abort(); }
     if (stopped) return;
+    if (Date.now() - since >= SOUND_MS) attempt = 0;
+    const delay = attempt ? Math.min(15000, 1000 * 2 ** (attempt - 1)) : FIRST_RETRY_MS;
+    attempt++;
+    // Before the state is told: who hears it can stop this reader, and with it the next try.
+    retry = setTimeout(read, delay);
     consumer.state('offline');
-    retry = setTimeout(read, Math.min(15000, 1000 * 2 ** attempt++));
   }
   consumer.state('connecting');
   void read();

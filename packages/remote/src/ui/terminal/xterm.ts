@@ -1,17 +1,27 @@
 import { Terminal } from '@xterm/xterm/lib/xterm.mjs';
 import { FitAddon } from '@xterm/addon-fit/lib/addon-fit.mjs';
 import { setLabel } from '../i18n/text.ts';
+import { scrollTerminal } from './scroll.ts';
+import { gridOf } from './size.ts';
 
 export interface TerminalCallbacks {
   key(data: string): void;
   paste(data: string): void;
+  /** Other lines are on screen. */
+  scrolled(): void;
 }
 
 export interface TerminalSurface {
   readonly cols: number;
   readonly rows: number;
+  /** The program asked to be told where a paste begins and ends. */
+  readonly pasteMode?: boolean;
+  /** False while the person reads above the last line. */
+  readonly atEnd?: boolean;
+  toEnd?(): void;
   write(bytes: Uint8Array, reply: ((data: string) => void) | undefined, done: () => void): void;
   reset(): void;
+  /** The size of the program on the workstation: its lines are drawn as it wrote them, whatever the size of the page. */
   hostSize?(cols: number, rows: number): void;
   setInputEnabled(enabled: boolean): void;
   focus(): void;
@@ -55,11 +65,14 @@ export const createXterm: MountTerminal = (host, callbacks) => {
   terminal.loadAddon(fit);
   let replyToOutput: ((data: string) => void) | undefined;
   installOutputPolicy(terminal, (data) => replyToOutput?.(data));
-  terminal.open(host);
+  const grid = host.appendChild(host.ownerDocument.createElement('div'));
+  grid.className = 'remote-grid';
+  terminal.open(grid);
   fit.fit();
-  let recovering = false;
+  const scroll = scrollTerminal(host, terminal, callbacks.scrolled);
   const resize = new ResizeObserver(() => {
-    if (!recovering && host.clientWidth && host.clientHeight) fit.fit();
+    if (!host.dataset.hostGrid && host.clientWidth && host.clientHeight) fit.fit();
+    scroll.settle();
   });
   resize.observe(host);
 
@@ -100,9 +113,13 @@ export const createXterm: MountTerminal = (host, callbacks) => {
     if (!item) return;
     writing = true;
     replyToOutput = item.reply;
+    const written = scroll.hold();
     terminal.write(item.bytes, () => {
+      // The library goes on with what it holds when the terminal is gone.
+      if (events.signal.aborted) return;
       writing = false;
       replyToOutput = undefined;
+      written();
       item.done?.();
       drain();
     });
@@ -110,12 +127,20 @@ export const createXterm: MountTerminal = (host, callbacks) => {
   return {
     get cols() { return terminal.cols; },
     get rows() { return terminal.rows; },
+    get pasteMode() { return terminal.modes.bracketedPasteMode; },
+    get atEnd() { return scroll.atEnd; },
+    toEnd() { scroll.toEnd(); },
     write(bytes, reply, done) { queue.push({ bytes, reply, done }); drain(); },
     hostSize(cols, rows) {
-      if (cols < 1 || rows < 1 || cols > 1000 || rows > 1000) return;
-      recovering = true;
-      host.dataset.hostGrid = 'true';
-      terminal.resize(cols, rows);
+      if (!gridOf({ cols, rows })) return;
+      // What came before it is drawn at the former size.
+      queue.push({ bytes: new Uint8Array(), done() {
+        host.dataset.hostGrid = 'true';
+        const resized = scroll.hold(false);
+        terminal.resize(cols, rows);
+        resized();
+      } });
+      drain();
     },
     reset() {
       // CAN cancels a partial escape sequence before RIS resets the display.
@@ -132,6 +157,7 @@ export const createXterm: MountTerminal = (host, callbacks) => {
     dispose() {
       events.abort();
       resize.disconnect();
+      scroll.dispose();
       replyToOutput = undefined;
       queue.length = 0;
       terminal.dispose();

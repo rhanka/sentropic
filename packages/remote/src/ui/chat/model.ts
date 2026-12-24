@@ -1,123 +1,261 @@
 import type { ChatEvent, Fields } from './reader.ts';
 
-export type Tool = {
-  type: 'tool-call'; toolCallId: string; toolName: string; args: string;
-  status: 'running' | 'completed' | 'failed'; result?: string; truncated?: boolean;
-};
-export type Permission = {
-  type: 'permission'; displayId: string; approvalId?: string; toolCallId: string; toolName: string;
-  detail: string; target: string; scope: string; expiresAt: number; argsDigest: string; value?: string;
-};
-export type Block = Tool | Permission | { type: 'text'; text: string; truncated?: boolean };
-export type Message = { role: 'user' | 'assistant'; blocks: Block[]; status?: string };
-export interface Projection {
-  messages: Map<string, Message>;
-  pending: Map<string, Permission>;
-  capabilities?: Fields;
-  gap: boolean;
-  invalidate(): void;
-  apply(event: ChatEvent): boolean;
+// A `key` holds an identifier of the workstation. It stays inside the page: `thread.ts` gives the
+// elements a number of its own.
+export interface Text { readonly type: 'text'; readonly key: string; text: string; cut: boolean }
+export interface Tool {
+  readonly type: 'tool-call'; readonly key: string; name: string; args: string;
+  status: 'running' | 'completed' | 'failed'; result?: string; cut: boolean;
+}
+export interface Permission {
+  readonly type: 'permission'; readonly key: string; readonly tool: string; readonly target: string;
+  readonly detail: string; readonly scope: string; readonly expiresAt: number; outcome?: string;
+}
+export type Block = Text | Tool | Permission;
+
+/** One side of a turn. */
+export interface Message {
+  readonly key: string;
+  readonly role: 'user' | 'assistant';
+  readonly blocks: Block[];
+  /** How the turn ended: `stop`, or a failure. */
+  end?: string;
+  /** Something is missing before this message. */
+  gap?: boolean;
+  /** Another one as soon as the content changes, and only then. */
+  version: string;
+}
+type Turns = Map<string, Message>;
+type Piece = Pick<ChatEvent, 'type' | 'streamId' | 'data'>;
+
+/** What the page keeps of the live conversation, in characters. A block counts for some by itself. */
+export const LIMIT = 2 ** 20;
+const KEPT = LIMIT * 0.75;
+const BLOCK = 512;
+/** The same for the request of one call. A workstation tells 16 KiB of it at most. */
+const REQUEST = 2 ** 16;
+/** The positions in which an exact repeat is told from a conflict. */
+const WINDOW = 512;
+const EVENT = 65536;
+// They speak of the feed, not of a turn. The last one counts.
+const NOTICES: readonly unknown[] = ['capabilities', 'delivery'];
+
+let versions = 0;
+const touch = (message: Message) => { message.version = String(++versions); return message; };
+const cut = (data: Fields) => data.truncated === true;
+
+function side(turns: Turns, role: Message['role'], turn: string): Message {
+  const key = role + ':' + turn;
+  const message = turns.get(key) ?? { key, role, blocks: [], version: '' };
+  turns.set(key, message);
+  return touch(message);
 }
 
-export function projection(): Projection {
-  const messages = new Map<string, Message>();
-  const pending = new Map<string, Permission>();
+function say(blocks: Block[], text: string, truncated: boolean) {
+  const last = blocks.at(-1);
+  if (last?.type === 'text') { last.text += text; last.cut ||= truncated; }
+  // Two texts never follow each other: what comes before names a text, whatever its pieces were.
+  else blocks.push({ type: 'text', key: 'after:' + (last?.key ?? ''), text, cut: truncated });
+}
+
+/** The request of a call goes on. Its start names its file: one that is too long loses its end. */
+function ask(tool: Tool, more: string): Tool {
+  const args = tool.args + more;
+  tool.args = args.slice(0, REQUEST);
+  tool.cut ||= args.length > REQUEST;
+  return tool;
+}
+
+/** Adds one event to its turn. */
+function reduce(turns: Turns, { type, streamId, data }: Piece): void {
+  if (type === 'status') {
+    if (data.state === 'user_message') {
+      const { blocks } = side(turns, 'user', streamId);
+      blocks.length = 0;
+      say(blocks, String((data.message as Fields).content), cut(data));
+      // The answer of the agent starts here, before its first word.
+      side(turns, 'assistant', streamId);
+    } else if (data.state === 'started') side(turns, 'assistant', streamId);
+    else if (data.state === 'approval_required') {
+      const { displayId, toolName, target, detail, scope, expiresAt } = data;
+      side(turns, 'assistant', streamId).blocks.push({
+        type: 'permission', key: 'permission:' + displayId, tool: String(toolName), target: String(target),
+        detail: String(detail), scope: String(scope), expiresAt: Number(expiresAt),
+      });
+    } else if (data.state === 'approval_resolved') {
+      for (const message of turns.values()) for (const block of message.blocks) {
+        if (block.key === 'permission:' + data.displayId && block.type === 'permission') { block.outcome = String(data.outcome); touch(message); }
+      }
+    }
+    return;
+  }
+  const known = type === 'content_delta' || type === 'done' || type === 'error' || type.startsWith('tool_call_');
+  if (!known) return;
+  const message = side(turns, 'assistant', streamId);
+  const { blocks } = message;
+  if (type === 'content_delta') say(blocks, String(data.delta), cut(data));
+  else if (type === 'done' || type === 'error') message.end = String(data.finishReason ?? data.code);
+  else {
+    const key = 'tool:' + data.tool_call_id;
+    let tool = blocks.find((block): block is Tool => block.key === key);
+    if (!tool) blocks.push(tool = { type: 'tool-call', key, name: '', args: '', status: 'running', cut: false });
+    if (type === 'tool_call_start') { tool.name = String(data.name); tool.args = ''; ask(tool, String(data.args ?? '')); }
+    else if (type === 'tool_call_delta') ask(tool, String(data.delta));
+    else if (type === 'tool_call_result' && tool.status === 'running') {
+      const { status, output } = data.result as Fields;
+      tool.status = status === 'completed' ? 'completed' : 'failed';
+      tool.result = String(output);
+    }
+    tool.cut ||= cut(data);
+  }
+}
+
+/** The turns of one older page, in its order. */
+export function turnsOf(events: readonly Piece[]): Message[] {
+  const turns: Turns = new Map();
+  for (const event of events) reduce(turns, event);
+  return [...turns.values()];
+}
+
+/** A page can end inside a turn that the next one goes on with: it is one turn. */
+function join(head: Message, tail: Message): Message {
+  const blocks = head.blocks.map((block): Block => ({ ...block }));
+  for (const block of tail.blocks) {
+    const last = blocks.at(-1);
+    const at = blocks.findIndex(({ key }) => key === block.key);
+    if (block.type === 'text' && last?.type === 'text') {
+      // The text on screen keeps its place in the page: it grows by its beginning.
+      blocks[blocks.length - 1] = { ...block, text: last.text + block.text, cut: last.cut || block.cut };
+    } else if (at >= 0 && block.type === 'tool-call') {
+      const { name, args, cut } = blocks[at] as Tool;
+      blocks[at] = ask({ ...block, name: block.name || name, args, cut: cut || block.cut }, block.args);
+    } else blocks.push({ ...block });
+  }
+  // Each part names its first text alike. The one on screen keeps its name, the older one takes another.
+  const taken = new Set<string>();
+  for (let index = blocks.length - 1; index >= 0; index--) {
+    let { key } = blocks[index];
+    while (taken.has(key)) key = 'before:' + key;
+    taken.add(key);
+    blocks[index] = { ...blocks[index], key };
+  }
+  return { ...tail, blocks, gap: head.gap || tail.gap, version: head.version + '+' + tail.version };
+}
+
+/** Parts of one conversation, oldest first. */
+export function joined(parts: readonly (readonly Message[])[]): Message[] {
+  const messages: Message[] = [];
+  for (const message of parts.flat()) {
+    const last = messages.at(-1);
+    if (last?.key === message.key) messages[messages.length - 1] = join(last, message);
+    else messages.push(message);
+  }
+  return messages;
+}
+
+const weight = (block: Block) => BLOCK + (block.type === 'text' ? block.text.length
+  : block.type === 'tool-call' ? block.args.length + (block.result?.length ?? 0) : block.target.length + block.detail.length);
+const weigh = (messages: Iterable<Message>) =>
+  [...messages].reduce((sum, { blocks }) => blocks.reduce((total, block) => total + weight(block), sum), 0);
+
+const turnOf = ({ key }: Message) => key.slice(key.indexOf(':') + 1);
+
+/**
+ * What stays on screen above a newer reading: everything before the first message that it tells again.
+ * `near`: the two follow each other, nothing is missing between them.
+ */
+export function above(shown: readonly Message[], newer: readonly Message[]): { messages: readonly Message[]; near: boolean } {
+  const told = new Set(newer.map(({ key }) => key));
+  const at = shown.findIndex(({ key }) => told.has(key));
+  const messages = at < 0 ? [...shown] : shown.slice(0, at);
+  // The oldest ones leave first: they can be asked for again.
+  for (let size = weigh(messages); size > LIMIT;) size -= weigh([messages.shift()!]);
+  return { messages, near: at >= 0 && turnOf(shown[at]) === turnOf(newer[0]) };
+}
+
+/** The live conversation. `gap`: something is missing before its first event. */
+export function projection(gap = false) {
+  const turns: Turns = new Map();
   const positions = new Map<string, number>();
   const seen = new Map<string, string>();
-  let bytes = 0;
+  let capabilities: Fields | undefined;
+  let missing = gap;
+  let size = 0;
+  let remembered = 0;
 
-  const model: Projection = {
-    messages, pending, gap: false,
-    invalidate() {
-      for (const permission of pending.values()) delete permission.approvalId;
-    },
-    apply(event) {
-      const { type, streamId, sequence, data } = event;
-      if (!streamId || !Number.isSafeInteger(sequence) || sequence <= 0 || !data) throw Error('Invalid frame');
-      const key = JSON.stringify([streamId, sequence]);
-      const payload = JSON.stringify([type, data]);
-      if (seen.get(key) === payload) return false;
-      if (positions.has(streamId) && sequence !== positions.get(streamId)! + 1) throw Error('Sequence gap');
-      const size = new TextEncoder().encode(payload + key).length;
-      if (size > 65536) throw Error('Oversized event');
-      if (seen.size >= 512 || bytes + size > 1048576) {
-        // Drop whole turns at the memory boundary. Never leave an actionable partial card.
-        messages.clear();
-        seen.clear();
-        positions.clear();
-        model.invalidate();
-        pending.clear();
-        bytes = 0;
-        model.gap = true;
+  const place = ({ streamId, sequence }: ChatEvent) => sequence + ' ' + streamId;
+  // The site dates a message when it receives it: a repeat can carry another date.
+  const content = ({ type, data }: ChatEvent) => JSON.stringify([type, data], (key, value) => key === 'createdAt' ? undefined : value);
+  const notice = ({ type, data }: ChatEvent) => type === 'status' && NOTICES.includes(data.state);
+
+  // The oldest blocks leave first, then the head of a text that is too long by itself.
+  function trim() {
+    size = weigh(turns.values());
+    if (size <= LIMIT) return;
+    while (size > KEPT) {
+      const [first, ...others] = turns.values();
+      const [block] = first.blocks;
+      if (others.length || first.blocks.length > 1) {
+        first.blocks.shift();
+        size -= block ? weight(block) : 0;
+        if (!first.blocks.length && others.length) turns.delete(first.key);
+      } else {
+        if (block.type === 'text') block.text = block.text.slice(-KEPT);
+        size = KEPT;
       }
-      if (sequence !== 1 && !positions.has(streamId)) model.gap = true;
-      bytes += size;
-      seen.set(key, payload);
-      positions.set(streamId, sequence);
-      if (type === 'status') {
-        if (data.state === 'capabilities') {
-          if (model.capabilities?.revision !== data.revision || data.permissionResponse !== 'installed-qualified' ||
-              data.structuredDeltas !== 'installed-qualified' || data.completePermissionContext !== 'installed-qualified') {
-            model.invalidate();
-          }
-          model.capabilities = data;
-          return true;
-        }
-        if (data.state === 'delivery') return true;
-        if (data.state === 'gap') throw Error('Source gap');
-        if (data.state === 'user_message') {
-          const message = data.message as Fields;
-          messages.set('user:' + message.id, {
-            role: 'user', blocks: [{ type: 'text', text: String(message.content), truncated: !!data.truncated }],
-          });
-          return true;
-        }
-        if (data.state === 'approval_resolved') {
-          const card = pending.get(String(data.displayId));
-          if (card) { card.value = String(data.outcome); delete card.approvalId; pending.delete(card.displayId); }
-          return true;
-        }
+    }
+    const [first] = turns.values();
+    first.gap = true;
+    touch(first);
+  }
+
+  return {
+    get messages(): readonly Message[] { return [...turns.values()]; },
+    get capabilities() { return capabilities; },
+    /** False for an exact repeat. A conflict or a missing position throws: only a new reading settles it. */
+    apply(event: ChatEvent): boolean {
+      const { streamId, sequence, data } = event;
+      if (!streamId || !Number.isSafeInteger(sequence) || sequence <= 0 || !data) throw new Error('Invalid frame');
+      const key = place(event);
+      const value = content(event);
+      if (seen.get(key) === value) return false;
+      const last = positions.get(streamId);
+      if (!notice(event) && last !== undefined && sequence !== last + 1) throw new Error('Sequence conflict');
+      if (value.length > EVENT) throw new Error('Oversized event');
+      if (data.state === 'gap') throw new Error('Source gap');
+      seen.set(key, value);
+      remembered += value.length;
+      for (const [old, { length }] of seen) {
+        if (seen.size <= WINDOW && remembered <= LIMIT) break;
+        seen.delete(old);
+        remembered -= length;
       }
-      const id = 'assistant:' + streamId;
-      const message: Message = messages.get(id) ?? { role: 'assistant', blocks: [] };
-      const blocks = message.blocks;
-      if (type === 'status' && data.state === 'approval_required') {
-        const card = { ...data, type: 'permission' } as Permission;
-        const old = pending.get(card.displayId);
-        if (old) delete old.approvalId;
-        if (pending.size >= 128 && !old) throw Error('Too many requests');
-        pending.set(card.displayId, card);
-        blocks.push(card);
-      } else if (type === 'content_delta') {
-        const last = blocks.at(-1);
-        if (last?.type === 'text') { last.text += data.delta; last.truncated ||= !!data.truncated; }
-        else blocks.push({ type: 'text', text: String(data.delta), truncated: !!data.truncated });
-      } else if (type.startsWith('tool_call_')) {
-        let tool = blocks.find((b): b is Tool => b.type === 'tool-call' && b.toolCallId === data.tool_call_id);
-        if (!tool) {
-          tool = { type: 'tool-call', toolCallId: String(data.tool_call_id), toolName: '', args: '', status: 'running' };
-          blocks.push(tool);
-        }
-        if (type === 'tool_call_start') {
-          tool.toolName = String(data.name);
-          tool.args = String(data.args ?? '');
-        } else if (type === 'tool_call_delta') tool.args += data.delta;
-        else if (type === 'tool_call_result' && tool.status === 'running') {
-          const result = data.result as Fields;
-          tool.status = result.status === 'completed' ? 'completed' : 'failed';
-          tool.result = String(result.output);
-        }
-        tool.truncated ||= !!data.truncated;
-      } else if (type === 'done' || type === 'error') {
-        message.status = String(data.finishReason ?? data.code);
-        for (const b of blocks) if (b.type === 'permission') {
-          delete b.approvalId;
-          if (pending.get(b.displayId) === b) pending.delete(b.displayId);
-        }
-      } else if (type !== 'status' || data.state !== 'started') return true;
-      messages.set(id, message);
+      positions.set(streamId, Math.max(last ?? 0, sequence));
+      if (notice(event)) { if (data.state === 'capabilities') capabilities = data; return true; }
+      const known = turns.size;
+      reduce(turns, event);
+      if (turns.size > known && (missing || (last === undefined && sequence !== 1))) {
+        [...turns.values()][known].gap = true;
+        missing = false;
+      }
+      size += value.length;
+      if (size > LIMIT) trim();
       return true;
     },
+    /** Whether these events go on from what is here: they meet it, and none of them conflicts. */
+    continues(events: readonly ChatEvent[]): boolean {
+      const at = new Map(positions);
+      let met = false;
+      for (const event of events) {
+        if (notice(event)) continue;
+        const last = at.get(event.streamId);
+        if (last === undefined ? !met || event.sequence !== 1 : event.sequence > last + 1) return false;
+        if (last !== undefined && event.sequence <= last && seen.get(place(event)) !== content(event)) return false;
+        met = true;
+        at.set(event.streamId, Math.max(last ?? 0, event.sequence));
+      }
+      return met;
+    },
   };
-  return model;
 }
+export type Projection = ReturnType<typeof projection>;

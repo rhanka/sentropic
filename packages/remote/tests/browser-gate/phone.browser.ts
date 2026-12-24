@@ -1,0 +1,291 @@
+// A real conversation read on a phone, with one finger: each test starts from what a person could not do
+// on the page of a real trial. 412 px wide, on the page as it is built and served.
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import type { TestContext } from 'node:test';
+import type { Page } from 'playwright';
+import type { ChatEvent } from '../../src/ui/chat/reader.ts';
+import { messages } from '../../src/ui/i18n/messages.ts';
+import type { MessageKey } from '../../src/ui/i18n/messages.ts';
+import { REST_MS } from '../../src/ui/ds/chat-thread.ts';
+import { PHONE, liveBrowser, swipe } from '../fixtures/live/chromium.ts';
+import { workstation } from '../fixtures/live/peers.ts';
+import { pageOf, tape, weeklyReport } from '../fixtures/ui/tape.ts';
+
+const name = 'Weekly report';
+const fr = (key: MessageKey) => messages[key].fr;
+
+/** The session of `events` opened with a tap. `ready` comes before it, once the page is there. */
+async function opened(t: TestContext, events?: readonly ChatEvent[], ready: (page: Page) => Promise<void> = async () => {}) {
+  const browser = await liveBrowser(t, {}, 'fr-CA', 'light', PHONE);
+  const { live, page } = browser;
+  await ready(page);
+  const desk = await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name }, events);
+  await page.getByRole('button', { name, exact: true }).tap();
+  const conversation = page.locator('#conversation');
+  const thread = conversation.getByRole('log');
+  const call = (tool: string) => conversation.locator('.st-chatToolCall', { has: page.getByText(tool, { exact: true }) });
+  return { ...browser, desk, conversation, thread, call, open: (tool: string) => call(tool).getByRole('button').tap() };
+}
+
+/** The phone is without a network for the time of `during`, then the page has its conversation back. */
+async function cut({ page, context, dropConnections }: Awaited<ReturnType<typeof opened>>, during: () => Promise<unknown>) {
+  await context.setOffline(true);
+  dropConnections();
+  await during();
+  const back = page.waitForResponse((response) => response.url().endsWith('/bootstrap') && response.ok(), { timeout: 15_000 });
+  await context.setOffline(false);
+  await back;
+}
+
+/** The site answers about the older messages only once `open` is called: what the page shows before is known. */
+function past() {
+  let open = () => {};
+  const answered = new Promise<void>((resolve) => { open = resolve; });
+  return { open: () => open(), answered, hold: (page: Page) => page.route('**/history*', async (route) => { await answered; await route.continue(); }) };
+}
+
+/** Whether each letter of a text is on the screen without a scroll sideways, in the first place that shows it whole. */
+const shows = (page: Page, text: string) => page.evaluate((words) => {
+  const walker = document.createTreeWalker(document.querySelector('#conversation')!, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const at = node.textContent!.indexOf(words);
+    if (at < 0 || !node.parentElement!.checkVisibility()) continue;
+    const range = document.createRange();
+    range.setStart(node, at);
+    range.setEnd(node, at + words.length);
+    let [left, right] = [0, innerWidth];
+    for (let box = node.parentElement; box; box = box.parentElement) {
+      const edge = box.getBoundingClientRect();
+      if (getComputedStyle(box).overflowX !== 'visible') [left, right] = [Math.max(left, edge.left), Math.min(right, edge.right)];
+    }
+    if ([...range.getClientRects()].every((line) => line.left >= left - 1 && line.right <= right + 1)) return true;
+  }
+  return false;
+}, text);
+
+test('should show the lines of a change and of a written file, and the whole path of each request', async (t) => {
+  const folder = '/home/zoe/projects/weekly-report/packages/charts/src/components/legend/';
+  const before = ['const days = rows.slice(-6);', "const title = 'The six days before the one that the person has chosen';", 'return draw(days, title);'];
+  const after = ['const days = rows.slice(-7);', "const title = 'The seven days that end with the one that the person has chosen';", 'return draw(days, title);'];
+  const written = ['# Legend', '', 'It shows "seven" days, and the name of each one in the language of the person who reads.', '\tnpm run legend'];
+  const turn = tape('changes');
+  turn.user('Show seven days in the legend.');
+  turn.tool('edit', 'Edit', { replace_all: false, file_path: folder + 'legend-of-the-week.ts', old_string: before.join('\n'), new_string: after.join('\n') }, 'File updated.');
+  turn.tool('write', 'Write', { file_path: folder + 'README.md', content: written.join('\n') }, 'File created.');
+  turn.tool('read', 'Read', { file_path: folder + 'legend.css', offset: 10, limit: 5 }, '10→.legend');
+  turn.done();
+  const { page, conversation, call, open } = await opened(t, turn.events);
+
+  await open('Edit');
+  assert.equal(await shows(page, folder + 'legend-of-the-week.ts'), true, 'the whole path of the changed file');
+  assert.deepEqual(await call('Edit').getByRole('deletion').allInnerTexts(), before.slice(0, 2), 'the old lines');
+  assert.deepEqual(await call('Edit').getByRole('insertion').allInnerTexts(), after.slice(0, 2), 'the new lines');
+  for (const line of [...before, ...after]) assert.equal(await shows(page, line), true, line);
+  await page.screenshot({ path: '/shots/phone-change.png' });
+  await open('Edit');
+
+  await open('Write');
+  assert.equal(await shows(page, folder + 'README.md'), true, 'the whole path of the written file');
+  for (const line of written) assert.equal(await shows(page, line), true, line);
+  await page.screenshot({ path: '/shots/phone-written.png' });
+  await open('Write');
+
+  await open('Read');
+  assert.equal(await shows(page, folder + 'legend.css'), true, 'the whole path of the file that was read');
+  await open('Edit');
+  await open('Write');
+  assert.doesNotMatch(await conversation.innerText(), /\\n|\{"|"(?:file_path|old_string|new_string|content)"/, 'nothing that only a program reads');
+});
+
+test('should keep the place of who reads the lines of a file while it is written', async (t) => {
+  const line = (day: number) => `day ${day}: the total of its sales`;
+  const request = JSON.stringify({ file_path: 'data/days.txt', content: Array.from({ length: 90 }, (_, at) => line(at + 1)).join('\n') });
+  const turn = tape('days');
+  turn.user('Write one line for each day.');
+  turn.emit('tool_call_start', { tool_call_id: 'w', name: 'Write', args: request.slice(0, request.indexOf('day 60') + 9) });
+  const { open: answer, hold } = past();
+  const { page, desk, conversation, thread, call, open } = await opened(t, turn.events, hold);
+  await open('Write');
+  const frame = call('Write').getByRole('group', { name: 'content' });
+  const place = async () => ({ top: await frame.evaluate((node) => node.scrollTop), line: (await frame.getByText(line(30), { exact: true }).boundingBox())!.y });
+  const [{ x, y, width, height }, edge] = [(await frame.boundingBox())!, (await thread.boundingBox())!];
+  const from = Math.min(y + height, edge.y + edge.height) - 20;
+  await swipe(page, { x: x + width / 2, y: from }, { y: y + 20 - from });
+  const before = await place();
+  assert.ok(before.top > 200, 'the finger went down in the file');
+  // What the page says by itself, above the conversation, comes meanwhile.
+  answer();
+  await conversation.getByText(fr('chat.olderNone'), { exact: true }).waitFor({ timeout: 5_000 });
+  desk.goOn([{ type: 'tool_call_delta', streamId: 'days', sequence: turn.events.length + 1, data: { tool_call_id: 'w', delta: request.slice(request.indexOf('day 60') + 9) } }]);
+  await frame.getByText(line(90), { exact: true }).waitFor({ state: 'attached', timeout: 5_000 });
+  await page.screenshot({ path: '/shots/phone-being-written.png' });
+  assert.deepEqual(await place(), before, 'the same line, at the same place');
+  await open('Write');
+  assert.equal(await frame.count(), 0);
+});
+
+test('should open the line under the finger, also when it is the last one in sight', async (t) => {
+  const turn = tape('files');
+  turn.user('Read each file of the report.');
+  for (let at = 1; at <= 40; at++) turn.tool('file-' + at, 'Read', { file_path: `data/day-${at}.csv` }, 'day,total');
+  turn.done();
+  const { page, conversation, thread, call } = await opened(t, turn.events);
+  const line = (at: number) => conversation.getByRole('button', { name: `Read · day-${at}.csv` });
+  const latest = conversation.getByRole('button', { name: fr('chat.latest') });
+  await line(40).waitFor();
+  const { x, y, width, height } = (await thread.boundingBox())!;
+  await swipe(page, { x: x + width / 2, y: y + height / 3 }, { y: height / 2 });
+  await latest.waitFor();
+  // The page is put so that one line after the other is the last one in sight, just above the edge.
+  for (const at of [20, 21, 22]) {
+    await line(at).evaluate((node) => node.scrollIntoView({ block: 'end' }));
+    const place = (await line(at).boundingBox())!;
+    await page.touchscreen.tap(place.x + place.width / 2, place.y + place.height / 2);
+    await page.waitForTimeout(100);
+    await page.screenshot({ path: '/shots/phone-last-line.png' });
+    assert.equal(await line(at).getAttribute('aria-expanded'), 'true', `the line ${at} opens`);
+    assert.ok(Math.abs((await line(at).boundingBox())!.y - place.y) < 1, 'and stays under the finger');
+  }
+  await latest.tap();
+  await line(40).tap();
+  await latest.waitFor();
+  const [last, edge] = [(await line(40).boundingBox())!, (await thread.boundingBox())!];
+  assert.ok(last.y + last.height <= edge.y + edge.height, 'the last line of all opens above the way back, which takes its place');
+  await latest.tap();
+  assert.equal(await latest.count(), 0, 'the end is on screen');
+  await swipe(page, { x: x + width / 2, y: y + height / 3 }, { y: height / 2 });
+  await latest.waitFor();
+  await swipe(page, { x: x + width / 2, y: y + height - 80 }, { y: 120 - height });
+  await latest.waitFor({ state: 'detached', timeout: 2_000 });
+  await page.waitForTimeout(100);
+  const end = await call('Read').last().boundingBox();
+  assert.ok(Math.abs(end!.y + end!.height - y - height) < 40, 'the finger comes back there by itself: the last line takes the place of the way back');
+  assert.equal(await latest.count(), 0);
+});
+
+test('should take back its doubt about the session once it works again after a cut of the phone', async (t) => {
+  const session = await opened(t, weeklyReport());
+  const answer = session.page.getByText('All three checks passed.');
+  await answer.waitFor();
+  const doubt = session.page.getByText(fr('session.unavailable'));
+  await cut(session, () => doubt.waitFor({ timeout: 5_000 }));
+  await doubt.waitFor({ state: 'hidden', timeout: 5_000 });
+  assert.equal(await answer.isVisible(), true);
+});
+
+// The site of this repository has no route for older messages: in both tests, its own 404 answers.
+for (const [length, lines] of [['that fits on the screen', 1], ['that scrolls', 60]] as const) {
+  test('should say by itself, once, what cannot be read above a conversation ' + length, async (t) => {
+    const before = tape('before');
+    before.user('List the files of the report.');
+    before.words('One file for each day of the year.\n'.repeat(lines));
+    before.done();
+    const { open, hold } = past();
+    const { page, conversation, thread } = await opened(t, [...before.events, ...tape('short').events], hold);
+    await page.getByText('One file for each day of the year.').waitFor();
+    const { x, y, width, height } = (await thread.boundingBox())!;
+    const above = () => thread.evaluate((node) => node.scrollTop);
+    for (let gesture = 0; gesture < 8 && await above() > 0; gesture++) await swipe(page, { x: x + width / 2, y: y + 20 }, { y: height - 60 });
+    const first = page.getByText('List the files of the report.');
+    const reading = await first.boundingBox();
+    open();
+    const said = conversation.getByText('ne peuvent pas être lus ici');
+    await said.waitFor({ timeout: 5_000 });
+    const place = (await said.boundingBox())!;
+    await page.screenshot({ path: `/shots/phone-older-${lines}.png` });
+    assert.ok(place.y >= y && place.y + place.height <= y + height, 'under the eyes of who is at the top');
+    assert.deepEqual(await first.boundingBox(), reading, 'and no line moves when it comes');
+    assert.equal(await said.count(), 1);
+    assert.equal(await conversation.getByRole('button', { name: /[Mm]essages précédents/ }).count(), 0, 'no button that can only fail');
+  });
+}
+
+test('should offer no older messages when nothing came before', async (t) => {
+  const { page, conversation } = await opened(t, weeklyReport(), async (ready) => {
+    await ready.route('**/api/v1/chat/sessions/*/history*', (route) => route.fulfill({ json: { events: [], before: null, partial: false } }));
+    await ready.evaluate(() => {
+      Object.assign(window, { offered: 0 });
+      new MutationObserver(() => {
+        const texts = [...document.querySelectorAll('#conversation button')].map((node) => node.textContent ?? '');
+        if (texts.some((text) => /précédents/.test(text))) (window as unknown as { offered: number }).offered++;
+      }).observe(document.body, { childList: true, characterData: true, subtree: true });
+    });
+  });
+  const answered = page.waitForResponse('**/history*', { timeout: 5_000 });
+  await page.getByText('All three checks passed.').waitFor();
+  await answered;
+  await page.waitForTimeout(500);
+  assert.equal(await page.evaluate(() => (window as unknown as { offered: number }).offered), 0, 'not even for a moment');
+  assert.doesNotMatch(await conversation.innerText(), /ne peuvent pas être lus/);
+});
+
+test('should show that older messages did not come, also after a cut, and load them on a tap', async (t) => {
+  const friday = tape('friday');
+  friday.user('Which report goes out on Friday?');
+  friday.words('The weekly sales, with one chart.');
+  friday.done();
+  const [question, ...answer] = weeklyReport();
+  let down = true;
+  const { open, answered } = past();
+  const session = await opened(t, [question], (page) => page.route('**/api/v1/chat/sessions/*/history*', async (route) => {
+    await answered;
+    await route.fulfill(down ? { status: 503 } : { json: { events: pageOf(friday.events), before: null, partial: false } });
+  }));
+  const { conversation, desk } = session;
+  const asked = conversation.getByText('Fix the weekly total and show me the chart.');
+  await asked.waitFor();
+  const reading = await asked.boundingBox();
+  open();
+  const again = conversation.getByRole('button', { name: fr('chat.olderFailed'), exact: true });
+  await again.waitFor({ timeout: 5_000 });
+  assert.deepEqual(await asked.boundingBox(), reading, 'no line moves when the page says so');
+  desk.goOn(answer);
+  await conversation.getByText('All three checks passed.').waitFor({ timeout: 5_000 });
+  await cut(session, () => conversation.getByText(fr('chat.feed.offline')).waitFor({ timeout: 5_000 }));
+  await again.waitFor({ timeout: 5_000 });
+  down = false;
+  await again.tap();
+  await conversation.getByText('Which report goes out on Friday?').waitFor({ timeout: 5_000 });
+  assert.equal(await conversation.getByRole('button', { name: /[Mm]essages précédents/ }).count(), 0, 'its first message is on screen');
+});
+
+/** A session on the phone whose workstation tells no conversation. */
+async function unspoken(t: TestContext) {
+  const session = await opened(t);
+  const { live, page, desk, conversation } = session;
+  await desk.next('x-sx-watch');
+  desk.output('Welcome to Claude Code');
+  await page.locator('#terminal-output').getByText('Welcome to Claude Code').waitFor();
+  // The site waits this long for the workstation to tell a conversation.
+  await live.pass(2_000);
+  await page.getByRole('button', { name: fr('pane.conversation'), exact: true }).tap();
+  await conversation.getByText(fr('chat.feed.unavailable'), { exact: true }).waitFor({ timeout: 5_000 });
+  return session;
+}
+
+test('should not ask to check the share of a session that has no message yet', async (t) => {
+  const { page, desk, conversation } = await unspoken(t);
+  await page.screenshot({ path: '/shots/phone-no-message.png' });
+  assert.doesNotMatch(await page.locator('body').innerText(), /[Vv]érifie/);
+  const asked: string[] = [];
+  page.on('request', (request) => { if (request.url().includes('/history')) asked.push(request.url()); });
+  const [question, ...answer] = weeklyReport();
+  desk.share([question]);
+  await conversation.getByText('Fix the weekly total and show me the chart.').waitFor({ timeout: 5_000 });
+  await page.waitForTimeout(REST_MS + 500);
+  assert.deepEqual(asked, [], 'the page knows that nothing came before, and asks nobody');
+  desk.goOn(answer);
+  await conversation.getByText('All three checks passed.').waitFor({ timeout: 5_000 });
+  await page.screenshot({ path: '/shots/phone-first-message.png' });
+  assert.doesNotMatch(await conversation.innerText(), /avant celui-ci|précédents/, 'nothing came before its first question');
+});
+
+test('should say that what came before cannot be read, above a long conversation that is shared late', async (t) => {
+  const { page, desk, conversation } = await unspoken(t);
+  // The workstation opens it with its last turn: the ones before are too long to come with it.
+  desk.share(weeklyReport());
+  await conversation.getByText('All three checks passed.').waitFor({ timeout: 5_000 });
+  await conversation.getByText(fr('chat.olderNone'), { exact: true }).waitFor({ timeout: 5_000 });
+  await page.screenshot({ path: '/shots/phone-shared-late.png' });
+});

@@ -1,78 +1,112 @@
-import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { connectChat, type ChatEvent } from '../src/ui/chat/reader.ts';
+import { test } from 'node:test';
+import type { TestContext } from 'node:test';
+import { connectChat } from '../src/ui/chat/reader.ts';
+import type { ChatEvent, Consumer, FeedState, Start } from '../src/ui/chat/reader.ts';
 
-const bootstrap = () => Response.json({ cursor: 'initial', events: [] });
+const bootstrap = (data: object = {}) => Response.json({ cursor: 'initial', events: [], ...data });
+/** Byte by byte: a character or a frame can be cut anywhere. */
 const stream = (source: string) => new Response(new ReadableStream({
   start(controller) {
     for (const byte of new TextEncoder().encode(source)) controller.enqueue(Uint8Array.of(byte));
     controller.close();
   },
 }), { headers: { 'content-type': 'text/event-stream' } });
+const frame = (id: string, event: string, data: object) => `event: ${event}\nid: ${id}\ndata: ${JSON.stringify(data)}\n\n`;
+const ready = 'event: stream_ready\ndata: {"data":{"resync":false}}\n\n';
 
-test('only applied frames advance the in-memory cursor across split Unicode and EOF', async t => {
-  const calls: { url: string; headers: Headers }[] = [];
+/** Reads until `state` is told, then stops there, as the conversation does when it is closed. */
+async function reading(t: TestContext, answers: (() => Response)[], until: FeedState, more: Partial<Consumer> = {}, previous?: string) {
+  const calls: { path: string; headers: Headers; init: RequestInit }[] = [];
+  const starts: Start[] = [];
   const events: ChatEvent[] = [];
-  const eof = Promise.withResolvers<void>();
-  const stop = connectChat(async (url, init) => {
-    assert.equal(init?.mode, 'same-origin');
-    assert.equal(init?.cache, 'no-store');
-    calls.push({ url: String(url), headers: new Headers(init?.headers) });
-    if (calls.length === 1) return bootstrap();
-    return stream('event: stream_ready\ndata: {}\n\nevent: content_delta\nid: first\n' +
-      'data: {"streamId":"a","sequence":1,"data":{"delta":"👋"}}\n\nevent: done\nid: partial\ndata: {');
+  const states: FeedState[] = [];
+  const receipts: unknown[] = [];
+  const reached = Promise.withResolvers<void>();
+  const stop = connectChat(async (url, init = {}) => {
+    calls.push({ path: String(url).split('/').at(-1)!, headers: new Headers(init.headers), init });
+    return (answers.shift() ?? (() => new Response(null, { status: 403 })))();
   }, 'a/b', 'private', {
-    reset() {}, apply: event => events.push(event), state(state) { if (state === 'offline') eof.resolve(); },
-  }, 'restore');
+    state(value) { states.push(value); if (value === until) reached.resolve(); },
+    start(from) { starts.push(from); }, apply(event) { events.push(event); }, receipt(data) { receipts.push(data); }, ...more,
+  }, previous);
   t.after(() => { stop(); });
-  await eof.promise;
-  assert.equal(stop(), 'first');
-  assert.deepEqual(events, [{ streamId: 'a', sequence: 1, type: 'content_delta', data: { delta: '👋' } }]);
-  assert.deepEqual(calls.map(c => c.url), ['/api/v1/chat/sessions/a%2Fb/bootstrap', '/api/v1/chat/sessions/a%2Fb/stream']);
-  assert.deepEqual(calls.map(c => c.headers.get('last-event-id')), ['restore', 'initial']);
-  assert.ok(calls.every(c => c.headers.get('x-remote-view') === 'private'));
+  await reached.promise;
+  return { cursor: stop(), calls, starts, events, states, receipts };
+}
+
+test('only applied frames advance the place in the stream, across split characters and a cut', async (t) => {
+  const result = await reading(t, [bootstrap, () => stream(ready + frame('first', 'content_delta', { streamId: 'a', sequence: 1, data: { delta: '👋' } }) +
+    'event: done\nid: partial\ndata: {')], 'offline', {}, 'restore');
+  assert.equal(result.cursor, 'first');
+  assert.deepEqual(result.events, [{ streamId: 'a', sequence: 1, type: 'content_delta', data: { delta: '👋' } }]);
+  assert.deepEqual(result.states, ['connecting', 'live', 'offline']);
+  assert.deepEqual(result.calls.map(({ path }) => path), ['bootstrap', 'stream']);
+  assert.deepEqual(result.calls.map(({ headers }) => headers.get('last-event-id')), ['restore', 'initial']);
+  for (const { headers, init } of result.calls) {
+    assert.equal(headers.get('x-remote-view'), 'private');
+    assert.equal(headers.get('x-remote-server-tool-approval'), '1');
+    assert.deepEqual([init.mode, init.cache, init.credentials, init.redirect], ['same-origin', 'no-store', 'same-origin', 'error']);
+  }
 });
 
-test('a closed selection ignores a late bootstrap and never opens SSE', async () => {
+test('the site says whether it goes on, what it lost, and which writes it received', async (t) => {
+  const event = { eventType: 'content_delta', streamId: 'a', sequence: 4, data: { delta: 'x' } };
+  const { starts, receipts, calls } = await reading(t, [
+    () => bootstrap({ continued: true, truncated: true, events: [event], receipts: [{ inputId: 'opaque', disposition: 'applied' }] }),
+  ], 'closed');
+  assert.deepEqual(starts, [{ continued: true, truncated: true, events: [{ type: 'content_delta', streamId: 'a', sequence: 4, data: { delta: 'x' } }] }]);
+  assert.deepEqual(receipts, [{ inputId: 'opaque', disposition: 'applied' }]);
+  assert.ok(calls.every(({ init }) => init.method === undefined), 'reading never writes');
+});
+
+test('an event that does not follow asks for the conversation again, and never keeps its place', async (t) => {
+  const { cursor, states } = await reading(t, [bootstrap, () => stream(ready + frame('skipped', 'status', { sequence: 12 }))], 'offline',
+    { apply() { throw new Error('conflict'); } });
+  assert.equal(cursor, undefined);
+  assert.deepEqual(states, ['connecting', 'live', 'offline']);
+  for (const lost of ['event: stream_ready\ndata: {"data":{"resync":true}}\n\n', 'event: status\ndata: {}\n\n', 'event: status\nid: a b\ndata: {}\n\n']) {
+    assert.equal((await reading(t, [bootstrap, () => stream(lost)], 'offline')).cursor, undefined, lost);
+  }
+  assert.equal((await reading(t, [bootstrap, () => new Response(null, { status: 409 })], 'offline')).cursor, undefined);
+});
+
+test('the next try reads the conversation again after a conflict, and goes on after a simple cut', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const paths = async (second: () => Response) => {
+    const calls: string[] = [];
+    const answers = [bootstrap, second, bootstrap];
+    const stop = connectChat(async (url) => { calls.push(String(url).split('/').at(-1)!); return (answers.shift() ?? (() => new Response(null, { status: 403 })))(); },
+      's', 'view', { state() {}, start() {}, apply() {} });
+    const pass = async () => { for (let turn = 0; turn < 40; turn++) await new Promise((resolve) => setImmediate(resolve)); };
+    await pass();
+    t.mock.timers.tick(250);
+    await pass();
+    stop();
+    return calls.slice(0, 3);
+  };
+  assert.deepEqual(await paths(() => new Response(null, { status: 409 })), ['bootstrap', 'stream', 'bootstrap']);
+  assert.deepEqual(await paths(() => stream(ready)), ['bootstrap', 'stream', 'stream']);
+  assert.deepEqual(await paths(() => new Response(null, { status: 503 })), ['bootstrap', 'stream', 'stream']);
+});
+
+test('a refusal ends the reading, and a source without a conversation is told apart from it', async (t) => {
+  for (const status of [401, 403]) assert.equal((await reading(t, [() => new Response(null, { status })], 'closed')).calls.length, 1);
+  assert.equal((await reading(t, [() => new Response(null, { status: 404 })], 'unavailable')).calls.length, 1);
+  assert.deepEqual((await reading(t, [() => bootstrap({ reason: 'unsupported' })], 'closed')).states, ['connecting', 'unavailable', 'closed']);
+  const ping = 'event: ping\ndata: {"data":{"reason":"unsupported"}}\n\n';
+  const caps = frame('c', 'status', { streamId: 'v', sequence: 1, data: { state: 'capabilities', structuredDeltas: 'installed-qualified' } });
+  assert.deepEqual((await reading(t, [bootstrap, () => stream(ready + ping + ping + caps)], 'offline')).states,
+    ['connecting', 'live', 'unavailable', 'live', 'offline'], 'a source can begin later');
+});
+
+test('a closed selection ignores a late answer and never opens the stream', async () => {
   const response = Promise.withResolvers<Response>();
   let calls = 0;
-  const stop = connectChat(() => { calls++; return response.promise; }, 's', 'private', {
-    state() {}, apply: assert.fail, reset: assert.fail,
-  });
+  const fail = () => { throw new Error('closed'); };
+  const stop = connectChat(() => { calls++; return response.promise; }, 's', 'private', { state() {}, apply: fail, start: fail });
   stop();
   response.resolve(bootstrap());
-  await new Promise(resolve => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
   assert.equal(calls, 1);
-});
-
-test('a rejected event forces resync and cannot commit its id', async t => {
-  const eof = Promise.withResolvers<void>();
-  const states: string[] = [];
-  const stop = connectChat(async url => String(url).endsWith('bootstrap') ? bootstrap() :
-    stream('event: status\nid: skipped\ndata: {"sequence":12}\n\n'), 's', 'private', {
-    reset() {}, apply() { throw new Error('gap'); },
-    state(s) { states.push(s); if (s === 'offline') eof.resolve(); },
-  });
-  t.after(() => { stop(); });
-  await eof.promise;
-  assert.ok(states.includes('gap'));
-  assert.equal(stop(), undefined);
-});
-
-test('bootstrap reconciles native receipts without a new command', async t => {
-  const receipts: unknown[] = [];
-  const done = Promise.withResolvers<void>();
-  const stop = connectChat(async (url, init) => {
-    assert.equal(init?.method, undefined);
-    if (String(url).endsWith('bootstrap')) return Response.json({
-      cursor: 'c', events: [], receipts: [{ inputId: 'opaque', disposition: 'applied' }],
-    });
-    return new Response(null, { status: 403 });
-  }, 's', 'view', {
-    receipt: data => receipts.push(data),
-    reset() {}, apply: assert.fail, state(value) { if (value === 'revoked') done.resolve(); },
-  });
-  t.after(() => { stop(); });
-  await done.promise;
-  assert.deepEqual(receipts, [{ inputId: 'opaque', disposition: 'applied' }]);
 });
