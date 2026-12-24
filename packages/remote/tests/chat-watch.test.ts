@@ -143,9 +143,14 @@ test('an expired HTTP owner retires the watch even if the terminal remains autho
   assert.equal(node.socket.all('x-sx-watch').length, 1);
   assert.equal(node.socket.closed, undefined);
   assert.equal(service.resolveChatView(owner, view.chatViewRef), view);
+  // One watch a channel (FL5): the workstation takes a second one on an open channel as credit and refuses a
+  // reset. The same terminal goes on alone until it opens again on a fresh mapping.
   const fresh = service.chatViews.open(owner, view, clock.now())!;
   assert.ok(service.startChat(owner, view, fresh.feed));
-  assert.equal(node.socket.all('x-sx-watch').length, 2);
+  assert.equal(node.socket.all('x-sx-watch').length, 1);
+  assert.equal(fresh.feed.reason, 'unsupported');
+  send(events[2], 4);
+  assert.equal(node.socket.closed, undefined);
 });
 
 test('a deferred drain cannot renew structured credit after HTTP authorization expires', async t => {

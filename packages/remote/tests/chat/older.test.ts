@@ -382,11 +382,12 @@ test('an empty page is paid for too: one view keeps 256 pages at most', async (t
   assert.fail('no limit');
 });
 
-test('a new feed on the same terminal reads on from what its view kept, an answer in flight included', async (t) => {
-  const { older, asked, send, get, list, fail, again } = await started(t);
+test('a terminal whose watch ended is given no second one, terminal only until it is opened again', async (t) => {
+  // The workstation keeps one watch a channel: a second `x-sx-watch` is credit to it, and it refuses a reset.
+  const { older, said, asked, send, get, list, fail, again, host, tab, feed, live } = await started(t);
   const wait = older();
   await flow();
-  send(asked()[0], [words('t8', 'Kept.')], first);
+  send(asked()[0], [words('t8', 'Read.')], first);
   assert.equal((await wait).status, 200);
   const next = older(first);
   await flow();
@@ -395,16 +396,27 @@ test('a new feed on the same terminal reads on from what its view kept, an answe
   assert.equal((await next).status, 403);
   send(asked()[1], [words('t7', 'In flight.')], second);
   list();
-  assert.equal((await get('bootstrap')).status, 200);
-  again();
-  const kept = older();
-  assert.equal(await soon(kept), 200, 'served from what the view kept');
-  assert.equal((await (await kept).json()).events[0].data.delta, 'Kept.');
-  assert.equal((await (await older(first)).json()).events[0].data.delta, 'In flight.');
-  assert.equal(asked().length, 2, 'nothing asked again of the workstation');
-  void older(second);
+  const watches = host.socket.all('x-sx-watch').length;
+  const boot = await (await get('bootstrap')).json() as Fields;
+  assert.deepEqual([boot.reason, boot.mode], ['unsupported', 'terminal-only']);
+  assert.equal(host.socket.all('x-sx-watch').length, watches, 'no second watch on the same channel');
+  // What the single watch of the workstation still sends ends nothing, neither this terminal nor the others.
+  live(snapshot.producer, sxWireVectors().nodeToApp[3]);
+  assert.equal(host.socket.closed, undefined, 'the link of every terminal stays');
+  assert.equal(feed().reason, 'unsupported');
+  assert.deepEqual(await said(older()), [409, 'not-live']);
+  assert.equal(asked().length, 2, 'nothing asked of the workstation');
+  // Opened again: a fresh mapping, a fresh watch, its older turns from the live conversation.
+  tab.open(10);
+  const ch = host.socket.last('term.open').ch;
+  host.opened(ch);
+  const view = { 'X-Remote-View': tab.socket.last('term.opened').chatViewRef };
+  assert.equal((await get('bootstrap', view)).status, 200);
+  assert.equal(host.socket.all('x-sx-watch').length, watches + 1);
+  again(ch);
+  void older(undefined, view);
   await flow();
-  assert.deepEqual([asked().length, asked()[2].before], [3, second], 'and the next place goes on from there');
+  assert.deepEqual([asked().length, asked()[2].ch, asked()[2].before], [3, ch, null]);
 });
 
 test('a terminal opened again starts its older turns from the live conversation', async (t) => {
