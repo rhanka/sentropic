@@ -220,6 +220,8 @@ export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
       changed();
     },
     get messages() { return messages(); },
+    /** The last message that came, also when it is not on screen yet. */
+    get last() { return (incoming?.messages.length ? incoming : live).messages.at(-1); },
     get older() { return older(); },
     get capabilities() { return (incoming ?? live).capabilities; },
     /** The last turns are on their way: they show in one drawing. */

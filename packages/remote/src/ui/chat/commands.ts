@@ -105,7 +105,8 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
   function leave() {
     // Control can take a while: what was true at the tap is read again.
     const content = draft.text;
-    if (blocked() || !content.trim()) { changed(); return; }
+    if (blocked()) { outcome = 'kept'; changed(); return; }
+    if (!content.trim()) { changed(); return; }
     // Who writes reads the answer.
     follow();
     if (direct()) {

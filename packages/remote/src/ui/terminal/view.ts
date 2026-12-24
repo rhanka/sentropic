@@ -55,6 +55,8 @@ interface Options {
   toolbar?: HTMLElement;
   sessionAction?(action: 'take' | 'release'): void;
   focusChat?(): boolean;
+  /** What the program asks the person now, one key for each question. */
+  questions?(): readonly string[];
   stopIfIncarnation?: StopIfIncarnation;
   stepUp?: StepUpClientPort;
   /** r3 hint (`conn.state`): decides whether the click must open the popup. Display hint only. */
@@ -623,7 +625,12 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     return next;
   }
 
-  const submission = createSubmission((bytes) => record(bytes, 'user'), refresh);
+  // The questions that were there at the tap. One that comes later is not for this text, nor for its return.
+  let known: readonly string[] | undefined;
+  const questions = () => options.questions?.() ?? [];
+  const asked = () => known !== undefined && questions().some((question) => !known!.includes(question));
+
+  const submission = createSubmission((bytes) => asked() ? undefined : record(bytes, 'user'), refresh);
   // Nothing gets between a text and its return.
   function sendInput(bytes: Uint8Array, origin: 'user' | 'terminal-reply'): boolean {
     return !submission.active && !host.closest('[hidden], [inert]') && record(bytes, origin) !== undefined;
@@ -640,6 +647,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       : pendingBytes + bytes > inputBytes ? 'terminal.inputFull' : undefined;
     if (trouble) { setText(delivery, trouble); return false; }
     delivery.textContent = '';
+    known = questions();
     submission.start([parts, [RETURN]], (outcome) => {
       // What is left of it in the program would join the next text.
       if (outcome === 'uncertain') uncertain = true;
@@ -652,6 +660,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   /** Stops the answer of the program. What was asked stays asked. */
   function interrupt(done: (outcome: Outcome) => void): boolean {
     if (!canType() || submission.active) return false;
+    // A question that comes meanwhile stops with the answer.
+    known = undefined;
     submission.start(STOP, done);
     refresh();
     return true;
@@ -738,7 +748,15 @@ export function openTerminal(parent: HTMLElement, options: Options) {
 
   const promptBar = mountPromptBar(view, {
     draft: options.draft,
-    withControl: (run) => withControl(run, () => setText(delivery, 'terminal.send.refused')),
+    withControl(run) {
+      known = questions();
+      withControl(() => {
+        if (!asked()) { run(); return; }
+        setText(delivery, 'terminal.send.asked');
+        // These words push the field down. Who comes back from the passkey sees both, under the question.
+        doc.defaultView!.requestAnimationFrame(() => promptBar.reveal());
+      }, () => setText(delivery, 'terminal.send.refused'));
+    },
     submit, sendKey: key, focusTerminal: () => { if (isTerminalPaneVisible()) surface.focus(); },
   });
 
