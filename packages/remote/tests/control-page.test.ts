@@ -63,3 +63,31 @@ test('a page back on a new connection is told of its loss when the workstation a
     assert.equal(j.shown().status, 'You have control', answer);
   }
 });
+
+// RESULTS #15: a ping without its pong makes the workstation away for its pages at once. A grant
+// that comes meanwhile would reach a page that reads none.
+test('a grant that comes while the workstation is away goes back, and the page takes control when it returns', { timeout }, async (t) => {
+  const j = await asking(t);
+  const ch = j.node.socket.last('term.open').ch;
+  j.node.quiet(true);
+  j.pump();
+  j.node.receive({ t: 'term.ctl.state', ch, ...terminal, state: 'granted', epoch: 8 });
+  j.pump();
+  // The pong comes late: the link ends, and the workstation, which may still hold epoch 8, dials again.
+  j.node.quiet(false);
+  const back = j.s.node();
+  back.catalogue();
+  j.pump();
+  const again = back.socket.last('term.open').ch;
+  back.opened(again, 8);
+  if (back.socket.all('term.in.sync').length > 0) {
+    back.receive({ t: 'term.in.synced', ch: again, sid: terminal.sid, epoch: 8, syncedThroughInSeq: 0, evicted: false });
+  }
+  j.pump();
+  take(j.f.root).click();
+  j.pump();
+  assert.equal(back.socket.all('term.ctl').filter(({ action }) => action === 'acquire').length, 1, 'the press asks');
+  back.receive({ t: 'term.ctl.state', ch: again, ...terminal, state: 'granted', epoch: 9 });
+  j.pump();
+  assert.equal(j.shown().status, 'You have control');
+});
