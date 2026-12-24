@@ -42,6 +42,17 @@ export interface TerminalState {
   readonly status: string;
 }
 
+/** What the program asks the person now, as the page knows it: one key for each question. */
+export interface Questions {
+  /** Those that the screen shows. */
+  readonly shown: readonly string[];
+  readonly all: readonly string[];
+  /** The conversation is told again: one more can be on its way. */
+  readonly coming: boolean;
+  /** Nobody tells the page of a new one: the link of the conversation is cut. */
+  readonly cut: boolean;
+}
+
 interface Options {
   ch: number;
   /** A channel never used before, for another try. */
@@ -55,8 +66,7 @@ interface Options {
   toolbar?: HTMLElement;
   sessionAction?(action: 'take' | 'release'): void;
   focusChat?(): boolean;
-  /** What the program asks the person now, one key for each question. */
-  questions?(): readonly string[];
+  questions?(): Questions | undefined;
   /** The person answered the program with a key, or did anything else in this terminal. */
   acted?(answer: boolean): void;
   stopIfIncarnation?: StopIfIncarnation;
@@ -657,10 +667,10 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     return next;
   }
 
-  // The questions that were there at the tap. One that comes later is not for this text, nor for its return.
+  // The questions that the screen showed at the tap. Another one is not for this text, nor for its return.
   let known: readonly string[] | undefined;
-  const questions = () => options.questions?.() ?? [];
-  const asked = () => known !== undefined && questions().some((question) => !known!.includes(question));
+  const questions = () => options.questions?.();
+  const asked = () => known !== undefined && questions()?.all.some((question) => !known!.includes(question)) === true;
 
   const submission = createSubmission((bytes) => asked() ? undefined : record(bytes, 'user'), refresh);
   // Nothing gets between a text and its return.
@@ -686,7 +696,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       : pendingBytes + bytes > inputBytes ? 'terminal.inputFull' : undefined;
     if (trouble) { setText(delivery, trouble); return false; }
     delivery.textContent = '';
-    known = questions();
+    known = questions()?.shown;
     submission.start([parts, [RETURN]], (outcome) => {
       // What is left of it in the program would join the next text.
       if (outcome === 'uncertain') uncertain = true;
@@ -796,10 +806,14 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     edited: elsewhere,
     withControl(run) {
       elsewhere();
-      known = questions();
+      known = questions()?.shown;
+      const waits = !canType();
       withControl(() => {
-        if (!asked()) { run(); return; }
-        setText(delivery, 'terminal.send.asked');
+        const now = questions();
+        // Who has control looks at the terminal: a cut of the conversation takes nothing from its keys.
+        const unread = now?.coming || (waits && now?.cut);
+        if (!asked() && !unread) { run(); return; }
+        setText(delivery, asked() ? 'terminal.send.asked' : 'terminal.send.unread');
         // These words push the field down. Who comes back from the passkey sees both, under the question.
         doc.defaultView!.requestAnimationFrame(() => promptBar.reveal());
       }, () => setText(delivery, 'terminal.send.refused'));

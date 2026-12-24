@@ -244,6 +244,10 @@ export const messages = {
     en: 'The program asked a question: your text was not sent. It is still in the field. If it is the answer, send it.',
     fr: 'Le programme a posé une question : ton texte n’est pas parti. Il est resté dans le champ. S’il y répond, envoie-le.',
   },
+  'terminal.send.unread': {
+    en: 'The conversation is not up to date: the program may be asking something. Your text was not sent. It is still in the field.',
+    fr: 'La conversation n’est pas à jour : le programme pose peut-être une question. Ton texte n’est pas parti. Il est resté dans le champ.',
+  },
   'terminal.send.uncertain': { en: 'Your text is not confirmed. Check the terminal before you send it again.', fr: 'Ton texte n’est pas confirmé. Vérifie le terminal avant de le renvoyer.' },
   'terminal.send.blocked': { en: 'This text carries terminal keys. Remove them to send it.', fr: 'Ce texte contient des touches de terminal. Retire-les pour l’envoyer.' },
   'terminal.tooLong': { en: 'This text is too long. Shorten it, or send it in parts.', fr: 'Ce texte est trop long. Raccourcis-le, ou envoie-le en plusieurs fois.' },

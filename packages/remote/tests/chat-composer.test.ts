@@ -2,11 +2,11 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { STOP_MS } from '../src/ui/chat/commands.ts';
-import { QUIET_MS } from '../src/ui/chat/feed.ts';
+import { LONGEST_MS, QUIET_MS } from '../src/ui/chat/feed.ts';
 import type { ChatEvent } from '../src/ui/chat/reader.ts';
 import { messages } from '../src/ui/i18n/messages.ts';
 import { button } from './fixtures/ui/browser.ts';
-import { conversation } from './fixtures/ui/conversation.ts';
+import { conversation, readOnly } from './fixtures/ui/conversation.ts';
 import { same } from './fixtures/ui/same.ts';
 import { capabilities } from './fixtures/ui/site.ts';
 import { saveReport, tape, weeklyReport } from './fixtures/ui/tape.ts';
@@ -85,6 +85,8 @@ test('nothing leaves for a session that waits for an answer, even when it starts
 /** A text in the field of the terminal: its tap has asked for control. */
 async function line(t: TestContext, story: readonly ChatEvent[] = []) {
   const page = await conversation(t, { story });
+  // A conversation where nothing was said is known as empty a little later.
+  await page.wait(LONGEST_MS);
   button(page.root, says('pane.terminal')).click();
   const input = page.root.querySelector<HTMLInputElement>(`input[aria-label="${says('terminal.sendLine')}"]`)!;
   const tap = () => input.form!.querySelector('button')!.click();
@@ -112,10 +114,61 @@ for (const [name, ask, story] of questions) {
     await ask(page);
     grant();
     assert.deepEqual([typed(), input.value, beside()], [[], 'In the other folder', says('terminal.send.asked')]);
+    await page.wait(QUIET_MS);
     tap();
     assert.deepEqual([typed(), beside()], [['In the other folder'], ''], 'whoever sends it now has seen the question');
   });
 }
+
+/** The site has lost the place of the page: it tells the conversation again, and these turns first. */
+async function again({ site, wait }: Awaited<ReturnType<typeof line>>, turns: readonly ChatEvent[] = []) {
+  await site.signal('stream_ready', { data: { resync: true } });
+  await wait(250);
+  await site.say(readOnly);
+  await site.tell(turns);
+}
+
+test('with control, a text of the terminal answers no question that the screen does not show yet', async (t) => {
+  const page = await line(t, weeklyReport());
+  const { grant, applied, input, tap, beside, typed, wait } = page;
+  grant();
+  await applied(1);
+  await applied(2);
+  input.value = 'Then the month';
+  await again(page, [...weeklyReport(), ...saveReport()]);
+  tap();
+  assert.deepEqual([typed().slice(2), input.value, beside()], [[], 'Then the month', says('terminal.send.asked')]);
+  tap();
+  assert.equal(typed().length, 2, 'a second tap has seen no more of it');
+  await wait(QUIET_MS);
+  tap();
+  assert.deepEqual([typed().slice(2), beside()], [['Then the month'], '']);
+});
+
+test('a text of the terminal stays while the conversation is told again: a question can be on its way', async (t) => {
+  for (const turns of [weeklyReport(), []]) {
+    const page = await line(t, weeklyReport());
+    const { grant, input, tap, beside, typed, wait, site } = page;
+    await again(page);
+    grant();
+    assert.deepEqual([typed(), input.value, beside()], [[], 'In the other folder', says('terminal.send.unread')]);
+    await site.tell(turns);
+    // A workstation that tells nothing more does not close the field.
+    await wait(turns.length ? QUIET_MS : LONGEST_MS);
+    tap();
+    assert.deepEqual([typed(), beside()], [['In the other folder'], '']);
+    t.mock.timers.reset();
+  }
+});
+
+test('a text that waited for control stays when the conversation is cut meanwhile, and the next tap sends it', async (t) => {
+  const { grant, input, tap, beside, typed, site } = await line(t, weeklyReport());
+  await site.cut();
+  grant();
+  assert.deepEqual([typed(), input.value, beside()], [[], 'In the other folder', says('terminal.send.unread')], 'nobody told the page of a question');
+  tap();
+  assert.deepEqual([typed(), beside()], [['In the other folder'], ''], 'the terminal is there: who looks at it can answer');
+});
 
 test('a text leaves with control when it answers the question that was already there', async (t) => {
   const { list, grant, typed } = await line(t, saveReport());
