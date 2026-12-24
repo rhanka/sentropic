@@ -1,10 +1,11 @@
-// The icons of the bars of the page: the Lucide paths (ISC) that the design system draws, one path
-// each. The icons inside a conversation and its field belong to the elements of the design system.
+// The icons of the page: the Lucide paths (ISC) that the design system draws, one path each.
 const PATHS = {
   back: 'M12 19l-7-7 7-7M19 12H5',
   check: 'M20 6 9 17l-5-5',
+  chevron: 'M9 18l6-6-6-6',
   close: 'M18 6 6 18M6 6l12 12',
   conversation: 'M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z',
+  down: 'M12 5v14M19 12l-7 7-7-7',
   globe: 'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20M2 12h20',
   more: 'M13 12a1 1 0 1 1-2 0 1 1 0 0 1 2 0M20 12a1 1 0 1 1-2 0 1 1 0 0 1 2 0M6 12a1 1 0 1 1-2 0 1 1 0 0 1 2 0',
   power: 'M12 2v10M18.4 6.6a9 9 0 1 1-12.77.04',

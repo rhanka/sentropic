@@ -1,6 +1,6 @@
-// The elements of `@sentropic/design-system-elements/chat-code` as this page uses them. A line
-// marked « ask » is absent from 0.26.0: `shell/main.ts` refuses to build without it. An element
-// says nothing by itself: every word comes from the page, in the one language of the page.
+// The elements of `@sentropic/design-system-elements/chat-code` as this page uses them. No published
+// version gives the lines marked « ask » yet: `elements.ts` draws both elements here until one does.
+// An element says nothing by itself: every word comes from the page, in the one language of the page.
 
 export type Tone = 'neutral' | 'info' | 'success' | 'warning' | 'error';
 type Words = Readonly<Record<string, string>>;
