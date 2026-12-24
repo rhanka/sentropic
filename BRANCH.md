@@ -23,7 +23,7 @@
   - `docker-compose*.yml`
   - `.cursor/rules/**`
   - `plan/NN-BRANCH_*.md`
-  - `api/**`, `ui/**`, `apps/**` and `packages/remote/**`, except under `BRCV-EX1` and `BRCV-EX3`
+  - `api/**`, `ui/**`, `apps/**` and `packages/remote/**`, except under `BRCV-EX1`, `BRCV-EX3` and `BRCV-EX6`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
   - `package-lock.json`
   - `api/package-lock.json`
@@ -34,7 +34,8 @@
   - Include reason, impact, and rollback strategy.
 
 ## Feedback Loop
-- [x] `BRCV-EX5` — `attention` The root and API package locks mirror the cluster-mesh workspace version for `0.52.0` under `BRCV-EX1`. Only the linked version changes. Restore the previous version in both locks to roll back. The Remote candidate pin stays with stp-apps.
+- [x] `BRCV-EX5` — `attention` The root and API package locks mirror the cluster-mesh workspace version for `0.52.0` under `BRCV-EX1`. Only the linked version changes. Restore the previous version in both locks to roll back. The Remote candidate pin follows under `BRCV-EX6`.
+- [x] `BRCV-EX6` — `attention`: `packages/remote/package.json` (`clusterMeshCandidate`). Reason: the Remote package pins the version of cluster-mesh, and `packages/remote/Makefile` compares the two. Impact: that version string only, no dependency change. Rollback: revert the commit.
 - [x] `BRCV-EX3` — `attention` (CM-CI-3) — `packages/remote/tests/browser-gate/unlock.browser.ts`. The socket can hide the banner before the recovery POST completes. Wait for the reply and its visible confirmation within the same deadline. Test only. Revert this patch to restore the banner-only wait.
 - [x] `BRCV-EX4` — `attention` Update section 7.6 of `spec/SPEC_EVOL_REMOTE_FASTLANE.md` with A1 as requested in the answer contract. The change documents Claude's one-time choices and the link limit. Revert the section with the grammar to roll back.
 - [x] `BRCV-EX1` — `attention`: `package-lock.json`, `api/package-lock.json`, `packages/remote/package.json` (`clusterMeshCandidate`). Reason: the CI asks for a version bump of cluster-mesh and these files mirror that number. Impact: version strings only, no dependency change. Rollback: restore `0.48.3` in the three files.
