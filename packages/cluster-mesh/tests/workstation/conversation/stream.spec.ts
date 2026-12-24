@@ -1,9 +1,52 @@
+import { renameSync, symlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import { isSxRecord } from '../../../src/trunk/sx.js';
 import { ConversationJournal } from '../../../src/workstation/conversation/journal.js';
-import { findClaudeSession } from '../../../src/workstation/conversation/claude-session.js';
+import { findClaudeSession, type ClaudeSession } from '../../../src/workstation/conversation/claude-session.js';
 import { ConversationStream } from '../../../src/workstation/conversation/stream.js';
 import { answer, fakeClaude, toolResult, toolUse, turnEnd, user } from './fixtures.js';
 import { idle, Reader, start, until, wait } from './reader.js';
+
+// Drive exactly one poll per step, without real waits or a running CLI.
+async function opened(limit = 8, first = user('u', 'go')) {
+  const claude = fakeClaude([first]);
+  const closed = vi.fn();
+  const lookup = vi.fn((pid: number, prior?: ClaudeSession | null) => findClaudeSession(pid, claude, prior));
+  const allowed = vi.fn(() => true);
+  const stream = new ConversationStream('share', 'native:demo', { now: Date.now, findSession: lookup, onWithdrawn: closed });
+  const sent: Record<string, any>[] = [];
+  const sid = 'native:demo';
+  const watch = { v: 1, t: 'x-sx-watch', s: 1, ch: 2, sid, producer: null, afterCliSeq: 0,
+    receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: limit, sendLimitBytes: 131072 } as const;
+  const handoff = vi.fn(() => true);
+  expect(stream.attach({
+    ch: 2, sid, pid: claude.pid, identity: stream.identity, allowed,
+    handoff: async send => { if (handoff() && allowed()) send(() => allowed()); },
+    send(record) {
+      expect(isSxRecord({ ...record, ch: 2, s: sent.length + 1 })).toBe(true);
+      sent.push(record);
+      return Buffer.byteLength(JSON.stringify(record));
+    },
+  }, watch, false)).toBe(true);
+  await stream.tick();
+  expect(sent).toHaveLength(first.endsWith('\n') ? 2 : 0);
+  return { claude, closed, lookup, allowed, handoff, stream, sent, producer: stream.producer, watch };
+}
+
+describe('temporary loss of the Claude files', () => {
+  it('stops immediately if the final handoff refuses a record', async () => {
+    const { claude, lookup, handoff, stream, sent, closed } = await opened();
+    handoff.mockReturnValueOnce(false);
+    claude.append(answer('a', 'PRIVATE'));
+    await stream.tick();
+    expect(closed).toHaveBeenCalledWith('access-refused');
+    await stream.tick();
+    expect(sent).toHaveLength(2);
+    expect(lookup).toHaveBeenCalledTimes(2);
+  });
+
+});
 
 describe('conversation of one shared session', () => {
   it('drains queued events in the same tick even if appending the gap also fails', async () => {

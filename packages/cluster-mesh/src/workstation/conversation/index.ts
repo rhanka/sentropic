@@ -6,7 +6,7 @@ import { listenForDisplay } from './display.js';
 import { isSxWatch } from '../../trunk/index.js';
 import { findClaudeSession } from './claude-session.js';
 import { bounded, type ConversationChannel } from './journal.js';
-import { ConversationStream, type StreamOptions } from './stream.js';
+import { ConversationStream, type CloseReason, type StreamOptions } from './stream.js';
 
 export type { ConversationChannel } from './journal.js';
 
@@ -21,6 +21,8 @@ export interface ConversationModule {
 export interface ConversationOptions {
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly findSession?: StreamOptions['findSession'];
+  /** Local reason even when permission or credit forbids sending a gap. */
+  readonly onClose?: (ch: number, reason: CloseReason) => void;
   readonly now?: () => number;
   readonly intervalMs?: number;
 }
@@ -70,7 +72,12 @@ export function createConversationModule(options: ConversationOptions): Conversa
   function open(channel: ConversationChannel): ConversationStream {
     const stream = new ConversationStream(channel.identity, channel.sid, {
       findSession, now,
-      onWithdrawn: () => { for (const [ch, item] of live) if (item === stream) live.delete(ch); },
+      onWithdrawn: reason => {
+        for (const [ch, item] of live) if (item === stream) {
+          live.delete(ch);
+          options.onClose?.(ch, reason);
+        }
+      },
     });
     return stream;
   }

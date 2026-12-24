@@ -25,6 +25,9 @@ interface GateFiles {
   kill: string;
 }
 
+/** A concurrent store write yielded no decision. A refusal returns false. */
+export class ShareUpdateInProgress extends Error {}
+
 /** A snapshot may authorize a read. For delivery, callers register with
  * withHandoff before this read and stay registered through socket.send. */
 export async function checkStores(files: GateFiles, accepts: (share: string, exclusion: string | null) => boolean) {
@@ -47,5 +50,5 @@ export async function checkStores(files: GateFiles, accepts: (share: string, exc
     if (await absent(files.lock) && before === await stamp()) return true;
   } catch { return false; }
   // The caller retries a racing write on the next poll, without draining its queue.
-  throw new Error('share update in progress');
+  throw new ShareUpdateInProgress('share update in progress');
 }
