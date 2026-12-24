@@ -5,6 +5,10 @@ import type { LiveAsk } from './live-text.js';
 import { details, unknown, type Details } from './approval.js';
 
 const MONTH = 30 * 24 * 60 * 60 * 1000;
+// The local clocks must agree on the wait start within one second. A
+// publication must fall between that session transition and this reading.
+const START_SKEW_MS = 1_000;
+const FRESH_MS = 3_000;
 // On open the reader can beat the plugin at the one-second refresh by one poll.
 const REFRESH_WAIT_MS = 1_250;
 let serial = randomBytes(8).readBigUInt64BE();
@@ -63,6 +67,7 @@ export class WaitNotices {
       this.#retired = Math.max(this.#retired, this.#wait?.since ?? 0, this.#wait?.stamp ?? 0);
       this.#wait = valid ? { stamp, reason, readings: 0, separate: false, ambiguous: false } : undefined;
     }
+    const previous = this.#offer;
     this.#offer = undefined;
     const wait = this.#wait;
     const opening = this.#opening;
@@ -72,10 +77,15 @@ export class WaitNotices {
       if (!wait.readings && (opening || now - stamp > 500)) wait.fallbackAt = now + REFRESH_WAIT_MS;
       wait.readings++;
     }
+    // A rename can invalidate one read. Preserve only an already displayed
+    // card, consuming the last offer so a second miss cannot extend it.
+    if (!changed && !file && this.#open?.shown && previous && now < previous.until) return [];
+
     // The one-second windows of consecutive waits can overlap. A refresh
-    // predating the new wait cannot disambiguate them.
-    if (file && file.since > this.#retired && (!this.#retired || file.at >= stamp) && Math.abs(file.since - stamp) <= 1000 &&
-        file.at <= now && now - file.at < 3000) {
+    // seen in the future cannot become trustworthy as the clock catches up.
+    if (file && file.at > now) wait.ambiguous = true;
+    if (file && file.since > this.#retired && file.at >= stamp && Math.abs(file.since - stamp) <= START_SKEW_MS &&
+        file.at <= now && now - file.at < FRESH_MS) {
       wait.since ??= file.since;
       const request = file.asks.length === 1 ? details(file.asks[0], session.cwd) : null;
       if ((!request && file.asks.length > 0) || file.since !== wait.since) wait.ambiguous = true;
@@ -85,7 +95,7 @@ export class WaitNotices {
         wait.signature ??= signature;
         if (signature !== wait.signature) wait.ambiguous = true;
         // The transcript can still be one user message behind the session.
-        if (!wait.ambiguous && (!prompt || request.prompt === prompt)) this.#offer = { content, until: file.at + 3000 };
+        if (!wait.ambiguous && (!prompt || request.prompt === prompt)) this.#offer = { content, until: file.at + FRESH_MS };
       }
     }
     // Credit and history can trigger extra reads before the next plugin tick.
