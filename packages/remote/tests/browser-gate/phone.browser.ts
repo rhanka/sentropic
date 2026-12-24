@@ -646,6 +646,97 @@ test('should say which session is not shared any more when the phone goes back t
   assert.equal(await conversation.isVisible(), false);
 });
 
+/** The list on a phone of 360 px. Each row gets what its workstation says of it: the site does not relay it yet. */
+async function listed(t: TestContext, rows: Record<string, { readonly name: string; readonly [field: string]: unknown }>) {
+  const { live, page } = await liveBrowser(t, {}, 'fr-CA', 'light', { ...PHONE, viewport: { width: 360, height: 800 } });
+  await page.addInitScript((told) => {
+    const parse = JSON.parse;
+    JSON.parse = (text, reviver) => {
+      const value = parse(text, reviver);
+      if (value?.t === 'cat.snapshot.part') for (const row of value.rows) Object.assign(row, told[row.sid]);
+      return value;
+    };
+  }, rows);
+  await page.reload();
+  const desk = await workstation(t, live, Object.keys(rows).sort(), 'state.active', { workspaceId: 'ws-live' });
+  const row = (sid: string) => page.getByRole('button', { name: rows[sid].name, exact: true });
+  await row(Object.keys(rows)[0]).waitFor();
+  return { page, desk, row };
+}
+
+const now = Date.now();
+const windows = [{ kind: 'five_hour', used: 42.5, reset: now }, { kind: 'seven_day', used: 57, reset: now }];
+const session = (named: string, activity: string, more: object = {}) => ({
+  name: named,
+  summary: { activity, model: 'claude-opus-5-6', contextUsed: 38, quota: windows, lastProgressAt: now, lastLine: 'Le total compte maintenant les sept jours, et le graphique le montre.', ...more },
+});
+/** One session for each sign. */
+const sessions = {
+  waiting: session('Publier la version', 'waiting_human', { lastLine: 'Quelle version faut-il publier : celle de jeudi ou celle de ce matin ?' }),
+  stuck: session('Relire le contrat', 'stuck'),
+  stalled: session('Mettre à jour les exemples', 'stalled'),
+  // The longest texts that a row can hold.
+  working: session('Rapport hebdomadaire des ventes de la région, avec le graphique des sept jours', 'working', {
+    model: 'a-provider/' + 'm'.repeat(53), quota: [{ kind: 'five_hour', used: 100, reset: now }, windows[1], { kind: 'spend_limit', used: 8, reset: now }],
+  }),
+  background: session('Tests de nuit', 'waiting_background'),
+  suspended: session('Veille des dépendances', 'idle', { loop: 'suspended' }),
+  armed: session('Relève du matin', 'idle', { loop: 'armed' }),
+  idle: { name: 'Nouvelle session', summary: { activity: 'idle', loop: 'none' } },
+  unknown: { name: 'Session d’un ancien poste', workStatus: 'unknown' },
+  finished: { ...session('Corriger le total', 'finished'), operable: false, workStatus: 'done' },
+};
+
+test('should show whole what each session does and what is left of its means, on a phone of 360 px and in a narrow column', async (t) => {
+  const { page, row } = await listed(t, sessions);
+  for (const sid of ['waiting', 'idle', 'working']) {
+    await row(sid).scrollIntoViewIfNeeded();
+    await page.screenshot({ path: `/shots/phone-status-${sid}.png`, animations: 'disabled' });
+  }
+  // What a screen reader says after the name of a row: its sign first, in words.
+  const { nodes } = await (await page.context().newCDPSession(page)).send('Accessibility.getFullAXTree');
+  const said = (sid: keyof typeof sessions) =>
+    String(nodes.find(({ role, name }) => role?.value === 'button' && name?.value === sessions[sid].name)!.description?.value);
+  for (const sid of Object.keys(sessions) as (keyof typeof sessions)[]) assert.ok(said(sid).startsWith(fr(`work.${sid}`)), `${sid}: ${said(sid)}`);
+  const hour = await row('waiting').locator('.st-chatSessionList__time').evaluate((node) => node.lastChild!.textContent);
+  assert.equal(said('waiting'), [fr('work.waiting'), 'Claude', 'Opus 5.6', 'contexte\u00a0: reste 62\u00a0%', 'quota\u00a0: reste 57\u00a0%\u00a0(5\u00a0h), 43\u00a0%\u00a0(7\u00a0j)',
+    sessions.waiting.summary.lastLine, `${fr('sessions.progress')} ${hour}`].join(' '));
+  assert.equal(said('idle'), `${fr('work.idle')} Claude`, 'nothing stands in for what is unknown');
+
+  for (const width of [360, 768]) {
+    await page.setViewportSize({ width, height: 900 });
+    const drawn = await page.locator('aside li > button').evaluateAll((items) => items.map((item) => {
+      const edge = item.getBoundingClientRect();
+      const parts = [...item.querySelectorAll<HTMLElement>('span:not(.st-visually-hidden)')].filter((node) => node.checkVisibility()).map((node) => ({ node, box: node.getBoundingClientRect() }));
+      return {
+        name: item.getAttribute('aria-label')!, height: edge.height, sign: parts[0].box.left - edge.left,
+        out: parts.filter(({ box }) => box.left < edge.left || box.right > edge.right || box.bottom > edge.bottom).map(({ node }) => node.className),
+        cut: parts.filter(({ node }) => node.matches('.st-chatSessionList__fact, .st-chatSessionList__time') && node.scrollWidth > node.clientWidth + 1).map(({ node }) => node.textContent),
+      };
+    }));
+    t.diagnostic(`${width} px: ${drawn.map(({ name, height }) => `${name.slice(0, 12)} ${Math.round(height)}`).join(', ')}`);
+    for (const { name, height, sign, out, cut } of drawn) assert.deepEqual({ out, cut, high: height >= 44, sign }, { out: [], cut: [], high: true, sign: drawn[0].sign }, name);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+    const [list, column] = await Promise.all(['aside st-chat-session-list', 'aside'].map(async (part) => (await page.locator(part).boundingBox())!));
+    assert.ok(column.y + column.height - list.y - list.height <= 1, 'the list has the whole height of its column');
+    await page.screenshot({ path: `/shots/phone-status-${width}.png`, animations: 'disabled' });
+  }
+});
+
+test('should move for a session at work alone, tell red without its colour, and open no session that is finished', async (t) => {
+  const { page, desk, row } = await listed(t, sessions);
+  const ring = (sid: string) => row(sid).locator('.st-statusDot__dot').evaluate((node) => getComputedStyle(node).outlineStyle);
+  assert.deepEqual([await ring('waiting'), await ring('stuck'), await ring('stalled')], ['solid', 'solid', 'none']);
+  const moving = () => page.locator('aside').evaluate((list) => list.getAnimations({ subtree: true })
+    .map(({ effect }) => (effect as KeyframeEffect).target!.closest('button')!.getAttribute('aria-label')));
+  assert.deepEqual(await moving(), [sessions.working.name]);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  assert.deepEqual(await moving(), [], 'a person who asks for less motion sees the sign at rest');
+  await row('finished').tap({ force: true });
+  await row('idle').tap();
+  assert.equal((await desk.next('term.open')).sid, 'idle');
+});
+
 /** A session on the phone whose workstation tells no conversation. */
 async function unspoken(t: TestContext) {
   const session = await opened(t);
