@@ -40,18 +40,19 @@ One per session of a workstation, held on its node (`#withdraw` in `packages/rem
 ## Scope / Guardrails
 - [x] From `origin/main` at `e2b5bfb286`; isolated worktree `tmp/remote-retake-control`.
 - [x] Make targets use `ENV=test-remote-retake` or `ENV=test-remote-retake-r6` last. No host port is used. Heavy gates run in CI.
-- [x] Server only. Not changed: the pages (`packages/remote/src/ui`), the workstation (`packages/cluster-mesh`), the routes, the database, how long a control, a grace or a proof lasts.
+- [x] Server only through round 6. The merge allows one page change under `BR1343-EX2`. The workstation, routes, database and durations stay unchanged.
 - [x] Commits of at most 150 changed lines; no attribution trailer; no force-push; no merge to main.
 
 ## Branch Scope Boundaries (MANDATORY)
 - **Allowed Paths**:
   - `BRANCH.md`
   - `packages/remote/**`
-- **Forbidden Paths**: every other path, including the root `Makefile`, `docker-compose*.yml`, `.github/**`, `apps/**` and `packages/cluster-mesh/**`; and `packages/remote/src/ui/**`.
-- **Conditional Paths**: `spec/SPEC_EVOL_REMOTE_FASTLANE.md`, under `BR1343-EX1` only.
+- **Forbidden Paths**: every other path, including the root `Makefile`, `docker-compose*.yml`, `.github/**`, `apps/**`, `packages/cluster-mesh/**` and `packages/remote/src/ui/**` except the file under `BR1343-EX2`.
+- **Conditional Paths**: `spec/SPEC_EVOL_REMOTE_FASTLANE.md` under `BR1343-EX1` and `packages/remote/src/ui/terminal/view.ts` under `BR1343-EX2` only.
 - **Exception process**: `BR1343-EXn`, reported to the conductor with rationale, impact and rollback before use.
   - `BR1343-EX1`, asked by the conductor on 23 December 2026, who reports the agreement of sentropic: sections 5.4 and 7.5 of `spec/SPEC_EVOL_REMOTE_FASTLANE.md` stop stating the opposite of the rule. Reason: the specification has to describe the takeover before it is merged. Impact: none on the program. Rollback: revert the commit.
   - `BR1343-EX1` extended by the 24 December round 6 mandate, m2. Align only the RM-S acceptance sentence in §10.2 with §5.4. Documentation only. Revert that sentence to roll back.
+  - `BR1343-EX2`, owner GO on 24 December, for ds review. Let the terminal recognize the loss that ends an input sync so the first press can ask for control. Keep key and output gates intact. Revert the merge fix and its digest together to roll back.
 
 ## Feedback Loop
 - [ ] `BRTC-FL1` — `attention`: the phone-size trial measured 60.9 s before a reloaded page could take control. The grace of the server is 30 s. The rest is in the page: after `refused-held` it keeps its passkey step open and its button grey for up to 60 s (`packages/remote/src/ui/step-up/port.ts`). Nothing is sent to a refused page when control becomes free, so it has to ask again. Both belong to the pages, outside this branch.
@@ -207,3 +208,17 @@ Each test was run on the broker before its fix and failed there, then passed wit
 - [ ] Owner and conductor — preprod phone trial with the real workstation and a separate production decision.
 - [ ] ds — remeasure the phone delay and retry behavior (FL1), detect half-open sockets (FL4) and distinguish offline indications (FL9).
 - [ ] sentropic — handle crossing or overflow closes at the workstation (FL8), bound recovery after a missing reply (FL10), check late-pong replay (FL11) and resolve node and SID scope ambiguities (FL14).
+
+## Merge with main 9b5c28451d
+
+- [x] Reproduced all three failures at `32aa73ee3a` in the two files below. Of 14 tests, 11 passed and 3 failed.
+- [x] **(b) `control-page.test.ts:41` — first press lost.** On a new connection, `term.opened` starts the page's wait for epoch 7. With the former connection still holding the lease, #1343 reports the loss after either `err not-controller` or `term.in.synced`. Main's page clears `syncing` on loss but clears `settling` only on a forwarded `term.in.synced`. Neither path forwards one. The page accepts the press but never sends the second acquire. An already known loss can still precede sync, so only a final answer can end the wait.
+- [x] **(a) `workstation-cut.test.ts:205` — page cut.** Main expected an immediate loss at open, a refusal and a 30 s wait. #1343 deliberately waits for the workstation's answer before offering “Take control again”. With the old channel still on this link, the same user can then take over on the first authorized press within grace.
+- [x] **(a) `workstation-cut.test.ts:238` — workstation cut during sync.** The replacement link repeats the unfinished sync. Its open alone cannot establish loss either. Once it answers, the old channel is gone, so the broker must refuse the first request during grace. The page must show that answer and allow a fresh press.
+- [x] Two additional probes reproduced (b) on `err not-controller`. If the lease ended before resume, the page received an early loss and no final answer. If only the workstation reconnected and the lease survived, its refusal caused a release with no indication that sync had ended. Both left the next press waiting.
+- [x] Neither sequence implicates withdrawal, authorization, grant decisions or workspace grace. The present-output gate from #1351 stays in force. No input can leave during the wait or be replayed after it.
+- [x] Moving the two presses after the answer exposed (b) in both cases too. The first left the workstation at `release`, the second left the page at “Requesting control…”.
+- [x] The broker marks the final loss with `syncEnded` on the browser hop only. The terminal waits for that marker or `term.in.synced` for the same epoch. Only an explicit control request can leave. The tests cover early loss, a marker from the workstation, the wrong epoch, refusal and success, and keys typed during the wait.
+- [x] Ran the four gates in order under `nice -n 19` with `ENV=test-remote-retake`, one worker and existing pinned images with pulls disabled. Typecheck and lint passed. Full `test-remote` ran 1,384 tests with 1,287 passed, 0 failed and 97 skipped (92 database and 5 render tests).
+- [x] `test-remote-db` passed 41/41 copy tests and 57/57 database tests, with no skips. Migration and replay both passed. No container or network from the run remained.
+- [ ] ds review of `packages/remote/src/ui/terminal/view.ts` under `BR1343-EX2`. Independent review remains with the conductor because h2a MCP was disconnected.

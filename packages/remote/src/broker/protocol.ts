@@ -359,7 +359,8 @@ export type BrowserMessage =
   | Output
   | InputAck
   | InputSynced
-  | ControlState
+  // Only the broker knows when a loss is the final answer to this page's sync.
+  | (ControlState & { syncEnded?: true })
   | Gap
   | Exit
   | { t: 'err'; ch: number; code: BrowserErrorCode; retryable: boolean };
