@@ -27,6 +27,7 @@ import type {
   TerminalLeaseReleaseReport
 } from "./terminal-input.js";
 import type { ConversationModule } from "../../../../conversation/index.js";
+import { boundedTerminalPaint, type HistoryPage, type ScreenFrame } from "../../../../terminal/screen-shadow.js";
 import type { StoredShareOptInEntry } from "./share-allowlist.js";
 import type { ShareRevocationController } from "./share-revocation.js";
 import type {
@@ -34,7 +35,7 @@ import type {
   TrunkLinkTerminationCause,
   TrunkTerminalConsumer
 } from "./trunk-client.js";
-import type { CreditAvailability } from "./trunk-credit.js";
+import { MAX_CREDIT_WINDOW_BYTES, MAX_CREDIT_WINDOW_RECORDS, type CreditAvailability } from "./trunk-credit.js";
 import type {
   TermExit,
   TermOpen,
@@ -45,6 +46,16 @@ import type {
 
 export const TERMINAL_BRIDGE_DEFAULT_READ_TIMEOUT_MS = 30_000 as const;
 export const TERMINAL_BRIDGE_SHARE_CHECK_INTERVAL_MS = 250 as const;
+/** Below the 10 s the page waits. Past it, the kept output is sent instead. */
+export const TERMINAL_BRIDGE_SCREEN_TIMEOUT_MS = 8_000 as const;
+/** The lines above come with the screen only if both are ready, at the same number, by then. */
+export const TERMINAL_BRIDGE_ABOVE_TIMEOUT_MS = 500 as const;
+export const TERMINAL_BRIDGE_ABOVE_TRIES = 8 as const;
+/** The largest page of history the host gives. */
+export const TERMINAL_BRIDGE_ABOVE_LINES = 1_000 as const;
+const SCREEN_RESET = "\x18\x1bc\x1b[?2026h";
+const MAX_SCREEN_BYTES = 512 * 1024;
+export const TERMINAL_BRIDGE_UNSHOWN_CURSORS = 256 as const;
 
 export interface NativeObserverSessionState {
   readonly id: string;
@@ -82,10 +93,27 @@ export interface NativeObserverReplay {
   readonly state?: NativeObserverSessionState;
 }
 
+export interface NativeObserverScreen {
+  readonly generation: string;
+  readonly incarnation: string;
+  readonly latestSeq: number;
+  readonly frame: ScreenFrame;
+  readonly state?: NativeObserverSessionState;
+}
+
+type NativeHistory = HistoryPage & {
+  readonly incarnation: string;
+  readonly generation?: string;
+  readonly cols?: number;
+};
+
 export interface NativeTerminalObserverClient {
   attachObserver(id: string): Promise<NativeObserverAttachment>;
   state(id: string): Promise<NativeObserverSessionState>;
   readOutput(id: string, afterSeq: number, timeoutMs?: number): Promise<NativeObserverReplay>;
+  /** Optional read-only calls. Older hosts only support retained replay. */
+  snapshot?(id: string, timeoutMs?: number): Promise<NativeObserverScreen>;
+  readHistory?(id: string, options: { readonly count: number }, timeoutMs?: number): Promise<NativeHistory>;
   close(): void;
 }
 
@@ -270,6 +298,10 @@ interface ChannelState {
   generation?: string;
   incarnation?: string;
   client: NativeTerminalObserverClient | null;
+  /** The broker may hold this gap cursor until it receives the whole screen. */
+  pendingGap?: number;
+  cancelScreenRead?: () => void;
+  exitAfterScreen?: NativeObserverSessionState["exit"];
   assembler: TerminalOutputAssembler | null;
   /** Last observed geometry and the last native chunk observed at that size. */
   geometry?: { cols: number; rows: number; through: number };
@@ -294,6 +326,28 @@ function errorAddress({ sid, generation, incarnation }: ChannelState) {
   return generation && incarnation ? { sid, generation, incarnation } : { sid };
 }
 
+/** Reset, scroll the last lines that fit above the grid, then paint the frame. */
+function withLinesAbove(above: NativeHistory | undefined, rows: number, screen: string): string {
+  const only = SCREEN_RESET + screen;
+  if (!above || !Array.isArray(above.lines) || !isSafeNonNegInt(above.from) ||
+      above.from + above.lines.length !== above.total) return only;
+  // Charge the reset, CRLFs and scrolling too. History never adds another credit window.
+  let room = MAX_CREDIT_WINDOW_BYTES - Buffer.byteLength(only) - (rows - 1);
+  const lines = above.lines;
+  let from = lines.length;
+  while (from > 0 && lines.length - from < TERMINAL_BRIDGE_ABOVE_LINES) {
+    const line = lines[from - 1];
+    if (typeof line !== "string" || (room -= Buffer.byteLength(line) + 2) < 0) break;
+    from--;
+  }
+  if (from === lines.length) return only;
+  return SCREEN_RESET + lines.slice(from).join("\r\n") + "\r\n" + "\n".repeat(rows - 1) + screen;
+}
+
+function cursorKey({ sid, generation, incarnation, open }: ChannelState, seq: number): string {
+  return JSON.stringify([sid, generation, incarnation, open.shareRevision, seq]);
+}
+
 export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBridge {
   const catalogue = options.catalogue;
   const clock = options.clock ?? DEFAULT_CLOCK;
@@ -308,6 +362,11 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
   const shareRevocation = options.shareRevocation;
 
   const channels = new Map<number, ChannelState>();
+  /**
+   * The cursors that the gap of a screen gave to a reader. After a cut before the screen arrived, the site
+   * comes back with one: it holds none of the output before it, and only a screen can follow.
+   */
+  const unshown = new Set<string>();
   let disposed = false;
 
   const unsubscribeUnavailable = catalogue.onUnavailable((ev: CatalogueUnavailableEvent) => {
@@ -362,6 +421,10 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
   function teardownChannelLocal(chState: ChannelState, reason: TerminalChannelCloseReason): void {
     if (chState.closed) return;
     chState.closed = true;
+    chState.cancelScreenRead?.();
+    if (chState.pendingGap !== undefined && (reason === "link" || reason === "peer-close")) {
+      rememberUnshown(chState, chState.pendingGap);
+    }
     if (chState.attachedToInput) {
       input?.onChannelClose(chState.ch, reason);
     }
@@ -633,7 +696,76 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
     abortChannelWithErr(chState, "host-unavailable", true, chState.openedSent);
   }
 
-  async function performReadAndEmit(chState: ChannelState): Promise<void> {
+  /** Enforce the budget even if the host ignores its timeout. A late reply has no side effects. */
+  async function readUntil<T>(channel: ChannelState, deadline: number, read: (ms: number) => Promise<T>) {
+    const ms = Math.ceil(deadline - clock.now());
+    if (channel.closed || ms <= 0 || ms > TERMINAL_BRIDGE_SCREEN_TIMEOUT_MS) return undefined;
+    let timer: unknown;
+    const cancelled = new Promise<undefined>(resolve => {
+      channel.cancelScreenRead = () => resolve(undefined);
+      timer = clock.setTimeout(channel.cancelScreenRead, ms);
+    });
+    try {
+      const answer = await Promise.race([read(ms), cancelled]);
+      return clock.now() < deadline ? answer : undefined;
+    } catch {
+      return undefined;
+    } finally {
+      clock.clearTimeout(timer);
+      channel.cancelScreenRead = undefined;
+    }
+  }
+
+  /** Start at a complete screen, or leave the ordinary replay path intact. */
+  async function presentScreen(channel: ChannelState, initial: ValidatedLh04State): Promise<NativeObserverReplay | undefined> {
+    const { client, nativeId, open } = channel;
+    if (!client?.snapshot || !nativeId || initial.latestSeq < 3) return undefined;
+    const start = clock.now();
+    const linesUntil = start + TERMINAL_BRIDGE_ABOVE_TIMEOUT_MS;
+    const screenUntil = start + TERMINAL_BRIDGE_SCREEN_TIMEOUT_MS;
+    let width = initial.cols;
+    let best: NativeObserverReplay | undefined;
+    for (let tries = 0; tries < TERMINAL_BRIDGE_ABOVE_TRIES; tries++) {
+      const above = client.readHistory && await readUntil(channel, linesUntil,
+        ms => client.readHistory!(nativeId, { count: TERMINAL_BRIDGE_ABOVE_LINES }, ms));
+      if (best && !above) return best;
+      const shot: NativeObserverScreen | undefined = await readUntil(channel,
+        best ? linesUntil : screenUntil, ms => client.snapshot!(nativeId, ms));
+      if (!shot || channel.closed) return best;
+      const state: NativeObserverSessionState | undefined = shot.state;
+      if (shot.generation !== channel.generation || shot.incarnation !== channel.incarnation ||
+          !state || state.id !== nativeId || state.generation !== shot.generation || state.incarnation !== shot.incarnation ||
+          state.pid !== channel.pid || state.startedAt !== channel.startedAt || !validateLh04State(state)) return undefined;
+      let paint;
+      try { paint = boundedTerminalPaint(shot); } catch { return undefined; }
+      if (!paint || paint.seq < initial.latestSeq || paint.seq <= (open.afterSeq ?? 0) ||
+          paint.seq > state.latestSeq || Buffer.byteLength(SCREEN_RESET + paint.data) > MAX_SCREEN_BYTES) return undefined;
+
+      // The host samples state after the frame. Only the frame fixes K and the grid at K.
+      const { seq, cols, rows } = paint;
+      const aligned = above && above.seq === seq && (above.cols ?? width) === cols;
+      const lines = aligned && above.incarnation === shot.incarnation &&
+        (above.generation === undefined || above.generation === shot.generation) ? above : undefined;
+      best = {
+        generation: shot.generation, incarnation: shot.incarnation, latestSeq: seq,
+        gap: open.afterSeq === null ? null : { fromSeq: 1, toSeq: seq - 1 },
+        chunks: [{ seq, data: withLinesAbove(lines, rows, paint.data) }],
+        // An exit sampled after K+1 still has retained output to deliver.
+        state: { ...state, latestSeq: seq, cols, rows,
+          status: state.status === "exited" && state.latestSeq > seq ? initial.status : state.status }
+      };
+      if (!above || aligned || clock.now() >= linesUntil) break;
+      width = cols;
+    }
+    return best;
+  }
+
+  function rememberUnshown(chState: ChannelState, toSeq: number): void {
+    unshown.add(cursorKey(chState, toSeq));
+    if (unshown.size > TERMINAL_BRIDGE_UNSHOWN_CURSORS) unshown.delete(unshown.values().next().value!);
+  }
+
+  async function performReadAndEmit(chState: ChannelState, screen?: NativeObserverReplay): Promise<void> {
     if (chState.closed || chState.readInFlight || !chState.client || !chState.nativeId || !chState.assembler) {
       return;
     }
