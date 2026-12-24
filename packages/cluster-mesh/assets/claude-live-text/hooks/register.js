@@ -506,6 +506,11 @@ function updatePane($, pane, kind, event) {
           !Number.isSafeInteger(pid) || pid < 2) return
       f.id = id
       f.pid = pid
+      try {
+        const stat = await $.fs.read('/proc/' + pid + '/stat')
+        const ticks = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19]
+        if (/^[0-9]{1,20}$/.test(ticks)) f.procStart = ticks
+      } catch {} // Restricted plugin hosts may deny procfs.
       pane.path = root.replace(/\/+$/, '') + '/sentropic/pane/' + id
     }
     if (event?.session_id && event.session_id !== f.id) return

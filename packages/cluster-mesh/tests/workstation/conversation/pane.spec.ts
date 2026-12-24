@@ -127,13 +127,17 @@ it('keeps the latest genuine main assistant model across a prompt and API error'
   }) + '\n';
   claude.append(line('claude-sonnet-4-6[1m]'), user('next', 'hello'), line('private', { agentId: 'a' }),
     line('wrong', { isApiErrorMessage: true }));
-  await until(() => last()?.model === 'claude-sonnet-4-6[1m]');
+  await until(() => last()?.model === 'claude-sonnet-4-6');
   claude.append(line('owner@example.org'), user('another', 'new'));
   await until(() => last()?.lastLine === 'new');
   expect(last()).not.toHaveProperty('model');
 });
 
-it.each(['user@host', 'id[127.0.0.1]', 'vendor/model', 'claude-secret', '/home/private', '../key', 'a@b.com', 'a b', 'a'.repeat(65), '', 'x\n'])('drops unsafe model %j', model => {
+it('accepts Fable and removes the context window', () => {
+  expect(pane({ model: 'claude-fable-5-2[1m]' }).model).toBe('claude-fable-5-2');
+});
+
+it.each(['claude-fable-5-2[private]', 'user@host', 'id[127.0.0.1]', 'vendor/model', 'claude-secret', '/home/private', '../key', 'a@b.com', 'a b', 'a'.repeat(65), '', 'x\n'])('drops unsafe model %j', model => {
   expect(pane({ model })).not.toHaveProperty('model');
 });
 

@@ -67,7 +67,7 @@ async function summary(session: ClaudeSession, target: SummaryTarget, polls: Qui
   const state = states.has(session.status) ? session.status : 'unknown';
   const lastLine = label(last.trim().split(/\r?\n/).at(-1) ?? '', 160, ids);
   facts.loop = target.loop?.();
-  facts.plugin = await readPane(target.env ?? {}, session.sessionId, session.pid);
+  facts.plugin = await readPane(target.env ?? {}, session.sessionId, session.pid, session.procStart);
   facts.now = target.sampledAt;
   const projection = pane(facts);
   const now = target.sampledAt ?? Date.now();
