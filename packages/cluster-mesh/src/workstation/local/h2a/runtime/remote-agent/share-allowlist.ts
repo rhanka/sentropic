@@ -19,14 +19,12 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
-  renameSync,
-  rmSync,
-  statSync,
-  writeFileSync
+  statSync
 } from "node:fs";
 import { join } from "node:path";
 import { drainHandoffs, WITHDRAWAL_PENDING } from "../../../../conversation/handoff.js";
 
+import { replaceDurably } from "../identity/durable.js";
 import { LockTimeoutError, withLockSync } from "../local-files/locks.js";
 import {
   isSidExcluded,
@@ -167,19 +165,11 @@ function atomicWriteJson0600(
   ensurePrivateDir(dir);
   const tmpPath = join(dir, `.tmp-${process.pid}-${randomUUID()}.json`);
   const body = `${JSON.stringify(payload, null, 2)}\n`;
-  try {
-    writeFileSync(tmpPath, body, { encoding: "utf8", mode: 0o600 });
-    drainHandoffs(dir, "immediate");
-    renameSync(tmpPath, targetPath);
-    return drainHandoffs(dir, confirmation);
-  } catch (err) {
-    try {
-      rmSync(tmpPath, { force: true });
-    } catch {
-      // ignore cleanup failure
-    }
-    throw err;
-  }
+  // The writer holds .exclusions.lock through both scans and both syncs.
+  // Cancel old sends first. Only wait for confirmation after publication.
+  drainHandoffs(dir, "immediate");
+  replaceDurably(tmpPath, targetPath, body);
+  return drainHandoffs(dir, confirmation);
 }
 
 function isNonEmptyString(value: unknown): value is string {

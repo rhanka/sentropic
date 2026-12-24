@@ -260,7 +260,6 @@ interface ChannelState {
   openedSent: boolean;
   attachedToInput: boolean;
   exitSent: boolean;
-  awaitingInitialReplay: boolean;
   readInFlight: boolean;
   capture?: { threadId: string; originAgentSessionId: string };
   pid?: number;
@@ -288,6 +287,10 @@ interface ChannelState {
  */
 function shareFrame(open: TermOpen): { readonly shareRevision?: string } {
   return open.shareRevision !== undefined ? { shareRevision: open.shareRevision } : {};
+}
+
+function errorAddress({ sid, generation, incarnation }: ChannelState) {
+  return generation && incarnation ? { sid, generation, incarnation } : { sid };
 }
 
 export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBridge {
@@ -404,7 +407,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
     const wasOpened = sendTermClose;
     teardownChannelLocal(chState, code === "excluded" ? "excluded" : "error");
     audit("channel-error", chState, code);
-    chState.ctx.sendControl({ t: "err", code, retryable });
+    chState.ctx.sendControl({ t: "err", ...errorAddress(chState), code, retryable });
     if (wasOpened) {
       chState.ctx.sendControl({ t: "term.close", sid: chState.sid });
     }
@@ -642,7 +645,9 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
         return;
       }
     }
-    if (!hasUsableCredit(chState.ctx.availableOutput())) {
+    // The initial replay validates resume and gap metadata for term.opened.
+    // Only pumpSend may emit its output, and it still requires credit.
+    if (chState.openedSent && !hasUsableCredit(chState.ctx.availableOutput())) {
       pauseForCredit(chState);
       return;
     }
@@ -733,7 +738,6 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
       }
       chState.openedSent = true;
       chState.lastShareCheckAtMs = clock.now();
-      chState.awaitingInitialReplay = false;
       attachChannelToInput(chState);
     } else if (replay.gap !== null) {
       rangeIndex.pruneBefore(chState.sid, chState.generation!, chState.incarnation!, replay.gap.toSeq + 1);
@@ -927,10 +931,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
       return;
     }
 
-    chState.awaitingInitialReplay = true;
-    if (hasUsableCredit(chState.ctx.availableOutput())) {
-      await performReadAndEmit(chState);
-    }
+    await performReadAndEmit(chState);
   }
 
   return {
@@ -1044,7 +1045,6 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
         openedSent: false,
         attachedToInput: false,
         exitSent: false,
-        awaitingInitialReplay: false,
         readInFlight: false,
         client: null,
         assembler: null,
@@ -1060,11 +1060,6 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
       if (disposed) return;
       const chState = channels.get(ch);
       if (!chState || chState.closed || !hasUsableCredit(available)) return;
-
-      if (chState.awaitingInitialReplay && chState.assembler && !chState.openedSent && !chState.readInFlight) {
-        void performReadAndEmit(chState);
-        return;
-      }
 
       if (chState.openedSent && chState.assembler) {
         if (chState.assembler.hasPendingData()) {
@@ -1098,6 +1093,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
           case "term.stop":
             chState.ctx.sendControl({
               t: "err",
+              ...errorAddress(chState),
               code: "channel-not-ready",
               retryable: true
             });
@@ -1139,6 +1135,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
         case "term.stop":
           chState.ctx.sendControl({
             t: "err",
+            ...errorAddress(chState),
             code: "control-unavailable",
             retryable: false
           });

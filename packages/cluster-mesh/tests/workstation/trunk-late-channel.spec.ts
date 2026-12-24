@@ -101,8 +101,10 @@ it.each(['unknown', 'expired', 'evicted', 'peer-closed'])('drops credit after re
   if (kind === 'expired') advance(1);
   if (kind === 'evicted') for (let ch = 3; ch <= 66; ch++) open(ch, 'excluded');
   if (kind === 'peer-closed') {
+    send(2, { t: 'term.close', sid: 'excluded' });
     open(2);
     send(2, { t: 'term.close', sid: identity.sid });
+    expect(client.getState()).toBe('ready');
   }
   send(kind === 'unknown' ? 8 : 2, watch);
   expect(client.readLinkStatus()).toMatchObject({ state: 'disconnected', reason: 'unallocated-channel' });

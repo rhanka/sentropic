@@ -1,4 +1,4 @@
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, writeSync } from 'node:fs';
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, renameSync, rmSync, writeSync } from 'node:fs';
 import { dirname } from 'node:path';
 
 export function redactIdentityStorageError(error:unknown):unknown {
@@ -30,6 +30,18 @@ export function syncFile(file: string): void {
   const fd = openSync(file, 'r');
   try { fsyncSync(fd); } finally { closeSync(fd); }
   syncDirectory(dirname(file));
+}
+
+/** Called under the store lock, with a unique sibling staging name. */
+export function replaceDurably(tmp: string, file: string, bytes: string): void {
+  const fd = openSync(tmp, 'wx', 0o600);
+  try {
+    try { writeComplete(fd, bytes); fsyncSync(fd); } finally { closeSync(fd); }
+    renameSync(tmp, file);
+    syncDirectory(dirname(file));
+  } finally {
+    rmSync(tmp, { force: true });
+  }
 }
 
 export function writeComplete(fd: number, bytes: Buffer | string): void {

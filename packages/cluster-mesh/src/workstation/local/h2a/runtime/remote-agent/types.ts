@@ -7,6 +7,7 @@
  */
 
 import { createPrivateKey, createPublicKey, sign, verify, type KeyObject } from "node:crypto";
+import { validLinkRecord, type LinkQueryRecord, type LinkStateRecord } from "../../../../link/link-query.js";
 import { canonicalize } from "../../canonical.js";
 
 export const TRUNK_PROTOCOL_VERSION = 1 as const;
@@ -59,6 +60,7 @@ export interface TrunkAuthPayload {
 
 export interface TrunkHelloRecord extends TrunkEnvelope {
   readonly t: "hello";
+  readonly linkQuery?: unknown;
   readonly protocolVersions: readonly number[];
   readonly nonce: string;
   readonly meshId: string;
@@ -192,6 +194,8 @@ export type TrunkInstanceRecord =
 
 export type TrunkLinkRecord =
   | TrunkHelloRecord
+  | LinkQueryRecord
+  | LinkStateRecord
   | TrunkAuthRecord
   | TrunkReadyRecord
   | AuthorityRenewRecord
@@ -202,7 +206,7 @@ export type TrunkLinkRecord =
   | (TrunkEnvelope & { readonly t: "kill"; readonly reason?: string; readonly killId?: string })
   | (TrunkEnvelope & { readonly t: "bye"; readonly reason?: string; readonly killId?: string })
   | (TrunkEnvelope & { readonly t: "enrol.lifecycle"; readonly kind: string; readonly hardExpiresAt?: string })
-  | (TrunkEnvelope & { readonly t: "err"; readonly code: string; readonly retryable: boolean; readonly retryAfterMs?: number });
+  | TrunkErrorRecord;
 
 export type InventoryHostKind = "native" | "tmux" | "unknown";
 export type CatalogueInstanceStatus = "live" | "revoked";
@@ -539,6 +543,9 @@ export interface TrunkErrorRecord {
   readonly code: string;
   readonly retryable: boolean;
   readonly retryAfterMs?: number;
+  readonly sid?: string;
+  readonly generation?: string;
+  readonly incarnation?: string;
 }
 
 export interface TrunkExtensionRecord extends TrunkEnvelope {
@@ -666,6 +673,9 @@ export function isTrunkRecord(value: unknown): value is TrunkRecord {
   }
 
   switch (t) {
+    case "link.query":
+    case "link.state":
+      return validLinkRecord(rec);
     case "hello":
       return (
         ch === 0 &&
@@ -773,6 +783,9 @@ export function isTrunkRecord(value: unknown): value is TrunkRecord {
     case "err":
       return (
         isNonEmptyString(rec["code"]) &&
+        (rec["sid"] === undefined || isNonEmptyString(rec["sid"])) &&
+        (rec["generation"] === undefined || isNonEmptyString(rec["generation"])) &&
+        (rec["incarnation"] === undefined || isNonEmptyString(rec["incarnation"])) &&
         typeof rec["retryable"] === "boolean" &&
         (rec["retryAfterMs"] === undefined || isSafeNonNegInt(rec["retryAfterMs"]))
       );

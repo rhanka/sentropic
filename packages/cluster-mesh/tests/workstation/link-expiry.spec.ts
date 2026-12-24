@@ -1,0 +1,135 @@
+import { expect, it, onTestFinished, vi } from 'vitest';
+import { readRunnerAuthority } from '../../src/workstation/local/h2a/runtime/remote-agent/runner-authority-store.js';
+import { readPublishedQualifiedClock } from '../../src/workstation/local/h2a/runtime/remote-agent/qualified-clock-anchor.js';
+import { readRemoteControlKillFlag } from '../../src/workstation/local/h2a/runtime/remote-agent/service.js';
+import { createRemoteUpRunner } from '../../src/workstation/local/h2a/runtime/remote-agent/up-runner.js';
+import { createStaticTrunkContractProvider } from '../../src/workstation/local/h2a/runtime/remote-agent/trunk-contract.js';
+import type { TrunkConnectionHandlers } from '../../src/workstation/local/h2a/runtime/remote-agent/trunk-client.js';
+import { createRemoteAgentSandbox, FAKE_ENROLMENT } from './fixtures/remote-agent-sandbox.js';
+import { epoch, identity, rollingLink } from './fixtures/rolling-link.js';
+
+it('lets a queued kill win when the worker lifetime timer fires before poll', async () => {
+  const box = createRemoteAgentSandbox();
+  const contract = createStaticTrunkContractProvider();
+  let peer!: TrunkConnectionHandlers;
+  let boot = 100_000;
+  const now = () => epoch + boot - 100_000;
+  const sent: string[] = [];
+  const options = {
+    ...box, now, readBootMs: () => boot, contract,
+    connector: { open(_endpoint: string, handlers: TrunkConnectionHandlers) {
+      peer = handlers;
+      return { send(frame: Uint8Array) {
+        const record = contract.decodeFrame(frame);
+        if (record.ok) sent.push(record.record.t);
+      }, close() {} };
+    } },
+  };
+  const runner = createRemoteUpRunner(options);
+  onTestFinished(() => { runner.stop(); box.dispose(); });
+  expect(runner.start().ok).toBe(true);
+  const send = (s: number, t: string, fields: object) =>
+    peer.onMessage(contract.encodeFrame({ s, t, v: 1, ch: 0, ...fields }));
+  send(1, 'hello', { ...FAKE_ENROLMENT, nonce: 'n'.repeat(43), serverTime: epoch, protocolVersions: [1] });
+  send(2, 'ready', { ...identity, linkGeneration: 1, syncGeneration: 1, stateSync: 'full', bindNonce: 'a'.repeat(22),
+    serverTime: new Date(epoch).toISOString(), hardExpiresAt: new Date(epoch + 7500).toISOString(),
+    authorityExpiresAtMs: epoch + 5800 });
+  expect(runner.client?.getState()).toBe('syncing');
+  boot += 7500;
+  const drain = runner.drain('lifetime-exceeded');
+  await new Promise<void>(resolve => setImmediate(resolve));
+  send(3, 'kill', { killId: 'queued' });
+  expect((await drain).byeFlushed).toBe(true);
+  expect(sent).toEqual(['auth', 'bye']);
+  expect(readRemoteControlKillFlag(box.root).kill).toBe(true);
+});
+
+it.each(['silence', 'hard', 'new socket', 'data'])(
+  'cuts without publishing after a freeze with %s', async scenario => {
+    const onOpen = vi.fn();
+    const { advance, renew, send, client, peer, store, box, sent } = await rollingLink({ terminalConsumer: { onOpen } },
+      scenario === 'hard' ? 7500 : 12_000);
+    advance(8000);
+    expect(sent).toEqual([]);
+    if (scenario !== 'silence') renew(9800);
+    if (scenario === 'new socket') peer.onClose('ws-close-1000');
+    if (scenario === 'data') send('term.open', { ch: 2, mode: 'observe', sid: 'test', afterSeq: null, receivedSegBytes: 0 });
+    await Promise.resolve();
+    advance(50);
+    await Promise.resolve();
+    expect(onOpen).not.toHaveBeenCalled();
+    expect(client.getState()).toBe(scenario === 'hard' ? 'hard-expired' : 'disconnected');
+    expect(readRunnerAuthority(store).state).toBe('invalid');
+    expect(readPublishedQualifiedClock(box).state).toBe('absent');
+  });
+
+it('cuts at the real deadline while awake, leaving neither half of the grant', async () => {
+  const { client, advance, store, box } = await rollingLink();
+  advance(5799);
+  expect(client.getState()).toBe('ready');
+  advance(1);
+  expect(client.getState()).toBe('disconnected');
+  expect(readRunnerAuthority(store).state).toBe('invalid');
+  expect(readPublishedQualifiedClock(box).state).toBe('absent');
+});
+
+it.each([['bye', 'stopped'], ['enrol.lifecycle', 'hard-expired']])(
+  'honours %s behind a buffered renewal', async (order, state) => {
+    const { client, advance, renew, send, open } = await rollingLink();
+    advance(8000);
+    renew(9800);
+    send(order, order === 'enrol.lifecycle' ? { kind: 'hard-expired' } : {});
+    advance(50);
+    advance(60_000);
+    expect(client.getState()).toBe(state);
+    expect(open).toHaveBeenCalledTimes(1);
+  });
+
+it('discards the pre-freeze sample and never samples a renewal after expiry', async () => {
+  let finish!: () => void;
+  const pending = new Promise<void>(resolve => { finish = resolve; });
+  let calls = 0;
+  const { advance, renew, store, client } = await rollingLink({ clockSampler: { async sample() {
+    if (++calls > 1) await pending;
+    return { ok: true, sample: { bootTimeMs: 100000, utcMs: epoch, utcErrorBoundMs: 10 } };
+  } } });
+  renew(7800);
+  advance(8000);
+  renew(11800);
+  advance(50);
+  finish();
+  await new Promise<void>(resolve => setImmediate(resolve));
+  expect(calls).toBe(2);
+  expect(client.getState()).toBe('disconnected');
+  expect(readRunnerAuthority(store).state).toBe('invalid');
+});
+
+it.each([true, false])('never revives a buffered renewal in any stop order (timers first = %s)', async timers => {
+  for (const stop of ['before', 'after', 'split', 'none']) {
+    const { client, advance, renew, send, store, box, sent, open } = await rollingLink();
+    advance(8000, timers);
+    if (stop === 'before') send('kill', { killId: 'stop' });
+    renew(9800);
+    if (stop === 'after') send('kill', { killId: 'stop' });
+    advance(35);
+    send('ping', { at: epoch + 7900 });
+    await Promise.resolve();
+    advance(15); // The old recovery decision. The next segment has yet to arrive.
+    expect(client.getAuthority()).toBeNull();
+    expect(client.sendControl(0, { t: 'ping', at: epoch })).toBe(false);
+    expect(readRunnerAuthority(store).state).toBe('invalid');
+    expect(readPublishedQualifiedClock(box).state).toBe('absent');
+    if (stop === 'split') {
+      advance(15);
+      send('kill', { killId: 'stop' });
+    }
+    renew(11800);
+    advance(50);
+    expect(sent).toEqual(stop === 'none' ? [] : ['bye']);
+    expect(readRemoteControlKillFlag(box.root).kill).toBe(stop !== 'none');
+    expect(client.getState()).toBe(stop === 'none' ? 'disconnected' : 'killed');
+    advance(60_000);
+    expect(open).toHaveBeenCalledTimes(stop === 'none' ? 2 : 1);
+    expect(client.getAuthority()).toBeNull();
+  }
+});
