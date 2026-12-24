@@ -116,7 +116,8 @@ export async function shared(agreed: boolean, label = 'demo', readBootMs?: () =>
   } as never);
   const broker = new Broker(withRunner);
   const contract = createStaticTrunkContractProvider();
-  const options: TrunkClientOptions = { root: sandbox.root, env: sandbox.env, enrolment: { ...FAKE_ENROLMENT, nodeId: sandbox.nodeId },
+  const onAudit = vi.fn<NonNullable<TrunkClientOptions['onAudit']>>();
+  const options: TrunkClientOptions = { root: sandbox.root, env: sandbox.env, onAudit, enrolment: { ...FAKE_ENROLMENT, nodeId: sandbox.nodeId },
     nodeKeyOptions: where, authorityStore: { ...where, readBootMs }, connector: { open: (_endpoint, handlers) => broker.open(handlers) },
     contract: { ...contract, encodeFrame(record) {
       const frame = contract.encodeFrame(record);
@@ -148,5 +149,5 @@ export async function shared(agreed: boolean, label = 'demo', readBootMs?: () =>
   const watch = (producer: string | null = null, afterCliSeq = 0) => broker.say({ t: 'x-sx-watch', ch: 2, sid, producer, afterCliSeq,
     receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131_072 });
   return { broker, claude, client, sid, where, watch, native, replay, presences, catalogue, readNativeInventory, runner, attach, bridge: effects.bridge,
-    root: sandbox.root, revision: share.entry.shareRevision, contract: options.contract! };
+    root: sandbox.root, revision: share.entry.shareRevision, contract: options.contract!, onAudit };
 }

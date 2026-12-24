@@ -2462,8 +2462,8 @@ export class TrunkClient {
       }
 
       if (conn.inFlight === null) {
-        if (conn.refused && conn.catalogueRetry !== undefined &&
-            planCatalogueUpdate(conn.refused, conn.latest).kind === "none") return;
+        const sameRefusal = conn.refused !== null && planCatalogueUpdate(conn.refused, conn.latest).kind === "none";
+        if (sameRefusal && conn.catalogueRetry !== undefined) return;
 
         const plan = planCatalogueUpdate(conn.delivered, conn.latest);
         if (plan.kind === "none") {
@@ -2487,6 +2487,8 @@ export class TrunkClient {
               conn.catalogueRetry = undefined;
               if (this.#activeConn === conn && conn.refused && !this.#fenceIfExpired(conn)) this.#pumpCatalogue(conn);
             }, 60_000);
+            // Keep retrying silently until the projection changes or fits.
+            if (sameRefusal) return;
             // The peer retires every chat receiver on this error. End the
             // readers synchronously, leaving terminal channels and credit alone.
             if (!conn.catalogueInvalid) {

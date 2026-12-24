@@ -566,10 +566,9 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
   // The first live eviction repaints immediately. On another, discard the
   // stale ring and sample only the head until it settles, even with eager
   // credit. Two quiet intervals cover even bursts arriving four times a second.
-  function waitForQuiet(channel: ChannelState, seq: number, unchanged = false): void {
+  function waitForQuiet(channel: ChannelState, seq: number, unchanged = false): "poll" {
     channel.gapProbe = { seq, unchanged };
-    channel.readInFlight = false;
-    schedulePoll(channel);
+    return "poll";
   }
 
   function pauseForCredit(chState: ChannelState): void {
@@ -593,7 +592,6 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
       // Keep only the batch boundary. Reread its output after the notice
       // succeeds, even if the native terminal has changed size again.
       pauseForCredit(chState);
-      schedulePoll(chState);
       return false;
     }
     chState.geometry = size;
@@ -774,9 +772,23 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
   }
 
   async function performReadAndEmit(chState: ChannelState, screen?: NativeObserverReplay): Promise<void> {
-    if (chState.closed || chState.readInFlight || !chState.client || !chState.nativeId || !chState.assembler) {
+    if (chState.closed || chState.readInFlight) return;
+    chState.readInFlight = true;
+    let next: "poll" | void;
+    try {
+      next = await dispatchNextBatch(chState, screen);
+    } catch {
+      // A malformed replay may throw after the host read, even midway through a reset.
+      abortChannelWithErr(chState, "host-unavailable", true, chState.openedSent);
       return;
+    } finally {
+      chState.readInFlight = false;
     }
+    if (next === "poll") schedulePoll(chState);
+  }
+
+  async function dispatchNextBatch(chState: ChannelState, screen?: NativeObserverReplay): Promise<"poll" | void> {
+    if (!chState.client || !chState.nativeId || !chState.assembler) return;
     const nowMs = clock.now();
     if (chState.openedSent && nowMs - chState.lastShareCheckAtMs >= TERMINAL_BRIDGE_SHARE_CHECK_INTERVAL_MS) {
       chState.lastShareCheckAtMs = nowMs;
@@ -793,8 +805,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
       return;
     }
 
-    if (!announceSize(chState)) return;
-    chState.readInFlight = true;
+    if (!announceSize(chState)) return "poll";
     let replay: NativeObserverReplay;
     try {
       const probe = chState.gapProbe;
@@ -825,7 +836,6 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
     if (chState.openedSent && replay.gap !== null) {
       chState.inputAfterSeq = null;
       clearChannelTimers(chState);
-      chState.assembler.resetForGap(chState.assembler.lastSentSeq);
     }
     let rawState = replay.state;
     if (!rawState) {
@@ -871,21 +881,25 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
       // The K-1 reset marker cannot prune another reader's coalesced ranges.
       rangeIndex.pruneBefore(chState.sid, initial.generation, initial.incarnation, replay.gap.toSeq + 1);
     }
+    // A credit pause can span the whole quiet interval without an empty poll.
+    if (chState.lastBurstOutputAt !== undefined && clock.now() - chState.lastBurstOutputAt >= 2 * GAP_PROBE_MS) {
+      chState.lastBurstOutputAt = undefined;
+    }
     if (chState.openedSent && replay.gap !== null) {
+      // Only a gap in this incarnation supersedes its pending tail.
+      const after = chState.assembler.lastSentSeq;
+      chState.assembler.resetForGap(after);
       if (chState.lastBurstOutputAt !== undefined && initial.status !== "exited") {
         return waitForQuiet(chState, initial.latestSeq);
       }
-      const after = chState.assembler.lastSentSeq;
       screen = await presentScreen(chState, initial, Math.max(
         MIN_SCREEN_SEQ, after + 1, replay.latestSeq, replay.gap.toSeq, replay.chunks.at(-1)?.seq ?? 0
       ));
       if (chState.closed) return;
       if (screen) replay = screen;
       chState.lastBurstOutputAt = clock.now();
-    } else if (chState.lastBurstOutputAt !== undefined) {
-      // A caught-up reader gets another immediate repair on the next burst.
-      if (initial.latestSeq > chState.assembler.lastSentSeq) chState.lastBurstOutputAt = clock.now();
-      else if (clock.now() - chState.lastBurstOutputAt >= 2 * GAP_PROBE_MS) chState.lastBurstOutputAt = undefined;
+    } else if (chState.lastBurstOutputAt !== undefined && initial.latestSeq > chState.assembler.lastSentSeq) {
+      chState.lastBurstOutputAt = clock.now();
     }
     const validState = screen ? validateLh04State(screen.state)! : initial;
     if (!chState.openedSent || replay.gap !== null) {
@@ -923,7 +937,6 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
       chState.lastShareCheckAtMs = clock.now();
       attachChannelToInput(chState);
     }
-    chState.readInFlight = false;
 
     // A native replay gives one size for the batch. A gap already supplied it
     // in term.opened. Otherwise finish old output (including a partially sent
@@ -941,12 +954,11 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
           return;
         }
         if (previous.through > chState.assembler.lastSentSeq) {
-          schedulePoll(chState);
-          return;
+          return "poll";
         }
       }
       chState.pendingSize = geometry;
-      if (!announceSize(chState)) return;
+      if (!announceSize(chState)) return "poll";
     } else chState.geometry = geometry;
     if (screen?.chunks[0]) chState.assembler.pushScreen(screen.chunks[0]);
     else chState.assembler.pushChunks(replay.chunks, clock.now());
@@ -967,7 +979,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
       if (chState.assembler.hasPendingData()) {
         scheduleCoalesceFlush(chState);
       }
-      schedulePoll(chState);
+      return "poll";
     }
   }
 

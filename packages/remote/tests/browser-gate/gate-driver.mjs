@@ -30,7 +30,7 @@ const copy = {
   pending: 'Checking your passkey…',
   expired: 'Your confirmation expired. Confirm with your passkey to take control',
   timeout: 'Passkey confirmation timed out. Start again.',
-  detached: 'Checking your passkey… Closed the window? Start again.',
+  detached: 'Checking your passkey… No window? Start again.',
   granted: 'You have control',
   released: 'Viewing only',
   refused: 'Someone recently used this terminal locally. Try again in a moment.',

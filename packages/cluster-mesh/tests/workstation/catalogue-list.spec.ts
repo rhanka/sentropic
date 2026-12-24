@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { clearShareOptIn, nativeCatalogueSid, setShareOptIn } from '../../src/workstation/link/index.js';
+import { clearShareOptIn, nativeCatalogueSid, setSessionExcluded, setShareOptIn } from '../../src/workstation/link/index.js';
 import { createCatalogueProjector as link, type RemoteNativeInventory } from '../../src/workstation/link/catalogue-watch.js';
 import { createCatalogueProjector as local } from '../../src/workstation/local/h2a/runtime/remote-agent/catalogue-watch.js';
 import { createRemoteAgentSandbox } from './fixtures/remote-agent-sandbox.js';
@@ -61,7 +61,7 @@ describe.each([['link', link], ['local', local]] as const)('%s session list', (_
     let reply!: (value: RemoteNativeInventory) => void;
     read.mockImplementationOnce(() => new Promise(resolve => { reply = resolve; }));
     await advance(1);
-    expect(row()?.operable).toBe(false);
+    expect(row()).toMatchObject({ operable: false, state: 'unknown' });
     expect(watch.withLiveChatAllowed(sid, revision, vi.fn()).allowed).toBe(false);
     expect(unavailable).not.toHaveBeenCalled();
     reply(good);
@@ -147,6 +147,96 @@ describe.each([['link', link], ['local', local]] as const)('%s session list', (_
     await advance(0);
     expect(row()?.operable).not.toBe(true);
     expect(watch.withLiveChatAllowed(sid, revision, vi.fn()).allowed).toBe(false);
+  });
+
+  it('blocks an exclusion between missed polls before the next projection', async () => {
+    const { box, watch, row, revision } = await watching();
+    await advance(2_000);
+    expect(row()?.operable).toBe(true);
+    expect(setSessionExcluded(sid, box).ok).toBe(true);
+    const send = vi.fn();
+    expect(watch.withShareAllowed(sid, send, { shareRevision: revision }).allowed).toBe(false);
+    expect(watch.withLiveChatAllowed(sid, revision, send).allowed).toBe(false);
+    expect(send).not.toHaveBeenCalled();
+    await advance(2_000);
+    expect(row()?.operable).not.toBe(true);
+  });
+
+  it.each([-3_000, 8_000])('closes both gates on a clock step of %i ms before timers run', async step => {
+    const { watch, revision } = await watching();
+    await advance(2_000);
+    vi.setSystemTime(Date.now() + step);
+    const send = vi.fn();
+    expect(watch.withShareAllowed(sid, send, { shareRevision: revision }).allowed).toBe(false);
+    expect(watch.withLiveChatAllowed(sid, revision, send).allowed).toBe(false);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('expires a hung poll despite a presence refresh and stays unknown on silence', async () => {
+    const { watch, read, row, revision, unavailable } = await watching([presence()]);
+    read.mockImplementation(() => new Promise(() => {}));
+    await advance(9_999);
+    watch.applyRevokedInstances([]);
+    expect(row()?.operable).toBe(true);
+    await advance(1);
+    expect(row()).toMatchObject({ operable: false, state: 'unknown' });
+    await advance(6_000);
+    expect(row()).toMatchObject({ operable: false, state: 'unknown' });
+    expect(watch.withShareAllowed(sid, vi.fn(), { shareRevision: revision }).allowed).toBe(false);
+    expect(unavailable).not.toHaveBeenCalled();
+  });
+
+  it.each(['sync', 'event'])('blocks a revoked instance immediately via %s while a poll hangs', async via => {
+    const presences = [presence()];
+    const { watch, read, row, revision } = await watching(presences);
+    const instance = row()!.instanceId!;
+    read.mockImplementationOnce(() => new Promise(() => {})).mockResolvedValue(good);
+    await advance(2_000);
+    if (via === 'sync') watch.applyRevokedInstances([instance]);
+    else watch.setInstanceStatus(instance, 'revoked');
+    expect(row()).toMatchObject({ instanceStatus: 'revoked', operable: false });
+    const send = vi.fn();
+    expect(watch.withShareAllowed(sid, send, { shareRevision: revision }).allowed).toBe(false);
+    expect(watch.withLiveChatAllowed(sid, revision, send).allowed).toBe(false);
+    expect(send).not.toHaveBeenCalled();
+    expect(await watch.resolveOpen(sid)).toEqual({ ok: false, sid, reason: 'not-operable' });
+    presences.length = 0;
+    watch.applyRevokedInstances([instance]);
+    expect(row()?.operable).not.toBe(true);
+  });
+
+  it('refuses a stopped watch without asking the host', async () => {
+    const { watch, read } = await watching();
+    watch.stopWatch();
+    read.mockClear().mockResolvedValue(good);
+    expect(await watch.resolveOpen(sid)).toEqual({ ok: false, sid, reason: 'not-operable' });
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it('rechecks a pending open if the confirmed instance vanishes and is revoked during a hung poll', async () => {
+    const presences = [presence()];
+    const { watch, read, row, revision } = await watching(presences);
+    const instance = row()!.instanceId!;
+    read.mockImplementationOnce(() => new Promise(() => {})).mockResolvedValue(good);
+    await advance(2_000);
+    const opening = watch.resolveOpen(sid);
+    presences.length = 0;
+    watch.applyRevokedInstances([]);
+    watch.setInstanceStatus(instance, 'revoked');
+    expect(await opening).toEqual({ ok: false, sid, reason: 'not-operable' });
+    expect(row()?.operable).toBe(false);
+    expect(watch.withShareAllowed(sid, vi.fn(), { shareRevision: revision }).allowed).toBe(false);
+  });
+
+  it('gives concurrent opens independent reads and deadlines', async () => {
+    const { watch, read } = await watching();
+    read.mockClear().mockImplementationOnce(() => new Promise(() => {})).mockResolvedValueOnce(good);
+    const hung = watch.resolveOpen(sid);
+    await advance(1_000);
+    expect((await watch.resolveOpen(sid)).ok).toBe(true);
+    await advance(500);
+    expect(await hung).toEqual({ ok: false, sid, reason: 'not-operable' });
+    expect(read).toHaveBeenCalledTimes(2);
   });
 
   it('opens on the third fresh attempt after a failure and an incomplete reply', async () => {

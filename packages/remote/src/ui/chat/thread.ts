@@ -85,10 +85,14 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
     };
     // The workstation knows that the agent waits, and not for what. It then gives the reason of the agent as it is.
     const known = block.tool !== 'unknown';
-    const title = ASKS.get(block.tool) ?? (known || block.detail !== 'input needed' ? 'chat.ask.permission' : 'chat.ask.answer');
+    const asks = ASKS.get(block.tool);
+    const title = asks ?? (known || block.detail !== 'input needed' ? 'chat.ask.permission' : 'chat.ask.answer');
+    // Without a reason of the agent, it gives the name of the tool: the title says this one in plain words.
+    const detail = asks && block.detail === block.tool ? '' : block.detail;
     return {
       type: 'permission', id, toolCallId: id, toolName: block.tool, choices: [], controlled: true, cancelValue: null, disabled: true,
-      detail: known ? block.detail : t(doc, 'chat.ask.unknown'), target: known ? block.target : '',
+      detail: known ? detail : t(doc, 'chat.ask.unknown'), target: known ? block.target : '',
+      ...(known && block.cut ? { notice: t(doc, 'chat.ask.cut') } : {}),
       labels: { title: t(doc, title, { agent: agent || t(doc, 'chat.agent') }), fallbackAction: t(doc, 'chat.ask.terminal') },
     };
   }
