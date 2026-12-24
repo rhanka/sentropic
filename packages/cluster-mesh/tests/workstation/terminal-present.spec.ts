@@ -111,16 +111,23 @@ it.each([0, 1, 2].flatMap(n => (['link', 'peer-close'] as const).map(reason => (
   expect(client.readOutput).not.toHaveBeenCalled();
 });
 
-it('marks only skipped output and reports no loss for a contiguous whole cursor', async () => {
-  const { page, frame } = observer();
+it('keeps the screen pending across a cut before its first byte, even at a contiguous cursor', async () => {
+  const { page, frame, bridge, client } = observer();
   const repair = await page(2, 8, 4, segment);
   const gap = { fromSeq: 5, toSeq: 7 };
   expect(repair.heard[0]).toMatchObject({ t: 'term.gap', ...gap });
   expect(repair.heard[1]).toMatchObject({ t: 'term.opened', gap, latestSeq: 8 });
-  const next = await page(3, 8, 7);
-  expect(next.types()).toEqual(['term.opened', 'term.out']);
-  expect(next.heard[0]).toMatchObject({ gap: null, latestSeq: 8 });
+  const paused = await page(3, 0, 7);
+  const marker = { fromSeq: 7, toSeq: 7 };
+  expect(paused.heard).toMatchObject([
+    { t: 'term.gap', ...marker }, { t: 'term.opened', gap: marker, latestSeq: 8 },
+  ]);
+  bridge.onClose?.(3, 'link');
+  const next = await page(4, 8, Number(paused.heard[0]!.toSeq));
+  expect(next.types()).toEqual(['term.gap', 'term.opened', 'term.out']);
+  expect(next.out()[0]).toMatchObject({ firstSeq: 8, seg: 0, segLast: true });
   expect(next.text()).toBe(reset + 'above\r\n\n' + composeScreenPaint(frame));
+  expect(client.readOutput).not.toHaveBeenCalled();
 });
 
 it('never sends a paused segment after a withdrawal', async () => {
