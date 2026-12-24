@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { isSxRecord } from '../../../src/trunk/sx.js';
 import { Follower } from '../../../src/workstation/conversation/follower.js';
 import { History } from '../../../src/workstation/conversation/history.js';
+import { CONVERSATION_POLL_MS } from '../../../src/workstation/conversation/index.js';
 import { ConversationJournal } from '../../../src/workstation/conversation/journal.js';
 import { LiveTextFiles } from '../../../src/workstation/conversation/live-files.js';
 import { findClaudeSession, type ClaudeSession } from '../../../src/workstation/conversation/claude-session.js';
@@ -342,6 +343,41 @@ describe('live text under the same consent, handoff and journal as finished text
 });
 
 describe('temporary loss of the Claude files', () => {
+  const preamble = '{"type":"file-history-snapshot","messageId":"early"}\n{"type":"queue-operation"}\n';
+
+  it.each([1_500, 10_000])('waits %i ms for the first identified message', async delay => {
+    const { stream, claude, now, closed, sent, producer } = await opened(8, null, true);
+    claude.append(preamble);
+    for (let elapsed = 0; elapsed < delay; elapsed += CONVERSATION_POLL_MS) {
+      now.mockReturnValue(elapsed);
+      await stream.tick();
+    }
+    expect(closed).not.toHaveBeenCalled();
+    expect(sent).toEqual([]);
+    expect(existsSync(join(claude.env.HOME, '.config', 'sentropic', 'live-text'))).toBe(false);
+    now.mockReturnValue(delay);
+    claude.append(user('first', 'ready'));
+    await stream.tick();
+    expect(sent).toMatchObject([
+      { producer, cliSeq: 1, payload: { data: { status: 'capabilities' } } },
+      { producer, cliSeq: 2, payload: { turnId: 'first', data: { status: 'user_message' } } },
+    ]);
+    stream.close();
+  });
+
+  it('pins a newly appeared file and leaves all three retries for an empty replacement', async () => {
+    const { stream, claude, closed, sent } = await opened(8, null);
+    claude.append(preamble);
+    await stream.tick();
+    renameSync(claude.path, claude.path + '.old');
+    writeFileSync(claude.path, '');
+    for (let i = 0; i < 3; i++) await stream.tick();
+    expect(closed).not.toHaveBeenCalled();
+    await stream.tick();
+    expect(closed).toHaveBeenCalledExactlyOnceWith('transcript-unavailable');
+    expect(sent).toEqual([]);
+  });
+
   it('waits for the first prompt but bounds a stalled first line without advertising a source', async () => {
     const { claude, stream, sent, closed } = await opened(8, '');
     for (let i = 0; i < 5; i++) await stream.tick();
