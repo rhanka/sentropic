@@ -18,32 +18,50 @@ function mounted(t: TestContext) {
   const selected: string[] = [];
   list.addEventListener('st-session-select', (event) => selected.push((event as CustomEvent).detail.id));
   const draw = (groups: SessionListProperties['groups'], more: Partial<SessionListProperties> = {}) => list.assign({
-    label: 'Sessions', groups, activeId: undefined, controlled: true, statusLabels: { waiting: 'waits for you' }, statusTones: { waiting: 'warning' },
-    locale: 'en', emptyLabel: 'Nothing here', labels: { unread: 'New', pending: (count) => `${count} requests`, omitted: (count) => `${count} more` }, ...more,
+    label: 'Sessions', groups, activeId: undefined, controlled: true, statusLabels: { waiting: 'waits for you', working: 'at work' },
+    statusTones: { waiting: 'error', working: 'info' }, statusSigns: { working: 'play' }, locale: 'en', emptyLabel: 'Nothing here',
+    labels: { unread: 'New', progress: 'last progress', pending: (count) => `${count} requests`, omitted: (count) => `${count} more` }, ...more,
   });
   const only = (...sessions: ChatSession[]) => draw([{ id: 'all', label: '', sessions }]);
   return { doc, list, draw, only, selected };
 }
 
-test('a row says its name, then its state, its tool, its last line and what is new', (t) => {
+test('a row says its name, then its sign, what no sign says, its tool, its figures, its last line and what is new', (t) => {
   const { doc, list, only } = mounted(t);
-  only(session('a', { status: 'waiting', agent: 'Claude', detail: 'Atelier', preview: 'Which version?', unread: true, pendingCount: 2 }));
+  only(session('a', {
+    status: 'waiting', note: 'out of tokens', agent: 'Claude', model: 'Opus 5.6', detail: 'Atelier', facts: ['context left: 62%', 'quota left: 57%'],
+    preview: 'Which version?', pendingCount: 2, relativeTime: '14:20', unread: true,
+  }));
   const row = button(list, 'Session a');
-  const said = row.getAttribute('aria-describedby')!.split(' ').map((id) => doc.getElementById(id)!.textContent);
-  assert.deepEqual(said, ['waits for you', 'Claude', 'Atelier', 'Which version?', 'New', '2 requests']);
-  assert.match(row.textContent!, /^Session a.*waits for you.*Claude.*Atelier.*Which version\?.*New.*2 requests$/);
-  assert.ok(row.querySelector('.st-statusDot__dot--warning'));
+  const said = row.getAttribute('aria-describedby')!.split(' ').map((id) => doc.getElementById(id)!).map((node) => node.getAttribute('aria-label') ?? node.textContent);
+  assert.deepEqual(said, ['waits for you', 'out of tokens', 'Claude', 'Opus 5.6', 'Atelier', 'context left: 62%', 'quota left: 57%', 'Which version?',
+    'last progress 14:20', '2 requests', 'New']);
+  assert.doesNotMatch(row.textContent!, /waits for you/, 'a sign has no word next to it');
+  assert.equal(row.querySelector('.st-visually-hidden')!.textContent, 'last progress ', 'nor has the hour');
   only(session('a'));
   assert.equal(row.textContent, 'Session a');
-  assert.equal(row.hasAttribute('aria-describedby'), false, 'nothing is named that is not there');
+  assert.deepEqual([row.hasAttribute('aria-describedby'), row.hasAttribute('title')], [false, false], 'nothing is named that is not there');
 });
 
-test('a word that this page does not know is shown without a colour, and a name is never markup', (t) => {
+test('a sign has a name and a shape: a dot in its colour, or a drawing', (t) => {
   const { list, only } = mounted(t);
-  only(session('a', { status: 'rebooting', title: '<img src=x onerror=alert(1)>' }));
-  assert.match(list.textContent!, /<img src=x onerror=alert\(1\)>.*rebooting/);
+  only(session('a', { status: 'waiting' }), session('b', { status: 'working' }), session('c', { status: 'rebooting' }));
+  const [waiting, working, other] = ['a', 'b', 'c'].map((id) => button(list, 'Session ' + id));
+  const sign = (row: Element) => row.querySelector('[role="img"]')!;
+  assert.deepEqual([waiting, working, other].map((row) => sign(row).getAttribute('aria-label')), ['waits for you', 'at work', 'rebooting']);
+  assert.deepEqual([waiting, working, other].map((row) => row.title), ['waits for you', 'at work', 'rebooting'], 'a mouse has its name too');
+  assert.ok(sign(waiting).querySelector('.st-statusDot__dot--error'));
+  assert.equal(sign(working).querySelector('svg')!.getAttribute('aria-hidden'), 'true');
+  same(sign(working).querySelector('.st-statusDot__dot'), null);
+  assert.ok(sign(other).querySelector('.st-statusDot__dot--neutral'), 'a word that the page does not know has no colour');
+});
+
+test('a text of a session is never markup', (t) => {
+  const { list, only } = mounted(t);
+  const markup = '<img src=x onerror=alert(1)>';
+  only(session('a', { status: markup, title: markup, note: markup, agent: markup, model: markup, detail: markup, facts: [markup], preview: markup, relativeTime: markup }));
   same(list.querySelector('img'), null);
-  assert.ok(list.querySelector('.st-statusDot__dot--neutral'));
+  assert.equal(list.textContent!.split(markup).length - 1, 8);
 });
 
 test('a heading names a group only when the page gives it a name', (t) => {
