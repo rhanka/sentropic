@@ -191,3 +191,103 @@ it('rechecks the grant after capture and at every resumed segment', async () => 
   expect(p.out()[0]).toMatchObject({ firstSeq: 100, segLast: false });
   expect(bridge.activeChannelCount()).toBe(0);
 });
+
+it.each(['host', 'frame', 'tail'])('drains the last bytes through credit pauses on exit via %s', async via => {
+  const { client, p, evict, shot, state, chunks } = await slow(undefined, 2);
+  evict(100, 'z'.repeat(segment));
+  const exit = { exitCode: 7 };
+  if (via !== 'frame') Object.assign(state, { status: 'exited', exit });
+  client.snapshot.mockImplementation(async () => {
+    if (via === 'tail') chunks.push({ seq: ++state.latestSeq, data: 'last'.repeat(5000) });
+    Object.assign(state, { status: 'exited', exit });
+    return { ...shot, latestSeq: state.latestSeq, state };
+  });
+  await advance(16);
+  expect(p.types()).toEqual(['term.gap', 'term.opened', 'term.out']);
+  if (via === 'tail') {
+    await p.grant(2);
+    expect(p.out().at(-1)).toMatchObject({ firstSeq: 101, segLast: false });
+    expect(p.types()).not.toContain('term.exit');
+  }
+  await p.grant();
+  expect(p.text()).toBe(reset + composeScreenPaint(shot.frame) + (via === 'tail' ? 'last'.repeat(5000) : ''));
+  expect(p.heard.at(-1)).toMatchObject({ t: 'term.exit', exitCode: 7 });
+});
+
+it.each(['probing', 'capturing'])('reads through a host exit while %s', async when => {
+  const { client, p, evict, shot, state, chunks } = await slow();
+  const exit = { exitCode: 12 };
+  let finish!: () => void;
+  if (when === 'probing') {
+    await advance(16);
+    evict(10_000);
+  } else {
+    client.snapshot.mockImplementation(() => new Promise(resolve => { finish = () => resolve(shot); }));
+  }
+  await advance(16);
+  Object.assign(state, { status: 'exited', exit });
+  expect(client.snapshot).toHaveBeenCalledOnce();
+  if (when === 'probing') evict(11_000, 'final');
+  else chunks.push({ seq: ++state.latestSeq, data: 'final' });
+  if (when === 'capturing') finish();
+  await advance(250);
+  expect(p.text()).toContain('final');
+  expect(p.heard.at(-1)).toMatchObject({ t: 'term.exit', exitCode: 12 });
+  expect(p.types().filter(t => t === 'term.exit')).toHaveLength(1);
+});
+
+it('withholds a live repair revoked while awaiting the screen', async () => {
+  const { p, client, shot, withdraw } = await slow();
+  client.snapshot.mockImplementation(async () => { withdraw(); return shot; });
+  await advance(16);
+  expect(client.snapshot).toHaveBeenCalledOnce();
+  expect(p.heard).toMatchObject([{ t: 'err', code: 'excluded' }, { t: 'term.close' }]);
+});
+
+it('restarts a probe when credit returns after the timer fired without credit', async () => {
+  const { p, evict, client } = await slow();
+  await advance(16);
+  evict(12_000, 'final');
+  await advance(16);
+  await p.grant(0);
+  await advance(300);
+  await p.grant();
+  await advance(500);
+  expect(p.text()).toContain('final');
+  expect(client.snapshot).toHaveBeenCalledTimes(2);
+});
+
+it('does not read from K-1 on a grant nested inside a repair header', async () => {
+  const { p, client } = await slow();
+  const send = p.ctx.sendControl;
+  p.ctx.sendControl = r => {
+    if (r.t === 'term.opened') void p.grant();
+    return send(r);
+  };
+  await advance(16);
+  expect(client.readOutput.mock.calls.map(call => call[1])).toEqual([8]);
+  expect(p.out()).toMatchObject([{ firstSeq: 9398 }]);
+});
+
+it('closes before the catalogue drops the identity and discards any late capture', async () => {
+  const { p, client, unavailable, shot, withdraw } = await slow();
+  let finish!: () => void;
+  client.snapshot.mockImplementation(() => new Promise(resolve => { finish = () => resolve(shot); }));
+  await advance(16);
+  expect(client.snapshot).toHaveBeenCalledOnce();
+  unavailable({ sid: 'session', reason: 'exit', generation: 'g', incarnation: 'i', exit: { exitCode: 3 } });
+  withdraw();
+  expect(p.heard).toMatchObject([{ t: 'term.exit', exitCode: 3 }]);
+  finish();
+  await advance(100);
+  expect(p.types()).toEqual(['term.exit']);
+});
+
+it('repairs the first eviction of a separate burst immediately once caught up', async () => {
+  const { p, evict, client } = await slow();
+  await advance(500);
+  evict(11_000, 'new burst');
+  await advance(16);
+  expect(p.text()).toContain('new burst');
+  expect(client.snapshot).toHaveBeenCalledTimes(2);
+});
