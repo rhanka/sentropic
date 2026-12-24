@@ -46,13 +46,20 @@ export interface SessionListMethods {
   focusSession(id?: string): boolean;
 }
 
+/**
+ * Ask: a text that a person judges before an answer. It is in pieces when it holds signs that no one sees: each of them is written out in
+ * a piece with a `name`. The element draws it on a mark, and a screen reader says its name: the same letters, typed, never look or sound like it.
+ */
+export type ChatText = string | readonly { readonly text: string; readonly name?: string }[];
 /** Ask: a line of a file. `change`: what is done to it. */
 export interface ChatLine {
-  readonly text: string;
+  readonly text: ChatText;
   readonly change?: 'removed' | 'added';
 }
 /** Ask: an argument of a call, made to be read. A text goes on under itself, never past the side. */
-export type ChatArgument = { readonly name?: string } & ({ readonly text: string } | { readonly lines: readonly ChatLine[] });
+export type ChatArgument = { readonly name?: ChatText } & ({ readonly text: ChatText } | { readonly lines: readonly ChatLine[] });
+/** An answer that the person can give with one tap. `description`: under the button, for an option of the agent. */
+export interface ChatChoice { readonly value: string; readonly label: ChatText; readonly description?: ChatText }
 export type ChatBlock =
   | {
     readonly type: 'text'; readonly id: string; readonly text: string;
@@ -68,15 +75,23 @@ export type ChatBlock =
     readonly labels: { readonly args: string; readonly result: string; readonly truncated: string };
   }
   | {
-    /** Read only: no choice, and no answer here. It is in the thread as long as it waits for the person. */
+    /**
+     * In the thread as long as it waits for the person. Without a choice it is read here and answered elsewhere. Without a title
+     * it is over: only `status` stays, on its own line.
+     */
     readonly type: 'permission'; readonly id: string; readonly toolCallId: string; readonly toolName: string;
-    readonly choices: readonly []; readonly controlled: true; readonly cancelValue: null; readonly disabled: true;
+    /** `disabled`: they stay where they are, and none of them answers. */
+    readonly choices: readonly ChatChoice[]; readonly controlled: true; readonly cancelValue: null; readonly disabled: boolean;
     /** Ask: `target` is whole, in fixed width, in a frame of its own: the button stays in reach under it. Empty: no frame. */
     readonly detail: string; readonly target: string;
+    /** Ask: with choices, the whole request, one argument after the other, then the options of a question. All of it in one frame. */
+    readonly args?: readonly ChatArgument[]; readonly options?: readonly ChatChoice[];
+    /** Ask: the value that was chosen, and what became of it. */
+    readonly chosen?: string; readonly status?: string;
     /** Ask: a line under both: the workstation cut them. */
     readonly notice?: string;
-    /** Ask: `fallbackAction` names a button, which sends `st-permission-fallback`. */
-    readonly labels: { readonly title: string; readonly fallbackAction: string };
+    /** Ask: `fallbackAction` names a button, which sends `st-permission-fallback`. `more`: next to the choices, until the end of the request was seen. */
+    readonly labels: { readonly title: string; readonly fallbackAction: string; readonly more?: string };
   };
 export interface ChatMessage {
   readonly id: string;
@@ -131,6 +146,8 @@ export interface ThreadMethods {
 export interface ElementEvents {
   'st-session-select': { readonly id: string };
   'st-tool-toggle': { readonly toolCallId: string; readonly expanded: boolean };
+  /** One tap on a choice of a card in sight. A press that came too early, or that began elsewhere, sends nothing. */
+  'st-permission-choice': { readonly toolCallId: string; readonly value: string };
   /** The person goes where the request is answered. */
   'st-permission-fallback': { readonly toolCallId: string };
   /** `byHand`: the person used the control or went up. Otherwise the top was in sight without a gesture. */
