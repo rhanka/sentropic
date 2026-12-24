@@ -18,7 +18,7 @@
 - [x] With two 1 s attempts, the three-second database lock ended after both attempts failed and the grant was lost. With 1.5 s attempts the key reaches the workstation. The isolated ten-second stall preserves all three keys on the same grant and the delayed PostgreSQL result never merges.
 - [x] Record lease loss in the journal and audit. The PostgreSQL tests initially found null causes. They now read `no-answer` after connection refusal, `superseded` after takeover and `timeout` after ten seconds of silence. A runtime test checks `clock` when the clock is unavailable. A failed audit append carries its reason to the next durable probe.
 - [x] Exercise `resume-after-unclean` after ten seconds of silence with an existing restriction. A fresh durable probe restored the writer. The latch held until the passkey succeeded. Both the broker generation and boot ID stayed unchanged.
-- [ ] Run the serial gates and check the draft against main.
+- [x] Run the serial gates at `c82588d0db` and check the draft against main. The test containers and the copy network are gone.
 
 ## Feedback Loop
 - [x] Baseline references below are relative to `packages/remote/src` at #1355. The lab journal shows `audit-saturated` and repeated `audit-unavailable` while diagnostics say audit is up.
@@ -54,7 +54,7 @@
 - [x] Run typecheck, lint, Remote and database gates serially. Check the full diff with the harness and prepare the draft for the requested base.
 
 ## Verification
-- Typecheck and lint passed. The package suite passed 1,115 of 1,219 tests with 104 skipped and zero failures. The two-server copy suite passed 41/41. The PostgreSQL suite passed 64/64, including all seven new cases. The migration Job script ran twice against the same database. Neither database suite skipped any cases.
+- Typecheck and lint passed. The package suite passed 1,119 of 1,226 tests with zero failures. It skipped 41 copy cases, 61 database cases and five cases requiring rendered manifests. The dedicated two-server copy suite passed 41/41 and the PostgreSQL suite passed 67/67. Neither skipped any cases. The migration Job script ran twice against the same database.
 - Used local pinned images and `nice -n 19 make -f packages/remote/Makefile typecheck-remote lint-remote test-remote test-remote-db` with `ENV=test-remote-dboutage` last. The `REMOTE_SUITE` override keeps the same test glob and sets `--test-concurrency=1`. Both database suites already use one worker.
 - The harness passed C1 and C2. Independent peer review is outstanding because the h2a connection is unavailable. No production changes or merge.
 
