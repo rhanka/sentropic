@@ -65,8 +65,10 @@ export function readTrunkPongAnchorBootMs(root: string, restartBootMs?: number |
 
 /** Arm before dialing. No disk write is needed while the site waits for state.applied. */
 export function guardTrunkPongWindow(root: string): boolean {
-  publishTrunkPongAnchorBootMs(root, GUARDED);
-  return readTrunkPongAnchorBootMs(root) === GUARDED;
+  // The restart fallback also reports GUARDED for a missing runtime slot.
+  // Confirm the actual write and read the slot without that fallback.
+  const path = writeAnchor(root, GUARDED);
+  return path !== null && path === resolveTrunkPongAnchorPath(root) && readAnchor(path) === GUARDED;
 }
 
 /**
@@ -78,6 +80,10 @@ export function publishTrunkPongAnchorBootMs(root: string, bootMs: number): void
   if (!Number.isFinite(bootMs) || bootMs < 0) return;
   const previous = readTrunkPongAnchorBootMs(root);
   if (previous !== null && previous !== GUARDED && previous >= bootMs) return;
+  writeAnchor(root, bootMs);
+}
+
+function writeAnchor(root: string, bootMs: number): string | null {
   let tmp: string | undefined;
   try {
     const path = bootRecordPath(legacyPath(root), "write", process.env, marker);
@@ -87,6 +93,7 @@ export function publishTrunkPongAnchorBootMs(root: string, bootMs: number): void
     writeFileSync(tmp, `${JSON.stringify({ lastPongSentBootMs: bootMs })}\n`, { mode: 0o600 });
     chmodSync(tmp, 0o600);
     renameSync(tmp, path);
+    return path;
   } catch {
     // A hold-off this workstation cannot record is one the next worker cannot
     // honour; it is not a reason to fail the link that is working right now.
@@ -95,6 +102,7 @@ export function publishTrunkPongAnchorBootMs(root: string, bootMs: number): void
     } catch {
       // nothing else to clean
     }
+    return null;
   }
 }
 
