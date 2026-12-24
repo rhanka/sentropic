@@ -111,6 +111,13 @@ export function scrollTerminal(host: HTMLElement, terminal: Terminal, moved: () 
     moved();
   }
 
+  /** Sideways only: to the column where the next letter goes. */
+  function toColumn() {
+    const letter = parseFloat(row()?.width ?? '') / terminal.cols || 0;
+    const left = buffer().cursorX * letter;
+    if (left < host.scrollLeft || left + 4 * letter > host.scrollLeft + host.clientWidth) host.scrollLeft = left - host.clientWidth / 2;
+  }
+
   host.addEventListener('scroll', () => {
     if (!cell || !host.clientHeight) return;
     look();
@@ -166,15 +173,14 @@ export function scrollTerminal(host: HTMLElement, terminal: Terminal, moved: () 
     },
     /** To the end, and to the column where the next letter goes. */
     toEnd() {
-      const { baseY, cursorX, cursorY } = buffer();
+      const { baseY, cursorY } = buffer();
       if (!following || (baseY + cursorY) * cell < top) {
         [following, end, reached] = [true, 0, -1];
         settle();
       }
-      const letter = parseFloat(row()?.width ?? '') / terminal.cols || 0;
-      const left = cursorX * letter;
-      if (left < host.scrollLeft || left + 4 * letter > host.scrollLeft + host.clientWidth) host.scrollLeft = left - host.clientWidth / 2;
+      toColumn();
     },
+    toColumn,
     dispose() {
       events.abort();
       clearTimeout(still);
