@@ -422,8 +422,9 @@ test('should offer to start over to who comes back to the page while the window 
   await said.waitFor({ timeout: 2_000 });
   await page.screenshot({ path: '/shots/phone-passkey-back.png', animations: 'disabled' });
   assert.deepEqual([await inSight(said), await inSight(take)], [true, true]);
+  const closed = left.waitForEvent('close', { timeout: 5_000 });
   const again = await passkey();
-  assert.equal(left.isClosed(), true);
+  await closed;
   await confirmPasskey(again);
   await bar.getByText(fr('control.granted')).waitFor({ timeout: 5_000 });
 });
