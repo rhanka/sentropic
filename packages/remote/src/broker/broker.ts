@@ -465,8 +465,8 @@ export class RemoteBroker {
   readonly #verifyWorkspace?: WorkspaceVerifier;
   readonly #personalWorkspace?: PersonalWorkspaceResolver;
   readonly #olderPage?: RemoteBrokerOptions['olderPage'];
-  /** The list of the workstation that each checked list came from. */
-  readonly #verifiedFrom = new WeakMap<CatalogueSlice, CatalogueSlice>();
+  /** The list of the workstation that the last checked list of each node came from. */
+  readonly #verifiedFrom = new WeakMap<Node, CatalogueSlice>();
   readonly #tickets: ReturnType<typeof createStartTicketRegistry>;
   /** Recovery challenges minted over `/ws/v1`, redeemed by the HTTP routes (§2.4). */
   readonly #recoveryChallenges = new Map<string, RecoveryChallenge>();
@@ -976,15 +976,14 @@ export class RemoteBroker {
    * What a conversation may read of a share: its exact row, operable, neither excluded nor revoked. While the
    * workspaces of a new list are checked, the current list of the workstation must still give the same row.
    */
-  #readable(attachment: CatalogueAttachment, sid: string, view: Pick<CatalogueRow, 'generation' | 'incarnation' | 'shareRevision'>): boolean {
+  #readable(node: Node, sid: string, view: Pick<CatalogueRow, 'generation' | 'incarnation' | 'shareRevision'>): boolean {
     const same = (row: CatalogueRow | undefined): row is CatalogueRow => !!row?.operable && !row.excluded &&
       row.instanceStatus !== 'revoked' && String(row.generation ?? '') === String(view.generation) &&
       (row.incarnation ?? '') === (view.incarnation ?? '') && row.shareRevision === view.shareRevision;
-    const visible = this.#visibleSlice(attachment);
-    if (!same(visible?.rows.find((row) => row.sid === sid))) return false;
+    if (!same(this.#visibleSlice(node.attachment)?.rows.find((row) => row.sid === sid))) return false;
     if (!this.#verifyWorkspace) return true;
-    const raw = this.#readModel.read(attachment)?.rows.find((row) => row.sid === sid);
-    const from = this.#verifiedFrom.get(visible!)?.rows.find((row) => row.sid === sid);
+    const raw = this.#readModel.read(node.attachment)?.rows.find((row) => row.sid === sid);
+    const from = this.#verifiedFrom.get(node)?.rows.find((row) => row.sid === sid);
     return same(raw) && !!from && raw.workspaceId === from.workspaceId;
   }
 
@@ -1389,7 +1388,7 @@ export class RemoteBroker {
       node.link === mapping.link && mapping.link.catalogueReady === true && mapping.link.channels.get(mapping.ch) === channel &&
       browser.channels.get(view.ch) === channel && browser.id === view.connectionId &&
       sameScope(browser.session, node.attachment) && sameTerminal(channel, view) &&
-      identity.shareRevision === view.shareRevision && this.#readable(node.attachment, sid, view) &&
+      identity.shareRevision === view.shareRevision && this.#readable(node, sid, view) &&
       this.#observeOpen(browser, node.attachment, sid, identity).ok;
   }
 
@@ -3563,14 +3562,16 @@ export class RemoteBroker {
 
   #broadcastCatalogue(node: Node): void {
     const link = node.link;
-    if (link?.catalogueReady) link.notices?.retire(this.#readModel.read(node.attachment)?.rows ?? []);
+    // What this list ended stops now, not once the workspaces are checked.
+    if (link?.catalogueReady) {
+      link.notices?.retire(this.#readModel.read(node.attachment)?.rows ?? []);
+      this.#retireChats(node);
+    }
     if (this.#verifyWorkspace && link?.catalogueReady) {
       const raw = this.#readModel.read(node.attachment);
       if (!raw) return;
       const seq = (node.verifySeq ?? 0) + 1;
       node.verifySeq = seq;
-      // A conversation whose share this list ended stops now, not once the workspaces are checked.
-      this.#retireChats(node);
       void this.#verifySlice(node, link, raw, seq);
       return;
     }
@@ -3621,7 +3622,7 @@ export class RemoteBroker {
     if (refused > 0) this.#audit.record('catalogue-omitted', refused, { nodeId: node.attachment.nodeId, reason: 'workspace-refused' });
     const slice = Object.freeze({ rows: Object.freeze(verified), truncatedRows: raw.truncatedRows + refused });
     node.verifiedSlice = slice;
-    this.#verifiedFrom.set(slice, raw);
+    this.#verifiedFrom.set(node, raw);
     this.#commitCatalogue(node, slice);
   }
 
@@ -3669,12 +3670,12 @@ export class RemoteBroker {
       const link = node.link;
       // A dropped link is marked offline until the first list of the next one; a link up
       // with a failed catalogue clears the rows without proposing a reconnect `up`.
-      const slice = link?.catalogueReady ? this.#visibleSlice(node.attachment)
-        : link?.catalogueReady === false ? emptyCatalogue
+      const slice = node.link?.catalogueReady ? this.#visibleSlice(node.attachment)
+        : node.link?.catalogueReady === false ? emptyCatalogue
         : offlineCatalogue;
       if (!slice) continue;
       const notices = link?.catalogueReady ? link.notices : undefined;
-      const readable = (row: CatalogueRow) => this.#readable(node.attachment, row.sid, row);
+      const readable = (row: CatalogueRow) => this.#readable(node, row.sid, row);
       // A list that waits for room says, as each record goes, only what the same watch of the same link says.
       const said = () => notices && node.link === link && link?.notices === notices && link.catalogueReady ? notices : undefined;
       entries.push({
