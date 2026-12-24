@@ -43,7 +43,7 @@ export function controls(parent: HTMLElement, commands: Commands) {
   });
   input.addEventListener('input', () => emit(composer, 'st-draft-change', { value: input.value }));
   composer.addEventListener('st-draft-change', event => {
-    if (input.disabled) return;
+    if (input.disabled || input.readOnly) return;
     commands.edit((event as CustomEvent).detail.value);
     render();
   });
@@ -60,11 +60,12 @@ export function controls(parent: HTMLElement, commands: Commands) {
   }
 
   function render(closed = false) {
-    input.disabled = closed;
+    // A text that can no longer leave can still be copied.
+    input.disabled = closed && !commands.draft;
     const reason = commands.blocked();
     const { outcome, reach, running, stopping } = commands;
     const busy = outcome === 'pending';
-    input.readOnly = outcome === 'uncertain';
+    input.readOnly = closed || outcome === 'uncertain';
     if (input.value !== commands.draft) input.value = commands.draft;
     setLabel(input, 'chat.message', 'placeholder');
     setLabel(input, 'chat.message');

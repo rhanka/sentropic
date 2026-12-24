@@ -4,6 +4,7 @@ import type { ConnStateHint } from '../catalogue/conn-state.ts';
 import { inputBytes, inputRecords, recordBytes } from '../../broker/flow.ts';
 import { receiveWindow } from '../catalogue/transport.ts';
 import type { BrowserTransport } from '../catalogue/transport.ts';
+import type { Draft } from '../chat/drafts.ts';
 import { action, confirmation } from '../session-controls/view.ts';
 import type { StopIfIncarnation } from '../session-controls/view.ts';
 import { classifyStepUpRefusal, readStepUpChallenge, readStepUpPending } from '../step-up/port.ts';
@@ -49,6 +50,10 @@ interface Options {
   getConnState?: () => ConnStateHint | undefined;
   /** The list says that the workstation of this terminal is not connected. */
   away?: () => boolean;
+  /** What was written here and has not been sent. It outlives this terminal. */
+  draft?: Draft;
+  /** The session left the site: nothing that was written for it stays. */
+  forget?(): void;
   close(): void;
 }
 
@@ -505,6 +510,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   }
 
   const promptBar = mountPromptBar(view, {
+    draft: options.draft,
     withControl: (run) => withControl(run, () => setText(delivery, 'terminal.send.refused')),
     submit, sendKey: key, focusTerminal: () => { if (isTerminalPaneVisible()) surface.focus(); },
   });
@@ -975,6 +981,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
           // workstation; a delayed broker notification is never reported as a
           // failed local revocation. Any other closure stays cause-less.
           if (frame.reason === 'opt-out') {
+            options.forget?.();
+            promptBar.clear();
             surface.reset();
             close.focus();
           }

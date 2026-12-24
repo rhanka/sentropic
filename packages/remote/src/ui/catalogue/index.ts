@@ -15,6 +15,7 @@ import type { RecoveryOp } from './conn-state.ts';
 import { AUTH_CLOSE_CODES, connectBrowser, receiveWindow } from './transport.ts';
 import type { BrowserTransport, ConnectBrowser } from './transport.ts';
 import { catalogueView } from './view.ts';
+import { draftBook } from '../chat/drafts.ts';
 import { sessionChat } from '../chat/session.ts';
 import { sessionEmptyState } from './empty.ts';
 import type { SiteConnection } from './empty.ts';
@@ -131,6 +132,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   const win = doc.defaultView;
   const schedule = options.schedule ?? defaultSchedule;
   const catalogue = catalogueView(nodes, open);
+  const drafts = draftBook();
   const wideQuery = typeof win?.matchMedia === 'function' ? win.matchMedia('(min-width: 48rem)') : undefined;
   const isWide = () => wideQuery ? wideQuery.matches : (win?.innerWidth ?? 0) >= 768;
   const syncPane = () => {
@@ -224,12 +226,13 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     if (active) closeTerminal();
     const current = activeRow = { row, ch, nodeId, sid: row.sid };
     catalogue.setActive({ nodeId, row });
+    const draft = drafts.of(nodeId, row);
     detail.hidden = false;
     active = openTerminal(detail, {
-      ch, nodeId, sid: row.sid, title: () => catalogue.current()?.title ?? '', send,
+      ch, nodeId, sid: row.sid, title: () => catalogue.current()?.title ?? '', send, draft: draft.terminal,
       nextChannel: () => current.ch = nextChannel++,
       terminal: options.terminal ?? createXterm, stopIfIncarnation: options.stopIfIncarnation,
-      stepUp: options.stepUp, close: closeTerminal,
+      stepUp: options.stepUp, close: closeTerminal, forget: () => drafts.forget(nodeId, row.sid),
       getConnState: () => lastConnState, away: () => catalogue.away(nodeId), toolbar,
       sessionAction(action) {
         if (activeRow !== current || drawer) return;
@@ -242,7 +245,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
       },
     });
     chat = sessionChat(conversation, {
-      terminal: active, sid: row.sid, fetcher: options.fetchImpl ?? globalThis.fetch.bind(globalThis),
+      terminal: active, sid: row.sid, fetcher: options.fetchImpl ?? globalThis.fetch.bind(globalThis), draft: draft.conversation,
       agent: () => catalogue.current()?.agent ?? '',
       waiting: () => catalogue.current()?.state === 'waiting',
       panes(supported, count) {
@@ -320,6 +323,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     // The hint belongs to the old connection; a fresh one arrives on the new socket.
     lastConnState = undefined;
     if (!preserveTerminal) {
+      drafts.clear();
       closeTerminal();
       catalogue.clear(false);
       if (row) previous?.send({ t: 'term.close', ch: row.ch, sid: row.sid });
@@ -421,8 +425,10 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
                 const { row } = activeRow;
                 if (!currentRow?.operable || currentRow.excluded || currentRow.instanceStatus === 'revoked' ||
                     currentRow.generation !== row.generation || currentRow.incarnation !== row.incarnation ||
-                    currentRow.shareRevision !== row.shareRevision) closeTerminal();
-                else active?.back();
+                    currentRow.shareRevision !== row.shareRevision) {
+                  drafts.forget(frame.nodeId, activeRow.sid);
+                  closeTerminal();
+                } else active?.back();
                 chat?.changed();
               }
               syncPane();
