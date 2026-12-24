@@ -33,6 +33,7 @@ export class ConversationStream {
   #live?: LiveReader;
   #blocked: ClaudeTurns['liveStep'] = null;
   #conflicts = 0;
+  #deliveredProducer?: string;
   #resync = false;
   #updating = false; // Only a scheduled poll can retry a contested share read.
   #misses = 0;
@@ -48,8 +49,15 @@ export class ConversationStream {
   get producer() { return this.#log.producer; }
 
   attach(channel: ConversationChannel, watch: SxWatch, resume: boolean): boolean {
-    if (this.#closed || channel.identity !== this.identity || this.#log.sid !== channel.sid ||
-        !this.#log.attach(watch, resume)) return false;
+    if (this.#closed || channel.identity !== this.identity || this.#log.sid !== channel.sid) return false;
+    // A gap can rotate the journal before the new snapshot reaches the page.
+    // Match its last producer to keep the guard, without replaying the old text.
+    const rereading = this.#conflicts > 0 && watch.producer === this.#deliveredProducer && watch.producer !== this.producer;
+    if (!this.#log.attach(watch, resume && !rereading)) return false;
+    if (!resume) {
+      this.#blocked = null;
+      this.#conflicts = 0;
+    }
     this.#channel = channel;
     if (this.#session && this.#start) this.#history = new History(this.#session, this.#start, this.producer);
     return true;
@@ -119,8 +127,6 @@ export class ConversationStream {
       this.#start = undefined;
       this.#resync = false;
     }
-    this.#blocked = null;
-    this.#conflicts = 0;
   }
 
   close(reason: CloseReason = 'closed'): void {
@@ -159,7 +165,12 @@ export class ConversationStream {
 
   async #drain(channel: ConversationChannel): Promise<void> {
     while (this.#log.writable && this.#channel === channel) {
-      if (!await this.#handoff(channel, current => this.#log.send(channel, current))) return;
+      if (!await this.#handoff(channel, current => {
+        const producer = this.producer;
+        if (!this.#log.send(channel, current)) return false;
+        this.#deliveredProducer = producer;
+        return true;
+      })) return;
     }
   }
 

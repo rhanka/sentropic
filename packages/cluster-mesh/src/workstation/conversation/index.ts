@@ -93,7 +93,7 @@ export function createConversationModule(options: ConversationOptions): Conversa
       }
       if (record.receivedThroughSeq !== 0 || record.receivedThroughBytes !== 0) return;
       // An unknown producer starts again from the file. The site clears its old copy.
-      let stream = [...parked.keys()].find(item => item.producer === record.producer && item.attach(channel, record, true));
+      let stream = [...parked.keys()].find(item => item.attach(channel, record, true));
       if (stream) parked.delete(stream);
       else {
         stream = open(channel);
