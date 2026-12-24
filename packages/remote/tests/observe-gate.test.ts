@@ -7,6 +7,7 @@ import type {
   BrowserFrame, BrowserSession, BrokerSocket, TrunkFrame, TrunkRecord,
 } from '../src/broker/protocol.ts';
 import { evaluateObserve } from '../src/broker/predicates.ts';
+import { InMemoryControlStateStore } from '../src/server/control-state-store.ts';
 import { Clock } from './fixtures/broker/scenario.ts';
 
 /**
@@ -30,6 +31,8 @@ test('MAJOR-1: evaluateObserve composes BASE with the exact opt-in decision', ()
 });
 
 interface ObserveHarness {
+  clock: Clock;
+  closed: string[];
   broker: RemoteBroker;
   conn: NonNullable<ReturnType<RemoteBroker['connectBrowser']>>;
   frames: BrowserFrame[];
@@ -38,7 +41,8 @@ interface ObserveHarness {
   setBarrier(v: boolean): void;
 }
 
-function observeHarness(options?: { authorityValid?: () => boolean; audit?: BrokerAudit }): ObserveHarness {
+function observeHarness(options?: { authorityValid?: () => boolean; audit?: BrokerAudit; v1ExpiresAtMs?: number;
+  controlState?: InMemoryControlStateStore; isGenerationConfirmed?: () => boolean }): ObserveHarness {
   const clock = new Clock();
   const receipts: BrokerReceipt[] = [];
   const audit = new BrokerAudit({ log: () => {}, metric: () => {}, audit: { isReady: () => true, append: async (r) => { receipts.push(r); } } });
@@ -47,6 +51,9 @@ function observeHarness(options?: { authorityValid?: () => boolean; audit?: Brok
     durableAudit: !!options?.audit,
     barrierComplete: () => barrier,
     authorityValid: options?.authorityValid,
+    isGenerationConfirmed: options?.isGenerationConfirmed,
+    v1ExpiresAtMs: options?.v1ExpiresAtMs,
+    controlState: options?.controlState,
   });
   const trunkFrames: TrunkFrame[] = [];
   const trunkSocket: BrokerSocket<TrunkFrame> = {
@@ -63,10 +70,11 @@ function observeHarness(options?: { authorityValid?: () => boolean; audit?: Brok
     siteSessionId: 'site-1', expiresAt: 8 * 3_600_000, meshId: 'remote-preprod', tenantId: 'sentropic', userId: 'owner-1',
   };
   const frames: BrowserFrame[] = [];
+  const closed: string[] = [];
   const socket: BrokerSocket<BrowserFrame> = {
     write: (frame) => { frames.push(frame); return true; },
     flush: () => Promise.resolve(),
-    close: () => {},
+    close: reason => { closed.push(reason); },
   };
   const conn = broker.connectBrowser(session, socket)!;
   const receive = (record: TrunkRecord, encodedBytes?: number) => trunk.receive(record, encodedBytes);
@@ -81,7 +89,7 @@ function observeHarness(options?: { authorityValid?: () => boolean; audit?: Brok
     }],
   }, 260);
   receive({ v: 1, s: 2, t: 'cat.snapshot.end', ch: 1, catSeq: 2, nodeId: 'ws-1', snapId: 's1', partCount: 1, totalRows: 1, truncatedRows: 0 }, 140);
-  return { broker, conn, frames, trunkFrames, receive, setBarrier: (v: boolean) => { barrier = v; } };
+  return { broker, conn, frames, trunkFrames, receive, clock, closed, setBarrier: (v: boolean) => { barrier = v; } };
 }
 
 function openChannel(h: ObserveHarness, ch = 2): void {
@@ -144,6 +152,10 @@ test('a fenced relay pauses through further output and reopens at the last deliv
   assert.equal(h.trunkFrames.filter(f => f.t === 'credit').length, credits);
   h.setBarrier(true);
   h.broker.sweep();
+  h.broker.refreshConnState();
+  assert.equal(h.trunkFrames.filter(f => f.t === 'term.open').length, 1);
+  assert.equal(h.broker.needsReconfirmation(), true);
+  h.broker.reconfirmObservations();
   assert.equal(h.frames.findLast(f => f.t === 'conn.state')?.mode, 'full');
   const rech = h.trunkFrames.findLast(f => f.t === 'term.open');
   assert.ok(rech && rech.ch !== ch.ch, 'the reopen forwards on a new trunk channel');
@@ -179,11 +191,16 @@ for (const phase of ['forward', 'opened', 'gap'] as const) {
     if (phase !== 'forward') h.receive(opened);
     h.conn.receive({ t: 'credit', ch: 2, receivedThroughSeq: 0, receivedThroughBytes: 0,
       sendLimitSeq: 8, sendLimitBytes: 131_072 });
-    assert.equal(h.frames.some(f => f.t === 'term.exit' || f.t === 'term.gap' || f.t === 'err'), false);
+    assert.equal(h.frames.some(f => f.t === 'term.exit' || f.t === 'term.gap'), false);
+    assert.deepEqual(h.frames.filter(f => f.t === 'err').map(f => [f.code, f.retryable, f.resuming]),
+      phase === 'gap' ? [] : [['broker-generation-unconfirmed', true, true]]);
     assert.equal(h.frames.findLast(f => f.t === 'conn.state')?.mode, 'restricted');
     assert.equal(h.trunkFrames.some(f => f.t === 'credit' && f.ch === 2), false);
     valid = true;
     h.broker.refreshConnState();
+    h.broker.sweep();
+    assert.equal(h.trunkFrames.filter(f => f.t === 'term.open').length, phase === 'forward' ? 0 : 1);
+    h.broker.reconfirmObservations();
     const request = h.trunkFrames.findLast(f => f.t === 'term.open');
     assert.ok(request);
     assert.equal(request.afterSeq, null);
@@ -213,7 +230,7 @@ test('the first chunk can straddle a wait and replay its UTF-8 prefix only on th
   h.setBarrier(false);
   send(2, 1);
   h.setBarrier(true);
-  h.broker.refreshConnState();
+  h.broker.reconfirmObservations();
   const request = h.trunkFrames.findLast(f => f.t === 'term.open')!;
   assert.deepEqual([request.afterSeq, request.receivedSegBytes], [36, 16_384]);
   h.receive({ ...opened, ch: request.ch });
@@ -248,6 +265,8 @@ test('output waits for a successful durable audit probe and resumes without anot
   assert.equal(h.trunkFrames.filter(f => f.t === 'term.open').length, 1);
   available = true;
   assert.equal(await h.broker.probeAudit(), true);
+  assert.equal(h.trunkFrames.filter(f => f.t === 'term.open').length, 1);
+  h.broker.reconfirmObservations();
   assert.equal(h.trunkFrames.filter(f => f.t === 'term.open').length, 2);
   assert.equal(h.trunkFrames.findLast(f => f.t === 'term.open')?.afterSeq, null);
 });

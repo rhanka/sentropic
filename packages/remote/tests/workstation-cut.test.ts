@@ -54,6 +54,8 @@ for (const code of ['audit-unavailable', 'broker-generation-unconfirmed', 'autho
     assert.equal(j.shown().status, messages['terminal.resuming'].en);
     j.type();
     j.s.service.sweep();
+    assert.equal(node.socket.last('term.open').ch, ch);
+    j.s.service.reconfirmObservations();
     const request = node.socket.last('term.open');
     assert.notEqual(request.ch, ch);
     assert.equal(request.afterSeq, 1);
