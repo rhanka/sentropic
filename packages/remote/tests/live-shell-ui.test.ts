@@ -10,6 +10,7 @@ import type { ConnectionState } from '../src/ui/catalogue/index.ts';
 import { messages } from '../src/ui/i18n/messages.ts';
 import { AUTH_REPROBE_DELAYS_MS, bootstrapRemoteShell } from '../src/ui/shell/app.ts';
 import type { RemoteShellSessionInfo } from '../src/ui/shell/app.ts';
+import { RETURN_PAUSE_MS } from '../src/ui/terminal/submission.ts';
 import {
   address, assertCspCleanHtml, assertNoDomHtmlSinks, browserFixture, button, opened, snapshotEnd, snapshotPart, speak, work,
 } from './fixtures/ui/browser.ts';
@@ -273,7 +274,7 @@ test('should keep split-pane open on desktop, update cat.delta badges in-place, 
   button(mobile.root, 'Close terminal').click();
   assert.equal(mobile.root.querySelector<HTMLElement>('aside[aria-labelledby=session-list-heading]')!.hidden, false);
 });
-test('should fence quick-prompt bar by control lease and send UTF-8 line with CR', async (t) => {
+test('should fence quick-prompt bar by control lease and send a UTF-8 line, then its return', async (t) => {
   const fixture = desktopFixture();
   const { fetchImpl } = makeFetch({ 'GET /auth/session': { status: 200, body: sessionOk } });
   const shell = await bootstrapRemoteShell(fixture.root, { fetchImpl, connect: fixture.connect, terminal: fixture.terminal });
@@ -293,11 +294,16 @@ test('should fence quick-prompt bar by control lease and send UTF-8 line with CR
   input.form!.dispatchEvent(new fixture.window.Event('submit', { bubbles: true, cancelable: true }));
   const inputs = () => fixture.sockets[0].sent.filter((record) => record.t === 'term.in');
   assert.equal(inputs()[0].origin, 'user');
-  assert.equal(inputs()[0].dataB64, btoa('yes\r'));
+  assert.equal(inputs()[0].dataB64, btoa('yes'));
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  fixture.sockets[0].emit({ t: 'term.in.ack', ch: 2, inSeq: 1, result: 'applied' });
+  t.mock.timers.tick(RETURN_PAUSE_MS);
+  assert.equal(inputs()[1].dataB64, btoa('\r'));
+  fixture.sockets[0].emit({ t: 'term.in.ack', ch: 2, inSeq: 2, result: 'applied' });
   assert.equal(input.value, '');
   button(fixture.root, '1').click();
-  assert.equal(inputs()[1].dataB64, btoa('1'));
-  fixture.sockets[0].emit({ t: 'term.in.ack', ch: 2, inSeq: 1, result: 'uncertain' });
+  assert.equal(inputs()[2].dataB64, btoa('1'));
+  fixture.sockets[0].emit({ t: 'term.in.ack', ch: 2, inSeq: 3, result: 'uncertain' });
   assert.equal(input.disabled, true);
   fixture.sockets[0].emit({ ...address, t: 'term.ctl.state', state: 'taken-back', epoch: 1 });
   assert.equal(input.disabled, true);
