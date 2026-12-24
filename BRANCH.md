@@ -86,6 +86,7 @@ One per session of a workstation, held on its node (`#withdraw` in `packages/rem
   - [x] Partial M4 and M5 of `REVIEW-1343-r2`: the code is done (FL7, FL8, retired channels), and the tests count the frames from before the close of the page, read a refusal with the epoch of the channel during a request, and an identity named in part.
   - [x] Review `REVIEW-1343-r3`: B1, M1 to M4, m1 to m4 and the four partial items, each with a test seen failing on the broker before its fix (table below).
   - [x] Round 5, FL12 reversed: a session that leaves the list takes only what is its own (section « Round 5 » below).
+  - [x] Round 6, B2 and R1 M1. Check the live share before consuming the proof and before giving the connection a grant.
   - [ ] Lot gate:
     - [x] `make -f packages/remote/Makefile typecheck-remote ENV=test-remote-retake`
     - [x] `make -f packages/remote/Makefile lint-remote ENV=test-remote-retake`

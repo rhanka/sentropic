@@ -2304,20 +2304,17 @@ export class RemoteBroker {
           phase: 'intent',
         });
         if (!committed) return unavailable();
-        if (!isStillLive()) {
-          // MAJOR-4 / SAT-16: torn down while the consume intent was in
-          // flight — zero consumption, and the correlated refused outcome
-          // closes the intent so reconciliation never appends `uncertain`.
-          if (consumeOpId && this.#auditGate) {
-            this.#auditGate.recordOutcome('step-up-consume-outcome', {
-              opId: consumeOpId,
-              outcome: 'refused',
-              reason: 'revoked-during-audit-wait',
-              connectionId: browser.id,
-            });
-          }
-          return end();
+      }
+      // The channel and the ceremony both captured the old row. Consult the live share
+      // before spending a proof and again before giving this connection a reusable grant.
+      const shared = () => evaluateOptIn(this.#optInOf(channel.node.attachment), ceremony).ok;
+      if (!isStillLive() || !shared()) {
+        if (consumeOpId && this.#auditGate) {
+          this.#auditGate.recordOutcome('step-up-consume-outcome', {
+            opId: consumeOpId, outcome: 'refused', reason: 'revoked-during-audit-wait', connectionId: browser.id,
+          });
         }
+        return fail('step-up-target-mismatch');
       }
       let result: StepUpConsumeResult;
       try {
@@ -2343,6 +2340,7 @@ export class RemoteBroker {
             connectionId: browser.id,
           });
         }
+        if (!shared()) return fail('step-up-target-mismatch');
         if (result.reason === 'step-up-required') {
           // No matching proof yet: pending, NOT consumed — the same challenge
           // survives polling.
@@ -2389,6 +2387,7 @@ export class RemoteBroker {
         });
       }
       if (!isStillLive()) return end();
+      if (!shared()) return fail('step-up-target-mismatch');
       // The proof only opens control: it must still hold here, after the audit
       // waits. How long the grant then lasts is the session's bound, while each
       // lease ends on its own idle, grace and deadline rules (spec 5.4, 8.1).
