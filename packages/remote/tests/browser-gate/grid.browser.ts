@@ -433,7 +433,8 @@ test('should let nothing in from the lines of the past, by any way, until the ou
     'a paste': ['from elsewhere', async () => {
       await page.evaluate(() => navigator.clipboard.writeText('from elsewhere'));
       await frame.tap();
-      await page.keyboard.press('Control+V');
+      // A terminal takes Control+V for a key of its program.
+      await page.keyboard.press('Shift+Insert');
       if (now) await confirm.tap();
     }],
     'the button of the field': ['a text\r', async () => { await field.fill('a text'); await press(button(fr('terminal.send'))); }],
