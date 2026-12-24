@@ -229,6 +229,41 @@ test('should keep the line under the eyes of who reads when the phone comes back
   assert.deepEqual(await placeOf(page, line(45)), before, 'and once the answer goes on');
 });
 
+test('should keep the lines of a long answer that the phone does not get again, and the one under the eyes of who reads', async (t) => {
+  const line = (day: number) => `Day ${day}: what changed, and its total.`;
+  const turn = tape('days');
+  turn.user('Say what changed on each day.');
+  let last = 0;
+  const goOn = (days: number) => { for (const end = last + days; last < end;) turn.emit('content_delta', { delta: `- ${line(++last)}\n` }); };
+  goOn(60);
+  const session = await opened(t, turn.events);
+  const { page, desk, conversation, thread } = session;
+  const written = () => page.waitForFunction((words) => document.querySelector('#conversation')!.textContent!.includes(words), line(last), { timeout: 5_000 });
+  await written();
+  const { x, y, width, height } = (await thread.boundingBox())!;
+  await swipe(page, { x: x + width / 2, y: y + height / 3 }, { y: height / 2 });
+  await conversation.getByRole('button', { name: fr('chat.latest') }).waitFor({ timeout: 2_000 });
+  const before = (await placeOf(page, line(45)))!;
+  assert.ok(before.y > 0 && before.y < height, 'the line is on screen');
+  // Only the last lines are told again, all after the one that is read. The workstation names their turn otherwise: it has not read its question.
+  for (const name of ['days', 'its-end']) {
+    const from = turn.events.length - 12;
+    const told = () => turn.events.slice(from).map((event, index) => ({ ...event, streamId: name, sequence: index + 1 }));
+    await cut(session, async () => {
+      await page.locator('[slot=header-actions]').getByText(fr('terminal.offline')).waitFor({ timeout: 5_000 });
+      desk.share(told());
+    });
+    goOn(5);
+    desk.goOn(told().slice(12));
+    await written();
+    assert.deepEqual(await placeOf(page, line(45)), before, name);
+    const words = (await conversation.textContent())!;
+    const times = Array.from({ length: last }, (_, day) => words.split(line(day + 1)).length - 1);
+    assert.deepEqual([times, words.includes(fr('chat.gap'))], [Array(last).fill(1), false], 'each line once, and nothing is missing');
+  }
+  await page.screenshot({ path: '/shots/phone-reader-end.png' });
+});
+
 test('should leave the terminal to a person who types there when its conversation is known only then', async (t) => {
   let come = () => {};
   const known = new Promise<void>((resolve) => { come = resolve; });
