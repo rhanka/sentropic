@@ -735,9 +735,9 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
       const aligned = above && above.seq === seq && (above.cols ?? width) === cols;
       const lines = aligned && above.incarnation === shot.incarnation &&
         (above.generation === undefined || above.generation === shot.generation) ? above : undefined;
-      // The relay expects K immediately after gap.toSeq. When K is already
-      // next, only a partial prefix needs a reset marker at the cursor.
-      const gap = open.afterSeq === null || (open.afterSeq === seq - 1 && open.receivedSegBytes === 0)
+      // Even a contiguous resume needs a reset marker. A cut after term.opened
+      // must leave the peer at K-1 until it can apply the screen at K.
+      const gap = open.afterSeq === null
         ? null
         : { fromSeq: Math.min(open.afterSeq + 1, seq - 1), toSeq: seq - 1 };
       best = {
