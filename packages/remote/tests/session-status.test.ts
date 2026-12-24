@@ -8,7 +8,15 @@ const five = { kind: 'five_hour', used: 42.5, reset };
 const seven = { kind: 'seven_day', used: 57, reset };
 const spend = { kind: 'spend_limit', used: 0, reset };
 const read = (summary?: SessionSummary, declared?: string) => measured({ summary }, declared);
-const nothing = { activity: 'unknown', loop: undefined, progress: undefined, model: undefined, context: undefined, quota: undefined };
+const nothing = {
+  activity: 'unknown', loop: undefined, progress: undefined, model: undefined, served: undefined, context: undefined, quota: undefined, seat: undefined,
+  messages: undefined, gateway: undefined, jobs: undefined,
+};
+
+const whole = {
+  activity: 'idle', loop: 'suspended', lastProgressAt: reset, model: 'claude-opus-5-6', served: 'gpt-5.4', contextUsed: 38, quota: [seven, five],
+  seat: 47, messages: 2, gateway: 'idle', jobs: { open: 3, attention: 2 },
+};
 
 test('what is absent says nothing: no zero, no whole and no older figure', () => {
   for (const summary of [undefined, {}, { name: 'Revue', lastLine: 'Fait' }, null, 'text', 7]) {
@@ -17,33 +25,51 @@ test('what is absent says nothing: no zero, no whole and no older figure', () =>
 });
 
 test('a whole record is read, and gives what is left', () => {
-  const summary = { activity: 'working', loop: 'armed', lastProgressAt: reset, model: 'claude-opus-5-6', contextUsed: 38, quota: [seven, five] };
-  assert.deepEqual(read(summary), {
-    activity: 'working', loop: 'armed', progress: reset, model: 'Opus 5.6', context: 62,
-    quota: [{ kind: 'five_hour', left: 57, reset }, { kind: 'seven_day', left: 43, reset }],
+  const jobs = { open: 3, attention: 5 };
+  assert.deepEqual(read({ ...whole, activity: 'working', loop: 'armed', jobs }), {
+    activity: 'working', loop: 'armed', progress: reset, model: 'Opus 5.6', served: 'GPT-5.4', context: 62,
+    quota: [{ kind: 'five_hour', left: 57, reset }, { kind: 'seven_day', left: 43, reset }], seat: 47, messages: 2, gateway: 'idle', jobs,
   });
 });
 
 test('a wrong field drops that field, and the others stay', () => {
-  const summary = { activity: 'idle', loop: 'suspended', lastProgressAt: reset, model: 'claude-opus-5-6', contextUsed: 38, quota: [five] };
-  const whole = read(summary);
+  const all = read(whole);
   const wrong = {
     activity: [undefined, null, 'WORKING', 'compacting', '', 3, {}],
     loop: [null, 'paused', true, ''],
     lastProgressAt: [null, 0, -1, 1.5, NaN, Infinity, '1800000000000', 8.64e15 + 1],
     model: [null, '', 'x'.repeat(65), 'claude opus', 'opus\n', '<b>', 'modèle', 5],
+    served: [null, '', 'x'.repeat(65), 'gpt 5.4', 5],
     contextUsed: [null, -1, 101, 38.5, NaN, Infinity, '38', [38]],
     quota: [null, [], {}, 'five_hour', [null], [five, five], [five, seven, spend, five], [{ ...five, kind: 'month' }], [five, { ...seven, used: 101 }],
       [{ ...five, used: -0.1 }], [{ ...five, used: NaN }], [{ ...five, used: '42' }], [{ kind: 'five_hour', used: 42 }], [{ ...five, reset: 1.5 }]],
+    seat: [null, 0, -1, 1.5, NaN, Infinity, '47', 2 ** 53],
+    messages: [null, -1, 0.5, 4097, NaN, '2', [2]],
+    gateway: [null, '', 'on', 'IDLE', 'rate_limited', true, 429],
+    jobs: [null, 3, 'open', [], {}, { open: 3 }, { attention: 2 }, { open: -1, attention: 2 }, { open: 3, attention: 1.5 }, { open: '3', attention: 2 },
+      { open: 3, attention: 2 ** 53 }],
   };
-  const own = { activity: 'activity', loop: 'loop', lastProgressAt: 'progress', model: 'model', contextUsed: 'context', quota: 'quota' } as const;
+  const own: Readonly<Record<string, string>> = { lastProgressAt: 'progress', contextUsed: 'context' };
   for (const [field, values] of Object.entries(wrong)) {
     for (const value of values) {
-      const name = own[field as keyof typeof own];
-      const lost = { ...whole, [name]: name === 'activity' ? 'unknown' : undefined };
-      assert.deepEqual(read({ ...summary, [field]: value }), lost, `${field}: ${JSON.stringify(value)}`);
+      // Without the model that was asked, or its gateway, nobody can say that another one answered.
+      const lost = { ...all, ...(/model|gateway/.test(field) && { served: undefined }), [own[field] ?? field]: field === 'activity' ? 'unknown' : undefined };
+      assert.deepEqual(read({ ...whole, [field]: value }), lost, `${field}: ${JSON.stringify(value)}`);
     }
   }
+});
+
+test('the model that answered is named beside another one that is known, and only behind a gateway at rest', () => {
+  const served = (more: SessionSummary = {}) => read({ model: 'claude-opus-5-6', served: 'gpt-5.4', gateway: 'idle', ...more }).served;
+  assert.equal(served(), 'GPT-5.4');
+  for (const gateway of [undefined, 'off', 'active', 'rate-limited', 'unavailable', 'unknown']) assert.equal(served({ gateway }), undefined, gateway);
+  for (const model of [undefined, 'gpt-5.4', 'gpt-5.4-2026-01-31']) assert.equal(served({ model }), undefined, model);
+});
+
+test('a count stays as it came: none is not unknown, and a job can be in both counts or in the second one alone', () => {
+  assert.deepEqual([0, 4096].map((messages) => read({ messages }).messages), [0, 4096]);
+  for (const jobs of [{ open: 0, attention: 0 }, { open: 3, attention: 2 }, { open: 1, attention: 4 }]) assert.deepEqual(read({ jobs }).jobs, jobs);
+  for (const gateway of ['off', 'idle', 'active', 'rate-limited', 'unavailable', 'unknown']) assert.equal(read({ gateway }).gateway, gateway);
 });
 
 test('what is left is never more than it is, and nothing is left only when all is used', () => {

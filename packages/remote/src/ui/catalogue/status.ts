@@ -6,9 +6,12 @@ import type { SessionRow, SessionSummary } from './naming.ts';
 const ACTIVITIES = ['working', 'waiting_human', 'waiting_background', 'idle', 'stalled', 'stuck', 'finished', 'unknown'] as const;
 const LOOPS = ['armed', 'suspended', 'none'] as const;
 const WINDOWS = ['five_hour', 'seven_day', 'spend_limit'] as const;
+const GATEWAYS = ['off', 'idle', 'active', 'rate-limited', 'unavailable', 'unknown'] as const;
 const MODEL = /^[\w.:/@[\]-]{1,64}$/;
 /** The last moment that a date can hold. */
 const LATEST = 8.64e15;
+/** As far as a workstation counts the messages of a session. */
+const MESSAGES = 4096;
 
 type Activity = typeof ACTIVITIES[number];
 /** One limit of the quota: what is left of it in percent, and when it starts again. */
@@ -20,9 +23,18 @@ export interface Measured {
   readonly progress?: number;
   /** The short name of the model that answered last. */
   readonly model?: string;
+  /** Behind a gateway at rest, the short name of the model that answered in its place. */
+  readonly served?: string;
   /** What is left of its context, in percent. */
   readonly context?: number;
   readonly quota?: readonly QuotaWindow[];
+  /** A mark, neither a count nor an account: on one workstation, the sessions of the same seat share a quota. */
+  readonly seat?: number;
+  /** The messages of other agents that wait for it. */
+  readonly messages?: number;
+  readonly gateway?: typeof GATEWAYS[number];
+  /** The work that it gave to others. A job can be in both counts, or in the second one alone: nothing is added or taken away. */
+  readonly jobs?: { readonly open: number; readonly attention: number };
 }
 
 // An older workstation gives the state alone. Where the conversation is not read, there is only the word of the agent.
@@ -30,17 +42,23 @@ const FORMER = new Map<unknown, Activity>([['busy', 'working'], ['waiting', 'wai
 const DECLARED = new Map<unknown, Activity>([['working', 'working'], ['waiting', 'waiting_human'], ['idle', 'idle']]);
 
 const among = <Word>(words: readonly Word[], value: unknown) => words.find((word) => word === value);
+const isCount = (value: unknown, least: number, most = Number.MAX_SAFE_INTEGER): value is number =>
+  Number.isSafeInteger(value) && (value as number) >= least && (value as number) <= most;
 const isShare = (value: unknown): value is number => typeof value === 'number' && value >= 0 && value <= 100;
-const isMoment = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) > 0 && (value as number) <= LATEST;
 /** Rounded down: at least that much is left. Nothing is left only when all of it is used. */
 const leftOf = (used: number) => used === 100 ? 0 : Math.max(1, Math.floor(100 - used));
 
 function quotaOf(value: unknown): readonly QuotaWindow[] | undefined {
   if (!Array.isArray(value) || !value.length) return undefined;
-  const windows = WINDOWS.flatMap((kind) => value.filter((window) => window?.kind === kind && isShare(window.used) && isMoment(window.reset))
+  const windows = WINDOWS.flatMap((kind) => value.filter((window) => window?.kind === kind && isShare(window.used) && isCount(window.reset, 1, LATEST))
     .slice(0, 1).map(({ used, reset }): QuotaWindow => ({ kind, left: leftOf(used), reset })));
   // One wrong window, or the same one twice: nobody knows which of them to believe.
   return windows.length === value.length ? windows : undefined;
+}
+
+function jobsOf(value: unknown): Measured['jobs'] {
+  const { open, attention } = (value ?? {}) as { readonly open?: unknown; readonly attention?: unknown };
+  return isCount(open, 0) && isCount(attention, 0) ? { open, attention } : undefined;
 }
 
 /** `claude-opus-5-6` is Opus 5.6. A name of another form stays as it came. */
@@ -52,16 +70,24 @@ export function modelName(id: string): string {
   const gpt = /^gpt-(\d+(?:\.\d+)?(?:-[a-z]+)*)(?:-\d{4}-\d{2}-\d{2})?$/.exec(name)?.[1];
   return gpt ? `GPT-${gpt.replaceAll('-', ' ')}` : name;
 }
+const modelOf = (value: unknown) => typeof value === 'string' && MODEL.test(value) ? modelName(value) || undefined : undefined;
 
 /** `declared`: the word of the agent, in the words of this page. */
 export function measured({ summary }: Pick<SessionRow, 'summary'>, declared = ''): Measured {
-  const { activity, state, loop, lastProgressAt, model, contextUsed, quota }: SessionSummary = summary ?? {};
+  const { activity, state, loop, lastProgressAt, model, contextUsed, quota, seat, messages, gateway, served, jobs }: SessionSummary = summary ?? {};
+  const [asked, other, route] = [modelOf(model), modelOf(served), among(GATEWAYS, gateway)];
   return {
     activity: among(ACTIVITIES, activity) ?? FORMER.get(state) ?? DECLARED.get(declared) ?? 'unknown',
     loop: among(LOOPS, loop),
-    progress: isMoment(lastProgressAt) ? lastProgressAt : undefined,
-    model: typeof model === 'string' && MODEL.test(model) ? modelName(model) || undefined : undefined,
-    context: isShare(contextUsed) && Number.isInteger(contextUsed) ? leftOf(contextUsed) : undefined,
+    progress: isCount(lastProgressAt, 1, LATEST) ? lastProgressAt : undefined,
+    model: asked,
+    // While a request is on its way the gateway only plans, and without the model that was asked there is nothing to compare.
+    served: asked && route === 'idle' && other !== asked ? other : undefined,
+    context: isCount(contextUsed, 0, 100) ? leftOf(contextUsed) : undefined,
     quota: quotaOf(quota),
+    seat: isCount(seat, 1) ? seat : undefined,
+    messages: isCount(messages, 0, MESSAGES) ? messages : undefined,
+    gateway: route,
+    jobs: jobsOf(jobs),
   };
 }
