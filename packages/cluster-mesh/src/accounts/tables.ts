@@ -33,12 +33,6 @@ const STEPS = [`
     check (a < b),
     check (case when yes_a is null or yes_b is null then back is not null and until is not null else coalesce(back, until) is null end)
   ) strict;
-  create table withdrawn (
-    a text not null references person (id) on delete cascade,
-    b text not null references person (id) on delete cascade,
-    primary key (a, b),
-    check (a < b)
-  ) strict;
   create table session (
     id text primary key not null,
     person text not null references person (id) on delete cascade,
@@ -46,7 +40,13 @@ const STEPS = [`
   ) strict;
   create index person_guardian on person (guardian);
   create index session_person on session (person);
-  create index may_play_with_b on may_play_with (b)`];
+  create index may_play_with_b on may_play_with (b)`, `
+  create table withdrawn (
+    a text not null references person (id) on delete cascade,
+    b text not null references person (id) on delete cascade,
+    primary key (a, b),
+    check (a < b)
+  ) strict`];
 
 /** All or nothing. */
 export function inOneGo<T>(base: Base, act: () => T): T {

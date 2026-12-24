@@ -50,9 +50,14 @@ describe('accounts: the relations in the language of engram', () => {
 
   it('should keep the version of the tables in the base, change nothing twice, and refuse a base that a later version has written', () => {
     const version = (one: DatabaseSync): unknown => one.prepare('pragma user_version').get(); const own = new DatabaseSync(':memory:');
-    createTables(own); createTables(own); expect(version(own)).toEqual({ user_version: 1 });
-    own.exec('pragma user_version = 2'); expect(() => { createTables(own); }).toThrow('later version');
+    createTables(own); createTables(own); expect(version(own)).toEqual({ user_version: 2 });
+    own.exec('pragma user_version = 3'); expect(() => { createTables(own); }).toThrow('later version');
     const half = new DatabaseSync(':memory:'); half.exec('create table session (id text)'); expect(() => { createTables(half); }).toThrow(); // one part of the step fails
     expect([version(half), half.prepare('select name from sqlite_schema').all()]).toEqual([{ user_version: 0 }, [{ name: 'session' }]]);
+  });
+
+  it('should give a base of the first version the very tables of a new one, so its step has not changed', () => {
+    const tables = (one: DatabaseSync): unknown => [one.prepare('pragma user_version').get(), one.prepare('select name, sql from sqlite_schema order by name').all()];
+    const old = new DatabaseSync(':memory:'); old.exec(readFileSync(new URL('./fixtures/accounts/step-1.sql', import.meta.url), 'utf8')); createTables(old); expect(tables(old)).toEqual(tables(base));
   });
 });
