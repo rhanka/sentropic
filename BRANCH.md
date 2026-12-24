@@ -61,7 +61,9 @@
   - [x] One tap on « Send » in the terminal submits: the text goes first, its return alone once the workstation wrote it; a text that did not arrive stays in the field.
   - [x] A refusal of control is final: the passkey step and its window close at once, and the person can ask again.
   - [x] The field of the terminal is always open, and one tap takes control and sends; a refusal, a cut or a change of mind sends nothing, then or later.
-  - [ ] The same gesture in the conversation, a square to stop, a draft that survives every state.
+  - [x] The same gesture in the conversation, through the terminal; nothing leaves while the session waits for an answer of the person.
+  - [x] A square takes the place of the arrow while the agent works: one tap stops the answer, the draft stays, and a stop without effect says so.
+  - [ ] A draft that survives every state; the whole gesture proved with a real Claude session.
 - [ ] **Lot 5 — Terminal as the second view**
   - [ ] Five states; the last content stays during a cut.
 - [ ] **Lot 6 — Gate**

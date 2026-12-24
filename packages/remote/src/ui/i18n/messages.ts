@@ -243,6 +243,10 @@ export const messages = {
   // Conversation
   'chat.message': { en: 'Message the agent', fr: 'Message à l’agent' },
   'chat.send': { en: 'Send message', fr: 'Envoyer le message' },
+  'chat.stop': { en: 'Stop the answer', fr: 'Arrêter la réponse' },
+  'chat.takeStop': { en: 'Take control and stop', fr: 'Prendre la main et arrêter' },
+  'chat.stopping': { en: 'Stopping…', fr: 'Arrêt demandé…' },
+  'chat.unstopped': { en: 'The stop is not confirmed. Check the terminal.', fr: 'L’arrêt n’est pas confirmé. Vérifie le terminal.' },
   'chat.new': { en: 'New messages', fr: 'Nouveaux messages' },
   'chat.latest': { en: 'Go to the latest message', fr: 'Aller au dernier message' },
   'chat.older': { en: 'Earlier messages', fr: 'Messages précédents' },

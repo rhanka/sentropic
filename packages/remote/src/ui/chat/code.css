@@ -95,6 +95,7 @@ st-chat-composer textarea {
 st-chat-composer button { align-items: center; display: inline-flex; flex: 1 0 auto; gap: var(--st-spacing-2); justify-content: center; }
 st-chat-composer button:has(> [hidden]) { flex: none; }
 st-chat-composer button > svg { block-size: 1.25rem; flex: none; inline-size: 1.25rem; }
+st-chat-composer button[data-icon=stop] > svg { fill: currentColor; }
 st-chat-composer p { flex: 1 0 100%; }
 @media (max-width: 47.999rem) {
   st-chat-code-workspace > #main-panel { grid-area: 1 / 1; }

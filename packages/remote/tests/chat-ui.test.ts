@@ -140,14 +140,14 @@ test('a permission without CLI-supplied choices stays read-only on the phone', a
   f.edit('yes');
   f.input.dispatchEvent(new f.window.KeyboardEvent('keydown', { key: 'Enter' }));
   assert.equal(f.posts.length, 0);
-  assert.ok(button(f.root, 'Send message').disabled);
+  assert.equal(f.root.querySelector<HTMLElement>('st-chat-composer button')!.dataset.icon, 'stop');
   assert.match(f.root.textContent!, /A permission is pending/);
   // A matching display outcome is not a phone delivery receipt.
   f.emit({ state: 'approval_resolved', displayId: approval.displayId, outcome: 'allow' });
   await f.paint();
   assert.match(card.textContent!, /Decision made on the workstation/);
   assert.equal(f.posts.length, 0);
-  assert.equal(button(f.root, 'Send message').disabled, true, 'the answer goes on');
+  assert.equal(button(f.root, 'Stop the answer').disabled, false, 'the answer goes on');
   f.emit({ finishReason: 'stop' }, 'done');
   await f.paint();
   assert.equal(button(f.root, 'Send message').disabled, false);
