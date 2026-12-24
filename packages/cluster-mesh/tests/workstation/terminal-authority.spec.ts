@@ -49,8 +49,15 @@ it.each(['withdrawn', 'expired', 'stopped', 'closed'])('withholds the screen whe
   expect(bridge.activeChannelCount()).toBe(0);
 });
 
-it.each(['term.opened', 'term.out'])('checks authority after encoding %s at the actual socket handoff', async kind => {
-  const { bridge } = observer();
+it.each([
+  { kind: 'term.opened', before: [] },
+  { kind: 'term.out', before: ['term.opened'] },
+  { kind: 'err', before: [] },
+  { kind: 'term.exit', before: ['term.opened', 'term.out'] },
+])('checks authority after encoding $kind at the actual socket handoff', async ({ kind, before }) => {
+  const { bridge, shot, withdraw } = observer();
+  if (kind === 'err') withdraw();
+  if (kind === 'term.exit') shot.state = { ...shot.state, status: 'exited', exit: { exitCode: 0 } };
   const contract = createStaticTrunkContractProvider();
   let expired = false;
   const { send, sent, advance } = await rollingLink({
@@ -67,7 +74,7 @@ it.each(['term.opened', 'term.out'])('checks authority after encoding %s at the 
   send('credit', credit);
   await tick();
   expect(expired).toBe(true);
-  expect(sent).toEqual(kind === 'term.out' ? ['term.opened'] : []);
+  expect(sent).toEqual(before);
   expect(bridge.activeChannelCount()).toBe(0);
 });
 
