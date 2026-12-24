@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.52.0
+
+- A phone can answer a shared Claude session's pending permission request
+  once. The plugin checks the request ID and choice. No keystrokes are sent.
+  Answers remain disabled by default on the workstation and in the plugin.
+- After ten seconds without a confirmed session list, the workstation closes
+  the terminal with the retryable error `catalogue-stale`. Try again once
+  the list is current. Withdrawing a share still closes access immediately.
+
 ## 0.51.0
 
 - Remote reads the conversation of a shared Claude session: live text (through
