@@ -54,3 +54,112 @@ it('finishes private file removal even when the socket detached before shutdown'
   expect(readdirSync(folder)).toEqual([]);
 });
 
+async function interrupted() {
+  const link = await shared(true, 'demo', undefined, undefined, true);
+  const { watch, broker, claude, catalogue } = link;
+  watch();
+  await until(() => broker.of('sx.event').length === 4);
+  const folder = privateFiles(claude.env.HOME);
+  broker.cut();
+  expect(catalogue.getProjection()).toBeNull();
+  await until(() => broker.of('link.query').length === 2 && readdirSync(folder).length === 0);
+  return { ...link, folder };
+}
+
+it('applies a socket withdrawal to parked readers before the worker answers', async () => {
+  const box = createRemoteAgentSandbox();
+  const claude = fakeClaude(idle);
+  const conversation = start(claude);
+  const catalogue = createCatalogueProjector(box);
+  const worker = await startRemoteRunnerWorker({ ...box, wiring: {
+    connector: { open: () => ({ send() {}, close() {} }) },
+    contract: createStaticTrunkContractProvider(), catalogue, catalogueSource: catalogue,
+    bridge: { conversation },
+  } });
+  try {
+    expect(worker.ok).toBe(true);
+    const reader = new Reader(conversation, claude);
+    reader.grant();
+    await until(() => reader.events.length > 0);
+    reader.open = false;
+    conversation.detach(reader.ch);
+    const sid = reader.channel.sid;
+    expect(conversation.parkedSids()).toEqual([sid]);
+    expect(await sendRemoteRunnerControl({ ...box, timeoutMs: 500 }, { op: 'revoke-session', sid }))
+      .toMatchObject({ ok: true, ack: true });
+    expect(conversation.parkedSids()).toEqual([]);
+  } finally {
+    if (worker.ok) worker.cleanup();
+    await conversation.dispose();
+    box.dispose();
+  }
+});
+
+it('forgets a parked reader before acknowledging withdrawal during link.query', async () => {
+  const { broker, bridge, sid, where, root, claude, client, folder } = await interrupted();
+  const close = vi.spyOn(bridge, 'revokeLocal');
+  expect(bridge.servedSids()).toEqual([sid]);
+  expect(await revokeSessionShare({ ...where, sid, root })).toMatchObject({ ok: true, acked: true });
+  expect(close).toHaveBeenCalledWith(sid, undefined);
+  expect(bridge.servedSids()).toEqual([]);
+  claude.append(user('later', 'private'));
+  broker.clear();
+  await until(() => client.getState() === 'ready');
+  expect(broker.of('auth').map(record => record.s)).toEqual([2, 2]);
+  expect(broker.of('sx.event')).toHaveLength(4);
+  expect(readdirSync(folder)).toEqual([]);
+});
+
+it('ends a parked conversation when sharing is disabled between query and clear', async () => {
+  const { broker, client, root, bridge } = await interrupted();
+  disableRemoteControlServing(root);
+  broker.clear();
+  expect(broker.of('auth')).toHaveLength(1);
+  expect(bridge.servedSids()).toEqual([]);
+  expect(client.resumeRecovery('clock-jump').ok).toBe(false);
+  expect(client.getState()).toBe('disabled');
+});
+
+it('resumes the same producer on clear and closes it synchronously on local off', async () => {
+  const { broker, attach, bridge, sid, where, claude, watch, runner, folder, client } = await interrupted();
+  const last = broker.of('sx.event').at(-1)!;
+  broker.clear();
+  await attach();
+  // A delayed off cannot take down the newly authorised channel.
+  expect(runner!.revokeSession(sid)).toEqual([]);
+  claude.append(user('next', 'back'));
+  watch(last.producer, last.cliSeq);
+  await until(() => broker.of('sx.event').length === 5);
+  expect(broker.of('sx.event').at(-1)).toMatchObject({ producer: last.producer, cliSeq: last.cliSeq + 1 });
+  privateFiles(claude.env.HOME);
+  expect(clearShareOptIn(sid, where).ok).toBe(true);
+  expect(runner!.revokeSession(sid)).toEqual([2]);
+  expect(bridge.servedSids()).toEqual([]);
+  watch();
+  expect(broker.of('term.close')).toMatchObject([{ ch: 2, sid }]);
+  expect(client.getState()).toBe('ready');
+  await until(() => readdirSync(folder).length === 0);
+});
+
+it('stops readers before a delayed lease release and still sends bye after it', async () => {
+  const { runner, broker, catalogue, bridge, watch, claude } = await shared(true, 'demo', undefined, undefined, true);
+  watch();
+  await until(() => broker.of('sx.event').length === 4);
+  const folder = privateFiles(claude.env.HOME);
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  vi.spyOn(bridge, 'releaseAllLeases').mockImplementation(async () => {
+    await held;
+    return { released: 1, timedOut: false };
+  });
+  const draining = runner!.drain();
+  try {
+    broker.say({ t: 'watch.start', ch: 1 });
+    watch();
+    expect(catalogue.getProjection()).toBeNull();
+    await until(() => readdirSync(folder).length === 0);
+    expect(broker.of('bye')).toHaveLength(0);
+  } finally { release(); }
+  expect(await draining).toMatchObject({ leasesReleased: 1, byeFlushed: true });
+  expect(broker.closed).toBe(true);
+});
