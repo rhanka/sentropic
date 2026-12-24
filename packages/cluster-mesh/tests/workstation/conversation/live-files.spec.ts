@@ -192,6 +192,34 @@ describe('one private request per followed Claude session', () => {
     expect(lstatSync(other).nlink).toBe(2);
   });
 
+  it.each(['live', 'part', 'ask'])('sweeps an oversized expired .%s by metadata only', async suffix => {
+    const { dir, reader } = setup();
+    mkdirSync(dir, { mode: 0o700, recursive: true });
+    const path = (session: string) => join(dir, session + '.' + suffix);
+    for (const session of ['old-session', 'new-session', 'active-id']) {
+      writeFileSync(path(session), Buffer.alloc(70_000), { mode: 0o600 });
+      if (session !== 'new-session') utimesSync(path(session), 1, 1);
+    }
+    writeFileSync(join(dir, 'active-id.want'), '', { mode: 0o600 });
+    try { await reader.renew(); } finally { await reader.close(); }
+    expect(existsSync(path('old-session'))).toBe(false);
+    expect(existsSync(path('new-session'))).toBe(true);
+    expect(existsSync(path('active-id'))).toBe(true);
+  });
+
+  it.each(['non-private', 'non-empty'])('sweeps stale text beside a %s request and leaves the request alone', async fault => {
+    const { dir, reader } = setup();
+    mkdirSync(dir, { mode: 0o700, recursive: true });
+    const want = join(dir, 'other-session.want');
+    const live = join(dir, 'other-session.live');
+    writeFileSync(want, fault === 'non-empty' ? 'invalid' : '', { mode: 0o600 });
+    if (fault === 'non-private') chmodSync(want, 0o644);
+    writeFileSync(live, 'expired', { mode: 0o600 });
+    utimesSync(live, 1, 1);
+    try { await reader.renew(); } finally { await reader.close(); }
+    expect(readdirSync(dir)).toEqual(['other-session.want']);
+  });
+
   it('accepts only a complete, bounded, well-formed v1 record for this session', async () => {
     const { reader, write } = setup();
     await reader.renew();

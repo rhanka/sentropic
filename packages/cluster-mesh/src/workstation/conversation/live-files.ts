@@ -58,12 +58,12 @@ async function expireEntry(folder: string, name: string): Promise<void> {
   if (dot < 0 || !sessionId.test(session) || !liveName.test(suffix)) return;
   const path = folder + '/' + name;
   const entry = await lookup(path);
-  if (!entry || !privateFile(entry) || !expired(entry) || entry.size > LIVE_BYTES) return;
+  if (!entry || !privateFile(entry) || !expired(entry)) return;
   if (suffix === 'want') {
     if (entry.size) return;
   } else {
     const want = await lookup(folder + '/' + session + '.want');
-    if (want && (!privateFile(want) || want.size || !expired(want))) return;
+    if (want && privateFile(want) && !want.size && !expired(want)) return;
   }
   await removePrivate(path, entry);
 }
