@@ -63,8 +63,8 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
       controllerEpoch: 0, holderKind: 'none', size: size(sid),
     });
   };
-  const record = (at: number, text: string) => {
-    send({ ...screen, t: 'term.out', firstSeq: at, lastSeq: at, seg: 0, segLast: true, dataB64: Buffer.from(text).toString('base64') });
+  const record = (at: number, text: string, segLast = true) => {
+    send({ ...screen, t: 'term.out', firstSeq: at, lastSeq: at, seg: 0, segLast, dataB64: Buffer.from(text).toString('base64') });
     return { ch: screen.ch, count: ++brought };
   };
   const output = (text: string) => record(++written[String(screen.sid)], text);
@@ -111,11 +111,11 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
     output,
     /** The program of this session writes this before the page opens its terminal: each opening gets it again, from the first record. */
     keep(sid: string, texts: readonly string[]) { kept[sid] = texts; written[sid] = texts.length; },
-    /** Sends it to the open terminal, up to this record. */
-    replay(through: number) {
+    /** Sends it to the open terminal, up to this record. `ends`: with the end of this one, whose last part gets lost otherwise. */
+    replay(through: number, ends = true) {
       const texts = kept[String(screen.sid)];
       let last = { ch: screen.ch, count: brought };
-      while (replayed < through) last = record(++replayed, texts[replayed - 1]);
+      while (replayed < through) last = record(++replayed, texts[replayed - 1], ends || replayed < through);
       return last;
     },
     /** The next records of the program are gone before they leave. The terminal opens again, with the `rest` that is left of it. */
