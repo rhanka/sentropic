@@ -1,5 +1,5 @@
 import { onTestFinished, vi } from 'vitest';
-import { createTerminalInput, type TerminalControlPort } from '../../../src/workstation/local/h2a/runtime/remote-agent/terminal-input.js';
+import { createTerminalInput, type TerminalControlPort, type TerminalInputOptions } from '../../../src/workstation/local/h2a/runtime/remote-agent/terminal-input.js';
 import type { TrunkChannelContext } from '../../../src/workstation/local/h2a/runtime/remote-agent/trunk-client.js';
 import type { TrunkTerminalRecord } from '../../../src/workstation/local/h2a/runtime/remote-agent/types.js';
 import { createRemoteAgentSandbox } from './remote-agent-sandbox.js';
@@ -19,10 +19,14 @@ export function controls(overrides: Partial<TerminalControlPort> = {}) {
     ...overrides,
   };
   const connect = vi.fn(async () => port);
+  const withShareAllowed = vi.fn<TerminalInputOptions['withShareAllowed']>((_sid, enqueue) => {
+    enqueue();
+    return { allowed: true };
+  });
+  const runnerAuthority = vi.fn<NonNullable<TerminalInputOptions['runnerAuthority']>>(() => ({ allowed: true }));
   const input = createTerminalInput({
     root: box.root, env: box.env, scope: 'test', connectControlPort: connect,
-    withShareAllowed(_sid, enqueue) { enqueue(); return { allowed: true }; },
-    runnerAuthority: () => ({ allowed: true }),
+    withShareAllowed, runnerAuthority,
   });
   onTestFinished(() => { input.dispose(); box.dispose(); });
   const frames: Record<string, unknown>[] = [];
@@ -45,5 +49,5 @@ export function controls(overrides: Partial<TerminalControlPort> = {}) {
     send({ ...identity, ch, v: 1, s: 1, t: 'term.in.sync', epoch, lastAckedInSeq: 0 });
   }
   attach(2);
-  return { input, frames, port, connect, attach, acquire, release, sync, send };
+  return { input, frames, port, connect, attach, acquire, release, sync, send, withShareAllowed, runnerAuthority };
 }
