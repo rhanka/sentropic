@@ -1,20 +1,23 @@
-import { renameSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { isSxRecord } from '../../../src/trunk/sx.js';
 import { ConversationJournal } from '../../../src/workstation/conversation/journal.js';
+import { LiveTextFiles } from '../../../src/workstation/conversation/live-files.js';
 import { findClaudeSession, type ClaudeSession } from '../../../src/workstation/conversation/claude-session.js';
 import { ConversationStream } from '../../../src/workstation/conversation/stream.js';
-import { answer, fakeClaude, toolResult, toolUse, turnEnd, user } from './fixtures.js';
+import { answer, fakeClaude, sample, SESSION, toolResult, toolUse, turnEnd, user } from './fixtures.js';
 import { idle, Reader, start, until, wait } from './reader.js';
 
 // Drive exactly one poll per step, without real waits or a running CLI.
-async function opened(limit = 8, first = user('u', 'go')) {
+async function opened(limit = 8, first = user('u', 'go'), live = false) {
   const claude = fakeClaude([first]);
   const closed = vi.fn();
   const lookup = vi.fn((pid: number, prior?: ClaudeSession | null) => findClaudeSession(pid, claude, prior));
   const allowed = vi.fn(() => true);
-  const stream = new ConversationStream('share', 'native:demo', { now: Date.now, findSession: lookup, onWithdrawn: closed });
+  const stream = new ConversationStream('share', 'native:demo', {
+    now: Date.now, findSession: lookup, onWithdrawn: closed, liveText: live ? new LiveTextFiles(claude.env) : undefined,
+  });
   const sent: Record<string, any>[] = [];
   const sid = 'native:demo';
   const watch = { v: 1, t: 'x-sx-watch', s: 1, ch: 2, sid, producer: null, afterCliSeq: 0,
@@ -33,6 +36,143 @@ async function opened(limit = 8, first = user('u', 'go')) {
   expect(sent).toHaveLength(first.endsWith('\n') ? 2 : 0);
   return { claude, closed, lookup, allowed, handoff, stream, sent, producer: stream.producer, watch };
 }
+
+describe('live text under the same consent, handoff and journal as finished text', () => {
+  async function live(limit = 8) {
+    const test = await opened(limit, user('u', 'go', { promptId: 'prompt-1' }), true);
+    const dir = join(test.claude.env.HOME, '.config', 'sentropic', 'live-text');
+    const want = join(dir, SESSION + '.want');
+    expect(existsSync(want)).toBe(true);
+    const put = (text: string, more = {}) =>
+      writeFileSync(join(dir, SESSION + '.live'), JSON.stringify(sample(text, more)), { mode: 0o600 });
+    const deltas = () => test.sent.filter(e => e.kind === 'content_delta').map(e => e.payload.data.delta);
+    return { ...test, dir, want, put, deltas };
+  }
+
+  it('coalesces the latest full prefix with no credit and lets the transcript finish it', async () => {
+    const { stream, put, sent, watch, claude, deltas } = await live(2);
+    for (const update of ['hello ', 'hello world ', 'hello world again ']) {
+      put(update);
+      await stream.tick();
+    }
+    expect(sent).toHaveLength(2);
+    const bytes = sent.reduce((sum, event) => sum + Buffer.byteLength(JSON.stringify(event)), 0);
+    stream.grant({ ...watch, s: 2, receivedThroughSeq: 2, receivedThroughBytes: bytes,
+      sendLimitSeq: 10, sendLimitBytes: bytes + 131072 });
+    await stream.tick();
+    expect(deltas()).toEqual(['hello world again ']);
+    put('hello world again PRIVATE ');
+    claude.append(answer('a', 'hello world again now'), turnEnd('e'));
+    await stream.tick();
+    expect(deltas()).toEqual(['hello world again ', 'now']);
+    expect(sent.slice(1).map(e => e.payload.sequence)).toEqual([1, 2, 3, 4]);
+    stream.close();
+  });
+
+  it('does not read ahead of a partial transcript line or reuse a prefix across replacement', async () => {
+    const { stream, claude, put, deltas, sent, producer } = await live();
+    put('PRIVATE ', { prompt: 'foreign' });
+    await stream.tick();
+    const line = answer('a', 'true text', null);
+    claude.append(line.slice(0, -2));
+    put('PRIVATE ');
+    await stream.tick();
+    expect(deltas()).toEqual([]);
+    claude.append(line.slice(-2));
+    put('true ');
+    await stream.tick();
+    expect(deltas()).toEqual(['true text']);
+    put('more text ', { block: 1 });
+    await stream.tick();
+    expect(deltas().at(-1)).toBe('\n\nmore text ');
+    renameSync(claude.path, claude.path + '.old');
+    claude.append(user('u', 'go', { promptId: 'prompt-1' }), answer('b', 'other'), turnEnd('e'));
+    await stream.tick();
+    expect(stream.producer).not.toBe(producer);
+    expect(sent.at(-1)?.kind).toBe('done');
+    expect(sent.some(e => e.payload.data.status === 'gap')).toBe(false);
+    stream.close();
+  });
+
+  it('issues one gap per conflict, blocks the dropped step on reread and stops after two', async () => {
+    const { stream, claude, sent, put, producer, want, watch } = await live();
+    const grant = () => {
+      const bytes = sent.reduce((sum, event) => sum + Buffer.byteLength(JSON.stringify(event)), 0);
+      stream.grant({ ...watch, s: sent.length, receivedThroughSeq: sent.length, receivedThroughBytes: bytes,
+        sendLimitSeq: sent.length + 8, sendLimitBytes: bytes + 131072 });
+    };
+    put('dropped ');
+    await stream.tick();
+    put('retry ', { attempt: 1 });
+    await stream.tick();
+    expect(sent.at(-1)).toMatchObject({ producer, cliSeq: 4, kind: 'status', payload: {
+      turnId: 'view:display-gap', sequence: 1, data: { status: 'gap', metadata: { reason: 'display-conflict', liveBoundary: 0 } },
+    } });
+    grant();
+    await stream.tick();
+    const next = stream.producer;
+    expect(next).not.toBe(producer);
+    await stream.tick();
+    expect(sent.slice(4).map(e => e.payload.data.status)).toEqual(['capabilities', 'user_message']);
+    claude.append(answer('a', 'retry true'), turnEnd('e'), user('v', 'again', { promptId: 'p2' }));
+    await stream.tick();
+    grant();
+    put('incorrect ', { prompt: 'p2' });
+    await stream.tick();
+    claude.append(answer('b', 'right'), turnEnd('e2'));
+    await stream.tick();
+    expect(sent.at(-1)?.payload.data.status).toBe('gap');
+    grant();
+    await stream.tick();
+    expect(stream.producer).not.toBe(next);
+    expect(sent.filter(e => e.payload.data.status === 'gap')).toHaveLength(2);
+    expect(sent.slice(-7).map(e => e.payload.data.status ?? e.payload.data.delta ?? e.kind))
+      .toEqual(['capabilities', 'user_message', 'retry true', 'done', 'user_message', 'right', 'done']);
+    await until(() => !existsSync(want));
+    stream.close();
+  });
+
+  it('corrects a withheld image and still advances the source tail on the fresh reading', async () => {
+    const { stream, put, claude, sent, producer } = await live();
+    put('first DaTa:im');
+    await stream.tick();
+    expect(sent.at(-1)?.payload.data.delta).toBe('first ');
+    claude.append(answer('a', 'first DaTa:im\nage/png;base64,PRIVATE', null), answer('b', 'safe'), turnEnd('e'));
+    await stream.tick();
+    await stream.tick();
+    expect(stream.producer).not.toBe(producer);
+    expect(sent.slice(3).map(e => e.payload.data.status ?? e.payload.data.delta ?? e.kind))
+      .toEqual(['gap', 'capabilities', 'user_message', 'safe', 'done']);
+    stream.close();
+  });
+
+  it('recovers the whole text if the journal rejects a provisional delta', async () => {
+    const { stream, put, claude, deltas, sent, producer } = await live();
+    put('never sent ');
+    const fail = vi.spyOn(ConversationJournal.prototype, 'append')
+      .mockImplementationOnce(() => { throw new Error('event failed'); });
+    try {
+      await stream.tick();
+      expect(sent.at(-1)?.payload.data.status).toBe('gap');
+      claude.append(answer('a', 'never sent before'), turnEnd('end'));
+      await stream.tick();
+      expect(stream.producer).not.toBe(producer);
+      expect(deltas()).toEqual(['never sent before']);
+    } finally { fail.mockRestore(); stream.close(); }
+  });
+
+  it('withdraws after reading but before handoff and discards even a late file', async () => {
+    const { stream, handoff, closed, dir, put, sent } = await live();
+    put('PRIVATE ');
+    handoff.mockReturnValueOnce(false);
+    await stream.tick();
+    expect(closed).toHaveBeenCalledWith('access-refused');
+    await until(() => readdirSync(dir).length === 0);
+    put('late PRIVATE ');
+    await stream.tick();
+    expect(sent).toHaveLength(2);
+  });
+});
 
 describe('temporary loss of the Claude files', () => {
   it('waits for the first prompt but bounds a stalled first line without advertising a source', async () => {
