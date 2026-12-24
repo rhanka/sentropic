@@ -18,6 +18,60 @@ function setup() {
 }
 
 describe('one private request per followed Claude session', () => {
+  it('reads a completed text and a bounded request only under the same private lease', async () => {
+    const { dir, reader, write, file } = setup();
+    mkdirSync(dir, { mode: 0o700, recursive: true });
+    const ask = file('ask');
+    const replace = (raw: string | Buffer) => writeFileSync(ask, raw, { mode: 0o600 });
+    const value = { v: 1, source: 'claude-code', session: SESSION, since: 100, at: 105,
+      asks: [{ prompt: 'prompt-1', agent: null, tool: 'Bash', input: { command: 'ls' } }] };
+    const raw = JSON.stringify(value);
+    replace(raw);
+    try {
+      await reader.renew();
+      expect(existsSync(ask)).toBe(false);
+      write(JSON.stringify(sample('done', { end: true })));
+      expect(await reader.read()).toEqual(sample('done', { end: true }));
+      write(JSON.stringify(sample('unsafe', { end: 'true' })));
+      expect(await reader.read()).toBeNull();
+      for (const invalid of ['{', raw + ' '.repeat(65_536), Buffer.from([0xff]), ...[
+        { source: 'other' }, { session: 'other' }, { v: 2 }, { more: 1 }, { at: 99 }, { since: '100' }, { asks: {} },
+      ].map(extra => JSON.stringify({ ...value, ...extra }))]) {
+        replace(invalid);
+        expect(await reader.readAsk()).toBeNull();
+      }
+      replace(raw);
+      expect(await reader.readAsk()).toEqual(value);
+      chmodSync(ask, 0o640);
+      expect(await reader.readAsk()).toBeNull();
+      chmodSync(ask, 0o600);
+      linkSync(ask, file('copy'));
+      expect(await reader.readAsk()).toBeNull();
+      unlinkSync(ask);
+      symlinkSync(file('copy'), ask);
+      expect(await reader.readAsk()).toBeNull();
+      unlinkSync(ask);
+      replace(raw);
+      utimesSync(file('want'), 0, 0);
+      expect(await reader.readAsk()).toBeNull();
+    } finally { await reader.close(); }
+    expect(existsSync(ask)).toBe(false);
+    expect(existsSync(file('copy'))).toBe(true);
+  });
+
+  it('sweeps expired request content without removing a watched wait', async () => {
+    const { dir, reader } = setup();
+    mkdirSync(dir, { mode: 0o700, recursive: true });
+    for (const name of ['old-session.ask', 'new-session.ask']) {
+      writeFileSync(join(dir, name), '{}', { mode: 0o600 });
+      utimesSync(join(dir, name), 0, 0);
+    }
+    writeFileSync(join(dir, 'new-session.want'), '', { mode: 0o600 });
+    await reader.renew();
+    await reader.close();
+    expect(readdirSync(dir).sort()).toEqual(['new-session.ask', 'new-session.want']);
+  });
+
   it('asks only after consent, forgets provisional words on detach, then reopens from the file', async () => {
     const fake = fakeClaude([user('u', 'hello', { promptId: 'prompt-1' })]);
     const dir = join(fake.env.HOME, '.config', 'sentropic', 'live-text');
