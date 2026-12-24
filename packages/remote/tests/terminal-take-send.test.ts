@@ -92,6 +92,25 @@ test('a control that the site confirms a moment later still sends', (t) => {
   assert.deepEqual(texts(), ['Go on']);
 });
 
+for (const [when, early] of [['while the lines of the past come again', true], ['once the output of now is there', false]] as const) {
+  test(`a text that waits for control does not leave when the terminal opens again meanwhile and control comes ${when}`, (t) => {
+    const { view, field, send, windows, control, texts, says } = watched(t);
+    const output = (seq: number) => view.receive({ ...address, v: 1, s: 4, t: 'term.out', firstSeq: seq, lastSeq: seq, seg: 0, segLast: true, dataB64: btoa('Delete it? ') });
+    // Nothing was on this screen at the tap.
+    send('Yes');
+    control(ticket);
+    view.receive({ ...opened, latestSeq: 2, v: 1, s: 3 });
+    output(1);
+    if (!early) output(2);
+    windows[0].proved!();
+    control({ state: 'granted', epoch: 1 });
+    if (early) output(2);
+    assert.deepEqual([texts(), field.value, says('terminal.send.refused')], [[], 'Yes', true], 'nor does it leave after them');
+    send('Yes', messages['terminal.send'].en);
+    assert.deepEqual(texts(), ['Yes'], 'the person has seen the question');
+  });
+}
+
 /** What can come between a tap and control, and what the page then says next to the keys. The bar speaks alone of a lock. */
 const losses: readonly [string, (terminal: ReturnType<typeof watched>) => void, MessageKey?][] = [
   ['the site refuses control', ({ control }) => control({ state: 'refused-held' }), 'terminal.keys.take'],

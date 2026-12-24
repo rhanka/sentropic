@@ -8,16 +8,18 @@ export const SILENT_MS = 10_000;
 
 /**
  * The workstation sends all the output that it kept, then the one of now. Until the second is there, the lines of
- * another hour would pass for it. `place` is the empty one of the screen: nothing moves when what is said there comes
- * or goes. `show` is for who wants to see the lines as they come, `changed` says that there is something to offer.
- * `silent` says that nothing more comes: the last record can have lost its end, and the program can wait at its prompt.
+ * another hour would pass for it. `place` is the one of the screen: nothing moves when what is said there comes or
+ * goes. `show` is for who wants to see the lines as they come: they are told over them that these are old, and that
+ * nothing can be typed yet. `changed` says that there is something to offer. `silent` says that nothing more comes: the
+ * last record can have lost its end, and the program can wait at its prompt.
  */
 export function mountOpening(place: HTMLElement, show: () => void, changed: () => void, silent: () => void) {
   const doc = place.ownerDocument;
   const wait = Object.assign(doc.createElement('div'), { className: 'remote-screen-wait', hidden: true });
   const far = wait.appendChild(doc.createElement('p'));
   far.setAttribute('role', 'status');
-  action(wait, 'terminal.pastShow', show).classList.add('remote-touch');
+  const ask = action(wait, 'terminal.pastShow', show);
+  ask.classList.add('remote-touch');
   place.append(wait);
   /** Where the output that was kept starts, how far it is, and where it ends. */
   let past: { from?: number; at: number; end: number } | undefined;
@@ -30,7 +32,7 @@ export function mountOpening(place: HTMLElement, show: () => void, changed: () =
     if (!wait.hidden) far.setAttribute('aria-live', 'off');
     // The first record can be beyond the place where the page goes on.
     const share = from === undefined || from >= end ? 0 : Math.max(0, (at - from) / (end - from));
-    setText(far, 'terminal.past', { percent: Math.floor(100 * share) });
+    setText(far, ask.hidden ? 'terminal.pastSeen' : 'terminal.past', { percent: Math.floor(100 * share) });
   }
   /** Something came, or can come again. */
   function goOn() {
@@ -73,12 +75,21 @@ export function mountOpening(place: HTMLElement, show: () => void, changed: () =
     },
     /** Nothing more of it comes. True when a part of it came. */
     stop,
-    /** Says how far a long opening is, if it `can` be said. True when the person was on the button as it went. */
-    offer(can: boolean): boolean {
-      const hidden = !(can && late);
-      const left = hidden && wait.contains(doc.activeElement);
-      if (!hidden && wait.hidden) far.setAttribute('aria-live', 'polite');
+    /**
+     * Says how far an opening is: over its `lines`, as long as they are on screen, or on the empty one when it lasts, if
+     * it `can` be said there. True when the person was on the button as it went.
+     */
+    offer(can: boolean, lines: boolean): boolean {
+      const hidden = !past || !(lines || (can && late));
+      const left = (hidden || lines) && doc.activeElement === ask;
+      const anew = wait.hidden || ask.hidden !== lines;
       wait.hidden = hidden;
+      ask.hidden = lines;
+      for (const name of ['st-alert', 'st-alert--warning']) wait.classList.toggle(name, lines);
+      if (past && !hidden && anew) {
+        say(past);
+        far.setAttribute('aria-live', 'polite');
+      }
       return left;
     },
   };
