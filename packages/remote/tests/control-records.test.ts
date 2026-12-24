@@ -89,3 +89,107 @@ test('a session withdrawn on a channel that closes leaves every page and takes e
   }
 });
 
+test('while a new list is checked, what it withdraws counts no more', async () => {
+  for (const change of ['removed', 'inoperable', 'shared anew'] as const) {
+    let checking = Promise.resolve();
+    const h = controlledPages({
+      verifyWorkspace: async ({ workspaceId }) => ({ workspaceId, name: 'Work' }),
+      personalWorkspace: async () => { await checking; return 'workspace-1'; },
+    });
+    const owner = h.page();
+    const node = h.workstation();
+    await settle();
+    const ch = owner.open(node);
+    await owner.take();
+    await owner.take(owner.confirm().challenge);
+    let checked = () => {};
+    checking = new Promise<void>((done) => { checked = done; });
+    if (change === 'removed') node.changes({ removes: [terminal.sid] });
+    else node.changes({ upserts: [h.row(terminal, change === 'inoperable' ? { operable: false } : { shareRevision: 'revision-2' })] });
+    // The answer to the request asked before the change arrives during the check.
+    node.receive({ t: 'term.ctl.state', ch, ...terminal, state: 'granted', epoch: 1 });
+    assert.notEqual(owner.state().state, 'granted', change);
+    // A row that is gone closes the terminal: there is no lease to give back.
+    assert.equal(h.releases(node), change === 'removed' ? 0 : 1, `${change}: the lease goes back`);
+    const other = h.page();
+    other.send({ t: 'term.open', ch: 2, sid: terminal.sid, nodeId: 'node', mode: 'observe', afterSeq: null, receivedSegBytes: 0, cols: 80, rows: 24 });
+    assert.equal(other.socket.last('err').code, 'not-available', change);
+    checked();
+    await settle();
+  }
+});
+
+test('an input still being recorded when its page leaves ends nothing: the lease keeps its grace', async () => {
+  for (const point of ['health', 'term-in-intent'] as const) {
+    const h = controlledPages();
+    const { node, owner } = await h.inControl();
+    const recording = h.hold(point);
+    await owner.type(1);
+    owner.drop();
+    await recording.go();
+    assert.deepEqual([h.typed(node), h.releases(node)], [0, 0], point);
+    h.clock.advance(30_000);
+    assert.equal(h.releases(node), 1, `${point}: the grace ends it`);
+  }
+});
+
+test('a late close of a socket replaced under the same id leaves the tickets of the new one', async () => {
+  const h = controlledPages();
+  const { node, owner } = await h.inControl();
+  owner.drop();
+  // Its lease keeps the connection: the page comes back under the same id.
+  const back = h.page(owner.id);
+  assert.equal(back.id, owner.id);
+  back.open(node, second, 3);
+  back.send({ t: 'term.ctl', ch: 3, ...second, action: 'acquire' });
+  await settle();
+  const { startTicket } = back.socket.last('term.ctl.state') as { startTicket?: string };
+  assert.ok(startTicket);
+  owner.drop();
+  assert.equal(h.broker.redeemStartTicket(startTicket).ok, true);
+});
+
+test('a drain answers the request that waits for the workstation before what was written is flushed', async () => {
+  const h = controlledPages();
+  const owner = h.page();
+  const node = h.workstation();
+  owner.open(node);
+  await owner.take();
+  await owner.take(owner.confirm().challenge);
+  assert.equal(node.socket.last('term.ctl').action, 'acquire');
+  const { opId } = h.receipts.filter(({ event }) => event === 'term-ctl-intent').at(-1)!;
+  const outcomes = () => h.receipts.filter((receipt) => receipt.opId === opId && receipt.event === 'term-ctl-outcome')
+    .map(({ reason }) => reason);
+  const drained = h.broker.drain();
+  assert.deepEqual(outcomes(), ['draining']);
+  h.clock.advance(30_000);
+  await drained;
+  assert.deepEqual(outcomes(), ['draining'], 'nothing after the flush');
+});
+
+test('a workstation that leaves a question unanswered is away for its pages at once, and comes back on a new link', async () => {
+  const h = controlledPages();
+  const { node, owner, ch } = await h.inControl();
+  for (const number of [1, 2]) {
+    owner.send({ t: 'credit', ch: number, receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131_072 });
+  }
+  const output = (seq: number) => node.receive({
+    t: 'term.out', ch, sid: terminal.sid, incarnation: terminal.incarnation, firstSeq: seq, lastSeq: seq, seg: 0, segLast: true, dataB64: b64('x'),
+  });
+  output(1);
+  assert.equal(owner.socket.all('term.out').length, 1);
+  node.quiet(true);
+  assert.equal((owner.socket.last('cat.snapshot.end') as { offline?: boolean }).offline, true, 'away at once');
+  output(2);
+  assert.equal(owner.socket.all('term.out').length, 1, 'nothing is shown meanwhile');
+  assert.equal(node.socket.closed, undefined, 'the link waits for its answer');
+  node.quiet(false);
+  assert.equal(node.socket.closed, 'disconnected', 'it answers: its link starts again');
+  const back = h.workstation();
+  const again = back.socket.last('term.open');
+  assert.equal(again.afterSeq, 1, 'from what the page last received');
+  back.opened(again.ch, 1);
+  back.receive({ t: 'term.in.synced', ch: again.ch, sid: terminal.sid, epoch: 1, syncedThroughInSeq: 0, evicted: false });
+  await owner.type(1);
+  assert.equal(h.typed(back), 1, 'the page keeps control');
+});
