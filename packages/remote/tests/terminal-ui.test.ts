@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import type { TestContext } from 'node:test';
 import { inputRecords } from '../src/broker/flow.ts';
 import { clockJumpLoss, leaseExpiredLoss } from '../src/broker/protocol.ts';
 import type { BrowserRecord } from '../src/broker/protocol.ts';
@@ -8,11 +9,33 @@ import { localizeTexts } from '../src/ui/i18n/text.ts';
 import { OPEN_TIMEOUT_MS, openTerminal } from '../src/ui/terminal/view.ts';
 import { mountRemote } from '../src/ui/catalogue/index.ts';
 import { mountPromptBar } from '../src/ui/terminal/prompt-bar.ts';
-import { createXterm, installOutputPolicy, type TerminalSurface } from '../src/ui/terminal/xterm.ts';
+import { createXterm, installOutputPolicy } from '../src/ui/terminal/xterm.ts';
+import type { MountTerminal, TerminalCallbacks, TerminalSurface } from '../src/ui/terminal/xterm.ts';
 import { Terminal } from '@xterm/xterm/lib/xterm.mjs';
 import {
   address, ansiOutput, browserFixture, button, hostileOutput, mobileViewport, opened, snapshotEnd, snapshotPart, work,
 } from './fixtures/ui/browser.ts';
+
+/** What the library looks for around it, for the time of a test. */
+function around(t: TestContext, window: ReturnType<typeof browserFixture>['window']) {
+  for (const [name, value] of Object.entries({ window, document: window.document, ResizeObserver: window.ResizeObserver })) {
+    Object.defineProperty(globalThis, name, { configurable: true, value });
+    t.after(() => { Reflect.deleteProperty(globalThis, name); });
+  }
+}
+
+/** The library itself, in a page that gives no place to anything. */
+function library(t: TestContext, callbacks: Partial<TerminalCallbacks> = {}) {
+  const { window, root } = browserFixture();
+  let surface: TerminalSurface | undefined;
+  t.after(async () => {
+    surface?.dispose();
+    await window.happyDOM.close();
+  });
+  around(t, window);
+  surface = createXterm(root, { key() {}, paste() {}, scrolled() {}, ...callbacks });
+  return { window, surface };
+}
 
 test('should replay output, guard paste and stop, and fence input loss at 390 px', async (t) => {
   const fixture = browserFixture();
@@ -115,18 +138,6 @@ test('should render ANSI with xterm, discard OSC 52 and emit only explicit live 
 });
 
 test('should emit each keystroke and IME commit once and intercept native paste', async (t) => {
-  const { window, root } = browserFixture();
-  const globals = { window, document: window.document, ResizeObserver: window.ResizeObserver };
-  let surface: TerminalSurface | undefined;
-  t.after(async () => {
-    surface?.dispose();
-    await window.happyDOM.close();
-  });
-  for (const [name, value] of Object.entries(globals)) {
-    Object.defineProperty(globalThis, name, { configurable: true, value });
-    t.after(() => { Reflect.deleteProperty(globalThis, name); });
-  }
-
   // xterm detects Node at import time. Exercise its Windows AltGr path in the DOM fixture.
   const open = Terminal.prototype.open;
   t.mock.method(Terminal.prototype, 'open', function (this: Terminal, host: HTMLElement) {
@@ -136,7 +147,7 @@ test('should emit each keystroke and IME commit once and intercept native paste'
   });
   const keys: string[] = [];
   const pastes: string[] = [];
-  surface = createXterm(root, { key: (key) => keys.push(key), paste: (data) => pastes.push(data), scrolled() {} });
+  const { window, surface } = library(t, { key: (key) => keys.push(key), paste: (data) => pastes.push(data) });
   surface.setInputEnabled(true);
   const keyboard = window.document.querySelector('textarea')!;
 
@@ -179,6 +190,94 @@ test('should emit each keystroke and IME commit once and intercept native paste'
   assert.equal(reachedTextarea, false);
   assert.deepEqual(pastes, ['echo unsafe']);
   assert.deepEqual(keys, [...capitals, '€', 'à', '漢']);
+});
+
+/** A session that the test opens as often as it wants, on the terminal that the page is given. */
+function openings(t: TestContext, terminal: MountTerminal) {
+  const f = browserFixture();
+  around(t, f.window);
+  const app = mountRemote(f.root, { ...f, terminal, autoReconnect: true });
+  t.after(async () => { app.dispose(); await f.window.happyDOM.close(); });
+  f.sockets[0].ready();
+  f.sockets[0].emit(snapshotPart(1, 'desk', 'a', [work]));
+  f.sockets[0].emit(snapshotEnd(2, 'desk', 'a'));
+  button(f.root, work.name!).click();
+  return {
+    root: f.root,
+    emit: (...[frame]: Parameters<typeof f.sockets[0]['emit']>) => f.sockets.at(-1)!.emit(frame),
+    cut() {
+      f.sockets.at(-1)!.handlers.close();
+      button(f.root, 'Reconnect').click();
+      f.sockets.at(-1)!.ready();
+    },
+  };
+}
+
+test('should draw each opening with the size of the workstation: the first one, the next one and after a gap', async (t) => {
+  const mount = Terminal.prototype.open;
+  let terminal!: Terminal;
+  t.mock.method(Terminal.prototype, 'open', function (this: Terminal, host: HTMLElement) { terminal = this; mount.call(this, host); });
+  const { emit, cut } = openings(t, createXterm);
+  /** The program writes in the last corner of its screen. On any other size the word would land elsewhere. */
+  async function write(at: number, word: string, { cols, rows }: { cols: number; rows: number }) {
+    const text = `\x1b[${rows};${cols - word.length + 1}H${word}`;
+    emit({ ...address, t: 'term.out', firstSeq: at, lastSeq: at, seg: 0, segLast: true, dataB64: btoa(text) });
+    const corner = () => terminal.buffer.active.getLine(terminal.buffer.active.baseY + rows - 1)?.translateToString() ?? '';
+    for (let wait = 0; wait < 200 && !corner().trimEnd().endsWith(word); wait++) await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.deepEqual([terminal.cols, terminal.rows, corner()], [cols, rows, word.padStart(cols)]);
+  }
+  emit(opened);
+  await write(1, 'first', opened.size);
+  cut();
+  emit({ ...opened, size: { cols: 100, rows: 30 } });
+  await write(2, 'next', { cols: 100, rows: 30 });
+  emit({ t: 'term.gap', ch: 2, fromSeq: 3, toSeq: 8 });
+  emit({ ...opened, gap: true, latestSeq: 9, size: { cols: 120, rows: 40 } });
+  await write(9, 'whole', { cols: 120, rows: 40 });
+  assert.equal(terminal.buffer.active.length, 40, 'after a gap, nothing is left of what came before');
+});
+
+test('should say that a size of the workstation is of no use here, until it gives a good one', (t) => {
+  const sizes: number[][] = [];
+  const { root, emit, cut } = openings(t, (host, callbacks) => Object.assign(browserFixture().terminal(host, callbacks), {
+    hostSize(cols: number, rows: number) { sizes.push([cols, rows]); },
+  }));
+  const said = () => [...root.querySelectorAll('p')].some((line) => !line.hidden && /cannot use the size/.test(line.textContent!));
+  // A terminal that nobody sized, one larger than any screen, and what no workstation should send.
+  for (const size of [{ cols: 65_535, rows: 65_535 }, { cols: 100, rows: 501 }, { cols: 80.5, rows: 24 }, { cols: 80 }, undefined]) {
+    emit({ ...opened, size } as typeof opened);
+    assert.equal(said(), true, JSON.stringify(size));
+    cut();
+    emit(opened);
+    assert.equal(said(), false);
+    cut();
+  }
+  assert.deepEqual(sizes, Array(5).fill([80, 24]));
+});
+
+test('should keep the former size for what came before the size of the workstation, and refuse a size out of reach', async (t) => {
+  const { surface } = library(t);
+  const sizes: number[][] = [];
+  const write = () => new Promise<void>((resolve) => {
+    surface.write(new TextEncoder().encode('.'), undefined, () => { sizes.push([surface.cols, surface.rows]); resolve(); });
+  });
+  const before = write();
+  surface.hostSize!(100, 40);
+  await Promise.all([before, write()]);
+  for (const [cols, rows] of [[0, 40], [1_001, 40], [100, 0], [100, 501], [NaN, 40], [100, 40.5], [65_535, 65_535]]) surface.hostSize!(cols, rows);
+  await write();
+  assert.deepEqual(sizes, [[40, 18], [100, 40], [100, 40]]);
+});
+
+test('should leave alone a terminal that closes while something is on its way in', async (t) => {
+  const { surface } = library(t);
+  const resize = t.mock.method(Terminal.prototype, 'resize');
+  let written = 0;
+  surface.hostSize!(100, 40);
+  surface.write(new TextEncoder().encode('late'), undefined, () => { written++; });
+  surface.dispose();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual([resize.mock.callCount(), written], [0, 0]);
 });
 
 test('should wait for input reconciliation after a remap and never send pending input again', async (t) => {

@@ -29,9 +29,9 @@ function inbox(label: string) {
   };
 }
 
-/** Dials the trunk, shares `sids` and grants every acquire. With `events` it shares one conversation too. */
+/** Dials the trunk, shares `sids` and, unless `says` changes, grants every acquire. With `events` it shares one conversation too. `size`: the one of a terminal when it opens. */
 export async function workstation(t: TestContext, live: LiveRuntime, sids: readonly string[], expected = 'state.active',
-  workspace: Wire = { workspaceId: 'ws-live' }, events?: readonly ChatEvent[]) {
+  workspace: Wire = { workspaceId: 'ws-live' }, events?: readonly ChatEvent[], size = (_sid: string) => ({ cols: 80, rows: 24 })) {
   const socket = new WebSocket(`ws://127.0.0.1:${live.publicPort}/trunk/v1`);
   t.after(() => socket.terminate());
   const decoder = new FrameDecoder();
@@ -40,14 +40,30 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
   let seq = 0;
   let epoch = 0;
   let screen: Wire = {};
-  let written = 0;
+  /** The last record of each program. This opening has brought so many to the page. */
+  const written: Record<string, number> = {};
+  let brought = 0;
   let refusal: string | undefined;
+  /** What it answers to who asks for control, and to a key. */
+  const says: { control: 'granted' | 'refused-held'; key: 'applied' | 'uncertain' } = { control: 'granted', key: 'applied' };
   const send = (frame: Wire) => socket.send(encodeRecord({ v: 1, s: ++seq, ...frame }, 32_768), { binary: true });
   let told = [...events ?? []];
   const teller = () => storyteller(told, (record) => send({ ...record }));
   let story = events && teller();
   let watch: Wire | undefined;
   const tell = () => { if (watch) story?.read(watch as unknown as Parameters<typeof story.read>[0]); };
+  const open = (gap: boolean) => {
+    const sid = String(screen.sid);
+    send({
+      ...screen, ...identity, t: 'term.opened', status: 'running', latestSeq: written[sid] ??= 0, gap, modePrefix: '',
+      controllerEpoch: 0, holderKind: 'none', size: size(sid),
+    });
+  };
+  const output = (text: string) => {
+    const last = ++written[String(screen.sid)];
+    send({ ...screen, t: 'term.out', firstSeq: last, lastSeq: last, seg: 0, segLast: true, dataB64: Buffer.from(text).toString('base64') });
+    return { ch: screen.ch, count: ++brought };
+  };
   const answer = (frame: Wire) => {
     const { ch, sid } = frame;
     if (frame.t === 'hello') {
@@ -60,7 +76,7 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
     } else if (frame.t === 'ping') {
       send({ t: 'pong', ch: 0, at: frame.at, ...(frame.probeId === undefined ? {} : { probeId: frame.probeId }) });
     } else if (frame.t === 'credit' && ch === 1 && seq === 2) {
-      const rows = sids.map((id) => ({ sid: id, name: id, workStatus: 'idle', cliHost: 'claude', operable: true, ...workspace, ...identity }));
+      const rows = sids.map((id) => ({ sid: id, name: 'Work in ' + id, workStatus: 'idle', cliHost: 'claude', operable: true, ...workspace, ...identity }));
       const partCount = Math.min(rows.length, 1);
       if (partCount) send({ t: 'cat.snapshot.part', ch, catSeq: 1, nodeId, snapId: 's1', part: 0, rows });
       send({ t: 'cat.snapshot.end', ch, catSeq: partCount + 1, nodeId, snapId: 's1', partCount, totalRows: rows.length, truncatedRows: 0 });
@@ -68,10 +84,11 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
       send({ t: 'err', ch, code: refusal, retryable: true });
     } else if (frame.t === 'term.open') {
       screen = { ch, sid, incarnation: identity.incarnation };
-      send({ t: 'term.opened', ch, sid, ...identity, status: 'running', latestSeq: 0, gap: false, modePrefix: '', controllerEpoch: 0, holderKind: 'none', size: { cols: 80, rows: 24 } });
+      brought = 0;
+      open(false);
     } else if (frame.t === 'term.ctl' && frame.action === 'acquire') {
-      send({ t: 'term.ctl.state', ch, sid, ...identity, state: 'granted', epoch: ++epoch });
-    } else if (frame.t === 'term.in') send({ t: 'term.in.ack', ch, inSeq: frame.inSeq, result: 'applied' });
+      send({ t: 'term.ctl.state', ch, sid, ...identity, state: says.control, ...(says.control === 'granted' ? { epoch: ++epoch } : {}) });
+    } else if (frame.t === 'term.in') send({ t: 'term.in.ack', ch, inSeq: frame.inSeq, result: says.key });
     else if (frame.t === 'x-sx-watch') { watch = frame; tell(); }
   };
   socket.on('message', (data) => {
@@ -79,10 +96,21 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
   });
   await received.next(expected);
   return Object.assign(received, {
-    /** What the program of the open terminal writes. */
-    output(text: string) {
-      written++;
-      send({ ...screen, t: 'term.out', firstSeq: written, lastSeq: written, seg: 0, segLast: true, dataB64: Buffer.from(text).toString('base64') });
+    says,
+    /** A page opens a terminal, and its program can write: the site ends the link of a workstation that writes before its first credit. */
+    async opening() {
+      const { ch } = await received.next('term.open');
+      await received.next('credit', (credit) => credit.ch === ch);
+    },
+    /** What the program of the open terminal writes. The page has shown it once its credit is past this count, on this channel. */
+    output,
+    /** The next records of the program are gone before they leave. The terminal opens again, with the `rest` that is left of it. */
+    lose(records: number, rest: string) {
+      const sid = String(screen.sid);
+      const fromSeq = written[sid] + 1;
+      send({ t: 'term.gap', ch: screen.ch, fromSeq, toSeq: written[sid] += records });
+      open(true);
+      return output(rest);
     },
     /** The chat of the session is shared from now on, with what is already written in it. */
     share(written: readonly ChatEvent[]) { told = [...written]; story = teller(); tell(); },
