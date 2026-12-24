@@ -87,3 +87,78 @@ test('a person who types at the workstation takes control back: the page is told
   kept();
 });
 
+test('a page of the same person takes control over the one it left behind', async (t) => {
+  const { native, page, inControl, kept } = await desk(t);
+  const desktop = await inControl();
+  desktop.drop();
+  const phone = await page();
+  await phone.take(phone.confirm().challenge);
+  await until('control', () => phone.state().state === 'granted');
+  assert.equal(phone.state().epoch, 2);
+  await phone.type(2);
+  await until('written', () => native.written.length === 1);
+  assert.deepEqual(native.written.map(({ epoch }) => epoch), [2]);
+  kept();
+});
+
+test('a native host that still holds the old lease refuses the request, and nothing asks again by itself', async (t) => {
+  const { native, page, inControl, kept, ws } = await desk(t);
+  const desktop = await inControl();
+  desktop.drop();
+  const slow = gate();
+  native.before = (operation) => operation === 'release' || operation === 'close' ? slow.held : undefined;
+  const phone = await page();
+  await phone.take(phone.confirm().challenge);
+  await until('the refusal', () => phone.state().state === 'refused-held');
+  const asked = ws.site.filter(({ t: type, action }) => type === 'term.ctl' && action === 'acquire').length;
+  slow.go();
+  for (let i = 0; i < 40; i++) await turn();
+  assert.equal(ws.site.filter(({ t: type, action }) => type === 'term.ctl' && action === 'acquire').length, asked);
+  native.before = () => {};
+  await phone.take();
+  await until('control', () => phone.state().state === 'granted');
+  kept();
+});
+
+test('a page that leaves before the answer: the workstation decides for the next one, never two', async (t) => {
+  const { native, page, kept } = await desk(t);
+  const slow = gate();
+  native.before = (operation) => operation === 'acquire' ? slow.held : undefined;
+  const first = await page();
+  await first.take(first.confirm().challenge);
+  first.drop();
+  const next = await page();
+  native.before = () => {};
+  await next.take(next.confirm().challenge);
+  await until('an answer', () => ['granted', 'refused-held'].includes(next.state().state));
+  slow.go();
+  for (let i = 0; i < 40; i++) await turn();
+  if (next.state().state !== 'granted') {
+    await next.take();
+    await until('control', () => next.state().state === 'granted');
+  }
+  assert.equal(native.holder, next.state().epoch, 'one controller, the page in control');
+  kept();
+});
+
+test('the workstation stops sharing a terminal that a page controls: every page loses it, and the link stays', async (t) => {
+  for (const parked of [false, true]) {
+    await t.test(parked ? 'with a page that came back' : 'with its pages open', async (t) => {
+      const { h, ws, page, inControl, kept } = await desk(t);
+      const owner = await inControl();
+      const viewer = await page(false);
+      if (parked) {
+        // The page comes back: its old channel stays, with the lease, until the new one is open.
+        owner.drop();
+        const back = h.page(owner.id);
+        assert.equal(back.id, owner.id);
+        back.send({ t: 'resume', ch: 2, nodeId: ws.nodeId, ...terminal, epoch: 1, lastAckedInSeq: 0, afterSeq: null, receivedSegBytes: 0 });
+      }
+      ws.exclude();
+      await until('every page is told', () => viewer.socket.all('term.exit').length + viewer.socket.all('err').length > 0);
+      for (let i = 0; i < 40; i++) await turn();
+      kept();
+      assert.equal(viewer.grant(), false);
+    });
+  }
+});
