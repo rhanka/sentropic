@@ -208,6 +208,19 @@ export const messages = {
   'terminal.newOutput': { en: 'New output, back to the bottom', fr: 'Nouveau contenu, revenir en bas' },
   'terminal.keyboard': { en: 'Terminal keyboard', fr: 'Clavier du terminal' },
   'terminal.keys': { en: 'Terminal keys', fr: 'Touches du terminal' },
+  // Next to the keys, for who came to answer the program: what closes them, and the button that opens them.
+  'terminal.keys.check': {
+    en: 'The keys are closed: your last input is not confirmed. Check it in the terminal, then select “{button}” at the top of this page.',
+    fr: 'Touches fermées : ta dernière saisie n’est pas confirmée. Vérifie-la dans le terminal, puis choisis «\u00a0{button}\u00a0» en haut de cette page.',
+  },
+  'terminal.keys.take': {
+    en: 'The keys are closed: you do not have control. Select “{button}” at the top of this page.',
+    fr: 'Touches fermées : tu n’as pas le contrôle. Choisis «\u00a0{button}\u00a0» en haut de cette page.',
+  },
+  'terminal.keys.wait': {
+    en: 'The keys are closed until the terminal is back. It comes back by itself: there is nothing to press here.',
+    fr: 'Touches fermées jusqu’au retour du terminal. Il revient tout seul : rien à choisir ici.',
+  },
   'terminal.command': { en: 'Type a command…', fr: 'Écris une commande…' },
   'terminal.sendLine': { en: 'Send line to terminal', fr: 'Envoyer une ligne au terminal' },
   'terminal.send': { en: 'Send', fr: 'Envoyer' },
@@ -312,15 +325,14 @@ export const messages = {
   'chat.end.length': { en: 'Answer cut: its maximum length was reached.', fr: 'Réponse coupée : longueur maximale atteinte.' },
   'chat.end.refused': { en: 'Answer refused by the model.', fr: 'Réponse refusée par le modèle.' },
   'chat.end.failed': { en: 'Answer interrupted by an error.', fr: 'Réponse interrompue par une erreur.' },
-  // A permission: read here, answered elsewhere
-  'chat.permission': { en: 'Permission requested', fr: 'Autorisation demandée' },
-  'chat.target': { en: 'For', fr: 'Pour' },
-  'chat.decision': { en: 'Decision', fr: 'Décision' },
-  'chat.decided.there': { en: 'made on the workstation', fr: 'prise sur le poste' },
-  'chat.decided.expired': { en: 'too late, the request expired', fr: 'trop tard, la demande a expiré' },
-  'chat.decided.cancelled': { en: 'cancelled', fr: 'annulée' },
-  'chat.choicesUnknown': { en: 'Its choices do not reach this page.', fr: 'Ses choix n’arrivent pas jusqu’ici.' },
-  'chat.expired': { en: 'Request expired.', fr: 'Demande expirée.' },
+  // What the agent asks: read here, answered in the terminal
+  'chat.agent': { en: 'The agent', fr: 'L’agent' },
+  'chat.ask.permission': { en: '{agent} is waiting for your permission', fr: '{agent} attend ton autorisation' },
+  'chat.ask.question': { en: '{agent} is asking you a question', fr: '{agent} te pose une question' },
+  'chat.ask.plan': { en: '{agent} suggests a plan', fr: '{agent} te propose un plan' },
+  'chat.ask.answer': { en: '{agent} is waiting for your answer', fr: '{agent} attend ta réponse' },
+  'chat.ask.unknown': { en: 'The detail is in the terminal.', fr: 'Le détail est dans le terminal.' },
+  'chat.ask.terminal': { en: 'Answer in the terminal', fr: 'Répondre dans le terminal' },
   'chat.feed.offline': { en: 'Reconnecting chat…', fr: 'Reconnexion du chat…' },
   'chat.feed.connecting': { en: 'Connecting…', fr: 'Connexion…' },
   // The site does not tell a session without a message from one whose chat is not shared.
@@ -332,7 +344,6 @@ export const messages = {
   'chat.feed.live': { en: 'Waiting for the next message', fr: 'En attente du prochain message' },
   'chat.reacquire': { en: 'Release and take control again after an agent change.', fr: 'Relâche puis reprends le contrôle après le changement d’agent.' },
   'chat.unavailable': { en: 'Chat unavailable. Use the terminal.', fr: 'Chat indisponible. Utilise le terminal.' },
-  'chat.native': { en: 'Answer in the terminal or on the workstation.', fr: 'Réponds dans le terminal ou sur le poste.' },
   'chat.cut': { en: 'The link is cut. Your text stays here.', fr: 'Liaison coupée. Ton texte reste ici.' },
   'chat.approval': { en: 'A permission is pending.', fr: 'Une autorisation est en attente.' },
   'chat.waiting': { en: 'This session waits for your answer: give it in the terminal.', fr: 'Cette session attend ta réponse : donne-la dans le terminal.' },

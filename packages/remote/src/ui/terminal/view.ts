@@ -79,6 +79,8 @@ const ACTING = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/u;
 const WAYS = { retry: 'terminal.retry', take: 'terminal.retry', reconnect: 'link.reconnect', reload: 'refused.reload' } as const;
 /** What the status can say while the person has control. */
 const HELD: readonly MessageKey[] = ['control.granted', 'control.unsure', 'control.requesting', 'terminal.inputChecking', 'terminal.resuming'];
+/** What closes the keys, said next to them. */
+const CLOSED: readonly MessageKey[] = ['terminal.keys.check', 'terminal.keys.take', 'terminal.keys.wait'];
 /** An open the workstation leaves unanswered this long ends in a message and a retry. */
 export const OPEN_TIMEOUT_MS = 10_000;
 /** A workstation whose link broke without a word is back at most this long after. A control lasts 30 s. */
@@ -132,11 +134,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   screen.append(host);
   const foot = Object.assign(doc.createElement('div'), { className: 'remote-screen-foot' });
   host.append(foot);
-  const end = action(foot, null, () => {
-    surface.toEnd?.();
-    if (canType() && isTerminalPaneVisible()) surface.focus();
-    else host.focus({ preventScroll: true });
-  });
+  const end = action(foot, null, goToEnd);
   end.classList.add('remote-screen-end', 'remote-touch');
   end.hidden = true;
   const endName = doc.createElement('span');
@@ -181,6 +179,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   let detached = false;
   // What one tap asked for, to do once control is there: taking control and sending is one gesture.
   let wish: { run(): void; dropped(): void } | undefined;
+  // The person came to answer what the program asks, and no key could arrive since.
+  let answering = false;
   let afterSeq: number | null = null;
   let receivedSegBytes = 0;
   let recovery: { parts: Uint8Array[]; length: number; through?: number } | undefined;
@@ -398,6 +398,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
 
   /** Runs now, or as soon as control is there. A refusal, a cut or a change of mind drops it. */
   function withControl(run: () => void, dropped: () => void) {
+    // Each gesture has its own words.
+    answering = false;
     if (canType()) { run(); return; }
     const free = snapshot().canAcquire;
     if (uncertain || (!free && !acquiring())) { dropped(); return; }
@@ -414,6 +416,16 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     wish = undefined;
     if (ready) run();
     else dropped();
+  }
+
+  /** Until a key can arrive, who came to answer reads next to the keys what closes them, and which button opens them. */
+  function advise(enabled: boolean) {
+    // The bar on top speaks alone of what it holds by itself: the passkey step, a terminal that does not open, a lock.
+    const quiet = enabled || acquiring() || refused !== undefined || ended || revoked || !reopen.hidden;
+    if (answering && !quiet) {
+      setText(delivery, take.disabled ? 'terminal.keys.wait' : uncertain ? 'terminal.keys.check' : 'terminal.keys.take', { button: take.textContent! });
+    } else if (CLOSED.some((message) => shows(delivery, message))) delivery.textContent = '';
+    answering &&= !enabled;
   }
 
   function refresh() {
@@ -437,10 +449,12 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     const visible = !host.closest('[hidden], [inert]');
     surface.setInputEnabled(enabled && visible);
     promptBar.show(sendState(), enabled);
+    advise(enabled);
     if (!enabled) clearConfirmations();
     for (const listener of listeners) listener(snapshot());
   }
 
+  let shown = false;
   // Output came while the person was reading above it.
   let news = false;
   /** Above the last line, the way back to it, and whether something came there. */
@@ -654,6 +668,15 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   }
   function focusInput() {
     if (!options.focusChat?.() && isTerminalPaneVisible()) surface.focus();
+  }
+  /** The keys go to the program if one would arrive there, and to the lines on screen otherwise. */
+  function focusScreen() {
+    if (canType() && isTerminalPaneVisible()) surface.focus();
+    else host.focus({ preventScroll: true });
+  }
+  function goToEnd() {
+    surface.toEnd?.();
+    focusScreen();
   }
   const release = action(options.toolbar ?? controls, 'control.release',
     () => options.sessionAction ? options.sessionAction('release') : releaseControl(true));
@@ -1017,7 +1040,13 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     localize() { localizeTexts(view); entitle(); refresh(); },
     /** The session has another name, or another language names it. */
     renamed: entitle,
-    visibilityChanged() { surface.setInputEnabled(canType() && !host.closest('[hidden], [inert]')); },
+    visibilityChanged() {
+      const before = shown;
+      shown = !host.closest('[hidden], [inert]');
+      surface.setInputEnabled(canType() && shown);
+      // When a window opens in the same gesture, a browser can keep the new size of the terminal for itself.
+      if (shown && !before) surface.settle?.();
+    },
     snapshot,
     subscribe(listener: (state: TerminalState) => void) {
       listeners.add(listener);
@@ -1027,6 +1056,22 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     acquire,
     release() { if (snapshot().canRelease) releaseControl(true); },
     withControl,
+    /** The program asks something: the person comes here to answer it with one key. The same tap asks for control, unless a doubt closes the keys. */
+    answer() {
+      goToEnd();
+      // A question begins at the left, wherever the person was.
+      host.scrollLeft = 0;
+      const before = wish;
+      if (before) {
+        // Control is asked for already. A text or a stop that waits for it would answer in place of the person: it gives way.
+        wish = { run: focusScreen, dropped() {} };
+        before.dropped();
+      } else withControl(focusScreen, () => {});
+      answering = !canType();
+      refresh();
+      // The bar on top and the words above the keys have their size by now: the place of the keys is known.
+      promptBar.reveal();
+    },
     submit,
     interrupt,
     /** Another way in may have reached the terminal: the person looks at it before anything else leaves. */
