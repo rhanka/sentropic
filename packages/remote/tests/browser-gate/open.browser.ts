@@ -10,14 +10,16 @@ import { workstation } from '../fixtures/live/peers.ts';
 import { pageOf, tape, weeklyReport } from '../fixtures/ui/tape.ts';
 
 const title = 'Weekly report';
+/** The longest name that a workstation can carry. */
+const station = 'Bureau de Zoé 🌻, au fond du couloir à gauche, côté jardin';
 const sid = '7c9e6679-7425-40de-944b-e07fc1f90ae7';
 const fr = (key: MessageKey) => messages[key].fr;
 /** On a phone, nothing goes past the side of the screen, and a command shows whole, inside its card. The code of a tool scrolls in its frame. */
 const overflowing = async (page: Page) => {
   await page.setViewportSize({ width: 412, height: 900 });
-  const wide = await page.evaluate(() => [document.documentElement, ...document.querySelectorAll('pre')].filter((node) => {
+  const wide = await page.evaluate(() => [document.documentElement, ...document.querySelectorAll('aside, main, pre, .remote-station')].filter((node) => {
     const [own, card] = [node.getBoundingClientRect(), (node.parentElement ?? node).getBoundingClientRect()];
-    const cut = node.scrollWidth > node.clientWidth && !node.matches('.st-chatCode');
+    const cut = !node.matches('.st-chatCode, .remote-station') && (node.scrollWidth > node.clientWidth || (node.matches('pre') && node.scrollHeight > node.clientHeight));
     return node.checkVisibility() && (cut || own.left < card.left || own.right > card.right);
   }).map((node) => node.tagName));
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -29,6 +31,12 @@ for (const theme of ['light', 'dark'] as const) {
 
   test(`should open a session on its conversation and keep it through a cut, ${theme}`, async (t) => {
     const { live, page, dropConnections } = await liveBrowser(t, {}, 'fr-CA', theme);
+    // The site does not send the name of a workstation yet: it comes at the end of its list.
+    await page.addInitScript((workstationName) => {
+      const parse = JSON.parse;
+      JSON.parse = (text, reviver) => { const value = parse(text, reviver); return value?.t === 'cat.snapshot.end' ? { ...value, workstationName } : value; };
+    }, station);
+    await page.reload();
     // The older turns: the site does not serve them yet, its answer is the one of the contract.
     const past = tape('friday');
     past.user('Which report goes out on Friday?');
@@ -39,6 +47,8 @@ for (const theme of ['light', 'dark'] as const) {
     await workstation(t, live, [sid], 'state.active', { workspaceId: 'ws-live', name: title }, weeklyReport());
     const row = page.getByRole('button', { name: title, exact: true });
     await row.waitFor();
+    assert.equal(await page.locator('.remote-station').innerText(), station);
+    assert.deepEqual(await overflowing(page), []);
     await shoot(page, 'list');
 
     await row.click();
@@ -96,6 +106,14 @@ for (const theme of ['light', 'dark'] as const) {
     const { live, page } = await liveBrowser(t, {}, 'fr-CA', theme);
     await page.locator('aside').getByText(fr('sessions.noWorkstation')).waitFor();
     await shoot(page, 'no-workstation');
+    // The commands of a first enrolment, with the values of a real site: all of them can be read on a phone.
+    await page.route('**/api/v1/enrollment/site-connection', (route) => route.fulfill({ json: {
+      endpoint: 'wss://preprod.remote.sent-tech.ca/trunk/v1', meshId: 'mesh-' + sid, tenantId: 'tenant-' + sid, enrolmentRef: 'enrolment-' + sid + sid,
+    } }));
+    await page.getByRole('button', { name: fr('empty.again'), exact: true }).click();
+    await page.locator('.st-empty-state code').getByText('H2A_REMOTE_ENROLMENT_REF').waitFor();
+    assert.deepEqual(await overflowing(page), []);
+    await shoot(page, 'commands');
     await workstation(t, live, []);
     await page.locator('aside').getByText(fr('sessions.none')).waitFor();
     assert.equal(await page.locator('.st-empty-state code').innerText(), "h2a remote on 'SESSION_NAME' --confirm on");

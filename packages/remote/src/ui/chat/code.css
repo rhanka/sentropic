@@ -3,6 +3,9 @@
 .remote-line { align-items: center; display: flex; gap: var(--st-spacing-2); }
 .remote-tip:not(:hover):not(:has(:focus-visible)) > .st-tooltip__content { opacity: 0; }
 .remote-tip--end > .st-tooltip__content { inset-inline: auto 0; transform: none; }
+.st-navShell__header:has(> .remote-station) { align-items: baseline; }
+.st-navShell__header:has(> .remote-station) > h1 { flex: none; }
+.remote-station { color: var(--st-semantic-text-secondary); flex: 1 1 0; font-size: .875rem; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .remote-identity { justify-content: center; padding-inline: var(--st-spacing-1); }
 .remote-identity-panel { max-inline-size: calc(100vw - 2 * var(--st-spacing-3)); }
 .remote-identity-text { padding: var(--st-spacing-2) var(--st-spacing-3); }
@@ -38,6 +41,8 @@ st-chat-code-workspace {
   inline-size: 100%;
 }
 st-chat-code-workspace > * { min-inline-size: 0; min-block-size: 0; overflow: auto; }
+/* No name of the list makes it wider than its place. */
+st-chat-code-workspace > aside { grid-template-columns: minmax(0, 1fr); }
 @media (max-width: 47.999rem) {
   .st-appShell__body > st-chat-code-workspace { grid-template-columns: minmax(0, 1fr); }
 }
@@ -59,10 +64,10 @@ st-chat-code-workspace > #main-panel {
 }
 #main-panel[data-split=true] { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
 #main-panel > [slot=header-actions] { grid-column: 1 / -1; flex-wrap: wrap; }
-#main-panel > [slot=empty] { grid-row: 1 / -1; align-self: center; min-inline-size: 0; }
+#main-panel > [slot=empty] { grid-row: 1 / -1; align-self: safe center; min-inline-size: 0; }
 #main-panel pre, #main-panel strong { white-space: pre-wrap; overflow-wrap: anywhere; }
-/* A command stays inside its card on a phone. */
-#main-panel > [slot=empty] pre { inline-size: 100%; min-inline-size: 0; padding-inline: .875rem; }
+/* A command stays inside its card on a phone, and all of it can be read: the panel scrolls, not the block. */
+#main-panel > [slot=empty] pre { inline-size: 100%; max-block-size: none; min-inline-size: 0; padding-inline: .875rem; }
 #main-panel > [slot=empty] code { white-space: inherit; }
 #main-panel > [slot=header-actions] strong { flex: 1 1 12rem; }
 #main-panel > [slot=header-actions] > div { display: flex; flex-wrap: wrap; gap: var(--st-spacing-1); }

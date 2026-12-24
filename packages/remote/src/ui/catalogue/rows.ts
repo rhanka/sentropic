@@ -11,6 +11,8 @@ export interface Entry {
   readonly row: SessionRow;
   /** The workstation is not connected: what it said last may be old. */
   readonly away: boolean;
+  /** The name of the workstation, once it has given one. */
+  readonly station?: string;
   /** The row that named the open session. Its name then holds, unless a person gives another one. */
   readonly named?: SessionRow;
   readonly unread?: boolean;
@@ -67,15 +69,16 @@ export function nameOf(doc: Document, { row, named }: Pick<Entry, 'row' | 'named
 export function sessionGroups(doc: Document, entries: readonly Entry[], omitted: number, held: readonly ChatSessionGroup[] = []): ChatSessionGroup[] {
   const titles = entries.map((entry) => nameOf(doc, entry));
   const several = new Set(entries.map(({ row }) => workspaceOf(row)).filter(Boolean)).size > 1;
+  const stations = new Set(entries.map(({ nodeId }) => nodeId)).size > 1;
   const places = new Map(held.flatMap((group) => group.sessions.map(({ id }, index) => [id, { group: group.id, index }] as const)));
   const groups = { 'needs-you': [] as ChatSession[], others: [] as ChatSession[] };
   entries.forEach((entry, index) => {
-    const { id, row, away, unread, pending } = entry;
+    const { id, row, away, station, unread, pending } = entry;
     const title = titles[index];
     const workspace = workspaceOf(row);
-    // A workstation has no name yet that a person chose, and its identifier is never one.
-    const detail = [several && workspace !== title && workspace, titles.indexOf(title) !== titles.lastIndexOf(title) && startOf(doc, row)]
-      .filter(Boolean).join(' · ');
+    // A workstation is named only among others, and only once it has given its name: its identifier is never one.
+    const detail = [stations && station, several && workspace !== title && workspace,
+      titles.indexOf(title) !== titles.lastIndexOf(title) && startOf(doc, row)].filter(Boolean).join(' · ');
     const place = places.get(id)?.group ?? (needsYou(entry) ? 'needs-you' : 'others');
     groups[place as keyof typeof groups].push({
       id, title, agent: agentOf(row) || undefined, status: stateOf(entry) || undefined, disabled: closed(entry), detail: detail || undefined,
