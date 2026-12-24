@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { mountRemote } from '../src/ui/catalogue/index.ts';
 import { browserFixture, button, opened, snapshotEnd, snapshotPart, work } from './fixtures/ui/browser.ts';
+import { same } from './fixtures/ui/same.ts';
 
 test('should publish independent node snapshots atomically and display omitted sessions', async (t) => {
   const fixture = browserFixture();
@@ -21,7 +22,7 @@ test('should publish independent node snapshots atomically and display omitted s
   assert.match(fixture.root.textContent!, /Build review.*3 sessions omitted/s);
   socket.emit(snapshotEnd(6, 'desk', 'c'));
   assert.match(fixture.root.textContent!, /<b>Replacement<\/b>/);
-  assert.equal(fixture.root.querySelector('b'), null);
+  same(fixture.root.querySelector('b'), null);
   assert.doesNotMatch(fixture.root.textContent!, /Build review|sessions omitted/);
   assert.match(fixture.root.textContent!, /Read only.*Unavailable/s);
   assert.equal(fixture.root.querySelectorAll('ul button:not([aria-disabled])').length, 1);
@@ -50,7 +51,7 @@ test('should purge old rows, staged data, terminal and late socket callbacks whe
   next.emit(snapshotEnd(2, 'desk', 'a'));
   assert.doesNotMatch(fixture.root.textContent!, /Build review|Old staged title|Disconnected/);
   assert.match(fixture.root.textContent!, /Other tenant/);
-  assert.equal(fixture.root.querySelector('[aria-label="Terminal output"]'), null);
+  same(fixture.root.querySelector('[aria-label="Terminal output"]'), null);
   assert.equal(fixture.window.localStorage.length + fixture.window.sessionStorage.length, 0);
 });
 
@@ -71,17 +72,17 @@ test('session navigation retains focus and marks only the selected workstation a
   assert.doesNotMatch(fixture.root.innerHTML, /desk|studio/, 'the identifier of a workstation is not its name');
   updated().focus();
   socket.emit({ t: 'cat.delta', ch: 1, catSeq: 5, nodeId: 'studio', upserts: [{ ...other, workStatus: 'idle' }], removes: [] });
-  assert.equal(fixture.root.ownerDocument.activeElement, updated());
+  same(fixture.root.ownerDocument.activeElement, updated());
   assert.doesNotMatch(updated().textContent!, /working|idle/, 'a quiet session says nothing of its state');
   updated().click();
   socket.emit(opened);
   assert.equal(updated().getAttribute('aria-current'), 'true');
   assert.equal(fixture.root.querySelectorAll('[aria-current]').length, 1);
   assert.ok(fixture.root.querySelector('main#main-panel #terminal-panel section.st-panelSection'));
-  assert.equal(fixture.root.ownerDocument.activeElement, button(fixture.root, 'Close terminal'));
+  same(fixture.root.ownerDocument.activeElement, button(fixture.root, 'Close terminal'));
   button(fixture.root, 'Close terminal').click();
-  assert.equal(fixture.root.ownerDocument.activeElement, updated());
-  assert.equal(fixture.root.querySelector('[aria-current]'), null);
+  same(fixture.root.ownerDocument.activeElement, updated());
+  same(fixture.root.querySelector('[aria-current]'), null);
 });
 
 test('the name of the workstation shows once it comes, next to the title, and leaves with its link', async t => {
@@ -102,7 +103,7 @@ test('the name of the workstation shows once it comes, next to the title, and le
   assert.equal(station(), '', 'an identifier is not a name');
   list('<b>Bureau</b>');
   assert.equal(station(), '<b>Bureau</b>', 'as text');
-  assert.equal(f.root.querySelector('b'), null);
+  same(f.root.querySelector('b'), null);
   list('Bureau de Zoé 🌻');
   socket.emit({ t: 'cat.delta', ch: 1, catSeq: ++catSeq, nodeId: 'desk', upserts: [{ ...work, workStatus: 'idle' }], removes: [] });
   assert.equal(station(), 'Bureau de Zoé 🌻');

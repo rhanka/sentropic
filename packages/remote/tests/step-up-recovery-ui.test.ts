@@ -15,6 +15,7 @@ import {
 } from '../src/ui/step-up/port.ts';
 import type { StepUpBroadcastChannel, StepUpPopupWindow } from '../src/ui/step-up/port.ts';
 import { browserFixture, button } from './fixtures/ui/browser.ts';
+import { same } from './fixtures/ui/same.ts';
 
 const recoveryButtonLabels = {
   'resume-after-unclean': messages['recover.resume-after-unclean'].en,
@@ -1085,12 +1086,12 @@ test('should ask before it revokes, say what it does, and carry no choice to the
   const revoke = review(messages['stop.confirmRevoke'].en)!;
   assert.equal(revoke.hidden, false);
   assert.ok(revoke.textContent!.includes(revocation));
-  assert.equal(revoke.querySelector('input'), null);
+  same(revoke.querySelector('input'), null);
   assert.equal(window.document.activeElement?.textContent, messages['stop.cancel'].en, 'Enter cancels');
   assert.ok(page.closest('[inert]'), 'the terminal and the chat receive no key');
   [...revoke.querySelectorAll('button')].at(-1)!.click();
   assert.equal(revoke.hidden, true);
-  assert.equal(page.closest('[inert]'), null);
+  same(page.closest('[inert]'), null);
 
   // From the header: the box starts empty, and changes the text and the button.
   button(root, 'Stop all').click();

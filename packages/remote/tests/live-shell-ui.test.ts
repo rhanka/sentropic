@@ -14,6 +14,7 @@ import { RETURN_PAUSE_MS } from '../src/ui/terminal/submission.ts';
 import {
   address, assertCspCleanHtml, assertNoDomHtmlSinks, browserFixture, button, opened, snapshotEnd, snapshotPart, speak, work,
 } from './fixtures/ui/browser.ts';
+import { same } from './fixtures/ui/same.ts';
 
 const sessionOk: RemoteShellSessionInfo = {
   userId: 'owner-1', email: 'owner@sent-tech.ca', tenantId: 'sentropic', expiresAt: 1_900_000_000_000,
@@ -118,7 +119,7 @@ test('should show an inert retry message without redirecting on 503 and network 
     assert.deepEqual(fixture.redirects, []);
     assert.equal(fixture.sockets.length, 0);
     assert.equal(fixture.root.querySelector('[role="alert"]')!.textContent, copy.message);
-    assert.equal(fixture.root.querySelector('[style]'), null);
+    same(fixture.root.querySelector('[style]'), null);
 
     const retry = button(fixture.root, copy.retry);
     retry.click();
@@ -127,7 +128,7 @@ test('should show an inert retry message without redirecting on 503 and network 
     assert.equal(calls(), 2);
     assert.deepEqual(fixture.redirects, []);
     assert.equal(fixture.root.querySelector('[role="alert"]')!.textContent, copy.message);
-    assert.equal(fixture.window.document.activeElement, button(fixture.root, copy.retry));
+    same(fixture.root.ownerDocument.activeElement, button(fixture.root, copy.retry));
 
     button(fixture.root, copy.retry).click();
     await settleProbe();
@@ -677,7 +678,7 @@ test('AppChrome switches the setup instructions and copies each confirmed workst
   button(header, 'Account').click();
   assert.ok(root.querySelector('aside.st-appShell__navigationPanel.st-navShell'));
   const main = root.querySelector<HTMLElement>('main#main-panel.st-appShell__main')!;
-  assert.equal(main.querySelector('code'), null);
+  same(main.querySelector('code'), null);
   const [socket] = fixture.sockets;
   socket.ready();
   await settleProbe();
@@ -771,8 +772,8 @@ test('should name no setting and show no command when the site connection is inc
   app.setSiteConnection({ endpoint: siteConnection.endpoint, meshId: siteConnection.meshId });
   fixture.sockets[0].ready();
   const root = fixture.root;
-  assert.equal(root.querySelector('.st-codeSnippet code'), null);
-  assert.deepEqual([...root.querySelectorAll('button')].filter(b => /copy|Copier/i.test(b.textContent ?? '')), []);
+  same(root.querySelector('.st-codeSnippet code'), null);
+  assert.deepEqual([...root.querySelectorAll('button')].map(b => b.textContent ?? '').filter(name => /copy|Copier/i.test(name)), []);
   assert.match(root.querySelector('.st-empty-state__message')?.textContent!, /answer of this site is incomplete/);
   assert.doesNotMatch(root.textContent!, /H2A_/);
   assert.doesNotMatch(root.textContent!, /cluster enroll/);
@@ -811,13 +812,13 @@ test('should say what to do without a workstation, from the exact answer of prod
   again.focus();
   routes['GET /api/v1/enrollment/site-connection'] = { status: 503 };
   again.click();
-  assert.equal(panel.querySelector('code'), null);
+  same(panel.querySelector('code'), null);
   assert.match(panel.textContent!, /Checking workstations/);
   again.click();
   assert.equal(reads(), 3, 'a read that never ends does not hold the button');
   await settleProbe();
   assert.match(panel.textContent!, /Couldn’t check workstations\. Try again\./);
-  assert.equal(fixture.window.document.activeElement, again as unknown);
+  same(fixture.root.ownerDocument.activeElement, again);
   routes['GET /api/v1/enrollment/site-connection'] = { status: 200, body: production };
   again.click();
   await settleProbe();
@@ -832,10 +833,10 @@ test('should show loading while the site values are pending and a failure messag
   fixture.sockets[0].ready();
   const root = fixture.root;
   assert.match(root.querySelector('.st-empty-state__message')?.textContent!, /Checking workstations/);
-  assert.equal(root.querySelector('.st-codeSnippet code'), null);
+  same(root.querySelector('.st-codeSnippet code'), null);
   app.setSiteConnectionFailed();
   assert.match(root.querySelector('.st-empty-state__message')?.textContent!, /Couldn’t check workstations/);
-  assert.equal(root.querySelector('.st-codeSnippet code'), null);
+  same(root.querySelector('.st-codeSnippet code'), null);
 });
 
 test('should request the site connection again at the next connection', async (t) => {
@@ -863,7 +864,7 @@ test('should show the failed-read message when the site connection answers 404',
   await settleProbe();
   const main = fixture.root.querySelector<HTMLElement>('main#main-panel.st-appShell__main')!;
   assert.match(main.querySelector('.st-empty-state__message')?.textContent!, /Couldn’t check workstations/);
-  assert.equal(main.querySelector('.st-codeSnippet code'), null);
+  same(main.querySelector('.st-codeSnippet code'), null);
 });
 
 test('should show the failed-read message when the site connection fetch rejects', async (t) => {
@@ -880,7 +881,7 @@ test('should show the failed-read message when the site connection fetch rejects
   await settleProbe();
   const main = fixture.root.querySelector<HTMLElement>('main#main-panel.st-appShell__main')!;
   assert.match(main.querySelector('.st-empty-state__message')?.textContent!, /Couldn’t check workstations/);
-  assert.equal(main.querySelector('.st-codeSnippet code'), null);
+  same(main.querySelector('.st-codeSnippet code'), null);
 });
 
 test('should clear the copy feedback when the shown command changes', async (t) => {
@@ -928,14 +929,14 @@ test('should hide the connection commands while a latch locks the site and show 
   ] as const) {
     fixture.sockets[0].emit(connStateFrame('restricted', control, latches, false, true));
     assert.equal(root.querySelector('.st-empty-state__message')?.textContent, locked);
-    assert.equal(root.querySelector('.st-codeSnippet code'), null);
-    assert.deepEqual([...root.querySelectorAll('button')].filter(b => /copy/i.test(b.textContent ?? '')), []);
+    same(root.querySelector('.st-codeSnippet code'), null);
+    assert.deepEqual([...root.querySelectorAll('button')].map(b => b.textContent ?? '').filter(name => /copy/i.test(name)), []);
   }
   fixture.window.document.documentElement.lang = 'fr';
   app.localize();
   assert.equal(root.querySelector('.st-empty-state__message')?.textContent,
     'Le site est verrouillé. Déverrouille-le d’abord en haut de cette page.');
-  assert.equal(root.querySelector('.st-codeSnippet code'), null);
+  same(root.querySelector('.st-codeSnippet code'), null);
   fixture.sockets[0].emit(connStateFrame('full', 'active', []));
   assert.equal(root.querySelector('.st-codeSnippet code')?.textContent, connectText);
 });
@@ -953,8 +954,8 @@ test('should hide the connection commands while a latch locks the site even with
   fixture.sockets[0].emit(connStateFrame('restricted', 'recovery-required', ['recovery-required'], false, true));
   assert.equal(root.querySelector('.st-empty-state__message')?.textContent,
     'The site is locked. Unlock it at the top of this page first.');
-  assert.equal(root.querySelector('.st-codeSnippet code'), null);
-  assert.deepEqual([...root.querySelectorAll('button')].filter(b => /copy/i.test(b.textContent ?? '')), []);
+  same(root.querySelector('.st-codeSnippet code'), null);
+  assert.deepEqual([...root.querySelectorAll('button')].map(b => b.textContent ?? '').filter(name => /copy/i.test(name)), []);
   fixture.sockets[0].emit(connStateFrame('full', 'active', []));
   assert.equal(root.querySelector('.st-empty-state__title')?.textContent, 'Select a session');
 });
@@ -971,7 +972,7 @@ test('should name the recovery button only while recovery is available', async (
   const button = 'The site is locked. Unlock it at the top of this page first.';
   fixture.sockets[0].emit(connStateFrame('restricted', 'recovery-required', ['recovery-required'], true, false));
   assert.equal(root.querySelector('.st-empty-state__message')?.textContent, waiting);
-  assert.equal(root.querySelector('.st-codeSnippet code'), null);
+  same(root.querySelector('.st-codeSnippet code'), null);
   fixture.sockets[0].emit(connStateFrame('restricted', 'recovery-required', ['recovery-required'], false, true));
   assert.equal(root.querySelector('.st-empty-state__message')?.textContent, button);
 });
@@ -987,7 +988,7 @@ test('should hide the connection commands while the predecessor barrier is pendi
   fixture.sockets[0].emit(connStateFrame('restricted', 'active', [], true));
   assert.equal(root.querySelector('.st-empty-state__message')?.textContent,
     'The site is locked. Wait for the message at the top of this page to clear.');
-  assert.equal(root.querySelector('.st-codeSnippet code'), null);
+  same(root.querySelector('.st-codeSnippet code'), null);
   fixture.window.document.documentElement.lang = 'fr';
   app.localize();
   assert.equal(root.querySelector('.st-empty-state__message')?.textContent,
@@ -1020,6 +1021,6 @@ test('should remove the connection commands when a later site-connection read fa
   const root = fixture.root;
   assert.equal(root.querySelector('.st-codeSnippet code')?.textContent, connectText);
   app.setSiteConnectionFailed();
-  assert.equal(root.querySelector('.st-codeSnippet code'), null);
+  same(root.querySelector('.st-codeSnippet code'), null);
   assert.match(root.querySelector('.st-empty-state__message')?.textContent!, /Couldn’t check workstations/);
 });
