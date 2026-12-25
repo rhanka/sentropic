@@ -50,6 +50,7 @@ import { ownerAccessWarningLines } from "./up-runner.js";
 import { revokeAllSessionShares, revokeSessionShare } from "./share-revocation.js";
 import {
   disableRemoteControlServing,
+  withServingLock,
   readRemoteControlServingState
 } from "./serving-state.js";
 import { readRemoteControlStatus, remoteControlStatusLine, type RemoteControlStatus } from "./status.js";
@@ -139,7 +140,7 @@ export function setRemoteControlKillFlag(root: string): string {
   const dir = join(root, "remote-control");
   const file = remoteControlKillFlagFile(root);
   drainHandoffs(root, "immediate");
-  writeDurablePrivateJson(dir, file, { at: new Date().toISOString() });
+  withServingLock(dir, () => writeDurablePrivateJson(dir, file, { at: new Date().toISOString() }));
   drainHandoffs(root, "immediate");
   return file;
 }
@@ -744,7 +745,7 @@ export function runRemoteControlVerb(
       const stoppedAgent = options.stopAgent?.(reason);
       const fenced = retireRunnerAuthority(options.root, options);
       const stopped = revokeAllSessionShares(options);
-      if (!runnerMayBeRunning(options)) writeLinkStatusFile(options.root, { state: "stopped", reason, updatedAt: Date.now() });
+      if (!runnerMayBeRunning(options, "down")) writeLinkStatusFile(options.root, { state: "stopped", reason, updatedAt: Date.now() });
       if (!latched || !cancelled || !fenced) return { ok: false, verb, reason: "deny-unconfirmed", message: "Cannot confirm removal of runner authority and automatic start." };
       if (!stopped.ok) return { ...stopped, verb };
       if (!stoppedAgent) clearIdleTrunkPongAnchor(options.root, options);

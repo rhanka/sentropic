@@ -19,11 +19,10 @@ export async function disableRemoteModule(env: RemoteEnvironment, stopOwned?: ()
     return;
   }
   const { stopDetachedRunner } = await import('./h2a/runtime/remote-agent/runner-detached.js');
-  const { readRemoteControlServingState } = await import('./h2a/runtime/remote-agent/serving-state.js');
   const address = { root: choice.root, configDir: choice.configDir, env };
   choice.check();
   const result = await stopDetachedRunner({ ...address, reason: 'down', disarmed: true });
-  if (!result.withdrawn || runnerMayBeRunning(address) || readRemoteControlServingState(choice.root).reason !== 'down' ||
+  if (!result.withdrawn || runnerMayBeRunning(address) ||
       (result.response?.ok === false && result.response.reason === 'handler-failed')) {
     throw new LocalRefusal('remote-stop-unconfirmed');
   }

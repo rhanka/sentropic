@@ -28,6 +28,8 @@ import type { RemoteEnvironment } from "../../../remote-setting.js";
 import { prepareAutomaticStart } from "./auto-start.js";
 export { enableRemoteAutoStart } from "./auto-start.js";
 
+import { makeLockRec } from "../local-files/succession-lock.js";
+import { readRemoteControlServingState, stopStamp } from "./serving-state.js";
 import { acquireRunnerLock } from "./runner-lock.js";
 import {
   clearRemoteRunnerRecord,
@@ -102,6 +104,7 @@ function workerShutdown() {
     });
   }
   return {
+    stopped: () => stopping !== undefined,
     stop() {
       replies++;
       return drain("down");
@@ -160,6 +163,8 @@ async function startWorker(
   };
 
   try {
+    const initial = (options.env ?? process.env).H2A_REMOTE_UP_STAMP ?? stopStamp(options.root);
+    const stopped = () => shutdown.stopped() || initial !== stopStamp(options.root);
     const socketPath = remoteRunnerSocketPath(options);
     const started = await startRemoteRunnerControlServer({
       ...options,
@@ -198,6 +203,7 @@ async function startWorker(
       };
     }
     control = started.server;
+    if (stopped()) return { ok: false, reason: "local-stop-changed" };
 
     // H9: the wiring is a seam, not a hardcode. Production passes nothing and
     // gets the WebSocket transport and the real catalogue projector; a drain
@@ -218,8 +224,8 @@ async function startWorker(
       env: options.env ?? process.env,
       ...wiring,
       worker: {
-        slot: { ...claim.handle, release },
-        publish: () => writeRemoteRunnerRecord(options, { pid: process.pid, runnerId, socketPath })
+        slot: { ...claim.handle, release }, stopped,
+        publish: () => writeRemoteRunnerRecord(options, { pid: process.pid, runnerId, socketPath, provenance: makeLockRec(claim.handle.owner.token) })
       }
     });
     if (!runner.ok) {
@@ -400,5 +406,7 @@ export async function runRemoteRunnerWorkerCli(
   // Finish the terminal event and flush startup IPC before closing the worker.
   const cause = await ended;
   disarmLifetime();
-  return finish(cause).then(exit, fail);
+  // The client can observe the durable down before its socket request arrives.
+  const down = cause === "disabled" && readRemoteControlServingState(options.root).reason === "down";
+  return finish(down ? "down" : cause).then(exit, fail);
 }
