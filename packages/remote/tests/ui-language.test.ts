@@ -107,7 +107,7 @@ test('the scan finds a text written outside the catalogue', () => {
     "const text = 'Stop failed'; status.textContent = text;", "tell('No session is open');",
     "const ended = 'session ended'; status.textContent = ended;",
   ]) assert.equal(writtenTexts('sample.ts', line).length, 1, line);
-  assert.deepEqual(writtenTexts('sample.ts', "setText(p, 'stop.unconfirmed'); p.textContent = t(doc, 'stop.unconfirmed'); p.className = 'st-alert st-alert--error'; throw new TypeError('Not a node'); throw Error('Invalid frame');"), []);
+  assert.deepEqual(writtenTexts('sample.ts', "setText(p, 'stop.noAnswer'); p.textContent = t(doc, 'stop.noAnswer'); p.className = 'st-alert st-alert--error'; throw new TypeError('Not a node'); throw Error('Invalid frame');"), []);
 });
 
 test('no visible text is written outside the catalogue', () => {
@@ -154,9 +154,9 @@ test('a screen never mixes the two languages, before and after a change of langu
   const answer = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
   const shell = await bootstrapRemoteShell(root, {
     connect: fixture.connect, terminal: fixture.terminal,
-    fetchImpl: (async (url) => String(url) === '/auth/session'
+    fetchImpl: (async (url, init) => String(url) === '/auth/session'
       ? answer({ userId: 'owner-1', email: 'owner@sent-tech.ca', tenantId: 'sentropic', expiresAt: 1_900_000_000_000 })
-      : answer({ fenced: true, persisted: false, workstationAcked: false, stateGeneration: '42' })) as typeof fetch,
+      : answer({ ...JSON.parse(String(init?.body ?? '{}')), ok: true, fenced: true, persisted: true, enforced: true, stateGeneration: '42' })) as typeof fetch,
   });
   t.after(async () => { shell.dispose(); await window.happyDOM.close(); });
   const [socket] = fixture.sockets;
@@ -200,8 +200,10 @@ test('a screen never mixes the two languages, before and after a change of langu
   oneLanguage('a stop that is lifted');
   button(root, messages['stop.all'].fr).click();
   button(root, messages['stop.confirm'].fr).click();
+  oneLanguage('stopping');
   await settle();
   oneLanguage('stopped');
+  state(['killed']);
   state([], { mode: 'full' });
   socket.emit(snapshotPart(1, 'desk', 's1', [work]));
   socket.emit(snapshotEnd(2, 'desk', 's1'));

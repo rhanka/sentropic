@@ -38,7 +38,12 @@ interface RecordedCall {
   url: string;
   method: string;
   body?: unknown;
+  /** The number of a stop, as the header says it. */
+  key?: string;
 }
+
+/** The whole confirmation of a stop. The harness adds the number of the stop that it answers. */
+const stopped = { ok: true, fenced: true, persisted: true, enforced: true, stateGeneration: '7' };
 
 class FakeScheduler {
   #now = 0;
@@ -114,7 +119,8 @@ const recoveryChallengeId = 'rc_' + 'R'.repeat(19);
 interface HarnessOptions {
   // Holds the body of each answer to a stop until the promise resolves.
   killBody?: () => Promise<void>;
-  killResponse?: { status: number; body?: unknown };
+  killResponse?: { status: number; body?: object };
+  killSequence?: { status: number; body?: object }[];
   reactivateResponse?: { status: number; body?: unknown };
   quarantineResponse?: { status: number; body?: unknown };
   reactivateSequence?: { status: number; body?: unknown }[];
@@ -134,7 +140,7 @@ function harness(options: HarnessOptions = {}) {
   const calls: RecordedCall[] = [];
   let allowPopup = options.popupOpens !== false;
   const routes: Record<string, { status: number; body?: unknown } | { status: number; body?: unknown }[]> = {
-    'POST /api/v1/kill': options.killResponse ?? { status: 200, body: { fenced: true, persisted: true, workstationAcked: true, stateGeneration: '7' } },
+    'POST /api/v1/kill': options.killSequence ?? options.killResponse ?? { status: 200, body: stopped },
     'POST /api/v1/reactivate': options.reactivateSequence ?? options.reactivateResponse ?? { status: 200, body: { control: 'active', latches: [], stateGeneration: '43' } },
     'POST /api/v1/quarantine/recover': options.quarantineSequence ?? options.quarantineResponse ?? { status: 200, body: { control: 'active', latches: [], stateGeneration: '44' } },
   };
@@ -145,7 +151,8 @@ function harness(options: HarnessOptions = {}) {
     if (typeof init?.body === 'string') {
       try { body = JSON.parse(init.body); } catch { body = init.body; }
     }
-    calls.push({ url, method, body });
+    const key = new Headers(init?.headers).get('idempotency-key') ?? undefined;
+    calls.push({ url, method, body, ...(key && { key }) });
     if (url === '/auth/session' && method === 'GET') {
       return new Response(JSON.stringify(sessionOk), { status: 200, headers: { 'content-type': 'application/json' } });
     }
@@ -153,7 +160,8 @@ function harness(options: HarnessOptions = {}) {
     if (!route) return new Response(null, { status: 404 });
     // A sequence is consumed one response per call; the last one repeats.
     const next = Array.isArray(route) ? (route.length > 1 ? route.shift()! : route[0]) : route;
-    const res = new Response(next.body === undefined ? null : JSON.stringify(next.body), {
+    const said = key && next.body ? { orderId: key, ...next.body } : next.body;
+    const res = new Response(said === undefined ? null : JSON.stringify(said), {
       status: next.status, headers: { 'content-type': 'application/json' },
     });
     if (options.killBody && url === '/api/v1/kill') {
@@ -198,6 +206,9 @@ function connState(names: readonly string[], extra: Record<string, unknown> = {}
     ...extra,
   } as const;
 }
+
+/** The stops that reached the site, in order. */
+const stopsOf = (h: ReturnType<typeof harness>) => h.calls.filter((call) => call.url === '/api/v1/kill');
 
 const noLatches: readonly string[] = [];
 const killed = ['killed'] as const;
@@ -257,7 +268,10 @@ test('should say in one card that a stop is on its way until the site has writte
 
 test('should stop the site without its keys, and show what the site answered until its state says it', async (t) => {
   const h = harness({
-    killResponse: { status: 200, body: { fenced: true, persisted: false, workstationAcked: false, stateGeneration: '9007199254740993' } },
+    killSequence: [
+      { status: 503, body: { ...stopped, ok: false, persisted: false, code: 'stop-pending', stateGeneration: '9007199254740993' } },
+      { status: 200, body: { ...stopped, stateGeneration: '9007199254740994' } },
+    ],
   });
   const shell = await mountShell(h);
   t.after(async () => { shell.dispose(); await h.fixture.window.happyDOM.close(); });
@@ -270,24 +284,30 @@ test('should stop the site without its keys, and show what the site answered unt
   assert.equal(panel.querySelector('input, label'), null, 'nothing offers to revoke the keys');
   assert.deepEqual([...panel.children].map((node) => node.textContent), [messages['stop.explain'].en, 'Confirm stop all', 'Cancel']);
   button(root, 'Confirm stop all').click();
+  const writing = [messages['stop.writing'].en];
+  assert.deepEqual(told(root), writing, 'said at once');
   await flush();
   await flush();
-  const killCalls = h.calls.filter((call) => call.url === '/api/v1/kill');
-  assert.deepEqual(killCalls.map(({ body }) => body), [{ revokeKey: false }]);
+  const [{ key: orderId, body }] = stopsOf(h);
+  assert.deepEqual(body, { orderId, revokeKey: false });
 
-  const answer = [messages['stop.writing'].en];
-  assert.deepEqual(told(root), answer);
-  // Today the site says « not confirmed » for a workstation that did stop: nothing is built on it.
-  assert.doesNotMatch(root.textContent!, /confirm(ed)? this|did not confirm|9007199254740993/);
+  assert.deepEqual(told(root), writing);
+  assert.doesNotMatch(root.textContent!, /confirm(ed)? this|did not confirm|900719925474099/);
   sockets[0].emit(connState([], { mode: 'full' }));
-  assert.deepEqual(told(root), answer, 'a state sent before the stop does not hide it');
+  assert.deepEqual(told(root), writing, 'a state sent before the stop does not hide it');
   sockets[0].handlers.close({ code: 1006 });
   await flush();
-  assert.deepEqual(told(root), answer);
+  assert.deepEqual(told(root), writing);
 
+  // On the next link the same stop leaves first. Its answer is enough to say that it is done.
   h.scheduler.advance(1_000);
   sockets[1].ready();
-  sockets[1].emit(connState(killed));
+  await flush();
+  assert.deepEqual(stopsOf(h).map(({ key }) => key), [orderId, orderId]);
+  assert.deepEqual(told(root), ['You stopped everything']);
+  sockets[1].emit(connState([], { mode: 'full' }));
+  assert.deepEqual(told(root), ['You stopped everything'], 'nor does it hide one that is done');
+  sockets[1].emit(connState(killed, { orderId }));
   assert.deepEqual(told(root), ['You stopped everything', recoveryButtonLabels.reactivate]);
   // Lifted from another screen while this one was cut: the next connection says that nothing is stopped any more.
   sockets[1].handlers.close({ code: 1006 });
@@ -297,8 +317,8 @@ test('should stop the site without its keys, and show what the site answered unt
   assert.deepEqual(told(root), []);
 });
 
-test('should treat an unparseable 200 kill body as a failed, unconfirmed stop', async (t) => {
-  const h = harness({ killResponse: { status: 200, body: 'not-a-kill-result' } });
+test('should go on with a stop whose answer confirms nothing', async (t) => {
+  const h = harness({ killResponse: { status: 200, body: { ...stopped, enforced: false } } });
   const shell = await mountShell(h);
   t.after(async () => { shell.dispose(); await h.fixture.window.happyDOM.close(); });
   const { root, sockets: [socket] } = h.fixture;
@@ -307,16 +327,20 @@ test('should treat an unparseable 200 kill body as a failed, unconfirmed stop', 
   button(root, 'Confirm stop all').click();
   await flush();
   await flush();
-  assert.ok(h.calls.some((call) => call.url === '/api/v1/kill'), 'the kill was posted');
-  // No card and no absolute claim: the stop is unconfirmed.
-  assert.deepEqual(told(root), [], 'nothing is said to be stopped');
-  assert.match(root.textContent!, /Stop unconfirmed/);
-  // MAJOR-2: the stop was never confirmed, so the one control that can retry it stays usable.
-  assert.equal(held(button(root, 'Stop all')), false, 'Stop all is free for a retry');
-  // The site then says by itself that it is stopped: the doubt leaves.
-  socket.emit(connState(killed));
-  assert.deepEqual(told(root), ['You stopped everything', recoveryButtonLabels.reactivate]);
-  assert.doesNotMatch(root.textContent!, /Stop unconfirmed/);
+  const [{ key: orderId }] = stopsOf(h);
+  const writing = [messages['stop.writing'].en];
+  assert.deepEqual(told(root), writing, 'nothing is said to be stopped');
+  assert.ok(root.textContent!.includes(messages['stop.noAnswer'].en));
+  // A tap does not wait for the next try, and it is still the same stop.
+  button(root, 'Stop all').click();
+  await flush();
+  assert.deepEqual(stopsOf(h).map(({ key }) => key), [orderId, orderId]);
+  // The site is stopped by another screen: the doubt leaves, and this stop is not written yet.
+  socket.emit(connState(killed, { orderId: 'the-stop-of-another-screen' }));
+  assert.equal(root.textContent!.includes(messages['stop.noAnswer'].en), false);
+  assert.deepEqual(told(root), writing);
+  socket.emit(connState(killed, { orderId }));
+  assert.deepEqual(told(root), ['You stopped everything'], 'the site says that it has written this one');
 });
 
 test('should stop again after a stop and a recovery, without a reload', async (t) => {
@@ -329,10 +353,9 @@ test('should stop again after a stop and a recovery, without a reload', async (t
     button(root, 'Stop all').click();
     button(root, 'Confirm stop all').click();
     assert.equal(held(button(root, 'Stop all')), true, 'one request at a time');
-    assert.ok(root.textContent!.includes(messages['stop.sent'].en), 'its progress is on screen');
+    assert.deepEqual(told(root), [messages['stop.writing'].en], 'its progress is on screen');
     await flush();
     await flush();
-    assert.equal(root.textContent!.includes(messages['stop.sent'].en), false);
   };
 
   await stop();
@@ -351,6 +374,7 @@ test('should stop again after a stop and a recovery, without a reload', async (t
   assert.equal(held(button(root, 'Stop all')), false);
   await stop();
   assert.equal(stops(), 2, 'the second stop reaches the server');
+  assert.notEqual(stopsOf(h)[0].key, stopsOf(h)[1].key, 'it is another one');
   assert.deepEqual(told(root), ['You stopped everything']);
   // What was opened is closed again: nothing says the contrary.
   socket.emit(connState(killed, { stateGeneration: '44' }));
