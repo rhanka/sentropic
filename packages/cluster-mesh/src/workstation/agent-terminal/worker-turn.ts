@@ -95,7 +95,7 @@ export async function answerBrief(job: JobTurn, prompt: string, hands: Hand[]) {
       return end.text;
     } finally { signal.removeEventListener('abort', stop); await loop.close(); }
   } finally {
-    if (budget.reason) {
+    if (!signal.aborted && budget.reason) {
       job.refusal = 'Folder budget · ' + budget.reason;
       progress(job.refusal, 'Budget du dossier · ' + budget.reason);
     }
