@@ -1642,6 +1642,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       listed = false;
       endHold();
       submission.lose();
+      // The site forgets every channel of a link that is gone.
+      mustRequest = true;
       mapped = false;
       waiting = false;
       syncing = false;
