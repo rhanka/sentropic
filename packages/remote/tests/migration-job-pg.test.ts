@@ -703,25 +703,52 @@ test('removal reads the workstation bye before close and bans its key durably', 
   assert.deepEqual(refused.all('ready'), []);
 });
 
-test('a lost claim reply does not advance the generation twice', { skip }, async t => {
-  await setup();
-  const pool = new pg.Pool({ connectionString: url(app) });
-  const query = pool.query.bind(pool);
-  let lost: string | undefined;
-  t.mock.method(pool, 'query', async (sql: string, args: unknown[]) => {
-    const result = await query(sql, args);
-    if (sql === brokerClaimSql && !lost) {
-      lost = result.rows[0].boot_id;
-      throw new Error('reply lost');
-    }
-    return result;
+for (const miss of [false, true]) {
+  test(`a lost claim reply arrives after retry with the same boot${miss ? ' and a temporary missing row' : ''}`, { skip }, async t => {
+    await setup();
+    const pool = new pg.Pool({ connectionString: url(app) });
+    const query = pool.query.bind(pool);
+    const attempts: unknown[] = [];
+    let deliver!: () => void;
+    let delivered = false;
+    t.mock.method(pool, 'query', async (sql: string, args: unknown[]) => {
+      if (sql !== brokerClaimSql) return query(sql, args);
+      attempts.push(args[0]);
+      if (miss && attempts.length === 2) {
+        // A retry sees no singleton. By its follow-up SELECT the row is
+        // visible again with the higher generation committed by this boot.
+        return inspect(async client => {
+          await client.query('begin; delete from remote.v1_control_state');
+          const empty = await client.query(sql, args);
+          await client.query('rollback');
+          return empty;
+        });
+      }
+      const result = await query(sql, args);
+      if (attempts.length === 1) {
+        const late = new Promise<void>(resolve => { deliver = resolve; }).then(() => {
+          delivered = true;
+          return result;
+        });
+        return Promise.race([late, Promise.reject(new Error('claim timeout'))]);
+      }
+      return result;
+    });
+    const { activate, status, live } = await timedSite(t, pool, undefined, '');
+    await eventually(async () => {
+      const current = await status();
+      return current.superseded || current.brokerGeneration !== null;
+    }, 'no retry after a lost reply');
+    assert.equal(delivered, false);
+    deliver();
+    const current = await status();
+    assert.equal(delivered, true);
+    assert.equal(current.superseded, false);
+    assert.equal(current.brokerGeneration, '1');
+    assert.deepEqual(attempts, Array(miss ? 3 : 2).fill(live.controlState.snapshot().bootId));
+    await activate();
   });
-  const { activate, status, live } = await timedSite(t, pool);
-  await eventually(async () => (await status()).brokerGeneration !== null, 'no retry after a lost reply');
-  assert.equal((await status()).brokerGeneration, '1');
-  assert.equal(live.controlState.snapshot().bootId, lost);
-  await activate();
-});
+}
 
 test('a missing singleton survives migration replay and the waiting site retries its claim', { skip }, async t => {
   await setup();

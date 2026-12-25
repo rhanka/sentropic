@@ -179,6 +179,12 @@ pending restrictions, pinned key revocation or audit saturation. It returns
 Keep Kubernetes on `/readyz` for routing and `/livez` for liveness so the owner
 can still reach the emergency stop and passkey recovery routes.
 
+Both listeners bind before the first database request. The joint worker
+can report `listening` immediately. Until enrollment and the generation
+claim succeed, only an authenticated owner stop is accepted on the public
+port. Health probes stay available. Each retry keeps the boot ID and the
+observed predecessor. A lost reply cannot supersede its own worker.
+
 The next heartbeat starts two seconds after the previous request. Checkout
 and execution share a 1.5 second monotonic deadline. A failed attempt discards its
 connection and retries once immediately with a fresh clock sample. Only a
@@ -193,19 +199,28 @@ interrupted drain needs no action. A missing row blocks service. The site
 logs the fault and retries while an operator restores the verified row.
 Replaying the migration cannot seed an existing table.
 
-`POST /api/v1/kill` accepts an `Idempotency-Key` or `orderId` of 16 to 64
-base64url characters. The server allocates an ID if absent and returns it
-with the result. Reuse that ID on retry. The live link receives the cut at
-once. HTTP 503 with `stop-pending` and `Retry-After` means the server cannot
-yet confirm the order. A 200 requires the committed result and a completed
-predecessor barrier. `workstationAcked` describes the separate disk receipt.
-A retry after release returns 409 without stopping the workstation again.
+Before sending a stop, the page must store a random `orderId` (16 to 64
+base64url characters) and `revokeKey` locally. On reconnect it must repeat
+the same authenticated JSON `POST /api/v1/kill` before opening anything.
+An `Idempotency-Key` header takes precedence over the body ID. Older pages
+that omit both get a server ID only if they receive the reply.
 
-The control row keeps the order and outcome together in `control_orders`.
-A signed workstation handshake carrying `clientMeta.killId` reports a
-local stop and receives no authority. An unseen ID is written to the site.
-The client has to retain and send this ID. An offline client that refuses
-to dial cannot report its disk flag.
+The site fences immediately and stores the ID and outcome atomically in
+`control_orders`. Only HTTP 200 with the matching ID, `ok`, `persisted` and
+`enforced` true confirms the stop after the predecessor barrier. On HTTP
+503 (`stop-pending`, `Retry-After: 2`) or a lost reply, keep the order and
+retry. A 409 `order-lifted` retires an old order without reapplying it.
+`conn.state.orderId` identifies the latest pending or current saved stop.
+It is absent after release or for a legacy stop without an ID. Treat
+`persisted: false` as pending. Connection hints never acknowledge an HTTP order.
+
+A site stop (`revokeKey: false`) closes the workstation link silently.
+New links get retryable `handshake_busy` with `retryAfterMs: 5000` before
+`ready`. The same running client keeps its pairing and shares. After the
+owner reopens with a passkey, its next retry can serve the same session.
+Removing a workstation (`revokeKey: true`) bans its key and sends `kill`.
+Only this response includes `workstationAcked`, true for matching replies
+from every targeted link. A local workstation stop stays local.
 
 When a previously verified workspace stops answering, the first missed check
 starts a ten-second grace period. Expiry releases control and pauses the open

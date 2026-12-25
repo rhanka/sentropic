@@ -34,7 +34,7 @@ export const predecessorBarrierMs = 7_000;
 export const brokerAuthBootCapMs = 5_900;
 
 export const predecessorSql =
-  'select broker_generation from remote.v1_control_state where singleton_id = true';
+  'select broker_generation, boot_id from remote.v1_control_state where singleton_id = true';
 
 /** A retry after a lost response reuses the same boot and generation. */
 export const brokerClaimSql =
@@ -562,7 +562,9 @@ export function createBrokerGeneration(options: BrokerGenerationOptions = {}): B
         const row = result.rows[0];
         if (!row) {
           const current = (await pool.query<ClaimRow>(predecessorSql)).rows[0];
-          if (current && Number(current.broker_generation) !== Number(predecessor)) fenceSelf();
+          // The singleton may have returned between UPDATE and SELECT.
+          // Only a different boot can permanently supersede this worker.
+          if (current && current.boot_id !== bootId && Number(current.broker_generation) !== Number(predecessor)) fenceSelf();
           return { kind: 'unavailable' };
         }
         brokerGeneration = toNumber(row.broker_generation);
