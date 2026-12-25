@@ -23,6 +23,11 @@ function start(recoveryRequired = false) {
   const broker = new RemoteBroker(clock, audit, { controlState: state, isSuperseded: () => replaced });
   return {
     broker, state,
+    /** What it does every two seconds: it says its lock again, and without one it opens again what it holds. */
+    beat() {
+      broker.refreshConnState();
+      broker.reconfirmObservations();
+    },
     /** Another server takes its place. */
     replace() {
       replaced = true;
@@ -98,7 +103,7 @@ for (const way of ['stops, and starts again locked', 'gives its place to another
 
     if (way.startsWith('locks')) {
       await site.state.restrict('recovery_required');
-      site.broker.refreshConnState();
+      site.beat();
     } else {
       if (way.startsWith('gives')) {
         site.replace();
@@ -110,22 +115,23 @@ for (const way of ['stops, and starts again locked', 'gives its place to another
       p.now.site = site;
       p.retry();
     }
-    // The site says its lock again and again.
     for (let time = 0; time < 4; time++) {
       p.pump();
       assert.deepEqual(p.shown(), { status: en('refused.recovery-required'), text: '', open: ['Back to the list', 'Try again'] });
-      site.broker.refreshConnState();
+      site.beat();
     }
 
     assert.equal((await site.state.permit('resume-after-unclean', site.state.snapshot().stateGeneration, 'key')).ok, true);
-    site.broker.refreshConnState();
+    site.beat();
     p.pump();
     assert.equal(p.shown().status, en('terminal.cut'));
     // Then the workstation comes back with its first list.
     const back = site.workstation();
+    site.beat();
     p.pump();
     back.writes('before, and after');
     p.pump();
+    site.beat();
     assert.deepEqual([p.shown().status, p.shown().text, back.asked()], ['Viewing only', 'before, and after', [null]], 'asked for once, with all of its lines');
     assert.ok(p.shown().open.includes('Take control'));
   });
