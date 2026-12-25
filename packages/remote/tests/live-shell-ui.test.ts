@@ -314,7 +314,7 @@ test('should keep split-pane open on desktop, update cat.delta badges in-place, 
   assert.match(desktop.root.textContent!, /sentropic/);
   const sign = () => button(desktop.root, row.name!).querySelector('[role="img"]')!.getAttribute('aria-label');
   assert.match(desktop.root.textContent!, /Build review.*Claude/s);
-  assert.equal(sign(), 'working');
+  assert.equal(sign(), 'session open');
   button(desktop.root, row.name!).click();
   desktop.sockets[0].emit(opened);
   const list = desktop.root.querySelector<HTMLElement>('aside[aria-labelledby=session-list-heading]')!;

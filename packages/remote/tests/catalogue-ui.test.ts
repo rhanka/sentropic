@@ -72,7 +72,7 @@ test('session navigation retains focus and marks only the selected workstation a
   socket.emit(snapshotEnd(4, 'studio', 'b'));
   const updated = () => button(fixture.root, other.name);
   assert.equal(updated().textContent, 'Nightly runCodex', 'a sign has no word next to it');
-  assert.equal(signOf(updated()), 'working');
+  assert.equal(signOf(updated()), 'session open');
   assert.doesNotMatch(fixture.root.innerHTML, /desk|studio/, 'the identifier of a workstation is not its name');
   updated().focus();
   socket.emit({ t: 'cat.delta', ch: 1, catSeq: 5, nodeId: 'studio', upserts: [{ ...other, workStatus: 'idle' }], removes: [] });

@@ -13,7 +13,8 @@ const LATEST = 8.64e15;
 /** As far as a workstation counts the messages of a session. */
 const MESSAGES = 4096;
 
-type Activity = typeof ACTIVITIES[number];
+/** `open` is of this page alone: nobody has read a state yet. */
+type Activity = typeof ACTIVITIES[number] | 'open';
 /** One limit of the quota: what is left of it in percent, and when it starts again. */
 export interface QuotaWindow { readonly kind: typeof WINDOWS[number]; readonly left: number; readonly reset: number }
 export interface Measured {
@@ -37,9 +38,10 @@ export interface Measured {
   readonly jobs?: { readonly open: number; readonly attention: number };
 }
 
-// An older workstation gives the state alone. Where the conversation is not read, there is only the word of the agent.
+// An older workstation gives the state alone. Where the conversation is not read, there is only the word of the agent. Every
+// session says « working » from its start, also at rest or in front of a question: that word only tells that it is there.
 const FORMER = new Map<unknown, Activity>([['busy', 'working'], ['waiting', 'waiting_human'], ['idle', 'idle'], ['shell', 'unknown']]);
-const DECLARED = new Map<unknown, Activity>([['working', 'working'], ['waiting', 'waiting_human'], ['idle', 'idle']]);
+const DECLARED = new Map<unknown, Activity>([['working', 'open'], ['waiting', 'waiting_human'], ['idle', 'idle']]);
 
 const among = <Word>(words: readonly Word[], value: unknown) => words.find((word) => word === value);
 const isCount = (value: unknown, least: number, most = Number.MAX_SAFE_INTEGER): value is number =>
