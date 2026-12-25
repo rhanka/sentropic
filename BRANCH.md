@@ -46,6 +46,7 @@
 - [x] Give usable phone sessions the full viewport below the toolbar. Keep the recovery guide when needed, contain drawer keyboard focus and check the explicit action in Chromium.
 - [x] Register the pane API and stylesheet in reference validation. Align the two version assertions and record the scoped CSS hooks.
 - [x] Enable both Entropic palettes with the published 0.23 stylesheet used by Svelte 0.74. Select the browser palette before mounting.
+- [x] Open and select a session on row activation. Keep group actions in the drawer, retain the scope and activity tab on return, and center the composer prompt at the existing production size.
 - [x] Replace the proof browser with the authenticated 360 by 640 session screen. Check touch targets, language, geometry and activity coverage. Adapt the candidate driver.
 - [x] Check split storage and sizing, isolated scroll, hostile text, drawer focus, the current draft and the reading position through both return paths.
 - [x] Keep the rail full height when every group is folded. Indent the session labels as well as the groups and distinguish the selected scope.

@@ -1,5 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte';
+  import FolderGit2 from '@lucide/svelte/icons/folder-git-2';
+  import Layers2 from '@lucide/svelte/icons/layers-2';
   import MessageCircle from '@lucide/svelte/icons/message-circle';
   import Pin from '@lucide/svelte/icons/pin';
   import { AgentRow, Badge, StatusDot } from '@sentropic/design-system-svelte';
@@ -16,6 +18,14 @@
   let { nodes, words, expanded = [], selectedKey = null, onToggle, onSelect, onOpenConversation }: Props = $props();
   let nav: HTMLElement | undefined = $state();
   const open = (key: string): boolean => expanded.includes(key);
+  function activateAgent(node: PaneItem): void {
+    onSelect?.(node.key);
+    if (node.canOpen !== false) onOpenConversation?.(node.key);
+  }
+  function toggle(key: string): void {
+    if (open(key)) pendingFocus = key;
+    onToggle?.(key, !open(key));
+  }
   // AgentRow nests its buttons inside its own root, so the first focusable control
   // of a row is a descendant button, not a direct child.
   // Keys may contain quotes, brackets or escapes. They never become part of a selector.
@@ -107,7 +117,7 @@
   <!-- Owner 01/12: unknown roles show no placeholder word. The row keeps the
     native disclosure/name pattern with a discreet DS StatusDot tint instead. -->
   {#if node.children.length > 0}<button type="button" aria-expanded={open(node.key)} aria-label={(open(node.key) ? words?.collapse ?? 'Collapse' : words?.expand ?? 'Expand') + ' ' + node.label} onclick={() => { if (open(node.key)) pendingFocus = node.key; onToggle?.(node.key, !open(node.key)); }}><span aria-hidden="true">{open(node.key) ? '▾' : '▸'}</span></button>{/if}
-  <button type="button" aria-current={selectedKey === node.key ? 'true' : undefined} onclick={() => onSelect?.(node.key)}>
+  <button type="button" aria-current={selectedKey === node.key ? 'true' : undefined} onclick={() => activateAgent(node)}>
     <StatusDot tone={node.status ?? 'neutral'} />
     <span title={node.label}>{node.label}</span>
     {#if node.childCount > 0}<Badge shape="circle" size="sm" aria-label={`${node.childCount} sub-agents`}>{node.childCount}</Badge>{/if}
@@ -115,7 +125,7 @@
     {:else if node.children.length === 0 || open(node.key) ? node.own === 'awaiting' : node.decision === 'awaiting'}<Badge tone="warning">Attendue</Badge>{/if}
     {#if node.pinned}<span role="img" aria-label={`Pinned ${node.label}`}><Pin size={12} aria-hidden="true" /></span>{/if}
   </button>
-  {#if onOpenConversation}<button type="button" aria-label={`Ouvrir la conversation ${node.label}`} onclick={() => onOpenConversation(node.key)}><MessageCircle size={14} aria-hidden="true" /></button>{/if}
+  {#if onOpenConversation && node.canOpen !== false}<button type="button" aria-label={(words?.open ?? 'Ouvrir la conversation') + ' ' + node.label} onclick={() => activateAgent(node)}><MessageCircle size={14} aria-hidden="true" /></button>{/if}
 {/snippet}
 
 {#snippet row(node: PaneItem)}
@@ -125,19 +135,23 @@
       class:unknownRole={!node.role} class:painted={Boolean(node.renderSession)} use:decorate={{ node, words, expanded: open(node.key) }}>
       <AgentRow name={node.label} role={node.role ?? undefined} status={node.status ?? "neutral"}
         childCount={node.childCount} decision={open(node.key) || !node.children.length ? node.own : node.decision} pinned={node.pinned} expanded={open(node.key)}
-        selected={selectedKey === node.key} onActivate={() => onSelect?.(node.key)}
+        selected={selectedKey === node.key} onActivate={() => activateAgent(node)}
         onToggle={show => { if (!show) pendingFocus = node.key; onToggle?.(node.key, show); }}
-        onOpenConversation={node.kind === "agent" && node.canOpen !== false && onOpenConversation
-          ? () => onOpenConversation(node.key) : undefined}
+        onOpenConversation={node.canOpen !== false && onOpenConversation ? () => activateAgent(node) : undefined}
         openConversationLabel={(words?.open ?? "Ouvrir la conversation") + " " + node.label} />
     </div>
     {:else if node.kind === 'agent' && node.role !== null}
-      <AgentRow name={node.label} role={node.role} status={node.status ?? 'neutral'} childCount={node.childCount} decision={node.children.length === 0 || open(node.key) ? node.own : node.decision} pinned={node.pinned} expanded={open(node.key)} selected={selectedKey === node.key} onToggle={(next) => { if (!next) pendingFocus = node.key; onToggle?.(node.key, next); }} onActivate={() => onSelect?.(node.key)} onOpenConversation={onOpenConversation ? () => onOpenConversation(node.key) : undefined} />
+      <AgentRow name={node.label} role={node.role} status={node.status ?? 'neutral'} childCount={node.childCount} decision={node.children.length === 0 || open(node.key) ? node.own : node.decision} pinned={node.pinned} expanded={open(node.key)} selected={selectedKey === node.key} onToggle={(next) => { if (!next) pendingFocus = node.key; onToggle?.(node.key, next); }} onActivate={() => activateAgent(node)} onOpenConversation={node.canOpen !== false && onOpenConversation ? () => activateAgent(node) : undefined} />
     {:else if node.kind === 'agent'}
       {@render agentFallback(node)}
     {:else}
-      {#if node.children.length > 0}<button type="button" aria-expanded={open(node.key)} aria-label={(open(node.key) ? words?.collapse ?? 'Collapse' : words?.expand ?? 'Expand') + ' ' + node.label} onclick={() => { if (open(node.key)) pendingFocus = node.key; onToggle?.(node.key, !open(node.key)); }}><span aria-hidden="true">{open(node.key) ? '▾' : '▸'}</span></button>{/if}
-      <button type="button" aria-current={selectedKey === node.key ? 'true' : undefined} onclick={() => onSelect?.(node.key)}>{node.label}</button>
+      {#if node.children.length > 0}<button type="button" aria-expanded={open(node.key)} aria-label={(open(node.key) ? words?.collapse ?? 'Collapse' : words?.expand ?? 'Expand') + ' ' + node.label} onclick={() => toggle(node.key)}><span aria-hidden="true">{open(node.key) ? '▾' : '▸'}</span></button>{/if}
+      <button type="button" class="group" aria-current={selectedKey === node.key ? 'true' : undefined}
+        onclick={() => { onSelect?.(node.key); if (words && node.children.length > 0) toggle(node.key); }}>
+        {#if node.kind === 'portfolio'}<Layers2 size={14} aria-hidden="true" />
+        {:else if node.kind === 'workspace'}<FolderGit2 size={14} aria-hidden="true" />{/if}
+        {node.label}
+      </button>
     {/if}
     {#if node.children.length > 0 && open(node.key)}
       <ul>
@@ -156,6 +170,7 @@
     min-inline-size: 44px; min-block-size: 44px;
   }
   .remote > button[aria-current=true] { font-weight: 650; }
+  .group { display: inline-flex; align-items: center; gap: .375rem; }
   .line { min-width: 0; }
   .line :global(.st-agentRow__main) { min-block-size: 44px; }
   .line :global(.st-agentRow__role) { font-size: var(--remote-chat-detail-size, .8125rem); }

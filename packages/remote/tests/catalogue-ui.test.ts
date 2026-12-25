@@ -83,8 +83,7 @@ test('session navigation retains focus and marks only the selected workstation a
   same(fixture.root.ownerDocument.activeElement, updated());
   assert.equal(signOf(updated()), 'idle');
   updated().click();
-  assert.equal(fixture.surfaces.length, 0, 'selection alone never opens');
-  openConversation(fixture.root, other.name).click();
+  assert.equal(fixture.surfaces.length, 1, 'the selected row opens its terminal');
   socket.emit(opened);
   assert.equal(updated().getAttribute('aria-current'), 'true');
   assert.equal(fixture.root.querySelectorAll('[aria-current]').length, 1);
@@ -92,7 +91,7 @@ test('session navigation retains focus and marks only the selected workstation a
   same(fixture.root.ownerDocument.activeElement, button(fixture.root, 'Back to the sessions'));
   button(fixture.root, 'Close terminal').click();
   same(fixture.root.ownerDocument.activeElement, updated());
-  same(fixture.root.querySelector('[aria-current]'), null);
+  same(fixture.root.querySelector('[aria-current]'), updated());
 });
 
 test('the name of the workstation shows once it comes, next to the title, and leaves with its link', async t => {

@@ -100,8 +100,7 @@ test('a row stays the same button through updates and opening is a separate capa
   only(session('a', { preview: 'Done' }), session('b', { disabled: true }));
   same(button(list, 'Session a'), row, 'a tap that has begun reaches its row');
   row.click();
-  assert.deepEqual(selected, []);
-  openConversation(list, 'Session a').click();
+  button(list, 'Session b').click();
   assert.throws(() => openConversation(list, 'Session b'));
   assert.deepEqual(selected, ['a']);
   draw([{ id: 'all', label: '', sessions: [session('a'), session('b')] }], { activeId: 'b' });

@@ -116,6 +116,7 @@ test('should resize by finger or keyboard, remember a gesture and scroll both zo
   await split.tap();
   assert.equal(await saved(), null);
   await row.tap();
+  await page.getByRole('button', { name: messages['sessions.back'].fr, exact: true }).tap();
   const box = (await split.boundingBox())!;
   await swipe(page, { x: box.x + 120, y: box.y + 22 }, { y: -200 });
   await checkSize(50);
@@ -151,6 +152,7 @@ test('should render hostile share text literally under the site policy', async t
   await page.reload();
   await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name });
   await page.getByRole('button', { name, exact: true }).tap({ timeout: 5000 });
+  await page.getByRole('button', { name: messages['sessions.back'].en, exact: true }).tap();
   const pane = page.locator('.remote-pane');
   assert.equal(await pane.getByText(workspace, { exact: true }).count(), 1);
   assert.equal(await pane.getByText(name, { exact: true }).count(), 2);
@@ -158,14 +160,10 @@ test('should render hostile share text literally under the site policy', async t
   assert.equal(await page.title(), 'Sentropic Remote');
 });
 
-test('should keep the draft and reading place while changing the selected row in the drawer', async t => {
+test('should open on tap, keep the drawer scope and return to the draft with Enter', async t => {
   const { page, row, desk } = await paneFixture(t, 'en', 'light');
   await row.tap();
   const pane = page.locator('.remote-pane');
-  assert.equal(await row.getAttribute('aria-current'), 'true');
-  assert.equal(await page.locator('#conversation').isVisible(), false);
-  const open = page.getByRole('button', { name: 'Open conversation ' + names.en[0], exact: true });
-  await open.tap();
   assert.equal((await desk.next('term.open')).sid, shares[0]);
   const thread = page.locator('#conversation').getByRole('log');
   const draft = page.locator('st-chat-composer textarea');
@@ -178,32 +176,68 @@ test('should keep the draft and reading place while changing the selected row in
   await draft.fill('Still writing', { timeout: 5000 });
   await thread.evaluate(el => { el.scrollTop = 100; });
   const sessions = page.locator('#main-panel').getByRole('button', { name: messages['sessions.back'].en, exact: true });
+  const workspace = pane.getByRole('button', { name: 'sentropic', exact: true });
+  const activity = pane.locator('[data-zone=activity]');
   for (const returnBy of ['escape', 'same']) {
     await sessions.tap();
-    await pane.getByRole('button', { name: names.en[1], exact: true }).tap();
+    assert.equal(await row.getAttribute('aria-current'), 'true');
+    await activity.getByText(names.en[0], { exact: true }).waitFor();
+    await workspace.tap();
+    assert.equal(await workspace.getAttribute('aria-current'), 'true');
+    assert.equal(await row.count(), 0);
+    await pane.getByRole('button', { name: 'Expand sentropic', exact: true }).tap();
     assert.equal(await page.locator('#main-panel').evaluate(el => el.inert), true);
     await pane.getByRole('tab', { name: messages['pane.decisions'].en }).focus();
     await page.keyboard.press('Tab');
     assert.equal(await page.locator('aside[slot=side-pane] > .st-navShell__header button:focus').count(), 1);
     if (returnBy === 'escape') await page.keyboard.press('Escape');
-    else await open.tap();
+    else await row.press('Enter');
     assert.equal(await draft.inputValue(), 'Still writing');
     assert.equal(await thread.evaluate(el => el.scrollTop), 100);
     assert.equal(await sessions.evaluate(el => document.activeElement === el), true);
+    if (returnBy === 'escape') {
+      await sessions.tap();
+      assert.equal(await workspace.getAttribute('aria-current'), 'true');
+      await row.press('Enter');
+    }
   }
+  await sessions.tap();
+  assert.equal(await row.getAttribute('aria-current'), 'true');
+  await activity.getByRole('tab', { name: messages['pane.tracking'].en }).tap();
+  await row.press('Enter');
+  await sessions.tap();
+  await activity.getByText(names.en[0], { exact: true }).waitFor({ timeout: 2000 });
+  assert.equal(await activity.getByRole('status').innerText(), messages['pane.trackingUnavailable'].en);
+});
+
+test('should keep the header title, tabs and centered composer at the production text size', async t => {
+  const { page, row } = await paneFixture(t, 'fr', 'light', 'desktop');
+  await row.press('Enter');
+  const composer = page.locator('st-chat-composer textarea');
+  await composer.waitFor();
+  const controls = page.locator('.remote-name > strong, .remote-tabs > button, st-chat-composer textarea');
+  assert.ok(await controls.count() >= 4);
+  assert.deepEqual(await controls.evaluateAll(nodes => [...new Set(nodes.map(node => getComputedStyle(node).fontSize))]), ['12px']);
+  const center = await composer.evaluate(node => {
+    const style = getComputedStyle(node);
+    return parseFloat(style.paddingBlockStart) + parseFloat(style.lineHeight) / 2 - node.clientHeight / 2;
+  });
+  assert.ok(Math.abs(center) <= 1, `First line is ${center}px from the middle of the field`);
 });
 
 for (const lang of ['fr', 'en'] as const) for (const theme of ['light', 'dark'] as const) {
   for (const device of ['phone', 'desktop'] as const) {
     test(`should open a conversation from the ${device} list in ${lang}, ${theme}`, async t => {
       const { page, desk } = await paneFixture(t, lang, theme, device);
+      const tree = page.locator('[data-zone=tree]');
+      assert.equal(await tree.getByText('sent-tech-design-system', { exact: true }).count(), 1);
       const capture = async (state: string) => {
         await page.mouse.move(0, 0);
         await page.evaluate(() => document.fonts.ready.then(() => undefined));
         await page.screenshot({ path: `/shots/today-${device}-${state}-${lang}-${theme}.png`, animations: 'disabled' });
       };
       if (device === 'phone') await capture('list');
-      const open = page.getByRole('button', { name: messages['pane.open'][lang] + ' ' + names[lang][1], exact: true });
+      const open = page.getByRole('button', { name: names[lang][1], exact: true });
       await open.click({ timeout: 2000 });
       assert.equal((await desk.next('term.open')).sid, shares[1]);
       await page.locator('#conversation').getByText(lang === 'fr' ? /La reprise garde le curseur/ : /Reconnect keeps the terminal cursor/).waitFor({ timeout: 5000 });
@@ -222,6 +256,7 @@ for (const lang of ['fr', 'en'] as const) for (const theme of ['light', 'dark'] 
 test('should keep one-sided accents off rounded controls', async t => {
   const { page, row } = await paneFixture(t, 'fr', 'light');
   await row.tap();
+  await page.getByRole('button', { name: messages['sessions.back'].fr, exact: true }).tap();
   assert.equal(await row.getAttribute('aria-current'), 'true');
 
   const accents = await page.locator('body *').evaluateAll(elements => elements.flatMap(element => {
