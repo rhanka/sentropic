@@ -51,7 +51,8 @@ export function answers(sid: string, fetcher: typeof fetch, terminal: Pick<Reach
   /** What is known for sure stays. Only an answer on its way, or without a proof, can still change. */
   const changes = ({ step }: Answer) => step === 'sending' || step === 'pending' || step === 'uncertain';
 
-  function reconcile({ approvalId, disposition }: Fields) {
+  function reconcile({ state, approvalId, disposition }: Fields) {
+    if (state !== undefined && state !== 'delivery') return;
     const answer = typeof approvalId === 'string' && cards.get(approvalId);
     if (!answer || !changes(answer)) return;
     if (disposition === 'applied' || disposition === 'refused' || disposition === 'uncertain') turn(answer, disposition);
@@ -61,7 +62,7 @@ export function answers(sid: string, fetcher: typeof fetch, terminal: Pick<Reach
     const { approvalId, argsDigest } = answer.card;
     const { signal } = answer.post = new AbortController();
     turn(answer, 'sending');
-    // What has not left by then never does.
+    // The deadline ends the HTTP wait. A later stream receipt still counts.
     answer.deadline = setTimeout(() => { turn(answer, 'uncertain'); answer.post!.abort(); changed(); }, RECEIPT_MS);
     let reply: { readonly ok: boolean; readonly said: Fields } | undefined;
     let status = 0;
@@ -78,7 +79,7 @@ export function answers(sid: string, fetcher: typeof fetch, terminal: Pick<Reach
     if (!changes(answer) || cards.get(approvalId) !== answer) return;
     if (reply?.ok && reply.said.approvalId === approvalId) {
       const { disposition } = reply.said;
-      if (disposition === 'applied' || disposition === 'refused') reconcile(reply.said);
+      if (disposition === 'applied' || disposition === 'refused') turn(answer, disposition);
       else if (answer.step !== 'uncertain') turn(answer, status === 202 && disposition === 'pending' ? 'pending' : 'uncertain');
     } else if (answer.step !== 'uncertain') {
       const reason = reply?.said.reason;
@@ -95,7 +96,7 @@ export function answers(sid: string, fetcher: typeof fetch, terminal: Pick<Reach
     if (answer.step !== 'asking') return;
     const { requests, revision } = context();
     const { view, epoch } = terminal.snapshot();
-    if (view && epoch !== undefined && revision === answer.revision && requests.includes(answer.request)) void post(answer, view, epoch, revision);
+    if (view && epoch !== undefined && revision === answer.revision && requests.some(({ card }) => card === answer.card)) void post(answer, view, epoch, revision);
     else turn(answer, 'unsent');
     changed();
   }
@@ -106,7 +107,7 @@ export function answers(sid: string, fetcher: typeof fetch, terminal: Pick<Reach
     choose(request: Permission, value: string) {
       const { card } = request;
       const { requests, revision } = context();
-      if (!card || !requests.includes(request) || (cards.get(card.approvalId)?.step ?? 'unsent') !== 'unsent') return;
+      if (!card || !requests.some(item => item.card === card) || (cards.get(card.approvalId)?.step ?? 'unsent') !== 'unsent') return;
       const answer: Answer = { request, revision, card, value, step: 'asking', why: [] };
       cards.set(card.approvalId, answer);
       terminal.withControl(() => leave(answer), () => {
@@ -120,7 +121,7 @@ export function answers(sid: string, fetcher: typeof fetch, terminal: Pick<Reach
       const { revision } = context();
       let cancelled = false;
       for (const answer of cards.values()) {
-        if (answer.step === 'asking' && (!waiting.includes(answer.request) || answer.revision !== revision)) {
+        if (answer.step === 'asking' && (!waiting.some(item => item.card === answer.card) || answer.revision !== revision)) {
           turn(answer, 'unsent');
           cancelled = true;
         }

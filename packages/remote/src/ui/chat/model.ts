@@ -114,7 +114,8 @@ function reduce(turns: Turns, { type, streamId, data }: Piece): void {
         target: plain(target), detail: plain(detail), scope: String(scope), expiresAt: Number(expiresAt),
         cut: cut(data) || shortened(target) || shortened(detail),
         ...(typeof approvalId === 'string' && /^[A-Za-z0-9_-]{32}$/.test(approvalId) &&
-          typeof argsDigest === 'string' && /^[a-f0-9]{64}$/.test(argsDigest) && Number.isSafeInteger(expiresAt) && !cut(data)
+          typeof argsDigest === 'string' && /^[a-f0-9]{64}$/.test(argsDigest) && Number.isSafeInteger(expiresAt) &&
+          !cut(data) && !data.masked && !data.reason
           ? { card: { approvalId, argsDigest, request: target } } : {}),
       });
     } else if (data.state === 'approval_resolved') {
