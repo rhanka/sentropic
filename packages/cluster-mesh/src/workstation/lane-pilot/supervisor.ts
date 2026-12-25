@@ -53,8 +53,6 @@ export async function executeSupervisedLane(plan: SupervisorRunPlan, deps: Super
   const { runId, req, policy, stateDir, worktree, model, runTmp, resultPath, manifestPath, doneFile } = plan;
   const runsDir = join(stateDir, 'runs'), stdoutLog = join(runsDir, `${runId}.stdout.log`), stderrLog = join(runsDir, `${runId}.stderr.log`);
   mkdirSync(runsDir, { recursive: true, mode: 0o700 }); mkdirSync(runTmp, { recursive: true, mode: 0o700 });
-  const profile = (deps.profiles ?? { agy: createAgyProcessProfile(), vibe: createVibeProcessProfile() })[req.profile];
-  const idleMs = req.idleTimeoutMs ?? profile.defaultIdleTimeoutMs;
   const maxDurationMs = Math.min(HARD_MAX_DURATION_MS, req.maxDurationMs ?? DEFAULT_MAX_DURATION_MS);
   const startedAt = new Date().toISOString();
   const baseManifest = (state: LaneState, extra: Partial<LaneOwnershipManifest> = {}): LaneOwnershipManifest => ({
@@ -83,6 +81,9 @@ export async function executeSupervisedLane(plan: SupervisorRunPlan, deps: Super
   const capacity: CapacityAdmission = deps.capacity ?? createFileCapacityAdmission({ stateDir, policy, generationId: 'lane-pilot' });
   let leasedSlot: { index: number; fd: number } | undefined, reservedCapacity = false;
   try {
+    if (req.profile === 'stp') return finish('failed', { code: 'lane-job-invalid' });
+    const profile = (deps.profiles ?? { agy: createAgyProcessProfile(), vibe: createVibeProcessProfile() })[req.profile];
+    const idleMs = req.idleTimeoutMs ?? profile.defaultIdleTimeoutMs;
     const gitCtx = prepareLanePrivateGitDir({ commonGitDir: worktree.commonGitDir, worktree: worktree.worktree, runTmp, branch: worktree.branch, baseSha: worktree.baseSha });
     const promptFile = join(runTmp, 'prompt.txt'); writeFileSync(promptFile, req.harness.prompt, { mode: 0o600 });
     const gate = await acquireProfileGate({ profile: req.profile, lane: req.laneName, policy }, { ...deps.gateDeps, ...(gateStore ? { store: gateStore } : {}) });
@@ -138,7 +139,7 @@ export async function executeSupervisedLane(plan: SupervisorRunPlan, deps: Super
   } catch (err) {
     return finish('failed', { code: 'cli-process-failed', reason: err instanceof Error ? err.message : 'supervisor error' });
   } finally {
-    if (req.composeProjects?.length) teardownComposeProjects(req.composeProjects, deps.runCompose);
+    if (req.profile !== 'stp' && req.composeProjects?.length) teardownComposeProjects(req.composeProjects, deps.runCompose);
     if (reservedCapacity) capacity.release(runId);
     if (leasedSlot && gateStore) gateStore.dropSlot(leasedSlot);
     if (existsSync(runTmp)) { try { rmSync(runTmp, { recursive: true, force: true }); } catch { /* best-effort */ } }

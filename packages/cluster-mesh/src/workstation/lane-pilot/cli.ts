@@ -41,6 +41,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
     const stateFile = rest[0];
     if (!stateFile) { process.stderr.write('missing supervisor state file\n'); return 2; }
     const plan = JSON.parse(readFileSync(stateFile, 'utf8')) as SupervisorRunPlan;
+    if (plan.req.profile === 'stp') return LANE_EXIT_REFUSED;
     const lock = plan.lockRef ? rehydrateExternalWorktreeLock(plan.lockRef) : undefined;
     lock?.stampSupervisor(process.pid);
     const capacity = createFileCapacityAdmission({ stateDir: plan.stateDir, policy: plan.policy, generationId: 'lane-pilot' });

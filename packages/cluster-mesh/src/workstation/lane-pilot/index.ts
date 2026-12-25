@@ -73,6 +73,7 @@ export function createLanePilot(opts: LanePilotOptions = {}): LanePilotPort {
         ...(opts.readCgroup ? { readCgroup: opts.readCgroup } : {}),
       });
       if (!caller.ok) return refused(req, runId, stateDir, caller.code, caller.reason);
+      if (req.profile === 'stp') return refused(req, runId, stateDir, 'lane-job-invalid', 'stp launch unavailable');
       const modelRes = resolveLaneModel(policy, req.profile, req.model, req.effort);
       if (!modelRes.ok) return refused(req, runId, stateDir, modelRes.code, modelRes.reason);
       const wt = verifyDedicatedWorktree(req.worktree, req.authorizedRepoRoot);
@@ -148,8 +149,8 @@ export function createLanePilot(opts: LanePilotOptions = {}): LanePilotPort {
           if (raw) { try { lanes.push(JSON.parse(raw) as LaneOwnershipManifest); } catch { /* skip */ } }
         }
       }
-      const quotaBlocked: Record<HeadlessEngineProfile, string | null> = { agy: null, vibe: null };
-      for (const p of ['agy', 'vibe'] as const) {
+      const quotaBlocked: Record<HeadlessEngineProfile, string | null> = { agy: null, vibe: null, stp: null };
+      for (const p of ['agy', 'vibe', 'stp'] as const) {
         const dir = resolveProfileGateDir(p);
         quotaBlocked[p] = dir ? (readOpt(join(dir, 'quota-block'))?.trim() ?? null) : null;
       }
