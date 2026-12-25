@@ -100,6 +100,8 @@ const HELD: readonly MessageKey[] = ['control.granted', 'control.unsure', 'contr
 const CLOSED: readonly MessageKey[] = ['terminal.keys.check', 'terminal.keys.take', 'terminal.keys.wait'];
 /** An open the workstation leaves unanswered this long ends in a message and a retry. */
 export const OPEN_TIMEOUT_MS = 10_000;
+/** An opening that the site refuses for now is asked again by itself after each of these waits, then by the person alone. */
+export const RETRY_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 15_000, 30_000] as const;
 /** A workstation whose link broke without a word is back at most this long after. A control lasts 30 s. */
 export const AWAY_MS = 47_000;
 /** The site keeps the control of a page whose link was cut this long, and lets nobody have it. */
@@ -221,6 +223,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   let pendingBytes = 0;
   let credit = receiveWindow(ch, send);
   let cancelOpenTimeout: (() => void) | undefined;
+  // How many times the opening was asked again by itself since something new could change the answer.
+  let tries = 0;
   // The list named this session since the last cut or lock.
   let listed = true;
   // The workstation is away while this page stays connected: the terminal keeps its content.
@@ -244,14 +248,27 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       options.reconnect();
       return;
     }
+    tries = 0;
+    // Another try can be on its way: the site forgets it first.
     if (mustRequest || leaveOpen()) request();
   }, 'primary');
   reopen.hidden = true;
   if (!options.toolbar) status.after(reopen);
 
-  function settleOpen() {
+  /** One wait at a time: for the answer to an opening, or before it is asked again. */
+  function wait(delay: number, then: () => void) {
+    endWait();
+    const timer = setTimeout(then, delay);
+    (timer as unknown as { unref?: () => void }).unref?.();
+    cancelOpenTimeout = () => clearTimeout(timer);
+  }
+  function endWait() {
     cancelOpenTimeout?.();
     cancelOpenTimeout = undefined;
+  }
+
+  function settleOpen() {
+    endWait();
     if (shows(outputStatus, 'terminal.noAnswer')) outputStatus.textContent = '';
     if (doc.activeElement === reopen) close.focus();
     reopen.hidden = true;
@@ -371,9 +388,12 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     if (recovery || applying) startOver();
   }
 
-  /** The site said no: why, and the one gesture that can help. What is on screen stays. */
-  function refuse({ say: reason, way }: Refusal) {
-    settleOpen();
+  /**
+   * The site said no: why, and the one gesture that can help. What is on screen stays. For a reason that can pass, the page
+   * asks again without a word: later each time, and not for ever.
+   */
+  function refuse({ say: reason, way }: Refusal, passes = false) {
+    endWait();
     endHold();
     mend();
     if (!mustRequest && !leaveOpen()) return;
@@ -386,15 +406,26 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     mapped = waiting = syncing = false;
     // Nobody controls a terminal that did not open.
     refused = { say: reason, way: way === 'take' ? 'retry' : way };
-    setText(status, reason);
-    if (way !== 'list') setText(reopen, WAYS[way]);
-    reopen.hidden = way === 'list';
+    const again = passes && !revoked && refused.way === 'retry' ? RETRY_DELAYS_MS[tries] : undefined;
+    setText(status, again === undefined ? reason : [reason, 'refused.again']);
+    if (way === 'list') settleOpen(); else {
+      setText(reopen, WAYS[way]);
+      reopen.hidden = false;
+    }
+    if (again !== undefined) wait(again, () => { tries++; request(true); });
     refresh();
   }
 
   /** Something new can change the answer of the site: what it refused is asked again at once. */
   function askAgain() {
+    tries = 0;
     if (refused?.way === 'retry' && mustRequest) request();
+  }
+
+  /** The site does not refuse any more. What was left on screen meanwhile goes, unless it is continued. */
+  function admit() {
+    if (refused && !opened) empty();
+    refused = undefined;
   }
 
   /** The terminal stays open, and its control can be asked for again. */
@@ -406,16 +437,18 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   }
 
   // The window leaves right behind the open: a workstation with output to replay
-  // waits for it before it answers.
-  function request() {
-    refused = undefined;
+  // waits for it before it answers. `quiet`: the page asks by itself, and what it says stays until the answer.
+  function request(quiet = false) {
     settling = undefined;
-    settleOpen();
-    if (mustRequest && !opened) empty();
+    if (!quiet) {
+      refused = undefined;
+      settleOpen();
+      if (mustRequest && !opened) empty();
+      say(opened ? 'terminal.resuming' : 'terminal.opening');
+    }
     mustRequest = false;
     credit = receiveWindow(ch, send);
     resuming = !!opened;
-    if (!stepUpRequest && !stepUpPrompt.isVisible()) setText(status, opened ? 'terminal.resuming' : 'terminal.opening');
     refresh();
     awaitOpen();
     if (send(opened ? {
@@ -427,17 +460,16 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   }
 
   function awaitOpen() {
-    const timer = setTimeout(() => {
+    wait(OPEN_TIMEOUT_MS, () => {
       if (mapped || ended || disposed) return;
+      admit();
       // A control withdrawn meanwhile stays on screen, next to the missing answer.
       setText(shows(status, 'control.revoked') ? outputStatus : status, 'terminal.noAnswer');
       mend();
       setText(reopen, 'terminal.retry');
       reopen.hidden = false;
       refresh();
-    }, OPEN_TIMEOUT_MS);
-    (timer as unknown as { unref?: () => void }).unref?.();
-    cancelOpenTimeout = () => clearTimeout(timer);
+    });
   }
 
   function address() {
@@ -1166,6 +1198,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   function hold() {
     if (disposed || ended) return;
     refused = undefined;
+    tries = 0;
     settleOpen();
     submission.lose();
     if (recovery || applying) {
@@ -1262,10 +1295,13 @@ export function openTerminal(parent: HTMLElement, options: Options) {
         case 'term.opened': {
           if (frame.sid !== sid || (opened && (frame.incarnation !== opened.incarnation ||
             frame.generation !== opened.generation))) return;
+          admit();
           const firstOpen = !opened;
           const wasResuming = resuming;
           resuming = false;
           settleOpen();
+          // A site that opens and refuses in turn is not asked for ever: only an opening that lasts starts the count again.
+          if (tries) wait(RETRY_DELAYS_MS.at(-1)!, () => { tries = 0; });
           if (!firstOpen && (mapped || wasResuming)) {
             syncing = epoch !== undefined;
             settling ??= epoch;
@@ -1419,6 +1455,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
           return;
         case 'err': {
           if (frame.retryable && frame.resuming) {
+            admit();
             settleOpen();
             fenceWrites('control.lost-link');
             settling = undefined;
@@ -1438,7 +1475,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
             return;
           }
           const refusal = refusalOf(frame.code, frame.retryable);
-          if (refusal.way === 'take' && mapped) loseControl(refusal.say); else refuse(refusal);
+          if (refusal.way === 'take' && mapped) loseControl(refusal.say); else refuse(refusal, frame.retryable);
         }
       }
     },
@@ -1486,6 +1523,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       if (disposed || ended) return;
       if (epoch !== undefined) keptUntil = Infinity;
       refused = undefined;
+      tries = 0;
       listed = false;
       endHold();
       submission.lose();

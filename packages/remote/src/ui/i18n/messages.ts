@@ -327,6 +327,8 @@ export const messages = {
   'refused.broker-generation-unconfirmed': { en: 'The site just restarted and still checks itself. Try again in a moment.', fr: 'Le site vient de redémarrer et se vérifie encore. Réessaie dans un moment.' },
   'refused.protocol-error': { en: 'This page and the site no longer understand each other. Reload the page.', fr: 'Cette page et le site ne se comprennent plus. Recharge la page.' },
   'refused.unknown': { en: 'The site refused, for a reason that this page does not know.', fr: 'Le site a refusé, pour une raison que cette page ne connaît pas.' },
+  // After a reason that can pass, as long as nobody has anything to do.
+  'refused.again': { en: 'This page tries again by itself.', fr: 'Cette page réessaie toute seule.' },
   'refused.toList': { en: 'Back to the list', fr: 'Revenir à la liste' },
   'refused.reload': { en: 'Reload the page', fr: 'Recharger la page' },
   'key.escape': { en: 'Esc', fr: 'Échap' },
