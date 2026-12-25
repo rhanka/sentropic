@@ -67,3 +67,12 @@ test('should reject a pane version different from the checked archive', t => {
   writeFileSync(manifest, JSON.stringify(local));
   assert.throws(build, /Unexpected chat-ui page candidate/u);
 });
+
+test('should reject a second design system alongside the compiled pane', t => {
+  const { dir, build } = fixture(t);
+  const second = join(dir, 'node_modules/@sentropic/design-system-svelte');
+  mkdirSync(second, { recursive: true });
+  writeFileSync(join(second, 'index.js'), 'console.info("second design system");');
+  appendFileSync(join(dir, 'src/ui/shell/app.ts'), '\nimport "@sentropic/design-system-svelte";\n');
+  assert.throws(build, /no additional Svelte design system/u);
+});

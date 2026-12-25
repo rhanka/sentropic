@@ -61,12 +61,23 @@ const result = await build({
   },
   outdir: 'dist/ui/assets',
   bundle: true,
+  metafile: true,
   write: false,
   format: 'esm',
   platform: 'browser',
   target: 'es2022',
   plugins: [xtermCsp],
 });
+// The pinned pane already embeds the design system checked by build-pane.mjs.
+// Count only modules surviving tree shaking, including transitive imports from Elements.
+const pageInputs = Object.entries(result.metafile.outputs['dist/ui/assets/app.js'].inputs)
+  .filter(([, input]) => input.bytesInOutput > 0).map(([file]) => file);
+const panes = pageInputs.filter(file => file.endsWith('/chat-ui/dist/pane/pane.js'));
+const extra = pageInputs.filter(file => /\/@sentropic\/(?:pane-)?design-system-svelte\//u.test(file));
+if (panes.length !== 1 || extra.length) {
+  throw new Error('Expected one packed pane and no additional Svelte design system: ' + [...panes, ...extra].join(', '));
+}
+console.log('Page design system via', panes[0], 'additional modules:', extra.length);
 for (const file of result.outputFiles) assertNoInlineStyle(file.text);
 await Promise.all([
   // The published stylesheet is framework-neutral; no React code enters the bundle.

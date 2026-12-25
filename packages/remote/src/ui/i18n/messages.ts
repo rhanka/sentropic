@@ -118,7 +118,8 @@ export const messages = {
   'control.refused-recent-human': { en: 'Someone recently used this terminal locally. Try again in a moment.', fr: 'Quelqu’un vient d’utiliser ce terminal sur place. Réessaie dans un moment.' },
 
   // Session list and panes
-  'pane.title': { en: 'Portfolios', fr: 'Portfolios' },
+  'pane.title': { en: 'Portfolios', fr: 'Portefeuilles' },
+  'pane.activity': { en: 'Decisions and tracking', fr: 'Décisions et suivi' },
   'pane.shared': { en: 'Shared sessions', fr: 'Sessions partagées' },
   'pane.expand': { en: 'Expand', fr: 'Développer' },
   'pane.collapse': { en: 'Collapse', fr: 'Réduire' },

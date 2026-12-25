@@ -6,6 +6,7 @@ import { t } from '../i18n/text.ts';
 function words(doc: Document): PaneWords {
   return {
     title: '', navigation: t(doc, 'sessions.title'), expand: t(doc, 'pane.expand'), collapse: t(doc, 'pane.collapse'),
+    activity: t(doc, 'pane.activity'),
     open: t(doc, 'pane.open'), resize: t(doc, 'pane.resize'), decisions: t(doc, 'pane.decisions'), tracking: t(doc, 'pane.tracking'),
     decisionsUnavailable: t(doc, 'pane.decisionsUnavailable'), trackingUnavailable: t(doc, 'pane.trackingUnavailable'),
   };
