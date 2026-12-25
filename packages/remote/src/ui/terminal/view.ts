@@ -37,6 +37,8 @@ export interface TerminalState {
   readonly take: MessageKey;
   /** Some input is not confirmed: nothing more leaves before the person has looked at the terminal. */
   readonly unsure: boolean;
+  /** Control is there, and the whole screen is still on its way: nothing leaves before it, and nothing waits for it. */
+  readonly catchingUp: boolean;
   /** What one tap on « Send » does now, here and in the conversation. */
   readonly send: SendState;
   readonly status: string;
@@ -344,7 +346,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     if (epoch === undefined) return lost ?? (uncertain ? 'control.unsure' : watching());
     if (uncertain) return 'control.unsure';
     if (syncing) return 'terminal.inputChecking';
-    if (recovery || applying) return 'terminal.resuming';
+    if (repairing()) return 'terminal.resuming';
     if (opening.going) return 'terminal.opening';
     return canType() ? 'control.granted' : 'control.requesting';
   }
@@ -488,10 +490,15 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     return hint.grantExpiresAtMs !== undefined && Date.now() >= hint.grantExpiresAtMs;
   }
 
-  function canType() {
-    return !recovery && !applying && mapped && !onHold && epoch !== undefined && !waiting && !syncing && !uncertain && !ended &&
-      !disposed && !writeFenced && !grantHintOff();
+  function inControl() {
+    return !onHold && epoch !== undefined && !waiting && !syncing && !uncertain && !ended && !disposed && !writeFenced && !grantHintOff();
   }
+
+  /** Some output was lost: the workstation sends its whole screen again, and this page draws it. */
+  const repairing = () => !!recovery || applying;
+  const canType = () => mapped && !repairing() && inControl();
+  /** Control is there, also while the site checks the last keys, and the keys open by themselves once the terminal has caught up. */
+  const catchingUp = () => mapped && repairing() && (syncing || inControl());
 
   /**
    * What answers this screen arrives, and the person sees where: its keys, a paste, its field, and what the terminal says
@@ -505,7 +512,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     return Object.freeze({
       mapped: live, ended: ended || disposed || revoked, refused: refused !== undefined, view: live && !revoked ? viewRef : undefined,
       epoch: live ? epoch : undefined, writable: canType(), status: status.textContent ?? '',
-      canAcquire: live && !take.disabled, canRelease: live && !release.disabled, take: takeName(), unsure: uncertain, send: sendState(),
+      canAcquire: live && !take.disabled, canRelease: live && !release.disabled, take: takeName(), unsure: uncertain, catchingUp: catchingUp(), send: sendState(),
     });
   }
 
@@ -519,17 +526,20 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     if (ended || disposed) return 'over';
     if (submission.active) return 'sending';
     if (wish && !detached) return 'asking';
-    if (canType()) return 'send';
+    if (canType() || catchingUp()) return 'send';
     return !uncertain && !revoked && (!take.disabled || acquiring()) ? 'take' : 'off';
   }
 
-  /** Runs now, or as soon as control is there. A refusal, a cut or a change of mind drops it. */
+  /**
+   * Runs now, or as soon as control is there. A refusal, a cut or a change of mind drops it, and so does a repair: at its
+   * end the screen says something else, that nobody has seen yet.
+   */
   function withControl(run: () => void, dropped: () => void) {
     // Each gesture has its own words.
     answering = false;
     if (canType()) { run(); return; }
     const free = snapshot().canAcquire;
-    if (uncertain || (!free && !acquiring())) { dropped(); return; }
+    if (uncertain || catchingUp() || (!free && !acquiring())) { dropped(); return; }
     const before = wish;
     wish = { run, dropped };
     delivery.textContent = '';
@@ -541,7 +551,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
 
   function settleWish() {
     const ready = canType();
-    if (!wish || (!ready && acquiring())) return;
+    if (!wish || (!ready && acquiring() && !catchingUp())) return;
     const { run, dropped } = wish;
     wish = undefined;
     if (ready) run();
@@ -579,7 +589,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     const enabled = keysOpen();
     const visible = !host.closest('[hidden], [inert]');
     surface.setInputEnabled(enabled && visible);
-    promptBar.show(sendState(), enabled, opening.going);
+    promptBar.show(sendState(), enabled, opening.going || catchingUp());
     advise(enabled);
     if (!canType()) clearConfirmations();
     for (const listener of listeners) listener(snapshot());
