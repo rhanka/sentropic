@@ -257,6 +257,6 @@ export function readPublishedQualifiedClock(
 }
 
 /** Drop the anchor: `down`, a kill, or a fence of the whole authority. */
-export function clearQualifiedClockAnchor(options: QualifiedClockAnchorOptions): void {
-  clearBootRecord(join(options.root, "remote-control", REMOTE_QUALIFIED_CLOCK_FILENAME));
+export function clearQualifiedClockAnchor(options: QualifiedClockAnchorOptions): boolean {
+  return clearBootRecord(join(options.root, "remote-control", REMOTE_QUALIFIED_CLOCK_FILENAME));
 }
