@@ -335,6 +335,7 @@ export class ConversationStream {
         catch (error) { return await this.#miss(channel, error); }
         if (this.#channel !== channel) return;
         if (!page?.verified) {
+          if (page?.retry) return; // Wait for an identified row without counting a file loss.
           // Complete startup rows may carry no session identity. Keep only the
           // size between bounded reads. A stalled fragment still costs a retry.
           if (!this.#turns && !replaced && page && !page.skipFragment &&

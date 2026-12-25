@@ -2,6 +2,7 @@
 
 ## 0.52.0
 
+- Conversations open with partial history after a slow scan. If three reads time out, you can retry the same older page.
 - Older conversation pages preserve message order, grouped tool results and image filtering across page breaks.
 - A phone can answer a shared Claude session's pending permission request
   once. The plugin checks the request ID and choice. No keystrokes are sent.
