@@ -139,8 +139,6 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   let activeRow: { row: CatalogueRow; ch: number; nodeId: string; sid: string } | undefined;
   // Latest validated `conn.state` hint of the live connection (display hint only).
   let lastConnState: ConnState | undefined;
-  // Everything was stopped, and no workstation has come since: the stop ended their programs too.
-  let halted = false;
   // The last stop of the owner that this page knows, once a site that serves has said its state.
   let stopAt: number | undefined;
   let heard = false;
@@ -169,16 +167,16 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     const hint = lastConnState;
     // A stop or a quarantine: the card at the top of the page says it, with its way out. Nothing repeats it here.
     const closed = hint !== undefined && hasRestrictiveLatch(hint.latches);
-    const why = hint && resumes(hint) ? 'resuming' : halted && catalogue.announced ? 'halted' : undefined;
-    catalogue.hush(closed || why !== undefined);
-    empty.update(ready && !activeRow && !closed && (why ? !catalogue.size : catalogue.announced), catalogue.linked, catalogue.available, why);
-    if (ready && !activeRow && !closed && !why && !halted && !catalogue.linked && !unlinkedNotified) {
+    const resuming = hint !== undefined && resumes(hint);
+    catalogue.hush(closed || resuming);
+    empty.update(ready && !activeRow && !closed && (resuming ? !catalogue.size : catalogue.announced), catalogue.linked, catalogue.available, resuming);
+    if (ready && !activeRow && !closed && !resuming && !catalogue.linked && !unlinkedNotified) {
       unlinkedNotified = true;
       options.onUnlinked?.();
     }
     // An empty list says why by itself. This line speaks for the rows on screen that the site does not confirm.
-    if (ready && (closed || (why && !catalogue.size))) status.textContent = '';
-    else if (ready && why) setText(status, why === 'resuming' ? 'terminal.resuming' : 'stop.restart');
+    if (ready && (closed || (resuming && !catalogue.size))) status.textContent = '';
+    else if (ready && resuming) setText(status, 'terminal.resuming');
     else if (ready && left && (catalogue.linked || !catalogue.size)) {
       const row = catalogue.row(left.nodeId, left.sid);
       setText(status, row && openable(row) ? 'sessions.replaced' : 'sessions.gone', { name: left.name });
@@ -281,9 +279,10 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
 
   function open(nodeId: string, row: CatalogueRow) {
     const now = active?.snapshot();
-    // A terminal that closed says to open it again from here. Until its workstation is back, it only says what to do.
-    const back = activeRow?.nodeId === nodeId && activeRow.sid === row.sid && (halted || (!now?.ended && !now?.refused));
-    if (!back && (!ready || !row.operable || row.excluded || row.instanceStatus === 'revoked')) return;
+    const stopped = lastConnState?.latches.killed === true;
+    // A terminal that closed says to open it again from here. While everything is stopped, its row only leads back to it.
+    const back = activeRow?.nodeId === nodeId && activeRow.sid === row.sid && (stopped || (!now?.ended && !now?.refused));
+    if (!back && (!ready || stopped || !row.operable || row.excluded || row.instanceStatus === 'revoked')) return;
     drawer = false;
     syncPane();
     if (back) { sessions.focus(); return; }
@@ -300,7 +299,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
       terminal: options.terminal ?? createXterm, stopIfIncarnation: options.stopIfIncarnation,
       stepUp: options.stepUp, close: closeTerminal, reconnect: renew, clock, forget: () => drafts.forget(nodeId, row.sid),
       reopen: () => open(nodeId, catalogue.row(nodeId, row.sid) ?? row),
-      getConnState: () => lastConnState, away: () => catalogue.away(nodeId), halted: () => halted, toolbar,
+      getConnState: () => lastConnState, away: () => catalogue.away(nodeId), toolbar,
       sessionAction(action) {
         if (activeRow !== current || drawer) return;
         intent('st-session-action', { id: (workspace as HTMLElement & { activeId?: string }).activeId, action });
@@ -406,7 +405,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     // The hint belongs to the old connection; a fresh one arrives on the new socket.
     lastConnState = undefined;
     if (!preserveTerminal) {
-      halted = heard = false;
+      heard = false;
       stopAt = undefined;
       left = undefined;
       drafts.clear();
@@ -474,7 +473,6 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
               if (!catalogue.announced) awaitNames();
             }
             const stopped = sleptThrough(hint) || hint.latches.killed;
-            halted ||= stopped;
             syncPane();
             options.onConnectionState?.('live', { connState: hint });
             // Every hint re-evaluates the write controls (grant held / lease expiry).
@@ -517,7 +515,6 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
           } else if (frame.t === 'cat.snapshot.part' || frame.t === 'cat.snapshot.end' || frame.t === 'cat.delta') {
             if (!catalogue.receive(frame)) return disconnect();
             if (frame.t !== 'cat.snapshot.part') {
-              if (!catalogue.away(frame.nodeId)) halted = false;
               if (activeRow?.nodeId === frame.nodeId && catalogue.away(frame.nodeId)) {
                 // An empty list without a workstation says nothing about the session.
                 active?.hold();

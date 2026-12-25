@@ -57,9 +57,7 @@ for (const [latch, path] of [['killed', '/api/v1/reactivate'], ['quarantined', '
     });
     assert.equal(statuses.at(-1), 200);
     assert.ok(statuses.slice(0, -1).every((status) => status === 202), String(statuses));
-    const next = page.getByText(fr('stop.restart'), { exact: true });
-    if (latch === 'killed') await next.waitFor(limit);
-    assert.equal(await next.count(), latch === 'killed' ? 1 : 0, 'said once, and only after a stop');
+    await page.getByRole('heading', { name: fr('empty.none'), exact: true }).waitFor(limit);
     await shoot(page, latch + '-done');
     t.diagnostic('waiting: ' + waiting.replaceAll('\n', ' | ') + ' / popup closed itself: ' + popup.isClosed());
   });

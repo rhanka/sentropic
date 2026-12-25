@@ -316,9 +316,11 @@ test('a stop ends every terminal, and nothing opens one again by itself after it
         [en('terminal.closedByStop'), '', 'Back to the list', false], name);
     }
     const count = page.asked().length;
+    button(page.root, work.name!).click();
+    assert.deepEqual([page.said(), page.asked().length], [en('terminal.closedByStop'), count], name + ': its row only leads back to it');
     socket.emit(site(undefined, '3'));
-    // The program of the workstation stopped too: nothing here can open anything, and nothing says the contrary.
-    assert.deepEqual([page.said(), page.offered().some((text) => /again|control/.test(text!))], [en('stop.restart'), false], name);
+    assert.deepEqual([page.said(), page.offered().includes('Open again'), page.offered().includes('Take control')],
+      [en('terminal.closedByStop'), name !== 'one that waits for its workstation', false], name);
     t.mock.timers.tick(60 * 60_000);
     assert.equal(page.asked().length, count, name);
   }
@@ -329,14 +331,12 @@ test('after a stop a session opens again on a tap only once its workstation is b
   const [socket] = page.sockets;
   const now = () => [page.said(), page.offered().includes('Open again')];
   socket.emit(opened);
+  // The site cuts its workstation with the stop, and this one comes back after the lift.
+  socket.emit({ ...snapshotEnd(3, 'desk', 'cut'), partCount: 0, totalRows: 0, offline: true } as never);
   socket.emit(site('killed', '2'));
   socket.emit(site(undefined, '3'));
-  assert.deepEqual(now(), [en('stop.restart'), false]);
-  // The site knows this workstation, and it is not there. Its row shows what to do, and opens nothing.
-  socket.emit({ ...snapshotEnd(3, 'desk', 'cut'), partCount: 0, totalRows: 0, offline: true } as never);
   button(page.root, 'Back to the list').focus();
-  assert.deepEqual(now(), [en('stop.restart'), false]);
-  // It slept through the stop: its program goes on, with what it shared.
+  assert.deepEqual(now(), [en('terminal.closedByStop'), false]);
   socket.emit(snapshotPart(4, 'desk', 'b', [work]));
   socket.emit(snapshotEnd(5, 'desk', 'b'));
   assert.deepEqual(now(), [en('terminal.closedByStop'), true]);
