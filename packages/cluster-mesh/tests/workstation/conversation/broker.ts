@@ -17,7 +17,7 @@ import { createStaticTrunkContractProvider } from '../../../src/workstation/loca
 import { createRemoteUpNativeEffects } from '../../../src/workstation/local/h2a/runtime/remote-agent/up-native-effects.js';
 import { createRemoteUpRunner } from '../../../src/workstation/local/h2a/runtime/remote-agent/up-runner.js';
 import { createRemoteAgentSandbox, FAKE_ENROLMENT } from '../fixtures/remote-agent-sandbox.js';
-import { answer, fakeClaude, turnEnd, user } from './fixtures.js';
+import { aiTitle, answer, fakeClaude, turnEnd, user } from './fixtures.js';
 
 type Fields = Record<string, any>;
 const cleanups: (() => void)[] = [];
@@ -86,7 +86,7 @@ export class Broker {
 export async function shared(agreed: boolean, label = 'demo', readBootMs?: () => number, workstation?: string,
   withRunner: boolean | TerminalControlPort = false) {
   const port = typeof withRunner === 'object' ? withRunner : undefined;
-  const claude = fakeClaude([user('u1', 'question'), answer('a1', 'answer'), turnEnd('e1')]);
+  const claude = fakeClaude([aiTitle(label), user('u1', 'question'), answer('a1', 'answer'), turnEnd('e1')]);
   claude.setSession({ name: label });
   const sandbox = createRemoteAgentSandbox();
   cleanups.push(() => sandbox.dispose());
