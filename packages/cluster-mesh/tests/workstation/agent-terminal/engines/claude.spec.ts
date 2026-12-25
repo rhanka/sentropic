@@ -135,3 +135,26 @@ it('sends only the accepted summary and completed calls, dropping unfinished arg
   expect(trace()[0].input).toContain('approved summary');
   expect(trace()[0].input).not.toMatch(/unapproved|opaque|superseded|old reply/);
 });
+
+it('counts unknown notices and uses a short private runtime path when the state path is long', async () => {
+  env.XDG_STATE_HOME = home + '/' + 'é'.repeat(70);
+  env.XDG_RUNTIME_DIR = home + '/run';
+  mkdirSync(env.XDG_RUNTIME_DIR, { mode: 0o700 });
+  const { loop } = await start();
+  expect(await loop.turn('notices')).toMatchObject({ status: 'done' });
+  expect(journal().at(-2)).toMatchObject({ ignoredEvents: 3 });
+  expect(trace()[0].socket.startsWith(home + '/run/stp-')).toBe(true);
+  expect(Buffer.byteLength(trace()[0].socket)).toBeLessThanOrEqual(107);
+});
+
+it('withholds a copied tool entry even when streamed in pieces', async () => {
+  const { loop, lines } = await start();
+  expect(await loop.turn('echo')).toMatchObject({ status: 'failed', cause: expect.stringContaining('copied tool history') });
+  expect(lines.join(' ')).not.toContain('[call');
+  expect(journal().some(event => event.type === 'reply')).toBe(false);
+});
+
+it('ignores booleans, negative counters and empty strings or lists in nested stats', async () => {
+  const { loop } = await start();
+  expect(await loop.turn('idle')).toMatchObject({ status: 'done' });
+});
