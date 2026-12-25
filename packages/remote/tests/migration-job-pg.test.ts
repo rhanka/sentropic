@@ -1163,19 +1163,23 @@ async function cut(site: Awaited<ReturnType<typeof controlledSite>>, change?: (a
   });
 }
 
-for (const [change, refusal, latches] of [
-  ['owner stop', 'killed', ['killed', 'quarantined']],
-  ['quarantine', 'node-quarantined', ['quarantined']],
-  ['pinned key revocation', 'public-key-revoked', []],
+for (const [change, refusal, latches, workerCode] of [
+  ['owner stop', 'killed', ['killed'], 'handshake_busy'],
+  ['owner removal with quarantine', 'killed', ['killed', 'quarantined'], 'public-key-revoked'],
+  ['quarantine', 'node-quarantined', ['quarantined'], 'node-quarantined'],
+  ['pinned key revocation', 'public-key-revoked', [], 'public-key-revoked'],
 ] as const) {
   test(`the first returning heartbeat enforces an external ${change} before any output`, { skip }, async t => {
     const site = await controlledSite(t);
     const { live, desk, phone, ready, status } = site;
     const before = live.controlState.snapshot();
-    const stop = change === 'owner stop';
-    const quarantine = stop || change === 'quarantine';
+    const stop = refusal === 'killed';
+    const removal = change === 'owner removal with quarantine';
+    const quarantine = removal || change === 'quarantine';
     const history = stop ? { reason: 'owner-kill', at: site.clock.now() } : null;
-    const revoked = latches.length ? ['other-key'] : [computeKeyFingerprint(live.config.publicKey)];
+    const pinned = computeKeyFingerprint(live.config.publicKey);
+    // A nonempty ban list on a stop removes all registered links, including the pinned one.
+    const revoked = change === 'owner stop' ? [] : quarantine ? ['other-key'] : [pinned];
     const states = phone.received.all('conn.state').length;
     await cut(site, async actor => {
       // The other writer holds the row lock. Its commit lets the waiting
@@ -1190,7 +1194,7 @@ for (const [change, refusal, latches] of [
     assert.equal(snap.brokerGeneration, before.brokerGeneration);
     assert.equal(snap.stateGeneration, before.stateGeneration + 1);
     assert.deepEqual([snap.killed, snap.quarantined, snap.overlapObserved], [stop, quarantine, quarantine]);
-    assert.deepEqual(snap.revokedNodeFingerprints, revoked);
+    assert.deepEqual(snap.revokedNodeFingerprints, removal ? [pinned, ...revoked] : revoked);
     assert.deepEqual(snap.lastStop ?? null, history);
     assert.equal(await ready(), 503);
     const first = await phone.received.next('conn.state', frame => !frame.brokerFencePending);
@@ -1201,11 +1205,12 @@ for (const [change, refusal, latches] of [
     phone.observe(3);
     assert.equal((await phone.received.next('err', frame => frame.ch === 3)).code, latches.length ? refusal : 'not-available');
     assert.deepEqual(phone.received.all('term.exit').map(frame => [frame.ch, frame.reason]),
-      [[2, refusal]]);
+      [[2, removal ? 'public-key-revoked' : refusal]]);
     const rejected = await workstation(t, live, ['s1'], 'err');
     // The page sees the durable stop. The paired worker must keep retrying.
-    assert.equal(rejected.first.code, stop ? 'handshake_busy' : refusal);
-    if (stop) assert.deepEqual([rejected.first.retryable, rejected.first.retryAfterMs], [true, 5000]);
+    assert.equal(rejected.first.code, workerCode);
+    if (workerCode === 'handshake_busy') assert.deepEqual([rejected.first.retryable, rejected.first.retryAfterMs], [true, 5000]);
+    else assert.equal(rejected.first.retryable, false);
     assert.deepEqual(rejected.all('ready'), []);
     assert.deepEqual(rejected.all('state.active'), []);
     assert.deepEqual(rejected.all('term.open'), []);
