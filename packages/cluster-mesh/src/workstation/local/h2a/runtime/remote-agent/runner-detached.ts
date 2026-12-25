@@ -12,9 +12,7 @@
  *    host re-reads `runner-authority.json` fail-closed per effect, so this IS
  *    the native invalidation (addendum Q2: no new IPC fence).
  * 3. THEN ask the runner to stop over its control socket.
- * 4. If it does not answer within the §2.3 bound, signal the EXACT verified pid,
- *    never a pattern: a pattern kill is what turns one runner into a stray
- *    `pkill` of somebody else's process.
+ * 4. Signal the verified worker and, only if it leads a separate group, its group.
  *
  * STEP 4 NEVER INTERRUPTS A STATE WRITE. A slow worker is often inside its last
  * status write when the bound expires. Killed there, it left the state lock for
@@ -35,6 +33,7 @@ import { resolveExclusionsLockPath } from "./exclusions.js";
 import { clearIdleTrunkPongAnchor, retireRunnerAuthority } from "./service.js";
 import {
   clearRemoteRunnerRecord,
+  killRunnerWorkerProcessGroup,
   readRemoteRunnerRecord,
   runnerMayBeRunning,
   refuseSelfSignal,
@@ -292,12 +291,7 @@ async function stopWorker(
     if (latest?.runnerId !== record.runnerId || latest.pid !== pid) return false;
     const current = resolveDetachedRunnerIdentity(options, latest);
     if (!current || current.token !== target.token || current.start !== target.start || current.boot !== target.boot) return false;
-    try {
-      process.kill(pid, fallbackSignal ?? "SIGKILL");
-      return true;
-    } catch {
-      return false;
-    }
+    return killRunnerWorkerProcessGroup(pid, fallbackSignal);
   });
   if (signalled === false) return { stopped: false, via: "none", response };
   if (!await endedWithin(target, REMOTE_RUNNER_DEATH_WAIT_MS)) {

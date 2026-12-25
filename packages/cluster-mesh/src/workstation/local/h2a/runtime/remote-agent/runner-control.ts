@@ -969,17 +969,17 @@ export function refuseSelfSignal(pid: number): RunnerSelfSignalRefusal | null {
   return null;
 }
 
-/** The process group of `pid`, read from `/proc`; the pid itself if unknown. */
-function groupIdOf(pid: number): number {
+/** Unknown membership cannot authorize a group signal. */
+function groupIdOf(pid: number): number | undefined {
   try {
     const raw = readFileSync(`/proc/${pid}/stat`, "utf8");
     // `pid (comm) state ppid pgrp ...`: `comm` may contain spaces and parens,
     // so the fields after it are read from the LAST `)`.
     const fields = raw.slice(raw.lastIndexOf(")") + 2).split(" ");
     const pgrp = Number.parseInt(fields[2] ?? "", 10);
-    return Number.isSafeInteger(pgrp) && pgrp > 0 ? pgrp : pid;
+    return Number.isSafeInteger(pgrp) && pgrp > 0 ? pgrp : undefined;
   } catch {
-    return pid;
+    return undefined;
   }
 }
 
@@ -995,17 +995,20 @@ function groupIdOf(pid: number): number {
  * than signalled: no runner reached through a record may cost the caller its
  * own life (`refuseSelfSignal`).
  */
-export function killRunnerWorkerProcessGroup(pid: number | undefined): boolean {
-  if (pid === undefined || !Number.isInteger(pid) || pid <= 0) return false;
+export function killRunnerWorkerProcessGroup(pid: number | undefined, signal: NodeJS.Signals = "SIGKILL"): boolean {
+  if (pid === undefined || !Number.isInteger(pid) || pid <= 1) return false;
   if (refuseSelfSignal(pid) !== null) return false;
-  try {
-    process.kill(-pid, "SIGKILL");
-    return true;
-  } catch {
-    // no group of that id (the child never left ours, or it is already gone)
+  const ownGroup = groupIdOf(process.pid);
+  if (ownGroup !== undefined && ownGroup !== pid && groupIdOf(pid) === pid) {
+    try {
+      process.kill(-pid, signal);
+      return true;
+    } catch {
+      // Fall back to the worker alone.
+    }
   }
   try {
-    process.kill(pid, "SIGKILL");
+    process.kill(pid, signal);
     return true;
   } catch {
     return false;
