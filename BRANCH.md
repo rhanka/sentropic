@@ -16,6 +16,7 @@
 - [x] #1357 is in main. #1348 is still a draft at d7a2fd9e66. Use only the summary part of its design with main's current observation and workspace checks. Coordinate the shared files before merging.
 - [x] Reproduced a stale share still displaying a summary after its channel closed. Remember the refused revision across lists and redials. An old channel cannot hide a newer share. All 176 focused tests passed.
 - [x] Reproduced a lost first summary on share replacement. A reading can precede its row but only that exact, checked share can use it. Covered a mixed list with a refused workspace. All 62 focused tests passed.
+- [x] Reproduced stale live readings on a retained row before its final notice. Drop those readings at once, keeping only the fields allowed for a finished session. Covered in `pane-relay.test.ts`.
 
 ## Plan / Todo
 - [x] **Lot 1** Validate the legacy summary and each optional pane value. Exercise the wire schema in `pane-summary.test.ts`.
@@ -24,8 +25,9 @@
   - [x] Keep pending readings separate from the last checked values during workspace verification.
 - [x] **Lot 4** Exercise withdrawal during a credit delay and 512 rows under pressure in `pane-relay.test.ts`. All 55 focused tests passed.
   - [x] Recheck the share before delivery. Keep at most 32 parts, count exact bytes and prioritize sessions waiting for a person or stuck.
-- [ ] **Lot 5** Run typecheck-remote, lint-remote and test-remote. Verify the relocation inventory and report the exact counts.
-  - [x] Check field bounds and the cluster-mesh encoder. With rendered manifests, the pane, trunk and manifest suites passed 166/166, including all six pins for Remote alone.
+- [x] **Lot 5** Both `typecheck-remote` and `lint-remote` passed. `test-remote` counted 1,651 tests, 1,518 passed, 0 failed and 133 skipped (128 PostgreSQL, 5 renders). The relocation inventory passed.
+  - [x] Check field bounds and the cluster-mesh encoder. With rendered manifests, the pane, trunk and manifest suites passed 169/169, including all six pins for Remote alone.
+  - [x] All eleven optional fields have consumers in `ui/catalogue/status.ts` and `rows.ts`. The workstation checks use fixtures, including the old three-field summary.
 
 ---
 

@@ -19,6 +19,19 @@ function eligible(row: CatalogueRow) {
     typeof row.incarnation === 'string' && !!row.incarnation && typeof row.shareRevision === 'string';
 }
 
+// The retained row can precede its final notice. Discard the live readings
+// immediately and leave the activity absent until the workstation confirms it.
+function forRow(row: CatalogueRow, value?: PaneSummary): PaneSummary | undefined {
+  if (!value || row.operable) return value;
+  const { name, lastLine, activity, model, lastProgressAt } = value;
+  return {
+    name, lastLine, state: 'unknown',
+    ...(activity === 'finished' && { activity }),
+    ...(model && { model }),
+    ...(lastProgressAt && { lastProgressAt }),
+  };
+}
+
 /** One watch on one link. A new list freezes the last checked reading until
  * its workspace answers. An unanswered check cannot publish a new reading. */
 export class SummaryWatch {
@@ -53,7 +66,7 @@ export class SummaryWatch {
       slot.pending = summary;
       return;
     }
-    slot.current = summary;
+    slot.current = forRow(slot.raw, summary);
     // Each update sends a whole catalogue. Coalesce across all sessions.
     if (this.#scheduled) return;
     this.#scheduled = true;
@@ -87,7 +100,7 @@ export class SummaryWatch {
       if (!row) this.forget(sid);
       else if (!grace?.has(sid)) {
         slot.checked = row;
-        slot.current = slot.pending ?? slot.current;
+        slot.current = forRow(row, slot.pending ?? slot.current);
         slot.pending = undefined;
         slot.frozen = false;
       }
