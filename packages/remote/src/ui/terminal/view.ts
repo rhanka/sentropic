@@ -78,6 +78,8 @@ interface Options {
   getConnState?: () => ConnStateHint | undefined;
   /** The list says that the workstation of this terminal is not connected. */
   away?: () => boolean;
+  /** What the page says of that workstation while it is gone. */
+  absence?: () => MessageKey | undefined;
   /** What was written here and has not been sent. It outlives this terminal. */
   draft?: Draft;
   /** The session left the site: nothing that was written for it stays. */
@@ -127,7 +129,7 @@ const PASSING: Partial<Readonly<Record<ExitReason, MessageKey>>> = {
 export const OPEN_TIMEOUT_MS = 10_000;
 /** An opening that the site refuses for now is asked again by itself after each of these waits, then after the last one again, as long as it takes. */
 export const RETRY_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 15_000, 30_000] as const;
-/** A workstation whose link broke without a word is back at most this long after. A control lasts 30 s. */
+/** A workstation whose link broke with the one of its site is back at most this long after. A control lasts 30 s. */
 export const AWAY_MS = 47_000;
 /** The site keeps the control of a page whose link was cut this long, and lets nobody have it. */
 const KEPT_MS = 30_000;
@@ -1288,18 +1290,27 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     }
     resuming = !!opened;
     mapped = waiting = syncing = false;
-    if (!onHold) {
-      onHold = true;
-      // A site that just started has named no workstation yet: it resumes, and its link with this one is not known to be lost.
-      if (!revoked) { say(opened && !listed ? 'terminal.resuming' : 'terminal.cut'); count(); }
-      const timer = setTimeout(() => {
-        if (!revoked) say('terminal.away');
-        refresh();
-      }, AWAY_MS);
-      (timer as unknown as { unref?: () => void }).unref?.();
-      cancelAway = () => clearTimeout(timer);
-    }
+    if (!onHold) startHold(!!opened && !listed);
     refresh();
+  }
+
+  /** `resumes`: the site has just started, and has named no workstation yet. Its link with this one is not known to be lost. */
+  function startHold(resumes: boolean) {
+    onHold = true;
+    if (!resumes) { absent(); return; }
+    if (!revoked) { say('terminal.resuming'); count(); }
+    const timer = setTimeout(() => { cancelAway = undefined; absent(); refresh(); }, AWAY_MS);
+    (timer as unknown as { unref?: () => void }).unref?.();
+    cancelAway = () => clearTimeout(timer);
+  }
+
+  /** The workstation is gone: the status says what the page says of it. A terminal that a stop closed waits for it too. */
+  function absent() {
+    const missing = options.absence?.();
+    if (after === 'terminal.closedByStop' && shows(status, after)) setText(status, missing ? [after, missing] : after);
+    if (!onHold || cancelAway || revoked || ended) return;
+    mend();
+    say(missing ?? 'workstation.gone');
   }
 
   // The list of the workstation is back and still holds this session.
@@ -1633,6 +1644,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     },
     hold,
     back,
+    absent,
     suspend() {
       offerAgain(false);
       if (disposed || ended) return;
@@ -1672,7 +1684,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       endHold();
       // Another server may not have the workstation yet. Only back() on a matching
       // catalogue row can request this cursor on the new connection.
-      onHold = waitForListing;
+      if (waitForListing) startHold(true);
       request();
     },
     disconnected() { finish('link.closed'); },
