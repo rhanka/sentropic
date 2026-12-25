@@ -1,6 +1,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
+import { gpt, installBox } from './boxed.js';
 import { runStp } from '../../../../src/workstation/agent-terminal/index.js';
 import { createModels } from '../../../../src/workstation/agent-terminal/models/index.js';
 import { trust } from '../../../../src/workstation/agent-terminal/terminal/trust.js';
@@ -15,6 +16,7 @@ function terminal(initial: string, final = 'visible reply') {
   const gateway = vi.fn(async () => ({ endpoint: 'http://fake', token: 'unused' }));
   const accounts = vi.fn(async () => [{ seat: 'mistral-vibe', status: 'active', createdAt: '' }]);
   const rows = [first, id, 'claude-fable-5-2'].map(name => ({ id: name, owned_by: name === first ? 'mistral' : 'anthropic' }));
+  rows.push({ id: gpt, owned_by: 'openai' }, { id: 'gpt-alias', owned_by: 'openai' });
   const models = createModels({
     folder, stateDir: home, env, idleMs: 0, accounts,
     gateway: { ensure: gateway, used() {}, stop: async () => {}, logFile: () => null, reload: async () => false },
@@ -121,6 +123,48 @@ it('replaces gateway rows with exact native rows even if the gateway claims an a
   const rows = await models.models();
   expect(rows.filter(row => row.id === id)).toEqual([expect.objectContaining({ local: true, state: 'ready' })]);
   expect(rows.some(row => row.id === 'claude-fable-5-2')).toBe(false);
+  expect(rows.some(row => row.provider === 'openai')).toBe(false);
+});
+
+it.each(['denied', 'unsigned'])('explains an unavailable local model (%s) without enrollment, bypass or gateway', async setup => {
+  installBox(setup, false);
+  const { play, output, gateway, accounts } = terminal(id);
+  await play([], '/model', '', '/model ' + gpt + ' anyway', '/model gpt-alias', 'text');
+  expect(output()).toContain('-  ' + gpt);
+  expect(output()).toContain(setup === 'denied' ? 'private bubblewrap sandbox' : 'not signed in for stp. Run env -i /usr/bin/bwrap');
+  expect(output()).toContain('gpt-alias: unknown model');
+  expect(output()).toContain('Answered by ' + id);
+  expect(gateway).not.toHaveBeenCalled();
+  expect(accounts).not.toHaveBeenCalled();
+});
+
+it('switches Mistral → Codex → Claude → Mistral with linked calls and a single stp journal', async () => {
+  installBox();
+  const { play, output, sent } = terminal(first);
+  await play([], 'remember TAG', '/model ' + gpt, 'one', '/model ' + id, 'one', '/model ' + first, 'last');
+  expect(sent.map(body => JSON.parse(body).model), output()).toEqual([first, first, first]);
+  expect(sessions()).toHaveLength(1);
+  expect(journal().filter(frame => frame.type === 'usage').map(frame => frame.observed)).toEqual([gpt, id]);
+  const results = journal().filter(frame => frame.type === 'outcome');
+  expect(results).toHaveLength(3);
+  const items = trace().find(frame => frame.method === 'thread/inject_items').params.items;
+  expect(items[1].call_id).toMatch(/^[a-z0-9]{9}$/);
+  expect(items).toEqual([
+    { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'remember TAG' }] },
+    { type: 'function_call', name: 'stp_read', arguments: '{"path":"other"}', call_id: items[1].call_id },
+    { type: 'function_call_output', output: results[0].result.text, call_id: items[1].call_id },
+    { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'visible reply' }] },
+  ]);
+  const claudeInput = trace().find(frame => frame.input).input;
+  expect(claudeInput).toMatch(/remember TAG.*turquoise.*violet.*answer from Codex/);
+  const messages = JSON.parse(sent[2]!).messages;
+  for (const [index, outcome] of results.entries()) {
+    const call = messages[index * 4 + 1].content[0];
+    expect(call.id).not.toBe(outcome.callId);
+    expect(messages[index * 4 + 2].content[0]).toMatchObject({ tool_use_id: call.id, content: outcome.result.text });
+  }
+  expect(JSON.stringify([items, claudeInput, messages])).not.toMatch(/vendor-id|upstream-id|scratchpad|opaque-signature/);
+  expect(messages.at(-1).content).toBe('last');
 });
 
 it('keeps three failed attempts on disk and sends the question just once on retry and return', async () => {
