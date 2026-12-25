@@ -34,8 +34,10 @@ export function privateHome(env: NodeJS.ProcessEnv, folder: string) {
     dir = join(dir, part);
     if (!lstatSync(dir, { throwIfNoEntry: false })) mkdirSync(dir, { mode: 0o700 });
     const stat = lstatSync(dir);
-    if (!stat.isDirectory() || (inside(join(base, 'sentropic/stp'), dir) !== null
-      && (stat.uid !== process.getuid?.() || (stat.mode & 0o777) !== 0o700))) throw new Error();
+    if (!stat.isDirectory()) throw new Error();
+    // A writable parent would let another user replace the private directory itself.
+    if (inside(base, dir) !== null && (stat.uid !== process.getuid?.() || (stat.mode & 0o022))) throw new Error();
+    if (inside(join(base, 'sentropic/stp'), dir) !== null && (stat.mode & 0o777) !== 0o700) throw new Error();
   }
   return path;
 }

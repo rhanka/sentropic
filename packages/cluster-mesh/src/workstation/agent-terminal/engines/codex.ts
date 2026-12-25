@@ -27,10 +27,13 @@ export const codex: Program = {
       // Metadata only. Only the boxed program opens the login and reports its method before a turn.
       const auth = lstatSync(join(state, 'auth.json'), { throwIfNoEntry: false });
       if (!auth) return { state: 'login', note: 'Codex is not signed in for stp. Run ' + login(args) };
-      if (!auth.isFile() || auth.nlink !== 1 || auth.uid !== process.getuid?.()) throw new Error();
+      if (!auth.isFile() || auth.nlink !== 1 || auth.uid !== process.getuid?.())
+        return { state: 'down', note: 'Codex requires auth.json in the private stp home to be a regular file you own, '
+          + 'without symbolic links or extra hard links.' };
       return { state: 'ready', note: 'Codex in a private sandbox. ChatGPT login checked at each turn.', run: turn => launch(args, turn) };
     } catch {
-      return { state: 'down', note: 'Codex needs a private stp home outside this repository with mode 0700.' };
+      return { state: 'down', note: 'Codex needs a private stp home outside this repository with mode 0700. '
+        + 'The state base and its sentropic directory must be owned by you and writable only by you.' };
     }
   },
 };
