@@ -1845,8 +1845,12 @@ export class RemoteBroker {
 
   #fromTrunk(link: Link, record: TrunkRecord, encodedBytes?: number): void {
     if (record.t === 'x-sx-summary') {
-      if (link.watching && !link.quiet && (encodedBytes === undefined || (ordinal(encodedBytes, 1) && encodedBytes <= 8192)) &&
-          typeof record.sid === 'string' && !link.node.withdrawn?.has(record.sid)) link.summaries?.receive(record);
+      if (!link.watching || link.quiet || typeof record.sid !== 'string' ||
+          (encodedBytes !== undefined && (!ordinal(encodedBytes, 1) || encodedBytes > 8192))) return;
+      const mark = link.node.withdrawn?.get(record.sid);
+      // A relisted share can be awaiting a workspace answer. Stage its
+      // matching notice only, without accepting anything for an absent row.
+      if (mark !== 'channel') link.summaries?.receive(record, mark === undefined);
       return;
     }
     if (record.ch === 1) {

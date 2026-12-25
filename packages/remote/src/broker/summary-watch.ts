@@ -37,17 +37,18 @@ export class SummaryWatch {
     this.#publish = publish;
   }
 
-  receive(record: SummaryNotice): void {
+  receive(record: SummaryNotice, allowEarly = true): void {
     const notice = readSummary(record);
     if (!notice) return;
     const { sid, shareRevision, summary } = notice;
     const slot = this.#slots.get(sid);
-    if (!slot) {
-      if (this.#listed.has(sid)) return;
+    if (!slot || slot.raw.shareRevision !== shareRevision) {
+      // A replacement revision may arrive before the list changes. It
+      // cannot replace the current reading until its own row is checked.
+      if (!allowEarly || (!slot && this.#listed.has(sid))) return;
       if (this.#early.size < 512 || this.#early.has(sid)) this.#early.set(sid, notice);
       return;
     }
-    if (slot.raw.shareRevision !== shareRevision) return;
     if (slot.frozen) {
       slot.pending = summary;
       return;

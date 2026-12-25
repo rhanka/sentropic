@@ -285,3 +285,42 @@ test('a stale revision on a retired channel cannot suppress a newer share', () =
   node.link.receive({ t: 'err', code: 'stale-share-revision', ch, retryable: false });
   assert.deepEqual(owner.summary(), { ...legacy, ...pane });
 });
+
+test('a new share can send its first summary before the list or during a workspace recheck', async () => {
+  const { page, station, clock } = relay({ verifyWorkspace: async ({ workspaceId }) => ({ workspaceId, name: 'Project' }) });
+  const owner = page(), node = station();
+  node.list();
+  await settle();
+  const replacement = 'b'.repeat(22);
+  node.send({ ...pane, shareRevision: replacement });
+  clock.advance(1000);
+  assert.equal(owner.summary(), undefined);
+  node.list([{ ...row, shareRevision: replacement }]);
+  await settle();
+  assert.deepEqual(owner.summary(), { ...legacy, ...pane });
+  owner.grant();
+  node.list([]);
+  await settle();
+  const fresh = 'c'.repeat(22);
+  node.list([{ ...row, shareRevision: fresh }]);
+  node.send({ ...pane, shareRevision: fresh, messages: 7 });
+  assert.equal(owner.socket.last('cat.snapshot.end').totalRows, 0);
+  await settle();
+  owner.grant();
+  assert.equal(owner.summary()?.messages, 7);
+});
+
+test('a page sees only its verified workspace even on a mixed list sent by the same workstation', async () => {
+  const { page, station, clock } = relay({ verifyWorkspace: async ({ workspaceId }) =>
+    workspaceId === 'project' ? { workspaceId, name: 'Project' } : null });
+  const owner = page(), node = station();
+  node.list([{ ...row, sid: 'other', workspaceId: 'outside' }, row]);
+  node.send({ ...pane, sid: 'other', lastLine: 'unshared' });
+  node.send(pane);
+  await settle();
+  node.send({ ...pane, sid: 'other', name: 'unshared' });
+  clock.advance(1000);
+  assert.deepEqual(owner.rows().map(item => item.sid), [row.sid]);
+  assert.deepEqual(owner.summary(), { ...legacy, ...pane });
+  assert.doesNotMatch(JSON.stringify(owner.socket.frames), /unshared/);
+});
