@@ -731,7 +731,7 @@ reason, 413 when it is too long, and 503 when the base or the sign-in fails.
 | `GET /friends` | everyone | `Contact[]`: who may play now, then the friends asked for |
 | `POST /connections {nickname}` | everyone | asks for a friend; always 204, so nobody learns whether somebody has this nickname |
 | `POST /connections/cancel {id}` | everyone | takes a request back, or removes a friend |
-| `POST /session {}` | signed in | makes this device the one of the adult, for 30 days |
+| `POST /session {}` | signed in | makes this device the one of the adult, for 30 days. 404 while `onlyKnown`, for whoever has no nickname here |
 | `POST /session/end` | everyone | signs this device out. An adult who leaves before the end of the first visit is forgotten, with their number |
 | `POST /devices {}` | nobody yet | `{digits, until}`: six digits to show, for ten minutes |
 | `GET /family` | adult | `Family`: the number, the people, their devices, the friends asked for, the agreements, and `again`: some of them are to give again |
@@ -866,6 +866,13 @@ const stopList = createStopList({ signedIn, isListed: (id) => list.has(id) }); /
   nobody. A line of another form stops the start, which names the setting only.
 - « Closed » is kept outside the base: no restart, lost volume or older copy opens
   the app. The sign-in still answers meanwhile, and no journal has an `id`.
+- While it is closed, a parent still comes in, to refuse or to erase. `onlyKnown`, an
+  option of `createAccounts`, is asked in the transaction of each `POST /session`.
+  While it says yes, an adult whose first visit is over comes in, and nobody else: no
+  person is created, no device of a child is opened, and a stranger gets the same 404
+  as whoever was erased. `letIn(person)` has the `id` of this adult, in the same
+  transaction: what the app writes there in its own tables is kept with the sign-in,
+  or not at all. The other calls are as before: the app holds back what has to wait.
 - Two accounts can be one human, and Google can let somebody in without a password
   on a phone where it is open. So the list has people of different homes.
 

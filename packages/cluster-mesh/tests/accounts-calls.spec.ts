@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { Nickname } from '../src/accounts/index.js';
+import { createAccounts, eraseAgain, type Nickname } from '../src/accounts/index.js';
 import { Adult, Browser, families, Home } from './fixtures/accounts/homes.js';
 
 /** The next numbers for the list of the owner, in place of chance. */
@@ -57,6 +57,55 @@ describe('accounts: the first visit', () => {
     expect(home.base.prepare('select count(*) as sessions from session').get()).toEqual({ sessions: 1 });
     expect([(await adult.call('/session/end', '', {}))[0], adult.cookies.size, (await adult.call('/family'))[0]]).toEqual([204, 0, 401]); // without JSON too
     adult.cookies.set('__Host-accounts', before!); expect([(await adult.call('/session/end', '', {}))[0], adult.cookies.size]).toEqual([401, 0]);
+  });
+});
+
+describe('accounts: while the app lets in only whoever is known', () => {
+  const closed = async () => { const all = await families(); const heard: string[] = []; all.home.onlyKnown = () => true; all.home.letIn = (person) => { heard.push(person); }; return { ...all, heard }; };
+  /** Everything in the base, to see that nothing has moved. */
+  const allOf = (home: Home): string => JSON.stringify(['person', 'may_play_with', 'session', 'withdrawn', 'erased'].map((table) => home.base.prepare(`select * from ${table}`).all()));
+  const headersOf = (who: Browser): string[] => { const all: string[] = []; who.last!.headers.forEach((value, key) => { all.push(`${key}: ${value}`); }); return all; };
+  const devices = async (adult: Adult) => (await adult.family()).people.map((one) => one.devices);
+
+  it('should let in an adult who is known, tell the app who, and create nobody: they can say no and erase', async () => {
+    const { home, heard, A, B, X, a, b } = await closed(); home.onlyKnown = () => false; const name = await home.agree(A, a, B, b); const tablet = await home.tablet(A, a);
+    await A.signIn(); expect([heard, await devices(A), home.accounts.agreement(a, b)]).toEqual([[], [1, 1], name]); // the app is open: it hears nothing
+    home.onlyKnown = () => true; const people = home.base.prepare('select id from person').all(); const phone = new Adult(home, 'sign-in-a', A.code);
+    expect([await phone.signIn(), heard, await devices(phone), home.base.prepare('select id from person').all()]).toEqual([204, [A.id], [2, 1], people]);
+    tablet.cookies.set('site', 'sign-in-a'); expect([(await tablet.call('/session', {}))[0], tablet.who?.person, await devices(A)]).toEqual([204, A.id, [3, 0]]); // on the tablet of the child: it is theirs now, and no device of the child comes
+    expect([(await phone.call('/connections/refuse', { for: a, id: b }))[0], home.accounts.agreement(a, b), (await phone.call('/people/erase', { id: a, code: A.code }))[0]]).toEqual([204, undefined, 204]);
+    home.invited.clear(); expect([await X.signIn(), heard]).toEqual([204, [A.id, A.id, X.id]]); // also when the owner has closed the family
+  });
+
+  it('should give one answer to a stranger, to whoever was erased and before the end of the first visit, and write nothing', async () => {
+    const { home, heard, A, B, X, a, b } = await closed(); const tablet = await home.tablet(A, a); await A.accept(a, await B.digits(b)); home.onlyKnown = () => false; const early = new Adult(home, 'sign-in-early', '4821'); await early.signIn();
+    expect((await X.call('/people/erase', { id: X.id, code: X.code }))[0]).toBe(204); home.onlyKnown = () => true;
+    home.shift += 660_000; const before = allOf(home); let changes = 0; home.changed = () => { changes += 1; };
+    for (const subject of ['sign-in-n', 'sign-in-x', 'sign-in-early']) {
+      const phone = new Adult(home, subject, '4821'); expect([subject, await phone.signIn(), headersOf(phone)]).toEqual([subject, 404, ['cache-control: no-store']]);
+    }
+    tablet.cookies.set('site', 'sign-in-n'); expect([(await tablet.call('/session', {}))[0], tablet.who?.person]).toEqual([404, a]); // the device stays whose it was
+    expect([heard, changes, allOf(home) === before, home.logs]).toEqual([[], 0, true, []]); // not even an exchange that is over goes away
+    home.onlyKnown = () => false; expect(await new Adult(home, 'sign-in-n', '4821').signIn()).toBe(204);
+  });
+
+  it('should ask in the same go as the sign-in: an app that closes, or an erasure, while the sign-in is on its way', async () => {
+    const { home, X } = await closed(); let isClosed = false; const asked: boolean[] = []; home.onlyKnown = () => { asked.push(home.base.isTransaction); return isClosed; };
+    const [stranger, erased] = [new Adult(home, 'sign-in-n', '4821').signIn(), X.signIn()]; isClosed = true; eraseAgain(home.base, [X.id]);
+    expect([await stranger, await erased, asked, home.base.prepare("select id from person where kind = 'adult'").all().length]).toEqual([404, 404, [true, true], 2]);
+  });
+
+  it('should let in nobody when the app cannot say, or cannot keep what it writes with the sign-in', async () => {
+    const { home, A } = await closed(); home.base.exec('create table seen (person text)'); const seen = () => home.base.prepare('select person from seen').all(); const before = allOf(home); let isBroken = true;
+    home.letIn = (person) => { home.base.prepare('insert into seen values (?)').run(person); if (isBroken) throw new Error('no more room'); };
+    expect([await A.signIn(), allOf(home) === before, seen(), home.logs]).toEqual([503, true, [], ['request failed']]);
+    isBroken = false; expect([await A.signIn(), seen()]).toEqual([204, [{ person: A.id }]]); const after = allOf(home);
+    home.onlyKnown = () => { throw new Error('nobody knows'); }; expect([await A.signIn(), await new Adult(home, 'sign-in-n', '4821').signIn(), allOf(home) === after]).toEqual([503, 503, true]);
+  });
+
+  it('should let in everybody in an app that does not ask for this', async () => {
+    const { router } = createAccounts({ base: new Home().base, path: '/v1', words: [1, 1], isInvited: () => false, signedIn: async () => 'sign-in-n' });
+    expect((await router.fetch(new Request('https://games.example/v1/session', { method: 'POST', body: '{}', headers: { 'content-type': 'application/json' } }))).status).toBe(204);
   });
 });
 

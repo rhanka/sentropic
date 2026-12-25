@@ -29,6 +29,8 @@ export interface RulesOptions {
   readonly base: Base;
   readonly words: readonly [number, number];
   isInvited(number: string): boolean;
+  onlyKnown(): boolean;
+  letIn(person: string): void;
   changed(): void;
   log(message: string): void;
   now(): number;
@@ -47,7 +49,7 @@ export const shown = ({ id, nickname, kind }: Row): Person | undefined => (nickn
  * The rules of the families, each act in one turn. Who acts comes from a session, never from what a page says. Whatever opens something asks the parent's
  * code, for a phone left open is not a parent, and so does erasing, which no new yes undoes. Stopping never does. A refusal never says why.
  */
-export function createRules({ base, words, isInvited, changed, log, now }: RulesOptions) {
+export function createRules({ base, words, isInvited, onlyKnown, letIn, changed, log, now }: RulesOptions) {
   createTables(base);
   const get = <T>(sql: string) => { const statement = base.prepare(sql); return (...values: Value[]): T | undefined => statement.get(...values) as T | undefined; };
   const all = <T>(sql: string) => { const statement = base.prepare(sql); return (...values: Value[]): T[] => statement.all(...values) as T[]; };
@@ -83,14 +85,14 @@ export function createRules({ base, words, isInvited, changed, log, now }: Rules
   const dropOldLines = run('delete from may_play_with where until <= ?');
   const dropStrangers = run('delete from person where nickname is null and id not in (select person from session)');
 
-  /** What is over leaves the base with each write. Then the app is told: if that fails, what an adult has just said still holds, for the app also looks by itself. */
+  /** What is over leaves the base with each write. Then the app is told: if that fails, what an adult has just said still holds, for the app also looks by itself. After `false` nothing was written, and nothing follows. */
   const write = <T>(act: () => T): T => {
     const done = inOneGo(base, () => {
       const said = act();
-      dropOldSessions(now()); dropOldLines(now()); dropStrangers();
+      if (said !== false) { dropOldSessions(now()); dropOldLines(now()); dropStrangers(); }
       return said;
     });
-    try { changed(); } catch { log('changed failed'); }
+    if (done !== false) try { changed(); } catch { log('changed failed'); }
     return done;
   };
 
@@ -174,19 +176,23 @@ export function createRules({ base, words, isInvited, changed, log, now }: Rules
     },
     isLive: (session: string): boolean => sessionOf(session, now()) !== undefined,
 
-    /** An adult whom the sign-in knows. Somebody new gets a number, drawn: whoever starts again needs the yes of the owner again. */
-    signIn(subject: string, before: string | undefined): string {
+    /** An adult whom the sign-in knows. Somebody new gets a number, drawn: whoever starts again needs the yes of the owner again. `undefined`: `onlyKnown`, and this adult has no nickname here, for one reason or another. */
+    signIn(subject: string, before: string | undefined): string | undefined {
       const secret = token(32);
       const own = digest(subject);
-      write(() => {
+      const isIn = write(() => {
         const known = adultOf(own);
+        const isClosed = onlyKnown();
+        if (isClosed && !known?.nickname) return false;
         const adult = known?.id ?? token(12);
         if (!known) addPerson(adult, 'adult', null, null, null, '[]', own, newNumber());
         if (!known?.nickname) dropSessions(adult); // a stranger fills no base by signing in again and again
         if (before) dropSession(before);
         addSession(digest(secret), adult, now() + limits.adult);
+        if (isClosed) letIn(adult);
+        return true;
       });
-      return secret;
+      return isIn ? secret : undefined;
     },
     signOut: (session: string): boolean => write(() => dropSession(session)) === 1,
 

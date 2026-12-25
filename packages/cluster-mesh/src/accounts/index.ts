@@ -31,6 +31,10 @@ export interface AccountsOptions {
   readonly signedIn: (request: Request) => Promise<string | undefined>;
   /** The list of the owner, kept outside the base. It is read at each question: a number that leaves it closes the whole family. */
   readonly isInvited: (number: string) => boolean;
+  /** While the app is closed: only an adult who has a nickname here signs in, and nobody is created. It is asked in the transaction of each sign-in; if it throws, nobody comes in. */
+  readonly onlyKnown?: () => boolean;
+  /** The id of each adult who comes in then, in the same transaction: what the app writes in this base is there with the sign-in, or not at all. No `begin` of its own. If it throws, nobody comes in. */
+  readonly letIn?: (person: string) => void;
   /** After each write and before its answer, so that the app looks at its rounds and copies the base. */
   readonly changed?: () => void;
   /** Fixed words: never a person, a number or a code. */
@@ -53,8 +57,8 @@ const text = (value: unknown): string => (typeof value === 'string' ? value : ''
  * in the program of the app, on its base. No e-mail, no name, no birth date and no text that somebody wrote is ever kept.
  */
 export function createAccounts(options: AccountsOptions): Accounts {
-  const { base, path, words, signedIn, isInvited, changed = () => undefined, log = () => undefined, now = Date.now } = options;
-  const rules = createRules({ base, words, isInvited, changed, log, now });
+  const { base, path, words, signedIn, isInvited, onlyKnown = () => false, letIn = () => undefined, changed = () => undefined, log = () => undefined, now = Date.now } = options;
+  const rules = createRules({ base, words, isInvited, onlyKnown, letIn, changed, log, now });
   const router = new Hono().basePath(path);
   const held = (c: Context): string | undefined => secretIn(c.req.header('cookie'));
 
@@ -94,8 +98,9 @@ export function createAccounts(options: AccountsOptions): Accounts {
   router.post('/session', async (c) => {
     const subject = (await bodyOf(c)) && (await signedIn(c.req.raw));
     if (!subject) return c.body(null, 401);
-    setCookie(c, rules.signIn(subject, rules.session(held(c))?.id), limits.adult);
-    return c.body(null, 204);
+    const secret = rules.signIn(subject, rules.session(held(c))?.id);
+    if (secret) setCookie(c, secret, limits.adult);
+    return reply(c, secret !== undefined);
   });
   /** Whatever the page sends, or whoever holds the device: the cookie goes. */
   router.post('/session/end', (c) => {

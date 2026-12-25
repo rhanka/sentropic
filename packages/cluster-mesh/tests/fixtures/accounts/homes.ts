@@ -51,11 +51,15 @@ export class Home {
   shift = 0;
   /** What the app does after each write. */
   changed: () => void = () => undefined;
+  /** While the app is closed, and what it hears then. */
+  onlyKnown: () => boolean = () => false;
+  letIn: (person: string) => void = () => undefined;
   readonly accounts: Accounts;
   constructor(readonly base = new DatabaseSync(':memory:'), invited: Iterable<string> = []) {
     for (const number of invited) this.invited.add(number);
     this.accounts = createAccounts({
       base, path, words: [24, 20], isInvited: (number) => this.invited.has(number), changed: () => { this.changed(); }, log: (message) => { this.logs.push(message); },
+      onlyKnown: () => this.onlyKnown(), letIn: (person) => { this.letIn(person); },
       signedIn: (request) => Promise.resolve(/(?:^|; )site=([^;]+)/.exec(request.headers.get('cookie') ?? '')?.[1]), now: () => Date.now() + this.shift,
     });
   }
