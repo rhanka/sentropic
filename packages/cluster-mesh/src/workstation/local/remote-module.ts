@@ -1,5 +1,5 @@
 import { findProgram, STOP_GRACE_MS, type ModuleSpec } from './module-process.js';
-import { automaticStopReason, disarmRemote, previousRemoteConfigDir, readRemoteSetting, type RemoteEnvironment } from './remote-setting.js';
+import { automaticStopReason, disarmRemote, previousRemoteConfigDir, readRemoteSetting, stopCleanup, type RemoteEnvironment } from './remote-setting.js';
 import { LocalRefusal } from './server.js';
 
 export const REMOTE_PAUSED = 20;
@@ -9,29 +9,40 @@ const FORWARD = /^(?:HOME|USER|LOGNAME|PATH|SHELL|TZ|TMPDIR|LANG|LC_[A-Z]+|XDG_[
 
 /** Also reach an interactive worker that was already serving when the owner opted in. */
 export async function disableRemoteModule(env: RemoteEnvironment, stopOwned?: () => Promise<void>): Promise<void> {
+  const { runnerMayBeRunning, readRemoteRunnerRecord } = await import('./h2a/runtime/remote-agent/runner-control.js');
+  let original;
   let choice;
-  try { choice = disarmRemote(env); }
-  finally { await stopOwned?.(); }
-  const { runnerMayBeRunning } = await import('./h2a/runtime/remote-agent/runner-control.js');
+  let cleanup;
+  try {
+    choice = disarmRemote(env);
+    cleanup = stopCleanup(env);
+    if (choice) original = readRemoteRunnerRecord({ env, configDir: choice.configDir });
+  } finally { await stopOwned?.(); }
   if (!choice) {
     const configDir = previousRemoteConfigDir(env);
     if (runnerMayBeRunning({ env }) || (configDir && runnerMayBeRunning({ env, configDir }))) {
       throw new LocalRefusal('remote-stop-unconfirmed');
     }
+    cleanup();
     return;
   }
   const { stopDetachedRunner } = await import('./h2a/runtime/remote-agent/runner-detached.js');
   const address = { root: choice.root, configDir: choice.configDir, env };
   const { disableRemoteControlServing } = await import('./h2a/runtime/remote-agent/serving-state.js');
+  const current = readRemoteRunnerRecord(address);
+  if (current && (current.runnerId !== original?.runnerId || current.pid !== original.pid)) {
+    throw new LocalRefusal('remote-stop-unconfirmed');
+  }
   let latched = false;
   try { disableRemoteControlServing(choice.root, Date.now(), 'down'); latched = true; }
   catch { /* A storage fault must not prevent the live stop. */ }
-  const result = await stopDetachedRunner({ ...address, reason: 'down' });
+  const result = await stopDetachedRunner({ ...address, reason: 'down', expectedRunner: original ?? null });
   if (choice.unconfirmed || !latched || result.revokedShares === undefined ||
       (result.response?.ok === false && result.response.reason === 'handler-failed') ||
       (!result.stopped && runnerMayBeRunning(address))) {
     throw new LocalRefusal('remote-stop-unconfirmed');
   }
+  cleanup();
 }
 
 /** The user service owns the actual worker, including its IPC pipe and stop signal. */

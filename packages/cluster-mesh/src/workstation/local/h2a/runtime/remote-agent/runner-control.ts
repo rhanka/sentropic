@@ -437,6 +437,7 @@ function parseControl(text: string): unknown {
 }
 
 export interface RemoteRunnerControlClientOptions extends RemoteRunnerRecordOptions {
+  readonly expectedRunner?: Pick<RemoteRunnerRecord, "runnerId" | "pid"> | null;
   /** Bounded wait for one answer. The caller supplies the §2.3 deadline. */
   readonly timeoutMs: number;
   readonly signal?: AbortSignal;
@@ -495,6 +496,13 @@ export function sendRemoteRunnerControl(
     let buffered = "";
     socket.setEncoding("utf8");
     socket.on("connect", () => {
+      const expected = options.expectedRunner;
+      if (expected) {
+        const current = readRemoteRunnerRecord(options);
+        if (current?.runnerId !== expected.runnerId || current.pid !== expected.pid) {
+          return finish({ ok: false, op: request.op, reason: "no-runner" });
+        }
+      }
       socket.write(encodeControl(request));
     });
     socket.on("data", (chunk: string) => {
