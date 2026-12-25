@@ -27,7 +27,7 @@ import { randomBytes } from "node:crypto";
 
 import { syncDirectory } from "../identity/durable.js";
 import { withLockSync } from "../local-files/locks.js";
-import { classifyLiveness, endedInThisBoot, makeLockRec, me, parseLockRec, type LockRec } from "../local-files/succession-lock.js";
+import { classifyLiveness, endedInThisBoot, liveRunnerProcess, makeLockRec, me, parseLockRec, type LockRec } from "../local-files/succession-lock.js";
 import type { NodeKeyOptions } from "./keyring.js";
 import { resolveNodeKeyDir } from "./keyring.js";
 
@@ -165,8 +165,7 @@ export function liveRunnerIdentity(options: NodeKeyOptions, pid: number): LockRe
   const seen = owner?.provenance;
   if (!seen || seen === "malformed" || seen.pid !== pid || owner.hostname !== hostname() ||
       seen.token !== owner.token) return;
-  const status = classifyLiveness(seen, me(), { protocol: "identity" });
-  return status.verdict === "live" && status.datable ? seen : undefined;
+  return liveRunnerProcess(seen, me()) ? seen : undefined;
 }
 
 /** Is there a record whose owner is proven dead on this host? */

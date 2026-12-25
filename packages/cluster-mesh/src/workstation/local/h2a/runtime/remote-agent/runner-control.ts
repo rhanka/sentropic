@@ -72,7 +72,7 @@ import { syncDirectory } from "../identity/durable.js";
 import type { ExclusionsLocationOptions } from "./exclusions.js";
 import { resolveNodeKeyDir, type NodeKeyOptions } from "./keyring.js";
 import { deadRunnerLock, readRunnerLockOwner, resolveRunnerLockPath, pidIsAbsent, runnerIdentityEnded } from "./runner-lock.js";
-import { parseLockRec, type LockRec } from "../local-files/succession-lock.js";
+import { me, parseLockRec, sameWeakRunnerHost, type LockRec } from "../local-files/succession-lock.js";
 import { stopStamp } from "./serving-state.js";
 import type { RemoteDrainReport } from "./up-runner.js";
 import { writableSocketRuntimePath } from "../scoped-temp.mjs";
@@ -373,8 +373,12 @@ export function runnerMayBeRunning(options: RemoteRunnerRecordOptions, cleanup?:
   const ended = record.provenance
     ? (dead?.token === record.provenance.token && dead.pid === record.pid) || runnerIdentityEnded(record.provenance)
     : dead?.pid === record.pid || pidIsAbsent(record.pid);
-  // Retiring a legacy orphan after a durable kill is no proof of exit.
-  if (cleanup && (ended || (cleanup === "kill" && !record.provenance))) clearRemoteRunnerRecord(options, record.runnerId);
+  // A different boot cannot name a local worker. Retire only the orphan
+  // address, without declaring a weak host's lock dead or signalling its PID.
+  const orphan = record.provenance
+    ? sameWeakRunnerHost(record.provenance, me()) && record.provenance.boot !== me().boot
+    : cleanup === "kill";
+  if (cleanup && (ended || orphan)) clearRemoteRunnerRecord(options, record.runnerId);
   return !ended;
 }
 

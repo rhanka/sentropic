@@ -86,7 +86,7 @@ describe('local service sources', () => {
     const command = /\nasync function runMemory\([\s\S]*?\n}\n/.exec(textOf('cli.ts'))![0];
     expect(importsOf(command)).toEqual(['../../memory-host/hook/main.js', '../../memory-host/cli.js', '../../memory-host/attach/index.js']);
     const stop = /\nexport async function disableRemoteModule\([\s\S]*?\n}\n/.exec(textOf('remote-module.ts'))![0];
-    expect(importsOf(stop)).toEqual(['runner-control', 'runner-detached', 'serving-state']
+    expect(importsOf(stop)).toEqual(['runner-control', 'runner-detached']
       .map((name) => `./h2a/runtime/remote-agent/${name}.js`));
     // The switch of `remote` reads the stops that its worker obeys. These three files need nothing but Node built-ins.
     const reads = ['../consent/env.js', '../consent/stop-state.js', './h2a/runtime/identity/durable.js'];

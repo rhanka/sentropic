@@ -20,6 +20,7 @@ import {
   resolveRunnerLockPath,
 } from '../../src/workstation/local/h2a/runtime/remote-agent/runner-lock.js';
 import { emitRemoteAgent } from './fixtures/emit-remote-agent.js';
+import { runnerHost, runnerHosts } from './fixtures/runner-host.js';
 import { createRemoteAgentSandbox, type RemoteAgentSandbox } from './fixtures/remote-agent-sandbox.js';
 
 let sandbox: RemoteAgentSandbox;
@@ -68,7 +69,7 @@ const legacy = (pid: number, host = hostname()) => ({
 /** What this version writes, for a process that is or was `pid`. */
 const recorded = (pid: number, patch: Record<string, unknown> = {}) => ({
   ...legacy(pid),
-  provenance: { ...makeLockRec(TOKEN), pid, start: procStartInfo(pid)?.start ?? 'proc:1', ...patch },
+  provenance: { ...makeLockRec(TOKEN), host: me().host, hostKind: me().hostKind, pid, start: procStartInfo(pid)?.start ?? 'proc:1', ...patch },
 });
 function leave(record: unknown): string {
   const path = resolveRunnerLockPath(address());
@@ -107,7 +108,8 @@ describe('a runner lock whose owner is proven dead is reclaimed', () => {
     expectReclaimed();
   });
 
-  it.skipIf(me().hostKind !== 'machine-id')('the owner ran before the last reboot of this machine', async () => {
+  it('the owner ran before the last reboot of this machine', async () => {
+    runnerHost(runnerHosts[0]);
     leave(recorded(await liveChild(), { boot: '00000000-0000-4000-8000-000000000000' }));
     expectReclaimed();
   });
@@ -177,7 +179,8 @@ describe('any doubt about the owner keeps the refusal', () => {
 });
 
 describe('`down` never signals a reused pid', () => {
-  it('names the runner only while the lock proves its identity', async () => {
+  it.each(runnerHosts)('names the runner only while the lock proves its identity (%s)', async machineId => {
+    runnerHost(machineId);
     const pid = await liveChild();
     const options = { ...address(), root: sandbox.root };
     writeRemoteRunnerRecord(options, { pid, runnerId: 'r', socketPath: join(sandbox.base, 'absent.sock') });
@@ -185,6 +188,10 @@ describe('`down` never signals a reused pid', () => {
     expect(resolveDetachedRunnerIdentity(options)?.pid).toBe(pid);
     leave(recorded(pid, { start: 'proc:1' }));
     expect(resolveDetachedRunnerIdentity(options)).toBeUndefined();
+    for (const patch of [{ ns: null }, { timeNs: null }, { boot: null }, { host: 'foreign' }]) {
+      leave(recorded(pid, patch));
+      expect(resolveDetachedRunnerIdentity(options)).toBeUndefined();
+    }
   });
 });
 
@@ -212,7 +219,8 @@ it.each(['down', 'kill'])('%s removes a dead address even after lock loss', asyn
   expect(readRemoteRunnerRecord(options)).toBeNull();
 });
 
-it('retires an orphan from an earlier boot without signalling the reused PID', async () => {
+it.each(runnerHosts)('retires an orphan from an earlier boot without signalling the reused PID (%s)', async machineId => {
+  runnerHost(machineId);
   const pid = await liveChild();
   const options = { ...address(), root: sandbox.root, reason: 'down' };
   const { provenance } = recorded(pid, { boot: '00000000-0000-4000-8000-000000000000' });
@@ -222,7 +230,8 @@ it('retires an orphan from an earlier boot without signalling the reused PID', a
   expect(children[0]!.signalCode).toBeNull();
 });
 
-it('checks the lock again after waiting for the state locks', async () => {
+it.each(runnerHosts)('checks the lock again after waiting for the state locks (%s)', async machineId => {
+  runnerHost(machineId);
   const pid = await liveChild();
   const options = { ...address(), root: sandbox.root, reason: 'kill' };
   leave(recorded(pid));

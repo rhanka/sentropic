@@ -7,7 +7,7 @@ import { acquireRunnerLock } from '../../src/workstation/local/h2a/runtime/remot
 import { readPublishedQualifiedClock, resolveQualifiedClockPath } from '../../src/workstation/local/h2a/runtime/remote-agent/qualified-clock-anchor.js';
 import { readTrunkPongAnchorBootMs, resolveTrunkPongAnchorPath } from '../../src/workstation/local/h2a/runtime/remote-agent/trunk-pong-anchor.js';
 import { resolveExclusionsDir } from '../../src/workstation/local/h2a/runtime/remote-agent/exclusions.js';
-import { readRemoteControlKillFlag } from '../../src/workstation/local/h2a/runtime/remote-agent/service.js';
+import { readRemoteControlKillFlag, remoteControlDurableKill } from '../../src/workstation/local/h2a/runtime/remote-agent/service.js';
 import { linkStatusFilePath, readLinkStatusFile, writeLinkStatusFile } from '../../src/workstation/local/h2a/runtime/remote-agent/trunk-client.js';
 import { createRemoteAgentSandbox } from './fixtures/remote-agent-sandbox.js';
 import { epoch, identity, rollingLink } from './fixtures/rolling-link.js';
@@ -58,7 +58,8 @@ it('does not open another connection if the crash guard cannot replace the previ
 it.each(['read', 'replace', 'remove'])('finishes the fence and durable kill despite failed marker or slot %s', async fault => {
   const box = createRemoteAgentSandbox();
   vi.stubEnv('XDG_RUNTIME_DIR', box.env.XDG_RUNTIME_DIR);
-  const { advance, send, sent, client, store } = await rollingLink({}, 120_000, box);
+  const onAudit = vi.fn();
+  const { advance, send, sent, client, store } = await rollingLink({ onAudit }, 120_000, box);
   const disk = join(resolveExclusionsDir(box), 'runner-authority.json');
   const marker = readFileSync(disk, 'utf8');
   const slot = resolveRunnerAuthorityPath(store);
@@ -81,10 +82,21 @@ it.each(['read', 'replace', 'remove'])('finishes the fence and durable kill desp
   send('kill', { killId: 'queued' });
   expect(readRemoteControlKillFlag(box.root).kill).toBe(true);
   expect(client.getState()).toBe('killed');
-  expect(sent).toEqual(['bye']);
+  // Only a failed unlink can be recovered here by rotating the marker.
+  if (fault === 'remove') expect(sent).toEqual(['bye']);
+  else {
+    expect(sent).toEqual([]);
+    expect(onAudit).toHaveBeenCalledWith(expect.objectContaining({ kind: 'kill-unconfirmed', reason: 'deny-unconfirmed' }));
+  }
   clearing.mockReset();
   expect(readFileSync(disk, 'utf8')).toBe(marker);
-  if (fault === 'remove') expect(readRunnerAuthority(store).state).toBe('invalid');
+  if (fault !== 'remove') {
+    probe.mockReset();
+    expect(remoteControlDurableKill(box.root, store, { killId: 'retry' })).toMatchObject({
+      ok: true, bye: { t: 'bye', reason: 'killed', killId: 'retry' },
+    });
+  }
+  expect(readRunnerAuthority(store).state).toBe('invalid');
 });
 
 it('keeps all four guards if the runtime base vanishes and only republishes in a private base', async () => {
