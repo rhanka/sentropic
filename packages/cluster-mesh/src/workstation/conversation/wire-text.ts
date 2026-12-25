@@ -1,6 +1,22 @@
 /** Fit untrusted text into the closed `sx.event` fields, under the 8 KiB record. */
 import { createHash, randomUUID } from 'node:crypto';
+import type { SxData, SxEvent } from '../../trunk/sx.js';
 import { screened } from './masking.js';
+
+// The last hop cannot reconstruct the original of a cut, escaped or paged
+// field. Keep the identity of its immutable projection, never the source.
+// No enumerable marker, extra wire bytes or retention after journal eviction.
+const projections = new WeakMap<object, { turnId: string; kind: keyof SxData }>();
+export function screenedEvent<K extends keyof SxData>(turnId: string, kind: K, data: SxData[K]) {
+  if ('metadata' in data) Object.freeze(data.metadata);
+  projections.set(Object.freeze(data), { turnId, kind });
+  return { turnId, kind, data };
+}
+
+export function isProjection(event: SxEvent): boolean {
+  const source = projections.get(event.payload.data);
+  return source?.kind === event.kind && source.turnId === event.payload.turnId;
+}
 
 /** Encoded JSON bytes of one text field. The record adds at most 1 KiB around it. */
 export const TEXT_FIELD_BYTES = 7_000;

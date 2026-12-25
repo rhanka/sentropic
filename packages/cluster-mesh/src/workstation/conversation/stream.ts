@@ -169,7 +169,7 @@ export class ConversationStream {
     this.#channel = null;
     this.#history = null;
     this.#stopLive();
-    const length = this.#turns?.parkPreview(prefix => this.#log.restorePreview(prefix));
+    const length = this.#turns?.parkPreview(slice => this.#log.restorePreview(slice));
     if (this.#resync || this.#notices?.volatile || (length && !this.#log.parkPreview(length))) {
       // A resume cursor can precede even a resolved notice. Read the file.
       this.#log.restart();

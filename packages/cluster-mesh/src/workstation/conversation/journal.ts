@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import {
   acceptsSxWatch, isSxRecord, type SxPermission, type SxWatch, TRUNK_DAY1_RECORD_MAX_BYTES, trunkRecordJcsBytes,
 } from '../../trunk/index.js';
-import type { TurnEvent } from './claude-turns.js';
+import type { RestoreSlice, TurnEvent } from './claude-turns.js';
 import type { Current, Handoff } from './handoff.js';
 import { SEND_ANSWERS } from './approval.js';
 import { screenedEvent } from './wire-screen.js';
@@ -83,12 +83,12 @@ export class ConversationJournal {
 
   /** Only a fresh, screened prefix with the same digest can fill these
    * records. Preserve their sequence numbers and charge the new hop in full. */
-  restorePreview(prefix: string): void {
+  restorePreview(slice: RestoreSlice): void {
     for (const entries of [this.#journal, this.#pending]) {
       for (const entry of entries) {
         if (!entry.missing) continue;
         const { payload } = entry.record;
-        payload.data = screenedEvent(payload.turnId, 'content_delta', { delta: prefix.slice(...entry.missing) }).data;
+        payload.data = slice(payload.turnId, ...entry.missing);
         delete entry.missing;
       }
     }

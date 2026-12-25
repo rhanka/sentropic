@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { screenedEvent } from '../../src/workstation/conversation/wire-screen.js';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import {
   TrunkClient, type TrunkChannelContext, type TrunkConnectionHandlers,
@@ -79,6 +80,19 @@ it('charges the conversation for its own frame when the socket answers a ping in
     requestId: 'page', index: 0, last: true, partial: false, before: null }, () => true);
   expect(replies.slice(-2).map(r => r.t)).toEqual(['x-sx-page', 'pong']);
   expect(bytes).toBe(Buffer.byteLength(JSON.stringify(replies.at(-2))));
+});
+
+it.each(['sx.event', 'x-sx-page'])('refuses raw content given directly to the event helper on %s', t => {
+  const { channels, open, replies } = readyLink();
+  open(2);
+  const first = replies.length;
+  const event = screenedEvent('a', 'content_delta', { delta: 'password: orchid' });
+  const base = { t, sid: identity.sid, producer: 'p' };
+  const record = t === 'sx.event'
+    ? { ...base, cliSeq: 1, kind: event.kind, payload: { turnId: 'a', sequence: 1, data: event.data } }
+    : { ...base, requestId: 'one', index: 0, last: true, partial: false, before: null, event };
+  expect(channels.get(2)!.sendMeasured(record, () => true)).toBe(0);
+  expect(replies).toHaveLength(first);
 });
 
 it('refuses unscreened or unknown conversation records even on an authorized channel', () => {

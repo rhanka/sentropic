@@ -1,18 +1,11 @@
 import { sanitizeTrunkLabel } from '../../trunk/labels.js';
-import { isSxRecord, type SxData, type SxEvent } from '../../trunk/sx.js';
+import { isSxRecord, type SxEvent } from '../../trunk/sx.js';
+import { isTurnDelta } from './claude-turns.js';
+import { isProjection } from './wire-text.js';
 import { screened } from './masking.js';
+export { screenedEvent } from './wire-text.js';
 
 type RecordBody = Record<string, unknown>;
-
-// The last hop cannot reconstruct the original of a cut, escaped or paged
-// field. Keep the identity of its immutable projection, never the source.
-// No enumerable marker, extra wire bytes or retention after journal eviction.
-const projections = new WeakMap<object, { turnId: string; kind: keyof SxData }>();
-export function screenedEvent<K extends keyof SxData>(turnId: string, kind: K, data: SxData[K]) {
-  if ('metadata' in data) Object.freeze(data.metadata);
-  projections.set(Object.freeze(data), { turnId, kind });
-  return { turnId, kind, data };
-}
 
 const unreviewed = (_: never) => false;
 
@@ -20,10 +13,10 @@ function reviewed(event: SxEvent): boolean {
   // Source IDs went through wireId before pairing. The remaining controls
   // are protocol IDs, codes and counters. They must keep flowing even if
   // the text detector is unavailable, including for a [hidden] turn.
-  const source = projections.get(event.payload.data);
-  if (source?.kind !== event.kind || source.turnId !== event.payload.turnId) return false;
+  if (!isProjection(event)) return false;
   switch (event.kind) {
     case 'content_delta':
+      return isTurnDelta(event.payload.data);
     case 'tool_call_start':
     case 'tool_call_delta':
     case 'tool_call_result':
