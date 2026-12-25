@@ -7,6 +7,7 @@ import { generateKeyPairSync, sign } from 'node:crypto';
 import { resolve } from 'node:path';
 import type { TestContext } from 'node:test';
 import type pg from 'pg';
+import { computeKeyFingerprint } from '../../src/server/control-state-store.ts';
 import { createEnrollmentStore } from '../../src/server/enrollment-store.ts';
 import { canonicalBytes } from '../../src/server/jcs-wire.ts';
 import { liveRuntime } from './live/runtime.ts';
@@ -152,6 +153,17 @@ export async function exerciseEnrollment(t: TestContext, db: pg.Client, database
     clientMeta: { clientVersion: '1.0', platform: 'linux', arch: 'x64' } };
   assert.equal((await postNode('refresh', signRefreshRequest(renewal, laptop.privateKey))).status, 401);
   const signedRenewal = signRefreshRequest(renewal, key.privateKey);
+  await db.query('update remote.v1_control_state set killed=true, revoked_node_fingerprints=array[$1]::text[]',
+    [computeKeyFingerprint(key.publicKey)]);
+  assert.equal((await postNode('refresh', signedRenewal)).status, 403);
+  await db.query("update remote.v1_control_state set revoked_node_fingerprints='{}', quarantined=true");
+  assert.equal((await postNode('refresh', signedRenewal)).status, 403);
+  await db.query("update remote.v1_control_state set quarantined=false, killed=true");
+  const held = await postNode('refresh', signedRenewal);
+  assert.equal(held.status, 503);
+  assert.equal(held.headers.get('retry-after'), '5');
+  assert.deepEqual(await held.json(), { code: 'refresh-unavailable', retryable: true, retryAfterSec: 5 });
+  await db.query("update remote.v1_control_state set killed=false");
   const renewed = parseRefreshOutcome(await (await postNode('refresh', signedRenewal)).json());
   assert.ok(renewed);
   assert.equal(renewed.hardExpiresAt, approved.hardExpiresAt);
@@ -161,6 +173,11 @@ export async function exerciseEnrollment(t: TestContext, db: pg.Client, database
   await workstation(t, peer('er_unknown'), [], 'err');
   await workstation(t, live, []);
   const active = await workstation(t, peer(approved.enrolmentRef), []);
+  const [ready] = active.all('ready');
+  const hard = Math.min(config.v1ExpiresAtMs, Date.parse(renewed.hardExpiresAt), Date.parse(renewed.refreshExpiresAt));
+  assert.ok(Date.parse(renewed.linkAuthExpiresAt) < hard);
+  assert.equal(Date.parse(ready.hardExpiresAt), hard, 'a renewable link deadline cannot end the worker');
+  assert.ok(ready.authorityExpiresAtMs <= Date.parse(renewed.linkAuthExpiresAt));
   const sql = 'update remote.cme_enrolments set accepted_services=$1 where node_id=$2';
   await db.query(sql, [['pages'], nodeId]);
   assert.equal(await status(statusRequest('status-00000000002')), 'unknown');
@@ -212,7 +229,8 @@ export async function exerciseEnrollment(t: TestContext, db: pg.Client, database
   assert.equal((await probe('/startupz')).status, 200);
   await db.query('alter table remote.cme_enrolments rename accepted_services to missing');
   try {
-    assert.equal((await probe('/startupz')).status, 503);
+    assert.equal((await probe('/startupz')).status, 200);
+    assert.equal((await (await probe('/healthz/control')).json()).pg, false);
     assert.equal((await probe('/readyz')).status, 200, 'emergency controls remain reachable');
   } finally {
     await db.query('alter table remote.cme_enrolments rename missing to accepted_services');
