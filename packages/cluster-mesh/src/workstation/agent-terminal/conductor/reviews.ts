@@ -1,4 +1,3 @@
-import { programOf } from '../engines/index.js';
 import { loopBudget, loopLimits } from '../repeat/budget.js';
 import { inFrench } from '../repeat/text.js';
 import { sessionDirectory } from '../session/store.js';
@@ -37,7 +36,7 @@ export function reviews(list: OwnerList, folder: string, env: NodeJS.ProcessEnv,
     const brief = privateText(job.brief).text;
     // Share the durable ledger, keeping the in-memory refusal of each caller separate.
     const ledger = loopBudget(sessionDirectory(folder, env), loopLimits(env));
-    const settle = await ledger.reserve(job.tokens, !!programOf(job.model)).catch(() => {
+    const settle = await ledger.reserve(job.tokens).catch(() => {
       throw new Error('Review budget · ' + ledger.reason);
     });
     let launched = false;

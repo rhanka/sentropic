@@ -1,10 +1,10 @@
 /** Types shared by the parts of `stp`: session, hands, approval, terminal, models, memory, messages. */
 import type { LoopBudget } from './repeat/budget.js';
 
-export type Verdict = { allow: boolean; space: 'closed' | 'outside'; network: boolean; gitWrite: boolean };
+export type Verdict = { allow: boolean; space: 'closed'; network: boolean; gitWrite: boolean };
 
 /** `text` goes to the model. The loop host masks known secret forms in it before anyone receives it. */
-export type HandResult = { status: 'ok' | 'error' | 'interrupted'; text: string; truncated: boolean; logFile?: string };
+export type HandResult = { status: 'ok' | 'error' | 'interrupted'; text: string; truncated: boolean };
 
 /** What a call would do, computed without any effect. */
 export type Preview = {
@@ -19,9 +19,9 @@ export type Preview = {
   /** Unified diff of an edit or a creation. */
   diff?: string;
   /** Question to ask. `nothing`: list, read, search, fixed git forms. */
-  asks: 'nothing' | 'edit' | 'command';
+  asks: 'nothing' | 'edit';
   /** What the call requests. The verdict states what the owner grants. */
-  space: 'closed' | 'outside';
+  space: 'closed';
   network: boolean;
   gitWrite: boolean;
   /** Set when the call cannot be accepted, with the reason for the model. Nobody is asked and nothing runs. */
@@ -60,7 +60,7 @@ export type Status = {
   memory: 'on' | 'off';
   /** Unread messages; null when the message service does not answer. */
   messages: number | null;
-  commands: 'closed space' | 'refused';
+  commands: 'offline bash';
   /** For a conductor only. `seat` is null when it is not known; `everyMinutes` is 0 when the loop is stopped. */
   conductor?: Spent & { seat: boolean | null; everyMinutes: number };
 };
@@ -69,8 +69,6 @@ export type Status = {
 export type Spent = { requests: number; input: number; output: number };
 
 export interface Screen {
-  /** Consecutive fragments of a single assistant answer. */
-  fragment?(text: string): void;
   /** `text` can hold several lines. */
   line(kind: LineKind, text: string): void;
   status(status: Status): void;
@@ -105,7 +103,7 @@ export type Exchange = { way: 'in'; id: string; peer: string; at: number } | { w
 /** What a conductor did, to be counted by the hour. `at` is in milliseconds. */
 export type Work = { at: number; turns: number; sent: number; tokens: number; attempt?: string };
 
-/** Null means the program did not report the measurement. */
+/** Usage recorded in session journals. Null means the measurement is unavailable. */
 export type Usage = {
   input: number | null; output: number | null; cacheRead: number | null; cacheWrite: number | null;
   costUsd: number | null; rounds: number | null;
@@ -117,7 +115,7 @@ export type SessionRecord =
   | { type: 'switch'; model: string }
   | { type: 'schedule'; plan: Schedule | null }
   | { type: 'tick'; next: number }
-  | { type: 'usage'; requested: string; observed: string | null; usage: Usage; ignoredEvents: number }
+  | { type: 'usage'; requested: string; observed: string | null; usage: Usage }
   | { type: 'prompt'; turn: string; text: string; origin?: TurnOrigin }
   /** Address under which the other sessions reach this run. */
   | { type: 'address'; instance: string; since?: number }
@@ -202,12 +200,10 @@ export interface Loop {
 }
 
 export type ModelRow = {
-  /** Discovered locally. Only exact selection is allowed. */
-  local?: boolean;
   /** Name sent to the gateway and typed after `/model`. */
   id: string;
   provider: string;
-  /** `answers`: the seat refuses tools, so no hand is offered. `login`: the account needs a new login. */
+  /** `answers`: the model only answers text. `login`: the account needs a key. */
   state: 'ready' | 'answers' | 'login' | 'down';
   /** Tokens, from the catalog. */
   contextWindow: number;
@@ -219,9 +215,8 @@ export type ModelRow = {
 
 export interface ModelAccess {
   /** Endpoint without a final slash; `/v1/messages` is added to it. The token goes in `x-api-key`. */
-  ensure(): Promise<{ endpoint: string; token: string }>;
+  ensure(): Promise<{ endpoint: string; token: string; expires?: number }>;
   /** Said once after each `ensure`, when its call has ended: a gateway of stp rests when none runs for a while. */
-  used?(): void;
   models(): Promise<ModelRow[]>;
   stop(): Promise<void>;
 }

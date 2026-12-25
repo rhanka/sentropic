@@ -56,7 +56,7 @@ export function loopBudget(dir: string, limits: ReturnType<typeof loopLimits>) {
     renameSync(temp, mark);
     syncDirectory(dir);
   }
-  async function record(kind: 'turn' | 'native' | 'reserve' | 'settle', amount = 0, id = randomUUID(), inspect?: 'check' | 'accept') {
+  async function record(kind: 'turn' | 'reserve' | 'settle', amount = 0, id = randomUUID(), inspect?: 'check' | 'accept') {
     try {
       return await withLock(file + '.lock', () => {
         const boot = readBootId(), time = Math.floor(uptime());
@@ -67,7 +67,7 @@ export function loopBudget(dir: string, limits: ReturnType<typeof loopLimits>) {
           if (!stat.isFile() || stat.nlink !== 1 || stat.uid !== process.getuid?.() || stat.mode & 0o077)
             throw new Error('Unsafe loop usage file');
           const { charges, now } = history(fd, boot, time);
-          const turn = kind === 'turn' || kind === 'native';
+          const turn = kind === 'turn';
           const row = { boot, time, id, turns: Number(turn), tokens: amount };
           let hourly = 0, hourlyTokens = 0;
           turns = tokens = 0;
@@ -80,7 +80,6 @@ export function loopBudget(dir: string, limits: ReturnType<typeof loopLimits>) {
           const full = (request = 1): Limit | undefined => {
             if (turn && hourly >= limits.turnsPerHour) return 'turnsPerHour';
             if (turn && turns >= limits.turnsPerDay) return 'turnsPerDay';
-            if (kind === 'native') return;
             if (hourlyTokens + request > limits.tokensPerHour) return 'tokensPerHour';
             if (tokens + request > limits.tokensPerDay) return 'tokensPerDay';
           };
@@ -114,20 +113,20 @@ export function loopBudget(dir: string, limits: ReturnType<typeof loopLimits>) {
     } catch { blocked = 'storage'; }
   }
   return {
-    async check(native: boolean, accept = false) {
+    async check(accept = false) {
       blocked = turnLimit = tokenLimit = undefined;
-      return record(native ? 'native' : 'turn', 0, randomUUID(), accept ? 'accept' : 'check');
+      return record('turn', 0, randomUUID(), accept ? 'accept' : 'check');
     },
     get reason() { return blocked ?? turnLimit ?? tokenLimit; },
     get daily() { return { turns, tokens }; },
-    async begin(native: boolean) {
+    async begin() {
       blocked = turnLimit = tokenLimit = undefined;
-      if (!native && !limits.allowPaid) { blocked = 'paid'; return false; }
-      await record(native ? 'native' : 'turn');
+      if (!limits.allowPaid) { blocked = 'paid'; return false; }
+      await record('turn');
       return !blocked;
     },
-    async reserve(amount: number, native = false) {
-      if (!native && !limits.allowPaid) { blocked = 'paid'; throw new Error('Loop paused'); }
+    async reserve(amount: number) {
+      if (!limits.allowPaid) { blocked = 'paid'; throw new Error('Loop paused'); }
       const id = randomUUID();
       await record('reserve', amount, id);
       if (blocked) throw new Error('Loop paused');

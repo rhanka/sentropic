@@ -33,7 +33,7 @@ export function loopText(env: NodeJS.ProcessEnv) {
     usage: usage + ' · ' + scope, off: fr ? 'Boucle arrêtée.' : 'Loop off.',
     accepted: fr ? 'Nouveau décompte accepté pour ce dossier.' : 'New count accepted for this folder.',
     masked: fr ? 'Un secret a été masqué avant enregistrement.' : 'A secret was masked before saving the instruction.',
-    line(plan: Schedule, native: boolean, reason?: Reason, daily?: { turns: number; tokens: number }) {
+    line(plan: Schedule, reason?: Reason, daily?: { turns: number; tokens: number }) {
       const state = reason ? (fr ? 'en pause' : 'paused') : (fr ? 'active' : 'running');
       const next = reason ? '—' : new Date(plan.next).toISOString().slice(0, 19).replace('T', ' ') + ' UTC';
       const language = fr ? 1 : 0;
@@ -42,10 +42,9 @@ export function loopText(env: NodeJS.ProcessEnv) {
       if (reason) parts.push(reasons[reason][language]);
       if (reason === 'resume' || reason === 'failures' || reason === 'ready') parts.push('/loop on');
       parts.push(scope);
-      if (native) parts.push(fr ? 'seuls les tours sont comptés' : 'turns only');
       if (daily) {
         const turns = `${daily.turns} ${fr ? 'tour' : 'turn'}${daily.turns === 1 ? '' : 's'}`;
-        const spent = native ? '' : `, ${daily.tokens} ${fr ? 'jetons' : 'tokens'}`;
+        const spent = `, ${daily.tokens} ${fr ? 'jetons' : 'tokens'}`;
         parts.push(`24 h · ${turns}${spent}`);
       }
       if (plan.last) parts.push((fr ? 'dernier tour ' : 'last ') + outcomes[plan.last][language]);

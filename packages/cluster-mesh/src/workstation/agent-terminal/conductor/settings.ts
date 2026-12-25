@@ -1,5 +1,5 @@
 import { ownerList, type OwnerList } from './list.js';
-import type { Env } from '../models/h2a.js';
+import type { Env } from '../messages/environment.js';
 import { TEXTS } from '../terminal/texts.js';
 import type { BudgetLimits } from './budget.js';
 
