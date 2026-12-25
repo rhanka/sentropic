@@ -8,7 +8,8 @@ import type { Fields } from './reader.ts';
 export const RECEIPT_MS = 30_000;
 /** Nothing left, and the same card can be tapped again. After any other refusal the answer is given in the terminal. */
 const BACK = new Map<unknown, readonly MessageKey[]>([
-  ['not-controller', ['refused.not-controller']], ['reacquire-control', ['chat.reacquire']], ['not-ready', []],
+  ['not-controller', ['chat.answer.unsent', 'refused.not-controller']],
+  ['reacquire-control', ['chat.answer.unsent', 'chat.reacquire']], ['not-ready', ['chat.answer.unsent']],
 ]);
 /** The site has no such way, or cannot read what came: it passed nothing on, also when it does not say why. */
 const NO_WAY: readonly number[] = [400, 404];
@@ -22,7 +23,7 @@ type Card = NonNullable<Permission['card']>;
 /** One tap on one card. What was on screen at that moment does not change any more. */
 interface Answer {
   readonly request: Permission; readonly revision: unknown; readonly card: Card; readonly value: string;
-  step: Step; why: readonly MessageKey[];
+  step: Step; said: readonly MessageKey[];
   post?: AbortController; deadline?: ReturnType<typeof setTimeout>;
 }
 interface Context {
@@ -47,9 +48,9 @@ export function answers(sid: string, fetcher: typeof fetch, terminal: Pick<Reach
     return answer?.card.argsDigest === card.argsDigest ? answer : undefined;
   };
 
-  function turn(answer: Answer, step: Step, why: readonly MessageKey[] = []) {
+  function turn(answer: Answer, step: Step, said: readonly MessageKey[] = [SAID[step]]) {
     answer.step = step;
-    answer.why = why;
+    answer.said = said;
     if (step !== 'sending' && step !== 'pending') clearTimeout(answer.deadline);
   }
   /** What is known for sure stays. Only an answer on its way, or without a proof, can still change. */
@@ -87,7 +88,8 @@ export function answers(sid: string, fetcher: typeof fetch, terminal: Pick<Reach
       else if (answer.step !== 'uncertain') turn(answer, status === 202 && disposition === 'pending' ? 'pending' : 'uncertain');
     } else if (answer.step !== 'uncertain') {
       const reason = reply?.said.reason;
-      if ((status === 403 && reason === 'not-controller') ||
+      if (status === 503 && reason === 'unavailable') turn(answer, 'unsent', ['chat.answer.retry']);
+      else if ((status === 403 && reason === 'not-controller') ||
           (status === 409 && reason !== 'not-controller' && BACK.has(reason))) turn(answer, 'unsent', BACK.get(reason));
       else if (status === 409 && (reason === 'already-claimed' || reason === 'stale-request')) turn(answer, 'stale');
       else turn(answer, NO_WAY.includes(status) || (status >= 400 && typeof reason === 'string') ? 'refused' : 'uncertain');
@@ -116,11 +118,11 @@ export function answers(sid: string, fetcher: typeof fetch, terminal: Pick<Reach
       const { card } = request;
       const { requests, revision } = context();
       if (!card || !requests.some(item => item.card === card) || (cards.get(card.approvalId)?.step ?? 'unsent') !== 'unsent') return;
-      const answer: Answer = { request, revision, card, value, step: 'asking', why: [] };
+      const answer: Answer = { request, revision, card, value, step: 'asking', said: [SAID.asking] };
       cards.set(card.approvalId, answer);
       terminal.withControl(() => leave(answer), () => {
         if (answer.step !== 'asking') return;
-        turn(answer, 'unsent', terminal.snapshot().catchingUp ? ['chat.late'] : []);
+        turn(answer, 'unsent', terminal.snapshot().catchingUp ? [SAID.unsent, 'chat.late'] : undefined);
         changed();
       });
       changed();
@@ -153,8 +155,8 @@ export function answers(sid: string, fetcher: typeof fetch, terminal: Pick<Reach
     of({ card }: Permission): Given | undefined {
       const answer = card && matches(card);
       if (!answer) return undefined;
-      const { value, step, why } = answer;
-      return { value, step, said: [SAID[step], ...why] };
+      const { value, step, said } = answer;
+      return { value, step, said };
     },
     dispose() {
       for (const answer of cards.values()) { clearTimeout(answer.deadline); answer.post?.abort(); }
