@@ -260,11 +260,15 @@ async function stopDetachedRunnerOrReport(
     { ...options, timeoutMs: options.timeoutMs ?? REMOTE_RUNNER_STOP_TIMEOUT_MS },
     { op: "stop", reason: options.reason }
   );
-  if (response.ok) return { stopped: true, via: "socket", response, ...base };
+  if (response.ok && response.op === "stop" && response.running === false &&
+      (response.runnerId === undefined || response.runnerId === record.runnerId) &&
+      (response.pid === undefined || response.pid === record.pid)) {
+    return { stopped: true, via: "socket", response, ...base };
+  }
 
   // STEP 4 -- bounded fallback against the EXACT verified pid, and its group:
   // the worker is `detached`, so it leads a group of its own.
-  const pid = resolveDetachedRunnerPid(options);
+  const pid = readRemoteRunnerRecord(options)?.runnerId === record.runnerId ? resolveDetachedRunnerPid(options) : undefined;
   if (pid === undefined) return { stopped: false, via: "none", response, ...base };
   // A record can name THIS process: a caller that hosts a runner itself, or an
   // `up` whose hand-off never spawned a separate worker, publishes its own pid.
@@ -293,8 +297,7 @@ async function stopDetachedRunnerOrReport(
   ];
   const signalled = await signalBetweenWrites(target, locks, () => {
     if (fallbackSignal === undefined) {
-      killRunnerWorkerProcessGroup(pid);
-      return true;
+      return killRunnerWorkerProcessGroup(pid);
     }
     try {
       process.kill(pid, fallbackSignal);
@@ -304,8 +307,9 @@ async function stopDetachedRunnerOrReport(
     }
   });
   if (signalled === false) return { stopped: false, via: "none", response, ...base };
-  if (await endedWithin(target, REMOTE_RUNNER_DEATH_WAIT_MS)) {
-    cleanUpEndedRunner(options, pid, record.runnerId, locks);
+  if (!await endedWithin(target, REMOTE_RUNNER_DEATH_WAIT_MS)) {
+    return { stopped: false, via: "signal", response, ...base };
   }
+  cleanUpEndedRunner(options, pid, record.runnerId, locks);
   return { stopped: true, via: signalled === null ? "socket" : "signal", response, ...base };
 }
