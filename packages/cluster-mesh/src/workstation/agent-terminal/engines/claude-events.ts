@@ -1,20 +1,15 @@
 import { record } from './bridge.js';
-import type { Turn } from './turn.js';
-import { checkActivity, checkNotice, empty, inventory, subagentWork, toolName } from './claude-policy.js';
+import { count, observed, type Turn } from './turn.js';
+import { checkActivity, checkNotice, empty, inventory, subagentWork, toolName, usedModels } from './claude-policy.js';
 import { checkAnswer, possibleHistory } from '../session/replay.js';
 
-const count = (value: unknown) => Number.isSafeInteger(value) && Number(value) >= 0 ? Number(value) : null;
 type Event = Record<string, unknown>;
 const missingInit = 'The program did not list its tools and model at startup.';
 
 export function claudeEvents(turn: Turn, bridge: { admit(): void; revoke(): void }) {
   let started = false, ended = false, answer = '', partial = '', buffered = '';
   const ids = new Set<string>(), results = new Set<string>();
-  function observe(model: unknown) {
-    if (typeof model !== 'string' || !/^[\w.:-]{1,128}$/.test(model)) throw new Error('Missing or invalid reported model.');
-    turn.receipt.observed = model;
-    if (model !== turn.model.id) throw new Error(`Requested ${turn.model.id}, program reported ${model}.`);
-  }
+  const observe = (model: unknown) => observed(turn, model);
   // A token can span deltas. Hold assignments and key headers as well as the unfinished word.
   function write(text: string, flush = false) {
     buffered += text;
@@ -62,7 +57,7 @@ export function claudeEvents(turn: Turn, bridge: { admit(): void; revoke(): void
       costUsd: typeof cost === 'number' && Number.isFinite(cost) && cost >= 0 ? cost : null,
     };
     if (subagentWork(event.subagent_stats)) throw new Error('The program reported work by another agent.');
-    for (const model of Object.keys(byModel)) observe(model);
+    usedModels(byModel, observe);
     if (!empty(event.permission_denials)) throw new Error('The program refused a tool request. Check its permission settings.');
     if (event.is_error || event.subtype !== 'success') throw new Error('The program could not finish the request. Check its login and allowance.');
     checkActivity(event, observe);

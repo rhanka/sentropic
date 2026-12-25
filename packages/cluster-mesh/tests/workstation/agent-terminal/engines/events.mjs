@@ -14,6 +14,8 @@ export function result(scenario, model, answer) {
   const costUSD = 0.013074200000000001;
   const modelUsage = { [model]: { canonicalModel: model, provider: 'anthropic', costBasis: 'tokens',
     inputTokens: 7, outputTokens: 2, cacheReadInputTokens: 0, costUSD } };
+  if (['zero', 'other-usage'].includes(scenario)) modelUsage['other-model'] = {
+    canonicalModel: 'other-model', provider: 'anthropic', inputTokens: 0, outputTokens: Number(scenario === 'other-usage'), costUSD: 0 };
   emit({ type: 'result', subtype: 'success', is_error: false, result: answer, permission_denials: [],
     terminal_reason: 'end_turn', safety_stops: 0, subagent_stats: stats, modelUsage, model_usage_since_last_result: modelUsage,
     credential_expires_at: '2099-03-17T10:12:13Z', queued_turn_count: 0, begun_message_ids: ['synthetic'],

@@ -10,6 +10,7 @@ export interface Turn {
   prompt: string;
   system: string;
   history: readonly AgentMessage[];
+  readonly linkedHistory: readonly AgentMessage[];
   signal: AbortSignal;
   timeoutMs: number;
   maxRounds: number;
@@ -29,7 +30,15 @@ export interface Program {
   installed(env: NodeJS.ProcessEnv, folder: string): Engine | undefined;
 }
 
-/** Never put vendor ids, signed blocks, or live tool pairs on the program's stdin. */
+export const count = (value: unknown) => Number.isSafeInteger(value) && Number(value) >= 0 ? Number(value) : null;
+
+export function observed(turn: Turn, model: unknown) {
+  if (typeof model !== 'string' || !/^[\w.:-]{1,128}$/.test(model)) throw new Error('Missing or invalid reported model.');
+  turn.receipt.observed = model;
+  if (model !== turn.model.id) throw new Error(`Requested ${turn.model.id}, program reported ${model}.`);
+}
+
+/** Text programs receive past-tense history. Structured replay gets fresh linked ids, never signatures. */
 export function prepareTurn(options: {
   model: ModelRow; session: Session; screen: Screen; hands: readonly Hand[]; history: readonly SessionMessage[];
   prompt: string; system: string; signal: AbortSignal; timeoutMs: number; maxRounds: number; maxTokens: number;
@@ -42,6 +51,7 @@ export function prepareTurn(options: {
   let pending = '', answered = false;
   const turn: Turn = {
     ...request, receipt, get history() { return forAgent(history, true); },
+    get linkedHistory() { return forAgent(history, false, new Set()); },
     tools: hands.map(({ name, description, schema }) => ({ name, description, inputSchema: schema })),
     fragment(text) {
       pending += text;
