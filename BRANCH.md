@@ -18,6 +18,7 @@
 - [x] Build chat-ui 1.4.0 with the locked DOM peers and verify the Svelte version, source, runtime count and property exclusion. Registry version 1.3.0.
 - [x] Qualify design-system-svelte 0.74.0 alongside the existing peer range. Use a direct npm alias in private Remote to avoid the optional Cluster Mesh 0.34 peer conflict.
 - [x] Retire the proof recipe after the guarded pack passed on the real chat-ui target.
+- [x] Use the standalone lock for the published pane build. Check the alias identity and exact version in the image contract.
 - [x] Keep the UI archive in candidates/page and check its version in standalone, workspace, packed and image builds. The server tools use only server dependencies.
 - [ ] Localize and size the tree and activity panel. Persist the split on user changes only.
 - [ ] Bind the catalogue to the pane. Preserve measured status, focus, draft and reading position. Separate selection from opening.
