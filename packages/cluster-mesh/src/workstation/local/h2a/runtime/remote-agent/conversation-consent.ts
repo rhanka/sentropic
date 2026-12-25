@@ -28,6 +28,6 @@ export async function isConversationAllowed(input: ExclusionsLocationOptions & S
         entry.shareRevision !== input.shareRevision || entry.liveChatRevision !== input.shareRevision ||
         entry.historyRevision !== input.shareRevision) return false;
     const excluded = exclusion === null ? { version: 2 as const, entries: [] } : parseExclusionsFile(exclusion);
-    return excluded !== null && !isSidExcluded(excluded, input.sid, input.aliases ?? []);
+    return excluded !== null && !isSidExcluded(excluded, input.sid, [...input.aliases ?? [], ...entry.priorSids ?? []]);
   });
 }

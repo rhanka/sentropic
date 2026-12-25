@@ -3,7 +3,7 @@
  * `(sid, hostGeneration, incarnation)` (MONDAY.md r3b `§4.3.4`, BRIEF §5).
  *
  * Stored beside `exclusions.json` under the same `<configDir>/remote-control/`
- * directory: `share-allowlist.json` (0600, v1 terminal, v2 live or v3 history, atomic rename under
+ * directory: `share-allowlist.json` (0600, v1 terminal, v2 live, v3 history, v4 resume evidence, atomic rename under
  * the SHARED `.exclusions.lock` used by `off` / `on`). Directory mode is 0700.
  *
  * A missing file means an empty allowlist: nothing is shared. A corrupt or
@@ -65,6 +65,10 @@ export interface StoredShareOptInEntry {
   /** V3. Require both this exact live-chat share and the current local terms. */
   readonly historyRevision?: string;
   readonly historyConsent?: typeof HISTORY_CONSENT;
+  /** Local continuity evidence only. Never an independent grant. */
+  readonly claudeProof?: string;
+  /** Former native IDs can only withdraw or exclude the moved grant. */
+  readonly priorSids?: readonly string[];
 }
 
 /** Mint the 128-bit base64url revision of one successful opt-in. */
@@ -73,8 +77,10 @@ export function mintShareRevision(): string {
 }
 
 export interface StoredShareAllowlistFile {
-  readonly version: 1 | 2 | 3;
+  readonly version: 1 | 2 | 3 | 4;
   readonly entries: readonly StoredShareOptInEntry[];
+  /** A destination withdrawn before a move must stay closed on later polls. */
+  readonly withdrawnSids?: readonly string[];
 }
 
 export interface ShareTriple {
@@ -182,8 +188,14 @@ function isNonEmptyString(value: unknown): value is string {
 }
 
 // Keep the v1 layout readable by terminal-only installations whenever possible.
-function shareFile(entries: readonly StoredShareOptInEntry[]): StoredShareAllowlistFile {
-  return { version: entries.some(e => e.historyRevision) ? 3 : entries.some(e => e.liveChatRevision !== undefined) ? 2 : 1, entries };
+function shareFile(entries: readonly StoredShareOptInEntry[], withdrawnSids?: readonly string[]): StoredShareAllowlistFile {
+  const version = withdrawnSids?.length || entries.some(e => e.claudeProof) ? 4 : entries.some(e => e.historyRevision) ? 3 :
+    entries.some(e => e.liveChatRevision !== undefined) ? 2 : 1;
+  return { version, entries, ...(withdrawnSids?.length && { withdrawnSids }) };
+}
+
+function validProof(value: unknown): value is string {
+  return typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
 }
 
 export function parseShareAllowlistFile(raw: string): StoredShareAllowlistFile | null {
@@ -196,24 +208,29 @@ export function parseShareAllowlistFile(raw: string): StoredShareAllowlistFile |
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
   const obj = parsed as Record<string, unknown>;
   for (const key of Object.keys(obj)) {
-    if (key !== "version" && key !== "entries") return null;
+    if (key !== "version" && key !== "entries" && key !== "withdrawnSids") return null;
   }
   const version = obj["version"];
-  if ((version !== 1 && version !== 2 && version !== 3) || !Array.isArray(obj["entries"])) return null;
+  if ((version !== 1 && version !== 2 && version !== 3 && version !== 4) || !Array.isArray(obj["entries"])) return null;
   const entries: StoredShareOptInEntry[] = [];
   for (const item of obj["entries"] as unknown[]) {
     if (!item || typeof item !== "object" || Array.isArray(item)) return null;
     const rec = item as Record<string, unknown>;
     const live = version !== 1 && Object.hasOwn(rec, "liveChatRevision");
     if (live && rec["liveChatRevision"] !== rec["shareRevision"]) return null;
-    const history = version === 3 && Object.hasOwn(rec, "historyRevision");
+    const history = version >= 3 && Object.hasOwn(rec, "historyRevision");
+    const proof = version === 4 && Object.hasOwn(rec, "claudeProof") ? rec["claudeProof"] : undefined;
+    if (proof !== undefined && !validProof(proof)) return null;
+    const prior = rec["priorSids"];
+    if (prior !== undefined && (!proof || !Array.isArray(prior) || !prior.every(isCanonicalCatalogueSid) ||
+        prior.includes(rec["sid"]) || new Set(prior).size !== prior.length)) return null;
     if (history && (!live || rec["historyRevision"] !== rec["shareRevision"])) return null;
     // Missing or unfamiliar terms invalidate only this conversation grant.
     // Keep validating the identity and both revisions before dropping it.
     const agreed = history && rec["historyConsent"] === HISTORY_CONSENT;
     const keys = Object.keys(rec).filter(key =>
       !(live && key === "liveChatRevision") && !(history && key === "historyRevision") &&
-      !(version === 3 && key === "historyConsent")).sort();
+      !(version >= 3 && key === "historyConsent") && !(proof && (key === "claudeProof" || key === "priorSids"))).sort();
     if (keys.length !== 5) return null;
     if (
       keys[0] !== "hostGeneration" ||
@@ -236,6 +253,8 @@ export function parseShareAllowlistFile(raw: string): StoredShareAllowlistFile |
       incarnation: rec["incarnation"],
       optedInAt: rec["optedInAt"],
       shareRevision: rec["shareRevision"],
+      ...(proof && { claudeProof: proof }),
+      ...(prior && { priorSids: prior }),
       ...(agreed ? { historyRevision: rec["shareRevision"], historyConsent: HISTORY_CONSENT } : {}),
       ...(live ? { liveChatRevision: rec["shareRevision"] } : {})
     });
@@ -245,7 +264,10 @@ export function parseShareAllowlistFile(raw: string): StoredShareAllowlistFile |
     if (seen.has(entry.sid)) return null;
     seen.add(entry.sid);
   }
-  return { version, entries };
+  const withdrawnSids = obj["withdrawnSids"];
+  if (withdrawnSids !== undefined && (version !== 4 || !Array.isArray(withdrawnSids) ||
+      !withdrawnSids.every(id => isCanonicalCatalogueSid(id) && !seen.has(id)))) return null;
+  return { version, entries, ...(withdrawnSids && { withdrawnSids }) };
 }
 
 function readShareAllowlistUnlocked(filePath: string): ShareAllowlistReadResult {
@@ -368,6 +390,9 @@ export function withShareGateDecision(
         return { allowed: false, reason: current.file.entries.some(e => e.sid === triple.sid)
           ? "stale-incarnation" : "excluded" };
       }
+      if (entry.priorSids && isSidExcluded(exclusions.file, entry.sid, entry.priorSids)) {
+        return { allowed: false, reason: "excluded" };
+      }
       // A new revision invalidates every channel, lease and frame bound to the
       // previous one: the frame in hand names a share that no longer exists.
       if (input.shareRevision !== undefined && input.shareRevision !== entry.shareRevision) {
@@ -425,7 +450,7 @@ export function readShareOptInTuple(
       const current = readShareAllowlistUnlocked(resolveShareAllowlistFilePath(input));
       if (!current.ok) return null;
       const entry = current.file.entries.find((e) => e.sid === sid);
-      if (!entry) return null;
+      if (!entry || isSidExcluded(exclusions.file, sid, entry.priorSids)) return null;
       return Object.freeze({ sessionId, hostGeneration: entry.hostGeneration, incarnation: entry.incarnation });
     }, { ownerMetadata: { protocol: STORES_UNCHANGED } });
   } catch {
@@ -498,6 +523,7 @@ export function setShareOptIn(
     readonly liveChat?: boolean;
     readonly historyConsent?: typeof HISTORY_CONSENT;
     readonly expectedStoreStamp?: string;
+    readonly claudeProof?: string;
   }
 ): ShareOptInResult {
   const env = input.env ?? process.env;
@@ -543,6 +569,7 @@ export function setShareOptIn(
         hostGeneration: input.hostGeneration,
         incarnation: input.incarnation,
         optedInAt: pre.nowIso,
+        ...(validProof(input.claudeProof) && { claudeProof: input.claudeProof }),
         // Always fresh: re-opting an unchanged incarnation is a new share.
         shareRevision,
         ...(input.liveChat && input.historyConsent === HISTORY_CONSENT
@@ -552,7 +579,7 @@ export function setShareOptIn(
       const next = shareFile(
         [...current.file.entries.filter((e) => e.sid !== pre.sid), entry].sort((a, b) =>
           a.sid < b.sid ? -1 : a.sid > b.sid ? 1 : 0
-        )
+        ), current.file.withdrawnSids?.filter(id => id !== pre.sid)
       );
       // A new revision invalidates earlier sends. Their confirmation does
       // not determine whether this grant was published.
@@ -578,10 +605,16 @@ export function clearShareOptIn(target: string, options: ShareAllowlistOptions):
     const result = withLockSync(pre.lockPath, (): ShareOptOutResult => {
       const current = readShareAllowlistUnlocked(pre.filePath);
       if (!current.ok) return current;
-      const remaining = current.file.entries.filter((e) => e.sid !== pre.sid);
+      // An off queued on the old ID must close the actual channel if a move won the lock.
+      const revoked = current.file.entries.find(e => e.sid === pre.sid) ??
+        current.file.entries.find(e => e.priorSids?.includes(pre.sid));
+      const remaining = current.file.entries.filter(e => e !== revoked);
       const removed = remaining.length !== current.file.entries.length;
-      confirmed = atomicWriteJson0600(pre.dir, pre.filePath, shareFile(remaining), () => { published = true; });
-      return { ok: true, sessionId: pre.sid, removed, entries: remaining };
+      const withdrawn = new Set(current.file.withdrawnSids);
+      withdrawn.add(pre.sid);
+      if (revoked) withdrawn.add(revoked.sid);
+      confirmed = atomicWriteJson0600(pre.dir, pre.filePath, shareFile(remaining, [...withdrawn]), () => { published = true; });
+      return { ok: true, sessionId: revoked?.sid ?? pre.sid, removed, entries: remaining };
     });
     if (!result.ok || confirmed || drainHandoffs(pre.dir)) return result;
     return { ok: false, reason: "deny-unconfirmed", message: WITHDRAWAL_PENDING };
@@ -596,6 +629,74 @@ function withdrawalFailure(err: unknown, published: boolean) {
   return published
     ? { ok: false, reason: "deny-unconfirmed", message: `Withdrawal published but unconfirmed. ${unavailable(err)}` } as const
     : { ok: false, reason: "share-allowlist-unavailable", message: unavailable(err) } as const;
+}
+
+/** Check both IDs, the grant and the two inventory snapshots in the writer's critical section.
+ * The stamp includes even an off on a destination with no grant yet. One rename publishes all moves. */
+export function bindResumedShares(input: ShareAllowlistOptions & {
+  readonly stamp: string;
+  readonly current: () => boolean;
+  readonly match: (grant: StoredShareOptInEntry) => {
+    readonly sid: string; readonly generation: string; readonly incarnation: string;
+    readonly proof?: string; readonly aliases: readonly string[];
+  } | undefined;
+}): Map<string, string> {
+  const dir = resolveExclusionsDir(input);
+  const denied = new Map<string, string>();
+  try {
+    return withLockSync(join(dir, ".exclusions.lock"), () => {
+      const grants = readShareAllowlist(input);
+      const exclusions = readExclusions(input);
+      if (!grants.ok || !exclusions.ok || shareStoreStamp(input) !== input.stamp || !input.current()) return denied;
+      const confirmed = new Map<string, string>();
+      const occupied = new Set([...grants.file.entries.map(e => e.sid), ...grants.file.withdrawnSids ?? []]);
+      let changed = false;
+      const entries = grants.file.entries.map((grant): StoredShareOptInEntry => {
+        const owner = input.match(grant);
+        if (!owner || !owner.generation || !owner.incarnation) return grant;
+        const { sid, proof } = owner;
+        const prior = new Set(grant.priorSids);
+        if (sid !== grant.sid) {
+          if (occupied.has(sid)) return grant;
+          prior.add(grant.sid);
+          prior.delete(sid);
+        }
+        if (isSidExcluded(exclusions.file, sid, [...prior, ...owner.aliases])) return grant;
+        const same = grant.sid === sid && grant.hostGeneration === owner.generation && grant.incarnation === owner.incarnation;
+        if (proof !== undefined && !validProof(proof)) return grant;
+        if (grant.claudeProof ? grant.claudeProof !== proof : !same) return grant;
+        const revision = same ? grant.shareRevision : mintShareRevision();
+        confirmed.set(sid, revision);
+        if (same && grant.claudeProof === proof) return grant;
+        changed = true;
+        occupied.add(sid);
+        return {
+          sid, optedInAt: grant.optedInAt, hostGeneration: owner.generation,
+          incarnation: owner.incarnation, shareRevision: revision, claudeProof: proof,
+          ...(prior.size > 0 && { priorSids: [...prior] }),
+          ...(grant.liveChatRevision === grant.shareRevision && { liveChatRevision: revision }),
+          ...(grant.historyRevision === grant.shareRevision && grant.historyConsent === HISTORY_CONSENT &&
+            { historyRevision: revision, historyConsent: HISTORY_CONSENT })
+        };
+      });
+      if (changed) {
+        if (!drainHandoffs(dir, "check") || !input.current()) return denied;
+        atomicWriteJson0600(dir, resolveShareAllowlistFilePath(input), shareFile(
+          entries.sort((a, b) => a.sid.localeCompare(b.sid)), grants.file.withdrawnSids));
+      }
+      return input.current() ? confirmed : denied;
+    }, { timeoutMs: 0 });
+  } catch { return denied; }
+}
+
+/** An interrupted sender must be gone before the next worker inherits the grants. */
+export function canResumeShares(options: ShareAllowlistOptions): boolean {
+  const dir = resolveExclusionsDir(options);
+  try {
+    ensurePrivateDir(dir);
+    return withLockSync(join(dir, ".exclusions.lock"), () =>
+      readShareAllowlist(options).ok && readExclusions(options).ok && drainHandoffs(dir, "check"));
+  } catch { return false; }
 }
 
 /** `h2a remote down` / `h2a remote kill` revoke every entry. */
@@ -617,7 +718,7 @@ export function revokeAllShareOptIns(
       if (confirmation === "start" && !drainHandoffs(dir, "check")) {
         return { ok: false, reason: "deny-unconfirmed", message: "A previous sender is still active. Try again shortly." };
       }
-      confirmed = atomicWriteJson0600(dir, filePath, { version: 1, entries: [] }, () => { published = true; });
+      confirmed = atomicWriteJson0600(dir, filePath, shareFile([], current.file.withdrawnSids), () => { published = true; });
       return { ok: true, revoked: current.file.entries.length, entries: [] };
     });
     if (!result.ok || confirmed || (confirmation !== "immediate" && drainHandoffs(dir))) return result;
