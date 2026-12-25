@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import type { BrowserRecord, ControlState } from '../src/broker/protocol.ts';
 import type { ConnStateHint } from '../src/ui/catalogue/conn-state.ts';
+import { commands } from '../src/ui/chat/commands.ts';
 import { messages } from '../src/ui/i18n/messages.ts';
 import type { MessageKey } from '../src/ui/i18n/messages.ts';
 import { t as text } from '../src/ui/i18n/text.ts';
@@ -122,6 +123,30 @@ for (const [when, early] of [['while the lines of the past come again', true], [
     if (early) output(2);
     assert.deepEqual([texts(), field.value, says('terminal.send.refused')], [[], 'Yes', true], 'nor does it leave after them');
     send('Yes', messages['terminal.send'].en);
+    assert.deepEqual(texts(), ['Yes'], 'the person has seen the question');
+  });
+}
+
+for (const direct of [false, true]) {
+  test(`a text of the conversation that waits for control ${direct ? 'goes to a program that takes it as a message, whatever its screen shows' : 'does not leave either when the terminal opens again meanwhile: it would be typed there'}`, (t) => {
+    const { view, windows, control, texts } = watched(t);
+    const posted: unknown[] = [];
+    const draft = { text: 'Yes' };
+    const capabilities = direct ? { literalInput: 'installed-qualified', readyForInput: true, revision: 4 } : undefined;
+    const chat = commands(address.sid, (path) => { posted.push(path); return new Promise(() => {}); }, view, draft,
+      () => ({ state: 'live', capabilities, requests: 0, waiting: false, turn: undefined }), () => {}, () => {});
+    t.after(() => chat.dispose());
+    const opens = (latestSeq: number) => view.receive({ ...opened, chatViewRef: 'v'.repeat(32), latestSeq, v: 1, s: 3 });
+    opens(0);
+    chat.send('Yes');
+    control(ticket);
+    opens(1);
+    view.receive({ ...address, v: 1, s: 4, t: 'term.out', firstSeq: 1, lastSeq: 1, seg: 0, segLast: true, dataB64: btoa('Delete it? ') });
+    windows[0].proved!();
+    control({ state: 'granted', epoch: 1 });
+    assert.deepEqual([texts(), posted.length, draft.text, chat.outcome], [[], direct ? 1 : 0, 'Yes', direct ? 'pending' : 'kept']);
+    if (direct) return;
+    chat.send('Yes');
     assert.deepEqual(texts(), ['Yes'], 'the person has seen the question');
   });
 }

@@ -84,7 +84,7 @@ test('session navigation retains focus and marks only the selected workstation a
   assert.equal(updated().getAttribute('aria-current'), 'true');
   assert.equal(fixture.root.querySelectorAll('[aria-current]').length, 1);
   assert.ok(fixture.root.querySelector('main#main-panel #terminal-panel section.st-panelSection'));
-  same(fixture.root.ownerDocument.activeElement, button(fixture.root, 'Close terminal'));
+  same(fixture.root.ownerDocument.activeElement, button(fixture.root, 'Back to the sessions'));
   button(fixture.root, 'Close terminal').click();
   same(fixture.root.ownerDocument.activeElement, updated());
   same(fixture.root.querySelector('[aria-current]'), null);

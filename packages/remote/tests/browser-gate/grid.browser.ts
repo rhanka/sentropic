@@ -285,7 +285,7 @@ test('should draw each session at the size of its own terminal, one after the ot
   const sizes: Record<string, Grid> = { 'shell-1': GRID, 'shell-2': { cols: 90, rows: 60 } };
   const { page, open, rows, seen, write } = await terminal(t, PHONE, undefined, (sid) => sizes[sid]);
   for (const next of ['shell-2', 'shell-1']) {
-    await page.getByRole('button', { name: fr('sessions.title'), exact: true }).tap();
+    await page.getByRole('button', { name: fr('sessions.back'), exact: true }).tap();
     await open(next);
     await write(redraw(sizes[next]));
     assert.deepEqual(await rows(), whole(sizes[next]), next);
@@ -568,12 +568,13 @@ test('should take a stop and a message of the conversation while its terminal br
   day.done();
   const { page, desk, open, replay, confirmPasskey, shot } = await terminal(t, SHORT, day.events);
   desk.keep('shell-2', PAST);
-  await page.getByRole('button', { name: fr('terminal.close'), exact: true }).tap();
+  // The conversation can be there already: beside it a phone does not offer to close the terminal.
+  await page.getByRole('button', { name: fr('sessions.back'), exact: true }).tap();
   await open('shell-2');
   await replay(5);
   const conversation = page.locator('#conversation');
   const button = (name: MessageKey) => conversation.getByRole('button', { name: fr(name), exact: true });
-  const field = conversation.getByRole('textbox', { name: fr('chat.message'), exact: true });
+  const field = conversation.getByRole('textbox', { name: fr('chat.messageTo').replace('{agent}', 'Claude'), exact: true });
   let got = '';
   /** The program gets this, and nothing else came before it. */
   const gets = async (words: string) => {
@@ -626,7 +627,11 @@ test('should take no key and no text while the terminal shows nothing yet, even 
   const named = (name: string) => panel.getByRole('button', { name, exact: true });
   const doors = [named('1'), named(fr('key.enter')), named(fr('terminal.send'))];
   const doorsOpen = () => Promise.all(doors.map((door) => door.isEnabled()));
-  await panel.getByRole('textbox', { name: fr('terminal.sendLine'), exact: true }).fill('Yes');
+  const field = panel.getByRole('textbox', { name: fr('terminal.sendLine'), exact: true });
+  await field.fill('Yes');
+  await field.press('Enter');
+  const why = panel.getByText(fr('chat.late'));
+  await why.waitFor({ timeout: 1_000 });
   for (const door of doors) {
     const { x, y, width, height } = (await door.boundingBox())!;
     await page.touchscreen.tap(x + width / 2, y + height / 2);
@@ -636,7 +641,7 @@ test('should take no key and no text while the terminal shows nothing yet, even 
   assert.equal(await page.locator('[slot=header-actions]').getByText(fr('terminal.opening')).isVisible(), true);
   await replay(10);
   await frame.waitFor();
-  assert.deepEqual(await doorsOpen(), [true, true, true]);
+  assert.deepEqual([await doorsOpen(), await why.count()], [[true, true, true], 0]);
   await doors[0].tap();
   const { dataB64 } = await desk.next('term.in');
   assert.equal(Buffer.from(String(dataB64), 'base64').toString(), '1', 'the first key that leaves is the one of a person who sees the screen of now');
