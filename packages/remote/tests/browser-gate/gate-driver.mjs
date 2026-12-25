@@ -258,9 +258,12 @@ async function signIn(page) {
   const [row, other] = [shells.main, shells.grant].map(({ name }) => page.getByRole('button', { name, exact: true }));
   await gate({ workspace: 'ws-gate' });
   await other.waitFor({ state: 'detached', timeout: 5_000 });
-  for (const text of [shells.main.name, 'working', 'gate-host']) {
+  for (const text of [shells.main.name, 'gate-host']) {
     assert.equal(await row.getByText(text, { exact: true }).isVisible(), true, `the only row shows ${text}`);
   }
+  // The state is one sign: it is on screen, and its name is the first thing that a screen reader says after the one of the row.
+  assert.equal(await row.getByRole('img', { name: 'working', exact: true }).isVisible(), true, 'the only row shows the sign named working');
+  assert.equal(await row.and(page.getByRole('button', { description: /^working\b/ })).count(), 1, 'the only row says that it is working');
   assert.equal(await page.getByText(shells.main.workspace, { exact: true }).count(), 0);
   await page.screenshot({ path: join(artifacts, 'one-workspace.png') });
   await gate({});

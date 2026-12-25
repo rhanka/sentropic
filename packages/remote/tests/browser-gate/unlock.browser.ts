@@ -40,10 +40,18 @@ for (const [latch, path] of [
     assert.equal(await card.isVisible(), true, 'locked until the passkey is confirmed');
     const waiting = await chromeText(page);
     await shoot(page, latch + '-waiting');
-    await confirmPasskey(popup);
-    await card.waitFor({ state: 'hidden', timeout: 5_000 }).catch(async () => {
+    // conn.state can hide the banner before the recovery POST answers.
+    // The success notice also requires the page to have validated the body.
+    const limit = { timeout: 5_000 };
+    await Promise.all([
+      page.waitForResponse((response) => new URL(response.url()).pathname === path &&
+        response.request().method() === 'POST' && response.status() !== 202, limit),
+      card.waitFor({ ...limit, state: 'hidden' }),
+      page.getByText(messages['recover.done'].fr, { exact: true }).waitFor(limit),
+      confirmPasskey(popup),
+    ]).catch(async (error) => {
       const popupPage = popup.isClosed() ? 'closed' : new URL(popup.url()).pathname + ' ' + await popup.locator('body').innerText();
-      const state = `still locked, answers ${statuses}, popup: ${popupPage}, while waiting: ${waiting}, now: ${await chromeText(page)}`;
+      const state = `unlock incomplete (${error}), answers ${statuses}, popup: ${popupPage}, while waiting: ${waiting}, now: ${await chromeText(page)}`;
       console.log(state); // At once: the reporter keeps the reasons for the end of the run.
       assert.fail(state);
     });

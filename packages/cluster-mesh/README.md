@@ -714,3 +714,30 @@ supporting types) with no runtime consumer yet.
 Package-level `engines.node` remains `>=24.15.0 <25.0.0 || >=25.9.0` solely for
 the `node:sqlite` subpaths; `./workstation/*`, `./trunk`, and
 `./node-enrolment/wire` use only Node 22+ built-ins.
+
+## Terminal input during recovery
+
+When a slow reader misses output, the workstation can replace it with a
+screen at host sequence **K**. It sends `term.gap` with both bounds set to
+K−1, then `term.opened` and the segments of `term.out` at K. The marker
+places the cursor just before the screen. If no usable screen is available,
+the workstation sends the original gap and replays the retained output.
+
+The workstation's input boundary proves **dispatch**. It reopens when the
+link accepts the final segment at K, or the retained head on fallback.
+Credit cannot confirm that the page has applied those bytes. The protocol
+has no acknowledgement for screen application.
+
+The page must disable typing on `term.gap` and keep it disabled until the
+terminal finishes applying the complete screen at K. Wait for the terminal
+write callback, even if every segment has arrived. A sender outside the
+page must enforce the same rule and withhold ordinary input if it cannot
+confirm application. A key refused with `channel-not-ready` stays refused
+when retried with the same `inSeq`.
+
+The workstation makes one exception to its dispatch check for **Ctrl-C**.
+Only a `term.in` from `origin: "user"` containing exactly one byte (`0x03`,
+base64 `Aw==`) qualifies. If a program requires two presses, each needs its
+own `inSeq`. Both can pass during the same recovery through the usual lease
+queue, authorization checks and input log. Retrying a sequence never writes
+the byte twice. The page still controls when it can send a key.

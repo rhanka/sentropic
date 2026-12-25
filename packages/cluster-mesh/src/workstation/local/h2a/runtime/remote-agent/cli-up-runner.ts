@@ -31,7 +31,7 @@ import type { QualifiedNativeClockOptions } from "./qualified-native-clock.js";
 import { createWebSocketTrunkConnector } from "./trunk-websocket.js";
 import { spawnRemoteRunnerWorker } from "./runner-control.js";
 import { createRemoteUpNativeEffects, type RemoteUpCatalogue } from "./up-native-effects.js";
-import { createRemoteUpRunner, type RemoteDrainReport, type RemoteUpRunner } from "./up-runner.js";
+import { createRemoteUpRunner, type RemoteDrainOptions, type RemoteDrainReport, type RemoteUpRunner } from "./up-runner.js";
 import type { TerminalBridgeOptions } from "./terminal-bridge.js";
 import type { TerminalInputOptions } from "./terminal-input.js";
 
@@ -164,6 +164,7 @@ export function startRemoteUpRunnerForCli(options: CliUpRunnerOptions): RemoteCo
     ...(options.bridge !== undefined ? { bridge: options.bridge } : {}),
     ...(options.input !== undefined ? { input: options.input } : {}),
     ...(options.readBootMs !== undefined ? { readBootMs: options.readBootMs } : {}),
+    monotonicNow: options.clock?.monotonicNow?.bind(options.clock),
     // The boundary asks the RUNNER on every effect, so a gate the runner
     // installs after `up` is honoured and one it withdrew is not.
     readRunnerAuthority: (): RunnerAuthorityCheck | undefined => activeRunnerGate()
@@ -288,7 +289,7 @@ export function stopRemoteUpRunnerForCli(reason = "down"): boolean {
  */
 export async function drainRemoteUpRunnerForCli(
   reason = "down",
-  options: { readonly deadlineMs?: number } = {}
+  options: RemoteDrainOptions = {}
 ): Promise<RemoteDrainReport | null> {
   if (active === null) return null;
   const { runner, dispose } = active;
