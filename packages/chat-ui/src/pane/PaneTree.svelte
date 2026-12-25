@@ -108,7 +108,7 @@
         <button type="button" use:paint={node} aria-label={node.label} aria-current={selectedKey === node.key ? 'true' : undefined}
           onclick={() => onSelect?.(node.key)}></button>
       {:else}
-        <button type="button" class="name" aria-current={selectedKey === node.key ? 'true' : undefined} onclick={() => onSelect?.(node.key)}>
+        <button type="button" class="name" aria-label={node.label} aria-current={selectedKey === node.key ? 'true' : undefined} onclick={() => onSelect?.(node.key)}>
           {#if node.kind === 'agent'}<StatusDot tone={node.status ?? 'neutral'} />{/if}
           {#if node.role}<span class="st-agentRow__role">{node.role}</span>{/if}
           <span class="label" title={node.label}>{node.label}</span>
