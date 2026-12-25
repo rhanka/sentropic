@@ -367,12 +367,18 @@ st-chat-thread > .st-chatThread {
   font-family: var(--st-font-mono, monospace); font-size: .85em; margin-inline: 1px; padding-inline: .2em; white-space: nowrap;
 }
 
+/* Short turns leave their space above the request. Longer ones stay in the same reading flow. */
+.st-chatThread__list:has(> :last-child .st-chatPermission[aria-label]) { min-block-size: 100%; }
+.st-chatThread__list > :last-child:has(.st-chatPermission[aria-label]) { flex-grow: 1; align-items: stretch; }
+.st-chatMessage__bubble:has(.st-chatPermission[aria-label]),
+.st-chatMessage__blocks:has(.st-chatPermission[aria-label]) { display: flex; flex-direction: column; flex-grow: 1; }
+.st-chatPermission[aria-label] { margin-block-start: auto; }
 .st-chatPermission {
   display: grid; font-size: .875rem; gap: .5rem; grid-template-columns: minmax(0, 1fr);
   padding-block-start: .5rem;
 }
 .st-chatPermission > p { margin: 0; overflow-wrap: anywhere; }
-.st-chatPermission__title { font-size: 1rem; font-weight: 600; }
+.st-chatPermission__title { color: var(--st-semantic-text-secondary); font-size: 1rem; font-weight: 600; }
 .st-chatPermission__status:empty { position: absolute; }
 .st-chatPermission__status:focus-visible { outline: 2px solid var(--st-semantic-border-interactive); }
 .st-chatPermission .st-button { block-size: auto; min-block-size: max(44px, 2.75rem); overflow-wrap: anywhere; white-space: normal; }
@@ -384,6 +390,7 @@ st-chat-thread > .st-chatThread {
 .st-chatPermission:has(> .st-chatPermission__notice) { --remote-ask: max(10rem, 100cqb - 12rem); }
 .st-chatPermission__reason { max-block-size: calc(.4 * var(--remote-ask)); overflow: auto; white-space: pre-wrap; }
 #main-panel .st-chatPermission__target { max-block-size: calc(.6 * var(--remote-ask)); overflow-wrap: anywhere; white-space: pre-wrap; }
+.st-chatPermission__fallbackAction.st-button--ghost { color: var(--st-semantic-text-link); text-decoration: underline; }
 .st-chatPermission__fallbackAction { justify-self: start; min-block-size: 2.75rem; }
 @media (max-width: 47.999rem) { .st-chatPermission__fallbackAction { justify-self: stretch; } }
 
@@ -401,7 +408,7 @@ st-chat-thread > .st-chatThread {
 /* Its last pixel: once it is in sight, all the rest was. */
 .st-chatPermission__end { block-size: 1px; }
 .st-chatPermission__actions { display: grid; gap: .5rem; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.st-chatPermission__actions > .st-button { min-block-size: max(48px, 3rem); min-inline-size: 0; }
+.st-chatPermission__actions > .st-button { font-size: 1rem; font-weight: 600; min-block-size: max(48px, 3rem); min-inline-size: 0; padding-inline: .5rem; }
 .st-chatPermission__actions > .st-button:only-of-type { grid-column: 1 / -1; }
 .st-chatPermission__actions > .st-button[aria-pressed], .st-chatPermission__request > .st-button[aria-pressed] {
   outline: 2px solid currentColor; outline-offset: -5px;

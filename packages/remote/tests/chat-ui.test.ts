@@ -407,19 +407,19 @@ test('a cut of the workstation leaves the conversation on screen, closed to inpu
     truncatedRows: 0, offline: true });
   await f.paint();
   assert.equal(conversation.hidden, false);
-  assert.match(conversation.textContent!, /Reconnecting/);
+  assert.match(f.root.querySelector('.remote-state')!.textContent!, /Reconnecting/);
   assert.equal(f.input.value, 'draft');
   assert.equal(button(f.root, 'Send message').disabled, true);
   assert.equal(f.posts.length, 0);
   f.socket.emit({ ...opened, chatViewRef: 'w'.repeat(32) });
   await f.paint();
-  assert.match(conversation.textContent!, /Reconnecting/, 'the site refuses a view before the list is back');
+  assert.match(f.root.querySelector('.remote-state')!.textContent!, /Reconnecting/, 'the site refuses a view before the list is back');
   f.socket.emit(snapshotPart(4, 'desk', 'b', [work]));
   f.socket.emit(snapshotEnd(5, 'desk', 'b'));
   await f.paint();
   await f.paint();
   assert.equal(conversation.hidden, false);
-  assert.doesNotMatch(conversation.textContent!, /Reconnecting/);
+  assert.doesNotMatch(f.root.querySelector('.remote-state')!.textContent!, /Reconnecting/);
 });
 
 for (const cause of ['a silence of the site', 'a quarantine that a person lifts'] as const) {

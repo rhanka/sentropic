@@ -36,10 +36,10 @@ export function weeklyReport(streamId = 'weekly') {
 }
 
 /** « Save the report », the example that waits for the person. `ask`: what its request says instead. */
-export function saveReport(ask: Fields = {}) {
+export function saveReport(ask: Fields = {}, example?: { prompt: string; reply: string }) {
   const turn = tape('report');
-  turn.user('Save the chart in the reports folder.');
-  turn.words('I’ve prepared the chart. I need your permission to save a new file.');
+  turn.user(example?.prompt ?? 'Save the chart in the reports folder.');
+  turn.words(example?.reply ?? 'I’ve prepared the chart. I need your permission to save a new file.');
   turn.emit('status', {
     state: 'approval_required', displayId: 'save', toolName: 'Write', toolCallId: 'save', detail: 'Create the weekly sales chart?',
     target: 'reports/weekly.svg', scope: 'reports/', argsDigest: 'example', expiresAt: Date.now() + 30 * 86_400_000, ...ask,

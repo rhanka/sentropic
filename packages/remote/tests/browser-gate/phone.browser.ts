@@ -18,12 +18,12 @@ const name = 'Weekly report';
 const fr = (key: MessageKey) => messages[key].fr;
 
 /** The session of `events` opened with a tap. `ready` comes before it, once the page is there. */
-async function opened(t: TestContext, events?: readonly ChatEvent[], ready: (page: Page) => Promise<void> = async () => {}) {
+async function opened(t: TestContext, events?: readonly ChatEvent[], ready: (page: Page) => Promise<void> = async () => {}, title = name) {
   const browser = await liveBrowser(t, {}, 'fr-CA', 'light', PHONE);
   const { live, page } = browser;
   await ready(page);
-  const desk = await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name }, events);
-  await page.getByRole('button', { name, exact: true }).tap();
+  const desk = await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name: title }, events);
+  await page.getByRole('button', { name: title, exact: true }).tap();
   const conversation = page.locator('#conversation');
   const thread = conversation.getByRole('log');
   const call = (tool: string) => conversation.locator('.st-chatToolCall', { has: page.getByText(tool, { exact: true }) });
@@ -781,13 +781,13 @@ test('should show no request while the link is cut: nobody knows whether it stil
   const request = conversation.getByRole('group', { name: ASKS, exact: true });
   await request.waitFor({ timeout: 5_000 });
   await cut(session, async () => {
-    await conversation.getByText(fr('chat.feed.offline')).waitFor({ timeout: 5_000 });
+    await page.locator('.remote-state').getByText(fr('chat.feed.offline')).waitFor({ timeout: 5_000 });
     assert.equal(await request.count(), 0);
     assert.doesNotMatch(await page.locator('#main-panel').innerText(), /1 en attente/);
   });
   await request.waitFor({ timeout: 5_000 });
   await cut(session, async () => { desk.goOn([answeredThere(events)]); await request.waitFor({ state: 'detached', timeout: 5_000 }); });
-  await conversation.getByText(fr('chat.feed.offline')).waitFor({ state: 'hidden', timeout: 5_000 });
+  await page.locator('.remote-state').getByText(fr('chat.feed.offline')).waitFor({ state: 'hidden', timeout: 5_000 });
   await page.waitForTimeout(500);
   assert.equal(await request.count(), 0, 'it was answered meanwhile');
 });
@@ -833,7 +833,7 @@ test('should show that older messages did not come, also after a cut, and load t
   assert.deepEqual(await asked.boundingBox(), reading, 'no line moves when the page says so');
   desk.goOn(answer);
   await conversation.getByText('All three checks passed.').waitFor({ timeout: 5_000 });
-  await cut(session, () => conversation.getByText(fr('chat.feed.offline')).waitFor({ timeout: 5_000 }));
+  await cut(session, () => page.locator('.remote-state').getByText(fr('chat.feed.offline')).waitFor({ timeout: 5_000 }));
   await again.waitFor({ timeout: 5_000 });
   down = false;
   await again.tap();
@@ -1104,8 +1104,8 @@ const READ_MS = 1_000;
  * A request on a short phone whose site takes an answer. The workstation and the site of these tests take none yet: here the first
  * one says that it does, each request has a handle, and what the page sends is kept in `sent`.
  */
-async function answering(t: TestContext, ask = command('make chart DAY=a'), title = ASKS) {
-  const events = saveReport(ask);
+async function answering(t: TestContext, ask = command('make chart DAY=a'), title = ASKS, example?: { title: string; prompt: string; reply: string }) {
+  const events = saveReport(ask, example);
   const sent: { readonly approvalId: string; readonly argsDigest: string; readonly decision: string }[] = [];
   let reply = { status: 202, disposition: 'pending' };
   const session = await opened(t, events, async (page) => {
@@ -1143,7 +1143,7 @@ async function answering(t: TestContext, ask = command('make chart DAY=a'), titl
       }).observe(document.body, { childList: true, subtree: true });
       addEventListener('pointerdown', ({ timeStamp }) => { document.body.dataset.late = String(timeStamp - came); }, true);
     });
-  });
+  }, example?.title);
   const { page, desk, conversation, confirmPasskey } = session;
   const request = conversation.getByRole('group', { name: title, exact: true });
   const yes = request.getByRole('button', { name: fr('chat.answer.once'), exact: true });
@@ -1326,7 +1326,10 @@ test('should draw a sign that no one sees apart from the same letters typed in t
 });
 
 test('screen 19 keeps both decisions visible across sizes, themes and languages', async (t) => {
-  const { page, conversation } = await answering(t, command('make chart DAY=7'));
+  const example = { title: 'Rapport des ventes', prompt: 'Range le graphique dans le dossier des rapports.',
+    reply: 'Le graphique est prêt. J’ai besoin de ton accord pour lancer la commande.' };
+  const target = JSON.stringify({ command: 'cp semaine.svg rapports/', description: 'Copie le graphique dans les rapports' });
+  const { page, conversation } = await answering(t, { toolName: 'Bash', target, detail: 'Copie le graphique dans les rapports' }, ASKS, example);
   const colors = new Set<string>();
   for (const locale of ['fr', 'en'] as const) {
     if (locale === 'en') {
@@ -1361,7 +1364,7 @@ test('screen 19 keeps both decisions visible across sizes, themes and languages'
   await page.route(url => url.pathname === '/assets/chat-code.css', route =>
     route.fulfill({ contentType: 'text/css', body: css + '\nhtml { font-size: 150% }' }));
   await page.reload();
-  await page.getByRole('button', { name, exact: true }).tap();
+  await page.getByRole('button', { name: example.title, exact: true }).tap();
   await conversation.locator('.st-chatPermission__actions').waitFor({ timeout: 5_000 });
   assert.equal(await conversation.locator('.st-chatPermission').evaluate(node => node.scrollWidth <= node.clientWidth), true);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 360);
