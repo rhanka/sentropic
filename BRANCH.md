@@ -21,6 +21,7 @@ Join the session, the face and the hands of `stp` in one program, `cluster-mesh-
   - `packages/cluster-mesh/package.json`
   - `packages/cluster-mesh/tests/storage/cold-workspace.sh`
   - `package-lock.json` (through the make targets of the repository)
+  - `packages/cluster-mesh/src/workstation/lane-pilot/**`, `packages/cluster-mesh/tests/workstation/lane-pilot-policy.spec.ts`, `packages/cluster-mesh/README.md` (lot C)
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`, `docker-compose*.yml`, `.cursor/rules/**`, `.github/**`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
@@ -137,6 +138,23 @@ Join the session, the face and the hands of `stp` in one program, `cluster-mesh-
   - [ ] Limit: no real account, model or live pane tried.
   - [ ] Limit: ceilings are per repository folder (by default 30 turns and 600,000 tokens an hour, ten times that a day), not per account; a usage log rewritten at equal length is not detected.
   - [ ] Limit: a program running under the same account can still type in the pane.
+- [ ] **Lot 9 — One read-only stp job, started by a person (lot C)**
+  - [x] `cluster-mesh-lane run --profile stp` runs one metered turn: the brief by stdin, a networkless read-only worker, an audited answer and a receipt.
+  - [x] 96 tests passed in 9 specs, with fakes only.
+  - [x] Mistral review: `APPROVE WITH CHANGES`; corrections done.
+  - [ ] First real launch on Linux, checking first:
+    - [ ] Supported Node (24.18) and a CLI entry that matches the installed bin name.
+    - [ ] Perl with the `Socket` module; the relaunched pilot accepts its private socket only, never a file or a shell pipe.
+    - [ ] A recent enough `bwrap`, user namespaces allowed, `git` and `flock` present.
+    - [ ] A working systemd user manager, the lanes slice, `XDG_RUNTIME_DIR` and readable cgroup v2.
+    - [ ] The built layout inside the cage (`worker.js`, `engram-live`) and a compatible chat-core 0.3.x.
+    - [ ] A dedicated linked worktree on a named branch, outside the main checkout, not the home folder or a temporary directory.
+    - [ ] Owner settings: `loop.allowPaid` only for a gateway model, provider login ready, policy file mode 0600.
+    - [ ] State and gate directories usable, disk and memory floors met, pane locale chosen, `umask 077` for the brief.
+    - [ ] Fail-closed paths: no Perl, wrong stdin, a caller inside the lane slice and a wrong user each refuse without a claim.
+  - [ ] CI on this head.
+- [ ] **Lot 10 — Conductor launch (lot D)**
+  - [ ] A conductor starts a job only through a service operation that checks both its seat and an owner-signed grant.
 - [ ] **Lot 4 — Final validation**
   - [x] Final head of `feat/stp-hands` merged (461d41f622).
   - [x] `make test-cluster-mesh ENV=test-stp-trial` on a159f7dc96: 4395 passed, 2 failed, 1 file stopped in its set-up; the 2 are corrected and pass (20 of 20 in their file).
