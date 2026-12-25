@@ -230,6 +230,8 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
       work.replaceChildren(...doing ? [sign(doc, statusTones[doing], statusSigns[doing]), Object.assign(doc.createElement('span'), { textContent: label })] : []);
     }
     feedback.classList.toggle('st-visually-hidden', doing !== undefined);
+    // Beside its conversation a phone shows only the ways out of this bar. Here they are all of its buttons.
+    toolbar.classList.toggle('remote-way', Boolean(chat?.reacquires));
     const terminalOnly = state?.mapped && conversation.hidden && chat?.none;
     const came = kept && available && conversation.hidden;
     const words = [state?.status, terminalOnly && t(doc, 'pane.terminalOnly'), came && t(doc, 'pane.chatReady'),

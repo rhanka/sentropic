@@ -112,6 +112,9 @@ st-chat-code-workspace > #main-panel {
   #main-panel .remote-name > strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .remote-tabs { flex: 1 0 100%; }
   .remote-tabs > .st-contentSwitcher__option { flex: 1 1 0; }
+  /* Beside the conversation the field takes control by itself. Only the ways out that nothing else gives stay above it. */
+  #main-panel:has(> #terminal-panel[hidden]) > [slot=header-actions] > .st-filterBar:not(.remote-way) > :not(.remote-way),
+  #main-panel:has(> #terminal-panel[hidden]) > [slot=header-actions] > .st-filterBar:not(.remote-way, :has(> .remote-way:not([hidden]))) { display: none; }
 }
 #conversation, #terminal-panel { min-block-size: 0; min-inline-size: 0; overflow: auto; }
 #conversation {
