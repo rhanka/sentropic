@@ -271,21 +271,42 @@ async function blockedBackend(actor: pg.Client, previous = 0) {
   let pid = 0;
   await eventually(async () => {
     await actor.query('select pg_stat_clear_snapshot()');
-    // The discarded backend may still hold the tuple lock ahead of its retry.
-    const result = await actor.query(`select pid from pg_stat_activity
-      where query = $1 and pid <> $2 and pg_blocking_pids(pid) && array[pg_backend_pid(), $2]`, [brokerHeartbeatSql, previous]);
+    // A discarded attempt or forgetLink can hold the tuple lock ahead of the heartbeat.
+    const result = await actor.query(`select a.pid from pg_stat_activity a
+      where a.query = $1 and a.pid <> $2 and exists (
+        select from unnest(pg_blocking_pids(a.pid)) as b(pid)
+        where b.pid in (pg_backend_pid(), $2) or pg_backend_pid() = any(pg_blocking_pids(b.pid))
+      )`, [brokerHeartbeatSql, previous]);
     pid = result.rows[0]?.pid;
     return !!pid;
   }, 'the heartbeat must reach PostgreSQL and wait on the other actor');
   return pid;
 }
 
-async function blockHeartbeat(clock: Clock, during: (actor: pg.Client, pid: number) => Promise<void>) {
+async function blockHeartbeat(clock: Clock, during: (actor: pg.Client, pid: number) => Promise<void>, forgetLinkFirst = false) {
   await asRole(app, async actor => {
     await actor.query('begin');
     await actor.query('select * from remote.v1_control_state for update');
-    clock.advance(2_000);
-    await during(actor, await blockedBackend(actor));
+    let forgetLinkPid = 0;
+    if (forgetLinkFirst) {
+      // Fire the watchdog, then hold the heartbeat timer until the trunk's UPDATE is queued.
+      clock.advance(1_500);
+      await eventually(async () => {
+        await actor.query('select pg_stat_clear_snapshot()');
+        const result = await actor.query(`select pid from pg_stat_activity
+          where starts_with(query, 'update remote.v1_control_state set linked_keys = linked_keys - ')
+            and pg_backend_pid() = any(pg_blocking_pids(pid))`);
+        forgetLinkPid = result.rows[0]?.pid;
+        return !!forgetLinkPid;
+      }, 'forgetLink must wait on the actor before the heartbeat fires');
+      clock.advance(500);
+    } else clock.advance(2_000);
+    const pid = await blockedBackend(actor);
+    if (forgetLinkFirst) {
+      const result = await actor.query('select pg_blocking_pids($1) as blockers', [pid]);
+      assert.deepEqual(result.rows[0].blockers, [forgetLinkPid], 'the heartbeat must queue behind forgetLink');
+    }
+    await during(actor, pid);
     await actor.query('commit');
   });
 }
@@ -1165,7 +1186,8 @@ for (const outcome of ['live link', 'redial', 'withdrawal', 'owner stop', 'curso
   });
 }
 
-async function cut(site: Awaited<ReturnType<typeof controlledSite>>, change?: (actor: pg.Client) => Promise<void>, writing = false) {
+async function cut(site: Awaited<ReturnType<typeof controlledSite>>, change?: (actor: pg.Client) => Promise<void>,
+  writing = false, forgetLinkFirst = false) {
   const { clock, phone, desk, ready } = site;
   await blockHeartbeat(clock, async actor => {
     if (writing) {
@@ -1179,7 +1201,7 @@ async function cut(site: Awaited<ReturnType<typeof controlledSite>>, change?: (a
     assert.equal((await desk.next('err')).code, 'broker-generation-unconfirmed');
     assert.equal(await ready(), 503);
     await change?.(actor);
-  });
+  }, forgetLinkFirst);
 }
 
 for (const [change, refusal, latches, workerCode] of [
@@ -1599,6 +1621,11 @@ test('a continuous but wrong UTC offset cannot renew until a fresh database time
 for (const fault of ['a boot clock jump during retry', 'a boot clock jump before retry', 'host sleep', '20 s host sleep without a DB stall'] as const) {
   test(`${fault} holds until a locked heartbeat without a gesture`, { skip }, async t => {
     t.mock.timers.enable({ apis: ['setInterval'] });
+    await exercise(t, false);
+    if (fault === 'a boot clock jump before retry') await exercise(t, true);
+  });
+
+  async function exercise(t: TestContext, forgetLinkFirst: boolean) {
     const site = await controlledSite(t);
     const { live, status, ready, phone, desk, epoch } = site;
     desk.output('before');
@@ -1617,7 +1644,7 @@ for (const fault of ['a boot clock jump during retry', 'a boot clock jump before
       await cut(site, async () => {
         if (fault === 'a boot clock jump during retry') site.jump(10_000);
         if (fault === 'host sleep') site.suspend(7_000);
-      });
+      }, false, forgetLinkFirst);
     }
     await eventually(async () => (await status()).brokerGenerationConfirmedAgeMs === 0, 'no returning heartbeat');
     // The socket can run before the overdue one-second sweep.
@@ -1658,7 +1685,12 @@ for (const fault of ['a boot clock jump during retry', 'a boot clock jump before
     assert.deepEqual(phone.received.all('term.exit'), []);
     for (const action of ['term.in', 'term.stop', 'sx.permission']) assert.deepEqual([...desk.all(action), ...next.all(action)], []);
     assert.deepEqual(next.all('term.ctl'), []);
-  });
+    if (fault === 'a boot clock jump before retry' && !forgetLinkFirst) {
+      const stopping = live.stop();
+      site.clock.advance(5_000);
+      await stopping;
+    }
+  }
 }
 
 for (const order of ['before the first successor heartbeat', 'after the first successor heartbeat',
