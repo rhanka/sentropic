@@ -27,7 +27,7 @@ import { randomBytes } from "node:crypto";
 
 import { syncDirectory } from "../identity/durable.js";
 import { withLockSync } from "../local-files/locks.js";
-import { classifyLiveness, endedInThisBoot, makeLockRec, me, parseLockRec, type LockRec } from "../local-files/succession-lock.js";
+import { classifyLiveness, endedInThisBoot, liveRunnerProcess, makeLockRec, me, parseLockRec, type LockRec } from "../local-files/succession-lock.js";
 import type { NodeKeyOptions } from "./keyring.js";
 import { resolveNodeKeyDir } from "./keyring.js";
 
@@ -118,7 +118,7 @@ function parseOwner(raw: string): RunnerLockRecord | null {
   };
 }
 
-function pidIsAbsent(pid: number): boolean {
+export function pidIsAbsent(pid: number): boolean {
   if (pid <= 0) return false; // a group or a wildcard, never one process
   try {
     process.kill(pid, 0);
@@ -144,6 +144,10 @@ function ownerProvenDead(record: RunnerLockRecord): boolean {
   const seen = record.provenance;
   if (seen === undefined) return pidIsAbsent(record.pid);
   if (seen === "malformed") return false;
+  return runnerIdentityEnded(seen);
+}
+
+export function runnerIdentityEnded(seen: LockRec): boolean {
   return endedInThisBoot(seen) || classifyLiveness(seen, me(), { protocol: "identity" }).verdict === "dead";
 }
 
@@ -155,10 +159,19 @@ function readRecord(path: string): RunnerLockRecord | null {
   }
 }
 
+/** Snapshot only a live, start-verified worker before the kill flag can make it exit. */
+export function liveRunnerIdentity(options: NodeKeyOptions, pid: number): LockRec | undefined {
+  const owner = readRecord(resolveRunnerLockPath(options));
+  const seen = owner?.provenance;
+  if (!seen || seen === "malformed" || seen.pid !== pid || owner.hostname !== hostname() ||
+      seen.token !== owner.token) return;
+  return liveRunnerProcess(seen, me()) ? seen : undefined;
+}
+
 /** Is there a record whose owner is proven dead on this host? */
-export function isRunnerLockOwnerDead(options: NodeKeyOptions = {}): boolean {
+export function deadRunnerLock(options: NodeKeyOptions): RunnerLockOwner | undefined {
   const record = readRecord(resolveRunnerLockPath(options));
-  return record !== null && ownerProvenDead(record);
+  return record && ownerProvenDead(record) ? record : undefined;
 }
 
 /**
@@ -171,12 +184,12 @@ export function isRunnerLockOwnerDead(options: NodeKeyOptions = {}): boolean {
  */
 export function removeDeadRunnerLock(options: NodeKeyOptions = {}): boolean {
   const path = resolveRunnerLockPath(options);
-  if (!isRunnerLockOwnerDead(options)) return false;
+  if (!deadRunnerLock(options)) return false;
   try {
     return withLockSync(
       `${path}.reclaim`,
       () => {
-        if (!isRunnerLockOwnerDead(options)) return false;
+        if (!deadRunnerLock(options)) return false;
         unlinkSync(path);
         syncDirectory(dirname(path));
         return true;

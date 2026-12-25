@@ -1,11 +1,14 @@
 import { HISTORY_CONSENT } from '../../src/workstation/conversation/consent.js';
-import { writeFileSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
+import { inputLogFilePath } from '../../src/workstation/local/h2a/runtime/remote-agent/terminal-input-log.js';
+import { setRemoteControlKillFlag } from '../../src/workstation/local/h2a/runtime/remote-agent/service.js';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
   clearShareOptIn, nativeCatalogueSid, resolveShareAllowlistFilePath, setSessionExcluded, setShareOptIn,
 } from '../../src/workstation/link/index.js';
 import { createCatalogueProjector as link, type RemoteNativeInventory } from '../../src/workstation/link/catalogue-watch.js';
 import { createCatalogueProjector as local } from '../../src/workstation/local/h2a/runtime/remote-agent/catalogue-watch.js';
+import { holdControl } from './fixtures/held-control.js';
 import { createRemoteAgentSandbox } from './fixtures/remote-agent-sandbox.js';
 
 const native = { id: 'demo', generation: 'g1', incarnation: 'i1', status: 'running', socketPath: '/demo' } as const;
@@ -23,7 +26,10 @@ function presence() {
 
 afterEach(() => { vi.useRealTimers(); });
 
-describe.each([['link', link], ['local', local]] as const)('%s session list', (_, create) => {
+// The automatic start confirms every share again. It must keep the same list behaviour.
+const automatic: typeof local = options => local({ ...options, automatic: { selected: () => true, withheld: () => {} } });
+
+describe.each([['link', link], ['local', local], ['automatic', automatic]] as const)('%s session list', (_, create) => {
   async function watching(presences: ReturnType<typeof presence>[] = []) {
     const box = createRemoteAgentSandbox();
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
@@ -46,6 +52,73 @@ describe.each([['link', link], ['local', local]] as const)('%s session list', (_
     expect(row()).toMatchObject({ operable: true, shareRevision: revision });
     return { box, watch, emit, unavailable, read, row, revision, grant };
   }
+
+  async function controlling(leaseMs = 60_000) {
+    const { box, watch, read, revision, grant } = await watching();
+    read.mockResolvedValueOnce(good);
+    return { box, watch, read, grant, ...await holdControl(box, watch, native, revision, leaseMs) };
+  }
+
+  it('keeps the same epoch through a 20 s loss, awaiting a complete list and sync before input', async () => {
+    const { drop, held, open, watch, read, bridge, frame, key, port, sendControl } = await controlling();
+    drop();
+    bridge.onRecord!(2, key);
+    await advance(20_000);
+    expect(held()).toBe(1);
+    const dispatch = vi.fn();
+    expect(watch.withShareAllowed(sid, dispatch, frame)).toMatchObject({ allowed: false, reason: 'catalogue-stale' });
+    expect(dispatch).not.toHaveBeenCalled();
+    watch.startWatch(vi.fn());
+    await advance(250); // incomplete first poll
+    expect(held()).toBe(1);
+    await open();
+    expect(sendControl).toHaveBeenLastCalledWith(expect.objectContaining({ t: 'err', code: 'catalogue-stale' }));
+    read.mockResolvedValue(good);
+    await advance(1750);
+    await open();
+    bridge.onRecord!(2, key);
+    await advance(0);
+    expect(port.write).not.toHaveBeenCalled();
+    bridge.onRecord!(2, { ...frame, t: 'term.in.sync', epoch: 1, lastAckedInSeq: 0 });
+    await advance(0);
+    expect(sendControl).toHaveBeenLastCalledWith(expect.objectContaining({ t: 'term.in.synced', epoch: 1 }));
+    bridge.onRecord!(2, key);
+    await advance(10_000);
+    expect(port.write).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ epoch: 1 }), 'a');
+    expect(held()).toBe(1);
+  });
+
+  it.each([
+    ['grace', 30_000], ['lease', 6000], ['stale', 10_000], ['stale on return', 10_000],
+    ['withdrawal', 500], ['revision', 500], ['exit', 500], ['exit on return', 500],
+    ['incarnation', 500], ['kill', 500], ['stop', 500], ['expiry', 500],
+  ] as const)(
+    'ends control at the first applicable limit (%s)', async (cause, limit) => {
+      const { drop, held, box, bridge, port, grant, watch, read } = await controlling(cause === 'lease' ? 6000 : 60_000);
+      if (cause !== 'stale') drop();
+      if (cause === 'stale on return') watch.startWatch(vi.fn());
+      const log = inputLogFilePath(box.root, 'test', sid, 'g1', 'i1');
+      await advance(limit - 1);
+      expect(held()).toBe(1);
+      expect(existsSync(log)).toBe(true);
+      if (cause === 'withdrawal' || cause === 'revision') expect(clearShareOptIn(sid, box).ok).toBe(true);
+      if (cause === 'revision') grant();
+      if (cause === 'kill') setRemoteControlKillFlag(box.root);
+      if (cause === 'exit on return') {
+        read.mockResolvedValueOnce({ complete: true, sessions: [] });
+        watch.startWatch(vi.fn());
+      }
+      if (cause === 'stop' || cause === 'expiry') {
+        bridge.onLinkTerminated!({ cause: cause === 'stop' ? 'stopped' : 'hard-expired', at: Date.now() });
+      }
+      if (cause === 'exit' || cause === 'incarnation') {
+        const state = await port.state();
+        port.state.mockResolvedValue({ ...state, ...(cause === 'exit' ? { status: 'exited' } : { incarnation: 'i2' }) });
+      }
+      await advance(1);
+      expect(held()).toBe(0);
+      if (cause.startsWith('exit') || cause === 'incarnation') expect(existsSync(log)).toBe(false);
+    });
 
   it.each([1, 3])('keeps the open session through %i missed polls without an inoperable delta', async count => {
     const { emit, unavailable, read, row } = await watching();
@@ -118,7 +191,9 @@ describe.each([['link', link], ['local', local]] as const)('%s session list', (_
     expect(row()?.operable).toBe(true);
     read.mockResolvedValueOnce(reply);
     await advance(2_000);
-    if (create === local && reason !== 'replacement') {
+    // After an end, no conversation is left for the automatic start to confirm in a complete list.
+    const kept = create === local || (create === automatic && !reply.complete);
+    if (kept && reason !== 'replacement') {
       expect(row()).toMatchObject({ operable: false, workStatus: 'done', shareRevision: revision });
     } else expect(row()?.shareRevision).toBeUndefined();
     await advance(2_000);

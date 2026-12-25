@@ -43,7 +43,7 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
   /** What keeps a text here, whoever has control. */
   function blocked(): string {
     const { state, capabilities: caps, requests, waiting } = context();
-    const { mapped, view, epoch, unsure } = terminal.snapshot();
+    const { mapped, view, epoch, unsure, catchingUp } = terminal.snapshot();
     if (state === 'offline') return 'cut';
     if (state === 'connecting' || !mapped) return 'connecting';
     if (state !== 'live' || !view) return 'unavailable';
@@ -53,6 +53,7 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
     if (requests) return 'approval';
     if (waiting) return 'waiting';
     if (running()) return 'working';
+    if (catchingUp) return 'late';
     if (!direct()) return '';
     if (epoch !== undefined && epoch === fencedEpoch) return 'reacquire';
     return caps!.readyForInput === true && Number.isSafeInteger(caps!.revision) ? '' : 'busy';
@@ -102,10 +103,10 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
     else if (['applied', 'refused', 'uncertain'].includes(String(data.disposition))) finish(String(data.disposition));
   }
 
-  function leave() {
-    // Control can take a while: what was true at the tap is read again.
+  function leave(lines: object | undefined) {
+    // Control can take a while: what was true at the tap is read again. A text that is typed there was for the lines of then.
     const content = draft.text;
-    if (blocked()) { outcome = 'kept'; changed(); return; }
+    if (blocked() || (!direct() && terminal.snapshot().lines !== lines)) { outcome = 'kept'; changed(); return; }
     if (!content.trim()) { changed(); return; }
     // Who writes reads the answer.
     follow();
@@ -123,8 +124,8 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
   // A gesture whose control did not come. The view tells it once, by this same function.
   const kept = () => { outcome = 'kept'; changed(); };
   const late = () => { outcome = 'unstopped'; changed(); };
-  /** The stop never left: control did not come for it. */
-  const unsent = () => { outcome = 'stopUnsent'; changed(); };
+  /** The stop never left: the terminal catches up, or control did not come for it. */
+  const unsent = () => { outcome = terminal.snapshot().catchingUp ? 'stopLate' : 'stopUnsent'; changed(); };
 
   function forgetHalt() {
     clearTimeout(halt?.timer);
@@ -157,7 +158,8 @@ export function commands(sid: string, fetcher: typeof fetch, terminal: Reach, dr
         return;
       }
       outcome = '';
-      terminal.withControl(leave, kept);
+      const { lines } = terminal.snapshot();
+      terminal.withControl(() => leave(lines), kept);
       changed();
     },
     /** Stops the answer that goes on, and leaves the draft alone. */

@@ -5,18 +5,24 @@
  */
 import { HISTORY_CONSENT } from '../../../src/workstation/conversation/consent.js';
 import { createHash } from 'node:crypto';
+import { chmodSync } from 'node:fs';
 import { afterEach, expect, vi } from 'vitest';
 import { trunkRecordJcsBytes } from '../../../src/trunk/wire.js';
 import { findClaudeSession } from '../../../src/workstation/conversation/claude-session.js';
+import { drainHandoffs } from '../../../src/workstation/conversation/handoff.js';
 import { createConversationModule } from '../../../src/workstation/conversation/index.js';
+import { stillSelected } from '../../../src/workstation/local/h2a/runtime/remote-agent/auto-pairing.js';
 import { nativeCatalogueSid } from '../../../src/workstation/local/h2a/runtime/remote-agent/catalogue.js';
 import { createCatalogueProjector, type RemoteNativeInventoryReader } from '../../../src/workstation/local/h2a/runtime/remote-agent/catalogue-watch.js';
-import { setShareOptIn } from '../../../src/workstation/local/h2a/runtime/remote-agent/share-allowlist.js';
+import { claudeProof } from '../../../src/workstation/local/h2a/runtime/remote-agent/resume-shares.js';
+import { acquireRunnerLock } from '../../../src/workstation/local/h2a/runtime/remote-agent/runner-lock.js';
+import { readShareOptIn, setShareOptIn } from '../../../src/workstation/local/h2a/runtime/remote-agent/share-allowlist.js';
 import type { TerminalControlPort } from '../../../src/workstation/local/h2a/runtime/remote-agent/terminal-input.js';
 import { TrunkClient, type TrunkClientOptions, type TrunkConnectionHandlers } from '../../../src/workstation/local/h2a/runtime/remote-agent/trunk-client.js';
 import { createStaticTrunkContractProvider } from '../../../src/workstation/local/h2a/runtime/remote-agent/trunk-contract.js';
 import { createRemoteUpNativeEffects } from '../../../src/workstation/local/h2a/runtime/remote-agent/up-native-effects.js';
 import { createRemoteUpRunner } from '../../../src/workstation/local/h2a/runtime/remote-agent/up-runner.js';
+import { armRemote } from '../../../src/workstation/local/remote-setting.js';
 import { createRemoteAgentSandbox, FAKE_ENROLMENT } from '../fixtures/remote-agent-sandbox.js';
 import { aiTitle, answer, fakeClaude, turnEnd, user } from './fixtures.js';
 
@@ -84,13 +90,17 @@ export class Broker {
   }
 }
 
-export async function shared(agreed: boolean, label = 'demo', readBootMs?: () => number, workstation?: string,
-  withRunner: boolean | TerminalControlPort = false) {
+export async function shared(agreed: boolean | 'terminal', initial: string | { name: string; status: string } = 'demo',
+  readBootMs?: () => number, workstation?: string,
+  withRunner: boolean | TerminalControlPort = false, returned?: 'same' | 'moved' | 'renamed') {
   const port = typeof withRunner === 'object' ? withRunner : undefined;
-  const claude = fakeClaude([aiTitle(label), user('u1', 'question'), answer('a1', 'answer'), turnEnd('e1')]);
-  claude.setSession({ name: label });
+  const session = typeof initial === 'string' ? { name: initial } : initial;
+  const claude = fakeClaude([aiTitle(session.name), user('u1', 'question'), answer('a1', 'answer'), turnEnd('e1')]);
+  claude.setSession(session);
   const sandbox = createRemoteAgentSandbox();
   cleanups.push(() => sandbox.dispose());
+  // This folder can have the inode of the one just removed. Let the last sender of the test before it end.
+  await until(() => drainHandoffs(sandbox.root, 'check'));
   const where = { configDir: sandbox.configDir, env: sandbox.env };
   if (workstation !== undefined) sandbox.env.SENTROPIC_WORKSTATION_NAME = workstation;
   const native = { id: 'demo', generation: 'g1', incarnation: 'i1', status: 'running' as const, socketPath: '/nowhere',
@@ -100,9 +110,27 @@ export async function shared(agreed: boolean, label = 'demo', readBootMs?: () =>
   const presences: Fields[] = [];
   const readNativeInventory = vi.fn<RemoteNativeInventoryReader>(async () => ({ complete: true, sessions: [native] }));
   const catalogueNow = vi.fn(() => Date.now());
+  const share = (more = {}) => {
+    const result = setShareOptIn({ ...where, sid, hostGeneration: 'g1', incarnation: 'i1', liveChat: agreed !== 'terminal',
+      ...(agreed === true ? { historyConsent: HISTORY_CONSENT } : {}), ...more });
+    if (!result.ok) throw new Error(result.message);
+    return result.entry.shareRevision;
+  };
+  // An automatic worker finds the grant of an earlier run, in the same terminal or a former one.
+  const armed = returned && armRemote(sandbox.env, () => ({ root: sandbox.root, configDir: sandbox.configDir,
+    clusterId: 'demo', pairing: '0'.repeat(64) }));
+  const selected = () => !!armed && stillSelected(armed, sandbox.env);
+  if (returned) {
+    chmodSync(claude.path, 0o600); // Claude writes a private file
+    const proof = await claudeProof(native, claude.env, pid => findClaudeSession(pid, claude));
+    expect(proof).toBeDefined();
+    share({ claudeProof: proof, ...(returned === 'renamed' && { sid: nativeCatalogueSid('old') }),
+      ...(returned === 'moved' && { incarnation: 'i0' }) });
+  }
   const catalogue = createCatalogueProjector({ root: sandbox.root, ...where, readPresences: () => presences as never,
     clock: { now: catalogueNow, setTimeout, clearTimeout: timer => clearTimeout(timer as NodeJS.Timeout) },
-    pollIntervalMs: 25, findConversation: (pid, prior) => findClaudeSession(pid, claude, prior), readNativeInventory });
+    pollIntervalMs: 25, findConversation: (pid, prior) => findClaudeSession(pid, claude, prior), readNativeInventory,
+    ...(returned && { automatic: { selected, withheld() {} } }) });
   const replay = {
     chunks: [] as { seq: number; data: string }[],
     gap: null as null | { fromSeq: number; toSeq: number },
@@ -133,18 +161,22 @@ export async function shared(agreed: boolean, label = 'demo', readBootMs?: () =>
       return frame;
     } }, catalogue, terminalConsumer: effects.terminalConsumer,
     clock: { now: Date.now, setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: handle => clearTimeout(handle as never) } };
+  const slot = returned && acquireRunnerLock(where);
+  if (slot && !slot.ok) throw new Error(slot.message);
   const runner = withRunner ? createRemoteUpRunner({ ...options, ...where, terminalBridge: effects.bridge,
+    ...(slot && { worker: { slot: slot.handle, publish: () => true } }),
+    automatic: slot ? { selected, verify: () => true, onDefinitiveStop() {}, bootDeadline: Infinity } : undefined,
     ...(port && readBootMs ? { readBootMs, runnerAuthority: effects.runnerAuthority,
       qualifiedClockSources: { bootTimeMs: readBootMs, utcMs: Date.now, utcErrorBoundMs: () => 10 } }
       : { clockSampler: { sample: async () => ({ ok: false as const, reason: 'clock-unqualified' as const }) } }) }) : undefined;
-  if (runner) expect(runner.start().ok).toBe(true);
+  const started = runner?.start();
+  if (started) expect(started.ok, started.message ?? started.reason).toBe(true);
   const client = runner?.client ?? new TrunkClient(options);
   cleanups.push(() => { (runner ?? client).stop('test'); effects.dispose(); });
   if (!runner) client.start();
   // A fresh runner intentionally forgets every earlier opt-in.
-  const share = setShareOptIn({ ...where, sid, hostGeneration: 'g1', incarnation: 'i1', liveChat: true,
-    ...(agreed ? { historyConsent: HISTORY_CONSENT } : {}) });
-  if (!share.ok) throw new Error(share.message);
+  const given = returned ? undefined : share();
+  const revision = () => given ?? readShareOptIn({ ...where, sid })!.shareRevision;
   const attach = async () => {
     await until(() => client.getState() === 'ready');
     const lists = broker.of('cat.snapshot.end').length;
@@ -152,12 +184,12 @@ export async function shared(agreed: boolean, label = 'demo', readBootMs?: () =>
     broker.say({ t: 'credit', ch: 1, receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131_072 });
     broker.say({ t: 'watch.start', ch: 1 });
     await until(() => broker.of('cat.snapshot.end').length > lists);
-    broker.say({ t: 'term.open', ch: 2, sid, mode: 'observe', afterSeq: null, receivedSegBytes: 0, shareRevision: share.entry.shareRevision });
+    broker.say({ t: 'term.open', ch: 2, sid, mode: 'observe', afterSeq: null, receivedSegBytes: 0, shareRevision: revision() });
     await until(() => broker.of('term.opened').length > opens);
   };
   await attach();
   const watch = (producer: string | null = null, afterCliSeq = 0) => broker.say({ t: 'x-sx-watch', ch: 2, sid, producer, afterCliSeq,
     receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131_072 });
   return { broker, claude, client, sid, where, watch, native, replay, presences, catalogue, catalogueNow, readNativeInventory, runner, attach, bridge: effects.bridge,
-    root: sandbox.root, revision: share.entry.shareRevision, contract: options.contract!, onAudit };
+    root: sandbox.root, revision: revision(), contract: options.contract!, onAudit };
 }

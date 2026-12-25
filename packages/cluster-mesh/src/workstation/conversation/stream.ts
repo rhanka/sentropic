@@ -19,6 +19,8 @@ export type CloseReason = SourceStopped['reason'] | 'transcript-unavailable' | '
 export interface StreamOptions {
   readonly liveText?: LiveTextFiles;
   readonly sendWaitNotices?: boolean;
+  /** Fixed with the identity, which includes the share revision. */
+  readonly answers?: boolean;
   readonly findSession: (pid: number, prior: ClaudeSession | null) => Promise<ClaudeSession | null>;
   readonly now: () => number;
   readonly onWithdrawn: (reason: CloseReason) => void;
@@ -53,10 +55,12 @@ export class ConversationStream {
   #closed = false;
   #answer?: { requestId: string; controller: AbortController; done: ReturnType<typeof deliver> };
   readonly #receipts: TurnEvent[] = [];
+  readonly #reservedReceipts: TurnEvent[] = [];
 
   constructor(readonly identity: string, sid: string, readonly options: StreamOptions) {
-    this.#log = new ConversationJournal(sid);
-    if (options.sendWaitNotices) this.#notices = new WaitNotices();
+    const canAnswer = () => !!options.sendWaitNotices && !!options.answers && options.liveText?.answersEnabled() === true;
+    this.#log = new ConversationJournal(sid, canAnswer);
+    if (options.sendWaitNotices) this.#notices = new WaitNotices(canAnswer);
   }
 
   get producer() { return this.#log.producer; }
@@ -146,18 +150,21 @@ export class ConversationStream {
       await prior.done;
       if (prior.controller.signal.aborted || this.#channel !== channel) return;
     }
+    const turnId = 'view:' + randomUUID();
+    let reserved = false;
     let outcome;
     if (this.#answer) outcome = { disposition: 'refused' as const, reason: 'already-answered' };
     else {
       const controller = new AbortController();
       const done = deliver(record, channel, controller.signal, this.#live, this.#notices, this.#session,
-        this.options.findSession, this.options.now).catch(() => ({ disposition: 'refused' as const, reason: 'stale-request' }));
+        this.options.findSession, this.options.now, () => reserved = this.#log.reserve(turnId, requestId))
+        .catch(() => ({ disposition: 'refused' as const, reason: 'stale-request' }));
       this.#answer = { requestId, controller, done };
       outcome = await done;
       if (controller.signal.aborted || this.#channel !== channel) return;
       this.#answer = undefined;
     }
-    this.#receipts.push(screenedEvent('view:' + randomUUID(), 'status',
+    (reserved ? this.#reservedReceipts : this.#receipts).push(screenedEvent(turnId, 'status',
       { status: 'delivery', metadata: { requestId, ...outcome } }));
     await this.tick();
   }
@@ -166,6 +173,8 @@ export class ConversationStream {
     this.#answer?.controller.abort();
     this.#answer = undefined;
     this.#receipts.length = 0;
+    this.#reservedReceipts.length = 0;
+    this.#log.cancelReservations();
     this.#channel = null;
     this.#history = null;
     this.#stopLive();
@@ -260,7 +269,8 @@ export class ConversationStream {
       // A busy handoff must leave no stale gap if the source recovers next poll.
       const gap = screenedEvent('view:transcript-gap', 'status',
         { status: 'gap', metadata: { reason: 'transcript-unavailable', liveBoundary: 0 } });
-      if (this.#log.fits(gap) && !await this.#handoff(channel, current => this.#log.send(channel, current, gap))) return;
+      if (this.#log.fits(gap) && !await this.#handoff(channel, current =>
+        !this.#log.fits(gap) || this.#log.send(channel, current, gap))) return;
     }
     this.close('transcript-unavailable');
   }
@@ -300,6 +310,7 @@ export class ConversationStream {
       const event = notices.next(this.#turns.turnId, this.options.now(), candidate => this.#log.encodable(candidate));
       if (!event || !this.#log.fits(event)) return;
       if (!await this.#handoff(channel, current => {
+        if (!this.#log.fits(event)) return true;
         if (!notices.fresh(this.options.now())) return true; // granted, but the evidence aged out
         if (!this.#log.send(channel, current, event)) return false;
         notices.delivered(event);
@@ -319,6 +330,15 @@ export class ConversationStream {
       if (!await this.#permitted(channel)) return;
       // Only the poll numbers receipts. A reply cannot interrupt the final
       // consent check between measuring and sending a provisional card.
+      while (this.#reservedReceipts.length) {
+        const event = this.#reservedReceipts[0]!;
+        if (!await this.#handoff(channel, current => {
+          if (!this.#log.send(channel, current, event)) return false;
+          this.#reservedReceipts.shift();
+          this.#deliveredProducer = this.producer;
+          return true;
+        })) return;
+      }
       if (this.#log.canSample && this.#receipts.length) this.#append(this.#receipts.splice(0, 8), null);
       const prior = this.#session;
       let next: ClaudeSession | null;
@@ -363,6 +383,7 @@ export class ConversationStream {
         this.#resetSlowPage();
         // A replacement must qualify on its own. Never reuse the old file's
         // partial line, preview, pending events or history offsets.
+        if (this.#log.reserved) return;
         if (this.#turns) {
           this.#log.restart();
           this.#notices?.restart();

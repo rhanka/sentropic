@@ -17,7 +17,7 @@ export function createStepUpPrompt(
 ): StepUpPromptPanel {
   const doc = parent.ownerDocument;
   const panel = doc.createElement('div');
-  panel.className = 'st-card st-chatComposer__body remote-step-up';
+  panel.className = 'st-card st-chatComposer__body remote-step-up remote-way';
   panel.hidden = true;
   panel.setAttribute('role', 'group');
   setLabel(panel, 'stepUp.name');

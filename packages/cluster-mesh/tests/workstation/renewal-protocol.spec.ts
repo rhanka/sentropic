@@ -1,4 +1,5 @@
 import { expect, it, vi } from 'vitest';
+import { confirmedClient } from '../../src/node-enrolment/anomaly.js';
 import { renewPairing } from '../../src/workstation/enrolment-client/renewal.js';
 import { day, hour, pairingSite } from './fixtures/pairing-site.js';
 import { epoch } from './fixtures/rolling-link.js';
@@ -150,6 +151,16 @@ it.each([
   expect(await link.lease()).toMatchObject({
     stepUpRequired: true, stepUpSnapshot: { source: 'refresh', signalCodes: ['client.meta_change'] },
   });
+  link.client.stop();
+});
+
+it('renews a 0.48.4 pairing with a prefixed h2a version on the first try', async () => {
+  const link = await pairingSite({ clientVersion: '0.48.4', oldRecord: true, runningVersion: 'h2a/0.99.0' });
+  const meta = (await link.posts()[0].json()).clientMeta;
+  const profile = await link.sharedStore.store.readHabitProfile(link.binding);
+  expect(confirmedClient(profile, meta)?.clientFamily).toBe('0');
+  expect(meta.clientVersion).toBe('0.99.0');
+  expect((await link.lease())?.stepUpRequired).toBe(false);
   link.client.stop();
 });
 

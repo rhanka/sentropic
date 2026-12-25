@@ -9,15 +9,22 @@ import { join } from 'node:path';
 import type { Tier } from '../browser-gate/tier.ts';
 import { WireTap } from './wire-tap.ts';
 
-const installation = process.env.REMOTE_H2A_CLIENT_DIR!;
-const packageDirectory = join(installation, 'node_modules/@sentropic/h2a');
-const identityDirectory = join(installation, 'identity');
-const clientVersion = () => JSON.parse(readFileSync(join(packageDirectory, 'package.json'), 'utf8')).version as string;
-const load = async (name: string) => await import(join(packageDirectory, 'dist/runtime/remote-agent', `${name}.js`));
+function client(meshVersion?: string) {
+  const installation = meshVersion ? join(process.cwd(), '.desk-' + meshVersion) : process.env.REMOTE_H2A_CLIENT_DIR!;
+  const directory = join(installation, meshVersion ? 'package' : 'node_modules/@sentropic/h2a');
+  const dist = join(directory, meshVersion ? 'dist/workstation/local/h2a' : 'dist');
+  return {
+    identityDirectory: join(installation, 'identity'),
+    version: JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8')).version as string,
+    load: (name: string) => import(join(dist, 'runtime/remote-agent', `${name}.js`)),
+  };
+}
 
 type Drain = (reason: string) => Promise<{ drained: boolean; byeFlushed: boolean } | null>;
 export interface LinkStatus { readonly state: string; readonly reason?: string }
 export interface WorkstationOptions {
+  readonly meshVersion?: string;
+  readonly socketUrl?: string;
   readonly terminal?: 'available' | 'unavailable';
   readonly noticeFirst?: boolean;
   /** The error bound of the machine clock. h2a reads it from chrony, which the gate container lacks; without it, h2a refuses control. */
@@ -25,11 +32,12 @@ export interface WorkstationOptions {
 }
 
 /** Creates the node key with h2a's own keyring; returns the half a broker is given. */
-export async function createIdentity(): Promise<{ readonly nodeId: string; readonly publicKeyPem: string; readonly version: string }> {
+export async function createIdentity(meshVersion?: string): Promise<{ readonly nodeId: string; readonly publicKeyPem: string; readonly version: string }> {
+  const { load, identityDirectory, version } = client(meshVersion);
   const { generateNodeKey } = await load('node-key');
   const key = generateNodeKey({ configDir: identityDirectory, env: {} });
   if (key.state !== 'present') throw new Error(`h2a created no node key: ${key.state}`);
-  return { nodeId: key.nodeId, publicKeyPem: key.publicKeyPem, version: clientVersion() };
+  return { nodeId: key.nodeId, publicKeyPem: key.publicKeyPem, version };
 }
 
 // The native terminal below the published h2a client: it keeps everything written
@@ -117,7 +125,9 @@ export class Workstation {
   }
 
   /** A fresh store per link: a kill is durable on the workstation. */
-  static async start(tier: Tier, { terminal, noticeFirst, clockErrorMs }: WorkstationOptions = {}): Promise<Workstation> {
+  static async start(tier: Pick<Tier, 'meshId' | 'tenantId' | 'origin'>,
+    { terminal, noticeFirst, clockErrorMs, meshVersion, socketUrl }: WorkstationOptions = {}): Promise<Workstation> {
+    const { load, identityDirectory } = client(meshVersion);
     const [cli, websocket] = [await load('cli-up-runner'), await load('trunk-websocket')];
     const home = mkdtempSync(join(tmpdir(), 'h2a-workstation-'));
     const [root, configDir] = [join(home, 'root'), join(home, 'config')];
@@ -165,12 +175,14 @@ export class Workstation {
         setTimeout: (fn: () => void, ms: number) => setTimeout(fn, ms + 1_000),
         clearTimeout,
       } } : {}),
-      connector: websocket.createWebSocketTrunkConnector({ createSocket: tap.createSocket }),
+      connector: websocket.createWebSocketTrunkConnector({ createSocket: (url: string) => tap.createSocket(socketUrl ?? url) }),
     });
     if (!started.ok) throw new Error(`h2a remote up refused to start: ${started.reason}`);
     try { share?.(); } catch (error) { cli.stopRemoteUpRunnerForCli('down'); throw error; }
     return new Workstation(tap, shared, root, cli.stopRemoteUpRunnerForCli, cli.drainRemoteUpRunnerForCli);
   }
+
+  killed(): boolean { return existsSync(join(this.#root, 'remote-control/kill')); }
 
   /** The link status `h2a remote status` prints; the client writes none before its first transition. */
   status(): LinkStatus {

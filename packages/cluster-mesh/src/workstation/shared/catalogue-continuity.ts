@@ -1,6 +1,6 @@
 import type { CatalogueClock, CatalogueTimerHandle } from '../link/catalogue-watch.js';
 import type { CatalogueSessionRow } from '../link/catalogue-types.js';
-import type { ShareAllowlistReadResult } from '../link/share-allowlist.js';
+import type { ShareAllowlistReadResult, ShareGateDecision } from '../link/share-allowlist.js';
 
 const MAX_AGE_MS = 10_000;
 
@@ -16,9 +16,37 @@ export function denyMissingOwner(sid: string, shares: ShareAllowlistReadResult) 
 export class CatalogueContinuity {
   private confirmed = new Map<string, CatalogueSessionRow>();
   private confirmedAt = -Infinity;
+  private waitingUntil = -Infinity;
   private timer: CatalogueTimerHandle | null = null;
 
   constructor(private readonly clock: CatalogueClock) {}
+
+  // Stop invalidates every effect. Only a still-current watch can suspend
+  // control, and a restarted watch has one poll budget to confirm its list.
+  stop() {
+    if (!this.stale() || this.awaitingList()) this.waitingUntil = Infinity;
+    this.reset();
+  }
+
+  start() {
+    if (this.waitingUntil === Infinity) this.waitingUntil = this.clock.now() + MAX_AGE_MS;
+  }
+
+  private awaitingList() {
+    return this.clock.now() < this.waitingUntil;
+  }
+
+  // Keep the private identity for withdrawal checks across a silent first
+  // poll. A responding owner that no longer lists it has already removed it.
+  prepareIndex(index: Map<string, { nativeId: string }>, live: ReadonlyMap<string, unknown>, complete: boolean) {
+    if (complete || !this.awaitingList()) return index.clear();
+    for (const [sid, owner] of index) if (!live.has(owner.nativeId)) index.delete(sid);
+  }
+
+  decision(result: ShareGateDecision) {
+    return !result.allowed && result.reason === 'catalogue-stale' && this.awaitingList()
+      ? { ...result, awaitingList: true as const } : result;
+  }
 
   reset() {
     if (this.timer !== null) this.clock.clearTimeout(this.timer);
@@ -29,6 +57,7 @@ export class CatalogueContinuity {
 
   update(rows: readonly CatalogueSessionRow[], complete: boolean, now: number, expire: () => void) {
     if (complete) {
+      this.waitingUntil = -Infinity;
       this.reset();
       this.confirmedAt = now;
       // A blocked poll need not settle before the last confirmed list expires.

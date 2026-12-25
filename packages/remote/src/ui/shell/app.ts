@@ -3,21 +3,24 @@ import { mountRemote } from '../catalogue/index.ts';
 import type { ConnState } from '../catalogue/index.ts';
 import { readable } from '../catalogue/naming.ts';
 import type { ConnectBrowser } from '../catalogue/transport.ts';
-import { REQUEST_LIMIT_MS } from '../chat/reader.ts';
 import {
   hasRestrictiveLatch,
   readRecoverySuccessBody,
   recoveryExecutePath,
+  serves,
 } from '../catalogue/conn-state.ts';
 import type { RecoveryOp } from '../catalogue/conn-state.ts';
 import { action, confirmation } from '../session-controls/view.ts';
-import { KILL_PATH, killFacts as factsOf, readKillResult } from '../session-controls/kill.ts';
+import { stoppedAt } from '../session-controls/kill.ts';
+import { stopOrders } from '../session-controls/stop-order.ts';
+import type { StopNews } from '../session-controls/stop-order.ts';
 import type { StopIfIncarnation } from '../session-controls/view.ts';
 import { createBrowserStepUpClient } from '../step-up/client.ts';
 import type { RecoveryChallenge, StepUpCeremony, StepUpClientPort, StepUpFlowOutcome } from '../step-up/port.ts';
 import type { MessageKey } from '../i18n/messages.ts';
 import { messages } from '../i18n/messages.ts';
 import { localizeTexts, preferredLocale, setLabel, setText, shows, t } from '../i18n/text.ts';
+import type { Values } from '../i18n/text.ts';
 import type { MountTerminal } from '../terminal/xterm.ts';
 import { siteHeader } from './header.ts';
 
@@ -50,9 +53,10 @@ const RECOVERY_RETRY_DEFAULT_MS = 2_000;
 // Floor for the 202 retry delay: a `retryAfterMs: 0` (or any sub-floor value) must not turn the
 // poll into an immediate re-POST hammering an endpoint whose every call is a consumption attempt.
 const RECOVERY_RETRY_FLOOR_MS = 1_000;
-// After a server auth close the catalogue waits for `resumeReconnect()`: a transient probe
-// failure re-probes on this bounded backoff, then only the manual Reconnect control re-probes.
-export const AUTH_REPROBE_DELAYS_MS: readonly number[] = [2_000, 5_000, 15_000];
+// After a server auth close the catalogue waits for `resumeReconnect()`. A site whose database is silent
+// closes its pages this way too: the page asks again after each of these waits, then after the last one
+// again, as long as it takes. Reconnect asks at once.
+export const AUTH_REPROBE_DELAYS_MS: readonly number[] = [2_000, 5_000, 15_000, 30_000];
 
 function isSessionInfo(value: unknown): value is RemoteShellSessionInfo {
   if (!value || typeof value !== 'object') return false;
@@ -95,11 +99,11 @@ async function probeSession(fetchFn: typeof fetch): Promise<SessionProbe> {
   return { kind: 'unavailable' };
 }
 
-const LATCHES = ['killed', 'quarantined', 'recoveryRequired'] as const;
+const LATCHES = ['killed', 'quarantined'] as const;
 
 const isTicketExpired = ({ ticketExpiresAtMs }: RecoveryChallenge) => ticketExpiresAtMs !== undefined && Date.now() >= ticketExpiresAtMs;
 
-/** Why the site refused a recovery. Nothing was unlocked. */
+/** Why the site refused to lift a lock. */
 function recoveryRefusal(code: unknown): MessageKey {
   if (code === undefined || code === 'audit-unavailable' || code === 'broker-generation-unconfirmed') return 'recover.recovery-unavailable';
   const key = `recover.${code}`;
@@ -162,36 +166,32 @@ function mountRemoteShell(
   const header = siteHeader(doc, {
     email: session.email, organisation: readable(session.tenantId, session.userId),
     stop() {
-      // Pressed again while a stop is on its way: its progress is on the status line.
-      if (stopping) return;
-      closeReviews();
+      // Pressed again while a stop is on its way: the same one leaves at once, and the card says where it is.
+      if (stops.pending) { stops.go(true); return; }
+      killConfirm.hide();
       killConfirm.show('stop.explain');
     },
     localize() {
       enrollment?.localize();
       remote?.localize();
       localizeTexts(container);
+      drawCard();
     },
     signOut,
   });
   const status = doc.createElement('p');
   status.setAttribute('role', 'status');
-  // Latch banners (killed / quarantined / recovery-required) and the recovery dialog live here.
-  const latchBanner = Object.assign(doc.createElement('section'), { className: 'st-card remote-latch-banner' });
-  latchBanner.hidden = true;
-  // The three kill facts (fenced / persisted / workstationAcked) render separately.
-  const killFacts = Object.assign(doc.createElement('div'), { className: 'st-card remote-kill-facts' });
-  killFacts.hidden = true;
+  // What a person closed, or has to look at, with the passkey that opens it again: a stop, a quarantine.
+  const latchBanner = Object.assign(doc.createElement('section'), { className: 'st-card remote-latch-banner', hidden: true });
+  latchBanner.setAttribute('aria-live', 'polite');
   // Every step of a recovery, next to the lock it lifts: in progress, lifted, or why not.
   const notice = Object.assign(doc.createElement('section'), { className: 'st-alert', hidden: true });
   const noticeText = Object.assign(doc.createElement('p'), { className: 'st-alert__message' });
   noticeText.setAttribute('role', 'status');
   const noticeActions = Object.assign(doc.createElement('div'), { className: 'st-alert__actions' });
   notice.append(noticeText, noticeActions);
-  let noticeKey: MessageKey | undefined;
   let noticeLifted = false;
   function tell(keys: MessageKey | readonly MessageKey[], tone: 'info' | 'success' | 'error' = 'info', next?: boolean | 'reconnect') {
-    noticeKey = typeof keys === 'string' ? keys : keys.at(-1);
     noticeLifted = false;
     notice.className = 'st-alert st-alert--' + tone;
     notice.hidden = false;
@@ -213,7 +213,11 @@ function mountRemoteShell(
   let enrollment: ReturnType<typeof enrollmentPage> | undefined;
   let remote: ReturnType<typeof mountRemote> | undefined;
   let connHint: ConnState | undefined;
-  const stopTexts = ['stop.sent', 'stop.fenced', 'stop.unconfirmed', 'stop.noAnswer', 'stop.notSent', 'stop.signedOut'] as const;
+  const stopTexts = ['stop.noAnswer', 'stop.refused', 'stop.lifted', 'stop.notSent'] as const;
+  // The connection on which the site confirmed a stop of this page, until its state says it.
+  let confirmedOn: number | undefined;
+  let links = 0;
+  let drawn = '';
   // Recovery ceremony state: one pending recovery per connection, cleared by any restrictive latch.
   let recoveryRequest: AbortController | undefined;
   let recoveryCeremony: StepUpCeremony | undefined;
@@ -251,13 +255,13 @@ function mountRemoteShell(
       if (seq < probeAnswered) return;
       probeAnswered = seq;
       if (probe.kind === 'unavailable') {
-        // The site has accepted this session again since the question left.
-        if (live) return;
-        // Transient: keep the session and never redirect. After an auth close nothing else
-        // reconnects, so re-probe on a bounded backoff; past it, manual Reconnect only.
+        // The site has accepted this session again since the question left. After a plain cut nothing puts it in doubt:
+        // the page dials again by itself, and says so.
+        if (live || !authClose) return;
+        // Transient: keep the session and never redirect. Nothing else reconnects.
         setText(status, 'session.unavailable');
-        if (authClose && seq === probeSeq && attempt < AUTH_REPROBE_DELAYS_MS.length) {
-          authReprobeCancel = schedule(AUTH_REPROBE_DELAYS_MS[attempt], () => {
+        if (seq === probeSeq) {
+          authReprobeCancel = schedule(AUTH_REPROBE_DELAYS_MS[Math.min(attempt, AUTH_REPROBE_DELAYS_MS.length - 1)], () => {
             authReprobeCancel = undefined;
             reprobeSession(true, attempt + 1);
           });
@@ -273,8 +277,9 @@ function mountRemoteShell(
     if (disposed || signedOut) return;
     signedOut = true;
     header.dispose();
+    stops.dispose();
     cancelAuthReprobe();
-    closeReviews();
+    killConfirm.hide();
     cancelRecovery();
     enrollment?.dispose();
     remote?.dispose();
@@ -287,185 +292,138 @@ function mountRemoteShell(
     if (left) endSession();
     return !left;
   }
-  // Two reviews, so that no choice goes from one to the other. While one is open, the page behind
-  // takes no key: neither the terminal nor the chat.
+  // While the review is open, the page behind takes no key: neither the terminal nor the chat.
   let reviewing = false;
-  const reviewed = {
-    onToggle(open: boolean) {
+  const killConfirm = confirmation(chrome, 'stop.confirm', 'stop.cancel', () => { stops.place(); }, undefined, {
+    onToggle(open) {
       reviewing = open;
       workspace.inert = open;
       remote?.visibilityChanged();
     },
-  };
-  const killConfirm = confirmation(chrome, 'stop.confirm', 'stop.cancel', () => { void stopEverything(killConfirm.dangerChecked()); }, undefined, {
-    ...reviewed, danger: { caption: 'stop.revokeKey', effect: 'stop.revokeEffect', confirm: 'stop.confirmRevoke' },
   });
-  const revokeConfirm = confirmation(chrome, 'stop.confirmRevoke', 'stop.cancel', () => { void stopEverything(true); }, undefined, reviewed);
-  function closeReviews() {
-    killConfirm.hide();
-    revokeConfirm.hide();
-  }
   // The person was about to stop the site, and something else closes the review.
   function dropReview() {
     if (!reviewing) return;
-    closeReviews();
+    killConfirm.hide();
     setText(status, 'stop.notSent');
   }
   function clearStopText() {
     if (stopTexts.some((key) => shows(status, key))) status.textContent = '';
   }
 
-  // The header and the two buttons of the recovery card send the same request: one at a time,
-  // until its answer is on screen. Never longer: after a recovery, the site must stop again.
-  let stopping = false;
   let siteRead = 0;
   let liftedStops = 0;
-  let stopChoices: HTMLButtonElement[] = [];
+  let sentAfter = 0;
   let recoveryChoices: HTMLButtonElement[] = [];
   let live = false;
-  function holdStops(held: boolean) {
-    stopping = held;
+  // The stop of this page. Never its keys: the site bans its own with them, and no passkey opens it again then.
+  const stops = stopOrders({
+    owner: [session.tenantId, session.userId], win: doc.defaultView, fetcher: fetchFn, schedule,
+    leaves() { sentAfter = liftedStops; },
+    changed: onStop,
+    signIn() { reprobeSession(false, 0); },
+  });
+
+  function onStop(news: StopNews) {
+    if (news === 'silent') setText(status, 'stop.noAnswer');
+    else clearStopText();
+    if (news === 'conflict') setText(status, 'stop.refused');
+    if (news === 'lifted') setText(status, 'stop.lifted');
+    // A lock lifted while the answer was on its way: what is on screen is newer than this answer.
+    if (news === 'confirmed' && sentAfter === liftedStops) confirmedOn = links;
+    remote?.stopChanged();
+    drawCard();
+  }
+
+  function holdStops() {
+    const held = stops.pending !== undefined;
     header.busy(held);
-    for (const choice of stopChoices) choice.disabled = held;
-    // No recovery starts while a stop is sent: their two answers would contradict each other.
-    // The recovery controls also stay disabled while recoveryAvailable is false (e.g. during the
-    // predecessor barrier). The hint never authorizes anything; the server re-checks anyway.
-    for (const choice of recoveryChoices) choice.disabled = held || !(connHint?.recoveryAvailable ?? true);
+    // No recovery starts while a stop is on its way: their two answers would contradict each other.
+    for (const choice of recoveryChoices) choice.disabled = held;
     recoveryFallback.disabled = held;
     recoveryRestart.disabled = held || !live;
   }
 
-  async function stopEverything(revokeKey: boolean): Promise<void> {
-    if (stopping) return;
-    holdStops(true);
-    closeReviews();
-    setText(status, 'stop.sent');
-    const lifted = liftedStops;
-    // An emergency stop never waits for ever: past the limit it can be sent again. A second stop
-    // only sets the same locks again, and a late answer to this one is ignored.
-    const request = new AbortController();
-    const cancelLimit = schedule(REQUEST_LIMIT_MS, () => {
-      request.abort();
-      if (disposed || signedOut) return;
-      setText(status, 'stop.noAnswer');
-      holdStops(false);
-    });
-    try {
-      const res = await fetchFn(KILL_PATH, {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ revokeKey }),
-        signal: request.signal,
-      });
-      const result = res.ok ? readKillResult(await res.json().catch(() => null)) : null;
-      if (disposed || signedOut || request.signal.aborted) return;
-      // Only a clear answer says what happened: anything else may still have stopped the site.
-      if (!result) { setText(status, res.status === 401 ? 'stop.signedOut' : 'stop.unconfirmed'); return; }
-      // A lock lifted while the answer was read: the locks on screen are newer than these facts.
-      if (lifted !== liftedStops) return;
-      // fenced / persisted / workstationAcked are three distinct facts: render them separately.
-      renderKillFacts(result, revokeKey);
-      // r4 three stop facts: the status line is derived from the facts only.
-      setText(status, factsOf(result));
-    } catch {
-      if (!disposed && !signedOut && !request.signal.aborted) setText(status, 'stop.unconfirmed');
-    } finally {
-      cancelLimit();
-      if (!request.signal.aborted) {
-        if (shows(status, 'stop.sent')) status.textContent = '';
-        holdStops(false);
-      }
-    }
-  }
-
-  function renderKillFacts(result: ReturnType<typeof readKillResult>, revokeKey: boolean) {
-    killFacts.replaceChildren();
-    if (!result) { killFacts.hidden = true; return; }
-    killFacts.append(...factsOf(result).map((fact) => line(fact)));
-    // The answer has no fact about the key: only the request is certain.
-    if (revokeKey) killFacts.append(line('stop.keyRequested'));
-    if (!result.persisted) {
-      const danger = line('lock.notPersisted');
-      danger.className = 'st-field__error';
-      killFacts.append(danger);
-    }
-    killFacts.hidden = false;
-  }
-
-  // The success text follows the locks on screen, never the answer alone.
+  // The success text follows the state on screen, never the answer alone: a site that does not serve yet is not open again.
   function tellLifted() {
     const lifted = recoveryTarget();
-    const left = LATCHES.filter((latch) => connHint?.latches[latch]);
+    const left = LATCHES.filter((latch) => latch !== lifted && connHint?.latches[latch]);
     // Name the locks: "one of two" says neither what was opened nor what is next.
-    tell(left.length === 0 ? 'recover.done'
-      : [`recover.cleared.${lifted}` as const, ...left.filter((latch) => latch !== lifted).map((latch) => `recover.left.${latch}` as const)], 'success');
+    tell(connHint && serves(connHint) ? 'recover.done'
+      : [`recover.cleared.${lifted}` as const, ...left.map((latch) => `recover.left.${latch}` as const)], 'success');
     noticeLifted = true;
   }
 
-  // Renders the latch set of `conn.state` (display hint only, zero trust). r4: every effective
-  // latch is listed separately, and the predecessor-barrier hint gets its own distinct state.
+  // Reads the state of the site (display hint only, zero trust).
   function renderConnState(hint: ConnState) {
     const before = connHint?.latches;
-    if (before && ((before.killed && !hint.latches.killed) || (hasRestrictiveLatch(before) && !hasRestrictiveLatch(hint.latches)))) {
-      liftedStops += 1;
-      killFacts.hidden = true;
-      killFacts.replaceChildren();
-      clearStopText();
-    }
+    // A stop that was not written yet, and that another server does not know, was forgotten: nobody lifted it.
+    const lifted = before && connHint!.persisted &&
+      ((before.killed && !hint.latches.killed) || (hasRestrictiveLatch(before) && !hasRestrictiveLatch(hint.latches)));
+    if (lifted) liftedStops += 1;
+    // The site says by itself that it is stopped, or that it is not any more.
+    if (lifted || (hint.latches.killed && !before?.killed)) clearStopText();
+    // It says it now, or another connection knows of no stop: it was lifted meanwhile.
+    if (lifted || hint.latches.killed || confirmedOn !== links) confirmedOn = undefined;
     connHint = hint;
-    if (!notice.hidden && noticeLifted) tellLifted();
-    latchBanner.replaceChildren();
-    stopChoices = [];
-    recoveryChoices = [];
-    const latches = hint.latches;
-    const anyLatch = hasRestrictiveLatch(latches);
-    if (!anyLatch && hint.persisted && !hint.brokerFencePending) {
-      latchBanner.hidden = true;
-      if (!recoveryRequest && !notice.classList.contains('st-alert--success')) notice.hidden = true;
-      return;
+    // The site has written it: the answer to this page ends its wait at once.
+    if (written(hint)) stops.go(true);
+    if (!notice.hidden && noticeLifted) {
+      // Closed again since: what was opened is no longer.
+      if (hint.latches[recoveryTarget()]) notice.hidden = true;
+      else tellLifted();
     }
-    latchBanner.hidden = false;
-    if (latches.killed) latchBanner.append(line('lock.killed'), recoveryButton('reactivate'));
-    if (latches.quarantined) latchBanner.append(line('lock.quarantined'), recoveryButton('unquarantine'));
-    if (latches.recoveryRequired) {
-      latchBanner.append(line('lock.recoveryRequired'));
-      latchBanner.append(recoveryButton('resume-after-unclean'));
-      const keep = action(latchBanner, 'lock.keepStopped', () => { void stopEverything(false); });
-      latchBanner.append(line('lock.keepStoppedHelp'));
-      const revoke = action(latchBanner, 'lock.revokeKey', () => {
-        closeReviews();
-        revokeConfirm.show(['stop.explain', 'stop.revokeEffect']);
-      });
-      latchBanner.append(line('lock.revokeKeyHelp'));
-      stopChoices = [keep, revoke];
-    }
-    holdStops(stopping);
-    // r4 §4.3.9: distinct « waiting for the previous broker authority to expire » state while the
-    // predecessor-fencing barrier has not completed. Display hint, not client-side authorization.
-    if (hint.brokerFencePending) {
-      latchBanner.append(line('lock.barrier'));
-      if (!hint.recoveryAvailable) latchBanner.append(line('recover.barrier'));
-    }
-    if (!hint.persisted) {
-      const danger = line('lock.notPersisted');
-      danger.className = 'st-field__error';
-      latchBanner.append(danger);
-    }
-    if (hint.mode === 'restricted') latchBanner.append(line('lock.restricted'));
+    if (!hasRestrictiveLatch(hint.latches) && !recoveryRequest && !notice.classList.contains('st-alert--success')) notice.hidden = true;
+    drawCard();
   }
 
-  function line(key: MessageKey): HTMLElement {
+  /** The site says that it has written the stop: the one of this page, as long as this page waits for one. */
+  function written(hint = connHint): boolean {
+    const mine = stops.pending;
+    return hint !== undefined && hint.latches.killed && hint.persisted && (!mine || hint.orderId === mine.orderId);
+  }
+
+  /**
+   * One card for a stop and for a quarantine, each with the passkey that lifts it. A site that only holds needs nobody: it
+   * has no card. The site says its state again every two seconds: the card is drawn again only when it says something else.
+   */
+  function drawCard() {
+    const latches = connHint?.latches;
+    const mine = stops.pending;
+    const said: { key: MessageKey; values?: Values }[] = [];
+    if (written()) said.push(stoppedAt(doc, connHint?.lastStop?.reason === 'owner-kill' ? connHint.lastStop.at : undefined));
+    // Not written yet, or the site has not heard of it. It takes a passkey only once it is.
+    else if (mine || latches?.killed) said.push({ key: 'stop.writing' });
+    else if (confirmedOn !== undefined) said.push({ key: 'stop.done' });
+    const settled = !mine && connHint?.persisted;
+    const lifts: RecoveryOp[] = settled && !connHint!.brokerFencePending
+      ? [...(latches?.killed ? ['reactivate'] as const : []), ...(latches?.quarantined ? ['unquarantine'] as const : [])] : [];
+    const waits = settled && latches && hasRestrictiveLatch(latches) && connHint!.brokerFencePending;
+    const next = JSON.stringify([said.map(({ key, values }) => t(doc, key, values)), latches?.quarantined, lifts, waits]);
+    if (next === drawn) { holdStops(); return; }
+    drawn = next;
+    const focused = latchBanner.contains(doc.activeElement);
+    recoveryChoices = [];
+    latchBanner.hidden = said.length === 0 && !latches?.quarantined;
+    latchBanner.replaceChildren(...said.map(({ key, values }) => line(key, values)));
+    if (lifts.includes('reactivate')) recoveryButton('reactivate');
+    if (latches?.quarantined) latchBanner.append(line('lock.quarantined'));
+    if (lifts.includes('unquarantine')) recoveryButton('unquarantine');
+    if (waits) latchBanner.append(line('terminal.resuming'));
+    if (focused) recoveryChoices[0]?.focus();
+    holdStops();
+  }
+
+  function line(key: MessageKey, values?: Values): HTMLElement {
     const p = doc.createElement('p');
-    setText(p, key);
+    setText(p, key, values);
     return p;
   }
 
-  function recoveryButton(op: RecoveryOp): HTMLButtonElement {
-    const buttonEl = action(latchBanner, `recover.${op}`, () => { startRecovery(op); });
+  function recoveryButton(op: RecoveryOp) {
+    const buttonEl = action(latchBanner, `recover.${op}`, () => { startRecovery(op); }, 'primary');
     setLabel(buttonEl, 'recover.passkey', 'title');
     recoveryChoices.push(buttonEl);
-    return buttonEl;
   }
 
   // One place resetting the poll chain for every recovery ending: a stale flag, timer
@@ -519,13 +477,7 @@ function mountRemoteShell(
   // The recovery path is explicit 2FA: same blank popup + start ticket + /auth/step-up/start,
   // then the frozen endpoint. A recovery never retries an acquire and never restores a grant.
   function startRecovery(op: RecoveryOp) {
-    if (disposed || signedOut || stopping || (recoveryRequest && !recoveryDetached)) return;
-    // r4 display hint: while recoveryAvailable is false (predecessor barrier pending) no
-    // recovery ceremony starts. The server independently refuses with recovery-unavailable.
-    if (connHint && !connHint.recoveryAvailable) {
-      tell('recover.barrier', 'error');
-      return;
-    }
+    if (disposed || signedOut || stops.pending || (recoveryRequest && !recoveryDetached)) return;
     dropReview();
     // A previous ceremony ending may have left a stale poll flag behind: reset the
     // chain so this attempt's own poll starts (R2-MINOR-2). The only attempt that can still
@@ -561,8 +513,7 @@ function mountRemoteShell(
   }
 
   function recoveryTarget(): typeof LATCHES[number] {
-    return currentRecoveryOp === 'unquarantine' ? 'quarantined'
-      : currentRecoveryOp === 'reactivate' ? 'killed' : 'recoveryRequired';
+    return currentRecoveryOp === 'unquarantine' ? 'quarantined' : 'killed';
   }
 
   // The `conn.state` of our own success, published before the answer: the lock this recovery
@@ -789,7 +740,7 @@ function mountRemoteShell(
       // aborting first rejects the read and turns every success into generic failure —
       // including every distinct terminal copy below.
       if (res.status === 200) {
-        // 200 { control, latches, stateGeneration }: exactly one latch cleared; conn.state will follow.
+        // 200 { control, latches, stateGeneration }: exactly one lock cleared; conn.state will follow.
         // The previous control grant is never restored: taking control needs its own ceremony.
         // The body uses the r4 latch array; an unparseable body is not a confirmed success.
         const success = readRecoverySuccessBody(await res.json().catch(() => null));
@@ -803,13 +754,10 @@ function mountRemoteShell(
         }
         // The answer is enough to close the card: do not wait for the `conn.state` it triggers.
         // Only an answer proven newer than the state on screen replaces it: a stop sent since
-        // the unlock must stay. Without that proof, the next `conn.state` closes the card.
+        // the lift must stay. Without that proof, the next `conn.state` closes the card.
         const known = connHint?.stateGeneration;
         if (connHint && known && success.stateGeneration && BigInt(success.stateGeneration) > BigInt(known)) {
-          renderConnState({
-            ...connHint, control: success.control, latches: success.latches, stateGeneration: success.stateGeneration,
-            recoveryAvailable: hasRestrictiveLatch(success.latches) && connHint.recoveryAvailable,
-          });
+          renderConnState({ ...connHint, latches: success.latches, stateGeneration: success.stateGeneration });
         }
         tellLifted();
         return;
@@ -825,7 +773,7 @@ function mountRemoteShell(
     await poll();
   }
 
-  chrome.append(status, notice, latchBanner, killFacts);
+  chrome.append(status, notice, latchBanner);
   container.append(workspace);
 
   const stepUp = options.stepUp ?? createBrowserStepUpClient({
@@ -838,6 +786,7 @@ function mountRemoteShell(
   } else remote = mountRemote(workspace, {
     connect: options.connect, terminal: options.terminal, stopIfIncarnation: options.stopIfIncarnation,
     fetchImpl: fetchFn, stepUp, autoReconnect: true, schedule: options.schedule,
+    stopping: () => confirmedOn !== undefined || stops.pending !== undefined,
     onRecoverChallenge,
     onRecoverRefused,
     onUnlinked() {
@@ -847,8 +796,7 @@ function mountRemoteShell(
       void fetchFn('/api/v1/enrollment/site-connection', { credentials: 'same-origin' }).then(async (res) => {
         const body: unknown = res.ok ? await res.json().catch(() => null) : null;
         if (!current()) return;
-        if (!body || typeof body !== 'object') { remote?.setSiteConnectionFailed(); return; }
-        const record = body as Record<string, unknown>;
+        const record = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
         const pick = (key: string) => {
           const value = record[key];
           return typeof value === 'string' ? value : undefined;
@@ -857,17 +805,17 @@ function mountRemoteShell(
           endpoint: pick('endpoint'), meshId: pick('meshId'),
           tenantId: pick('tenantId'), enrolmentRef: pick('enrolmentRef'),
         });
-      }, () => { if (current()) remote?.setSiteConnectionFailed(); });
+      }, () => { if (current()) remote?.setSiteConnection({}); });
     },
-    onRestrictiveTransition() {
-      // A restrictive transition clears any pending recovery on this connection, unless it is
-      // its own success: the answer follows, and says that another lock remains.
-      if (recoveryLift) return;
-      const pending = recoveryRequest !== undefined;
+    onRestrictiveTransition(hint) {
+      // A new lock clears any pending recovery on this connection, unless it is its own success: the answer follows, and
+      // says that another lock remains.
+      if (recoveryLift || !recoveryRequest) return;
       cancelRecovery();
-      if (noticeKey !== 'recover.connection-lost') tell(pending ? confirming('stepUp.restricted') : 'stepUp.restricted');
+      tell(confirming('recover.refused-state-changed'), 'error', hint.latches[recoveryTarget()]);
     },
     onConnectionState(next, detail) {
+      if (next === 'connecting') links += 1;
       if (detail?.connState) {
         recoveryLift = connHint !== undefined && isRecoveryLift(connHint, detail.connState);
         renderConnState(detail.connState);
@@ -877,8 +825,10 @@ function mountRemoteShell(
       if (live) {
         cancelAuthReprobe();
         sessionWorks();
+        // Before anything opens on a new connection, and whichever server is behind it.
+        stops.go(!detail);
       }
-      holdStops(stopping);
+      holdStops();
       // The challenge belongs to the connection that asked for it: it died with it.
       if (next !== 'live' && recoveryRequest) {
         cancelRecovery();
@@ -890,12 +840,16 @@ function mountRemoteShell(
       }
     },
   });
+  // A stop that this page did not see the end of, before it was loaded again.
+  drawCard();
+  stops.go();
   return {
     dispose() {
       disposed = true;
       header.dispose();
+      stops.dispose();
       cancelAuthReprobe();
-      closeReviews();
+      killConfirm.hide();
       cancelRecovery();
       enrollment?.dispose();
       remote?.dispose();

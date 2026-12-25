@@ -29,7 +29,7 @@ export function renewalReason(code?: string): RenewalReason | undefined {
 }
 export type RenewalFailure =
   | { kind: 'cancelled' }
-  | { kind: 'retry'; afterMs?: number; stepUp?: boolean }
+  | { kind: 'retry'; afterMs?: number; stepUp?: boolean; refused?: boolean }
   | { kind: 'stop'; reason: RenewalReason };
 
 export interface RenewalRequest {
@@ -114,6 +114,7 @@ export async function exchangeRenewal(
   }, key));
   if (!enabled()) return { kind: 'cancelled' };
   if (!reply || (reply.status === 403 && reply.body?.code === 'refresh-refused')) {
+    let stepUp = !reply;
     try {
       const status = await post(routes.status, signEnrolmentStatusRequest({
         ...binding, clientTime: challenge.serverTime, nonce: randomBytes(16).toString('base64url'),
@@ -128,10 +129,10 @@ export async function exchangeRenewal(
             ...cached.lease, serverTime: challenge.serverTime, stepUpRequired: result.stepUpRequired,
           } };
         }
-        if (result.stepUpRequired) return { kind: 'retry', stepUp: true, afterMs: 60_000 };
+        if (result.stepUpRequired) stepUp = true;
       }
     } catch { /* No conclusive answer. */ }
-    return { kind: 'retry', afterMs: 60_000, stepUp: !reply };
+    return { kind: 'retry', afterMs: 60_000, stepUp, refused: !!reply };
   }
   if (reply.status !== 200) return failure(reply.status, reply.body);
   const lease = parseRefreshOutcome(reply.body);
