@@ -109,7 +109,7 @@ export interface TrunkAdapter extends TrunkUpgradePort<TrunkServer> {
    * and it no-ops when no trunk links exist (e.g. the claim merge at boot).
    */
   killAll(options?: {
-    readonly reason?: string; readonly revokeKey?: boolean; readonly persist?: boolean;
+    readonly orderId?: string; readonly reason?: string; readonly revokeKey?: boolean; readonly persist?: boolean;
   }): Promise<{ ackedByWorkstation: boolean }>;
   /**
    * MAJOR-3 (§4.3.3): the per-link acknowledgement state of the in-flight
@@ -118,7 +118,7 @@ export interface TrunkAdapter extends TrunkUpgradePort<TrunkServer> {
    * instead of substituting `false` whenever slow persistence outlives a
    * fast workstation `bye`.
    */
-  killAckSnapshot(): { ackedByWorkstation: boolean };
+  killAckSnapshot(orderId?: string): { ackedByWorkstation: boolean };
   /** §4.3.9: closes every `/trunk/v1` link, e.g. on an unconfirmed generation. */
   closeTrunk(reason: string): void;
   /**
@@ -346,6 +346,9 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
   const preAuth = new Set<Link>();
   const live = new Set<Link>();
   const probing = new Set<Link>();
+  // A second page may request revocation after the first detached the links.
+  const stoppedKeys = new Set<string>();
+  let activeOrderId: string | undefined;
   /** MAJOR-3: links targeted by the in-flight `killAll`, visible to the deadline answer. */
   let activeKillLinks: Link[] | undefined;
   let server: TrunkServer | undefined;
@@ -852,6 +855,20 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
     if (hardExpired || clock.now() >= config.v1ExpiresAtMs) {
       return refuse(link, 'timebox-expired', 'v1-timebox-expired');
     }
+    // clientMeta is covered by the fresh challenge signature. A workstation
+    // carrying its on-disk stop may report it, but cannot receive authority.
+    const meta = payload.clientMeta as Record<string, unknown> | undefined;
+    if (meta?.killId !== undefined) {
+      if (typeof meta.killId !== 'string' || !/^[A-Za-z0-9_-]{16,64}$/u.test(meta.killId)) {
+        return refuse(link, 'protocol-error', 'invalid-record');
+      }
+      if (!controlState.receipt?.(meta.killId)) {
+        void controlState.restrict('killed', { orderId: meta.killId, reason: 'workstation-stop',
+          ...(meta.revokeKey === true && { revokeKeyFingerprint: link.fingerprint }) });
+        config.onFenceLocal?.('killed');
+      }
+      return refuse(link, 'auth-refused', 'killed');
+    }
     if (rejectIfControlFenced(link)) return;
 
     // S6: duplicate authenticated link while a prior link is active -> quarantine both!
@@ -1107,11 +1124,13 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
       // M1-r2: `persist: false` never writes the durable latch — the kill is
       // already in PostgreSQL (heartbeat-discovered cross-broker kill).
       const persist = options.persist !== false;
+      const killId = options.orderId ?? randomBytes(16).toString('base64url');
+      for (const link of [...live, ...probing]) if (link.fingerprint) stoppedKeys.add(link.fingerprint);
       const persistPromise: Promise<unknown> = persist ? controlState.restrict('killed', {
-        reason: options.reason ?? 'killed',
+        orderId: killId, reason: options.reason ?? 'killed',
         ...(options.revokeKey ? {
           revokeKeyFingerprint: keyFingerprint,
-          revokeAdditionalKeys: [...live, ...probing].map(link => link.fingerprint!),
+          revokeAdditionalKeys: [...stoppedKeys],
         } : {}),
       }) : Promise.resolve();
       // A synchronous throw in the emit section below must not leave this
@@ -1119,7 +1138,6 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
       void persistPromise.catch(() => undefined);
       // r4 §4.3.3: fresh 128-bit killId; only a matching explicit
       // `bye { reason: 'killed', killId }` on the same link counts.
-      const killId = randomBytes(16).toString('base64url');
       const liveLinks = [...live];
       // M1-r2: with nothing to kill, the local-only path is a no-op — in
       // particular the claim merge at boot while `killed` is already durable
@@ -1132,7 +1150,10 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
       // per-link acks of the kill still in flight. fix4: the local-only
       // (persist:false) heartbeat-discovered kill does not publish either —
       // no HTTP kill route is waiting on its snapshot.
-      if (persist && liveLinks.length > 0) activeKillLinks = liveLinks;
+      if (persist && liveLinks.length > 0) {
+        activeOrderId = killId;
+        activeKillLinks = liveLinks;
+      }
       const byeWaits: Promise<void>[] = [];
       // The broker-level fence runs in the finally, after `kill` is emitted
       // and every broker connection detached: in the composed wiring it
@@ -1161,7 +1182,7 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
           // per-link emits below.
           if (persist) {
             try {
-              audit.record('site-kill-all');
+              audit.record('site-kill-all', 1, { opId: killId, phase: 'intent' });
             } catch (e) { captureEmitFailure(e); }
           }
           for (const link of [...preAuth]) {
@@ -1250,8 +1271,8 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
       }
     },
 
-    killAckSnapshot() {
-      const targeted = activeKillLinks ?? [];
+    killAckSnapshot(orderId) {
+      const targeted = orderId && activeOrderId !== orderId ? [] : activeKillLinks ?? [];
       return { ackedByWorkstation: targeted.length > 0 && targeted.every((link) => link.killAcked === true) };
     },
 

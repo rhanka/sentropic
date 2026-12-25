@@ -410,7 +410,8 @@ export class InMemoryControlStateStore implements ControlStateStore {
     this.#stateGeneration += 1;
     this.#updatedAtMs = this.#now();
     this.#lastStop = stopFor(latch, this.#updatedAtMs) ?? this.#lastStop;
-    if (this.#dbAvailable) this.#orders.set(id, { operation: latch, generation: String(this.#stateGeneration), outcome: 'applied' });
+    if (this.#dbAvailable) this.#orders.set(id, { operation: latch, generation: String(this.#stateGeneration),
+      outcome: 'applied', revoked: options.revokeKeyFingerprint ? [options.revokeKeyFingerprint] : [] });
     this.#observer?.('local');
     return { fenced: true, persisted: this.#dbAvailable, stateGeneration: this.#stateGeneration };
   }
