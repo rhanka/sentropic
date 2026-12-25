@@ -616,6 +616,18 @@ export function createMondayRemoteRuntime(
     server.releaseAllLeases();
     server.refreshConnState();
   }
+  // §4: a matching stop at or before the last release, or with the latch
+  // cleared, was lifted, even while another stop holds the site. Its retry
+  // never answers 200 again. Two stops after one release are both current.
+  function classifyOrder(receipt: NonNullable<ReturnType<NonNullable<typeof controlState.receipt>>>, revokeKey: boolean,
+    snap: ReturnType<typeof controlState.snapshot>): 'order-conflict' | 'order-lifted' | undefined {
+    if (receipt.operation !== 'killed' || Boolean(receipt.revoked?.length) !== revokeKey) return 'order-conflict';
+    const releasedThrough = controlState.stopHistory?.().releasedThrough ?? 0n;
+    if (!snap.killed || (/^(0|[1-9][0-9]{0,18})$/u.test(receipt.generation) && BigInt(receipt.generation) <= releasedThrough)) {
+      return 'order-lifted';
+    }
+    return undefined;
+  }
   // The last generation this broker handled, independent of which query
   // populated the store. Recovery reads and CAS reloads can beat the heartbeat.
   let lastDiscovered = controlState.snapshot();
@@ -623,6 +635,7 @@ export function createMondayRemoteRuntime(
     const before = lastDiscovered;
     const snap = controlState.snapshot();
     lastDiscovered = snap;
+    if (snap.persisted) brokerGeneration.adoptStateGeneration(snap.stateGeneration);
     if (source === 'local') {
       // A background retry can commit between heartbeats. The pages that
       // saw the local fence need its durable generation immediately.
@@ -649,7 +662,6 @@ export function createMondayRemoteRuntime(
       server.refreshConnState();
     }
   }
-  controlState.observeChanges?.(discover);
   const brokerGeneration = deps.brokerGeneration ?? createBrokerGeneration({
     connectionString: dbConnectionString,
     pool: deps.brokerGenerationPool,
@@ -742,6 +754,7 @@ export function createMondayRemoteRuntime(
       },
     },
   });
+  controlState.observeChanges?.(discover);
   function brokerIdentity() {
     const { brokerGeneration: generation, bootId } = brokerGeneration.state();
     return generation !== null && bootId !== null ? { brokerGeneration: generation, bootId } : undefined;
@@ -773,7 +786,9 @@ export function createMondayRemoteRuntime(
       decodeSessionKeyFile(readSecretFile(credentialFile('REMOTE_REFRESH_NONCE_KEY_REF'), readCredential),
         'REMOTE_REFRESH_NONCE_KEY_REF'),
       () => generationConfirmed() && brokerGeneration.barrierComplete() && server.isAuditHealthy() &&
-        !controlState.pendingRestrictive()) : undefined;
+        !controlState.pendingRestrictive(),
+      // Committed and pending local bans refuse even when the control row is gone.
+      fingerprint => controlState.isKeyRevoked(fingerprint)) : undefined;
   const workspaceAuthority = dbConnectionString && !deps.verifyWorkspace
     ? createWorkspaceAuthority({ connectionString: dbConnectionString, log }) : undefined;
   const trunk = createTrunkAdapter({
@@ -828,6 +843,13 @@ export function createMondayRemoteRuntime(
     kill: async ({ orderId, revokeKey, siteSessionId }): Promise<KillWireResult> => {
       const prior = controlState.receipt?.(orderId);
       let workstationAcked = false;
+      // A known order is classified before any repeat effect. A positive answer
+      // needs the committed history first: another broker or a permit may have
+      // released it. An unknown order is fenced at once, never after a read.
+      let confirmed = true;
+      if (prior && classifyOrder(prior, revokeKey, controlState.snapshot()) === undefined) {
+        confirmed = await controlState.refresh().catch(() => false);
+      }
       if (!prior) {
         void stepUpCeremony.revokeStepUpAuthorizations(siteSessionId).catch(() => undefined);
         // Fence the workstation before releasing leases or ending any browser.
@@ -839,9 +861,9 @@ export function createMondayRemoteRuntime(
       }
       const snap = controlState.snapshot();
       const receipt = controlState.receipt?.(orderId);
-      const conflict = receipt && (receipt.operation !== 'killed' || Boolean(receipt.revoked?.length) !== revokeKey);
-      const code = conflict ? 'order-conflict' : receipt && !snap.killed ? 'order-lifted' : undefined;
-      const persisted = !!receipt && !code && snap.persisted;
+      const code = receipt ? classifyOrder(receipt, revokeKey, snap) : undefined;
+      const history = controlState.stopHistory?.() ?? { consistent: true };
+      const persisted = !!receipt && !code && confirmed && history.consistent && snap.persisted;
       // Both sides can commit the order. Only the current broker can
       // acknowledge enforcement after the predecessor lease has expired.
       const owner = brokerIdentity();
