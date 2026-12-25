@@ -127,8 +127,12 @@ describe('ending a worker that does not answer in time', () => {
     while (!existsSync(lock) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 5));
     process.kill(pid, 'SIGSTOP');
     expect(existsSync(lock), 'the worker is frozen inside a write').toBe(true);
-    const outcome = await stopDetachedRunner({ ...address(), reason: 'down' });
-    expect(outcome).toMatchObject({ stopped: true, via: 'signal' });
+    const signal = vi.spyOn(process, 'kill');
+    try {
+      const outcome = await stopDetachedRunner({ ...address(), reason: 'down' });
+      expect(outcome).toMatchObject({ stopped: true, via: 'signal' });
+      expect(signal).toHaveBeenCalledWith(-pid, 'SIGKILL');
+    } finally { signal.mockRestore(); }
     await expectNothingLeft(pid);
   }, 60_000);
 });
