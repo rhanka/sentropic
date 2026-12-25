@@ -67,11 +67,13 @@ export class PairingRenewal {
 
   outlives(cutoff: number): boolean { return this.#linkEnd > cutoff; }
 
-  beforeDial(boot: number): boolean {
+  beforeDial(boot: number, pairedDeadline?: number): boolean {
     // The first proof runs asynchronously. Neither it nor an HTTPS outage
     // may hold up a dial unless a known lease has actually expired.
-    if (!this.#linkEnd) this.#window = Math.min(this.#window,
-      boot + DEFAULT_ENROLMENT_SECURITY_CONFIG.refreshWindowDays * 86_400_000);
+    // An automatic worker has a qualified, pinned ceiling even before its first site response.
+    // Keep the existing, shorter initial offline window until a renewal supplies its own.
+    if (pairedDeadline !== undefined) this.#hard = Math.min(this.#hard, pairedDeadline);
+    if (!this.#linkEnd) this.#window = Math.min(this.#window, boot + DEFAULT_ENROLMENT_SECURITY_CONFIG.refreshWindowDays * 86_400_000);
     this.#proofDuringAuth = false;
     this.#waiting = this.#linkEnd !== 0 && boot >= this.#link;
     this.#poll();
