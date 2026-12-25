@@ -1594,13 +1594,20 @@ test('a server taking the lease under the lock permanently fences the old server
 test('two successive rollouts each verify the original pairing without a latch', { skip }, async t => {
   await setup();
   const keys = siteKeys();
+  let previous: Awaited<ReturnType<typeof timedSite>> | undefined;
   for (let generation = 1; generation <= 3; generation++) {
-    const { live, status, activate } = await timedSite(t, undefined, keys);
+    const next = await timedSite(t, undefined, keys);
+    const { live, status, activate } = next;
+    if (previous) {
+      previous.clock.advance(8_000);
+      await eventually(async () => (await previous!.status()).superseded, 'previous owner still serving');
+      await previous.live.stop();
+    }
     assert.deepEqual((await status()).latches, []);
     assert.equal((await status()).brokerGeneration, String(generation));
     await activate();
     await workstation(t, live, []);
-    await live.stop();
+    previous = next;
   }
 });
 

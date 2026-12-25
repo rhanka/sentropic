@@ -12,6 +12,7 @@
 - **Conditional Paths**: `packages/remote/src/ui/**` under BRNG-EX1
 
 ## Plan / Todo
+- [x] Bind authenticated link keys to the current broker before admission and retain stop targets across takeover until release. Pin the updated renders and check two running predecessors.
 - [x] Pin the observed predecessor before claiming, retry interrupted enrolment startup, and correlate stop audit outcomes with the original order across retries.
 - [x] Reproduce lost claims, revocation across brokers and missing audit outcomes. Preserve the old rollback SQL and allow eight minutes for the real lease and silence tests.
 - [x] Document the order and restart protocol, verify that only first install seeds the singleton, and update the relocation inventory.

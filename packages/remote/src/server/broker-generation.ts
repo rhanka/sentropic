@@ -69,6 +69,8 @@ const resumeSql = 'select * from remote.v1_control_state ' + runningOwner + 'for
 export const brokerAdvanceWatermarkSql =
   'update remote.v1_control_state set ' +
   'fenced_through_generation = greatest(fenced_through_generation, $3 - 1), ' +
+  // The predecessor has expired. Keep its targets for a second stop with revocation.
+  "linked_keys = case when killed then linked_keys else '{}'::jsonb end, " +
   'updated_at = clock_timestamp() ' +
   'where singleton_id = true and broker_generation = $1 and boot_id = $2 and run_state = \'running\' ' +
   'returning *';

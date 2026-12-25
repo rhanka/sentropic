@@ -475,6 +475,7 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
   function shutdown(link: Link, reason: 'disconnected' | 'protocol-error' | 'draining', closeCode = 1000): void {
     if (link.closed) return;
     link.closed = true;
+    if (link.trunkId && link.fingerprint !== keyFingerprint) void controlState.forgetLink?.(link.trunkId);
     preAuth.delete(link);
     live.delete(link);
     probing.delete(link);
@@ -553,7 +554,7 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
       return true;
     }
     const snap = controlState.snapshot();
-    // §4.3.8: three independent latches, restrictive first. The order is the
+    // §4.3.8: two independent latches, restrictive first. The order is the
     // one the workstation acts on: killed is terminal, quarantined needs a key
     // rotation.
     if (snap.killed) {
@@ -872,6 +873,28 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
       }
       return refuse(link, 'auth-refused', 'killed');
     }
+    const id = randomBytes(16).toString('base64url');
+    if (link.fingerprint !== keyFingerprint && controlState.registerLink) {
+      if (rejectIfControlFenced(link)) return;
+      const owner = config.authority?.();
+      if (!owner) return refuse(link, 'auth-refused', 'broker-generation-unconfirmed');
+      link.checking = true;
+      void controlState.registerLink(id, link.fingerprint, owner).then(registered => {
+        link.checking = false;
+        if (!registered) {
+          if (!link.closed) refuse(link, 'auth-refused', 'broker-generation-unconfirmed');
+          return;
+        }
+        if (link.closed) return controlState.forgetLink?.(id);
+        link.trunkId = id;
+        sendReady(link, approved, id);
+      }).catch(() => shutdown(link, 'protocol-error', WS_POLICY_VIOLATION));
+      return;
+    }
+    sendReady(link, approved, id);
+  }
+
+  function sendReady(link: Link, approved: ApprovedKey, trunkId: string) {
     if (rejectIfControlFenced(link)) return;
 
     // S6: duplicate authenticated link while a prior link is active -> quarantine both!
@@ -897,7 +920,6 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
     if (!authority || clock.now() >= authority.authorityExpiresAtMs || clock.now() >= config.v1ExpiresAtMs) {
       return refuse(link, 'auth-refused', 'broker-generation-unconfirmed');
     }
-    const trunkId = randomBytes(16).toString('base64url');
     link.trunkId = trunkId;
     const cutoff = Math.min(config.v1ExpiresAtMs, approved.expiresAt);
     if (cutoff <= clock.now()) return refuse(link, 'auth-refused', 'identity-mismatch');
@@ -1133,7 +1155,8 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
       // already in PostgreSQL (heartbeat-discovered cross-broker kill).
       const persist = options.persist !== false;
       const killId = options.orderId ?? randomBytes(16).toString('base64url');
-      for (const link of [...live, ...probing]) if (link.fingerprint) stoppedKeys.add(link.fingerprint);
+      if (!controlState.snapshot().killed) stoppedKeys.clear();
+      for (const link of [...live, ...probing, ...preAuth]) if (link.fingerprint) stoppedKeys.add(link.fingerprint);
       const persistPromise: Promise<unknown> = persist ? controlState.restrict('killed', {
         orderId: killId, reason: options.reason ?? 'killed',
         ...(options.revokeKey ? {

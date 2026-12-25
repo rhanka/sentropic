@@ -94,6 +94,8 @@ export interface RestrictResult {
 }
 
 export interface ControlStateStore {
+  registerLink?(id: string, fingerprint: string, owner: ControlCaller): Promise<boolean>;
+  forgetLink?(id: string): Promise<void>;
   receipt?(orderId: string): OrderReceipt | undefined;
   /** Local restrictions have already fenced grants. Reloads can discover others. */
   observeChanges?(listener: (source: 'local' | DurableControlRow) => void): void;
@@ -178,16 +180,22 @@ export const controlStateSelectSql =
  * BLOCKER-4: the statement returns the durable generation and the store
  * adopts it on commit — the generation is never invented locally.
  */
+// A second page or a successor may request revocation after the first
+// stop has detached every socket. Keep that set until the owner releases it.
+const revocations =
+  'array(select distinct fp from unnest($5::text[] || case when $1 and cardinality($5::text[]) > 0 ' +
+  "then array(select value from jsonb_each_text(linked_keys)) else '{}'::text[] end) as fp order by fp)";
+
 export const controlStateRestrictSql =
   'update remote.v1_control_state set ' +
   'killed = killed or $1, ' +
   'quarantined = quarantined or $2, ' +
   'control_orders = control_orders || jsonb_build_object($3::text, jsonb_build_object(' +
   "'operation', case when $1 then 'killed' else 'quarantined' end, 'generation', (state_generation + 1)::text, " +
-  "'outcome', 'applied', 'revoked', $5::text[])), " +
+  "'outcome', 'applied', 'revoked', " + revocations + ")), " +
   'overlap_observed = overlap_observed or $4, ' +
   "revoked_node_fingerprints = (select coalesce(array_agg(distinct fp order by fp), '{}'::text[]) " +
-  'from unnest(remote.v1_control_state.revoked_node_fingerprints || $5::text[]) as fp), ' +
+  'from unnest(remote.v1_control_state.revoked_node_fingerprints || ' + revocations + ') as fp), ' +
   'state_generation = state_generation + 1, ' +
   'last_stop = coalesce($7::jsonb, last_stop), ' +
   'updated_at = $6::timestamptz ' +
@@ -218,6 +226,7 @@ export const controlStateRestrictSql =
 export function controlStatePermitSql(latch: ControlLatch): string {
   return 'update remote.v1_control_state set ' +
     latch + ' = false, ' +
+    (latch === 'killed' ? "linked_keys = '{}'::jsonb, " : '') +
     'state_generation = state_generation + 1, ' +
     'control_orders = control_orders || jsonb_build_object($6::text, jsonb_build_object(' +
     "'operation', '" + (latch === 'killed' ? 'reactivate' : 'unquarantine') + "', " +
@@ -562,6 +571,26 @@ export class PgControlStateStore implements ControlStateStore {
 
   pendingRestrictive(): boolean {
     return this.#pending.size > 0;
+  }
+
+  async registerLink(id: string, fingerprint: string, owner: ControlCaller): Promise<boolean> {
+    try {
+      const result = await this.#pool.query(
+        'update remote.v1_control_state set linked_keys = linked_keys || jsonb_build_object($1::text, $2::text) ' +
+        "where singleton_id and broker_generation = $3 and boot_id = $4 and run_state = 'running' " +
+        'and not killed and not quarantined and not ($2 = any(revoked_node_fingerprints))',
+        [id, fingerprint, owner.brokerGeneration, owner.bootId]);
+      return result.rowCount === 1;
+    } catch { return false; }
+  }
+
+  async forgetLink(id: string) {
+    if (this.snapshot().killed) return;
+    try {
+      await this.#pool.query(
+        'update remote.v1_control_state set linked_keys = linked_keys - $1::text ' +
+        'where singleton_id and not killed and boot_id = $2 and linked_keys ? $1::text', [id, this.#bootId]);
+    } catch { this.#log('Remote could not retire a link fingerprint before the next takeover'); }
   }
 
   async load(): Promise<boolean> {
