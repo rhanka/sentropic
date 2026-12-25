@@ -47,7 +47,10 @@ function renewalVersion(paired?: string, current?: string): string {
   const version = /^(?:(.+)\/)?(\d+)(?:\.|$)/;
   const previous = paired && version.exec(paired);
   const running = current && version.exec(current);
-  if (running && previous && running[1] === previous[1] && running[2] !== previous[2]) return paired!;
+  // Only h2a also reports bare versions. The site includes the prefix in its family.
+  if (paired && previous && running && (previous[1] ?? 'h2a') === (running[1] ?? 'h2a')) {
+    if (previous[1] !== running[1] || previous[2] !== running[2]) return paired;
+  }
   return current ?? paired ?? createRequire(import.meta.url)('../../../package.json').version;
 }
 
