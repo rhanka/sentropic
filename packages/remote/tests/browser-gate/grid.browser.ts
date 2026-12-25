@@ -188,10 +188,10 @@ test('should keep the lines that a finger went to while others come under them',
 test('should be at its last line when a person comes from the conversation, where a session opens on a phone', async (t) => {
   const turn = tape('totals');
   turn.user('Add up the totals of the week.');
-  turn.words('The seven days add up to 1,284 sales.');
+  turn.words('The menu now restores focus to its trigger.');
   turn.done();
   const { page, frame, drawn, seen, astray, tell, pull } = await terminal(t, PHONE, turn.events);
-  await page.locator('#conversation').getByText('1,284 sales').waitFor();
+  await page.locator('#conversation').getByText('restores focus').waitFor();
   assert.equal(await frame.isVisible(), false, 'the program writes while nobody sees it');
   await tell(1, 120);
   await page.getByRole('button', { name: fr('pane.terminal'), exact: true }).tap();
@@ -205,7 +205,7 @@ test('should be at its last line when a person comes from the conversation, wher
 for (const [above, instant] of [[0, ''], [120, ', for an instant']] as const) test(`should give each letter its own cell under ${above} lines, also when the conversation takes the place of the terminal before it draws them${instant}`, async (t) => {
   const turn = tape('totals');
   turn.user('Add up the totals of the week.');
-  turn.words('The seven days add up to 1,284 sales.');
+  turn.words('The menu now restores focus to its trigger.');
   turn.done();
   const { page, desk, frame, rows, drawn, read, write, astray, shot } = await terminal(t, PHONE);
   const written = [...lines(1, above), "J'ai lu ce même dossier : « Il faut corriger la virgule »", '─'.repeat(40), '❯ Zoé, 12 % · $ 7 ?'];
@@ -435,10 +435,10 @@ test('should show the end of a line that a person says at once, and leave the li
   };
   /** What the program writes, once it rests. */
   const draws = async (text: string) => { await write(text); await page.waitForTimeout(150); };
-  const said = 'Count the sales of each day of the week, then draw them on one chart';
+  const said = 'Check how Escape closes the menu and restores focus to its trigger';
   await says(said);
   await draws(said);
-  assert.equal((await seen('on one chart')).whole, true, 'the program has written it, and its end is in sight');
+  assert.equal((await seen('to its trigger')).whole, true, 'the program has written it, and its end is in sight');
   await shot('phone-terminal-said');
 
   await says(' for me');
@@ -563,8 +563,8 @@ test('should let nothing in from the lines of the past, by any way of the termin
 
 test('should take a stop and a message of the conversation while its terminal brings the past again, and no message over a question of Claude', async (t) => {
   const day = tape('day');
-  day.user('Count the sales.');
-  day.words('There are 1,284 sales.');
+  day.user('Check the menu focus.');
+  day.words('The menu now restores focus to its trigger.');
   day.done();
   const { page, desk, open, replay, confirmPasskey, shot } = await terminal(t, SHORT, day.events);
   desk.keep('shell-2', PAST);
@@ -582,20 +582,20 @@ test('should take a stop and a message of the conversation while its terminal br
     while (desk.typed().length < got.length) await desk.next('term.in');
     assert.equal(desk.typed(), got);
   };
-  await conversation.getByText('1,284 sales').waitFor({ timeout: 5_000 });
+  await conversation.getByText('restores focus').waitFor({ timeout: 5_000 });
 
   await field.fill('Yes');
   const popup = page.waitForEvent('popup', { timeout: 5_000 });
   await button('terminal.takeSend').tap();
   // The question comes while the person is at the passkey.
   const save = tape('save');
-  save.user('Save the chart.');
+  save.user('Save the menu focus test.');
   save.emit('status', {
-    state: 'approval_required', displayId: 'save', toolName: 'Write', toolCallId: 'save', detail: 'Create the chart?',
-    target: 'reports/weekly.svg', scope: 'reports/', argsDigest: 'example', expiresAt: Date.now() + 86_400_000,
+    state: 'approval_required', displayId: 'save', toolName: 'Write', toolCallId: 'save', detail: 'Create the menu focus test?',
+    target: 'tests/menu-focus.spec.ts', scope: 'tests/', argsDigest: 'example', expiresAt: Date.now() + 86_400_000,
   });
   desk.goOn(save.events);
-  await conversation.getByText('Create the chart?').waitFor({ timeout: 5_000 });
+  await conversation.getByText('Create the menu focus test?').waitFor({ timeout: 5_000 });
   await confirmPasskey(await popup);
   await conversation.getByText(fr('terminal.send.refused')).waitFor({ timeout: 5_000 });
   await shot('phone-chat-opening-question');

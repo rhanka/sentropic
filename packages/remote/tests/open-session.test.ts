@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { joined } from './fixtures/ui/joined.ts';
 import { sameAll } from './fixtures/ui/same.ts';
-import { tape, weeklyReport } from './fixtures/ui/tape.ts';
+import { tape, menuReview } from './fixtures/ui/tape.ts';
 
 const timeout = 10_000;
 const written = ({ f }: Awaited<ReturnType<typeof joined>>) => {
@@ -11,12 +11,12 @@ const written = ({ f }: Awaited<ReturnType<typeof joined>>) => {
 };
 
 test('a person opens a session on its conversation, and a cut of its workstation takes nothing away', { timeout }, async (t) => {
-  const events = weeklyReport();
+  const events = menuReview();
   const j = await joined(t, events);
   await j.settle();
   const before = written(j);
   assert.equal(before.conversation.hidden, false, 'the conversation comes first');
-  assert.match(before.text, /Fix the weekly total.*The export skips Monday\..*weekly\.ts.*All three checks passed\./s);
+  assert.match(before.text, /Fix the keyboard focus.*The menu loses focus on Escape\..*menu\.ts.*All three checks passed\./s);
   assert.equal(before.turns.length, 2, 'a question and its answer');
 
   j.drop();
@@ -29,8 +29,8 @@ test('a person opens a session on its conversation, and a cut of its workstation
 
   // What the workstation said while nobody heard it comes after what was read.
   const next = tape('next');
-  next.user('And the week before?');
-  next.words('It adds up to 1,190 sales.');
+  next.user('What about Shift-Tab?');
+  next.words('Shift-Tab still moves to the previous control.');
   next.done();
   events.push(...next.events);
   const back = j.s.node();
@@ -40,13 +40,13 @@ test('a person opens a session on its conversation, and a cut of its workstation
   await j.settle();
   const after = written(j);
   sameAll(after.turns.slice(0, 2), before.turns, 'still the same turns');
-  assert.match(after.text, /All three checks passed\..*And the week before\?.*1,190 sales\./s);
+  assert.match(after.text, /All three checks passed\..*What about Shift-Tab\?.*Shift-Tab still moves to the previous control\./s);
   assert.doesNotMatch(after.text, /Reconnecting/);
   assert.equal(after.turns.length, 4, 'nothing is told twice');
 });
 
 test('a page that loses its own connection keeps the conversation, and goes on from it', { timeout }, async (t) => {
-  const events = weeklyReport();
+  const events = menuReview();
   const j = await joined(t, events);
   await j.settle();
   const before = written(j);
@@ -64,10 +64,10 @@ test('a page that loses its own connection keeps the conversation, and goes on f
 });
 
 test('a session that ends leaves nothing of its conversation in the page', { timeout }, async (t) => {
-  const j = await joined(t, weeklyReport());
+  const j = await joined(t, menuReview());
   await j.settle();
-  assert.match(written(j).text, /1,284 sales/);
+  assert.match(written(j).text, /restores focus/);
   j.node.receive({ t: 'term.exit', ch: j.node.socket.last('term.open').ch, sid: 'sid', reason: 'opt-out' });
   await j.settle();
-  assert.doesNotMatch(j.f.root.textContent!, /1,284 sales/);
+  assert.doesNotMatch(j.f.root.textContent!, /restores focus/);
 });
