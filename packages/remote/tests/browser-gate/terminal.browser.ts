@@ -163,17 +163,19 @@ test('should keep the buttons, and what is under them, in their place through a 
   for (const width of [412, 768, 1440]) {
     await page.setViewportSize({ width, height: 900 });
     // Each place where the buttons are drawn and where the bar ends, with what it says then.
-    await page.evaluate(() => {
+    await page.evaluate(() => new Promise<void>((seen) => {
       const places = new Map<string, string>();
       const bar = document.querySelector('[slot=header-actions]')!;
       const look = () => {
         const { top } = bar.querySelector('.st-filterBar')!.getBoundingClientRect();
         places.set([top, bar.getBoundingClientRect().bottom].map(Math.round).join(), bar.querySelector('[role=status]')!.textContent!);
+        seen();
         requestAnimationFrame(look);
       };
-      look();
       Object.assign(window, { places });
-    });
+      // The page takes its new width in the next frame: what shows before it is not of the cut.
+      requestAnimationFrame(look);
+    }));
     await context.setOffline(true);
     dropConnections();
     await bar.getByText(fr('terminal.resuming')).waitFor({ timeout: 5_000 });
