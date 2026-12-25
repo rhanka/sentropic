@@ -1,3 +1,4 @@
+import { openConversation } from './fixtures/ui/browser.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { GONE_MS } from '../src/ui/catalogue/absence.ts';
@@ -76,7 +77,7 @@ test('a site that holds keeps the terminal on screen, then goes on after what is
   socket.ready();
   socket.emit(snapshotPart(1, 'desk', 'a', [work]));
   socket.emit(snapshotEnd(2, 'desk', 'a'));
-  button(f.root, work.name!).click();
+  openConversation(f.root, work.name!).click();
   socket.emit(opened);
   socket.emit({ ...address, t: 'term.out', firstSeq: 1, lastSeq: 1, seg: 0, segLast: true, dataB64: btoa('before') });
   const state = { t: 'conn.state', ch: 0, mode: 'restricted', reason: 'broker-generation-unconfirmed', control: 'active', controlGrant: false,
@@ -126,7 +127,7 @@ test('a first capacity refusal still offers a retry while the original channel c
   socket.ready();
   socket.emit(snapshotPart(1, 'desk', 'a', [work]));
   socket.emit(snapshotEnd(2, 'desk', 'a'));
-  button(f.root, work.name!).click();
+  openConversation(f.root, work.name!).click();
   socket.emit({ t: 'err', ch: 2, code: 'capacity', retryable: true, resuming: true });
   assert.equal(button(f.root, 'Try again').hidden, false);
   assert.equal(f.root.querySelector('#terminal-panel [role="status"]')?.textContent, messages['refused.capacity'].en);
@@ -150,7 +151,7 @@ for (const [reason, key] of [
     socket.ready();
     socket.emit(snapshotPart(1, 'desk', 'a', [work]));
     socket.emit(snapshotEnd(2, 'desk', 'a'));
-    button(f.root, work.name!).click();
+    openConversation(f.root, work.name!).click();
     socket.emit(opened);
     socket.emit({ t: 'term.exit', ch: 2, sid: work.sid, reason });
     const status = () => f.root.querySelector('#terminal-panel [role="status"]')?.textContent;
@@ -174,7 +175,7 @@ test('a stop during the cut empties the screen, and the wait says nothing over i
   socket.ready();
   socket.emit(snapshotPart(1, 'desk', 'a', [work]));
   socket.emit(snapshotEnd(2, 'desk', 'a'));
-  button(f.root, work.name!).click();
+  openConversation(f.root, work.name!).click();
   socket.emit(opened);
   socket.emit({ ...address, t: 'term.out', firstSeq: 1, lastSeq: 1, seg: 0, segLast: true, dataB64: btoa('secret') });
   socket.emit(offline(3));
@@ -252,7 +253,7 @@ test('a cut in the middle of a full repaint starts it over on another channel', 
   socket.ready();
   socket.emit(snapshotPart(1, 'desk', 'a', [work]));
   socket.emit(snapshotEnd(2, 'desk', 'a'));
-  button(f.root, work.name!).click();
+  openConversation(f.root, work.name!).click();
   socket.emit(opened);
   socket.emit({ ...address, t: 'term.out', firstSeq: 1, lastSeq: 1, seg: 0, segLast: true, dataB64: btoa('old') });
   socket.emit({ ...opened, gap: true });
