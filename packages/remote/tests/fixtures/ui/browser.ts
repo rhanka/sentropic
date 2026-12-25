@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
 import { Window } from 'happy-dom';
 import type { BrowserFrame, BrowserRecord } from '../../../src/broker/protocol.ts';
 import type { CatalogueRow } from '../../../src/catalogue/read-model.ts';
@@ -150,7 +151,8 @@ export async function assertCspCleanHtml(
 // It lists the properties that a spread may never write, and writes nothing. Another shape or a second place fails.
 const svelteRefusal = /(?<![\w$.])([\w$]+) !== "innerHTML" && \1 !== "textContent" && \1 !== "innerText" && setters\.push\(\1\)/gu;
 
-export function assertNoDomHtmlSinks(bundleJs: string): void {
+export function assertNoDomHtmlSinks(bundleJs: string, version = createRequire(import.meta.url)('svelte/package.json').version): void {
+  if (bundleJs.match(svelteRefusal)) assert.equal(version, '5.55.7', 'only the reviewed Svelte version may carry the exclusion');
   assert.ok((bundleJs.match(svelteRefusal) ?? []).length <= 1, 'one Svelte runtime at most');
-  assert.doesNotMatch(bundleJs.replace(svelteRefusal, ''),/\b(?:innerHTML|outerHTML|insertAdjacentHTML|document\.write)\b/);
+  assert.doesNotMatch(bundleJs.replace(svelteRefusal, ''), /\b(?:innerHTML|outerHTML|insertAdjacentHTML|document\.write)\b/);
 }

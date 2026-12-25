@@ -447,6 +447,7 @@ test('should reconnect with bounded backoff, confirm Stop all, and build CSP-cle
   assert.throws(() => assertNoDomHtmlSinks('el.innerHTML = x;'));
   const refusal = 'k !== "innerHTML" && k !== "textContent" && k !== "innerText" && setters.push(k)';
   assertNoDomHtmlSinks(refusal);
+  assert.throws(() => assertNoDomHtmlSinks(refusal, '5.55.8'), /reviewed Svelte version/);
   for (const hostile of [
     refusal + ';' + refusal, refusal + '; el.innerHTML = x;', 'k !== "innerHTML" && setters.push(k)', 'el["innerHTML"] = x',
     refusal.replace('"innerText"', '"other"'), refusal.replace('!==', '==='), refusal.replace('push(k)', 'push(other)'),
