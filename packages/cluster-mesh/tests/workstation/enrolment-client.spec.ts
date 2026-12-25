@@ -166,6 +166,7 @@ describe('workstation/enrolment-client keyring ceremony and per-cluster status g
       nowIso: () => '2026-12-19T22:00:00.000Z',
     });
     expect(result.record.enrolmentRef).toBe('enr-1');
+    expect(loadEnrolmentRecord(dir, PROFILE.clusterId)?.clientVersion).toBe('0.98.0');
     expect(result.approvalUrl).toBe('https://preprod.example.com/enrolment/approve?ceremonyRef=cer-1');
     const recordPath = resolveEnrolmentRecordPath(dir, PROFILE.clusterId);
     expect(recordPath).not.toBe(resolveEnrolmentRecordPath(dir, 'other-cluster'));

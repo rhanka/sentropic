@@ -98,6 +98,17 @@ describe('Claude records to conversation events', () => {
       .toEqual(['user_message', 'content_delta', 'error', 'done', 'user_message']);
   });
 
+  it('drops only the exact synthetic resume response', () => {
+    const line = (text: string, model = '<synthetic>') => answer('a', '', null, {
+      message: { role: 'assistant', model, content: [{ type: 'text', text }] },
+    });
+    const phrase = 'No response requested.';
+    expect(read(line(phrase))).toEqual([]);
+    expect(text(read(line(phrase, 'model')))).toBe(phrase);
+    expect(text(read(line(phrase + ' ')))).toBe(phrase + ' ');
+    expect(text(read(line('API Error')))).toBe('API Error');
+  });
+
   it('drops unbound records, disguised hook context and agent tool payloads', () => {
     const events = read(user('u', 'hello'), answer('bad', 'PRIVATE', null, { sessionId: undefined }),
       user('h', '<system-reminder><command-name>PRIVATE</command-name></system-reminder>'),

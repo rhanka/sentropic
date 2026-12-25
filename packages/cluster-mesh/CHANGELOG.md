@@ -1,13 +1,121 @@
 # Changelog
 
+## 0.53.0
+
+- Remote can start again by itself after a login, a crash or an update. This is
+  off by default. Turn it on once in a local terminal with
+  `h2a remote autostart --confirm autostart`. The worker then runs under the
+  `sentropic-mesh` user service. See “Starting Remote at login” in the README.
+- Only shares still granted come back. A Claude session can return under another
+  native terminal name when exactly one running session owns the same
+  conversation. A share that cannot be verified stays private. Even an idle
+  terminal channel closes as soon as verification refuses the share or
+  Remote sees that you excluded its former ID.
+- `cluster-mesh disable remote`, `h2a remote down` and `h2a remote kill` stop
+  Remote and cancel automatic start. A temporary site stop does not.
+  Disable also stops a manual worker at the saved address, even during
+  startup. After `remote-stop-unconfirmed`, retry to repeat all withdrawals.
+  Use `h2a remote down` for a manual worker when there is no saved address.
+- With automatic start, a valid control waits up to 30 seconds after a link
+  loss, as it does without it. No key is accepted until the share is confirmed
+  again. A share that is refused or withdrawn ends control at once.
+- Phone answers are enabled on the workstation and in the Claude live-text
+  plugin. With a compatible site and host, the phone controlling a shared
+  conversation can choose one option or allow or decline a supported tool
+  once. The plugin checks the current request and its arguments. No keystrokes
+  or permanent grants are involved. If delivery is unknown, check the terminal.
+  To pause answers without stopping Remote, create `answers.off` in
+  `${XDG_CONFIG_HOME:-$HOME/.config}/sentropic/live-text`.
+- After an automatic start, the phone can read a shared conversation that came
+  back, but it cannot answer. Share the session once more with its conversation
+  in a local terminal, then take control on the phone.
+- The public link (`./workstation/link`) reads the former terminal names of a
+  moved share. An exclusion of a former name closes the share there too.
+- What to do: update the user service, the h2a host, the live-text plugin and
+  every reader of the share list together. To keep existing shares, turn on
+  automatic start while the old worker is still connected. Agreements given
+  with 0.52.0 do not cover phone answers, so share those sessions again.
+- The h2a host must run `remote autostart` through `enableRemoteAutoStart` and
+  `remote __auto-start` through `runRemoteAutoStartWorker`.
+- The share list can now have version 4. Sharing a Claude session or stopping a
+  share writes it, even when automatic start is off. **Version 0.52.0 and older
+  cannot read it.** They share nothing until the file is removed.
+- To go back, run `h2a remote down` with 0.53.0, remove
+  `${XDG_CONFIG_HOME:-$HOME/.config}/sentropic/h2a/remote-control/share-allowlist.json`,
+  install the older version everywhere, run a fresh interactive `h2a remote up`
+  and share the sessions again.
+
 ## 0.52.0
 
+- A second `up` in the same CLI process now returns `ok: false` with
+  `runner-lock-held` and “Remote is already running.” It previously returned
+  `ok: true` with `already-running` and the process ID. The service still
+  returns success when its own `isAgentRunning` check detects a running agent.
+- Remote masks recognized secrets on the workstation before sharing a
+  conversation. The local consent prompt warns that values continued on the
+  next line can still escape detection. Terminal output remains raw.
+- A password option or quoted Authorization header can now leave the rest
+  of a continued command readable. Masking also catches a line break inside
+  a URL password, just before `@`, or in an incomplete `ghp_` token.
+- Live and paged answer text must come from the conversation reader.
+  Passing raw text to the generic event helper no longer authorizes sending it.
+- The short status line shows the reason after `stopped`, for example
+  `link=stopped:enrolment-hard-expired`. An ordinary `down` still shows `link=stopped`.
+- After `/clear`, the pane hides the previous conversation's name even when Claude keeps it through the first question.
+- After a clean site shutdown, failed connections before the greeting follow
+  ordinary retry delays. A lost authentication or activation reply still
+  protects the workstation from a duplicate link for 47 seconds.
+- The session summary (`x-sx-summary`) carries what a screen needs to show a
+  shared Claude session at a glance. Every new field is optional: an absent
+  field means unknown, never zero.
+  - `activity`: `working`, `waiting_human`, `waiting_background`, `idle`,
+    `finished` or `unknown`.
+  - `loop`: `armed`, `suspended` or `none`.
+  - `lastProgressAt`: last reliable progress, to the minute.
+  - `model`: the verified Claude model. `contextUsed`: percent of the context
+    used.
+  - `quota`: up to three windows (`five_hour`, `seven_day`, `spend_limit`), each
+    with the percent used and the reset time.
+  - `gateway`: `off`, `active`, `idle`, `rate-limited`, `unknown` or
+    `unavailable`. `served`: the model served, when it differs and the gateway
+    is idle.
+  - `messages`: number of h2a messages waiting.
+  - `jobs`: `open` and `attention` counts of delegated jobs.
+  - `seat`: rank of the configuration directory on this workstation.
+- A session that uses a gateway, an API key, an external token or an external
+  provider sends no `quota` and no `seat`.
+- A finished row that stays in the list keeps its name, last line, model and
+  last progress time. Its other pane fields are cleared.
+- After ten seconds without a complete session list, the workstation withholds
+  finished session summaries as well as live ones until a fresh list arrives.
+- Messages, gateway and jobs are sampled every 30 seconds, measured between
+  starts, so a screen can lag a little more. A message file edited in place,
+  with no file added or removed, can go unnoticed.
+- `jobs` needs a host that provides `readTempAuditRegistryAsync` (see
+  `registryWorker` in the local h2a entry point). Without it the field is omitted
+  and one warning is logged. Pending and failed CLI jobs are counted for the
+  parent their registry row declares: writers on the workstation are trusted for
+  this.
+- After Escape the pane follows Claude’s session status and keeps an armed loop.
+  A session change clears the previous name and text while the new transcript loads.
+- A terminal return carries `filled: true` on `term.gap` when it restores what a fresh open provides,
+  the host screen and the last 1,000 lines the host still has (all if fewer).
+  Neither operation can recover lines the host has lost. A truncated or inconsistent page keeps the warning.
+- Taking a snapshot during a split reset marker preserves the reset.
+- A missed transcript read preserves a blank summary. Cleanup keeps files of living processes after clock changes.
+- If slow reads prevent verification for about five seconds, the workstation reports `transcript-unavailable` so you can reopen the conversation.
+- Conversations open with partial history after a slow scan. If three reads time out, you can retry the same older page.
+- Older conversation pages preserve message order, grouped tool results and image filtering across page breaks.
 - A phone can answer a shared Claude session's pending permission request
   once. The plugin checks the request ID and choice. No keystrokes are sent.
   Answers remain disabled by default on the workstation and in the plugin.
 - After ten seconds without a confirmed session list, the workstation closes
   the terminal with the retryable error `catalogue-stale`. Try again once
-  the list is current. Withdrawing a share still closes access immediately.
+  the list is current. Withdrawing a share closes access immediately with
+  `excluded`. Terminal and chat requests keep that reason across missed polls.
+- The workstation reconnects automatically when the site finishes recovery
+  or confirms its broker generation, even if an older site marked the refusal
+  as final. Remote input stays blocked until the new link is active.
 
 ## 0.51.0
 

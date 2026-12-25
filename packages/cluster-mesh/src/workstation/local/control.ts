@@ -3,7 +3,7 @@ import type { LocalModuleName } from './module-process.js';
 import { LocalRefusal } from './server.js';
 import type { LocalService } from './service.js';
 
-const MODULES: readonly unknown[] = ['memory', 'messaging'];
+const MODULES: readonly unknown[] = ['memory', 'messaging', 'remote'];
 
 /** `{ module }`, and nothing else. */
 function moduleOf(message: unknown): LocalModuleName {

@@ -1,9 +1,11 @@
 import { randomBytes } from 'node:crypto';
 import {
-  acceptsSxWatch, isSxRecord, type SxWatch, TRUNK_DAY1_RECORD_MAX_BYTES, trunkRecordJcsBytes,
+  acceptsSxWatch, isSxRecord, type SxPermission, type SxWatch, TRUNK_DAY1_RECORD_MAX_BYTES, trunkRecordJcsBytes,
 } from '../../trunk/index.js';
-import type { TurnEvent } from './claude-turns.js';
+import type { RestoreSlice, TurnEvent } from './claude-turns.js';
 import type { Current, Handoff } from './handoff.js';
+import { SEND_ANSWERS } from './approval.js';
+import { screenedEvent } from './wire-screen.js';
 
 export interface ConversationChannel {
   readonly ch: number;
@@ -12,6 +14,8 @@ export interface ConversationChannel {
   /** Session, generation, incarnation and revision. */
   readonly identity: string;
   allowed(): boolean | Promise<boolean>;
+  /** Absent when the agreement of this share does not cover answers. */
+  withLease?(record: SxPermission, publish: () => void): Promise<boolean>;
   /** Revalidate inside the withdrawal barrier and dispatch at most once. */
   handoff: Handoff;
   /** Return actual encoded body size, or zero on a retired channel. */
@@ -39,10 +43,12 @@ export class ConversationJournal {
   get producer(): string { return this.#producer; }
   #watch: SxWatch | null = null;
   #records = 0;
+  readonly #reserved = new Map<string, { bytes: number; requestId: string }>();
   #bytes = 0;
   #acks = new Map<number, number>();
   #last = 0;
   #sent = 0;
+  #replayThrough = 0;
   #revision = 0;
   #partial = false;
   readonly #positions = new Map<string, number>();
@@ -50,7 +56,7 @@ export class ConversationJournal {
   readonly #journal: Entry[] = [];
   #journalBytes = 0;
 
-  constructor(readonly sid: string) {}
+  constructor(readonly sid: string, private readonly canAnswer: () => boolean = () => false) {}
 
   get pending() { return this.#pending.length > 0; }
 
@@ -80,11 +86,12 @@ export class ConversationJournal {
 
   /** Only a fresh, screened prefix with the same digest can fill these
    * records. Preserve their sequence numbers and charge the new hop in full. */
-  restorePreview(prefix: string): void {
+  restorePreview(slice: RestoreSlice): void {
     for (const entries of [this.#journal, this.#pending]) {
       for (const entry of entries) {
         if (!entry.missing) continue;
-        entry.record.payload.data = { delta: prefix.slice(...entry.missing) };
+        const { payload } = entry.record;
+        payload.data = slice(payload.turnId, ...entry.missing);
         delete entry.missing;
       }
     }
@@ -100,10 +107,11 @@ export class ConversationJournal {
   /** A new verified snapshot supersedes even unsent records from a replaced
    * file. It never replenishes hop credit. */
   restart(): void {
+    this.cancelReservations();
     this.#producer = randomBytes(8).toString('hex');
     this.#pending.length = 0;
     this.#journal.length = this.#journalBytes = 0;
-    this.#last = this.#sent = 0;
+    this.#last = this.#sent = this.#replayThrough = 0;
     this.#positions.clear();
   }
 
@@ -115,9 +123,12 @@ export class ConversationJournal {
       const replay = this.#journal.splice(watch.afterCliSeq - first + 1);
       for (const entry of replay) this.#journalBytes -= entry.bytes;
       this.#pending.unshift(...replay);
+      // Another resume may interrupt this replay before it drains.
+      this.#replayThrough = Math.max(this.#replayThrough, this.#sent);
       this.#sent = watch.afterCliSeq;
       this.capabilities(0, this.#partial);
     }
+    this.cancelReservations();
     this.#records = this.#bytes = 0;
     this.#acks = new Map([[0, 0]]);
     this.#watch = watch;
@@ -136,12 +147,13 @@ export class ConversationJournal {
   capabilities(count: number, partial: boolean): void {
     this.#partial = partial;
     this.#revision++;
-    this.append([{ turnId: `view:${this.#revision}`, kind: 'status', data: { status: 'capabilities', metadata: {
+    const answers = SEND_ANSWERS && this.canAnswer() ? 'installed-qualified' : 'unavailable';
+    this.append([screenedEvent(`view:${this.#revision}`, 'status', { status: 'capabilities', metadata: {
       revision: this.#revision, readyForInput: false, liveBoundary: this.#last + 1 + count,
       ...(partial ? { reason: 'partial-history' } : {}),
-      ptyBytes: 'unavailable', structuredDeltas: 'installed-qualified', completePermissionContext: 'unavailable',
-      literalInput: 'unavailable', permissionResponse: 'unavailable',
-    } } }]);
+      ptyBytes: 'unavailable', structuredDeltas: 'installed-qualified', completePermissionContext: answers,
+      literalInput: 'unavailable', permissionResponse: answers,
+    } })]);
   }
 
   append(events: readonly TurnEvent[]): void {
@@ -159,9 +171,8 @@ export class ConversationJournal {
     this.#last = entry.cliSeq;
   }
 
-  #entry({ turnId, kind, data }: TurnEvent): Entry {
+  #entry({ turnId, kind, data }: TurnEvent, cliSeq = this.#last + 1): Entry {
     const sequence = (this.#positions.get(turnId) ?? 0) + 1;
-    const cliSeq = this.#last + 1;
     const record = { v: 1, t: 'sx.event', sid: this.sid, producer: this.producer,
       cliSeq, kind, payload: { turnId, sequence, data } };
     const wire = { ...record, ch: Number.MAX_SAFE_INTEGER, s: Number.MAX_SAFE_INTEGER };
@@ -169,6 +180,12 @@ export class ConversationJournal {
     const bytes = trunkRecordJcsBytes(wire).byteLength;
     if (bytes > TRUNK_DAY1_RECORD_MAX_BYTES) throw new Error('conversation record too large');
     return { cliSeq, bytes, record };
+  }
+
+  /** Lack of hop credit only delays a card. An invalid or oversize card
+   * must instead fall back to its bounded notice before reaching the link. */
+  encodable(event: TurnEvent): boolean {
+    try { this.#entry(event); return true; } catch { return false; }
   }
 
   /** A provisional delta must fit now. Otherwise the next poll takes the
@@ -181,8 +198,29 @@ export class ConversationJournal {
   // the actual size of each delta before it can be numbered.
   get canSample() { return !this.pending && this.#credit(1); }
 
-  #credit(bytes: number): boolean {
-    return !!this.#watch && this.#records < this.#watch.sendLimitSeq &&
+  reserve(turnId: string, requestId: string): boolean {
+    if (this.#sent < this.#replayThrough || this.#reserved.has(turnId)) return false;
+    // Longest possible publication result, including growth of the stream cursor.
+    const event = screenedEvent(turnId, 'status', { status: 'delivery',
+      metadata: { requestId, disposition: 'refused', reason: 'already-answered' } });
+    const bytes = this.#entry(event, Number.MAX_SAFE_INTEGER).bytes;
+    // All held receipts may pass the queue before its first record leaves.
+    const shift = this.#reserved.size + 1;
+    let required = bytes;
+    for (const entry of this.#pending) {
+      required += entry.bytes + String(entry.cliSeq + shift).length - String(entry.cliSeq).length;
+    }
+    if (!this.#credit(required, this.#pending.length + 1)) return false;
+    this.#reserved.set(turnId, { bytes, requestId });
+    return true;
+  }
+
+  get reserved() { return this.#reserved.size > 0; }
+  cancelReservations() { this.#reserved.clear(); }
+
+  #credit(bytes: number, records = 1): boolean {
+    for (const held of this.#reserved.values()) bytes += held.bytes;
+    return !!this.#watch && this.#records + this.#reserved.size + records <= this.#watch.sendLimitSeq &&
       this.#bytes + bytes <= this.#watch.sendLimitBytes;
   }
 
@@ -193,13 +231,26 @@ export class ConversationJournal {
   /** Synchronous dispatch immediately after the last consent check. */
   send(channel: ConversationChannel, current: Current, immediate?: TurnEvent): boolean {
     // A wait can end before the next grant. Number it only if delivered now.
-    const entry = immediate ? this.#entry(immediate) : this.#pending[0]!;
-    if (entry.missing || (immediate && (this.pending || !this.#credit(entry.bytes)))) return false;
+    const held = immediate && this.#reserved.get(immediate.turnId);
+    const entry = immediate ? this.#entry(immediate, held ? this.#sent + 1 : undefined) : this.#pending[0]!;
+    if (held && immediate) {
+      if (immediate.kind !== 'status' || immediate.data.status !== 'delivery' ||
+          immediate.data.metadata.requestId !== held.requestId || entry.bytes > held.bytes) return false;
+    } else if (entry.missing || (immediate && this.pending) || !this.#credit(entry.bytes)) return false;
     const bytes = channel.send(entry.record, current);
     if (bytes === 0) return false;
     this.#bytes += bytes;
     this.#acks.set(++this.#records, this.#bytes);
-    if (immediate) this.#advance(entry);
+    if (held && immediate) {
+      this.#reserved.delete(immediate.turnId);
+      this.#last++;
+      // A receipt can pass only newly queued records, never a replay. Keep
+      // their order and account for any extra digit in their wire size.
+      for (const next of this.#pending) {
+        if (String(next.cliSeq + 1).length > String(next.cliSeq).length) next.bytes++;
+        next.record.cliSeq = ++next.cliSeq;
+      }
+    } else if (immediate) this.#advance(entry);
     else this.#pending.shift();
     this.#sent = entry.cliSeq;
     this.#journal.push(entry);

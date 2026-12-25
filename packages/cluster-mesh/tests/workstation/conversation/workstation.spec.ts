@@ -9,6 +9,12 @@ import { shared, until } from './broker.js';
 import { wait } from './reader.js';
 
 describe('catalogue heading', () => {
+  it('screens the chosen pane heading before sending it to the site', async () => {
+    const { broker } = await shared(true, 'Demo', undefined, 'Studio token=iris');
+    await until(() => broker.of('x-workstation-name').length === 1);
+    expect(broker.of('x-workstation-name')[0]?.name === 'Studio token=[masked]').toBe(true);
+  });
+
   it('accepts a chosen line up to 64 UTF-8 bytes, never an identifier or formatting control', () => {
     const identity = { ...FAKE_ENROLMENT, nodeId: 'node-1' };
     const name = (value: string) => workstationName(value, identity);

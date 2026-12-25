@@ -3,7 +3,7 @@
  * The site asks with `x-sx-watch`. Nothing is read before it asks.
  */
 import { LiveTextFiles } from './live-files.js';
-import { isSxWatch } from '../../trunk/index.js';
+import { isSxRecord, isSxWatch } from '../../trunk/index.js';
 import { findClaudeSession } from './claude-session.js';
 import { bounded, type ConversationChannel } from './journal.js';
 import { ConversationStream, type CloseReason, type StreamOptions } from './stream.js';
@@ -109,7 +109,7 @@ export function createConversationModule(options: ConversationOptions): Conversa
 
   function open(channel: ConversationChannel): ConversationStream {
     const stream = new ConversationStream(channel.identity, channel.sid, {
-      findSession, now, liveText, sendWaitNotices: SEND_WAIT_NOTICES,
+      findSession, now, liveText, sendWaitNotices: SEND_WAIT_NOTICES, answers: !!channel.withLease,
       onWithdrawn: reason => {
         for (const [ch, item] of live) if (item === stream) {
           live.delete(ch);
@@ -123,6 +123,12 @@ export function createConversationModule(options: ConversationOptions): Conversa
   return {
     watch(channel, record) {
       const current = live.get(channel.ch);
+      if ((record as { t?: string } | null)?.t === 'sx.permission') {
+        if (current?.identity === channel.identity && isSxRecord(record) && record.t === 'sx.permission') {
+          void current.answer(record).catch(() => undefined);
+        }
+        return;
+      }
       if (current?.identity === channel.identity && (record as { t?: string } | null)?.t === 'x-sx-history') {
         return current.history(record);
       }

@@ -1,3 +1,5 @@
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { trunkRecordJcsBytes } from '../../../src/trunk/wire.js';
 import { clearShareOptIn } from '../../../src/workstation/local/h2a/runtime/remote-agent/share-allowlist.js';
@@ -25,12 +27,14 @@ describe('conversation over the workstation link', () => {
     expect(broker.of('cat.delta')).toHaveLength(0);
     expect(clearShareOptIn(sid, where).ok).toBe(true);
     claude.append(user('u3', 'WITHDRAWN'));
+    await until(() => broker.of('term.close').length === 1);
+    expect(broker.of('err')).toMatchObject([{ ch: 2, code: 'excluded', retryable: false }]);
     await until(() => broker.of('cat.delta').some(record => record.removes.includes(sid)));
     expect(broker.of('sx.event')).toHaveLength(7);
   });
 
-  it('closes on list expiry and needs a fresh open to resume the terminal and conversation', async () => {
-    const { broker, watch, client, catalogue, readNativeInventory, native, sid, revision, claude } = await shared(true);
+  it.each([false, true])('closes only the expired channel and permits a fresh open (credit=%s)', async credit => {
+    const { broker, watch, client, catalogue, readNativeInventory, native, sid, revision, claude, replay } = await shared(true);
     watch();
     await until(() => broker.of('sx.event').length === 4);
     readNativeInventory.mockClear().mockResolvedValue({ complete: false, sessions: [] });
@@ -38,23 +42,30 @@ describe('conversation over the workstation link', () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
       vi.setSystemTime(Date.now() + 10_000);
-      broker.say({ t: 'credit', ch: 2, receivedThroughSeq: 0, receivedThroughBytes: 0,
+      replay.chunks.push({ seq: ++native.latestSeq, data: 'unconfirmed' });
+      if (credit) broker.say({ t: 'credit', ch: 2, receivedThroughSeq: 0, receivedThroughBytes: 0,
         sendLimitSeq: 8, sendLimitBytes: 131_072 });
       await until(() => catalogue.getProjection()?.rows[0]?.operable === false);
       await until(() => broker.of('term.close').length === 1);
-      expect(broker.of('err')).toMatchObject([{ ch: 2, code: 'stale-incarnation' }]);
+      expect(broker.of('err')).toEqual([{ v: 1, s: expect.any(Number), t: 'err', ch: 2, sid,
+        generation: 'g1', incarnation: 'i1', code: 'catalogue-stale', retryable: true }]);
+      expect(broker.of('term.out')).toHaveLength(0);
       expect(broker.of('term.exit')).toHaveLength(0);
       expect(catalogue.getProjection()?.rows[0]).toMatchObject({ state: 'unknown', operable: false });
+      broker.say({ t: 'term.open', ch: 3, sid, mode: 'observe', afterSeq: null, receivedSegBytes: 0, shareRevision: revision });
+      await until(() => broker.of('err').length === 2);
+      expect(broker.of('err')[1]).toEqual({ v: 1, s: expect.any(Number), t: 'err', ch: 3, sid,
+        code: 'catalogue-stale', retryable: true });
       claude.append(user('u2', 'again'), answer('a2', 'resumed'), turnEnd('e2'));
       readNativeInventory.mockResolvedValue({ complete: true, sessions: [native] });
       await until(() => catalogue.getProjection()?.rows[0]?.operable === true);
       expect(broker.of('term.opened')).toHaveLength(1);
       expect(broker.of('sx.event')).toHaveLength(4);
-      broker.say({ t: 'term.open', ch: 3, sid, mode: 'observe', afterSeq: null, receivedSegBytes: 0, shareRevision: revision });
+      broker.say({ t: 'term.open', ch: 4, sid, mode: 'observe', afterSeq: null, receivedSegBytes: 0, shareRevision: revision });
       await until(() => broker.of('term.opened').length === 2);
-      broker.say({ t: 'x-sx-watch', ch: 3, sid, producer: null, afterCliSeq: 0, receivedThroughSeq: 0,
+      broker.say({ t: 'x-sx-watch', ch: 4, sid, producer: null, afterCliSeq: 0, receivedThroughSeq: 0,
         receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131_072 });
-      await until(() => broker.of('sx.event').some(e => e.ch === 3 && e.payload.data.delta === 'resumed'));
+      await until(() => broker.of('sx.event').some(e => e.ch === 4 && e.payload.data.delta === 'resumed'));
       expect(client.getState()).toBe('ready');
     } finally { vi.useRealTimers(); }
   });
@@ -152,11 +163,18 @@ describe('conversation over the workstation link', () => {
     expect(client.getState()).toBe('ready');
   });
 
-  it('sends no conversation under the older live-chat agreement, and keeps the terminal', async () => {
-    const { broker, client, watch } = await shared(false);
+  it.each([false, 'terminal'] as const)('keeps the terminal without conversation or answers (agreement=%s)', async agreed => {
+    const { broker, client, watch, sid, claude, native, replay } = await shared(agreed);
+    claude.setSession({ status: 'waiting', waitingFor: 'permission prompt', statusUpdatedAt: Date.now() });
     watch();
+    broker.say({ t: 'sx.permission', ch: 2, sid, epoch: 7, grantExpiresAtMs: Date.now() + 60_000,
+      requestId: crypto.randomUUID(), argsDigest: 'a'.repeat(64), decision: 'allow' });
+    replay.chunks.push({ seq: ++native.latestSeq, data: 'terminal only' });
+    broker.say({ t: 'credit', ch: 2, receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131_072 });
+    await until(() => broker.of('term.out').length === 1);
     await new Promise(resolve => setTimeout(resolve, 100));
     expect([broker.of('sx.event'), broker.of('x-sx-summary'), client.getState()]).toEqual([[], [], 'ready']);
+    expect(existsSync(join(claude.env.HOME, '.config', 'sentropic', 'live-text'))).toBe(false);
   });
 
   it('stops at once when the share is withdrawn', async () => {

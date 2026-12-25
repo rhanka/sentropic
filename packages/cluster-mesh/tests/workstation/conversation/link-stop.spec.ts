@@ -257,8 +257,9 @@ it('resumes the same producer on clear and closes it synchronously on local off'
   expect(runner!.revokeSession(sid)).toEqual([]);
   claude.append(user('next', 'back'));
   watch(last.producer, last.cliSeq);
-  await until(() => broker.of('sx.event').length === 5);
-  expect(broker.of('sx.event').at(-1)).toMatchObject({ producer: last.producer, cliSeq: last.cliSeq + 1 });
+  // Two events follow: the capabilities again, then the message. Both can arrive between two looks.
+  await until(() => broker.of('sx.event').length > 4);
+  expect(broker.of('sx.event')[4]).toMatchObject({ producer: last.producer, cliSeq: last.cliSeq + 1 });
   privateFiles(claude.env.HOME);
   expect(clearShareOptIn(sid, where).ok).toBe(true);
   expect(runner!.revokeSession(sid)).toEqual([2]);

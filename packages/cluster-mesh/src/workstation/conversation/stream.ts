@@ -1,7 +1,9 @@
-import type { SxWatch } from '../../trunk/index.js';
+import { randomUUID } from 'node:crypto';
+import type { SxPermission, SxWatch } from '../../trunk/index.js';
+import { deliver } from './answers.js';
 import type { ClaudeSession } from './claude-session.js';
 import type { ClaudeTurns, TurnEvent } from './claude-turns.js';
-import { readPage } from './snapshot.js';
+import { readPage, type TranscriptPage } from './snapshot.js';
 import type { LiveReader, LiveTextFiles } from './live-files.js';
 import { History } from './history.js';
 import { Follower } from './follower.js';
@@ -10,18 +12,22 @@ import { ShareUpdateInProgress } from './read-gate.js';
 import type { Current } from './handoff.js';
 import { ConversationJournal, type ConversationChannel } from './journal.js';
 import { waiting, WaitNotices } from './wait-notices.js';
+import { screenedEvent } from './wire-screen.js';
 
 export type CloseReason = SourceStopped['reason'] | 'transcript-unavailable' | 'closed';
 
 export interface StreamOptions {
   readonly liveText?: LiveTextFiles;
   readonly sendWaitNotices?: boolean;
+  /** Fixed with the identity, which includes the share revision. */
+  readonly answers?: boolean;
   readonly findSession: (pid: number, prior: ClaudeSession | null) => Promise<ClaudeSession | null>;
   readonly now: () => number;
   readonly onWithdrawn: (reason: CloseReason) => void;
 }
 
 const READ_RETRIES = 3;
+const MAX_SLOW_PAGE_READS = 20; // About five seconds at 250 ms per poll, including the usual retries.
 
 /** One reader per mapping. Read at most one batch ahead of site credit. */
 export class ConversationStream {
@@ -32,7 +38,7 @@ export class ConversationStream {
   #turns: ClaudeTurns | null = null;
   #follower: Follower | null = null;
   #history: History | null = null;
-  #start?: { before: number; prefix?: number };
+  #start?: Pick<TranscriptPage, 'before' | 'prefix'>;
   #live?: LiveReader;
   #blocked: ClaudeTurns['liveStep'] = null;
   #conflicts = 0;
@@ -41,15 +47,20 @@ export class ConversationStream {
   #updating = false; // Only a scheduled poll can retry a contested share read.
   #handoffFailures = 0;
   #misses = 0;
+  #slowPage?: { ino: number; reads: number };
   #readAfterSnapshot = false;
   #openingBytes = 0;
   #lastLineAt = 0;
   #running = false;
   #closed = false;
+  #answer?: { requestId: string; controller: AbortController; done: ReturnType<typeof deliver> };
+  readonly #receipts: TurnEvent[] = [];
+  readonly #reservedReceipts: TurnEvent[] = [];
 
   constructor(readonly identity: string, sid: string, readonly options: StreamOptions) {
-    this.#log = new ConversationJournal(sid);
-    if (options.sendWaitNotices) this.#notices = new WaitNotices();
+    const canAnswer = () => !!options.sendWaitNotices && !!options.answers && options.liveText?.answersEnabled() === true;
+    this.#log = new ConversationJournal(sid, canAnswer);
+    if (options.sendWaitNotices) this.#notices = new WaitNotices(canAnswer);
   }
 
   get producer() { return this.#log.producer; }
@@ -66,6 +77,7 @@ export class ConversationStream {
       this.#conflicts = 0;
     }
     this.#channel = channel;
+    this.#resetSlowPage();
     if (this.#session && this.#start) this.#history = new History(this.#session, this.#start, this.producer);
     return true;
   }
@@ -91,8 +103,8 @@ export class ConversationStream {
       // and recover from the file, even if its gap cannot be appended either.
       this.#resync = true;
       try {
-        this.#log.append([{ turnId: 'view:journal-gap', kind: 'status',
-          data: { status: 'gap', metadata: { reason: 'journal-append-failed', liveBoundary: 0 } } }]);
+        this.#log.append([screenedEvent('view:journal-gap', 'status',
+          { status: 'gap', metadata: { reason: 'journal-append-failed', liveBoundary: 0 } })]);
       } catch { /* the producer change also resets the view */ }
       return;
     }
@@ -128,11 +140,45 @@ export class ConversationStream {
     if (history.request(record, channel) && !this.#updating) void this.tick().catch(() => undefined);
   }
 
+  async answer(record: SxPermission): Promise<void> {
+    const channel = this.#channel;
+    if (!channel || record.sid !== channel.sid || record.ch !== channel.ch) return;
+    const { requestId } = record;
+    // The next request can be visible before we see the previous file taken.
+    while (this.#answer && this.#answer.requestId !== requestId) {
+      const prior = this.#answer;
+      await prior.done;
+      if (prior.controller.signal.aborted || this.#channel !== channel) return;
+    }
+    const turnId = 'view:' + randomUUID();
+    let reserved = false;
+    let outcome;
+    if (this.#answer) outcome = { disposition: 'refused' as const, reason: 'already-answered' };
+    else {
+      const controller = new AbortController();
+      const done = deliver(record, channel, controller.signal, this.#live, this.#notices, this.#session,
+        this.options.findSession, this.options.now, () => reserved = this.#log.reserve(turnId, requestId))
+        .catch(() => ({ disposition: 'refused' as const, reason: 'stale-request' }));
+      this.#answer = { requestId, controller, done };
+      outcome = await done;
+      if (controller.signal.aborted || this.#channel !== channel) return;
+      this.#answer = undefined;
+    }
+    (reserved ? this.#reservedReceipts : this.#receipts).push(screenedEvent(turnId, 'status',
+      { status: 'delivery', metadata: { requestId, ...outcome } }));
+    await this.tick();
+  }
+
   detach(): void {
+    this.#answer?.controller.abort();
+    this.#answer = undefined;
+    this.#receipts.length = 0;
+    this.#reservedReceipts.length = 0;
+    this.#log.cancelReservations();
     this.#channel = null;
     this.#history = null;
     this.#stopLive();
-    const length = this.#turns?.parkPreview(prefix => this.#log.restorePreview(prefix));
+    const length = this.#turns?.parkPreview(slice => this.#log.restorePreview(slice));
     if (this.#resync || this.#notices?.volatile || (length && !this.#log.parkPreview(length))) {
       // A resume cursor can precede even a resolved notice. Read the file.
       this.#log.restart();
@@ -200,6 +246,11 @@ export class ConversationStream {
     }
   }
 
+  #resetSlowPage(): void {
+    if (this.#slowPage) this.#misses = 0;
+    this.#slowPage = undefined;
+  }
+
   async #miss(channel: ConversationChannel, error?: unknown): Promise<void> {
     if (this.#channel !== channel) return;
     const stop = sourceStop(error);
@@ -216,9 +267,10 @@ export class ConversationStream {
     if (this.#turns && !this.#log.pending) {
       if (!await this.#permitted(channel)) return;
       // A busy handoff must leave no stale gap if the source recovers next poll.
-      const gap: TurnEvent = { turnId: 'view:transcript-gap', kind: 'status',
-        data: { status: 'gap', metadata: { reason: 'transcript-unavailable', liveBoundary: 0 } } };
-      if (this.#log.fits(gap) && !await this.#handoff(channel, current => this.#log.send(channel, current, gap))) return;
+      const gap = screenedEvent('view:transcript-gap', 'status',
+        { status: 'gap', metadata: { reason: 'transcript-unavailable', liveBoundary: 0 } });
+      if (this.#log.fits(gap) && !await this.#handoff(channel, current =>
+        !this.#log.fits(gap) || this.#log.send(channel, current, gap))) return;
     }
     this.close('transcript-unavailable');
   }
@@ -255,9 +307,10 @@ export class ConversationStream {
       if (!this.#sameSession(session, latest) || latest.transcript?.ino !== session.transcript?.ino ||
           !await this.#observe(channel, latest, false) || !this.#turns) return;
       if (latest.statusUpdatedAt !== session.statusUpdatedAt || latest.waitingFor !== session.waitingFor) return;
-      const event = notices.next(this.#turns.turnId, this.options.now());
+      const event = notices.next(this.#turns.turnId, this.options.now(), candidate => this.#log.encodable(candidate));
       if (!event || !this.#log.fits(event)) return;
       if (!await this.#handoff(channel, current => {
+        if (!this.#log.fits(event)) return true;
         if (!notices.fresh(this.options.now())) return true; // granted, but the evidence aged out
         if (!this.#log.send(channel, current, event)) return false;
         notices.delivered(event);
@@ -275,6 +328,18 @@ export class ConversationStream {
     this.#updating = false;
     try {
       if (!await this.#permitted(channel)) return;
+      // Only the poll numbers receipts. A reply cannot interrupt the final
+      // consent check between measuring and sending a provisional card.
+      while (this.#reservedReceipts.length) {
+        const event = this.#reservedReceipts[0]!;
+        if (!await this.#handoff(channel, current => {
+          if (!this.#log.send(channel, current, event)) return false;
+          this.#reservedReceipts.shift();
+          this.#deliveredProducer = this.producer;
+          return true;
+        })) return;
+      }
+      if (this.#log.canSample && this.#receipts.length) this.#append(this.#receipts.splice(0, 8), null);
       const prior = this.#session;
       let next: ClaudeSession | null;
       try { next = await this.options.findSession(channel.pid, prior); }
@@ -293,12 +358,18 @@ export class ConversationStream {
       // Pin the file as soon as it appears, even if this watch started before it existed.
       if (!prior?.transcript) this.#session = next;
       const replaced = prior?.transcript && prior.transcript.ino !== next.transcript.ino;
+      if (this.#slowPage && this.#slowPage.ino !== next.transcript.ino) this.#resetSlowPage();
       if (!this.#turns || replaced || (this.#resync && this.#log.needsSource)) {
         let page;
         try { page = await readPage(next.transcript, next.sessionId, undefined, undefined, undefined, next.cwd); }
         catch (error) { return await this.#miss(channel, error); }
         if (this.#channel !== channel) return;
         if (!page?.verified) {
+          if (page?.retry) {
+            const slow = this.#slowPage ??= { ino: next.transcript.ino, reads: 0 };
+            if (++slow.reads < MAX_SLOW_PAGE_READS - READ_RETRIES) return;
+            return await this.#miss(channel);
+          }
           // Complete startup rows may carry no session identity. Keep only the
           // size between bounded reads. A stalled fragment still costs a retry.
           if (!this.#turns && !replaced && page && !page.skipFragment &&
@@ -309,8 +380,10 @@ export class ConversationStream {
           }
           return await this.#miss(channel);
         }
+        this.#resetSlowPage();
         // A replacement must qualify on its own. Never reuse the old file's
         // partial line, preview, pending events or history offsets.
+        if (this.#log.reserved) return;
         if (this.#turns) {
           this.#log.restart();
           this.#notices?.restart();
@@ -346,7 +419,9 @@ export class ConversationStream {
         // A detach during I/O must not lose lines already consumed by the follower.
         for (const line of result.lines) {
           const step = this.#turns.liveStep;
-          this.#append(this.#turns.read(line), step);
+          const events = await this.#turns.readAsync(line);
+          if (this.#closed || !this.#turns) return;
+          this.#append(events, step);
           if (this.#resync) break;
         }
         if (result.lines.length || this.#follower.fragmentBytes) this.#lastLineAt = this.options.now();
