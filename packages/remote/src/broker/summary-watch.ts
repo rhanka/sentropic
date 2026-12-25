@@ -93,9 +93,9 @@ export class SummaryWatch {
     }
   }
 
-  forget(sid: string): void {
+  forget(sid: string): boolean {
     this.#early.delete(sid);
-    this.#slots.delete(sid);
+    return this.#slots.delete(sid);
   }
 
   /** Match the exact checked object. A disabled copy has no reading. */

@@ -25,6 +25,7 @@ import type { ControlStateStore } from '../server/control-state-store.ts';
 import { ChatWatch } from './chat-watch.ts';
 import type { ChatSink, ChatCheckpoint } from './chat-watch.ts';
 import { BrowserCatalogue } from './catalogue.ts';
+import { SummaryWatch } from './summary-watch.ts';
 import { base64Bytes, CreditLedger, inputBytes, inputRecords, ordinal, recordBytes, windowBytes, windowRecords } from './flow.ts';
 import { BrokerOperationAuthorizer, WriteAheadAuditGate } from './operation-authorizer.ts';
 import {
@@ -282,6 +283,7 @@ interface Link {
   retired: Map<number, { sid: string; at?: number; opened: boolean }>;
   nextCh: number;
   watching: boolean;
+  summaries?: SummaryWatch;
   /** A snapshot is one projection, older than any withdrawal received between its parts and end. */
   snapshotWithdrawals?: Set<string>;
   /** Undefined until the first list of this link, false once the workstation withdrew its list. */
@@ -853,6 +855,9 @@ export class RemoteBroker {
    * revoke the lease at once, not after the next catalogue poll.
    */
   revokeShare(sid: string): void {
+    for (const { link } of this.#nodes.values()) {
+      if (link?.summaries?.forget(sid)) this.#publishSummaries(link);
+    }
     let touched = false;
     for (const browser of this.#browsers.values()) {
       for (const channel of [...browser.channels.values()]) {
@@ -890,7 +895,10 @@ export class RemoteBroker {
    */
   #withdraw(node: Node, sids: readonly string[], reason: 'opt-out' | null): void {
     const link = node.link;
-    for (const sid of sids) node.workspaceGrace?.delete(sid);
+    for (const sid of sids) {
+      node.workspaceGrace?.delete(sid);
+      link?.summaries?.forget(sid);
+    }
     // A failed page write drops the whole browser synchronously. Detach the entire batch
     // before that can close any of these channels back to the workstation.
     const detached = new Map<Channel, Lease | undefined>();
@@ -1829,6 +1837,11 @@ export class RemoteBroker {
   }
 
   #fromTrunk(link: Link, record: TrunkRecord, encodedBytes?: number): void {
+    if (record.t === 'x-sx-summary') {
+      if (link.watching && !link.quiet && (encodedBytes === undefined || (ordinal(encodedBytes, 1) && encodedBytes <= 8192)) &&
+          typeof record.sid === 'string' && !link.node.withdrawn?.has(record.sid)) link.summaries?.receive(record);
+      return;
+    }
     if (record.ch === 1) {
       if (record.t === 'cat.snapshot.part' || record.t === 'cat.snapshot.end' || record.t === 'cat.delta') {
         this.#fromCatalogue(link, record, encodedBytes);
@@ -3951,8 +3964,26 @@ export class RemoteBroker {
     const watching = [...this.#browsers.values()].some((browser) => browser.socket && sameScope(browser.session, node.attachment));
     if (watching === link.watching) return;
     link.watching = watching;
+    this.#resetSummaries(link);
     if (this.#sendTrunk(link, { t: watching ? 'watch.start' : 'watch.stop', ch: 1 }) && watching) {
       this.#grantCatalogue(link);
+    }
+  }
+
+  #resetSummaries(link: Link): void {
+    const watch = new SummaryWatch(this.#clock, () => {
+      if (link.summaries === watch) this.#publishSummaries(link);
+    });
+    link.summaries = link.watching ? watch : undefined;
+  }
+
+  /** Display changes never enter the share, channel or grant update paths. */
+  #publishSummaries(link: Link): void {
+    const { node } = link;
+    if (node.link !== link || !link.catalogueChecked || !link.watching || link.quiet) return;
+    node.revision = ++this.#catalogueRevision;
+    for (const browser of this.#browsers.values()) {
+      if (sameScope(browser.session, node.attachment)) this.#publish(browser);
     }
   }
 
@@ -3972,6 +4003,7 @@ export class RemoteBroker {
     node.verifySeq = (node.verifySeq ?? 0) + 1;
     link.catalogueReady = false;
     link.catalogueChecked = false;
+    this.#resetSummaries(link);
     for (const channel of node.channels) channel.mapping?.chat?.watch?.close('closed');
     this.#audit.record('catalogue-invalidated', 1, {
       nodeId: node.attachment.nodeId,
@@ -4052,8 +4084,9 @@ export class RemoteBroker {
 
   #broadcastCatalogue(node: Node): void {
     const link = node.link;
+    const raw = link?.catalogueReady ? this.#readModel.read(node.attachment) : undefined;
+    if (raw) link?.summaries?.checking(raw.rows);
     if (this.#verifyWorkspace && link?.catalogueReady) {
-      const raw = this.#readModel.read(node.attachment);
       if (!raw) return;
       const seq = (node.verifySeq ?? 0) + 1;
       node.verifySeq = seq;
@@ -4061,7 +4094,8 @@ export class RemoteBroker {
       void this.#verifySlice(node, link, raw, seq);
       return;
     }
-    this.#commitCatalogue(node, link?.catalogueReady ? this.#readModel.read(node.attachment) : undefined, link);
+    if (raw) link?.summaries?.checked(raw.rows);
+    this.#commitCatalogue(node, raw, link);
   }
 
   /**
@@ -4134,6 +4168,7 @@ export class RemoteBroker {
 
   async #verifySlice(node: Node, link: Link, raw: CatalogueSlice, seq: number): Promise<void> {
     const verify = this.#verifyWorkspace!;
+    const watch = link.summaries;
     const { userId, tenantId } = node.attachment;
     const groups = new Map<string | undefined, CatalogueRow[]>();
     for (const row of raw.rows) {
@@ -4213,6 +4248,8 @@ export class RemoteBroker {
     if (refused > 0) this.#audit.record('catalogue-omitted', refused, { nodeId: node.attachment.nodeId, reason: 'workspace-refused' });
     const slice = Object.freeze({ rows: Object.freeze(verified), truncatedRows: raw.truncatedRows + refused });
     node.verifiedSlice = slice;
+    // A late answer for an earlier watch cannot unlock this watch's summaries.
+    if (watch === link.summaries) watch?.checked(slice.rows, node.workspaceGrace);
     this.#commitCatalogue(node, slice, link);
   }
 
