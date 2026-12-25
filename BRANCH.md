@@ -1,3 +1,25 @@
+# Feature: Remote shared sessions in PortfolioPane (`feat/remote-pane-a0`)
+
+## Objective
+- [x] Start from `proof/pane-a0` at `7470522651`. Remove the proof entry, browser fixture, data and private build recipe. No new wire data, role or portfolio.
+
+## Scope / Guardrails
+- [x] Single branch, make only, isolated `test-remote-pane-a0`, one pinned container, two CPUs, two test processes, no exposed ports, image build or push.
+
+## Branch Scope Boundaries
+- **Allowed Paths**: `BRANCH.md`, `packages/chat-ui/**`, `packages/remote/src/ui/**`, `packages/remote/tests/**`, `packages/remote/build.mjs`, `packages/remote/package.json`, `packages/remote/Makefile`, `packages/remote/Dockerfile`, `packages/remote/equivalence.json`, `Makefile`, `.github/workflows/ci.yml`, `package-lock.json`
+- **Forbidden Paths**: `docker-compose*.yml`, `.cursor/rules/**`, `packages/remote/src/broker/**`, `packages/remote/src/server/**`
+- **Conditional Paths**: root build, lock and workflow changes under BRA0-EX1 only
+
+## Feedback Loop
+- [x] BRA0-EX1. The published archive needs a compiled pane and external CSS. Build them with locked peers, align the version in the root lock and qualify the correct archive in CI. Revert the build and qualification changes with the export.
+
+## Plan / Todo
+- [ ] Build and verify one Svelte runtime and one known property exclusion. Keep the UI archive out of runtime dependencies.
+- [ ] Localize and size the tree and activity panel. Persist the split on user changes only.
+- [ ] Bind the catalogue to the pane. Preserve measured status, focus, draft and reading position. Separate selection from opening.
+- [ ] Exercise pane DOM, Remote catalogue, image contract, login and phone tests. Inspect both themes at 360 by 640 on the final commit.
+
 # Fix: Fingerprint Remote page assets (`fix/remote-page-revalidate`)
 
 ## Branch Scope Boundaries
