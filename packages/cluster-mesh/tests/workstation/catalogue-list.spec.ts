@@ -1,5 +1,10 @@
 import { HISTORY_CONSENT } from '../../src/workstation/conversation/consent.js';
-import { writeFileSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
+import { createLeaseDeadlineClock } from '../../src/workstation/local/h2a/runtime/remote-agent/lease-deadline.js';
+import type { NativeObserverSessionState } from '../../src/workstation/local/h2a/runtime/remote-agent/terminal-bridge.js';
+import { inputLogFilePath } from '../../src/workstation/local/h2a/runtime/remote-agent/terminal-input-log.js';
+import { createRemoteUpNativeEffects } from '../../src/workstation/local/h2a/runtime/remote-agent/up-native-effects.js';
+import { setRemoteControlKillFlag } from '../../src/workstation/local/h2a/runtime/remote-agent/service.js';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
   clearShareOptIn, nativeCatalogueSid, resolveShareAllowlistFilePath, setSessionExcluded, setShareOptIn,
@@ -46,6 +51,106 @@ describe.each([['link', link], ['local', local]] as const)('%s session list', (_
     expect(row()).toMatchObject({ operable: true, shareRevision: revision });
     return { box, watch, emit, unavailable, read, row, revision, grant };
   }
+
+  async function controlling(leaseMs = 60_000) {
+    const { box, watch, read, revision, grant } = await watching();
+    const state = { ...native, cols: 80, rows: 24, latestSeq: 0, controlled: true, controllerEpoch: 1,
+      holderKind: 'remote' as const, exit: null, stopSignal: null };
+    const port = { state: vi.fn(async (): Promise<NativeObserverSessionState> => state), write: vi.fn(),
+      release: vi.fn(async () => ({ ...state, controllerEpoch: 2 })), close: vi.fn(), resize: vi.fn(), stopIfIncarnation: vi.fn(), readOutput: vi.fn(),
+      attachObserver: async () => ({ ...state, role: 'observer' }),
+      acquire: async (id: string, controllerId: string) => ({ granted: true as const,
+        lease: { ...native, id, controllerId, role: 'controller' as const, epoch: 1 } }) };
+    const now = Date.now();
+    const deadlineClock = createLeaseDeadlineClock({ bootNow: Date.now, wallNow: Date.now, monoNow: Date.now,
+      readyServerTimeMs: now, bootWhenAuthWasSentMs: now, monoWhenAuthWasSentMs: now });
+    const effects = createRemoteUpNativeEffects({ ...box, scope: 'test', catalogue: watch,
+      bridge: { connectNativeClient: async () => port }, input: { connectControlPort: async () => port, deadlineClock },
+      readRunnerAuthority: () => () => ({ allowed: true }) });
+    onTestFinished(() => effects.dispose());
+    const { bridge, heldLeaseCount: held } = effects;
+    const frame = { v: 1, s: 1, ch: 2, sid, generation: 'g1', incarnation: 'i1', shareRevision: revision } as const;
+    const sendControl = vi.fn(() => true);
+    async function open() {
+      bridge.onOpen({ ...frame, t: 'term.open', mode: 'observe', afterSeq: null, receivedSegBytes: 0 },
+        { ch: 2, linkGeneration: 1, sendControl, availableOutput: () => ({ records: 0, bytes: 0 }),
+          authorized: async () => true, trySendOutput: vi.fn(), sendMeasured: vi.fn(), close: vi.fn() });
+      await advance(0);
+    }
+    read.mockResolvedValueOnce(good);
+    await open();
+    bridge.onRecord!(2, { ...frame, t: 'term.ctl', action: 'acquire', leaseExpiresAtMs: now + leaseMs });
+    await advance(0);
+    expect(held()).toBe(1);
+    function drop() {
+      watch.stopWatch();
+      bridge.onClose!(2, 'link');
+      bridge.onLinkLost!({ linkGeneration: 1, at: Date.now(), reason: 'transport-error' });
+    }
+    return { box, watch, read, grant, port, held, bridge, frame, open, drop, sendControl };
+  }
+
+  it('keeps the same epoch through a 20 s loss, awaiting a complete list and sync before input', async () => {
+    const { drop, held, open, watch, read, bridge, frame, port, sendControl } = await controlling();
+    const key = { ...frame, t: 'term.in', epoch: 1, inSeq: 1, ackThrough: 0, origin: 'user', dataB64: 'YQ==' } as const;
+    drop();
+    bridge.onRecord!(2, key);
+    await advance(20_000);
+    expect(held()).toBe(1);
+    const dispatch = vi.fn();
+    expect(watch.withShareAllowed(sid, dispatch, frame)).toMatchObject({ allowed: false, reason: 'catalogue-stale' });
+    expect(dispatch).not.toHaveBeenCalled();
+    watch.startWatch(vi.fn());
+    await advance(250); // incomplete first poll
+    expect(held()).toBe(1);
+    await open();
+    expect(sendControl).toHaveBeenLastCalledWith(expect.objectContaining({ t: 'err', code: 'catalogue-stale' }));
+    read.mockResolvedValue(good);
+    await advance(1750);
+    await open();
+    bridge.onRecord!(2, key);
+    await advance(0);
+    expect(port.write).not.toHaveBeenCalled();
+    bridge.onRecord!(2, { ...frame, t: 'term.in.sync', epoch: 1, lastAckedInSeq: 0 });
+    await advance(0);
+    expect(sendControl).toHaveBeenLastCalledWith(expect.objectContaining({ t: 'term.in.synced', epoch: 1 }));
+    bridge.onRecord!(2, key);
+    await advance(10_000);
+    expect(port.write).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ epoch: 1 }), 'a');
+    expect(held()).toBe(1);
+  });
+
+  it.each([
+    ['grace', 30_000], ['lease', 6000], ['stale', 10_000], ['stale on return', 10_000],
+    ['withdrawal', 500], ['revision', 500], ['exit', 500], ['exit on return', 500],
+    ['incarnation', 500], ['kill', 500], ['stop', 500], ['expiry', 500],
+  ] as const)(
+    'ends control at the first applicable limit (%s)', async (cause, limit) => {
+      const { drop, held, box, bridge, port, grant, watch, read } = await controlling(cause === 'lease' ? 6000 : 60_000);
+      if (cause !== 'stale') drop();
+      if (cause === 'stale on return') watch.startWatch(vi.fn());
+      const log = inputLogFilePath(box.root, 'test', sid, 'g1', 'i1');
+      await advance(limit - 1);
+      expect(held()).toBe(1);
+      expect(existsSync(log)).toBe(true);
+      if (cause === 'withdrawal' || cause === 'revision') expect(clearShareOptIn(sid, box).ok).toBe(true);
+      if (cause === 'revision') grant();
+      if (cause === 'kill') setRemoteControlKillFlag(box.root);
+      if (cause === 'exit on return') {
+        read.mockResolvedValueOnce({ complete: true, sessions: [] });
+        watch.startWatch(vi.fn());
+      }
+      if (cause === 'stop' || cause === 'expiry') {
+        bridge.onLinkTerminated!({ cause: cause === 'stop' ? 'stopped' : 'hard-expired', at: Date.now() });
+      }
+      if (cause === 'exit' || cause === 'incarnation') {
+        const state = await port.state();
+        port.state.mockResolvedValue({ ...state, ...(cause === 'exit' ? { status: 'exited' } : { incarnation: 'i2' }) });
+      }
+      await advance(1);
+      expect(held()).toBe(0);
+      if (cause.startsWith('exit') || cause === 'incarnation') expect(existsSync(log)).toBe(false);
+    });
 
   it.each([1, 3])('keeps the open session through %i missed polls without an inoperable delta', async count => {
     const { emit, unavailable, read, row } = await watching();
