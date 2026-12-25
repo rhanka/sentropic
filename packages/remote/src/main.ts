@@ -38,7 +38,7 @@ import { mountChatRoutes } from './server/chat-routes.ts';
 import { mountChatCommands } from './server/chat-command-routes.ts';
 import { chatStream } from './server/chat-stream.ts';
 import { createRemoteServer } from './server/remote.ts';
-import { createSiteLoginAdapter } from './server/site-login-adapter.ts';
+import { createSiteLoginAdapter, killPath } from './server/site-login-adapter.ts';
 import type { KillWireResult, SiteLoginAdapter, SiteLoginBackend } from './server/site-login-adapter.ts';
 import {
   createStepUpGate,
@@ -471,8 +471,11 @@ export function createMondayRemoteRuntime(
 
   const auditSink = deps.auditSink ?? createAuditSink(config.base, readCredential, clock, log);
   const audit = new BrokerAudit({
-    log: ({ event, reason }) => {
+    requireWriteProbe: true,
+    log: ({ event, reason, orderId }) => {
       if (isBrokerLeaseLoss(event)) log(`Remote ${event} (${reason})`);
+      // Keep the warning visible even if the audit database is down during a stop.
+      if (event === 'revoke-request-ignored') log(`Remote ${event} (order ${orderId})`);
     },
     metric: () => {},
     audit: auditSink,
@@ -498,6 +501,7 @@ export function createMondayRemoteRuntime(
     log,
   });
   const controlState = deps.controlStateStore ?? new PgControlStateStore({
+    onStopCommit: opId => audit.record('site-kill-all', 1, { opId, phase: 'outcome', outcome: 'applied', ...brokerIdentity() }),
     connectionString: dbConnectionString,
     now: () => clock.now(),
     log,
@@ -590,24 +594,25 @@ export function createMondayRemoteRuntime(
   const qualifiedClock = deps.qualifiedClock ?? createLinuxQualifiedClock({
     verifiedUtcErrorBoundMs: config.utcErrorBoundMs,
   });
-  const clockQualified = () => qualifiedClock.sample() !== null;
+  const clockQualified = () => !clockFenced && qualifiedClock.sample() !== null;
 
   // §4.3.9 broker-generation fencing. The hooks close sockets and fence the
   // broker the moment the generation can no longer be confirmed.
+  let pending = true;
   let superseded = false;
   let generationLost = false;
   let clockFenced = false;
-  function checkClock() {
+  function checkClock(locked = false) {
     if (brokerGeneration.checkClockContinuity()) {
-      clockFenced = false;
+      if (locked && brokerGeneration.authorityValid()) clockFenced = false;
       return;
     }
     if (clockFenced || superseded) return;
     clockFenced = true;
     audit.record('clock-uncertain', 1, { ...brokerIdentity(), reason: 'clock' });
-    // Install the local latch before invalidation publishes the new state.
-    void controlState.restrict('recovery_required', { reason: 'clock-uncertain' }).catch(() => undefined);
+    generationLost = true;
     server.invalidateAuthorizations('clock-uncertain');
+    trunk.closeTrunk('unconfirmed');
     server.releaseAllLeases();
     server.refreshConnState();
   }
@@ -625,20 +630,19 @@ export function createMondayRemoteRuntime(
       return;
     }
     if (!before.killed && snap.killed) {
-      // Deliver a newly discovered durable kill before refresh closes the link.
-      void trunk.killAll({ reason: 'killed', persist: false }).catch(() => undefined);
+      // A site stop closes silently, even when committed by another broker.
+      void trunk.killAll({ reason: 'killed', persist: false, orderId: snap.orderId,
+        revokeKey: controlState.isKeyRevoked(trunk.keyFingerprint) }).catch(() => undefined);
     }
     const revoked = snap.revokedNodeFingerprints.length !== before.revokedNodeFingerprints.length;
-    const added = (!before.killed && snap.killed) || (!before.quarantined && snap.quarantined) ||
-      (!before.recoveryRequired && snap.recoveryRequired);
+    const added = (!before.killed && snap.killed) || (!before.quarantined && snap.quarantined);
     // Only a permit can lower a durable latch. Its committed row can arrive
     // while the guarded local union still shows the old latch. A restriction
     // in addition to that CAS advances the generation at least twice.
     const permit = snap.stateGeneration === before.stateGeneration + 1 &&
       Number(source.state_generation) === snap.stateGeneration &&
       Number(source.broker_generation) === before.brokerGeneration && source.boot_id === before.bootId &&
-      ((before.killed && source.killed === false) || (before.quarantined && source.quarantined === false) ||
-        (before.recoveryRequired && source.recovery_required === false));
+      ((before.killed && source.killed === false) || (before.quarantined && source.quarantined === false));
     if (added || revoked || (snap.mode !== 'active' && !permit && snap.stateGeneration > before.stateGeneration)) {
       server.invalidateAuthorizations('durable-restriction-discovered');
       server.releaseAllLeases();
@@ -675,15 +679,14 @@ export function createMondayRemoteRuntime(
       onAuthorityExpired: (info) => {
         // Silence revokes all local authority. Only a timely conditional
         // heartbeat can reopen this boot. A takeover fences it permanently
-        // and the running predecessor forces recovery on the successor.
+        // while the successor waits out its predecessor barrier.
         audit.record('broker-authority-expired', 1, { ...brokerIdentity(), reason: info.reason });
         server.invalidateAuthorizations('authority-expired');
         server.releaseAllLeases();
         // Single hard-expiry close path: when the timebox ceiling itself is
         // reached (the watchdog's utcUpper bound), the trunk sends the
         // enrol.lifecycle notice and closes 1008 — the generic close would
-        // drop the notice — and no recovery-required latch is due for a
-        // plain timebox end.
+        // drop the notice.
         // m3-r2 + fix4: the watchdog always classifies (checkAuthority
         // passes info.hardExpiry on its only call path) — the clock
         // fallback is dead code, and a non-hard loss inside the final
@@ -697,10 +700,10 @@ export function createMondayRemoteRuntime(
         }
         server.refreshConnState();
       },
-      needsReconfirmation: () => server.needsReconfirmation(),
+      needsReconfirmation: () => clockFenced || server.needsReconfirmation(),
       onHeartbeatRow: (row, reconfirmed, restored) => {
         // The socket can run before the first sweep after waking up.
-        checkClock();
+        checkClock(reconfirmed);
         // §4.3.9: merge the full durable row. A restrictive transition written
         // by another broker immediately invalidates authorization, stops
         // renewals, releases leases and republishes conn.state.
@@ -709,9 +712,9 @@ export function createMondayRemoteRuntime(
         const snap = controlState.snapshot();
         // A browser may have connected between a rejected query and the
         // next heartbeat, before the lease watchdog fired.
-        const resumed = (generationLost || restored) && brokerGeneration.authorityValid();
+        const resumed = (generationLost || restored) && generationConfirmed();
         if (resumed) generationLost = false;
-        if (snap.killed || snap.quarantined || snap.recoveryRequired) {
+        if (snap.killed || snap.quarantined) {
           server.releaseAllLeases();
           server.refreshConnState();
           return;
@@ -720,7 +723,7 @@ export function createMondayRemoteRuntime(
         // link — only once the predecessor barrier completed and the
         // request-anchored window is still valid.
         const st = brokerGeneration.state();
-        if (brokerGeneration.barrierComplete() && brokerGeneration.authorityValid() &&
+        if (server.isAuditHealthy() && generationConfirmed() && brokerGeneration.barrierComplete() &&
             st.brokerGeneration !== null && st.bootId !== null && st.authorityExpiresAtMs !== null) {
           if (resumed) server.refreshConnState();
           trunk.renewAuthority({
@@ -748,16 +751,29 @@ export function createMondayRemoteRuntime(
     log,
   });
   /** `false` while the generation is unconfirmed or this broker was superseded. */
-  const generationConfirmed = () => !superseded && brokerGeneration.isConfirmed() && brokerGeneration.authorityValid();
+  const generationConfirmed = () => !pending && !superseded && !clockFenced &&
+    brokerGeneration.isConfirmed() && brokerGeneration.authorityValid();
 
   const app = new Hono();
+  app.use('*', async (context, next) => {
+    const { method, path } = context.req;
+    // The shell and its read-only session probe use the existing sealed
+    // cookie. A fresh visit can reach Stop while login and data stay closed.
+    const shell = method === 'GET' && (path === '/' || path.startsWith('/assets/') || path === '/auth/session');
+    if (pending && !shell && !(method === 'POST' && path === killPath)) {
+      return new Response(null, { status: 503, headers: { 'Cache-Control': 'no-store', 'Retry-After': '2' } });
+    }
+    return next();
+  });
   const csp = buildContentSecurityPolicy(config.base.publicOrigin);
   let server!: ReturnType<typeof createRemoteServer>;
 
   const enrollment = dbConnectionString && liveAuth
     ? createEnrollmentStore(config, dbConnectionString, auditSink, () => clock.now(), log,
       decodeSessionKeyFile(readSecretFile(credentialFile('REMOTE_REFRESH_NONCE_KEY_REF'), readCredential),
-        'REMOTE_REFRESH_NONCE_KEY_REF')) : undefined;
+        'REMOTE_REFRESH_NONCE_KEY_REF'),
+      () => generationConfirmed() && brokerGeneration.barrierComplete() && server.isAuditHealthy() &&
+        !controlState.pendingRestrictive()) : undefined;
   const workspaceAuthority = dbConnectionString && !deps.verifyWorkspace
     ? createWorkspaceAuthority({ connectionString: dbConnectionString, log }) : undefined;
   const trunk = createTrunkAdapter({
@@ -771,7 +787,9 @@ export function createMondayRemoteRuntime(
     clock,
     audit,
     controlState,
-    generationConfirmed,
+    brokerIdentity,
+    generationConfirmed: () => generationConfirmed() && server.isAuditHealthy(),
+    clockQualified,
     // r4 §4.3.9: no trunk `ready` before the predecessor barrier completed, and
     // `ready`/`authority.renew` carry the request-anchored authority window.
     barrierComplete: () => brokerGeneration.barrierComplete(),
@@ -807,28 +825,32 @@ export function createMondayRemoteRuntime(
       liveAuth?.forgetSession(siteSessionId);
       server.logout(siteSessionId);
     },
-    kill: async ({ revokeKey, siteSessionId }) => {
-      // MAJOR-3 (§4.3.3, SAT-07/13): the local fence comes before the first
-      // await, and the single restrictive persistence plus the `bye` wait run
-      // concurrently under one deadline under 2 s. The trunk's `restrict` is
-      // the single owner of the kill transition, so the reported generation is
-      // read after both settle instead of one increment behind.
-      void stepUpCeremony.revokeStepUpAuthorizations(siteSessionId).catch(() => undefined);
-      server.killAll();
-      const killSettled = trunk.killAll({ reason: 'owner-kill', revokeKey });
-      // MAJOR-3: the generation is read after the race, and the ack comes
-      // from the per-link state that settled inside the window.
-      const ack = await withKillDeadline(killSettled, killDeadlineMs, log, () => trunk.killAckSnapshot());
-      host.closeBrowsers(1000);
-      // §4.3.3: fenced / persisted / workstationAcked reported separately;
-      // stateGeneration serialized as a decimal string on the wire.
-      const result: KillWireResult = {
-        fenced: true,
-        persisted: !controlState.pendingRestrictive(),
-        workstationAcked: ack.ackedByWorkstation,
-        stateGeneration: String(controlState.snapshot().stateGeneration),
+    kill: async ({ orderId, revokeKey, siteSessionId }): Promise<KillWireResult> => {
+      const prior = controlState.receipt?.(orderId);
+      let workstationAcked = false;
+      if (!prior) {
+        void stepUpCeremony.revokeStepUpAuthorizations(siteSessionId).catch(() => undefined);
+        // Fence the workstation before releasing leases or ending any browser.
+        const kill = trunk.killAll({ reason: 'owner-kill', orderId, revokeKey });
+        server.killAll();
+        const ack = await withKillDeadline(kill, killDeadlineMs, log, revokeKey ? () => trunk.killAckSnapshot(orderId) : undefined);
+        workstationAcked = ack.ackedByWorkstation;
+        host.closeBrowsers(1000);
+      }
+      const snap = controlState.snapshot();
+      const receipt = controlState.receipt?.(orderId);
+      const conflict = receipt && (receipt.operation !== 'killed' || Boolean(receipt.revoked?.length) !== revokeKey);
+      const code = conflict ? 'order-conflict' : receipt && !snap.killed ? 'order-lifted' : undefined;
+      const persisted = !!receipt && !code && snap.persisted;
+      // Both sides can commit the order. Only the current broker can
+      // acknowledge enforcement after the predecessor lease has expired.
+      const owner = brokerIdentity();
+      const enforced = persisted && !superseded && brokerGeneration.barrierComplete() && !!owner &&
+        (snap.bootId === null || (owner.bootId === snap.bootId && owner.brokerGeneration === snap.brokerGeneration));
+      return {
+        fenced: snap.killed, persisted, enforced, ...(revokeKey && { workstationAcked }), ...(code && { code }),
+        stateGeneration: String(snap.stateGeneration),
       };
-      return result;
     },
   });
 
@@ -889,15 +911,14 @@ export function createMondayRemoteRuntime(
     const gen = brokerGeneration.state();
     let pgOk = true;
     let auditOk = true;
-    try { pgOk = (await controlState.isReady()) === true; } catch { pgOk = false; }
+    try { pgOk = !pending && await controlState.isReady() && await health.schemaCompatible(); } catch { pgOk = false; }
     // Mirror the audit check: a non-probing HTTP sink is never "up".
     try {
-      auditOk = !(auditSink instanceof AuditHttpSink) && server.isAuditHealthy() && (await auditSink.isReady()) === true;
+      auditOk = !pending && !(auditSink instanceof AuditHttpSink) && server.isAuditHealthy() && (await auditSink.isReady()) === true;
     } catch { auditOk = false; }
     const latches = [
       ...(snap.killed ? ['killed'] as const : []),
       ...(snap.quarantined ? ['quarantined'] as const : []),
-      ...(snap.recoveryRequired ? ['recovery_required'] as const : []),
     ];
     // MINOR-9: `brokerGeneration`/run state come from the generation module
     // (the store snapshot can lag in compositions where the in-memory store
@@ -924,6 +945,7 @@ export function createMondayRemoteRuntime(
 
   const host = createRemoteMeshHost({
     app,
+    pending: () => pending,
     audit,
     origin: config.base.publicOrigin,
     cookieName: config.cookieName,
@@ -963,7 +985,7 @@ export function createMondayRemoteRuntime(
       isConnectionLive: (connectionId, siteSessionId) => server.isConnectionLive(connectionId, siteSessionId),
       redeemStartTicket: (ticket) => server.redeemStartTicket(ticket),
     },
-    isGenerationConfirmed: () => generationConfirmed(),
+    isGenerationConfirmed: () => generationConfirmed() && server.isAuditHealthy(),
     barrierComplete: () => brokerGeneration.barrierComplete(),
     authorityValid: () => brokerGeneration.authorityValid(),
     authorityExpiresAtMs: () => brokerGeneration.state().authorityExpiresAtMs,
@@ -1038,6 +1060,25 @@ export function createMondayRemoteRuntime(
   let pruneTimer: ReturnType<typeof setInterval> | undefined;
   let sweepTimer: ReturnType<typeof setInterval> | undefined;
   let stopped: Promise<void> | undefined;
+  let retryClaim: ReturnType<typeof setTimeout> | undefined;
+
+  async function claimGeneration(delay = 250): Promise<void> {
+    const initialized = !enrollment || await enrollment.initialize().then(() => true, () => false);
+    if (stopped || superseded) return;
+    const claim = initialized && await brokerGeneration.claim();
+    if (stopped || superseded) return;
+    if (!claim || claim.kind === 'unavailable') {
+      log(!initialized ? 'Remote enrollment database unavailable. Retrying startup.' :
+        'Remote control state missing or unreachable. Check PostgreSQL and restore missing state. Retrying claim.');
+      retryClaim = setTimeout(() => { void claimGeneration(Math.min(5_000, delay * 2)); }, delay);
+      retryClaim.unref();
+      return;
+    }
+    // The claim hook has merged the full row, including any pending stops.
+    pending = false;
+    brokerGeneration.start();
+    reconciler.start(() => brokerGeneration.barrierComplete() ? brokerIdentity() : undefined);
+  }
 
   return {
     config,
@@ -1046,30 +1087,12 @@ export function createMondayRemoteRuntime(
     audit,
     controlState,
     async start() {
-      // §4.3.9 boot claim BEFORE any trunk link or operation is accepted. An
-      // unreachable database keeps the trunk closed: static UI, login and the
-      // emergency plane only.
-      await enrollment?.initialize().catch(() => log('Remote enrollment database unavailable'));
-      const claim = await brokerGeneration.claim();
-      if (claim.kind === 'unavailable') {
-        log('broker generation claim unavailable: no /trunk/v1 handshake is accepted');
-      } else {
-        if (claim.claim.recoveryRequired) audit.record('recovery-required');
-        brokerGeneration.start();
-        // §4.3.5 r4: reconcile only after the predecessor barrier completed and
-        // the watermark committed, then every 30 s — never as a substitute for
-        // fencing, and never as an immediate call at claim time. The caller is
-        // the (generation, boot) pair.
-        const caller = () => {
-          const st = brokerGeneration.state();
-          return st.brokerGeneration !== null && st.bootId !== null && brokerGeneration.barrierComplete()
-            ? { brokerGeneration: st.brokerGeneration, bootId: st.bootId }
-            : undefined;
-        };
-        reconciler.start(caller);
-      }
-      // Load persisted latch / revoked-key state before opening the listeners.
-      await controlState.load().catch(() => false);
+      // The joint worker reports listening as soon as start resolves. Never
+      // put an enrollment, lease or journal round trip on that path.
+      const boundHealthPort = await host.listenHealth(config.healthPort);
+      const boundPublicPort = await host.listenPublic(config.publicPort);
+      void claimGeneration();
+      void server.probeAudit();
       if (jtiStore.pruneExpired) {
         pruneTimer = setInterval(() => {
           void jtiStore.pruneExpired?.().catch(() => undefined);
@@ -1078,23 +1101,21 @@ export function createMondayRemoteRuntime(
       }
       // §4.3.2: the 1 s active deadline sweep, second line behind per-lease
       // timers — plus the clock-continuity check: clock uncertainty fences the
-      // data plane, invalidates grants and pending ceremonies and enters
-      // recovery-required through the restrictive-transition path.
+      // data plane and invalidates grants and pending ceremonies.
       sweepTimer = setInterval(() => {
-        checkClock();
+        if (!pending) checkClock();
         server.sweep();
         trunk.sweep();
         // A latched owner cannot take control to trigger a health check.
         // Probe independently, even when no client is connected.
-        if (!server.isAuditHealthy() && generationConfirmed()) void server.probeAudit();
+        if (!server.isAuditHealthy()) void server.probeAudit();
       }, 1_000);
       sweepTimer.unref();
-      const boundHealthPort = await host.listenHealth(config.healthPort);
-      const boundPublicPort = await host.listenPublic(config.publicPort);
       return { publicPort: boundPublicPort, healthPort: boundHealthPort };
     },
     stop() {
       stopped ??= (async () => {
+        if (retryClaim) clearTimeout(retryClaim);
         if (pruneTimer) {
           clearInterval(pruneTimer);
           pruneTimer = undefined;

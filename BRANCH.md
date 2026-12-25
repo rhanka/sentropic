@@ -1,3 +1,78 @@
+# Fix: Fingerprint Remote page assets (`fix/remote-page-revalidate`)
+
+## Branch Scope Boundaries
+- **Allowed Paths**: `BRANCH.md`, `packages/remote/build.mjs`, `packages/remote/tests/**`, `packages/remote/equivalence.json`
+- **Forbidden Paths**: `packages/remote/src/**`, `Makefile`, `docker-compose*.yml`, `.github/**`, `.cursor/rules/**`
+- **Conditional Paths**: none
+
+## Plan / Todo
+- [x] Version scripts and styles in all three built pages by the first 16 hex digits of each emitted file's SHA-256. Keep the server and headers unchanged.
+- [x] Verify 14 references against served bytes, a changed bundle and a stale output. Typecheck, lint, 103 focused tests and 87 Chromium scenarios passed with zero CSP violations. A separate mobile cache check passed across `d5e4dedd48`, upgrade, rollback and upgrade.
+
+# Feature: Restarts never ask the owner anything (`fix/remote-resume-without-gesture`)
+
+## Objective
+- [x] Start from M1a at `a428add2d5`. Preserve owner stops, quarantine and revoked keys. Resume observation after a locked heartbeat and verified list.
+
+## Scope / Guardrails
+- [x] Mono-branch. No public ports, pinned local images, one worker under `nice -n 19`, `ENV=test-remote-nogesture`, stop below 42 GiB free. No deployment or merge.
+
+## Branch Scope Boundaries
+- **Allowed Paths**: `BRANCH.md`, `apps/joint/image.mk`, `packages/remote/scripts/candidate-gate.sh`, `packages/remote/src/main.ts`, `packages/remote/src/health/**`, `packages/remote/deploy/sql/step-up-schema.sql`, `packages/remote/src/server/**`, `packages/remote/src/ports/remote.ts`, `packages/remote/src/broker/**`, `packages/remote/src/audit/**`, `packages/remote/tests/**`, `packages/remote/README.md`, `packages/remote/Makefile`, `packages/remote/equivalence.json`
+- **Forbidden Paths**: `Makefile`, `docker-compose*.yml`, `.github/**`, `.cursor/rules/**`, `packages/cluster-mesh/**`, `packages/remote/src/ui/**`
+- **Conditional Paths**: none
+
+## Plan / Todo
+- [x] Round 8, BRNG-EX3. Forward the joint image's explicit stop contract through `scripts/candidate-gate.sh` to the test driver. The candidate still requires site enforcement. Retire the legacy checks and forwarding together when the joint image moves off the exact `8562bd3f` digest.
+- [x] Round 7. Return `workstationAcked: false` only when the site generates the order ID. Check the exact stop text with both checkbox settings on the archived page, the audit entry only when checked, zero bans and a passkey return on the same key. Verify the complete numbered response stays unchanged.
+- [x] C1. Stop the site without revoking keys and audit the ignored request once per order. The archived page went from one revoked fingerprint to zero. Both HTTP calls returned 200 and the same workstation linked. PostgreSQL passed 131/131, copy 41/41, browser 14/14, mesh integrations 76/76 and both local interop stop cases.
+- [x] Reproduce the legacy checkbox ban in Chromium with the d5e4dedd48 page and PostgreSQL. Verify a passkey can reopen the site and the same workstation can link.
+- [x] Include the five-second retry delay and retryable flag in the 503 refresh body. Verify signed renewal after a site stop and 403 for removal and quarantine.
+- [x] Verify full service on the challenged socket after reactivation and unquarantine. Refresh stale page state on the next sweep and keep channels fenced until reconfirmation or close.
+- [x] Separate a site stop with no bans from removal with quarantine on the first heartbeat after lease loss. All four focused PostgreSQL cases passed, including the terminal exit reason and the retry flag.
+- [x] Serve the shell and read-only session check with an existing owner cookie before a claim. Verify the stop reaches the pending server from a new Chromium phone tab, while sign-in and control stay unavailable.
+- [x] A passkey release gives only the cut keys a bounded return. Both clients kept the same terminal and an absent local kill flag across the shortened link deadline. Verify idle keys, expiry and removal independently.
+- [x] Pin SHA-512 for both 0.48.x release archives in the PostgreSQL gate and reuse the production client harness. A shortened link expiry reproduced a failed return on 0.48.5.
+- [x] Return 503 with a five-second delay during a site stop, retain 403 for removal or quarantine and separate the pairing lifetime from the renewable socket cutoff. Signed PostgreSQL enrollment passed.
+- [x] Exercise a real server replacement with an open page, lost and restored lease confirmation, owner passkeys and localized stop and removal. Both Chromium files passed 19/19.
+- [x] Prefer a valid Idempotency-Key, then a valid body orderId. Replay the released order with empty and malformed headers on PostgreSQL.
+- [x] BRNG-EX2. Run the joint smoke suite from the same verified Remote pin as the browser. This affects test selection only. Revert the image.mk prerequisite and source selection to roll back.
+- [x] Separate the page's durable killed state from the worker's retryable refusal on a returning heartbeat. All three PostgreSQL cases passed for an external stop, quarantine and revocation.
+- [x] Keep the same boot on a late claim response, including a missing row returning between queries. Verify the real winner still fences its predecessor. Pin the two changed source digests and document the stop contract.
+- [x] Bind both listeners before database work. Refuse HTTP and browser admission except authenticated emergency stops until a successful claim. Nine real PostgreSQL cases passed, including a blocked boot and 30 seconds of refused logins.
+- [x] Report the active stop order on pending and committed connections. Rework the three crash windows around PostgreSQL itself and verify replay, release and handover on nine database cases.
+- [x] Cut paired links silently and refuse with a five-second retry before ready. Send kill only on removal and read its matching reply even behind in-flight data. Covered by 94 startup, composition and wire tests.
+- [x] Reproduce V2's unwanted kill and signed metadata authority. Exercise the removal reply and next admission on real PostgreSQL.
+- [x] V3 supersedes the V2 signed workstation report. Ignore workstation stop metadata and require an authenticated owner order for removal.
+- [x] Use the shared control store interface for optional PostgreSQL link tracking. Confirm that no screen changed.
+- [x] Bind authenticated link keys to the current broker before admission and retain stop targets across takeover until release. Pin the updated renders and check two running predecessors.
+- [x] Pin the observed predecessor before claiming, retry interrupted enrolment startup, and correlate stop audit outcomes with the original order across retries.
+- [x] Reproduce lost claims, revocation across brokers and missing audit outcomes. Preserve the old rollback SQL and allow eight minutes for the real lease and silence tests.
+- [x] Document the order and restart protocol, verify that only first install seeds the singleton, and update the relocation inventory.
+- [x] Accept stops on either broker. Confirm only after the predecessor barrier. Keep the order ID across brokers and enforce Remote bans on enrolment renewal.
+- [x] Match the SQL receipts in the fake pools, exercise pending retries per order and pin the six changed SQL renders.
+- [x] Check PostgreSQL time against each native lease window. Require a locked renewal after discontinuity. Narrow old page requests at the broker.
+- [x] Exercise a wrong but stable UTC offset, two sequential rollouts and real audit recovery. Remove restart-only permit expectations from PostgreSQL tests.
+- [x] Require a committed audit write at start and on recovery. Keep the stop listener up during a database or audit failure.
+- [x] Write the order number to the database. V3 sends it to the workstation only for removal. Report 503 stop-pending until saved, and refuse a lifted order without cutting a new link.
+- [x] Serialize database writes and reconcile each order by its own receipt after a timeout or retry.
+- [x] Keep each pending order distinct. A stale heartbeat cannot erase a pending cut or reapply a released stop.
+- [x] Record owner releases with their audit operation ID and resolve ambiguous replies by ID. Keep legacy workstation errors terminal.
+- [x] Reserve the stopped banner and terminal exits for committed restrictions. Reconfirm held observations without a restart ceremony.
+- [x] Ignore the technical flag on reads and clear legacy values on claim unless a human restriction remains. Keep the column for rollback.
+- [x] Seed once and retry a missing or interrupted claim with a stable boot identity. Clear only obsolete restart state.
+- [x] Add child-server SIGKILL witnesses around real PostgreSQL commits and the acknowledgement to the page.
+- [x] Merge the M1a rollback at bb07ad9ea0. Preserve the page unchanged. Confirm the four latch causes and audit regressions.
+- [x] Require durable order receipts, a writing journal and a fresh clock proof. Exercise missing state and workstation stops in migration-job-pg.test.ts.
+- [x] Remove the crash, clock and post-permit latches. Verify claim, takeover, hold and automatic resume on PostgreSQL.
+- [x] Keep immediate stops pending through commit. Test both crash windows, rollouts and 60 s silence.
+- [x] Run typecheck, lint, unit and dedicated database tests in series. Exercise two replacements between pinned runtime images.
+- [x] Prepare the draft on M1a and document the workstation dependency and rollback. Production needs owner approval.
+
+## Feedback Loop
+- [x] V3 on 24 December. The page in #1361 belongs to ds. It must retain and retry an unconfirmed order before any open and read workstationAcked only on removal. The wire contract and final ConnState are in #1364.
+- [x] V2 supersedes BRNG-EX1. Keep M1a's reverted page byte-for-byte and leave the dormant legacy copy with ds.
+
 # Feature: Resume opens, gaps and stop state after a database silence (`fix/remote-m1a-resume-ui`)
 
 ## Objective
@@ -391,3 +466,26 @@ Each test was run on the broker before its fix and failed there, then passed wit
 - [x] The phone test now confirms the passkey on the first tap and checks both workstation answers. A grant lets only the next deliberate key through. A real `refused-held` during grace still shows `control.refused-kept`, keeps the keys closed and offers another try.
 - [x] Phone follow-up on `kiri` with local images, pulls disabled, `nice -n 19` and one worker. Typecheck and lint passed. `control-page`, `workstation-cut`, `terminal-control`, `control-takeover` and `terminal-opening` passed 67/67. `test-remote-login` passed 73/73 with the added case. Neither run skipped a test. No change to `src/ui`.
 - [ ] ds review of `packages/remote/src/ui/terminal/view.ts` under `BR1343-EX2`. Independent review remains with the conductor because h2a MCP was disconnected.
+
+# Feature: Remote page: stop order, absent workstation, no key revocation (`feat/remote-screen-ds-lock`, PR #1361)
+
+## Objective
+- [ ] A stop order survives a server that dies before it writes it, and the page tells what to do when the workstation is gone.
+
+## Scope / Guardrails
+- [x] Page and its tests only, `ENV=test-remote-ds5`, two test processes at most. No push from the lane.
+
+## Branch Scope Boundaries
+- [x] **Allowed Paths**: `BRANCH.md`, `packages/remote/src/ui/**`, `packages/remote/tests/**`, `packages/remote/README.md`, `packages/remote/equivalence.json`
+- [x] **Forbidden Paths**: `Makefile`, `docker-compose*.yml`, `.cursor/rules/**`, `.github/**`, `packages/remote/src/broker/**`, `packages/remote/src/server/**`
+
+## Plan / Todo
+- [x] Hide the key revocation: after it, only a new installation opens the site again.
+- [x] Say nothing of a control that a cut ended, but that the last message can be uncertain.
+- [x] Say nothing of the workstation around a stop of the site: it stays paired, and comes back after the lift.
+- [x] Wait two minutes for a workstation that is gone, then say what to run on it.
+- [x] Give the commands of a restarted workstation in their order, only when its reference is known.
+- [x] Number the stop order, keep it, and send it again before any opening until the site has written it.
+- [x] Play the page against a server that dies just after « Stop all », following the contract of #1364.
+- [x] Types, unit tests and browser tests, at 360 px too.
+- [ ] Lab: replay the page with the server of #1364.

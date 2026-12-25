@@ -22,6 +22,11 @@ class SocketFixture implements BrowserTransport {
   send(record: BrowserRecord) { this.sent.push(record); return true; }
   close() { this.closed = true; }
   ready() { this.handlers.open(); }
+  /** What the site says of itself first on each link: here it serves, and it asks for no passkey. */
+  serves() {
+    this.emit({ t: 'conn.state', ch: 0, mode: 'full', control: 'active', controlGrant: true, latches: [],
+      brokerFencePending: false, persisted: true, stateGeneration: '1', recoveryAvailable: false });
+  }
   emit(data: WithoutEnvelope<BrowserFrame>) {
     const frame = { ...data, v: 1, s: ++this.#sequence } as BrowserFrame;
     this.handlers.frame(frame, Buffer.byteLength(JSON.stringify(frame)));
@@ -97,6 +102,8 @@ export async function assertCspCleanHtml(
   html: string,
   expected: { readonly scripts: readonly string[]; readonly stylesheets: readonly string[] },
 ): Promise<void> {
+  // Compare the exact allowlist paths. The HTTP test checks each version against the served bytes.
+  const assetPath = (url: string | null) => url?.replace(/\?v=[a-f0-9]{16}$/u, '');
   const win = new Window({ url: 'https://remote.example/' });
   try {
     const doc = new win.DOMParser().parseFromString(html, 'text/html');
@@ -104,7 +111,7 @@ export async function assertCspCleanHtml(
     const scripts = [...doc.querySelectorAll('script')];
     assert.equal(scripts.length, expected.scripts.length, 'Unexpected <script> count');
     assert.deepEqual(
-      scripts.map((el) => el.getAttribute('src')),
+      scripts.map((el) => assetPath(el.getAttribute('src'))),
       [...expected.scripts],
       'Unexpected <script src> list',
     );
@@ -119,7 +126,7 @@ export async function assertCspCleanHtml(
       assert.equal(link.getAttribute('rel'), 'stylesheet', 'Unexpected <link rel>');
     }
     assert.deepEqual(
-      links.map((el) => el.getAttribute('href')),
+      links.map((el) => assetPath(el.getAttribute('href'))),
       [...expected.stylesheets],
       'Unexpected stylesheet <link href> list',
     );

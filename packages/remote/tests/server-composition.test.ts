@@ -27,6 +27,7 @@ interface Harness {
   host: ReturnType<typeof createRemoteMeshHost>;
   server: ReturnType<typeof createRemoteServer>;
   trunk: ReturnType<typeof createTrunkAdapter>;
+  controlState: InMemoryControlStateStore;
   events: string[];
   state: { auditReady: boolean };
 }
@@ -130,10 +131,11 @@ function createHarness(): Harness {
     ownerUserId,
     audit,
     onLogout: (id) => { server.logout(id); },
-    kill: async ({ revokeKey }) => {
+    kill: async ({ revokeKey, orderId }) => {
       server.killAll();
-      await trunk.killAll({ revokeKey });
+      const ack = await trunk.killAll({ revokeKey, orderId });
       host.closeBrowsers(1000);
+      return { fenced: true, persisted: true, workstationAcked: ack.ackedByWorkstation, stateGeneration: null };
     },
   });
 
@@ -149,7 +151,7 @@ function createHarness(): Harness {
     canMutate: () => state.auditReady,
   });
 
-  return { host, server, trunk, events, state };
+  return { host, server, trunk, controlState, events, state };
 }
 
 class JsonClient {
@@ -312,7 +314,7 @@ test('should refuse /ws/v1 without exact Origin or valid session cookie and /tru
 });
 
 test('should bridge live trunk catalogue and terminal I/O to browser and close both on authenticated kill', async (t) => {
-  const { host, events, state } = createHarness();
+  const { host, events, state, controlState } = createHarness();
   const port = await host.listenPublic(0);
   t.after(() => host.close());
 
@@ -445,25 +447,26 @@ test('should bridge live trunk catalogue and terminal I/O to browser and close b
     403,
   );
 
-  // 6. Owner-authenticated exact-Origin kill SUCCEEDS (200) EVEN DURING AUDIT OUTAGE (S3/S5/Review #5),
-  // sends `kill`, waits for `bye`, closes both hops, and rejects subsequent trunk reconnects.
+  // 6. Even during an audit outage an old page stops the site and leaves the workstation paired.
   state.auditReady = false;
-  const killResponsePromise = fetch('http://127.0.0.1:' + port + '/api/v1/kill', {
-    method: 'POST', headers: { origin, cookie: validCookie },
+  const killResponse = await fetch('http://127.0.0.1:' + port + '/api/v1/kill', {
+    method: 'POST', headers: { origin, cookie: validCookie }, body: JSON.stringify({ revokeKey: true }),
   });
-  await trunk.waitFor((frame) => frame.t === 'kill');
-  trunk.send({ t: 'bye', ch: 0, reason: 'killed', killId: trunk.last('kill').killId });
-  const killResponse = await killResponsePromise;
   assert.equal(killResponse.status, 200);
+  assert.equal((await killResponse.json()).workstationAcked, false);
   await Promise.all([browser.closed, trunk.closed]);
+  assert.equal(trunk.received.some(frame => frame.t === 'kill'), false);
+  assert.equal(controlState.snapshot().killed, true);
+  assert.deepEqual(controlState.snapshot().revokedNodeFingerprints, []);
   assert.ok(events.includes('site-kill-all'));
+  assert.equal(events.filter(event => event === 'revoke-request-ignored').length, 1);
 
-  // Reconnect after kill is rejected before ready with `killed` + 1008.
+  // A stopped workstation keeps retrying.
   const reconnect = new TrunkClient('ws://127.0.0.1:' + port + '/trunk/v1');
   t.after(() => reconnect.close());
   await reconnect.opened;
   const err = await reconnect.waitFor((frame) => frame.t === 'err');
-  assert.equal(err.code, 'killed');
+  assert.deepEqual([err.code, err.retryable, err.retryAfterMs], ['handshake_busy', true, 5000]);
   assert.equal(await reconnect.closed, 1008);
 });
 

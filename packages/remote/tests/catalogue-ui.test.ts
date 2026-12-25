@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { mountRemote } from '../src/ui/catalogue/index.ts';
+import { messages } from '../src/ui/i18n/messages.ts';
 import { browserFixture, button, opened, snapshotEnd, snapshotPart, work } from './fixtures/ui/browser.ts';
 import { same } from './fixtures/ui/same.ts';
 
@@ -72,7 +73,7 @@ test('session navigation retains focus and marks only the selected workstation a
   socket.emit(snapshotEnd(4, 'studio', 'b'));
   const updated = () => button(fixture.root, other.name);
   assert.equal(updated().textContent, 'Nightly runCodex', 'a sign has no word next to it');
-  assert.equal(signOf(updated()), 'working');
+  assert.equal(signOf(updated()), 'session open');
   assert.doesNotMatch(fixture.root.innerHTML, /desk|studio/, 'the identifier of a workstation is not its name');
   updated().focus();
   socket.emit({ t: 'cat.delta', ch: 1, catSeq: 5, nodeId: 'studio', upserts: [{ ...other, workStatus: 'idle' }], removes: [] });
@@ -269,10 +270,11 @@ test('an empty list always says why, and what to do next', async t => {
   socket.ready();
   assert.match(said(), /Loading your sessions…$/, 'a silence is not an answer yet');
   assert.equal(panel.hidden, true);
-  // The site answers, and still names no workstation.
-  app.setSiteConnectionFailed();
-  assert.match(said(), /No workstation connected\. Check that yours is on and online/);
-  assert.equal(panel.hidden, false);
+  // The site answers, and still names no workstation: the page beside the list says it, once.
+  app.setSiteConnection({});
+  const absent = messages['empty.none'].en + messages['workstation.gone'].en;
+  assert.doesNotMatch(said(), /workstation|Loading/);
+  assert.deepEqual([panel.hidden, panel.textContent], [false, absent]);
   socket.emit({ ...snapshotEnd(1, 'desk', 'a'), ...nothing });
   assert.ok(said().endsWith(restart));
   assert.equal(panel.querySelector('code')!.textContent, "h2a remote on 'SESSION_NAME' --confirm on");
@@ -282,12 +284,14 @@ test('an empty list always says why, and what to do next', async t => {
   socket.emit(snapshotEnd(3, 'desk', 'b'));
   assert.doesNotMatch(said(), /no session is shared/);
   socket.emit({ ...snapshotEnd(4, 'desk', 'c'), ...nothing, offline: true });
-  assert.match(said(), /No workstation connected\..*Build review.*workstation away/s);
+  assert.equal(panel.textContent, absent);
+  assert.match(said(), /Build review.*workstation away/s);
+  assert.doesNotMatch(said(), /Your workstation/);
   button(f.root, 'Build review').click();
   assert.equal(f.surfaces.length, 0);
   socket.emit(snapshotPart(5, 'desk', 'd', [work]));
   socket.emit(snapshotEnd(6, 'desk', 'd'));
-  assert.doesNotMatch(said(), /No workstation|away/);
+  assert.doesNotMatch(said() + panel.textContent, /not connected|away/);
 
   // The page loses its own connection: the same sessions wait for it. Then none is shared any more.
   socket.handlers.close();

@@ -714,7 +714,7 @@ test('should not open a popup when the hint says the grant is held, and open it 
   socket.emit({
     t: 'conn.state', ch: 0, mode: 'full', control: 'active', controlGrant: true,
     latches: [] as string[],
-    recoveryAvailable: true, brokerFencePending: false, persisted: true, stateGeneration: '7',
+    brokerFencePending: false, persisted: true, stateGeneration: '7',
   });
   button(fixture.root, 'Take control').click();
   assert.equal(popups.length, 0, 'no popup when the hint says the grant is held');

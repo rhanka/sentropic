@@ -8,6 +8,7 @@ import {
   DEFAULT_REPLAY_GUARD_CAPACITY, REPLAY_MAX_HORIZON_MS,
   type EnrolmentSqlSession as Session, type ReplayDecision,
 } from '@sentropic/cluster-mesh/node-enrolment';
+import { computeKeyFingerprint } from './control-state-store.ts';
 import type { MondayServerConfig } from '../main.ts';
 import type { CatalogueAttachment } from '../catalogue/read-model.ts';
 import type { AuditSinkPort } from '../ports/remote.ts';
@@ -15,14 +16,16 @@ import type { BrokerReceipt } from '../audit/broker.ts';
 
 export interface ApprovedKey {
   publicKey: KeyObject;
+  /** The link may end before the pairing or the site's absolute deadline. */
   expiresAt: number;
+  hardExpiresAt?: number;
   operate: boolean;
   workspaceScope?: string;
 }
 
 export function createEnrollmentStore(config: MondayServerConfig, connectionString: string,
   audit: AuditSinkPort<BrokerReceipt>, now: () => number, log: (message: string) => void,
-  refreshNonceKey?: Uint8Array) {
+  refreshNonceKey?: Uint8Array, canRenew = () => true) {
   const { meshId, endpoint, oidcClientId, maxStepUpProofAge, maxEnrolmentAgeDays: days } = config.base;
   const { tenantId, ownerUserId: userId } = config;
   const pool = new pg.Pool({ connectionString, max: 6, connectionTimeoutMillis: 2000,
@@ -123,6 +126,24 @@ export function createEnrollmentStore(config: MondayServerConfig, connectionStri
     if (inserted.ok) await acceptRemote(tx, config.enrollmentRef);
   }
 
+  // 0.48.x retries the signed trunk handshake but has no HTTP refresh client.
+  // Only the last successful passkey release can authorize a new link window.
+  // Its start is fixed at release, so retries never slide the deadline.
+  async function reopenedUntil(key: KeyObject, approvedAt: number) {
+    const fp = computeKeyFingerprint(key);
+    const [release] = await adapter.all(
+      `select receipt->>'reopenedAt' as opened, last_stop->>'at' as stopped, receipt->'resumeKeys' as keys
+       from remote.v1_control_state, jsonb_each(control_orders) as orders(id, receipt)
+       where singleton_id and not killed and not quarantined and not (? = any(revoked_node_fingerprints))
+         and last_stop->>'reason'='owner-kill' and receipt->>'operation'='reactivate' and receipt->>'outcome'='applied'
+       order by (receipt->>'generation')::bigint desc limit 1`, [fp]);
+    if (!release || !Array.isArray(release.keys) || !release.keys.includes(fp)) return 0;
+    const opened = Date.parse(String(release.opened));
+    const stopped = Number(release.stopped);
+    if (!(approvedAt <= stopped && stopped <= opened && opened <= now())) return 0;
+    return opened + security.refreshIntervalHours * 3_600_000;
+  }
+
   async function approvedKey(nodeId: string, ref: string, renewing: boolean): Promise<ApprovedKey | undefined> {
     const [row] = await (context.getStore() ?? adapter).all(
       `select public_key, fingerprint, jsonb_exists(usages::jsonb,'sessions.operate') as operate,
@@ -137,17 +158,27 @@ export function createEnrollmentStore(config: MondayServerConfig, connectionStri
     if (!row || typeof row.public_key !== 'string' || typeof row.approved_at !== 'string' ||
         typeof row.hard_expires_at !== 'string' || typeof row.refresh_expires_at !== 'string' ||
         typeof row.link_auth_expires_at !== 'string') return;
-    const expiresAt = Math.min(config.v1ExpiresAtMs, Date.parse(row.approved_at) + days * 86_400_000,
-      Date.parse(row.hard_expires_at), Date.parse(row.refresh_expires_at),
-      renewing ? Infinity : Date.parse(row.link_auth_expires_at));
+    const hardExpiresAt = Math.min(config.v1ExpiresAtMs, Date.parse(row.approved_at) + days * 86_400_000,
+      Date.parse(row.hard_expires_at), Date.parse(row.refresh_expires_at));
     const raw = Buffer.from(row.public_key, 'base64');
-    if (now() < expiresAt && raw.length === 32 && fingerprint(raw) === row.fingerprint) {
-      return { publicKey: publicKeyObject(raw), expiresAt, operate: row.operate === true,
+    if (!(now() < hardExpiresAt) || raw.length !== 32 || fingerprint(raw) !== row.fingerprint) return;
+    const publicKey = publicKeyObject(raw);
+    let expiresAt = renewing ? hardExpiresAt : Math.min(hardExpiresAt, Date.parse(row.link_auth_expires_at));
+    if (expiresAt <= now()) {
+      expiresAt = Math.min(hardExpiresAt, await reopenedUntil(publicKey, Date.parse(row.approved_at)));
+    }
+    if (now() < expiresAt) {
+      return { publicKey, expiresAt, hardExpiresAt, operate: row.operate === true,
         workspaceScope: String(row.workspace_scope) };
     }
   }
 
-  const lookup = (nodeId: string, ref: string) => approvedKey(nodeId, ref, false);
+  async function lookup(nodeId: string, ref: string) {
+    // A cold boot may have reached a silent database. The first returning
+    // workstation must not depend on an operator visiting diagnostics.
+    await initialize();
+    return approvedKey(nodeId, ref, false);
+  }
 
   // The workspace of a session that names none. The scope comes from the live
   // enrolment that admitted the connection, and the mesh store must confirm that
@@ -166,7 +197,18 @@ export function createEnrollmentStore(config: MondayServerConfig, connectionStri
     return adapter.withTransaction(async tx => {
       await tx.all('select enrolment_ref from remote.cme_enrolments where enrolment_ref=? for update', [ref]);
       return context.run(tx, async () => {
-        if (!await approvedKey(nodeId, ref, true)) return Response.json({ code: 'refresh-refused' }, { status: 403 });
+        const approved = await approvedKey(nodeId, ref, true);
+        // The mesh ban and the Remote stop are separate facts. Lock the
+        // latter through the nonce rotation so a concurrent stop wins in order.
+        const [control] = await tx.all(
+          'select killed, quarantined, revoked_node_fingerprints from remote.v1_control_state where singleton_id for share');
+        if (control && (!approved || control.quarantined || !Array.isArray(control.revoked_node_fingerprints) ||
+            control.revoked_node_fingerprints.includes(computeKeyFingerprint(approved.publicKey)))) {
+          return Response.json({ code: 'refresh-refused' }, { status: 403 });
+        }
+        if (!control || control.killed || !canRenew()) {
+          return Response.json({ code: 'refresh-unavailable', retryable: true, retryAfterSec: 5 }, { status: 503, headers: { 'Retry-After': '5' } });
+        }
         return act();
       });
     });
