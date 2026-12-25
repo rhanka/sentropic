@@ -43,6 +43,7 @@ export class ConversationJournal {
   get producer(): string { return this.#producer; }
   #watch: SxWatch | null = null;
   #records = 0;
+  readonly #reserved = new Map<string, { bytes: number; requestId: string }>();
   #bytes = 0;
   #acks = new Map<number, number>();
   #last = 0;
@@ -165,9 +166,8 @@ export class ConversationJournal {
     this.#last = entry.cliSeq;
   }
 
-  #entry({ turnId, kind, data }: TurnEvent): Entry {
+  #entry({ turnId, kind, data }: TurnEvent, cliSeq = this.#last + 1): Entry {
     const sequence = (this.#positions.get(turnId) ?? 0) + 1;
-    const cliSeq = this.#last + 1;
     const record = { v: 1, t: 'sx.event', sid: this.sid, producer: this.producer,
       cliSeq, kind, payload: { turnId, sequence, data } };
     const wire = { ...record, ch: Number.MAX_SAFE_INTEGER, s: Number.MAX_SAFE_INTEGER };
@@ -193,8 +193,22 @@ export class ConversationJournal {
   // the actual size of each delta before it can be numbered.
   get canSample() { return !this.pending && this.#credit(1); }
 
+  reserve(turnId: string, requestId: string): boolean {
+    // Longest possible publication result, including growth of the stream cursor.
+    const event = screenedEvent(turnId, 'status', { status: 'delivery',
+      metadata: { requestId, disposition: 'refused', reason: 'already-answered' } });
+    const bytes = this.#entry(event, Number.MAX_SAFE_INTEGER).bytes;
+    if (this.pending || this.#reserved.has(turnId) || !this.#credit(bytes)) return false;
+    this.#reserved.set(turnId, { bytes, requestId });
+    return true;
+  }
+
+  get reserved() { return this.#reserved.size > 0; }
+  cancelReservations() { this.#reserved.clear(); }
+
   #credit(bytes: number): boolean {
-    return !!this.#watch && this.#records < this.#watch.sendLimitSeq &&
+    for (const held of this.#reserved.values()) bytes += held.bytes;
+    return !!this.#watch && this.#records + this.#reserved.size < this.#watch.sendLimitSeq &&
       this.#bytes + bytes <= this.#watch.sendLimitBytes;
   }
 
@@ -205,13 +219,26 @@ export class ConversationJournal {
   /** Synchronous dispatch immediately after the last consent check. */
   send(channel: ConversationChannel, current: Current, immediate?: TurnEvent): boolean {
     // A wait can end before the next grant. Number it only if delivered now.
-    const entry = immediate ? this.#entry(immediate) : this.#pending[0]!;
-    if (entry.missing || (immediate && (this.pending || !this.#credit(entry.bytes)))) return false;
+    const held = immediate && this.#reserved.get(immediate.turnId);
+    const entry = immediate ? this.#entry(immediate, held ? this.#sent + 1 : undefined) : this.#pending[0]!;
+    if (held && immediate) {
+      if (immediate.kind !== 'status' || immediate.data.status !== 'delivery' ||
+          immediate.data.metadata.requestId !== held.requestId || entry.bytes > held.bytes) return false;
+    } else if (entry.missing || (immediate && this.pending) || !this.#credit(entry.bytes)) return false;
     const bytes = channel.send(entry.record, current);
     if (bytes === 0) return false;
     this.#bytes += bytes;
     this.#acks.set(++this.#records, this.#bytes);
-    if (immediate) this.#advance(entry);
+    if (held && immediate) {
+      this.#reserved.delete(immediate.turnId);
+      this.#last++;
+      // A receipt can pass only newly queued records, never a replay. Keep
+      // their order and account for any extra digit in their wire size.
+      for (const next of this.#pending) {
+        if (String(next.cliSeq + 1).length > String(next.cliSeq).length) next.bytes++;
+        next.record.cliSeq = ++next.cliSeq;
+      }
+    } else if (immediate) this.#advance(entry);
     else this.#pending.shift();
     this.#sent = entry.cliSeq;
     this.#journal.push(entry);

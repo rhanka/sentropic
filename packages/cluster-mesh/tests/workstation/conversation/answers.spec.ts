@@ -442,3 +442,68 @@ it('retracts at grant expiry even during a stalled control check', async () => {
   } finally { release(); await result; }
   expect(t.last()).toMatchObject({ disposition: 'refused', reason: 'control-lost' });
 });
+
+async function stalled(sent: number) {
+  const t = await showing();
+  for (let i = t.sent.length; i < sent; i++) await t.answer({ ...answers[0].record, requestId: 'old-' + i });
+  expect(t.sent).toHaveLength(sent);
+  return t;
+}
+
+it('refuses before writing when the site has seen seven and the workstation sent eight', async () => {
+  const t = await stalled(7);
+  const seen = t.sent.slice();
+  await t.answer({ ...answers[0].record, requestId: 'crossing' });
+  expect(t.sent).toHaveLength(8);
+  const reply = t.answer();
+  let done = false;
+  void reply.then(() => { done = true; });
+  await until(() => done || existsSync(t.path('answer')));
+  expect(existsSync(t.path('answer'))).toBe(false);
+  await reply;
+  const bytes = seen.reduce((sum, record) => sum + Buffer.byteLength(JSON.stringify(record)), 0);
+  t.stream.grant({ ...t.watch, s: 2, receivedThroughSeq: seen.length, receivedThroughBytes: bytes,
+    sendLimitSeq: seen.length + 8, sendLimitBytes: bytes + 131072 });
+  await t.poll();
+  expect(t.sent).toHaveLength(9);
+  expect(t.last()).toMatchObject({ disposition: 'refused', reason: 'not-taken' });
+});
+
+it('keeps the last place for the first answer through a duplicate and ordinary output', async () => {
+  const t = await stalled(7);
+  const reply = t.answer();
+  await until(() => existsSync(t.path('answer')));
+  await t.answer();
+  expect(t.sent).toHaveLength(7);
+  renameSync(t.path('answer'), t.path('taken'));
+  t.claude.setSession({ status: 'busy' });
+  await t.poll();
+  await reply;
+  await t.poll();
+  expect(t.sent).toHaveLength(8);
+  expect(t.last()).toMatchObject({ disposition: 'applied', reason: 'taken' });
+});
+
+it.each(['expiry', 'answers.off', 'detach', 'close'])('releases receipt credit on %s', async cause => {
+  const t = await stalled(6);
+  const expiry = t.now() + 500;
+  const reply = t.answer({ ...answers[0].record, grantExpiresAtMs: expiry });
+  await until(() => existsSync(t.path('answer')));
+  if (cause === 'expiry') t.now.mockReturnValue(expiry);
+  if (cause === 'answers.off') writeFileSync(join(t.dir, 'answers.off'), '');
+  if (cause === 'detach') t.stream.detach();
+  if (cause === 'close') t.stream.close();
+  await reply;
+  expect(existsSync(t.path('answer'))).toBe(false);
+  if (cause === 'close' || cause === 'detach') {
+    expect(t.sent).toHaveLength(6);
+    const watch = { ...t.watch, sendLimitSeq: 1 };
+    expect(t.stream.attach(t.channel, watch, false)).toBe(cause === 'detach');
+    await t.poll();
+    expect(t.sent).toHaveLength(cause === 'detach' ? 7 : 6);
+  } else {
+    expect(metadata(t.sent[6])).toMatchObject({ disposition: 'refused' });
+    if (cause === 'expiry') await t.answer({ ...answers[0].record, requestId: 'stale' });
+    expect(t.sent).toHaveLength(8);
+  }
+});
