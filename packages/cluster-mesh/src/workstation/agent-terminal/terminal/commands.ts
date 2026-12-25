@@ -2,6 +2,7 @@ import type { Conductor } from '../conductor/index.js';
 import type { Memory } from '../memory/index.js';
 import { checkText, dispatch } from '../messages/dispatch.js';
 import type { Messages } from '../messages/index.js';
+import { loopText } from '../repeat/text.js';
 import type { Loop, ModelRow, Session } from '../types.js';
 import { readSend } from './arguments.js';
 import { modelMenu, namedModel, seatMenu, type ChoosingParts } from './choosing.js';
@@ -17,6 +18,7 @@ export interface CommandParts {
   readonly session: () => Session;
   readonly poll: () => Promise<number>;
   readonly conductor: Conductor | null;
+  readonly repeat: (rest: string) => Promise<void>;
   readonly model: () => ModelRow;
   /** Changes the model of the conversation. */
   readonly use: (row: ModelRow) => Promise<void>;
@@ -26,10 +28,10 @@ export interface CommandParts {
 }
 
 /** What the owner types after `/`. */
-export function createCommands({ choosing, mask, memory, messages, session, poll, conductor, model, use, turn, restart }: CommandParts): Readonly<Record<string, Command>> {
+export function createCommands({ choosing, mask, memory, messages, session, poll, conductor, model, use, turn, restart, repeat }: CommandParts): Readonly<Record<string, Command>> {
   const { screen, models } = choosing;
   return {
-    help: async () => screen.text(conductor ? TEXTS.conductorHelp : TEXTS.commandHelp),
+    help: async () => screen.text(conductor ? TEXTS.conductorHelp : `${TEXTS.commandHelp}\n  ${loopText(choosing.env).usage}`),
     exit: async () => 'leave',
     quit: async () => 'leave',
     async model(rest) {
@@ -62,7 +64,10 @@ export function createCommands({ choosing, mask, memory, messages, session, poll
       if (conductor) return screen.line('notice', TEXTS.messagesComeAlone);
       if (await poll() === 0) screen.line('notice', TEXTS.noMessage);
     },
-    async loop(rest) { screen.line('notice', conductor ? conductor.loop(rest) : TEXTS.conductorOnly); },
+    async loop(rest) {
+      if (conductor) screen.line('notice', conductor.loop(rest));
+      else await repeat(rest);
+    },
     async seat() { screen.line('notice', conductor ? await conductor.seat() : TEXTS.conductorOnly); },
     async send(rest) {
       const send = readSend(rest);
