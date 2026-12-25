@@ -2,11 +2,23 @@ import { readFileSync } from 'node:fs';
 import { expect, it, vi } from 'vitest';
 import { answers } from '../../../remote/src/ui/chat/answers.ts';
 import { turnsOf } from '../../../remote/src/ui/chat/model.ts';
+import { askedOf } from '../../../remote/src/ui/chat/request.ts';
+import { messages, type MessageKey } from '../../../remote/src/ui/i18n/messages.ts';
 import { t } from '../../../remote/src/ui/i18n/text.ts';
+import { details } from '../../src/workstation/conversation/approval.js';
 
 // Supply the page side of the shared vectors without opening an HTTP or SSE connection.
 vi.mock('../../../remote/src/ui/chat/reader.ts', () => ({ sessionPath: () => '/fixture' }));
 const examples = JSON.parse(readFileSync(new URL('../fixtures/ANSWER-EXAMPLES.json', import.meta.url), 'utf8'));
+
+it('marks a French non-breaking space separately from a typed escape on the phone', () => {
+  const input = { command: 'echo Bonjour\u00a0! \\u00a0' };
+  const card = details({ prompt: 'prompt-1', agent: null, tool: 'Bash', id: crypto.randomUUID(), input }, '/work')!.exact!;
+  const asked = askedOf(card.toolName, card.target, 'file', code => code);
+  expect(asked?.args).toEqual([{ name: 'command', text: [
+    { text: 'echo Bonjour' }, { text: '\\u00a0', name: 'U+00A0' }, { text: '! \\u00a0' },
+  ] }]);
+});
 
 it.each(['cut', 'no receipt', 'lost link', 'unproved'])(
   'shows an unknown outcome in both languages and never resends the tap (%s)', async fault => {
@@ -26,25 +38,30 @@ it.each(['cut', 'no receipt', 'lost link', 'unproved'])(
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const phone = answers(examples.about.sid, send, terminal as Parameters<typeof answers>[2],
       () => ({ requests: [question], revision: 3 }), () => {});
+    const expectMessage = (key: MessageKey) => {
+      const { said } = phone.of(question)!;
+      expect(said).toEqual([key]);
+      for (const lang of ['en', 'fr'] as const) {
+        const text = t({ documentElement: { lang } } as Document, said, { agent: 'Claude' });
+        expect(text).toBe(messages[key][lang].replaceAll('{agent}', 'Claude'));
+      }
+    };
     try {
       phone.choose(question, 'allow-once');
       phone.choose(question, 'deny');
       expect(JSON.parse(String(send.mock.calls[0]![1]?.body))).toEqual(request.body);
       await vi.advanceTimersByTimeAsync(0);
-      if (fault !== 'cut') expect(phone.of(question)?.said).toEqual(['chat.answer.sent']);
+      if (fault !== 'cut') expectMessage('chat.answer.sent');
       if (fault === 'no receipt') await vi.advanceTimersByTimeAsync(examples.limits.siteWaitMs);
       if (fault === 'lost link') phone.reconcile(examples.unconfirmed.lostLink.bootstrap);
       if (fault === 'unproved') phone.reconcile(examples.unconfirmed.workstation.page.data.data);
       phone.reconcile({ ...receipt.bootstrap, approvalId: 'another-card' });
-      const shown = phone.of(question)!;
-      expect(shown).toMatchObject({ open: false, lost: true, value: 'allow-once' });
-      const text = (lang: string) => t({ documentElement: { lang } } as Document, shown.said);
-      expect(text('en')).toBe('Delivery unknown. Check the terminal before continuing.');
-      expect(text('fr')).toBe('Résultat inconnu. Vérifie le terminal avant de continuer.');
+      expect(phone.of(question)).toMatchObject({ open: false, lost: true, value: 'allow-once' });
+      expectMessage('chat.answer.uncertain');
       phone.choose(question, 'allow-once');
       expect(send).toHaveBeenCalledOnce();
       phone.reconcile(receipt.bootstrap);
-      expect(phone.of(question)?.said).toEqual(['chat.answer.applied']);
+      expectMessage('chat.answer.applied');
     } finally {
       phone.dispose();
       vi.useRealTimers();

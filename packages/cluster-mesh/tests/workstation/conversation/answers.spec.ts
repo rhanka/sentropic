@@ -43,10 +43,15 @@ async function showing(key = 'bash', changes = {}, answersOff = false) {
 
 it('offers exactly the complete requests in the examples, including invisible characters', async () => {
   for (const key of ['bash', 'bashThatWidens', 'edit', 'write', 'webFetch', 'question']) {
-    expect(details(request(key), '/work/project')?.exact, key).toEqual(expectedCard(key));
+    const expected = expectedCard(key);
+    // The shared example carries the actual space and override alongside a typed escape.
+    expected.target = expected.target.replaceAll('\u00a0', '\\u00a0').replaceAll('\u202e', '\\u202e');
+    expect(JSON.parse(expected.target), key).toEqual(request(key).input);
+    expect(details(request(key), '/work/project')?.exact, key).toEqual(expected);
     const { sent, last } = await showing(key);
-    const { argsDigest, requestId, toolName, target, detail } = metadata(cards[key].record);
-    expect(last(), key).toMatchObject({ argsDigest, requestId, toolName, target, detail });
+    // showing() runs in /work, one directory above the examples' /work/project.
+    const scope = key === 'edit' || key === 'write' ? `project/${expected.scope}` : expected.scope;
+    expect(last(), key).toMatchObject({ ...expected, scope });
     expect(metadata(sent[0])).toMatchObject({ completePermissionContext: 'installed-qualified',
       permissionResponse: 'installed-qualified', literalInput: 'unavailable' });
   }
