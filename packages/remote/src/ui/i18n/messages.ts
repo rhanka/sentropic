@@ -426,6 +426,7 @@ export const messages = {
   'chat.answer.refused': { en: 'This answer was not taken. Answer in the terminal.', fr: 'Cette réponse n’a pas été prise. Réponds au terminal.' },
   'chat.answer.uncertain': { en: 'Sent, without confirmation. Look at the terminal.', fr: 'Envoyée, sans confirmation. Regarde le terminal.' },
   'chat.answer.unsent': { en: 'Nothing was sent.', fr: 'Rien n’est parti.' },
+  'chat.answer.retry': { en: 'Not sent. Try again in a moment.', fr: 'Pas envoyé. Réessaie dans un instant.' },
   'chat.feed.offline': { en: 'Reconnecting chat…', fr: 'Reconnexion du chat…' },
   'chat.feed.connecting': { en: 'Connecting…', fr: 'Connexion…' },
   // The site does not tell a session without a message from one whose chat is not shared.

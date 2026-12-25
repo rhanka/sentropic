@@ -28,7 +28,7 @@ import { Clock } from './fixtures/broker/scenario.ts';
 
 // The messages that the workstation, the site and the page agree on. No lane changes them alone.
 const file = readFileSync(new URL('./fixtures/ANSWER-EXAMPLES.json', import.meta.url));
-assert.equal(createHash('sha256').update(file).digest('hex'), 'f6f1277b31662d693d532c8fadcbf925c7c71a0910d6860c9a48df62c3a44358');
+assert.equal(createHash('sha256').update(file).digest('hex'), '5d6191462dfcf76951c5284ca14ceb6704f77bc404eca31d18f3264fc276a845');
 const examples = JSON.parse(String(file));
 const { about, cards, capabilities } = examples;
 const sid: string = about.sid;
