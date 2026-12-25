@@ -13,8 +13,7 @@ import { readLastStop, type LastStop } from '../broker/protocol.ts';
  * - restrictive transitions (`kill`, `quarantine`, `revoke key`,
  *   `mark recovery-required`) are unconditional, commutative and idempotent;
  *   they are applied in memory first (0 ms) and never refused;
- * - permissive transitions (`reactivate`, `unquarantine`,
- *   `resume-after-unclean`) are a compare-and-swap on `state_generation`, clear
+ * - permissive transitions (`reactivate`, `unquarantine`) are a compare-and-swap on `state_generation`, clear
  *   exactly one latch, and refuse when a restrictive transition is still
  *   unpersisted.
  *
@@ -27,7 +26,7 @@ export type ControlLatch = 'killed' | 'quarantined' | 'recovery_required';
 export type ControlMode = 'active' | ControlLatch;
 
 /** The effective control mode blocks every non-emergency operation. */
-export type RecoveryOp = 'reactivate' | 'resume-after-unclean' | 'unquarantine';
+export type RecoveryOp = 'reactivate' | 'unquarantine';
 
 export type ControlPermitRefusal =
   | 'public-key-revoked'
@@ -154,7 +153,6 @@ export function computeKeyFingerprint(publicKey: KeyObject): string {
 export const permitTarget: Readonly<Record<RecoveryOp, ControlLatch>> = Object.freeze({
   reactivate: 'killed',
   unquarantine: 'quarantined',
-  'resume-after-unclean': 'recovery_required',
 });
 
 export const controlStateSchemaCheckSql =

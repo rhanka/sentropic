@@ -1,3 +1,24 @@
+# Feature: Restarts never ask the owner anything (`fix/remote-resume-without-gesture`)
+
+## Objective
+- [x] Start from M1a at `a428add2d5`. Preserve owner stops, quarantine and revoked keys. Resume observation after a locked heartbeat and verified list.
+
+## Scope / Guardrails
+- [x] Mono-branch. No public ports, pinned local images, one worker under `nice -n 19`, `ENV=test-remote-nogesture`, stop below 42 GiB free. No deployment or merge.
+
+## Branch Scope Boundaries
+- **Allowed Paths**: `BRANCH.md`, `packages/remote/src/main.ts`, `packages/remote/src/server/**`, `packages/remote/src/ports/remote.ts`, `packages/remote/src/broker/**`, `packages/remote/src/audit/**`, `packages/remote/tests/**`, `packages/remote/README.md`, `packages/remote/Makefile`, `packages/remote/equivalence.json`
+- **Forbidden Paths**: `Makefile`, `docker-compose*.yml`, `.github/**`, `.cursor/rules/**`, `packages/cluster-mesh/**`
+- **Conditional Paths**: `packages/remote/src/ui/**` under BRNG-EX1
+
+## Plan / Todo
+- [ ] Remove the crash, clock and post-permit latches. Verify claim, takeover, hold and automatic resume on PostgreSQL.
+- [ ] Keep immediate stops pending through commit. Test both crash windows, rollouts and 60 s silence.
+- [ ] Run typecheck, lint, unit and dedicated database tests. Open a draft on M1a. Production needs owner approval.
+
+## Feedback Loop
+- [x] BRNG-EX1 for ds. Remove obsolete recovery handling where the narrower protocol requires it. Revert with the protocol and tests.
+
 # Feature: Resume opens, gaps and stop state after a database silence (`fix/remote-m1a-resume-ui`)
 
 ## Objective
