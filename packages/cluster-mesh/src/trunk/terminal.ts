@@ -537,8 +537,7 @@ export function buildTrunkTermGap(
   ch = TRUNK_TERM_DEFAULT_CHANNEL,
 ): TrunkRecordBuild {
   if (!requireGate(activationGate).assertOpen().ok) return CLOSED;
-  // §7.4 rule 4: bytes the host no longer holds after the last sent seq;
-  // the closed schema refuses toSeq <= fromSeq.
+  // Gap bounds are inclusive. A screen at K can reset the cursor with [K-1, K-1].
   return buildRecord({ v: 1, t: 'term.gap', ch, s: takeTrunkS(s), fromSeq, toSeq });
 }
 

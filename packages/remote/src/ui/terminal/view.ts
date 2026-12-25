@@ -1214,8 +1214,9 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       const before = shown;
       shown = !host.closest('[hidden], [inert]');
       surface.setInputEnabled(keysOpen() && shown);
-      // When a window opens in the same gesture, a browser can keep the new size of the terminal for itself.
-      if (shown && !before) surface.settle?.();
+      // When a window opens in the same gesture, a browser can keep the new size of the terminal for itself. It says nothing
+      // either of a terminal that leaves the screen before its first image.
+      if (shown !== before) surface.settle?.();
     },
     snapshot,
     subscribe(listener: (state: TerminalState) => void) {

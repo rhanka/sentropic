@@ -15,6 +15,7 @@ import {
 import { dirname, join } from "node:path";
 import { withLockSync } from "./locks.js";
 import { getActiveMcpTrace } from "../mcp/phase-trace.js";
+import { parseIdentityAlias } from "../identity/migration.js";
 
 export type LaunchLogKind = "instances" | "bindings" | "aliases" | "keys";
 type Row = Record<string, unknown>;
@@ -22,6 +23,7 @@ type Bucket = Record<string, number[]>;
 type Manifest = {
   version: 1; kind: LaunchLogKind; generation: string;
   aliasOwner?: true;
+  aliasFields?: true;
   dev: number; ino: number; size: number; mtimeMs: number; ctimeMs: number;
   buckets: Record<string, { file: string; hash: string }>;
 };
@@ -52,6 +54,7 @@ function keys(kind: LaunchLogKind, row: Row): string[] {
 }
 
 function decode(kind: LaunchLogKind, line: string): Row | undefined {
+  if (kind === "aliases") return parseIdentityAlias(line) as Row | undefined;
   if (!line.trim()) return undefined;
   let row: unknown;
   try { row = JSON.parse(line); }
@@ -64,6 +67,8 @@ function decode(kind: LaunchLogKind, line: string): Row | undefined {
 
 function prefixValid(manifest: Manifest, kind: LaunchLogKind, st: Stats): boolean {
   return manifest.version === 1 && manifest.kind === kind &&
+    // Older decoders could omit a claim. Neither lookup nor tail replay can recover its offset.
+    (kind !== "aliases" || manifest.aliasFields === true) &&
     manifest.dev === st.dev && manifest.ino === st.ino &&
     Number.isSafeInteger(manifest.size) && manifest.size >= 0 && st.size >= manifest.size &&
     // Same-size rewrites (including a truncate/regrow) are not appends.
@@ -226,7 +231,7 @@ export function lookupLaunchRows<T>(file: string, kind: LaunchLogKind, key: stri
         throw new Error("launch log replaced during indexing; retry maintenance");
       const generation = randomUUID();
       const manifest: Manifest = { version: 1, kind, generation,
-        ...(kind === "aliases" ? { aliasOwner: true as const } : {}),
+        ...(kind === "aliases" ? { aliasOwner: true as const, aliasFields: true as const } : {}),
         dev: st.dev, ino: st.ino, size, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs,
         buckets: { ...previous?.buckets } };
       for (const [shard, bucket] of changed) {

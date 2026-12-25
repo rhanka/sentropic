@@ -16,13 +16,16 @@
  * dangling share. A lost or undeliverable signal never fails the revocation.
  */
 
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { randomUUID } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 
+import { ensureDurableDirectory, replaceDurably } from "../identity/durable.js";
 import {
   clearShareOptIn,
   revokeAllShareOptIns,
-  type ShareAllowlistOptions
+  type ShareAllowlistOptions,
+  type ShareRevokeAllResult
 } from "./share-allowlist.js";
 
 /**
@@ -89,22 +92,19 @@ function agentKey(scope: string | undefined): string {
   return safe.length > 0 ? safe : "default";
 }
 
-function atomicWriteJson0600(dir: string, targetPath: string, payload: unknown): void {
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  // Acknowledgement files live one level deeper than the signal.
-  mkdirSync(dirname(targetPath), { recursive: true, mode: 0o700 });
-  const tmpPath = join(dirname(targetPath), `.tmp-${process.pid}-${basename(targetPath)}`);
+function writeRevocationRecord(targetPath: string, payload: unknown): boolean {
+  const dir = dirname(targetPath);
+  let published = false;
   try {
-    writeFileSync(tmpPath, `${JSON.stringify(payload)}\n`, { encoding: "utf8", mode: 0o600 });
-    renameSync(tmpPath, targetPath);
-  } catch (err) {
-    try {
-      rmSync(tmpPath, { force: true });
-    } catch {
-      // ignore cleanup failure
-    }
-    throw err;
+    ensureDurableDirectory(dir);
+    replaceDurably(join(dir, `.tmp-${randomUUID()}`), targetPath, `${JSON.stringify(payload)}\n`, () => {
+      published = true;
+    });
+  } catch {
+    // The agent can already see a renamed signal even if the directory sync
+    // failed. Only its matching acknowledgement can confirm closure.
   }
+  return published;
 }
 
 function readJsonFile<T>(path: string): T | null {
@@ -224,18 +224,14 @@ export function createShareRevocationController(
   ): void {
     const stateFile = statePath(detail.sid);
     if (stateFile === undefined) return;
-    try {
-      atomicWriteJson0600(revocationDir(options.root), stateFile, {
-        t: kind,
-        sys: "agent",
-        scope: options.scope ?? "default",
-        sid: detail.sid,
-        ...(detail.channels !== undefined ? { channels: [...detail.channels] } : {}),
-        at: now()
-      });
-    } catch {
-      // The local closure already happened; the announcement is best-effort.
-    }
+    writeRevocationRecord(stateFile, {
+      t: kind,
+      sys: "agent",
+      scope: options.scope ?? "default",
+      sid: detail.sid,
+      ...(detail.channels !== undefined ? { channels: [...detail.channels] } : {}),
+      at: now()
+    });
   }
 
   function handleSignal(signal: ShareRevocationSignal): void {
@@ -256,7 +252,7 @@ export function createShareRevocationController(
       closed.set(sid, revokeLocal(sid).channels);
     }
 
-    atomicWriteJson0600(revocationDir(options.root), ackPath, {
+    writeRevocationRecord(ackPath, {
       t: "revoked",
       sys: "ack",
       // The agent's own clock is not the caller's: echo the signal `seq` back
@@ -317,7 +313,7 @@ export type ShareRevocationResult =
     }
   | {
       readonly ok: false;
-      readonly reason: "invalid-session" | "share-allowlist-unavailable";
+      readonly reason: "invalid-session" | "share-allowlist-unavailable" | "deny-unconfirmed";
       readonly message: string;
     };
 
@@ -338,6 +334,19 @@ const defaultSleep = (ms: number): Promise<void> =>
     setTimeout(resolve, ms);
   });
 
+/** A published empty store needs the same closure signal even if a sender
+ * has yet to confirm. A failed store write must not signal a committed deny. */
+export function revokeAllSessionShares(options: RevokeSessionShareOptions): ShareRevokeAllResult {
+  const result = revokeAllShareOptIns(options);
+  if (!result.ok && result.reason !== "deny-unconfirmed") return result;
+  const seq = Date.now();
+  writeRevocationRecord(
+    resolveShareRevocationSignalPath(options),
+    typeShareRevocationSignal({ seq, at: seq, scope: options.scope ?? "default", all: true })
+  );
+  return result;
+}
+
 /**
  * Remove the opt-in(s) and ask the running agent to apply the closure. The
  * entry is removed FIRST so that a missed signal degrades to the file watch
@@ -353,23 +362,10 @@ export async function revokeSessionShare(
   const sleep = options.sleep ?? defaultSleep;
   const scope = options.scope ?? "default";
   const signalPath = resolveShareRevocationSignalPath({ root: options.root });
-  const signalDir = revocationDir(options.root);
 
   if (options.all === true) {
-    const res = revokeAllShareOptIns(options);
-    if (!res.ok) {
-      return { ok: false, reason: "share-allowlist-unavailable", message: res.message };
-    }
-    const seq = Date.now();
-    try {
-      atomicWriteJson0600(
-        signalDir,
-        signalPath,
-        typeShareRevocationSignal({ seq, at: seq, scope, all: true })
-      );
-    } catch {
-      // The entry removal already revoked everything; the signal is an extra.
-    }
+    const res = revokeAllSessionShares(options);
+    if (!res.ok) return res;
     return { ok: true, entryRemoved: res.revoked > 0, acked: false, ackWaitMs: 0, signalPath };
   }
 
@@ -381,26 +377,21 @@ export async function revokeSessionShare(
     };
   }
   const cleared = clearShareOptIn(options.sid, options);
-  if (!cleared.ok) {
-    return { ok: false, reason: cleared.reason, message: cleared.message };
-  }
-  const sessionId = cleared.sessionId;
+  if (!cleared.ok && cleared.reason !== "deny-unconfirmed") return cleared;
+  const sessionId = cleared.ok ? cleared.sessionId : options.sid;
   // The acknowledgement file is keyed by the CALLER's `scope`, not by the sid:
   // the per-sid records are the agent's own closure log.
   const ackPath = resolveShareRevocationAckPath({ root: options.root, scope });
 
   const seq = Date.now();
-  let signalled = true;
-  try {
-    atomicWriteJson0600(
-      signalDir,
-      signalPath,
-      typeShareRevocationSignal({ seq, at: seq, scope, sid: sessionId })
-    );
-  } catch {
-    signalled = false;
-  }
+  const signalled = writeRevocationRecord(
+    signalPath,
+    typeShareRevocationSignal({ seq, at: seq, scope, sid: sessionId })
+  );
 
+  // The store already denies this session. Signal its closure even if a
+  // conversation sender has yet to confirm, then preserve that result.
+  if (!cleared.ok) return cleared;
   if (!signalled) {
     return {
       ok: true,

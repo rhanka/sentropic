@@ -576,7 +576,7 @@ const RECORD_SCHEMAS: Record<string, TypeSchema> = {
   'term.gap': {
     channels: isCh2Plus,
     required: { fromSeq: posInt, toSeq: posInt },
-    invariant: (record) => ((record.toSeq as number) <= (record.fromSeq as number) ? badFieldFull('toSeq') : null),
+    invariant: (record) => ((record.toSeq as number) < (record.fromSeq as number) ? badFieldFull('toSeq') : null),
   },
   'term.in': {
     channels: isCh2Plus,

@@ -446,7 +446,7 @@ describe('RM-C credit: catalogue lane two-node zero-credit, next-ordinal and rec
   it('validates the stamped record in pull and refuses a schema-invalid one without sending it', () => {
     const lane = createTrunkCreditLane({ hopId: 'trunk-1', direction: 'node-to-app', ch: 2, linkGeneration: 1 });
     lane.push('node-1', {
-      v: 1, t: 'term.gap', ch: 2, s: 0, fromSeq: 10, toSeq: 10,
+      v: 1, t: 'term.gap', ch: 2, s: 0, fromSeq: 10, toSeq: 9,
     });
     expect(lane.pull()).toBeNull();
     expect(lane.pullRefusal()).toEqual({ code: 'invalid_record' });
@@ -738,7 +738,7 @@ describe('RM-C abc3 credit attribution', () => {
 
   it('spends no credit or sequence on a standalone schema-invalid record', () => {
     const lane = createTrunkCreditLane({ hopId: 'trunk-1', direction: 'node-to-app', ch: 2, linkGeneration: 1 });
-    lane.push('node-1', { v: 1, t: 'term.gap', ch: 2, s: 0, fromSeq: 10, toSeq: 10 });
+    lane.push('node-1', { v: 1, t: 'term.gap', ch: 2, s: 0, fromSeq: 10, toSeq: 9 });
     expect(lane.pull()).toBeNull();
     expect(lane.pullRefusal()).toEqual({ code: 'invalid_record' });
     lane.push('node-1', {
