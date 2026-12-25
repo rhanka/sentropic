@@ -96,11 +96,11 @@ async function probeSession(fetchFn: typeof fetch): Promise<SessionProbe> {
   return { kind: 'unavailable' };
 }
 
-const LATCHES = ['killed', 'quarantined', 'recoveryRequired'] as const;
+const LATCHES = ['killed', 'quarantined'] as const;
 
 const isTicketExpired = ({ ticketExpiresAtMs }: RecoveryChallenge) => ticketExpiresAtMs !== undefined && Date.now() >= ticketExpiresAtMs;
 
-/** Why the site refused a recovery. Nothing was unlocked. */
+/** Why the site refused to lift a lock. */
 function recoveryRefusal(code: unknown): MessageKey {
   if (code === undefined || code === 'audit-unavailable' || code === 'broker-generation-unconfirmed') return 'recover.recovery-unavailable';
   const key = `recover.${code}`;
@@ -165,7 +165,7 @@ function mountRemoteShell(
     stop() {
       // Pressed again while a stop is on its way: its progress is on the status line.
       if (stopping) return;
-      closeReviews();
+      killConfirm.hide();
       killConfirm.show('stop.explain');
     },
     localize() {
@@ -189,10 +189,8 @@ function mountRemoteShell(
   noticeText.setAttribute('role', 'status');
   const noticeActions = Object.assign(doc.createElement('div'), { className: 'st-alert__actions' });
   notice.append(noticeText, noticeActions);
-  let noticeKey: MessageKey | undefined;
   let noticeLifted = false;
   function tell(keys: MessageKey | readonly MessageKey[], tone: 'info' | 'success' | 'error' = 'info', next?: boolean | 'reconnect') {
-    noticeKey = typeof keys === 'string' ? keys : keys.at(-1);
     noticeLifted = false;
     notice.className = 'st-alert st-alert--' + tone;
     notice.hidden = false;
@@ -275,7 +273,7 @@ function mountRemoteShell(
     signedOut = true;
     header.dispose();
     cancelAuthReprobe();
-    closeReviews();
+    killConfirm.hide();
     cancelRecovery();
     enrollment?.dispose();
     remote?.dispose();
@@ -288,50 +286,37 @@ function mountRemoteShell(
     if (left) endSession();
     return !left;
   }
-  // Two reviews, so that no choice goes from one to the other. While one is open, the page behind
-  // takes no key: neither the terminal nor the chat.
+  // While the review is open, the page behind takes no key: neither the terminal nor the chat.
   let reviewing = false;
-  const reviewed = {
-    onToggle(open: boolean) {
+  const killConfirm = confirmation(chrome, 'stop.confirm', 'stop.cancel', () => { void stopEverything(killConfirm.dangerChecked()); }, undefined, {
+    onToggle(open) {
       reviewing = open;
       workspace.inert = open;
       remote?.visibilityChanged();
     },
-  };
-  const killConfirm = confirmation(chrome, 'stop.confirm', 'stop.cancel', () => { void stopEverything(killConfirm.dangerChecked()); }, undefined, {
-    ...reviewed, danger: { caption: 'stop.revokeKey', effect: 'stop.revokeEffect', confirm: 'stop.confirmRevoke' },
+    danger: { caption: 'stop.revokeKey', effect: 'stop.revokeEffect', confirm: 'stop.confirmRevoke' },
   });
-  const revokeConfirm = confirmation(chrome, 'stop.confirmRevoke', 'stop.cancel', () => { void stopEverything(true); }, undefined, reviewed);
-  function closeReviews() {
-    killConfirm.hide();
-    revokeConfirm.hide();
-  }
   // The person was about to stop the site, and something else closes the review.
   function dropReview() {
     if (!reviewing) return;
-    closeReviews();
+    killConfirm.hide();
     setText(status, 'stop.notSent');
   }
   function clearStopText() {
     if (stopTexts.some((key) => shows(status, key))) status.textContent = '';
   }
 
-  // The header and the two buttons of the recovery card send the same request: one at a time,
-  // until its answer is on screen. Never longer: after a recovery, the site must stop again.
+  // One stop at a time, until its answer is on screen. Never longer: after a recovery, the site must stop again.
   let stopping = false;
   let siteRead = 0;
   let liftedStops = 0;
-  let stopChoices: HTMLButtonElement[] = [];
   let recoveryChoices: HTMLButtonElement[] = [];
   let live = false;
   function holdStops(held: boolean) {
     stopping = held;
     header.busy(held);
-    for (const choice of stopChoices) choice.disabled = held;
     // No recovery starts while a stop is sent: their two answers would contradict each other.
-    // The recovery controls also stay disabled while recoveryAvailable is false (e.g. during the
-    // predecessor barrier). The hint never authorizes anything; the server re-checks anyway.
-    for (const choice of recoveryChoices) choice.disabled = held || !(connHint?.recoveryAvailable ?? true);
+    for (const choice of recoveryChoices) choice.disabled = held;
     recoveryFallback.disabled = held;
     recoveryRestart.disabled = held || !live;
   }
@@ -339,7 +324,7 @@ function mountRemoteShell(
   async function stopEverything(revokeKey: boolean): Promise<void> {
     if (stopping) return;
     holdStops(true);
-    closeReviews();
+    killConfirm.hide();
     setText(status, 'stop.sent');
     const lifted = liftedStops;
     // An emergency stop never waits for ever: past the limit it can be sent again. A second stop
@@ -397,10 +382,10 @@ function mountRemoteShell(
   // The success text follows the locks on screen, never the answer alone.
   function tellLifted() {
     const lifted = recoveryTarget();
-    const left = LATCHES.filter((latch) => connHint?.latches[latch]);
+    const left = LATCHES.filter((latch) => latch !== lifted && connHint?.latches[latch]);
     // Name the locks: "one of two" says neither what was opened nor what is next.
     tell(left.length === 0 ? 'recover.done'
-      : [`recover.cleared.${lifted}` as const, ...left.filter((latch) => latch !== lifted).map((latch) => `recover.left.${latch}` as const)], 'success');
+      : [`recover.cleared.${lifted}` as const, ...left.map((latch) => `recover.left.${latch}` as const)], 'success');
     noticeLifted = true;
   }
 
@@ -417,7 +402,6 @@ function mountRemoteShell(
     connHint = hint;
     if (!notice.hidden && noticeLifted) tellLifted();
     latchBanner.replaceChildren();
-    stopChoices = [];
     recoveryChoices = [];
     const latches = hint.latches;
     const anyLatch = hasRestrictiveLatch(latches);
@@ -429,25 +413,10 @@ function mountRemoteShell(
     latchBanner.hidden = false;
     if (latches.killed) latchBanner.append(line('lock.killed'), recoveryButton('reactivate'));
     if (latches.quarantined) latchBanner.append(line('lock.quarantined'), recoveryButton('unquarantine'));
-    if (latches.recoveryRequired) {
-      latchBanner.append(line('lock.recoveryRequired'));
-      latchBanner.append(recoveryButton('resume-after-unclean'));
-      const keep = action(latchBanner, 'lock.keepStopped', () => { void stopEverything(false); });
-      latchBanner.append(line('lock.keepStoppedHelp'));
-      const revoke = action(latchBanner, 'lock.revokeKey', () => {
-        closeReviews();
-        revokeConfirm.show(['stop.explain', 'stop.revokeEffect']);
-      });
-      latchBanner.append(line('lock.revokeKeyHelp'));
-      stopChoices = [keep, revoke];
-    }
     holdStops(stopping);
     // r4 §4.3.9: distinct « waiting for the previous broker authority to expire » state while the
     // predecessor-fencing barrier has not completed. Display hint, not client-side authorization.
-    if (hint.brokerFencePending) {
-      latchBanner.append(line('lock.barrier'));
-      if (!hint.recoveryAvailable) latchBanner.append(line('recover.barrier'));
-    }
+    if (hint.brokerFencePending) latchBanner.append(line('lock.barrier'));
     if (!hint.persisted) {
       const danger = line('lock.notPersisted');
       danger.className = 'st-field__error';
@@ -521,12 +490,6 @@ function mountRemoteShell(
   // then the frozen endpoint. A recovery never retries an acquire and never restores a grant.
   function startRecovery(op: RecoveryOp) {
     if (disposed || signedOut || stopping || (recoveryRequest && !recoveryDetached)) return;
-    // r4 display hint: while recoveryAvailable is false (predecessor barrier pending) no
-    // recovery ceremony starts. The server independently refuses with recovery-unavailable.
-    if (connHint && !connHint.recoveryAvailable) {
-      tell('recover.barrier', 'error');
-      return;
-    }
     dropReview();
     // A previous ceremony ending may have left a stale poll flag behind: reset the
     // chain so this attempt's own poll starts (R2-MINOR-2). The only attempt that can still
@@ -562,8 +525,7 @@ function mountRemoteShell(
   }
 
   function recoveryTarget(): typeof LATCHES[number] {
-    return currentRecoveryOp === 'unquarantine' ? 'quarantined'
-      : currentRecoveryOp === 'reactivate' ? 'killed' : 'recoveryRequired';
+    return currentRecoveryOp === 'unquarantine' ? 'quarantined' : 'killed';
   }
 
   // The `conn.state` of our own success, published before the answer: the lock this recovery
@@ -807,10 +769,7 @@ function mountRemoteShell(
         // the unlock must stay. Without that proof, the next `conn.state` closes the card.
         const known = connHint?.stateGeneration;
         if (connHint && known && success.stateGeneration && BigInt(success.stateGeneration) > BigInt(known)) {
-          renderConnState({
-            ...connHint, control: success.control, latches: success.latches, stateGeneration: success.stateGeneration,
-            recoveryAvailable: hasRestrictiveLatch(success.latches) && connHint.recoveryAvailable,
-          });
+          renderConnState({ ...connHint, latches: success.latches, stateGeneration: success.stateGeneration });
         }
         tellLifted();
         return;
@@ -860,13 +819,12 @@ function mountRemoteShell(
         });
       }, () => { if (current()) remote?.setSiteConnectionFailed(); });
     },
-    onRestrictiveTransition() {
-      // A restrictive transition clears any pending recovery on this connection, unless it is
-      // its own success: the answer follows, and says that another lock remains.
-      if (recoveryLift) return;
-      const pending = recoveryRequest !== undefined;
+    onRestrictiveTransition(hint) {
+      // A new lock clears any pending recovery on this connection, unless it is its own success: the answer follows, and
+      // says that another lock remains.
+      if (recoveryLift || !recoveryRequest) return;
       cancelRecovery();
-      if (noticeKey !== 'recover.connection-lost') tell(pending ? confirming('stepUp.restricted') : 'stepUp.restricted');
+      tell(confirming('recover.refused-state-changed'), 'error', hint.latches[recoveryTarget()]);
     },
     onConnectionState(next, detail) {
       if (detail?.connState) {
@@ -896,7 +854,7 @@ function mountRemoteShell(
       disposed = true;
       header.dispose();
       cancelAuthReprobe();
-      closeReviews();
+      killConfirm.hide();
       cancelRecovery();
       enrollment?.dispose();
       remote?.dispose();
