@@ -1,7 +1,7 @@
-import type { ChatSession, ChatSessionGroup, SessionListMethods, SessionListProperties, Shape, Tone } from './contract.ts';
+import type { ChatSession, ChatSessionGroup, SessionListMethods, SessionListProperties } from './contract.ts';
 import { drawn, make, mark, place } from './drawn.ts';
 import type { Win } from './drawn.ts';
-import { icon } from './icons.ts';
+import { sign } from './icons.ts';
 
 interface Row { readonly item: HTMLLIElement; readonly button: HTMLButtonElement; said?: string }
 interface Group { readonly root: HTMLElement; readonly heading: HTMLElement; readonly list: HTMLElement; readonly omitted: HTMLElement }
@@ -101,7 +101,7 @@ export function chatSessionList(win: Win) {
         const text = about[name];
         return text ? [own(name, make(doc, 'span', className, text))] : [];
       };
-      const state = name ? [own('state', this.#sign(name, tone, shape))] : [];
+      const state = name ? [own('state', sign(doc, tone, shape, name))] : [];
       const time = part('time');
       time[0]?.prepend(make(doc, 'span', 'st-visually-hidden', `${labels.progress} `));
       const meta = make(doc, 'span', `${CLASS}__meta`);
@@ -115,15 +115,6 @@ export function chatSessionList(win: Win) {
       button.replaceChildren(...state, make(doc, 'span', `${CLASS}__title`, title), meta, last, end);
       mark(button, 'aria-describedby', [...button.querySelectorAll('[id]')].map((node) => node.id).join(' '));
       mark(button, 'title', name);
-    }
-
-    #sign(name: string, tone: Tone, shape: Shape): HTMLElement {
-      const doc = this.ownerDocument;
-      const sign = make(doc, 'span', `${CLASS}__sign ${CLASS}__sign--${shape} ${CLASS}__sign--${tone}`);
-      sign.setAttribute('role', 'img');
-      sign.setAttribute('aria-label', name);
-      sign.append(shape === 'dot' ? make(doc, 'span', `st-statusDot__dot st-statusDot__dot--${tone}`) : icon(doc, shape));
-      return sign;
     }
   };
 }
