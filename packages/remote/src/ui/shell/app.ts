@@ -364,6 +364,7 @@ function mountRemoteShell(
     const lifted = before && connHint!.persisted &&
       ((before.killed && !hint.latches.killed) || (hasRestrictiveLatch(before) && !hasRestrictiveLatch(hint.latches)));
     if (lifted) liftedStops += 1;
+    if (lifted) stops.dismiss();
     // The site says by itself that it is stopped, or that it is not any more.
     if (lifted || (hint.latches.killed && !before?.killed)) clearStopText();
     // It says it now, or another connection knows of no stop: it was lifted meanwhile.
@@ -394,10 +395,12 @@ function mountRemoteShell(
     const latches = connHint?.latches;
     const mine = stops.pending;
     const said: { key: MessageKey; values?: Values }[] = [];
-    if (written()) said.push(stoppedAt(doc, connHint?.lastStop?.reason === 'owner-kill' ? connHint.lastStop.at : undefined));
+    if (stops.unconfirmed) said.push({ key: 'stop.unconfirmed' });
+    else if (written()) said.push(stoppedAt(doc, connHint?.lastStop?.reason === 'owner-kill' ? connHint.lastStop.at : undefined));
     // Not written yet, or the site has not heard of it. It takes a passkey only once it is.
     else if (mine || latches?.killed) said.push({ key: 'stop.writing' });
     else if (confirmedOn !== undefined) said.push({ key: 'stop.done' });
+    if (stops.volatile) said.push({ key: 'stop.volatile' });
     const settled = !mine && connHint?.persisted;
     const lifts: RecoveryOp[] = settled && !connHint!.brokerFencePending
       ? [...(latches?.killed ? ['reactivate'] as const : []), ...(latches?.quarantined ? ['unquarantine'] as const : [])] : [];
@@ -409,6 +412,7 @@ function mountRemoteShell(
     recoveryChoices = [];
     latchBanner.hidden = said.length === 0 && !latches?.quarantined;
     latchBanner.replaceChildren(...said.map(({ key, values }) => line(key, values)));
+    if (stops.unconfirmed) action(latchBanner, 'session.retry', () => stops.place());
     if (lifts.includes('reactivate')) recoveryButton('reactivate');
     if (latches?.quarantined) latchBanner.append(line('lock.quarantined'));
     if (lifts.includes('unquarantine')) recoveryButton('unquarantine');

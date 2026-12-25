@@ -173,3 +173,97 @@ test('should keep a stop until its owner has signed in again', async (t) => {
   await site.advance(2_000);
   assert.deepEqual([site.card, [...site.receipts.keys()]], [done, [site.log[0]]]);
 });
+
+const retry = [messages['stop.unconfirmed'].en, messages['session.retry'].en];
+
+test('should bound unnumbered replies across reloads, leave Reopen available and retry only on request', async (t) => {
+  const site = stopSite(t);
+  site.legacy = true;
+  await site.load();
+  await site.stop();
+  await site.load();
+  await site.advance(30_000);
+  assert.equal(site.log.length, 3);
+  assert.deepEqual(site.card, [...retry, messages['recover.reactivate'].en]);
+  assert.equal(button(site.root, messages['recover.reactivate'].en).disabled, false);
+  assert.equal(site.root.textContent!.includes(doubt), false);
+  assert.equal(site.window.localStorage.length, 0);
+  site.legacy = false;
+  button(site.root, retry[1]).click();
+  await settled();
+  await site.advance(3_000);
+  assert.equal(site.log.length, 4);
+  assert.deepEqual(site.card, done);
+});
+
+test('a lift on another device after an unnumbered stop stays lifted', async (t) => {
+  const site = stopSite(t);
+  site.legacy = true;
+  await site.load();
+  await site.stop();
+  await site.advance(6_000);
+  site.lift();
+  site.window.dispatchEvent(new site.window.Event('online'));
+  await site.advance(30_000);
+  assert.deepEqual(site.card, []);
+  assert.equal(site.log.length, 3);
+});
+
+test('should forget old and undated orders before the first socket can send them', async (t) => {
+  for (const placedAt of [undefined, Date.now() - 600_000, Date.now() + 600_000]) {
+    const site = stopSite(t);
+    site.window.localStorage.setItem('stop-order:["sentropic","owner-1"]', JSON.stringify({
+      orderId: 'previous-order-id', placedAt, misses: 0, revokeKey: false,
+    }));
+    await site.load();
+    await site.advance(30_000);
+    assert.deepEqual(site.log, []);
+    assert.equal(site.window.localStorage.length, 0);
+    assert.deepEqual(site.card, retry);
+  }
+});
+
+test('another tab settling a shared order clears the wait immediately', async (t) => {
+  const site = stopSite(t);
+  await site.load();
+  site.fate = 'waits';
+  await site.stop();
+  const { window } = site;
+  const key = window.localStorage.key(0)!;
+  window.localStorage.removeItem(key);
+  window.dispatchEvent(Object.assign(new window.Event('storage'), { key }));
+  assert.equal(button(site.root, 'Stop all').getAttribute('aria-busy'), 'false');
+  await site.advance(10_000);
+  assert.equal(site.log.length, 1);
+});
+
+test('should recover the same order after reload when shared storage refuses writes', async (t) => {
+  const site = stopSite(t);
+  site.window.localStorage.setItem = () => { throw new Error('refused'); };
+  await site.load();
+  site.fate = 'dies before it writes';
+  await site.stop();
+  assert.equal(site.window.sessionStorage.length, 1);
+  site.serve();
+  site.fate = 'written';
+  await site.load();
+  await site.advance(3_000);
+  assert.deepEqual(site.log, [site.log[0], site.log[0]]);
+  assert.equal(site.window.sessionStorage.length, 0);
+  assert.deepEqual(site.card, done);
+});
+
+test('should warn before reload if both stores refuse writes and keep retrying in memory', async (t) => {
+  const site = stopSite(t);
+  for (const storage of [site.window.localStorage, site.window.sessionStorage]) {
+    storage.setItem = () => { throw new Error('refused'); };
+  }
+  await site.load();
+  site.fate = 'waits';
+  await site.stop();
+  assert.deepEqual(site.card, [...writing, messages['stop.volatile'].en]);
+  site.fate = 'written';
+  await site.advance(4_000);
+  assert.deepEqual(site.log, [site.log[0], site.log[0]]);
+  assert.deepEqual(site.card, done);
+});

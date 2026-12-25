@@ -30,6 +30,7 @@ export function stopSite(t: TestContext) {
     /** What becomes of the next stop that reaches the server. */
     fate: 'written' as 'written' | 'waits' | 'dies before it writes' | 'dies before it answers',
     signedOut: false,
+    legacy: false,
     /** Everything that reached a server, in order. */
     log: [] as string[],
     get card() { return [...root.querySelectorAll('.remote-latch-banner:not([hidden]) > *')].map((node) => node.textContent); },
@@ -100,7 +101,7 @@ export function stopSite(t: TestContext) {
     const orderId = writing ?? inForce;
     socket.emit({
       t: 'conn.state', ch: 0, mode: orderId ? 'restricted' : 'full', control: inForce ? 'killed' : 'active', latches: inForce ? ['killed'] : [],
-      persisted: !writing, ...(orderId && { orderId }), stateGeneration: String(generation),
+      persisted: !writing, ...(orderId && !site.legacy && { orderId }), stateGeneration: String(generation),
       controlGrant: false, brokerFencePending: false, recoveryAvailable: true,
     });
     if (orderId) return;
@@ -118,6 +119,7 @@ export function stopSite(t: TestContext) {
     // The two numbers are the same, or this is not the contract.
     site.log.push(new Headers(init?.headers).get('idempotency-key') === orderId ? orderId : 'two numbers');
     if (site.signedOut) return new Response(null, { status: 401 });
+    if (site.legacy) { inForce = orderId; say(); return Response.json({ ok: true }); }
     const known = receipts.get(orderId);
     const answer = (status: number, code?: string, persisted = true) => new Response(JSON.stringify({
       fenced: Boolean(inForce ?? writing), persisted, enforced: status === 200, ...(code && { code }),
