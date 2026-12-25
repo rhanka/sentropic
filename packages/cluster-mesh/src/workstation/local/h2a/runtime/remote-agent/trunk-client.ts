@@ -181,7 +181,6 @@ const DEFINITIVE_AUTH_ERRORS = new Set([
   "tenant-mismatch",
   "mesh-mismatch",
   "endpoint-mismatch",
-  "challenge-expired",
   "challenge-replayed",
   "challenge-mismatch",
   "unknown-challenge",
@@ -714,6 +713,7 @@ export class TrunkClient {
   readonly #clockSampler: QualifiedClockSampler;
   #hardDeadlineBootMs: number | null = null;
   #pairing?: PairingRenewal;
+  #pairedKeyId?: string;
   #renewalFailure?: RenewalReason;
   #siteTimebox = false;
   #workerLifetime?: { onReady: () => void; onEnd: (cause: TrunkLinkTerminationCause) => void };
@@ -1188,7 +1188,9 @@ export class TrunkClient {
   }
 
   #loadKey(env: Readonly<Record<string, string | undefined>>) {
-    return loadNodeKey({ ...this.#opts.nodeKeyOptions, env: this.#opts.nodeKeyOptions?.env ?? env });
+    const options = { ...this.#opts.nodeKeyOptions, env: this.#opts.nodeKeyOptions?.env ?? env };
+    const key = loadNodeKey(options);
+    return key.state === "missing" ? loadNodeKey(options) : key;
   }
 
   #cancelRenewal(): void {
@@ -1211,6 +1213,7 @@ export class TrunkClient {
   }
 
   #createRenewal(keyId: string): PairingRenewal {
+    this.#pairedKeyId = keyId;
     const binding = this.#opts.enrolment;
     const directory = resolveNodeKeyDir({ ...this.#opts.nodeKeyOptions,
       env: this.#opts.nodeKeyOptions?.env ?? this.#resolveEnv() });
@@ -1219,6 +1222,9 @@ export class TrunkClient {
       renew: async signal => {
         const pairedKey = () => {
           const key = this.#loadKey(this.#resolveEnv());
+          // An I/O or parse failure proves no loss. Abort this exchange and
+          // retry from the challenge, never sign with a previously read key.
+          if (key.state === "invalid") throw new Error("node-key-unreadable");
           return key.state === "present" && key.nodeId === binding.nodeId && key.keyId === keyId ? key : null;
         };
         const key = pairedKey();
@@ -1305,6 +1311,17 @@ export class TrunkClient {
     }
 
     const keyResult = this.#loadKey(guard.env);
+    if (this.#pairing) {
+      if (keyResult.state === "invalid") {
+        this.#scheduleReconnectBackoff();
+        return { ok: true };
+      }
+      if (keyResult.state !== "present" || keyResult.nodeId !== this.#opts.enrolment.nodeId ||
+          keyResult.keyId !== this.#pairedKeyId) {
+        this.#refuseRenewal("node-key-unavailable");
+        return { ok: false, reason: "node-key-unavailable" };
+      }
+    }
     if (keyResult.state === "missing") {
       this.#state = "node-key-missing";
       this.#persistStatus({
@@ -1528,9 +1545,14 @@ export class TrunkClient {
     conn.expectedInboundSeq += 1;
 
     if (conn.authority && rec.ch === 0 && this.#pairing) {
-      if (rec.t === "err" && rec.code === "killed") return this.#handleTerminalCause(conn, "killed", "killed");
+      // Only an explicit order can latch a stop. Approval lookup can fail
+      // for several reasons, including a pending verification.
+      if (rec.t === "err" && (rec.code === "killed" || rec.code === "public-key-revoked")) {
+        if (!this.#fenceIfExpired(conn)) this.#handleConnectionLoss(conn, "site-approval-lost", true);
+        return;
+      }
       const code = rec.t === "err" ? rec.code : rec.t === "enrol.lifecycle" ? rec.kind : null;
-      if (code === "public-key-revoked" || code === "enrolment-revoked") {
+      if (code === "enrolment-revoked") {
         return this.#refuseRenewal("enrolment-revoked");
       }
       if (code === "step-up-required" || code === "enrolment-refresh-expired" ||
@@ -1739,11 +1761,16 @@ export class TrunkClient {
       return null;
     }
     const key = this.#loadKey(guard.env);
+    if (this.#pairing && key.state === "invalid") {
+      this.#handleConnectionLoss(conn, "node-key-unreadable", true);
+      return null;
+    }
     const current = this.#opts.enrolment;
     if (key.state !== "present" || key.nodeId !== payload.nodeId || key.privateKeyPem !== conn.loadedPrivateKeyPem ||
         current.nodeId !== payload.nodeId || current.enrolmentRef !== payload.enrolmentRef ||
         current.endpoint !== payload.endpoint || current.tenantId !== payload.tenantId || current.meshId !== payload.meshId) {
-      this.#handleHandshakeError(conn, { code: "identity-mismatch", retryable: false });
+      if (this.#pairing) this.#refuseRenewal("node-key-unavailable");
+      else this.#handleHandshakeError(conn, { code: "identity-mismatch", retryable: false });
       return null;
     }
     const server = this.#serverClock(conn);
@@ -1798,7 +1825,7 @@ export class TrunkClient {
 
   #handleHandshakeError(conn: ActiveConnectionState, err: Pick<TrunkErrorRecord, "code" | "retryable" | "retryAfterMs">): void {
     const code = err.code;
-    if (conn.query && code === "challenge-expired") return this.#handleConnectionLoss(conn, code, true);
+    if (code === "challenge-expired") return this.#handleConnectionLoss(conn, code, true);
     this.#teardownConnection(conn, code, { notifyLoss: false });
     if (code === "handshake_busy") {
       this.#state = "handshake-busy";

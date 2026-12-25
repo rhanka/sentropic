@@ -1,4 +1,7 @@
-import { expect, it } from 'vitest';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { expect, it, vi } from 'vitest';
+import { deleteNodeKey, generateNodeKey } from '../../src/workstation/enrolment-client/node-key.js';
 import { REMOTE_CONTROL_ENV } from '../../src/workstation/consent/env.js';
 import { readRemoteControlKillFlag, setRemoteControlKillFlag } from '../../src/workstation/local/h2a/runtime/remote-agent/service.js';
 import { disableRemoteControlServing, readRemoteControlServingState } from '../../src/workstation/local/h2a/runtime/remote-agent/serving-state.js';
@@ -9,10 +12,10 @@ import { epoch } from './fixtures/rolling-link.js';
 it.each([
   [{ offline: 14 * day }, 'enrolment-refresh-expired', 'window'],
   [{ offline: 90 * day }, 'enrolment-hard-expired', 'expired'],
-  [{ clientVersion: 'other/1.0' }, 'step-up-required', 'verification'],
-] as const)('refuses before opening, explains the stop after worker cleanup and never loops (%s)', async (opts, reason, advice) => {
+] as const)('closes the first dial on confirmed expiry, explains the stop after cleanup and never loops (%s)', async (opts, reason, advice) => {
   const link = await pairingSite(opts);
-  expect(link.sockets).toHaveLength(0);
+  expect(link.sockets).toHaveLength(1);
+  expect(link.sockets[0].close).toHaveBeenCalledOnce();
   expect(link.client.readLinkStatus()?.reason).toBe(reason);
   expect(link.posts()).toHaveLength(1);
   await link.tick(91 * day);
@@ -97,7 +100,7 @@ it('keeps the earlier site cutoff and treats explicit hard expiry as final', asy
 });
 
 it.each([
-  ['err', { code: 'public-key-revoked', retryable: false }, 'revoked'],
+  ['err', { code: 'enrolment-revoked', retryable: false }, 'revoked'],
   ['err', { code: 'enrolment-refresh-expired', retryable: false }, 'auth-refused'],
   ['enrol.lifecycle', { kind: 'step-up-required' }, 'auth-refused'],
 ] as const)('heeds a live site refusal %s %j before timers can refresh it', async (type, fields, state) => {
@@ -121,4 +124,64 @@ it('scans a wake batch for a queued kill before any renewal proof', async () => 
   expect(link.requests).toHaveLength(2);
   expect(readRemoteControlKillFlag(link.box.root).kill).toBe(true);
   expect(link.sockets).toHaveLength(1);
+});
+
+it.each(['killed', 'public-key-revoked'])('loses only the open connection on err %s', async code => {
+  for (const active of [false, true]) {
+    const link = await pairingSite();
+    const ended = vi.fn();
+    link.client.watchWorkerLifetime(vi.fn(), ended);
+    const socket = link.sockets[0];
+    socket.admit(active, day);
+    socket.receive('err', { code, retryable: false });
+    expect(socket.close).toHaveBeenCalledOnce();
+    expect(link.client.getState()).toBe('disconnected');
+    expect(link.client.getAuthority()).toBeNull();
+    expect(readRemoteControlKillFlag(link.box.root).kill).toBe(false);
+    await link.tick();
+    expect(link.sockets).toHaveLength(2);
+    link.admit(day);
+    expect(ended).not.toHaveBeenCalled();
+    link.client.stop();
+  }
+});
+
+it('obtains a new direct challenge after sleep during legacy authentication', async () => {
+  const link = await pairingSite({ legacy: true });
+  link.sockets[0].hello({ linkQuery: undefined });
+  link.sockets[0].receive('err', { code: 'challenge-expired', retryable: false });
+  await link.tick(1000);
+  expect(link.sockets).toHaveLength(2);
+  const next = link.admit(day);
+  expect(next.sent[0].signature).not.toBe(link.sockets[0].sent[0].signature);
+  link.client.stop();
+});
+
+it.each(['replaced', 'unreadable'])('never signs after the key becomes %s between challenge and proof', async change => {
+  const link = await pairingSite();
+  const socket = link.admit(day);
+  const file = join(link.box.configDir, 'remote', 'keyring', link.node.keyId + '.json');
+  const original = readFileSync(file);
+  link.transport.mockImplementationOnce(async req => {
+    const response = await link.handle(req);
+    if (change === 'replaced') {
+      deleteNodeKey(link.box);
+      expect(generateNodeKey(link.box).state).toBe('present');
+    } else writeFileSync(file, 'unreadable');
+    return response;
+  });
+  link.advance(12 * hour, false);
+  socket.receive('pong', { at: link.store.now() });
+  await link.tick();
+  expect(link.posts()).toHaveLength(1);
+  if (change === 'replaced') {
+    expect(link.client.getAuthority()).toBeNull();
+    expect(link.client.readLinkStatus()?.reason).toBe('node-key-unavailable');
+  } else {
+    writeFileSync(file, original);
+    await link.tick(2000);
+    expect(link.posts()).toHaveLength(2);
+    expect(link.sockets).toHaveLength(2);
+  }
+  link.client.stop();
 });
