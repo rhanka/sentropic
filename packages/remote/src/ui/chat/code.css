@@ -17,6 +17,8 @@
   .remote-brand-family, .remote-globe { display: none; }
 }
 @media (max-width: 22.499rem) { .remote-stop { inline-size: min-content; white-space: normal; } }
+/* What is said of a stop, above its card, keeps away from the side of the screen like the rest of the page. */
+.st-appShell__topChrome > p:not(:empty) { padding: var(--st-spacing-2) var(--st-spacing-4); }
 
 /* Embedded Elements adapter. Inherit the host theme and its inverse terminal. */
 st-chat-code-workspace {
@@ -45,6 +47,8 @@ st-chat-code-workspace > * { min-inline-size: 0; min-block-size: 0; overflow: au
 st-chat-code-workspace > aside { grid-template-columns: minmax(0, 1fr); }
 /* The list has the whole height of its column. The design system cuts it under 64rem, where its own panels are stacked. */
 #remote-root st-chat-code-workspace > aside > .st-appShell__panelRegion { max-block-size: none; }
+/* A list that has nothing to say leaves no empty band above the card that speaks for it. */
+#remote-root st-chat-code-workspace > aside > st-chat-session-list:has(> :empty) { display: none; }
 @media (max-width: 47.999rem) {
   .st-appShell__body > st-chat-code-workspace { grid-template-columns: minmax(0, 1fr); }
 }
@@ -69,8 +73,20 @@ st-chat-code-workspace > #main-panel {
 #main-panel > [slot=empty] { grid-row: 1 / -1; align-self: safe center; min-inline-size: 0; }
 #main-panel pre, #main-panel strong { white-space: pre-wrap; overflow-wrap: anywhere; }
 /* A command stays inside its card on a phone, and all of it can be read: the panel scrolls, not the block. */
-#main-panel > [slot=empty] pre { inline-size: 100%; max-block-size: none; min-inline-size: 0; padding-inline: .875rem; }
-#main-panel > [slot=empty] code { white-space: inherit; }
+#main-panel :is([slot=empty], .remote-guide) pre { inline-size: 100%; max-block-size: none; min-inline-size: 0; padding-inline: .875rem; }
+#main-panel :is([slot=empty], .remote-guide) code { white-space: inherit; }
+#main-panel :is([slot=empty], .remote-guide) p { text-wrap: balance; }
+.remote-command { display: block; padding-inline-start: 2ch; text-indent: -2ch; }
+.remote-option { white-space: nowrap; }
+/* Beside an open session they unfold in a part of the page that scrolls, and the screen of the session stays in sight. */
+#main-panel .remote-guide { flex: 1 0 100%; max-block-size: 50dvh; min-inline-size: 0; overflow: auto; }
+.remote-guide > summary { cursor: pointer; padding-block: .75rem; }
+.remote-guide > * + * { margin-block-start: var(--st-spacing-2); }
+/* One numbering for all the steps of the page. A number is not a part of its command: it is never selected nor copied. */
+[slot=empty], .remote-guide { counter-reset: remote-step; }
+.remote-step { counter-increment: remote-step; display: block; padding-inline-start: 1.75em; position: relative; }
+.remote-step + .remote-step { margin-block-start: .5em; }
+.remote-step::before { color: var(--st-semantic-text-secondary); content: counter(remote-step); inset-inline-start: 0; position: absolute; user-select: none; }
 #main-panel > [slot=header-actions] strong { flex: 1 1 100%; }
 #main-panel > [slot=header-actions] > div { align-self: start; display: flex; flex-wrap: wrap; gap: var(--st-spacing-1); }
 /* The state of the session has a line of its own under the buttons. On a phone it has the place beside the last one, and its height:

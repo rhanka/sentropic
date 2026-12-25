@@ -270,11 +270,11 @@ test('an empty list always says why, and what to do next', async t => {
   socket.ready();
   assert.match(said(), /Loading your sessions…$/, 'a silence is not an answer yet');
   assert.equal(panel.hidden, true);
-  // The site answers, and still names no workstation.
-  app.setSiteConnectionFailed();
-  const absent = messages['sessions.noWorkstation'].en;
-  assert.ok(said().endsWith(absent));
-  assert.equal(panel.hidden, false);
+  // The site answers, and still names no workstation: the page beside the list says it, once.
+  app.setSiteConnection({});
+  const absent = messages['empty.none'].en + messages['workstation.gone'].en;
+  assert.doesNotMatch(said(), /workstation|Loading/);
+  assert.deepEqual([panel.hidden, panel.textContent], [false, absent]);
   socket.emit({ ...snapshotEnd(1, 'desk', 'a'), ...nothing });
   assert.ok(said().endsWith(restart));
   assert.equal(panel.querySelector('code')!.textContent, "h2a remote on 'SESSION_NAME' --confirm on");
@@ -284,13 +284,14 @@ test('an empty list always says why, and what to do next', async t => {
   socket.emit(snapshotEnd(3, 'desk', 'b'));
   assert.doesNotMatch(said(), /no session is shared/);
   socket.emit({ ...snapshotEnd(4, 'desk', 'c'), ...nothing, offline: true });
-  assert.ok(said().startsWith(absent));
+  assert.equal(panel.textContent, absent);
   assert.match(said(), /Build review.*workstation away/s);
+  assert.doesNotMatch(said(), /Your workstation/);
   button(f.root, 'Build review').click();
   assert.equal(f.surfaces.length, 0);
   socket.emit(snapshotPart(5, 'desk', 'd', [work]));
   socket.emit(snapshotEnd(6, 'desk', 'd'));
-  assert.doesNotMatch(said(), /not connected|away/);
+  assert.doesNotMatch(said() + panel.textContent, /not connected|away/);
 
   // The page loses its own connection: the same sessions wait for it. Then none is shared any more.
   socket.handlers.close();

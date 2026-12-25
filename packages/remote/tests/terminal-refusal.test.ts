@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import type { BrowserErrorCode } from '../src/broker/protocol.ts';
+import { GONE_MS } from '../src/ui/catalogue/absence.ts';
 import { mountRemote } from '../src/ui/catalogue/index.ts';
 import { messages } from '../src/ui/i18n/messages.ts';
 import type { MessageKey } from '../src/ui/i18n/messages.ts';
@@ -44,13 +45,19 @@ function open(t: TestContext) {
   list(0);
   button(f.root, work.name!).click();
   const bar = f.root.querySelector<HTMLElement>('[slot=header-actions]')!;
+  /** The buttons that a finger can reach: one that is hidden or closed is not among them. */
+  const reachable = () => [...bar.querySelectorAll('button')].filter((node) => !node.closest('[hidden]') && !node.disabled);
+  const offered = () => reachable().map((node) => node.textContent);
   return {
-    ...f, list, retry: () => waits.pop()!(),
+    ...f, list, offered, retry: () => waits.pop()!(),
     refuse: (code: string, retryable = false, ch = 2) => f.sockets.at(-1)!.emit({ t: 'err', ch, code, retryable } as never),
     said: () => bar.querySelector('[role=status]')!.textContent!.split(' · ')[0],
-    tap: (name: string) => [...bar.querySelectorAll('button')].find(({ textContent }) => textContent === name)!.click(),
+    tap(name: string) {
+      const target = reachable().find(({ textContent }) => textContent === name);
+      assert.ok(target, `${name}: not on screen, only ${offered()}`);
+      target.click();
+    },
     clock: () => { const node = bar.querySelector<HTMLElement>('[aria-hidden=true]')!; return node.hidden ? undefined : node.textContent; },
-    offered: () => [...bar.querySelectorAll('button')].filter((node) => !node.closest('[hidden]') && !node.disabled).map((node) => node.textContent),
     screen: () => f.root.querySelector<HTMLElement>('.remote-screen')!,
     sent: (type: string, index = f.sockets.length - 1) => f.sockets[index].sent.filter((record) => record.t === type),
     /** The openings asked for on this connection, in order. */
@@ -112,6 +119,8 @@ test('a refusal goes back to the list, on another connection or on a new page, a
   late.refuse('timebox-expired');
   late.tap('Reconnect');
   assert.equal(late.said(), 'Connecting…');
+  late.sockets[1].ready();
+  late.sockets[1].emit(site(undefined, '1'));
   late.list(1);
   assert.deepEqual([late.said(), late.sent('term.open').length], ['Opening terminal…', 1]);
 
@@ -161,7 +170,7 @@ test('nothing dark is on the page before something is written on it, and a cut o
   assert.equal(silent.screen().classList.contains('remote-screen-blank'), false, 'who types sees where');
 });
 
-test('a cut says what happens from its first second, and how long it lasts', (t) => {
+test('a workstation that is gone says so from its first second, and a cut of the page how long it lasts', (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: 1_000_000 });
   const page = open(t);
   const [socket] = page.sockets;
@@ -169,16 +178,18 @@ test('a cut says what happens from its first second, and how long it lasts', (t)
   socket.emit(output);
   assert.equal(page.clock(), undefined);
   socket.emit({ ...snapshotEnd(3, 'desk', 'cut'), partCount: 0, totalRows: 0, offline: true } as never);
-  assert.deepEqual([page.said(), page.clock()], [en('terminal.cut'), 'for 0 s']);
+  assert.deepEqual([page.said(), page.clock()], [en('workstation.gone'), undefined]);
+  t.mock.timers.tick(GONE_MS - 1);
+  assert.deepEqual([page.said(), page.clock()], [en('workstation.gone'), undefined]);
+  t.mock.timers.tick(1);
+  assert.deepEqual([page.said(), page.clock()], [en('workstation.late'), undefined]);
+
+  // Then the page loses its own link: it comes back by itself, and says since when.
+  socket.handlers.close();
+  assert.deepEqual([page.said(), page.clock()], [en('terminal.resuming'), 'for 0 s']);
   t.mock.timers.tick(12_000);
   assert.equal(page.clock(), 'for 12 s');
-  t.mock.timers.tick(AWAY_MS - 12_000);
-  assert.deepEqual([page.said(), page.clock()], [en('terminal.away'), 'for 47 s']);
-  t.mock.timers.tick(80_000);
-  assert.equal(page.clock(), 'for 2 min');
-
-  // Then the page loses its own link: another sentence, and the same cut.
-  socket.handlers.close();
+  t.mock.timers.tick(110_000);
   assert.deepEqual([page.said(), page.clock()], [en('terminal.resuming'), 'for 2 min']);
   assert.equal(Buffer.concat(page.surfaces[0].chunks).toString(), 'hello', 'the content stays');
   page.retry();
@@ -197,7 +208,7 @@ test('a quarantine keeps its reason and a way out at each of its announces, and 
   page.retry();
   const [, socket] = page.sockets;
   socket.ready();
-  assert.deepEqual([page.said(), page.asked().length], [en('refused.node-quarantined'), 0]);
+  assert.deepEqual([page.said(), page.asked().length], [en('terminal.resuming'), 0]);
   const doc = page.window.document;
   const lift = doc.body.appendChild(doc.createElement('button'));
   lift.focus();
@@ -210,7 +221,7 @@ test('a quarantine keeps its reason and a way out at each of its announces, and 
 
   // Someone lifts it. The workstation comes back later, and the first list already holds the session.
   socket.emit(site(undefined, '3'));
-  assert.deepEqual([page.asked().length, page.said()], [0, en('terminal.cut')], 'before its workstation is there, the site could only refuse');
+  assert.deepEqual([page.asked().length, page.said()], [0, en('workstation.gone')], 'before its workstation is there, the site could only refuse');
   page.list(1);
   assert.equal(page.asked().length, 1);
   const again = page.asked()[0] as { t: string; ch: number; afterSeq: number | null };
@@ -257,13 +268,10 @@ test('a try made during a quarantine is told the same reason, and nothing wakes 
 test('a silent database takes nothing from the screen: the page resumes by itself, once, at the right place', (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const page = open(t);
-  page.sockets[0].emit(opened);
-  page.sockets[0].emit(output);
-  page.sockets[0].emit(site(undefined, '2'));
-  page.sockets[0].handlers.close();
-  page.retry();
-  const [, socket] = page.sockets;
-  socket.ready();
+  const [socket] = page.sockets;
+  socket.emit(opened);
+  socket.emit(output);
+  socket.emit(site(undefined, '2'));
   // The lock of a restart is one more name that this page does not know: it holds, and says no more.
   for (const more of [holds, { mode: 'restricted', control: 'held', latches: ['held'], persisted: false }]) {
     socket.emit(site(undefined, '2', more));
@@ -273,7 +281,8 @@ test('a silent database takes nothing from the screen: the page resumes by itsel
   }
   page.refuse('broker-generation-unconfirmed', true, page.asked().at(-1)!.ch);
   const before = page.asked().length;
-  page.list(1);
+  socket.emit(snapshotPart(3, 'desk', 'b', [work]));
+  socket.emit(snapshotEnd(4, 'desk', 'b'));
   assert.equal(page.asked().length, before, 'nothing wakes before the site serves');
   socket.emit(site(undefined, '2'));
   const [again, ...more] = page.asked().slice(before) as { t: string; ch: number; afterSeq: number | null }[];
@@ -281,6 +290,9 @@ test('a silent database takes nothing from the screen: the page resumes by itsel
   socket.emit({ ...opened, ch: again.ch });
   assert.deepEqual([page.said(), page.text(), page.sent('term.in').length], ['Viewing only', 'hello', 0]);
 });
+
+/** After a stop, a terminal whose workstation is not back yet: the page waits for it like after any other absence. */
+const waits = `${en('terminal.closedByStop')} ${en('workstation.gone')}`;
 
 test('a stop ends every terminal, and nothing opens one again by itself after its lift', (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -310,34 +322,39 @@ test('a stop ends every terminal, and nothing opens one again by itself after it
         [en('terminal.closedByStop'), '', 'Back to the list', false], name);
     }
     const count = page.asked().length;
+    button(page.root, work.name!).click();
+    assert.deepEqual([page.said(), page.asked().length], [en('terminal.closedByStop'), count], name + ': its row only leads back to it');
     socket.emit(site(undefined, '3'));
-    // The program of the workstation stopped too: nothing here can open anything, and nothing says the contrary.
-    assert.deepEqual([page.said(), page.offered().some((text) => /again|control/.test(text!))], [en('stop.restart'), false], name);
+    const away = name === 'one that waits for its workstation';
+    assert.deepEqual([page.said(), page.offered().includes('Open again'), page.offered().includes('Take control')],
+      [away ? waits : en('terminal.closedByStop'), !away, false], name);
     t.mock.timers.tick(60 * 60_000);
     assert.equal(page.asked().length, count, name);
   }
 });
 
 test('after a stop a session opens again on a tap only once its workstation is back with the same share', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   const page = open(t);
   const [socket] = page.sockets;
   const now = () => [page.said(), page.offered().includes('Open again')];
   socket.emit(opened);
+  // The site cuts its workstation with the stop, and this one comes back after the lift.
+  socket.emit({ ...snapshotEnd(3, 'desk', 'cut'), partCount: 0, totalRows: 0, offline: true } as never);
   socket.emit(site('killed', '2'));
   socket.emit(site(undefined, '3'));
-  assert.deepEqual(now(), [en('stop.restart'), false]);
-  // The site knows this workstation, and it is not there. Its row shows what to do, and opens nothing.
-  socket.emit({ ...snapshotEnd(3, 'desk', 'cut'), partCount: 0, totalRows: 0, offline: true } as never);
   button(page.root, 'Back to the list').focus();
-  assert.deepEqual(now(), [en('stop.restart'), false]);
-  // It slept through the stop: its program goes on, with what it shared.
+  assert.deepEqual(now(), [waits, false]);
+  t.mock.timers.tick(GONE_MS);
+  assert.deepEqual(now(), [`${en('terminal.closedByStop')} ${en('workstation.late')}`, false]);
   socket.emit(snapshotPart(4, 'desk', 'b', [work]));
   socket.emit(snapshotEnd(5, 'desk', 'b'));
   assert.deepEqual(now(), [en('terminal.closedByStop'), true]);
   socket.emit({ ...snapshotEnd(6, 'desk', 'cut'), partCount: 0, totalRows: 0, offline: true } as never);
-  assert.deepEqual(now(), [en('terminal.closedByStop'), false], 'and it left again');
+  assert.deepEqual(now(), [waits, false], 'and it left again');
   socket.emit(snapshotPart(7, 'desk', 'c', [work]));
   socket.emit(snapshotEnd(8, 'desk', 'c'));
+  assert.deepEqual(now(), [en('terminal.closedByStop'), true], 'the button is on screen again with it');
   assert.equal(page.asked().length, 1, 'nothing opens by itself');
   page.tap('Open again');
   const [, again] = page.asked() as { t: string; ch: number; afterSeq: number | null }[];
@@ -443,7 +460,7 @@ test('an opening that the site keeps for later is asked for once, and leaves a w
   socket.emit({ ...snapshotEnd(5, 'desk', 'cut'), partCount: 0, totalRows: 0, offline: true } as never);
   kept();
   t.mock.timers.tick(OPEN_TIMEOUT_MS);
-  assert.deepEqual(now(), [en('terminal.cut'), false]);
+  assert.deepEqual(now(), [en('workstation.gone'), false]);
   socket.emit(snapshotPart(6, 'desk', 'c', [work]));
   socket.emit(snapshotEnd(7, 'desk', 'c'));
   socket.emit({ ...opened, ch: 3 });
@@ -562,8 +579,8 @@ test('a terminal that another server of the site takes over is asked for once, w
     if (meanwhile !== 'nothing') {
       next.emit(locked ? site('quarantined', '2') : site(undefined, '2', holds));
       assert.deepEqual([page.said(), page.text()], locked ? [en('refused.node-quarantined'), ''] : [en('terminal.resuming'), 'hello']);
-      next.emit(site(undefined, '3'));
     }
+    next.emit(site(undefined, '3'));
     assert.equal(page.asked().length, 0);
     page.list(1);
     const [again] = page.asked() as { t: string; ch: number; afterSeq: number | null }[];
@@ -575,7 +592,7 @@ test('a terminal that another server of the site takes over is asked for once, w
 });
 
 test('a terminal that waits for the list of another server leaves a way out when it lasts, and still comes back by itself', (t) => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   const page = open(t);
   page.sockets[0].emit(opened);
   page.sockets[0].emit(output);
@@ -584,6 +601,7 @@ test('a terminal that waits for the list of another server leaves a way out when
   page.retry();
   const [, next] = page.sockets;
   next.ready();
+  next.emit(site(undefined, '2'));
   const now = () => [page.said(), page.offered().includes('Try again'), page.asked().length, page.text()];
   t.mock.timers.tick(OPEN_TIMEOUT_MS - 1);
   assert.deepEqual(now(), [en('terminal.resuming'), false, 0, 'hello']);
@@ -596,7 +614,9 @@ test('a terminal that waits for the list of another server leaves a way out when
   page.refuse('not-available', true, page.asked()[0].ch);
   assert.deepEqual(now(), [en('terminal.resuming'), false, 1, 'hello']);
   t.mock.timers.tick(AWAY_MS);
-  assert.deepEqual(now(), [en('terminal.away'), false, 1, 'hello']);
+  assert.deepEqual(now(), [en('workstation.gone'), false, 1, 'hello']);
+  t.mock.timers.tick(GONE_MS);
+  assert.deepEqual(now(), [en('workstation.late'), false, 1, 'hello']);
   page.list(1);
   next.emit({ ...opened, ch: page.asked()[1].ch });
   assert.deepEqual([now(), page.offered().includes('Take control')], [['Viewing only', false, 2, 'hello'], true]);
@@ -610,6 +630,7 @@ test('a terminal that opens on a tap before the list of another server came can 
   page.sockets[0].handlers.close();
   page.retry();
   page.sockets[1].ready();
+  page.sockets[1].emit(site(undefined, '2'));
   t.mock.timers.tick(OPEN_TIMEOUT_MS);
   page.tap('Try again');
   page.sockets[1].emit({ ...opened, ch: page.asked()[0].ch });

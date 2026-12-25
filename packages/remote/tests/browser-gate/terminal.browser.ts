@@ -4,10 +4,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Page } from 'playwright';
+import { GONE_MS } from '../../src/ui/catalogue/absence.ts';
 import { messages } from '../../src/ui/i18n/messages.ts';
 import type { MessageKey } from '../../src/ui/i18n/messages.ts';
 import { liveBrowser, running, screenshots } from '../fixtures/live/chromium.ts';
 import { workstation } from '../fixtures/live/peers.ts';
+import { numberStops } from '../fixtures/live/stops.ts';
 import { tape, weeklyReport } from '../fixtures/ui/tape.ts';
 
 const name = 'Weekly report';
@@ -114,6 +116,10 @@ test('should leave a way out of a repair that goes nowhere: one tap, and the ter
 
 test('should say why a session does not open, who took control and what a cut does, each with its way out', async (t) => {
   const { live, page, confirmPasskey } = await liveBrowser(t);
+  await page.route('**/api/v1/enrollment/site-connection', (route) => route.fulfill({ json: {
+    endpoint: 'wss://remote.example/trunk/v1', meshId: 'mesh-1', tenantId: 'tenant-1', enrolmentRef: 'enrolment-1',
+  } }));
+  await page.reload();
   const desk = await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name });
   const bar = page.locator('[slot=header-actions]');
   const says = (key: MessageKey) => bar.getByText(fr(key)).waitFor({ timeout: 5_000 });
@@ -140,15 +146,72 @@ test('should say why a session does not open, who took control and what a cut do
   assert.equal(await offer('control.takeAgain').isEnabled(), true);
   await screenshots(page, 'terminal-taken-back');
 
+  await page.clock.install();
   desk.drop();
-  await bar.getByText(fr('terminal.cut')).waitFor({ timeout: 1_000 });
-  await bar.getByText('depuis 2 s').waitFor({ timeout: 5_000 });
+  await says('workstation.gone');
   assert.equal(await screen.getByText('report ready').isVisible(), true, 'a cut takes nothing off the screen');
   await screenshots(page, 'terminal-cut');
+  await page.clock.fastForward(GONE_MS);
+  await says('workstation.late');
+  assert.equal(await screen.getByText('report ready').isVisible(), true);
+  await screenshots(page, 'terminal-late');
+  await bar.getByText(fr('empty.guide')).click();
+  assert.match(await bar.locator('pre').first().innerText(), /'enrolment-1'\s+h2a remote down\s+h2a remote up --confirm up$/);
+  await screenshots(page, 'terminal-commands');
+  await page.setViewportSize({ width: 360, height: 780 });
+  await page.screenshot({ path: '/shots/terminal-commands-360.png', animations: 'disabled' });
+  const cut = await page.evaluate(() => [document.documentElement, ...document.querySelectorAll('.remote-guide, .remote-guide pre')]
+    .filter((node) => node.scrollWidth > node.clientWidth).map(({ tagName }) => tagName));
+  assert.deepEqual(cut, [], 'every command can be read');
+});
+
+test('should send a stop again to the next server before anything opens there, when the first one dies on it', async (t) => {
+  const { live, page, dropConnections } = await liveBrowser(t, { controlStateStore: running() });
+  const desk = await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name });
+  await numberStops(page);
+  await page.getByRole('button', { name, exact: true }).click();
+  await desk.opening();
+  desk.output('before the stop');
+  await page.locator('#terminal-output').getByText('before the stop').waitFor();
+
+  // All that leaves the page from here on, on its two ways, in order.
+  const sent: string[] = [];
+  const bodies: unknown[] = [];
+  page.on('websocket', (link) => link.on('framesent', ({ payload }) => {
+    const { t: kind } = JSON.parse(String(payload)) as { t: string };
+    if (kind === 'term.open' || kind === 'resume') sent.push(kind);
+  }));
+  // The site is not down for long: it serves again, and gives its list, before it gets the stop.
+  const listed = page.waitForEvent('websocket', { timeout: 10_000 })
+    .then((link) => link.waitForEvent('framereceived', ({ payload }) => String(payload).includes('cat.snapshot.end')));
+  let answer = () => {};
+  const waits = new Promise<void>((resolve) => { answer = resolve; });
+  await page.route('**/api/v1/kill', async (route) => {
+    bodies.push(route.request().postDataJSON());
+    if (sent.push(route.request().headers()['idempotency-key']) > 1) { await waits; await route.continue(); return; }
+    dropConnections();
+    await route.abort();
+  });
+  await page.getByRole('button', { name: fr('stop.allName'), exact: true }).click();
+  await page.getByRole('button', { name: fr('stop.confirm'), exact: true }).click();
+  await listed;
+  const card = page.locator('.remote-latch-banner');
+  await page.waitForTimeout(300);
+  assert.equal((await card.innerText()).trim(), fr('stop.writing'));
+  await screenshots(page, 'stop-not-written');
+  const [order] = sent;
+  assert.deepEqual(sent, [order, order], 'the same stop leaves with the link, and nothing opens');
+  assert.deepEqual(bodies, sent.map((orderId) => ({ orderId, revokeKey: false })));
+  answer();
+  await card.getByText(/^Tu as tout arrêté à \d\d:\d\d$/).waitFor({ timeout: 5_000 });
+  await card.getByRole('button', { name: fr('recover.reactivate'), exact: true }).waitFor({ timeout: 5_000 });
+  assert.deepEqual([...new Set(sent)], [order]);
+  assert.deepEqual(await page.evaluate(() => Object.keys(localStorage)), [], 'the page forgets it');
 });
 
 test('should end the terminal with the general stop, and open its session again once the workstation shares it anew', async (t) => {
   const { live, page, confirmPasskey } = await liveBrowser(t, { controlStateStore: running() });
+  await numberStops(page);
   const share = (sids: readonly string[], shareRevision: string) => workstation(t, live, sids, 'state.active', { workspaceId: 'ws-live', name, shareRevision });
   const bar = page.locator('[slot=header-actions]');
   const says = (key: MessageKey) => bar.getByText(fr(key)).waitFor({ timeout: 5_000 });
@@ -175,8 +238,8 @@ test('should end the terminal with the general stop, and open its session again 
   await press('recover.reactivate');
   await confirmPasskey(await popup);
   await page.getByText(fr('recover.done'), { exact: true }).waitFor({ timeout: 5_000 });
-  await says('stop.restart');
-  assert.equal(await bar.getByRole('button', { name: fr('terminal.reopen'), exact: true }).count(), 0, 'the program of the workstation stopped too');
+  await says('terminal.closedByStop');
+  assert.equal(await bar.getByRole('button', { name: fr('terminal.reopen'), exact: true }).count(), 0, 'its workstation is not back');
   await screenshots(page, 'terminal-stop-lifted');
 
   // The person starts it again there. Its shares are gone, then this one comes back as a new one.
@@ -204,17 +267,19 @@ test('should keep the buttons, and what is under them, in their place through a 
   for (const width of [412, 768, 1440]) {
     await page.setViewportSize({ width, height: 900 });
     // Each place where the buttons are drawn and where the bar ends, with what it says then.
-    await page.evaluate(() => {
+    await page.evaluate(() => new Promise<void>((seen) => {
       const places = new Map<string, string>();
       const bar = document.querySelector('[slot=header-actions]')!;
       const look = () => {
         const { top } = bar.querySelector('.st-filterBar')!.getBoundingClientRect();
         places.set([top, bar.getBoundingClientRect().bottom].map(Math.round).join(), bar.querySelector('[role=status]')!.textContent!);
+        seen();
         requestAnimationFrame(look);
       };
-      look();
       Object.assign(window, { places });
-    });
+      // The page takes its new width in the next frame: what shows before it is not of the cut.
+      requestAnimationFrame(look);
+    }));
     await context.setOffline(true);
     dropConnections();
     await bar.getByText(fr('terminal.resuming')).waitFor({ timeout: 5_000 });

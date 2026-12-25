@@ -22,6 +22,11 @@ class SocketFixture implements BrowserTransport {
   send(record: BrowserRecord) { this.sent.push(record); return true; }
   close() { this.closed = true; }
   ready() { this.handlers.open(); }
+  /** What the site says of itself first on each link: here it serves, and it asks for no passkey. */
+  serves() {
+    this.emit({ t: 'conn.state', ch: 0, mode: 'full', control: 'active', controlGrant: true, latches: [],
+      brokerFencePending: false, persisted: true, stateGeneration: '1', recoveryAvailable: false });
+  }
   emit(data: WithoutEnvelope<BrowserFrame>) {
     const frame = { ...data, v: 1, s: ++this.#sequence } as BrowserFrame;
     this.handlers.frame(frame, Buffer.byteLength(JSON.stringify(frame)));
