@@ -27,11 +27,52 @@ const TOKEN = assigned(TOKEN_NAME, '', String.raw`\[masked]|${QUOTED}|["'${'`'}\
 // cease being possible arrays as soon as their first item is prose.
 const JSON_START = /^\s*(?:$|\{\s*(?:$|["}])|\[\s*(?:$|[[{"\]\d-]|true|false|null|(?:t|tr|tru|f|fa|fal|fals|n|nu|nul)$))/;
 const PENDING = /-----BEGIN|\b(?:curl|wget|httpie|mysql|psql|sshpass|redis-cli)\b|(?:set-)?cookie:|--(?:password|token)\b/i;
+
+const USER_INFO = /:\/\/[^\s/:@]*:(?!\d{1,5}(?:[/?#]|$))/;
+// A physical wrap can divide one credential into two adjacent words.
+// A completed token or URL must never consume the next line of prose.
+function wrapStart(word: string) {
+  const token = /\bghp_(\w{0,19})$/.exec(word);
+  const user = USER_INFO.exec(word);
+  const password = user && !word.includes('@', user.index) ? user.index + user[0].length : undefined;
+  if (token || password !== undefined) return { token, password };
+}
+
+function wrappedValues(text: string, spans: [number, number][]) {
+  if (!text.includes('\n') || !(text.includes('ghp_') || text.includes('://'))) return;
+  const next = /\S+/y;
+  for (const match of text.matchAll(/\S+/g)) {
+    const end = match.index! + match[0].length;
+    const lf = text[end] === '\r' ? end + 1 : end;
+    if (text[lf] !== '\n') continue;
+    const start = wrapStart(match[0]);
+    if (!start) continue;
+    next.lastIndex = lf + 1;
+    const tail = next.exec(text)?.[0];
+    if (!tail) continue;
+    if (start.password !== undefined) {
+      const at = tail.lastIndexOf('@');
+      if (at >= 0) spans.push([match.index! + start.password, lf + 1 + at]);
+    }
+    if (start.token) {
+      const length = /^\w+/.exec(tail)?.[0].length ?? 0;
+      if (start.token[1]!.length + length >= 20) spans.push([match.index! + start.token.index, lf + 1 + length]);
+    }
+  }
+}
+
 export function beforeSecret(text: string): string {
   if (JSON_START.test(text) || (/^\s*"/.test(text) && !/^\s*"\s*"\s*"/.test(text))) return '';
   const line = text.lastIndexOf('\n') + 1;
   const pending = PENDING.exec(text.slice(line));
   let end = pending ? line + pending.index : text.length;
+  // complete() already holds the next unfinished word. Hold its possible
+  // first half too, including the cut between CR and LF.
+  if (/[\r\n]$/.test(text)) {
+    const stop = text.length - (text.endsWith('\r\n') ? 2 : 1);
+    const start = lastWord(text, 0, stop);
+    if (wrapStart(text.slice(start, stop))) end = Math.min(end, start);
+  }
   const name = trailingName.exec(text);
   if (name) end = Math.min(end, lastWord(text, name.index, name[0].trimEnd().length));
   for (const span of assignments(text)) {
@@ -55,7 +96,7 @@ function userInfo(text: string, spans: [number, number][]) {
   for (const match of text.matchAll(/\S+/g)) {
     const word = match[0], to = word.lastIndexOf('@');
     if (to < 0) continue;
-    const scheme = /:\/\/[^\s/:@]*:(?!\d{1,5}(?:[/?#]|$))/.exec(word);
+    const scheme = USER_INFO.exec(word);
     const from = scheme === null ? to : scheme.index + scheme[0].length;
     if (from < to) spans.push([match.index! + from, match.index! + to]);
     else for (const run of word.matchAll(/[^/]+/g)) {
@@ -70,6 +111,7 @@ function redact(text: string, conversation: boolean, spans: [number, number][]):
   userInfo(text, spans);
   for (const { from, to } of argumentsToMask(text)) if (to > from) spans.push([from, to]);
   if (conversation) {
+    wrappedValues(text, spans);
     for (const { from, to } of assignments(text)) if (to > from) spans.push([from, to]);
     for (const m of text.matchAll(BEARER)) spans.push([m.index! + m[1]!.length, m.index! + m[0].length]);
     for (const { from, to } of tableSecrets(text)) if (to > from) spans.push([from, to]);

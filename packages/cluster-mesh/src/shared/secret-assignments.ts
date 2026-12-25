@@ -1,4 +1,4 @@
-import type { Passage } from './secret-arguments.js';
+import { wordEnd, type Passage } from './secret-arguments.js';
 
 export const PASSWORD_NAME = String.raw`pass(?:words?|wd|phrase)|[_-]pass|pwd|mots?[ _-]de[ _-]passes?|mdp`;
 export const TOKEN_NAME = String.raw`secret|token|(?:api|secret|access|private)[ _-]?key`;
@@ -87,6 +87,23 @@ export function* assignments(text: string): Generator<Passage & { hold: number }
       /["'\x60]/.test(first) ? (text.startsWith(first.repeat(3), from) ? first.repeat(3) : first) : '';
     const property = /"$/.test(name) && head.endsWith('"') && /[{,]/.test(head);
     if (code && !quote && /[a-z_$]/i.test(first)) continue;
+    // Narrow only explicit shell arguments. An ordinary assignment can
+    // contain unquoted spaces. Keep the full mask for ambiguous expansions.
+    if (line + head.length === hit.index) {
+      const option = /(?:^|[ \t])--$/.test(head) && /^password=$/i.test(hit[0]) &&
+        quote !== '\\"' && first !== '{' && (first !== '[' || text.startsWith('[masked]', from));
+      const header = /^authorization:/i.test(hit[0]) && /(?:^|[ \t])(?:-H[ \t]*|--header(?:[ \t]+|=))["']$/.test(head);
+      if (option || header) {
+        let end = wordEnd(text, header ? hit.index - 1 : from);
+        if (end >= from && !/\$[({]|\x60/.test(text.slice(from, end)) &&
+            (end === text.length || /[ \t\r\n]/.test(text[end]!))) {
+          if (header && text[end - 1] === head.at(-1)) end--;
+          yield { from, to: end, hold };
+          pattern.lastIndex = end;
+          continue;
+        }
+      }
+    }
     let to = from;
     if (quote) {
       to = quotedEnd(text, from, quote);
