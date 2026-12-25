@@ -15,7 +15,7 @@
 - Live and paged answer text must come from the conversation reader.
   Passing raw text to the generic event helper no longer authorizes sending it.
 - The short status line shows the reason after `stopped`, for example
-  `link=stopped:hard-expired`. An ordinary `down` still shows `link=stopped`.
+  `link=stopped:enrolment-hard-expired`. An ordinary `down` still shows `link=stopped`.
 - After `/clear`, the pane hides the previous conversation's name even when Claude keeps it through the first question.
 - After a clean site shutdown, failed connections before the greeting follow
   ordinary retry delays. A lost authentication or activation reply still
