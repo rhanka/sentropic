@@ -105,7 +105,7 @@ export async function acquireAgyStartSpacing(
 
 /** Acquire a shared machine-wide flock slot with FIFO fairness, quota-block exit 75, memory/PSI guard, and start spacing. */
 export async function acquireProfileGate(
-  input: { readonly profile: HeadlessEngineProfile; readonly lane: string; readonly policy: WorkstationPolicy },
+  input: { readonly profile: HeadlessEngineProfile; readonly lane: string; readonly policy: WorkstationPolicy; readonly signal?: AbortSignal },
   deps: GateDeps = {},
 ): Promise<GateAdmission> {
   const { profile, lane, policy } = input, maxSlots = policy.gateSlots[profile];
@@ -118,6 +118,7 @@ export async function acquireProfileGate(
   store.putReservation({ id, pid: deps.ownerPid ?? process.pid, lane, queuedAtMs: startedAt });
   try {
     for (;;) {
+      input.signal?.throwIfAborted();
       const blocked = store.readQuotaBlock();
       if (blocked !== undefined) return { ok: false, code: 'lane-quota-blocked', exitCode: LANE_EXIT_REFUSED, reason: blocked.trim() || 'quota-block active' };
       const all = [...store.listReservations()].sort((a, b) => a.queuedAtMs - b.queuedAtMs || a.id.localeCompare(b.id));

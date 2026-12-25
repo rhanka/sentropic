@@ -16,10 +16,11 @@ import type { SupervisorDeps, SupervisorRunPlan } from './supervisor.js';
 import type { HeadlessLaneReceipt, LaneErrorCode, LaneState } from './types.js';
 
 export async function runStpLane(plan: SupervisorRunPlan, deps: SupervisorDeps, git: LanePrivateGitContext,
-  logs: HeadlessLaneReceipt['logs'], running: (unit: string) => void) {
+  control: AbortController, logs: HeadlessLaneReceipt['logs'], running: (unit: string) => void) {
   const { runId, req, runTmp, model, worktree: { worktree } } = plan;
-  const start = Date.now(), control = new AbortController(), { signal } = control;
-  let active = start, stalled = false, scopeUnit: string | undefined;
+  // The first abort wins, even if the child closes or a deadline passes during cleanup.
+  const start = Date.now(), { signal } = control;
+  let active = start, scopeUnit: string | undefined;
   const progress = (en: string, fr: string) => {
     active = Date.now();
     const line = `[stp · ${req.laneName}] ${inFrench(process.env) ? fr : en}\n`;
@@ -35,14 +36,13 @@ export async function runStpLane(plan: SupervisorRunPlan, deps: SupervisorDeps, 
     maxTurns: req.maxTurns!, maxTokens: req.maxTokens!, maxDurationMs: req.maxDurationMs! };
   const result = (state: LaneState, code?: LaneErrorCode, reason?: string) => ({ state, code, reason, scopeUnit,
     runDurationMs: Date.now() - start, effectiveModel: job.observed, turns: job.turns, tokens: job.tokens });
-  const timeout = () => { stalled = true; control.abort(); };
+  const timeout = () => control.abort('lane-stalled');
   const timer = setTimeout(timeout, job.maxDurationMs);
   const idle = createStpProcessProfile().defaultIdleTimeoutMs;
   const watchdog = setInterval(() => { if (Date.now() - active > idle) timeout(); }, deps.watchdogTickMs ?? 1000);
-  const stop = () => control.abort();
-  const signals = ['SIGHUP', 'SIGINT', 'SIGTERM'] as const;
-  for (const name of signals) process.on(name, stop);
+  const workerFailed = () => control.abort();
   try {
+    signal.throwIfAborted();
     progress('Preparing read-only workspace', 'Préparation du dossier en lecture seule');
     const cage = await stpCage(plan, git, signal);
     const prompt = maskText(masked(req.harness.prompt));
@@ -58,12 +58,12 @@ export async function runStpLane(plan: SupervisorRunPlan, deps: SupervisorDeps, 
     const kill = () => child.kill('SIGKILL');
     signal.addEventListener('abort', kill, { once: true });
     const closed = new Promise<number | null>(resolve => {
-      child.once('error', stop);
-      child.once('close', code => { if (!ending) stop(); resolve(code); });
+      child.once('error', workerFailed);
+      child.once('close', code => { if (!ending) workerFailed(); resolve(code); });
     });
     child.stderr!.resume();
-    child.stdin!.on('error', stop);
-    child.stdout!.on('error', stop);
+    child.stdin!.on('error', workerFailed);
+    child.stdout!.on('error', workerFailed);
     const lines = createInterface({ input: child.stdout!, crlfDelay: Infinity })[Symbol.asyncIterator]();
     const exchange = async (request: string) => {
       signal.throwIfAborted();
@@ -103,13 +103,14 @@ export async function runStpLane(plan: SupervisorRunPlan, deps: SupervisorDeps, 
     process.stderr.write(answer + '\n');
     return result('done');
   } catch (error) {
+    if (signal.reason === 'lane-stopped') return result('stopped');
+    const stalled = signal.reason === 'lane-stalled';
     progress(stalled ? 'Timed out' : 'Job failed', stalled ? 'Délai dépassé' : 'Échec du travail');
     if (stalled) return result('stalled', 'lane-stalled', 'Idle or duration limit');
     if (job.turns && job.observed !== model) return result('failed', 'lane-model-mismatch', 'Missing or different model');
     return result('failed', 'cli-process-failed', error instanceof Error && error.message === 'loop.allowPaid'
       ? 'Gateway requires loop.allowPaid' : job.refusal ?? 'stp could not complete the job under the requested limits');
   } finally {
-    for (const name of signals) process.off(name, stop);
     clearTimeout(timer); clearInterval(watchdog);
   }
 }

@@ -66,6 +66,13 @@ export async function executeSupervisedLane(plan: SupervisorRunPlan, deps: Super
     state, allowDocker: false, composeProjects: req.composeProjects ?? [], runTmp, resultPath, doneFile, startedAt, ...extra,
   });
   const finish = (state: LaneState, extra: Partial<Omit<HeadlessLaneReceipt, 'schema' | 'runId' | 'laneName' | 'conductor' | 'profile' | 'state' | 'retrySafe' | 'requestedModel' | 'networkMode' | 'nodeVersion' | 'logs' | 'resultPath'>> & { code?: LaneErrorCode } = {}): HeadlessLaneReceipt => {
+    if (state === 'stopped') {
+      const reason = 'Stopped by request';
+      const line = `[stp · ${req.laneName}] ${inFrench(process.env) ? 'Arrêt à la demande' : reason}\n`;
+      appendFileSync(stderrLog, line, { mode: 0o600 });
+      process.stderr.write(line);
+      extra = { ...extra, code: 'lane-stopped', reason };
+    }
     const receipt: HeadlessLaneReceipt = {
       schema: LANE_RECEIPT_SCHEMA, runId, laneName: req.laneName, conductor: req.conductor, profile: req.profile,
       state, retrySafe: false, requestedModel: model, effectiveModel: extra.effectiveModel ?? (stp ? '' : model),
@@ -85,13 +92,18 @@ export async function executeSupervisedLane(plan: SupervisorRunPlan, deps: Super
   const gateStore: GateStore | undefined = deps.gateStore ?? deps.gateDeps?.store ?? (resolvedGateDir ? createFileGateStore(resolvedGateDir) : undefined);
   const capacity: CapacityAdmission = deps.capacity ?? createFileCapacityAdmission({ stateDir, policy, generationId: 'lane-pilot' });
   let leasedSlot: { index: number; fd: number } | undefined, reservedCapacity = false;
+  const control = new AbortController();
+  const stop = () => control.abort('lane-stopped');
+  const signals = ['SIGHUP', 'SIGINT', 'SIGTERM'] as const;
+  if (stp) for (const name of signals) process.on(name, stop);
   try {
     if (stp && !validJob(req)) return finish('failed', { code: 'lane-job-invalid' });
     if (stp) process.stderr.write(`[stp · ${req.laneName}] ${inFrench(process.env) ? 'En attente d’une place' : 'Waiting for a slot'}\n`);
     const gitCtx = prepareLanePrivateGitDir({ commonGitDir: worktree.commonGitDir, worktree: worktree.worktree, runTmp, branch: worktree.branch, baseSha: worktree.baseSha });
     const promptFile = join(runTmp, 'prompt.txt');
     if (!stp) writeFileSync(promptFile, req.harness.prompt, { mode: 0o600 });
-    const gate = await acquireProfileGate({ profile: req.profile, lane: req.laneName, policy }, { ...deps.gateDeps, ...(gateStore ? { store: gateStore } : {}) });
+    const gate = await acquireProfileGate({ profile: req.profile, lane: req.laneName, policy, signal: control.signal },
+      { ...deps.gateDeps, ...(gateStore ? { store: gateStore } : {}) });
     if (!gate.ok) return finish('failed', { code: gate.code, reason: gate.reason });
     leasedSlot = gate.lease.slot;
     const adm = evaluateLaneAdmission({ policy, role: req.role, conductor: req.conductor, reserve: { runId, subjectRef: `${req.conductor}:${req.laneName}` } }, { ...deps.admissionProbes, capacity });
@@ -99,7 +111,7 @@ export async function executeSupervisedLane(plan: SupervisorRunPlan, deps: Super
     reservedCapacity = Boolean(adm.reservation);
     if (req.profile === 'stp') {
       const { runStpLane } = await import('./stp-run.js');
-      const { state, ...meta } = await runStpLane(plan, deps, gitCtx, { stdout: stdoutLog, stderr: stderrLog },
+      const { state, ...meta } = await runStpLane(plan, deps, gitCtx, control, { stdout: stdoutLog, stderr: stderrLog },
         scopeUnit => writeJsonAtomic(manifestPath, baseManifest('running', { scopeUnit })));
       return finish(state, { ...meta, gateWaitMs: gate.lease.waitedMs });
     }
@@ -150,8 +162,10 @@ export async function executeSupervisedLane(plan: SupervisorRunPlan, deps: Super
     if (req.profile === 'agy' && denials > 0) return finish('failed', { ...meta, code: 'agy-completed-with-denials', reason: `${denials} tool denial(s)`, auditedCommits: audit.auditedCommits, laneRef: audit.laneRef });
     return finish('done', { ...meta, auditedCommits: audit.auditedCommits, laneRef: audit.laneRef });
   } catch (err) {
+    if (err === 'lane-stopped' && control.signal.reason === err) return finish('stopped');
     return finish('failed', { code: 'cli-process-failed', reason: err instanceof Error ? err.message : 'supervisor error' });
   } finally {
+    if (stp) for (const name of signals) process.off(name, stop);
     if (!stp && req.composeProjects?.length) teardownComposeProjects(req.composeProjects, deps.runCompose);
     if (reservedCapacity) capacity.release(runId);
     if (leasedSlot && gateStore) gateStore.dropSlot(leasedSlot);
