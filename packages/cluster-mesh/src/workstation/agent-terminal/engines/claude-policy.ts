@@ -33,6 +33,7 @@ export function inventory(event: Event, turn: Turn) {
   if (!empty(event.hooks) || !empty(event.skills)) throw new Error('The program loaded hooks or skills.');
   if (plugins !== undefined && (!Array.isArray(plugins) || !plugins.every(builtin)))
     throw new Error('The program loaded a plugin that stp could not verify as built in.');
+  if (turn.scheduled && event.apiKeySource === undefined) throw new Error('The program did not report its API key source.');
   if (event.apiKeySource !== undefined && event.apiKeySource !== 'none') throw new Error('The program reported an API key source. Check its login.');
   if (event.permissionMode !== undefined && event.permissionMode !== 'default') throw new Error('The program changed its permission mode.');
 }
