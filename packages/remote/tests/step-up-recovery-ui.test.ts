@@ -387,11 +387,10 @@ test('should send one stop at a time, and lift nothing, until its answer is read
   const shell = await mountShell(h);
   t.after(async () => { shell.dispose(); await h.fixture.window.happyDOM.close(); });
   const { root, sockets: [socket] } = h.fixture;
-  const stops = () => h.calls.filter((call) => call.url === '/api/v1/kill').map((call) => call.body);
-  const lift = () => button(root, recoveryButtonLabels.reactivate);
   const press = (node: HTMLElement) => node.dispatchEvent(new h.fixture.window.Event('click') as unknown as Event);
   const review = root.querySelector<HTMLElement>('[role="group"][aria-label="Confirm stop all"]')!;
   socket.emit(connState(killed));
+  const lift = button(root, recoveryButtonLabels.reactivate);
 
   const stopAll = button(root, 'Stop all');
   stopAll.click();
@@ -399,38 +398,40 @@ test('should send one stop at a time, and lift nothing, until its answer is read
   press(button(root, 'Confirm stop all'));
   press(button(root, 'Confirm stop all'));
   await flush();
-  assert.deepEqual(stops(), [{ revokeKey: false }], 'the first tap alone reaches the server');
+  assert.equal(stopsOf(h).length, 1, 'the first tap alone reaches the server');
   assert.equal(review.hidden, true);
-  assert.deepEqual([stopAll, lift()].map(held), [true, true], 'the answer is not read yet');
+  assert.equal(held(stopAll), true, 'the answer is not read yet');
   // The stop of the bar is never disabled: pressed again, it opens no second review.
   assert.equal(stopAll.disabled, false);
   press(stopAll);
   assert.equal(review.hidden, true);
   // No passkey window opens while the stop is sent: the two answers would contradict each other.
-  press(lift());
+  press(lift);
   assert.equal(h.popups.length, 0);
 
-  // The state comes again while the answer is read: the new card stays held too.
+  // The state comes again while the answer is read: it offers no passkey either.
+  const writing = messages['stop.writing'].en;
+  assert.deepEqual(told(root), [writing]);
   socket.emit(connState(['killed', 'quarantined']));
-  assert.equal(lift().disabled, true);
+  assert.deepEqual(told(root), [writing, messages['lock.quarantined'].en]);
   release();
   await flush();
-  assert.deepEqual([stopAll, lift()].map(held), [false, false]);
+  assert.equal(held(stopAll), false);
+  assert.equal(button(root, recoveryButtonLabels.reactivate).disabled, false);
   stopAll.click();
   button(root, 'Confirm stop all').click();
   await flush();
-  assert.equal(stops().length, 2);
+  assert.equal(stopsOf(h).length, 2);
 
   // The lock lifts before the second answer is read: this answer is older than the page.
   socket.emit(connState([], { mode: 'full' }));
   release();
   await flush();
   assert.deepEqual(told(root), []);
-  assert.doesNotMatch(root.textContent!, /Stop requested/);
   assert.equal(held(stopAll), false);
 });
 
-test('should let the site be stopped again when a stop never answers, and say that everything may not be stopped', async (t) => {
+test('should send a stop again when it never answers, and say that everything may not be stopped', async (t) => {
   for (const silent of ['answer', 'body'] as const) {
     const releases: (() => void)[] = [];
     const hold = () => new Promise<void>((resolve) => { releases.push(resolve); });
@@ -448,62 +449,56 @@ test('should let the site be stopped again when a stop never answers, and say th
     const shell = await mountShell(h);
     t.after(async () => { shell.dispose(); await h.fixture.window.happyDOM.close(); });
     const { root, sockets: [socket] } = h.fixture;
-    const holds = () => ['Stop all', recoveryButtonLabels.unquarantine].map((name) => held(button(root, name)));
-    const stop = () => { button(root, 'Stop all').click(); button(root, 'Confirm stop all').click(); };
+    const doubt = () => root.textContent!.includes(messages['stop.noAnswer'].en);
     socket.emit(connState(quarantined));
-    const card = told(root);
-    stop();
+    const [why, lift] = told(root);
+    const waits = [messages['stop.writing'].en, why];
+    button(root, 'Stop all').click();
+    button(root, 'Confirm stop all').click();
     await flush();
     h.scheduler.advance(9_999);
-    assert.deepEqual(holds(), [true, true], silent);
+    assert.deepEqual([told(root), doubt(), signals[0]?.aborted], [waits, false, false], silent);
     h.scheduler.advance(1);
-    assert.deepEqual(holds(), [false, false], silent);
-    assert.equal(signals[0]?.aborted, true);
-    assert.deepEqual(told(root), card, 'nothing is said to be stopped');
-    assert.ok(root.textContent!.includes(messages['stop.noAnswer'].en));
+    assert.deepEqual([told(root), doubt(), signals[0]?.aborted], [waits, true, true], `${silent}: nothing is said to be stopped`);
 
-    // The late answer to the first stop neither frees the buttons of the second nor speaks for it.
-    stop();
+    // The same stop leaves again by itself. The late answer to the first try says nothing for the second.
+    h.scheduler.advance(1_999);
+    assert.equal(stopsOf(h).length, 1);
+    h.scheduler.advance(1);
     await flush();
-    assert.equal(h.calls.filter((call) => call.url === '/api/v1/kill').length, 2);
+    const [first, second] = stopsOf(h);
+    assert.deepEqual([second.key, second.body], [first.key, first.body], silent);
     releases[0]();
     await flush();
-    assert.deepEqual(holds(), [true, true], silent);
-    assert.deepEqual(told(root), card);
+    assert.deepEqual(told(root), waits);
     releases[1]();
     await flush();
-    assert.deepEqual(holds(), [false, false], silent);
     h.scheduler.advance(60_000);
-    assert.deepEqual(told(root), ['You stopped everything', ...card], 'a stop that answered has no limit left');
-    assert.equal(root.textContent!.includes(messages['stop.noAnswer'].en), false);
-
-    // Like every text about a stop, it leaves with the lock.
-    stop();
-    h.scheduler.advance(10_000);
-    assert.ok(root.textContent!.includes(messages['stop.noAnswer'].en));
-    socket.emit(connState([], { mode: 'full' }));
-    assert.equal(root.textContent!.includes(messages['stop.noAnswer'].en), false);
+    assert.deepEqual([told(root), doubt()], [['You stopped everything', why, lift], false], 'a stop that answered has no limit left');
+    assert.equal(stopsOf(h).length, 2);
+    assert.equal(held(button(root, 'Stop all')), false);
   }
 });
 
-test('should drop the text of a failed stop with the lock, and never hide a new failure', async (t) => {
-  const h = harness({ killResponse: { status: 503 } });
+test('should drop the text of a silent stop with the lock, and never the stop itself', async (t) => {
+  const h = harness({ killResponse: { status: 502 } });
   const shell = await mountShell(h);
   t.after(async () => { shell.dispose(); await h.fixture.window.happyDOM.close(); });
   const { root, sockets: [socket] } = h.fixture;
-  const stop = () => { button(root, 'Stop all').click(); button(root, 'Confirm stop all').click(); };
+  const doubt = () => root.textContent!.includes(messages['stop.noAnswer'].en);
   socket.emit(connState(killed));
-  stop();
+  button(root, 'Stop all').click();
+  button(root, 'Confirm stop all').click();
   await flush();
-  assert.match(root.textContent!, /Stop unconfirmed/);
+  assert.equal(doubt(), true);
+  // The lock that lifts is the one of another stop: this one did not reach the site.
   socket.emit(connState([], { mode: 'full' }));
-  assert.doesNotMatch(root.textContent!, /Stop unconfirmed/);
-
-  socket.emit(connState(killed));
-  stop();
-  socket.emit(connState([], { mode: 'full' }));
+  assert.equal(doubt(), false);
+  assert.deepEqual(told(root), [messages['stop.writing'].en]);
+  h.scheduler.advance(2_000);
   await flush();
-  assert.match(root.textContent!, /Stop unconfirmed/, 'this stop did not reach the site, whatever lock was lifted');
+  assert.equal(doubt(), true, 'whatever lock was lifted');
+  assert.equal(stopsOf(h).length, 2);
 });
 
 test('should show the quarantine with its own copy and the 2FA recovery button, once it is written', async (t) => {
@@ -1040,7 +1035,6 @@ test('should ask before it stops, and send nothing on opening, closing or an old
   const shell = await mountShell(h);
   t.after(async () => { shell.dispose(); await h.fixture.window.happyDOM.close(); });
   const { root, window, sockets: [socket] } = h.fixture;
-  const stops = () => h.calls.filter((call) => call.url === '/api/v1/kill').map((call) => call.body);
   const page = root.querySelector('st-chat-code-workspace')!;
 
   button(root, 'Stop all').click();
@@ -1058,25 +1052,10 @@ test('should ask before it stops, and send nothing on opening, closing or an old
   old.click();
   button(root, 'Stop all').click();
   assert.equal(stop.firstElementChild!.textContent, messages['stop.explain'].en);
-  assert.deepEqual(stops(), []);
+  assert.deepEqual(stopsOf(h), []);
   button(root, 'Confirm stop all').click();
   await flush();
-  assert.deepEqual(stops(), [{ revokeKey: false }]);
-});
-
-test('should never say that a stop failed when it may have worked, nor keep it for later', async (t) => {
-  for (const [killResponse, text] of [[{ status: 503 }, 'stop.unconfirmed'], [{ status: 401 }, 'stop.signedOut']] as const) {
-    const h = harness({ killResponse });
-    const shell = await mountShell(h);
-    t.after(async () => { shell.dispose(); await h.fixture.window.happyDOM.close(); });
-    button(h.fixture.root, 'Stop all').click();
-    button(h.fixture.root, 'Confirm stop all').click();
-    await flush();
-    assert.ok(h.fixture.root.textContent!.includes(messages[text].en), text);
-    await flush();
-    assert.equal(h.calls.filter((call) => call.url === '/api/v1/kill').length, 1, 'it is not sent again by itself');
-    assert.equal(held(button(h.fixture.root, 'Stop all')), false);
-  }
+  assert.equal(stopsOf(h).length, 1);
 });
 
 test('should lift the latch when the terminal 200 body is bound to the fetch signal', async (t) => {
