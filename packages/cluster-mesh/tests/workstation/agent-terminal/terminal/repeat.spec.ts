@@ -106,3 +106,65 @@ it('leaves overdue ticks behind the draft, a busy turn and waiting mail, then ru
     expect(vi.getTimerCount()).toBe(0);
   }
 });
+
+it('resets the streak on success and pauses once at three consecutive failures', async () => {
+  turn.mockResolvedValue(failed).mockResolvedValueOnce(failed).mockResolvedValueOnce(done);
+  await play([], '/loop 5m check', ...Array(7).fill(interval));
+  expect(turn).toHaveBeenCalledTimes(5);
+  expect(desk.out.match(/Loop paused .*three failed turns in a row/g)).toHaveLength(1);
+});
+
+it('keeps the last allowed turn, then pauses even after a clear or restart', async () => {
+  const config = join(desk.base, '.config/sentropic/stp');
+  mkdirSync(config, { recursive: true });
+  writeFileSync(join(config, 'config.json'), JSON.stringify({ loop: { turnsPerDay: 1 } }));
+  await play([], '/loop 5m first', interval, interval, '/clear', '/loop 5m second', interval);
+  await play(['-c'], '/loop on', interval);
+  expect(turn).toHaveBeenCalledTimes(1);
+  expect(desk.out).toContain('daily turn limit reached');
+});
+
+it('explains the default refusal for a gateway in French without starting a turn', async () => {
+  desk.rows = [row('mistral-a', 'mistral')];
+  desk.parts = { ...desk.parts, env: { ...desk.parts.env, LANG: 'fr_CA.UTF-8' } };
+  await play([], '/loop 5m lire', interval);
+  expect(desk.out).toMatch(/Boucle en pause · 5 min .*clé API.*lire/);
+  expect(turn).not.toHaveBeenCalled();
+});
+
+it('coalesces a wall clock jump, keeps the phase and honors off before the next deadline', async () => {
+  await play([], '/loop 20m check', () => vi.setSystemTime(now + 93 * minute), 5 * minute, '/loop off', 30 * minute);
+  expect(turn).toHaveBeenCalledTimes(1);
+  expect(desk.out).toContain('next 2026-12-25 11:40:00 UTC');
+});
+
+it.each(['schedule', 'tick'])('starts no turn if the %s cannot be written', async type => {
+  desk.parts = { ...desk.parts, store: { ...store, async open(id, conductor) {
+    const session = await store.open(id, conductor);
+    const append = session.append;
+    session.append = async record => {
+      if (record.type === type) throw new Error('full');
+      return append(record);
+    };
+    return session;
+  } } };
+  await play([], '/loop 5m check', interval, interval);
+  expect(turn).not.toHaveBeenCalled();
+  expect(desk.out).toContain(type === 'schedule' ? 'full' : 'could not save');
+  if (type === 'tick') {
+    desk.parts = { ...desk.parts, store };
+    await play(['-c'], interval);
+    expect(desk.out).toContain('conversation reopened');
+    expect(turn).not.toHaveBeenCalled();
+  }
+});
+
+it('does not replay a durable tick that had no result when stp closed', async () => {
+  const session = await store.open();
+  await session.append({ type: 'schedule', plan: { minutes: 5, next: now, instruction: 'check' } });
+  await session.append({ type: 'tick', next: now + interval });
+  await session.close();
+  await play(['-r', session.id], 4 * interval, '/loop on', interval - 1);
+  expect(desk.out).toMatch(/Loop paused .*last unfinished.*check/);
+  expect(turn).not.toHaveBeenCalled();
+});
