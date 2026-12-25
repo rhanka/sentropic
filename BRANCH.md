@@ -7,7 +7,7 @@
 
 ## Plan / Todo
 - [x] Keep expired stops, block automatic opening and reuse the number on retry.
-- [ ] Address the five page review findings.
+- [x] Address the five page review findings.
 
 # Fix: Fingerprint Remote page assets (`fix/remote-page-revalidate`)
 

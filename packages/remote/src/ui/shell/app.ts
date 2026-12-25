@@ -859,7 +859,7 @@ function mountRemoteShell(
   drawCard();
   stops.go();
   return {
-    busy: () => signedOut || reviewing || !!recoveryRequest || !!stops.pending || !!remote?.hasDrafts(),
+    busy: () => signedOut || !!enrollment || stops.expired || reviewing || !!recoveryRequest || !!stops.pending || !!remote?.hasDrafts(),
     dispose() {
       disposed = true;
       header.dispose();

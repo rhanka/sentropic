@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { messages } from '../src/ui/i18n/messages.ts';
-import { button, work } from './fixtures/ui/browser.ts';
+import { button, speak, work } from './fixtures/ui/browser.ts';
 import { settled, stopSite } from './fixtures/ui/stop-site.ts';
 
 const writing = [messages['stop.writing'].en];
@@ -316,6 +316,9 @@ test('should keep the warning across reloads until the owner chooses to reopen',
   assert.deepEqual(site.card, expiredCard);
   await site.load();
   assert.deepEqual(site.card, expiredCard);
+  speak(site.root, 'fr');
+  assert.deepEqual(site.card, ['L’arrêt n’a pas été confirmé. Les sessions sont peut-être encore accessibles.', 'Arrêter', 'Rouvrir']);
+  speak(site.root, 'en');
   button(site.root, 'Reopen').click();
   await settled();
   assert.deepEqual(site.card, []);
@@ -364,4 +367,29 @@ test('should check elapsed wall time on wake and reuse the lost receipt on expli
   assert.deepEqual(site.log, [site.log[0], site.log[0]]);
   assert.equal(site.receipts.size, 1);
   assert.deepEqual(site.card, done);
+});
+
+test('should report corrupt shared data unless tab storage recovers the stop', async (t) => {
+  const key = 'stop-order:["sentropic","owner-1"]';
+  for (const backup of [true, false]) {
+    const site = stopSite(t);
+    site.window.localStorage.setItem(key, '{');
+    if (backup) site.window.sessionStorage.setItem(key, JSON.stringify({
+      orderId: 'previous-order-id', placedAt: Date.now(), misses: 0, revokeKey: false,
+    }));
+    await site.load();
+    await site.advance(3_000);
+    assert.equal(site.window.localStorage.length, 0);
+    assert.deepEqual(site.card, backup ? done : retry);
+  }
+});
+
+test('should honor a lift after an empty legacy success', async (t) => {
+  const site = stopSite(t);
+  site.legacy = 'empty';
+  await site.load();
+  await site.stop();
+  site.lift();
+  await site.advance(5_000);
+  assert.equal(site.log.length, 1);
 });

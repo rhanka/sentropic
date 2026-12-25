@@ -961,12 +961,26 @@ test('should check the served bundle on restore and foreground, protecting input
   await settleProbe();
   assert.equal(reloads, 1);
   show(true);
+  await settleProbe();
+  assert.equal(reloads, 1, 'the same target cannot loop on a stale replica');
+  version = 'cccccccccccccccc';
+  show(true);
   const field = doc.createElement('textarea');
   root.append(field);
   field.value = 'unfinished';
   await settleProbe();
   assert.equal(reloads, 1);
   field.remove();
+  for (const tag of ['input', 'div']) {
+    const edit = doc.createElement(tag);
+    if (tag === 'input') { edit.setAttribute('type', 'email'); edit.setAttribute('value', 'draft'); }
+    else { edit.setAttribute('contenteditable', 'true'); edit.textContent = 'draft'; }
+    root.append(edit);
+    show(true);
+    await settleProbe();
+    assert.equal(reloads, 1);
+    edit.remove();
+  }
   show(true);
   await settleProbe();
   assert.equal(reloads, 2);

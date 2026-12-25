@@ -59,15 +59,18 @@ export function stopOrders({ owner, win, fetcher, schedule, leaves, changed, sig
         const storage = win?.[name];
         const raw = storage?.getItem(place);
         if (!raw) continue;
-        const { orderId, revokeKey, placedAt, misses } = JSON.parse(raw);
+        let saved;
+        try { saved = JSON.parse(raw); } catch { saved = null; }
+        const { orderId, revokeKey, placedAt, misses } = saved ?? {};
         if (isOrderId(orderId) && Number.isSafeInteger(placedAt) && placedAt <= Date.now() && Number.isSafeInteger(misses) && misses >= 0 && misses < MAX_MISSES) {
+          unconfirmed = false;
           store = storage;
           held = { orderId, revokeKey: revokeKey === true, placedAt, misses };
           watchExpiry(held);
           return;
         }
-        storage?.removeItem(place);
         unconfirmed = true;
+        storage?.removeItem(place);
       } catch { /* Try tab storage if the browser refuses shared storage. */ }
     }
   }
@@ -94,7 +97,10 @@ export function stopOrders({ owner, win, fetcher, schedule, leaves, changed, sig
 
   function current() {
     if (!store) return true;
-    try { return JSON.parse(store.getItem(place) ?? '{}').orderId === held?.orderId; }
+    try {
+      const saved = JSON.parse(store.getItem(place) ?? '{}');
+      return saved.orderId === held?.orderId && saved.placedAt === held?.placedAt;
+    }
     catch { return true; }
   }
 
@@ -121,7 +127,9 @@ export function stopOrders({ owner, win, fetcher, schedule, leaves, changed, sig
   function superseded() {
     if (!held || current()) return false;
     forget(false);
-    changed('forgotten');
+    restore();
+    changed(held ? 'placed' : 'forgotten');
+    if (held) go();
     return true;
   }
 
@@ -164,7 +172,10 @@ export function stopOrders({ owner, win, fetcher, schedule, leaves, changed, sig
         body: JSON.stringify({ orderId: order.orderId, revokeKey: order.revokeKey }),
         signal: asked.signal,
       });
-      settle(asked, order, reply, await reply.json().catch(() => null));
+      const text = await reply.text();
+      let body: unknown;
+      try { body = text ? JSON.parse(text) : null; } catch { body = undefined; }
+      settle(asked, order, reply, body);
     } catch { settle(asked, order); } finally { cancelLimit(); }
   }
 
@@ -179,7 +190,7 @@ export function stopOrders({ owner, win, fetcher, schedule, leaves, changed, sig
       // Neither a network cut nor a login challenge is evidence of an incompatible site.
       if (reply && reply.status !== 401 && !answer) {
         // A gateway failure does not mean the site acted on this gesture.
-        if (reply.ok && body && typeof body === 'object' && !('orderId' in body)) legacySuccess = true;
+        if (reply.ok && (body === null || (typeof body === 'object' && !('orderId' in body)))) legacySuccess = true;
         const misses = order.misses + 1;
         if (misses >= MAX_MISSES) {
           forget(true);
