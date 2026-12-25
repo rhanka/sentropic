@@ -134,3 +134,33 @@ test('answers fail closed when the site holds too many, and one site session hol
   assert.deepEqual(shared.reserve(view, 'messages', 'key-64', [64], 0, 'one-session'), refuse(503, 'capacity'));
   assert.ok('digest' in shared.reserve(view, 'messages', 'key-64', [64], 0, 'another-session'));
 });
+
+test('offer changes reach the other live views of the same session instance only', () => {
+  const store = new VolatileCommands();
+  const heard = new Map<string, unknown[]>();
+  function peer(ref: string, scope: object = {}) {
+    const state = { closed: false };
+    const log: unknown[] = [];
+    heard.set(ref, log);
+    store.attach({ ...view, ...scope, chatViewRef: ref }, {
+      get closed() { return state.closed; },
+      hear: change => log.push(change),
+      restore: now => log.push({ restore: now }),
+    });
+    return state;
+  }
+  peer('tab-a');
+  const b = peer('tab-b');
+  peer('other-instance', { incarnation: 'another' });
+  const row = store.reserve(view, 'approvals', 'a', [], 0);
+  assert.ok('digest' in row);
+  assert.equal(store.claim(row, request('display', 'uuid'), 0), 'won');
+  store.tell(view, { kind: 'revision', revision: 4 });
+  store.retire(view, 'message', 'display');
+  b.closed = true;
+  store.restore(view, 5);
+  assert.deepEqual(heard.get('tab-a'), [{ restore: 5 }], 'the claimant view only reconsiders on rollback');
+  assert.deepEqual(heard.get('tab-b'), [{ kind: 'claimed', requestId: 'uuid' }, { kind: 'revision', revision: 4 },
+    { kind: 'retired', messageId: 'message', displayId: 'display' }], 'a closed view hears nothing more');
+  assert.deepEqual(heard.get('other-instance'), []);
+});

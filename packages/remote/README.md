@@ -68,10 +68,21 @@ claim across views. The site retains a hash of the consumed native request
 until its latest advertised expiry, including reoffers under new displays.
 There are 64 live claims per site session and 2,048 globally. Including
 retired IDs the bounds are 2,048 and 65,536 respectively. Capacity refuses
-new answers without evicting live claims. The audit of an
-answer records no size, decision or option. An answer leaves only on a link
-that answers its pings and that has room for the receipt; otherwise the
-site answers `503 unavailable` and keeps the request.
+new answers without evicting live claims. A claim, a replaced card, a
+resolution, a turn end or a newer capability revision seen by one view
+withdraws the handles of the other views of the session instance at once.
+Their stream readers get an `approval_offers` status with the handles that
+still stand. A handle withdrawn by another view's claim answers `409
+already-claimed`. When that claim is refused before dispatch, every view
+offers the still-open request again: the same handle if it was never used,
+otherwise a fresh one, which the page rereads from the bootstrap. Cards show
+the expiry the site enforces, the earlier of the first and the latest told.
+The audit of an answer records no size, decision or option. An answer or a
+message leaves only on a link that answers its pings, after the page has
+read every record the site received, and with room left for the receipt;
+otherwise the site answers `503 unavailable` and keeps the request. The site
+cannot see records already in flight against the remaining credit. The
+workstation must reserve receipt credit before it publishes an answer.
 
 Send preserves whitespace and Unicode. Blank text, control characters and
 multiline input are unsupported. The HTTP body is limited to 16 KiB. Remote

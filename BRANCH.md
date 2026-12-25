@@ -17,12 +17,12 @@
 ## Plan / Todo
 - [x] Preserve proof across authorized parking before or after timeout. Reject a change of producer.
 - [x] Keep unknown delivery visible independently of the replacement card after parking expires.
-- [ ] Reserve receipt credit at dispatch and check message recovery after drain.
+- [x] Refuse answers and messages while received records are unread; check recovery after drain. Workstation-side receipt credit reservation stays an integration dependency.
 - [x] Bound live claims and retired native IDs independently by session and globally. Release live slots via display aliases.
 - [x] Verify opposite choices after resolution on one phone and a new turn with the same UUID.
 - [x] Publish effective deadlines and restore a refreshed unanswered card after pre-dispatch refusal.
 - [x] Send the current set of offer handles to opt-in stream readers. Reread the full card for a new handle.
-- [ ] Propagate withdrawal and rollback across views.
+- [x] Propagate claim, replacement, resolution, turn end and revision withdrawal across views. Restore held or fresh handles in every view on rollback.
 - [ ] Run the focused and full Remote gates in isolation.
 
 ---

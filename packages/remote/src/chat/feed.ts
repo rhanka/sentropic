@@ -1,13 +1,15 @@
 import { randomBytes } from 'node:crypto';
 import type { Entry, ProjectionStore } from './journal.ts';
 import type { ChatEvent, Fields, SourceEvent } from './projection.ts';
-import type { Told } from './reservations.ts';
+import type { OfferChange, Peer, Told } from './reservations.ts';
 
 export interface Pending {
   entry: Entry;
   /** The opaque handle of this view: 24 random bytes of its own, never the native ID. */
   approvalId?: string;
   requestId?: string;
+  /** The handle this view showed, held back while another view's answer may leave. Never rendered. */
+  held?: string;
   /** Last expiry announced by the workstation, even when the phone's deadline is earlier. */
   until: number;
   /** The display deadline of the first card of this display ID: a refresh cannot extend it. */
@@ -19,7 +21,7 @@ const qualified = 'installed-qualified';
 /** The deadlines of the cards of this feed, kept after a sweep so that a refresh cannot extend one. */
 const DEADLINES = 512;
 
-export class ChatFeed {
+export class ChatFeed implements Peer {
   readonly store: ProjectionStore;
   readonly sid: string;
   #replayThrough: number;
@@ -46,6 +48,8 @@ export class ChatFeed {
   claimed?: (told: Told, now: number) => boolean;
   /** The request ended on the workstation: resolved, or with its turn. */
   retired?: (messageId: string, displayId?: string) => void;
+  /** Tell the other views of this session instance a newer card or capability revision. */
+  told?: (change: OfferChange) => void;
   notice?: ChatEvent;
   #offerRevision = 0;
 
@@ -146,10 +150,36 @@ export class ChatFeed {
     if (item.approvalId) this.#offersChanged();
     delete item.requestId;
     delete item.approvalId;
+    delete item.held;
   }
 
   invalidate() {
     for (const pending of this.#pending.values()) this.withdraw(pending);
+  }
+
+  /**
+   * Another view of this session instance saw the request claimed, replaced, ended or a newer
+   * capability revision. Its own closure may come later or never: withdraw the handle now. A
+   * claim only suppresses the handle, so that a rollback before dispatch can offer it again.
+   */
+  hear(change: OfferChange) {
+    if (this.closed) return;
+    if (change.kind === 'revision') {
+      const revision = this.capabilities?.revision;
+      if (typeof revision === 'number' && revision < change.revision) this.invalidate();
+      return;
+    }
+    for (const item of this.#pending.values()) {
+      const { streamId, sequence, data } = item.entry.event;
+      if (change.kind === 'claimed') {
+        if (item.requestId !== change.requestId || !item.approvalId) continue;
+        item.held = item.approvalId;
+        delete item.approvalId;
+        this.#offersChanged();
+      } else if (streamId === change.messageId && (change.kind === 'retired'
+        ? change.displayId === undefined || String(data.displayId) === change.displayId
+        : String(data.displayId) === change.displayId && sequence < change.sequence)) this.withdraw(item);
+    }
   }
 
   /** Reconsider only suppressed offers that still belong to the current qualified snapshot. */
@@ -161,7 +191,9 @@ export class ChatFeed {
       const { streamId, data } = item.entry.event;
       if (!this.claimed?.({ messageId: streamId, displayId: String(data.displayId),
         requestId: item.requestId, expiresAt: item.until }, now)) {
-        item.approvalId = randomBytes(24).toString('base64url');
+        // A handle held back from a peer was never used: the page that shows it can use it again.
+        item.approvalId = item.held ?? randomBytes(24).toString('base64url');
+        delete item.held;
         this.#offersChanged();
       }
     }
@@ -227,6 +259,7 @@ export class ChatFeed {
       if (this.#capabilities && revision !== this.capabilities?.revision) {
         this.#fencedEpoch = this.controllerEpoch?.();
       }
+      if (typeof revision === 'number') this.told?.({ kind: 'revision', revision });
       if (revision !== this.capabilities?.revision || event.data.structuredDeltas !== 'installed-qualified' ||
           event.data.permissionResponse !== 'installed-qualified' ||
           event.data.completePermissionContext !== 'installed-qualified') this.invalidate();
@@ -277,6 +310,7 @@ export class ChatFeed {
       const previous = this.#pending.get(id);
       if (previous) this.withdraw(previous);
       this.#pending.set(id, item);
+      this.told?.({ kind: 'card', messageId: event.streamId, displayId: id, sequence: event.sequence });
     }
     if (state === 'approval_resolved') {
       const resolved = this.#pending.get(String(displayId));
