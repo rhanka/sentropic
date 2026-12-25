@@ -1,4 +1,8 @@
-import { maskSecretText, SECRET_MASK } from './secret-text.js';
+import { maskPassages, maskSecretText, SECRET_MASK } from './secret-text.js';
+import { tableSecrets } from './secret-tables.js';
+import { assignments, lastWord, PASSWORD_NAME, TOKEN_NAME, trailingName } from './secret-assignments.js';
+import { argumentsToMask } from './secret-arguments.js';
+export { secretField } from './secret-assignments.js';
 
 export const CUT = ' [cut]';
 const MAX_SCAN = 98_304;
@@ -14,45 +18,88 @@ const VALUE_ENDS = String.raw`(?=[^\S\n]{0,8}(?:[,;)}\]"'\\\n]|$))`;
 const assigned = (names: string, gap: string, value: string): RegExp =>
   new RegExp(String.raw`((?:${names})["'${'`'}*\\]{0,4}[^\S\n]{0,8}(?::(?!:)=?|={1,3}>?)\*{0,2}${gap}[^\S\n]{0,8})(${value})`, 'gi');
 /** A password may hold spaces, or stand on the next line: without quotes that close, all the line is masked. A sentence after "password:" is lost, and that is accepted. */
-const PASSWORD_NAME = String.raw`pass(?:words?|wd|phrase)|[_-]pass|pwd|mots?[ _-]de[ _-]passes?|mdp`;
 const PASSWORD = assigned(PASSWORD_NAME, String.raw`(?:[^\S\n]{0,8}\n){0,2}`,
   String.raw`(?:\[masked]|${QUOTED})${VALUE_ENDS}|\S[^\n]*`);
 /** One word, or a text in quotes. */
-const TOKEN_NAME = String.raw`secret|token|(?:api|secret|access|private)[ _-]?key`;
 const TOKEN = assigned(TOKEN_NAME, '', String.raw`\[masked]|${QUOTED}|["'${'`'}\\][^\n]*|\S+`);
 
-// Hold from the last word of the name. Earlier words in a spaced name
-// remain visible even when the value is masked. JSON keys can be escaped.
-const LEAD = new RegExp(String.raw`${PASSWORD_NAME}|${TOKEN_NAME}|authorization|bearer|-----BEGIN|[\[\\{]`, 'i');
+// A JSON document is decoded as a whole. Ordinary links and task lists
+// cease being possible arrays as soon as their first item is prose.
+const JSON_START = /^\s*(?:$|\{\s*(?:$|["}])|\[\s*(?:$|[[{"\]\d-]|true|false|null|(?:t|tr|tru|f|fa|fal|fals|n|nu|nul)$))/;
+const PENDING = /-----BEGIN|\b(?:curl|wget|httpie|mysql|psql|sshpass|redis-cli)\b|(?:set-)?cookie:|--(?:password|token)\b/i;
 export function beforeSecret(text: string): string {
-  const lead = LEAD.exec(text);
-  return lead ? text.slice(0, lead.index + lead[0].lastIndexOf(' ') + 1) : text;
+  if (JSON_START.test(text) || (/^\s*"/.test(text) && !/^\s*"\s*"\s*"/.test(text))) return '';
+  const line = text.lastIndexOf('\n') + 1;
+  const pending = PENDING.exec(text.slice(line));
+  let end = pending ? line + pending.index : text.length;
+  const name = trailingName.exec(text);
+  if (name) end = Math.min(end, lastWord(text, name.index, name[0].trimEnd().length));
+  for (const span of assignments(text)) {
+    if (span.to === text.length) end = Math.min(end, span.hold);
+  }
+  for (const span of argumentsToMask(text, true)) {
+    if (span.to === text.length) end = Math.min(end, span.from);
+  }
+  for (const span of tableSecrets(text)) if (span.pending) end = Math.min(end, span.from);
+  return text.slice(0, end);
 }
-
-/** The property is an assignment of its entire value, including containers. */
-export const secretField = new RegExp(`(?:${PASSWORD_NAME}|${TOKEN_NAME}|authorization|bearer)$`, 'i');
 /** `Authorization: Bearer x`; without a known scheme, the rest of the line or of the quotes. */
 const AUTHORIZATION = /(\bauthorization["'\\]{0,2}[^\S\n]{0,8}[:=][^\S\n]{0,8}["'\\]{0,2})(?:((?:bearer|basic|token|negotiate|apikey)[^\S\n]{1,8})[^\s"'\\]+|(?!\s)[^\n"'\\]{8,})/gi;
 /** A bearer value alone, when it holds a digit or is long: "bearer authentication" is a sentence. */
 const BEARER = /(\bbearer(?:[^\S\n]{1,8}|[:=][^\S\n]{0,8}))(?=[^\s"'\\]*\d|[^\s"'\\]{20})[^\s"'\\]+/gi;
 
-/** From the first `:` to the last `@`, so that a password may hold both. */
-const maskBeforeHost = (run: string): string => {
-  const [from, to] = [run.indexOf(':') + 1, run.lastIndexOf('@')];
-  return from > 0 && to > from ? run.slice(0, from) + SECRET_MASK + run.slice(to) : run;
-};
-/** The password of `https://user:pass@host` and of `user:pass@host`. Each word is read a fixed number of times, whatever it holds. */
-const maskUserInfo = (text: string): string => !text.includes('@') ? text : text.replace(/\S+/g, (word) => {
-  const to = word.lastIndexOf('@');
-  if (to < 0) return word;
-  const scheme = /:\/\/[^\s/:@]*:(?!\d{1,5}(?:[/?#]|$))/.exec(word); // a port is not a password
-  const from = scheme === null ? to : scheme.index + scheme[0].length;
-  return from < to ? word.slice(0, from) + SECRET_MASK + word.slice(to) : word.replace(/[^/]+/g, maskBeforeHost);
-});
+// Collect spans before replacing anything. A second rule could otherwise
+// remove the final @ and leave the beginning of the password visible.
+function userInfo(text: string, spans: [number, number][]) {
+  if (!text.includes('@')) return;
+  for (const match of text.matchAll(/\S+/g)) {
+    const word = match[0], to = word.lastIndexOf('@');
+    if (to < 0) continue;
+    const scheme = /:\/\/[^\s/:@]*:(?!\d{1,5}(?:[/?#]|$))/.exec(word);
+    const from = scheme === null ? to : scheme.index + scheme[0].length;
+    if (from < to) spans.push([match.index! + from, match.index! + to]);
+    else for (const run of word.matchAll(/[^/]+/g)) {
+      const start = run[0].indexOf(':') + 1, end = run[0].lastIndexOf('@');
+      const offset = match.index! + run.index!;
+      if (start > 0 && end > start) spans.push([offset + start, offset + end]);
+    }
+  }
+}
 /** These rules go before the shared ones, which would take the name away and leave the end of a value with spaces. */
-export const maskValues = (text: string): string => maskSecretText(maskUserInfo(text
-  .replace(AUTHORIZATION, (_all, name: string, scheme = '') => `${name}${scheme}${SECRET_MASK}`)
-  .replace(BEARER, `$1${SECRET_MASK}`).replace(PASSWORD, `$1${SECRET_MASK}`).replace(TOKEN, `$1${SECRET_MASK}`))).text;
+function redact(text: string, conversation: boolean, spans: [number, number][]): string {
+  userInfo(text, spans);
+  for (const { from, to } of argumentsToMask(text)) if (to > from) spans.push([from, to]);
+  if (conversation) {
+    for (const { from, to } of assignments(text)) if (to > from) spans.push([from, to]);
+    for (const m of text.matchAll(BEARER)) spans.push([m.index! + m[1]!.length, m.index! + m[0].length]);
+    for (const { from, to } of tableSecrets(text)) if (to > from) spans.push([from, to]);
+    return maskPassages(text, spans).text;
+  }
+  const extra = spans.length ? maskPassages(text, spans).text : text;
+  return maskSecretText(extra
+    .replace(AUTHORIZATION, (_all, name: string, scheme = '') => `${name}${scheme}${SECRET_MASK}`)
+    .replace(BEARER, `$1${SECRET_MASK}`).replace(PASSWORD, `$1${SECRET_MASK}`).replace(TOKEN, `$1${SECRET_MASK}`)).text;
+}
+
+/** A split can hide a token boundary even when a different match already
+ * changed the joined text. Merge both sets of matches in source offsets. */
+export function maskValues(text: string, conversation = false, blocks?: readonly string[]): string {
+  const spans: [number, number][] = [];
+  const safe = redact(text, conversation, spans);
+  if (!blocks?.length || safe === text) return safe;
+  const lines: [number, number][] = [];
+  redact(blocks.join('\n'), true, lines);
+  if (!lines.length) return safe;
+  // maskPassages sorted the ranges by start. Count inserted newlines once.
+  let index = 0, next = blocks[0]!.length;
+  for (const [from, to] of lines) {
+    while (next < from && index + 1 < blocks.length) next += 1 + blocks[++index]!.length;
+    // Keep only independent in-block matches. The exact join already
+    // accounts for assignments crossing a boundary, without a fake newline.
+    if (to <= next) spans.push([from - index, to - index]);
+  }
+  return maskPassages(text, spans).text;
+}
 
 /** The start of a text too long to scan. It ends at a space, so that no value is cut in two before the rules see it. */
 export const scannedPart = (text: string): string => {

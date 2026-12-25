@@ -83,13 +83,19 @@ export function livePrefix(raw: string, source: string, displayed: string, end =
   const text = visibleText(raw);
   if (hasInlineImage(source + text) || hasInlineImage(displayed + text)) return null;
   if (end) return screened(text);
-  const open = text.indexOf('<', text.lastIndexOf('>') + 1);
-  const safe = open < 0 ? text : text.slice(0, open);
-  // No fixed overlap suffices for a quoted value, a password with spaces
-  // or a key body. Hold from the introducing word until block completion.
-  // Single-word forms (including a late @) need their closing whitespace.
-  const prefix = screened(text, () => complete(beforeMarker(beforeMarker(beforeSecret(safe), source), displayed)));
-  return prefix === HIDDEN ? null : prefix;
+  // Each cut can uncover another unfinished name or image marker.
+  const prefix = screened(text, () => {
+    // A partial context tag is one unfinished word until visibleText
+    // recognizes it. An ordinary less-than expression need not wait.
+    let shown = complete(text);
+    for (let pass = 0; pass < 8; pass++) {
+      const next = complete(beforeMarker(beforeMarker(beforeSecret(shown), source), displayed));
+      if (next === shown) return shown;
+      shown = next;
+    }
+    return '';
+  });
+  return prefix === HIDDEN || prefix.startsWith('[hidden:') ? null : prefix;
 }
 
 export function livePiece(rest: string, end = false): string {
