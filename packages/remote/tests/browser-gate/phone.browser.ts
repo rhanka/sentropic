@@ -1471,3 +1471,56 @@ test('screen 19 shows each answer state at 360 × 640', async (t) => {
     assert.deepEqual(sent.map(({ decision }) => decision), ['allow-once']);
   });
 });
+
+test('plain conversation at 360 × 640', async t => {
+  const events = saveReport({}, { prompt: 'Range le graphique dans le dossier des rapports.', reply: 'Le graphique est prêt.' });
+  const { page, conversation } = await opened(t, events.slice(0, -1), page => page.setViewportSize({ width: 360, height: 640 }), 'Rapport des ventes');
+  await conversation.getByRole('textbox').waitFor();
+  await conversation.getByText('Le graphique est prêt.').waitFor();
+  for (const [lang, colorScheme] of [['fr', 'light'], ['fr', 'dark'], ['en', 'light']] as const) {
+    if (lang === 'en') {
+      await page.locator('.st-appChrome__localeWrap > button').tap();
+      await page.locator('#language-choices [lang=en]').tap();
+    }
+    await page.emulateMedia({ colorScheme });
+    await page.waitForFunction(mode => document.documentElement.dataset.colorMode === mode, colorScheme);
+    await page.screenshot({ path: '/shots/plain-' + lang + '-' + colorScheme + '.png', animations: 'disabled' });
+  }
+  const bar = page.locator('[slot=header-actions]');
+  assert.equal(await bar.count(), 1);
+  assert.equal(await bar.locator('.remote-back').isVisible(), true);
+  assert.equal(await bar.locator('.remote-name strong').innerText(), 'Rapport des ventes');
+  assert.equal(await bar.locator('.remote-work').isVisible(), true);
+  const viewing = bar.getByText('Viewing only', { exact: true });
+  assert.ok((await viewing.boundingBox())!.width > 40);
+  assert.equal(await bar.getByRole('button').count(), 3);
+  await bar.getByRole('button', { name: 'Terminal', exact: true }).tap();
+  for (const name of ['Take control', 'Close terminal', 'Conversation']) {
+    assert.ok(await inSight(bar.getByRole('button', { name, exact: true })));
+  }
+});
+
+test('control actions use the same verb in both languages', () => {
+  assert.deepEqual([messages['control.take'], messages['terminal.takeSend'], messages['chat.takeStop']], [
+    { fr: 'Prendre le contrôle', en: 'Take control' },
+    { fr: 'Prendre le contrôle et envoyer', en: 'Take control and send' },
+    { fr: 'Prendre le contrôle et arrêter', en: 'Take control and stop' },
+  ]);
+});
+
+for (const size of [100, 150]) test('terminal send fits at 360px with text at ' + size + '%', async t => {
+  const { page } = await opened(t, saveReport().slice(0, -1), async page => {
+    await page.setViewportSize({ width: 360, height: 640 });
+    const css = readFileSync(new URL('../../src/ui/chat/code.css', import.meta.url), 'utf8');
+    await page.route(url => url.pathname === '/assets/chat-code.css', route =>
+      route.fulfill({ contentType: 'text/css', body: css + '\nhtml { font-size: ' + size + '% }' }));
+    await page.reload();
+  });
+  await page.locator('[slot=header-actions]').getByRole('button', { name: 'Terminal', exact: true }).tap();
+  const send = page.locator('#terminal-panel form button');
+  await send.filter({ hasText: fr('terminal.takeSend') }).waitFor({ timeout: 5000 });
+  assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).fontSize), size === 150 ? '24px' : '16px');
+  await send.scrollIntoViewIfNeeded();
+  assert.ok(await send.evaluate(node => node.scrollWidth <= node.clientWidth && node.scrollHeight <= node.clientHeight &&
+    node.getBoundingClientRect().left >= 0 && node.getBoundingClientRect().right <= innerWidth));
+});

@@ -264,7 +264,7 @@ test('nothing leaves for a card that is not there any more, nor after control wa
   for (const [name, happens] of Object.entries(ways)) await t.test(name, async (t) => {
     const f = await reading(t, cards.bash);
     await f.tap(YES);
-    assert.deepEqual([f.said(), f.buttons()], ['Prise en main…', ['(' + YES + ')', '(Non)']]);
+    assert.deepEqual([f.said(), f.buttons()], ['Prise de contrôle…', ['(' + YES + ')', '(Non)']]);
     await happens(f);
     await f.wait();
     f.grant();
