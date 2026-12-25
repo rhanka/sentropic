@@ -42,7 +42,7 @@ export function browserFixture() {
     const realm = new Window({ url: 'https://remote.example/' });
     for (const key of ['window', 'document', 'Node', 'Text', 'Comment', 'Element', 'HTMLElement', 'HTMLMediaElement',
       'SVGElement', 'DocumentFragment', 'MutationObserver', 'CustomEvent'] as const) {
-      Object.defineProperty(globalThis, key, { configurable: true, value: realm[key] });
+      Object.defineProperty(globalThis, key, { configurable: true, writable: true, value: realm[key] });
     }
   }
   const root = window.document.createElement('main');

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
+import { createRequire, findPackageJSON } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { assertNoInlineStyle, xtermCsp } from './src/ui/terminal/xterm-csp.mjs';
@@ -12,7 +12,8 @@ const assetDir = fileURLToPath(distAssets);
 const assetUrls = new Map();
 const require = createRequire(import.meta.url);
 
-const pagePackage = new URL('./node_modules/@sentropic/chat-ui/package.json', import.meta.url);
+const pagePackage = findPackageJSON('@sentropic/chat-ui', import.meta.url);
+if (!pagePackage) throw new Error('Missing chat-ui page candidate');
 const candidate = JSON.parse(await readFile(pagePackage, 'utf8'));
 if (candidate.name !== '@sentropic/chat-ui' || candidate.version !== require('./package.json').config.chatUiCandidate) {
   throw new Error('Unexpected chat-ui page candidate');

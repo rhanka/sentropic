@@ -20,8 +20,12 @@ import {
 /** What the library looks for around it, for the time of a test. */
 function around(t: TestContext, window: ReturnType<typeof browserFixture>['window']) {
   for (const [name, value] of Object.entries({ window, document: window.document, ResizeObserver: window.ResizeObserver })) {
+    const prior = Object.getOwnPropertyDescriptor(globalThis, name);
     Object.defineProperty(globalThis, name, { configurable: true, value });
-    t.after(() => { Reflect.deleteProperty(globalThis, name); });
+    t.after(() => {
+      if (prior) Object.defineProperty(globalThis, name, prior);
+      else Reflect.deleteProperty(globalThis, name);
+    });
   }
 }
 
@@ -196,9 +200,11 @@ test('should emit each keystroke and IME commit once and intercept native paste'
 /** A session that the test opens as often as it wants, on the terminal that the page is given. */
 function openings(t: TestContext, terminal: MountTerminal) {
   const f = browserFixture();
+  // Unmount against the same document Svelte used to register its delegated listeners.
+  let app: ReturnType<typeof mountRemote> | undefined;
+  t.after(async () => { app?.dispose(); await f.window.happyDOM.close(); });
   around(t, f.window);
-  const app = mountRemote(f.root, { ...f, terminal, autoReconnect: true });
-  t.after(async () => { app.dispose(); await f.window.happyDOM.close(); });
+  app = mountRemote(f.root, { ...f, terminal, autoReconnect: true });
   f.sockets[0].ready();
   f.sockets[0].emit(snapshotPart(1, 'desk', 'a', [work]));
   f.sockets[0].emit(snapshotEnd(2, 'desk', 'a'));

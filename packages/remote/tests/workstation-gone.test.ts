@@ -88,7 +88,7 @@ test('the page waits two minutes for a workstation that is gone, then says what 
   // It comes back, and shares nothing any more. The next absence is another one.
   page.shares();
   assert.deepEqual(page.shown(), [fr('empty.waiting'), fr('empty.share'), share]);
-  assert.ok(page.root.querySelector('aside')!.textContent!.endsWith(`${fr('sessions.lost')} ${fr('sessions.none')}`));
+  assert.ok(page.root.querySelector('[data-zone=tree]')!.textContent!.trim().endsWith(`${fr('sessions.lost')} ${fr('sessions.none')}`));
   page.leaves();
   assert.deepEqual(page.shown(), gone);
   t.mock.timers.tick(GONE_MS);

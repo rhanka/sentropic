@@ -10,7 +10,7 @@ import { mountRemote } from '../src/ui/catalogue/index.ts';
 import { messages } from '../src/ui/i18n/messages.ts';
 import type { MessageKey } from '../src/ui/i18n/messages.ts';
 import { attachment, b64, Clock, Socket, terminal } from './fixtures/broker/scenario.ts';
-import { browserFixture, button } from './fixtures/ui/browser.ts';
+import { browserFixture, button, openConversation } from './fixtures/ui/browser.ts';
 
 const en = (key: MessageKey, name = '') => messages[key].en.replace('{name}', name);
 const session = { ...attachment, siteSessionId: 'session', expiresAt: 8 * 60 * 60_000 };
@@ -118,7 +118,7 @@ function page(t: TestContext, site: ReturnType<typeof start>) {
   const bar = f.root.querySelector<HTMLElement>('[slot=header-actions]')!;
   return {
     ...f, now, pump,
-    opens() { button(f.root, NAME).click(); pump(); },
+    opens() { openConversation(f.root, NAME).click(); pump(); },
     retry() { retries.pop()!(); pump(); },
     /** The line of the list, above the rows that the site does not confirm. */
     list: () => f.root.querySelector<HTMLElement>('[slot=side-pane] [role=status]')?.textContent ?? '',
