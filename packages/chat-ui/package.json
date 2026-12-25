@@ -21,6 +21,11 @@
       "svelte": "./src/index.ts",
       "import": "./src/index.ts"
     },
+    "./pane": {
+      "types": "./src/pane/index.ts",
+      "svelte": "./src/pane/index.ts",
+      "import": "./src/pane/index.ts"
+    },
     "./theme.css": "./src/theme/chat-ui.css",
     "./state/chatWidgetShell": {
       "types": "./src/state/chatWidgetShell.ts",
