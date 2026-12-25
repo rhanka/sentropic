@@ -63,6 +63,7 @@
     "src/broker/broker.ts",
     "src/broker/chat-watch.ts",
     "src/broker/pane-summary.ts",
+    "src/broker/summary-watch.ts",
     "src/catalogue/read-model.ts",
     "src/chat/commands.ts",
     "src/chat/cursor.ts",
