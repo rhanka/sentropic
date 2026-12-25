@@ -796,8 +796,7 @@ function mountRemoteShell(
       void fetchFn('/api/v1/enrollment/site-connection', { credentials: 'same-origin' }).then(async (res) => {
         const body: unknown = res.ok ? await res.json().catch(() => null) : null;
         if (!current()) return;
-        if (!body || typeof body !== 'object') { remote?.setSiteConnectionFailed(); return; }
-        const record = body as Record<string, unknown>;
+        const record = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
         const pick = (key: string) => {
           const value = record[key];
           return typeof value === 'string' ? value : undefined;
@@ -806,7 +805,7 @@ function mountRemoteShell(
           endpoint: pick('endpoint'), meshId: pick('meshId'),
           tenantId: pick('tenantId'), enrolmentRef: pick('enrolmentRef'),
         });
-      }, () => { if (current()) remote?.setSiteConnectionFailed(); });
+      }, () => { if (current()) remote?.setSiteConnection({}); });
     },
     onRestrictiveTransition(hint) {
       // A new lock clears any pending recovery on this connection, unless it is its own success: the answer follows, and

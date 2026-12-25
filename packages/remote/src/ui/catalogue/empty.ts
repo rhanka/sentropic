@@ -1,6 +1,7 @@
 import type { MessageKey } from '../i18n/messages.ts';
 import { localeOf, setText } from '../i18n/text.ts';
 import { action } from '../session-controls/view.ts';
+import type { Absence } from './absence.ts';
 
 /** Non-secret site values a workstation needs to connect (PATH §2.3 step 2). */
 export interface SiteConnection {
@@ -31,7 +32,15 @@ export function missingSiteValues(site: Partial<SiteConnection> | undefined): st
 
 export const shareCommand = "h2a remote on 'SESSION_NAME' --confirm on";
 
-const statusCommand = 'h2a remote status';
+/**
+ * What starts Remote again on its workstation, step by step. Nothing without every value of the site: production does not
+ * give the reference. `up` is refused while a program runs, and drops what it shares all the same: `down` always comes first.
+ */
+export function restartCommands(site: Partial<SiteConnection> = {}): readonly string[] | undefined {
+  const values = fields.map(([key, name]) => ({ name, value: shellQuoted(site[key]) }));
+  if (values.some(({ value }) => value === undefined)) return undefined;
+  return [values.map(({ name, value }) => `export ${name}=${value}`).join('\n'), 'h2a remote down', 'h2a remote up --confirm up'];
+}
 
 export function connectCommands(site: SiteConnection): string | undefined {
   const quoted = fields.map(([key]) => shellQuoted(site[key]));
@@ -49,8 +58,7 @@ export function connectCommands(site: SiteConnection): string | undefined {
   ].join('\n');
 }
 
-/** `read` asks the site again for its connection values. */
-export function sessionEmptyState(doc: Document, read: () => void) {
+export function sessionEmptyState(doc: Document) {
   const panel = Object.assign(doc.createElement('section'), { className: 'st-empty-state', hidden: true });
   const content = Object.assign(doc.createElement('div'), { className: 'st-empty-state__content' });
   const title = Object.assign(doc.createElement('h2'), { className: 'st-empty-state__title' });
@@ -64,11 +72,10 @@ export function sessionEmptyState(doc: Document, read: () => void) {
   const feedback = Object.assign(doc.createElement('p'), { className: 'st-empty-state__message' });
   feedback.setAttribute('role', 'status');
   let site: Partial<SiteConnection> | undefined;
-  let failure = false;
   let commands: string | undefined;
   let drawnCommands: string | undefined;
   let drawnLang: string | undefined;
-  let state = { visible: false, linked: false, available: false, resuming: false };
+  let state: { visible: boolean; missing?: Absence; available: boolean; resuming: boolean } = { visible: false, available: false, resuming: false };
   const copy = action(panel, 'empty.copy', async () => {
     if (commands === undefined) return;
     const copied = commands;
@@ -80,32 +87,17 @@ export function sessionEmptyState(doc: Document, read: () => void) {
     } catch { report('empty.copyFailed'); }
   });
 
-  const again = action(panel, 'empty.again', () => {
-    site = undefined;
-    failure = false;
-    render();
-    read();
-  });
-
   const render = () => {
     const lang = localeOf(doc);
     panel.hidden = !state.visible;
-    again.hidden = state.resuming || state.linked;
     if (state.resuming) {
       setText(title, 'terminal.resuming');
       commands = undefined;
       setText(message, 'empty.resuming');
-    } else if (!state.linked) {
+    } else if (state.missing) {
       setText(title, 'empty.none');
-      const missing = missingSiteValues(site);
-      commands = site && connectCommands(site as SiteConnection);
-      if (commands) setText(message, 'empty.commands');
-      else if (!site) setText(message, failure ? 'empty.failed' : 'empty.loading');
-      // The normal answer of production: it says nothing about the workstations already enrolled.
-      else if (missing.length === 1 && site.enrolmentRef === undefined) {
-        commands = statusCommand;
-        setText(message, ['empty.status', 'empty.ask']);
-      } else setText(message, 'empty.incomplete');
+      setText(message, state.missing);
+      commands = state.missing === 'workstation.late' ? restartCommands(site)?.join('\n') : undefined;
     } else if (state.available) {
       setText(title, 'empty.select');
       setText(message, 'empty.open');
@@ -119,7 +111,6 @@ export function sessionEmptyState(doc: Document, read: () => void) {
     drawnCommands = commands;
     drawnLang = lang;
     setText(copy, 'empty.copy');
-    setText(again, 'empty.again');
     if (commands === undefined || !state.visible) {
       snippet.remove();
       copy.remove();
@@ -127,7 +118,7 @@ export function sessionEmptyState(doc: Document, read: () => void) {
       feedback.textContent = '';
     } else {
       code.textContent = commands;
-      again.before(snippet, copy, feedback);
+      panel.append(snippet, copy, feedback);
     }
   };
 
@@ -135,17 +126,11 @@ export function sessionEmptyState(doc: Document, read: () => void) {
     panel,
     setSiteConnection(values: Partial<SiteConnection>) {
       site = values;
-      failure = false;
       render();
     },
-    setSiteConnectionFailed() {
-      site = undefined;
-      failure = true;
-      render();
-    },
-    /** `resuming`: the site comes back by itself. */
-    update(visible: boolean, linked: boolean, available: boolean, resuming: boolean) {
-      state = { visible, linked, available, resuming };
+    /** `missing`: no workstation is there. `resuming`: the site comes back by itself. */
+    update(visible: boolean, missing: Absence | undefined, available: boolean, resuming: boolean) {
+      state = { visible, missing, available, resuming };
       render();
     },
   };
