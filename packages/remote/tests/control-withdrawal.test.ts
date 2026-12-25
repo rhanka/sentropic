@@ -733,8 +733,13 @@ test('a workspace miss blocks pending approvals and previews while terminal inpu
   assert.equal(h.typed(node), 1);
   await check('yes');
   assert.equal(h.broker.resolveChatView(h.session, ref), view);
-  viewer.open(node);
+  // The viewer's first request on channel 6 is still waiting for the lock.
+  open(viewer, terminal.sid, 2);
+  assert.equal(opens(node, terminal.sid), 1);
+  h.broker.reconfirmObservations();
   assert.equal(opens(node, terminal.sid), 2);
+  node.opened(node.socket.last('term.open').ch);
+  assert.equal(viewer.socket.last('term.opened').ch, 6);
 });
 
 for (const state of ['shared', 'withdrawn', 'left out'] as const) {
@@ -807,6 +812,26 @@ for (const how of ['withdrawal', 'removal']) {
     assert.deepEqual([acquires(node), other.grant()], [1, true]);
   });
 }
+
+test('a first open during a missed workspace check waits for both a new check and reconfirmation', async () => {
+  const { h, node, owner, check } = await verifying();
+  await check('miss');
+  open(owner, terminal.sid, 2);
+  assert.equal(owner.socket.last('err').resuming, true);
+  open(owner, terminal.sid, 3);
+  assert.equal(owner.socket.last('err').ch, 3);
+  assert.equal(opens(node, terminal.sid), 0);
+  await check('yes');
+  assert.equal(opens(node, terminal.sid), 0);
+  h.broker.reconfirmObservations();
+  assert.equal(opens(node, terminal.sid), 1);
+  node.drop(); // The answer to the first open never arrived.
+  const next = h.workstation(null);
+  assert.equal(opens(next, terminal.sid), 0);
+  next.snapshot([h.row(terminal, { workspaceId: 'lab' })]);
+  await settle();
+  assert.equal(opens(next, terminal.sid), 1);
+});
 
 test('workspace grace expiry stops keys and output until rechecked on the same link', async () => {
   const { h, node, owner, check } = await verifying();

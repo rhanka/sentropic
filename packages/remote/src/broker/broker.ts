@@ -381,6 +381,8 @@ interface Channel {
   delivered: Cursor;
   /** The workstation may be ahead. Reopen from delivered before relaying any more output. */
   waitingForObserve?: 'heartbeat' | 'recovery' | 'catalogue';
+  /** Retained before first admission. It cannot keep an expired workspace row visible. */
+  pendingOpen?: boolean;
   credit: CreditLedger;
   browserReady: boolean;
   epochFloor: number;
@@ -1330,6 +1332,10 @@ export class RemoteBroker {
       if (channel?.sid === record.sid) this.#remove(channel);
       return;
     }
+    // A page retry can cross the site's open on the wire. Neither replace
+    // its cursor nor reject the channel while the workstation is answering.
+    if (record.t === 'term.open' && channel?.pendingOpen && channel.mapping && channel.sid === record.sid &&
+        channel.node.attachment.nodeId === record.nodeId) return;
     // A managed retry owns the existing page's cursor. A duplicate resume
     // cannot replace it, and no command is queued behind the missing list.
     if (channel?.waitingForObserve && channel.browserReady && !(record.t === 'term.ctl' && record.action === 'release')) {
@@ -1340,6 +1346,8 @@ export class RemoteBroker {
       return;
     }
     if (restriction !== undefined) {
+      if (restriction === 'broker-generation-unconfirmed' && !this.#isSuperseded?.() &&
+          record.t === 'term.open' && record.ch > 1 && !channel) return this.#open(browser, record);
       if (record.t === 'term.ctl' && record.action === 'release') {
         if (channel?.lease?.epoch === record.epoch) this.#release(channel, 'released');
         return;
@@ -1646,7 +1654,12 @@ export class RemoteBroker {
     // the exact identity (incarnation, generation, share revision). A fenced
     // broker refuses the open here instead of relying on trunk-admission
     // gates to have masked it at boot.
-    if (!node || (node.workspaceGrace?.has(sid) && !previous?.lease)) {
+    // A retry on another channel cannot queue a second open behind the
+    // same missing check. An established subscription already owns replay.
+    const checking = node?.workspaceGrace?.has(sid);
+    const duplicate = !previous && [...browser.channels.values()].some(c =>
+      c.node === node && c.sid === sid && (c.pendingOpen || checking));
+    if (!node || duplicate || (resume && checking && !previous?.lease)) {
       this.#sendBrowser(browser, { t: 'err', ch, code: 'not-available', retryable: true });
       return;
     }
@@ -1661,7 +1674,7 @@ export class RemoteBroker {
       return;
     }
     const observe = this.#observeOpen(browser, node.attachment, sid, previous?.identity ?? freshIdentity);
-    if (!observe.ok) {
+    if (!observe.ok && (resume || !temporaryRefusal(observe.reason))) {
       const code = this.#observeErrorCode(observe);
       this.#sendBrowser(browser, { t: 'err', ch, code, retryable: temporaryRefusal(observe.reason) || code === 'not-available' });
       return;
@@ -1701,6 +1714,11 @@ export class RemoteBroker {
     }
     browser.channels.set(ch, channel);
     node.channels.add(channel);
+    if (!resume && (!observe.ok || checking)) {
+      channel.pendingOpen = true;
+      if (!this.#waitForObserve(channel, observe, true)) this.#retryChannel(channel, 'not-available');
+      return;
+    }
     this.#openMapping(channel);
   }
 
@@ -2032,6 +2050,7 @@ export class RemoteBroker {
       shareRevision: revision,
     };
     channel.epochFloor = Math.max(channel.epochFloor, record.controllerEpoch);
+    channel.pendingOpen = false;
     const { status, latestSeq, gap, modePrefix, controllerEpoch, holderKind, size } = record;
     channel.size = { cols: size.cols, rows: size.rows };
     mapping.opened = true;
@@ -3822,6 +3841,7 @@ export class RemoteBroker {
       if (channel.lease) this.#suspend(channel.lease);
       if (channel.parked?.link === link) channel.parked = undefined;
       if (channel.mapping?.link === link) {
+        if (channel.pendingOpen && !channel.waitingForObserve) channel.waitingForObserve = 'catalogue';
         const asked = channel.mapping.asking;
         if (asked !== undefined && channel.attempt === asked) this.#answered(channel, asked, 'refused-held', 'link-lost');
         if (channel.sync && !channel.lease) {
@@ -4301,7 +4321,7 @@ export class RemoteBroker {
         // The page treats omission as a withdrawal. Only its existing
         // subscription may retain the old checked row while it waits.
         const rows = slice.rows.filter(row => node.workspaceGrace?.get(row.sid) !== Infinity ||
-          [...browser.channels.values()].some(c => c.node === node && c.sid === row.sid && c.browserReady));
+          [...browser.channels.values()].some(c => c.node === node && c.sid === row.sid && c.browserReady && !c.pendingOpen));
         slice = { ...slice, rows, truncatedRows: slice.truncatedRows + slice.rows.length - rows.length };
       }
       if (slice) {
