@@ -290,8 +290,8 @@ test('a key that a repair took is told until its line is over, and closes nothin
   assert.deepEqual([typed().at(-1), said('terminal.inputMissed')], [[3, '\r'], [false]]);
 });
 
-test('the keys that a repair closes before its word open again with its whole screen, and with nothing else that the program writes', (t) => {
-  const { receive, root, type, typed, view } = terminal(t);
+test('the keys that a repair closes before its word open again with its whole screen, and with nothing else: neither what the program writes nor control taken again', (t) => {
+  const { receive, root, type, typed, view, status } = terminal(t);
   const open = () => view.snapshot().writable;
   type('a');
   receive(missed(1));
@@ -307,12 +307,14 @@ test('the keys that a repair closes before its word open again with its whole sc
   type('b');
   receive(missed(2), out(10));
   assert.equal(open(), false);
-  // A word that would never come leaves this way out.
   button(root, says('control.release')).click();
   receive(control('released', 1));
   button(root, says('control.take')).click();
   receive(control('granted', 2));
-  assert.equal(open(), true);
+  type('c');
+  assert.deepEqual([open(), status(), typed().at(-1)], [false, says('terminal.resuming'), [2, 'b']], 'the workstation would take none');
+  receive(...repair(19), out(20));
+  assert.deepEqual([open(), status()], [true, says('control.granted')]);
 });
 
 /** What a repair can wait for without an end, and what the page then asks of the workstation: the rest of its lines, or all of them. */
@@ -389,6 +391,27 @@ test('who only looks is told of a repair that goes nowhere too, and what they as
   assert.deepEqual([told, sent.at(-1)?.ch], [['dropped'], 3]);
 });
 
+test('a cut speaks alone: a repair says nothing during it, and has all its time again after it', (t) => {
+  for (const cut of ['hold', 'suspend'] as const) {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { receive, root, type, status, view } = terminal(t);
+    const retry = button(root, says('terminal.retry'));
+    type('a');
+    receive(missed(1));
+    t.mock.timers.tick(OPEN_TIMEOUT_MS - 1);
+    view[cut]();
+    t.mock.timers.tick(OPEN_TIMEOUT_MS);
+    assert.deepEqual([status(), retry.hidden], [says(cut === 'hold' ? 'terminal.cut' : 'terminal.offline'), true]);
+    if (cut === 'hold') view.back(); else view.resume();
+    receive(...repair(8));
+    t.mock.timers.tick(OPEN_TIMEOUT_MS - 1);
+    assert.equal(retry.hidden, true);
+    t.mock.timers.tick(1);
+    assert.equal(retry.hidden, false);
+    t.mock.timers.reset();
+  }
+});
+
 test('what a person asks for during a repair never leaves by itself later: they have not seen what comes', (t) => {
   const { receive, root, type, typed, view } = terminal(t);
   const field = root.querySelector<HTMLInputElement>('form input')!;
@@ -436,6 +459,20 @@ test('a key refused while the terminal opens again closes the keys until the out
     receive({ ...opened, latestSeq: 5 }, synced(0));
     type('a');
     assert.deepEqual(frames.map((frame) => { receive(frame); return !button(root, '1').disabled; }), open);
+  }
+});
+
+test('after a cut, the keys that a repair had closed open with the last line that the workstation owes', (t) => {
+  for (const [latestSeq, frames, open] of [
+    [5, [synced(1), out(4), out(5)], [false, false, false, true]],
+    [0, [synced(1)], [false, true]],
+  ] as const) {
+    const { receive, root, type, view } = terminal(t);
+    type('a');
+    receive(missed(1));
+    view.suspend();
+    view.resume();
+    assert.deepEqual([{ ...opened, latestSeq }, ...frames].map((frame) => { receive(frame); return !button(root, '1').disabled; }), open);
   }
 });
 
