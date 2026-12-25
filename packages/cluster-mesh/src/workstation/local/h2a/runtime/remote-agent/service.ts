@@ -28,7 +28,7 @@ import { syncDirectory } from "../identity/durable.js";
 import { readRemoteControlKillFlag, remoteControlKillFlagFile } from "../../../../consent/stop-state.js";
 import { drainHandoffs, WITHDRAWAL_PENDING } from "../../../../conversation/handoff.js";
 import { clearQualifiedClockAnchor } from "./qualified-clock-anchor.js";
-import { invalidateRunnerAuthority } from "./runner-authority-store.js";
+import { invalidateRunnerAuthority, readBootMs } from "./runner-authority-store.js";
 
 import {
   isRemoteControlEnabled,
@@ -38,12 +38,12 @@ import {
   resolveRemoteControlEnabled
 } from "./flag.js";
 import { validateSessionTarget, type ExclusionsLocationOptions } from "./exclusions.js";
-import { readLinkStatusFile, writeLinkStatusFile, type TrunkLinkRefusal, type TrunkLinkStatus } from "./trunk-client.js";
+import { readLinkStatusFile, writeLinkStatusFile, RESUME_HOLD_OFF_MS, type TrunkLinkRefusal, type TrunkLinkStatus } from "./trunk-client.js";
 import { readShareAllowlist, revokeAllShareOptIns, setShareOptIn, shareStoreStamp } from "./share-allowlist.js";
 import { askConversationConsent, HISTORY_CONSENT, type ConversationAnswer } from "../../../../conversation/consent.js";
-import { isRemoteRunnerSlotLive } from "./runner-control.js";
+import { runnerMayBeRunning } from "./runner-control.js";
 import { acquireRunnerLock } from "./runner-lock.js";
-import { clearTrunkPongAnchor, readTrunkPongAnchorBootMs } from "./trunk-pong-anchor.js";
+import { clearTrunkPongAnchor, obsoletePongAnchor, readTrunkPongAnchorBootMs } from "./trunk-pong-anchor.js";
 import { ownerAccessWarningLines } from "./up-runner.js";
 import { revokeAllSessionShares, revokeSessionShare } from "./share-revocation.js";
 import {
@@ -159,10 +159,12 @@ export function retireRunnerAuthority(root: string, options: ExclusionsLocationO
 /** Explicit down with no worker to run TrunkClient.stop(). Claim the slot
  * so a concurrent up cannot lose its own crash guard. */
 export function clearIdleTrunkPongAnchor(root: string, options: ExclusionsLocationOptions): void {
-  if (readTrunkPongAnchorBootMs(root) === null) return;
+  if (readTrunkPongAnchorBootMs(root) === null || runnerMayBeRunning(options)) return;
   const slot = acquireRunnerLock({ ...options, waitMs: 0 });
   if (!slot.ok) return;
-  try { clearTrunkPongAnchor(root); } finally { slot.handle.release(); }
+  try {
+    if (obsoletePongAnchor(root, readBootMs(options), RESUME_HOLD_OFF_MS)) clearTrunkPongAnchor(root);
+  } finally { slot.handle.release(); }
 }
 
 /**
@@ -297,15 +299,31 @@ function upLinkReport(root: string): { readonly linkEstablished: boolean; readon
     : { linkEstablished: false, notice: LINK_NOT_ESTABLISHED_NOTICE };
 }
 
-/**
- * The detached worker's refusal arrives after the `up` verb has answered. Only
- * the `connecting` this `up` wrote is settled: anything else is another
- * runner's report, or the worker's own.
- */
-export function settleFailedUpLinkStatus(root: string, reason: string): void {
-  const link = readLinkStatusFile(root);
-  if (link?.state !== "connecting" || link.reason !== "up") return;
-  writeLinkStatusFile(root, { state: "stopped", reason, updatedAt: Date.now() });
+function upWaitNotice(options: RemoteControlRunOptions): string | undefined {
+  const anchor = readTrunkPongAnchorBootMs(options.root);
+  if (anchor === null) return;
+  const now = readBootMs(options);
+  const remaining = RESUME_HOLD_OFF_MS - (now === null ? 0 : Math.max(0, now - anchor));
+  if (remaining <= 0) return;
+  const seconds = Math.ceil(remaining / 1000);
+  return `Remote will wait up to ${seconds} second${seconds === 1 ? "" : "s"} for the previous connection to close.`;
+}
+
+// The CLI calls this synchronous verb, awaits stopDetachedRunner, then
+// serializes the result and reads ok for its exit code. Sample once at
+// first use so both answers agree. An immediate reader gets a refusal
+// while the worker still owns the slot.
+function downReport(options: ExclusionsLocationOptions): RemoteControlResult {
+  let stopped: boolean | undefined;
+  const confirmed = () => stopped ??= !runnerMayBeRunning(options);
+  return {
+    verb: "down",
+    get ok() { return confirmed(); },
+    get state() { return confirmed() ? "ok" : undefined; },
+    get reason() { return confirmed() ? undefined : "stop-unconfirmed"; },
+    get message() { return confirmed() ? undefined : "Could not confirm that Remote stopped."; },
+    get agentRunning() { return confirmed() ? false : undefined; }
+  } as RemoteControlResult;
 }
 
 export type RemoteControlResult =
@@ -678,15 +696,12 @@ export function runRemoteControlVerb(
   if (verb === "up" || verb === "down") {
     const reason = verb === "down" ? "down" : "up";
     if (verb === "up" && (options.isAgentRunning?.() ?? false)) {
-      return { ok: true, verb, state: "ok", agentRunning: true, alreadyRunning: true, ...upLinkReport(options.root) };
+      return { ok: true, verb, state: "ok", agentRunning: true, alreadyRunning: true,
+        notice: "Remote is already running.", ...upLinkReport(options.root) };
     }
-    // Written BEFORE the start, so it can never cover what the worker reports.
-    // A runner that already holds the slot owns the file, and this `up` is about
-    // to be refused.
-    const starts = verb === "up" && (options.startRunner ?? options.startAgent) !== undefined;
-    if (starts && !isRemoteRunnerSlotLive({ ...(options.configDir !== undefined ? { configDir: options.configDir } : {}), env })) {
-      writeLinkStatusFile(options.root, { state: "connecting", reason, updatedAt: Date.now() });
-    }
+    // Only the winner publishes link status. Read the old window before
+    // the new worker arms its own pre-authentication guard.
+    const notice = verb === "up" ? upWaitNotice(options) : undefined;
     // REVUE PR #691 P0-2: `up` runs the runner, and the runner is what builds
     // the effect gate and the terminal bridge. Reporting `ok` without calling
     // it is the state the review found: a verb that starts nothing while the
@@ -697,7 +712,6 @@ export function runRemoteControlVerb(
         : undefined;
     if (started !== undefined && !started.ok) {
       const failure = started.reason ?? "agent-start-failed";
-      settleFailedUpLinkStatus(options.root, failure);
       return {
         ok: false,
         verb,
@@ -712,11 +726,12 @@ export function runRemoteControlVerb(
       const stoppedAgent = options.stopAgent?.(reason);
       const fenced = retireRunnerAuthority(options.root, options);
       const stopped = revokeAllSessionShares(options);
-      writeLinkStatusFile(options.root, { state: "stopped", reason, updatedAt: Date.now() });
+      if (!runnerMayBeRunning(options)) writeLinkStatusFile(options.root, { state: "stopped", reason, updatedAt: Date.now() });
       if (!fenced) return { ok: false, verb, reason: "deny-unconfirmed", message: "Cannot confirm removal of runner authority." };
       if (!stopped.ok) return { ...stopped, verb };
       if (!stoppedAgent) clearIdleTrunkPongAnchor(options.root, options);
-    } else if (!starts) writeLinkStatusFile(options.root, { state: "stopped", reason, updatedAt: Date.now() });
+      return downReport(options);
+    }
     // Only a start that names its process is a running agent. The detached start
     // has no pid yet: its caller adds the worker's verdict.
     return {
@@ -725,6 +740,7 @@ export function runRemoteControlVerb(
       state: "ok",
       agentRunning: started?.pid !== undefined,
       ...(started !== undefined ? upLinkReport(options.root) : {}),
+      ...(notice && { linkEstablished: false, notice }),
       // BRIEF §3: a fresh `up` tells the operator that sharing hands over their
       // access, and which production-looking variables this environment holds.
       // Names only; the values never reach this line.
