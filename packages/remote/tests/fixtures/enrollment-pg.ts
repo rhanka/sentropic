@@ -212,7 +212,8 @@ export async function exerciseEnrollment(t: TestContext, db: pg.Client, database
   assert.equal((await probe('/startupz')).status, 200);
   await db.query('alter table remote.cme_enrolments rename accepted_services to missing');
   try {
-    assert.equal((await probe('/startupz')).status, 503);
+    assert.equal((await probe('/startupz')).status, 200);
+    assert.equal((await (await probe('/healthz/control')).json()).pg, false);
     assert.equal((await probe('/readyz')).status, 200, 'emergency controls remain reachable');
   } finally {
     await db.query('alter table remote.cme_enrolments rename missing to accepted_services');

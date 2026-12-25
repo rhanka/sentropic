@@ -94,6 +94,7 @@ export interface BrokerReceipt extends BrokerReceiptMetaStored {
 }
 
 interface Sinks {
+  requireWriteProbe?: boolean;
   log(receipt: BrokerReceipt): void;
   metric(receipt: BrokerReceipt): void;
   audit: AuditSinkPort<BrokerReceipt>;
@@ -224,6 +225,7 @@ export class BrokerAudit {
 
   constructor(sinks: Sinks) {
     this.#sinks = sinks;
+    this.#saturated = sinks.requireWriteProbe === true;
   }
 
   /** `true` while the fence episode is active; new mutations are refused. */

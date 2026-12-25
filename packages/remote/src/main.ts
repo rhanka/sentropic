@@ -471,6 +471,7 @@ export function createMondayRemoteRuntime(
 
   const auditSink = deps.auditSink ?? createAuditSink(config.base, readCredential, clock, log);
   const audit = new BrokerAudit({
+    requireWriteProbe: true,
     log: ({ event, reason }) => {
       if (isBrokerLeaseLoss(event)) log(`Remote ${event} (${reason})`);
     },
@@ -672,15 +673,14 @@ export function createMondayRemoteRuntime(
       onAuthorityExpired: (info) => {
         // Silence revokes all local authority. Only a timely conditional
         // heartbeat can reopen this boot. A takeover fences it permanently
-        // and the running predecessor forces recovery on the successor.
+        // while the successor waits out its predecessor barrier.
         audit.record('broker-authority-expired', 1, { ...brokerIdentity(), reason: info.reason });
         server.invalidateAuthorizations('authority-expired');
         server.releaseAllLeases();
         // Single hard-expiry close path: when the timebox ceiling itself is
         // reached (the watchdog's utcUpper bound), the trunk sends the
         // enrol.lifecycle notice and closes 1008 — the generic close would
-        // drop the notice — and no recovery-required latch is due for a
-        // plain timebox end.
+        // drop the notice.
         // m3-r2 + fix4: the watchdog always classifies (checkAuthority
         // passes info.hardExpiry on its only call path) — the clock
         // fallback is dead code, and a non-hard loss inside the final
@@ -717,7 +717,7 @@ export function createMondayRemoteRuntime(
         // link — only once the predecessor barrier completed and the
         // request-anchored window is still valid.
         const st = brokerGeneration.state();
-        if (brokerGeneration.barrierComplete() && brokerGeneration.authorityValid() &&
+        if (server.isAuditHealthy() && generationConfirmed() && brokerGeneration.barrierComplete() &&
             st.brokerGeneration !== null && st.bootId !== null && st.authorityExpiresAtMs !== null) {
           if (resumed) server.refreshConnState();
           trunk.renewAuthority({
@@ -768,7 +768,7 @@ export function createMondayRemoteRuntime(
     clock,
     audit,
     controlState,
-    generationConfirmed,
+    generationConfirmed: () => generationConfirmed() && server.isAuditHealthy(),
     // r4 §4.3.9: no trunk `ready` before the predecessor barrier completed, and
     // `ready`/`authority.renew` carry the request-anchored authority window.
     barrierComplete: () => brokerGeneration.barrierComplete(),
@@ -885,7 +885,7 @@ export function createMondayRemoteRuntime(
     const gen = brokerGeneration.state();
     let pgOk = true;
     let auditOk = true;
-    try { pgOk = (await controlState.isReady()) === true; } catch { pgOk = false; }
+    try { pgOk = await controlState.isReady() && await health.schemaCompatible(); } catch { pgOk = false; }
     // Mirror the audit check: a non-probing HTTP sink is never "up".
     try {
       auditOk = !(auditSink instanceof AuditHttpSink) && server.isAuditHealthy() && (await auditSink.isReady()) === true;
@@ -958,7 +958,7 @@ export function createMondayRemoteRuntime(
       isConnectionLive: (connectionId, siteSessionId) => server.isConnectionLive(connectionId, siteSessionId),
       redeemStartTicket: (ticket) => server.redeemStartTicket(ticket),
     },
-    isGenerationConfirmed: () => generationConfirmed(),
+    isGenerationConfirmed: () => generationConfirmed() && server.isAuditHealthy(),
     barrierComplete: () => brokerGeneration.barrierComplete(),
     authorityValid: () => brokerGeneration.authorityValid(),
     authorityExpiresAtMs: () => brokerGeneration.state().authorityExpiresAtMs,
@@ -1060,7 +1060,8 @@ export function createMondayRemoteRuntime(
       // emergency plane only.
       await enrollment?.initialize().catch(() => log('Remote enrollment database unavailable'));
       await claimGeneration();
-      await controlState.load().catch(() => false);
+      if (brokerIdentity()) await controlState.load().catch(() => false);
+      await server.probeAudit();
       if (jtiStore.pruneExpired) {
         pruneTimer = setInterval(() => {
           void jtiStore.pruneExpired?.().catch(() => undefined);
@@ -1069,14 +1070,14 @@ export function createMondayRemoteRuntime(
       }
       // §4.3.2: the 1 s active deadline sweep, second line behind per-lease
       // timers — plus the clock-continuity check: clock uncertainty fences the
-      // data plane, invalidates grants and pending ceremonies and enters
+      // data plane and invalidates grants and pending ceremonies.
       sweepTimer = setInterval(() => {
         checkClock();
         server.sweep();
         trunk.sweep();
         // A latched owner cannot take control to trigger a health check.
         // Probe independently, even when no client is connected.
-        if (!server.isAuditHealthy() && generationConfirmed()) void server.probeAudit();
+        if (!server.isAuditHealthy()) void server.probeAudit();
       }, 1_000);
       sweepTimer.unref();
       const boundHealthPort = await host.listenHealth(config.healthPort);
