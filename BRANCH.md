@@ -12,6 +12,7 @@
 - **Conditional Paths**: `packages/remote/src/ui/**` under BRNG-EX1
 
 ## Plan / Todo
+- [x] Document the order and restart protocol, verify that only first install seeds the singleton, and update the relocation inventory.
 - [x] Accept stops on either broker. Confirm only after the predecessor barrier. Keep the order ID across brokers and enforce Remote bans on enrolment renewal.
 - [x] Match the SQL receipts in the fake pools, exercise pending retries per order and pin the six changed SQL renders.
 - [x] Check PostgreSQL time against each native lease window. Require a locked renewal after discontinuity. Narrow old page requests at the broker.
