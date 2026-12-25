@@ -26,6 +26,8 @@ import { join } from "node:path";
 
 import { syncDirectory } from "../identity/durable.js";
 import { readRemoteControlKillFlag, remoteControlKillFlagFile } from "../../../../consent/stop-state.js";
+import { cancelAutomaticStart } from "../../../remote-setting.js";
+import { claudeProof, sameOwner, type FindClaude } from "./resume-shares.js";
 import { drainHandoffs, WITHDRAWAL_PENDING } from "../../../../conversation/handoff.js";
 import { clearQualifiedClockAnchor } from "./qualified-clock-anchor.js";
 import { invalidateRunnerAuthority, readBootMs } from "./runner-authority-store.js";
@@ -239,6 +241,7 @@ export function remoteControlDurableKill(
     // Still retire the current authority and shares if persistence failed.
   }
 
+  const cancelled = cancelAutomaticStart(root, options.env ?? process.env);
   const fenced = retireRunnerAuthority(root, options);
   const revoked = revokeAllShareOptIns(options, _wiring.confirmation);
   const after = readShareAllowlist(options);
@@ -251,7 +254,7 @@ export function remoteControlDurableKill(
     };
   }
 
-  if (!fenced || !after.ok || after.file.entries.length !== 0) {
+  if (!cancelled || !fenced || !after.ok || after.file.entries.length !== 0) {
     return {
       ok: false,
       flagWritten: true,
@@ -385,6 +388,7 @@ export interface RemoteControlRunnerStart {
 }
 
 export interface RemoteControlRunOptions {
+  readonly findConversation?: FindClaude;
   readonly root: string;
   readonly configDir?: string;
   readonly env?: Readonly<Record<string, string | undefined>>;
@@ -432,9 +436,9 @@ export type RemoteShareEnforcement = "committed" | "committed-cleanup-unconfirme
 export async function resolveNativeShareIdentity(
   session: string | undefined,
   readNativeInventory: RemoteNativeInventoryReader,
-  options: ExclusionsLocationOptions & { readonly env?: Readonly<Record<string, string | undefined>> }
+  options: ExclusionsLocationOptions & { readonly findConversation?: FindClaude }
 ): Promise<
-  | { readonly ok: true; readonly sid: string; readonly generation: string; readonly incarnation: string }
+  | { readonly ok: true; readonly sid: string; readonly generation: string; readonly incarnation: string; readonly proof?: string }
   | { readonly ok: false; readonly reason: string; readonly message: string }
 > {
   // Companions are internal: never admissible, never listed, never shared. A
@@ -469,7 +473,18 @@ export async function resolveNativeShareIdentity(
   if (owner.status !== "running") {
     return { ok: false, reason: "invalid-session", message: "invalid-session: the native session is not running" };
   }
-  return { ok: true, sid, generation: owner.generation, incarnation: owner.incarnation };
+  if (isInternalCompanionNativeId(owner.id)) {
+    return { ok: false, reason: "invalid-session", message: "Internal terminal cannot be shared." };
+  }
+  const proof = await claudeProof(owner, options.env ?? process.env, options.findConversation);
+  if (proof) {
+    const latest = await readNativeInventory({ env: options.env }).catch(() => null);
+    const owners = latest?.complete && latest.sessions.filter(row => nativeCatalogueSid(row.id) === sid);
+    if (!owners || owners.length !== 1 || !sameOwner(owner, owners[0])) {
+      return { ok: false, reason: "invalid-session", message: "The shared terminal changed during confirmation." };
+    }
+  }
+  return { ok: true, sid, generation: owner.generation, incarnation: owner.incarnation, ...(proof && { proof }) };
 }
 
 async function remoteOff(
@@ -563,16 +578,15 @@ async function remoteOn(
   }
   // An off or another confirmation during inventory lookup supersedes this request.
   const liveChat = options.liveChat === true;
-  let expectedStoreStamp: string | undefined;
-  if (liveChat) {
-    try {
-      expectedStoreStamp = shareStoreStamp(options);
-    } catch {
-      return { ok: false, verb: "on", reason: "share-allowlist-unavailable", message: "Cannot verify the current share." };
-    }
+  let expectedStoreStamp: string;
+  try {
+    expectedStoreStamp = shareStoreStamp(options);
+  } catch {
+    return { ok: false, verb: "on", reason: "share-allowlist-unavailable", message: "Cannot verify the current share." };
   }
   const readNativeInventory = options.readNativeInventory ?? defaultListNativeInventoryForRemote;
   const identity = await resolveNativeShareIdentity(options.session, readNativeInventory, {
+    findConversation: options.findConversation,
     ...(options.configDir !== undefined ? { configDir: options.configDir } : {}),
     env
   });
@@ -585,9 +599,10 @@ async function remoteOn(
     return { ok: false, verb: "on", reason: "terminal-gate", message: "h2a remote on: conversation not accepted, nothing changed" };
   }
   const opted = setShareOptIn({
+    claudeProof: identity.proof,
     liveChat,
     ...(answer === "accepted" ? { historyConsent: HISTORY_CONSENT } : {}),
-    ...(expectedStoreStamp !== undefined ? { expectedStoreStamp } : {}),
+    expectedStoreStamp,
     sid: identity.sid,
     hostGeneration: identity.generation,
     incarnation: identity.incarnation,
@@ -723,11 +738,16 @@ export function runRemoteControlVerb(
       };
     }
     if (verb === "down") {
+      // A service may already be starting under another XDG environment.
+      // Pin the stop at the addressed root even if no worker has published a socket yet.
+      let latched = false;
+      try { disableRemoteControlServing(options.root, Date.now(), "down"); latched = true; } catch { /* still retire grants */ }
+      const cancelled = cancelAutomaticStart(options.root, env);
       const stoppedAgent = options.stopAgent?.(reason);
       const fenced = retireRunnerAuthority(options.root, options);
       const stopped = revokeAllSessionShares(options);
       if (!runnerMayBeRunning(options)) writeLinkStatusFile(options.root, { state: "stopped", reason, updatedAt: Date.now() });
-      if (!fenced) return { ok: false, verb, reason: "deny-unconfirmed", message: "Cannot confirm removal of runner authority." };
+      if (!latched || !cancelled || !fenced) return { ok: false, verb, reason: "deny-unconfirmed", message: "Cannot confirm removal of runner authority and automatic start." };
       if (!stopped.ok) return { ...stopped, verb };
       if (!stoppedAgent) clearIdleTrunkPongAnchor(options.root, options);
       return downReport(options);
