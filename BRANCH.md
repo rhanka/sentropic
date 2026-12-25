@@ -1,9 +1,34 @@
+# Feature: Answer a permission from the phone (`feat/remote-chat-answers-route`)
+
+## Branch Scope Boundaries
+- **Allowed Paths**: `BRANCH.md`, `spec/SPEC_EVOL_REMOTE_FASTLANE.md`, `packages/remote/README.md`, `packages/remote/package.json`, `packages/remote/equivalence.json`, `packages/remote/tests/**`
+  - `packages/remote/src/chat/**`, `packages/remote/src/server/chat-*.ts`, `packages/remote/src/server/remote.ts`, `packages/remote/src/broker/broker.ts`, `packages/remote/src/broker/chat-watch.ts`, `packages/remote/src/audit/broker.ts`, `packages/remote/src/ui/chat/**`
+  - `package-lock.json`, `api/package-lock.json`, `packages/cluster-mesh/package.json`, `packages/cluster-mesh/CHANGELOG.md`
+  - `packages/cluster-mesh/src/memory/host-entry.ts`, `packages/cluster-mesh/src/modules/catalog.ts`, `packages/cluster-mesh/src/trunk/records.ts`, `packages/cluster-mesh/src/trunk/sx.ts`, `packages/cluster-mesh/src/trunk/sx-vectors.ts`
+  - `packages/cluster-mesh/tests/fixtures/ANSWER-EXAMPLES.json`, `packages/cluster-mesh/tests/modules/registry.spec.ts`, `packages/cluster-mesh/tests/remote/sx-packed.mjs`, `packages/cluster-mesh/tests/remote/sx.spec.ts`, `packages/cluster-mesh/tests/workstation/package-surface.spec.ts`
+  - `packages/cluster-mesh/tests/packaging/fixtures/selected/package.json`, `packages/cluster-mesh/tests/packaging/fixtures/selected/package-lock.json`
+- **Forbidden Paths**: `Makefile`, `docker-compose*.yml`, `.github/**`, `.cursor/rules/**`, `packages/cluster-mesh/src/workstation/**`
+- **Conditional Paths**: none
+
+## Scope / Guardrails
+- [x] BR76-EX1. The branch from `6b4bf5db27` includes the 0.52.0 working pin, wire grammar, vectors, package surface, fixtures and synchronized lockfiles required by §7.6. Keep that alignment intact until the workstation owner replaces it as one unit. Roll back the candidate and its alignment together.
+- [x] Keep the plans inherited from earlier branches below as history. Only the boundaries above apply to this branch.
+
+## Plan / Todo
+- [ ] Preserve proof across authorized parking and report uncertain delivery after a cut.
+- [ ] Reserve receipt credit at dispatch and check message recovery after drain.
+- [ ] Bound claims by session and keep consumed requests closed across aliases.
+- [ ] Withdraw stale handles, publish effective deadlines and restore unanswered cards on rollback.
+- [ ] Run the focused and full Remote gates in isolation.
+
+---
+
 # Fix: Fingerprint Remote page assets (`fix/remote-page-revalidate`)
 
 ## Branch Scope Boundaries
-- **Allowed Paths**: `BRANCH.md`, `packages/remote/build.mjs`, `packages/remote/tests/**`, `packages/remote/equivalence.json`
-- **Forbidden Paths**: `packages/remote/src/**`, `Makefile`, `docker-compose*.yml`, `.github/**`, `.cursor/rules/**`
-- **Conditional Paths**: none
+- Historical Allowed Paths: `BRANCH.md`, `packages/remote/build.mjs`, `packages/remote/tests/**`, `packages/remote/equivalence.json`
+- Historical Forbidden Paths: `packages/remote/src/**`, `Makefile`, `docker-compose*.yml`, `.github/**`, `.cursor/rules/**`
+- Historical Conditional Paths: none
 
 ## Plan / Todo
 - [x] Version scripts and styles in all three built pages by the first 16 hex digits of each emitted file's SHA-256. Keep the server and headers unchanged.
@@ -18,9 +43,9 @@
 - [x] Mono-branch. No public ports, pinned local images, one worker under `nice -n 19`, `ENV=test-remote-nogesture`, stop below 42 GiB free. No deployment or merge.
 
 ## Branch Scope Boundaries
-- **Allowed Paths**: `BRANCH.md`, `apps/joint/image.mk`, `packages/remote/scripts/candidate-gate.sh`, `packages/remote/src/main.ts`, `packages/remote/src/health/**`, `packages/remote/deploy/sql/step-up-schema.sql`, `packages/remote/src/server/**`, `packages/remote/src/ports/remote.ts`, `packages/remote/src/broker/**`, `packages/remote/src/audit/**`, `packages/remote/tests/**`, `packages/remote/README.md`, `packages/remote/Makefile`, `packages/remote/equivalence.json`
-- **Forbidden Paths**: `Makefile`, `docker-compose*.yml`, `.github/**`, `.cursor/rules/**`, `packages/cluster-mesh/**`, `packages/remote/src/ui/**`
-- **Conditional Paths**: none
+- Historical Allowed Paths: `BRANCH.md`, `apps/joint/image.mk`, `packages/remote/scripts/candidate-gate.sh`, `packages/remote/src/main.ts`, `packages/remote/src/health/**`, `packages/remote/deploy/sql/step-up-schema.sql`, `packages/remote/src/server/**`, `packages/remote/src/ports/remote.ts`, `packages/remote/src/broker/**`, `packages/remote/src/audit/**`, `packages/remote/tests/**`, `packages/remote/README.md`, `packages/remote/Makefile`, `packages/remote/equivalence.json`
+- Historical Forbidden Paths: `Makefile`, `docker-compose*.yml`, `.github/**`, `.cursor/rules/**`, `packages/cluster-mesh/**`, `packages/remote/src/ui/**`
+- Historical Conditional Paths: none
 
 ## Plan / Todo
 - [x] Round 8, BRNG-EX3. Forward the joint image's explicit stop contract through `scripts/candidate-gate.sh` to the test driver. The candidate still requires site enforcement. Retire the legacy checks and forwarding together when the joint image moves off the exact `8562bd3f` digest.
@@ -82,9 +107,9 @@
 - [x] One branch, pinned local images, no public ports, one test process under `nice -n 19`, `ENV=test-remote-m1a`. Stop below 42 GiB free. Draft only, production needs owner approval.
 
 ## Branch Scope Boundaries
-- **Allowed Paths**: `BRANCH.md`, `packages/remote/src/broker/**`, `packages/remote/src/server/**`, `packages/remote/src/main.ts`, `packages/remote/tests/**`, `packages/remote/README.md`, `packages/remote/Makefile`, `packages/remote/equivalence.json`
-- **Forbidden Paths**: `Makefile`, `docker-compose*.yml`, `.cursor/rules/**`, `.github/**`, `packages/cluster-mesh/**`
-- **Conditional Paths**: `packages/remote/src/ui/terminal/view.ts` for loss notification only, with ds review
+- Historical Allowed Paths: `BRANCH.md`, `packages/remote/src/broker/**`, `packages/remote/src/server/**`, `packages/remote/src/main.ts`, `packages/remote/tests/**`, `packages/remote/README.md`, `packages/remote/Makefile`, `packages/remote/equivalence.json`
+- Historical Forbidden Paths: `Makefile`, `docker-compose*.yml`, `.cursor/rules/**`, `.github/**`, `packages/cluster-mesh/**`
+- Historical Conditional Paths: `packages/remote/src/ui/terminal/view.ts` for loss notification only, with ds review
 
 ## Plan / Todo
 - [x] A quarantine at release produced no exit in `observe-gate.test.ts`. Recheck definitive restrictions even when replay is blocked. Round 6 already moved the hold clear past the link check. Restoring the old order in disposable test storage made `control-withdrawal.test.ts` catch an early open.
@@ -111,9 +136,9 @@
 - [x] Merged `origin/main` at `d5e4dedd48` after #1355 and retargeted draft #1356 to main. One branch, one test process, pinned local images, no public ports, `ENV=test-remote-dboutage`. Production needs owner approval.
 
 ## Branch Scope Boundaries
-- **Allowed Paths**: `BRANCH.md`, `packages/remote/src/main.ts`, `packages/remote/src/server/**`, `packages/remote/src/audit/**`, `packages/remote/src/broker/**`, `packages/remote/src/health/probes.ts`, `packages/remote/src/ui/catalogue/conn-state.ts`, `packages/remote/tests/**`, `packages/remote/README.md`, `packages/remote/Makefile`, `packages/remote/deploy/sql/step-up-schema.sql`, `packages/remote/equivalence.json`
-- **Forbidden Paths**: `Makefile`, `docker-compose*.yml`, `.cursor/rules/**`, `.github/**`, `packages/cluster-mesh/**`
-- **Conditional Paths**: `packages/remote/src/ui/terminal/view.ts` under BRDB-EX3, `packages/remote/src/ui/i18n/messages.ts` under BRDB-EX4
+- Historical Allowed Paths: `BRANCH.md`, `packages/remote/src/main.ts`, `packages/remote/src/server/**`, `packages/remote/src/audit/**`, `packages/remote/src/broker/**`, `packages/remote/src/health/probes.ts`, `packages/remote/src/ui/catalogue/conn-state.ts`, `packages/remote/tests/**`, `packages/remote/README.md`, `packages/remote/Makefile`, `packages/remote/deploy/sql/step-up-schema.sql`, `packages/remote/equivalence.json`
+- Historical Forbidden Paths: `Makefile`, `docker-compose*.yml`, `.cursor/rules/**`, `.github/**`, `packages/cluster-mesh/**`
+- Historical Conditional Paths: `packages/remote/src/ui/terminal/view.ts` under BRDB-EX3, `packages/remote/src/ui/i18n/messages.ts` under BRDB-EX4
 
 ## Round 6 · PR #1356
 - [x] Owner round 6 supersedes B6 for recovery and changes the page notification for B3. Five PostgreSQL cases failed at `78fecb7090`. A sleep or clock jump installs the recovery latch. A successor fences the old broker. Both reached `src/broker/broker.ts:1706-1720` and the generic end at `src/ui/terminal/view.ts:1401`.
@@ -285,11 +310,11 @@ One per session of a workstation, held on its node (`#withdraw` in `packages/rem
 - [x] Commits of at most 150 changed lines; no attribution trailer; no force-push; no merge to main.
 
 ## Branch Scope Boundaries (MANDATORY)
-- **Allowed Paths**:
+- Historical Allowed Paths:
   - `BRANCH.md`
   - `packages/remote/**`
-- **Forbidden Paths**: every other path, including the root `Makefile`, `docker-compose*.yml`, `.github/**`, `apps/**`, `packages/cluster-mesh/**` and `packages/remote/src/ui/**` except the file under `BR1343-EX2`.
-- **Conditional Paths**: `spec/SPEC_EVOL_REMOTE_FASTLANE.md` under `BR1343-EX1` and `packages/remote/src/ui/terminal/view.ts` under `BR1343-EX2` only.
+- Historical Forbidden Paths: every other path, including the root `Makefile`, `docker-compose*.yml`, `.github/**`, `apps/**`, `packages/cluster-mesh/**` and `packages/remote/src/ui/**` except the file under `BR1343-EX2`.
+- Historical Conditional Paths: `spec/SPEC_EVOL_REMOTE_FASTLANE.md` under `BR1343-EX1` and `packages/remote/src/ui/terminal/view.ts` under `BR1343-EX2` only.
 - **Exception process**: `BR1343-EXn`, reported to the conductor with rationale, impact and rollback before use.
   - `BR1343-EX1`, asked by the conductor on 23 December 2026, who reports the agreement of sentropic: sections 5.4 and 7.5 of `spec/SPEC_EVOL_REMOTE_FASTLANE.md` stop stating the opposite of the rule. Reason: the specification has to describe the takeover before it is merged. Impact: none on the program. Rollback: revert the commit.
   - `BR1343-EX1` extended by the 24 December round 6 mandate, m2. Align only the RM-S acceptance sentence in §10.2 with §5.4. Documentation only. Revert that sentence to roll back.
@@ -476,8 +501,8 @@ Each test was run on the broker before its fix and failed there, then passed wit
 - [x] Page and its tests only, `ENV=test-remote-ds5`, two test processes at most. No push from the lane.
 
 ## Branch Scope Boundaries
-- [x] **Allowed Paths**: `BRANCH.md`, `packages/remote/src/ui/**`, `packages/remote/tests/**`, `packages/remote/README.md`, `packages/remote/equivalence.json`
-- [x] **Forbidden Paths**: `Makefile`, `docker-compose*.yml`, `.cursor/rules/**`, `.github/**`, `packages/remote/src/broker/**`, `packages/remote/src/server/**`
+- [x] Historical Allowed Paths: `BRANCH.md`, `packages/remote/src/ui/**`, `packages/remote/tests/**`, `packages/remote/README.md`, `packages/remote/equivalence.json`
+- [x] Historical Forbidden Paths: `Makefile`, `docker-compose*.yml`, `.cursor/rules/**`, `.github/**`, `packages/remote/src/broker/**`, `packages/remote/src/server/**`
 
 ## Plan / Todo
 - [x] Hide the key revocation: after it, only a new installation opens the site again.
