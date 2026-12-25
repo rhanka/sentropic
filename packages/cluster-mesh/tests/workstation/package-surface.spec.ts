@@ -30,6 +30,7 @@ const EXPECTED_EXPORTS = [
   ['./workstation/terminal', 'workstation/terminal'],
   ['./workstation/process-pilot', 'workstation/process-pilot'],
   ['./workstation/lane-pilot', 'workstation/lane-pilot'],
+  ['./workstation/host-profiles', 'workstation/host-profiles'],
   ['./workstation/agent-terminal', 'workstation/agent-terminal'],
 ] as const;
 
@@ -45,8 +46,8 @@ describe('cluster-mesh workstation package surface', () => {
     expect(manifest.files).toContain('assets/claude-live-text');
   });
 
-  it('publishes the stp command with an optional chat-core peer', () => {
-    expect(manifest.bin?.['cluster-mesh-stp']).toBe('./dist/workstation/agent-terminal/cli.js');
+  it('publishes the stp host with an optional chat-core peer', () => {
+    expect(manifest.bin?.['cluster-mesh-stp']).toBeUndefined();
     expect(manifest.peerDependencies?.['@sentropic/chat-core']).toBe('^0.3.4');
     expect(manifest.peerDependenciesMeta?.['@sentropic/chat-core']?.optional).toBe(true);
   });

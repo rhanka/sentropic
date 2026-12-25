@@ -2,14 +2,12 @@
 
 ## 0.54.0
 
-- New program `cluster-mesh-stp` and export `./workstation/agent-terminal`:
-  an agent for the terminal of the owner. It reads, edits after a
-  question, and runs commands in a closed space. It needs h2a for the
-  models and `@sentropic/chat-core` 0.3.6, a new optional peer. The
-  declared range starts at 0.3.4, so that a consumer without stp keeps
-  its version; stp refuses to start with one under 0.3.6.
-- `stp --conductor` serves a clone through h2a, read only: it answers
-  verified senders and has no hand that edits or runs.
+- The `stp` workstation host launches from h2a. It uses a private llm-gateway
+  service with a Mistral API key and exact model, account and route grants.
+  The terminal still requires `@sentropic/chat-core` 0.3.6 or newer in the
+  0.3 series. Earlier journals can continue on a supported model.
+- The bash tool runs offline in a memory overlay. The Git tool and caged
+  reviewer remain available.
 
 ## 0.53.0
 
