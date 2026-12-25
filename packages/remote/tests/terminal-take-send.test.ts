@@ -147,7 +147,7 @@ const losses: readonly [string, (terminal: ReturnType<typeof watched>) => void, 
 function mend(name: string, { view, site, ch }: ReturnType<typeof watched>) {
   site.hint = undefined;
   if (name.includes('link')) view.resume();
-  if (name.includes('quarantine')) view.served();
+  if (/link|quarantine/u.test(name)) view.served();
   view.back();
   view.receive({ ...opened, ch: ch(), v: 1, s: 5 });
 }

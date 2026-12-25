@@ -71,7 +71,7 @@ test('should never say that the person has control while the typing is closed', 
   after(() => view.back());
   assert.equal(status(), says('control.granted'));
   after(() => view.suspend());
-  after(() => view.resume());
+  after(() => { view.resume(); view.served(); });
   receive(opened);
   assert.equal(status(), says('terminal.inputChecking'));
   receive(synced(0));
@@ -95,6 +95,7 @@ test('a text sent while the whole screen comes again never leaves by itself late
   // The page itself was cut. The site can check the last keys after the screen is there.
   view.suspend();
   view.resume();
+  view.served();
   receive({ ...opened, gap: true, latestSeq: 20 });
   press();
   receive(out(20), synced(0));
@@ -172,7 +173,7 @@ test('should say after a cut that the site still keeps the control of this page,
   t.mock.timers.enable({ apis: ['Date'] });
   const { receive, status, view, asked } = terminal(t);
   const refused = () => { view.acquire(); receive(control('refused-held')); return status(); };
-  const cut = (...said: object[]) => { view.suspend(); view.resume(); receive(opened, ...said); };
+  const cut = (...said: object[]) => { view.suspend(); view.resume(); view.served(); receive(opened, ...said); };
   cut(control('released', 1));
   const before = asked();
   view.acquire();
@@ -198,6 +199,7 @@ test('should hold a request for control until the site answers one, whatever com
   const { receive, view, asked } = terminal(t);
   view.suspend();
   view.resume();
+  view.served();
   receive(opened, control('released', 1));
   const before = asked();
   // The workstation has not confirmed the last keys yet: some output is lost, then its link is cut.
