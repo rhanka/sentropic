@@ -16,6 +16,7 @@
 
 ## Plan / Todo
 - [x] Build chat-ui 1.4.0 with the locked DOM peers and verify the Svelte version, source, runtime count and property exclusion. Registry version 1.3.0.
+- [x] Retire the proof recipe after the guarded pack passed on the real chat-ui target.
 - [ ] Keep the UI archive out of runtime dependencies.
 - [ ] Localize and size the tree and activity panel. Persist the split on user changes only.
 - [ ] Bind the catalogue to the pane. Preserve measured status, focus, draft and reading position. Separate selection from opening.
