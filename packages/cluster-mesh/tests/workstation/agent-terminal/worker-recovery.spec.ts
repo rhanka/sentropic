@@ -87,6 +87,19 @@ it('refuses a damaged claim and still finds the saved receipt', async () => {
   expect(f.launch).toHaveBeenCalledTimes(1);
 });
 
+it('dates a completed replay in both languages without launching or calling again', async () => {
+  const first = await f.run();
+  const { finishedAt } = JSON.parse(readFileSync(first.resultPath.replace('.result.', '.lane.'), 'utf8'));
+  expect(f.pane()).not.toContain('déjà terminé');
+  expect(await f.run()).toEqual(first);
+  expect(f.pane()).toContain('[stp · job] Travail déjà terminé le ' + finishedAt);
+  vi.stubEnv('LC_ALL', 'en_US');
+  expect(await f.run()).toEqual(first);
+  expect(f.pane()).toContain('[stp · job] Job already completed on ' + finishedAt);
+  expect(f.launch).toHaveBeenCalledTimes(1);
+  expect(f.fetch).toHaveBeenCalledTimes(1);
+});
+
 it('orders timestamps of different widths numerically', async () => {
   const first = await f.run();
   writeFileSync(f.stateDir + '/runs/9-old.result.json', JSON.stringify({ ...first, runId: '9-old' }));
