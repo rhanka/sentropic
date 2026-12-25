@@ -1,3 +1,14 @@
+# Fix: Fingerprint Remote page assets (`fix/remote-page-revalidate`)
+
+## Branch Scope Boundaries
+- **Allowed Paths**: `BRANCH.md`, `packages/remote/build.mjs`, `packages/remote/tests/**`, `packages/remote/equivalence.json`
+- **Forbidden Paths**: `packages/remote/src/**`, `Makefile`, `docker-compose*.yml`, `.github/**`, `.cursor/rules/**`
+- **Conditional Paths**: none
+
+## Plan / Todo
+- [x] Version scripts and styles in all three built pages by the first 16 hex digits of each emitted file's SHA-256. Keep the server and headers unchanged.
+- [x] Verify 14 references against served bytes, a changed bundle and a stale output. Typecheck, lint, 103 focused tests and 87 Chromium scenarios passed with zero CSP violations. A separate mobile cache check passed across `d5e4dedd48`, upgrade, rollback and upgrade.
+
 # Feature: Restarts never ask the owner anything (`fix/remote-resume-without-gesture`)
 
 ## Objective

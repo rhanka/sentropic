@@ -1,0 +1,59 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { appendFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { liveRuntime } from './fixtures/live/runtime.ts';
+
+// Keep mutated inputs and repeated builds isolated from the other UI suites.
+function fixture(t: TestContext) {
+  const root = fileURLToPath(new URL('..', import.meta.url));
+  const dir = mkdtempSync(join(root, '.asset-build-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  for (const path of ['build.mjs', 'src']) cpSync(join(root, path), join(dir, path), { recursive: true });
+  const build = () => execFileSync(process.execPath, ['build.mjs'], { cwd: dir, stdio: 'pipe' });
+  return { dir, build };
+}
+
+test('should fingerprint every asset in the shell and both passkey pages with its served bytes', async (t) => {
+  const { dir, build } = fixture(t);
+  build();
+  const { request } = await liveRuntime(t, { REMOTE_UI_DIST_DIR: join(dir, 'dist/ui') });
+  for (const [path, count] of [['/', 6], ['/auth/step-up/blank', 4], ['/auth/step-up/done', 4]] as const) {
+    const page = await request(path);
+    assert.equal(page.status, 200, path);
+    assert.equal(page.headers.get('cache-control'), 'no-store');
+    const refs = (await page.text()).match(/\/assets\/[^"'\s<>]*/gu) ?? [];
+    assert.equal(refs.length, count, path);
+    for (const ref of refs) {
+      assert.match(ref, /^\/assets\/[\w.-]+\?v=[a-f0-9]{16}$/u, path);
+      const asset = await request(ref);
+      assert.equal(asset.status, 200, ref);
+      assert.equal(asset.headers.get('cache-control'), 'public, max-age=300');
+      const hash = createHash('sha256').update(new Uint8Array(await asset.arrayBuffer())).digest('hex');
+      assert.equal(ref.split('?v=')[1], hash.slice(0, 16), ref);
+    }
+  }
+});
+
+test('should change only the affected asset URL when a bundle input changes', (t) => {
+  const { dir, build } = fixture(t);
+  const urls = () => readFileSync(join(dir, 'dist/ui/index.html'), 'utf8').match(/\/assets\/[^"]+/gu)!;
+  build();
+  const before = urls();
+  appendFileSync(join(dir, 'src/ui/shell/app.ts'), '\nconsole.info("second build");\n');
+  build();
+  const changed = urls().filter(url => !before.includes(url));
+  assert.equal(changed.length, 1);
+  assert.match(changed[0], /^\/assets\/app\.js\?v=/u);
+});
+
+test('should reject an asset left in dist but not written by this build', (t) => {
+  const { dir, build } = fixture(t);
+  mkdirSync(join(dir, 'dist/ui/assets'), { recursive: true });
+  writeFileSync(join(dir, 'dist/ui/assets/stale.js'), 'export {};');
+  appendFileSync(join(dir, 'src/ui/step-up/done.html'), '<script src="/assets/stale.js"></script>');
+  assert.throws(build, /\/assets\/stale\.js/u);
+});
