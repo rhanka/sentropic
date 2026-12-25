@@ -237,6 +237,9 @@
   - [x] Close open terminals on exclusion of a former ID or a conclusive refusal, including idle terminals and those without credit.
   - [x] Check the previous worker directory on repeated disable and report a failed share purge.
   - [x] Check both import quote styles, the 10 s limit on repeated unfinished checks and answers after a move to a new session ID.
+  - [x] Reserve a publication and its bytes before writing a phone answer. Refuse with `not-taken` when credit runs out (`conversation/answers.spec.ts`, `conversation/credit.spec.ts`).
+  - [x] Close an idle terminal on the first check after a watch restart and publish withdrawals made during the index write (`auto-move.spec.ts`).
+  - [x] Confirm a cancelled handoff after worker exit, preserve purge failures and remove both stop addresses only after confirmation. Leave later manual workers alone (`auto-module.spec.ts`).
 
 - [ ] **Lot N-2 — UAT**
   - [ ] Phone, real Claude session: terminal at the present, with timings.

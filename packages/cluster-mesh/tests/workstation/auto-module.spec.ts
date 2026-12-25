@@ -1,5 +1,6 @@
+import { withHandoff } from '../../src/workstation/conversation/handoff.js';
 import { EventEmitter } from 'node:events';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { expect, it, onTestFinished, vi } from 'vitest';
@@ -17,7 +18,7 @@ import { pairedBox } from './fixtures/auto-start.js';
 
 vi.mock('node:fs', async original => {
   const fs = await original<typeof import('node:fs')>();
-  return { ...fs, default: fs, statfsSync: () => ({ type: 0xef53 }),
+  return { ...fs, default: fs, statfsSync: (path: string) => path === '/dev/shm' ? fs.statfsSync(path) : { type: 0xef53 },
     readFileSync: (path: string, ...rest: []) => path === '/etc/machine-id' ? 'ab'.repeat(16) : fs.readFileSync(path, ...rest) };
 });
 
@@ -169,8 +170,12 @@ it('a second disable checks the original custom worker address after an unconfir
   await expect(disableRemoteModule(box.env)).rejects.toThrow('remote-stop-unconfirmed');
   expect(automaticStartEnabled(box.env)).toBe(false);
   await expect(disableRemoteModule(box.env)).rejects.toThrow('remote-stop-unconfirmed');
+  expect(existsSync(box.setting + '.stop')).toBe(true);
+  expect(existsSync(box.setting + '.stop.bak')).toBe(true);
   clearRemoteRunnerRecord(box);
   await disableRemoteModule(box.env);
+  expect(existsSync(box.setting + '.stop')).toBe(false);
+  expect(existsSync(box.setting + '.stop.bak')).toBe(false);
 });
 
 it('disable reports a failed share purge even after the worker exits', async () => {
@@ -180,4 +185,59 @@ it('disable reports a failed share purge even after the worker exits', async () 
     mkdirSync(dirname(resolveShareAllowlistFilePath(box)), { recursive: true, mode: 0o700 });
     writeFileSync(resolveShareAllowlistFilePath(box), '{broken', { mode: 0o600 });
   })).rejects.toThrow('remote-stop-unconfirmed');
+});
+
+it('confirms a clean stop that drained a cancelled handoff', async () => {
+  const box = pairedBox();
+  await box.enable();
+  const store = dirname(resolveShareAllowlistFilePath(box));
+  mkdirSync(store, { recursive: true, mode: 0o700 });
+  const record = { runnerId: 'active', socketPath: remoteRunnerSocketPath(box), pid: process.pid };
+  let release!: () => void;
+  const hold = new Promise<void>(resolve => { release = resolve; });
+  let ready!: () => void;
+  const started = new Promise<void>(resolve => { ready = resolve; });
+  const pin = withHandoff(store, box.root, async current => {
+    ready();
+    await hold;
+    expect(current()).toBe(false);
+  });
+  const control = await startRemoteRunnerControlServer({ ...box, ...record, handle: async () => {
+    release();
+    await pin;
+    return { ok: true, op: 'stop', running: false, ...record };
+  } });
+  if (!control.ok) throw new Error(control.reason);
+  try {
+    await started;
+    expect(writeRemoteRunnerRecord(box, record)).toBe(true);
+    await disableRemoteModule(box.env);
+  } finally { release(); control.server.close(); await pin; }
+});
+
+it('retires both stop addresses only after confirmation and leaves a later manual start alone', async () => {
+  const box = pairedBox();
+  await box.enable();
+  const markers = () => ['.stop', '.stop.bak'].map(suffix => existsSync(box.setting + suffix));
+  await disableRemoteModule(box.env, async () => { expect(markers()).toEqual([true, true]); });
+  expect(markers()).toEqual([false, false]);
+  expect(writeRemoteRunnerRecord(box, { runnerId: 'later', socketPath: '/unused', pid: process.pid })).toBe(true);
+  await disableRemoteModule(box.env);
+});
+
+it('never stops a later manual worker that appeared while the owned worker was stopping', async () => {
+  const box = pairedBox();
+  await box.enable();
+  const record = { runnerId: 'later', socketPath: remoteRunnerSocketPath(box), pid: process.pid };
+  const handle = vi.fn(async () => ({ ok: true as const, op: 'stop' as const, running: false, ...record }));
+  const control = await startRemoteRunnerControlServer({ ...box, ...record, handle });
+  if (!control.ok) throw new Error(control.reason);
+  try {
+    const result = disableRemoteModule(box.env, async () => {
+      expect(writeRemoteRunnerRecord(box, record)).toBe(true);
+    });
+    await expect(result).rejects.toThrow('remote-stop-unconfirmed');
+    expect(handle).not.toHaveBeenCalled();
+    expect(existsSync(box.setting + '.stop')).toBe(true);
+  } finally { control.server.close(); }
 });

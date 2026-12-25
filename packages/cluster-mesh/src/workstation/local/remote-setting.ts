@@ -158,3 +158,19 @@ export function cancelAutomaticStart(root: string, env: RemoteEnvironment, id?: 
     return true;
   } catch { return false; }
 }
+
+/** A slow stop must not erase the recovery addresses of a later activation. */
+export function stopCleanup(env: RemoteEnvironment): () => void {
+  const path = location(env);
+  const files = [path + '.stop', path + '.stop.bak'];
+  const stamp = (file: string) => lstatSync(file, { bigint: true, throwIfNoEntry: false })?.ctimeNs;
+  const before = files.map(stamp);
+  return () => {
+    if (before.every(value => value === undefined)) return;
+    withLockSync(path + '.lock', () => {
+      if (lstatSync(path, { throwIfNoEntry: false }) || files.some((file, i) => stamp(file) !== before[i])) return;
+      for (const [i, file] of files.entries()) if (before[i] !== undefined) unlinkSync(file);
+      syncDirectory(dirname(path));
+    });
+  };
+}

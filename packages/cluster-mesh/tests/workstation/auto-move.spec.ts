@@ -1,3 +1,4 @@
+import * as exclusions from '../../src/workstation/local/h2a/runtime/remote-agent/exclusions.js';
 import { renameSync, statSync, writeFileSync } from 'node:fs';
 import { expect, it, vi } from 'vitest';
 import { HISTORY_CONSENT } from '../../src/workstation/conversation/consent.js';
@@ -168,4 +169,35 @@ it('explains a resume outside the native host and clears that reason on its retu
     await vi.waitFor(() => expect(line()).not.toContain('not-shared'));
     expect(line()).not.toContain('No native terminal');
   } finally { catalogue.stopWatch(); }
+});
+
+it.each(['restart exclusion', 'withdrawal during index write'])('first snapshot after %s', async action => {
+  const { box, target, options, sid } = await reboot();
+  const link = createCatalogueProjector({ ...box, readPresences: () => [], pollIntervalMs: 60_000,
+    readNativeInventory: options.read, findConversation: options.find,
+    automatic: { selected: options.current, withheld: vi.fn() } });
+  const unavailable = vi.fn();
+  link.onUnavailable(unavailable);
+  const write = exclusions.writeCatalogueIdsIndex;
+  const index = vi.spyOn(exclusions, 'writeCatalogueIdsIndex');
+  try {
+    link.startWatch(() => {});
+    await vi.waitFor(() => expect(link.getProjection()?.rows[0]?.sessionId).toBe(target));
+    expect((await link.resolveOpen(target)).ok).toBe(true);
+    link.stopWatch();
+    unavailable.mockClear();
+    if (action === 'restart exclusion') expect(setSessionExcluded(sid, box).ok).toBe(true);
+    else index.mockImplementationOnce((...args) => {
+      expect(clearShareOptIn(target, box).ok).toBe(true);
+      return write(...args);
+    });
+    link.startWatch(() => {});
+    await vi.waitFor(() => expect(link.getProjection()).toBeTruthy());
+    if (action === 'restart exclusion') {
+      expect(unavailable).toHaveBeenCalledWith(expect.objectContaining({ sid: target, reason: 'excluded' }));
+    } else {
+      expect(index).toHaveBeenCalledTimes(2);
+      expect(link.getProjection()?.rows).toEqual([]);
+    }
+  } finally { link.stopWatch(); index.mockRestore(); }
 });

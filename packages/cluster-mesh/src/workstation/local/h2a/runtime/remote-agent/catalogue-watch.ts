@@ -563,7 +563,7 @@ export function createCatalogueProjector(
     continuity.prepareIndex(privateIndex, knownLiveNatives, inventory.complete);
     knownNonNativeSids.clear();
     sidAliases.clear();
-    const shareRes = readShareAllowlist({ configDir, env });
+    let shareRes = readShareAllowlist({ configDir, env });
     if (shareRes.ok) for (const { sid, priorSids } of shareRes.file.entries) {
       if (priorSids) sidAliases.set(sid, priorSids);
     }
@@ -721,7 +721,7 @@ export function createCatalogueProjector(
       if (excluded) {
         if (!knownExcludedSids.has(nSid)) {
           knownExcludedSids.add(nSid);
-          if (!wasInitialPoll) {
+          if (!wasInitialPoll || cycleId > 1) {
             const target = privateIndex.get(nSid);
             emitUnavailable({
               sid: nSid,
@@ -768,6 +768,8 @@ export function createCatalogueProjector(
       } catch {
         // Non-fatal: catalogue publication still continues.
       }
+      // A withdrawal can commit while the index waits for the same lock.
+      shareRes = readShareAllowlist({ configDir, env });
     }
 
     // 7. V9 private-by-default projection via @sentropic/cluster-mesh/workstation/catalogue-privacy.

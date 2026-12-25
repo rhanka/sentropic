@@ -68,6 +68,8 @@ const REMOTE_RUNNER_DEATH_WAIT_MS = 1_000;
 const REMOTE_RUNNER_POLL_MS = 25;
 
 export interface StopDetachedRunnerOptions extends RemoteRunnerRecordOptions {
+  /** Disable may wait for an owned worker. Never stop a successor. */
+  readonly expectedRunner?: { readonly runnerId: string; readonly pid: number } | null;
   readonly root: string;
   readonly reason: string;
   /** `SIGTERM` first; the caller escalates nothing -- the worker owns its exit. */
@@ -192,7 +194,8 @@ export async function stopDetachedRunner(
   options: StopDetachedRunnerOptions,
   durable?: () => { readonly killFlagFile?: string }
 ): Promise<StopDetachedRunnerResult> {
-  const outcome = await stopDetachedRunnerOrReport(options, durable);
+  let confirm: (() => number | undefined) | undefined;
+  const outcome = await stopDetachedRunnerOrReport(options, durable, check => { confirm = check; });
   // The detached worker's stderr does not reach the person who typed down.
   const { response } = outcome;
   if (response?.ok === false && response.op === "stop" && response.reason === "handler-failed") {
@@ -206,7 +209,10 @@ export async function stopDetachedRunner(
       "(or $XDG_CONFIG_HOME/sentropic/live-text if configured). They can contain live text or approval requests.\n"
     );
   }
-  if (outcome.stopped) return outcome;
+  if (outcome.stopped) {
+    const revokedShares = confirm?.();
+    return revokedShares === undefined ? outcome : { ...outcome, revokedShares };
+  }
   // A stop nobody confirmed still must not leave the workstation serving. The
   // authority is already retired durably (STEP 2), so the effect gate is
   // closed; this closes the LATCH as well, exactly as `off` does on an
@@ -231,7 +237,8 @@ export async function stopDetachedRunner(
 
 async function stopDetachedRunnerOrReport(
   options: StopDetachedRunnerOptions,
-  durable?: () => { readonly killFlagFile?: string }
+  durable?: () => { readonly killFlagFile?: string },
+  pending?: (confirm: () => number | undefined) => void
 ): Promise<StopDetachedRunnerResult> {
   const before = options.reason === "kill" ? readRemoteRunnerRecord(options) : null;
   const worker = before && liveRunnerIdentity(options, before.pid);
@@ -262,7 +269,7 @@ async function stopDetachedRunnerOrReport(
     : revokeAllShareOptIns({
         ...(options.configDir !== undefined ? { configDir: options.configDir } : {}),
         ...(options.env !== undefined ? { env: options.env } : {})
-      }, "immediate");
+      }, "immediate", pending);
   if (options.commitLocalStateOnly !== true) {
     retireRunnerAuthority(options.root, options);
   }
@@ -275,6 +282,10 @@ async function stopDetachedRunnerOrReport(
   // STEP 3 -- the socket.
   const record = readRemoteRunnerRecord(options);
   if (!record) return { stopped: !!worker && await endedWithin(worker, REMOTE_RUNNER_DEATH_WAIT_MS), via: "none", ...base };
+  const expected = options.expectedRunner;
+  if (expected !== undefined && (record.runnerId !== expected?.runnerId || record.pid !== expected.pid)) {
+    return { stopped: false, via: "none", ...base };
+  }
   if (before && (record.pid !== before.pid || record.runnerId !== before.runnerId)) return { stopped: false, via: "none", ...base };
   const response = await sendRemoteRunnerControl(
     { ...options, timeoutMs: options.timeoutMs ?? REMOTE_RUNNER_STOP_TIMEOUT_MS },
