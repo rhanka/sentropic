@@ -27,6 +27,7 @@
 - [x] Separate tab coverage from empty results, hide absent actions and unknown states. Keep keyboard tab navigation.
 - [x] Reserve two lines for decision titles and full touch targets for actions. Test unknown, partial and unavailable activity.
 - [x] Project approved labels under workstation headings with opaque local keys. Only a published workspace ID within one workstation can group shares. Both activity sources stay unavailable.
+- [x] Keep group names independent of severity and preserve answer focus on updates with the same scope key.
 - [ ] Bind the catalogue to the pane. Preserve measured status, focus, draft and reading position. Separate selection from opening.
 - [ ] Exercise pane DOM, Remote catalogue, image contract, login and phone tests. Inspect both themes at 360 by 640 on the final commit.
 

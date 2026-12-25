@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import { Badge } from '@sentropic/design-system-svelte';
+  import { scopeKey } from './types.js';
   import type { ActiveTab, PaneRow, PaneScope } from './types.js';
   import type { PaneWords } from './props.js';
 
@@ -24,7 +25,8 @@
   let panel: HTMLElement;
   let tablist: HTMLElement;
   let answered: string | undefined = $state();
-  $effect(() => { scope; activeTab; showFinished = false; answered = undefined; });
+  const selected = $derived(scope && scopeKey(scope));
+  $effect(() => { selected; activeTab; showFinished = false; answered = undefined; });
   $effect(() => {
     if (!answered || decisions.some(row => row.id === answered)) return;
     answered = undefined;
