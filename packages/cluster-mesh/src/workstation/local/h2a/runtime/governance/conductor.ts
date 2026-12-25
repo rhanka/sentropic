@@ -88,6 +88,19 @@ export function conductorRootForPath(workspaceId: string, path?: string): string
   return verifiedConductorRoot(workspaceId, resolveLocalRepoBinding(path, readTrustMachineId() ?? ""));
 }
 
+/** Infer scope only. Eligibility still checks each original presence path. */
+export function uniqueConductorPath(workspaceId: string, sessions: readonly H2ASession[]): string | undefined {
+  const paths = new Set(sessions.map(s => s.workspace?.path));
+  if (paths.size === 1) return sessions[0].workspace?.path;
+  let root: string | undefined;
+  for (const path of paths) {
+    const verified = conductorRootForPath(workspaceId, path);
+    if (!verified || (root && root !== verified)) return undefined;
+    root = verified;
+  }
+  return root;
+}
+
 export function conductorFor(opts: ConductorForOptions): ConductorResolution {
   const { root, expiryMs, now, bootId, bootTimeMs } = opts;
   const targetId = canonicalAddress(opts.workspaceId);
@@ -103,8 +116,7 @@ export function conductorFor(opts: ConductorForOptions): ConductorResolution {
   const empty = { workspaceId: targetId, conductor: null, claimedBy: null, candidates: [], live: false };
   const durable = /^ws:[a-f0-9]{64}$/.test(targetId);
   const local = sessions.filter(s => s.mirroredAt === undefined && s.workspace?.id && canonicalAddress(s.workspace.id) === targetId && liveOwner(s, bootId, bootTimeMs));
-  const paths = new Set(local.map(s => s.workspace?.path));
-  const requested = opts.workspacePath ?? (paths.size === 1 ? local[0].workspace?.path : undefined);
+  const requested = opts.workspacePath ?? (durable && !opts.gitCommonDir ? uniqueConductorPath(targetId, local) : undefined);
   const binding = durable && requested ? resolveLocalRepoBinding(requested, readTrustMachineId() ?? "") : undefined;
   const common = normalizeGitCommonDir(opts.gitCommonDir) ?? binding?.gitCommonDir;
   if (opts.gitCommonDir !== undefined && !normalizeGitCommonDir(opts.gitCommonDir)) return empty;

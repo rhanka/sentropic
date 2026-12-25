@@ -48,7 +48,7 @@ import {
   raiseBlockage,
   resolveBlockage
 } from "../blockage/registry.js";
-import { conductorFor, conductorRootForPath } from "../governance/conductor.js";
+import { conductorFor, conductorRootForPath, uniqueConductorPath } from "../governance/conductor.js";
 import { grantConductorSeat, revokeConductorSeat } from "../governance/operator-seat-grant.js";
 import { durableWorkspaceId, resolveLocalRepoBinding, resolveLocalWorkspace, resolveLocalWorkspaceAsync } from "../identity/workspace-id.js";
 import { readTrustMachineId, safeRealpath } from "../onboarding-core.js";
@@ -1399,7 +1399,7 @@ export function checkConductorClaim(
     const now = Date.now(), machineId = readTrustMachineId();
     const sessions = listPresence(root, { sweep: false, now });
     const candidates = sessions.filter((s) => s.mirroredAt === undefined && s.state !== "closed" && s.state !== "expired" && Date.parse(s.heartbeatAt) <= now && s.workspace?.path !== undefined && s.workspace?.id !== undefined && canonicalAddress(s.instance) === canonicalAddress(claimInstance) && canonicalAddress(s.workspace.id) === canonicalAddress(workspaceId) && (s.pid === undefined || (hasLivePresenceOwner(s) && (s.startTime === undefined || observeProcess(s.pid).startTime === s.startTime))));
-    const claimPath = args.workspacePath ?? (candidates.length === 1 ? candidates[0]!.workspace!.path : undefined);
+    const claimPath = args.workspacePath ?? uniqueConductorPath(workspaceId, candidates);
     const binding = claimPath && machineId ? resolveLocalRepoBinding(claimPath, machineId, env) : undefined;
     const atRoot = binding ? candidates.filter((s) => safeRealpath(s.workspace!.path!) === binding.repoMainRoot) : candidates;
     const presence = atRoot.length === 1 ? atRoot[0]! : undefined;
@@ -1424,7 +1424,8 @@ export function checkConductorClaim(
     // caller. The stdio proof below must still match it. Keep transfers strict.
     const directClaim = !release && !transfer && presence.providerTransport === "stdio" && presence.providerEvidence;
     if (workspaceId !== binding.workspaceId || claimInstance !== presence.instance || (!directClaim && !args.workspacePath && sessions.some(s =>
-      s.mirroredAt === undefined && s.workspace?.id === workspaceId && s.workspace.path !== binding.repoMainRoot))) return { error: "claim-clone-ambiguous" };
+      s.mirroredAt === undefined && s.workspace?.id === workspaceId && s.workspace.path !== binding.repoMainRoot &&
+      conductorRootForPath(workspaceId, s.workspace.path) !== binding.repoMainRoot))) return { error: "claim-clone-ambiguous" };
     const scope = { root, workspaceId, gitCommonDir, workspacePath: binding.repoMainRoot }, canonical = safeRealpath(root)!;
     const before = conductorFor(scope);
     if (before.reason || !before.standing) return { error: before.reason ?? "claim-journal-unavailable" };

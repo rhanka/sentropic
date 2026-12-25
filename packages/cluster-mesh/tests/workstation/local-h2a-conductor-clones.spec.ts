@@ -172,9 +172,12 @@ describe.skipIf(process.platform !== 'linux')('one conductor per local clone', (
     expect(open(b, copy).claim()).toMatchObject({ error: 'claim-clone-ambiguous' });
   });
 
-  it('keeps the attended handover prompt and its existing multi-path refusal', async () => {
-    const { root, open, a, main, b, copy, journal } = fixture();
+  it('allows attended handover with a subfolder but refuses another clone', async () => {
+    const { root, open, a, main, b, copy, journal, c } = fixture(3);
     const holder = open(b, copy, 'stdio');
+    const sub = join(copy, 'sub');
+    mkdirSync(sub);
+    open(c, sub);
     expect(holder.claim()).toMatchObject({ claimedBy: b.instance });
     const bytes = journal();
     const prepare = () => switchAgent({ agent: b.instance, cli: 'muse', model: 'muse-ember-1.1', effort: 'xhigh' },
@@ -332,14 +335,15 @@ describe.skipIf(process.platform !== 'linux')('delegation boundaries', () => {
     expect(ancestor.delegate(main)).toThrow(refused);
   });
 
-  it('keeps the root eligible when a second caller opens a subfolder of the same clone', async () => {
+  it('allows delegation after a second caller opens an ordinary subfolder', async () => {
     const { main, a, b, open, grant } = fixture();
-    const sub = join(main, 'src');
-    mkdirSync(sub);
+    const sub = join(main, 'tmp', 'lane');
+    mkdirSync(sub, { recursive: true });
     const holder = open(a, main);
     grant(a, main);
     const reader = open(b, sub);
     expect(holder.delegate(main)).not.toThrow();
+    expect(holder.delegate(sub, main)).not.toThrow();
     expect(reader.delegate(main, sub)).toThrow(refused);
     expect(await reader.query()).toMatchObject({ conductor: a.instance, candidates: [{ instance: a.instance }] });
   });
@@ -424,6 +428,38 @@ describe.skipIf(process.platform !== 'linux')('conductor queries and writes', ()
   });
 
   const runTrackActivity = () => ({ pending: 1, stalled: [{ id: 'blocked' }] });
+
+  it('resolves the id alone with a session in an ordinary subfolder', () => {
+    const { root, main, workspaceId, a, b, open, grant, grantor } = fixture();
+    const sub = join(main, 'tmp', 'lane');
+    mkdirSync(sub, { recursive: true });
+    open(b, sub);
+    open(a, main);
+    const first = grant(a, main);
+    expect(handleConductor(root, { workspaceId })).toMatchObject({
+      conductor: a.instance, candidates: [{ instance: a.instance }],
+    });
+    expect(handleConductorLaunch(root, { workspaceId }, { runTrackActivity })).toMatchObject({ conductorLive: true });
+    const args = { root, workspaceId, grantor, reason: 'fixture', env: {} };
+    expect(() => grantConductorSeat({ ...args, instance: b.instance })).toThrow('trust-not-main-root');
+    const renewed = grantConductorSeat({ ...args, instance: a.instance });
+    expect(renewed.grantId).not.toBe(first.grantId);
+    for (const { grantId } of [first, renewed]) revokeConductorSeat({ ...args, grantId });
+    expect(handleConductor(root, { workspaceId })).toMatchObject({ conductor: null });
+    expect(reconcileDeadConductorClaim({ root, workspaceId, instance: a.instance, actor: 'operator' }))
+      .toMatchObject({ error: 'no-standing-claim' });
+  });
+
+  it('only allows the root session of the same instance to claim by id', () => {
+    const { root, main, a, open } = fixture();
+    const sub = join(main, 'sub');
+    mkdirSync(sub);
+    const holder = open(a, main, 'stdio');
+    const other = open(a, sub, 'stdio', holder.row.workspace!.id, '-sub');
+    writePresence(root, holder.row);
+    expect(other.claim()).toHaveProperty('error');
+    expect(holder.claim()).toMatchObject({ claimedBy: a.instance });
+  });
 
   it('keeps the clone through both launch checks and emission', async () => {
     const { root, dir, a, b, main, copy, open, grant } = fixture();
