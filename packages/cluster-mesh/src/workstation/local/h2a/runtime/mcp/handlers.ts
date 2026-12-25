@@ -1420,7 +1420,10 @@ export function checkConductorClaim(
     if (!binding || !presence || identity?.state !== "identity_ready" || identity.sessionId !== presence.sessionId || env.H2A_SESSION_CLASS !== "human")
       return { error: "trust-caller-unverified" };
     const { gitCommonDir, legacyWorkspaceId } = binding, transfer = options?.transfer;
-    if (workspaceId !== binding.workspaceId || claimInstance !== presence.instance || (!args.workspacePath && sessions.some(s =>
+    // A bare direct claim already selected one live main-root session of this
+    // caller. The stdio proof below must still match it. Keep transfers strict.
+    const directClaim = !release && !transfer && presence.providerTransport === "stdio" && presence.providerEvidence;
+    if (workspaceId !== binding.workspaceId || claimInstance !== presence.instance || (!directClaim && !args.workspacePath && sessions.some(s =>
       s.mirroredAt === undefined && s.workspace?.id === workspaceId && s.workspace.path !== binding.repoMainRoot))) return { error: "claim-clone-ambiguous" };
     const scope = { root, workspaceId, gitCommonDir, workspacePath: binding.repoMainRoot }, canonical = safeRealpath(root)!;
     const before = conductorFor(scope);

@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Separate clones of the same repository can each have a conductor. Verified
+  callers read and claim their own clone's seat, and a conductor in an outer
+  clone cannot delegate into a nested copy. Revoke and reconcile now reject
+  subfolders and linked worktrees. Use the main checkout root or omit the path
+  when the seat is unambiguous.
+
 ## 0.52.0
 
 - A second `up` in the same CLI process now returns `ok: false` with
