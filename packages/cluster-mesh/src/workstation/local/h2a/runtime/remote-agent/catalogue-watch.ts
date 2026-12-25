@@ -769,6 +769,7 @@ export function createCatalogueProjector(
         // Non-fatal: catalogue publication still continues.
       }
       // A withdrawal can commit while the index waits for the same lock.
+      if (exclRes.ok) exclRes = readExclusions({ configDir, env });
       shareRes = readShareAllowlist({ configDir, env });
     }
 

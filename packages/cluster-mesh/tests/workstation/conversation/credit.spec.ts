@@ -154,6 +154,18 @@ describe('flow control and independent readers', () => {
   });
 });
 
+it.each(['attach', 'restart'])('drops receipt reservations on journal %s', action => {
+  const sid = 'native:demo';
+  const journal = new ConversationJournal(sid);
+  const watch = { v: 1, t: 'x-sx-watch', ch: 2, s: 1, sid, producer: null, afterCliSeq: 0,
+    receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 2, sendLimitBytes: 8192 } as const;
+  expect(journal.attach(watch, false)).toBe(true);
+  expect(journal.reserve('view:a', 'a')).toBe(true);
+  if (action === 'restart') journal.restart();
+  else expect(journal.attach({ ...watch, sendLimitBytes: 100 }, false)).toBe(true);
+  expect(journal.reserved).toBe(false);
+});
+
 it('accounts for two independent receipts, including byte credit, cancellation and exact consumption', () => {
   const sid = 'native:demo';
   const journal = new ConversationJournal(sid);

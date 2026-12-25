@@ -106,6 +106,7 @@ export class ConversationJournal {
   /** A new verified snapshot supersedes even unsent records from a replaced
    * file. It never replenishes hop credit. */
   restart(): void {
+    this.cancelReservations();
     this.#producer = randomBytes(8).toString('hex');
     this.#pending.length = 0;
     this.#journal.length = this.#journalBytes = 0;
@@ -124,6 +125,7 @@ export class ConversationJournal {
       this.#sent = watch.afterCliSeq;
       this.capabilities(0, this.#partial);
     }
+    this.cancelReservations();
     this.#records = this.#bytes = 0;
     this.#acks = new Map([[0, 0]]);
     this.#watch = watch;
