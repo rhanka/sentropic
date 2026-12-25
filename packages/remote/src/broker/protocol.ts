@@ -393,6 +393,7 @@ export type BrowserFrame = BrowserMessage & { v: 1; s: number };
 export type SummaryNotice = { t: 'x-sx-summary'; ch: 0 } & Record<string, unknown>;
 export type TrunkRecord =
   | SxEvent
+  | SummaryNotice
   | CatalogueRecord
   | Opened
   | Output
