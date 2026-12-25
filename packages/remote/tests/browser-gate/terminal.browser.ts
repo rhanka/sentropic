@@ -72,6 +72,47 @@ test('should keep the place of who reads above, and lead back to the last line',
   await screenshots(page, 'terminal-sent');
 });
 
+test('should leave a way out of a repair that goes nowhere: one tap, and the terminal is there with its screen of now', async (t) => {
+  const { live, page, confirmPasskey } = await liveBrowser(t);
+  const desk = await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name }, weeklyReport());
+  const bar = page.locator('[slot=header-actions]');
+  const offer = (key: MessageKey) => bar.getByRole('button', { name: fr(key), exact: true });
+  const screen = page.locator('#terminal-output');
+  const granted = () => bar.getByText(fr('control.granted')).waitFor({ timeout: 5_000 });
+  await page.getByRole('button', { name: fr('pane.open') + ' ' + name, exact: true }).click();
+  await desk.opening();
+  desk.output(lines(20));
+  await screen.getByText('line 20', { exact: true }).waitFor();
+  const popup = page.waitForEvent('popup', { timeout: 5_000 });
+  await offer('control.take').click();
+  await confirmPasskey(await popup);
+  await granted();
+  // Some of its output is lost, its program never stops writing, and the workstation says nothing of it.
+  desk.repair(400, 'recent');
+  await screen.click();
+  await page.keyboard.type('l');
+  await page.locator('#terminal-panel').getByText(fr('terminal.inputMissed')).waitFor({ timeout: 2_000 });
+  const since = Date.now();
+  const scroll = setInterval(() => desk.output('\r\nit scrolls'), 500);
+  t.after(() => clearInterval(scroll));
+  await bar.getByText(fr('terminal.behindKeys')).waitFor({ timeout: 12_000 });
+  assert.ok(Date.now() - since > 9_000, 'a repair has its time first');
+  await screenshots(page, 'terminal-behind');
+  clearInterval(scroll);
+  await offer('terminal.retry').click();
+  await desk.opening();
+  desk.lose(400, '\x1b[2J\x1b[Hthe screen of now ');
+  await screen.getByText('the screen of now').waitFor({ timeout: 2_000 });
+  assert.deepEqual([await offer('terminal.retry').isVisible(), desk.typed()], [false, '']);
+  // The passkey is still good: one more tap gives control.
+  await offer('control.take').click();
+  await granted();
+  await screen.click();
+  await page.keyboard.type('ls');
+  await desk.next('term.in', ({ dataB64 }) => dataB64 === 'cw==');
+  assert.equal(desk.typed(), 'ls', 'the keys go to the program again');
+});
+
 test('should say why a session does not open, who took control and what a cut does, each with its way out', async (t) => {
   const { live, page, confirmPasskey } = await liveBrowser(t);
   await page.route('**/api/v1/enrollment/site-connection', (route) => route.fulfill({ json: {
@@ -220,8 +261,10 @@ test('should keep the buttons, and what is under them, in their place through a 
   await bar.getByRole('button', { name: fr('control.take'), exact: true }).click();
   await confirmPasskey(await popup);
   await bar.getByText(fr('control.granted')).waitFor({ timeout: 5_000 });
-  for (const width of [412, 768, 1440]) {
+  for (const [width, view] of [[412, 'conversation'], [768, 'conversation'], [412, 'terminal'], [1440, 'terminal']] as const) {
     await page.setViewportSize({ width, height: 900 });
+    // From 1200 px on both have their place.
+    if (width < 1200) await bar.getByRole('button', { name: fr(`pane.${view}`), exact: true }).click();
     // Each place where the buttons are drawn and where the bar ends, with what it says then.
     await page.evaluate(() => new Promise<void>((seen) => {
       const places = new Map<string, string>();
@@ -239,14 +282,16 @@ test('should keep the buttons, and what is under them, in their place through a 
     await context.setOffline(true);
     dropConnections();
     await bar.getByText(fr('terminal.resuming')).waitFor({ timeout: 5_000 });
-    if (width === 412) await page.screenshot({ path: '/shots/terminal-resuming-412.png', animations: 'disabled' });
+    if (width === 412) await page.screenshot({ path: `/shots/terminal-resuming-412-${view}.png`, animations: 'disabled' });
     const told = page.waitForResponse((response) => response.url().endsWith('/bootstrap') && response.ok(), { timeout: 15_000 });
     await context.setOffline(false);
     await told;
-    await bar.getByRole('button', { name: fr('control.takeAgain'), exact: true }).and(page.locator(':enabled')).waitFor({ timeout: 5_000 });
+    // Beside its conversation a phone takes control from the field alone.
+    await (width === 412 && view === 'conversation' ? page.locator('#conversation').getByRole('button', { name: fr('terminal.takeSend'), exact: true })
+      : bar.getByRole('button', { name: fr('control.takeAgain'), exact: true }).and(page.locator(':enabled'))).waitFor({ timeout: 5_000 });
     await page.locator('#conversation').getByText('All three checks passed.').waitFor({ state: 'attached', timeout: 5_000 });
-    await page.screenshot({ path: `/shots/terminal-returned-${width}.png`, animations: 'disabled' });
+    await page.screenshot({ path: `/shots/terminal-returned-${width}-${view}.png`, animations: 'disabled' });
     const places = await page.evaluate(() => [...(window as unknown as { places: Map<string, string> }).places]);
-    assert.equal(places.length, 1, `${width}: ${JSON.stringify(places)}`);
+    assert.equal(places.length, 1, `${width}, ${view}: ${JSON.stringify(places)}`);
   }
 });

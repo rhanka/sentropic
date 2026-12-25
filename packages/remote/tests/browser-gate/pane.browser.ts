@@ -163,7 +163,7 @@ test('should keep the draft and reading place while changing the selected row in
   await thread.getByText('Daily total, sales and returns.').waitFor({ timeout: 5000 });
   await draft.fill('Still writing', { timeout: 5000 });
   await thread.evaluate(el => { el.scrollTop = 100; });
-  const sessions = page.locator('#main-panel').getByRole('button', { name: 'Sessions', exact: true });
+  const sessions = page.locator('#main-panel').getByRole('button', { name: messages['sessions.back'].en, exact: true });
   for (const returnBy of ['escape', 'same']) {
     await sessions.tap();
     await pane.getByRole('button', { name: names.en[1], exact: true }).tap();
@@ -196,7 +196,7 @@ for (const lang of ['fr', 'en'] as const) for (const theme of ['light', 'dark'] 
       if (device === 'desktop') await page.getByRole('button', { name: messages['pane.hideTerminal'][lang], exact: true }).click({ timeout: 2000 });
       await capture('conversation');
       if (device === 'phone') {
-        await page.locator('#main-panel').getByRole('button', { name: 'Sessions', exact: true }).click();
+        await page.locator('#main-panel').getByRole('button', { name: messages['sessions.back'][lang], exact: true }).click();
         await open.waitFor({ timeout: 2000 });
         await capture('drawer');
       }

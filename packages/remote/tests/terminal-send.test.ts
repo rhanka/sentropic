@@ -69,6 +69,23 @@ test('the return key of a keyboard sends as the button does, and a second one wa
   assert.deepEqual(texts(), ['one', '\r', 'x']);
 });
 
+test('a Ctrl-C that meets a text on its way says that it did not leave, and goes when it is asked for again', (t) => {
+  const { field, tap, pause, answer, texts, says, surfaces, root } = controlled(t);
+  const chip = button(root, 'Ctrl-C');
+  field.value = 'one';
+  tap();
+  chip.click();
+  assert.deepEqual([texts(), says('terminal.interruptBehind')], [['one'], true]);
+  answer(1);
+  pause();
+  surfaces[0].callbacks.key('\x03');
+  assert.deepEqual(texts(), ['one', '\r'], 'nothing gets between a text and its return');
+  answer(2);
+  assert.equal(texts().length, 2, 'nor leaves by itself behind them');
+  chip.click();
+  assert.deepEqual([texts().at(-1), says('terminal.interruptBehind')], ['\x03', false]);
+});
+
 test('a long text goes in several records, never cut inside a character', (t) => {
   const { field, tap, pause, answer, typed, texts } = controlled(t);
   const text = 'a' + '👋'.repeat(2_500);

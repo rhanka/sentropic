@@ -93,14 +93,35 @@ st-chat-code-workspace > #main-panel {
 .remote-step { counter-increment: remote-step; display: block; padding-inline-start: 1.75em; position: relative; }
 .remote-step + .remote-step { margin-block-start: .5em; }
 .remote-step::before { color: var(--st-semantic-text-secondary); content: counter(remote-step); inset-inline-start: 0; position: absolute; user-select: none; }
-#main-panel > [slot=header-actions] strong { flex: 1 1 100%; }
-#main-panel > [slot=header-actions] > div { align-self: start; display: flex; flex-wrap: wrap; gap: var(--st-spacing-1); }
-/* The state of the session has a line of its own under the buttons. On a phone it has the place beside the last one, and its height:
-   two short lines. */
-#main-panel > [slot=header-actions] > .remote-state { align-content: center; display: block; flex: 1 0 100%; font-size: smaller; line-height: 1.2; min-block-size: 1.2em; }
+/* The head of an open session: the way back to the list, the name over what the session does, then its two views and the buttons of its
+   terminal. The state always has its line: what is under it stays under the finger. */
+.remote-back { flex: none; margin-inline-start: calc(-1 * var(--st-spacing-2)); }
+.remote-back svg { block-size: 1.5rem; inline-size: 1.5rem; }
+.remote-back > .st-tooltip__content { inset-inline: 0 auto; transform: none; }
+.remote-name { flex: 1 1 100%; line-height: 1.3; min-inline-size: 0; }
+.remote-name > strong { display: block; }
+.remote-state { font-size: .875rem; min-block-size: 1lh; }
 .remote-state > small { font-size: inherit; }
-@media (min-width: 75rem) { #main-panel > [slot=header-actions] strong { flex-basis: 12rem; } }
-@media (max-width: 47.999rem) { #main-panel > [slot=header-actions] > .remote-state { flex-basis: 9rem; min-block-size: 2rem; } }
+.remote-work { color: var(--st-semantic-text-secondary); display: flex; gap: var(--st-spacing-2); }
+.remote-work > :last-child::first-letter { text-transform: uppercase; }
+/* The buttons of the terminal go to another line among themselves, never away from the views. */
+#main-panel > [slot=header-actions] > .st-filterBar { flex: 1 1 0; gap: var(--st-spacing-1); }
+@media (min-width: 48rem) { #main-panel > [slot=header-actions] > .st-filterBar { padding-block: var(--st-spacing-2); } }
+@media (min-width: 75rem) {
+  .remote-name { flex-basis: 12rem; }
+  #main-panel > [slot=header-actions] > .st-filterBar { flex: 0 1 auto; padding-block: 0; }
+}
+@media (max-width: 47.999rem) {
+  #main-panel:not(:has(> [slot=header-actions][hidden])) { gap: var(--st-spacing-2); padding-block-start: var(--st-spacing-1); }
+  #main-panel > [slot=header-actions] { align-items: center; gap: var(--st-spacing-1); }
+  .remote-name { flex-basis: 0; }
+  #main-panel .remote-name > strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .remote-tabs { flex: 1 0 100%; }
+  .remote-tabs > .st-contentSwitcher__option { flex: 1 1 0; }
+  /* Beside the conversation the field takes control by itself. Only the ways out that nothing else gives stay above it. */
+  #main-panel:has(> #terminal-panel[hidden]) > [slot=header-actions] > .st-filterBar:not(.remote-way) > :not(.remote-way),
+  #main-panel:has(> #terminal-panel[hidden]) > [slot=header-actions] > .st-filterBar:not(.remote-way, :has(> .remote-way:not([hidden]))) { display: none; }
+}
 #conversation, #terminal-panel { min-block-size: 0; min-inline-size: 0; overflow: auto; }
 #conversation {
   display: flex;
@@ -114,27 +135,32 @@ st-chat-code-workspace > #main-panel {
 #conversation > p:empty { display: none; }
 /* The list of a phone lies over the conversation: a card that comes back in sight is new under the finger. */
 #main-panel[inert] > #conversation { display: none; }
-/* The field grows with its text, then scrolls. A button that has words goes under it when the place is short. */
+/* The field grows with its text, then scrolls. Its button stays beside the last line. What the page says of them goes under both. */
 st-chat-composer {
   align-items: end;
-  border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
-  border-radius: var(--st-radius-md, .5rem);
+  border: 1px solid var(--st-semantic-border-strong);
+  border-radius: var(--st-radius-lg, .5rem);
   display: flex;
   flex: none;
   flex-wrap: wrap;
   gap: var(--st-spacing-2);
-  padding: var(--st-spacing-2);
+  padding: .3125rem;
 }
 st-chat-composer textarea {
-  background: transparent; border: none; box-sizing: border-box; color: inherit; field-sizing: content; flex: 1000 1 12rem; font: inherit;
-  max-block-size: 9rem; min-block-size: 2.75rem; min-inline-size: 0; padding: .625rem var(--st-spacing-1); resize: none;
+  background: transparent; border: none; box-sizing: border-box; color: inherit; field-sizing: content; flex: 1 1 0; font: inherit;
+  max-block-size: 9rem; min-block-size: 2.75rem; min-inline-size: 0; padding: .625rem var(--st-spacing-2); resize: none;
 }
-st-chat-composer button { align-items: center; display: inline-flex; flex: 1 0 auto; gap: var(--st-spacing-2); justify-content: center; }
-st-chat-composer button:has(> [hidden]) { flex: none; }
-st-chat-composer button > svg { block-size: 1.25rem; flex: none; inline-size: 1.25rem; }
-st-chat-composer button[data-icon=stop] > svg { fill: currentColor; }
-st-chat-composer p { flex: 1 0 100%; }
+st-chat-composer textarea::placeholder { color: var(--st-semantic-text-muted); opacity: 1; }
+st-chat-composer > .st-button { block-size: 2.75rem; flex: none; inline-size: 2.75rem; padding: 0; }
+st-chat-composer > .st-button > svg { block-size: 1.375rem; inline-size: 1.375rem; }
+st-chat-composer > [data-icon=stop] > svg { fill: currentColor; }
+st-chat-composer p { flex: 1 0 100%; padding: 0 var(--st-spacing-2) var(--st-spacing-1); }
+/* It has no place while it says nothing, and stays there for a screen reader. */
+st-chat-composer p:empty { padding: 0; position: absolute; }
 @media (max-width: 47.999rem) {
+  /* The turns and the field have the same sides as the views above them. */
+  #conversation { padding-block-end: max(var(--st-spacing-1), env(safe-area-inset-bottom)); }
+  #conversation .st-chatThread { padding-inline: 0; }
   st-chat-code-workspace > #main-panel { grid-area: 1 / 1; }
   st-chat-code-workspace > aside { grid-area: 1 / 1; z-index: 1; background: var(--st-semantic-surface-default); }
   /* Folding a group cannot turn a live catalogue into the recovery screen. */
