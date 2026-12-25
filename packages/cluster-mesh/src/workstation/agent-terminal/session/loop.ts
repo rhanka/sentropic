@@ -64,7 +64,7 @@ export function createLoop(options: LoopOptions): Loop {
 
   const outputLimit = () => Math.min(options.limits?.maxTokens ?? 16_000, model.maxOutput ?? Infinity, Math.floor(model.contextWindow / 4));
   function agentFor(prompt: string | null, turn: string, system: string, all = session.history(),
-    { peers = peerProjection(), peer = false, hands = options.hands } = {}) {
+    { peers = peerProjection(), peer = false, scheduled = false, hands = options.hands } = {}) {
     // A summary is made from everything.
     const history = options.brief && prompt !== null ? withoutOldResults(all) : all;
     // Only the uninterrupted tail can carry this model's original ids and signatures.
@@ -78,7 +78,8 @@ export function createLoop(options: LoopOptions): Loop {
     let current = '', folded = 0;
 
     return options.createAgent({
-      scope: { workspaceId: session.folder, sessionId: session.id, userId: peer ? 'peer' : 'owner', readOnly: peer, canWrite: !peer, currentUserRole: null },
+      scope: { workspaceId: session.folder, sessionId: session.id, userId: peer ? 'peer' : scheduled ? 'schedule' : 'owner',
+        readOnly: peer || scheduled, canWrite: !peer && !scheduled, currentUserRole: null },
       model: { providerId: model.provider, modelId: model.id },
       recall: system,
       history: [...forAgent(history.slice(0, boundary), model.state === 'answers', taken, peers), ...forAgent(currentHistory, model.state === 'answers', undefined, peers)],
@@ -125,8 +126,12 @@ export function createLoop(options: LoopOptions): Loop {
         if (refused) throw new TurnProblem(refused);
         await note({ requests: 1, input: 0, output: 0 });
         const messages = dressed(peers.expand(body.messages), signed, results);
-        const { content, input, output } = await askModel({ access, model, taken, signal, timeoutMs: callTimeoutMs,
-          fetch: options.fetch ?? fetch, body: { ...body, max_tokens: maxTokens, messages } as typeof body });
+        const request = { ...body, max_tokens: maxTokens, messages } as typeof body;
+        // Include tools, history, cacheable input and summaries. Reserve a token per wire byte plus maximum output.
+        const settle = scheduled ? await session.loopBudget.reserve(Buffer.byteLength(JSON.stringify(request)) + maxTokens) : null;
+        const { content, input, output, measured } = await askModel({ access, model, taken, signal, timeoutMs: callTimeoutMs,
+          fetch: options.fetch ?? fetch, body: request });
+        await settle?.(measured ? input + output : null);
         await note({ requests: 0, input, output });
         const plain = content.filter(block => block.type !== 'thinking');
         if (!plain.some(block => block.type === 'tool_use'))
@@ -178,18 +183,22 @@ export function createLoop(options: LoopOptions): Loop {
         quiet = origin?.from === 'loop';
         const text = masked(input), turn = `${session.id}/${turns += 1}`;
         if (text !== input) show('warning', 'A secret in your message was masked before it was sent.');
-        const peer = origin?.from === 'messages', peers = peerProjection();
+        const peer = origin?.from === 'messages', scheduled = origin?.from === 'schedule', peers = peerProjection();
         if (!origin && recalled === undefined) recalled = memory ? await remember(memory.start(session.id)) : null;
         const now = memory && !origin ? await remember(memory.said(session.id, 'owner', text)) : null;
         const system = systemText(session.folder, options.instructions, origin ? '' : masked([recalled, now].filter(Boolean).join('\n\n')), options.role);
         const history = session.history();
-        const hands = peer ? options.hands.filter(hand => ['read', 'list', 'search', 'git', 'send_message'].includes(hand.name)) : options.hands;
+        const hands = peer || scheduled ? options.hands.filter(hand =>
+          ['read', 'list', 'search', 'git'].includes(hand.name) || (peer && hand.name === 'send_message')) : options.hands;
         const run = prepareTurn({
-          model, session, screen, history, hands, prompt: peer ? peers.reference(text, TEXTS.messagesPrompt) : text, system, signal,
+          model, session, screen, history, hands, scheduled, prompt: peer ? peers.reference(text, TEXTS.messagesPrompt) : text, system, signal,
           timeoutMs: callTimeoutMs, maxRounds, maxTokens: outputLimit(),
           execute: (hand, args, id, stop) => execute(hand, args, id, turn, stop),
         });
-        const gateway: Engine = request => drive(request.prompt, agentFor(request.prompt, turn, request.system, history, { peers, peer, hands }), request.signal);
+        const gateway: Engine = request => {
+          const prompt = scheduled ? peers.instruction(request.prompt) : request.prompt;
+          return drive(prompt, agentFor(prompt, turn, request.system, history, { peers, peer, scheduled, hands }), request.signal);
+        };
         await session.append({ type: 'prompt', turn, text, ...(origin && { origin }) });
         let end: Omit<TurnEnd, 'text'> = { status: 'done' };
         try {
