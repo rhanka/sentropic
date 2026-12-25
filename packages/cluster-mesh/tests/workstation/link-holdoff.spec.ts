@@ -2,8 +2,11 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { acquireRunnerLock } from '../../src/workstation/local/h2a/runtime/remote-agent/runner-lock.js';
+import * as uptime from '../../src/workstation/local/h2a/runtime/remote-agent/runner-authority-store.js';
+import * as boot from '../../src/workstation/local/h2a/runtime/local-files/succession-lock.js';
 import { reachDetachedRunnerStop } from '../../src/workstation/local/h2a/runtime/remote-agent/runner-verbs.js';
 import { runRemoteControlVerb } from '../../src/workstation/local/h2a/runtime/remote-agent/service.js';
+import { enableRemoteControlServing } from '../../src/workstation/local/h2a/runtime/remote-agent/serving-state.js';
 import { guardTrunkPongWindow, publishTrunkPongAnchorBootMs, readTrunkPongAnchorBootMs } from '../../src/workstation/local/h2a/runtime/remote-agent/trunk-pong-anchor.js';
 import { querySite } from './fixtures/query-site.js';
 import { createRemoteAgentSandbox } from './fixtures/remote-agent-sandbox.js';
@@ -94,9 +97,18 @@ it.each(['no XDG', '0.48'])('a clean down after ten minutes leaves up free to au
   next.stop();
 });
 
-it.each(['no XDG', '0.48', 'lost runtime'])('down without a runner lets up authenticate immediately (%s)', mode => {
+function bootClock(now: number) {
+  vi.spyOn(uptime, 'readBootMs').mockImplementation(options => options.readBootMs?.() ?? now);
+  onTestFinished(() => { vi.restoreAllMocks(); });
+}
+
+it.each(['no XDG', '0.48', 'lost runtime', 'elapsed', 'other boot'])('idle down clears an obsolete trace (%s)', mode => {
+  const id = vi.spyOn(boot, 'readBootId').mockReturnValue('old');
   const box = interrupted(mode);
+  if (mode === 'lost runtime' || mode === 'other boot') id.mockReturnValue('new');
+  bootClock(mode === 'elapsed' ? last + 47_000 : mode === 'other boot' ? last + 1 : 700_000);
   expect(runRemoteControlVerb('down', box).ok).toBe(true);
+  expect(readTrunkPongAnchorBootMs(box.root)).toBeNull();
   const startRunner = () => {
     const { client, sockets } = querySite({ box, bootAt: 700_000 });
     expect(sockets).toHaveLength(1);
@@ -108,12 +120,36 @@ it.each(['no XDG', '0.48', 'lost runtime'])('down without a runner lets up authe
   expect(runRemoteControlVerb('up', { ...box, isInteractive: true, confirm: 'up', startRunner }).ok).toBe(true);
 });
 
+it.each(['same boot', '0.48', 'no XDG', 'lost runtime'])('idle down preserves the remaining wait (%s)', async mode => {
+  const box = interrupted(mode);
+  bootClock(last + 5000);
+  expect(runRemoteControlVerb('down', box).ok).toBe(true);
+  await reachDetachedRunnerStop('down', box);
+  const wait = mode === 'lost runtime' ? 47 : 42;
+  const up = runRemoteControlVerb('up', { ...box, isInteractive: true, confirm: 'up', startRunner() {
+    enableRemoteControlServing(box.root);
+    return { ok: true };
+  } });
+  expect(up).toMatchObject({ notice: `Remote will wait up to ${wait} seconds for the previous connection to close.` });
+  const { client, advance, sockets } = querySite({ box, bootAt: last + 5000 });
+  advance(0);
+  sockets[0].hello(legacy);
+  expect(sockets[0].sent).toEqual([]);
+  advance(wait * 1000 - 1);
+  expect(sockets).toHaveLength(1);
+  advance(1);
+  sockets[1].hello(legacy);
+  expect(sockets[1].sent).toMatchObject([{ t: 'auth' }]);
+  client.stop();
+});
+
 it('detached down clears an abandoned guard only when no worker owns the slot', async () => {
+  bootClock(60_000);
   const box = interrupted('no XDG');
   const lock = acquireRunnerLock(box);
   if (!lock.ok) throw new Error(lock.message);
   try {
-    expect(runRemoteControlVerb('down', box).ok).toBe(true);
+    expect(runRemoteControlVerb('down', box).ok).toBe(false);
     await reachDetachedRunnerStop('down', box);
     expect(readTrunkPongAnchorBootMs(box.root)).toBe(last);
   } finally { lock.handle.release(); }
