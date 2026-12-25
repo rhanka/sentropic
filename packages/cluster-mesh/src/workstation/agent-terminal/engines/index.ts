@@ -1,16 +1,19 @@
 import type { ModelRow } from '../types.js';
 import { claude } from './claude.js';
+import { codex } from './codex.js';
 import type { Program } from './turn.js';
 
-const programs: readonly Program[] = [claude];
+const programs: readonly Program[] = [claude, codex];
 export const programOf = (id: string, provider?: string) =>
   programs.find(program => program.provider === provider || program.owns(id));
 
 export function localRows(env: NodeJS.ProcessEnv, folder: string): ModelRow[] {
-  return programs.flatMap(program => program.installed(env, folder) ? program.rows.map(row => ({
-    ...row, provider: program.provider, state: 'ready' as const, local: true,
-    note: 'installed, stp tools available. Pinned ID. Login and managed policy unchecked.',
-  })) : []);
+  return programs.flatMap(program => {
+    const found = program.installed(env, folder);
+    return found ? program.rows.map(row => ({
+      ...row, provider: program.provider, state: found.state, note: found.note, local: true,
+    })) : [];
+  });
 }
 
 export function engineFor(row: ModelRow, env: NodeJS.ProcessEnv, folder: string) {
@@ -20,5 +23,6 @@ export function engineFor(row: ModelRow, env: NodeJS.ProcessEnv, folder: string)
     throw new Error('Choose an exact model of the installed program.');
   const engine = program.installed(env, folder);
   if (!engine) throw new Error('The selected program is not installed.');
-  return engine;
+  if (engine.state !== 'ready') throw new Error(engine.note);
+  return engine.run;
 }

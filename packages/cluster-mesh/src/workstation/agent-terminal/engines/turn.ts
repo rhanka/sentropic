@@ -23,11 +23,13 @@ export interface Turn {
 
 export type Engine = (turn: Turn) => Promise<string>;
 
+type Installation = { state: 'ready'; note: string; run: Engine } | { state: 'login' | 'down'; note: string };
+
 export interface Program {
   provider: string;
   owns(id: string): boolean;
   rows: readonly Pick<ModelRow, 'id' | 'contextWindow' | 'maxOutput'>[];
-  installed(env: NodeJS.ProcessEnv, folder: string): Engine | undefined;
+  installed(env: NodeJS.ProcessEnv, folder: string): Installation | undefined;
 }
 
 export const count = (value: unknown) => Number.isSafeInteger(value) && Number(value) >= 0 ? Number(value) : null;

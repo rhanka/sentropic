@@ -6,7 +6,6 @@ export const SEATS = [
   { seat: 'mistral-vibe', provider: 'mistral', name: 'Mistral Vibe', tools: true },
   { seat: 'muse', provider: 'muse', name: 'Meta Muse', tools: true },
   { seat: 'cloud-code', provider: 'gemini', name: 'Google Cloud Code', tools: true },
-  { seat: 'codex', provider: 'openai', name: 'OpenAI Codex', tools: true },
 ] as const;
 type Seat = (typeof SEATS)[number];
 

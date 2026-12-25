@@ -21,7 +21,7 @@ const account = (seat: string, status = 'active', createdAt = '2026-12-01T00:00:
 let folder: string, log: string, server: Server, endpoint: string, accounts: Account[], enrolled: string[], shared: boolean;
 
 const make = (): Models => createModels({
-  stateDir: folder, folder, env: {}, catalog: async () => catalog, accounts: async () => accounts,
+  stateDir: folder, folder, env: {}, idleMs: 0, catalog: async () => catalog, accounts: async () => accounts,
   enrolSeat: async (seat) => { enrolled.push(seat); accounts = [...accounts, account(seat, 'active', '2026-12-24T00:00:00Z')]; return true; },
   gateway: { ensure: async () => ({ endpoint, token: 'token' }), used: () => {}, logFile: () => log, reload: async () => !shared, stop: async () => {} },
 });
@@ -91,11 +91,12 @@ it('does not give an old failure as the cause of a new one', async () => {
 });
 
 it('enrols through h2a and says when the shared gateway must be restarted', async () => {
-  const models = make(), seat = (await models.seats()).find(({ seat }) => seat === 'codex')!;
+  const models = make(), seat = (await models.seats()).find(({ seat }) => seat === 'cloud-code')!;
+  expect((await models.seats()).map(row => row.provider)).not.toContain('openai');
   expect(seat.state).toBe('none');
   expect(await models.enrol(seat)).toEqual({ worked: true, reloaded: true });
-  expect((await models.seats()).find(({ seat }) => seat === 'codex')!.state).toBe('ready');
+  expect((await models.seats()).find(({ seat }) => seat === 'cloud-code')!.state).toBe('ready');
   shared = true;
   expect(await models.enrol(seat)).toEqual({ worked: true, reloaded: false });
-  expect(enrolled).toEqual(['codex', 'codex']);
+  expect(enrolled).toEqual(['cloud-code', 'cloud-code']);
 });
