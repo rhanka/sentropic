@@ -238,6 +238,11 @@ st-chat-thread { display: block; min-inline-size: 0; }
   gap: .125rem var(--st-spacing-2, .5rem); grid-template-columns: auto minmax(0, 1fr) auto; inline-size: 100%;
   min-block-size: 2.75rem; padding: var(--st-spacing-2, .5rem) var(--st-spacing-1, .25rem); position: relative; text-align: start;
 }
+.remote-pane .st-agentRow > .st-chatSessionList__item {
+  display: grid;
+  gap: .125rem var(--st-spacing-2, .5rem);
+  padding: var(--st-spacing-2, .5rem) var(--st-spacing-1, .25rem);
+}
 /* The tap belongs to the row, also when one of its texts changes under the finger. */
 .st-chatSessionList__item > * { pointer-events: none; }
 .st-chatSessionList__item:hover:not([aria-current], [aria-disabled]) { background: var(--st-component-control-hoverBackground, var(--st-semantic-surface-subtle)); }

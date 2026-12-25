@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Badge } from '@sentropic/design-system-svelte';
+  import { ScopePanel } from '@sentropic/design-system-svelte';
   import { scopeKey } from './types.js';
   import type { ActiveTab, PaneRow, PaneScope } from './types.js';
   import type { PaneWords } from './props.js';
@@ -8,110 +8,101 @@
   type Props = {
     words?: PaneWords; scope: PaneScope | null; scopeLabel: string; activeTab: ActiveTab;
     decisions: PaneRow[]; tracking: PaneRow[]; sourceState?: PaneActivityState;
-    onTabChange?: (tab: ActiveTab) => void; onAnswer?: (decisionId: string) => void;
-    onOpenDossier?: (decisionId: string) => void; onRetry?: () => void;
+    onTabChange?: (tab: ActiveTab) => void;
+    onAnswer?: (decisionId: string) => void; onOpenDossier?: (decisionId: string) => void; onRetry?: () => void;
   };
   let { words, scope, scopeLabel, activeTab, decisions, tracking, sourceState = 'ready',
     onTabChange, onAnswer, onOpenDossier, onRetry }: Props = $props();
-  const id = $props.id();
-  const tabs: ActiveTab[] = ['decisions', 'tracking'];
-  const current = $derived(activeTab === 'decisions' ? decisions : tracking);
-  const finished = (row: PaneRow) => activeTab === 'tracking' && (row.state === 'done' || row.state === 'cancelled');
-  const done = $derived(current.filter(finished));
-  const visible = $derived(current.filter(row => !finished(row)));
-  const kind = $derived(scope ? { portfolio: 'Portfolio', workspace: 'Workspace', agent: 'Agent' }[scope.kind] : '');
-  let showFinished = $state(false);
-  let panel: HTMLElement;
-  let tablist: HTMLElement;
-  let answered = $state<{ id: string; selection: string | null }>();
-  const selected = $derived(scope && scopeKey(scope));
-  $effect(() => { selected; activeTab; showFinished = false; });
-  $effect(() => {
-    if (!answered) return;
-    if (selected !== answered.selection || activeTab !== 'decisions') { answered = undefined; return; }
-    if (decisions.some(row => row.id === answered?.id)) return;
-    answered = undefined;
-    (panel.querySelector<HTMLButtonElement>('[data-answer]') ??
-      tablist.querySelector<HTMLButtonElement>('[aria-selected=true]'))?.focus();
+
+  const ref = $derived({
+    kind: scope?.kind ?? 'agent' as const,
+    id: scope ? scopeKey(scope) : '',
+    label: scopeLabel,
   });
-  function switchTab(event: KeyboardEvent) {
-    const next = event.key === 'Home' ? 'decisions' : event.key === 'End' ? 'tracking'
-      : ['ArrowLeft', 'ArrowRight'].includes(event.key) ? tabs.find(tab => tab !== activeTab) : undefined;
+  const finished = (row: PaneRow) => row.state === 'done' || row.state === 'cancelled';
+  const done = $derived(tracking.filter(finished));
+  let showFinished = $state(false);
+  $effect(() => { ref.id; activeTab; showFinished = false; });
+
+  const panelDecisions = $derived(decisions.map(({ id, title, impact }) => ({
+    id, title, severity: impact === 'blocking' ? 'blocking' as const : 'awaiting' as const,
+  })));
+  const panelTracking = $derived(tracking.filter(row => showFinished || !finished(row))
+    .map(({ id, title, state }) => ({ id, title, state: state ?? '' })));
+
+  // ScopePanel 0.56/0.74 own the markup, but do not expose labels or per-row
+  // action availability. Adapt those semantics on the existing controls.
+  const id = $props.id();
+  let panelHost: HTMLDivElement;
+  function selectTab(event: KeyboardEvent) {
+    if (!(event.target instanceof HTMLElement) || event.target.getAttribute("role") !== "tab") return;
+    const next = event.key === "Home" ? "decisions" : event.key === "End" ? "tracking"
+      : event.key === "ArrowLeft" || event.key === "ArrowRight" ? (activeTab === "decisions" ? "tracking" : "decisions") : null;
     if (!next) return;
     event.preventDefault();
-    tablist.querySelectorAll('button')[tabs.indexOf(next)].focus();
+    panelHost.ownerDocument.getElementById(id + "-" + next)?.focus();
     onTabChange?.(next);
   }
+  $effect(() => {
+    activeTab; sourceState; ref.id; panelDecisions; panelTracking;
+    const tabs = panelHost.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+    if (words && tabs.length === 2) {
+      tabs[0].textContent = words.decisions;
+      tabs[1].textContent = words.tracking;
+    }
+    const tabPanel = panelHost.querySelector<HTMLElement>('[role="tabpanel"]');
+    if (tabPanel) {
+      tabPanel.id = id + "-panel";
+      tabPanel.setAttribute("aria-labelledby", id + "-" + activeTab);
+    }
+    tabs.forEach((tab, index) => {
+      const key = index === 0 ? "decisions" : "tracking";
+      tab.id = id + "-" + key;
+      tab.tabIndex = key === activeTab ? 0 : -1;
+      tab.setAttribute("aria-controls", id + "-panel");
+    });
+    const unavailable = panelHost.querySelector('.st-scopePanel__unavailable');
+    if (unavailable) {
+      unavailable.setAttribute('role', 'status');
+      if (words) unavailable.textContent = activeTab === 'decisions' ? words.decisionsUnavailable : words.trackingUnavailable;
+    }
+    panelHost.querySelectorAll('.st-scopePanel__decision').forEach((element, index) => {
+      const qualified = decisions[index]?.impact !== 'undetermined';
+      element.querySelector<HTMLElement>('.st-scopePanel__severity')!.hidden = !qualified;
+      const answer = element.querySelector<HTMLButtonElement>('.st-scopePanel__answer')!;
+      answer.hidden = answer.disabled = !qualified || !onAnswer;
+      const dossier = element.querySelector<HTMLButtonElement>('.st-scopePanel__dossier')!;
+      dossier.hidden = dossier.disabled = !onOpenDossier;
+    });
+  });
 </script>
 
-<div aria-busy={sourceState === 'loading'}>
-  {#if scopeLabel}<h3>{scopeLabel}</h3>{/if}
-  <div role="tablist" bind:this={tablist} aria-label={scopeLabel || words?.navigation || 'Portfolios'}>
-    {#each tabs as tab}
-      <button type="button" role="tab" onkeydown={switchTab} id={id + tab} aria-selected={tab === activeTab} tabindex={tab === activeTab ? 0 : -1}
-        aria-controls={id} onclick={() => onTabChange?.(tab)}>{words?.[tab] ?? (tab === 'decisions' ? 'Décisions' : 'Tracking')}</button>
-    {/each}
-  </div>
-  <div {id} role="tabpanel" aria-labelledby={id + activeTab} bind:this={panel}>
-    {#if sourceState === 'loading'}
-      <p role="status">Chargement des éléments…</p>
-    {:else if sourceState === 'unavailable'}
-      <p role="status">{(activeTab === 'decisions' ? words?.decisionsUnavailable : words?.trackingUnavailable) ?? 'Indisponible'}</p>
-    {:else}
-      <section aria-label={(kind + ' ' + scopeLabel).trim()}>
-        {#if sourceState === 'partial'}
-          <p role="status">Couverture partielle — certaines sources sont indisponibles.
-            {#if onRetry}<button type="button" onclick={onRetry}>Réessayer</button>{/if}
-          </p>
-        {:else if !current.length}
-          <p>{activeTab === 'decisions' ? 'Aucune décision' : 'Aucun suivi'}</p>
-        {/if}
-        {#each visible as row (row.id)}
-          <div class="entry">
-            <span class="title" title={row.title}>{row.title}</span>
-            {#if activeTab === 'decisions'}
-              {#if row.impact === 'blocking' || row.impact === 'awaited'}
-                <Badge tone={row.impact === 'blocking' ? 'error' : 'warning'}>{row.impact === 'blocking' ? 'Bloquante' : 'Attendue'}</Badge>
-                {#if onAnswer}
-                  <button type="button" data-answer aria-label={'Répondre à « ' + row.title + ' »'}
-                    onclick={() => { answered = { id: row.id, selection: selected }; onAnswer?.(row.id); }}>Répondre</button>
-                {/if}
-              {/if}
-              {#if onOpenDossier}
-                <button type="button" aria-label={'Ouvrir le dossier « ' + row.title + ' »'} onclick={() => onOpenDossier?.(row.id)}>Dossier</button>
-              {/if}
-            {:else if row.state}
-              <Badge tone="neutral">{row.state}</Badge>
-            {/if}
-          </div>
-        {/each}
-        {#if done.length}
-          <button type="button" aria-expanded={showFinished} onclick={() => showFinished = !showFinished}>{done.length} faits ou annulés</button>
-          {#if showFinished}
-            {#each done as row (row.id)}<div class="entry"><span class="title">{row.title}</span><Badge tone="neutral">{row.state}</Badge></div>{/each}
-          {/if}
-        {/if}
-      </section>
+<!-- svelte-ignore a11y_no_static_element_interactions (delegated navigation for the DS tabs) -->
+<div bind:this={panelHost} class="activity" class:noScope={!scopeLabel} class:partial={sourceState === "partial"} onkeydown={selectTab} aria-busy={sourceState === 'loading'}>
+  {#if sourceState === 'loading'}
+    <p role="status">Chargement des éléments…</p>
+  {:else}
+    {#if sourceState === 'partial'}
+      <p role="status">Couverture partielle — certaines sources sont indisponibles.
+        {#if onRetry}<button type="button" onclick={onRetry}>Réessayer</button>{/if}
+      </p>
     {/if}
-  </div>
+    {#key ref.id}
+      <ScopePanel scope={ref} {activeTab} decisions={panelDecisions} tracking={panelTracking}
+        sourceState={sourceState === 'unavailable' ? 'unavailable' : 'ready'}
+        {onTabChange} {onAnswer} {onOpenDossier} />
+    {/key}
+    {#if activeTab === 'tracking' && sourceState !== 'unavailable' && done.length}
+      <button type="button" aria-expanded={showFinished} onclick={() => showFinished = !showFinished}>
+        {done.length} faits ou annulés
+      </button>
+    {/if}
+  {/if}
 </div>
 
 <style>
-  h3, p { font-size: .875rem; line-height: 1.45; margin: 0; padding: .5rem .75rem; overflow-wrap: anywhere; }
-  h3 { font-weight: 600; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
-  p { color: var(--st-semantic-text-secondary); }
-  [role=tablist] { display: flex; box-shadow: inset 0 -1px var(--st-semantic-border-subtle); }
-  button {
-    min-width: 44px; min-height: 44px; color: inherit; background: transparent; padding: .375rem .75rem;
-    font: inherit; font-size: .875rem; font-weight: 550; cursor: pointer; border: 0; overflow-wrap: anywhere;
-  }
-  button[role=tab] { flex: 1; color: var(--st-semantic-text-secondary); }
-  button[aria-selected=true] { color: var(--st-semantic-text-primary); box-shadow: inset 0 -2px var(--st-semantic-action-primary); }
-  button:hover { background: var(--st-semantic-surface-subtle); }
-  button:focus-visible { outline: 2px solid var(--st-semantic-action-primary); outline-offset: -2px; }
-  .entry { display: flex; align-items: center; flex-wrap: wrap; padding: .5rem .75rem; gap: .25rem; }
-  .title {
-    flex-basis: 100%; min-width: 0; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
-    overflow: hidden; overflow-wrap: anywhere; line-height: 1.4;
-  }
+  .activity { padding: var(--st-spacing-2, .5rem) var(--st-spacing-3, .75rem); }
+  .noScope :global(.st-scopePanel__scope), .partial :global(.st-scopePanel__empty),
+  .activity :global([hidden]) { display: none; }
+  .activity :global(.st-tabs__tab), .activity button { min-inline-size: 44px; min-block-size: 44px; }
 </style>

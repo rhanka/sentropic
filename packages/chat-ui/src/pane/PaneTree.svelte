@@ -1,8 +1,6 @@
 <script lang="ts">
   import { tick } from 'svelte';
-  import MessageCircle from '@lucide/svelte/icons/message-circle';
-  import Pin from '@lucide/svelte/icons/pin';
-  import { Badge, StatusDot } from '@sentropic/design-system-svelte';
+  import { AgentRow } from '@sentropic/design-system-svelte';
   import type { PaneItem, PaneWords } from './props.js';
   type Props = {
     nodes: PaneItem[];
@@ -18,7 +16,7 @@
   const open = (key: string): boolean => expanded.includes(key);
   // Keys may contain quotes, brackets or escapes. They never become part of a selector.
   const handle = (key: string) => Array.from(nav?.querySelectorAll<HTMLElement>('[data-row]') ?? [])
-    .find(row => row.dataset.row === key)?.querySelector('button') ?? null;
+    .find(row => row.dataset.row === key)?.querySelector(".line:not(.leaf) > .st-agentRow > button, .st-agentRow__main") ?? null;
   function walk(list: PaneItem[], up: Map<string, string | null>, rows: PaneItem[], parent: string | null): void {
     for (const n of list) { up.set(n.key, parent); rows.push(n); if (open(n.key)) walk(n.children, up, rows, n.key); }
   }
@@ -77,14 +75,23 @@
     else return;
     event.preventDefault(); if (next !== undefined) handle(next)?.focus();
   }
-  function paint(button: HTMLButtonElement, item: PaneItem) {
-    const update = (next: PaneItem) => next.renderSession?.(button);
-    update(item);
+  function decorate(row: HTMLElement, options: { node: PaneItem; words?: PaneWords; expanded: boolean }) {
+    function update({ node, words, expanded }: typeof options) {
+      const toggle = row.querySelector<HTMLButtonElement>(".st-agentRow__toggle");
+      if (toggle && words) toggle.setAttribute("aria-label", (expanded ? words.collapse : words.expand) + " " + node.label);
+      const main = row.querySelector<HTMLButtonElement>(".st-agentRow__main");
+      if (main) {
+        main.setAttribute("aria-label", node.label);
+        node.renderSession?.(main);
+      }
+    }
+    update(options);
     return { update };
   }
 </script>
 
-<nav bind:this={nav} aria-label={words?.navigation ?? 'Portfolios'} onfocusin={noteFocus} onfocusout={noteBlur}>
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions (delegated navigation for the row buttons) -->
+<nav onkeydown={onKeyDown} bind:this={nav} aria-label={words?.navigation ?? 'Portfolios'} onfocusin={noteFocus} onfocusout={noteBlur}>
   <ul>
     {#each nodes as node (node.key)}
       {@render row(node)}
@@ -96,35 +103,15 @@
   {@const expanded = open(node.key)}
   {@const decision = expanded || !node.children.length ? node.own : node.decision}
   <li data-row={node.key}>
-    <div class="line" class:st-agentRow={node.kind === 'agent'} class:group={node.kind !== 'agent'}>
-      {#if node.children.length}
-        <button type="button" onkeydown={onKeyDown} aria-expanded={expanded}
-          aria-label={(expanded ? words?.collapse ?? 'Collapse' : words?.expand ?? 'Expand') + ' ' + node.label}
-          onclick={() => { if (expanded) pendingFocus = node.key; onToggle?.(node.key, !expanded); }}>
-          <span aria-hidden="true" class="chevron">{expanded ? '⌄' : '›'}</span>
-        </button>
-      {/if}
-      {#if node.renderSession}
-        <button type="button" onkeydown={onKeyDown} use:paint={node} aria-label={node.label} aria-current={selectedKey === node.key ? 'true' : undefined}
-          onclick={() => onSelect?.(node.key)}></button>
-      {:else}
-        <button type="button" onkeydown={onKeyDown} class="name" aria-label={node.label} aria-current={selectedKey === node.key ? 'true' : undefined} onclick={() => onSelect?.(node.key)}>
-          {#if node.kind === 'agent'}<StatusDot tone={node.status ?? 'neutral'} />{/if}
-          {#if node.role}<span class="st-agentRow__role">{node.role}</span>{/if}
-          <span class="label" title={node.label}>{node.label}</span>
-          {#if node.kind === 'agent' && node.childCount}
-            <Badge shape="circle" size="sm" aria-label={node.childCount + ' sub-agents'}>{node.childCount}</Badge>
-          {/if}
-          {#if decision}<Badge tone={decision === 'blocking' ? 'error' : 'warning'}>{decision === 'blocking' ? 'Bloquante' : 'Attendue'}</Badge>{/if}
-          {#if node.pinned}<span role="img" aria-label={'Pinned ' + node.label}><Pin size={14} aria-hidden="true" /></span>{/if}
-        </button>
-      {/if}
-      {#if node.kind === 'agent' && node.canOpen !== false && onOpenConversation}
-        {@const openLabel = (words?.open ?? 'Ouvrir la conversation') + ' ' + node.label}
-        <button type="button" onkeydown={onKeyDown} class="open" title={openLabel} aria-label={openLabel} onclick={() => onOpenConversation(node.key)}>
-          <MessageCircle size={19} aria-hidden="true" />
-        </button>
-      {/if}
+    <div class="line" class:leaf={!node.children.length} class:group={node.kind !== "agent"}
+      class:unknownRole={!node.role} class:painted={Boolean(node.renderSession)} use:decorate={{ node, words, expanded }}>
+      <AgentRow name={node.label} role={node.role ?? undefined} status={node.status ?? "neutral"}
+        childCount={node.kind === "agent" ? node.childCount : 0} {decision} pinned={node.pinned} {expanded}
+        selected={selectedKey === node.key} onActivate={() => onSelect?.(node.key)}
+        onToggle={show => { if (!show) pendingFocus = node.key; onToggle?.(node.key, show); }}
+        onOpenConversation={node.kind === "agent" && node.canOpen !== false && onOpenConversation
+          ? () => onOpenConversation(node.key) : undefined}
+        openConversationLabel={(words?.open ?? "Ouvrir la conversation") + " " + node.label} />
     </div>
     {#if node.children.length && expanded}
       <ul>{#each node.children as child (child.key)}{@render row(child)}{/each}</ul>
@@ -135,22 +122,13 @@
 <style>
   ul { list-style: none; padding: 0; margin: 0; }
   li > ul { padding-inline-start: .875rem; }
-  .line { display: flex; align-items: center; min-width: 0; border-radius: var(--st-radius-md, .375rem); }
-  .line.st-agentRow { padding-inline-start: 1.25rem; }
-  .line:has([aria-current]) {
-    background: var(--st-component-sideNav-activeBackground, var(--st-semantic-surface-subtle));
+  .line { min-width: 0; border-radius: var(--st-radius-md, .375rem); }
+  .line:has(:global([aria-current])) {
     box-shadow: inset 3px 0 var(--st-semantic-action-primary);
   }
-  button:not([data-session-id]) {
-    font: inherit; font-size: .875rem; display: flex; align-items: center; justify-content: center;
-    min-width: 44px; min-height: 44px; padding: .25rem; color: inherit; border: 0; background: transparent;
-    border-radius: var(--st-radius-md, .375rem); cursor: pointer;
-  }
-  button.name { justify-content: start; gap: .375rem; flex: 1; text-align: start; }
-  button.name .label { overflow-wrap: anywhere; }
-  .group button.name { font-weight: 600; }
-  .chevron { font-size: 1.375rem; line-height: 1; }
-  button.open { color: var(--st-semantic-action-primary); flex: none; }
-  button:hover { background: var(--st-semantic-surface-subtle); }
-  button:focus-visible { outline: 2px solid var(--st-semantic-action-primary); outline-offset: -2px; }
+  .line :global(.st-agentRow__main) { min-block-size: 44px; }
+  .line :global(.st-agentRow__toggle), .line :global(.st-agentRow__conversation) { min-width: 44px; min-height: 44px; }
+  .leaf :global(.st-agentRow__toggle) { display: none; }
+  .group :global(.st-statusDot), .painted :global(.st-agentRow__main > .st-statusDot),
+  .unknownRole :global(.st-agentRow__role) { display: none; }
 </style>
