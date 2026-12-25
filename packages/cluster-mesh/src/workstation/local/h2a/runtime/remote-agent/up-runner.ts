@@ -377,6 +377,7 @@ export interface RemoteDrainOptions {
 
 /** What a bounded drain achieved, and what it could not finish in time. */
 export interface RemoteDrainReport {
+  readonly stopUnconfirmed?: true;
   /** True when every step completed inside the deadline. */
   readonly drained: boolean;
   readonly leasesReleased: number;
@@ -735,13 +736,18 @@ export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRu
     // A site bye also ends an interactive worker. Its grants are still
     // withdrawn, but an armed supervisor can then bring back an empty link.
     const returnEmpty = !resume && temporaryLinkEnd(reason) && automaticStartEnabled(env, options.root);
-    if (!resume && !returnEmpty) {
-      disableRemoteControlServing(options.root, Date.now(), reason === "down" ? "down" : undefined);
-      cancelAutomaticStart(options.root, env, env.SENTROPIC_REMOTE_START);
-    }
-    const fenced = retireRunnerAuthority(options.root, options);
-    const denied = resume ? { ok: true } : revokeAllShareOptIns(options, "immediate");
-    if (returnEmpty && !denied.ok) disableRemoteControlServing(options.root);
+    // Keep the latch first, but no failed write may skip another withdrawal or live cleanup.
+    const attempt = (step: () => unknown) => {
+      try { return Boolean(step()); } catch { return false; }
+    };
+    const keepSwitch = resume || returnEmpty;
+    const latch = () => disableRemoteControlServing(options.root, Date.now(), reason === "down" ? "down" : undefined);
+    const latched = keepSwitch || attempt(latch);
+    const cancelled = keepSwitch || attempt(() => cancelAutomaticStart(options.root, env, env.SENTROPIC_REMOTE_START));
+    const fenced = attempt(() => retireRunnerAuthority(options.root, options));
+    const denied = resume || attempt(() => revokeAllShareOptIns(options, "immediate").ok);
+    if (returnEmpty && !denied) attempt(latch);
+    const confirmed = latched && cancelled && fenced && denied;
     stopAckController();
     const cleanup = client?.beginStop()?.then(() => true, () => false);
 
@@ -758,7 +764,7 @@ export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRu
     if (stopScan) await stopScan;
 
     // 3. `bye` on ch 0, then the WebSocket close in the same turn.
-    const bye = client?.stop(reason) ?? { byeSent: false };
+    const bye = client?.stop(confirmed ? reason : "stop-unconfirmed") ?? { byeSent: false };
     if (!bye.byeSent) timedOut.push("bye");
     // A connector that holds a socket needs one turn to leave; bounded by what
     // is left of the budget rather than by a second timer of its own.
@@ -788,7 +794,8 @@ export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRu
 
     const elapsedMs = monotonicNow() - startedAt;
     return {
-      drained: fenced && denied.ok && timedOut.length === 0 && elapsedMs <= cleanupLimit(),
+      ...(!confirmed && { stopUnconfirmed: true as const }),
+      drained: confirmed && timedOut.length === 0 && elapsedMs <= cleanupLimit(),
       leasesReleased: releases.released,
       byeFlushed: bye.byeSent,
       elapsedMs,

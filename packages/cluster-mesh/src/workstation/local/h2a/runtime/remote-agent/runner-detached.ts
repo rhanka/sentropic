@@ -195,6 +195,9 @@ export async function stopDetachedRunner(
   const outcome = await stopDetachedRunnerOrReport(options, durable);
   // The detached worker's stderr does not reach the person who typed down.
   const { response } = outcome;
+  if (response?.ok === false && response.op === "stop" && response.reason === "handler-failed") {
+    process.stderr.write("Remote stop-unconfirmed. Remote may restart. Retry remote down.\n");
+  }
   if (response?.ok && response.op === "stop" &&
       Array.isArray(response.timedOut) && response.timedOut.includes("conversation")) {
     process.stderr.write(

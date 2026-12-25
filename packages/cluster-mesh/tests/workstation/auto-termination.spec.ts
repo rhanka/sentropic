@@ -1,4 +1,7 @@
 import { expect, it, vi } from 'vitest';
+import * as durable from '../../src/workstation/local/h2a/runtime/identity/durable.js';
+import * as shares from '../../src/workstation/local/h2a/runtime/remote-agent/share-allowlist.js';
+import { readRemoteControlStatus, remoteControlStatusLine } from '../../src/workstation/local/h2a/runtime/remote-agent/status.js';
 import { activeRemoteUpRunner, drainRemoteUpRunnerForCli, productionUpWiring } from '../../src/workstation/local/h2a/runtime/remote-agent/cli-up-runner.js';
 import { startRemoteRunnerWorker } from '../../src/workstation/local/h2a/runtime/remote-agent/runner-worker.js';
 import { readRemoteControlKillFlag } from '../../src/workstation/local/h2a/runtime/remote-agent/service.js';
@@ -74,15 +77,45 @@ it.each(['SIGINT', 'SIGTERM', 'disconnect', 'stopped'])('an interactive up withd
   } finally { cleanup(); }
 });
 
+it.each(['latch', 'shares', 'all'])('reports an unconfirmed interactive stop on write failure: %s', async fault => {
+  const { box, share, grants, setting, client, cleanup } = await worker(true);
+  try {
+    expect(share().ok).toBe(true);
+    const before = grants();
+    const write = durable.replaceDurably;
+    if (fault !== 'shares') vi.spyOn(durable, 'replaceDurably').mockImplementation((...args) => {
+      if (args[1].endsWith('/serving.json')) throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+      write(...args);
+    });
+    if (fault === 'all') vi.spyOn(settings, 'cancelAutomaticStart').mockReturnValue(false);
+    if (fault !== 'latch') vi.spyOn(shares, 'revokeAllShareOptIns').mockReturnValue({
+      ok: false, reason: 'share-allowlist-unavailable', message: 'disk full',
+    });
+    await expect(drainRemoteUpRunnerForCli('SIGINT')).rejects.toThrow('stop-unconfirmed');
+    expect(client.getState()).toBe('stopped');
+    expect(remoteControlStatusLine(readRemoteControlStatus(box))).toContain('stop-unconfirmed');
+    expect(readRemoteControlServingState(box.root).serving).toBe(fault !== 'shares');
+    expect(readRemoteSetting(box.env)).toEqual(fault === 'all' ? setting : null);
+    expect(grants()).toMatchObject(fault === 'latch' ? { file: { entries: [] } } : before);
+    if (fault === 'all') expect((await box.prepare()).automatic.selected()).toBe(true);
+    else await expect(box.prepare()).rejects.toThrow('remote-disabled');
+  } finally { cleanup(); }
+});
+
 it('keeps serving latched if an interactive stop crashes just before cancelling the switch', async () => {
   const { box, share, grants, setting, cleanup } = await worker(true);
   try {
     expect(share().ok).toBe(true);
     const before = grants();
-    vi.spyOn(settings, 'cancelAutomaticStart').mockImplementationOnce(() => { throw new Error('crash'); });
-    await expect(activeRemoteUpRunner()!.drain('SIGINT')).rejects.toThrow('crash');
+    let atCancel;
+    vi.spyOn(settings, 'cancelAutomaticStart').mockImplementationOnce(() => {
+      atCancel = { serving: readRemoteControlServingState(box.root).serving, grants: grants() };
+      throw new Error('crash');
+    });
+    await expect(drainRemoteUpRunnerForCli('SIGINT')).rejects.toThrow('stop-unconfirmed');
+    expect(atCancel).toEqual({ serving: false, grants: before });
     expect(readRemoteSetting(box.env)).toEqual(setting);
-    expect(grants()).toEqual(before);
+    expect(grants()).toMatchObject({ file: { entries: [] } });
     expect(readRemoteControlServingState(box.root)).toMatchObject({ serving: false, requiresFreshUp: true });
     await expect(box.enable()).rejects.toThrow('remote-stopped');
   } finally { cleanup(); }

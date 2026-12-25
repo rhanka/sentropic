@@ -186,7 +186,7 @@ async function startWorker(
         if (response.op !== "stop" || (!response.ok && response.reason !== "handler-failed")) return;
         shutdown.answered(() => {
           cleanup();
-          process.exit(0);
+          process.exit(response.ok ? 0 : 1);
         });
       }
     });
@@ -349,12 +349,18 @@ export async function runRemoteRunnerWorkerCli(
     installRunnerWorkerParentDeathHandler({ parentPid: options.parentPid, onDie, testOnly: true });
   }
   let finishing: Promise<void> | undefined;
-  const drain = (reason: string) => finishing ??= shutdown.finish(reason).then(onDie, onDie);
+  const finish = (reason: string) => finishing ??= shutdown.finish(reason).finally(onDie);
+  const fail = (): never => {
+    process.stderr.write("Remote stop-unconfirmed. Remote may restart. Retry remote down.\n");
+    process.exit(1);
+  };
+  // The lifetime timer exits zero when its callback settles.
+  const drain = (reason: string) => finish(reason).catch(fail);
   const exit = (): never => process.exit(0);
   // Keep handling repeats until exit. A second signal must not restore the
   // default action and interrupt an in-flight drain.
   const onSignal = (reason: string) => {
-    if (!finishing) void drain(reason).finally(exit);
+    if (!finishing) void finish(reason).then(exit, fail);
   };
   process.on("SIGTERM", onSignal);
   process.on("SIGINT", onSignal);
@@ -394,6 +400,5 @@ export async function runRemoteRunnerWorkerCli(
   // Finish the terminal event and flush startup IPC before closing the worker.
   const cause = await ended;
   disarmLifetime();
-  await drain(cause);
-  return exit();
+  return finish(cause).then(exit, fail);
 }
