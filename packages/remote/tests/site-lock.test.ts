@@ -234,7 +234,7 @@ test('a quarantine takes the terminal away until a person lifts it, then it come
   await site.lift('unquarantine');
   site.beat();
   p.pump();
-  assert.equal(p.shown().status, en('terminal.cut'));
+  assert.equal(p.shown().status, en('workstation.gone'));
   const back = site.workstation(row);
   site.beat();
   p.pump();
@@ -271,8 +271,9 @@ test('after a stop and its lift nothing opens again by itself: the workstation s
   const fresh = page(t, site);
   const all = [p, late, asleep];
   for (const other of [...all, fresh]) other.pump();
-  // Until its workstation is back, no button opens anything.
-  for (const other of all) assert.deepEqual([other.shown(), other.list()], [stopped, en('sessions.noWorkstation')]);
+  // Until its workstation is back, no button opens anything: the page waits for it like after any other absence.
+  const waits = { ...stopped, status: `${stopped.status} ${en('workstation.gone')}` };
+  for (const other of all) assert.deepEqual([other.shown(), other.list()], [waits, '']);
 
   // A person has started it again there meanwhile: its shares are gone, then come back one by one, as new ones.
   const back = site.workstation();
