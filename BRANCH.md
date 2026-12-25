@@ -40,7 +40,7 @@
 
 ## Feedback Loop
 - [ ] `attention`: the branch is stacked on `integ/cluster-mesh-0520`, which is not on `main`.
-- [ ] `attention`: accepted limit: when Git cannot answer for the target folder, the exclusion of another clone is skipped and the previous behaviour applies.
+- [x] Refuse delegation with a Git diagnostic when the target or its main worktree cannot be identified, including before the first commit.
 - [ ] `attention`: the package version stays 0.52.0, carried by the base; decide the release number before publication.
 
 ## AI Flaky tests
@@ -67,7 +67,8 @@
 
 - [x] **Lot 1 — Conductor seat per clone**
   - [x] Delegation ignores an ancestor with the same repository ID and another Git common directory.
-  - [x] A nearer conductor claim or a scope conflict blocks the ancestor.
+  - [x] The target clone's main root determines its seat. Another repository's live seat or scope conflict blocks delegation even through a linked worktree.
+  - [x] The conductor and CONTROL can target occupied subfolders and linked worktrees inside their clone. A stale terminal cannot authorize another clone.
   - [x] Seat reads and launch checks accept a verified subfolder of the main root; an ambiguous result launches nothing.
   - [x] A bare workspace ID resolves to the main root of the verified live caller over MCP.
   - [x] Revoke and reconcile refuse a subfolder or a linked worktree.
@@ -76,7 +77,8 @@
     - [x] `make test-cluster-mesh SCOPE=tests/workstation/local-h2a-conductor-clones.spec.ts ENV=test-cm-conductor-id`: 19 passed.
 
 - [ ] **Lot 2 — Remaining checks**
-  - [ ] Not covered: no recorded run of the new cases without the source commits.
+  - [x] Round 4 baseline on `2e0f46dd1c` with the expanded delegation tests in `local-h2a-conductor-clones.spec.ts` reproduced 11 failures and 29 passes.
+  - [x] Round 4 passed 97 tests in `local-h2a-conductor-clones.spec.ts`, `local-h2a-vibe-launched.spec.ts`, `local-h2a-grant-reattach.spec.ts` and `local-h2a-provider-evidence.spec.ts` with isolated stores.
   - [ ] Other `cluster-mesh` specs, run by the CI.
 
 - [ ] **Lot N-2 UAT**

@@ -12,6 +12,7 @@ import { auditTempUsage } from '../../src/workstation/local/h2a/runtime/temp-aud
 import { canonicalWorkPath, isSystemTempPath } from '../../src/workstation/local/h2a/runtime/scoped-temp.mjs';
 import { observeProcess } from '../../src/workstation/local/h2a/runtime/handover/admission.js';
 import { writePresence } from '../../src/workstation/local/h2a/runtime/local-files/presence.js';
+import { createLocalStore } from '../../src/workstation/local/h2a/runtime/local-files/store.js';
 import { captureLegacyClaimCutoff, grantConductorSeat, revokeConductorSeat } from '../../src/workstation/local/h2a/runtime/governance/operator-seat-grant.js';
 import { reconcileDeadConductorClaim } from '../../src/workstation/local/h2a/runtime/governance/reconcile.js';
 import { resolveSeatWorkspace, transferConductorSeat } from '../../src/workstation/local/h2a/runtime/governance/seat-conductor.js';
@@ -103,6 +104,7 @@ function fixture(count = 2, base = scratch) {
     });
     return {
       row, close: () => server.sessions.closeAll(),
+      check: () => checkConductorClaim(root, { instance, workspaceId: id }, { identity: ready, env: {} }),
       claim: () => handleConductorClaim(root, { instance, workspaceId: id }, {
         identity: ready, env: { H2A_SESSION_CLASS: 'human' }, provider: () => evidence, transport: 'stdio',
       }),
@@ -284,6 +286,104 @@ describe.skipIf(process.platform !== 'linux')('one conductor per local clone', (
 });
 
 describe.skipIf(process.platform !== 'linux')('delegation boundaries', () => {
+  async function routing({ dir, root, grantor }: ReturnType<typeof fixture>, cwd: string, peer: string, recipient?: string) {
+    const tempRoot = join(dir, 'temps');
+    mkdirSync(tempRoot);
+    writeFileSync(join(tempRoot, 'worker.log'), '');
+    const report = await auditTempUsage(dir, root, { proc: tempRoot, tempRoot, lanes: [{ cwd, id: 'worker' }] });
+    expect.soft(report).toMatchObject({ audit: { entries: [{ notification: recipient ? 'sent' : 'no-conductor' }] } });
+    if (recipient) expect(createLocalStore({ root }).readInbox(recipient)).toContainEqual(
+      expect.objectContaining({ body: expect.objectContaining({ topic: 'no-tmp-audit' }) }));
+    recordStop(root, { instance: peer, workStatus: 'blocked' });
+    const tick = await drumbeatTick(root, { relance: () => true }, { root, selfInstance: grantor.instance });
+    expect(tick.relanced).toEqual(recipient ? [] : [peer]);
+  }
+
+  for (const location of ['outside M', 'inside M', 'under CONTROL']) {
+    it(`respects the seat of a foreign linked worktree with its main root ${location}`, async () => {
+      const f = fixture(3, auditScratch());
+      const { dir, root, main, open, grant, grantor, a, b, c } = f;
+      const parent = location === 'under CONTROL' ? dir : main;
+      if (parent === dir) fixtureCommit(dir, 'parent');
+      const owner = join(location === 'inside M' ? main : dir, 'foreign');
+      mkdirSync(owner);
+      fixtureCommit(owner, 'foreign');
+      const linked = join(parent, 'tmp', 'wt'), sub = join(linked, 'sub'), lane = join(parent, 'fresh');
+      execFileSync('git', ['-C', owner, 'worktree', 'add', '--quiet', '--detach', linked, 'HEAD']);
+      mkdirSync(sub);
+      const caller = open(parent === dir ? grantor : a, parent);
+      if (parent === main) grant(a, main);
+      expect(caller.check()).toEqual({ ok: true });
+      expect(handleConductor(root, { workspaceId: caller.row.workspace!.id })).toMatchObject({
+        conductor: parent === main ? a.instance : null,
+      });
+      expect(caller.delegate(linked, lane)).not.toThrow();
+      open(c, owner);
+      grant(c, owner);
+      expect(handleConductor(root, { workspacePath: owner })).toMatchObject({ conductor: c.instance });
+      expect.soft(caller.delegate(linked, lane)).toThrow(refused);
+      open(b, linked);
+      for (const target of [linked, sub]) expect.soft(caller.delegate(target, lane)).toThrow(refused);
+      await routing(f, linked, b.instance);
+    });
+  }
+
+  it('refuses an unreadable main root even when Git can still read its linked worktree', () => {
+    const { dir, main, grantor, open } = fixture();
+    fixtureCommit(dir, 'parent');
+    const linked = join(dir, 'wt');
+    execFileSync('git', ['-C', main, 'worktree', 'add', '--quiet', '--detach', linked, 'HEAD']);
+    const caller = open(grantor, dir);
+    writeFileSync(join(main, '.git', 'HEAD'), 'ref: refs/heads/unborn\n');
+    expect(durableWorkspaceId(linked)).toBeDefined();
+    expect(caller.delegate(linked, join(dir, 'fresh'))).toThrow(/cannot identify the target Git clone/);
+  });
+
+  it('reports a failed Git lookup at main even when the ordinary subfolder is readable', () => {
+    const { dir, main, grantor, open } = fixture();
+    const sub = join(main, 'sub');
+    mkdirSync(sub);
+    const control = open(grantor, main);
+    expect(control.delegate(sub, join(main, 'fresh'))).not.toThrow();
+    writeFileSync(join(dir, 'git'), `#!/bin/sh
+if [ "$1" = "-C" ] && [ "$2" = "$FAIL_ROOT" ]; then exit 1; fi
+PATH="$REAL_PATH" exec git "$@"
+`, { mode: 0o700 });
+    vi.stubEnv('FAIL_ROOT', main);
+    vi.stubEnv('REAL_PATH', process.env.PATH);
+    vi.stubEnv('PATH', `${dir}:${process.env.PATH}`);
+    expect(durableWorkspaceId(sub)).toBeDefined();
+    expect(control.delegate(sub, join(main, 'fresh'))).toThrow(/cannot identify the target Git clone/);
+  });
+
+  it('cannot borrow the same instance’s seat in a foreign repository from another terminal', () => {
+    const { root, main, open, grant, a } = fixture();
+    const nested = join(main, 'nested');
+    mkdirSync(nested);
+    fixtureCommit(nested, 'nested');
+    const outer = open(a, main);
+    grant(a, main);
+    const inner = open(a, nested, 'direct', undefined, '-nested');
+    writePresence(root, outer.row);
+    grant(a, nested);
+    expect(inner.delegate(nested)).not.toThrow();
+    expect(outer.delegate(nested, join(main, 'fresh'))).toThrow(refused);
+  });
+
+  it('uses only the target repository seat below an occupied intermediate repository', () => {
+    const { main, open, grant, a, b } = fixture();
+    const middle = join(main, 'middle'), inner = join(middle, 'inner');
+    mkdirSync(inner, { recursive: true });
+    fixtureCommit(middle, 'middle');
+    fixtureCommit(inner, 'inner');
+    const holder = open(a, main);
+    grant(a, main);
+    open(b, middle);
+    grant(b, middle);
+    expect(holder.delegate(middle)).toThrow(refused);
+    expect(holder.delegate(inner)).not.toThrow();
+  });
+
   it('lets the main conductor and CONTROL delegate into an occupied linked worktree inside main', () => {
     const { main, a, b, c, grantor, open, grant } = fixture(3);
     const linked = join(main, 'tmp', 'wt'), sub = join(linked, 'sub'), lane = join(main, 'fresh');
@@ -408,54 +508,105 @@ describe.skipIf(process.platform !== 'linux')('delegation boundaries', () => {
     expect(handleConductor(root, { workspaceId })).toMatchObject(ambiguous);
   });
 
-  for (const state of ['deleted', 'mirrored', 'local', 'non-Git', 'new Git', 'legacy', 'second clone with a legacy ID']) {
-    it(`keeps temp audit and drumbeat local for a ${state} lane`, async () => {
-      const { root, dir, main, copy, open, grant, a, b, grantor } = fixture(2, auditScratch());
-      let cwd: string;
-      let id: string | undefined;
-      if (['deleted', 'mirrored', 'local'].includes(state)) {
-        open(a, main);
-        grant(a, main);
-        cwd = join(state === 'deleted' ? copy : main, 'worker');
-        mkdirSync(cwd);
-      } else {
-        const owner = state === 'non-Git' || state === 'new Git' ? join(dir, 'plain') : main;
-        if (owner !== main) {
-          mkdirSync(owner);
-          vi.stubEnv('GIT_CEILING_DIRECTORIES', dir);
-          if (state === 'new Git') execFileSync('git', ['-C', owner, 'init', '-q']);
-          expect(durableWorkspaceId(owner)).toBeUndefined();
-        }
-        id = legacyPathWorkspaceId(owner);
-        cwd = state === 'second clone with a legacy ID' ? copy : owner;
-        const holder = open(a, owner, 'direct', id);
-        if (cwd !== owner) {
-          // A dead presence of the same instance in the copy cannot make its live seat local.
-          writePresence(root, { ...holder.row, sessionId: 'sess:stale', pid: spawnSync('true').pid,
-            workspace: { ...holder.row.workspace!, path: cwd } });
-        }
-        const claim = { type: 'claim', workspaceId: id, instance: a.instance, at: new Date().toISOString() };
-        mkdirSync(join(root, 'governance'), { recursive: true });
-        writeFileSync(join(root, 'governance', 'conductor-claims.jsonl'), JSON.stringify(claim) + '\n');
-        captureLegacyClaimCutoff(root);
-        expect(handleConductor(root, { workspaceId: id })).toMatchObject({ conductor: a.instance });
-      }
-      const { row } = open(b, cwd, 'direct', id);
+  for (const location of ['subfolder', 'linked worktree']) {
+    it(`refuses a caller in a ${location} targeting the main root`, async () => {
+      const f = fixture(2, auditScratch());
+      const { root, main, open, grant, a, b } = f;
+      const path = join(main, 'worker');
+      const linked = location === 'linked worktree';
+      if (linked) execFileSync('git', ['-C', main, 'worktree', 'add', '--quiet', '--detach', path, 'HEAD']);
+      else mkdirSync(path);
+      open(a, main);
+      grant(a, main);
+      const caller = open(b, path);
+      expect(handleConductor(root, { workspaceId: caller.row.workspace!.id })).toMatchObject(linked ? ambiguous : { conductor: a.instance });
+      expect(caller.check()).toEqual({ error: expect.stringContaining('trust-not-main-root') });
+      expect(caller.delegate(main, join(main, 'fresh'))).toThrow(refused);
+      await routing(f, main, a.instance, a.instance);
+    });
+  }
+
+  it('defers to a nested repository even with an unreadable intermediate repository', async () => {
+    const f = fixture(2, auditScratch());
+    const { main, root, open, grant, grantor, a, b, workspaceId } = f;
+    const middle = join(main, 'middle'), nested = join(middle, 'inner');
+    mkdirSync(nested, { recursive: true });
+    writeFileSync(join(middle, '.git'), 'gitdir: missing\n');
+    fixtureCommit(nested, 'nested');
+    const holder = open(a, main), control = open(grantor, main);
+    grant(a, main);
+    open(b, nested);
+    grant(b, nested);
+    expect(handleConductor(root, { workspaceId })).toMatchObject({ conductor: a.instance });
+    for (const caller of [holder, control]) {
+      expect(caller.check()).toEqual({ ok: true });
+      expect(caller.delegate(nested, join(main, 'fresh'))).toThrow(refused);
+    }
+    await routing(f, nested, b.instance, b.instance);
+  });
+
+  for (const state of ['local', 'same instance', 'linked inside', 'linked outside', 'copy', 'nested copy', 'deleted', 'mirrored']) {
+    it(`checks delegation, seat and routing for a ${state} peer`, async () => {
+      const f = fixture(2, auditScratch());
+      const { root, dir, main, copy, workspaceId, open, grant, a, b, grantor } = f;
+      const local = state === 'local' || state === 'same instance';
+      const cwd = local ? join(main, 'worker') : state === 'nested copy' ? join(main, 'copy') :
+        state.startsWith('linked') ? join(state === 'linked inside' ? main : dir, 'wt') : copy;
+      if (local) mkdirSync(cwd);
+      if (state === 'nested copy') renameSync(copy, cwd);
+      if (state.startsWith('linked')) execFileSync('git', ['-C', main, 'worktree', 'add', '--quiet', '--detach', cwd, 'HEAD']);
+      const holder = open(a, main), control = open(grantor, main);
+      grant(a, main);
+      const peer = state === 'same instance' ? a : b;
+      const { row } = open(peer, cwd, 'direct', undefined, '-peer');
+      if (peer === a) writePresence(root, holder.row);
       if (state === 'mirrored') writePresence(root, { ...row, mirroredAt: new Date().toISOString() });
-      if (state === 'deleted') {
-        writePresence(root, { ...row, pid: spawnSync(process.execPath, ['-v']).pid });
-        renameSync(copy, copy + '-moved');
+      if (state === 'deleted') renameSync(copy, copy + '-moved');
+      const ambiguousId = ['copy', 'nested copy', 'deleted'].includes(state);
+      expect(handleConductor(root, { workspaceId })).toMatchObject(ambiguousId ? ambiguous : { conductor: a.instance });
+      for (const caller of [holder, control]) {
+        expect(caller.check()).toEqual({ ok: true });
+        const delegate = caller.delegate(cwd, join(main, 'fresh'));
+        if (local || state === 'linked inside') expect.soft(delegate).not.toThrow();
+        else expect(delegate).toThrow(state === 'deleted' ? /cannot identify the target Git clone|requires a live conductor/ : refused);
       }
-      const tempRoot = join(dir, 'temps');
-      mkdirSync(tempRoot);
-      writeFileSync(join(tempRoot, 'worker.log'), '');
-      const report = await auditTempUsage(dir, root, { proc: tempRoot, tempRoot, lanes: [{ cwd, id: 'worker' }] });
-      const local = ['local', 'non-Git', 'new Git', 'legacy'].includes(state);
-      const notification = local ? 'sent' : 'no-conductor';
-      expect.soft(report).toMatchObject({ audit: { entries: [{ notification }] } });
-      recordStop(root, { instance: b.instance, workStatus: 'blocked' });
-      const tick = await drumbeatTick(root, { relance: () => true }, { root, selfInstance: grantor.instance });
-      expect(tick.relanced).toEqual(local ? [] : [b.instance]);
+      await routing(f, cwd, peer.instance, local ? a.instance : undefined);
+    });
+  }
+
+  for (const state of ['non-Git', 'new Git', 'legacy', 'second clone with a legacy ID',
+    'non-Git subfolder', 'legacy subfolder', 'durable subfolder']) {
+    it(`checks delegation, seat and routing for a legacy holder with a ${state} lane`, async () => {
+      const f = fixture(2, auditScratch());
+      const { root, dir, main, copy, open, a, b } = f;
+      const plain = state.startsWith('non-Git') || state === 'new Git';
+      const owner = plain ? mkdtempSync('/tmp/vibe-legacy-') : main;
+      if (plain) onTestFinished(() => rmSync(owner, { recursive: true, force: true }));
+      if (state === 'new Git') execFileSync('git', ['-C', owner, 'init', '-q']);
+      if (plain) expect(durableWorkspaceId(owner)).toBeUndefined();
+      const id = legacyPathWorkspaceId(owner);
+      const other = state === 'second clone with a legacy ID';
+      const cwd = other ? copy : state.endsWith('subfolder') ? join(owner, 'sub') : owner;
+      if (state.endsWith('subfolder')) mkdirSync(cwd);
+      const holder = open(a, owner, 'direct', id);
+      if (other) {
+        // A dead presence of the same instance in the copy cannot make its live seat local.
+        writePresence(root, { ...holder.row, sessionId: 'sess:stale', pid: spawnSync('true').pid,
+          workspace: { ...holder.row.workspace!, path: cwd } });
+      }
+      const claim = { type: 'claim', workspaceId: id, instance: a.instance, at: new Date().toISOString() };
+      mkdirSync(join(root, 'governance'), { recursive: true });
+      writeFileSync(join(root, 'governance', 'conductor-claims.jsonl'), JSON.stringify(claim) + '\n');
+      captureLegacyClaimCutoff(root);
+      open(b, cwd, 'direct', state === 'durable subfolder' ? undefined : id);
+      expect(handleConductor(root, { workspaceId: id })).toMatchObject({ conductor: a.instance });
+      expect(holder.check()).toEqual(plain ? { ok: true } : { error: expect.stringContaining('trust-presence-not-live') });
+      if (plain) expect(holder.claim()).toEqual({ error: 'trust-caller-unverified' });
+      const delegate = holder.delegate(cwd, join(dir, 'fresh'));
+      if (state === 'new Git') expect(delegate).toThrow(/cannot identify the target Git clone/);
+      else if (other) expect(delegate).toThrow(refused);
+      else expect.soft(delegate).not.toThrow();
+      await routing(f, cwd, b.instance, cwd === owner ? a.instance : undefined);
     });
   }
 
