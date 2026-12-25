@@ -48,8 +48,12 @@ export function permission(req: CommandRequest, store: CommandStore, row: Reserv
     typeof expiresAt !== 'number' || !Number.isSafeInteger(expiresAt) || entry.event.data.argsDigest !== argsDigest) {
     return refuse(409, 'incomplete-request');
   }
-  // One answer per request across every view and controller of this session instance.
-  if (!store.claim(row, messageId, displayId, requestId)) return refuse(409, 'already-claimed');
+  // One answer per request across every view and controller of this session instance, until the
+  // request ends: resolved, its turn done, or past the last expiry it was told with. Never by the
+  // age of the reply.
+  const claim = store.claim(row, { messageId, displayId, requestId, until: expiresAt }, now());
+  if (claim === 'taken') return refuse(409, 'already-claimed');
+  if (claim === 'full') return refuse(503, 'capacity');
   const choice = answers === undefined ? {} : { answers: answers as { options: number[] }[] };
   return {
     payload: { t: 'sx.permission', requestId, argsDigest, decision, ...choice },

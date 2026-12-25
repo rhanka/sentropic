@@ -130,7 +130,8 @@ const bootIdPattern = /^[A-Za-z0-9._:-]{1,64}$/u;
  */
 const decimalDigitsPattern = /^\d+$/u;
 
-const chatReasons = new Set(['revoked', 'audit-unavailable', 'native-refusal', 'lost-link', 'timeout', 'native-uncertain']);
+const chatReasons = new Set(['revoked', 'audit-unavailable', 'link-unavailable', 'native-refusal', 'lost-link', 'timeout',
+  'native-uncertain']);
 
 /**
  * Normalizes a generation to its canonical decimal string.
@@ -178,7 +179,9 @@ export function sanitizeReceipt(
     if (typeof meta.epoch === 'number' && Number.isSafeInteger(meta.epoch)) clean.epoch = meta.epoch;
     if (!chat && typeof meta.inSeq === 'number' && Number.isSafeInteger(meta.inSeq)) clean.inSeq = meta.inSeq;
     if (!chat && (meta.origin === 'user' || meta.origin === 'terminal-reply')) clean.origin = meta.origin;
-    if (typeof meta.byteCount === 'number' && Number.isSafeInteger(meta.byteCount) && meta.byteCount >= 0) {
+    // The size of an answer would tell its decision or its option (spec 7.6): an answer row has none.
+    if (!event.startsWith('sx-permission-') && typeof meta.byteCount === 'number' &&
+        Number.isSafeInteger(meta.byteCount) && meta.byteCount >= 0) {
       clean.byteCount = meta.byteCount;
     }
     if (typeof meta.connectionId === 'string') clean.connectionId = meta.connectionId;

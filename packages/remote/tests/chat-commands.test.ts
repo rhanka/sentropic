@@ -13,7 +13,8 @@ test('reserve before waiting, return only matching receipts and never retain pro
   assert.doesNotMatch(JSON.stringify(row), /private/);
   assert.deepEqual(reserve('private'), refuse(409, 'in-progress'));
   assert.deepEqual(reserve('changed'), refuse(409, 'conflict'));
-  const tab = { ...view, chatViewRef: 'tab-b' };
+  // Another tab has a channel of its own.
+  const tab = { ...view, chatViewRef: 'tab-b', channelId: 'b' };
   assert.deepEqual(reserve('private', tab), refuse(409, 'conflict'));
   const pending = store.complete(row, { status: 202, receipt: { inputId: '7.nonce', disposition: 'pending' } });
   assert.deepEqual(reserve('private'), pending);
@@ -22,26 +23,79 @@ test('reserve before waiting, return only matching receipts and never retain pro
   const result = store.complete(row, { status: 200, receipt: { inputId: '7.nonce', disposition: 'uncertain' } });
   assert.deepEqual(reserve('private'), result);
   assert.deepEqual(store.receipts(view, 1), [result.receipt]);
+  // The view that takes the channel back after a cut keeps the receipts of its commands.
+  assert.deepEqual(store.receipts({ ...view, chatViewRef: 'tab-a-again' }, 1), [result.receipt]);
   assert.deepEqual(store.receipts(view, 120_001), []);
   assert.deepEqual(new VolatileCommands().receipts(view, 1), []);
 });
 
+const request = (displayId: string, requestId: string, until = 600_000, messageId = 'message') =>
+  ({ messageId, displayId, requestId, until });
+
 test('a refreshed alias and opposite choice cannot claim the same operation across controllers', () => {
   const store = new VolatileCommands();
-  function reserve(tab: string, decision: string) {
-    const row = store.reserve({ ...view, chatViewRef: tab }, 'approvals', tab, [decision], 1);
+  function reserve(tab: string, decision: string, at = 1) {
+    const row = store.reserve({ ...view, chatViewRef: tab }, 'approvals', tab, [decision], at);
     assert.ok('digest' in row);
     return row;
   }
   const a = reserve('first', 'allow-once');
   const b = reserve('second', 'deny');
-  assert.equal(store.claim(a, 'message', 'display', 'alias-a'), true);
-  assert.equal(store.claim(b, 'message', 'display', 'alias-b'), false);
+  assert.equal(store.claim(a, request('display', 'alias-a'), 1), 'won');
+  assert.equal(store.claim(b, request('display', 'alias-b'), 1), 'taken');
   store.complete(a, refuse(403, 'revoked'));
-  assert.equal(store.claim(b, 'message', 'display', 'alias-b'), true);
+  assert.equal(store.claim(b, request('display', 'alias-b'), 1), 'won');
   store.complete(b, { status: 200, receipt: { approvalId: 'second', disposition: 'uncertain' } });
   const c = reserve('third', 'allow-once');
-  assert.equal(store.claim(c, 'message', 'display', 'alias-c'), false);
-  assert.equal(store.claim(c, 'another', 'different', 'alias-b'), false);
-  assert.equal(store.claim(c, 'message', 'different', 'alias-c'), true);
+  assert.equal(store.claim(c, request('display', 'alias-c'), 1), 'taken');
+  assert.equal(store.claim(c, request('different', 'alias-b', 600_000, 'another'), 1), 'taken');
+  assert.equal(store.claim(c, request('different', 'alias-c'), 1), 'won');
+});
+
+test('an answer holds its request until the request ends, never by the age of its reply', () => {
+  const store = new VolatileCommands();
+  const row = (tab: string, at: number) => {
+    const reserved = store.reserve({ ...view, chatViewRef: tab }, 'approvals', tab, [tab], at);
+    assert.ok('digest' in reserved);
+    return reserved;
+  };
+  const a = row('a', 0);
+  assert.equal(store.claim(a, request('display', 'alias', 300_000), 0), 'won');
+  store.complete(a, { status: 200, receipt: { approvalId: 'a', disposition: 'uncertain' } });
+  // The reply of A is forgotten after two minutes. Its request is not.
+  assert.equal(store.claim(row('b', 120_001), request('display', 'alias-b', 300_000), 120_001), 'taken');
+  assert.equal(store.claimed(view, { messageId: 'message', displayId: 'display', expiresAt: 300_000 }, 200_000), true);
+  // Told again as open until later: held until then.
+  assert.equal(store.claimed(view, { messageId: 'message', displayId: 'display', requestId: 'alias', expiresAt: 900_000 }, 250_000), true);
+  assert.equal(store.claim(row('c', 400_000), request('display', 'alias-c', 900_000), 400_000), 'taken');
+  assert.equal(store.claimed(view, { messageId: 'message', displayId: 'display', expiresAt: 0 }, 900_000), false, 'past its expiry');
+  // Resolved, or its turn done: the answer is forgotten at once, in every view.
+  const d = row('d', 900_001);
+  assert.equal(store.claim(d, request('display', 'alias-d', 2_000_000), 900_001), 'won');
+  store.retire({ ...view, chatViewRef: 'another-view' }, 'message', 'display');
+  assert.equal(store.claimed(view, { messageId: 'message', displayId: 'display', requestId: 'alias-d', expiresAt: 0 }, 900_002), false);
+  assert.equal(store.claim(row('e', 900_002), request('other', 'alias-e', 2_000_000), 900_002), 'won');
+  store.retire(view, 'message');
+  assert.equal(store.claimed(view, { messageId: 'message', displayId: 'other', expiresAt: 0 }, 900_003), false);
+  // Another session instance has answers of its own.
+  assert.equal(store.claim(row('f', 900_003), request('display', 'alias', 2_000_000), 900_003), 'won');
+  assert.equal(store.claimed({ ...view, incarnation: 'another' }, { messageId: 'message', displayId: 'display', requestId: 'alias', expiresAt: 0 }, 900_004), false);
+});
+
+test('answers fail closed when the site holds too many, and one site session holds a bounded share', () => {
+  const store = new VolatileCommands(2);
+  const rows = ['a', 'b'].map(tab => store.reserve({ ...view, chatViewRef: tab }, 'approvals', tab, [tab], 0));
+  rows.forEach((row, i) => {
+    assert.ok('digest' in row);
+    assert.equal(store.claim(row, request('display-' + i, 'alias-' + i), 0), 'won');
+    store.complete(row, { status: 200, receipt: { approvalId: String(i), disposition: 'uncertain' } });
+  });
+  // The replies are gone after two minutes; the two requests are still held, and nothing is evicted.
+  const third = store.reserve(view, 'approvals', 'c', ['c'], 120_000);
+  assert.ok('digest' in third);
+  assert.equal(store.claim(third, request('display-2', 'alias-2'), 120_000), 'full');
+  const shared = new VolatileCommands();
+  for (let i = 0; i < 64; i++) assert.ok('digest' in shared.reserve(view, 'messages', 'key-' + i, [i], 0, 'one-session'));
+  assert.deepEqual(shared.reserve(view, 'messages', 'key-64', [64], 0, 'one-session'), refuse(503, 'capacity'));
+  assert.ok('digest' in shared.reserve(view, 'messages', 'key-64', [64], 0, 'another-session'));
 });

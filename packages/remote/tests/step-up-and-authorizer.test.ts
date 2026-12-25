@@ -1554,6 +1554,8 @@ for (const race of ['kill', 'quarantine', 'expiry', 'takeover', 'opt-out', 'revi
     const ch = h.openChannel(client.conn)!;
     const opened = client.frames.find(f => f.t === 'term.opened')!;
     const view = h.broker.resolveChatView(h.session, opened.chatViewRef, 'sess-1')!;
+    // As the composition root does at bootstrap: the workstation has room to send the receipt.
+    assert.ok(h.broker.watchChat(view, { onEvent() {}, onUnavailable() {}, onClose() {} }));
     let current = true;
     let sent = 0;
     const command = {

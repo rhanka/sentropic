@@ -58,7 +58,16 @@ the PTY input queue, the connection's step-up grant and the durable audit gate.
 | Path | JSON body | Workstation record |
 | --- | --- | --- |
 | `/sessions/:sessionId/messages` | Literal `content`, optional `clientCapabilities.serverToolApproval` boolean | `sx.input` with the key as `inputId` |
-| `/messages/:messageId/approvals/:approvalId` | `argsDigest` and `decision` of `allow-once` or `deny` | `sx.permission` with `allow` (one use) or `deny` and a private, single-use request alias |
+| `/sessions/:sessionId/answers` | The card's `approvalId` handle and `argsDigest`, a `decision` of `allow-once` or `deny`, and for one single-choice question an optional `answers` of one option index | `sx.permission` with `allow` (one use) or `deny`, the private request ID, the controller epoch and the end of the grant |
+
+The older `/messages/:messageId/approvals/:approvalId` address answers
+`400 invalid-request` after the origin, session and view checks, and sends
+nothing. One answer leaves per request across every view of a session
+instance. It stays held while the workstation tells the request as open, and
+ends with `approval_resolved`, the end of its turn or its expiry. The audit of an
+answer records no size, decision or option. An answer leaves only on a link
+that answers its pings and that has room for the receipt; otherwise the
+site answers `503 unavailable` and keeps the request.
 
 Send preserves whitespace and Unicode. Blank text, control characters and
 multiline input are unsupported. The HTTP body is limited to 16 KiB. Remote

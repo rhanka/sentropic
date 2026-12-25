@@ -14,6 +14,9 @@ export interface Plan {
 export type Dispatch = (req: CommandRequest, row: Reservation, payload: Payload, ch: number, finish: ChatOutcome) => () => void;
 
 const qualified = 'installed-qualified';
+/** The key of a command: the decimal controller epoch it was sent under, a colon and a random nonce. */
+const keyOf = (key: string, epoch: number) => key.startsWith(epoch + ':') && /^\d+:[\w-]{16,}$/.test(key);
+
 function literal(req: CommandRequest): Plan | Reply {
   const { key, epoch, body, feed } = req;
   const { content, clientCapabilities: caps } = body;
@@ -23,7 +26,7 @@ function literal(req: CommandRequest): Plan | Reply {
       typeof content !== 'string' || !content.trim() || /[\x00-\x1f\x7f-\x9f\ud800-\udfff]/u.test(content)) {
     return refuse(400, 'invalid-message');
   }
-  if (!key.startsWith(epoch + ':') || !/^\d+:[\w-]{16,}$/.test(key)) return refuse(409, 'stale-epoch');
+  if (!keyOf(key, epoch)) return refuse(409, 'stale-epoch');
   return {
     payload: { t: 'sx.input', inputId: key, text: content },
     current: () => feed.capabilities?.literalInput === qualified && feed.capabilities.readyForInput === true,
@@ -37,11 +40,14 @@ export function createCommands(clock: BrokerClock, store: CommandStore,
     const { view, session, feed, revision, epoch, key, body, signal } = req;
     const { approval } = req;
     if (approval && !validAnswer(body)) return refuse(400, 'invalid-decision');
+    if (approval && !keyOf(key, epoch)) return refuse(409, 'stale-epoch');
     const input = approval ? undefined : literal(req);
     if (input && 'status' in input) return input;
     const target = approval ? [approval.approvalId, body.decision, body.argsDigest, body.answers]
       : [body.content, body.clientCapabilities];
-    const row = store.reserve(view, approval ? 'sx.permission' : 'sx.input', key, [epoch, revision, ...target], clock.now());
+    // A site session holds a bounded share of the rows: one viewer cannot take those of the others.
+    const row = store.reserve(view, approval ? 'sx.permission' : 'sx.input', key, [epoch, revision, ...target], clock.now(),
+      session.siteSessionId);
     if ('status' in row) return row;
     const reject = (error: Reply) => store.complete(row, error);
     // Do not queue a second prompt behind a slow intent, even with another nonce.
