@@ -720,6 +720,7 @@ export class TrunkClient {
   #pairing?: PairingRenewal;
   #pairedKeyId?: string;
   #renewalFailure?: RenewalReason;
+  #refreshRefused = false;
   #siteTimebox = false;
   #workerLifetime?: { onReady: () => void; onEnd: (cause: TrunkLinkTerminationCause) => void };
   #workerEndCause?: TrunkLinkTerminationCause;
@@ -1214,6 +1215,13 @@ export class TrunkClient {
   #cancelRenewal(): void {
     this.#pairing?.stop();
     this.#pairing = undefined;
+    this.#refreshRefused = false;
+  }
+
+  #setRefreshRefused(refused: boolean): void {
+    if (this.#refreshRefused === refused) return;
+    this.#refreshRefused = refused;
+    this.#persistStatus({ state: this.#state, reason: undefined, updatedAt: this.#opts.clock.now() });
   }
 
   #renewalEnabled(): boolean {
@@ -1247,7 +1255,7 @@ export class TrunkClient {
         };
         const key = pairedKey();
         if (!key) return { kind: "stop", reason: "node-key-unavailable" };
-        return renewPairing({
+        const result = await renewPairing({
           binding, directory, privateKeyPem: key.privateKeyPem, signal, force, checkStepUp,
           clientVersion: this.#opts.clientVersion,
           enabled: () => {
@@ -1259,6 +1267,11 @@ export class TrunkClient {
           },
           random: this.#random, now: () => this.#opts.clock.now(),
         });
+        if (!signal.aborted) {
+          if (result.kind === "retry" && result.refused) this.#setRefreshRefused(true);
+          if (result.kind === "renewed" && !result.cached) this.#setRefreshRefused(false);
+        }
+        return result;
       },
       verification: pending => {
         if (pending) void this.#opts.terminalConsumer?.releaseAllLeases?.(1000).catch(() => undefined);
@@ -3267,7 +3280,8 @@ export class TrunkClient {
 
   #persistStatus(patch: Partial<TrunkLinkStatus>): void {
     this.#pendingStatusPatch = { ...(this.#pendingStatusPatch ?? {}), ...patch,
-      ...(!this.#terminalStopped && this.#pairing?.stepUpRequired && { reason: "step-up-required" }) };
+      ...(!this.#terminalStopped && this.#pairing?.stepUpRequired && { reason: "step-up-required" }),
+      ...(!this.#terminalStopped && this.#refreshRefused && { reason: "refresh-refused" }) };
     // Coalesce syncing into activation or failure. Even the status lock
     // can require a disk sync.
     if (this.#state === "syncing") return;
