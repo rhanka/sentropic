@@ -344,7 +344,7 @@
     "tests/workspace-verifier.test.ts"
   ],
   "files": {
-    "Dockerfile": "a511e8b33d65926758d496bf1198b16338948e008c44e78292e5c0109846c8bd",
+    "Dockerfile": "a5d67544dfd2eaaedfc4558abfc567a4a5a52b2d4a8f2537c9f16295da3aa25b",
     "deploy/sql/audit-schema.sql": "e68322e3b6ba80f9b0432a4028647a3fab7ec8995f2e1d0767f96e4fc03ca295",
     "deploy/sql/step-up-schema.sql": "8b84c8c56d7865e3ebbd3dc57c5f1e533149c567674e089616ea82cd496736f3",
     "src/audit/http-sink.ts": "6d758449a136dbe29479717dc3fd691dffd045eccd395df4fe553f34780d1622",

@@ -41,7 +41,8 @@
 - [x] Check split storage and sizing, isolated scroll, hostile text, drawer focus, the current draft and the reading position through both return paths.
 - [x] Keep the rail full height when every group is folded. Indent the session labels as well as the groups and distinguish the selected scope.
 - [x] Attach navigation keys to their buttons. Associate the focusable ARIA window splitter with its controlled region and expose the percentage.
-- [ ] Exercise pane DOM, Remote catalogue, image contract, login and phone tests. Inspect both themes at 360 by 640 on the final commit.
+- [x] Pin the reproducible chat-ui 1.4.0 tarball at 78eea649062ad9e4… and document its source. Verify its exact name and SHA-256 before extraction in every build topology.
+- [x] Cover the pane, catalogue, image contract, login and phone in the existing suites. Verify the final commit and both 360 by 640 captures in the lane report.
 
 # Fix: Fingerprint Remote page assets (`fix/remote-page-revalidate`)
 

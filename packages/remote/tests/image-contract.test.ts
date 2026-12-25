@@ -40,10 +40,16 @@ test('Remote image builds and runs on the two mandated Node 26 bases', () => {
 test('Remote image carries the built browser shell and production dependencies only', () => {
   const [, build, dependencies, runtime] = stages();
   // The shell is built from the committed lock, never copied from a host.
-  assert.deepEqual(only(build, /^COPY --from=/iu), ['COPY --from=candidates /page /candidates/page']);
+  const { chatUiCandidate, chatUiSha256 } = JSON.parse(read('package.json')).config;
+  assert.equal(chatUiCandidate, '1.4.0');
+  assert.match(chatUiSha256, /^[0-9a-f]{64}$/u);
+  const page = 'sentropic-chat-ui-' + chatUiCandidate + '.tgz';
+  assert.deepEqual(only(build, /^COPY --from=/iu), [`COPY --from=candidates /page/${page} /candidates/page/`]);
   assert.deepEqual(only(build, /^RUN\b/iu), [
-    'RUN npm ci --ignore-scripts --no-audit --no-fund && mkdir -p node_modules/@sentropic/chat-ui ' +
-      '&& tar -xzf /candidates/page/sentropic-chat-ui-*.tgz -C node_modules/@sentropic/chat-ui --strip-components=1 && node build.mjs',
+    'RUN npm ci --ignore-scripts --no-audit --no-fund ' +
+      `&& node -p "require('./package.json').config.chatUiSha256 + '  /candidates/page/${page}'" | sha256sum -c - ` +
+      '&& mkdir -p node_modules/@sentropic/chat-ui ' +
+      `&& tar -xzf /candidates/page/${page} -C node_modules/@sentropic/chat-ui --strip-components=1 && node build.mjs`,
   ]);
   assert.deepEqual(only(dependencies, /^ENV\b/iu), ['ENV npm_config_omit=dev npm_config_ignore_scripts=true npm_config_replace_registry_host=never']);
   assert.deepEqual(only(dependencies, /^RUN\b/iu), [
