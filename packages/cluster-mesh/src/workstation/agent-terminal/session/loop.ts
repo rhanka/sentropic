@@ -1,7 +1,8 @@
 import type { Approver, Hand, HandResult, LineKind, Loop, MemoryClient, ModelAccess, ModelRow, Screen, Session,
   Spent, TurnEnd } from '../types.js';
 import { dressed, signatures, systemText, tokens, withoutOldResults, type CreateAgent } from './agent.js';
-import { checkAnswer, forAgent } from './replay.js';
+import { TEXTS } from '../terminal/texts.js';
+import { checkAnswer, forAgent, peerProjection } from './replay.js';
 import { createCalls, failure } from './calls.js';
 import { askModel, explain, TurnProblem } from './gateway.js';
 import { masked } from './mask.js';
@@ -62,7 +63,8 @@ export function createLoop(options: LoopOptions): Loop {
   }
 
   const outputLimit = () => Math.min(options.limits?.maxTokens ?? 16_000, model.maxOutput ?? Infinity, Math.floor(model.contextWindow / 4));
-  function agentFor(prompt: string | null, turn: string, system: string, all = session.history()) {
+  function agentFor(prompt: string | null, turn: string, system: string, all = session.history(),
+    { peers = peerProjection(), peer = false, hands = options.hands } = {}) {
     // A summary is made from everything.
     const history = options.brief && prompt !== null ? withoutOldResults(all) : all;
     // Only the uninterrupted tail can carry this model's original ids and signatures.
@@ -76,12 +78,12 @@ export function createLoop(options: LoopOptions): Loop {
     let current = '', folded = 0;
 
     return options.createAgent({
-      scope: { workspaceId: session.folder, sessionId: session.id, userId: 'owner', readOnly: false, canWrite: true, currentUserRole: null },
+      scope: { workspaceId: session.folder, sessionId: session.id, userId: peer ? 'peer' : 'owner', readOnly: peer, canWrite: !peer, currentUserRole: null },
       model: { providerId: model.provider, modelId: model.id },
       recall: system,
-      history: [...forAgent(history.slice(0, boundary), model.state === 'answers', taken), ...forAgent(currentHistory, model.state === 'answers')],
+      history: [...forAgent(history.slice(0, boundary), model.state === 'answers', taken, peers), ...forAgent(currentHistory, model.state === 'answers', undefined, peers)],
       limits: { contextWindow: model.contextWindow, maxTokens, maxRounds, timeoutMs: DAY },
-      countTokens: async (_path, body) => Response.json({ input_tokens: tokens(Buffer.byteLength(JSON.stringify(body))) }),
+      countTokens: async (_path, body) => Response.json({ input_tokens: tokens(Buffer.byteLength(JSON.stringify({ ...body, messages: peers.expand(body.messages) }))) }),
       checkpoints: { async save(_key, { coveredSequence, summary }) {
         // chat-core counts from the start of this object; the session counts from its last summary, two messages long.
         const covered = folded ? coveredSequence - folded + 2 : coveredSequence;
@@ -90,7 +92,7 @@ export function createLoop(options: LoopOptions): Loop {
         show('notice', 'The start of the conversation is now a summary.');
         return { version: 1, success: true };
       } },
-      tools: model.state === 'answers' ? [] : options.hands.map(hand => ({
+      tools: model.state === 'answers' ? [] : hands.map(hand => ({
         name: hand.name, description: hand.description, inputSchema: hand.schema,
         projectedResultBytes: tokens(hand.resultBytes), validate: () => true,
         async execute(args, signal) {
@@ -122,8 +124,9 @@ export function createLoop(options: LoopOptions): Loop {
         const refused = options.refused?.();
         if (refused) throw new TurnProblem(refused);
         await note({ requests: 1, input: 0, output: 0 });
+        const messages = dressed(peers.expand(body.messages), signed, results);
         const { content, input, output } = await askModel({ access, model, taken, signal, timeoutMs: callTimeoutMs,
-          fetch: options.fetch ?? fetch, body: { ...body, max_tokens: maxTokens, messages: dressed(body.messages, signed, results) } as typeof body });
+          fetch: options.fetch ?? fetch, body: { ...body, max_tokens: maxTokens, messages } as typeof body });
         await note({ requests: 0, input, output });
         const plain = content.filter(block => block.type !== 'thinking');
         if (!plain.some(block => block.type === 'tool_use'))
@@ -175,23 +178,25 @@ export function createLoop(options: LoopOptions): Loop {
         quiet = origin?.from === 'loop';
         const text = masked(input), turn = `${session.id}/${turns += 1}`;
         if (text !== input) show('warning', 'A secret in your message was masked before it was sent.');
-        if (recalled === undefined) recalled = memory ? await remember(memory.start(session.id)) : null;
+        const peer = origin?.from === 'messages', peers = peerProjection();
+        if (!origin && recalled === undefined) recalled = memory ? await remember(memory.start(session.id)) : null;
         const now = memory && !origin ? await remember(memory.said(session.id, 'owner', text)) : null;
-        const system = systemText(session.folder, options.instructions, masked([recalled, now].filter(Boolean).join('\n\n')), options.role);
+        const system = systemText(session.folder, options.instructions, origin ? '' : masked([recalled, now].filter(Boolean).join('\n\n')), options.role);
         const history = session.history();
+        const hands = peer ? options.hands.filter(hand => ['read', 'list', 'search', 'git', 'send_message'].includes(hand.name)) : options.hands;
         const run = prepareTurn({
-          model, session, screen, history, hands: options.hands, prompt: text, system, signal,
+          model, session, screen, history, hands, prompt: peer ? peers.reference(text, TEXTS.messagesPrompt) : text, system, signal,
           timeoutMs: callTimeoutMs, maxRounds, maxTokens: outputLimit(),
           execute: (hand, args, id, stop) => execute(hand, args, id, turn, stop),
         });
-        const gateway: Engine = request => drive(request.prompt, agentFor(request.prompt, turn, request.system, history), request.signal);
+        const gateway: Engine = request => drive(request.prompt, agentFor(request.prompt, turn, request.system, history, { peers, peer, hands }), request.signal);
         await session.append({ type: 'prompt', turn, text, ...(origin && { origin }) });
         let end: Omit<TurnEnd, 'text'> = { status: 'done' };
         try {
           const program = engineFor(model, options.env ?? process.env, session.folder);
-          if (program && options.spent) throw new Error('An unattended turn requires per-call accounting.');
+          if (program && (options.spent || peer)) throw new Error('An unattended turn requires per-call accounting.');
           const answer = masked(await run(program, gateway));
-          if (memory) await remember(memory.said(session.id, 'final', answer));
+          if (memory && !origin) await remember(memory.said(session.id, 'final', answer));
           return answer;
         } catch (error) {
           end = signal.aborted ? { status: 'stopped', cause: 'The owner stopped it.' } : { status: 'failed', cause: explain(error, model, maxRounds) };
