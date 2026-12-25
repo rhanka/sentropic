@@ -13,8 +13,8 @@ export const readOnly = { ...capabilities, readyForInput: false, literalInput: '
  * The conversation of an open session, without control. `before`: what the person does there while no conversation is known yet.
  * `old`: a browser whose sheets cannot give a field the height of its text.
  */
-export async function conversation(t: TestContext, { says = readOnly, story = [], phone = false, old = false, before }:
-  { says?: Fields; story?: readonly ChatEvent[]; phone?: boolean; old?: boolean; before?: (page: ReturnType<typeof browserFixture>) => void } = {}) {
+export async function conversation(t: TestContext, { says = readOnly, story = [], cliHost = work.cliHost, phone = false, old = false, before }:
+  { cliHost?: string; says?: Fields; story?: readonly ChatEvent[]; phone?: boolean; old?: boolean; before?: (page: ReturnType<typeof browserFixture>) => void } = {}) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const f = browserFixture();
   const watched = new Map<Element, () => void>();
@@ -29,7 +29,7 @@ export async function conversation(t: TestContext, { says = readOnly, story = []
   const [socket] = f.sockets;
   const wait = async (ms = 0) => { t.mock.timers.tick(ms); await flow(); await new Promise<void>((resolve) => { f.window.requestAnimationFrame(() => resolve()); }); };
   socket.ready();
-  socket.emit(snapshotPart(1, 'desk', 'a', [work]));
+  socket.emit(snapshotPart(1, 'desk', 'a', [{ ...work, cliHost }]));
   socket.emit(snapshotEnd(2, 'desk', 'a'));
   button(f.root, work.name!).click();
   socket.emit({ ...opened, chatViewRef: 'v'.repeat(32) });
