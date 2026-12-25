@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import type { ModelRow } from '../types.js';
 import { TEXTS } from '../terminal/texts.js';
-import type { Env } from './h2a.js';
+type Env = Readonly<Record<string, string | undefined>>;
 
 const LIMIT = 64 * 1024;
 /** The only thing that a configuration file chooses today. */
@@ -34,7 +34,7 @@ export function ownerValues(env: Env): Readonly<Record<string, unknown>> {
   const own = read(userConfigFile(env));
   return own && 'values' in own ? own.values : {};
 }
-/** `gatewayIdleMinutes`: how long the gateway of stp stays open without a call. 0: until stp ends. */
+/** `gatewayIdleMinutes`: how long the shared gateway stays open when no client or request remains. */
 export function gatewayIdleMs(env: Env): number {
   const minutes = ownerValues(env)['gatewayIdleMinutes'];
   return (Number.isSafeInteger(minutes) && (minutes as number) >= 0 && (minutes as number) <= 1440 ? minutes as number : 5) * 60_000;
