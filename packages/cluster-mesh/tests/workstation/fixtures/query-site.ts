@@ -8,14 +8,22 @@ import { epoch, identity } from './rolling-link.js';
 
 // The simulated proxy may acknowledge a close while the origin still has a link.
 // Time can pass with no timer callbacks, including across a worker replacement.
-export function querySite() {
-  const box = createRemoteAgentSandbox();
+export function querySite(options: {
+  box?: ReturnType<typeof createRemoteAgentSandbox>;
+  enrolment?: Record<keyof typeof FAKE_ENROLMENT, string>;
+  skew?: number;
+  legacy?: boolean;
+  clientVersion?: string;
+} = {}) {
+  const box = options.box ?? createRemoteAgentSandbox();
+  const enrolment = options.enrolment ?? FAKE_ENROLMENT;
   onTestFinished(() => { vi.unstubAllEnvs(); box.dispose(); });
   vi.stubEnv('XDG_RUNTIME_DIR', box.env.XDG_RUNTIME_DIR);
   const contract = createStaticTrunkContractProvider();
   const timers = new Map<() => void, number>();
   let elapsed = 0;
-  const now = () => epoch + elapsed;
+  const server = () => epoch + elapsed;
+  const now = () => server() + (options.skew ?? 0);
   const boot = () => 100_000 + elapsed;
   const store = { ...box, readBootMs: boot, now };
   const keyOptions = { configDir: box.configDir, env: box.env };
@@ -45,20 +53,21 @@ export function querySite() {
       return record;
     }
     const hello = (fields = {}) => receive('hello', {
-      ...FAKE_ENROLMENT, nonce, serverTime: now(), protocolVersions: [1, 2], linkQuery: 1, ...fields,
+      ...enrolment, nonce, serverTime: server(), protocolVersions: [1, 2], linkQuery: 1, ...fields,
     });
     const answer = (state: string, fields = {}) => receive('link.state', { nonce, state, ...fields });
-    function admit(active = true, hardMs = 120_000) {
-      hello();
-      answer('clear');
+    function admit(active = true, hardMs = 120_000, authorityMs = 5800) {
+      hello(options.legacy ? { linkQuery: undefined } : {});
+      if (!options.legacy) answer('clear');
       receive('ready', { ...identity, linkGeneration: generation, syncGeneration: 1, stateSync: 'full',
-        bindNonce: 'a'.repeat(22), serverTime: new Date(now()).toISOString(),
-        hardExpiresAt: new Date(epoch + hardMs).toISOString(), authorityExpiresAtMs: now() + 5800 });
+        bindNonce: 'a'.repeat(22), serverTime: new Date(server()).toISOString(),
+        hardExpiresAt: new Date(epoch + hardMs).toISOString(), authorityExpiresAtMs: server() + authorityMs });
       const sync = { syncGeneration: 1, stateRevision: 1 };
       const begin = receive('state.begin', { ...sync, partCount: 0, grantCount: 0, revocationCount: 0 });
       const imageSha256 = createHash('sha256').update(contract.canonicalStateRecordBytes(begin)).digest('hex');
       receive('state.end', { ...sync, partCount: 0, imageSha256 });
-      expect(sent.map(r => [r.t, r.s])).toEqual([['link.query', 1], ['auth', 2], ['state.applied', 3]]);
+      expect(sent.map(r => [r.t, r.s])).toEqual(options.legacy
+        ? [['auth', 1], ['state.applied', 2]] : [['link.query', 1], ['auth', 2], ['state.applied', 3]]);
       if (active) receive('state.active', { ...sync, imageSha256 });
     }
     return { peer, sent, nonce, send, close, receive, hello, answer, admit };
@@ -72,8 +81,8 @@ export function querySite() {
   function start() {
     timers.clear();
     const client = new TrunkClient({
-      ...box, clock, connector, contract, random: () => 0.5, nodeKeyOptions: keyOptions,
-      authorityStore: store, enrolment: { ...FAKE_ENROLMENT, nodeId: box.nodeId },
+      ...box, clock, connector, contract, random: () => 0.5, nodeKeyOptions: keyOptions, clientVersion: options.clientVersion,
+      authorityStore: store, enrolment: { ...enrolment, nodeId: box.nodeId },
       catalogue: createEmptyCatalogueSource(), qualifiedClockSources: { bootTimeMs: boot, utcMs: now, utcErrorBoundMs: () => 10 },
     });
     expect(client.start().ok).toBe(true);
