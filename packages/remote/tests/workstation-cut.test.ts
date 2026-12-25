@@ -67,6 +67,35 @@ for (const code of ['audit-unavailable', 'broker-generation-unconfirmed', 'autho
   });
 }
 
+test('a recovery latch keeps the page waiting through repeated hints and resumes without a second request', { timeout }, async t => {
+  const f = browserFixture();
+  const app = mountRemote(f.root, f);
+  t.after(async () => { app.dispose(); await f.window.happyDOM.close(); });
+  const [socket] = f.sockets;
+  socket.ready();
+  socket.emit(snapshotPart(1, 'desk', 'a', [work]));
+  socket.emit(snapshotEnd(2, 'desk', 'a'));
+  button(f.root, work.name!).click();
+  socket.emit(opened);
+  socket.emit({ ...address, t: 'term.out', firstSeq: 1, lastSeq: 1, seg: 0, segLast: true, dataB64: btoa('before') });
+  const state = { t: 'conn.state', ch: 0, mode: 'restricted', control: 'recovery-required', controlGrant: false,
+    latches: ['recovery-required'], recoveryAvailable: true, brokerFencePending: false, persisted: true, stateGeneration: '2' } as const;
+  socket.emit(state);
+  socket.emit({ t: 'err', ch: 2, code: 'recovery-required', retryable: true, resuming: true });
+  socket.emit(state);
+  const status = () => f.root.querySelector('#terminal-panel [role="status"]')?.textContent;
+  assert.equal(status(), messages['terminal.resuming'].en);
+  assert.deepEqual(f.surfaces[0].chunks, []);
+  f.surfaces[0].callbacks.key('x');
+  socket.emit({ ...state, mode: 'full', control: 'active', latches: [], recoveryAvailable: false, stateGeneration: '3' });
+  assert.equal(status(), messages['terminal.resuming'].en);
+  socket.emit(opened);
+  socket.emit({ ...address, t: 'term.out', firstSeq: 2, lastSeq: 2, seg: 0, segLast: true, dataB64: btoa('after') });
+  assert.equal(Buffer.concat(f.surfaces[0].chunks).toString(), 'after');
+  assert.equal(status(), messages['control.released'].en);
+  assert.deepEqual(socket.sent.filter(r => r.t !== 'credit').map(r => r.t), ['term.open']);
+});
+
 test('the workstation refusing a resize on an expired lease leaves observation open', { timeout }, async t => {
   const j = await joined(t);
   const ch = j.node.socket.last('term.open').ch;

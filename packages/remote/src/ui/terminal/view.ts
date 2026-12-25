@@ -226,6 +226,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   let cancelAway: (() => void) | undefined;
   // The site no longer knows this channel, or what it was painting is incomplete.
   let mustRequest = false;
+  let waitForListing = false;
   let refused: Refusal | undefined;
   let cutAt: number | undefined;
   let ticking: ReturnType<typeof setInterval> | undefined;
@@ -1248,6 +1249,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
           const firstOpen = !opened;
           const wasResuming = resuming;
           resuming = false;
+          waitForListing = false;
           settleOpen();
           if (!firstOpen && (mapped || wasResuming)) {
             syncing = epoch !== undefined;
@@ -1404,6 +1406,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
           if (frame.retryable && frame.resuming) {
             settleOpen();
             fenceWrites('control.lost-link');
+            if (frame.code === 'broker-superseded' || frame.code === 'recovery-required') waitForListing = true;
             settling = undefined;
             mapped = false;
             resuming = !!opened;
@@ -1437,7 +1440,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       revoked = true;
       empty();
       close.focus();
-      setText(status, 'stepUp.restricted');
+      const recovering = waitForListing && options.getConnState?.()?.control === 'recovery-required';
+      setText(status, recovering ? 'terminal.resuming' : 'stepUp.restricted');
       refresh();
     },
     // r4 (M8): controlGrant became false or the state generation changed on this connection —
@@ -1445,7 +1449,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     grantRevoked() {
       if (disposed || ended) return;
       fenceWrites('control.revoked');
-      setText(status, 'control.revoked');
+      setText(status, waitForListing ? 'terminal.resuming' : 'control.revoked');
       refresh();
     },
     // A new conn.state hint arrived: re-evaluate the write controls (grant / lease expiry).
@@ -1487,6 +1491,14 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       waiting = false;
       syncing = false;
       dropConnectionCeremony();
+      // A successor may still be locked. Only back() on a matching
+      // catalogue row can request this cursor on the new connection.
+      if (waitForListing) {
+        onHold = mustRequest = true;
+        say('terminal.resuming');
+        refresh();
+        return;
+      }
       request();
     },
     disconnected() { finish('link.closed'); },
