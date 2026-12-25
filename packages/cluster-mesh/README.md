@@ -324,6 +324,12 @@ Tenant identity and workspace identity are intentionally distinct. `tid` is retu
 the authoritative membership resolver; it is never copied from a request workspace id.
 An unresolved membership throws `TenantBoundaryError`.
 
+## Claude session pane
+
+After `/resume`, the pane can show a blank context percentage until Claude
+finishes its next answer. The plugin waits for the first completed answer
+before publishing a fresh context measurement.
+
 ## Central control plane
 
 `createClusterMeshPlugin` mounts independently constructed namespace modules.

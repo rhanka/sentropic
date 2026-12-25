@@ -150,8 +150,7 @@ export function host(failAt = -1, reject = false, root = temporaryFolder(), regi
         return { kind: s.isDirectory() ? 'dir' : s.isFile() ? 'file' : 'other', isLink, size: s.size,
           realPath: options?.resolve ? realpathSync(path) : undefined, mtimeMs: s.mtimeMs, version: versionOf(path, s) };
       }),
-      read: api('read', (path: string) => path === '/proc/4242/stat'
-        ? '4242 (mock ) name) S ' + '0 '.repeat(18) + '777 0' : readFileSync(path, 'utf8')),
+      read: api('read', (path: string) => readFileSync(path, 'utf8')),
       list: api('list', (path: string) => {
         beforeList();
         return readdirSync(path).map(name => {

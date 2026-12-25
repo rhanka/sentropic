@@ -136,10 +136,11 @@
   - [x] Tests: failed dials across a site installation keep ordinary retries; a lost reply still waits.
   - [x] Tests: the duplicate link wait survives a worker stop before the site replies.
   - [x] After a clean site close, a dial failing before the greeting follows ordinary delays; a lost reply waits 47 s.
-  - [x] Tests: the complete terminal line stream is bound to its sequence.
-  - [x] The screen keeps a local digest of the appended lines at each sequence; it stays off the trunk.
-  - [x] Tests: a terminal reset is marked filled only with proof; every other case keeps the warning.
-  - [x] A terminal reset carries filled on term.gap only when the replacement holds every line.
+  - [x] After Escape follow Claude’s session status, preserve armed loops and ignore stale task counts.
+  - [x] Reset the old summary on session change and document context timing after `/resume`.
+  - [x] Guard pane files by modification time when a process number is reused.
+  - [x] Mark terminal returns filled only with the host screen and the last 1,000 available history lines.
+  - [x] Flush pending terminal bytes before snapshots and handle registry decoder failures.
   - [x] A stale session list withholds finished session summaries as well as live ones.
   - [ ] Lot gate: as Lot 1.
 

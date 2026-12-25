@@ -232,3 +232,25 @@ it('resumes after a bounded batch even when earlier targets refuse access', asyn
   await publisher.refresh(targets);
   expect(seen.slice(0, 65)).toEqual(targets.map(t => t.pid));
 });
+
+it.each([
+  ['text', 'idle', 'idle'],
+  ['armed loop', 'idle', 'idle'],
+  ['permission', 'idle', 'idle'],
+  ['background command', 'shell', 'waiting_background'],
+  ['background agent', 'busy', 'working'],
+])('follows the session after Escape during %s', (scenario, status, activity) => {
+  const plugin = { mtimeMs: 20, stop: 10, tasks: 1, interrupt: 20, crons: scenario === 'armed loop' ? 1 : 0 };
+  const latest = { type: 'system', subtype: 'turn_duration', pendingBackgroundAgentCount: 1 };
+  expect(pane({ status, plugin, latest })).toEqual({ activity, ...(plugin.crons && { loop: 'armed' }) });
+});
+
+it('clears the previous name and text before the new transcript exists', async () => {
+  const { broker, claude } = await shared(true);
+  const last = () => broker.of('x-sx-summary').at(-1);
+  await until(() => last()?.name === 'demo');
+  claude.setSession({ sessionId: 'new-session', name: '' });
+  await until(() => last()?.name === 'Claude Code' && last()?.lastLine === '' && last()?.activity === 'idle');
+  claude.setSession({ sessionId: 'new-session', name: '', status: 'busy' });
+  await until(() => last()?.name === 'Claude Code' && last()?.activity === 'working');
+});

@@ -36,9 +36,11 @@
   and one warning is logged. Pending and failed CLI jobs are counted for the
   parent their registry row declares: writers on the workstation are trusted for
   this.
-- A terminal reset can carry `filled: true` on `term.gap` when the replacement
-  includes every line. Older sites keep the existing warning. Missing proof,
-  screen rewrites, a resize or truncated history keep the loss indication.
+- After Escape the pane follows Claude’s session status and keeps an armed loop.
+  A session change clears the previous name and text while the new transcript loads.
+- A terminal return carries `filled: true` on `term.gap` when it restores the
+  host screen and the same history as a fresh open (up to 1,000 lines).
+  Missing screens and incomplete history still leave the warning in place.
 
 ## 0.52.0
 

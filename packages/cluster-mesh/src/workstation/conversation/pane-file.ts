@@ -37,6 +37,12 @@ export interface PluginFacts {
   quota?: unknown;
 }
 
+// Linux procfs reports process start in USER_HZ (100 ticks per second).
+function predatesProcess(mtimeMs: number, ticks?: string) {
+  if (!ticks || !/^\d{1,20}$/.test(ticks)) return undefined;
+  return mtimeMs < Date.now() - uptime() * 1000 + Number(ticks) * 10;
+}
+
 export async function readPane(env: NodeJS.ProcessEnv, id: string, pid: number, procStart: string): Promise<PluginFacts | undefined> {
   const root = folder(env);
   if (!root || !/^[a-z0-9][a-z0-9-]{7,63}$/i.test(id)) return;
@@ -49,12 +55,7 @@ export async function readPane(env: NodeJS.ProcessEnv, id: string, pid: number, 
       if (size >= 500 || ((await handle.stat()).mode & 0o7777) !== 0o600) return;
       const data = fields(JSON.parse((await readRange(handle, 0, size)).toString('utf8')));
       if (data.id !== id || data.pid !== pid) return;
-      if (data.procStart !== undefined) {
-        if (data.procStart !== procStart) return;
-      } else {
-        // Linux procfs exposes start time in USER_HZ (100 ticks/s).
-        if (!/^\d{1,20}$/.test(procStart) || mtimeMs < Date.now() - uptime() * 1000 + Number(procStart) * 10) return;
-      }
+      if (predatesProcess(mtimeMs, procStart) !== false) return;
       const facts: PluginFacts = { mtimeMs, quota: data.quota };
       for (const key of ['stop', 'failure', 'interrupt', 'piece', 'tasks', 'crons', 'context'] as const) {
         const value = data[key];
@@ -79,7 +80,7 @@ async function reap(path: string, id: string, proc: string) {
     });
     if (stat !== undefined) {
       const ticks = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19];
-      if (!ticks || !/^\d+$/.test(ticks) || typeof data.procStart !== 'string' || data.procStart === ticks) return;
+      if (!predatesProcess(info.mtimeMs, ticks)) return;
     }
     await removePrivate(path, info);
   } finally { await handle.close(); }
