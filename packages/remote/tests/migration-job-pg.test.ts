@@ -719,6 +719,30 @@ test('a held open inside a valid lease waits for the locked heartbeat even when 
   assert.equal(desk.all('term.open').length, 3);
 });
 
+test('a pending restriction ends a recovery hold before PostgreSQL unlocks', { skip }, async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const { live, phone, beat } = await controlledSite(t);
+  await live.controlState.restrict('recovery_required');
+  await beat();
+  await phone.received.next('err', f => f.code === 'recovery-required' && f.resuming === true);
+  await asRole(app, async actor => {
+    await actor.query('begin');
+    await actor.query('select * from remote.v1_control_state for update');
+    const pending = live.controlState.restrict('recovery_required', { revokeAdditionalKeys: ['other-key'] });
+    try {
+      assert.equal(live.controlState.snapshot().persisted, false);
+      t.mock.timers.tick(1_000);
+      phone.observe(3);
+      await phone.received.next('err', f => f.ch === 3);
+      assert.deepEqual(phone.received.all('term.exit').map(f => [f.ch, f.reason]), [[2, 'restrictive-pending']]);
+      assert.deepEqual(phone.received.all('term.out'), []);
+    } finally {
+      await actor.query('commit');
+    }
+    assert.equal((await pending).persisted, true);
+  });
+});
+
 test('the same browser resumes read-only and needs fresh control and step-up', { skip }, async t => {
   const site = await controlledSite(t);
   const { live, phone, epoch, acquire } = site;

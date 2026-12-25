@@ -181,8 +181,13 @@ const emptyCatalogue: CatalogueSlice = { rows: [], truncatedRows: 0 };
 const losses: ReadonlySet<string> = new Set(['taken-back', 'idle-released', 'lost-link', 'released', 'lease-expired', 'clock-jump']);
 const refusals: ReadonlySet<string> = new Set(['refused-recent-human', 'refused-held', 'refused-step-up-required']);
 /** The workstation says that a session is not shared any more. */
-const withdrawn = (record: TrunkRecord) => (record.t === 'term.closed' && record.reason === 'opt-out') ||
-  (record.t === 'err' && (record.code === 'excluded' || record.code === 'not-opted-in'));
+function withdrawalReason(record: TrunkRecord) {
+  if (record.t === 'term.closed' && record.reason === 'opt-out') return 'opt-out';
+  if (record.t === 'err') {
+    if (record.code === 'not-opted-in') return record.code;
+    if (record.code === 'excluded' || record.code === 'opt-out') return 'opt-out';
+  }
+}
 
 interface Identity {
   generation: Generation;
@@ -888,7 +893,7 @@ export class RemoteBroker {
    * own rights (FL13), even after the last page leaves. A session is withdrawn once
    * until a list names it again (M1); the mark is on the node, which a new link keeps (M3).
    */
-  #withdraw(node: Node, sids: readonly string[], reason: 'opt-out' | null): void {
+  #withdraw(node: Node, sids: readonly string[], reason: 'opt-out' | 'not-opted-in' | null): void {
     const link = node.link;
     for (const sid of sids) node.workspaceGrace?.delete(sid);
     // A failed page write drops the whole browser synchronously. Detach the entire batch
@@ -1177,7 +1182,7 @@ export class RemoteBroker {
       clockQualified,
       ...(authorityExpiresAtMs !== undefined && authorityExpiresAtMs !== null ? { authorityExpiresAtMs } : {}),
       barrierComplete,
-      unpersistedRestrictive: snap !== undefined && !snap.persisted,
+      unpersistedRestrictive: snap !== undefined && !snap.persisted && !snap.installingRecovery,
     });
   }
 
@@ -1700,6 +1705,10 @@ export class RemoteBroker {
   }
 
   #retryChannel(channel: Channel, code: BrowserErrorCode): void {
+    if (this.#controlStateStore?.snapshot().recoveryRequired) {
+      if (channel.waitingForObserve === 'recovery') return;
+      code = 'recovery-required';
+    }
     channel.waitingForObserve = code === 'recovery-required' ? 'recovery' : 'heartbeat';
     channel.acquireOnOpen = false;
     this.#sendChannel(channel, { t: 'err', ch: channel.ch, code, retryable: true, resuming: true });
@@ -1862,7 +1871,8 @@ export class RemoteBroker {
         // A channel still opening there ends with its error, and nothing closes it after.
         bound.at = undefined;
       }
-      if (withdrawn(record)) this.#withdraw(link.node, [bound.sid], 'opt-out');
+      const reason = withdrawalReason(record);
+      if (reason) this.#withdraw(link.node, [bound.sid], reason);
       return;
     }
     // A resume can leave two mappings for one terminal on the same link.
@@ -1880,7 +1890,8 @@ export class RemoteBroker {
       channel.parked = undefined;
       if (record.t === 'err' && parked.opened) this.#closeLater(link, record.ch, channel.sid);
       else this.#bind(link, record.ch, { sid: channel.sid, opened: parked.opened });
-      if (withdrawn(record)) this.#withdraw(link.node, [channel.sid], 'opt-out');
+      const reason = withdrawalReason(record);
+      if (reason) this.#withdraw(link.node, [channel.sid], reason);
       return;
     }
     const mapping = channel.mapping;
@@ -1935,7 +1946,7 @@ export class RemoteBroker {
     if (('sid' in named || named.t === 'term.exit' || named.t === 'term.closed') && named.sid !== channel.sid) {
       return this.#dropLink(link, 'protocol-error');
     }
-    if (record.t === 'term.closed' && withdrawn(record)) {
+    if (record.t === 'term.closed' && record.reason === 'opt-out') {
       this.#unmap(channel, false);
       return this.#withdraw(link.node, [channel.sid], 'opt-out');
     }
@@ -4004,7 +4015,12 @@ export class RemoteBroker {
       connectionId: channel.browser.id,
     });
     // Exclusion ends the subscription with the same cause on every page, including this one.
-    if (withdrawn(record)) return this.#withdraw(link.node, [channel.sid], 'opt-out');
+    const reason = withdrawalReason(record);
+    if (reason) return this.#withdraw(link.node, [channel.sid], reason);
+    if (terminalRestriction(record.code)) {
+      this.#retire(channel);
+      return this.#endObservation(channel, record.code);
+    }
     // Only the site's latch can put a terminal into recovery. A workstation
     // error with that spelling alone must never trigger a new open.
     const retry = record.code === 'recovery-required'
