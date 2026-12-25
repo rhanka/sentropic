@@ -4028,7 +4028,8 @@ export class RemoteBroker {
       this.#retire(channel);
       return this.#endObservation(channel, record.code);
     }
-    const retry = temporaryRefusal(record.code) || retryableTerminalError(record);
+    const retry = temporaryRefusal(record.code) ||
+      (record.code !== 'recovery-required' && retryableTerminalError(record));
     // The peer may already have freed this mapping. Retry after reconfirmation,
     // never in the peer's error handler or with the old lease.
     if (retry) {

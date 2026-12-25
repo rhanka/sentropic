@@ -235,8 +235,8 @@ test('the pre-last_stop server can run and drain after the additive migration', 
     assert.equal(beat.quarantined, true);
     assert.deepEqual(beat.revoked_node_fingerprints, ['revoked']);
     const permit = controlStatePermitSql('killed');
-    assert.equal((await client.query(permit, [8, ...caller, 'current', new Date()])).rowCount, 0);
-    assert.equal((await client.query(permit, [9, ...caller, 'current', new Date()])).rowCount, 1);
+    assert.equal((await client.query(permit, [8, ...caller, 'current', new Date(), 'permit-order'])).rowCount, 0);
+    assert.equal((await client.query(permit, [9, ...caller, 'current', new Date(), 'permit-order'])).rowCount, 1);
     assert.equal((await client.query(brokerCleanStopSql, caller)).rowCount, 1);
     assert.equal((await client.query(brokerReleaseSql, caller)).rowCount, 1);
   });
