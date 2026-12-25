@@ -202,8 +202,9 @@ Replaying the migration cannot seed an existing table.
 Before sending a stop, the page must store a random `orderId` (16 to 64
 base64url characters) and `revokeKey` locally. On reconnect it must repeat
 the same authenticated JSON `POST /api/v1/kill` before opening anything.
-An `Idempotency-Key` header takes precedence over the body ID. Older pages
-that omit both get a server ID only if they receive the reply.
+A valid `Idempotency-Key` header takes precedence. If the header is missing,
+empty or invalid, the server uses a valid body `orderId`. If neither is valid,
+the server generates an ID that the page learns only from the reply.
 
 The site fences immediately and stores the ID and outcome atomically in
 `control_orders`. Only HTTP 200 with the matching ID, `ok`, `persisted` and
@@ -221,6 +222,17 @@ owner reopens with a passkey, its next retry can serve the same session.
 Removing a workstation (`revokeKey: true`) bans its key and sends `kill`.
 Only this response includes `workstationAcked`, true for matching replies
 from every targeted link. A local workstation stop stays local.
+
+During a site stop, a renewable pairing gets HTTP 503 with `Retry-After: 5`
+on `/enrolment/v1/refresh`. Revocation and quarantine still return 403.
+Workstations 0.48.3 and 0.48.5 only retry the signed trunk handshake. Their
+worker ends at the earliest `ready.hardExpiresAt`, so that field carries the
+earliest site, pairing or refresh limit. Every socket and authority grant
+still ends by its link deadline. A passkey release records the fingerprints
+of the authenticated links cut by that stop. If their link authorization
+lapses, they can authenticate again for one link interval measured from
+the release. Reconnecting cannot extend it. The original pairing, service
+permissions, revocations, refresh deadline and site expiry still apply.
 
 When a previously verified workspace stops answering, the first missed check
 starts a ten-second grace period. Expiry releases control and pauses the open

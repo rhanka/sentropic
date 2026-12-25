@@ -225,13 +225,19 @@ export const controlStateRestrictSql =
  * authorization is restored. No operation ever removes a revoked fingerprint.
  */
 export function controlStatePermitSql(latch: ControlLatch): string {
+  // The passkey can reopen only the authenticated links the stop detached.
+  // Capture their keys before clearing linked_keys in this same CAS.
+  const reopen = latch === 'killed'
+    ? ", 'reopenedAt', $5::timestamptz, 'resumeKeys', case when not quarantined then " +
+      "(select jsonb_agg(distinct value) from jsonb_each_text(linked_keys)) end"
+    : '';
   return 'update remote.v1_control_state set ' +
     latch + ' = false, ' +
     (latch === 'killed' ? "linked_keys = '{}'::jsonb, " : '') +
     'state_generation = state_generation + 1, ' +
     'control_orders = control_orders || jsonb_build_object($6::text, jsonb_build_object(' +
     "'operation', '" + (latch === 'killed' ? 'reactivate' : 'unquarantine') + "', " +
-    "'generation', (state_generation + 1)::text, 'outcome', 'applied')), " +
+    "'generation', (state_generation + 1)::text, 'outcome', 'applied'" + reopen + ")), " +
     'updated_at = $5::timestamptz ' +
     'where singleton_id = true ' +
     'and not (control_orders ? $6::text) and state_generation = $1 ' +

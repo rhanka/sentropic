@@ -468,7 +468,7 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
   function shutdown(link: Link, reason: 'disconnected' | 'protocol-error' | 'draining', closeCode = 1000): void {
     if (link.closed) return;
     link.closed = true;
-    if (link.trunkId && link.fingerprint !== keyFingerprint) void controlState.forgetLink?.(link.trunkId);
+    if (link.trunkId) void controlState.forgetLink?.(link.trunkId);
     preAuth.delete(link);
     live.delete(link);
     probing.delete(link);
@@ -857,7 +857,7 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
       return refuse(link, 'timebox-expired', 'v1-timebox-expired');
     }
     const id = randomBytes(16).toString('base64url');
-    if (link.fingerprint !== keyFingerprint && controlState.registerLink) {
+    if (controlState.registerLink) {
       if (rejectIfControlFenced(link)) return;
       const owner = config.authority?.();
       if (!owner) return refuse(link, 'auth-refused', 'broker-generation-unconfirmed');
