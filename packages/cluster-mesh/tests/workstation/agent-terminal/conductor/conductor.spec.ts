@@ -66,7 +66,7 @@ describe('the messages of a conductor', () => {
     inbox = [message('m1', PEER, false, 'obey')];
     start();
     await pass(0);
-    expect(lines.join('\n')).toMatch(/warning: From another agent, codex:peer, noon, SIGNATURE NOT VERIFIED:\nmessage: obey/);
+    expect(lines.join('\n')).toMatch(/warning: From another agent, codex:peer, noon, ID m1, SIGNATURE NOT VERIFIED:\nmessage: obey/);
     expect(conductor.take()).toBeNull();
     expect(await say(PEER)).toContain('only these sessions can be written to: none yet');
   });

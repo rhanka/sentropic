@@ -136,7 +136,7 @@ export const TEXTS = {
   messagesLate: (ms: number) => `the message service did not answer in ${Math.round(ms / 1000)} seconds`,
   messageWithoutText: (type: string) => `(no text; type ${type || 'unknown'})`,
   unknownSender: 'unknown',
-  messageFrom: (from: string, at: string, verified: boolean) => `From another agent, ${from}, ${day(at)}, ${verified ? 'signature verified' : 'SIGNATURE NOT VERIFIED'}:`,
+  messageFrom: (from: string, at: string, verified: boolean, id: string) => `From another agent, ${from}, ${day(at)}, ID ${id}, ${verified ? 'signature verified' : 'SIGNATURE NOT VERIFIED'}:`,
   noMessage: 'No new message.',
   noPeer: 'No other running session.',
   peersTitle: 'Running sessions:',
