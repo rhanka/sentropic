@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, truncateSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -51,7 +51,7 @@ async function play(args: string[], ...keys: (string | number | (() => void))[])
 
 it('keeps an unticked schedule, resumes paused twice and stops durably', async () => {
   await play([], '/loop 20m first', '/loop 24h later', '/loop 4m bad', '/loop 1441m bad', '/loop 5m', '/loop');
-  expect(desk.out).toContain('Loop running · 1440 min · next 2026-12-26 10:00:00 UTC | turns only | later');
+  expect(desk.out).toContain('Loop running · 1440 min · next 2026-12-26 10:00:00 UTC | limits per folder | turns only | 24 h · 0 turns | later');
   const [{ id, turns }] = await store.list();
   expect(turns).toBe(0);
   await play(['-c'], interval * 3, '/loop 5m second', interval - 1);
@@ -122,6 +122,38 @@ it('keeps the last allowed turn, then pauses even after a clear or restart', asy
   await play(['-c'], '/loop on', interval);
   expect(turn).toHaveBeenCalledTimes(1);
   expect(desk.out).toContain('daily turn limit reached');
+  expect(desk.out.match(/Loop running/g)).toHaveLength(1);
+  expect(desk.out).not.toMatch(/limit reached.*\/loop on/);
+});
+
+it.each(['deleted', 'shortened'])('requires consent after usage is %s and retains surviving charges', async damage => {
+  await play([], '/loop 5m check', interval, interval, () => {
+    const file = join(desk.base, readdirSync(desk.base, { recursive: true }).map(String).find(p => p.endsWith('loop.usage'))!);
+    if (damage === 'deleted') unlinkSync(file);
+    else truncateSync(file, readFileSync(file).indexOf(10) + 1);
+    desk.out = '';
+  }, interval);
+  expect(desk.out).toContain('Usage history was lost');
+  await play(['-c'], '/loop 5m again', interval, '/loop');
+  expect(desk.out).toMatch(/Loop paused .*Usage history was lost.*\/loop on/);
+  expect(desk.out).not.toContain('Loop running');
+  desk.out = '';
+  await play(['-c'], '/loop on', interval);
+  expect(desk.out).toContain('New count accepted for this folder');
+  expect(desk.out).toContain(damage === 'deleted' ? '24 h · 1 turn' : '24 h · 2 turns');
+  expect(turn).toHaveBeenCalledTimes(3);
+});
+
+it('warns before saving a masked instruction and reports a thrown turn error', async () => {
+  const secret = 'ghp_' + 'a1B2'.repeat(8);
+  turn.mockRejectedValueOnce(new Error('Engine offline'));
+  await play([], '/help', '/loop 5m read ' + secret, interval, interval);
+  expect(desk.out).toMatch(/\/loop 20m .*limits per folder/);
+  expect(desk.out).toContain('masked before saving');
+  expect(desk.out).not.toContain(secret);
+  expect(desk.out).toContain('Engine offline');
+  expect(desk.out).not.toContain('could not save');
+  expect(turn).toHaveBeenCalledTimes(1);
 });
 
 it('explains the default refusal for a gateway in French without starting a turn', async () => {
@@ -129,6 +161,7 @@ it('explains the default refusal for a gateway in French without starting a turn
   desk.parts = { ...desk.parts, env: { ...desk.parts.env, LANG: 'fr_CA.UTF-8' } };
   await play([], '/loop 5m lire', interval);
   expect(desk.out).toMatch(/Boucle en pause · 5 min .*clé API.*lire/);
+  expect(desk.out).not.toContain('/loop on');
   expect(turn).not.toHaveBeenCalled();
 });
 

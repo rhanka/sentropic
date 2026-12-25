@@ -114,7 +114,6 @@ export function loopBudget(dir: string, limits: ReturnType<typeof loopLimits>) {
     } catch { blocked = 'storage'; }
   }
   return {
-    allowPaid: limits.allowPaid,
     async check(native: boolean, accept = false) {
       blocked = turnLimit = tokenLimit = undefined;
       return record(native ? 'native' : 'turn', 0, randomUUID(), accept ? 'accept' : 'check');
