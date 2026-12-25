@@ -136,6 +136,35 @@ test('a first capacity refusal still offers a retry while the original channel c
   assert.equal(button(f.root, 'Take control').disabled, false);
 });
 
+for (const [reason, key] of [
+  ['killed', 'lock.killed'], ['node-quarantined', 'refused.node-quarantined'],
+  ['public-key-revoked', 'terminal.keyRevoked'], ['restrictive-pending', 'terminal.restrictionPending'],
+  ['timebox-expired', 'refused.timebox-expired'], ['session-expired', 'terminal.sessionExpired'],
+  ['not-opted-in', 'refused.excluded'], ['opt-out', 'terminal.optOut'], ['stale-incarnation', 'refused.stale-incarnation'],
+] as const) {
+  test(`the terminal explains ${reason} in both languages and ignores late output`, { timeout }, async t => {
+    const f = browserFixture();
+    const app = mountRemote(f.root, { ...f, autoReconnect: true });
+    t.after(async () => { app.dispose(); await f.window.happyDOM.close(); });
+    const [socket] = f.sockets;
+    socket.ready();
+    socket.emit(snapshotPart(1, 'desk', 'a', [work]));
+    socket.emit(snapshotEnd(2, 'desk', 'a'));
+    button(f.root, work.name!).click();
+    socket.emit(opened);
+    socket.emit({ t: 'term.exit', ch: 2, sid: work.sid, reason });
+    const status = () => f.root.querySelector('#terminal-panel [role="status"]')?.textContent;
+    assert.notEqual(status(), messages['terminal.ended'].en);
+    assert.equal(status(), messages[key].en);
+    socket.emit({ ...address, t: 'term.out', firstSeq: 1, lastSeq: 1, seg: 0, segLast: true, dataB64: btoa('late') });
+    assert.deepEqual(f.surfaces[0].chunks, []);
+    socket.handlers.close();
+    f.window.document.documentElement.lang = 'fr';
+    app.localize();
+    assert.equal(status(), messages[key].fr);
+  });
+}
+
 test('a stop during the cut empties the screen, and the wait says nothing over it', { timeout }, async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const f = browserFixture();

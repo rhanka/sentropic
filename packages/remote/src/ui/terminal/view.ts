@@ -98,6 +98,18 @@ const WAYS = { retry: 'terminal.retry', take: 'terminal.retry', reconnect: 'link
 const HELD: readonly MessageKey[] = ['control.granted', 'control.unsure', 'control.requesting', 'terminal.inputChecking', 'terminal.resuming', 'terminal.opening'];
 /** What closes the keys, said next to them. */
 const CLOSED: readonly MessageKey[] = ['terminal.keys.check', 'terminal.keys.take', 'terminal.keys.wait'];
+type ExitReason = NonNullable<Extract<BrowserFrame, { t: 'term.exit' }>['reason']>;
+const EXIT_MESSAGES: Readonly<Record<ExitReason, MessageKey>> = {
+  killed: 'lock.killed',
+  'node-quarantined': 'refused.node-quarantined',
+  'public-key-revoked': 'terminal.keyRevoked',
+  'restrictive-pending': 'terminal.restrictionPending',
+  'timebox-expired': 'refused.timebox-expired',
+  'session-expired': 'terminal.sessionExpired',
+  'not-opted-in': 'refused.excluded',
+  'stale-incarnation': 'refused.stale-incarnation',
+  'opt-out': 'terminal.optOut',
+};
 /** An open the workstation leaves unanswered this long ends in a message and a retry. */
 export const OPEN_TIMEOUT_MS = 10_000;
 /** A workstation whose link broke without a word is back at most this long after. A control lasts 30 s. */
@@ -1390,17 +1402,16 @@ export function openTerminal(parent: HTMLElement, options: Options) {
           return;
         case 'term.exit':
           if (frame.sid !== sid) return;
-          // r4 (M7): a broker-confirmed opt-out arrives as a `term.exit` carrying the
-          // cause and is rendered distinctly from a disconnected or unavailable
-          // workstation; a delayed broker notification is never reported as a
-          // failed local revocation. Any other closure stays cause-less.
-          if (frame.reason === 'opt-out') {
+          if (frame.reason === 'opt-out' || frame.reason === 'not-opted-in') {
             options.forget?.();
             promptBar.clear();
+          }
+          if (frame.reason !== undefined) {
             empty();
             close.focus();
           }
-          finish(frame.reason === 'opt-out' ? 'terminal.optOut' : 'terminal.ended');
+          finish(frame.reason === undefined ? 'terminal.ended' :
+            Object.hasOwn(EXIT_MESSAGES, frame.reason) ? EXIT_MESSAGES[frame.reason] : 'refused.unknown');
           return;
         case 'err': {
           if (frame.retryable && frame.resuming) {

@@ -201,6 +201,34 @@ provide its first verified list. An unchanged share resumes from the page's
 cursor. A missing share or explicit refusal closes the terminal immediately.
 Readiness checks, state refreshes and the periodic sweep cannot restart replay.
 
+The browser keeps an admitted terminal open on these two notifications.
+`s` is the next sequence number on that browser connection and `ch` is the
+terminal channel. The workstation protocol is unchanged.
+
+```json
+{"v":1,"s":14,"t":"err","ch":2,"code":"recovery-required","retryable":true,"resuming":true}
+{"v":1,"s":15,"t":"err","ch":2,"code":"broker-superseded","retryable":true,"resuming":true}
+```
+
+Clock uncertainty is audited as `clock-uncertain` and sets the same
+`recovery-required` latch. Only the owner's passkey can lift it. A superseded
+broker retires the channel synchronously and closes the browser socket with
+1001. On reconnect the page waits for the same terminal and share in the
+new broker's verified list before requesting its cursor. Neither path
+restores control or retries a command.
+
+A definitive restriction ends the subscription with a reason on the exit.
+
+```json
+{"v":1,"s":16,"t":"term.exit","ch":2,"sid":"s1","reason":"node-quarantined"}
+```
+
+The browser exit reasons are `killed`, `node-quarantined`, `public-key-revoked`,
+`restrictive-pending`, `timebox-expired`, `session-expired`, `not-opted-in`,
+`stale-incarnation` and `opt-out`. A missing or disabled share gives
+`not-opted-in`. An explicit workstation withdrawal gives `opt-out`.
+An ordinary program exit can still omit `reason`.
+
 Read `payload.reason` in `audit.events` for `broker-authority-expired`,
 `broker-generation-unconfirmed`, `clock-uncertain` and `broker-superseded`.
 The server also logs each cause locally. If the writer fails, the next
