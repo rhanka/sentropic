@@ -16,6 +16,7 @@
 
 ## Plan / Todo
 - [x] Render pane rows and activity with the published AgentRow and ScopePanel.
+- [x] Enforce the pane selection treatment with a computed-style browser regression.
 - [x] Merge `main` with the reader screen of #1354. The new head leads back to the pane, and its tests open a session with the explicit action.
 - [x] Distinguish automatic status motion from the scroll cue and assert that the cue disappears at the last row.
 - [x] Register the two component-scoped disclosure classes and pin the updated catalogue assertion.
@@ -63,6 +64,7 @@
 
 ## Plan / Todo
 - [x] Render pane rows and activity with the published AgentRow and ScopePanel.
+- [x] Enforce the pane selection treatment with a computed-style browser regression.
 - [x] A — Publish committed generation before the permit reload and verify first link renewal.
 - [x] R — Verify refresh refusal precedence with missing control data.
 - [x] O — Select active receipts across releases and stale snapshots.
@@ -137,6 +139,7 @@
 
 ## Plan / Todo (lot-based)
 - [x] Render pane rows and activity with the published AgentRow and ScopePanel.
+- [x] Enforce the pane selection treatment with a computed-style browser regression.
 - [x] **Lot 0 — Baseline & constraints**
   - [x] Started from `origin/main` at `fab25f9dcd`; `origin/main` at `7c1d3b4714`, `9b22468562` and `9b5c28451d`, merged in.
   - [x] Scope validated: before `BRCV-EX1`, every file of `origin/main...HEAD` is under `packages/cluster-mesh`.
@@ -304,6 +307,7 @@
 
 ## Plan / Todo
 - [x] Render pane rows and activity with the published AgentRow and ScopePanel.
+- [x] Enforce the pane selection treatment with a computed-style browser regression.
 - [x] **Lot 1** Validate the legacy summary and each optional pane value. Exercise the wire schema in `pane-summary.test.ts`.
 - [x] **Lot 2** Pass bounded summaries from an admitted workstation on channel zero. The schema, trunk and relocation suites passed 38/38.
 - [x] **Lot 3** Bind summaries to one watch, share and verified workspace. Test replacement, withdrawal, grace and finished rows in `pane-relay.test.ts`.
@@ -326,6 +330,7 @@
 
 ## Plan / Todo
 - [x] Render pane rows and activity with the published AgentRow and ScopePanel.
+- [x] Enforce the pane selection treatment with a computed-style browser regression.
 - [x] Version scripts and styles in all three built pages by the first 16 hex digits of each emitted file's SHA-256. Keep the server and headers unchanged.
 - [x] Verify 14 references against served bytes, a changed bundle and a stale output. Typecheck, lint, 103 focused tests and 87 Chromium scenarios passed with zero CSP violations. A separate mobile cache check passed across `d5e4dedd48`, upgrade, rollback and upgrade.
 
@@ -344,6 +349,7 @@
 
 ## Plan / Todo
 - [x] Render pane rows and activity with the published AgentRow and ScopePanel.
+- [x] Enforce the pane selection treatment with a computed-style browser regression.
 - [x] Round 8, BRNG-EX3. Forward the joint image's explicit stop contract through `scripts/candidate-gate.sh` to the test driver. The candidate still requires site enforcement. Retire the legacy checks and forwarding together when the joint image moves off the exact `8562bd3f` digest.
 - [x] Round 7. Return `workstationAcked: false` only when the site generates the order ID. Check the exact stop text with both checkbox settings on the archived page, the audit entry only when checked, zero bans and a passkey return on the same key. Verify the complete numbered response stays unchanged.
 - [x] C1. Stop the site without revoking keys and audit the ignored request once per order. The archived page went from one revoked fingerprint to zero. Both HTTP calls returned 200 and the same workstation linked. PostgreSQL passed 131/131, copy 41/41, browser 14/14, mesh integrations 76/76 and both local interop stop cases.
@@ -409,6 +415,7 @@
 
 ## Plan / Todo
 - [x] Render pane rows and activity with the published AgentRow and ScopePanel.
+- [x] Enforce the pane selection treatment with a computed-style browser regression.
 - [x] A quarantine at release produced no exit in `observe-gate.test.ts`. Recheck definitive restrictions even when replay is blocked. Round 6 already moved the hold clear past the link check. Restoring the old order in disposable test storage made `control-withdrawal.test.ts` catch an early open.
 - [x] Eleven recovery and workstation tests failed before correction. The five recovery closures already worked and all failed when their priority or exit notifications were removed in test storage. The pending restriction produced no exit under a PostgreSQL lock. The broker now preserves the recovery hint and closes for definitive reasons. Installing the initial clock latch still starts a hold. Passed 158 focused tests and five PostgreSQL cases including both sleep scenarios.
 - [x] Both first opens during blocked PostgreSQL heartbeats lacked the retry hint. Keep one checked identity and wait for reconfirmation and the replacement list. Recheck every new link even if the previous one failed during open. The withdrawn share closed without output. The two new cases and two other PostgreSQL cases passed, as did all 186 focused broker and authorization tests.
@@ -545,6 +552,7 @@
 
 ## Plan / Todo
 - [x] Render pane rows and activity with the published AgentRow and ScopePanel.
+- [x] Enforce the pane selection treatment with a computed-style browser regression.
 - [x] Test failed entry, activation and sweep in `trunk-v1.test.ts` and preserve definitive denials on real answers. Five failures before the change, all 23 trunk tests passing afterwards.
 - [x] Add PostgreSQL entry and controlled input cases for 3, 5 and 10 second locks in `migration-job-pg.test.ts`.
 - [x] Exercise refused connections, competing claim and passkey recovery in `migration-job-pg.test.ts`.
@@ -647,6 +655,7 @@ One per session of a workstation, held on its node (`#withdraw` in `packages/rem
 
 ## Plan / Todo (lot-based)
 - [x] Render pane rows and activity with the published AgentRow and ScopePanel.
+- [x] Enforce the pane selection treatment with a computed-style browser regression.
 - [x] **Lot 0 — Baseline & constraints**
   - [x] Show the defect: the new tests fail on the broker of `origin/main`.
 - [ ] **Lot 1 — The takeover**
@@ -805,6 +814,7 @@ Each test was run on the broker before its fix and failed there, then passed wit
 
 ## Plan / Todo
 - [x] Render pane rows and activity with the published AgentRow and ScopePanel.
+- [x] Enforce the pane selection treatment with a computed-style browser regression.
 - [x] Hide the key revocation: after it, only a new installation opens the site again.
 - [x] Say nothing of a control that a cut ended, but that the last message can be uncertain.
 - [x] Say nothing of the workstation around a stop of the site: it stays paired, and comes back after the lift.
@@ -829,6 +839,7 @@ Each test was run on the broker before its fix and failed there, then passed wit
 
 ## Plan / Todo
 - [x] Render pane rows and activity with the published AgentRow and ScopePanel.
+- [x] Enforce the pane selection treatment with a computed-style browser regression.
 - [x] Match the versioned chat stylesheet by path so the fallback composer test still disables native sizing.
 - [x] Integrate #1361 at `fe75d019e9`. A matching open restores the online listing without clearing the reader draft or lifting the input check.
 - [x] Merge `main`, then the branch of #1361: what it removed stays removed.

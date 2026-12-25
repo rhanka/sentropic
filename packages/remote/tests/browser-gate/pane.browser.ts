@@ -204,3 +204,32 @@ for (const lang of ['fr', 'en'] as const) for (const theme of ['light', 'dark'] 
     });
   }
 }
+
+test('should keep one-sided accents off rounded controls', async t => {
+  const { page, row } = await paneFixture(t, 'fr', 'light');
+  await row.tap();
+  assert.equal(await row.getAttribute('aria-current'), 'true');
+  await page.getByRole('button', { name: messages['pane.activity'].fr, exact: true }).tap();
+
+  const accents = await page.locator('body *').evaluateAll(elements => elements.flatMap(element => {
+    if (element.getClientRects().length === 0) return [];
+    const style = getComputedStyle(element);
+    const corners = [style.borderTopLeftRadius, style.borderTopRightRadius,
+      style.borderBottomRightRadius, style.borderBottomLeftRadius];
+    if (!corners.some(radius => Number.parseFloat(radius) > 0)) return [];
+    const flatShadows = style.boxShadow.replace(/\([^)]*\)/g, '').split(',');
+    const insetStripe = flatShadows.some(shadow => {
+      const [x, y, blur, spread] = [...shadow.matchAll(/(-?[\d.]+)px/g)].map(match => Number(match[1]));
+      return shadow.includes('inset') && Boolean(x) !== Boolean(y) && !blur && !spread;
+    });
+    const sides = ['top', 'right', 'bottom', 'left'].filter(side => {
+      const color = style.getPropertyValue('border-' + side + '-color');
+      return Number.parseFloat(style.getPropertyValue('border-' + side + '-width')) > 0 &&
+        color !== 'transparent' && color !== 'rgba(0, 0, 0, 0)';
+    });
+    return insetStripe || sides.length === 1
+      ? [{ element: element.outerHTML.slice(0, 175), shadow: style.boxShadow, sides }]
+      : [];
+  }));
+  assert.deepEqual(accents, []);
+});

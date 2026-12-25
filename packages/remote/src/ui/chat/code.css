@@ -250,10 +250,6 @@ st-chat-thread { display: block; min-inline-size: 0; }
 .st-chatSessionList__item[aria-disabled] { cursor: not-allowed; opacity: .55; }
 /* A finished session does not open any more, and its last words are still read. */
 .st-chatSessionList__item[aria-disabled]:has(> .st-chatSessionList__sign--close) { cursor: default; opacity: 1; }
-.st-chatSessionList__item--active {
-  background: var(--st-component-sideNav-activeBackground, var(--st-semantic-surface-subtle));
-  color: var(--st-component-sideNav-activeText, var(--st-semantic-text-primary));
-}
 .st-chatSessionList__title, .st-chatSessionList__preview { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .st-chatSessionList__title { color: var(--st-semantic-text-primary); font-size: .875rem; font-weight: 550; grid-area: 1 / 2; }
 .st-chatSessionList__sign, .st-chatSessionList__end { align-items: center; align-self: start; display: flex; font-size: .875rem; min-block-size: 1lh; }

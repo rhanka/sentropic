@@ -122,10 +122,7 @@
 <style>
   ul { list-style: none; padding: 0; margin: 0; }
   li > ul { padding-inline-start: .875rem; }
-  .line { min-width: 0; border-radius: var(--st-radius-md, .375rem); }
-  .line:has(:global([aria-current])) {
-    box-shadow: inset 3px 0 var(--st-semantic-action-primary);
-  }
+  .line { min-width: 0; }
   .line :global(.st-agentRow__main) { min-block-size: 44px; }
   .line :global(.st-agentRow__toggle), .line :global(.st-agentRow__conversation) { min-width: 44px; min-height: 44px; }
   .leaf :global(.st-agentRow__toggle) { display: none; }
