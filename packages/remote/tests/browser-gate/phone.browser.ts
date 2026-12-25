@@ -810,6 +810,126 @@ test('should say which session is not shared any more when the phone goes back t
   assert.equal(await conversation.isVisible(), false);
 });
 
+/** The list on a phone of 360 px. Each row gets what its workstation says of it: the site does not relay it yet. */
+async function listed(t: TestContext, rows: Record<string, { readonly name: string; readonly [field: string]: unknown }>) {
+  const { live, page } = await liveBrowser(t, {}, 'fr-CA', 'light', { ...PHONE, viewport: { width: 360, height: 800 } });
+  await page.addInitScript((told) => {
+    const parse = JSON.parse;
+    JSON.parse = (text, reviver) => {
+      const value = parse(text, reviver);
+      if (value?.t === 'cat.snapshot.part') for (const row of value.rows) Object.assign(row, told[row.sid]);
+      return value;
+    };
+  }, rows);
+  await page.reload();
+  const desk = await workstation(t, live, Object.keys(rows).sort(), 'state.active', { workspaceId: 'ws-live' });
+  const row = (sid: string) => page.getByRole('button', { name: rows[sid].name, exact: true });
+  await row(Object.keys(rows)[0]).waitFor();
+  return { page, desk, row };
+}
+
+const now = Date.now();
+const DAY = 86_400_000;
+const windows = [{ kind: 'five_hour', used: 42.5, reset: now }, { kind: 'seven_day', used: 57, reset: now }];
+/** A session that speaks to its provider by itself, with all that its workstation can say of it. */
+const session = (named: string, activity: string, more: object = {}) => ({
+  name: named,
+  summary: {
+    activity, model: 'claude-opus-5-6', contextUsed: 38, quota: windows, seat: 47, messages: 2, gateway: 'off', jobs: { open: 3, attention: 2 },
+    lastProgressAt: now, lastLine: 'Le total compte maintenant les sept jours, et le graphique le montre.', ...more,
+  },
+});
+/** Behind a gateway: neither quota nor seat, and another model can answer. */
+const routed = { quota: undefined, seat: undefined, gateway: 'idle', served: 'gpt-5.4' };
+/** One session for each sign. */
+const sessions = {
+  waiting: session('Publier la version', 'waiting_human', { lastLine: 'Quelle version faut-il publier : celle de jeudi ou celle de ce matin ?' }),
+  stuck: session('Relire le contrat', 'stuck', { ...routed, gateway: 'rate-limited' }),
+  stalled: session('Mettre à jour les exemples', 'stalled', routed),
+  // The longest texts that a row can hold.
+  working: session('Rapport hebdomadaire des ventes de la région, avec le graphique des sept jours', 'working', {
+    model: 'a-provider/' + 'm'.repeat(53), quota: ['five_hour', 'seven_day', 'spend_limit'].map((kind) => ({ kind, used: 100, reset: now + 3 * DAY })),
+    seat: Number.MAX_SAFE_INTEGER, gateway: 'rate-limited', messages: 4096, jobs: { open: Number.MAX_SAFE_INTEGER, attention: Number.MAX_SAFE_INTEGER },
+  }),
+  background: session('Tests de nuit', 'waiting_background'),
+  suspended: session('Veille des dépendances', 'idle', { loop: 'suspended', lastProgressAt: now - 3 * DAY }),
+  armed: session('Relève du matin', 'idle', { loop: 'armed', messages: 0, jobs: { open: 0, attention: 0 } }),
+  idle: { name: 'Nouvelle session', summary: { activity: 'idle', loop: 'none' } },
+  unknown: { name: 'Session d’un ancien poste', workStatus: 'unknown' },
+  finished: { ...session('Corriger le total', 'finished'), operable: false, workStatus: 'done' },
+};
+
+/** What a screen reader says of a row after its name. */
+async function described(page: Page) {
+  const { nodes } = await (await page.context().newCDPSession(page)).send('Accessibility.getFullAXTree');
+  return (sid: keyof typeof sessions) =>
+    String(nodes.find(({ role, name }) => role?.value === 'button' && name?.value === sessions[sid].name)!.description?.value).replaceAll('\u00a0', ' ');
+}
+const heightOf = async (part: Locator) => { const { y, height } = (await part.boundingBox())!; return { height, end: y + height }; };
+
+test('should show whole what each session does, its means and what waits around it, on a phone of 360 px and in a narrow column', async (t) => {
+  const { page, row } = await listed(t, sessions);
+  const column = page.locator('aside');
+  const card = page.getByText(fr('empty.open'), { exact: true });
+  assert.ok((await heightOf(column)).height > 800 / 2 && await inSight(card), 'the list has the place that the card under it leaves');
+  for (const sid of ['waiting', 'idle', 'working']) {
+    await row(sid).scrollIntoViewIfNeeded();
+    await page.screenshot({ path: `/shots/phone-status-${sid}.png`, animations: 'disabled' });
+  }
+  const said = await described(page);
+  for (const sid of Object.keys(sessions) as (keyof typeof sessions)[]) assert.ok(said(sid).startsWith(fr(`work.${sid}`)), `${sid}: ${said(sid)}`);
+  const hour = await row('waiting').locator('.st-chatSessionList__time').evaluate((node) => node.lastChild!.textContent);
+  const last = (sid: 'waiting' | 'stalled' | 'armed' | 'finished') => `${sessions[sid].summary.lastLine} dernier progrès ${hour}`;
+  const means = 'contexte : reste 62 % quota : reste 57 % (5 h), 43 % (7 j) siège 47 passerelle : aucune';
+  const work = 'messages en attente : 2 travaux ouverts : 3, à voir : 2';
+  assert.equal(said('waiting'), `attend ta réponse Claude Opus 5.6 ${means} ${work} ${last('waiting')}`);
+  assert.equal(said('stalled'), `sans progrès récent Claude Opus 5.6 servi par GPT-5.4 contexte : reste 62 % passerelle : au repos ${work} ${last('stalled')}`);
+  assert.equal(said('armed'), `au repos, boucle armée Claude Opus 5.6 ${means} messages : 0 travaux : 0 ${last('armed')}`, 'none is said');
+  assert.equal(said('finished'), `terminé Claude Opus 5.6 ${last('finished')}`, 'nothing more is left of it');
+  assert.equal(said('idle'), 'au repos Claude', 'nothing stands in for what is unknown');
+
+  const legend = page.locator('.st-chatSessionList__legend');
+  for (const width of [360, 768]) {
+    await page.setViewportSize({ width, height: 900 });
+    const drawn = await page.locator('aside li > button').evaluateAll((items) => items.map((item) => {
+      const edge = item.getBoundingClientRect();
+      const parts = [...item.querySelectorAll<HTMLElement>('span:not(.st-visually-hidden)')].filter((node) => node.checkVisibility()).map((node) => ({ node, box: node.getBoundingClientRect() }));
+      const whole = '.st-chatSessionList__served, .st-chatSessionList__fact, .st-chatSessionList__time';
+      return {
+        name: item.getAttribute('aria-label')!, height: edge.height, sign: parts[0].box.left - edge.left,
+        out: parts.filter(({ box }) => box.left < edge.left || box.right > edge.right || box.bottom > edge.bottom).map(({ node }) => node.className),
+        cut: parts.filter(({ node }) => node.matches(whole) && node.scrollWidth > node.clientWidth + 1).map(({ node }) => node.textContent),
+      };
+    }));
+    t.diagnostic(`${width} px: ${drawn.map(({ name, height }) => `${name.slice(0, 12)} ${Math.round(height)}`).join(', ')}`);
+    for (const { name, height, sign, out, cut } of drawn) assert.deepEqual({ out, cut, high: height >= 44, sign }, { out: [], cut: [], high: true, sign: drawn[0].sign }, name);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+    assert.ok((await heightOf(column)).end - (await heightOf(column.locator('st-chat-session-list'))).end <= 1, 'the list has the whole height of its column');
+    await legend.scrollIntoViewIfNeeded();
+    assert.equal(await inSight(legend), true, 'what these figures are is said under the last row');
+    await page.screenshot({ path: `/shots/phone-status-${width}.png`, animations: 'disabled' });
+  }
+  assert.equal(await legend.innerText(), (['sessions.sampled', 'sessions.overlap', 'sessions.seats'] as const).map(fr).join(' '));
+});
+
+test('should move for a session at work alone, tell red without its colour, and open no session that is finished', async (t) => {
+  const { page, desk, row } = await listed(t, sessions);
+  const ring = (sid: string) => row(sid).locator('.st-statusDot__dot').evaluate((node) => getComputedStyle(node).outlineStyle);
+  assert.deepEqual([await ring('waiting'), await ring('stuck'), await ring('stalled')], ['solid', 'solid', 'none']);
+  const moving = () => page.locator('aside').evaluate((list) => list.getAnimations({ subtree: true })
+    .map(({ effect }) => (effect as KeyframeEffect).target!.closest('button')!.getAttribute('aria-label')));
+  assert.deepEqual(await moving(), [sessions.working.name]);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  assert.deepEqual(await moving(), [], 'a person who asks for less motion sees the sign at rest');
+  await row('finished').tap({ force: true });
+  await row('idle').tap();
+  assert.equal((await desk.next('term.open')).sid, 'idle');
+  await page.locator('#main-panel').getByRole('button', { name: fr('sessions.title'), exact: true }).tap();
+  const column = page.locator('aside');
+  await column.waitFor();
+  assert.ok((await heightOf(column)).end - (await heightOf(column.locator('st-chat-session-list'))).end <= 1, 'the list that comes back over a session has the whole height too');
+});
+
 /** A session on the phone whose workstation tells no conversation. */
 async function unspoken(t: TestContext) {
   const session = await opened(t);

@@ -312,7 +312,9 @@ test('should keep split-pane open on desktop, update cat.delta badges in-place, 
   desktop.sockets[0].emit(snapshotPart(1, 'desk', 's1', [row]));
   desktop.sockets[0].emit(snapshotEnd(2, 'desk', 's1'));
   assert.match(desktop.root.textContent!, /sentropic/);
-  assert.match(desktop.root.textContent!, /Build review.*working.*Claude/s);
+  const sign = () => button(desktop.root, row.name!).querySelector('[role="img"]')!.getAttribute('aria-label');
+  assert.match(desktop.root.textContent!, /Build review.*Claude/s);
+  assert.equal(sign(), 'working');
   button(desktop.root, row.name!).click();
   desktop.sockets[0].emit(opened);
   const list = desktop.root.querySelector<HTMLElement>('aside[aria-labelledby=session-list-heading]')!;
@@ -320,7 +322,7 @@ test('should keep split-pane open on desktop, update cat.delta badges in-place, 
   assert.equal(desktop.root.querySelector<HTMLElement>('#terminal-panel')!.hidden, false);
   assert.ok(desktop.root.querySelector('[aria-current="true"]'));
   desktop.sockets[0].emit({ t: 'cat.delta', ch: 1, catSeq: 3, nodeId: 'desk', upserts: [{ ...row, workStatus: 'idle' }], removes: [] });
-  assert.doesNotMatch(list.textContent!, /working|idle/);
+  assert.equal(sign(), 'idle');
   assert.equal(desktop.surfaces[0].disposed, false);
   assert.ok(desktop.root.querySelector('[aria-label="Terminal output"]'));
   const mobile = browserFixture();

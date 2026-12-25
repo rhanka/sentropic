@@ -26,22 +26,37 @@ import type {
   TerminalInputModule,
   TerminalLeaseReleaseReport
 } from "./terminal-input.js";
+import type { ConversationModule } from "../../../../conversation/index.js";
+import { boundedTerminalPaint, type HistoryPage, type ScreenFrame } from "../../../../terminal/screen-shadow.js";
+import type { StoredShareOptInEntry } from "./share-allowlist.js";
 import type { ShareRevocationController } from "./share-revocation.js";
 import type {
   TrunkChannelContext,
   TrunkLinkTerminationCause,
   TrunkTerminalConsumer
 } from "./trunk-client.js";
-import type { CreditAvailability } from "./trunk-credit.js";
+import { MAX_CREDIT_WINDOW_BYTES, type CreditAvailability } from "./trunk-credit.js";
 import type {
   TermExit,
   TermOpen,
   TermOpened,
+  TrunkExtensionRecord,
   TrunkTerminalRecord
 } from "./types.js";
 
 export const TERMINAL_BRIDGE_DEFAULT_READ_TIMEOUT_MS = 30_000 as const;
 export const TERMINAL_BRIDGE_SHARE_CHECK_INTERVAL_MS = 250 as const;
+/** Below the 10 s the page waits. Past it, the kept output is sent instead. */
+export const TERMINAL_BRIDGE_SCREEN_TIMEOUT_MS = 8_000 as const;
+/** The lines above come with the screen only if both are ready, at the same number, by then. */
+export const TERMINAL_BRIDGE_ABOVE_TIMEOUT_MS = 500 as const;
+export const TERMINAL_BRIDGE_ABOVE_TRIES = 8 as const;
+/** The largest page of history the host gives. */
+export const TERMINAL_BRIDGE_ABOVE_LINES = 1_000 as const;
+const SCREEN_RESET = "\x18\x1bc\x1b[?2026h";
+const MAX_SCREEN_BYTES = 512 * 1024;
+const MIN_SCREEN_SEQ = 3;
+const GAP_PROBE_MS = 150;
 
 export interface NativeObserverSessionState {
   readonly id: string;
@@ -79,10 +94,27 @@ export interface NativeObserverReplay {
   readonly state?: NativeObserverSessionState;
 }
 
+export interface NativeObserverScreen {
+  readonly generation: string;
+  readonly incarnation: string;
+  readonly latestSeq: number;
+  readonly frame: ScreenFrame;
+  readonly state?: NativeObserverSessionState;
+}
+
+type NativeHistory = HistoryPage & {
+  readonly incarnation: string;
+  readonly generation?: string;
+  readonly cols?: number;
+};
+
 export interface NativeTerminalObserverClient {
   attachObserver(id: string): Promise<NativeObserverAttachment>;
   state(id: string): Promise<NativeObserverSessionState>;
   readOutput(id: string, afterSeq: number, timeoutMs?: number): Promise<NativeObserverReplay>;
+  /** Optional read-only calls. Older hosts only support retained replay. */
+  snapshot?(id: string, timeoutMs?: number): Promise<NativeObserverScreen>;
+  readHistory?(id: string, options: { readonly count: number }, timeoutMs?: number): Promise<NativeHistory>;
   close(): void;
 }
 
@@ -105,7 +137,7 @@ export interface TerminalBridgeOptions {
   readonly catalogue: Pick<
     CatalogueProjector,
     "resolveOpen" | "withShareAllowed" | "onUnavailable"
-  > & Partial<Pick<CatalogueProjector, "withLiveChatAllowed">>;
+  > & Partial<Pick<CatalogueProjector, "withLiveChatAllowed" | "conversationAllowed" | "conversationHandoff">>;
   readonly clock?: TerminalBridgeClock;
   readonly rangeIndex?: CoalescedRangeIndex;
   readonly connectNativeClient?: (
@@ -117,6 +149,8 @@ export interface TerminalBridgeOptions {
   readonly coalesceMs?: number;
   readonly onAudit?: (event: TerminalBridgeAuditEvent) => void;
   readonly input?: TerminalInputModule;
+  /** Sends the conversation of a shared session. Absent: a watch is left unanswered. */
+  readonly conversation?: ConversationModule;
   /**
    * The agent's own closure, asked before a channel opens and told about every
    * one that does.
@@ -143,10 +177,10 @@ export interface TerminalBridge extends TrunkTerminalConsumer {
    * answer the channels it closed. `createShareRevocationController` is the
    * caller; nothing else may close channels behind the bridge's back.
    */
-  revokeLocal(sid: string): readonly number[];
+  revokeLocal(sid: string, current?: StoredShareOptInEntry): readonly number[];
   /** The channels currently open for `sid`, for the closure record. */
   openChannels(sid: string): readonly number[];
-  /** The `sid`s this agent serves: those with at least one open channel. */
+  /** Includes readers parked during a socket change. */
   servedSids(): readonly string[];
   /**
    * H7 (ruling Q6): where the trunk client registers the recovery it runs when
@@ -255,8 +289,11 @@ interface ChannelState {
   closed: boolean;
   openedSent: boolean;
   attachedToInput: boolean;
+  /** Input waits for the last segment at this head. Null while choosing a repair. */
+  inputAfterSeq: number | null;
+  lastBurstOutputAt?: number;
+  gapProbe?: { seq: number; unchanged: boolean };
   exitSent: boolean;
-  awaitingInitialReplay: boolean;
   readInFlight: boolean;
   capture?: { threadId: string; originAgentSessionId: string };
   pid?: number;
@@ -266,7 +303,12 @@ interface ChannelState {
   generation?: string;
   incarnation?: string;
   client: NativeTerminalObserverClient | null;
+  cancelScreenRead?: () => void;
+  exitAfterScreen?: NativeObserverSessionState["exit"];
   assembler: TerminalOutputAssembler | null;
+  /** Last observed geometry and the last native chunk observed at that size. */
+  geometry?: { cols: number; rows: number; through: number };
+  pendingSize?: ChannelState["geometry"];
   pollTimer: unknown;
   coalesceTimer: unknown;
   lastShareCheckAtMs: number;
@@ -283,6 +325,28 @@ function shareFrame(open: TermOpen): { readonly shareRevision?: string } {
   return open.shareRevision !== undefined ? { shareRevision: open.shareRevision } : {};
 }
 
+function errorAddress({ sid, generation, incarnation }: ChannelState) {
+  return generation && incarnation ? { sid, generation, incarnation } : { sid };
+}
+
+/** Reset, scroll the last lines that fit above the grid, then paint the frame. */
+function withLinesAbove(above: NativeHistory | undefined, rows: number, screen: string): string {
+  const only = SCREEN_RESET + screen;
+  if (!above || !Array.isArray(above.lines) || !isSafeNonNegInt(above.from) ||
+      above.from + above.lines.length !== above.total) return only;
+  // Charge the reset, CRLFs and scrolling too. History never adds another credit window.
+  let room = MAX_CREDIT_WINDOW_BYTES - Buffer.byteLength(only) - (rows - 1);
+  const lines = above.lines;
+  let from = lines.length;
+  while (from > 0 && lines.length - from < TERMINAL_BRIDGE_ABOVE_LINES) {
+    const line = lines[from - 1];
+    if (typeof line !== "string" || (room -= Buffer.byteLength(line) + 2) < 0) break;
+    from--;
+  }
+  if (from === lines.length) return only;
+  return SCREEN_RESET + lines.slice(from).join("\r\n") + "\r\n" + "\n".repeat(rows - 1) + screen;
+}
+
 export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBridge {
   const catalogue = options.catalogue;
   const clock = options.clock ?? DEFAULT_CLOCK;
@@ -293,6 +357,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
   const coalesceMs = options.coalesceMs ?? TERMINAL_OUTPUT_COALESCE_MS;
   const onAudit = options.onAudit;
   const input = options.input;
+  const conversation = options.conversation;
   const shareRevocation = options.shareRevocation;
 
   const channels = new Map<number, ChannelState>();
@@ -317,6 +382,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
           continue;
         }
         if (chState.openedSent) {
+          // The catalogue removes the identity as soon as this callback returns.
           pumpSend(chState, true);
           emitExitOnceAndClose(chState, ev.exit ?? null);
         } else {
@@ -350,9 +416,11 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
   function teardownChannelLocal(chState: ChannelState, reason: TerminalChannelCloseReason): void {
     if (chState.closed) return;
     chState.closed = true;
+    chState.cancelScreenRead?.();
     if (chState.attachedToInput) {
       input?.onChannelClose(chState.ch, reason);
     }
+    conversation?.detach(chState.ch, reason === "link" || reason === "peer-close" || reason === "error");
     if (channels.get(chState.ch) === chState) {
       channels.delete(chState.ch);
     }
@@ -373,6 +441,8 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
     chState.attachedToInput = true;
     input.attachChannel({
       ch: chState.ch,
+      outputBoundary: () => !chState.closed && chState.inputAfterSeq !== null &&
+        chState.assembler!.lastSentSeq >= chState.inputAfterSeq ? chState.inputAfterSeq : null,
       sid: chState.sid,
       nativeId: chState.nativeId,
       socketPath: chState.socketPath,
@@ -395,7 +465,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
     const wasOpened = sendTermClose;
     teardownChannelLocal(chState, code === "excluded" ? "excluded" : "error");
     audit("channel-error", chState, code);
-    chState.ctx.sendControl({ t: "err", code, retryable });
+    chState.ctx.sendControl({ t: "err", ...errorAddress(chState), code, retryable });
     if (wasOpened) {
       chState.ctx.sendControl({ t: "term.close", sid: chState.sid });
     }
@@ -490,12 +560,43 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
       chState.pollTimer = null;
       if (chState.closed) return;
       void performReadAndEmit(chState);
-    }, pollIntervalMs);
+    }, chState.gapProbe ? GAP_PROBE_MS : pollIntervalMs);
+  }
+
+  // The first live eviction repaints immediately. On another, discard the
+  // stale ring and sample only the head until it settles, even with eager
+  // credit. Two quiet intervals cover even bursts arriving four times a second.
+  function waitForQuiet(channel: ChannelState, seq: number, unchanged = false): "poll" {
+    channel.gapProbe = { seq, unchanged };
+    return "poll";
   }
 
   function pauseForCredit(chState: ChannelState): void {
     clearChannelTimers(chState);
     chState.assembler?.releaseBufferForCreditPause();
+  }
+
+  function announceSize(chState: ChannelState): boolean {
+    const size = chState.pendingSize;
+    if (!size) return true;
+    let sent = false;
+    const gate = catalogue.withShareAllowed(chState.sid, () => {
+      if (!chState.closed) sent = chState.ctx.sendControl({
+        t: "x-term-size", sid: chState.sid, incarnation: chState.incarnation,
+        size: { cols: size.cols, rows: size.rows }
+      });
+    }, shareFrame(chState.open));
+    if (!gate.allowed) abortChannelWithErr(chState, gate.reason, false, true);
+    if (chState.closed) return false;
+    if (!sent) {
+      // Keep only the batch boundary. Reread its output after the notice
+      // succeeds, even if the native terminal has changed size again.
+      pauseForCredit(chState);
+      return false;
+    }
+    chState.geometry = size;
+    chState.pendingSize = undefined;
+    return true;
   }
 
   function pumpSend(chState: ChannelState, flushTail: boolean): boolean {
@@ -596,10 +697,98 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
     abortChannelWithErr(chState, "host-unavailable", true, chState.openedSent);
   }
 
-  async function performReadAndEmit(chState: ChannelState): Promise<void> {
-    if (chState.closed || chState.readInFlight || !chState.client || !chState.nativeId || !chState.assembler) {
-      return;
+  /** Enforce the budget even if the host ignores its timeout. A late reply has no side effects. */
+  async function readUntil<T>(channel: ChannelState, deadline: number, read: (ms: number) => Promise<T>) {
+    const ms = Math.ceil(deadline - clock.now());
+    if (channel.closed || ms <= 0 || ms > TERMINAL_BRIDGE_SCREEN_TIMEOUT_MS) return undefined;
+    let timer: unknown;
+    const cancelled = new Promise<undefined>(resolve => {
+      channel.cancelScreenRead = () => resolve(undefined);
+      timer = clock.setTimeout(channel.cancelScreenRead, ms);
+    });
+    try {
+      const answer = await Promise.race([read(ms), cancelled]);
+      return clock.now() < deadline ? answer : undefined;
+    } catch {
+      return undefined;
+    } finally {
+      clock.clearTimeout(timer);
+      channel.cancelScreenRead = undefined;
     }
+  }
+
+  /** Live repairs need only the grid. Never chase a moving history page during a flood. */
+  async function presentScreen(
+    channel: ChannelState, initial: ValidatedLh04State, repairFloor?: number
+  ): Promise<NativeObserverReplay | undefined> {
+    const { client, nativeId, open } = channel;
+    if (!client?.snapshot || !nativeId) return undefined;
+    const start = clock.now();
+    const linesUntil = start + TERMINAL_BRIDGE_ABOVE_TIMEOUT_MS;
+    const screenUntil = start + TERMINAL_BRIDGE_SCREEN_TIMEOUT_MS;
+    let width = initial.cols;
+    let best: NativeObserverReplay | undefined;
+    for (let tries = 0; tries < TERMINAL_BRIDGE_ABOVE_TRIES; tries++) {
+      const above = repairFloor === undefined && client.readHistory && await readUntil(channel, linesUntil,
+        ms => client.readHistory!(nativeId, { count: TERMINAL_BRIDGE_ABOVE_LINES }, ms));
+      if (best && !above) return best;
+      const shot: NativeObserverScreen | undefined = await readUntil(channel,
+        best ? linesUntil : screenUntil, ms => client.snapshot!(nativeId, ms));
+      if (!shot || channel.closed) return best;
+      const state: NativeObserverSessionState | undefined = shot.state;
+      if (shot.generation !== channel.generation || shot.incarnation !== channel.incarnation ||
+          !state || state.id !== nativeId || state.generation !== shot.generation || state.incarnation !== shot.incarnation ||
+          state.pid !== channel.pid || state.startedAt !== channel.startedAt || !validateLh04State(state)) return best;
+      let paint;
+      try { paint = boundedTerminalPaint(shot); } catch { return best; }
+      // A retry can improve history alignment, but cannot invalidate or rewind a good screen.
+      if (!paint || paint.seq < Math.max(initial.latestSeq, repairFloor ?? open.afterSeq ?? 0, best?.latestSeq ?? 0) ||
+          paint.seq > state.latestSeq || Buffer.byteLength(SCREEN_RESET + paint.data) > MAX_SCREEN_BYTES) return best;
+
+      // The host samples state after the frame. Only the frame fixes K and the grid at K.
+      const { seq, cols, rows } = paint;
+      const current = repairFloor === undefined && seq === open.afterSeq;
+      if (current && open.receivedSegBytes > 0) return best;
+      const aligned = above && above.seq === seq && (above.cols ?? width) === cols;
+      const lines = aligned && above.incarnation === shot.incarnation &&
+        (above.generation === undefined || above.generation === shot.generation) ? above : undefined;
+      // Even a contiguous resume needs a reset marker. A cut after term.opened
+      // must leave the peer at K-1 until it can apply the screen at K.
+      const gap = repairFloor !== undefined ? { fromSeq: seq - 1, toSeq: seq - 1 }
+        : open.afterSeq === null || current ? null
+        : { fromSeq: Math.min(open.afterSeq + 1, seq - 1), toSeq: seq - 1 };
+      best = {
+        generation: shot.generation, incarnation: shot.incarnation, latestSeq: seq, gap,
+        chunks: current ? [] : [{ seq, data: withLinesAbove(lines, rows, paint.data) }],
+        // An exit sampled after K+1 still has retained output to deliver.
+        state: { ...state, latestSeq: seq, cols, rows,
+          status: state.status === "exited" && state.latestSeq > seq
+            ? (initial.status === "exited" ? "stopping" : initial.status) : state.status }
+      };
+      if (current || !above || aligned || clock.now() >= linesUntil) break;
+      width = cols;
+    }
+    return best;
+  }
+
+  async function performReadAndEmit(chState: ChannelState, screen?: NativeObserverReplay): Promise<void> {
+    if (chState.closed || chState.readInFlight) return;
+    chState.readInFlight = true;
+    let next: "poll" | void;
+    try {
+      next = await dispatchNextBatch(chState, screen);
+    } catch {
+      // A malformed replay may throw after the host read, even midway through a reset.
+      abortChannelWithErr(chState, "host-unavailable", true, chState.openedSent);
+      return;
+    } finally {
+      chState.readInFlight = false;
+    }
+    if (next === "poll") schedulePoll(chState);
+  }
+
+  async function dispatchNextBatch(chState: ChannelState, screen?: NativeObserverReplay): Promise<"poll" | void> {
+    if (!chState.client || !chState.nativeId || !chState.assembler) return;
     const nowMs = clock.now();
     if (chState.openedSent && nowMs - chState.lastShareCheckAtMs >= TERMINAL_BRIDGE_SHARE_CHECK_INTERVAL_MS) {
       chState.lastShareCheckAtMs = nowMs;
@@ -609,27 +798,45 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
         return;
       }
     }
-    if (!hasUsableCredit(chState.ctx.availableOutput())) {
+    // The initial replay validates resume and gap metadata for term.opened.
+    // Only pumpSend may emit its output, and it still requires credit.
+    if (chState.openedSent && !hasUsableCredit(chState.ctx.availableOutput())) {
       pauseForCredit(chState);
       return;
     }
 
-    chState.readInFlight = true;
+    if (!announceSize(chState)) return "poll";
     let replay: NativeObserverReplay;
     try {
-      replay = await chState.client.readOutput(
+      const probe = chState.gapProbe;
+      if (probe) {
+        const state = await chState.client.state(chState.nativeId);
+        if (chState.closed) return;
+        if (state.generation !== chState.generation || state.incarnation !== chState.incarnation) {
+          return emitExitOnceAndClose(chState, null);
+        }
+        const unchanged = state.latestSeq === probe.seq;
+        if (state.status !== "exited" && !(unchanged && probe.unchanged)) {
+          return waitForQuiet(chState, state.latestSeq, unchanged);
+        }
+        chState.gapProbe = undefined;
+        chState.lastBurstOutputAt = undefined;
+      }
+      replay = screen ?? await chState.client.readOutput(
         chState.nativeId,
         chState.assembler.nextReadAfterSeq,
         readTimeoutMs
       );
     } catch {
-      chState.readInFlight = false;
       await handleReadFailure(chState);
       return;
     }
-    chState.readInFlight = false;
     if (chState.closed) return;
 
+    if (chState.openedSent && replay.gap !== null) {
+      chState.inputAfterSeq = null;
+      clearChannelTimers(chState);
+    }
     let rawState = replay.state;
     if (!rawState) {
       try {
@@ -643,8 +850,8 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
       if (chState.closed) return;
     }
 
-    const validState = validateLh04State(rawState);
-    if (!validState) {
+    const initial = validateLh04State(rawState);
+    if (!initial) {
       abortChannelWithErr(chState, "host-upgrade-required", false, chState.openedSent);
       return;
     }
@@ -653,8 +860,8 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
     if (
       replay.generation !== chState.generation ||
       replay.incarnation !== chState.incarnation ||
-      validState.generation !== chState.generation ||
-      validState.incarnation !== chState.incarnation
+      initial.generation !== chState.generation ||
+      initial.incarnation !== chState.incarnation
     ) {
       if (chState.openedSent) {
         pumpSend(chState, true);
@@ -665,72 +872,106 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
       return;
     }
 
-    if (!chState.openedSent) {
-      if (chState.open.receivedSegBytes > 0) {
-        if (replay.gap !== null || !chState.assembler.validateResumeFirstChunk(replay.chunks[0])) {
-          abortChannelWithErr(chState, "resume-unavailable", false, false);
-          return;
-        }
+    if (!chState.openedSent && chState.open.receivedSegBytes > 0 && !screen &&
+        (replay.gap !== null || !chState.assembler.validateResumeFirstChunk(replay.chunks[0]))) {
+      abortChannelWithErr(chState, "resume-unavailable", false, false);
+      return;
+    }
+    if (!screen && replay.gap) {
+      // The K-1 reset marker cannot prune another reader's coalesced ranges.
+      rangeIndex.pruneBefore(chState.sid, initial.generation, initial.incarnation, replay.gap.toSeq + 1);
+    }
+    // A credit pause can span the whole quiet interval without an empty poll.
+    if (chState.lastBurstOutputAt !== undefined && clock.now() - chState.lastBurstOutputAt >= 2 * GAP_PROBE_MS) {
+      chState.lastBurstOutputAt = undefined;
+    }
+    if (chState.openedSent && replay.gap !== null) {
+      // Only a gap in this incarnation supersedes its pending tail.
+      const after = chState.assembler.lastSentSeq;
+      chState.assembler.resetForGap(after);
+      if (chState.lastBurstOutputAt !== undefined && initial.status !== "exited") {
+        return waitForQuiet(chState, initial.latestSeq);
       }
+      screen = await presentScreen(chState, initial, Math.max(
+        MIN_SCREEN_SEQ, after + 1, replay.latestSeq, replay.gap.toSeq, replay.chunks.at(-1)?.seq ?? 0
+      ));
+      if (chState.closed) return;
+      if (screen) replay = screen;
+      chState.lastBurstOutputAt = clock.now();
+    } else if (chState.lastBurstOutputAt !== undefined && initial.latestSeq > chState.assembler.lastSentSeq) {
+      chState.lastBurstOutputAt = clock.now();
+    }
+    const validState = screen ? validateLh04State(screen.state)! : initial;
+    if (!chState.openedSent || replay.gap !== null) {
+      if (replay.gap || screen) chState.inputAfterSeq = validState.latestSeq;
+      if (replay.gap !== null) chState.assembler.resetForGap(replay.gap.toSeq);
 
-      if (replay.gap !== null) {
-        rangeIndex.pruneBefore(chState.sid, chState.generation!, chState.incarnation!, replay.gap.toSeq + 1);
-        chState.assembler.resetForGap(replay.gap.toSeq);
-      }
-
+      let opened = false;
       const shareRes = catalogue.withShareAllowed(chState.sid, () => {
         if (chState.closed) return;
         if (replay.gap !== null) {
-          chState.ctx.sendControl({
+          const sent = chState.ctx.sendControl({
             t: "term.gap",
             sid: chState.sid,
             fromSeq: replay.gap.fromSeq,
             toSeq: replay.gap.toSeq
           });
+          if (!sent || chState.closed) return;
         }
-        chState.ctx.sendControl({
+        opened = chState.ctx.sendControl({
           t: "term.opened",
           ...buildTermOpened(chState, validState, replay.gap, replay.terminalModePrefix)
         });
       }, shareFrame(chState.open));
       if (!shareRes.allowed) {
-        abortChannelWithErr(chState, shareRes.reason, false, false);
+        abortChannelWithErr(chState, shareRes.reason, false, chState.openedSent);
+        return;
+      }
+      if (chState.closed) return;
+      if (!opened) {
+        teardownChannelLocal(chState, "link");
+        chState.ctx.close();
         return;
       }
       chState.openedSent = true;
       chState.lastShareCheckAtMs = clock.now();
-      chState.awaitingInitialReplay = false;
       attachChannelToInput(chState);
-    } else if (replay.gap !== null) {
-      rangeIndex.pruneBefore(chState.sid, chState.generation!, chState.incarnation!, replay.gap.toSeq + 1);
-      chState.assembler.resetForGap(replay.gap.toSeq);
-      const shareRes = catalogue.withShareAllowed(chState.sid, () => {
-        if (chState.closed) return;
-        chState.ctx.sendControl({
-          t: "term.gap",
-          sid: chState.sid,
-          fromSeq: replay.gap!.fromSeq,
-          toSeq: replay.gap!.toSeq
-        });
-        chState.ctx.sendControl({
-          t: "term.opened",
-          ...buildTermOpened(chState, validState, replay.gap, replay.terminalModePrefix)
-        });
-      }, shareFrame(chState.open));
-      if (!shareRes.allowed) {
-        abortChannelWithErr(chState, shareRes.reason, false, true);
-        return;
-      }
     }
 
-    chState.assembler.pushChunks(replay.chunks, clock.now());
+    // A native replay gives one size for the batch. A gap already supplied it
+    // in term.opened. Otherwise finish old output (including a partially sent
+    // chunk read back after a credit pause) before changing the reader's grid.
+    const previous = chState.geometry;
+    const { cols, rows } = validState;
+    const geometry = { cols, rows, through: Math.max(
+      replay.gap ? 0 : previous?.through ?? 0, chState.assembler.lastSentSeq, replay.chunks.at(-1)?.seq ?? 0
+    ) };
+    if (previous && !replay.gap && (previous.cols !== cols || previous.rows !== rows)) {
+      if (previous.through > chState.assembler.lastSentSeq) {
+        chState.assembler.pushChunks(replay.chunks.filter(chunk => chunk.seq <= previous.through), clock.now());
+        if (!pumpSend(chState, true)) {
+          if (!chState.closed) pauseForCredit(chState);
+          return;
+        }
+        if (previous.through > chState.assembler.lastSentSeq) {
+          return "poll";
+        }
+      }
+      chState.pendingSize = geometry;
+      if (!announceSize(chState)) return "poll";
+    } else chState.geometry = geometry;
+    if (screen?.chunks[0]) chState.assembler.pushScreen(screen.chunks[0]);
+    else chState.assembler.pushChunks(replay.chunks, clock.now());
 
     const isExited = validState.status === "exited";
+    if (isExited) clearChannelTimers(chState);
     const drained = pumpSend(chState, isExited);
     if (chState.closed) return;
 
     if (isExited) {
-      emitExitOnceAndClose(chState, validState.exit);
+      if (!chState.assembler.hasPendingData()) emitExitOnceAndClose(chState, validState.exit);
+      else if (screen) chState.exitAfterScreen = validState.exit;
+      else pauseForCredit(chState); // Reread only the unsent native suffix on credit.
       return;
     }
 
@@ -738,7 +979,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
       if (chState.assembler.hasPendingData()) {
         scheduleCoalesceFlush(chState);
       }
-      schedulePoll(chState);
+      return "poll";
     }
   }
 
@@ -828,27 +1069,36 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
 
     chState.pid = rawState.pid;
     chState.startedAt = rawState.startedAt;
-    const effectiveAfterSeq = chState.open.afterSeq ?? 0;
-    if (chState.open.afterSeq !== null && chState.open.afterSeq > validState.latestSeq) {
+    const { afterSeq, receivedSegBytes } = chState.open;
+    // A gap for screen K gives the peer K-1 before any segment arrives. Even
+    // with zero prefix bytes that cursor is indistinguishable from applied
+    // output. Neither a new share nor another reader's credit proves delivery.
+    const possibleGap = afterSeq !== null && afterSeq >= MIN_SCREEN_SEQ - 1;
+    const tryScreen = possibleGap || (validState.latestSeq >= MIN_SCREEN_SEQ && (afterSeq === null || receivedSegBytes > 0));
+    const screen = tryScreen ? await presentScreen(chState, validState) : undefined;
+    if (chState.closed) return;
+    // The earlier state may lag the cursor. Only a validated frame can supersede it.
+    const beyondHead = afterSeq !== null && (afterSeq > validState.latestSeq ||
+      (afterSeq === validState.latestSeq && receivedSegBytes > 0));
+    // Never splice a raw suffix onto a possibly missing screen, even when
+    // the earlier state reply placed the cursor at the head.
+    if (!screen && (possibleGap || beyondHead || (afterSeq === null && receivedSegBytes > 0))) {
       abortChannelWithErr(chState, "resume-unavailable", false, false);
       return;
     }
-    if (effectiveAfterSeq === validState.latestSeq && chState.open.receivedSegBytes > 0) {
-      abortChannelWithErr(chState, "resume-unavailable", false, false);
-      return;
-    }
-
+    const effectiveAfterSeq = afterSeq ?? 0;
     chState.assembler = new TerminalOutputAssembler({
       sid: chState.sid,
       generation: validState.generation,
       incarnation: validState.incarnation,
       afterSeq: effectiveAfterSeq,
-      receivedSegBytes: chState.open.receivedSegBytes,
+      receivedSegBytes: screen ? 0 : receivedSegBytes,
       rangeIndex,
       coalesceMs
     });
 
-    if (effectiveAfterSeq === validState.latestSeq && chState.open.receivedSegBytes === 0) {
+    if (!screen && effectiveAfterSeq === validState.latestSeq && receivedSegBytes === 0) {
+      chState.geometry = { cols: validState.cols, rows: validState.rows, through: effectiveAfterSeq };
       const shareRes = catalogue.withShareAllowed(chState.sid, () => {
         if (chState.closed) return;
         chState.ctx.sendControl({
@@ -869,10 +1119,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
       return;
     }
 
-    chState.awaitingInitialReplay = true;
-    if (hasUsableCredit(chState.ctx.availableOutput())) {
-      await performReadAndEmit(chState);
-    }
+    await performReadAndEmit(chState, screen);
   }
 
   return {
@@ -909,13 +1156,17 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
      * nothing native here -- the store is already revoked -- but stop the
      * channels so output ends where the acknowledgement says it does.
      */
-    revokeLocal(sid: string): readonly number[] {
+    revokeLocal(sid, current): readonly number[] {
       const closed: number[] = [];
       for (const chState of [...channels.values()]) {
         if (chState.closed || chState.sid !== sid) continue;
+        // A delayed signal for an earlier opt-in must leave a new one alone.
+        if (current && chState.open.shareRevision === current.shareRevision) continue;
         abortChannelWithErr(chState, "excluded", false, chState.openedSent);
         closed.push(chState.ch);
       }
+      conversation?.withdraw(sid, current &&
+        JSON.stringify([sid, current.hostGeneration, current.incarnation, current.shareRevision]));
       return closed;
     },
 
@@ -929,7 +1180,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
     },
 
     servedSids(): readonly string[] {
-      const served = new Set<string>();
+      const served = new Set(conversation?.parkedSids());
       for (const chState of channels.values()) {
         if (!chState.closed) served.add(chState.sid);
       }
@@ -967,9 +1218,6 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
       if (!isSafeNonNegInt(open.receivedSegBytes)) {
         return { ok: false, code: "invalid-open", retryable: false };
       }
-      if (open.afterSeq === null && open.receivedSegBytes > 0) {
-        return { ok: false, code: "resume-unavailable", retryable: false };
-      }
       if (open.cols !== undefined && !isSafePosInt(open.cols)) {
         return { ok: false, code: "invalid-open", retryable: false };
       }
@@ -985,8 +1233,8 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
         closed: false,
         openedSent: false,
         attachedToInput: false,
+        inputAfterSeq: 0,
         exitSent: false,
-        awaitingInitialReplay: false,
         readInFlight: false,
         client: null,
         assembler: null,
@@ -1003,15 +1251,14 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
       const chState = channels.get(ch);
       if (!chState || chState.closed || !hasUsableCredit(available)) return;
 
-      if (chState.awaitingInitialReplay && chState.assembler && !chState.openedSent && !chState.readInFlight) {
-        void performReadAndEmit(chState);
-        return;
-      }
-
       if (chState.openedSent && chState.assembler) {
-        if (chState.assembler.hasPendingData()) {
-          pumpSend(chState, false);
+        if (chState.gapProbe) return schedulePoll(chState);
+        if (chState.exitAfterScreen !== undefined) {
+          pumpSend(chState, true);
+          if (!chState.closed && !chState.assembler.hasPendingData()) emitExitOnceAndClose(chState, chState.exitAfterScreen);
+          return;
         }
+        if (chState.assembler.hasPendingData() && !pumpSend(chState, false)) return;
         if (!chState.closed && !chState.readInFlight && hasUsableCredit(chState.ctx.availableOutput())) {
           void performReadAndEmit(chState);
         }
@@ -1040,6 +1287,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
           case "term.stop":
             chState.ctx.sendControl({
               t: "err",
+              ...errorAddress(chState),
               code: "channel-not-ready",
               retryable: true
             });
@@ -1081,6 +1329,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
         case "term.stop":
           chState.ctx.sendControl({
             t: "err",
+            ...errorAddress(chState),
             code: "control-unavailable",
             retryable: false
           });
@@ -1089,6 +1338,26 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
         default:
           break;
       }
+    },
+
+    onConversationWatch(ch: number, record: TrunkExtensionRecord): void {
+      const chState = channels.get(ch);
+      const shareRevision = chState?.open.shareRevision;
+      if (disposed || !conversation || !catalogue.conversationHandoff || !chState?.openedSent || chState.closed || !shareRevision ||
+          !chState.generation || !chState.incarnation || !isSafePosInt(chState.pid)) return;
+      const { generation, incarnation } = chState;
+      conversation.watch({
+        ch,
+        sid: chState.sid,
+        pid: chState.pid,
+        identity: JSON.stringify([chState.sid, chState.generation, chState.incarnation, shareRevision]),
+        allowed: async () => !chState.closed &&
+          await catalogue.conversationAllowed?.(chState.sid, shareRevision, generation, incarnation) === true &&
+          await chState.ctx.authorized() && !chState.closed,
+        handoff: catalogue.conversationHandoff(chState.sid, shareRevision, generation, incarnation,
+          async () => !chState.closed && await chState.ctx.authorized() && !chState.closed),
+        send: (event, current) => (chState.closed ? 0 : chState.ctx.sendMeasured(event, current))
+      }, record);
     },
 
     onClose(ch: number, reason: "peer-close" | "link"): void {
@@ -1107,6 +1376,11 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
 
     onLinkTerminated(info: { readonly cause: TrunkLinkTerminationCause; readonly at: number }): void {
       input?.onLinkTerminated(info);
+      void conversation?.dispose();
+    },
+
+    async stopConversations() {
+      await conversation?.dispose();
     },
 
     dispose(): void {
@@ -1117,6 +1391,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
         teardownChannelLocal(chState, "dispose");
       }
       input?.dispose();
+      void conversation?.dispose();
       rangeIndex.clear();
     }
   };

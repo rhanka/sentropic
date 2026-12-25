@@ -72,8 +72,7 @@ const TRUNK_MODULES = [
 
 /**
  * §8: the production consumers of the trunk surface, one `file -> module#name`
- * line per imported name, pinned exactly. Today the set is empty — no
- * production module consumes the trunk yet — so a new consumer fails here
+ * line per imported name, pinned exactly. A new consumer fails here
  * until it is reviewed into this table, and a reviewed entry may import the
  * two entry points only: the standalone bounded-algorithm factories stay
  * reachable from trunk-internal and test code, never from a second
@@ -83,6 +82,19 @@ const PINNED_CONSUMERS: readonly string[] = [
   'workstation/catalogue-privacy/privacy.ts -> trunk/index.ts#TrunkCatalogueSourceRow',
   'workstation/catalogue-privacy/privacy.ts -> trunk/index.ts#sanitizeTrunkLabel',
   'workstation/catalogue-privacy/types.ts -> trunk/index.ts#TrunkCatalogueSourceRow',
+  // Type only: the workstation projects display fields from the public approval contract.
+  'workstation/conversation/approval.ts -> trunk/index.ts#SxApproval',
+  'workstation/conversation/claude-turns.ts -> trunk/index.ts#SxData',
+  'workstation/conversation/history.ts -> trunk/index.ts#TRUNK_DAY1_RECORD_MAX_BYTES',
+  'workstation/conversation/history.ts -> trunk/index.ts#trunkRecordJcsBytes',
+  'workstation/conversation/history.ts -> trunk/index.ts#validateTrunkEnvelope',
+  'workstation/conversation/index.ts -> trunk/index.ts#isSxWatch',
+  'workstation/conversation/journal.ts -> trunk/index.ts#SxWatch',
+  'workstation/conversation/journal.ts -> trunk/index.ts#TRUNK_DAY1_RECORD_MAX_BYTES',
+  'workstation/conversation/journal.ts -> trunk/index.ts#acceptsSxWatch',
+  'workstation/conversation/journal.ts -> trunk/index.ts#isSxRecord',
+  'workstation/conversation/journal.ts -> trunk/index.ts#trunkRecordJcsBytes',
+  'workstation/conversation/stream.ts -> trunk/index.ts#SxWatch',
   'workstation/link/node-adapter.ts -> trunk/index.ts#TrunkAttachmentScope',
   'workstation/link/node-adapter.ts -> trunk/index.ts#TrunkInboundResult',
   'workstation/link/node-adapter.ts -> trunk/index.ts#TrunkLinkCapability',

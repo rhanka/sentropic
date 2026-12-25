@@ -1,85 +1,64 @@
-# Fix: Take control back from a page that is gone (`fix/remote-retake-control`)
+# Feature: Read a Claude session from Remote (`integ/cluster-mesh-remote-conversation`)
 
 ## Objective
-- [ ] A page closes while it holds control. The same person opens Remote again and takes control at once, instead of reading "another connection has control" with no way out.
-
-## Rule
-- An acquire that meets a lease on the same terminal takes it over at once when all hold: the page of the holder is gone (its browser has no socket and the lease is in grace), and the holder is the same user, in the same tenant and mesh, as the requester.
-- The acquire passes every check it passes today (base, opt-in, session, grant or passkey, audit, deadlines): none removed, none added. The takeover happens only when the acquire is authorized, never at a mere request: a refused or abandoned request leaves the old lease as it is.
-- Order, close then acquire: the broker forgets the old epoch, closes the old channel (and the one a resume left behind), and sends the new acquire in the same turn, on the same ordered link. The workstation ends the old lease as it reads the close, before it reads the acquire, and grants only a terminal without a controller: there are never two. Nothing waits. A native host that still holds the old lease answers `refused-held`; nothing asks again by itself. No input of the old epoch is replayed or moved. The old page, if it comes back, is told that it lost control and does not get it back by itself.
-- One acquire at a time on a terminal, until the workstation answers it: an answer names no request. Without an answer in 30 s, that request alone ends with `refused-held`; the link and its other sessions stay, and a late grant is given back. A page that leaves before the answer closes its channel, and the workstation decides for the next request.
-- A record of control is read only where it can be the answer: a refusal while an acquire is asked, with no epoch or the current one; a loss with the epoch it ends; a generation and incarnation, when named, the ones of the channel. A record that ends a channel names its session, also on a channel the site has retired; a record on a channel that the site no longer knows names nothing.
-- When a session leaves the list or the workstation withdraws it on a channel, the broker drops only that session's pages, leases, requests, tickets and passkey steps. Its channels close after 5 s unless the workstation has already closed them. The connection grant continues to cover other sessions. A fresh passkey is required for the withdrawn session after it returns. A change of key or owner for the same node in the same tenant and mesh, an emergency stop or explicit workstation withdrawal invalidates all grants. The table below gives the event order.
-- The workstation refuses one operation with `err not-controller` and keeps its channel: the control ends there, the terminal stays. A failed check or write while a request waits answers that page, and asks nothing of the workstation. A request is refused at once while the workstation is away, or while a page that comes back waits for its answer; a request already asked ends when the workstation goes away. A stop, a resize or an input acts only under the lease it was asked under.
-- Nothing changes between two open pages, for another user, or when the workstation link is cut while the pages are open.
-- One audit event names the takeover: `control-taken-over`.
-
-## Withdrawal and removal: one state machine
-One per session of a workstation, held on its node (`#withdraw` in `packages/remote/src/broker/broker.ts`). A **mark** says what withdrew the session: `channel`, the workstation on one of its channels; `list`, the list shown, which left it out.
-
-| Event \ State | **Shared** (no mark) | **Withdrawn** (mark `channel`) | **Left out** (mark `list`) |
-|---|---|---|---|
-| **W**: `term.closed {opt-out}` or `err {excluded}` on an open, opening, parked or retired channel | Every page of this session gets one opt-out exit. Drop this session's rights as at R. Delay closes 5 s except for a refused open or a channel already closed. → Withdrawn | No second exit or drop. → Withdrawn | Its rights went at R. Keep the stronger mark. → Withdrawn |
-| **R**: list removal, omission or confirmed workspace refusal | Pages exit without a cause. Drop this session's rights immediately, including tickets and held requests, even with no channel. Delay closes 5 s. Each newly known loss counts once per SID. One wire list may remove A now and B on its verdict. Neither advances the global fence or touches C. → Left out | No second drop. → Withdrawn | No second drop, including a delta after refusal. → Left out |
-| **N**: fresh upsert or completed snapshot naming the session | Same authorized row stays shared. A new identity must pass the checks. | A later positive list permits verification. Until it succeeds the session stays unavailable. → Shared on success | Same as Withdrawn. → Shared on success |
-| **C**: successful check without a new listing of this SID | Keep lease and grant. End any workspace grace. → Shared | Keep the channel mark. → Withdrawn | A retained raw row is shown again. It still needs a new passkey. → Shared |
-| **D**: offline and same-identity redial, before the first list | Show offline. Queue authorized opens. Reopen on admission and sync surviving epochs. First omission is R. → Shared | Deny opens during both phases. Other terminals resume. → Withdrawn | Deny opens during both phases. Other terminals resume. → Left out |
-| **O**: a page opens or resumes | Forward only if the row is verified, operable and authorized. No new view during workspace grace. → Shared | Return `not-available` on that channel. No forward. A listed row is inoperable and excluded. → Withdrawn | Return `not-available` on that channel. No forward. → Left out |
-| **S** — snapshot in progress, then W before its end | Use the prior list until W. W wins over that snapshot. → Withdrawn | No unmask at end. → Withdrawn | W promotes the mark. No unmask at end. → Withdrawn |
-| **T** — watch stops and restarts | Keep the last checked state. Apply an already credited removal as R. → Shared absent R | Keep the mark. → Withdrawn | Keep the mark. → Left out |
-| **V** — verification pending | Keep the last checked row only while the same share and workspace remain operable. A raw omission or refusal of that row is R immediately, even during a newer pending check. A newer verified row supersedes an old answer. | Deny access. A fresh N permits checking, with no access until success. | Deny access until the check succeeds. |
-| **G** — verifier timeout or unavailable database, including a timeout while offline | Keep the previous verified row and existing terminal control for at most 10 s from the first miss. No new control, approval or preview. Repeated misses keep the original deadline. Other verified workspaces have independent checks and deadlines. → Shared in grace | No new rights. → Withdrawn | No new rights. → Left out |
-| **X** — 10 s without a fresh verdict | Apply R even offline. → Left out | No second drop. → Withdrawn | No second drop. → Left out |
-| **E** — catalogue error on channel 1 | Clear displayed rows, deny opens, keep any deadline and wait for a fresh snapshot. | Same failure handling. Keep the mark until N. | Same failure handling. Keep the mark until N. |
-| **F** — key or owner change for the node, emergency stop or explicit whole-workstation withdrawal | Advance the global fence once. Invalidate all grants, requests, tickets and leases. | Same global invalidation, including the other sessions. | Same global invalidation, including the other sessions. |
-
-- A refusal includes a missing membership or malformed identity record. It applies immediately to the still-verified row, even after the 2 s query deadline or link loss. A successful check of a newer list supersedes a late refusal or timeout. Rows without a verified predecessor never enter grace. Credit failure after publication puts the link offline after applying R. A W received on a retained binding after a new listing is authoritative for its SID because it carries no revision.
-- `tests/control-withdrawal.test.ts` exercises both forms of N, both wire forms of R, W, D and O with verification enabled. Each case probes both open and resume on fresh channels, counts per-session revocations, checks the global fence and tests input on B. The workspace stories cover C, refusal and a legal removal after refusal. Separate cases check held proofs, tickets, delayed closes, an unopened SID, multiple losses, identity replacement, explicit global revocation and emergency stop.
-- Not part of it: `revokeShare(sid)` of the server API (`h2a remote off` known to the site, with no node), unchanged.
+- [ ] From Remote, a person reads the conversation of a shared Claude session running on their workstation, sees what it writes and what it waits for, and opens its terminal at the present; the workstation decides what may leave.
 
 ## Scope / Guardrails
-- [x] From `origin/main` at `e2b5bfb286`; isolated worktree `tmp/remote-retake-control`.
-- [x] Make targets use `ENV=test-remote-retake` or `ENV=test-remote-retake-r6` last. No host port is used. Heavy gates run in CI.
-- [x] Server only through round 6. The merge allows one page change under `BR1343-EX2`. The workstation, routes, database and durations stay unchanged.
-- [x] Commits of at most 150 changed lines; no attribution trailer; no force-push; no merge to main.
+- [x] Scope limited to `packages/cluster-mesh`, the release versions (`BRCV-EX1`) and the Remote unlock test (`BRCV-EX3`).
+- [x] No migration, no route, no new runtime dependency.
+- [x] Make-only workflow; `ENV=test-cm-conversation` as the last argument; heavy gates run in the CI.
+- [x] Isolated worktree `tmp/cm-integration`; the root workspace stays untouched.
+- [x] All new text in English; no attribution trailer; no force-push; no merge to main from this session.
+- [ ] Commits of at most 150 changed lines: not met for 4 of 190 non-merge commits before this plan (largest 252), nor for the commit that replaces the inherited plan.
 
 ## Branch Scope Boundaries (MANDATORY)
-- **Allowed Paths**:
+- **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
-  - `packages/remote/**`
-- **Forbidden Paths**: every other path, including the root `Makefile`, `docker-compose*.yml`, `.github/**`, `apps/**`, `packages/cluster-mesh/**` and `packages/remote/src/ui/**` except the file under `BR1343-EX2`.
-- **Conditional Paths**: `spec/SPEC_EVOL_REMOTE_FASTLANE.md` under `BR1343-EX1` and `packages/remote/src/ui/terminal/view.ts` under `BR1343-EX2` only.
-- **Exception process**: `BR1343-EXn`, reported to the conductor with rationale, impact and rollback before use.
-  - `BR1343-EX1`, asked by the conductor on 23 December 2026, who reports the agreement of sentropic: sections 5.4 and 7.5 of `spec/SPEC_EVOL_REMOTE_FASTLANE.md` stop stating the opposite of the rule. Reason: the specification has to describe the takeover before it is merged. Impact: none on the program. Rollback: revert the commit.
-  - `BR1343-EX1` extended by the 24 December round 6 mandate, m2. Align only the RM-S acceptance sentence in §10.2 with §5.4. Documentation only. Revert that sentence to roll back.
-  - `BR1343-EX2`, owner GO on 24 December, for ds review. Let the terminal recognize the loss that ends an input sync so the first press can ask for control. Keep key and output gates intact. Revert the merge fix and its digest together to roll back.
+  - `packages/cluster-mesh/**`
+  - `packages/remote/tests/browser-gate/unlock.browser.ts`
+- **Forbidden Paths (must not change in this branch)**:
+  - `Makefile`
+  - `docker-compose*.yml`
+  - `.cursor/rules/**`
+  - `plan/NN-BRANCH_*.md`
+  - `api/**`, `ui/**`, `apps/**` and `packages/remote/**`, except under `BRCV-EX1` and `BRCV-EX3`
+- **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
+  - `package-lock.json`
+  - `api/package-lock.json`
+  - `packages/remote/package.json`
+  - `.github/workflows/**`
+- **Exception process**:
+  - Declare exception ID `BRCV-EXn` in `## Feedback Loop` before touching any conditional/forbidden path.
+  - Include reason, impact, and rollback strategy.
 
 ## Feedback Loop
-- [ ] `BRTC-FL1` — `attention`: the phone-size trial measured 60.9 s before a reloaded page could take control. The grace of the server is 30 s. The rest is in the page: after `refused-held` it keeps its passkey step open and its button grey for up to 60 s (`packages/remote/src/ui/step-up/port.ts`). Nothing is sent to a refused page when control becomes free, so it has to ask again. Both belong to the pages, outside this branch.
-- [x] `BRTC-FL2` — `attention`: the workstation answers a refused or ended control with the channel and the session only, without the generation and incarnation of the terminal. The broker ignored those answers; it now reads them, as cluster-mesh 0.48.3 writes them (`tests/control-workstation.test.ts`). The records themselves belong to `packages/cluster-mesh`.
-- [x] `BRTC-FL3` — `attention`: if the workstation link is also cut after the page is gone, the workstation keeps its own lease for 30 s after the cut and no channel is left to release it on: the request stays `refused-held` until then. Once both graces are over, one press takes control, against cluster-mesh as it runs (`tests/control-workstation.test.ts`).
-- [ ] `BRTC-FL4` — `attention`: the broker sends no ping to the pages. A page that disappears without closing its connection still counts as open, and the takeover does not apply to it. Open, owner ds (the page answers the ping), in a lot of its own on the server.
-- [x] `BRTC-FL5` — `attention`: `spec/SPEC_EVOL_REMOTE_FASTLANE.md` stated the former rule in sections 5.4 and 7.5. Amended under `BR1343-EX1`.
-- [x] `BRTC-FL6` — `attention`: section 5.4, point (2), of the specification described a release and a wait of 30 s before the new acquire. It now describes the close then the acquire in one turn, and the old lease kept up to the authorized close, under `BR1343-EX1`, as the conductor asked (`REVIEW-1343-r3` m4).
-- [x] `BRTC-FL7` — `attention`: `term.closed { reason: opt-out }` on an open channel released and closed at once, and its page read a plain exit before the one with the cause. It now ends the channel and the lease without a frame back, with one exit that keeps the cause. `tests/r3-acceptance.test.ts` (SAT-19, pinned) checks that; its digest is updated.
-- [ ] `BRTC-FL8` — `attention`: a frame the site sends while the workstation retires the same channel still crosses it, and the workstation cuts the link for a channel it no longer has. The site part is done: a session that leaves the list closes its channels 5 s later, unless the workstation did, tested in both orders with another terminal open. When 257 closes wait on one link at once, the oldest goes at once and can still cross (`REVIEW-1343-r3` m1). Open, owner sentropic: a close that ignores a retired channel, in `packages/cluster-mesh`.
-- [ ] `BRTC-FL9` — `attention`: the page part is outside this scope: `taken-back` must not end the terminal (`ui/terminal/view.ts:896-902`), and the offline marker sent when the workstation leaves a question unanswered is the one of a cut link. Open, owner ds.
-- [ ] `BRTC-FL10` — `attention`: a request that the workstation never answers ends for its page after 30 s, but the terminal takes no other request until an answer or a cut, as the rule wants, with no bound. Another terminal keeps its control and its input meanwhile (`tests/control-records.test.ts`). A bounded way out needs a fresh channel on an explicit press. Open, owner sentropic.
-- [ ] `BRTC-FL11` — `attention`: after a late pong, the site closes the link; if that close is lost, the workstation redials only 47 s after its last pong, past the grace of 30 s, and the page has lost its lease by then. Both closes are tested against cluster-mesh as it runs, with its redial and the input after (`tests/control-workstation.test.ts`); the replay is not. The redial is in `packages/cluster-mesh` (`trunk-client.ts`). Open, owner sentropic.
-- [x] `BRTC-FL12` — reversed in r5 by the conductor: a session that leaves a list takes only its own grant, lease, requests and channels (a failed read on a slow disk makes a live session leave the list about every 8 minutes; the owner closes sessions often). Done in `7cbef30736`. Round 6 applies the same rule to W under FL13.
-- [x] `BRTC-FL13` — conductor decision, round 6. W drops only the named session's rights, even when it precedes R by 0.4–1.2 s. An explicit workstation revocation uses global invalidation. The wire has no distinct whole-workstation signal. A list dropping all sessions revokes each of them.
-- [ ] `BRTC-FL14` — `minor`: a node id that changes with the same enrolment reads as another workstation in the same scope: a grant of before covers it, as any workstation added to the scope (not changed here). Two owners of one tenant with one node id each take every grant when the other dials. A session that leaves a list is left on every connection, not only those of its owner: a page of another owner, with a session of the same `sid`, asks a passkey again on it (availability only; a `sid` is minted by its workstation). Owner: sentropic.
+- [x] `BRCV-EX4` — `attention` (CONTROL-0510) — `packages/remote/tests/control-workstation.test.ts`. Check addressed refusals and the five-second native release deadline in 0.51.0 while retaining 0.48.3 records. Test only. Revert this patch to restore the previous expectations.
+- [x] `BRCV-EX3` — `attention` (CM-CI-3) — `packages/remote/tests/browser-gate/unlock.browser.ts`. The socket can hide the banner before the recovery POST completes. Wait for the reply and its visible confirmation within the same deadline. Test only. Revert this patch to restore the banner-only wait.
+- [x] `BRCV-EX1` — `attention`: `package-lock.json`, `api/package-lock.json`, `packages/remote/package.json` (`clusterMeshCandidate`). Reason: the CI asks for a version bump of cluster-mesh and these files mirror that number. Impact: version strings only, no dependency change. Rollback: restore `0.48.3` in the three files.
+- [x] `BRCV-EX2` — `attention`: the comments leaf accepts cluster-mesh below `0.52.0` (`packages/cluster-mesh/src/modules/catalog.ts`, `packages/cluster-mesh/tests/modules/registry.spec.ts`), as each release raised it before. Reason: `validate-cluster-mesh (comments installed)` refused `0.51.0`. Both files are already in the allowed paths; this line records the change of an accepted range. Impact: one range and its test. Rollback: revert the commit.
+- [ ] `BRCV-FL1` — `attention` (review, minor): a `down` that joins a `killed` stop now keeps 1,500 ms for its private cleanup; `down` then `lifetime-exceeded` still loses the hard-expiry scan.
+- [x] `BRCV-FL2` — `attention` (review, minor): corrected; an unreadable boot time disables parking for that pool of readers.
+- [ ] `BRCV-FL3` — `attention` (review, minor): after a failed directory sync, a published withdrawal now signals the agent and reports `deny-unconfirmed`; a published grant is still reported as unavailable.
+- [x] `BRCV-FL4` — `acknowledge`: `SEND_WAIT_NOTICES` is `true`; that the page removes resolved cards is not verified from this branch.
+- [ ] `BRCV-FL5` — `attention`: still to be done: the official test suite, the trial of the whole with a real Claude session, and a real browser on the joined opening. The sentence lot passed its real-Claude check (5 of 5), and so did the mandatory live check on the follow-up lot (5 of 5), before the second terminal lot was joined.
+- [x] `BRCV-FL6` — `attention`: corrected; a fresh watch republishes unchanged summaries, and after a refused list the first changed list that fits restarts the watch once.
+- [ ] `BRCV-FL7` — `attention`: a second watch is counted as credit.
+- [ ] `BRCV-FL8` — `attention`: mixed versions are unchanged; an older CLI or worker can leave private files without warning, and refuses the whole share list once a history agreement is recorded.
+- [ ] `BRCV-FL9` — `attention` (review of the sentence lot, five minors): in two fault cases the notice can precede the sentence within one refresh; an unchanged file skips the replay binding, with no disclosure; a finished file without removal token stays until the reader removes it; with a misaligned transcript the end of a sentence is left out behind a gap.
+- [ ] `BRCV-FL10` — `attention`: terminal opening limits: output is not masked, as before; a whole cursor of 2 or more needs a validated screen, otherwise the resume is refused and a fresh open is needed; a change of height alone can lose lines above until h2a refreshes its history; live resize needs the relay of stp-apps and the page; tmux sessions stay not operable.
+- [x] `BRCV-FL11` — `acknowledge`: terminal reviews closed. Second review: 0 blocker, and its last major is corrected in this branch (a contiguous replacement screen is marked before its first byte). Review of the follow-up lot and of its join: PASS, 0 blocker, 0 major, 4 minors (`BRCV-FL12`). The last lot (CI and terminal corrections) has no independent review of its own.
+- [ ] `BRCV-FL12` — `attention` (review, four minors): a refused catalogue that stays unchanged keeps conversations closed until a change or a reconnection; one unreadable boot time disables parking until the worker restarts; a dead sender whose process id is reused can block the confirmation of a stop; the comment above `SEND_WAIT_NOTICES` still states the former precondition.
 
 ## AI Flaky tests
-- [x] N-A: no AI provider in this scope.
+- [x] N-A: no AI provider in the automated tests of this scope.
 
 ## Orchestration Mode (AI-selected)
 - [x] **Mono-branch + cherry-pick**
 - [ ] **Multi-branch**
-- Rationale: one defect, one test cycle.
+- [x] Rationale: one package and one test cycle; side branches are joined into this one.
 
 ## UAT Management (in orchestration context)
-- The owner takes control on his phone, closes the page, opens Remote again and takes control.
+- [ ] The owner opens on a phone a shared Claude session with a long history: terminal at the present, conversation, live text, older messages after the agreement, then stop sharing.
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**
@@ -131,6 +110,9 @@ One per session of a workstation, held on its node (`#withdraw` in `packages/rem
   - [x] The keys stay in their place when the screen of an opening shows; read at 412 × 740.
   - [x] The title of a terminal has the focus while its screen is blank; the keyboard comes back with the screen, except from who went elsewhere.
 - [x] **Lot 5i — After the trials of the small lot** (one test seen failing first for each defect)
+  - [x] Started from `origin/main` at `fab25f9dcd`; `origin/main` at `7c1d3b4714`, `9b22468562` and `9b5c28451d`, merged in.
+  - [x] Scope validated: before `BRCV-EX1`, every file of `origin/main...HEAD` is under `packages/cluster-mesh`.
+- [x] From `origin/main` at `9b5c28451d`, the remote screen and no work of this branch: **Lot 5i — After the trials of the small lot** (one test seen failing first for each defect)
   - [x] The lines of the past that a person asks to see let nothing in, by any way, until the output of now is there: the page says so over them, and what closes the keys ends by itself.
   - [x] Whoever takes control or types in the terminal before a conversation is known stays there: the page says that the conversation is ready, and one tap shows it.
   - [x] Nor does a text of the terminal that waited for control leave once the terminal opened again, or the terminal answer its program by itself. A message of the conversation and a stop do not wait for the lines of the terminal, and a message never answers a question of Claude.
@@ -139,6 +121,17 @@ One per session of a workstation, held on its node (`#withdraw` in `packages/rem
   - [x] A plan or another request that the workstation cut says that its rest is in the terminal; no name of a tool stands above a plan in place of a reason.
   - [x] The end of a line written at once, by a dictation or a paste, is in sight once the program has written it, unless a finger moved the lines.
   - [x] No sign of the French words of a long opening goes alone to the next line.
+- [ ] **Lot 6 — Gate**
+  - [ ] `make -f packages/remote/Makefile typecheck-remote` and `test-remote`.
+  - [x] Captures of the browser gate at 1440, 768 and 412 px, in a light and in a dark browser.
+- [ ] **Lot 9 — The statuses of the h2a pane** (branch `feat/remote-screen-ds-pane`, contract of the pane version 2)
+  - [x] Each figure that a workstation measures is read by itself: one that is wrong is dropped, never its row, and what is absent is not shown.
+  - [x] One sign for each state, the first that fits, as in the pane. It has a name and a shape, never its colour alone; red is the one that needs the person.
+  - [x] A row says the short name of the model, what is left of the context and of the quota, and when the session last went forward. A finished one keeps its last line, its model and its time.
+  - [x] The list has the whole height of its column at every width. On a phone it takes the place that the card under it leaves, and its rows have 24 px more.
+  - [x] Read at 360 px and at 768 px, with one session for each sign and the longest texts that a row can hold.
+  - [x] A row also says the seat, the gateway, the model that answered in place of the one that was asked, the waiting messages and the jobs, none included. The list says once that they are not live.
+  - [ ] The site relays these fields (stp-apps). Until then the touch tests add them to the list that the page reads.
 
 ## `REVIEW-1343-r3`: finding, commit, test
 Each test was run on the broker before its fix and failed there, then passed with it (targeted runs of `tests/control-withdrawal.test.ts`, `tests/control-records.test.ts`, `tests/control-requests.test.ts`).
@@ -225,3 +218,87 @@ Each test was run on the broker before its fix and failed there, then passed wit
 - [x] The phone test now confirms the passkey on the first tap and checks both workstation answers. A grant lets only the next deliberate key through. A real `refused-held` during grace still shows `control.refused-kept`, keeps the keys closed and offers another try.
 - [x] Phone follow-up on `kiri` with local images, pulls disabled, `nice -n 19` and one worker. Typecheck and lint passed. `control-page`, `workstation-cut`, `terminal-control`, `control-takeover` and `terminal-opening` passed 67/67. `test-remote-login` passed 73/73 with the added case. Neither run skipped a test. No change to `src/ui`.
 - [ ] ds review of `packages/remote/src/ui/terminal/view.ts` under `BR1343-EX2`. Independent review remains with the conductor because h2a MCP was disconnected.
+  - [x] Isolated worktree `tmp/cm-inbox-scan` from `9b5c28451d`.
+  - [x] Failures reproduced on the base with tests first (author run).
+- [x] **Lot 1 — One reading of the alias log**
+  - [x] Strip leading NUL bytes only; require `instance`, `legacyInstance` and `at`; the earliest claim wins.
+  - [x] Scan one stable alias revision, count the skipped rows and refuse on an uncertain read.
+- [x] **Lot 2 — Old alias indexes**
+  - [x] An unmarked alias index falls back to the full log until it is rebuilt.
+- [x] **Lot 3 — Release `0.48.5`**
+  - [x] Package version and changelog.
+  - [x] Other mirrors of the version (`BRIS-FL1`, `BRIS-EX1`).
+- [x] **Lot N-2 — UAT**
+  - [x] N-A.
+
+- [ ] **Lot 1 — Conversation of a Claude session**
+  - [x] Find the transcript of one running Claude process and read it within bounds.
+  - [x] Turn records into events; stream them within consent and the credit granted by the site.
+  - [x] Screen tool results and finished text; withhold image data and URIs.
+  - [x] Publish consented session summaries from the catalogue watch.
+  - [ ] Lot gate:
+    - [ ] `make typecheck-cluster-mesh ENV=test-cm-conversation`
+    - [ ] `make lint-cluster-mesh ENV=test-cm-conversation`
+    - [ ] `make test-cluster-mesh ENV=test-cm-conversation`
+
+- [ ] **Lot 2 — Live text**
+  - [x] Ship the live text plugin with the package (`assets/claude-live-text`).
+  - [x] Validate, screen and bound the text read from private files; reconcile it with the transcript.
+  - [x] Resume after a cut; stop the plugin work when its step ends; sweep expired files.
+  - [ ] Lot gate: as Lot 1, plus the validation of the plugin by a real Claude.
+
+- [ ] **Lot 3 — Requests of Claude**
+  - [x] Project the permission, question or plan that waits, screened and without delaying the question.
+  - [x] Offer the notice only on an explicit request; remove its files on displacement and close.
+  - [x] Turn `SEND_WAIT_NOTICES` on (`BRCV-FL4`).
+  - [ ] Lot gate: as Lot 1.
+
+- [ ] **Lot 4 — History on consent**
+  - [x] Ask the agreement on the local terminal only; record it in the share store.
+  - [x] Gate every read on it; page older messages by single-use cursor, resumed where interrupted.
+  - [ ] Lot gate: as Lot 1.
+
+- [ ] **Lot 5 — Stop and withdrawal**
+  - [x] A withdrawal cancels pending sends before it is published and reports the unconfirmed ones.
+  - [x] Stop, drain, kill and expiry retire authority and shares; one drain result for all causes.
+  - [x] One share store for the local and the public entry points.
+  - [x] Parked readers are closed on withdrawal, shutdown and unmeasurable pause.
+  - [ ] Lot gate: as Lot 1.
+
+- [ ] **Lot 6 — Disk and link admission**
+  - [x] Fence overdue links on the boot clock before draining stop and revocation orders.
+  - [x] Admit the workstation without disk writes during synchronisation.
+  - [x] Sync revocations to disk; keep a silent network from quarantining the workstation.
+  - [x] Ask the site before authenticating; keep the former wait on sites without the question.
+  - [ ] Lot gate: as Lot 1.
+
+- [ ] **Lot 7 — Terminal opened at the present**
+  - [x] First opening sends the screen of now with the last lines above, then live output.
+  - [x] Fall back to the kept output when the host has no screen to give.
+  - [x] Terminal traffic no longer holds up the conversation.
+  - [x] A withdrawal still stops everything, proved in two processes.
+  - [ ] Lot gate: as Lot 1, plus a real browser on the joined opening.
+
+- [ ] **Lot 8 — Sentences before the card**
+  - [x] `feat/cluster-mesh-conversation` at `62867c2c13` joined into this branch.
+  - [x] The retained sentence is published before the permission notice; each preview is reconciled once.
+  - [x] Real-Claude check of this lot: 5 of 5.
+  - [ ] Lot gate: as Lot 1.
+
+- [ ] **Lot N-2 — UAT**
+  - [ ] Phone, real Claude session: terminal at the present, with timings.
+  - [ ] Conversation, live text, what Claude waits for, older messages after the agreement.
+  - [ ] Stop sharing and stop the link while text is arriving: nothing leaves afterwards.
+  - [ ] Non-regression: terminal control and input, return after sleep and network change.
+
+- [x] **Lot N-1 — Docs consolidation**
+  - [x] N-A: this branch adds no `spec/BRANCH_SPEC_EVOL.md`.
+
+- [ ] **Lot N — Final validation**
+  - [ ] Typecheck & Lint
+  - [x] Retest UI, API and e2e: N-A, no change under `ui`, `api/src` or `e2e`.
+  - [ ] Full cluster-mesh suite in the CI.
+  - [x] Bump `packages/cluster-mesh` to `0.51.0` (`BRCV-EX1`).
+  - [ ] Final gate step 1: create/update PR using `BRANCH.md` text as PR body (source of truth).
+  - [ ] Final gate step 2: run/verify branch CI on that PR and resolve remaining blockers.
+  - [ ] Final gate step 3: once UAT + CI are both `OK`, commit removal of `BRANCH.md`, push, and merge.
