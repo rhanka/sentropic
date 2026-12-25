@@ -18,7 +18,7 @@ const origin = preprodConfig.REMOTE_PUBLIC_ORIGIN;
 export const siteKeys = () => ({ ...generateKeyPairSync('ed25519'), sessionKey: randomBytes(32).toString('base64') });
 
 export async function liveRuntime(t: TestContext, env: Record<string, string> = {}, database?: { app: string; writer: string },
-  overrides: MondayRuntimeDeps = {}, keys = siteKeys()) {
+  overrides: MondayRuntimeDeps = {}, keys = siteKeys(), previousCookie?: string) {
   const clock = overrides.clock instanceof Clock ? overrides.clock : new Clock();
   clock.advance(Date.now());
   const credentials: Record<string, string> = {
@@ -64,8 +64,19 @@ export async function liveRuntime(t: TestContext, env: Record<string, string> = 
     }
     return response;
   }
-  const signIn = await request('/auth/login');
-  assert.equal((await request(provider.approve(signIn.headers.get('location')!, clock.now()))).status, 303, 'the owner signs in');
+  if (previousCookie !== undefined) {
+    for (const item of previousCookie.split('; ').filter(Boolean)) {
+      const at = item.indexOf('=');
+      jar.set(item.slice(0, at), item.slice(at + 1));
+    }
+  } else {
+    let signIn = await request('/auth/login');
+    for (const until = Date.now() + 5_000; signIn.status === 503 && Date.now() < until;) {
+      await sleep(20);
+      signIn = await request('/auth/login');
+    }
+    assert.equal((await request(provider.approve(signIn.headers.get('location')!, clock.now()))).status, 303, 'the owner signs in');
+  }
 
   /** Moves the clock in steps the workstation can answer its pings in. */
   async function pass(ms: number): Promise<void> {
