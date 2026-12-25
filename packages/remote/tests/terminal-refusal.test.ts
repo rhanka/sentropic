@@ -215,6 +215,7 @@ test('a lock keeps its reason and a way out at each of its announces, and the te
 });
 
 test('a try made during a lock is told the same reason, and another lock its own', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const page = open(t);
   const [socket] = page.sockets;
   socket.emit(opened);
@@ -225,6 +226,10 @@ test('a try made during a lock is told the same reason, and another lock its own
   page.tap('Try again');
   socket.emit(site('recovery-required', '2'));
   assert.deepEqual([page.said(), page.offered().includes('Try again')], [en('refused.recovery-required'), true]);
+  page.tap('Try again');
+  page.refuse('recovery-required', true, page.asked().at(-1)!.ch);
+  t.mock.timers.tick(60 * 60_000);
+  assert.deepEqual([page.said(), page.asked().length], [en('refused.recovery-required'), 3], 'the page asks for nothing by itself');
   socket.emit(site('killed', '3'));
   assert.equal(page.said(), en('refused.killed'));
   socket.emit(site('quarantined', '4'));
@@ -245,6 +250,15 @@ test('a try made during a lock is told the same reason, and another lock its own
   page.refuse('not-available', true, page.asked().at(-1)!.ch);
   list(5, 'c');
   assert.equal(page.asked().length, count, 'the next ones say nothing new');
+});
+
+test('a final refusal keeps its reason during a lock and after it, and nothing is asked again', (t) => {
+  const page = open(t);
+  page.refuse('stale-incarnation');
+  for (const latch of ['killed', 'killed', undefined] as const) {
+    page.sockets[0].emit(site(latch, latch ? '2' : '3'));
+    assert.deepEqual([page.said(), page.offered().includes('Try again'), page.asked().length], [en('refused.stale-incarnation'), false, 1]);
+  }
 });
 
 test('an opening refused for now is asked again by itself, later each time, then only by the person', (t) => {
@@ -276,6 +290,25 @@ test('an opening refused for now is asked again by itself, later each time, then
   const count = page.asked().length;
   t.mock.timers.tick(60 * 60_000);
   assert.deepEqual([page.asked().length, page.said(), page.offered().includes('Try again')], [count, 'Viewing only', false]);
+});
+
+test('an opening that the page asks for again hides what a loss left on screen, until the output of now is there', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const page = open(t);
+  const [socket] = page.sockets;
+  const blank = () => page.screen().classList.contains('remote-screen-blank');
+  socket.emit({ ...opened, latestSeq: 1 });
+  socket.emit(output);
+  // The site refuses before the whole screen has come again.
+  socket.emit({ t: 'term.gap', ch: 2, fromSeq: 2, toSeq: 3 });
+  page.refuse('not-available', true);
+  t.mock.timers.tick(RETRY_DELAYS_MS[0]);
+  const again = page.asked()[1] as { t: string; ch: number; afterSeq: number | null };
+  assert.deepEqual([again.t, again.afterSeq], ['term.open', null]);
+  socket.emit({ ...opened, ch: again.ch, latestSeq: 4 });
+  assert.equal(blank(), true);
+  socket.emit({ ...output, ch: again.ch, lastSeq: 4 });
+  assert.deepEqual([blank(), page.text(), page.said()], [false, 'hello', 'Viewing only']);
 });
 
 test('a person who tries again during a try that goes on opens the terminal once', (t) => {
@@ -311,6 +344,16 @@ test('an opening that the site keeps for later is asked for once, and leaves a w
   assert.equal(page.asked().length, 2, 'the site opens it by itself');
   socket.emit({ ...opened, ch: 3 });
   socket.emit({ ...output, ch: 3 });
+  assert.deepEqual(now(), ['Viewing only', false]);
+
+  // Its workstation is away: the page has said so, with how long it can last.
+  socket.emit({ ...snapshotEnd(5, 'desk', 'cut'), partCount: 0, totalRows: 0, offline: true } as never);
+  kept();
+  t.mock.timers.tick(OPEN_TIMEOUT_MS);
+  assert.deepEqual(now(), [en('terminal.cut'), false]);
+  socket.emit(snapshotPart(6, 'desk', 'c', [work]));
+  socket.emit(snapshotEnd(7, 'desk', 'c'));
+  socket.emit({ ...opened, ch: 3 });
   assert.deepEqual(now(), ['Viewing only', false]);
 
   // The same for a terminal that was open. A tap asks for another one, and the site forgets the first.
