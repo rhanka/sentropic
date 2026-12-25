@@ -75,9 +75,35 @@ it('charges the conversation for its own frame when the socket answers a ping in
     if (record.t === 'x-sx-page') send(0, { t: 'ping', at: 8 });
   });
   open(2);
-  const bytes = channels.get(2)!.sendMeasured({ t: 'x-sx-page', text: 'x'.repeat(120) }, () => true);
+  const bytes = channels.get(2)!.sendMeasured({ t: 'x-sx-page', sid: identity.sid, producer: 'producer',
+    requestId: 'page', index: 0, last: true, partial: false, before: null }, () => true);
   expect(replies.slice(-2).map(r => r.t)).toEqual(['x-sx-page', 'pong']);
   expect(bytes).toBe(Buffer.byteLength(JSON.stringify(replies.at(-2))));
+});
+
+it('refuses unscreened or unknown conversation records even on an authorized channel', () => {
+  const { channels, open, replies, client } = readyLink();
+  open(2);
+  const channel = channels.get(2)!;
+  const first = replies.length;
+  const event = { turnId: 'a', kind: 'content_delta', data: { delta: 'password=orchid' } };
+  const page = { t: 'x-sx-page', sid: identity.sid, producer: 'p', requestId: 'one', index: 0, last: true, partial: false, before: null };
+  for (const record of [
+    { t: 'x-sx-future', event }, { t: 'x-unreviewed', event }, { ...page, event },
+    { ...page, event: { ...event, kind: 'future' } }, { ...page, text: 'token=orchid' },
+    { t: 'x-sx-summary', name: 'token=orchid' },
+    { ...page, event: { turnId: 'token=orchid', kind: 'done', data: { finishReason: 'stop' } } },
+    { t: 'sx.event', sid: identity.sid, producer: 'p', cliSeq: 1, kind: 'status',
+      payload: { turnId: 'view:1', sequence: 1, data: { status: 'future', metadata: {} } } },
+    { t: 'sx.event', sid: identity.sid, producer: 'p', cliSeq: 1, kind: 'error',
+      payload: { turnId: 'token=orchid', sequence: 1, data: { code: 'failed' } } },
+    { t: 'sx.event', sid: identity.sid, producer: 'p', cliSeq: 1, kind: event.kind,
+      payload: { turnId: 'a', sequence: 1, data: event.data } },
+  ]) expect(channel.sendMeasured(record, () => true)).toBe(0);
+  expect(channel.sendControl({ t: 'x-sx-future', event })).toBe(false);
+  expect(channel.sendControl({ t: 'cat.delta', upserts: [{ name: 'token=orchid' }] })).toBe(false);
+  expect(replies).toHaveLength(first);
+  expect(client.getState()).toBe('ready');
 });
 
 it('refuses to reallocate a retired number before its ordered peer close', () => {
