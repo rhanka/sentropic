@@ -38,6 +38,7 @@ import {
   killRunnerWorkerProcessGroup,
   readRemoteRunnerRecord,
   refuseSelfSignal,
+  runnerMayBeRunning,
   sendRemoteRunnerControl,
   type RemoteRunnerControlResponse,
   type RemoteRunnerRecordOptions,
@@ -45,6 +46,7 @@ import {
 } from "./runner-control.js";
 import { isRunnerLockOwnerDead, liveRunnerIdentity, readRunnerLockOwner, removeDeadRunnerLock } from "./runner-lock.js";
 import { disableRemoteControlServing } from "./serving-state.js";
+import { cancelAutomaticStart } from "../../../remote-setting.js";
 import { revokeAllShareOptIns } from "./share-allowlist.js";
 import { inputLogDir } from "./terminal-input-log.js";
 import { linkStatusFilePath, readLinkStatusFile, writeLinkStatusFile } from "./trunk-client.js";
@@ -193,6 +195,9 @@ export async function stopDetachedRunner(
   const outcome = await stopDetachedRunnerOrReport(options, durable);
   // The detached worker's stderr does not reach the person who typed down.
   const { response } = outcome;
+  if (response?.ok === false && response.op === "stop" && response.reason === "handler-failed") {
+    process.stderr.write("Remote stop-unconfirmed. Remote may restart. Retry remote down.\n");
+  }
   if (response?.ok && response.op === "stop" &&
       Array.isArray(response.timedOut) && response.timedOut.includes("conversation")) {
     process.stderr.write(
@@ -215,7 +220,8 @@ export async function stopDetachedRunner(
   if (options.commitLocalStateOnly === true) return outcome;
   if (options.reason === "down") clearIdleTrunkPongAnchor(options.root, options);
   try {
-    disableRemoteControlServing(options.root);
+    const idle = options.reason === "down" && !runnerMayBeRunning(options);
+    disableRemoteControlServing(options.root, Date.now(), idle ? "down" : undefined);
   } catch {
     // The latch itself failed: `stopped: false` is still the answer, and the
     // authority is already gone.
@@ -231,6 +237,17 @@ async function stopDetachedRunnerOrReport(
   const worker = before && liveRunnerIdentity(options, before.pid);
   // STEP 1 -- durable state, before any side effect on the runner.
   const committed = durable?.() ?? {};
+  if (!options.commitLocalStateOnly && (options.reason === "kill" || options.reason === "down")) {
+    if (options.reason === "down") {
+      try { disableRemoteControlServing(options.root, Date.now(), "down"); }
+      catch { /* The worker retries. Still withdraw the switch and grants. */ }
+    }
+    let cancelled = false;
+    try { cancelled = cancelAutomaticStart(options.root, options.env ?? process.env); } catch { /* Keep stopping. */ }
+    if (!cancelled) {
+      try { disableRemoteControlServing(options.root); } catch { /* Still try to stop the process. */ }
+    }
+  }
 
   // STEP 2 -- shares and authority. Fail-closed either way: both functions
   // return their failures rather than throwing, and the authority removal is the

@@ -6,7 +6,7 @@ import * as uptime from '../../src/workstation/local/h2a/runtime/remote-agent/ru
 import * as boot from '../../src/workstation/local/h2a/runtime/local-files/succession-lock.js';
 import { reachDetachedRunnerStop } from '../../src/workstation/local/h2a/runtime/remote-agent/runner-verbs.js';
 import { runRemoteControlVerb } from '../../src/workstation/local/h2a/runtime/remote-agent/service.js';
-import { enableRemoteControlServing } from '../../src/workstation/local/h2a/runtime/remote-agent/serving-state.js';
+import { enableRemoteControlServing, readRemoteControlServingState } from '../../src/workstation/local/h2a/runtime/remote-agent/serving-state.js';
 import { guardTrunkPongWindow, publishTrunkPongAnchorBootMs, readTrunkPongAnchorBootMs } from '../../src/workstation/local/h2a/runtime/remote-agent/trunk-pong-anchor.js';
 import { querySite } from './fixtures/query-site.js';
 import { createRemoteAgentSandbox } from './fixtures/remote-agent-sandbox.js';
@@ -111,6 +111,9 @@ it.each(['no XDG', '0.48', 'lost runtime', 'elapsed', 'other boot'])('idle down 
   expect(runRemoteControlVerb('down', box).ok).toBe(true);
   expect(readTrunkPongAnchorBootMs(box.root)).toBeNull();
   const startRunner = () => {
+    // Model the confirmed up's serving transition before starting the bare fake link.
+    expect(readRemoteControlServingState(box.root)).toMatchObject({ serving: false, reason: 'down' });
+    enableRemoteControlServing(box.root);
     const { client, sockets } = querySite({ box, bootAt: 700_000 });
     expect(sockets).toHaveLength(1);
     sockets[0].hello(legacy);

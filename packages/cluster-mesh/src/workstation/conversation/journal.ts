@@ -14,6 +14,7 @@ export interface ConversationChannel {
   /** Session, generation, incarnation and revision. */
   readonly identity: string;
   allowed(): boolean | Promise<boolean>;
+  /** Absent when the agreement of this share does not cover answers. */
   withLease?(record: SxPermission, publish: () => void): Promise<boolean>;
   /** Revalidate inside the withdrawal barrier and dispatch at most once. */
   handoff: Handoff;

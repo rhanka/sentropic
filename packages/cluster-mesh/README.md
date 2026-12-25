@@ -59,10 +59,76 @@ blocks new answers and prompts withdrawal of pending files. It cannot undo
 an answer already taken. To resume, run `unlink "$dir/answers.off"` in
 the same shell, reopen the conversation and use a fresh request.
 
+After an automatic start, the phone can read a shared conversation that came
+back, but its cards have no choices. To answer again, share the session once
+more in a local terminal, agree to share its conversation, then take control
+on the phone. A short link loss does not require this.
+
+## Starting Remote at login
+
+The optional Remote module uses the existing `sentropic-mesh` user service.
+It runs separately from central and is off by default. It requires the host
+commands below, a paired workstation, and the same user and XDG paths for
+the service and the terminal. The host must be on the service's PATH.
+
+* Enable once in a local terminal with `h2a remote autostart --confirm autostart`.
+  An offline service picks up the choice on its next start.
+* Use `cluster-mesh status` for the process and `h2a remote status` for the
+  link, clock and withheld grants. A running worker may be waiting for the
+  network, a qualified clock or the owner to reopen the site.
+* Use `cluster-mesh disable remote` to stop Remote and cancel automatic
+  starts. `h2a remote down` and a local kill also withdraw consent. Only
+  interactive `up` can reopen a latched runner. Enabling again is explicit.
+  While automatic start is off, `disable remote` cannot stop a worker opened
+  by hand. It then answers `remote-stop-unconfirmed`: use `h2a remote down`.
+
+Each `remote on` can record a private fingerprint of the Claude session,
+working directory and transcript file, even before activation. After a
+restart, the same conversation can return under a different native terminal
+name. It must have exactly one verified running owner. A terminal share
+still grants terminal access only. Without this evidence, access stays tied
+to the original terminal and its original incarnation. Missing or ambiguous
+sessions stay private and are checked again. A session resumed outside the
+native host, including under tmux alone, needs a native terminal to return.
+
+A temporary site stop, replacement link or `H2A_REMOTE_OFF` leaves the
+automatic choice in place. A fresh interactive `up` clears prior grants.
+If the site then closes that link normally, automatic start can bring back
+an empty link. Stopping the interactive worker yourself withdraws its grants
+and stops automatic return.
+
+When upgrading from 0.48.5, 0.51.0 or 0.52.0, enable while the original detached
+worker is connected and the shared terminals are still running. With a
+single pairing and a verifiable Linux worker, the same command can bind the
+existing grants to that site. The service waits for the worker slot.
+Update the service and every reader together because older readers can
+report `shares=0` when they cannot read a version 4 share list.
+`remote-share-scope-unknown` means the site cannot be verified. In that
+case, use a fresh interactive `up` on the intended site, share the desired
+sessions again, then enable automatic start.
+
+### Going back to 0.52.0 or older
+
+Sharing a Claude session or stopping a share writes a version 4 share list,
+even when automatic start is off. Versions up to 0.52.0 cannot read it, and
+0.52.0 refuses to start Remote until the file is removed.
+
+1. With 0.53.0 still installed, run `h2a remote down`. It stops Remote and
+   cancels automatic start.
+2. Remove the share list as the workstation user, in the same environment as
+   Remote. This ends every share. Exclusions stay in force.
+
+   ```sh
+   unlink "${XDG_CONFIG_HOME:-$HOME/.config}/sentropic/h2a/remote-control/share-allowlist.json"
+   ```
+
+3. Install the older version for the service and every reader.
+4. Run a fresh interactive `up`, then share the desired sessions again.
+
 ## Renewing a Remote pairing
 
 **Before upgrading h2a to 1.0, let each workstation complete one renewal
-with cluster-mesh 0.52.0 while still running h2a 0.x.** The site must accept
+with cluster-mesh 0.52.0 or later while still running h2a 0.x.** The site must accept
 the renewal. Older pairing records lack a client version, so this first
 renewal saves the accepted version family. Skipping it can trigger a new
 two-factor check on the current site.

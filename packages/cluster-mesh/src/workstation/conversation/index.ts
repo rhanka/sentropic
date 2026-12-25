@@ -109,7 +109,7 @@ export function createConversationModule(options: ConversationOptions): Conversa
 
   function open(channel: ConversationChannel): ConversationStream {
     const stream = new ConversationStream(channel.identity, channel.sid, {
-      findSession, now, liveText, sendWaitNotices: SEND_WAIT_NOTICES,
+      findSession, now, liveText, sendWaitNotices: SEND_WAIT_NOTICES, answers: !!channel.withLease,
       onWithdrawn: reason => {
         for (const [ch, item] of live) if (item === stream) {
           live.delete(ch);
