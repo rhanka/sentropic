@@ -1,11 +1,10 @@
-import { spawn } from 'node:child_process';
 import { mkdirSync, realpathSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { children } from './children.js';
+import { exchange, lifetime } from './program.js';
 import { findProgram } from '../../local/module-process.js';
 import { inside } from '../hands/folder.js';
 import { tokens } from '../session/agent.js';
-import { frames, openBridge } from './bridge.js';
+import { openBridge } from './bridge.js';
 import { turnDirectory } from './directory.js';
 import { claudeEvents } from './claude-events.js';
 import { toolName } from './claude-policy.js';
@@ -30,6 +29,7 @@ export const claude: Program = {
 };
 
 function flags(turn: Turn, config: string) {
+  // Keep --include-hook-events so even a managed hook is visible and stops the turn.
   return ['-p', '--model', turn.model.id, '--input-format', 'text', '--output-format', 'stream-json',
     '--verbose', '--include-partial-messages', '--include-hook-events', '--restricted', '--disable-slash-commands',
     '--tools', '', '--strict-mcp-config', '--mcp-config', config, '--allowedTools', ...turn.tools.map(tool => toolName(tool.name)),
@@ -44,58 +44,18 @@ async function launch(file: string, env: NodeJS.ProcessEnv, turn: Turn, host: No
   if (tokens(Buffer.byteLength(input) + Buffer.byteLength(JSON.stringify(turn.tools))) + turn.maxTokens > turn.model.contextWindow)
     throw new Error('The conversation is too long for this program. Use /clear for a new conversation.');
   const dir = turnDirectory(host), cwd = join(dir, 'work');
-  const controller = new AbortController(), { signal } = controller;
-  const fail = (error: Error) => controller.abort(error);
-  const stop = () => fail(new Error('Stopped by the owner.'));
-  turn.signal.addEventListener('abort', stop, { once: true });
-  const timer = setTimeout(() => fail(new Error('The program timed out.')), turn.timeoutMs);
+  const life = lifetime(turn);
   let bridge: Awaited<ReturnType<typeof openBridge>> | undefined;
   try {
     mkdirSync(cwd, { mode: 0o700 });
-    bridge = await openBridge(dir, turn, signal, fail);
-    const events = claudeEvents(turn, bridge);
-    signal.throwIfAborted();
-    const child = spawn(file, flags(turn, bridge.config), {
-      cwd, env: { ...env, CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(turn.maxTokens) },
-      detached: true, stdio: ['pipe', 'pipe', 'ignore'],
+    bridge = await openBridge(dir, turn, life.signal, life.fail);
+    return await exchange(life, {
+      file, args: flags(turn, bridge.config), cwd, env: { ...env, CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(turn.maxTokens) },
+      start(stdin, pid) { bridge!.bind(pid); stdin.end(input); },
+      revoke: bridge.revoke, ...claudeEvents(turn, bridge),
     });
-    const pid = child.pid;
-    bridge.bind(pid);
-    const group = children(pid);
-    let kill: NodeJS.Timeout | undefined;
-    const terminate = () => {
-      bridge!.revoke();
-      child.stdin.destroy();
-      child.stdout.destroy();
-      group.terminate();
-      kill = setTimeout(group.kill, 250);
-    };
-    signal.addEventListener('abort', terminate, { once: true });
-    const closed = new Promise<number | null>(resolve => {
-      child.once('error', () => fail(new Error('Could not start the program.')));
-      child.once('exit', () => {
-        bridge!.revoke();
-        // A descendant can hold stdout open after its parent has gone.
-        group.kill();
-      });
-      child.once('close', resolve);
-    });
-    frames(child.stdout, event => {
-      if (!signal.aborted) try { events.read(event); } catch (error) { fail(error as Error); }
-    }, fail);
-    child.stdin.on('error', () => fail(new Error('The program closed its input.')));
-    child.stdin.end(input);
-    const code = await closed;
-    clearTimeout(kill);
-    signal.removeEventListener('abort', terminate);
-    await group.settle();
-    signal.throwIfAborted();
-    if (code !== 0) throw new Error(`The program exited ${code === null ? 'on a signal' : 'with code ' + code}.`);
-    return events.finish();
   } finally {
-    clearTimeout(timer);
-    turn.signal.removeEventListener('abort', stop);
-    stop();
+    life.close();
     try { await bridge?.close(); }
     finally { rmSync(dir, { recursive: true, force: true }); }
   }
