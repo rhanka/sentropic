@@ -1607,12 +1607,12 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     // changes something.
     restrict(lock: Lock) {
       if (disposed || ended) return;
+      unlistedByPause = false;
       if (lock === 'killed') {
         // What only the list can open again keeps its own reason.
         if (refused?.way !== 'list') stopped();
         return;
       }
-      unlistedByPause = false;
       const first = !revoked;
       if (first) {
         fenceWrites('control.revoked');

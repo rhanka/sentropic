@@ -543,6 +543,23 @@ for (const [name, answered, frames] of [
   assert.deepEqual([page.said(), page.sockets.length], [en('workstation.gone'), 2]);
 });
 
+test('a stop and its lift on the same link, then a loss: a terminal that only the list opens again says that it resumes', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000_000 });
+  const page = open(t);
+  const [socket] = page.sockets;
+  socket.emit(opened);
+  page.refuse('stale-incarnation');
+  for (const frame of [site('killed', '2'), site('killed', '2'), site(undefined, '3')]) {
+    socket.emit(frame);
+    assert.equal(page.said(), en('refused.stale-incarnation'));
+  }
+  // The stop cut the workstations too: this one can still be on its way back.
+  socket.emit(LOST);
+  assert.deepEqual([page.said(), page.clock()], [en('terminal.resuming'), 'for 0 s']);
+  t.mock.timers.tick(AWAY_MS);
+  assert.deepEqual([page.said(), page.sockets.length], [en('workstation.gone'), 1]);
+});
+
 for (const change of ['suspend', 'resume', 'restrict', 'hold'] as const) test(`the end of a pause gives nothing back after ${change}()`, async (t) => {
   const f = browserFixture();
   let state = readConnStateHint(SERVES);
