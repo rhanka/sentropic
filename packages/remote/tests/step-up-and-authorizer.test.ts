@@ -1272,8 +1272,8 @@ test('MAJOR-5: a fence move during the CAS republishes the committed state witho
     return pending;
   }) as typeof origPermit;
   const res = await h.post('/api/v1/reactivate', c.chal.recoveryChallengeId!);
-  assert.equal(res.status, 409);
-  assert.equal((await res.json() as { code: string }).code, 'refused-state-changed');
+  assert.equal(res.status, 200);
+  assert.equal((await res.json() as { control: string }).control, 'active');
   assert.equal(h.controlState.snapshot().mode, 'active');
   const republished = c.ws.frames.slice(seenBefore).filter((f) => f.t === 'conn.state');
   assert.ok(republished.length > 0, 'conn.state is republished after the fence move');

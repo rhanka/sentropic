@@ -8,6 +8,7 @@ import {
   DEFAULT_REPLAY_GUARD_CAPACITY, REPLAY_MAX_HORIZON_MS,
   type EnrolmentSqlSession as Session, type ReplayDecision,
 } from '@sentropic/cluster-mesh/node-enrolment';
+import { computeKeyFingerprint } from './control-state-store.ts';
 import type { MondayServerConfig } from '../main.ts';
 import type { CatalogueAttachment } from '../catalogue/read-model.ts';
 import type { AuditSinkPort } from '../ports/remote.ts';
@@ -22,7 +23,7 @@ export interface ApprovedKey {
 
 export function createEnrollmentStore(config: MondayServerConfig, connectionString: string,
   audit: AuditSinkPort<BrokerReceipt>, now: () => number, log: (message: string) => void,
-  refreshNonceKey?: Uint8Array) {
+  refreshNonceKey?: Uint8Array, canRenew = () => true) {
   const { meshId, endpoint, oidcClientId, maxStepUpProofAge, maxEnrolmentAgeDays: days } = config.base;
   const { tenantId, ownerUserId: userId } = config;
   const pool = new pg.Pool({ connectionString, max: 6, connectionTimeoutMillis: 2000,
@@ -166,7 +167,16 @@ export function createEnrollmentStore(config: MondayServerConfig, connectionStri
     return adapter.withTransaction(async tx => {
       await tx.all('select enrolment_ref from remote.cme_enrolments where enrolment_ref=? for update', [ref]);
       return context.run(tx, async () => {
-        if (!await approvedKey(nodeId, ref, true)) return Response.json({ code: 'refresh-refused' }, { status: 403 });
+        const approved = await approvedKey(nodeId, ref, true);
+        // The mesh ban and the Remote stop are separate facts. Lock the
+        // latter through the nonce rotation so a concurrent stop wins in order.
+        const [control] = await tx.all(
+          'select killed, quarantined, revoked_node_fingerprints from remote.v1_control_state where singleton_id for share');
+        if (!control || !canRenew()) return Response.json({ code: 'refresh-unavailable' }, { status: 503 });
+        if (!approved || control.killed || control.quarantined || !Array.isArray(control.revoked_node_fingerprints) ||
+            control.revoked_node_fingerprints.includes(computeKeyFingerprint(approved.publicKey))) {
+          return Response.json({ code: 'refresh-refused' }, { status: 403 });
+        }
         return act();
       });
     });

@@ -7,6 +7,7 @@ import { generateKeyPairSync, sign } from 'node:crypto';
 import { resolve } from 'node:path';
 import type { TestContext } from 'node:test';
 import type pg from 'pg';
+import { computeKeyFingerprint } from '../../src/server/control-state-store.ts';
 import { createEnrollmentStore } from '../../src/server/enrollment-store.ts';
 import { canonicalBytes } from '../../src/server/jcs-wire.ts';
 import { liveRuntime } from './live/runtime.ts';
@@ -152,6 +153,14 @@ export async function exerciseEnrollment(t: TestContext, db: pg.Client, database
     clientMeta: { clientVersion: '1.0', platform: 'linux', arch: 'x64' } };
   assert.equal((await postNode('refresh', signRefreshRequest(renewal, laptop.privateKey))).status, 401);
   const signedRenewal = signRefreshRequest(renewal, key.privateKey);
+  await db.query('update remote.v1_control_state set revoked_node_fingerprints=array[$1]::text[]',
+    [computeKeyFingerprint(key.publicKey)]);
+  assert.equal((await postNode('refresh', signedRenewal)).status, 403);
+  await db.query("update remote.v1_control_state set revoked_node_fingerprints='{}', quarantined=true");
+  assert.equal((await postNode('refresh', signedRenewal)).status, 403);
+  await db.query("update remote.v1_control_state set quarantined=false, killed=true");
+  assert.equal((await postNode('refresh', signedRenewal)).status, 403);
+  await db.query("update remote.v1_control_state set killed=false");
   const renewed = parseRefreshOutcome(await (await postNode('refresh', signedRenewal)).json());
   assert.ok(renewed);
   assert.equal(renewed.hardExpiresAt, approved.hardExpiresAt);
