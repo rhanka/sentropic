@@ -18,6 +18,12 @@ const WAYS: Readonly<Record<BrowserErrorCode, string | undefined>> = {
 const CONTROL = ['not-controller', 'step-up-required'];
 const output = { ...address, t: 'term.out', firstSeq: 1, lastSeq: 1, seg: 0, segLast: true, dataB64: btoa('hello') } as const;
 
+/** What the site says of itself: every two seconds while it is locked, then once. */
+const site = (latch: 'recovery-required' | 'killed' | 'quarantined' | undefined, stateGeneration: string, more: object = {}) => ({
+  t: 'conn.state', ch: 0, mode: latch ? 'restricted' : 'full', control: latch ?? 'active', controlGrant: false, latches: latch ? [latch] : [],
+  recoveryAvailable: latch !== undefined, brokerFencePending: false, persisted: true, stateGeneration, ...more,
+}) as never;
+
 /** The whole page, with one session open on the site. */
 function open(t: TestContext) {
   const f = browserFixture();
@@ -41,6 +47,9 @@ function open(t: TestContext) {
     offered: () => [...bar.querySelectorAll('button')].filter((node) => !node.closest('[hidden]') && !node.disabled).map((node) => node.textContent),
     screen: () => f.root.querySelector<HTMLElement>('.remote-screen')!,
     sent: (type: string, index = f.sockets.length - 1) => f.sockets[index].sent.filter((record) => record.t === type),
+    /** The openings asked for on this connection, in order. */
+    asked: () => f.sockets.at(-1)!.sent.filter((record) => record.t === 'term.open' || record.t === 'resume'),
+    text: () => Buffer.concat(f.surfaces[0].chunks).toString(),
   };
 }
 
@@ -170,4 +179,39 @@ test('a cut says what happens from its first second, and how long it lasts', (t)
   page.list(1);
   page.sockets[1].emit(opened);
   assert.deepEqual([page.said(), page.clock()], ['Viewing only', undefined]);
+});
+
+test('a lock keeps its reason and a way out at each of its announces, and the terminal comes back by itself after it', (t) => {
+  const page = open(t);
+  page.sockets[0].emit(opened);
+  page.sockets[0].emit(output);
+  // The site stops, starts again and locks. It knows no workstation yet.
+  page.sockets[0].handlers.close();
+  page.retry();
+  const [, socket] = page.sockets;
+  socket.ready();
+  socket.emit(site('recovery-required', '2'));
+  page.refuse('recovery-required', true);
+  const doc = page.window.document;
+  const unlock = doc.body.appendChild(doc.createElement('button'));
+  unlock.focus();
+  for (let time = 0; time < 3; time++) {
+    socket.emit(site('recovery-required', '2'));
+    assert.deepEqual([page.said(), page.offered().slice(0, 2)], [en('refused.recovery-required'), ['Back to the list', 'Try again']]);
+    assert.equal(doc.activeElement, unlock, 'who unlocks the site keeps their place');
+  }
+  assert.deepEqual([page.text(), page.asked().length], ['', 1], 'nothing of it stays on screen, and a locked site is left alone');
+
+  // Someone lifts the lock. The workstation comes back later, and the first list already holds the session.
+  socket.emit(site(undefined, '3'));
+  assert.equal(page.asked().length, 2);
+  page.refuse('not-available', true, page.asked()[1].ch);
+  assert.equal(page.said(), en('terminal.cut'), 'the workstation is not there yet');
+  page.list(1);
+  assert.equal(page.asked().length, 3);
+  const again = page.asked()[2] as { t: string; ch: number; afterSeq: number | null };
+  assert.deepEqual([again.t, again.afterSeq], ['term.open', null], 'all of its output is asked for');
+  socket.emit({ ...opened, ch: again.ch });
+  socket.emit({ ...output, ch: again.ch });
+  assert.deepEqual([page.said(), page.text(), button(page.root, 'Take control').disabled], ['Viewing only', 'hello', false]);
 });

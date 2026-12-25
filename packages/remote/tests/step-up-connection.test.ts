@@ -551,14 +551,21 @@ test('should clear the pending ceremony and acquire challenge when a restrictive
 
   assert.equal(popups[0].closed, true, 'the restrictive transition closed the popup');
   assert.equal(fixture.root.querySelector<HTMLElement>('.remote-step-up')!.hidden, true, 'prompt cleared');
-  assert.match(fixture.root.textContent!, new RegExp(messages['stepUp.restricted'].en));
+  assert.ok(fixture.root.textContent!.includes(messages['refused.killed'].en));
 
   // A late wake-up from the cleared ceremony must not retry the acquire.
   bus.complete();
   await flushMicrotasks();
   assert.equal(acquireFrames(socket).length, acquiresBefore, 'no retry after a restrictive transition');
 
-  // A fresh take-control after the latch starts a new ceremony on the same connection.
+  // Once the stop is lifted, a fresh take-control starts a new ceremony on the same connection.
+  button(fixture.root, 'Take control').click();
+  assert.equal(popups.length, 1, 'there is no terminal to control before that');
+  socket.emit({
+    t: 'conn.state', ch: 0, mode: 'full', control: 'active', controlGrant: false, latches: [],
+    recoveryAvailable: false, brokerFencePending: false, persisted: true, stateGeneration: '9007199254740994',
+  });
+  socket.emit({ ...opened, ch: 3 });
   button(fixture.root, 'Take control').click();
   assert.equal(popups.length, 2, 'a new click opens a new popup');
   assert.equal(acquireFrames(socket).length, acquiresBefore + 1);

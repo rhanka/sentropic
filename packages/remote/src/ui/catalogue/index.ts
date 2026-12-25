@@ -444,7 +444,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
             // Every hint re-evaluates the write controls (grant held / lease expiry).
             active?.hintUpdated();
             if (hasRestrictiveLatch(hint.latches)) {
-              active?.restrict();
+              active?.restrict(hint.latches.killed ? 'killed' : hint.latches.quarantined ? 'node-quarantined' : 'recovery-required');
               // r4 (M8), edge-detected: a re-emit of the same latched state (e.g. an unrelated
               // relevant change in the same latched state) is not a transition and must not
               // cancel a pending recovery targeting that latch. Cancel only when a latch
@@ -464,6 +464,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
             const generationChanged = previous?.stateGeneration !== undefined &&
               hint.stateGeneration !== undefined && hint.stateGeneration !== previous.stateGeneration;
             if (grantDropped || generationChanged) active?.grantRevoked();
+            if (previous && (hasRestrictiveLatch(previous.latches) || (previous.mode === 'restricted' && hint.mode === 'full'))) active?.served();
             return;
           }
           if (frame.t === 'ctl.recover.state') {
