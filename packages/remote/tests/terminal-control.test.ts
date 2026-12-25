@@ -432,6 +432,43 @@ test('what a person asks for during a repair never leaves by itself later: they 
   assert.deepEqual(typed().slice(1), [[2, 'yes']], 'the screen is there: the person knows what they send it to');
 });
 
+test('a repair after a cut offers control to nobody who has it, and no Ctrl-C leaves before the site has checked the last keys', (t) => {
+  const { receive, root, type, typed, view } = terminal(t);
+  const send = root.querySelector<HTMLButtonElement>('form button')!;
+  const told: string[] = [];
+  view.suspend();
+  view.resume();
+  receive(...repair(8));
+  type('\x03');
+  assert.deepEqual([send.textContent, send.disabled, typed()], [says('terminal.send'), true, []]);
+  view.withControl(() => { told.push('left'); }, () => { told.push('dropped'); });
+  assert.deepEqual(told, ['dropped'], 'it is told at once, not at the end of the check');
+  receive(synced(0));
+  type('\x03');
+  receive(out(9));
+  assert.deepEqual([typed(), send.disabled], [[[1, '\x03']], false]);
+});
+
+test('the return key says why a text stays while the button of its field is closed, and only as long as it is', (t) => {
+  const { receive, root, window, typed, view } = terminal(t);
+  const field = root.querySelector<HTMLInputElement>('form input')!;
+  const enter = () => { field.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }) as unknown as Event); };
+  const beside = () => root.querySelector('.st-chatComposer')!.previousElementSibling!.textContent;
+  receive(...repair(8));
+  enter();
+  assert.equal(beside(), '', 'the field is empty');
+  field.value = 'yes';
+  enter();
+  assert.equal(beside(), says('chat.late') + ' ' + says('terminal.send.refused'));
+  receive(out(9));
+  assert.deepEqual([beside(), typed(), field.value], ['', [], 'yes']);
+  enter();
+  assert.equal(beside(), '', 'the button is open: its form sends');
+  view.suspend();
+  enter();
+  assert.equal(beside(), says('terminal.send.refused'));
+});
+
 test('who comes to answer a request during a repair has the keyboard in the terminal once its screen is there, unless they went elsewhere', (t) => {
   for (const elsewhere of [false, true]) {
     const { receive, type, view, window, root, surfaces: [surface] } = terminal(t);

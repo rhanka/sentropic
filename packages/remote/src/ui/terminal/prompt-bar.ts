@@ -21,6 +21,8 @@ export interface PromptBarOptions {
   sendKey(data: string): boolean;
   /** The person writes a text. */
   edited?(): void;
+  /** They press the return key while the button is closed: their text does not leave. */
+  closed?(): void;
   focusTerminal(): void;
 }
 
@@ -62,6 +64,10 @@ export function mountPromptBar(parent: HTMLElement, options: PromptBarOptions) {
     if (sendButton.disabled || (state !== 'send' && state !== 'take')) return;
     if (input.value) options.withControl(send);
     else input.focus();
+  });
+  // A browser tells this form nothing of a return while its button is closed.
+  input.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && !event.isComposing && sendButton.disabled && !input.readOnly && input.value) options.closed?.();
   });
   function send() {
     // Read when it leaves: what goes is what the field shows.

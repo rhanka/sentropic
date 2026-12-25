@@ -626,7 +626,11 @@ test('should take no key and no text while the terminal shows nothing yet, even 
   const named = (name: string) => panel.getByRole('button', { name, exact: true });
   const doors = [named('1'), named(fr('key.enter')), named(fr('terminal.send'))];
   const doorsOpen = () => Promise.all(doors.map((door) => door.isEnabled()));
-  await panel.getByRole('textbox', { name: fr('terminal.sendLine'), exact: true }).fill('Yes');
+  const field = panel.getByRole('textbox', { name: fr('terminal.sendLine'), exact: true });
+  await field.fill('Yes');
+  await field.press('Enter');
+  const why = panel.getByText(fr('chat.late'));
+  await why.waitFor({ timeout: 1_000 });
   for (const door of doors) {
     const { x, y, width, height } = (await door.boundingBox())!;
     await page.touchscreen.tap(x + width / 2, y + height / 2);
@@ -636,7 +640,7 @@ test('should take no key and no text while the terminal shows nothing yet, even 
   assert.equal(await page.locator('[slot=header-actions]').getByText(fr('terminal.opening')).isVisible(), true);
   await replay(10);
   await frame.waitFor();
-  assert.deepEqual(await doorsOpen(), [true, true, true]);
+  assert.deepEqual([await doorsOpen(), await why.count()], [[true, true, true], 0]);
   await doors[0].tap();
   const { dataB64 } = await desk.next('term.in');
   assert.equal(Buffer.from(String(dataB64), 'base64').toString(), '1', 'the first key that leaves is the one of a person who sees the screen of now');
