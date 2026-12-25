@@ -18,7 +18,6 @@ import {
   fsyncSync,
   mkdirSync,
   openSync,
-  readFileSync,
   renameSync,
   rmSync,
   writeSync
@@ -26,6 +25,7 @@ import {
 import { join } from "node:path";
 
 import { syncDirectory } from "../identity/durable.js";
+import { readRemoteControlKillFlag, remoteControlKillFlagFile } from "../../../../consent/stop-state.js";
 import { drainHandoffs, WITHDRAWAL_PENDING } from "../../../../conversation/handoff.js";
 import { clearQualifiedClockAnchor } from "./qualified-clock-anchor.js";
 import { invalidateRunnerAuthority } from "./runner-authority-store.js";
@@ -56,6 +56,8 @@ import {
 } from "./catalogue-watch.js";
 import { isInternalCompanionNativeId } from "./catalogue.js";
 import { isCanonicalCatalogueSid } from "./wire-ids.js";
+
+export { readRemoteControlKillFlag, remoteControlKillFlagFile };
 
 export const REMOTE_CONTROL_VERBS = [
   "up",
@@ -98,10 +100,6 @@ export function remoteControlUnknownMessage(sub: string): string {
   return `h2a remote: unknown subcommand "${sub}" (${REMOTE_CONTROL_GROUP.join(", ")})`;
 }
 
-export function remoteControlKillFlagFile(root: string): string {
-  return join(root, "remote-control", "kill");
-}
-
 /**
  * Durably write one private JSON document: a fresh `0600` temp file, `fsync` on
  * the file, an atomic `rename` over the target, then `fsync` on the directory
@@ -135,7 +133,7 @@ function writeDurablePrivateJson(dir: string, file: string, payload: unknown): v
 
 export function setRemoteControlKillFlag(root: string): string {
   const dir = join(root, "remote-control");
-  const file = join(dir, "kill");
+  const file = remoteControlKillFlagFile(root);
   drainHandoffs(root, "immediate");
   writeDurablePrivateJson(dir, file, { at: new Date().toISOString() });
   drainHandoffs(root, "immediate");
@@ -157,13 +155,8 @@ export function retireRunnerAuthority(root: string, options: ExclusionsLocationO
 }
 
 /**
- * BRIEF §3 "Startup rules": a previous kill flag is cleared only by explicit
- * interactive reactivation, never automatically on startup or reconnect.
- *
- * There is therefore no `start`-visible way to remove it: `up`, a reconnect, a
- * runner restart and a fresh authority all leave the flag in place. The one
- * caller is the `reactivate` verb, which the terminal gate has already required
- * a TTY and a typed confirmation for.
+ * Only interactive, confirmed `reactivate` and the worker launched by a
+ * confirmed `up` clear this flag. Renewal and reconnect leave it in place.
  */
 export function clearRemoteControlKillFlag(root: string): { readonly cleared: boolean } {
   const file = remoteControlKillFlagFile(root);
@@ -171,17 +164,6 @@ export function clearRemoteControlKillFlag(root: string): { readonly cleared: bo
   rmSync(file, { force: true });
   syncDirectory(join(root, "remote-control"));
   return { cleared: true };
-}
-
-export function readRemoteControlKillFlag(root: string): { readonly kill: boolean; readonly at?: string } {
-  const file = remoteControlKillFlagFile(root);
-  if (!existsSync(file)) return { kill: false };
-  try {
-    const obj = JSON.parse(readFileSync(file, "utf8")) as { at?: unknown };
-    return typeof obj.at === "string" ? { kill: true, at: obj.at } : { kill: true };
-  } catch {
-    return { kill: true };
-  }
 }
 
 /** The explicit wire answer a kill may send, and only on a confirmed commit. */
