@@ -88,6 +88,31 @@ test('should never say that the person has control while the typing is closed', 
   assert.equal(status(), says('control.unsure'));
 });
 
+test('its status is at rest while it only says who has control, and each way out that only the bar gives is marked', (t) => {
+  const { receive, view, root } = terminal(t);
+  const marked = () => [...root.querySelectorAll<HTMLButtonElement>('button.remote-way')].filter((way) => !way.hidden).map((way) => way.textContent);
+  const now = () => [view.snapshot().resting, ...marked()];
+  assert.deepEqual(now(), [true], 'the person has control');
+  receive({ t: 'term.gap', ch: 2, fromSeq: 2, toSeq: 8 });
+  assert.deepEqual(now(), [false], 'a repair goes on by itself');
+  receive({ ...opened, gap: true }, out(9), opened, synced(0, true));
+  assert.deepEqual(now(), [false, says('control.checked')], 'a doubt closes the field until the person has looked');
+  button(root, says('control.checked')).click();
+  for (const state of ['released', 'taken-back', 'idle-released', 'lease-expired', 'clock-jump']) {
+    receive(control(state, 1));
+    assert.deepEqual(now(), [true], state);
+    view.acquire();
+    assert.deepEqual(now(), [false], 'control is asked for');
+    receive(control('granted', 1));
+  }
+  receive(control('released', 1));
+  view.acquire();
+  receive(control('refused-held'));
+  assert.deepEqual(now(), [false], 'who has it is news');
+  receive({ t: 'err', ch: 2, code: 'capacity', retryable: true });
+  assert.deepEqual(now(), [false, says('refused.toList'), says('terminal.retry')]);
+});
+
 test('a text sent while the whole screen comes again never leaves by itself later: the person has not seen it', (t) => {
   const { receive, root, typed, view } = terminal(t);
   const field = root.querySelector<HTMLInputElement>('form input')!;

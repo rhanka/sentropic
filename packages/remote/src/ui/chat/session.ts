@@ -143,6 +143,8 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
       const cut = available && (feed.state === 'connecting' || feed.state === 'offline');
       return { shown: asked(feed.messages.at(-1)), all: asked(feed.last), coming: feed.coming, cut };
     },
+    /** Only giving control back opens the field again. */
+    get reacquires() { return actions.blocked() === 'reacquire'; },
     /** The page knows that this session has no conversation. One that is on its way is not missing. */
     get none() { return stateNow(!feed.messages.length) === 'unavailable'; },
     /** The page knows that nothing waits for the person. A cut says nothing of it. */

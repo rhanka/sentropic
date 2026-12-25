@@ -46,6 +46,8 @@ export interface TerminalState {
   /** The opening that these lines come from: after another one the screen can ask something else. */
   readonly lines: object | undefined;
   readonly status: string;
+  /** The status only says who has control, or why the person has it no more: nothing waits for them, nor for an answer. */
+  readonly resting: boolean;
 }
 
 /** What the program asks the person now, as the page knows it: one key for each question. */
@@ -108,6 +110,10 @@ const isInterrupt = (bytes: Uint8Array) => bytes.length === 1 && bytes[0] === 0x
 const WAYS = { retry: 'terminal.retry', take: 'terminal.retry', reconnect: 'link.reconnect', reload: 'refused.reload' } as const;
 /** What the status can say while the person has control. */
 const HELD: readonly MessageKey[] = ['control.granted', 'control.unsure', 'control.requesting', 'terminal.inputChecking', 'terminal.resuming', 'terminal.behindKeys', 'terminal.opening'];
+/** What the status can say while the terminal is open and nothing goes on with it. */
+const RESTING: readonly MessageKey[] = [
+  'control.granted', 'control.released', 'control.taken-back', 'control.idle-released', 'control.lease-expired', 'control.clock-jump', 'control.revoked',
+];
 /** What did not arrive, as the workstation repaired the terminal or as a text was on its way, until the line is over. */
 const MISSED: readonly MessageKey[] = ['terminal.inputMissed', 'terminal.interruptRefused', 'terminal.interruptBehind'];
 /** What closes the keys, said next to them. */
@@ -311,6 +317,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     // Another try can be on its way: the site forgets it first.
     if (mustRequest || leaveOpen()) request();
   }, 'primary');
+  // A phone shows, beside its conversation, only the ways out of this bar: what nothing else on the page gives.
+  reopen.classList.add('remote-way');
   reopen.hidden = true;
   if (!options.toolbar) status.after(reopen);
 
@@ -588,7 +596,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       mapped: live, ended: ended || disposed || revoked, refused: refused !== undefined, view: live && !revoked ? viewRef : undefined,
       epoch: live ? epoch : undefined, writable: canType(), status: status.textContent ?? '',
       canAcquire: live && !take.disabled, canRelease: live && !release.disabled, take: takeName(), unsure: uncertain, catchingUp: catchingUp(), send: sendState(),
-      lines: opened,
+      lines: opened, resting: RESTING.some((message) => shows(status, message)),
     });
   }
 
@@ -688,6 +696,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     setText(close, shut ? 'refused.toList' : 'terminal.close');
     close.classList.toggle('st-button--primary', shut && reopen.hidden);
     close.classList.toggle('st-button--ghost', !shut || !reopen.hidden);
+    close.classList.toggle('remote-way', shut);
+    take.classList.toggle('remote-way', uncertain);
     screen.hidden = shut && !painted;
     if (opening.offer(mapped && !onHold, painted)) focusScreen();
     stop.disabled = !stopIfIncarnation || !canStop() || !!stopRequest;
@@ -1646,12 +1656,13 @@ export function openTerminal(parent: HTMLElement, options: Options) {
           }
           if (frame.reason !== undefined) {
             empty();
-            close.focus();
             if (options.reopen && Object.hasOwn(PASSING, frame.reason)) after = PASSING[frame.reason];
           }
           // Only the record of the workstation names the life that ended: without it, the session can go on.
           finish(frame.reason === undefined ? 'incarnation' in frame ? 'terminal.ended' : 'refused.unknown' :
             Object.hasOwn(EXIT_MESSAGES, frame.reason) ? EXIT_MESSAGES[frame.reason] : 'refused.unknown');
+          // Now that it is the way out, a phone shows it too.
+          if (frame.reason !== undefined) close.focus();
           return;
         case 'err': {
           if (frame.code === 'killed') { stopped(); return; }
