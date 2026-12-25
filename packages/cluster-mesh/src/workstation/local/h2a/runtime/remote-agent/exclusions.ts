@@ -83,6 +83,7 @@ export type ShareAllowedResult =
   | { readonly allowed: true }
   | {
       readonly allowed: false;
+      readonly awaitingList?: true;
       readonly reason:
         | "excluded"
         | "exclusion-state-unavailable"
