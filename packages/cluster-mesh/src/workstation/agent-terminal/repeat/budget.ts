@@ -126,8 +126,8 @@ export function loopBudget(dir: string, limits: ReturnType<typeof loopLimits>) {
       await record(native ? 'native' : 'turn');
       return !blocked;
     },
-    async reserve(amount: number) {
-      if (!limits.allowPaid) { blocked = 'paid'; throw new Error('Loop paused'); }
+    async reserve(amount: number, native = false) {
+      if (!native && !limits.allowPaid) { blocked = 'paid'; throw new Error('Loop paused'); }
       const id = randomUUID();
       await record('reserve', amount, id);
       if (blocked) throw new Error('Loop paused');

@@ -12,7 +12,11 @@ import { prepareTurn, type Engine } from '../engines/turn.js';
 export interface LoopOptions {
   env?: NodeJS.ProcessEnv;
   createAgent: CreateAgent;
-  session: Session;
+  session: Pick<Session, 'id' | 'folder' | 'append' | 'history' | 'turnCount' | 'close'> & {
+    loopBudget: Pick<Session['loopBudget'], 'reserve'>;
+  };
+  /** Inspect gateway evidence before any tool call or answer, including automatic summaries. */
+  reported?(model: string | undefined, empty?: boolean): void;
   model: ModelRow;
   access: ModelAccess;
   hands: readonly Hand[];
@@ -129,9 +133,10 @@ export function createLoop(options: LoopOptions): Loop {
         const request = { ...body, max_tokens: maxTokens, messages } as typeof body;
         // Include tools, history, cacheable input and summaries. Reserve a token per wire byte plus maximum output.
         const settle = scheduled ? await session.loopBudget.reserve(Buffer.byteLength(JSON.stringify(request)) + maxTokens) : null;
-        const { content, input, output, measured } = await askModel({ access, model, taken, signal, timeoutMs: callTimeoutMs,
+        const { content, input, output, measured, observed, empty } = await askModel({ access, model, taken, signal, timeoutMs: callTimeoutMs,
           fetch: options.fetch ?? fetch, body: request });
-        await settle?.(measured ? input + output : null);
+        try { await settle?.(measured ? input + output : null); }
+        finally { options.reported?.(observed, empty); }
         await note({ requests: 0, input, output });
         const plain = content.filter(block => block.type !== 'thinking');
         if (!plain.some(block => block.type === 'tool_use'))

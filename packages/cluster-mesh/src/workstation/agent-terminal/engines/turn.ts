@@ -44,7 +44,7 @@ export function observed(turn: Turn, model: unknown) {
 /** Text programs receive past-tense history. Structured replay gets fresh linked ids, never signatures. */
 export function prepareTurn(options: {
   scheduled?: boolean;
-  model: ModelRow; session: Session; screen: Screen; hands: readonly Hand[]; history: readonly SessionMessage[];
+  model: ModelRow; session: Pick<Session, 'append'>; screen: Screen; hands: readonly Hand[]; history: readonly SessionMessage[];
   prompt: string; system: string; signal: AbortSignal; timeoutMs: number; maxRounds: number; maxTokens: number;
   execute(hand: Hand, args: object, id: string, signal: AbortSignal): Promise<HandResult>;
 }) {

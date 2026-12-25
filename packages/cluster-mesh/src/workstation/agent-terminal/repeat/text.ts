@@ -22,8 +22,10 @@ const outcomes = {
   done: ['done', 'réussi'], failed: ['failed', 'échec'], stopped: ['stopped', 'interrompu'], pending: ['unfinished', 'inachevé'],
 };
 
+export const inFrench = (env: NodeJS.ProcessEnv) => /^fr\b|^fr_/i.test(env.LC_ALL || env.LC_MESSAGES || env.LANG || '');
+
 export function loopText(env: NodeJS.ProcessEnv) {
-  const fr = /^fr\b|^fr_/i.test(env.LC_ALL || env.LC_MESSAGES || env.LANG || '');
+  const fr = inFrench(env);
   const usage = fr ? '/loop 20m <instruction> (5 min à 24 h), /loop, /loop on, /loop off'
     : '/loop 20m <instruction> (5 min to 24 h), /loop, /loop on, /loop off';
   const scope = fr ? 'plafonds par dossier' : 'limits per folder';
