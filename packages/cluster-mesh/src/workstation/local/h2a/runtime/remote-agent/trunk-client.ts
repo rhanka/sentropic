@@ -1711,13 +1711,14 @@ export class TrunkClient {
         return this.#closeProtocolError(conn, "invalid-link-challenge");
       }
       conn.query = authPayload;
-      const started = this.#checkQueryGuards(conn, authPayload);
+      const started = this.#checkProofGuards(conn, authPayload);
       if (started === null) return;
       this.#resumeHoldOffUntilBootMs ??= (this.#startedBootMs ?? started) + RESUME_HOLD_OFF_MS;
       conn.phase = "awaiting-link-state";
       this.#armQueryWait(conn, started);
       return this.#sendProof(conn, authPayload, "link.query");
     }
+    if (this.#checkProofGuards(conn, authPayload) === null) return;
     conn.phase = "awaiting-ready";
     this.#sendProof(conn, authPayload, "auth");
   }
@@ -1731,7 +1732,7 @@ export class TrunkClient {
 
   // Recheck the approved identity, serving latch and deadlines at both
   // signatures. Use the final boot reading for the answer timeout.
-  #checkQueryGuards(conn: ActiveConnectionState, payload: TrunkAuthPayload): number | null {
+  #checkProofGuards(conn: ActiveConnectionState, payload: TrunkAuthPayload): number | null {
     const guard = this.#checkPreConnectGuards(true);
     if (!guard.ok) {
       this.#teardownConnection(conn, guard.reason, { notifyLoss: false });
@@ -1772,7 +1773,7 @@ export class TrunkClient {
     if (!guardTrunkPongWindow(this.#opts.root)) {
       return this.#handleConnectionLoss(conn, "pong-anchor-unavailable", true);
     }
-    if (this.#checkQueryGuards(conn, query) === null) return;
+    if (this.#checkProofGuards(conn, query) === null) return;
     conn.queryWait.cancel();
     conn.queryWait = undefined;
     const auth = { ...query, clientTime: this.#opts.clock.now() };
@@ -2158,6 +2159,8 @@ export class TrunkClient {
       this.#closeSyncFault(conn);
       return;
     }
+    // The person may have stopped the link since the handshake proof.
+    if (!this.#renewalEnabled()) return;
     const activated = sync.pending;
     sync.pending = null;
     sync.state = "active";
@@ -2389,7 +2392,7 @@ export class TrunkClient {
     }
     if (this.#terminalStopped || conn.closed || this.#activeConn !== conn || conn.clockSeq !== seq ||
         !conn.authority || this.#fenceIfExpired(conn)) return;
-    this.#publishClock(conn, expiresAtMs, result);
+    if (this.#renewalEnabled()) this.#publishClock(conn, expiresAtMs, result);
   }
 
   #publishClock(conn: ActiveConnectionState, expiresAtMs: number, result: QualifiedClockSampleResult): void {
