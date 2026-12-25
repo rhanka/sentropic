@@ -71,6 +71,47 @@ test('should keep the place of who reads above, and lead back to the last line',
   await screenshots(page, 'terminal-sent');
 });
 
+test('should leave a way out of a repair that goes nowhere: one tap, and the terminal is there with its screen of now', async (t) => {
+  const { live, page, confirmPasskey } = await liveBrowser(t);
+  const desk = await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name }, weeklyReport());
+  const bar = page.locator('[slot=header-actions]');
+  const offer = (key: MessageKey) => bar.getByRole('button', { name: fr(key), exact: true });
+  const screen = page.locator('#terminal-output');
+  const granted = () => bar.getByText(fr('control.granted')).waitFor({ timeout: 5_000 });
+  await page.getByRole('button', { name, exact: true }).click();
+  await desk.opening();
+  desk.output(lines(20));
+  await screen.getByText('line 20', { exact: true }).waitFor();
+  const popup = page.waitForEvent('popup', { timeout: 5_000 });
+  await offer('control.take').click();
+  await confirmPasskey(await popup);
+  await granted();
+  // Some of its output is lost, its program never stops writing, and the workstation says nothing of it.
+  desk.repair(400, 'recent');
+  await screen.click();
+  await page.keyboard.type('l');
+  await page.locator('#terminal-panel').getByText(fr('terminal.inputMissed')).waitFor({ timeout: 2_000 });
+  const since = Date.now();
+  const scroll = setInterval(() => desk.output('\r\nit scrolls'), 500);
+  t.after(() => clearInterval(scroll));
+  await bar.getByText(fr('terminal.behindKeys')).waitFor({ timeout: 12_000 });
+  assert.ok(Date.now() - since > 9_000, 'a repair has its time first');
+  await screenshots(page, 'terminal-behind');
+  clearInterval(scroll);
+  await offer('terminal.retry').click();
+  await desk.opening();
+  desk.lose(400, '\x1b[2J\x1b[Hthe screen of now ');
+  await screen.getByText('the screen of now').waitFor({ timeout: 2_000 });
+  assert.deepEqual([await offer('terminal.retry').isVisible(), desk.typed()], [false, '']);
+  // The passkey is still good: one more tap gives control.
+  await offer('control.take').click();
+  await granted();
+  await screen.click();
+  await page.keyboard.type('ls');
+  await desk.next('term.in', ({ dataB64 }) => dataB64 === 'cw==');
+  assert.equal(desk.typed(), 'ls', 'the keys go to the program again');
+});
+
 test('should say why a session does not open, who took control and what a cut does, each with its way out', async (t) => {
   const { live, page, confirmPasskey } = await liveBrowser(t);
   const desk = await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name });

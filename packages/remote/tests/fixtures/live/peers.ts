@@ -75,7 +75,7 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
     return { ch: screen.ch, count: ++brought };
   };
   const output = (text: string) => record(++written[String(screen.sid)], text);
-  /** Until the screen of its program has left again, it takes no key. A recent one takes a Ctrl-C alone. */
+  /** Until the screen of its program has left again, it takes no key on this channel. A recent one takes a Ctrl-C alone. */
   let repairs: 'recent' | 'older' | undefined;
   const takes = (data: unknown) => !repairs || (repairs === 'recent' && data === 'Aw==');
   const list = (shared: readonly string[]) => {
@@ -101,6 +101,7 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
       send({ t: 'err', ch, code: refusal, retryable: true });
     } else if (frame.t === 'term.open') {
       screen = { ch, sid, incarnation: identity.incarnation };
+      repairs = undefined;
       brought = 0;
       replayed = Number(frame.afterSeq ?? 0);
       open(false);
