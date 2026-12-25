@@ -22,7 +22,8 @@
   copy. A mark is the id, drawn, and nothing else.
 - `createStopList` says who may close the whole app, one person of a list
   alone, and who may open it again, two different ones. It takes a new
-  sign-in for each, and never asks the base.
+  sign-in for each, and never asks the base. While it is closed, `onlyKnown`
+  lets in only the adults who have an account, and `letIn` says who.
 - The base keeps the version of its tables in `user_version`.
 - No new dependency, and nothing changes for the other entries.
 
