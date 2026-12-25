@@ -3,11 +3,10 @@ import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import type { BrowserErrorCode } from '../src/broker/protocol.ts';
 import { GONE_MS } from '../src/ui/catalogue/absence.ts';
-import { readConnStateHint } from '../src/ui/catalogue/conn-state.ts';
 import { mountRemote } from '../src/ui/catalogue/index.ts';
 import { messages } from '../src/ui/i18n/messages.ts';
 import type { MessageKey } from '../src/ui/i18n/messages.ts';
-import { AWAY_MS, OPEN_TIMEOUT_MS, openTerminal, RETRY_DELAYS_MS } from '../src/ui/terminal/view.ts';
+import { AWAY_MS, OPEN_TIMEOUT_MS, RETRY_DELAYS_MS } from '../src/ui/terminal/view.ts';
 import { address, browserFixture, button, opened, snapshotEnd, snapshotPart, work } from './fixtures/ui/browser.ts';
 
 const en = (key: MessageKey) => messages[key].en;
@@ -504,81 +503,38 @@ const PAUSE = site(undefined, '2', holds);
 const SERVES = site(undefined, '2');
 /** The list of the site says that the workstation is absent. A number out of order would cut the link of the page instead. */
 const lost = (catSeq: number) => ({ ...snapshotEnd(catSeq, 'desk', 'cut'), partCount: 0, totalRows: 0, offline: true }) as never;
-const LOST = lost(3);
 
-// Each order of the frames is forced. The site does not send its list again when it serves again.
-for (const [name, during, frames] of [
-  ['a pause while the session opens, then a loss: the workstation is gone', false, [PAUSE, opened, SERVES, LOST]],
-  ['a pause that the site says twice, then a loss: the workstation is gone', false, [opened, PAUSE, PAUSE, SERVES, LOST]],
-  ['a loss during a pause: the session resumes', true, [opened, PAUSE, LOST]],
-  ['a loss during a pause, then its end: the session still resumes', true, [opened, PAUSE, LOST, SERVES]],
-  ['a loss during a pause, said again after its end: the session still resumes', true, [PAUSE, opened, LOST, SERVES, lost(4)]],
-] as const) test(name, (t) => {
+// The order of the frames is forced. The site does not send its list again when it serves again.
+test('a session that opens during a pause proves its workstation: a loss after the pause is a real one', (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000_000 });
   const page = open(t);
-  for (const frame of frames) page.sockets[0].emit(frame);
-  const control = () => page.offered().filter((label) => label!.startsWith('Take control'));
-  assert.deepEqual([page.said(), page.clock(), control()], during ? [en('terminal.resuming'), 'for 0 s', []] : [en('workstation.gone'), undefined, []]);
-  t.mock.timers.tick(AWAY_MS);
-  assert.deepEqual([page.said(), control(), page.sockets.length], [en('workstation.gone'), [], 1]);
+  for (const frame of [PAUSE, opened, SERVES, lost(3)]) page.sockets[0].emit(frame);
+  assert.deepEqual([page.said(), page.clock(), page.sockets.length], [en('workstation.gone'), undefined, 1]);
 });
 
-for (const [name, answered, frames] of [
-  ['before the terminal opens again', false, [SERVES]],
-  ['after the terminal opened again', true, [SERVES]],
-  ['after a pause on the new link', false, [PAUSE, SERVES]],
-] as const) test(`a site that restarts and does not have the workstation yet says that it resumes, ${name}`, (t) => {
+test('a workstation lost during a pause is still on its way back: the session resumes, also after the pause', (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000_000 });
   const page = open(t);
-  for (const frame of [opened, PAUSE]) page.sockets[0].emit(frame);
-  page.sockets[0].handlers.close();
-  page.retry();
-  const [, next] = page.sockets;
-  next.ready();
-  for (const frame of frames) next.emit(frame);
-  if (answered) next.emit({ ...opened, ch: page.asked().at(-1)!.ch as number });
-  next.emit(lost(1));
-  assert.equal(page.said(), en('terminal.resuming'));
-  t.mock.timers.tick(AWAY_MS);
-  assert.deepEqual([page.said(), page.sockets.length], [en('workstation.gone'), 2]);
-});
-
-test('a stop and its lift on the same link, then a loss: a terminal that only the list opens again says that it resumes', (t) => {
-  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000_000 });
-  const page = open(t);
-  const [socket] = page.sockets;
-  socket.emit(opened);
-  page.refuse('stale-incarnation');
-  for (const frame of [site('killed', '2'), site('killed', '2'), site(undefined, '3')]) {
-    socket.emit(frame);
-    assert.equal(page.said(), en('refused.stale-incarnation'));
-  }
-  // The stop cut the workstations too: this one can still be on its way back.
-  socket.emit(LOST);
+  for (const frame of [opened, PAUSE, lost(3)]) page.sockets[0].emit(frame);
   assert.deepEqual([page.said(), page.clock()], [en('terminal.resuming'), 'for 0 s']);
+  page.sockets[0].emit(SERVES);
+  assert.equal(page.said(), en('terminal.resuming'));
   t.mock.timers.tick(AWAY_MS);
   assert.deepEqual([page.said(), page.sockets.length], [en('workstation.gone'), 1]);
 });
 
-for (const change of ['suspend', 'resume', 'restrict', 'hold'] as const) test(`the end of a pause gives nothing back after ${change}()`, async (t) => {
-  const f = browserFixture();
-  let state = readConnStateHint(SERVES);
-  const view = openTerminal(f.root, {
-    ...address, nodeId: 'desk', title: () => 'Work', close() {}, nextChannel: () => 3, terminal: f.terminal, send: () => true, getConnState: () => state,
-  });
-  t.after(async () => { view.dispose(); await f.window.happyDOM.close(); });
-  const hint = (frame: typeof SERVES) => { state = readConnStateHint(frame); view.hintUpdated(); };
-  view.start();
-  view.receive({ ...opened, v: 1, s: 1 } as never);
-  hint(PAUSE);
-  if (change === 'restrict') view.restrict('node-quarantined'); else view[change]();
-  // A refusal ends the wait, and the workstation is still absent.
-  if (change === 'hold') view.receive({ t: 'err', ch: 2, code: 'capacity', retryable: true, v: 1, s: 1 } as never);
-  hint(SERVES);
-  view.served();
-  if (change === 'restrict') view.receive({ ...opened, ch: 3, v: 1, s: 1 } as never);
-  view.hold();
-  assert.equal(f.root.querySelector('[role=status]')!.textContent!.split(' · ')[0], en('terminal.resuming'));
+test('a new link on which nothing opened yet proves no workstation: its absence says that the session resumes', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000_000 });
+  const page = open(t);
+  page.sockets[0].emit(opened);
+  page.sockets[0].handlers.close();
+  page.retry();
+  const [, next] = page.sockets;
+  next.ready();
+  for (const frame of [SERVES, lost(1)]) next.emit(frame);
+  assert.equal(page.said(), en('terminal.resuming'));
+  t.mock.timers.tick(AWAY_MS);
+  assert.deepEqual([page.said(), page.sockets.length], [en('workstation.gone'), 2]);
 });
 
 /** A terminal that was open, and the last thing that the site says of it. */

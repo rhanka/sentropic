@@ -257,8 +257,6 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   let tries = 0;
   // The list named this session since the last cut, and since the site last held everything.
   let listed = true;
-  // Only a pause of the site took that away: its end gives it back, unless a cut, a lock or a loss of the workstation came meanwhile.
-  let unlistedByPause = false;
   // The workstation is away while this page stays connected: the terminal keeps its content.
   let onHold = false;
   let cancelAway: (() => void) | undefined;
@@ -1283,7 +1281,6 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   function hold() {
     if (ended) offerAgain();
     if (disposed || ended) return;
-    unlistedByPause = false;
     refused = undefined;
     tries = 0;
     settleOpen();
@@ -1409,6 +1406,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
         case 'term.opened': {
           if (frame.sid !== sid || (opened && (frame.incarnation !== opened.incarnation ||
             frame.generation !== opened.generation))) return;
+          // An open proves that the link of the workstation is live, even when a pause of the site hid its list.
+          if (!options.away?.()) listed = true;
           admit();
           const firstOpen = !opened;
           const wasResuming = resuming;
@@ -1607,7 +1606,6 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     // changes something.
     restrict(lock: Lock) {
       if (disposed || ended) return;
-      unlistedByPause = false;
       if (lock === 'killed') {
         // What only the list can open again keeps its own reason.
         if (refused?.way !== 'list') stopped();
@@ -1647,14 +1645,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       if (disposed || ended) return;
       const hint = options.getConnState?.();
       // While it holds the site cuts its workstations too: what follows is still the same return.
-      if (paused()) {
-        unlistedByPause ||= listed;
-        listed = false;
-      } else if (unlistedByPause) {
-        // The site does not send its list again. The pause did not cut this workstation: a later loss is a real one.
-        unlistedByPause = false;
-        if (!onHold && !options.away?.()) listed = true;
-      }
+      if (paused()) listed = false;
       if (revoked && hint && !hint.latches.quarantined) {
         revoked = false;
         // Lifted, and the site does not serve yet: all that is left to say is that it resumes.
@@ -1673,7 +1664,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       if (epoch !== undefined) keptUntil = Infinity;
       refused = undefined;
       tries = 0;
-      listed = unlistedByPause = false;
+      listed = false;
       endHold();
       submission.lose();
       // The site forgets every channel of a link that is gone.
@@ -1699,7 +1690,6 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     /** The link is back, and what was asked on the former one is gone. `served` asks again: a stop is told by then. */
     resume() {
       if (disposed || ended) return;
-      unlistedByPause = false;
       keptUntil = Math.min(keptUntil, Date.now() + KEPT_MS);
       mapped = waiting = syncing = false;
       asleep = mustRequest = true;
