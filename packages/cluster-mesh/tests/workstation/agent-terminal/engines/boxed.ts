@@ -19,7 +19,10 @@ export function installBox(scenario = '', signedIn = true) {
   writeFileSync(join(home, 'codex'), '#!/bin/sh\nexit 9\n', { mode: 0o700 });
   // The discovery check needs only an exit code, even on a heavily loaded host.
   writeFileSync(join(home, 'bwrap'), `#!/bin/sh
-for arg do :; done
+for arg do
+  if [ "$prev" = --bind ] && [ ! -d "$arg/tmp" ]; then exit 1; fi
+  prev=$arg
+done
 if [ "$arg" = --version ]; then exit ${scenario === 'denied' ? 1 : 0}; fi
 unset PWD
 exec "${process.execPath}" "${fileURLToPath(new URL('./codex-fake.mjs', import.meta.url))}" "$0" "$@"

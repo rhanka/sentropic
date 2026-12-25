@@ -1,4 +1,4 @@
-import { mkdirSync, statSync, symlinkSync, unlinkSync } from 'node:fs';
+import { chmodSync, existsSync, linkSync, mkdirSync, statSync, symlinkSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { gpt, installBox, row, state } from './boxed.js';
@@ -8,15 +8,48 @@ import { engineFor } from '../../../../src/workstation/agent-terminal/engines/in
 it('offers a quoted, human-run device login for a new private home, without touching the regular home', () => {
   env.XDG_STATE_HOME = join(home, "a b'c");
   installBox('', false);
+  expect(existsSync(env.XDG_STATE_HOME)).toBe(false);
   const model = row();
-  expect(statSync(state()).mode & 0o777).toBe(0o700);
+  for (const dir of [state(), join(state(), 'tmp')]) {
+    const stat = statSync(dir);
+    expect(stat.isDirectory()).toBe(true);
+    expect(stat.mode & 0o777).toBe(0o700);
+  }
   expect(model).toMatchObject({ state: 'login', local: true });
   expect(model.note).toContain('Codex is not signed in for stp. Run env -i /usr/bin/bwrap ');
-  expect(model.note).toContain("a b'\\''c/sentropic/stp/codex'");
+  expect(model.note).toContain(`--bind '${home}/a b'\\''c/sentropic/stp/codex' /home/stp`);
   expect(model.note).toMatch(/login --device-auth$/);
   expect(model.note).not.toMatch(/never|\.codex/);
   expect(() => engineFor({ ...model, state: 'ready' }, env, folder)).toThrow('not signed in');
   expect(trace()).toEqual([]);
+});
+
+it.each(['.', 'sentropic'])('refuses a state parent writable by others (%s) before creating private state', part => {
+  env.XDG_STATE_HOME = join(home, 'state');
+  installBox('', false);
+  const dir = join(env.XDG_STATE_HOME, part);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  for (const mode of [0o775, 0o757]) {
+    chmodSync(dir, mode);
+    expect(row()).toMatchObject({ state: 'down', note: expect.stringContaining('writable') });
+    expect(existsSync(join(dir, part === '.' ? 'sentropic' : 'stp'))).toBe(false);
+  }
+  chmodSync(dir, 0o755);
+  expect(row().state).toBe('login');
+});
+
+it.each(['symbolic', 'hard'])('identifies a %s link to the login file without offering sign-in', kind => {
+  installBox();
+  const file = join(state(), 'auth.json');
+  if (kind === 'hard') linkSync(file, join(home, 'second'));
+  else {
+    unlinkSync(file);
+    symlinkSync(join(home, 'missing'), file);
+  }
+  const model = row();
+  expect(model.state).toBe('down');
+  expect(model.note).toMatch(/^Codex .*auth\.json.*\.$/);
+  expect(model.note).not.toMatch(/0700|--device-auth/);
 });
 
 it('refuses linked homes and state under the repository', () => {
