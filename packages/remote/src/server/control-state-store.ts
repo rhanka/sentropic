@@ -240,6 +240,7 @@ export type ControlStatePool = Pick<pg.Pool, 'query'> & {
 };
 
 export interface ControlStateRow {
+  control_orders?: Record<string, OrderReceipt>;
   last_stop?: unknown;
   killed: boolean;
   quarantined: boolean;

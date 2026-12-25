@@ -886,10 +886,11 @@ function fakeGenerationPool(initial: Partial<RuntimeGenRow> = {}) {
   return { pool, row, heartbeatFailure };
 }
 
-for (const scenario of [4, 10, 60, 'quarantine', 'another stop', 'recovery required', 'expired',
+for (const scenario of [4, 10, 60, 'quarantine', 'another stop', 'legacy bit', 'expired',
   'revocation', 'refresh', 'heartbeat failure', 'superseded', 'permit race', 'permit conflict'] as const) {
-  const reopens = typeof scenario === 'number' || scenario === 'permit race';
+  const reopens = typeof scenario === 'number' || scenario === 'permit race' || scenario === 'legacy bit';
   test(scenario === 'permit race' ? 'a heartbeat observing the committed permit does not invalidate its own challenge'
+    : scenario === 'legacy bit' ? 'an obsolete restart bit cannot veto an owner release'
     : reopens ? `should reopen after an owner stop and a ${scenario} s passkey wait`
     : `should refuse the pending recovery after an owner stop: ${scenario}`, async (t) => {
     t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
@@ -899,10 +900,13 @@ for (const scenario of [4, 10, 60, 'quarantine', 'another stop', 'recovery requi
     const receipts: BrokerReceipt[] = [];
     const controlStateStore = ['refresh', 'permit race', 'permit conflict'].includes(String(scenario))
       ? new PgControlStateStore({ now: Date.now, pool: {
-        query: (async (sql: string) => {
+        query: (async (sql: string, values: unknown[]) => {
           if (sql === controlStateRestrictSql) {
             row.killed = true;
             row.state_generation++;
+            Object.assign(row, { control_orders: { [String(values[2])]: {
+              operation: 'killed', generation: String(row.state_generation), outcome: 'applied', revoked: [],
+            } } });
           }
           if (sql === controlStatePermitSql('killed')) {
             row.state_generation++;
@@ -957,7 +961,7 @@ for (const scenario of [4, 10, 60, 'quarantine', 'another stop', 'recovery requi
     if (scenario === 'quarantine') row.quarantined = true;
     if (scenario === 'quarantine' || scenario === 'another stop') row.state_generation++;
     // A newly merged latch must also fence independently of the generation check.
-    if (scenario === 'recovery required') row.recovery_required = true;
+    if (scenario === 'legacy bit') row.recovery_required = true;
     if (scenario === 'revocation') row.revoked_node_fingerprints = ['revoked-only'];
     if (scenario === 'refresh') {
       row.state_generation++;
@@ -1214,7 +1218,7 @@ test('R2 fix2 B1: watchdog in the bound window sends the hard-expiry notice, no 
   );
   assert.equal(peer.last('enrol.lifecycle').kind, 'hard-expired');
   assert.deepEqual(peer.closeCodes, [1008]);
-  assert.equal(controlStateStore.snapshot().recoveryRequired, false, 'hard expiry must not latch recovery-required');
+  assert.equal(controlStateStore.snapshot().mode, 'active', 'hard expiry must not latch recovery-required');
 });
 
 test('R2 fix2 m3: a kill written by another broker reaches this trunk as `kill`', async (t) => {
@@ -1327,7 +1331,7 @@ test('PG silence fences the link until the same boot answers without creating a 
   );
   assert.deepEqual(peer.closeCodes, [1008]);
   assert.equal(peer.last('err').retryable, true);
-  assert.equal(controlStateStore.snapshot().recoveryRequired, false);
+  assert.equal(controlStateStore.snapshot().mode, 'active');
   heartbeatFailure.fail = false;
   await step();
   await step();
@@ -1367,5 +1371,5 @@ test('R2 fix3 m3-r2: explicit hardExpiry:false wins over the clock fallback in t
     'the clock fallback must not turn a non-hard loss into hard expiry',
   );
   assert.deepEqual(peer.closeCodes, [1008]);
-  assert.equal(controlStateStore.snapshot().recoveryRequired, false, 'silence is not an unclean restart');
+  assert.equal(controlStateStore.snapshot().mode, 'active', 'silence is not an unclean restart');
 });

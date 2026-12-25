@@ -12,6 +12,7 @@
 - **Conditional Paths**: `packages/remote/src/ui/**` under BRNG-EX1
 
 ## Plan / Todo
+- [x] Match the SQL receipts in the fake pools, exercise pending retries per order and pin the six changed SQL renders.
 - [x] Check PostgreSQL time against each native lease window. Require a locked renewal after discontinuity. Narrow old page requests at the broker.
 - [x] Exercise a wrong but stable UTC offset, two sequential rollouts and real audit recovery. Remove restart-only permit expectations from PostgreSQL tests.
 - [x] Require a committed audit write at start and on recovery. Keep the stop listener up during a database or audit failure.
