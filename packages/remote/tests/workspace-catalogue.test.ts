@@ -210,7 +210,9 @@ test('the list names a personal session by its repository, never by the person',
     { ...idle, sid: 's3', name: 'Third', workspaceId: 'ws-1', workspaceName: 'Core API', workspaceLabel: 'spoof' },
   ]));
   socket.emit({ ...snapshotEnd(2, 'studio', 'a'), totalRows: 3 });
-  const row = (name: string) => button(fixture.root, name).textContent!;
+  const row = (name: string) => Array.from(button(fixture.root, name)
+    .querySelectorAll('.st-chatSessionList__title, .st-chatSessionList__meta'))
+    .map(element => element.textContent).join('');
   assert.deepEqual(['First', 'Second', 'Third'].map(row), ['FirstClauderepo-a', 'SecondClauderepo-b', 'ThirdClaudeCore API']);
   assert.doesNotMatch(fixture.root.innerHTML, /spoof|owner-1|personal/u);
   socket.emit({ t: 'cat.delta', ch: 1, catSeq: 3, nodeId: 'studio', upserts: [{ ...personal, sid: 's1', name: 'First' }], removes: [] });

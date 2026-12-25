@@ -223,20 +223,17 @@ describe('chrome switching', () => {
 });
 });
 
-it('folds only unavailable empty activity and lets the reader reopen it', async () => {
+it('starts Remote activity open when its sources are unavailable', async () => {
   const words = {
     title: '', navigation: 'Sessions', resize: 'Resize', expand: 'Expand', collapse: 'Collapse', open: 'Open',
-    decisions: 'Decisions', tracking: 'Tracking', activity: 'Decisions and tracking',
+    decisions: 'Decisions', tracking: 'Tracking', activityTabs: 'Decisions and tracking',
     decisionsUnavailable: 'Decisions unavailable', trackingUnavailable: 'Tracking unavailable',
   };
   const props = { ...base, layout: 'rail' as const, decisions: [], tracking: [], sourceState: 'unavailable' as const, words };
   const view = render(PortfolioPane, props);
-  const toggle = screen.getByRole('button', { name: words.activity });
-  expect(zones(view).activity.hidden).toBe(true);
-  await fireEvent.click(toggle);
   expect(zones(view).activity.hidden).toBe(false);
-  await fireEvent.click(toggle);
-  expect(zones(view).activity.hidden).toBe(true);
+  expect(screen.getByRole('separator').getAttribute('aria-valuenow')).toBe('30');
+  expect(screen.getByRole('status').textContent).toBe(words.decisionsUnavailable);
   await view.rerender({ ...props, tracking });
   expect(zones(view).activity.hidden).toBe(false);
 });

@@ -16,7 +16,7 @@ export type PaneItem = Omit<PaneTreeNode, 'scope' | 'kind' | 'children'> & {
 export type PaneWords = {
   title: string; navigation: string; resize: string;
   expand: string; collapse: string; open: string;
-  decisions: string; tracking: string;
+  decisions: string; tracking: string; activityTabs?: string;
   decisionsUnavailable: string; trackingUnavailable: string;
 };
 

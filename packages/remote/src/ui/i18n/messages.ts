@@ -126,6 +126,7 @@ export const messages = {
   'pane.resize': { en: 'Resize activity area', fr: 'Redimensionner la zone d’activité' },
   'pane.decisions': { en: 'Decisions', fr: 'Décisions' },
   'pane.tracking': { en: 'Tracking', fr: 'Suivi' },
+  'pane.activityTabs': { en: 'Decisions and tracking', fr: 'Décisions et suivi' },
   'pane.decisionsUnavailable': { en: 'Decisions unavailable', fr: 'Décisions indisponibles' },
   'pane.trackingUnavailable': { en: 'Tracking unavailable', fr: 'Suivi indisponible' },
   'sessions.title': { en: 'Sessions', fr: 'Sessions' },

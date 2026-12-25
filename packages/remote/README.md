@@ -149,8 +149,7 @@ The `validate-remote` job in `.github/workflows/ci.yml` uses its checked-out
 commit for both the server and the page. `pack-remote-candidates` depends on
 `remote-page-candidate`, which invokes the guarded root `pack-chat-ui` build.
 It compiles the pane with Remote's standalone lock and writes
-`tmp/remote-candidates/page/sentropic-chat-ui-1.4.0.tgz`. The current pin
-uses the chat-ui sources at `14c8002475cb2a9b22914c1bc77d5cedd0f54fa9`.
+`tmp/remote-candidates/page/sentropic-chat-ui-1.4.0.tgz`. The revision that changes the archive digest also contains the matching chat-ui sources.
 
 Remote pins the version in `config.chatUiCandidate` and the archive SHA-256 in
 `config.chatUiSha256`. Make and the Dockerfile check the digest before extraction.

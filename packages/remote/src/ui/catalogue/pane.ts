@@ -7,6 +7,7 @@ function words(doc: Document): PaneWords {
   return {
     title: '', navigation: t(doc, 'sessions.title'), expand: t(doc, 'pane.expand'), collapse: t(doc, 'pane.collapse'),
     open: t(doc, 'pane.open'), resize: t(doc, 'pane.resize'), decisions: t(doc, 'pane.decisions'), tracking: t(doc, 'pane.tracking'),
+    activityTabs: t(doc, 'pane.activityTabs'),
     decisionsUnavailable: t(doc, 'pane.decisionsUnavailable'), trackingUnavailable: t(doc, 'pane.trackingUnavailable'),
   };
 }

@@ -270,7 +270,8 @@ test('an empty list always says why, and what to do next', async t => {
   const retries: (() => void)[] = [];
   const app = mountRemote(f.root, { ...f, autoReconnect: true, schedule: (_delay, retry) => { retries.push(retry); return () => {}; } });
   t.after(async () => { app.dispose(); await f.window.happyDOM.close(); });
-  const said = () => f.root.querySelector("[data-zone=tree]")!.textContent!.replace(/^Portfolios(Close)?/, '').trim();
+  const said = () => ['aside > .st-filterBar', '[data-zone=tree]']
+    .map(selector => f.root.querySelector(selector)!.textContent).join('').trim();
   const panel = f.root.querySelector<HTMLElement>('.st-empty-state')!;
   const nothing = { partCount: 0, totalRows: 0 };
   const restart = 'Your workstation is connected, but no session is shared. After a restart, they have to be shared again on the workstation.';

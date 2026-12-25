@@ -317,7 +317,7 @@ test('should keep split-pane open on desktop, update cat.delta badges in-place, 
   desktop.sockets[0].emit(snapshotPart(1, 'desk', 's1', [row]));
   desktop.sockets[0].emit(snapshotEnd(2, 'desk', 's1'));
   assert.match(desktop.root.textContent!, /sentropic/);
-  const sign = () => button(desktop.root, row.name!).querySelector('[role="img"]')!.getAttribute('aria-label');
+  const sign = () => button(desktop.root, row.name!).querySelector('.st-chatSessionList__sign[role="img"]')!.getAttribute('aria-label');
   assert.match(desktop.root.textContent!, /Build review.*Claude/s);
   assert.equal(sign(), 'session open');
   openConversation(desktop.root, row.name!).click();

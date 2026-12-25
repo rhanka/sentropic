@@ -62,6 +62,11 @@
       tabs[0].textContent = words.decisions;
       tabs[1].textContent = words.tracking;
     }
+    const empty = panelHost.querySelector<HTMLElement>('.st-scopePanel__empty');
+    if (empty) empty.hidden = sourceState === 'partial';
+    const heading = panelHost.querySelector('.st-scopePanel__listTitle');
+    if (heading) heading.textContent = words.decisions;
+    if (words.activityTabs) panelHost.querySelector('[role="tablist"]')?.setAttribute('aria-label', words.activityTabs);
     const tabPanel = panelHost.querySelector<HTMLElement>('[role="tabpanel"]');
     if (tabPanel) {
       tabPanel.id = id + "-panel";
@@ -90,7 +95,7 @@
 </script>
 
 <!-- svelte-ignore a11y_no_static_element_interactions (delegated DS tab navigation for Remote) -->
-<div bind:this={panelHost} class:remote={Boolean(words)} class:partial={Boolean(words) && sourceState === "partial"} class:noScope={!scopeLabel && Boolean(words)} onkeydown={selectTab} aria-busy={sourceState === 'loading'}>
+<div bind:this={panelHost} class:remote={Boolean(words)} class:noScope={!scopeLabel && Boolean(words)} onkeydown={selectTab} aria-busy={sourceState === 'loading'}>
   {#if sourceState === 'loading'}
     <p role="status">Chargement des éléments…</p>
   {:else}
@@ -135,6 +140,6 @@
 
 <style>
   .remote { padding: var(--st-spacing-2, .5rem) var(--st-spacing-3, .75rem); }
-  .partial :global(.st-scopePanel__empty), .noScope :global(.st-scopePanel__scope), .remote :global([hidden]) { display: none; }
+  .noScope :global(.st-scopePanel__scope), .remote :global([hidden]) { display: none; }
   .remote :global(.st-tabs__tab), .remote button { min-inline-size: 44px; min-block-size: 44px; }
 </style>

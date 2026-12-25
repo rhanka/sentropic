@@ -930,12 +930,12 @@ test('should give the field the rows of its text in a browser that gives it none
   }));
   const heights = [];
   for (const text of ['', 'one\ntwo\nthree', 'a line\n'.repeat(9), 'one']) { await field.fill(text); heights.push(await height()); }
-  assert.deepEqual(heights, [44, 92, 140, 44], 'one row, three, five at most, then one');
+  assert.deepEqual(heights, [44, 74, 110, 44], 'one row, three, five at most, then one');
   const view = (key: MessageKey) => page.getByRole('button', { name: fr(key), exact: true }).tap();
   await view('pane.terminal');
   await field.evaluate((node: HTMLTextAreaElement) => { node.value = 'one\ntwo'; node.dispatchEvent(new Event('input')); });
   await view('pane.conversation');
-  assert.equal(await height(), 68, 'a text that came while the terminal was on screen');
+  assert.equal(await height(), 56, 'a text that came while the terminal was on screen');
 });
 
 /** The list on a phone of 360 px. */
@@ -987,7 +987,7 @@ async function described(page: Page) {
 }
 const heightOf = async (part: Locator) => { const { y, height } = (await part.boundingBox())!; return { height, end: y + height }; };
 
-test('should show whole what each session does, its means and what waits around it, on a phone of 360 px and in a narrow column', async (t) => {
+test('should keep one line per session while exposing all details on a phone and in a narrow column', async (t) => {
   const { page, row } = await listed(t, sessions);
   const column = page.locator('aside[slot=side-pane]');
   assert.ok((await heightOf(column)).height > 700, 'the rail fills the phone below the toolbar');
@@ -1013,16 +1013,18 @@ test('should show whole what each session does, its means and what waits around 
     await page.setViewportSize({ width, height: 900 });
     const drawn = await page.locator('button[data-session-id]').evaluateAll((items) => items.map((item) => {
       const edge = item.getBoundingClientRect();
-      const parts = [...item.querySelectorAll<HTMLElement>('span:not(.st-visually-hidden)')].filter((node) => node.checkVisibility()).map((node) => ({ node, box: node.getBoundingClientRect() }));
-      const whole = '.st-chatSessionList__served, .st-chatSessionList__fact, .st-chatSessionList__time';
+      const parts = [...item.children].filter(node => node.checkVisibility()).map(node => node.getBoundingClientRect());
+      const sign = item.querySelector('.st-chatSessionList__sign')!.getBoundingClientRect();
       return {
-        name: item.getAttribute('aria-label')!, height: edge.height, sign: parts[0].box.left - edge.left,
-        out: parts.filter(({ box }) => box.left < edge.left || box.right > edge.right || box.bottom > edge.bottom).map(({ node }) => node.className),
-        cut: parts.filter(({ node }) => node.matches(whole) && node.scrollWidth > node.clientWidth + 1).map(({ node }) => node.textContent),
+        name: item.getAttribute('aria-label')!, height: edge.height, sign: sign.left - edge.left,
+        outside: parts.some(box => box.left < edge.left || box.right > edge.right || box.bottom > edge.bottom),
+        splitLine: parts.some(box => Math.abs(box.top + box.height / 2 - (edge.top + edge.height / 2)) > 1),
       };
     }));
     t.diagnostic(`${width} px: ${drawn.map(({ name, height }) => `${name.slice(0, 12)} ${Math.round(height)}`).join(', ')}`);
-    for (const { name, height, sign, out, cut } of drawn) assert.deepEqual({ out, cut, high: height >= 44, sign }, { out: [], cut: [], high: true, sign: drawn[0].sign }, name);
+    for (const { name, height, sign, outside, splitLine } of drawn) {
+      assert.deepEqual({ outside, splitLine, height, sign }, { outside: false, splitLine: false, height: 44, sign: drawn[0].sign }, name);
+    }
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
     assert.ok((await heightOf(column)).end - (await heightOf(column.locator('.remote-pane'))).end <= 1, 'the list has the whole height of its column');
     await legend.scrollIntoViewIfNeeded();
@@ -1034,7 +1036,7 @@ test('should show whole what each session does, its means and what waits around 
 
 test('should move for a session at work alone, tell red without its colour, and open no session that is finished', async (t) => {
   const { page, desk, row } = await listed(t, sessions);
-  const ring = (sid: string) => row(sid).locator('.st-statusDot__dot').evaluate((node) => getComputedStyle(node).outlineStyle);
+  const ring = (sid: string) => row(sid).locator('.st-chatSessionList__sign .st-statusDot__dot').evaluate((node) => getComputedStyle(node).outlineStyle);
   assert.deepEqual([await ring('waiting'), await ring('stuck'), await ring('stalled')], ['solid', 'solid', 'none']);
   const moving = () => page.locator('aside[slot=side-pane]').evaluate((list) => list.getAnimations({ subtree: true })
     // The overflow shadow follows the finger. Only automatic motion should stop under reduced motion.
