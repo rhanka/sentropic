@@ -123,7 +123,7 @@ type ChatLeaseRequest = {
   readonly epoch: number;
   readonly grantExpiresAtMs: number;
 } & ({ operation: "sx.input"; decision?: never } |
-  { operation: "sx.permission"; decision: "allow-once" | "allow-always" | "deny" });
+  { operation: "sx.permission"; decision: "allow-once" | "deny" });
 
 export interface TerminalControlPort {
   chatControl?(lease: TerminalControlLease, action: unknown): Promise<unknown>;
@@ -1786,7 +1786,7 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
           !Number.isSafeInteger(epoch) || epoch < 1 ||
           !Number.isSafeInteger(grantExpiresAtMs)) return false;
       if (operation === "sx.input" ? decision !== undefined :
-          operation !== "sx.permission" || !["allow-once", "allow-always", "deny"].includes(decision)) return false;
+          operation !== "sx.permission" || (decision !== "allow-once" && decision !== "deny")) return false;
       const { generation, incarnation, shareRevision } = channel;
       const { lease, leaseExpiresAtMs, port } = held;
       if (!shareRevision || shareRevision !== held.shareRevision ||

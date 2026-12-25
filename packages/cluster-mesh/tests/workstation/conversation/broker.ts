@@ -84,7 +84,7 @@ export class Broker {
   }
 }
 
-export async function shared(agreed: boolean, initial: string | { name: string; status: string } = 'demo',
+export async function shared(agreed: boolean | 'terminal', initial: string | { name: string; status: string } = 'demo',
   readBootMs?: () => number, workstation?: string,
   withRunner: boolean | TerminalControlPort = false) {
   const port = typeof withRunner === 'object' ? withRunner : undefined;
@@ -144,8 +144,8 @@ export async function shared(agreed: boolean, initial: string | { name: string; 
   cleanups.push(() => { (runner ?? client).stop('test'); effects.dispose(); });
   if (!runner) client.start();
   // A fresh runner intentionally forgets every earlier opt-in.
-  const share = setShareOptIn({ ...where, sid, hostGeneration: 'g1', incarnation: 'i1', liveChat: true,
-    ...(agreed ? { historyConsent: HISTORY_CONSENT } : {}) });
+  const share = setShareOptIn({ ...where, sid, hostGeneration: 'g1', incarnation: 'i1', liveChat: agreed !== 'terminal',
+    ...(agreed === true ? { historyConsent: HISTORY_CONSENT } : {}) });
   if (!share.ok) throw new Error(share.message);
   const attach = async () => {
     await until(() => client.getState() === 'ready');
