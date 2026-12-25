@@ -126,6 +126,24 @@ export function createEnrollmentStore(config: MondayServerConfig, connectionStri
     if (inserted.ok) await acceptRemote(tx, config.enrollmentRef);
   }
 
+  // 0.48.x retries the signed trunk handshake but has no HTTP refresh client.
+  // Only the last successful passkey release can authorize a new link window.
+  // Its start is fixed at release, so retries never slide the deadline.
+  async function reopenedUntil(key: KeyObject, approvedAt: number) {
+    const fp = computeKeyFingerprint(key);
+    const [release] = await adapter.all(
+      `select receipt->>'reopenedAt' as opened, last_stop->>'at' as stopped, receipt->'resumeKeys' as keys
+       from remote.v1_control_state, jsonb_each(control_orders) as orders(id, receipt)
+       where singleton_id and not killed and not quarantined and not (? = any(revoked_node_fingerprints))
+         and last_stop->>'reason'='owner-kill' and receipt->>'operation'='reactivate' and receipt->>'outcome'='applied'
+       order by (receipt->>'generation')::bigint desc limit 1`, [fp]);
+    if (!release || !Array.isArray(release.keys) || !release.keys.includes(fp)) return 0;
+    const opened = Date.parse(String(release.opened));
+    const stopped = Number(release.stopped);
+    if (!(approvedAt <= stopped && stopped <= opened && opened <= now())) return 0;
+    return opened + security.refreshIntervalHours * 3_600_000;
+  }
+
   async function approvedKey(nodeId: string, ref: string, renewing: boolean): Promise<ApprovedKey | undefined> {
     const [row] = await (context.getStore() ?? adapter).all(
       `select public_key, fingerprint, jsonb_exists(usages::jsonb,'sessions.operate') as operate,
@@ -142,10 +160,15 @@ export function createEnrollmentStore(config: MondayServerConfig, connectionStri
         typeof row.link_auth_expires_at !== 'string') return;
     const hardExpiresAt = Math.min(config.v1ExpiresAtMs, Date.parse(row.approved_at) + days * 86_400_000,
       Date.parse(row.hard_expires_at), Date.parse(row.refresh_expires_at));
-    const expiresAt = renewing ? hardExpiresAt : Math.min(hardExpiresAt, Date.parse(row.link_auth_expires_at));
     const raw = Buffer.from(row.public_key, 'base64');
-    if (now() < expiresAt && raw.length === 32 && fingerprint(raw) === row.fingerprint) {
-      return { publicKey: publicKeyObject(raw), expiresAt, hardExpiresAt, operate: row.operate === true,
+    if (!(now() < hardExpiresAt) || raw.length !== 32 || fingerprint(raw) !== row.fingerprint) return;
+    const publicKey = publicKeyObject(raw);
+    let expiresAt = renewing ? hardExpiresAt : Math.min(hardExpiresAt, Date.parse(row.link_auth_expires_at));
+    if (expiresAt <= now()) {
+      expiresAt = Math.min(hardExpiresAt, await reopenedUntil(publicKey, Date.parse(row.approved_at)));
+    }
+    if (now() < expiresAt) {
+      return { publicKey, expiresAt, hardExpiresAt, operate: row.operate === true,
         workspaceScope: String(row.workspace_scope) };
     }
   }

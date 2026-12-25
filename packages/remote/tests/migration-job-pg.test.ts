@@ -21,6 +21,7 @@ import { parse } from 'yaml';
 import { createLinuxQualifiedClock } from '../src/server/qualified-clock.ts';
 import { createWorkspaceAuthority } from '../src/server/workspace-verifier.ts';
 import { computeKeyFingerprint, controlStateRestrictSql, controlStatePermitSql, PgControlStateStore } from '../src/server/control-state-store.ts';
+import { createEnrollmentStore } from '../src/server/enrollment-store.ts';
 
 /**
  * Disposable-database witness for the migration Job probes (r4 review MAJOR-4:
@@ -686,6 +687,44 @@ test('site stop is silent until close and the same share returns on retry after 
   again.output('same terminal');
   await page.received.next('term.out');
   assert.equal(again.typed(), '');
+});
+
+test('a passkey only renews a detached key for one fixed window within the original pairing', { skip }, async t => {
+  await setup();
+  const { live, clock, activate, beat } = await timedSite(t);
+  await activate();
+  const { nodeId, enrollmentRef } = live.config;
+  let at = clock.now();
+  const reader = createEnrollmentStore(live.config, url(app), { isReady: () => true, append: async () => {} },
+    () => at, () => {});
+  t.after(() => reader.close());
+  const lookup = () => reader.lookup(nodeId, enrollmentRef);
+  const linkUntil = (time: number) => asRole(app, db =>
+    db.query('update remote.cme_enrolments set link_auth_expires_at=$1', [new Date(time).toISOString()]));
+  await linkUntil(at + 1_000);
+  assert.equal((await stopOrder(live)).status, 200);
+  await recover(t, live, 'reactivate', beat);
+  at = clock.now();
+  assert.equal(await lookup(), undefined, 'an idle expired key was never linked');
+  await linkUntil(at + 1_000);
+  const desk = await workstation(t, live, []);
+  assert.equal((await stopOrder(live, 'a-second-site-stop')).status, 200);
+  await desk.closed;
+  await beat();
+  at = clock.now();
+  assert.equal(await lookup(), undefined, 'no early admission while stopped');
+  await recover(t, live, 'reactivate', beat);
+  const end = clock.now() + 86_400_000;
+  at = end - 1;
+  assert.equal((await lookup())?.expiresAt, end);
+  at = end;
+  assert.equal(await lookup(), undefined, 'a reconnect cannot stretch the window');
+  at = clock.now();
+  await asRole(app, db => db.query('update remote.cme_enrolments set refresh_expires_at=$1',
+    [new Date(at + 1_000).toISOString()]));
+  assert.equal((await lookup())?.expiresAt, at + 1_000);
+  at += 1_000;
+  assert.equal(await lookup(), undefined, 'the passkey cannot extend the refresh deadline');
 });
 
 for (const meshVersion of ['0.48.3', '0.48.5']) {
