@@ -131,7 +131,7 @@ export function details(value: unknown, cwd: string): Description | null {
   const raw = JSON.stringify(input);
   const json = screened(raw);
   const name = wireToolName(toolName);
-  if (json === HIDDEN) return { prompt, content: {
+  if (!json.startsWith('{')) return { prompt, content: {
     toolName: name, target: HIDDEN, detail: HIDDEN, scope: 'once', argsDigest: digest(HIDDEN),
   } };
   const safe = json === raw ? input : fields(JSON.parse(json));
