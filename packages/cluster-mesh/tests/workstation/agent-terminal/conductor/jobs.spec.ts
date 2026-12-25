@@ -123,3 +123,106 @@ it('rejects public, linked and malformed authorizations', () => {
   symlinkSync(config + '.link', config);
   expect(() => ownerList(env)).toThrow();
 });
+
+it('waits without a seat, on a former address and with too little time left', async () => {
+  const full = seat;
+  seat = { mine: false, holder: null, until: null };
+  await start();
+  for (const next of [{ ...full, mine: false, holder: 'stp:before' }, { ...full, until: null }, { ...full, until: date(30_000) }]) {
+    seat = next;
+    await advance(10_000);
+    expect(spawn).not.toHaveBeenCalled();
+  }
+  seat = full;
+  await advance(10_000);
+  expect(children).toHaveLength(1);
+});
+
+it('rechecks the seat after the full hold and cancels before dispatch', async () => {
+  readSeat.mockResolvedValueOnce(seat).mockResolvedValueOnce({ ...seat, mine: false });
+  await start();
+  await advance(20_000);
+  expect(spawn).not.toHaveBeenCalled();
+  expect(await used()).toBe(0);
+});
+
+it('skips expired and claimed jobs and runs each ID once in order, with no parallel pilot', async () => {
+  write([{ ...job, id: 'past', until: date(-1) }, { ...job, id: 'old' }, job, job, { ...job, id: 'last' }]);
+  writeFileSync(join(state, 'jobs/old.json'), '{}');
+  const conductor = await start();
+  const [first] = children;
+  expect(first.held).toBe(job.tokens);
+  expect(first.stdin.read().toString()).toBe('private brief');
+  expect(first.args.slice(1)).toEqual(['_stp', '--profile', 'stp', '--name', job.id, '--conductor', 'stp-conductor',
+    '--repo-root', folder, '--worktree', job.worktree, '--model', job.model, '--max-turns', '5',
+    '--max-tokens', '80000', '--max-duration-ms', '240000']);
+  first.stderr.write('[stp · example] Reading\n');
+  await advance(20_000);
+  expect(children).toHaveLength(1);
+  first.done();
+  await advance();
+  expect(await used()).toBe(410);
+  expect(lines.join('\n')).toContain('[stp · example] Reading');
+  expect(lines.join('\n')).toContain('"state":"done"');
+  expect(lines).toContain('message ' + orders);
+  const turn = conductor.take()!;
+  expect(turn.origin).toEqual({ from: 'messages', messages: [] });
+  expect(turn.text).toContain(orders);
+  expect((await conductor.hand.preview({ to: 'example', text: 'answer' })).refusal).toBeTruthy();
+  await advance(10_000);
+  expect(children.map(c => c.id)).toEqual(['example', 'last']);
+  children[1].done();
+  await advance(30_000);
+  expect(children).toHaveLength(2);
+  expect(await used()).toBe(820);
+});
+
+it('accepts neither mail requesting a job nor a list changed after startup', async () => {
+  write([{ ...job, until: date(-1000) }]);
+  mail.push({ box: 'stp:live', from: 'codex:user', id: 'm1', at: 'now', text: orders, verified: true });
+  const conductor = await start();
+  expect(conductor.take()?.text).toContain('start another review');
+  write([job]);
+  conductor.loop('on');
+  await advance(20_000);
+  expect(spawn).not.toHaveBeenCalled();
+});
+
+it.each(['paid', 'hour', 'day', 'withdrawn'])('refuses dispatch on %s', async reason => {
+  write([job], { allowPaid: reason !== 'paid', tokensPerHour: reason === 'hour' ? 79_999 : 600_000,
+    tokensPerDay: reason === 'day' ? 79_999 : 600_000 });
+  if (reason === 'withdrawn') readSeat.mockImplementationOnce(async () => { write([]); return seat; });
+  await start();
+  expect(spawn).not.toHaveBeenCalled();
+  expect(await used()).toBe(0);
+});
+
+it.each(['lost', 'unreadable', 'off', 'interrupt', 'close'])('signals the pilot and stops the list on %s', async reason => {
+  write([job, { ...job, id: 'another' }]);
+  const conductor = await start();
+  const [first] = children;
+  first.claim();
+  if (reason === 'lost') seat = { ...seat, mine: false, holder: 'stp:before' };
+  if (reason === 'unreadable') readSeat.mockRejectedValueOnce(new Error('offline'));
+  if (reason === 'off') conductor.loop('off');
+  if (reason === 'interrupt') conductor.interrupt();
+  if (reason === 'close') await conductor.stop();
+  await advance(10_000);
+  expect(first.kill).toHaveBeenCalledWith('SIGTERM');
+  seat = { ...seat, mine: true, holder: 'stp:live' };
+  if (reason !== 'close') conductor.loop('on');
+  await advance(30_000);
+  expect(children).toHaveLength(1);
+});
+
+it.each(['preflight', 'no call', 'missing usage', 'crash'])('settles conservatively after %s', async reason => {
+  await start();
+  const [first] = children;
+  if (reason === 'preflight') first.finish({ state: 'failed', code: 'lane-model-not-allowed' });
+  if (reason === 'no call') first.finish({ state: 'failed', turns: 0, tokens: 0, code: 'cli-process-failed' });
+  if (reason === 'missing usage') first.finish({ state: 'failed', turns: 1, tokens: 0 });
+  if (reason === 'crash') first.finish();
+  await advance(20_000);
+  expect(await used()).toBe(['preflight', 'no call'].includes(reason) ? 0 : job.tokens);
+  expect(children).toHaveLength(1);
+});
