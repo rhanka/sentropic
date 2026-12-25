@@ -14,7 +14,6 @@
  */
 
 import { createHash } from "node:crypto";
-import { lstatSync } from "node:fs";
 import { automaticStartEnabled, cancelAutomaticStart } from "../../../remote-setting.js";
 import { loadNodeKey } from "./node-key.js";
 import { isRemoteControlEnabled, isRemoteControlKilledByEnv } from "./flag.js";
@@ -22,8 +21,8 @@ import { acquireRunnerLock, type RunnerLockHandle } from "./runner-lock.js";
 import { invalidateRunnerAuthority, readBootMs } from "./runner-authority-store.js";
 import type { QualifiedClockSampler, QualifiedNativeClockOptions } from "./qualified-native-clock.js";
 import type { RunnerAuthorityCheck } from "./runner-authority.js";
-import { clearRemoteControlKillFlag, readRemoteControlKillFlag, remoteControlKillFlagFile, retireRunnerAuthority } from "./service.js";
-import { disableRemoteControlServing, enableRemoteControlServing, resolveShareServingStatePath } from "./serving-state.js";
+import { clearRemoteControlKillFlag, readRemoteControlKillFlag, retireRunnerAuthority } from "./service.js";
+import { disableRemoteControlServing, enableRemoteControlServing, stopStamp } from "./serving-state.js";
 import { canResumeShares, readShareAllowlist, readShareOptIn, revokeAllShareOptIns } from "./share-allowlist.js";
 import { readTrunkPongAnchorBootMs } from "./trunk-pong-anchor.js";
 import { createShareRevocationController, type ShareRevocationController } from "./share-revocation.js";
@@ -300,7 +299,7 @@ export interface RemoteUpRunnerOptions extends ExclusionsLocationOptions {
     readonly onDefinitiveStop: () => void;
     readonly bootDeadline: number;
   };
-  readonly worker?: { readonly slot: RunnerLockHandle; publish(): boolean };
+  readonly worker?: { readonly slot: RunnerLockHandle; stopped?(): boolean; publish(): boolean };
   readonly interactive?: boolean;
   /** Use the same client version source here and in the enrolment ceremony. */
   readonly clientVersion?: string;
@@ -560,20 +559,15 @@ export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRu
     try {
       const shares = readShareAllowlist(options);
       if (!shares.ok) return shares;
-      const stopFiles = [remoteControlKillFlagFile(options.root), resolveShareServingStatePath(options.root)];
-      const readStop = (path: string) => lstatSync(path, { bigint: true, throwIfNoEntry: false });
-      const previous = stopFiles.map(readStop);
-      if (previous.some(file => file && !file.isFile())) return { ok: false, reason: "local-stop-unavailable" };
+      const initial = stopStamp(options.root);
+      const stopped = () => options.worker?.stopped?.() ?? initial !== stopStamp(options.root);
       try {
         dial = prepareFirstDial(options, paths.enrolment.endpoint);
       } catch {
         return { ok: false, reason: "connect-error" };
       }
       // Confirmation applies to the original local stop, never a later kill.
-      if (stopFiles.some((path, i) => {
-        const current = readStop(path);
-        return current?.ino !== previous[i]?.ino || current?.ctimeNs !== previous[i]?.ctimeNs;
-      })) {
+      if (stopped()) {
         return { ok: false, reason: "local-stop-changed" };
       }
       if (!claimed.handle.held()) return { ok: false, reason: "runner-lock-unavailable" };
@@ -588,8 +582,14 @@ export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRu
         const revocation = revokeAllShareOptIns(options, "start");
         if (!revocation.ok) return revocation;
         revokedOnStart = revocation.revoked;
-        if (options.worker) clearRemoteControlKillFlag(options.root);
-        if (options.interactive) enableRemoteControlServing(options.root, Date.now(), pairingScope(paths.enrolment));
+        const admit = () => {
+          if (stopped()) return false;
+          if (options.worker) clearRemoteControlKillFlag(options.root);
+          return true;
+        };
+        if (options.interactive && !enableRemoteControlServing(options.root, Date.now(), pairingScope(paths.enrolment), admit)) {
+          return { ok: false, reason: "local-stop-changed" };
+        }
       }
       lock = claimed.handle;
       const result = startLink(paths.enrolment, dial.connector, lock.owner.token);
