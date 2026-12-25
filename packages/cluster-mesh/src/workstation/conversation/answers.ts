@@ -11,11 +11,11 @@ const lost = 'control-lost';
 const stale = 'stale-request';
 
 function valid(record: SxPermission, count: number): boolean {
-  if (record.words !== undefined) return false;
+  if (record.words !== undefined || (record.decision !== 'allow' && record.decision !== 'deny')) return false;
   if (record.decision === 'deny' || count === 0) return !record.answers;
   const [entry] = record.answers ?? [];
   return !!entry && record.answers?.length === 1 && entry.words === undefined &&
-    entry.options.length === 1 && entry.options[0] < count;
+    entry.options.length === 1 && Number.isSafeInteger(entry.options[0]) && entry.options[0] >= 0 && entry.options[0] < count;
 }
 
 /** Keep the deadline independent of a slow or lost host reply. Only the
