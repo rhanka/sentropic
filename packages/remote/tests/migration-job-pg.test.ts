@@ -17,6 +17,7 @@ import { createPrivateKey, createPublicKey } from 'node:crypto';
 import { once } from 'node:events';
 import pg from 'pg';
 import { parse } from 'yaml';
+import { createLinuxQualifiedClock } from '../src/server/qualified-clock.ts';
 import { createWorkspaceAuthority } from '../src/server/workspace-verifier.ts';
 import { computeKeyFingerprint, controlStateRestrictSql, controlStatePermitSql, PgControlStateStore } from '../src/server/control-state-store.ts';
 
@@ -602,13 +603,13 @@ test('a committed stop reaches every waiting page before another heartbeat', { s
   }
 });
 
-async function recoveryPage(t: TestContext, live: LiveRuntime, op: 'resume-after-unclean' | 'reactivate') {
+async function recoveryPage(t: TestContext, live: LiveRuntime, op: 'reactivate') {
   const socket = new WebSocket(`ws://127.0.0.1:${live.publicPort}/ws/v1`, { headers: live.headers() });
   t.after(() => socket.terminate());
   const receive = async () => JSON.parse(String((await once(socket, 'message', { signal: AbortSignal.timeout(5_000) }))[0]));
   const state = await receive();
   assert.equal(state.mode, 'restricted');
-  assert.deepEqual(state.latches, [op === 'reactivate' ? 'killed' : 'recovery-required']);
+  assert.deepEqual(state.latches, ['killed']);
   assert.equal(state.recoveryAvailable, true);
   return {
     state,
@@ -621,7 +622,7 @@ async function recoveryPage(t: TestContext, live: LiveRuntime, op: 'resume-after
   };
 }
 
-async function recover(t: TestContext, live: LiveRuntime, op: 'resume-after-unclean' | 'reactivate', beat?: () => Promise<void>) {
+async function recover(t: TestContext, live: LiveRuntime, op: 'reactivate', beat?: () => Promise<void>) {
   const page = await recoveryPage(t, live, op);
   const challenge = await page.start();
   const start = await live.request('/auth/step-up/start', {
@@ -796,9 +797,8 @@ async function cut(site: Awaited<ReturnType<typeof controlledSite>>, change?: (a
 }
 
 for (const [change, refusal, latches] of [
-  ['owner stop', 'killed', ['killed', 'quarantined', 'recovery-required']],
+  ['owner stop', 'killed', ['killed', 'quarantined']],
   ['quarantine', 'node-quarantined', ['quarantined']],
-  ['recovery requirement', 'recovery-required', ['recovery-required']],
   ['pinned key revocation', 'public-key-revoked', []],
 ] as const) {
   test(`the first returning heartbeat enforces an external ${change} before any output`, { skip }, async t => {
@@ -807,14 +807,13 @@ for (const [change, refusal, latches] of [
     const before = live.controlState.snapshot();
     const stop = change === 'owner stop';
     const quarantine = stop || change === 'quarantine';
-    const recovery = stop || change === 'recovery requirement';
     const history = stop ? { reason: 'owner-kill', at: site.clock.now() } : null;
     const revoked = latches.length ? ['other-key'] : [computeKeyFingerprint(live.config.publicKey)];
     const states = phone.received.all('conn.state').length;
     await cut(site, async actor => {
       // The other writer holds the row lock. Its commit lets the waiting
       // heartbeat proceed. No refresh, second heartbeat or permit can intervene.
-      const changed = await actor.query(controlStateRestrictSql, [stop, quarantine, recovery, quarantine, revoked, new Date(), history]);
+      const changed = await actor.query(controlStateRestrictSql, [stop, quarantine, orderId, quarantine, revoked, new Date(), history]);
       assert.equal(Number(changed.rows[0].state_generation), before.stateGeneration + 1);
       assert.equal(live.controlState.snapshot().stateGeneration, before.stateGeneration);
     }, true);
@@ -823,7 +822,7 @@ for (const [change, refusal, latches] of [
     assert.equal(snap.bootId, before.bootId);
     assert.equal(snap.brokerGeneration, before.brokerGeneration);
     assert.equal(snap.stateGeneration, before.stateGeneration + 1);
-    assert.deepEqual([snap.killed, snap.quarantined, snap.recoveryRequired, snap.overlapObserved], [stop, quarantine, recovery, quarantine]);
+    assert.deepEqual([snap.killed, snap.quarantined, snap.overlapObserved], [stop, quarantine, quarantine]);
     assert.deepEqual(snap.revokedNodeFingerprints, revoked);
     assert.deepEqual(snap.lastStop ?? null, history);
     assert.equal(await ready(), 503);
@@ -834,11 +833,7 @@ for (const [change, refusal, latches] of [
     phone.observe(3);
     assert.equal((await phone.received.next('err', frame => frame.ch === 3)).code, latches.length ? refusal : 'not-available');
     assert.deepEqual(phone.received.all('term.exit').map(frame => [frame.ch, frame.reason]),
-      refusal === 'recovery-required' ? [] : [[2, refusal]]);
-    if (refusal === 'recovery-required') {
-      assert.deepEqual(phone.received.all('err').filter(f => f.ch === 2).map(f => [f.code, f.retryable, f.resuming]),
-        [[refusal, true, true]]);
-    }
+      [[2, refusal]]);
     const rejected = await workstation(t, live, ['s1'], 'err');
     assert.equal(rejected.first.code, refusal);
     assert.deepEqual(rejected.all('state.active'), []);
@@ -864,7 +859,7 @@ for (const reason of ['broker-superseded', 'killed', 'public-key-revoked'] as co
       assert.equal((await status()).superseded, false);
       if (reason !== 'broker-superseded') {
         const keys = reason === 'public-key-revoked' ? [computeKeyFingerprint(live.config.publicKey)] : [];
-        await actor.query(controlStateRestrictSql, [reason === 'killed', false, false, false, keys, new Date(), null]);
+        await actor.query(controlStateRestrictSql, [reason === 'killed', false, orderId, false, keys, new Date(), null]);
       }
     });
     const takeover = reason === 'broker-superseded';
@@ -1138,16 +1133,13 @@ test('the locked heartbeat closes a session expiring before its timer runs', { s
   assert.equal(page.frames.some(f => f.t === 'term.out'), false);
 });
 
-test('a pending restriction ends a recovery hold before PostgreSQL unlocks', { skip }, async t => {
+test('a pending restriction ends a held observation before PostgreSQL unlocks', { skip }, async t => {
   t.mock.timers.enable({ apis: ['setInterval'] });
-  const { live, phone, beat } = await controlledSite(t);
-  await live.controlState.restrict('recovery_required');
-  await beat();
-  await phone.received.next('err', f => f.code === 'recovery-required' && f.resuming === true);
+  const { live, phone } = await controlledSite(t);
   await asRole(app, async actor => {
     await actor.query('begin');
     await actor.query('select * from remote.v1_control_state for update');
-    const pending = live.controlState.restrict('recovery_required', { revokeAdditionalKeys: ['other-key'] });
+    const pending = live.controlState.restrict('killed', { revokeAdditionalKeys: ['other-key'] });
     try {
       assert.equal(live.controlState.snapshot().persisted, false);
       t.mock.timers.tick(1_000);
@@ -1188,6 +1180,24 @@ test('the same browser resumes read-only and needs fresh control and step-up', {
   phone.type(fresh, 1);
   assert.equal((await next.next('term.in')).epoch, fresh);
   assert.equal(next.typed(), 'a');
+});
+
+test('a continuous but wrong UTC offset cannot renew until a fresh database time proof', { skip }, async t => {
+  await setup();
+  let offset = 60_000;
+  const clock = { ...systemClock, now: () => Date.now() + offset };
+  const live = await liveRuntime(t, {}, { app: url(app), writer: url(writer) }, {
+    clock, brokerGeneration: undefined, controlStateStore: undefined,
+    qualifiedClock: createLinuxQualifiedClock({ verifiedUtcErrorBoundMs: 100, now: clock.now }),
+  });
+  const ready = async () => (await health(live, 'readyz/control')).status;
+  await sleep(8_500);
+  assert.equal(await ready(), 503);
+  assert.equal((await workstation(t, live, [], 'err')).first.code, 'broker-generation-unconfirmed');
+  offset = 0;
+  await eventually(async () => await ready() === 200, 'no verified renewal');
+  await workstation(t, live, []);
+  assert.deepEqual((await (await health(live, 'healthz/control')).json()).latches, []);
 });
 
 for (const fault of ['a boot clock jump during retry', 'a boot clock jump before retry', 'host sleep', '20 s host sleep without a DB stall'] as const) {
@@ -1287,7 +1297,7 @@ for (const order of ['before the first successor heartbeat', 'after the first su
     const next = successor.live.controlState.snapshot();
     assert.equal(next.brokerGeneration, owner.brokerGeneration + 1);
     assert.notEqual(next.bootId, owner.bootId);
-    assert.equal(next.recoveryRequired, true);
+    assert.equal(next.mode, 'active');
     assert.equal(await successor.ready(), 503);
     if (order === 'after the first successor heartbeat') await successor.beat();
     if (order === 'with a discarded reply') {
@@ -1344,7 +1354,7 @@ test('the resume read excludes a competing writer only within the original heart
   old.clock.advance(1);
   await eventually(async () => pool.totalCount === 0, 'the 1500 ms deadline did not discard the socket');
   const successor = await timedSite(t);
-  assert.equal(successor.live.controlState.snapshot().recoveryRequired, true);
+  assert.equal(successor.live.controlState.snapshot().mode, 'active');
   release.resolve();
   assert.equal(await old.ready(), 503);
   old.clock.advance(500);
@@ -1451,7 +1461,7 @@ test('a server refused new PostgreSQL connections can resume only its own boot',
   await workstation(t, live, []);
 });
 
-test('a server taking the lease under the lock permanently fences the old server and needs recovery', { skip }, async t => {
+test('a server taking the lease under the lock permanently fences the old server and resumes alone', { skip }, async t => {
   await setup();
   const old = await site(t);
   await workstation(t, old, []);
@@ -1471,37 +1481,25 @@ test('a server taking the lease under the lock permanently fences the old server
   const status = async () => (await health(old, 'healthz/control')).json();
   assert.equal((await status()).superseded, true);
   await assertLeaseCause('superseded');
-  assert.equal((await health(successor, 'readyz/control')).status, 503);
+  assert.equal((await health(successor, 'readyz/control')).status, 200);
   assert.equal((await health(successor, 'readyz')).status, 200);
-  const state = await recover(t, successor, 'resume-after-unclean');
-  assert.equal(state.lastStop.reason, 'recovery');
-  assert.ok(Number.isSafeInteger(state.lastStop.at));
+  assert.deepEqual((await (await health(successor, 'healthz/control')).json()).latches, []);
   assert.equal((await health(old, 'readyz/control')).status, 503);
   assert.equal((await status()).superseded, true);
   assert.equal((await workstation(t, old, [], 'err')).first.code, 'broker-generation-unconfirmed');
 });
 
-test('resume-after-unclean works after 10 seconds of PostgreSQL silence without restarting the broker', { skip }, async t => {
+test('two successive rollouts each verify the original pairing without a latch', { skip }, async t => {
   await setup();
-  // A real running predecessor leaves the successor restricted before the outage.
-  await asRole(app, client => client.query(brokerClaimSql, ['interrupted-boot']));
-  const live = await site(t);
-  const owner = () => inspect(async client => (await client.query(
-    'select broker_generation, boot_id from remote.v1_control_state')).rows[0]);
-  const before = await owner();
-  const page = await recoveryPage(t, live, 'resume-after-unclean');
-  const status = async () => (await health(live, 'healthz/control')).json();
-  await silence(10, async () => {
-    await page.start(); // The challenge's audit INSERT will time out under the lock.
-    await sleep(7_000);
-    assert.equal((await status()).audit, false);
-  });
-  await eventually(async () => (await status()).audit, 'the writer did not recover');
-  const probes = await inspect(client => client.query("select 1 from audit.events where event = 'audit-probe'"));
-  assert.ok(probes.rowCount! > 0);
-  assert.equal((await health(live, 'readyz/control')).status, 503, 'the existing latch still needs the owner');
-  await recover(t, live, 'resume-after-unclean');
-  assert.deepEqual(await owner(), before);
+  const keys = siteKeys();
+  for (let generation = 1; generation <= 3; generation++) {
+    const { live, status, activate } = await timedSite(t, undefined, keys);
+    assert.deepEqual((await status()).latches, []);
+    assert.equal((await status()).brokerGeneration, String(generation));
+    await activate();
+    await workstation(t, live, []);
+    await live.stop();
+  }
 });
 
 test('an owner stop during an audit outage needs a durable probe then a passkey', { skip }, async t => {
@@ -1513,7 +1511,7 @@ test('an owner stop during an audit outage needs a durable probe then a passkey'
     await eventually(async () => !(await (await health(live, 'healthz/control')).json()).audit, 'the audit gate must close');
   } finally { await inspect(client => client.query(`grant insert on audit.events to ${writer}`)); }
   await eventually(async () => inspect(async client =>
-    (await client.query("select 1 from audit.events where event = 'audit-probe'")).rowCount! > 0),
+    (await client.query("select 1 from audit.events where event = 'audit-probe'")).rowCount! > 1),
   'the writer must recover without a startup probe or an acquire');
   assert.equal((await health(live, 'readyz/control')).status, 503);
   const state = await recover(t, live, 'reactivate');
@@ -1623,7 +1621,7 @@ for (const seconds of [3, 5, 10]) {
         }
         assert.equal((await health(live, 'readyz/control')).status, 503);
         assert.equal((await health(live, 'livez')).status, 200);
-        assert.equal((await client.query("select 1 from audit.events where event = 'audit-probe'")).rowCount, 0);
+        assert.equal((await client.query("select 1 from audit.events where event = 'audit-probe'")).rowCount, 1);
       }
     });
     await eventually(async () => {
@@ -1641,7 +1639,7 @@ for (const seconds of [3, 5, 10]) {
     assert.equal(desk.typed(), '');
     if (seconds === 10) {
       const probes = await inspect(client => client.query("select 1 from audit.events where event = 'audit-probe'"));
-      assert.ok(probes.rowCount! > 0, 'a fresh durable probe must precede the new passkey grant');
+      assert.ok(probes.rowCount! > 1, 'a fresh durable probe must precede the new passkey grant');
       await assertLeaseCause('timeout');
     }
     // Reconnect the same terminal. Its next grant must advance past the
