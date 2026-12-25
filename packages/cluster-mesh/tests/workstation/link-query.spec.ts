@@ -127,7 +127,7 @@ it('does not extend the first hard ceiling while waiting for a clear', () => {
   expect(sockets).toHaveLength(2);
 });
 
-it.each(['identity-mismatch', 'killed', 'revoked', 'broker-superseded', 'hard-expired'])(
+it.each(['identity-mismatch', 'killed', 'revoked', 'hard-expired'])(
   'stops on a definitive %s refusal without falling back to direct authentication', code => {
     const { sockets, client, advance } = querySite();
     sockets[0].hello();

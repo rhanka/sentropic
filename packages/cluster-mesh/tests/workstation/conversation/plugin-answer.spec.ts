@@ -1,0 +1,275 @@
+import { existsSync, readFileSync, renameSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { expect, it, vi } from 'vitest';
+import { join } from 'node:path';
+import * as control from '../../../src/workstation/local/h2a/runtime/remote-agent/terminal-input.js';
+import * as delivery from '../../../src/workstation/conversation/answers.js';
+import { shared, until } from './broker.js';
+import { type FakeClaude, temporaryFolder, user } from './fixtures.js';
+import { checkRegistration, host, modulePath } from './plugin-host.js';
+
+const examples = JSON.parse(readFileSync(new URL('../../fixtures/ANSWER-EXAMPLES.json', import.meta.url), 'utf8'));
+const source = readFileSync(modulePath, 'utf8');
+const enabled = source.replace('const SEND_ANSWERS = false', 'const SEND_ANSWERS = true');
+checkRegistration(enabled);
+const plugin = await import(/* @vite-ignore */ 'data:text/javascript;base64,' + Buffer.from(enabled).toString('base64'));
+vi.mock('../../../src/workstation/conversation/approval.js', async original => ({
+  ...await original<typeof import('../../../src/workstation/conversation/approval.js')>(),
+  SEND_ANSWERS: true,
+}));
+
+async function trial(card = 'bash', why = '', earlier = {}, claude?: FakeClaude) {
+  const h = host(-1, false, claude && join(claude.env.HOME, '.config'), plugin.register);
+  if (!claude) h.ask(true);
+  const root = why === 'session' ? h.dir : temporaryFolder();
+  const directories = why === 'added' ? [{ path: h.dir + '/..' }] : [];
+  const run = vi.fn(async () => {
+    if (why === 'silent') throw new Error('sandbox unavailable');
+    return { exitCode: 0, stdout: why === 'writable' ? 'yes' : 'no', stderr: '' };
+  });
+  Object.assign(h.engine.session, {
+    cwd: async () => root, surfaces: async () => why === 'print' ? [] : ['terminal'],
+    info: async () => ({ promptId: 'prompt-1', state: { status: 'waiting', waitingFor: 'permission prompt' } }),
+  });
+  Object.assign(h.engine, {
+    state: { get: async () => ({ value: { directories } }) },
+    settings: { read: async () => ({ enabled: why !== 'off' }) },
+    process: { hookEnv: async () => ({ CLAUDE_PID: String(claude?.pid ?? 41234), CLAUDE_PROJECT_DIR: root }), run },
+  });
+  const { tool, input } = examples.cards[card].ask.asks[0];
+  h.start(root, why !== 'print');
+  await h.advance(0);
+  const ask = () => h.permission({ tool_name: tool, tool_input: input, cwd: root,
+    ...(why === 'agent' ? { agent_id: 'child' } : {}) }, Promise.resolve(earlier));
+  ask();
+  if (why === 'two') ask();
+  const result = h.reply();
+  claude?.setSession({ status: 'waiting', statusUpdatedAt: h.now(), waitingFor: 'input needed' });
+  h.state();
+  await vi.waitFor(() => expect(existsSync(h.file('ask'))).toBe(true), { interval: 5 });
+  const advance = async () => { for (let i = 0; i < 8; i++) await h.advance(125); };
+  if (!claude) await advance();
+  const answer = (file: object, id: string) => writeFileSync(h.file(id + '.answer'),
+    JSON.stringify({ ...file, id }), { mode: 0o600 });
+  return { h, result, advance, answer, run, ask, root };
+}
+
+it('each answer of the examples gives Claude its decision', async () => {
+  for (const { card, file, claude } of examples.answers) {
+    const { h, result, advance, answer, run } = await trial(card);
+    const { pid, asks: [{ id }] } = h.read('ask');
+    expect(pid).toBe(41234);
+    expect(id).toMatch(/^[a-f0-9-]{36}$/);
+    expect(run).toHaveBeenCalledWith(expect.any(Array), expect.objectContaining({ sandbox: true }));
+    answer(file.content, id);
+    await advance();
+    expect(existsSync(h.file(id + '.taken'))).toBe(true);
+    expect(await result).toEqual({ decision: claude });
+    expect(h.early).toEqual([]);
+  }
+});
+
+it('no id for a sub-agent, two requests, claude -p, a folder of the session, a sandbox that can write or does not say', async () => {
+  for (const why of ['agent', 'two', 'print', 'session', 'added', 'writable', 'silent']) {
+    const { h } = await trial('bash', why);
+    expect(h.read('ask').pid, why).toBe(41234);
+    for (const ask of h.read('ask').asks) expect(ask.id, why).toBeUndefined();
+    h.state('idle');
+  }
+});
+
+it('an answer to A leaves B asked', async () => {
+  const { h, advance, answer, ask } = await trial('bash', 'off');
+  const a = h.read('ask').asks[0].id;
+  h.state('busy');
+  await advance();
+  h.state();
+  ask();
+  await vi.waitFor(() => expect(existsSync(h.file('ask'))).toBe(true), { interval: 5 });
+  await advance();
+  const b = h.read('ask').asks[0].id;
+  expect(b).not.toBe(a);
+  answer(examples.answers[0].file.content, a);
+  await advance();
+  expect(h.read('ask').asks[0].id).toBe(b);
+  answer({ ...examples.answers[0].file.content, digest: 'a'.repeat(64) }, b);
+  await advance();
+  expect(await h.reply()).toEqual({});
+  expect(existsSync(h.file(a + '.answer')) && existsSync(h.file(b + '.answer'))).toBe(true);
+  h.state('busy');
+});
+
+it('refuses an alias into the workspace during the private folder check with the sandbox off', async () => {
+  const { h, result, advance, answer, root } = await trial('bash', 'off');
+  const { id } = h.read('ask').asks[0];
+  const info = h.engine.session.info;
+  const stat = h.engine.fs.stat;
+  vi.spyOn(h.engine.session, 'info').mockImplementationOnce(async () => {
+    // The ordinary lease checks see the original path on both sides of this check.
+    renameSync(h.dir, h.dir + '.saved');
+    symlinkSync(root, h.dir);
+    vi.spyOn(h.engine.fs, 'stat').mockImplementationOnce(async (...args) => {
+      try { return await stat(...args); }
+      finally { unlinkSync(h.dir); renameSync(h.dir + '.saved', h.dir); }
+    });
+    return info();
+  });
+  answer(examples.answers[0].file.content, id);
+  await advance();
+  expect(await result).toEqual({});
+  expect(existsSync(h.file(id + '.answer'))).toBe(true);
+});
+
+it("the person's own hook comes first", async () => {
+  const prior = { decision: { behavior: 'deny', message: 'no' } };
+  const { h, result } = await trial('bash', '', prior);
+  expect(await result).toEqual(prior);
+  expect(h.read('ask').pid).toBe(41234);
+  expect(h.read('ask').asks[0].id).toBeUndefined();
+});
+
+it('a second file finds nobody', async () => {
+  const { h, advance, answer } = await trial();
+  const { id } = h.read('ask').asks[0];
+  answer(examples.answers[0].file.content, id);
+  await advance();
+  expect(h.read(id + '.taken').decision).toBe('allow');
+  answer(examples.answers[1].file.content, id);
+  await advance();
+  expect(h.read(id + '.answer').decision).toBe('deny');
+});
+
+it('does not take a replacement while rechecking the sandbox', async () => {
+  const { h, advance, answer, run } = await trial();
+  const { id } = h.read('ask').asks[0];
+  answer(examples.answers[0].file.content, id);
+  run.mockImplementationOnce(async () => {
+    answer(examples.answers[1].file.content, id);
+    return { exitCode: 0, stdout: 'no', stderr: '' };
+  });
+  await advance();
+  expect(existsSync(h.file(id + '.taken'))).toBe(false);
+  expect(h.read(id + '.answer').decision).toBe('deny');
+  expect(await h.reply()).toEqual({});
+});
+
+it('leaves an expired answer alone when the workstation cannot retract it', async () => {
+  const { h, advance, answer, result } = await trial();
+  const { id } = h.read('ask').asks[0];
+  expect(id).toMatch(/^[a-f0-9-]{36}$/);
+  answer(examples.answers[0].file.content, id);
+  const expired = new Date(h.now() - examples.limits.takeMs);
+  utimesSync(h.file(id + '.answer'), expired, expired);
+  await advance();
+  expect(existsSync(h.file(id + '.taken'))).toBe(false);
+  expect(await result).toEqual({});
+});
+
+it.each(['current', 'replaced', 'stale', 'expires during validation'])(
+  'answers only the displayed request during a terminal repair (%s)', async situation => {
+    const validate = vi.fn(async () => true);
+    const write = vi.fn();
+    const port: control.TerminalControlPort = {
+      async acquire(id, controllerId) {
+        return { granted: true, lease: { role: 'controller', generation: 'g1', incarnation: 'i1', id, controllerId, epoch: 7 } };
+      },
+      validateRemoteOperation: validate, write, release: vi.fn(), close: vi.fn(), resize: vi.fn(), stopIfIncarnation: vi.fn(),
+      state: async () => ({ ...native, holderKind: 'remote', controllerEpoch: 7, controlled: true }),
+    };
+    const { broker, sid, native, watch, claude, replay, readNativeInventory, catalogueNow } =
+      await shared(true, 'demo', () => 100_000 + Math.floor(performance.now()), undefined, port);
+    const events = () => broker.of('sx.event').map(e => e.payload.data);
+    claude.append(user('u2', 'go', { promptId: 'prompt-1' }));
+    watch();
+    await until(() => events().length === 5);
+    const { h, result } = await trial('question', 'off', {}, claude);
+    await until(() => events().at(-1)?.status === 'approval_required');
+    const { requestId, argsDigest } = events().at(-1)!.metadata;
+    const address = { ch: 2, sid, generation: native.generation, incarnation: native.incarnation };
+    const grantExpiresAtMs = Date.now() + 60_000;
+    broker.say({ ...address, t: 'term.ctl', action: 'acquire', leaseExpiresAtMs: grantExpiresAtMs });
+    await until(() => broker.of('term.ctl.state').length > 0 || broker.of('err').length > 0);
+    expect(broker.of('err')).toEqual([]);
+    expect(broker.of('term.ctl.state')).toMatchObject([{ state: 'granted', epoch: 7 }]);
+
+    // Hold the final segment back throughout delivery. Ordinary typing is closed.
+    native.latestSeq = 3;
+    replay.gap = { fromSeq: 1, toSeq: 2 };
+    replay.chunks.push({ seq: 3, data: 'z'.repeat(20_000) });
+    broker.say({ t: 'credit', ch: 2, receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 1, sendLimitBytes: 131072 });
+    await until(() => broker.of('term.out').length === 1);
+    expect(broker.of('term.out')[0]).toMatchObject({ segLast: false });
+    broker.say({ ...address, t: 'term.in', epoch: 7, inSeq: 1, ackThrough: 0, origin: 'user', dataB64: 'eA==' });
+    await until(() => broker.of('term.in.ack').length === 1);
+    expect(broker.of('term.in.ack')).toMatchObject([{ result: 'refused', reason: 'channel-not-ready' }]);
+
+    const expire = () => {
+      readNativeInventory.mockImplementation(() => new Promise(() => {}));
+      catalogueNow.mockReturnValue(Date.now() + 10_000);
+    };
+    if (situation === 'stale') expire();
+    if (situation === 'expires during validation') validate.mockImplementationOnce(async () => { expire(); return true; });
+    const other = examples.cards.bash.ask.asks[0].id;
+    if (situation === 'replaced') validate.mockImplementationOnce(async () => {
+      const ask = h.read('ask');
+      ask.asks[0].id = other;
+      writeFileSync(h.file('ask'), JSON.stringify(ask));
+      return true;
+    });
+    const sample = examples.answers.find((a: any) => a.record.answers);
+    const attempt = vi.spyOn(delivery, 'deliver');
+    try {
+      broker.say({ ...sample.record, sid, requestId, argsDigest, grantExpiresAtMs });
+      if (situation === 'stale') {
+        broker.say({ ...address, t: 'term.in', epoch: 7, inSeq: 2, ackThrough: 1, origin: 'user', dataB64: 'Aw==' });
+        await until(() => broker.of('term.in.ack').length === 2);
+        expect(broker.of('term.in.ack')[1]).toMatchObject({ inSeq: 2, result: 'refused', reason: 'catalogue-stale' });
+      }
+      await until(() => attempt.mock.calls.length === 1);
+      const outcome = attempt.mock.results[0]!.value;
+      if (situation === 'current') {
+        await until(() => existsSync(h.file(requestId + '.answer')));
+        await h.advance(Math.max(125, Date.now() - h.now()));
+        expect(await result).toEqual({ decision: sample.claude });
+        expect(await outcome).toEqual({ disposition: 'applied', reason: 'taken' });
+      } else {
+        expect(await outcome).toEqual({ disposition: 'refused', reason: situation === 'replaced' ? 'stale-request' : 'control-lost' });
+        expect(validate).toHaveBeenCalledTimes(situation === 'stale' ? 0 : 1);
+        for (const id of [requestId, other]) expect(existsSync(h.file(id + '.answer'))).toBe(false);
+        h.state('idle');
+      }
+      expect(write).not.toHaveBeenCalled();
+    } finally { attempt.mockRestore(); }
+  });
+
+it('carries one option through the framed link, lease callback, private files and original hook', async () => {
+  const create = control.createTerminalInput;
+  const lease = vi.fn<control.TerminalInputModule['withChatLease']>(async (_ch, _record, dispatch) => {
+    if (typeof dispatch !== 'function') return false;
+    dispatch({} as control.TerminalControlLease);
+    return true;
+  });
+  const factory = vi.spyOn(control, 'createTerminalInput').mockImplementationOnce(options =>
+    ({ ...create(options), withChatLease: lease }));
+  try {
+    const { broker, watch, sid, claude, client } = await shared(true);
+    claude.append(user('u2', 'go', { promptId: 'prompt-1' }));
+    watch();
+    const events = () => broker.of('sx.event').map(e => e.payload.data);
+    await until(() => events().length === 5);
+    const { h, result } = await trial('question', 'off', {}, claude);
+    await until(() => events().at(-1)?.status === 'approval_required');
+    const { requestId, argsDigest, target } = events().at(-1)!.metadata;
+    const sample = examples.answers.find((a: any) => a.record.answers);
+    expect(target).toBe(examples.cards.question.record.payload.data.metadata.target);
+    const grantExpiresAtMs = Date.now() + 60_000;
+    broker.say({ ...sample.record, sid, requestId, argsDigest, grantExpiresAtMs });
+    await until(() => existsSync(h.file(requestId + '.answer')));
+    expect(lease).toHaveBeenCalledWith(2, { sid, epoch: 7, grantExpiresAtMs, operation: 'sx.permission',
+      decision: 'allow-once' }, expect.any(Function));
+    await h.advance(Math.max(125, Date.now() - h.now()));
+    expect(await result).toEqual({ decision: sample.claude });
+    await until(() => events().at(-1)?.status === 'delivery');
+    expect(events().at(-1)!.metadata).toEqual({ disposition: 'applied', reason: 'taken', requestId });
+    expect(client.getState()).toBe('ready');
+  } finally { factory.mockRestore(); }
+});

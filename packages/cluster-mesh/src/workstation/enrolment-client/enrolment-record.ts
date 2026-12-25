@@ -1,5 +1,6 @@
 import { createHash, createPrivateKey, createPublicKey, type KeyObject } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import type { RefreshChallengeRequest } from '../../node-enrolment/wire.js';
 import { join } from 'node:path';
 import { writeAtomicSecretFile } from '../profile/store.js';
 import { extractRawEd25519PublicKeyBase64 } from '../shared/key-fingerprint.js';
@@ -17,6 +18,7 @@ export interface StoredEnrolmentRecord {
   readonly hardExpiresAt: string;
   readonly refreshExpiresAt: string;
   readonly enrolledAt: string;
+  readonly clientVersion?: string;
 }
 
 export const ENROLMENT_RECORD_FILENAME = 'enrolment-record.json';
@@ -91,4 +93,21 @@ export function loadEnrolmentRecord(
     throw new Error('enrolment-record-corrupt');
   }
   return parsed;
+}
+
+// The detached worker has the signed binding but no cluster slug. Only a
+// record for this origin, pairing and key can identify the ceremony client.
+export function findPairing(directory: string, binding: RefreshChallengeRequest, fingerprint: string) {
+  for (const file of readdirSync(directory, { withFileTypes: true })) {
+    if (!file.isFile() || !/^enrolment-record(?:\.[a-f0-9]{16})?\.json$/.test(file.name)) continue;
+    const raw = readFileSync(join(directory, file.name), 'utf8');
+    let record: StoredEnrolmentRecord;
+    try { record = JSON.parse(raw); } catch { continue; }
+    if (record?.version === 1 && record.enrolmentRef === binding.enrolmentRef &&
+        record.nodeId === binding.nodeId && record.tenantId === binding.tenantId &&
+        record.meshId === binding.meshId && record.fingerprint === fingerprint &&
+        record.publicOrigin === binding.endpoint.replace(/^wss:/, 'https:').replace(/\/trunk\/v1$/, '')) {
+      return record;
+    }
+  }
 }

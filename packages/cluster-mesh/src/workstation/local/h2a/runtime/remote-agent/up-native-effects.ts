@@ -47,7 +47,7 @@ import type { TrunkTerminalConsumer } from "./trunk-client.js";
 export type RemoteUpCatalogue = Pick<
   CatalogueProjector,
   "resolveOpen" | "withShareAllowed" | "onUnavailable"
-> & Partial<Pick<CatalogueProjector, "withLiveChatAllowed" | "conversationAllowed">>;
+> & Partial<Pick<CatalogueProjector, "withLiveChatAllowed" | "conversationAllowed" | "catalogueStale">>;
 
 export interface RemoteUpNativeEffectsOptions extends RunnerAuthorityStoreOptions {
   readonly monotonicNow?: () => number;
@@ -167,6 +167,7 @@ export function createRemoteUpNativeEffects(
 ): RemoteUpNativeEffects {
   const gate = createRunnerEffectGate({
     ...options,
+    catalogueStale: options.catalogue.catalogueStale?.bind(options.catalogue),
     ...(options.configDir !== undefined ? { configDir: options.configDir } : {}),
     ...(options.env !== undefined ? { env: options.env } : {})
   });

@@ -26,6 +26,8 @@ export class TerminalResetRelay {
     this.#pending = carry > 0 ? remaining.slice(-carry) : "";
   }
 
+  get pending(): string { return this.#pending; }
+
   flush(): void {
     if (this.#pending) this.emit(this.#pending);
     this.#pending = "";

@@ -5,6 +5,22 @@ import { controls, identity, settle } from './fixtures/control-link.js';
 afterEach(() => vi.useRealTimers());
 const receipt = { ...identity, id: identity.sid, controllerEpoch: 2 };
 
+it('refuses even an interrupt and control sync when the catalogue expires', async () => {
+  const { acquire, send, sync, frames, port, withShareAllowed } = controls();
+  acquire();
+  await settle();
+  withShareAllowed.mockReturnValue({ allowed: false, reason: 'catalogue-stale' });
+  send({ ...identity, v: 1, s: 2, ch: 2, t: 'term.in', epoch: 1, inSeq: 1,
+    ackThrough: 0, origin: 'user', dataB64: 'Aw==' });
+  sync(1);
+  await settle();
+  expect(port.write).not.toHaveBeenCalled();
+  expect(frames.slice(1)).toEqual([
+    { ch: 2, t: 'term.in.ack', result: 'refused', inSeq: 1, reason: 'catalogue-stale' },
+    { ...identity, ch: 2, t: 'err', code: 'catalogue-stale', retryable: true },
+  ]);
+});
+
 it.each(['write', 'reply'])('bounds the queue and native release together when the %s stalls', async stall => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   let finishWrite!: () => void;

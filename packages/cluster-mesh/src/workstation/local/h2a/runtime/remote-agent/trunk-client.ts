@@ -18,6 +18,9 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { bootRecordPath } from "../../../../link/boot-record.js";
+import { PairingRenewal } from "../../../../link/pairing-renewal.js";
+import { renewPairing } from "../../../../enrolment-client/renewal.js";
+import { renewalReason, type RenewalReason } from "../../../../enrolment-client/renewal-http.js";
 import { canonicalLinkQueryBytes, validLinkChallenge, type LinkStateRecord } from "../../../../link/link-query.js";
 import { LINK_QUERY_TIMEOUT_MS, LinkQueryWait } from "../../../../link/link-query-wait.js";
 
@@ -27,6 +30,7 @@ import { isRemoteControlEnabled, isRemoteControlKilledByEnv } from "./flag.js";
 import { bootTime } from "../../../../conversation/deadline.js";
 import type { Current } from "../../../../conversation/handoff.js";
 import type { SummarySink } from "../../../../conversation/summary.js";
+import { permitsConversation } from "../../../../conversation/wire-screen.js";
 import { workstationName } from "../../../../workstation-name.js";
 import {
   checkAuthorityRenewal,
@@ -57,7 +61,7 @@ import {
   type QualifiedClockSampler,
   type QualifiedNativeClockOptions
 } from "./qualified-native-clock.js";
-import { loadNodeKey, type NodeKeyOptions } from "./node-key.js";
+import { loadNodeKey, resolveNodeKeyDir, type NodeKeyOptions } from "./node-key.js";
 import { readRemoteControlServingState } from "./serving-state.js";
 import {
   readRemoteControlKillFlag,
@@ -106,7 +110,7 @@ import {
   type TrunkHelloRecord,
   type TrunkReadyRecord,
   type TrunkRecord,
-  type TrunkExtensionRecord,
+  type TrunkConversationRecord,
   type TrunkTerminalRecord
 } from "./types.js";
 
@@ -123,7 +127,9 @@ const RETIRED_CHANNEL_LIMIT = 256;
  * broker's 45 000 ms pong timeout (`trunk-v1-static.ts:139-142`) plus the margin
  * its close needs to land.
  */
-const RESUME_HOLD_OFF_MS = 47_000;
+export const RESUME_HOLD_OFF_MS = 47_000;
+// Allow the full legacy hold-off and three seconds for fresh admission.
+const LEASE_HANDOVER_MS = RESUME_HOLD_OFF_MS + 3_000;
 /**
  * How often the hold-off re-reads `CLOCK_BOOTTIME`. The wait is re-checked
  * rather than slept as one timer because boottime keeps counting across the
@@ -136,8 +142,10 @@ const RESUME_HOLD_OFF_POLL_MS = 1_000;
  * proxy may still be holding its own connection to the broker.
  */
 const RESUME_HOLD_OFF_CLEAN_CLOSE = /^ws-close-(?!1005|1006|1015)\d{4}$/;
-/** Refusals that already prove the broker dropped the old link. */
-const RESUME_HOLD_OFF_CLEAN_ERR: ReadonlySet<string> = new Set([
+// These refusals confirm the broker dropped the link. Older sites can mark
+// them final even though they say nothing about the workstation's credentials.
+const SITE_STATE_REFUSALS: ReadonlySet<string> = new Set([
+  "broker-superseded",
   "broker-fence-pending",
   "recovery-required",
   "broker-generation-unconfirmed"
@@ -152,6 +160,7 @@ const RESUME_HOLD_OFF_LOST_LIVENESS: ReadonlySet<string> = new Set([
   "pong-timeout",
   "sync-timeout",
   "clock-discontinuity",
+  "enrolment-renewed",
   "write-error",
   "encode-error"
 ]);
@@ -175,7 +184,6 @@ const DEFINITIVE_AUTH_ERRORS = new Set([
   "tenant-mismatch",
   "mesh-mismatch",
   "endpoint-mismatch",
-  "challenge-expired",
   "challenge-replayed",
   "challenge-mismatch",
   "unknown-challenge",
@@ -254,9 +262,10 @@ export interface TrunkTerminalConsumer {
   onCredit?(ch: number, available: CreditAvailability): void;
   onRecord?(ch: number, record: TrunkTerminalRecord): void;
   /** The site asks for the conversation of an open channel, or grants more credit. */
-  onConversationWatch?(ch: number, record: TrunkExtensionRecord): void;
+  onConversationWatch?(ch: number, record: TrunkConversationRecord): void;
   /** Stop readers synchronously and report when their file operations finish. */
   stopConversations?(): Promise<void>;
+  releaseAllLeases?(budgetMs: number): Promise<unknown>;
   onClose?(ch: number, reason: "peer-close" | "link"): void;
   onLinkLost?(info: { readonly linkGeneration: number; readonly reason: string; readonly at: number }): void;
   onLinkTerminated?(info: { readonly cause: TrunkLinkTerminationCause; readonly at: number }): void;
@@ -374,6 +383,8 @@ export interface TrunkClientOptions {
   readonly configDir?: string;
   readonly env: Readonly<Record<string, string | undefined>> | (() => Readonly<Record<string, string | undefined>>);
   readonly enrolment: TrunkEnrolment;
+  /** The same client version source used at pairing. Defaults to this package. */
+  readonly clientVersion?: string;
   readonly nodeKeyOptions?: NodeKeyOptions;
   readonly connector: TrunkConnector;
   readonly contract?: TrunkContractProvider;
@@ -517,9 +528,13 @@ export function readLinkStatusFile(root: string, options?: { readonly timeoutMs?
   }
 }
 
+// Resolve the conditional clear under the status lock, including after a busy retry.
+const CLEAR_REFRESH_REFUSED = Symbol("clear-refresh-refused");
+type LinkStatusPatch = Partial<Omit<TrunkLinkStatus, "reason">> & { reason?: string | typeof CLEAR_REFRESH_REFUSED };
+
 export function writeLinkStatusFile(
   root: string,
-  patch: Partial<TrunkLinkStatus>,
+  patch: LinkStatusPatch,
   options?: { readonly timeoutMs?: number; readonly initial?: Pick<TrunkLinkStatus, "state" | "linkGeneration"> }
 ): { readonly ok: boolean; readonly busy?: boolean; readonly status?: TrunkLinkStatus } {
   try {
@@ -539,6 +554,9 @@ export function writeLinkStatusFile(
         const merged = sanitizeStatus({
           ...(existing ?? options?.initial),
           ...patch,
+          ...(patch.reason === CLEAR_REFRESH_REFUSED && {
+            reason: existing?.reason === "refresh-refused" ? undefined : existing?.reason
+          }),
           state: patch.state ?? existing?.state ?? options?.initial?.state ?? "idle",
           updatedAt: patch.updatedAt ?? existing?.updatedAt ?? Date.now()
         })!;
@@ -630,12 +648,13 @@ interface ActiveConnectionState {
   lastPongAt: number;
   pingTimer: unknown;
   pongTimer: unknown;
-  wakeLoss?: "pong-timeout" | "sync-timeout" | "clock-discontinuity";
+  wakeLoss?: "pong-timeout" | "sync-timeout" | "clock-discontinuity" | "broker-superseded";
   livenessTimer: unknown;
   killWatchdogTimer: unknown;
   syncDeadlineTimer: unknown;
   /** Fires at the authority deadline this link is bound to (BRIEF §4, §7). */
   authorityDeadlineTimer: unknown;
+  handoverTimer?: unknown;
   onScanClosed?: () => void;
   draining?: {
     readonly startedBootMs: number | null;
@@ -696,7 +715,7 @@ export class TrunkClient {
    */
   #byeFlushed = false;
   #statusRetryTimer: unknown = null;
-  #pendingStatusPatch: Partial<TrunkLinkStatus> | null = null;
+  #pendingStatusPatch: LinkStatusPatch | null = null;
   #instanceManager: TrunkInstanceManager | null = null;
   #activeAuthority: TrunkAuthorityState | null = null;
   /**
@@ -704,24 +723,34 @@ export class TrunkClient {
    * that injects a sampler (or the older synchronous sources) replaces it.
    */
   readonly #clockSampler: QualifiedClockSampler;
+  #lastClockQualified = false;
   #hardDeadlineBootMs: number | null = null;
+  #pairing?: PairingRenewal;
+  #pairedKeyId?: string;
+  #renewalFailure?: RenewalReason;
+  #refreshRefused: boolean;
+  #siteTimebox = false;
   #workerLifetime?: { onReady: () => void; onEnd: (cause: TrunkLinkTerminationCause) => void };
   #workerEndCause?: TrunkLinkTerminationCause;
 
   constructor(options: TrunkClientOptions) {
     this.#opts = options;
+    this.#refreshRefused = options.enrolment.endpoint.endsWith("/trunk/v1") &&
+      readLinkStatusFile(options.root, { timeoutMs: 0 })?.reason === "refresh-refused";
     this.#protocolVersions = options.protocolVersions && options.protocolVersions.length > 0
       ? [...options.protocolVersions]
       : [1, 2];
     this.#random = options.random ?? Math.random;
-    // H7 (amendment 10): a worker that died without a `bye` left the broker
-    // holding its link. The reading it last proved liveness at is on disk, so
-    // the window is measured from THAT -- the process that has to wait is the
-    // one that just started, which is exactly the process that does not
-    // remember.
+    // The previous worker's last pong cannot postdate this start. A larger
+    // uptime belongs to another boot. Allow the full broker window from
+    // restart (or from the first readable boot clock).
     this.#startedBootMs = this.#bootNowMs();
     const anchor = readTrunkPongAnchorBootMs(options.root, this.#startedBootMs ?? Infinity);
-    if (anchor !== null) this.#resumeHoldOffUntilBootMs = anchor + RESUME_HOLD_OFF_MS;
+    if (anchor !== null) {
+      this.#resumeHoldOffUntilBootMs = this.#startedBootMs === null
+        ? Infinity
+        : Math.min(anchor, this.#startedBootMs) + RESUME_HOLD_OFF_MS;
+    }
     this.#clockSampler =
       options.clockSampler ??
       (options.qualifiedClockSources !== undefined
@@ -788,13 +817,16 @@ export class TrunkClient {
     if (supplied === undefined) return undefined;
     const link = this.#activeConn;
     const bound = link !== null && !link.closed ? link.authority : null;
-    if (bound === null) return supplied;
+    // Returning undefined would select the runner's fallback between dials.
+    if (bound === null) return this.#pairing?.stepUpRequired
+      ? () => ({ allowed: false, reason: "authority-expired" }) : supplied;
     const identity: RemoteRunnerAuthorityIds = {
       brokerGeneration: bound.brokerGeneration,
       bootId: bound.bootId,
       trunkId: bound.trunkId
     };
-    return (request) => !this.#terminalStopped && link && this.#activeConn === link && !this.#fenced(link)
+    return (request) => (!this.#pairing?.stepUpRequired || request.operation === "observe") &&
+      !this.#terminalStopped && link && this.#activeConn === link && !this.#fenced(link)
       ? supplied(request, identity)
       : { allowed: false, reason: "authority-expired" };
   }
@@ -825,16 +857,21 @@ export class TrunkClient {
       return { ok: false, reason: "attempt-already-in-flight" };
     }
     this.#terminalStopped = false;
+    this.#renewalFailure = undefined;
     this.#workerEndCause = undefined;
     this.#clearReconnectTimer();
     // A new link has flushed nothing: the latch describes THIS connection.
     this.#byeFlushed = false;
-    return this.#attemptConnect();
+    const attempt = this.#attemptConnect();
+    // A synchronous transport failure can already have queued a retry.
+    // Keep the runner slot while the v1 schedule still owns recovery.
+    return !attempt.ok && this.#pairing && !this.#terminalStopped ? { ok: true } : attempt;
   }
 
   /** Fence watches and admission while the link can still send lease releases. */
   beginStop(): Promise<void> | undefined {
     this.#terminalStopped = true;
+    this.#cancelRenewal();
     this.#activeAuthority = null;
     this.#clearReconnectTimer();
     if (this.#activeConn) this.#stopWatch(this.#activeConn);
@@ -856,18 +893,23 @@ export class TrunkClient {
     bye?: { readonly reason?: string; readonly killId?: string }
   ): { readonly byeSent: boolean } {
     this.#terminalStopped = true;
+    this.#cancelRenewal();
     this.#clearReconnectTimer();
-    // A probe cannot release the original socket. Keep its crash guard if
-    // this worker stops between questions or while waiting for an answer.
-    const preserveWindow = this.#resumeHoldOffUntilBootMs !== null && !this.#activeConn?.authority &&
-      (this.#queryMode === "offered" || this.#activeConn?.probe);
+    const conn = this.#activeConn;
+    // A stop can race a lost admission reply. A local bye cannot confirm
+    // whether the site has already accepted auth or state.applied.
+    if (conn && (conn.phase === "awaiting-ready" || conn.phase === "syncing")) {
+      this.#holdOffAfterLoss(conn, "local-stop", "local");
+    }
+    // Without the original socket, stop cannot release it. This includes
+    // the interval after a failed discovery has selected legacy mode.
+    const preserveWindow = this.#resumeHoldOffUntilBootMs !== null && conn?.phase !== "ready";
     if (!preserveWindow) this.#resumeHoldOffUntilBootMs = null;
     this.#pendingCloseId = undefined;
     this.#lastBrokerPongSentBootMs = null;
     // A clean stop of the actual link leaves no wait for the next worker.
     if (!preserveWindow) clearTrunkPongAnchor(this.#opts.root);
     let byeSent = false;
-    const conn = this.#activeConn;
     if (conn && !conn.closed) {
       if (conn.phase === "ready" || conn.phase === "syncing") {
         byeSent = this.#sendRecord(conn, {
@@ -888,7 +930,9 @@ export class TrunkClient {
     const at = this.#opts.clock.now();
     this.#activeAuthority = null;
     this.#state = "stopped";
-    this.#persistStatus({ state: "stopped", reason, updatedAt: at });
+    const expired = reason === "lifetime-exceeded" && this.getHardExpiryRemainingMs() === 0;
+    const finalReason = this.#renewalFailure ?? (expired ? this.#expiryReason() : reason);
+    this.#persistStatus({ state: "stopped", reason: finalReason, updatedAt: at });
     this.#instanceManager?.dispose();
     this.#clearStatusRetryTimer();
     this.#emitLinkEvent({ kind: "stopped", at, reason });
@@ -969,6 +1013,7 @@ export class TrunkClient {
     const allocation = conn.activeChannels.get(ch);
     if (allocation) {
       conn.activeChannels.delete(ch);
+      this.#handoverIfIdle(conn);
       conn.credit.closeChannel(ch);
       conn.retiredChannels.add(ch);
       if (conn.retiredChannels.size > RETIRED_CHANNEL_LIMIT) {
@@ -1046,6 +1091,10 @@ export class TrunkClient {
     clearQualifiedClockAnchor({ root: this.#opts.root });
   }
 
+  #releaseControl(): void {
+    void this.#opts.terminalConsumer?.releaseAllLeases?.(1000).catch(() => undefined);
+  }
+
   // A read can deny access immediately without starting a timer or writing
   // records. Only an event on the link may start the terminal scan.
   #fenced(conn: ActiveConnectionState): boolean {
@@ -1053,6 +1102,7 @@ export class TrunkClient {
     if (!conn.authority) return false;
     const server = this.#serverClock(conn);
     return !server || server.serverNowMs >= conn.authority.authorityExpiresAtMs ||
+      server.serverNowMs >= (conn.hardDeadlineFloor?.current() ?? 0) ||
       this.#hardDeadlineBootMs === null || server.bootMs >= this.#hardDeadlineBootMs;
   }
 
@@ -1074,6 +1124,7 @@ export class TrunkClient {
     this.#state = "disconnected";
     this.#activeAuthority = null;
     this.#fenceRunnerAuthority();
+    this.#releaseControl();
     // Only the transport stays open for buffered stops. No conversation
     // reader or catalogue poll may outlive the authority it was using.
     this.#closeConsumers(conn);
@@ -1171,7 +1222,141 @@ export class TrunkClient {
   }
 
   #loadKey(env: Readonly<Record<string, string | undefined>>) {
-    return loadNodeKey({ ...this.#opts.nodeKeyOptions, env: this.#opts.nodeKeyOptions?.env ?? env });
+    const options = { ...this.#opts.nodeKeyOptions, env: this.#opts.nodeKeyOptions?.env ?? env };
+    const key = loadNodeKey(options);
+    return key.state === "missing" ? loadNodeKey(options) : key;
+  }
+
+  #cancelRenewal(): void {
+    this.#pairing?.stop();
+    this.#pairing = undefined;
+    this.#refreshRefused = false;
+  }
+
+  #setRefreshRefused(refused: boolean): void {
+    if (this.#refreshRefused === refused) return;
+    this.#refreshRefused = refused;
+    this.#persistStatus({ state: this.#state, reason: refused ? "refresh-refused" : CLEAR_REFRESH_REFUSED,
+      updatedAt: this.#opts.clock.now() });
+  }
+
+  #renewalEnabled(): boolean {
+    if (this.#terminalStopped) return false;
+    const env = this.#resolveEnv();
+    if (isRemoteControlKilledByEnv(env) || readRemoteControlKillFlag(this.#opts.root).kill) {
+      this.#handleTerminalCause(this.#activeConn, "killed", "killed");
+      return false;
+    }
+    if (!isRemoteControlEnabled(env) || !readRemoteControlServingState(this.#opts.root).serving) {
+      this.#handleTerminalCause(this.#activeConn, "disabled", "remote-control-disabled");
+      return false;
+    }
+    return true;
+  }
+
+  #createRenewal(keyId: string): PairingRenewal {
+    this.#pairedKeyId = keyId;
+    const binding = this.#opts.enrolment;
+    const directory = resolveNodeKeyDir({ ...this.#opts.nodeKeyOptions,
+      env: this.#opts.nodeKeyOptions?.env ?? this.#resolveEnv() });
+    return new PairingRenewal({
+      clock: this.#opts.clock, boot: () => this.#bootNowMs(), random: this.#random,
+      renew: async (signal, force, checkStepUp) => {
+        const pairedKey = () => {
+          const key = this.#loadKey(this.#resolveEnv());
+          // An I/O or parse failure proves no loss. Abort this exchange and
+          // retry from the challenge, never sign with a previously read key.
+          if (key.state === "invalid") throw new Error("node-key-unreadable");
+          return key.state === "present" && key.nodeId === binding.nodeId && key.keyId === keyId ? key : null;
+        };
+        const key = pairedKey();
+        if (!key) return { kind: "stop", reason: "node-key-unavailable" };
+        const result = await renewPairing({
+          binding, directory, privateKeyPem: key.privateKeyPem, signal, force, checkStepUp,
+          clientVersion: this.#opts.clientVersion,
+          enabled: () => {
+            if (!this.#renewalEnabled() || (this.#activeConn && this.#fenceIfExpired(this.#activeConn))) return false;
+            if (!this.#pairing?.canProve()) return false;
+            if (pairedKey()) return true;
+            this.#refuseRenewal("node-key-unavailable");
+            return false;
+          },
+          random: this.#random, now: () => this.#opts.clock.now(),
+        });
+        if (!signal.aborted) {
+          if (result.kind === "retry" && result.refused && !result.stepUp) this.#setRefreshRefused(true);
+          if (result.kind === "renewed" && !result.cached) this.#setRefreshRefused(false);
+        }
+        return result;
+      },
+      verification: pending => {
+        if (pending) this.#releaseControl();
+        this.#persistStatus({ state: this.#state, reason: pending ? "step-up-required" : undefined,
+          updatedAt: this.#opts.clock.now() });
+      },
+      renewed: waiting => {
+        if (!this.#renewalEnabled() || !this.#pairing) return;
+        this.#updateLifetime(this.#pairing.workerDeadline);
+        const conn = this.#activeConn;
+        if (!conn) {
+          if (waiting) this.#scheduleReconnectWithDelay(0);
+          return;
+        }
+        this.#handover(conn);
+      },
+      refused: reason => this.#refuseRenewal(reason)
+    });
+  }
+
+  #handoverIfIdle(conn: ActiveConnectionState): void {
+    if (conn.handoverTimer === undefined || conn.activeChannels.size) return;
+    // Finish any last channel reply before sending the goodbye.
+    this.#opts.clock.clearTimeout(conn.handoverTimer);
+    conn.handoverTimer = this.#opts.clock.setTimeout(() => this.#handover(conn), 0);
+  }
+
+  #handover(conn: ActiveConnectionState): void {
+    if (conn.handoverTimer !== undefined) this.#opts.clock.clearTimeout(conn.handoverTimer);
+    conn.handoverTimer = undefined;
+    const cutoff = conn.hardDeadlineFloor?.current();
+    if (this.#activeConn !== conn || conn.phase !== "ready" || this.#siteTimebox || !cutoff ||
+        !this.#pairing?.outlives(cutoff) || !this.#renewalEnabled() || this.#fenceIfExpired(conn)) return;
+    // Remote freezes approval at ready. HTTP changes the next admission
+    // only. Leave active terminal and conversation channels on this one.
+    const remaining = cutoff - (this.#serverClock(conn)?.serverNowMs ?? cutoff) - LEASE_HANDOVER_MS;
+    if (conn.activeChannels.size && remaining > 0) {
+      conn.handoverTimer = this.#opts.clock.setTimeout(() => this.#handover(conn), Math.min(remaining, 60_000));
+      return;
+    }
+    this.#sendRecord(conn, { t: "bye", ch: 0 });
+    if (!conn.draining) this.#handleConnectionLoss(conn, "enrolment-renewed", true);
+  }
+
+  #updateLifetime(deadline: number | null): void {
+    if (this.#hardDeadlineBootMs === 0) return;
+    this.#hardDeadlineBootMs = deadline;
+    this.#siteTimebox = this.#pairing?.timeboxed ?? false;
+    this.#workerLifetime?.onReady();
+  }
+
+  #refuseRenewal(reason: RenewalReason): void {
+    if (!this.#renewalEnabled()) return;
+    this.#renewalFailure = reason;
+    if (reason === "enrolment-hard-expired") this.#hardDeadlineBootMs = 0;
+    // At wake the transport can still hold an earlier kill. Keep the
+    // existing quiet interval, then end instead of scheduling a redial.
+    if (this.#activeConn && this.#fenceIfExpired(this.#activeConn)) return;
+    this.#endPairing(reason);
+  }
+
+  #endPairing(reason: RenewalReason): void {
+    const state = reason === "enrolment-revoked" ? "revoked" :
+      reason === "enrolment-hard-expired" ? "hard-expired" : "auth-refused";
+    this.#handleTerminalCause(this.#activeConn, state, reason);
+  }
+
+  #expiryReason(): RenewalReason {
+    return this.#siteTimebox ? "v1-timebox-expired" : "enrolment-hard-expired";
   }
 
   #attemptConnect(early = false): { readonly ok: boolean; readonly reason?: string; readonly requiresEnrolment?: boolean } {
@@ -1191,7 +1376,7 @@ export class TrunkClient {
       this.#scheduleReconnectWithDelay(0);
       return { ok: true };
     }
-    const guard = this.#checkPreConnectGuards(probe);
+    const guard = this.#checkPreConnectGuards(probe || !!this.#pairing);
     if (!guard.ok) {
       return guard;
     }
@@ -1207,6 +1392,17 @@ export class TrunkClient {
     }
 
     const keyResult = this.#loadKey(guard.env);
+    if (this.#pairing) {
+      if (keyResult.state === "invalid") {
+        this.#scheduleReconnectBackoff();
+        return { ok: true };
+      }
+      if (keyResult.state !== "present" || keyResult.nodeId !== this.#opts.enrolment.nodeId ||
+          keyResult.keyId !== this.#pairedKeyId) {
+        this.#refuseRenewal("node-key-unavailable");
+        return { ok: false, reason: "node-key-unavailable" };
+      }
+    }
     if (keyResult.state === "missing") {
       this.#state = "node-key-missing";
       this.#persistStatus({
@@ -1235,6 +1431,22 @@ export class TrunkClient {
         updatedAt: this.#opts.clock.now()
       });
       return { ok: false, reason: "node-id-mismatch" };
+    }
+
+    // The v1 profile pins the HTTPS origin to the WSS host. Its ordinary
+    // handshake refuses a lapsed link, even inside the offline window.
+    if (this.#opts.enrolment.endpoint.endsWith("/trunk/v1")) {
+      this.#pairing ??= this.#createRenewal(keyResult.keyId);
+      if (!this.#pairing.beforeDial(boot)) {
+        if (!this.#terminalStopped) {
+          this.#state = "connecting";
+          this.#persistStatus({ state: this.#state, reason: "renewing", updatedAt: this.#opts.clock.now() });
+        }
+        return { ok: !this.#terminalStopped };
+      }
+      // Replace the runner's two-hour startup timer even when the site is
+      // stopped. Only the pairing schedule can bound a never-admitted v1 link.
+      if (this.#hardDeadlineBootMs === null) this.#updateLifetime(this.#pairing.workerDeadline);
     }
 
     // A crash can precede state.active. The previous socket's timestamp
@@ -1330,13 +1542,16 @@ export class TrunkClient {
     return { ok: true };
   }
 
-  #sendRecord(conn: ActiveConnectionState, partial: Record<string, unknown>, guard?: Current | "kill-ack"): boolean {
+  #sendRecord(conn: ActiveConnectionState, partial: Record<string, unknown>,
+    guard?: Current | "kill-ack" | "catalogue" | { conversation: Current }): boolean {
     if (conn.closed || this.#activeConn !== conn || !this.#opts.contract) {
       return false;
     }
-    const current = typeof guard === "function" ? guard : undefined;
-    if (!current && (partial.t === "sx.event" || partial.t === "x-sx-page" ||
-        partial.t === "x-sx-summary" || partial.t === "x-workstation-name")) return false;
+    const conversation = typeof guard === "object" ? guard.conversation : undefined;
+    const current = typeof guard === "function" ? guard : conversation;
+    if (conversation || guard === "catalogue") {
+      if (!permitsConversation(partial)) return false;
+    } else if (typeof partial.t === "string" && /^(?:sx\.|x-sx-|x-workstation-name$|cat\.)/.test(partial.t)) return false;
     if (guard !== "kill-ack" && this.#fenceIfExpired(conn)) return false;
     if (partial.t === "bye") {
       // A peer can forget these denials as soon as it sees the goodbye.
@@ -1416,6 +1631,26 @@ export class TrunkClient {
     }
     conn.expectedInboundSeq += 1;
 
+    if (conn.authority && rec.ch === 0 && this.#pairing) {
+      // Only an explicit order can latch a stop. Approval lookup can fail
+      // for several reasons, including a pending verification.
+      if (rec.t === "err" && (rec.code === "killed" || rec.code === "public-key-revoked")) {
+        if (this.#fenceIfExpired(conn)) return;
+        this.#releaseControl();
+        this.#handleConnectionLoss(conn, "site-approval-lost", true);
+        return;
+      }
+      const code = rec.t === "err" ? rec.code : rec.t === "enrol.lifecycle" ? rec.kind : null;
+      if (code === "enrolment-revoked") {
+        return this.#refuseRenewal("enrolment-revoked");
+      }
+      if (code === "step-up-required" || code === "refused-step-up-required") {
+        if (!this.#fenceIfExpired(conn)) this.#pairing.requireVerification();
+        return;
+      }
+      if (code === "enrolment-refresh-expired" || code === "enrolment-hard-expired") return this.#refuseRenewal(code);
+    }
+
     // A hard-expired notice on a bound link ends authority immediately.
     // Read the rest of the same batch for a kill before ending the worker.
     if (rec.t === "enrol.lifecycle" && rec.kind === "hard-expired") {
@@ -1426,7 +1661,8 @@ export class TrunkClient {
       if (rec.t === "kill") return this.#handleTerminalCause(conn, "killed", rec.reason ?? "kill", rec.killId);
       if (rec.t === "revoked") return this.#handleTerminalCause(conn, "revoked", rec.reason ?? "revoked");
       if (rec.t === "err" && rec.ch === 0 && rec.code === "broker-superseded") {
-        return this.#handleTerminalCause(conn, "superseded", rec.code);
+        // The broker changed. Finish scanning for stops before retrying admission.
+        conn.wakeLoss ??= rec.code;
       }
       if (rec.t === "superseded") return this.#handleTerminalCause(conn, "superseded", rec.reason ?? "superseded");
       if (rec.t === "bye") return this.#handleTerminalCause(conn, "stopped", "bye");
@@ -1462,6 +1698,21 @@ export class TrunkClient {
     if (this.#terminalStopped && (!conn.authority || (rec.t !== "kill" && rec.t !== "revoked" &&
         rec.t !== "superseded" && rec.t !== "bye" && rec.t !== "instance.revoked"))) return;
 
+    // A malformed or late permission consumes its sequence slot. It cannot
+    // allocate a channel or close the link shared with the other terminals.
+    if (this.#pairing?.stepUpRequired && rec.ch >= 2 && (rec.t === "sx.permission" ||
+        rec.t === "term.in" || rec.t === "term.in.sync" || rec.t === "term.resize" || rec.t === "term.stop" ||
+        (rec.t === "term.ctl" && rec.action !== "release") || (rec.t === "term.open" && rec.mode === "control"))) {
+      this.#sendRecord(conn, { t: "err", ch: rec.ch, code: "refused-step-up-required", retryable: false });
+      return;
+    }
+    if (rec.t === "sx.permission" && conn.phase === "ready") {
+      if (rec.ch >= 2 && conn.activeChannels.has(rec.ch) && !conn.catalogueInvalid && !conn.queryWait) {
+        this.#opts.terminalConsumer?.onConversationWatch?.(rec.ch, rec);
+      }
+      return;
+    }
+
     // A probe accepts only the hello, the answer or a handshake refusal.
     if (rec.t.startsWith("x-") && !conn.queryWait) {
       if (rec.ch >= 2 && !conn.activeChannels.has(rec.ch)) {
@@ -1469,7 +1720,7 @@ export class TrunkClient {
       }
       if ((rec.t === "x-sx-watch" || rec.t === "x-sx-history") && rec.ch >= 2 &&
           conn.phase === "ready" && !conn.catalogueInvalid) {
-        this.#opts.terminalConsumer?.onConversationWatch?.(rec.ch, rec as TrunkExtensionRecord);
+        this.#opts.terminalConsumer?.onConversationWatch?.(rec.ch, rec as TrunkConversationRecord);
       }
       return;
     }
@@ -1580,13 +1831,14 @@ export class TrunkClient {
         return this.#closeProtocolError(conn, "invalid-link-challenge");
       }
       conn.query = authPayload;
-      const started = this.#checkQueryGuards(conn, authPayload);
+      const started = this.#checkProofGuards(conn, authPayload);
       if (started === null) return;
       this.#resumeHoldOffUntilBootMs ??= (this.#startedBootMs ?? started) + RESUME_HOLD_OFF_MS;
       conn.phase = "awaiting-link-state";
       this.#armQueryWait(conn, started);
       return this.#sendProof(conn, authPayload, "link.query");
     }
+    if (this.#checkProofGuards(conn, authPayload) === null) return;
     conn.phase = "awaiting-ready";
     this.#sendProof(conn, authPayload, "auth");
   }
@@ -1600,18 +1852,23 @@ export class TrunkClient {
 
   // Recheck the approved identity, serving latch and deadlines at both
   // signatures. Use the final boot reading for the answer timeout.
-  #checkQueryGuards(conn: ActiveConnectionState, payload: TrunkAuthPayload): number | null {
+  #checkProofGuards(conn: ActiveConnectionState, payload: TrunkAuthPayload): number | null {
     const guard = this.#checkPreConnectGuards(true);
     if (!guard.ok) {
       this.#teardownConnection(conn, guard.reason, { notifyLoss: false });
       return null;
     }
     const key = this.#loadKey(guard.env);
+    if (this.#pairing && key.state === "invalid") {
+      this.#handleConnectionLoss(conn, "node-key-unreadable", true);
+      return null;
+    }
     const current = this.#opts.enrolment;
     if (key.state !== "present" || key.nodeId !== payload.nodeId || key.privateKeyPem !== conn.loadedPrivateKeyPem ||
         current.nodeId !== payload.nodeId || current.enrolmentRef !== payload.enrolmentRef ||
         current.endpoint !== payload.endpoint || current.tenantId !== payload.tenantId || current.meshId !== payload.meshId) {
-      this.#handleHandshakeError(conn, { code: "identity-mismatch", retryable: false });
+      if (this.#pairing) this.#refuseRenewal("node-key-unavailable");
+      else this.#handleHandshakeError(conn, { code: "identity-mismatch", retryable: false });
       return null;
     }
     const server = this.#serverClock(conn);
@@ -1641,7 +1898,7 @@ export class TrunkClient {
     if (!guardTrunkPongWindow(this.#opts.root)) {
       return this.#handleConnectionLoss(conn, "pong-anchor-unavailable", true);
     }
-    if (this.#checkQueryGuards(conn, query) === null) return;
+    if (this.#checkProofGuards(conn, query) === null) return;
     conn.queryWait.cancel();
     conn.queryWait = undefined;
     const auth = { ...query, clientTime: this.#opts.clock.now() };
@@ -1653,6 +1910,7 @@ export class TrunkClient {
   #sendProof(conn: ActiveConnectionState, authPayload: TrunkAuthPayload, t: "auth" | "link.query"): void {
     const canonicalBytes = t === "link.query" ? canonicalLinkQueryBytes(authPayload) : this.#opts.contract!.canonicalAuthBytes(authPayload);
     const signature = signTrunkBytes(canonicalBytes, conn.loadedPrivateKeyPem);
+    if (t === "auth") this.#pairing?.authenticating();
     this.#sendRecord(conn, {
       t,
       ch: 0,
@@ -1666,7 +1924,6 @@ export class TrunkClient {
 
   #handleHandshakeError(conn: ActiveConnectionState, err: Pick<TrunkErrorRecord, "code" | "retryable" | "retryAfterMs">): void {
     const code = err.code;
-    if (conn.query && code === "challenge-expired") return this.#handleConnectionLoss(conn, code, true);
     this.#teardownConnection(conn, code, { notifyLoss: false });
     if (code === "handshake_busy") {
       this.#state = "handshake-busy";
@@ -1679,8 +1936,27 @@ export class TrunkClient {
       this.#scheduleReconnectWithDelay(retryDelay);
       return;
     }
-    if (!err.retryable || DEFINITIVE_AUTH_ERRORS.has(code)) {
+    if (this.#pairing && (code === "step-up-required" || code === "refused-step-up-required" ||
+        (code === "identity-mismatch" && this.#pairing.stepUpRequired))) {
+      this.#fenceRunnerAuthority();
+      this.#state = "disconnected";
+      this.#pairing.requireVerification();
+      this.#persistStatus({ state: this.#state, reason: "step-up-required", updatedAt: this.#opts.clock.now() });
+      return this.#scheduleReconnectWithDelay(60_000);
+    }
+    if (code === "identity-mismatch" && this.#pairing) {
+      this.#fenceRunnerAuthority();
+      this.#state = "disconnected";
+      this.#persistStatus({ state: this.#state, reason: code, updatedAt: this.#opts.clock.now() });
+      if (!this.#pairing.leaseRefused()) this.#scheduleReconnectBackoff();
+      return;
+    }
+    // An explicit expiry answers this attempt. Only a lost auth reply
+    // leaves the broker's admission uncertain for the full hold-off.
+    const retryable = code === "challenge-expired" || err.retryable || SITE_STATE_REFUSALS.has(code);
+    if (!retryable || DEFINITIVE_AUTH_ERRORS.has(code)) {
       const at = this.#opts.clock.now();
+      if (this.#pairing) this.#renewalFailure = renewalReason(code);
       this.#terminalStopped = true;
       this.#clearReconnectTimer();
       // The broker no longer accepts this workstation's authority: fence the
@@ -1737,10 +2013,10 @@ export class TrunkClient {
     conn.authority = parse.authority;
     conn.hardDeadlineFloor = createDeadlineFloor(parse.hardExpiresAtMs);
     const boundExpiresAtMs = Math.min(parse.authority.authorityExpiresAtMs, conn.hardDeadlineFloor.current());
-    // Keep the earliest accepted hard ceiling across transport loss and reconnect.
     const deadline = server.bootMs + (parse.hardExpiresAtMs - server.serverNowMs);
-    this.#hardDeadlineBootMs = Math.min(this.#hardDeadlineBootMs ?? deadline, deadline);
-    this.#workerLifetime?.onReady();
+    this.#pairing?.admitted(parse.hardExpiresAtMs, deadline);
+    this.#updateLifetime(this.#pairing ? this.#pairing.workerDeadline :
+      Math.min(this.#hardDeadlineBootMs ?? deadline, deadline));
     this.#armAuthorityDeadline(conn, boundExpiresAtMs);
     conn.credit = new TrunkCreditManager({
       maxWindowRecords: MAX_CREDIT_WINDOW_RECORDS,
@@ -2023,6 +2299,8 @@ export class TrunkClient {
       this.#closeSyncFault(conn);
       return;
     }
+    // The person may have stopped the link since the handshake proof.
+    if (!this.#renewalEnabled()) return;
     const activated = sync.pending;
     sync.pending = null;
     sync.state = "active";
@@ -2071,6 +2349,10 @@ export class TrunkClient {
       this.#opts.terminalConsumer?.onLinkReady?.({ linkGeneration: conn.linkGeneration!, at: now });
       this.#startIdleLiveness(conn);
       this.#instanceManager.activate();
+      // The refresh may have completed while this handshake was in flight.
+      if (!this.#siteTimebox && this.#pairing?.outlives(conn.hardDeadlineFloor.current())) {
+        conn.handoverTimer = this.#opts.clock.setTimeout(() => this.#handover(conn), 0);
+      }
     }
   }
 
@@ -2211,6 +2493,7 @@ export class TrunkClient {
     if (rec.t === "term.close") {
       // The peer has already ended its stream. No local grace is owed.
       conn.activeChannels.delete(rec.ch);
+      this.#handoverIfIdle(conn);
       conn.credit.closeChannel(rec.ch);
       this.#opts.terminalConsumer?.onClose?.(rec.ch, "peer-close");
       return;
@@ -2254,7 +2537,7 @@ export class TrunkClient {
     }
     if (this.#terminalStopped || conn.closed || this.#activeConn !== conn || conn.clockSeq !== seq ||
         !conn.authority || this.#fenceIfExpired(conn)) return;
-    this.#publishClock(conn, expiresAtMs, result);
+    if (this.#renewalEnabled()) this.#publishClock(conn, expiresAtMs, result);
   }
 
   #publishClock(conn: ActiveConnectionState, expiresAtMs: number, result: QualifiedClockSampleResult): void {
@@ -2312,6 +2595,9 @@ export class TrunkClient {
 
   #noteClockQualification(qualified: boolean, reason: string, conn: ActiveConnectionState): void {
     if (conn.clockQualified === qualified) return;
+    // A suspended lease can belong to the previous connection.
+    if (!qualified && this.#lastClockQualified) this.#releaseControl();
+    this.#lastClockQualified = qualified;
     conn.clockQualified = qualified;
     this.#emitAudit({
       kind: qualified ? "clock-qualified" : "clock-unqualified",
@@ -2343,7 +2629,7 @@ export class TrunkClient {
         return this.sendControl(ch, record);
       },
       sendMeasured: (record, current) =>
-        active() && this.#sendRecord(conn, { ...record, ch }, () => active() && current()) ? conn.lastBodyBytes : 0,
+        active() && this.#sendRecord(conn, { ...record, ch }, { conversation: () => active() && current() }) ? conn.lastBodyBytes : 0,
       authorized: async () => active() && await this.#mayReadConversation(conn) && active(),
       close: () => { if (active()) this.closeChannel(ch); }
     };
@@ -2403,7 +2689,7 @@ export class TrunkClient {
     const name = workstationName(this.#resolveEnv().SENTROPIC_WORKSTATION_NAME, this.#opts.enrolment);
     if (name) {
       void this.#mayReadConversation(conn).then(allowed => {
-        if (allowed) this.#sendRecord(conn, { t: "x-workstation-name", ch: 0, name }, mayPublish);
+        if (allowed) this.#sendRecord(conn, { t: "x-workstation-name", ch: 0, name }, { conversation: mayPublish });
       });
     }
     conn.delivered = null;
@@ -2414,8 +2700,7 @@ export class TrunkClient {
     this.#opts.catalogue.startWatch((projection) => {
       if (!watching()) return;
       this.#onCatalogueEmit(conn, projection);
-    }, (record, current) => this.#sendRecord(conn, { ...record, ch: 0 },
-      () => mayPublish() && current()),
+    }, (record, current) => this.#sendRecord(conn, record, { conversation: () => mayPublish() && current() }),
     async () => mayPublish() && await this.#mayReadConversation(conn) && mayPublish());
   }
 
@@ -2556,7 +2841,7 @@ export class TrunkClient {
         // Pause without consuming `s`, `catSeq`, or advancing cursor.
         return;
       }
-      const sent = this.#sendRecord(conn, prepared.record as unknown as Record<string, unknown>);
+      const sent = this.#sendRecord(conn, prepared.record as unknown as Record<string, unknown>, "catalogue");
       if (!sent) return;
       conn.credit.recordSentOutput(1, prepared.encodedBytes);
       conn.catSeq = nextCatSeq;
@@ -2650,6 +2935,7 @@ export class TrunkClient {
   }
 
   #clearConnectionTimers(conn: ActiveConnectionState): void {
+    if (conn.handoverTimer !== undefined) this.#opts.clock.clearTimeout(conn.handoverTimer);
     conn.queryWait?.cancel();
     conn.queryWait = undefined;
     if (conn.pingTimer !== null) {
@@ -2670,6 +2956,7 @@ export class TrunkClient {
   }
 
   #notifyTermination(cause: TrunkLinkTerminationCause, at: number): void {
+    this.#cancelRenewal();
     this.#workerEndCause = cause;
     this.#workerLifetime?.onEnd(cause);
     this.#notifyLinkTerminated(cause, at);
@@ -2680,7 +2967,10 @@ export class TrunkClient {
     this.#opts.onLinkTerminated?.({ cause, at });
   }
 
-  #handleTerminalCause(conn: ActiveConnectionState | null, state: "superseded" | "revoked" | "killed" | "stopped" | "hard-expired", reason: string, killId?: string): void {
+  #handleTerminalCause(conn: ActiveConnectionState | null, state: TrunkLinkTerminationCause, reason: string, killId?: string): void {
+    if (state === "revoked") this.#renewalFailure = "enrolment-revoked";
+    if (state === "hard-expired") this.#renewalFailure = this.#expiryReason();
+    if (state === "killed" || state === "disabled") this.#renewalFailure = undefined;
     this.#terminalStopped = true;
     this.#clearReconnectTimer();
     // A terminal cause is a DECIDED end -- superseded, revoked, killed, stopped
@@ -2728,7 +3018,7 @@ export class TrunkClient {
     const at = this.#opts.clock.now();
     this.#persistStatus({
       state,
-      reason,
+      reason: state === "hard-expired" && this.#siteTimebox ? "v1-timebox-expired" : reason,
       ...(conn?.linkGeneration !== undefined ? { linkGeneration: conn.linkGeneration } : {}),
       updatedAt: at
     });
@@ -2757,7 +3047,8 @@ export class TrunkClient {
   }
 
   #onClose(connId: number, reason?: string): void {
-    if (connId === this.#pendingCloseId && reason && RESUME_HOLD_OFF_CLEAN_CLOSE.test(reason)) {
+    if (connId === this.#pendingCloseId && connId !== this.#activeConn?.id &&
+        reason && RESUME_HOLD_OFF_CLEAN_CLOSE.test(reason)) {
       this.#pendingCloseId = undefined;
       this.#resumeHoldOffUntilBootMs = null;
       return;
@@ -2780,6 +3071,10 @@ export class TrunkClient {
   #teardownConnection(conn: ActiveConnectionState, reason: string, options: { notifyLoss: boolean }): void {
     if (conn.closed) return;
     conn.closed = true;
+    // Only an ordinary legacy retry after release or expiry can discard
+    // its unused pre-dial guard. This also covers refusals before hello.
+    if (!conn.probe && conn.phase === "awaiting-hello" && this.#queryMode === "legacy" &&
+        this.#resumeHoldOffUntilBootMs === null) clearTrunkPongAnchor(this.#opts.root);
     conn.onScanClosed?.();
     this.#clearConnectionTimers(conn);
     // A link that was bound to an authority leaves nothing readable behind it,
@@ -2836,21 +3131,17 @@ export class TrunkClient {
     origin: "local" | "transport" = "local"
   ): void {
     if (conn.closed) return;
+    if (!this.#terminalStopped && conn.draining && this.#renewalFailure) {
+      return this.#endPairing(this.#renewalFailure);
+    }
     if (!this.#terminalStopped && conn.draining && this.getHardExpiryRemainingMs() === 0) {
       return this.#handleTerminalCause(conn, "hard-expired", "hard-expired");
     }
     const wasReady = conn.phase === "ready" && !this.#terminalStopped;
-    // Nothing before ready on a query socket can change the old link's
-    // deadline. In particular a proxy's close is never proof of a clear.
     const querying = this.#queryMode === "offered";
     const lostAdmission = conn.authority !== null;
-    if (scheduleReconnect && (lostAdmission || (!querying && !conn.probe && !conn.query))) {
-      // Install the wait before close(), which may deliver the reply inline.
-      this.#holdOffAfterLoss(reason, origin);
-      if (!querying && ((origin === "local" && RESUME_HOLD_OFF_LOST_LIVENESS.has(reason)) || reason === "transport-error")) {
-        this.#pendingCloseId = conn.id;
-      }
-    }
+    // Install the wait before close(), which may deliver the reply inline.
+    if (scheduleReconnect) this.#holdOffAfterLoss(conn, reason, origin);
     this.#teardownConnection(conn, reason, { notifyLoss: wasReady });
     if (this.#terminalStopped) return;
     this.#state = "disconnected";
@@ -2898,19 +3189,33 @@ export class TrunkClient {
    * Only a peer close frame or an explicit refusal confirms a transport loss
    * left no live link at the broker.
    */
-  #holdOffAfterLoss(reason: string, origin: "local" | "transport"): void {
+  #holdOffAfterLoss(conn: ActiveConnectionState, reason: string, origin: "local" | "transport"): void {
+    // Both auth paths enter awaiting-ready BEFORE dispatch. Even a clean
+    // proxy close then cannot tell us whether the broker received auth.
+    // Likewise, state.applied may activate the link before state.active
+    // reaches us. A site refusal during sync still explicitly releases it.
+    const unanswered = conn.phase === "awaiting-ready" ||
+      (conn.phase === "syncing" && !(origin === "local" && SITE_STATE_REFUSALS.has(reason)));
+    const querying = this.#queryMode === "offered";
+    // Neither an upgraded proxy socket awaiting hello nor a signed query
+    // can acquire or release a link. Preserve the cold-start rule when we
+    // have never seen a hello or served a restored window in this worker.
+    if ((conn.phase === "awaiting-hello" || conn.phase === "awaiting-link-state") && this.#queryMode !== "unknown") return;
     const clean =
       (origin === "transport" && RESUME_HOLD_OFF_CLEAN_CLOSE.test(reason)) ||
-      RESUME_HOLD_OFF_CLEAN_ERR.has(reason) ||
+      SITE_STATE_REFUSALS.has(reason) ||
       (origin === "local" && !RESUME_HOLD_OFF_LOST_LIVENESS.has(reason));
-    if (clean && this.#queryMode !== "offered") {
+    if (clean && !querying && !unanswered) {
       this.#resumeHoldOffUntilBootMs = null;
       return;
     }
+    if (!querying && !unanswered && (origin === "local" || reason === "transport-error")) {
+      this.#pendingCloseId = conn.id;
+    }
     // Without a proof on this socket, count from loss. The pre-dial guard
     // still protects a restart if even the boot clock is unavailable.
-    const anchor = this.#lastBrokerPongSentBootMs ?? this.#bootNowMs();
-    this.#resumeHoldOffUntilBootMs = (anchor ?? Infinity) + RESUME_HOLD_OFF_MS;
+    const anchor = unanswered ? this.#bootNowMs() : this.#lastBrokerPongSentBootMs ?? this.#bootNowMs();
+    this.#resumeHoldOffUntilBootMs = Math.max(this.#resumeHoldOffUntilBootMs ?? 0, (anchor ?? Infinity) + RESUME_HOLD_OFF_MS);
     if (anchor !== null) publishTrunkPongAnchorBootMs(this.#opts.root, anchor);
   }
 
@@ -2936,14 +3241,13 @@ export class TrunkClient {
       if (conn.phase === "ready" || conn.phase === "syncing") this.#sendRecord(conn, { t: "bye", ch: 0 });
       // A synchronous reply or send failure already decided the wait.
       if (conn.closed) return { ok: true, holdOffMs: this.#resumeHoldOffRemainingMs() };
-      if (conn.authority || (!conn.probe && !conn.query)) this.#holdOffAfterLoss("clock-discontinuity", "local");
+      this.#holdOffAfterLoss(conn, "clock-discontinuity", "local");
       // The send gate also catches a deadline crossed during the local fence.
       // Keep the scan and its stop priority, including the original hold-off.
       if (conn.draining) {
         conn.wakeLoss ??= "clock-discontinuity";
         return { ok: true, holdOffMs: this.#resumeHoldOffRemainingMs() };
       }
-      if (this.#queryMode !== "offered" && !conn.probe) this.#pendingCloseId = conn.id;
       this.#teardownConnection(conn, `resume-recovery:${reason}`, { notifyLoss: false });
     }
     this.#state = "disconnected";
@@ -2995,8 +3299,10 @@ export class TrunkClient {
     }
   }
 
-  #persistStatus(patch: Partial<TrunkLinkStatus>): void {
-    this.#pendingStatusPatch = { ...(this.#pendingStatusPatch ?? {}), ...patch };
+  #persistStatus(patch: LinkStatusPatch): void {
+    this.#pendingStatusPatch = { ...(this.#pendingStatusPatch ?? {}), ...patch,
+      ...(!this.#terminalStopped && this.#refreshRefused && { reason: "refresh-refused" }),
+      ...(!this.#terminalStopped && this.#pairing?.stepUpRequired && { reason: "step-up-required" }) };
     // Coalesce syncing into activation or failure. Even the status lock
     // can require a disk sync.
     if (this.#state === "syncing") return;

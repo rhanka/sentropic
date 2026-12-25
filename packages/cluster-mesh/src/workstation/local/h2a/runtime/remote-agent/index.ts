@@ -544,7 +544,6 @@ export {
   describeLastWorkerVerdict,
   remoteRunnerHost,
   isRemoteRunnerSlotLive,
-  cooperateRemoteRunnerSlot,
   type RemoteRunnerControlRequest,
   type RemoteRunnerControlResponse,
   type RemoteRunnerRecord,

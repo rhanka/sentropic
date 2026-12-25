@@ -570,12 +570,16 @@ describe('RM-C §8 operational ownership closure', () => {
       `${reference.from} -> ${String(reference.target)}#${reference.names.join(',')} [${reference.form}]`)).toEqual([
       'workstation/catalogue-privacy/privacy.ts -> trunk/index.ts#sanitizeTrunkLabel,TrunkCatalogueSourceRow [static-import]',
       'workstation/catalogue-privacy/types.ts -> trunk/index.ts#TrunkCatalogueSourceRow [static-import]',
+      'workstation/conversation/answers.ts -> trunk/index.ts#SxDelivery,SxPermission [static-import]',
       'workstation/conversation/approval.ts -> trunk/index.ts#SxApproval [static-import]',
       'workstation/conversation/claude-turns.ts -> trunk/index.ts#SxData [static-import]',
       'workstation/conversation/history.ts -> trunk/index.ts#validateTrunkEnvelope,trunkRecordJcsBytes,TRUNK_DAY1_RECORD_MAX_BYTES [static-import]',
-      'workstation/conversation/index.ts -> trunk/index.ts#isSxWatch [static-import]',
-      'workstation/conversation/journal.ts -> trunk/index.ts#acceptsSxWatch,isSxRecord,SxWatch,TRUNK_DAY1_RECORD_MAX_BYTES,trunkRecordJcsBytes [static-import]',
-      'workstation/conversation/stream.ts -> trunk/index.ts#SxWatch [static-import]',
+      'workstation/conversation/index.ts -> trunk/index.ts#isSxRecord,isSxWatch [static-import]',
+      'workstation/conversation/journal.ts -> trunk/index.ts#acceptsSxWatch,isSxRecord,SxPermission,SxWatch,TRUNK_DAY1_RECORD_MAX_BYTES,trunkRecordJcsBytes [static-import]',
+      'workstation/conversation/stream.ts -> trunk/index.ts#SxPermission,SxWatch [static-import]',
+      'workstation/conversation/wait-notices.ts -> trunk/index.ts#SxPermission [static-import]',
+      'workstation/conversation/wire-screen.ts -> trunk/index.ts#isSxRecord,sanitizeTrunkLabel,SxEvent [static-import]',
+      'workstation/conversation/wire-text.ts -> trunk/index.ts#SxData,SxEvent [static-import]',
       'workstation/link/node-adapter.ts -> trunk/index.ts#createTrunkLinkOwner,TrunkAttachmentScope,TrunkInboundResult,TrunkLinkCapability,TrunkLinkOwner,TrunkLinkPhase,TrunkLinkTermination,TrunkOutboundResult,TrunkTransport [static-import]',
     ]);
     // A reference that looks operational must resolve; a broken one is a hole.

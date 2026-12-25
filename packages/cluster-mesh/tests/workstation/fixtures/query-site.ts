@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { expect, onTestFinished, vi } from 'vitest';
-import { TrunkClient, type TrunkConnectionHandlers } from '../../../src/workstation/local/h2a/runtime/remote-agent/trunk-client.js';
+import { TrunkClient, type TrunkConnectionHandlers, type TrunkTerminalConsumer } from '../../../src/workstation/local/h2a/runtime/remote-agent/trunk-client.js';
 import { createStaticTrunkContractProvider } from '../../../src/workstation/local/h2a/runtime/remote-agent/trunk-contract.js';
 import { createEmptyCatalogueSource } from '../../../src/workstation/local/h2a/runtime/remote-agent/up-runner.js';
 import { createRemoteAgentSandbox, FAKE_ENROLMENT } from './remote-agent-sandbox.js';
@@ -8,15 +8,26 @@ import { epoch, identity } from './rolling-link.js';
 
 // The simulated proxy may acknowledge a close while the origin still has a link.
 // Time can pass with no timer callbacks, including across a worker replacement.
-export function querySite() {
-  const box = createRemoteAgentSandbox();
+export function querySite(options: {
+  box?: ReturnType<typeof createRemoteAgentSandbox>;
+  enrolment?: Record<keyof typeof FAKE_ENROLMENT, string>;
+  skew?: number;
+  bootAt?: number;
+  legacy?: boolean;
+  clientVersion?: string;
+  terminalConsumer?: TrunkTerminalConsumer;
+  failFirstDial?: boolean;
+} = {}) {
+  const box = options.box ?? createRemoteAgentSandbox();
+  const enrolment = options.enrolment ?? FAKE_ENROLMENT;
   onTestFinished(() => { vi.unstubAllEnvs(); box.dispose(); });
   vi.stubEnv('XDG_RUNTIME_DIR', box.env.XDG_RUNTIME_DIR);
   const contract = createStaticTrunkContractProvider();
   const timers = new Map<() => void, number>();
   let elapsed = 0;
-  const now = () => epoch + elapsed;
-  const boot = () => 100_000 + elapsed;
+  const server = () => epoch + elapsed;
+  const now = () => server() + (options.skew ?? 0);
+  const boot = () => (options.bootAt ?? 100_000) + elapsed;
   const store = { ...box, readBootMs: boot, now };
   const keyOptions = { configDir: box.configDir, env: box.env };
   const clock = {
@@ -45,26 +56,35 @@ export function querySite() {
       return record;
     }
     const hello = (fields = {}) => receive('hello', {
-      ...FAKE_ENROLMENT, nonce, serverTime: now(), protocolVersions: [1, 2], linkQuery: 1, ...fields,
+      ...enrolment, nonce, serverTime: server(), protocolVersions: [1, 2], linkQuery: 1, ...fields,
     });
     const answer = (state: string, fields = {}) => receive('link.state', { nonce, state, ...fields });
-    function admit(active = true, hardMs = 120_000) {
-      hello();
-      answer('clear');
+    function admit(active = true, hardMs = 120_000, legacy = options.legacy, authorityMs = 5800) {
+      hello(legacy ? { linkQuery: undefined } : {});
+      if (!legacy) answer('clear');
+      ready(active, hardMs, authorityMs, legacy);
+    }
+    function ready(active: boolean, hardMs: number, authorityMs: number, legacy = options.legacy) {
       receive('ready', { ...identity, linkGeneration: generation, syncGeneration: 1, stateSync: 'full',
-        bindNonce: 'a'.repeat(22), serverTime: new Date(now()).toISOString(),
-        hardExpiresAt: new Date(epoch + hardMs).toISOString(), authorityExpiresAtMs: now() + 5800 });
+        bindNonce: 'a'.repeat(22), serverTime: new Date(server()).toISOString(),
+        hardExpiresAt: new Date(epoch + hardMs).toISOString(), authorityExpiresAtMs: server() + authorityMs });
       const sync = { syncGeneration: 1, stateRevision: 1 };
       const begin = receive('state.begin', { ...sync, partCount: 0, grantCount: 0, revocationCount: 0 });
       const imageSha256 = createHash('sha256').update(contract.canonicalStateRecordBytes(begin)).digest('hex');
       receive('state.end', { ...sync, partCount: 0, imageSha256 });
-      expect(sent.map(r => [r.t, r.s])).toEqual([['link.query', 1], ['auth', 2], ['state.applied', 3]]);
+      expect(sent.map(r => [r.t, r.s])).toEqual(legacy
+        ? [['auth', 1], ['state.applied', 2]] : [['link.query', 1], ['auth', 2], ['state.applied', 3]]);
       if (active) receive('state.active', { ...sync, imageSha256 });
     }
-    return { peer, sent, nonce, send, close, receive, hello, answer, admit };
+    return { peer, sent, nonce, send, close, receive, hello, answer, admit, ready };
   }
   const sockets: ReturnType<typeof socket>[] = [];
+  let fail = options.failFirstDial;
   const connector = { open(_endpoint: string, peer: TrunkConnectionHandlers) {
+    if (fail) {
+      fail = false;
+      throw new Error('temporary dial failure');
+    }
     const connection = socket(peer, sockets.length + 1);
     sockets.push(connection);
     return connection;
@@ -72,8 +92,9 @@ export function querySite() {
   function start() {
     timers.clear();
     const client = new TrunkClient({
-      ...box, clock, connector, contract, random: () => 0.5, nodeKeyOptions: keyOptions,
-      authorityStore: store, enrolment: { ...FAKE_ENROLMENT, nodeId: box.nodeId },
+      ...box, clock, connector, contract, random: () => 0.5, nodeKeyOptions: keyOptions, clientVersion: options.clientVersion,
+      authorityStore: store, enrolment: { ...enrolment, nodeId: box.nodeId },
+      terminalConsumer: options.terminalConsumer, runnerAuthority: () => ({ allowed: true }),
       catalogue: createEmptyCatalogueSource(), qualifiedClockSources: { bootTimeMs: boot, utcMs: now, utcErrorBoundMs: () => 10 },
     });
     expect(client.start().ok).toBe(true);
