@@ -220,8 +220,8 @@ test('a lift on another device after an unnumbered stop stays lifted', async (t)
   assert.equal(site.log.length, 3);
 });
 
-test('should forget old and undated orders before the first socket can send them', async (t) => {
-  for (const placedAt of [undefined, Date.now() - 600_000, Date.now() + 600_000]) {
+test('should forget undated and future orders before the first socket can send them', async (t) => {
+  for (const placedAt of [undefined, Date.now() + 600_000]) {
     const site = stopSite(t);
     site.window.localStorage.setItem('stop-order:["sentropic","owner-1"]', JSON.stringify({
       orderId: 'previous-order-id', placedAt, misses: 0, revokeKey: false,
@@ -301,4 +301,67 @@ test('a tab backup cannot replay a settled stop when shared storage recovers', a
   assert.deepEqual(site.card, done);
   await site.load();
   assert.equal(site.log.length, 3);
+});
+
+const expiredCard = ['The stop was not confirmed. Sessions may still be reachable.', 'Stop', 'Reopen'];
+test('should keep the warning across reloads until the owner chooses to reopen', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'] });
+  const site = stopSite(t);
+  await site.load();
+  site.fate = 'dies before it writes';
+  await site.stop();
+  t.mock.timers.tick(600_000);
+  site.serve();
+  await site.load();
+  assert.deepEqual(site.card, expiredCard);
+  await site.load();
+  assert.deepEqual(site.card, expiredCard);
+  button(site.root, 'Reopen').click();
+  await settled();
+  assert.deepEqual(site.card, []);
+  assert.equal(site.window.localStorage.length, 0);
+  button(site.root, work.name!).click();
+  await settled();
+  assert.deepEqual(site.log.slice(1), ['term.open']);
+});
+test('should block opening before and after expiry until a choice is made', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'] });
+  const site = stopSite(t);
+  await site.load();
+  button(site.root, work.name!).click();
+  await settled();
+  site.fate = 'dies before it writes';
+  await site.stop();
+  const id = site.log[1];
+  t.mock.timers.tick(599_999);
+  site.serve();
+  await site.advance(2_000);
+  assert.deepEqual(site.log, ['term.open', id, id]);
+  t.mock.timers.tick(1);
+  site.serve();
+  await site.advance(10_000);
+  assert.deepEqual(site.log, ['term.open', id, id]);
+  assert.deepEqual(site.card, expiredCard);
+  await site.load();
+  button(site.root, work.name!).click();
+  await settled();
+  assert.deepEqual(site.log, ['term.open', id, id]);
+});
+test('should check elapsed wall time on wake and reuse the lost receipt on explicit retry', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'] });
+  const site = stopSite(t);
+  await site.load();
+  site.fate = 'dies before it answers';
+  await site.stop();
+  t.mock.timers.tick(610_000);
+  site.serve();
+  site.window.dispatchEvent(new site.window.Event('pageshow'));
+  assert.deepEqual(site.card, expiredCard);
+  await site.advance(5_000);
+  assert.equal(site.log.length, 1);
+  button(site.root, 'Stop').click();
+  await settled();
+  assert.deepEqual(site.log, [site.log[0], site.log[0]]);
+  assert.equal(site.receipts.size, 1);
+  assert.deepEqual(site.card, done);
 });

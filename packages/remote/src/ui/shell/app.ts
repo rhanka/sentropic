@@ -396,7 +396,8 @@ function mountRemoteShell(
     const latches = connHint?.latches;
     const mine = stops.pending;
     const said: { key: MessageKey; values?: Values }[] = [];
-    if (stops.unconfirmed) said.push({ key: 'stop.unconfirmed' });
+    if (stops.expired) said.push({ key: 'stop.expired' });
+    else if (stops.unconfirmed) said.push({ key: 'stop.unconfirmed' });
     else if (written()) said.push(stoppedAt(doc, connHint?.lastStop?.reason === 'owner-kill' ? connHint.lastStop.at : undefined));
     // Not written yet, or the site has not heard of it. It takes a passkey only once it is.
     else if (mine || latches?.killed) said.push({ key: 'stop.writing' });
@@ -413,8 +414,14 @@ function mountRemoteShell(
     recoveryChoices = [];
     latchBanner.hidden = said.length === 0 && !latches?.quarantined;
     latchBanner.replaceChildren(...said.map(({ key, values }) => line(key, values)));
-    if (stops.unconfirmed) action(latchBanner, 'session.retry', () => stops.place());
-    if (lifts.includes('reactivate')) recoveryButton('reactivate');
+    if (stops.expired) {
+      action(latchBanner, 'stop.again', () => stops.place());
+      action(latchBanner, 'stop.reopen', () => {
+        stops.reopen();
+        if (lifts.includes('reactivate')) startRecovery('reactivate');
+      });
+    } else if (stops.unconfirmed) action(latchBanner, 'session.retry', () => stops.place());
+    if (!stops.expired && lifts.includes('reactivate')) recoveryButton('reactivate');
     if (latches?.quarantined) latchBanner.append(line('lock.quarantined'));
     if (lifts.includes('unquarantine')) recoveryButton('unquarantine');
     if (waits) latchBanner.append(line('terminal.resuming'));
@@ -794,7 +801,7 @@ function mountRemoteShell(
   } else remote = mountRemote(workspace, {
     connect: options.connect, terminal: options.terminal, stopIfIncarnation: options.stopIfIncarnation,
     fetchImpl: fetchFn, stepUp, autoReconnect: true, schedule: options.schedule,
-    stopping: () => confirmedOn !== undefined || stops.pending !== undefined,
+    stopping: () => stops.expired || confirmedOn !== undefined || stops.pending !== undefined,
     onRecoverChallenge,
     onRecoverRefused,
     onUnlinked() {

@@ -12,7 +12,7 @@ export interface StopOrder {
   readonly revokeKey: boolean;
 }
 /** `silent`: no clear answer came. The order is on its way again, as it is after `writing`. */
-export type StopNews = 'placed' | 'silent' | 'forgotten' | 'unconfirmed' | StopAnswer;
+export type StopNews = 'placed' | 'silent' | 'forgotten' | 'expired' | 'unconfirmed' | StopAnswer;
 
 /** Do not replay an old gesture after a long absence. */
 const MAX_AGE_MS = 10 * 60_000;
@@ -45,6 +45,8 @@ export function stopOrders({ owner, win, fetcher, schedule, leaves, changed, sig
   let request: AbortController | undefined;
   let cancelWait: (() => void) | undefined;
   let disposed = false;
+  let paused = false;
+  let cancelExpiry: (() => void) | undefined;
 
   let store: Storage | undefined;
   let unconfirmed = false;
@@ -58,9 +60,10 @@ export function stopOrders({ owner, win, fetcher, schedule, leaves, changed, sig
         const raw = storage?.getItem(place);
         if (!raw) continue;
         const { orderId, revokeKey, placedAt, misses } = JSON.parse(raw);
-        if (isOrderId(orderId) && !expired(placedAt) && Number.isSafeInteger(misses) && misses >= 0 && misses < MAX_MISSES) {
+        if (isOrderId(orderId) && Number.isSafeInteger(placedAt) && placedAt <= Date.now() && Number.isSafeInteger(misses) && misses >= 0 && misses < MAX_MISSES) {
           store = storage;
           held = { orderId, revokeKey: revokeKey === true, placedAt, misses };
+          watchExpiry(held);
           return;
         }
         storage?.removeItem(place);
@@ -70,6 +73,7 @@ export function stopOrders({ owner, win, fetcher, schedule, leaves, changed, sig
   }
 
   function keep(order: StopOrder) {
+    if (held?.placedAt !== order.placedAt) watchExpiry(order);
     held = order;
     if (store) {
       try { store.setItem(place, JSON.stringify(order)); return; }
@@ -98,12 +102,20 @@ export function stopOrders({ owner, win, fetcher, schedule, leaves, changed, sig
     if (remove && current()) {
       try { store?.removeItem(place); } catch { /* Storage is no longer accessible. */ }
     }
+    paused = false;
+    cancelExpiry?.();
     held = store = undefined;
     legacySuccess = false;
     cancelWait?.();
     cancelWait = undefined;
     request?.abort();
     request = undefined;
+  }
+
+  function watchExpiry(order: StopOrder) {
+    cancelExpiry?.();
+    paused = expired(order.placedAt);
+    if (!paused) cancelExpiry = schedule(order.placedAt + MAX_AGE_MS - Date.now(), () => go());
   }
 
   function superseded() {
@@ -123,15 +135,20 @@ export function stopOrders({ owner, win, fetcher, schedule, leaves, changed, sig
   function go(now = false) {
     if (disposed || superseded()) return;
     const order = held;
-    if (!order || request || (cancelWait && !now)) return;
-    cancelWait?.();
-    cancelWait = undefined;
+    if (!order || paused) return;
     if (expired(order.placedAt)) {
-      forget(true);
-      unconfirmed = true;
-      changed('unconfirmed');
+      // Keep the number and timestamp for reload and explicit retry. No more automatic sends.
+      paused = true;
+      request?.abort();
+      request = undefined;
+      cancelWait?.();
+      cancelWait = undefined;
+      changed('expired');
       return;
     }
+    if (request || (cancelWait && !now)) return;
+    cancelWait?.();
+    cancelWait = undefined;
     void send(order);
   }
 
@@ -155,6 +172,7 @@ export function stopOrders({ owner, win, fetcher, schedule, leaves, changed, sig
     // Past its limit an answer says nothing any more: the same order leaves again.
     if (disposed || asked !== request || superseded()) return;
     request = undefined;
+    if (expired(order.placedAt)) { go(); return; }
     const answer = reply && readStopAnswer(reply.status, body, order.orderId);
     if (answer && answer !== 'writing') forget(true);
     else {
@@ -182,15 +200,22 @@ export function stopOrders({ owner, win, fetcher, schedule, leaves, changed, sig
   const wake = () => { if (doc?.visibilityState !== 'hidden') go(true); };
   doc?.addEventListener('visibilitychange', wake);
   win?.addEventListener('online', wake);
+  win?.addEventListener('pageshow', wake);
 
   return {
-    get pending() { return held; },
+    get pending() { return paused ? undefined : held; },
+    get expired() { return paused; },
+    reopen() {
+      if (!paused || superseded()) return;
+      forget(true);
+      changed('forgotten');
+    },
     get volatile() { return !!held && !store; },
     get unconfirmed() { return unconfirmed; },
     lifted(unnumbered: boolean) {
       unconfirmed = false;
       // A legacy server cannot recognize a replay after another device has reopened it.
-      if (unnumbered && legacySuccess) {
+      if (!paused && unnumbered && legacySuccess) {
         forget(true);
         changed('forgotten');
       }
@@ -199,12 +224,18 @@ export function stopOrders({ owner, win, fetcher, schedule, leaves, changed, sig
     /** One gesture of the person is one order. Until it is done, the next gesture sends the same one again. */
     place() {
       unconfirmed = false;
-      if (!held) keep({ orderId: crypto.randomUUID(), revokeKey: false, placedAt: Date.now(), misses: 0 });
+      if (paused && held) {
+        if (superseded()) return;
+        legacySuccess = false;
+        keep({ ...held, placedAt: Date.now(), misses: 0 });
+      } else if (!held) keep({ orderId: crypto.randomUUID(), revokeKey: false, placedAt: Date.now(), misses: 0 });
       changed('placed');
       go(true);
     },
     dispose() {
       disposed = true;
+      cancelExpiry?.();
+      win?.removeEventListener('pageshow', wake);
       win?.removeEventListener('storage', storageChanged);
       request?.abort();
       cancelWait?.();
