@@ -220,7 +220,7 @@ test('a screen never mixes the two languages, before and after a change of langu
   oneLanguage('terminal');
   socket.emit(snapshotPart(3, 'desk', 's2', [{ ...work, sid: 'session-2', name: '' }]));
   socket.emit(snapshotEnd(4, 'desk', 's2'));
-  button(root, messages['sessions.unnamed'].fr).click();
+  openConversation(root, messages['sessions.unnamed'].fr).click();
   oneLanguage('session without a name');
   assert.equal(root.querySelector('#terminal-heading')!.textContent, messages['sessions.unnamed'].fr);
   assert.equal(root.querySelector('st-chat-thread [role=log]')!.getAttribute('aria-label'), messages['pane.conversation'].fr);

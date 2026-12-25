@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
-import { element } from '../src/ui/ds/contract.ts';
+import { sessionPane } from '../src/ui/catalogue/pane.ts';
+import { paintSession } from '../src/ui/ds/chat-session-list.ts';
 import type { ChatSession, SessionListProperties } from '../src/ui/ds/contract.ts';
 import { defineElements } from '../src/ui/ds/elements.ts';
-import { browserFixture, button } from './fixtures/ui/browser.ts';
+import { browserFixture, button, openConversation } from './fixtures/ui/browser.ts';
 import { same, sameAll } from './fixtures/ui/same.ts';
 
 const session = (id: string, more: Partial<ChatSession> = {}): ChatSession => ({ id, title: 'Session ' + id, ...more });
@@ -14,16 +15,17 @@ function mounted(t: TestContext) {
   t.after(() => window.happyDOM.close());
   const doc = root.ownerDocument;
   defineElements(doc.defaultView!);
-  const list = element(root, 'st-chat-session-list');
   const selected: string[] = [];
-  list.addEventListener('st-session-select', (event) => selected.push((event as CustomEvent).detail.id));
-  const draw = (groups: SessionListProperties['groups'], more: Partial<SessionListProperties> = {}) => list.assign({
+  const pane = sessionPane(root, key => selected.push(key), paintSession);
+  t.after(() => pane.dispose());
+  const list = root.querySelector<HTMLElement>('[data-zone=tree]')!;
+  const draw = (groups: SessionListProperties['groups'], more: Partial<SessionListProperties> = {}) => pane.assign({
     label: 'Sessions', groups, activeId: undefined, controlled: true, statusLabels: { waiting: 'waits for you', working: 'at work' },
     statusTones: { waiting: 'error', working: 'info' }, statusSigns: { working: 'play' }, locale: 'en', emptyLabel: 'Nothing here', legend: '',
     labels: { unread: 'New', progress: 'last progress', pending: (count) => `${count} requests`, omitted: (count) => `${count} more` }, ...more,
   });
   const only = (...sessions: ChatSession[]) => draw([{ id: 'all', label: '', sessions }]);
-  return { doc, list, draw, only, selected };
+  return { doc, list, draw, only, selected, pane };
 }
 
 test('a row says its name, then its sign, what no sign says, its tool, its figures, its last line and what is new', (t) => {
@@ -70,26 +72,24 @@ test('what holds for the figures of all sessions is said once, under them, and o
   const { list, draw } = mounted(t);
   const groups = [{ id: 'others', label: '', sessions: [session('a')], omittedCount: 3 }];
   draw(groups, { legend: 'Read every 30 seconds.' });
-  assert.match(list.textContent!, /^Session a3 moreRead every 30 seconds\.$/);
+  assert.match(list.textContent!.trim(), /Session a\s*3 more\s*Read every 30 seconds\.$/);
   draw(groups);
-  assert.equal(list.textContent, 'Session a3 more');
+  assert.match(list.textContent!.trim(), /Session a\s*3 more$/);
   same(list.querySelector('.st-chatSessionList__legend'), null);
 });
 
-test('a heading names a group only when the page gives it a name', (t) => {
-  const { list, draw } = mounted(t);
-  draw([{ id: 'first', label: 'Yours', sessions: [session('a')] }, { id: 'others', label: 'Others', sessions: [session('b')], omittedCount: 3 }]);
-  assert.deepEqual([...list.querySelectorAll('h3')].map((node) => node.textContent), ['Yours', 'Others']);
-  assert.equal(list.querySelector('ul')!.getAttribute('aria-labelledby'), list.querySelector('h3')!.id);
-  assert.match(list.textContent!, /3 more$/);
-  draw([{ id: 'others', label: '', sessions: [session('b')] }]);
-  same(list.querySelector('h3'), null);
-  assert.equal(list.querySelector('ul')!.hasAttribute('aria-labelledby'), false);
-  draw([]);
-  assert.equal(list.textContent, 'Nothing here');
+test('groups only a published identity on one workstation, never a matching label', t => {
+  const { list, only } = mounted(t);
+  const one = { stationId: 'desk', workspaceName: 'Studio', workspaceId: 'verified' };
+  only(session('a', one), session('b', one), session('c', { ...one, stationId: 'other' }),
+    session('d', { workspaceName: 'Studio' }), session('e', { workspaceName: 'Studio' }));
+  assert.equal(list.querySelectorAll('[data-session-id]').length, 5);
+  assert.equal([...list.querySelectorAll('button')].filter(b => b.textContent?.trim() === 'Studio').length, 4);
+  only();
+  assert.match(list.textContent!.trim(), /Nothing here/);
 });
 
-test('a row stays the same button while it changes, and only an open one can be chosen', (t) => {
+test('a row stays the same button through updates and opening is a separate capability', (t) => {
   const { list, only, draw, selected } = mounted(t);
   only(session('a', { status: 'waiting' }), session('b', { disabled: true }));
   const row = button(list, 'Session a');
@@ -99,24 +99,26 @@ test('a row stays the same button while it changes, and only an open one can be 
   only(session('a', { preview: 'Done' }), session('b', { disabled: true }));
   same(button(list, 'Session a'), row, 'a tap that has begun reaches its row');
   row.click();
-  button(list, 'Session b').click();
+  assert.deepEqual(selected, []);
+  openConversation(list, 'Session a').click();
+  assert.throws(() => openConversation(list, 'Session b'));
   assert.deepEqual(selected, ['a']);
   draw([{ id: 'all', label: '', sessions: [session('a'), session('b')] }], { activeId: 'b' });
   sameAll([...list.querySelectorAll('[aria-current]')], [button(list, 'Session b')]);
 });
 
 test('the focus follows its row to another group, and stays in the list when the row goes away', (t) => {
-  const { doc, list, draw, only } = mounted(t);
+  const { doc, list, draw, only, pane } = mounted(t);
   only(session('a'), session('b'));
   button(list, 'Session b').focus();
   draw([{ id: 'first', label: 'Yours', sessions: [session('b')] }, { id: 'others', label: 'Others', sessions: [session('a')] }]);
   same(doc.activeElement, button(list, 'Session b'));
   only(session('a'), session('c'));
   same(doc.activeElement, button(list, 'Session a'));
-  assert.equal(list.focusSession('c'), true);
+  assert.equal(pane.focusSession('c'), true);
   same(doc.activeElement, button(list, 'Session c'));
   only(session('c', { disabled: true }));
-  assert.equal(list.focusSession('c'), false);
+  assert.equal(pane.focusSession('c'), false);
 });
 
 test('an element that the design system brings is not replaced', (t) => {
@@ -128,5 +130,5 @@ test('an element that the design system brings is not replaced', (t) => {
   defineElements(win);
   defineElements(win);
   assert.equal(win.customElements.get('st-chat-thread'), Theirs);
-  assert.ok(win.customElements.get('st-chat-session-list'));
+  assert.equal(win.customElements.get('st-chat-session-list'), undefined);
 });

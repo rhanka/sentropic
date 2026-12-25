@@ -36,10 +36,14 @@ class SocketFixture implements BrowserTransport {
 
 export function browserFixture() {
   const window = new Window({ url: 'https://remote.example/', ...mobileViewport });
-  // The packed Svelte client uses the browser realm for DOM construction and delegated events.
-  for (const key of ['window', 'document', 'Node', 'Text', 'Comment', 'Document', 'HTMLTemplateElement', 'HTMLButtonElement', 'HTMLSelectElement', 'HTMLFormElement', 'HTMLDialogElement', 'HTMLImageElement', 'KeyboardEvent', 'MouseEvent', 'Element', 'HTMLElement', 'HTMLMediaElement', 'HTMLInputElement',
-    'HTMLTextAreaElement', 'SVGElement', 'DocumentFragment', 'MutationObserver', 'CustomEvent', 'Event', 'localStorage'] as const) {
-    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value: window[key] });
+  // One stable realm per test process. Svelte delegates to the document it saw at mount, even when
+  // several fixtures are alive at once. Each fixture still owns its own root, storage and sockets.
+  if (!globalThis.document) {
+    const realm = new Window({ url: 'https://remote.example/' });
+    for (const key of ['window', 'document', 'Node', 'Text', 'Comment', 'Element', 'HTMLElement', 'HTMLMediaElement',
+      'SVGElement', 'DocumentFragment', 'MutationObserver', 'CustomEvent'] as const) {
+      Object.defineProperty(globalThis, key, { configurable: true, value: realm[key] });
+    }
   }
   const root = window.document.createElement('main');
   window.document.body.append(root);
