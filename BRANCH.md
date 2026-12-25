@@ -18,7 +18,8 @@
 - [x] Two PostgreSQL replays delivered every byte while sending a false loss signal. A marker at the cursor also reset the partial UTF-8 prefix. Check the gap range before moving the cursor and preserve the optional boolean `filled`. Four regressions in `observe-gate.test.ts`, `terminal-opening.test.ts` and `trunk-wire-interop.test.ts` failed first. All 166 focused cases and nine PostgreSQL cases passed.
 - [x] PostgreSQL had saved stop generation 2 while the page still reported generation 1 and pending. Notify the runtime after clearing committed bindings. The two sockets in `migration-job-pg.test.ts` received the durable state before another heartbeat. Seven PostgreSQL checks passed.
 - [x] Exercise both release races through the production heartbeat in `migration-job-pg.test.ts`. In a disposable test copy the earlier ordering forwarded an open before the list and the old release check left the expired session held. Both PostgreSQL cases passed on this branch.
-- [ ] Run typecheck, lint, the full Remote suite and both PostgreSQL suites serially. Check the complete branch with harness.
+- [x] Verified `5bbd665afc` serially with `ENV=test-remote-m1a`. Typecheck and lint passed. `test-remote` passed 1,519 with 141 skips. Of those, 136 require the database targets and five require separate rendered manifests. `test-remote-db` passed 41/41 copy tests and 101/101 PostgreSQL tests with no skips. Both migration runs verified the grants and reconciliation barrier. Harness C1 and C2 passed for the complete branch.
+- [ ] Independent review remains open. This session could not select the required reviewer. The owner must approve production.
 
 ## Feedback Loop
 - [x] BRM1A-EX3 for ds. The mounted page unconditionally announces loss on both the reset marker and the following open. Keep screen recovery intact and suppress just those warnings for a filled screen in `src/ui/terminal/view.ts`. Revert with the filled case in `terminal-opening.test.ts`.
