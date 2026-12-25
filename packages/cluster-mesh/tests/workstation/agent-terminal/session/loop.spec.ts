@@ -388,6 +388,19 @@ describe('stp loop: stop, failures, resume', () => {
     expect(await start().loop.turn('x')).toMatchObject({ status: 'failed', cause: expect.stringMatching(cause) });
   });
 
+  it.each([
+    [[], null, '0 content blocks · stop reason null · reasoning not seen'],
+    [[{ type: 'thinking', thinking: 'private' }], undefined, '1 content block · stop reason missing · reasoning seen'],
+    [[{ type: 'text', text: 'private' }, { reasoning_content: 'private' }], 'private', '2 content blocks · stop reason unknown · reasoning seen'],
+  ] as const)('reports only gateway metadata for an unusable stop reason %#', async (content, stop_reason, detail) => {
+    const model = row('zai-glm-5-3-flash');
+    answers = [async () => Response.json({ content, stop_reason })];
+    expect(await start({ model }).loop.turn('x')).toMatchObject({ status: 'failed',
+      cause: `${model.id} stopped without an answer. Gateway reply · 1 JSON message · 0 stream events · ${detail}.` });
+    expect(sent).toMatchObject([{ stream: false }]);
+    expect(JSON.stringify(lines)).not.toContain('private');
+  });
+
   it('runs no effect when the session file cannot be written', async () => {
     answers = [ask(use('a', 'edit')), text('ok')];
     const edit = hand('edit', 'edit', async () => done('saved')), append = session.append;

@@ -57,8 +57,19 @@ export async function askModel(options: {
   if (!isObject(answer) || !Array.isArray(answer.content)) throw new TurnProblem(`${model.id} gave an unreadable answer.`);
   if (answer.stop_reason === 'max_tokens')
     throw new TurnProblem(`The answer was cut at ${body.max_tokens} tokens. Ask for smaller steps.`);
-  if (!['end_turn', 'tool_use', 'stop_sequence'].includes(String(answer.stop_reason)))
-    throw new TurnProblem(`${model.id} stopped without an answer (${String(answer.stop_reason)}).`);
+  const reason = answer.stop_reason;
+  if (typeof reason !== 'string' || !['end_turn', 'tool_use', 'stop_sequence'].includes(reason)) {
+    // This transport receives one JSON message. Upstream stream events are not observable here.
+    const known = ['refusal', 'error', 'pause_turn', 'model_context_window_exceeded'];
+    const stop = reason === null ? 'null' : reason === undefined ? 'missing'
+      : typeof reason === 'string' && known.includes(reason) ? reason : 'unknown';
+    const reasoning = !!(answer.reasoning || answer.reasoning_content) || answer.content.some(block =>
+      isObject(block) && (block.type === 'thinking' || block.type === 'redacted_thinking' ||
+        block.type === 'reasoning' || block.reasoning || block.reasoning_content));
+    const count = answer.content.length;
+    throw new TurnProblem(`${model.id} stopped without an answer. Gateway reply · 1 JSON message · 0 stream events · `
+      + `${count} content ${count === 1 ? 'block' : 'blocks'} · stop reason ${stop} · reasoning ${reasoning ? 'seen' : 'not seen'}.`);
+  }
 
   const content = answer.content.flatMap((block: unknown): SessionBlock[] => {
     if (!isObject(block)) return [];
