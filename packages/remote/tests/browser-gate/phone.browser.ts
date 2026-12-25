@@ -22,7 +22,7 @@ async function opened(t: TestContext, events?: readonly ChatEvent[], ready: (pag
   const { live, page } = browser;
   await ready(page);
   const desk = await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name }, events);
-  await page.getByRole('button', { name, exact: true }).tap();
+  await page.getByRole('button', { name: fr('pane.open') + ' ' + name, exact: true }).tap();
   const conversation = page.locator('#conversation');
   const thread = conversation.getByRole('log');
   const call = (tool: string) => conversation.locator('.st-chatToolCall', { has: page.getByText(tool, { exact: true }) });
@@ -729,9 +729,9 @@ const heightOf = async (part: Locator) => { const { y, height } = (await part.bo
 
 test('should show whole what each session does, its means and what waits around it, on a phone of 360 px and in a narrow column', async (t) => {
   const { page, row } = await listed(t, sessions);
-  const column = page.locator('aside');
-  const card = page.getByText(fr('empty.open'), { exact: true });
-  assert.ok((await heightOf(column)).height > 800 / 2 && await inSight(card), 'the list has the place that the card under it leaves');
+  const column = page.locator('aside[slot=side-pane]');
+  assert.ok((await heightOf(column)).height > 700, 'the rail fills the phone below the toolbar');
+  assert.equal(await page.getByText(fr('empty.open'), { exact: true }).isVisible(), false);
   for (const sid of ['waiting', 'idle', 'working']) {
     await row(sid).scrollIntoViewIfNeeded();
     await page.screenshot({ path: `/shots/phone-status-${sid}.png`, animations: 'disabled' });
@@ -751,7 +751,7 @@ test('should show whole what each session does, its means and what waits around 
   const legend = page.locator('.st-chatSessionList__legend');
   for (const width of [360, 768]) {
     await page.setViewportSize({ width, height: 900 });
-    const drawn = await page.locator('aside li > button').evaluateAll((items) => items.map((item) => {
+    const drawn = await page.locator('button[data-session-id]').evaluateAll((items) => items.map((item) => {
       const edge = item.getBoundingClientRect();
       const parts = [...item.querySelectorAll<HTMLElement>('span:not(.st-visually-hidden)')].filter((node) => node.checkVisibility()).map((node) => ({ node, box: node.getBoundingClientRect() }));
       const whole = '.st-chatSessionList__served, .st-chatSessionList__fact, .st-chatSessionList__time';
@@ -764,7 +764,7 @@ test('should show whole what each session does, its means and what waits around 
     t.diagnostic(`${width} px: ${drawn.map(({ name, height }) => `${name.slice(0, 12)} ${Math.round(height)}`).join(', ')}`);
     for (const { name, height, sign, out, cut } of drawn) assert.deepEqual({ out, cut, high: height >= 44, sign }, { out: [], cut: [], high: true, sign: drawn[0].sign }, name);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
-    assert.ok((await heightOf(column)).end - (await heightOf(column.locator('st-chat-session-list'))).end <= 1, 'the list has the whole height of its column');
+    assert.ok((await heightOf(column)).end - (await heightOf(column.locator('.remote-pane'))).end <= 1, 'the list has the whole height of its column');
     await legend.scrollIntoViewIfNeeded();
     assert.equal(await inSight(legend), true, 'what these figures are is said under the last row');
     await page.screenshot({ path: `/shots/phone-status-${width}.png`, animations: 'disabled' });
@@ -776,18 +776,19 @@ test('should move for a session at work alone, tell red without its colour, and 
   const { page, desk, row } = await listed(t, sessions);
   const ring = (sid: string) => row(sid).locator('.st-statusDot__dot').evaluate((node) => getComputedStyle(node).outlineStyle);
   assert.deepEqual([await ring('waiting'), await ring('stuck'), await ring('stalled')], ['solid', 'solid', 'none']);
-  const moving = () => page.locator('aside').evaluate((list) => list.getAnimations({ subtree: true })
+  const moving = () => page.locator('aside[slot=side-pane]').evaluate((list) => list.getAnimations({ subtree: true })
     .map(({ effect }) => (effect as KeyframeEffect).target!.closest('button')!.getAttribute('aria-label')));
   assert.deepEqual(await moving(), [sessions.working.name]);
   await page.emulateMedia({ reducedMotion: 'reduce' });
   assert.deepEqual(await moving(), [], 'a person who asks for less motion sees the sign at rest');
   await row('finished').tap({ force: true });
   await row('idle').tap();
+  await page.getByRole('button', { name: fr('pane.open') + ' ' + sessions.idle.name, exact: true }).tap();
   assert.equal((await desk.next('term.open')).sid, 'idle');
   await page.locator('#main-panel').getByRole('button', { name: fr('sessions.title'), exact: true }).tap();
-  const column = page.locator('aside');
+  const column = page.locator('aside[slot=side-pane]');
   await column.waitFor();
-  assert.ok((await heightOf(column)).end - (await heightOf(column.locator('st-chat-session-list'))).end <= 1, 'the list that comes back over a session has the whole height too');
+  assert.ok((await heightOf(column)).end - (await heightOf(column.locator('.remote-pane'))).end <= 1, 'the list that comes back over a session has the whole height too');
 });
 
 /** A session on the phone whose workstation tells no conversation. */

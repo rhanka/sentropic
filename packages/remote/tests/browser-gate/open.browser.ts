@@ -52,7 +52,7 @@ for (const theme of ['light', 'dark'] as const) {
     assert.deepEqual(await overflowing(page), []);
     await shoot(page, 'list');
 
-    await row.click();
+    await page.getByRole('button', { name: fr('pane.open') + ' ' + title, exact: true }).click();
     const conversation = page.locator('#conversation');
     const said = (text: string) => conversation.getByText(text);
     await said('All three checks passed.').waitFor();
@@ -90,12 +90,12 @@ for (const theme of ['light', 'dark'] as const) {
 
     const next = page.waitForEvent('websocket', { timeout: 15_000 });
     dropConnections();
-    await page.locator('aside').getByText(fr('work.away')).waitFor({ timeout: 5_000 });
+    await page.locator('aside[slot=side-pane]').getByText(fr('work.away')).waitFor({ timeout: 5_000 });
     assert.equal(await said('All three checks passed.').isVisible(), true);
     assert.equal(await conversation.locator('article').count(), 4, 'a cut takes nothing off the screen');
     await shoot(page, 'cut');
     await (await next).waitForEvent('framereceived');
-    await page.locator('aside').getByText(fr('work.away')).waitFor({ state: 'detached', timeout: 5_000 });
+    await page.locator('aside[slot=side-pane]').getByText(fr('work.away')).waitFor({ state: 'detached', timeout: 5_000 });
     assert.equal(await conversation.locator('article').count(), 4, 'nothing is told twice');
   });
 
@@ -135,7 +135,7 @@ for (const theme of ['light', 'dark'] as const) {
     await commands.last().scrollIntoViewIfNeeded();
     await page.screenshot({ path: `/shots/open-${theme}-commands-360-end.png`, animations: 'disabled' });
     await workstation(t, live, []);
-    await page.locator('aside').getByText(fr('sessions.none')).waitFor();
+    await page.locator('aside[slot=side-pane]').getByText(fr('sessions.none')).waitFor();
     assert.equal(await page.locator('.st-empty-state code').innerText(), "h2a remote on 'SESSION_NAME' --confirm on");
     await shoot(page, 'no-session');
     assert.deepEqual(await overflowing(page), []);

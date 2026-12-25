@@ -34,7 +34,7 @@ for (const [locale, lang, theme] of [
     await check('stop');
     await page.getByRole('button', { name: messages['stop.cancel'][lang], exact: true }).click();
     await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name: 'Weekly report' });
-    await page.getByRole('button', { name: 'Weekly report', exact: true }).click();
+    await page.getByRole('button', { name: messages['pane.open'][lang] + ' Weekly report', exact: true }).click();
     await page.getByRole('button', { name: messages['control.take'][lang], exact: true }).waitFor();
     assert.equal(await page.locator('#terminal-panel').isVisible(), true);
     await page.locator('#terminal-heading').getByText('Weekly report', { exact: true }).waitFor();
