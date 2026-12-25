@@ -14,6 +14,7 @@
  * production, never a value.
  */
 
+import { renewalAdvice, renewalReason } from "../../../../enrolment-client/renewal-http.js";
 import { readRunnerLockOwner, type RunnerLockOwner } from "./runner-lock.js";
 import { readRunnerAuthority } from "./runner-authority-store.js";
 import { readRemoteControlServingState } from "./serving-state.js";
@@ -45,6 +46,10 @@ export const RECOVERY_REQUIRED_ADVICE =
   "reconnects by itself, usually within 30 s";
 
 function linkAdvice(link: TrunkLinkStatus | null): string | null {
+  const reason = renewalReason(link?.reason);
+  if (reason) return renewalAdvice[reason];
+  if (link?.state === "hard-expired") return renewalAdvice["enrolment-hard-expired"];
+  if (link?.state === "revoked") return renewalAdvice["enrolment-revoked"];
   return link?.state === "disconnected" && link.reason === "recovery-required" ? RECOVERY_REQUIRED_ADVICE : null;
 }
 
@@ -181,11 +186,14 @@ export function readRemoteControlStatus(options: RemoteControlStatusOptions): Re
 export function remoteControlStatusLine(status: RemoteControlStatus): string {
   const runner = status.runner.owned ? `runner=owned${status.runner.incarnation !== null ? "" : "-unpublished"}` : "runner=free";
   // The reason is what tells a refused handshake from a dead network.
-  const reason = status.link?.state === "disconnected" ? status.link.reason : undefined;
+  const reason = status.link?.state === "disconnected" ||
+    (status.link?.state === "stopped" && status.link.reason !== "down") ? status.link.reason : undefined;
   const link =
     status.link === null
       ? "link=idle"
-      : `link=${status.link.state}${reason !== undefined && LINK_REASON_CODE.test(reason) ? `:${reason}` : ""}`;
+      : status.link.state === "ready" && status.link.reason === "refresh-refused"
+        ? "link=refresh-refused"
+        : `link=${status.link.state}${reason !== undefined && LINK_REASON_CODE.test(reason) ? `:${reason}` : ""}`;
   // Q3/G8: whether this host's UTC clock qualified for the link, and either the
   // bound it measured or the reason it refused. Without it the line says
   // "link=ready" about a workstation that is authorizing nothing.

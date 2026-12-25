@@ -191,6 +191,8 @@ export interface BrokerGeneration {
    * handshake; an `unavailable` result must keep the trunk closed.
    */
   claim(): Promise<BrokerGenerationOutcome>;
+  /** Adopt a committed label without changing authority or running heartbeat hooks. */
+  adoptStateGeneration(generation: number): void;
   /** Starts the heartbeat, watchdog and predecessor barrier. Idempotent. */
   start(): void;
   /** `true` while mutate/acquire may be accepted (§4.3.7 `BASE`/`AUTHORITY`). */
@@ -549,6 +551,9 @@ export function createBrokerGeneration(options: BrokerGenerationOptions = {}): B
   }
 
   return {
+    adoptStateGeneration(generation) {
+      if (Number.isSafeInteger(generation) && generation >= 0) stateGeneration = Math.max(stateGeneration, generation);
+    },
     async claim() {
       bootId ??= randomBytes(16).toString('hex');
       nextHeartbeatAt = clock.now() + heartbeatMs;
@@ -571,7 +576,7 @@ export function createBrokerGeneration(options: BrokerGenerationOptions = {}): B
         confirmed = true;
         claimedAt = clock.now();
         lastConfirmedAt = claimedAt;
-        stateGeneration = toNumber(row.state_generation);
+        stateGeneration = Math.max(stateGeneration, toNumber(row.state_generation));
         fencedThroughGeneration = toNumber(row.fenced_through_generation);
         if (requestSample !== null) {
           confirmed = installAuthority(requestSample, clock.now(), row);

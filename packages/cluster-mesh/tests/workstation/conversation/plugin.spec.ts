@@ -62,7 +62,8 @@ describe('Claude Code turn.step plugin', () => {
     expect(json('package.json').files).toContain('assets/claude-live-text');
     expect(json('assets/claude-live-text/.claude-plugin/plugin.json').name).toBe('sentropic-live-text');
     expect(json('assets/claude-live-text/hooks/hooks.json')).toEqual({ modules: ['./register.js'] });
-    expect(host().events).toEqual(['turn.step', 'classic.PermissionRequest', 'session.state']);
+    expect(host().events).toEqual(['session.start', 'classic.Stop', 'classic.Interrupt', 'classic.StopFailure',
+      'classic.UserPromptSubmit', 'classic.PostCompact', 'session.measure', 'session.end', 'turn.step', 'classic.PermissionRequest', 'session.state']);
   });
 
   it('finishes the sentence before a tool, even if the engine moves on immediately', async () => {

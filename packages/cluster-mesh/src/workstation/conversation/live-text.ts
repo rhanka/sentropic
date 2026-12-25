@@ -1,4 +1,6 @@
 import { hasInlineImage, inlineImageTail, visibleText } from './claude-record.js';
+import { beforeSecret } from '../../shared/secret-values.js';
+import { HIDDEN, screened } from './masking.js';
 import { extractText } from './wire-text.js';
 
 export const LIVE_BYTES = 65_536;
@@ -18,13 +20,14 @@ export interface LiveAsk {
   v: 1;
   source: 'claude-code';
   session: string;
+  pid?: number;
   since: number;
   at: number;
   asks: unknown[];
 }
 
 const keys = new Set(['v', 'source', 'session', 'prompt', 'step', 'attempt', 'block', 'text', 'end']);
-const askKeys = new Set(['v', 'source', 'session', 'since', 'at', 'asks']);
+const askKeys = new Set(['v', 'source', 'session', 'pid', 'since', 'at', 'asks']);
 
 function envelope(bytes: Buffer, session: string, allowed: Set<string>) {
   if (!bytes.length || bytes.length > LIVE_BYTES) return null;
@@ -48,6 +51,7 @@ export function parseLiveText(bytes: Buffer, session: string): LiveText | null {
 export function parseLiveAsk(bytes: Buffer, session: string): LiveAsk | null {
   const value = envelope(bytes, session, askKeys);
   if (!value || !Number.isSafeInteger(value.since) || value.since <= 0 ||
+      ('pid' in value && (!Number.isSafeInteger(value.pid) || value.pid <= 1)) ||
       !Number.isSafeInteger(value.at) || value.at < value.since || !Array.isArray(value.asks)) return null;
   return value;
 }
@@ -78,10 +82,20 @@ function beforeMarker(text: string, tail: string): string {
 export function livePrefix(raw: string, source: string, displayed: string, end = false): string | null {
   const text = visibleText(raw);
   if (hasInlineImage(source + text) || hasInlineImage(displayed + text)) return null;
-  if (end) return text;
-  const open = text.indexOf('<', text.lastIndexOf('>') + 1);
-  const safe = open < 0 ? text : text.slice(0, open);
-  return complete(beforeMarker(beforeMarker(safe, source), displayed));
+  if (end) return screened(text);
+  // Each cut can uncover another unfinished name or image marker.
+  const prefix = screened(text, () => {
+    // A partial context tag is one unfinished word until visibleText
+    // recognizes it. An ordinary less-than expression need not wait.
+    let shown = complete(text);
+    for (let pass = 0; pass < 8; pass++) {
+      const next = complete(beforeMarker(beforeMarker(beforeSecret(shown), source), displayed));
+      if (next === shown) return shown;
+      shown = next;
+    }
+    return '';
+  });
+  return prefix === HIDDEN || prefix.startsWith('[hidden:') ? null : prefix;
 }
 
 export function livePiece(rest: string, end = false): string {

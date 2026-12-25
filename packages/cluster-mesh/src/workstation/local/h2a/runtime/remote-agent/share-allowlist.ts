@@ -22,6 +22,7 @@ import {
   statSync
 } from "node:fs";
 import { join } from "node:path";
+import { HISTORY_CONSENT } from "../../../../conversation/consent.js";
 import { drainHandoffs, WITHDRAWAL_PENDING } from "../../../../conversation/handoff.js";
 import { STORES_UNCHANGED } from "../../../../conversation/read-gate.js";
 
@@ -61,8 +62,9 @@ export interface StoredShareOptInEntry {
    */
   readonly shareRevision: string;
   readonly liveChatRevision?: string;
-  /** V3. Explicit unmasked history permission for this exact live-chat share. */
+  /** V3. Require both this exact live-chat share and the current local terms. */
   readonly historyRevision?: string;
+  readonly historyConsent?: typeof HISTORY_CONSENT;
 }
 
 /** Mint the 128-bit base64url revision of one successful opt-in. */
@@ -113,6 +115,7 @@ export type ShareRevokeAllResult =
 
 export type ShareGateFailureReason =
   | "excluded"
+  | "catalogue-stale"
   | "stale-incarnation"
   | "stale-share-revision"
   | "share-mode-not-opt-in"
@@ -205,8 +208,12 @@ export function parseShareAllowlistFile(raw: string): StoredShareAllowlistFile |
     if (live && rec["liveChatRevision"] !== rec["shareRevision"]) return null;
     const history = version === 3 && Object.hasOwn(rec, "historyRevision");
     if (history && (!live || rec["historyRevision"] !== rec["shareRevision"])) return null;
+    // Missing or unfamiliar terms invalidate only this conversation grant.
+    // Keep validating the identity and both revisions before dropping it.
+    const agreed = history && rec["historyConsent"] === HISTORY_CONSENT;
     const keys = Object.keys(rec).filter(key =>
-      !(live && key === "liveChatRevision") && !(history && key === "historyRevision")).sort();
+      !(live && key === "liveChatRevision") && !(history && key === "historyRevision") &&
+      !(version === 3 && key === "historyConsent")).sort();
     if (keys.length !== 5) return null;
     if (
       keys[0] !== "hostGeneration" ||
@@ -229,7 +236,7 @@ export function parseShareAllowlistFile(raw: string): StoredShareAllowlistFile |
       incarnation: rec["incarnation"],
       optedInAt: rec["optedInAt"],
       shareRevision: rec["shareRevision"],
-      ...(history ? { historyRevision: rec["shareRevision"] } : {}),
+      ...(agreed ? { historyRevision: rec["shareRevision"], historyConsent: HISTORY_CONSENT } : {}),
       ...(live ? { liveChatRevision: rec["shareRevision"] } : {})
     });
   }
@@ -312,6 +319,8 @@ export function withShareGateDecision(
      */
     readonly shareRevision?: string;
     readonly liveChat?: true;
+    /** Recheck freshness after waiting for the lock and verifying the share. */
+    readonly catalogueStale?: () => boolean;
   },
   enqueue: () => void,
   /**
@@ -356,7 +365,8 @@ export function withShareGateDecision(
           e.incarnation === triple.incarnation
       );
       if (entry === undefined) {
-        return { allowed: false, reason: "stale-incarnation" };
+        return { allowed: false, reason: current.file.entries.some(e => e.sid === triple.sid)
+          ? "stale-incarnation" : "excluded" };
       }
       // A new revision invalidates every channel, lease and frame bound to the
       // previous one: the frame in hand names a share that no longer exists.
@@ -366,6 +376,7 @@ export function withShareGateDecision(
       if (input.liveChat && (!Object.hasOwn(entry, "liveChatRevision") || entry.liveChatRevision !== input.shareRevision)) {
         return { allowed: false, reason: "share-mode-not-opt-in" };
       }
+      if (input.catalogueStale?.()) return { allowed: false, reason: "catalogue-stale" };
       enqueue();
       return { allowed: true };
     }, { ownerMetadata: { protocol: STORES_UNCHANGED } });
@@ -436,7 +447,7 @@ export function validateAgainstAllowlist(
   if (file.entries.some((e) => e.sid === triple.sid)) {
     return { allowed: false, reason: "stale-incarnation" };
   }
-  return { allowed: false, reason: "stale-incarnation" };
+  return { allowed: false, reason: "excluded" };
 }
 
 function preflight(
@@ -485,7 +496,7 @@ export function setShareOptIn(
   input: ShareTriple & ShareAllowlistOptions & {
     readonly force?: boolean;
     readonly liveChat?: boolean;
-    readonly historyConsent?: "unmasked-history-v1";
+    readonly historyConsent?: typeof HISTORY_CONSENT;
     readonly expectedStoreStamp?: string;
   }
 ): ShareOptInResult {
@@ -534,7 +545,8 @@ export function setShareOptIn(
         optedInAt: pre.nowIso,
         // Always fresh: re-opting an unchanged incarnation is a new share.
         shareRevision,
-        ...(input.liveChat && input.historyConsent === "unmasked-history-v1" ? { historyRevision: shareRevision } : {}),
+        ...(input.liveChat && input.historyConsent === HISTORY_CONSENT
+          ? { historyRevision: shareRevision, historyConsent: HISTORY_CONSENT } : {}),
         ...(input.liveChat === true ? { liveChatRevision: shareRevision } : {})
       };
       const next = shareFile(
@@ -588,7 +600,7 @@ function withdrawalFailure(err: unknown, published: boolean) {
 
 /** `h2a remote down` / `h2a remote kill` revoke every entry. */
 export function revokeAllShareOptIns(
-  options: ShareAllowlistOptions, confirmation: "wait" | "immediate" = "wait"
+  options: ShareAllowlistOptions, confirmation: "wait" | "immediate" | "start" = "wait"
 ): ShareRevokeAllResult {
   const dir = resolveExclusionsDir(options);
   const filePath = resolveShareAllowlistFilePath(options);
@@ -600,10 +612,15 @@ export function revokeAllShareOptIns(
     const result = withLockSync(lockPath, (): ShareRevokeAllResult => {
       const current = readShareAllowlistUnlocked(filePath);
       if (!current.ok) return current;
+      // Unlike down, a fresh up can refuse before publishing a withdrawal.
+      // Never wait under the lock a pending sender may itself be acquiring.
+      if (confirmation === "start" && !drainHandoffs(dir, "check")) {
+        return { ok: false, reason: "deny-unconfirmed", message: "A previous sender is still active. Try again shortly." };
+      }
       confirmed = atomicWriteJson0600(dir, filePath, { version: 1, entries: [] }, () => { published = true; });
       return { ok: true, revoked: current.file.entries.length, entries: [] };
     });
-    if (!result.ok || confirmed || (confirmation === "wait" && drainHandoffs(dir))) return result;
+    if (!result.ok || confirmed || (confirmation !== "immediate" && drainHandoffs(dir))) return result;
     return { ok: false, reason: "deny-unconfirmed", message: WITHDRAWAL_PENDING };
   } catch (err) {
     return withdrawalFailure(err, published);

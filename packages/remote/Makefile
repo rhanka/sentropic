@@ -159,12 +159,12 @@ REMOTE_MANIFEST_TESTS += tests/joint-manifests.test.ts
 # Suites that read the repository outside this package. Their name does not match
 # the package test glob, so the three installation topologies never select them.
 REMOTE_REPOSITORY_TESTS := tests/repository/ci-workflow.repo-test.ts
-REMOTE_DB_TESTS := tests/audit-pg.test.ts tests/step-up-pg.test.ts tests/control-state-schema-pg.test.ts tests/migration-job-pg.test.ts
+REMOTE_DB_TESTS := tests/audit-pg.test.ts tests/step-up-pg.test.ts tests/control-state-schema-pg.test.ts tests/migration-job-pg.test.ts tests/migration-job-heartbeat-pg.test.ts
 # Node applies the timeout to the whole file. The six server crash cases
 # include a real 60 s database lock on top of the real lease waits.
 # Exact TAP pass total of the DB leg, pinned so a silently skipped suite
 # cannot read green. Update together with any test change.
-REMOTE_DB_EXPECTED_PASS := 135
+REMOTE_DB_EXPECTED_PASS := 144
 # Published workstation runners use the DB gate's locked dependencies. Verify
 # the release archives before unpacking either one into container scratch.
 REMOTE_WORKSTATIONS = for version in 0.48.3 0.48.5 0.51.0; do \
