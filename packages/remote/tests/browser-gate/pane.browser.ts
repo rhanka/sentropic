@@ -332,3 +332,15 @@ for (const theme of ['light', 'dark'] as const) for (const device of ['phone', '
     await capture("hierarchy");
   });
 }
+
+test('should show today’s workstation catalogue without enriching the received rows', async t => {
+  const { page, live } = await liveBrowser(t, {}, 'fr', 'light', phoneCapture);
+  const name = 'Terminal non rouvert après reprise';
+  await workstation(t, live, ['terminal'], 'state.active', { workspaceId: 'ws-live', name });
+  const pane = page.locator('.remote-pane');
+  await pane.getByRole('button', { name, exact: true }).waitFor();
+  await pane.getByText(messages['pane.decisionsUnavailable'].fr, { exact: true }).waitFor();
+  assert.equal(await pane.locator('.st-agentRow__role:visible').count(), 0);
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  await page.screenshot({ path: '/shots/today-workstation-fr-light.png', animations: 'disabled' });
+});
