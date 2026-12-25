@@ -76,6 +76,7 @@ st-chat-code-workspace > #main-panel {
 #main-panel :is([slot=empty], .remote-guide) pre { inline-size: 100%; max-block-size: none; min-inline-size: 0; padding-inline: .875rem; }
 #main-panel :is([slot=empty], .remote-guide) code { white-space: inherit; }
 #main-panel :is([slot=empty], .remote-guide) p { text-wrap: balance; }
+.remote-command { display: block; padding-inline-start: 2ch; text-indent: -2ch; }
 .remote-option { white-space: nowrap; }
 /* Beside an open session they unfold in a part of the page that scrolls, and the screen of the session stays in sight. */
 #main-panel .remote-guide { flex: 1 0 100%; max-block-size: 50dvh; min-inline-size: 0; overflow: auto; }
