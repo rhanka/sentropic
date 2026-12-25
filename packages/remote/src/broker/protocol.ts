@@ -251,7 +251,9 @@ export type RecoveryOpWire = 'reactivate' | 'unquarantine';
 export interface RecoverRequest {
   t: 'ctl.recover';
   ch: 0;
-  op: RecoveryOpWire;
+  // Untrusted request from a potentially older page. The broker narrows it
+  // to RecoveryOpWire before issuing a challenge or creating a ticket.
+  op: string;
 }
 export interface RecoverState {
   t: 'ctl.recover.state';

@@ -826,7 +826,7 @@ export class RemoteBroker {
       this.#tickets.revokeConnection(browser.id);
       for (const channel of browser.channels.values()) {
         // Idle channels have no output frame on which to notice the cut.
-        if (reason === 'authority-expired' || reason === 'generation-unconfirmed') {
+        if (reason === 'authority-expired' || reason === 'generation-unconfirmed' || reason === 'clock-uncertain') {
           channel.waitingForObserve = 'heartbeat';
           channel.acquireOnOpen = false;
         }

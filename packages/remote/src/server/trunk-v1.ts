@@ -50,6 +50,7 @@ export interface TrunkConfig {
   readonly audit: BrokerAudit;
   readonly controlState?: ControlStateStore;
   /** §4.3.9 pre-`ready` gate, last check: the broker generation is confirmed. */
+  readonly clockQualified?: () => boolean;
   readonly generationConfirmed?: () => boolean;
   /** r4 §4.3.9: `false` until the predecessor barrier completed — no `ready` before it. */
   readonly barrierComplete?: () => boolean;
@@ -375,7 +376,7 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
   }
 
   function enforceHardExpiry(): void {
-    if (hardExpired) return;
+    if (hardExpired || config.clockQualified?.() === false) return;
     hardExpired = true;
     cancelTimeboxTimer?.();
     cancelTimeboxTimer = undefined;
@@ -1069,6 +1070,11 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
         },
       } as Link;
 
+      if (config.clockQualified?.() === false) {
+        emit(link, { t: 'err', ch: 0, code: 'broker-generation-unconfirmed', retryable: true });
+        transport.close(WS_POLICY_VIOLATION);
+        return undefined;
+      }
       if (hardExpired || clock.now() >= config.v1ExpiresAtMs) {
         audit.record('timebox-expired');
         emit(link, { t: 'err', ch: 0, code: 'v1-timebox-expired', retryable: false });
