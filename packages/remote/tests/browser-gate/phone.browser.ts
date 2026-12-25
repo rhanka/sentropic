@@ -1,6 +1,7 @@
 // A real conversation read on a phone, with one finger: each test starts from what a person could not do
 // on the page of a real trial. 412 px wide, on the page as it is built and served.
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import type { Locator, Page } from 'playwright';
@@ -910,6 +911,30 @@ test('should show only the name of a session at work, what it does, its two view
   const [name, does] = [await sides(title), await sides(work)];
   assert.deepEqual([name.left >= back.right, name.bottom <= does.top, does.bottom <= views.top], [true, true, true], 'its name, then what it does, then the views');
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 360);
+});
+
+test('should give the field the rows of its text in a browser that gives it none, also when it comes back in sight', async (t) => {
+  const { page, conversation } = await opened(t, weeklyReport(), async (ready) => {
+    await ready.addInitScript(() => {
+      const { supports } = CSS;
+      CSS.supports = (...asked: string[]) => asked[0] !== 'field-sizing' && supports.apply(CSS, asked as [string]);
+    });
+    const sheet = readFileSync(new URL('../../src/ui/chat/code.css', import.meta.url), 'utf8').replace('field-sizing: content;', '');
+    await ready.route('**/assets/chat-code.css', (route) => route.fulfill({ contentType: 'text/css', body: sheet }));
+    await ready.reload();
+  });
+  const field = conversation.locator('textarea');
+  const height = () => field.evaluate((node) => new Promise((done) => {
+    requestAnimationFrame(() => requestAnimationFrame(() => done(node.getBoundingClientRect().height)));
+  }));
+  const heights = [];
+  for (const text of ['', 'one\ntwo\nthree', 'a line\n'.repeat(9), 'one']) { await field.fill(text); heights.push(await height()); }
+  assert.deepEqual(heights, [44, 92, 140, 44], 'one row, three, five at most, then one');
+  const view = (key: MessageKey) => page.getByRole('button', { name: fr(key), exact: true }).tap();
+  await view('pane.terminal');
+  await field.evaluate((node: HTMLTextAreaElement) => { node.value = 'one\ntwo'; node.dispatchEvent(new Event('input')); });
+  await view('pane.conversation');
+  assert.equal(await height(), 68, 'a text that came while the terminal was on screen');
 });
 
 /** The list on a phone of 360 px. */

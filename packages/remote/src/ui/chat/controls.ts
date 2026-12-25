@@ -34,15 +34,17 @@ export function controls(parent: HTMLElement, commands: Commands, agent: () => s
   const submit = (source: 'submit' | 'keyboard') => emit(composer, 'st-submit', { message: input.value, source });
   const main = action(composer, null, () => { if (commands.running) emit(composer, 'st-stop'); else submit('submit'); }, 'primary');
   composer.append(hint);
-  const sized = doc.defaultView?.CSS?.supports?.('field-sizing', 'content');
-  /** As many rows as the text needs. Out of sight a field has no height: each drawing looks again. */
-  function fit(changed: boolean) {
+  const win = doc.defaultView!;
+  const sized = win.CSS?.supports?.('field-sizing', 'content');
+  function fit() {
     if (sized) return;
-    if (changed) input.rows = 1;
+    input.rows = 1;
     while (input.rows < ROWS && input.scrollHeight > input.clientHeight) input.rows++;
   }
+  // Out of sight a field has no height, and another width gives its text other lines: its rows are counted again.
+  if (!sized) new win.ResizeObserver(fit).observe(input);
   // The keyboard of a phone has one key for a new line: it does not send. A physical one has two.
-  const touch = doc.defaultView?.matchMedia?.('(hover: none) and (pointer: coarse)');
+  const touch = win.matchMedia?.('(hover: none) and (pointer: coarse)');
   let composing = false;
   input.addEventListener('compositionstart', () => { composing = true; });
   input.addEventListener('compositionend', () => { composing = false; });
@@ -51,7 +53,7 @@ export function controls(parent: HTMLElement, commands: Commands, agent: () => s
     event.preventDefault();
     if (!event.repeat) submit('keyboard');
   });
-  input.addEventListener('input', () => { fit(true); emit(composer, 'st-draft-change', { value: input.value }); });
+  input.addEventListener('input', () => { fit(); emit(composer, 'st-draft-change', { value: input.value }); });
   composer.addEventListener('st-draft-change', event => {
     if (input.disabled || input.readOnly) return;
     commands.edit((event as CustomEvent).detail.value);
@@ -76,9 +78,10 @@ export function controls(parent: HTMLElement, commands: Commands, agent: () => s
     const { outcome, reach, running, stopping } = commands;
     const busy = outcome === 'pending';
     input.readOnly = closed || outcome === 'uncertain';
-    const changed = input.value !== commands.draft;
-    if (changed) input.value = commands.draft;
-    fit(changed);
+    if (input.value !== commands.draft) {
+      input.value = commands.draft;
+      fit();
+    }
     const who = agent();
     for (const attribute of ['placeholder', 'aria-label']) setLabel(input, who ? 'chat.messageTo' : 'chat.message', attribute, { agent: who });
     const glyph = running ? 'stop' : 'send';
