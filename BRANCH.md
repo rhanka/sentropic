@@ -1,3 +1,38 @@
+# Feature: Relay the pane status of each session to the page (`feat/remote-pane-relay`)
+
+## Objective
+- [x] Follow pane contract v2 and the single `waiting_human` decision of 24 December. The page reads `row.summary` on `cat.snapshot.part`.
+
+## Scope / Guardrails
+- [x] Mono-branch. Keep the workstation and screen unchanged. No deployment. Production needs owner approval.
+- [x] Use one test worker, local pinned images, no pulls, nice 19 and `ENV=test-remote-pane`. Stop below 42 GB free.
+
+## Branch Scope Boundaries
+- **Allowed Paths**: `BRANCH.md`, `packages/remote/src/broker/**`, `packages/remote/src/server/trunk-v1.ts`, `packages/remote/tests/pane-*.test.ts`, `packages/remote/tests/trunk-v1.test.ts`, `packages/remote/equivalence.json`
+- **Forbidden Paths**: `Makefile`, `docker-compose*.yml`, `.cursor/rules/**`, `.github/**`, `packages/cluster-mesh/**`, `packages/remote/src/ui/**`
+- **Conditional Paths**: `packages/remote/tests/joint-manifests.test.ts` only if a render changes.
+
+## Feedback Loop
+- [x] #1357 is in main. #1348 is still a draft at d7a2fd9e66. Use only the summary part of its design with main's current observation and workspace checks. Coordinate the shared files before merging.
+- [x] Reproduced a stale share still displaying a summary after its channel closed. Remember the refused revision across lists and redials. An old channel cannot hide a newer share. All 176 focused tests passed.
+- [x] Reproduced a lost first summary on share replacement. A reading can precede its row but only that exact, checked share can use it. Covered a mixed list with a refused workspace. All 62 focused tests passed.
+- [x] Reproduced stale live readings on a retained row before its final notice. Drop those readings at once, keeping only the fields allowed for a finished session. Covered in `pane-relay.test.ts`.
+- [x] PR #1363 round 2, B1. Omit `stalled` and `stuck` so the page and catalogue use the legacy state. Neither gets priority in the 512-row test. Drop expired quota windows at receipt and omit seats or job counts over 10,000. The trunk and broker preserve `term.gap.filled`. All 59 pane, trunk and relocation tests passed.
+
+## Plan / Todo
+- [x] **Lot 1** Validate the legacy summary and each optional pane value. Exercise the wire schema in `pane-summary.test.ts`.
+- [x] **Lot 2** Pass bounded summaries from an admitted workstation on channel zero. The schema, trunk and relocation suites passed 38/38.
+- [x] **Lot 3** Bind summaries to one watch, share and verified workspace. Test replacement, withdrawal, grace and finished rows in `pane-relay.test.ts`.
+  - [x] Keep pending readings separate from the last checked values during workspace verification.
+- [x] **Lot 4** Exercise withdrawal during a credit delay and 512 rows under pressure in `pane-relay.test.ts`. All 55 focused tests passed.
+  - [x] Recheck the share before delivery. Keep at most 32 parts, count exact bytes and prioritize sessions waiting for a person.
+- [x] **Lot 5** Both `typecheck-remote` and `lint-remote` passed. `test-remote` counted 1,651 tests, 1,518 passed, 0 failed and 133 skipped (128 PostgreSQL, 5 renders). The relocation inventory passed.
+  - [x] Check field bounds and the cluster-mesh encoder. With rendered manifests, the pane, trunk and manifest suites passed 169/169, including all six pins for Remote alone.
+  - [x] All eleven optional fields have consumers in `ui/catalogue/status.ts` and `rows.ts`. The workstation checks use fixtures, including the old three-field summary.
+- [x] **Round 2** Updated the `catalogue.ts` digest in `equivalence.json`. Typecheck and lint passed. The single-worker Remote run counted 1,655 tests with 1,522 passed, 0 failed and 133 skipped (87 database, 41 copy, 5 renders).
+
+---
+
 # Fix: Fingerprint Remote page assets (`fix/remote-page-revalidate`)
 
 ## Branch Scope Boundaries
