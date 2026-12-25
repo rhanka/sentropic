@@ -50,7 +50,7 @@
     pendingFocus = null;
     void tick().then(() => {
       if (request !== null) {
-        (keys.has(request) ? handle(request) : null ?? (rows[0] !== undefined ? handle(rows[0].key) : null))?.focus();
+        ((keys.has(request) ? handle(request) : null) ?? (rows[0] && handle(rows[0].key)))?.focus();
         return;
       }
       if (!focusInside || (document.activeElement !== document.body && document.activeElement !== null)) return;
@@ -84,7 +84,7 @@
   }
 </script>
 
-<nav bind:this={nav} aria-label={words?.navigation ?? 'Portfolios'} onkeydown={onKeyDown} onfocusin={noteFocus} onfocusout={noteBlur}>
+<nav bind:this={nav} aria-label={words?.navigation ?? 'Portfolios'} onfocusin={noteFocus} onfocusout={noteBlur}>
   <ul>
     {#each nodes as node (node.key)}
       {@render row(node)}
@@ -98,17 +98,17 @@
   <li data-row={node.key}>
     <div class="line" class:st-agentRow={node.kind === 'agent'} class:group={node.kind !== 'agent'}>
       {#if node.children.length}
-        <button type="button" aria-expanded={expanded}
+        <button type="button" onkeydown={onKeyDown} aria-expanded={expanded}
           aria-label={(expanded ? words?.collapse ?? 'Collapse' : words?.expand ?? 'Expand') + ' ' + node.label}
           onclick={() => { if (expanded) pendingFocus = node.key; onToggle?.(node.key, !expanded); }}>
           <span aria-hidden="true" class="chevron">{expanded ? '⌄' : '›'}</span>
         </button>
       {/if}
       {#if node.renderSession}
-        <button type="button" use:paint={node} aria-label={node.label} aria-current={selectedKey === node.key ? 'true' : undefined}
+        <button type="button" onkeydown={onKeyDown} use:paint={node} aria-label={node.label} aria-current={selectedKey === node.key ? 'true' : undefined}
           onclick={() => onSelect?.(node.key)}></button>
       {:else}
-        <button type="button" class="name" aria-label={node.label} aria-current={selectedKey === node.key ? 'true' : undefined} onclick={() => onSelect?.(node.key)}>
+        <button type="button" onkeydown={onKeyDown} class="name" aria-label={node.label} aria-current={selectedKey === node.key ? 'true' : undefined} onclick={() => onSelect?.(node.key)}>
           {#if node.kind === 'agent'}<StatusDot tone={node.status ?? 'neutral'} />{/if}
           {#if node.role}<span class="st-agentRow__role">{node.role}</span>{/if}
           <span class="label" title={node.label}>{node.label}</span>
@@ -121,7 +121,7 @@
       {/if}
       {#if node.kind === 'agent' && node.canOpen !== false && onOpenConversation}
         {@const openLabel = (words?.open ?? 'Ouvrir la conversation') + ' ' + node.label}
-        <button type="button" class="open" title={openLabel} aria-label={openLabel} onclick={() => onOpenConversation(node.key)}>
+        <button type="button" onkeydown={onKeyDown} class="open" title={openLabel} aria-label={openLabel} onclick={() => onOpenConversation(node.key)}>
           <MessageCircle size={19} aria-hidden="true" />
         </button>
       {/if}

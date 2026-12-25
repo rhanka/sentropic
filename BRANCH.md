@@ -40,6 +40,7 @@
 - [x] Replace the proof browser with the authenticated 360 by 640 session screen. Check touch targets, language, geometry and activity coverage. Adapt the candidate driver.
 - [x] Check split storage and sizing, isolated scroll, hostile text, drawer focus, the current draft and the reading position through both return paths.
 - [x] Keep the rail full height when every group is folded. Indent the session labels as well as the groups and distinguish the selected scope.
+- [x] Attach navigation keys to their buttons. Associate the focusable ARIA window splitter with its controlled region and expose the percentage.
 - [ ] Exercise pane DOM, Remote catalogue, image contract, login and phone tests. Inspect both themes at 360 by 640 on the final commit.
 
 # Fix: Fingerprint Remote page assets (`fix/remote-page-revalidate`)

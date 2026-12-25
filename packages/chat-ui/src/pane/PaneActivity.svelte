@@ -46,9 +46,9 @@
 
 <div aria-busy={sourceState === 'loading'}>
   {#if scopeLabel}<h3>{scopeLabel}</h3>{/if}
-  <div role="tablist" bind:this={tablist} aria-label={scopeLabel || words?.navigation || 'Portfolios'} onkeydown={switchTab}>
+  <div role="tablist" bind:this={tablist} aria-label={scopeLabel || words?.navigation || 'Portfolios'}>
     {#each tabs as tab}
-      <button type="button" role="tab" id={id + tab} aria-selected={tab === activeTab} tabindex={tab === activeTab ? 0 : -1}
+      <button type="button" role="tab" onkeydown={switchTab} id={id + tab} aria-selected={tab === activeTab} tabindex={tab === activeTab ? 0 : -1}
         aria-controls={id} onclick={() => onTabChange?.(tab)}>{words?.[tab] ?? (tab === 'decisions' ? 'Décisions' : 'Tracking')}</button>
     {/each}
   </div>
