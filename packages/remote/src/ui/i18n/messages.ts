@@ -444,6 +444,7 @@ export const messages = {
   'chat.answer.refusedAgent': { en: 'This answer didn’t reach the agent.', fr: 'Cette réponse n’a pas été transmise.' },
   'chat.answer.uncertain': { en: 'We don’t know if {agent} got your answer.', fr: 'On ne sait pas si {agent} a reçu ta réponse.' },
   'chat.answer.unsent': { en: 'Nothing was sent.', fr: 'Rien n’est parti.' },
+  'chat.answer.retry': { en: 'Not sent. Try again in a moment.', fr: 'Pas envoyé. Réessaie dans un instant.' },
   'chat.feed.offline': { en: 'Reconnecting…', fr: 'Reprise en cours…' },
   'chat.feed.connecting': { en: 'Connecting…', fr: 'Connexion…' },
   // The site does not tell a session without a message from one whose chat is not shared.

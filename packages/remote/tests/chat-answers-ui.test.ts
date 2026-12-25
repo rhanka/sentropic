@@ -181,7 +181,7 @@ test('each reply and receipt, in any order, ends on the same words', async (t) =
   });
 });
 
-test('the buttons come back for three reasons only', async (t) => {
+test('only a definite non-send allows another tap', async (t) => {
   const after = async (t: TestContext, reply: object | number) => {
     const f = await reading(t, cards.bash);
     f.take();
@@ -194,6 +194,13 @@ test('the buttons come back for three reasons only', async (t) => {
   const open: string[] = [];
   for (const { name, reply, button: end } of examples.refusedBySite) await t.test(name, async (t) => {
     const f = await after(t, Response.json(reply.body, { status: reply.status }));
+    // The site now guarantees that this 503 passed nothing on. The pinned example predates that change.
+    if (reply.status === 503 && reply.body.reason === 'unavailable') {
+      assert.equal(f.first, 'Pas envoyé. Réessaie dans un instant.');
+      assert.equal(f.posts().length, 2);
+      assert.notEqual(f.posts()[0].headers.get('Idempotency-Key'), f.posts()[1].headers.get('Idempotency-Key'));
+      return;
+    }
     if (end === 'back') open.push(reply.body.reason);
     const stale = ['stale-request', 'already-claimed'].includes(reply.body.reason);
     assert.ok(f.first.startsWith(end === 'back' ? NOTHING : stale ? STALE : REFUSED), f.first);
@@ -208,6 +215,10 @@ test('the buttons come back for three reasons only', async (t) => {
     await f.tap(card === 'question' ? 'SQLite' : YES);
     await f.tell(told(receipt.page));
     assert.deepEqual([f.said(), f.buttons().at(-1), f.buttons().at(-2)!.startsWith('(')], [REFUSED, THERE, true]);
+    if (receipt.page.data.data.reason === 'not-taken') {
+      await f.tap(YES);
+      assert.equal(f.posts().length, 1);
+    }
   });
   const cut = { then: (_: unknown, fail: (error: Error) => void) => fail(new Error('cut')) };
   for (const reply of [500, 413, Response.json({}, { status: 409 }), Response.json(null, { status: 503 }), cut]) await t.test('without a reason', async (t) => {
@@ -273,6 +284,22 @@ test('nothing leaves for a card that is not there any more, nor after control wa
     await f.wait(250);
     assert.deepEqual([f.posts(), f.text('.st-chatPermission__status')[0]], [[], NOTHING]);
   });
+});
+
+test('503 unavailable waits for another tap and accepts a different answer', async t => {
+  const f = await reading(t, cards.bash);
+  f.take();
+  f.site.next.writes.push(Response.json({ reason: 'unavailable' }, { status: 503 }));
+  await f.tap(YES);
+  assert.deepEqual(f.buttons(), [YES, 'Non', OTHERS]);
+  f.root.ownerDocument.documentElement.lang = 'en';
+  localizeTexts(f.root);
+  await f.say(able);
+  await f.wait();
+  assert.equal(f.said(), 'Not sent. Try again in a moment.');
+  assert.equal(f.posts().length, 1);
+  await f.tap('No');
+  assert.deepEqual(f.posts().map(({ body }) => body.decision), ['allow-once', 'deny']);
 });
 
 /** What the terminal has to catch up, and the next record of its program. */
