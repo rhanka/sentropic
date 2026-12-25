@@ -1,3 +1,32 @@
+# Feature: Resume opens, gaps and stop state after a database silence (`fix/remote-m1a-resume-ui`)
+
+## Objective
+- [x] M1a follows #1356 at `14deb12b37`. Keep a first open pending through a lost database connection, report only missing output and confirm a saved stop immediately.
+
+## Scope / Guardrails
+- [x] One branch, pinned local images, no public ports, one test process under `nice -n 19`, `ENV=test-remote-m1a`. Stop below 42 GiB free. Draft only, production needs owner approval.
+
+## Branch Scope Boundaries
+- **Allowed Paths**: `BRANCH.md`, `packages/remote/src/broker/**`, `packages/remote/src/server/**`, `packages/remote/src/main.ts`, `packages/remote/tests/**`, `packages/remote/README.md`, `packages/remote/Makefile`, `packages/remote/equivalence.json`
+- **Forbidden Paths**: `Makefile`, `docker-compose*.yml`, `.cursor/rules/**`, `.github/**`, `packages/cluster-mesh/**`
+- **Conditional Paths**: `packages/remote/src/ui/terminal/view.ts` for loss notification only, with ds review
+
+## Plan / Todo
+- [x] A quarantine at release produced no exit in `observe-gate.test.ts`. Recheck definitive restrictions even when replay is blocked. Round 6 already moved the hold clear past the link check. Restoring the old order in disposable test storage made `control-withdrawal.test.ts` catch an early open.
+- [x] Eleven recovery and workstation tests failed before correction. The five recovery closures already worked and all failed when their priority or exit notifications were removed in test storage. The pending restriction produced no exit under a PostgreSQL lock. The broker now preserves the recovery hint and closes for definitive reasons. Installing the initial clock latch still starts a hold. Passed 158 focused tests and five PostgreSQL cases including both sleep scenarios.
+- [x] Both first opens during blocked PostgreSQL heartbeats lacked the retry hint. Keep one checked identity and wait for reconfirmation and the replacement list. Recheck every new link even if the previous one failed during open. The withdrawn share closed without output. The two new cases and two other PostgreSQL cases passed, as did all 186 focused broker and authorization tests.
+- [x] Two PostgreSQL replays delivered every byte while sending a false loss signal. A marker at the cursor also reset the partial UTF-8 prefix. Check the gap range before moving the cursor and preserve the optional boolean `filled`. Four regressions in `observe-gate.test.ts`, `terminal-opening.test.ts` and `trunk-wire-interop.test.ts` failed first. All 166 focused cases and nine PostgreSQL cases passed.
+- [x] PostgreSQL had saved stop generation 2 while the page still reported generation 1 and pending. Notify the runtime after clearing committed bindings. The two sockets in `migration-job-pg.test.ts` received the durable state before another heartbeat. Seven PostgreSQL checks passed.
+- [x] Exercise both release races through the production heartbeat in `migration-job-pg.test.ts`. In a disposable test copy the earlier ordering forwarded an open before the list and the old release check left the expired session held. Both PostgreSQL cases passed on this branch.
+- [x] Verified `5bbd665afc` serially with `ENV=test-remote-m1a`. Typecheck and lint passed. `test-remote` passed 1,519 with 141 skips. Of those, 136 require the database targets and five require separate rendered manifests. `test-remote-db` passed 41/41 copy tests and 101/101 PostgreSQL tests with no skips. Both migration runs verified the grants and reconciliation barrier. Harness C1 and C2 passed for the complete branch.
+- [ ] Independent review remains open. This session could not select the required reviewer. The owner must approve production.
+
+## Feedback Loop
+- [x] BRM1A-EX3 for ds. The mounted page unconditionally announces loss on both the reset marker and the following open. Keep screen recovery intact and suppress just those warnings for a filled screen in `src/ui/terminal/view.ts`. Revert with the filled case in `terminal-opening.test.ts`.
+- [x] BRM1A-EX1 updates the package Makefile's exact pass count with new PostgreSQL cases. Revert with those tests.
+- [x] BRM1A-EX2 updates only the relocation digests for changed Remote files. Revert with the matching files.
+- [x] UI wording and ordering from round 6 NB-4 remain with ds.
+
 # Feature: Remote survives a short database outage (`fix/remote-db-outage-resilience`)
 
 ## Objective
