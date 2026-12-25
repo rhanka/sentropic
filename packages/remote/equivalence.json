@@ -345,7 +345,7 @@
     "src/auth/auth-hono-adapter.ts": "0e545a80215cd37a618d28ba08ca7b8b17e809250ef9cfe7c86264d199254519",
     "src/auth/pg-step-up-jti-store.ts": "359bda42237143501ed705340714662646ff70a2fa0b57dda249b9b329d1b6b5",
     "src/auth/step-up-start.ts": "4e0573e67692e4144a4e5b8a69bddf2e6ba37a355e1338607438ec221e540ab8",
-    "src/broker/catalogue.ts": "db02e58d45ba3a091c4b01b13ff149ba9c8479ce40ba1c8c5053e656a34cbc87",
+    "src/broker/catalogue.ts": "559a17f7412f1206c3ec81b8b27988d836d7f5183217faaacb4a0dd4835f0161",
     "src/broker/flow.ts": "67660ec90bb8a73c64b9772b7760e5045c405bca127f5e735351d24a2f04d311",
     "src/broker/operation-authorizer.ts": "7a1a525f96427b0744597fa94e7bf7fdcd4f2d34a8201eb8557c139304747a6b",
     "src/broker/predicates.ts": "09082ef7f83dd1914870e69cf7fe0199e9ef9dc0975676ce957e3e0e5291dcf5",

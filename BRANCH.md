@@ -21,6 +21,7 @@
 - [ ] **Lot 3** Bind summaries to one watch, share and verified workspace. Test replacement, withdrawal, grace and finished rows in `pane-relay.test.ts`.
   - [x] Keep pending readings separate from the last checked values during workspace verification.
 - [ ] **Lot 4** Fit summaries into the browser catalogue, rechecking delayed deliveries. Exercise credit and capacity in `pane-relay.test.ts`.
+  - [x] Recheck the share before delivery. Keep at most 32 parts, count exact bytes and prioritize sessions waiting for a person or stuck.
 - [ ] **Lot 5** Run typecheck-remote, lint-remote and test-remote. Verify the relocation inventory and report the exact counts.
 
 ---
