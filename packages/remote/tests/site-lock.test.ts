@@ -321,21 +321,17 @@ test('a page that slept through a stop and its lift asks for nothing by itself: 
   ends(p.retry);
 });
 
-test('nor does it while the site holds, and cannot tell its last stop yet: a tap gets another link, and asks for nothing more', async (t) => {
+test('nor does it while the site holds, and cannot tell its last stop yet, whatever the person tries', async (t) => {
   const { site, p, late, ends } = await slept(t);
   site.silence();
   p.retry();
-  const waits = { status: en('terminal.resuming'), text: 'before', open: ['Close terminal'] };
-  assert.deepEqual(p.shown(), waits);
-  late();
-  assert.deepEqual(p.shown(), { ...waits, open: ['Close terminal', 'Try again'] });
-  const { cut } = p.now;
-  button(p.root, 'Try again').click();
-  p.pump();
-  assert.notEqual(p.now.cut, cut, 'this link is a new one');
-  assert.deepEqual(p.shown(), waits);
-  late();
-  assert.deepEqual([p.shown().open, p.now.asked], [['Close terminal', 'Try again'], []]);
+  for (let time = 0; time < 3; time++) {
+    const waits = { status: en('terminal.resuming'), text: 'before', open: ['Close terminal'] };
+    assert.deepEqual(p.shown(), waits);
+    late();
+    assert.deepEqual([p.shown(), p.now.asked], [{ ...waits, open: ['Close terminal', 'Try again'] }, []]);
+    button(p.root, 'Try again').click();
+  }
   site.answer();
   site.beat();
   ends(late);
@@ -345,7 +341,15 @@ test('nor does it during a quarantine, or once it is lifted while the site holds
   const { site, p, late, ends } = await slept(t);
   await site.quarantine();
   p.retry();
-  assert.equal(p.shown().status, en('refused.node-quarantined'));
+  const locked = { status: en('refused.node-quarantined'), text: '', open: ['Back to the list', 'Try again'] };
+  assert.deepEqual(p.shown(), locked);
+  // The next word of the site answers the person, on the link where somebody can be lifting the quarantine.
+  const { cut } = p.now;
+  button(p.root, 'Try again').click();
+  assert.deepEqual(p.shown(), { status: en('terminal.resuming'), text: '', open: ['Close terminal'] });
+  site.beat();
+  p.pump();
+  assert.deepEqual([p.shown(), p.now.cut === cut], [locked, true]);
   site.silence();
   await site.lift('unquarantine');
   site.beat();
