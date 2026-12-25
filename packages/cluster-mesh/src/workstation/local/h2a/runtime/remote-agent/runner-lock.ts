@@ -155,6 +155,16 @@ function readRecord(path: string): RunnerLockRecord | null {
   }
 }
 
+/** Snapshot only a live, start-verified worker before the kill flag can make it exit. */
+export function liveRunnerIdentity(options: NodeKeyOptions, pid: number): LockRec | undefined {
+  const owner = readRecord(resolveRunnerLockPath(options));
+  const seen = owner?.provenance;
+  if (!seen || seen === "malformed" || seen.pid !== pid || owner.hostname !== hostname() ||
+      seen.token !== owner.token) return;
+  const status = classifyLiveness(seen, me(), { protocol: "identity" });
+  return status.verdict === "live" && status.datable ? seen : undefined;
+}
+
 /** Is there a record whose owner is proven dead on this host? */
 export function isRunnerLockOwnerDead(options: NodeKeyOptions = {}): boolean {
   const record = readRecord(resolveRunnerLockPath(options));

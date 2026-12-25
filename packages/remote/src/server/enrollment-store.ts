@@ -25,7 +25,7 @@ export interface ApprovedKey {
 
 export function createEnrollmentStore(config: MondayServerConfig, connectionString: string,
   audit: AuditSinkPort<BrokerReceipt>, now: () => number, log: (message: string) => void,
-  refreshNonceKey?: Uint8Array, canRenew = () => true) {
+  refreshNonceKey?: Uint8Array, canRenew = () => true, isKeyRevoked: (fingerprint: string) => boolean = () => false) {
   const { meshId, endpoint, oidcClientId, maxStepUpProofAge, maxEnrolmentAgeDays: days } = config.base;
   const { tenantId, ownerUserId: userId } = config;
   const pool = new pg.Pool({ connectionString, max: 6, connectionTimeoutMillis: 2000,
@@ -132,12 +132,15 @@ export function createEnrollmentStore(config: MondayServerConfig, connectionStri
   async function reopenedUntil(key: KeyObject, approvedAt: number) {
     const fp = computeKeyFingerprint(key);
     const [release] = await adapter.all(
-      `select receipt->>'reopenedAt' as opened, last_stop->>'at' as stopped, receipt->'resumeKeys' as keys
+      `select receipt->>'reopenedAt' as opened, last_stop->>'at' as stopped, receipt->'resumeKeys' as keys,
+         receipt->'attributed' as attributed
        from remote.v1_control_state, jsonb_each(control_orders) as orders(id, receipt)
        where singleton_id and not killed and not quarantined and not (? = any(revoked_node_fingerprints))
          and last_stop->>'reason'='owner-kill' and receipt->>'operation'='reactivate' and receipt->>'outcome'='applied'
        order by (receipt->>'generation')::bigint desc limit 1`, [fp]);
-    if (!release || !Array.isArray(release.keys) || !release.keys.includes(fp)) return 0;
+    // A release of an unnumbered stop has no attributable start. Never fall
+    // back to an older release either.
+    if (!release || release.attributed === false || !Array.isArray(release.keys) || !release.keys.includes(fp)) return 0;
     const opened = Date.parse(String(release.opened));
     const stopped = Number(release.stopped);
     if (!(approvedAt <= stopped && stopped <= opened && opened <= now())) return 0;
@@ -193,25 +196,34 @@ export function createEnrollmentStore(config: MondayServerConfig, connectionStri
 
   // Only the link deadline may lapse before a refresh. Lock service acceptance
   // across the check and the mesh transaction that consumes the signed nonce.
-  function withRenewableKey(nodeId: string, ref: string, act: () => Promise<Response>) {
-    return adapter.withTransaction(async tx => {
-      await tx.all('select enrolment_ref from remote.cme_enrolments where enrolment_ref=? for update', [ref]);
-      return context.run(tx, async () => {
-        const approved = await approvedKey(nodeId, ref, true);
-        // The mesh ban and the Remote stop are separate facts. Lock the
-        // latter through the nonce rotation so a concurrent stop wins in order.
-        const [control] = await tx.all(
-          'select killed, quarantined, revoked_node_fingerprints from remote.v1_control_state where singleton_id for share');
-        if (control && (!approved || control.quarantined || !Array.isArray(control.revoked_node_fingerprints) ||
-            control.revoked_node_fingerprints.includes(computeKeyFingerprint(approved.publicKey)))) {
-          return Response.json({ code: 'refresh-refused' }, { status: 403 });
-        }
-        if (!control || control.killed || !canRenew()) {
-          return Response.json({ code: 'refresh-unavailable', retryable: true, retryAfterSec: 5 }, { status: 503, headers: { 'Retry-After': '5' } });
-        }
-        return act();
+  // A failure before the mesh handler runs is unavailability, never a ban.
+  async function withRenewableKey(nodeId: string, ref: string, act: () => Promise<Response>) {
+    let acting = false;
+    try {
+      return await adapter.withTransaction(async tx => {
+        await tx.all('select enrolment_ref from remote.cme_enrolments where enrolment_ref=? for update', [ref]);
+        return context.run(tx, async () => {
+          const approved = await approvedKey(nodeId, ref, true);
+          // A completed lookup without an approved key, or a ban this process
+          // already holds, refuses even when the control row is missing.
+          if (!approved) return renewalRefused();
+          const fp = computeKeyFingerprint(approved.publicKey);
+          if (isKeyRevoked(fp)) return renewalRefused();
+          // The mesh ban and the Remote stop are separate facts. Lock the
+          // latter through the nonce rotation so a concurrent stop wins in order.
+          const [control] = await tx.all(
+            'select killed, quarantined, revoked_node_fingerprints from remote.v1_control_state where singleton_id for share');
+          const refusal = renewalRefusal(fp, control, canRenew);
+          if (refusal) return refusal;
+          acting = true;
+          return act();
+        });
       });
-    });
+    } catch (error) {
+      if (acting) throw error;
+      log('Remote renewal lookup unavailable');
+      return renewalUnavailable();
+    }
   }
 
   function serialized<T>(ref: string, act: (tx: Session) => Promise<T>) {
@@ -226,3 +238,21 @@ export function createEnrollmentStore(config: MondayServerConfig, connectionStri
 }
 
 export type Enrollment = ReturnType<typeof createEnrollmentStore>;
+
+const renewalRefused = () => Response.json({ code: 'refresh-refused' }, { status: 403 });
+const renewalUnavailable = () => Response.json({ code: 'refresh-unavailable', retryable: true, retryAfterSec: 5 },
+  { status: 503, headers: { 'Retry-After': '5' } });
+
+/**
+ * The decision for an approved, not locally denied key, given the control row
+ * read under its share lock. Independent denials come before availability: a
+ * missing row or a site stop never hides a ban. Only a complete healthy row
+ * lets the mesh handler consume the signed nonce.
+ */
+export function renewalRefusal(fingerprint: string, control: Record<string, unknown> | undefined,
+  canRenew: () => boolean): Response | undefined {
+  if (control && (control.quarantined || !Array.isArray(control.revoked_node_fingerprints) ||
+      control.revoked_node_fingerprints.includes(fingerprint))) return renewalRefused();
+  if (!control || control.killed || !canRenew()) return renewalUnavailable();
+  return undefined;
+}
