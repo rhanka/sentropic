@@ -1,41 +1,31 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { ControlLatchName } from '../src/broker/protocol.ts';
 import {
-  controlSummaryOf,
   hasRestrictiveLatch,
   isDecimalStateGeneration,
+  isRecoveryOp,
   readConnStateHint,
   readControlLatches,
+  readRecoverySuccessBody,
   recoveryExecutePath,
+  resumes,
+  serves,
 } from '../src/ui/catalogue/conn-state.ts';
-import { readKillResult } from '../src/ui/session-controls/kill.ts';
+import { t as say } from '../src/ui/i18n/text.ts';
+import { readKillResult, stoppedAt } from '../src/ui/session-controls/kill.ts';
 
-// r4 §2.4 step 0: the complete conn.state contract — ordered latch array, scalar `control`
-// summary, `recoveryAvailable` and `brokerFencePending` hints, required-but-nullable generation.
-function latchSet(names: readonly ControlLatchName[]) {
+// r4 §2.4 step 0: the frame of the site, with its ordered latches and its required-but-nullable generation.
+function connStateFrame(names: readonly string[], extra: Record<string, unknown> = {}) {
   return {
-    killed: names.includes('killed'),
-    quarantined: names.includes('quarantined'),
-    recoveryRequired: names.includes('recovery-required'),
-  };
-}
-
-function connStateFrame(names: readonly ControlLatchName[], extra: Record<string, unknown> = {}) {
-  return {
-    t: 'conn.state', ch: 0, mode: 'restricted', control: controlSummaryOf(latchSet(names)), controlGrant: false,
-    latches: [...names], recoveryAvailable: false, brokerFencePending: false, persisted: false,
-    stateGeneration: null,
+    t: 'conn.state', ch: 0, mode: 'restricted', control: names[0] ?? 'active', controlGrant: false,
+    latches: [...names], brokerFencePending: false, persisted: false, stateGeneration: null,
     ...extra,
   };
 }
 
 test('should keep only the stop reason and epoch time, independently of a temporary control outage', () => {
   const frame = connStateFrame([], { reason: 'broker-generation-unconfirmed', brokerFencePending: true });
-  const empty = readConnStateHint(frame)!;
-  assert.equal(empty.reason, 'broker-generation-unconfirmed');
-  assert.equal(readConnStateHint({ ...frame, reason: 'broker-superseded' })?.reason, 'broker-superseded');
-  assert.equal(Object.hasOwn(empty, 'lastStop'), false);
+  assert.equal(Object.hasOwn(readConnStateHint(frame)!, 'lastStop'), false);
   for (const reason of ['owner-kill', 'recovery']) {
     const lastStop = { reason, at: 1_798_087_250_000 };
     assert.deepEqual(readConnStateHint({ ...frame, lastStop: { ...lastStop, other: 'ignore' } })?.lastStop, lastStop);
@@ -46,62 +36,40 @@ test('should keep only the stop reason and epoch time, independently of a tempor
   }
 });
 
-test('should read the latch set from conn.state and cross-check the scalar control summary', () => {
-  const hint = readConnStateHint(connStateFrame(
-    ['killed', 'recovery-required'],
-    { stateGeneration: '42' },
-  ));
-  assert.deepEqual(hint?.latches, { killed: true, quarantined: false, recoveryRequired: true });
-  assert.equal(hint?.mode, 'restricted');
-  assert.equal(hint?.persisted, false);
-  assert.equal(hint?.stateGeneration, '42');
-  assert.equal(hint?.control, 'killed', 'killed wins the priority summary over recovery-required');
-  assert.equal(hint?.recoveryAvailable, false);
-  assert.equal(hint?.brokerFencePending, false);
-  assert.equal(hasRestrictiveLatch(hint!.latches), true);
+test('should read a stop from the latches or from their summary, whatever else the site names', () => {
+  for (const [names, control, killed, quarantined] of [
+    [['killed'], 'killed', true, false],
+    // The site cuts at once, and writes it after: either of the two can say it first.
+    [[], 'killed', true, false],
+    [['killed'], 'active', true, false],
+    [['quarantined', 'killed'], 'killed', true, true],
+    // A name that this page does not know never hides a stop, nor makes one.
+    [['held', 'killed'], 'held', true, false],
+    [['held'], 'held', false, false],
+    [[], 'active', false, false],
+  ] as const) {
+    const hint = readConnStateHint(connStateFrame(names, { control, reason: 'a-reason-of-tomorrow' }));
+    assert.deepEqual(hint?.latches, { killed, quarantined }, `${names} ${control}`);
+    assert.equal(hasRestrictiveLatch(hint!.latches), killed || quarantined);
+  }
+  // The latches are required, as a list of names: the pre-r4 object is no longer the wire.
+  for (const latches of [undefined, 'killed', { killed: true, quarantined: false }, [1], [null]]) {
+    assert.equal(readControlLatches(latches), null);
+    assert.equal(readConnStateHint(connStateFrame([], { latches })), null);
+  }
+});
 
-  // A scalar `control` without the latch set is not the wire: the latch set is required.
-  assert.equal(readConnStateHint({
-    t: 'conn.state', ch: 0, mode: 'full', control: 'killed', controlGrant: true,
-    recoveryAvailable: true, brokerFencePending: false, persisted: true,
-  }), null);
-  // A scalar summary that contradicts the latch set is dropped: compatibility only, never authority.
-  assert.equal(readConnStateHint(connStateFrame(
-    [],
-    { mode: 'full', control: 'killed', controlGrant: true, recoveryAvailable: true, persisted: true },
-  )), null);
-  // Unknown, duplicated or non-string latch entries are dropped, as is the pre-r4 object shape.
-  assert.equal(readConnStateHint({
-    t: 'conn.state', ch: 0, mode: 'full', control: 'active', controlGrant: true,
-    latches: ['killed', 'bogus'], recoveryAvailable: true, brokerFencePending: false, persisted: true,
-    stateGeneration: null,
-  }), null);
-  assert.equal(readConnStateHint({
-    t: 'conn.state', ch: 0, mode: 'full', control: 'killed', controlGrant: true,
-    latches: ['killed', 'killed'], recoveryAvailable: true, brokerFencePending: false, persisted: true,
-    stateGeneration: null,
-  }), null);
-  assert.equal(readConnStateHint({
-    t: 'conn.state', ch: 0, mode: 'full', control: 'active', controlGrant: true,
-    latches: 'killed', recoveryAvailable: true, brokerFencePending: false, persisted: true,
-    stateGeneration: null,
-  }), null);
-  assert.equal(readControlLatches({ killed: true, quarantined: false, recoveryRequired: false }), null);
-  assert.equal(readControlLatches(['killed', 'killed']), null);
-  assert.deepEqual(readControlLatches(['quarantined', 'killed']),
-    { killed: true, quarantined: true, recoveryRequired: false }, 'order is preserved as a set');
-  // The r4 hint fields are required: a frame without them is dropped.
-  assert.equal(readConnStateHint({
-    t: 'conn.state', ch: 0, mode: 'full', control: 'active', controlGrant: true,
-    latches: [], persisted: true,
-  }), null);
-  // No latch set means no restrictive transition.
-  const clear = readConnStateHint(connStateFrame(
-    [],
-    { mode: 'full', control: 'active', controlGrant: true, recoveryAvailable: true, persisted: true },
-  ));
-  assert.equal(hasRestrictiveLatch(clear!.latches), false);
-  assert.equal(clear?.control, 'active');
+test('should tell a site that serves from one that holds for now, and from one that waits for a passkey', () => {
+  const say = (names: readonly string[], mode: string) => {
+    const hint = readConnStateHint(connStateFrame(names, { mode }))!;
+    return serves(hint) ? 'serves' : resumes(hint) ? 'resumes' : 'closed';
+  };
+  assert.equal(say([], 'full'), 'serves');
+  assert.equal(say([], 'restricted'), 'resumes');
+  assert.equal(say(['held'], 'restricted'), 'resumes');
+  assert.equal(say(['killed'], 'restricted'), 'closed');
+  assert.equal(say(['quarantined'], 'restricted'), 'closed');
+  assert.equal(say(['killed'], 'full'), 'closed');
 });
 
 test('should derive every control summary with the priority killed, quarantined, recovery-required, active', () => {
