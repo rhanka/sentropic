@@ -1,10 +1,11 @@
 import { openPosixControllingTty } from '../consent/tty-posix.js';
 import { runConsentPrompt, type ConsentTtyPort } from '../consent/tty-prompt.js';
 
-export const HISTORY_CONSENT = 'masked-history-v2';
+export const HISTORY_CONSENT = 'masked-history-v3';
 export const MASKING_NOTICE = [
   'Recognized passwords, keys and tokens are masked on this workstation before sending.',
   'Unrecognized secrets are sent unchanged.',
+  'This can include secrets in free sentences, unfamiliar formats, encoded text or separate messages.',
   'The terminal view shows the raw terminal, including secrets.',
 ].join(' ');
 export const CONVERSATION_TERMS_TEXT = [
