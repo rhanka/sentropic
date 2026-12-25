@@ -5,11 +5,13 @@ import { SummaryWatch } from '../src/broker/summary-watch.ts';
 import { Clock, terminal } from './fixtures/broker/scenario.ts';
 
 const legacy = { name: 'Release', state: 'busy', lastLine: 'Checking' };
-const read = (fields: object) => readSummary({ t: 'x-sx-summary', ch: 0, sid: 'one', shareRevision: 'a'.repeat(22), ...legacy, ...fields })?.summary;
-const reset = 1_800_000_000_000;
-const window = { kind: 'five_hour', used: 42.5, reset };
+const now = 1_800_000_000_000;
+const read = (fields: object) => readSummary({
+  t: 'x-sx-summary', ch: 0, sid: 'one', shareRevision: 'a'.repeat(22), ...legacy, ...fields,
+}, now)?.summary;
+const window = { kind: 'five_hour', used: 42.5, reset: now + 60_000 };
 const pane = {
-  activity: 'waiting_human', loop: 'suspended', lastProgressAt: reset, model: 'claude-opus-5-6[1m]', contextUsed: 0,
+  activity: 'waiting_human', loop: 'suspended', lastProgressAt: now, model: 'claude-opus-5-6[1m]', contextUsed: 0,
   quota: [window], messages: 0, gateway: 'idle', served: 'openai/gpt-5.4', jobs: { open: 0, attention: 2 }, seat: 1,
 };
 
@@ -21,7 +23,7 @@ test('only the session display fields survive, including known zeroes and fracti
 
 test('invalid optional fields disappear independently and do not invalidate the legacy record', () => {
   assert.deepEqual(read({ activity: 'permission', loop: 'paused', model: '/private/path', contextUsed: 1.5,
-    messages: 4097, gateway: 'busy', served: 'gpt-5', jobs: { open: 1 }, seat: 0, quota: [window, window], lastProgressAt: reset + 1 }), legacy);
+    messages: 4097, gateway: 'busy', served: 'gpt-5', jobs: { open: 1 }, seat: 0, quota: [window, window], lastProgressAt: now + 1 }), legacy);
   assert.deepEqual(read({ activity: 'unknown', messages: 4096, contextUsed: 101 }), { ...legacy, activity: 'unknown', messages: 4096 });
 });
 
@@ -31,7 +33,7 @@ test('bad routing keys and malformed legacy records are ignored', () => {
 });
 
 test('the closed pane vocabularies round trip, with one word for questions and permissions', () => {
-  for (const activity of ['working', 'waiting_human', 'waiting_background', 'idle', 'stalled', 'stuck', 'finished', 'unknown']) {
+  for (const activity of ['working', 'waiting_human', 'waiting_background', 'idle', 'finished', 'unknown']) {
     assert.equal(read({ activity })?.activity, activity);
   }
   for (const loop of ['armed', 'suspended', 'none']) assert.equal(read({ loop })?.loop, loop);
@@ -39,16 +41,28 @@ test('the closed pane vocabularies round trip, with one word for questions and p
     assert.equal(read({ gateway })?.gateway, gateway);
   }
   for (const state of ['idle', 'busy', 'waiting', 'shell', 'unknown']) assert.equal(read({ state })?.state, state);
-  for (const activity of ['question', 'permission', 'waiting_permission', ['working'], true]) {
+  for (const activity of ['stalled', 'stuck', 'question', 'permission', 'waiting_permission', ['working'], true]) {
     assert.deepEqual(read({ activity }), legacy);
   }
 });
 
-test('measurements have exact bounds, without replacing an unreadable count or guessing quota expiry', () => {
-  const quota = [window, { kind: 'seven_day', used: 100, reset: 1 }, { kind: 'spend_limit', used: 0, reset: 8.64e15 }];
+test('expired quota windows disappear independently, including at the reset time', () => {
+  const expired = { kind: 'seven_day', used: 100, reset: now - 60_000 };
+  const due = { kind: 'spend_limit', used: 0, reset: now };
+  assert.deepEqual(read({ quota: [expired, window, due] }), { ...legacy, quota: [window] });
+  assert.deepEqual(read({ quota: [expired, due] }), legacy);
+});
+
+test('measurements have exact bounds without replacing an unreadable count', () => {
+  const quota = [window, { kind: 'seven_day', used: 100, reset: now + 1 }, { kind: 'spend_limit', used: 0, reset: 8.64e15 }];
   const maximum = { model: 'x'.repeat(64), contextUsed: 100, lastProgressAt: 8.64e15, messages: 4096,
-    jobs: { open: Number.MAX_SAFE_INTEGER, attention: 0 }, seat: Number.MAX_SAFE_INTEGER, quota };
+    jobs: { open: 10_000, attention: 10_000 }, seat: 10_000, quota };
   assert.deepEqual(read(maximum), { ...legacy, ...maximum });
+  const noJobs = { open: 0, attention: 0 };
+  assert.deepEqual(read({ seat: 10_001, jobs: noJobs }), { ...legacy, jobs: noJobs });
+  for (const jobs of [{ open: 10_001, attention: 0 }, { open: 0, attention: 10_001 }]) {
+    assert.deepEqual(read({ seat: 1, jobs }), { ...legacy, seat: 1 });
+  }
   for (const invalid of [[], [window, ...quota], [window, null], [{ ...window, used: 101 }], [{ ...window, used: '42' }],
     [{ ...window, kind: 'month' }], [{ ...window, reset: 0 }], [{ ...window, reset: 8.64e15 + 1 }]]) {
     assert.deepEqual(read({ quota: invalid }), legacy);

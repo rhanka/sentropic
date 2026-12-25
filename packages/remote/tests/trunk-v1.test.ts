@@ -497,6 +497,13 @@ function chatPeer() {
   return { peer, socket: admissions[0]!.socket, received };
 }
 
+test('the trunk forwards a filled terminal gap to the broker unchanged', () => {
+  const { peer, received } = chatPeer();
+  const gap = { v: 1, t: 'term.gap', ch: 2, s: 3, fromSeq: 1, toSeq: 8, filled: true };
+  peer.send(gap);
+  assert.deepEqual(received.at(-1)?.record, gap);
+});
+
 test('only an admitted workstation can send a canonical channel-zero summary, ignored extensions consume sequence', () => {
   const notice = { v: 1, t: 'x-sx-summary', ch: 0, sid: 'one', shareRevision: 'a'.repeat(22),
     name: 'Review', state: 'waiting', lastLine: 'Ready', activity: 'waiting_human' };

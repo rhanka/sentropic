@@ -23,7 +23,7 @@ const bytesOf = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
 
 function priority(summary: PaneSummary): number {
   const state = summary.activity ?? summary.state;
-  if (state === 'waiting_human' || state === 'stuck' || state === 'waiting') return 0;
+  if (state === 'waiting_human' || state === 'waiting') return 0;
   if (state === 'working' || state === 'busy') return 1;
   return 2;
 }
