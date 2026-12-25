@@ -1,4 +1,5 @@
 /** Types shared by the parts of `stp`: session, hands, approval, terminal, models, memory, messages. */
+import type { LoopBudget } from './repeat/budget.js';
 
 export type Verdict = { allow: boolean; space: 'closed' | 'outside'; network: boolean; gitWrite: boolean };
 
@@ -95,7 +96,9 @@ export type MailState = {
   uncertain: readonly SendIntent[];
 };
 /** Who asked for a turn, when it is not the owner. Earlier journals did not record the mailbox. */
-export type TurnOrigin = { from: 'loop' } | { from: 'messages'; messages: readonly { id: string; from: string; box?: string }[] };
+export type TurnOrigin = { from: 'loop' } | { from: 'schedule' } | { from: 'messages'; messages: readonly { id: string; from: string; box?: string }[] };
+/** The journal stores the instruction and UTC deadline. Only a live keyboard can arm the timer. */
+export type Schedule = { minutes: number; instruction: string; next: number; last?: TurnEnd['status'] | 'pending' };
 /** One message with another session, from the journal. `at` is in milliseconds. */
 export type Exchange = { way: 'in'; id: string; peer: string; at: number } | { way: 'out'; peer: string; at: number; attempt?: string };
 
@@ -112,6 +115,8 @@ export type Usage = {
 export type SessionRecord =
   | { type: 'open'; id: string; folder: string; conductor?: true }
   | { type: 'switch'; model: string }
+  | { type: 'schedule'; plan: Schedule | null }
+  | { type: 'tick'; next: number }
   | { type: 'usage'; requested: string; observed: string | null; usage: Usage; ignoredEvents: number }
   | { type: 'prompt'; turn: string; text: string; origin?: TurnOrigin }
   /** Address under which the other sessions reach this run. */
@@ -132,6 +137,8 @@ export type SessionRecord =
 
 export interface Session {
   readonly id: string;
+  readonly schedule: Schedule | null;
+  readonly loopBudget: LoopBudget;
   /** Real path of the repository root. */
   readonly folder: string;
   /** Calls whose effects are unknown after a crash. They are shown, never run again. */

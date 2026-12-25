@@ -5,6 +5,7 @@ import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { syncDirectory } from '../../shared/durable.js';
 import { LockTimeoutError, withLock } from '../../shared/locks.js';
+import { loopBudget, loopLimits, type LoopBudget } from '../repeat/budget.js';
 import type { Session, SessionRecord, SessionRow, SessionStore, Work } from '../types.js';
 import { Conversation, HOUR } from './conversation.js';
 import { masked } from './mask.js';
@@ -121,7 +122,7 @@ export function createSessionStore(options: SessionStoreOptions): SessionStore {
         try {
           for (let sent = 0; sent < line.length;) sent += writeSync(fd, line, sent);
           // Flush before effects, before returning results, and before acknowledging a switch or turn end.
-          if (['intent', 'outcome', 'switch', 'end', 'address', 'received', 'displayed', 'handled', 'send-intent', 'send-cancelled', 'sent'].includes(record.type)
+          if (['schedule', 'tick', 'intent', 'outcome', 'switch', 'end', 'address', 'received', 'displayed', 'handled', 'send-intent', 'send-cancelled', 'sent'].includes(record.type)
             || (record.type === 'prompt' && record.origin?.from === 'messages')) fsyncSync(fd);
         } catch (error) {
           broken = true;
@@ -131,10 +132,13 @@ export function createSessionStore(options: SessionStoreOptions): SessionStore {
         conversation.apply(JSON.parse(line.toString('utf8')) as SessionRecord);
       };
       const unknownEffects = conversation.unknown();
+      let budget: LoopBudget | undefined;
       if (!wanted) await append({ type: 'open', id, folder, ...(conductor && { conductor }) });
       else if (conversation.open) await append({ type: 'end', status: 'stopped', cause: 'stp stopped during it.' });
       return {
         id, folder, unknownEffects, append,
+        get schedule() { return conversation.schedule; },
+        get loopBudget() { return budget ??= loopBudget(dir, loopLimits(options.env ?? process.env)); },
         mail: () => conversation.mail.state(),
         exchanges: () => [...conversation.exchanges],
         work: () => [...conversation.work, ...(conductor ? workOfOthers(id) : [])].filter(({ at }) => at > Date.now() - HOUR),
@@ -147,7 +151,7 @@ export function createSessionStore(options: SessionStoreOptions): SessionStore {
           if (closed) return;
           closed = true;
           closeSync(fd);
-          if (!conversation.turns && !conversation.model && !conversation.addresses.length && !conversation.exchanges.length && !conversation.mail.state().received.size) unlinkSync(path);
+          if (!conversation.schedule && !conversation.turns && !conversation.model && !conversation.addresses.length && !conversation.exchanges.length && !conversation.mail.state().received.size) unlinkSync(path);
           await release();
         },
       };
@@ -168,8 +172,8 @@ export function createSessionStore(options: SessionStoreOptions): SessionStore {
       const row = { id, folder, updatedAt: time.toISOString(), busy: lockedByLiveProcess(path + '.lock') };
       let fd = -1;
       try {
-        const { turns, title, model, conductor, addresses, exchanges, mail } = read(fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)).conversation;
-        return turns || model || addresses.length || exchanges.length || mail.state().received.size ? [{ ...row, turns, title: title || '(no words of the owner yet)', model, conductor }] : [];
+        const { turns, title, model, conductor, addresses, exchanges, mail, schedule } = read(fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)).conversation;
+        return schedule || turns || model || addresses.length || exchanges.length || mail.state().received.size ? [{ ...row, turns, title: title || '(no words of the owner yet)', model, conductor }] : [];
       } catch (error) { return [{ ...row, turns: 0, title: `(${(error as Error).message})`, model: null, conductor: false }]; }
       finally { if (fd >= 0) closeSync(fd); }
     });
