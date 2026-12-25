@@ -50,6 +50,8 @@ export interface ControlStateSnapshot {
   readonly revokedNodeFingerprints: readonly string[];
   /** `true` when every restrictive transition issued so far is persisted. */
   readonly persisted: boolean;
+  /** The first clock latch is itself being written. No other restriction is pending. */
+  readonly installingRecovery?: boolean;
   readonly updatedAtMs: number;
   /** r4 §4.3.8/§4.3.9: the durable fencing watermark of the last merged row. */
   readonly fencedThroughGeneration: number;
@@ -500,6 +502,7 @@ export class PgControlStateStore implements ControlStateStore {
   #closed = false;
   /** MAJOR-10: single-flight guard — concurrent `restrict()` calls share one statement. */
   #flushInFlight: Promise<boolean> | undefined;
+  #installingRecovery = false;
 
   constructor(options: PgControlStateStoreOptions) {
     this.#pool = options.pool ?? new pg.Pool({
@@ -529,6 +532,7 @@ export class PgControlStateStore implements ControlStateStore {
       overlapObserved: this.#overlapObserved,
       revokedNodeFingerprints: Object.freeze([...this.#revoked].sort()),
       persisted: !this.pendingRestrictive(),
+      ...(this.#installingRecovery && { installingRecovery: true }),
       updatedAtMs: this.#updatedAtMs,
       ...(this.#lastStop && { lastStop: this.#lastStop }),
       fencedThroughGeneration: this.#fencedThroughGeneration,
@@ -602,6 +606,11 @@ export class PgControlStateStore implements ControlStateStore {
     // durable value until the flush below commits and the `RETURNING
     // state_generation` row is adopted — so the snapshot never advertises a
     // generation PostgreSQL has not confirmed.
+    // Installing the clock latch starts a recovery hold. A second restriction
+    // or a failed first write must take precedence over that hold.
+    this.#installingRecovery = latch === 'recovery_required' && options.reason === 'clock-uncertain' &&
+      !this.#latches.recovery_required && !this.pendingRestrictive() &&
+      !options.revokeKeyFingerprint && !options.revokeAdditionalKeys?.length;
     this.#latches[latch] = true;
     if (latch === 'quarantined' && options.overlapObserved) this.#overlapObserved = true;
     const fingerprint = options.revokeKeyFingerprint;
@@ -624,6 +633,7 @@ export class PgControlStateStore implements ControlStateStore {
     // A heartbeat can return while the local write is still pending.
     this.#observer?.('local');
     const persisted = await this.#flush();
+    this.#installingRecovery = false;
     return { fenced: true, persisted, stateGeneration: this.#stateGeneration };
   }
 
@@ -834,7 +844,6 @@ export class PgControlStateStore implements ControlStateStore {
       // statement carried; a transition issued during the await keeps its own
       // flag and is retried.
       this.#stateGeneration = Math.max(this.#stateGeneration, adopted);
-      this.#observer?.('local');
       if (pending.stop === carried.stop) pending.stop = undefined;
       if (carried.kill && pending.stop?.reason !== 'owner-kill') pending.kill = false;
       if (carried.quarantine) pending.quarantine = false;
@@ -849,6 +858,7 @@ export class PgControlStateStore implements ControlStateStore {
       this.#clearRetry();
       const stillPending = this.pendingRestrictive();
       if (stillPending) this.#scheduleRetry();
+      this.#observer?.('local');
       return !stillPending;
     } catch {
       this.#dbReachable = false;
