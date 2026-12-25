@@ -190,6 +190,7 @@ describe('split separator interactions', () => {
   });
   it('remembers the proportion across mounts', async () => {
     const first = render(PortfolioPane, { ...base, layout: 'rail' });
+    expect(localStorage.getItem('sentropic.chat-ui.pane.split')).toBeNull();
     expect(screen.getByRole('separator').getAttribute('aria-valuenow')).toBe('30');
     await fireEvent.keyDown(screen.getByRole('separator'), { key: 'ArrowUp' });
     await fireEvent.keyDown(screen.getByRole('separator'), { key: 'ArrowUp' });
