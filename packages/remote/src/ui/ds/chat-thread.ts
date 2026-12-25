@@ -136,13 +136,14 @@ export function chatThread(win: Win) {
           if (box.bottom <= top) continue;
           const offset = box.top - top;
           const character = offset < 0 ? letterAt(node, top + LINE) : undefined;
-          return { messageId, blockId, offset, ...(character === undefined ? {} : { character }) };
+          const line = character === undefined ? undefined : lineOf(node, character);
+          return { messageId, blockId, offset, ...(line ? { character, line: line.top - top } : {}) };
         }
       }
       return null;
     }
 
-    restoreAnchor({ messageId, blockId, offset, character }: ThreadAnchor): boolean {
+    restoreAnchor({ messageId, blockId, offset, character, line }: ThreadAnchor): boolean {
       const { log } = this.#dom;
       const view = this.#views.get(messageId);
       if (!view) return false;
@@ -150,8 +151,8 @@ export function chatThread(win: Win) {
       const { top } = log.getBoundingClientRect();
       log.scrollTop += node.getBoundingClientRect().top - top - offset;
       // A text that has grown by its beginning: the line comes back, not the first line of the text.
-      const line = character === undefined ? undefined : lineOf(node, character);
-      if (line && (line.bottom <= top + LINE || line.top > top + LINE)) log.scrollTop += line.top - top;
+      const now = character === undefined ? undefined : lineOf(node, character);
+      if (now) log.scrollTop += now.top - (line === undefined ? lineOf(node, 0)!.top : top + line);
       this.#measure();
       this.#offerEnd();
       return true;
