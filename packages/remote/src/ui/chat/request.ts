@@ -72,13 +72,13 @@ const argument = (text: string, name?: ChatText, spell: Spell = (words) => words
   ({ ...(name ? { name } : {}), ...(text.includes('\n') ? { lines: spelled(linesOf(text), spell) } : { text: spell(text) }) });
 
 /** What a call asks for, made to be read: its file first, a change line by line. `file` names the file in the language of the page. */
-export function requestOf(json: string, file: string): readonly ChatArgument[] {
+export function requestOf(json: string, file: string, field: (name: string) => string = name => name): readonly ChatArgument[] {
   const parts: ChatArgument[] = [];
   const add = (value: unknown, name?: string) => { parts.push(argument(plain(listed(value)), name)); };
   function tell({ old_string: before, new_string: after, replace_all: everywhere, ...others }: Fields) {
     for (const name of FILES) if (others[name] !== undefined) add(others[name], file);
-    for (const [name, value] of Object.entries(others)) if (!FILES.includes(name)) add(value, plain(name));
-    if (everywhere) add(everywhere, 'replace_all');
+    for (const [name, value] of Object.entries(others)) if (!FILES.includes(name)) add(value, field(plain(name)));
+    if (everywhere) add(everywhere, field('replace_all'));
     if (before !== undefined || after !== undefined) parts.push({ lines: changeOf(plain(listed(before ?? '')), plain(listed(after ?? ''))) });
   }
   const args = read(json);
@@ -140,7 +140,7 @@ function questionOf(asked: unknown, spell: Spell): Asked | undefined {
  * A request that is answered here, read as it is: nothing is mended, and nothing is left out. One that holds anything
  * else than what this page shows is answered in the terminal. `file` names the file, and `unseen` a sign that no one sees.
  */
-export function askedOf(tool: string, json: string, file: string, unseen: (code: string) => string): Asked | undefined {
+export function askedOf(tool: string, json: string, file: string, unseen: (code: string) => string, field: (name: string) => string = name => name): Asked | undefined {
   let args: unknown;
   try { args = JSON.parse(json); } catch { return undefined; }
   const spell = (text: string) => exact(text, unseen);
@@ -153,7 +153,7 @@ export function askedOf(tool: string, json: string, file: string, unseen: (code:
   const names = Object.keys(request);
   const wide = WIDENS.filter((name) => request[name] === true);
   const needed = Object.keys(needs).filter((name) => names.includes(name));
-  const said = (name: string) => argument(String(request[name]), FILES.includes(name) ? file : name, spell);
+  const said = (name: string) => argument(String(request[name]), FILES.includes(name) ? file : field(name), spell);
   return { args: [
     ...wide.map(said), ...needed.map(said),
     // The lines are compared as they are: two of them can differ by what is not seen.

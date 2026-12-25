@@ -42,6 +42,10 @@ const decisionOf = (value: string) => value === 'allow-once' || value === 'deny'
 /** The answers given on the cards of the conversation: each one leaves once, for the card that was tapped, or never. */
 export function answers(sid: string, fetcher: typeof fetch, terminal: Pick<Reach, 'snapshot' | 'withControl'>, context: () => Context, changed: () => void) {
   const cards = new Map<string, Answer>();
+  const matches = (card: Card) => {
+    const answer = cards.get(card.approvalId);
+    return answer?.card.argsDigest === card.argsDigest ? answer : undefined;
+  };
 
   function turn(answer: Answer, step: Step, why: readonly MessageKey[] = []) {
     answer.step = step;
@@ -103,6 +107,10 @@ export function answers(sid: string, fetcher: typeof fetch, terminal: Pick<Reach
 
   return {
     reconcile,
+    // Receipts carry only the handle. A conflicting request must stay in the terminal.
+    compatible({ card }: Permission) {
+      return !!card && (!cards.has(card.approvalId) || !!matches(card));
+    },
     /** One tap. Everything after it speaks of this card, also when another one takes its place on screen. */
     choose(request: Permission, value: string) {
       const { card } = request;
@@ -138,12 +146,12 @@ export function answers(sid: string, fetcher: typeof fetch, terminal: Pick<Reach
     detached(messages: readonly Message[]) {
       const missing = new Map(cards);
       for (const { blocks } of messages) for (const block of blocks) {
-        if (block.type === 'permission' && block.card) missing.delete(block.card.approvalId);
+        if (block.type === 'permission' && block.card && matches(block.card)) missing.delete(block.card.approvalId);
       }
       return [...missing.values()].map(({ request }) => request);
     },
     of({ card }: Permission): Given | undefined {
-      const answer = card && cards.get(card.approvalId);
+      const answer = card && matches(card);
       if (!answer) return undefined;
       const { value, step, why } = answer;
       return { value, step, said: [SAID[step], ...why] };

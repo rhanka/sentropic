@@ -33,7 +33,7 @@ test('a tool is one line, opens under the finger and keeps its focus while it ru
   assert.doesNotMatch(root.textContent!, /"command"/, 'its arguments are not shown first');
   tool.click();
   tool.focus();
-  assert.equal(root.querySelector('.st-chatArgument')!.textContent, 'command' + command);
+  assert.equal(root.querySelector('.st-chatArgument')!.textContent, 'Command' + command);
   assert.doesNotMatch(root.textContent!, /"command"/, 'nor once it is open');
   read(started + 2, all.length - 1);
   same(line(`Bash · ${command} · failed`), tool, 'the same button');
@@ -121,6 +121,15 @@ test('the end of a turn is said when it needs a word, and a silent turn is nothi
 const requestsIn = (messages: readonly Message[]) =>
   messages.flatMap(({ blocks }) => blocks).filter((block): block is Permission => block.type === 'permission');
 
+test('a detached refusal names Claude only while the session identifies Claude', (t) => {
+  const { root, render } = mounted(t);
+  const detached = requestsIn(turnsOf(saveReport()));
+  for (const agent of ['Claude', '']) {
+    render([], { agent, detached, given: () => ({ value: 'deny', step: 'refused', said: ['chat.answer.refused'] }) });
+    assert.equal(root.querySelector('.st-chatPermission__status')?.textContent, `This answer didn’t reach ${agent || 'the agent'}.`);
+  }
+});
+
 test('a request says what the agent waits for, and leads to the terminal', (t) => {
   let answers = 0;
   const { root, element, render, line } = mounted(t, undefined, () => { answers++; });
@@ -207,7 +216,7 @@ test('the line of a call shows what an eye cannot see too, and so does what it a
   for (const [, shown] of HIDDEN) {
     const call = line(`Ba${shown}sh · ${shown}rm ${shown}x # ls · completed`);
     call.click();
-    assert.equal(root.querySelector('.st-chatToolCall__body')!.textContent, `Requestcommand${shown}rm ${shown}x # lsno${shown}te- Read${shown} it`);
+    assert.equal(root.querySelector('.st-chatToolCall__body')!.textContent, `RequestCommand${shown}rm ${shown}x # lsno${shown}te- Read${shown} it`);
     call.click();
   }
   const long = tape('long');
