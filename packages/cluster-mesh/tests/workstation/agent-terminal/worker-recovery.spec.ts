@@ -3,7 +3,6 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { reapOrphanedLanes } from '../../../src/workstation/lane-pilot/index.js';
 import { runCli, stdinPeer } from '../../../src/workstation/lane-pilot/cli.js';
 import * as worktrees from '../../../src/workstation/lane-pilot/worktree.js';
-import * as engines from '../../../src/workstation/agent-terminal/engines/index.js';
 import { fixture } from './worker-fixture.js';
 
 const [spawn, stdin] = vi.hoisted(() => [vi.fn(), vi.fn()]);
@@ -16,7 +15,7 @@ vi.mock('node:fs', async original => {
 });
 
 let f: ReturnType<typeof fixture>;
-beforeEach(() => { f = fixture(); });
+beforeEach(() => { spawn.mockReset(); f = fixture(); });
 afterEach(() => f.clean());
 
 const args = ['--profile', 'stp', '--name', 'job', '--worktree', '/lane', '--repo-root', '/repo',
@@ -42,13 +41,14 @@ it('passes only the brief on stdin and refuses unavailable peer credentials', as
 });
 
 it('returns only the result of a fixed Git read with no inherited configuration', async () => {
-  vi.spyOn(engines, 'engineFor').mockReturnValue(async turn => {
-    turn.receipt.observed = turn.model.id;
-    Object.assign(turn.receipt.usage, { input: 2, output: 10 });
+  f.fetch.mockImplementationOnce(async () => {
     spawn.mockReturnValueOnce({ status: 0, stdout: Buffer.from('## branch\0') });
-    return (await turn.invoke('git', { form: 'status' }, turn.signal)).text;
+    return f.response(undefined, [{ type: 'tool_use', name: 'git', id: 'g', input: { form: 'status' } }]);
+  }).mockImplementationOnce(async (_url, init) => {
+    const result = JSON.parse(String(init.body)).messages.at(-1).content[0];
+    return f.response(undefined, [{ type: 'text', text: result.content }]);
   });
-  expect((await f.run({ model: 'claude-fixture' })).state).toBe('done');
+  expect((await f.run()).state).toBe('done');
   const [file, argv, options] = spawn.mock.calls.at(-1)!;
   expect(file).toBe('/usr/bin/git');
   expect(argv).toContain('status');
@@ -58,13 +58,14 @@ it('returns only the result of a fixed Git read with no inherited configuration'
 });
 
 it('does not request a patch for a deleted, masked path', async () => {
-  vi.spyOn(engines, 'engineFor').mockReturnValue(async turn => {
-    turn.receipt.observed = turn.model.id;
-    Object.assign(turn.receipt.usage, { input: 2, output: 10 });
+  f.fetch.mockImplementationOnce(async () => {
     spawn.mockReturnValueOnce({ status: 0, stdout: Buffer.from('.h2a/private.txt\0') });
-    return (await turn.invoke('git', { form: 'diff', revision: 'HEAD~1' }, turn.signal)).text;
+    return f.response(undefined, [{ type: 'tool_use', name: 'git', id: 'g', input: { form: 'diff', revision: 'HEAD~1' } }]);
+  }).mockImplementationOnce(async (_url, init) => {
+    const result = JSON.parse(String(init.body)).messages.at(-1).content[0];
+    return f.response(undefined, [{ type: 'text', text: result.content }]);
   });
-  expect((await f.run({ model: 'claude-fixture' })).state).toBe('done');
+  expect((await f.run()).state).toBe('done');
   expect(f.pane()).toContain('1 files left out');
   expect(spawn.mock.calls.at(-1)![1]).toContain('--name-only');
 });
@@ -138,13 +139,10 @@ it('refuses a call when daily room is too small', async () => {
   expect(f.pane()).toContain('tokensPerDay');
 });
 
-it.each([null, 'claude-other', 'claude-fixture'])('fails on missing or different native evidence or excess usage (%s)', async observed => {
-  vi.spyOn(engines, 'engineFor').mockReturnValue(async turn => {
-    turn.receipt.observed = observed;
-    Object.assign(turn.receipt.usage, { input: 2, output: observed === turn.model.id ? 50000 : 100 });
-    return 'unverified';
+it('charges usage and refuses the answer when Codex exceeds the reservation', async () => {
+  f.fetch.mockResolvedValueOnce(f.response(undefined, [{ type: 'text', text: 'unverified' }], 50_000));
+  expect(await f.run()).toMatchObject({
+    state: 'failed', effectiveModel: f.request.model, tokens: 50_010, reason: 'Folder budget · overrun',
   });
-  expect(await f.run({ model: 'claude-fixture' })).toMatchObject({
-    state: 'failed', effectiveModel: observed ?? '', tokens: observed === 'claude-fixture' ? 50002 : 102 });
   expect(f.pane()).not.toContain('unverified');
 });

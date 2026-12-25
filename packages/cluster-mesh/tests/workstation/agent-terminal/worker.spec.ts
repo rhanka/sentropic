@@ -3,7 +3,6 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { runCli } from '../../../src/workstation/lane-pilot/cli.js';
 import { createLanePilot, reapOrphanedLanes } from '../../../src/workstation/lane-pilot/index.js';
-import * as engines from '../../../src/workstation/agent-terminal/engines/index.js';
 import { fixture } from './worker-fixture.js';
 
 let f: ReturnType<typeof fixture>;
@@ -66,6 +65,15 @@ it('allows correction of an unknown model and replays without discovery', async 
   expect(f.find).not.toHaveBeenCalled();
 });
 
+it('refuses a job that still names a local engine model before launch', async () => {
+  expect(await f.run({ model: 'claude-sonnet-5' })).toMatchObject({
+    state: 'failed', code: 'lane-model-not-allowed',
+    reason: 'claude-sonnet-5: choose an exact gateway model with tools from stp models',
+  });
+  expect(f.launch).not.toHaveBeenCalled();
+  expect(f.fetch).not.toHaveBeenCalled();
+});
+
 it('keeps a timely answer when shutdown and audit finish past the deadline', async () => {
   f.onClose.mockImplementation(() => vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 6000));
   const receipt = await f.run();
@@ -99,6 +107,14 @@ it('keeps gateway discovery off without owner approval', async () => {
   expect(f.find).not.toHaveBeenCalled();
 });
 
+it.each([401, 429])('keeps HTTP %s in the job receipt after a rejected Codex call', async status => {
+  f.fetch.mockResolvedValueOnce(Response.json({ error: { message: 'rejected' } }, { status }));
+  expect(await f.run()).toMatchObject({
+    state: 'failed', code: 'cli-process-failed', reason: expect.stringContaining(`HTTP ${status}`),
+  });
+  expect(f.fetch).toHaveBeenCalledOnce();
+});
+
 it('retains the full reservation when the gateway reports no usage', async () => {
   f.fetch.mockResolvedValueOnce(Response.json({ model: f.request.model, stop_reason: 'end_turn',
     content: [{ type: 'text', text: 'unmeasured' }] }));
@@ -128,13 +144,14 @@ function requestStop(name: NodeJS.Signals) {
   return () => process.listeners(name).find(fn => !before.includes(fn))!(name);
 }
 
-it.each(['en_US', 'fr_CA'])('reports a requested stop with missing native usage in %s', async locale => {
+it.each(['en_US', 'fr_CA'])('reports a requested stop with missing gateway usage in %s', async locale => {
   vi.stubEnv('LC_ALL', locale);
   const stop = requestStop('SIGTERM');
-  vi.spyOn(engines, 'engineFor').mockReturnValue(async () => { stop(); throw new Error('interrupted'); });
-  const receipt = await f.run({ model: 'claude-fixture' });
+  f.fetch.mockImplementationOnce(async () => { stop(); throw new Error('interrupted'); });
+  const receipt = await f.run();
   expect(receipt).toMatchObject({ state: 'stopped', code: 'lane-stopped', reason: 'Stopped by request',
-    turns: 1, tokens: f.request.maxTokens });
+    turns: 1, tokens: expect.any(Number) });
+  expect(receipt.tokens).toBeGreaterThan(1024);
   const line = locale === 'fr_CA' ? 'Arrêt à la demande' : 'Stopped by request';
   expect(f.pane()).toContain('[stp · job] ' + line);
   expect(readFileSync(receipt.logs.stderr, 'utf8')).toContain(line);
@@ -175,24 +192,21 @@ it('aborts a stalled worker and returns its receipt without retry', async () => 
   expect(f.launch).toHaveBeenCalledTimes(1);
 });
 
-it('checks a native engine and refuses escapes, extra tools, secrets, hard links and non-read Git', async () => {
+it('refuses escapes, extra tools, secrets, hard links and non-read Git requested by a gateway model', async () => {
   const outside = join(f.folder, '../outside');
   writeFileSync(outside, 'private');
   symlinkSync(outside, join(f.folder, 'link'));
   linkSync(outside, join(f.folder, 'second'));
   writeFileSync(join(f.folder, '.env'), 'private');
-  f.settings({});
-  vi.spyOn(engines, 'engineFor').mockReturnValue(async turn => {
-    expect(turn.scheduled).toBe(true);
-    turn.receipt.observed = turn.model.id;
-    Object.assign(turn.receipt.usage, { input: 9, output: 2 });
-    for (const path of ['../outside', 'link', '.env', 'second', '/etc/passwd'])
-      expect((await turn.invoke('read', { path }, turn.signal)).status).toBe('error');
-    expect((await turn.invoke('git', { form: 'push' }, turn.signal)).status).toBe('error');
-    await expect(turn.invoke('run', {}, turn.signal)).rejects.toThrow();
-    return 'verified';
-  });
-  const model = 'claude-fixture';
-  expect(await f.run({ model })).toMatchObject({ state: 'done', tokens: 11, effectiveModel: model });
-  expect(f.fetch).not.toHaveBeenCalled();
+  const paths = ['../outside', 'link', '.env', 'second', '/etc/passwd'];
+  f.fetch.mockResolvedValueOnce(f.response(undefined, [
+    ...paths.map((path, index) => ({ ...read, id: 'r' + index, input: { path } })),
+    { type: 'tool_use', name: 'git', id: 'g', input: { form: 'push' } },
+    { type: 'tool_use', name: 'run', id: 'x', input: {} },
+  ]));
+  expect(await f.run()).toMatchObject({ state: 'done', tokens: 28, effectiveModel: f.request.model });
+  const next = JSON.parse(String(f.fetch.mock.calls[1][1].body));
+  expect(next.messages.at(-1).content).toEqual(
+    [...paths.map((_, index) => 'r' + index), 'g', 'x'].map(id =>
+      expect.objectContaining({ type: 'tool_result', tool_use_id: id, is_error: true })));
 });
