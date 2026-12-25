@@ -862,13 +862,14 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
     // carrying its on-disk stop may report it, but cannot receive authority.
     const meta = payload.clientMeta as Record<string, unknown> | undefined;
     if (meta?.killId !== undefined) {
+      if (controlState.isKeyRevoked(link.fingerprint)) return refuse(link, 'auth-refused', 'public-key-revoked');
       if (typeof meta.killId !== 'string' || !/^[A-Za-z0-9_-]{16,64}$/u.test(meta.killId)) {
         return refuse(link, 'protocol-error', 'invalid-record');
       }
       if (!controlState.receipt?.(meta.killId)) {
         audit.record('site-kill-all', 1, { opId: meta.killId, phase: 'intent', ...config.brokerIdentity?.() });
-        void controlState.restrict('killed', { orderId: meta.killId, reason: 'workstation-stop',
-          ...(meta.revokeKey === true && { revokeKeyFingerprint: link.fingerprint }) });
+        // Only an authenticated owner request can add a permanent key ban.
+        void controlState.restrict('killed', { orderId: meta.killId, reason: 'workstation-stop' });
         config.onFenceLocal?.('killed');
       }
       return refuse(link, 'auth-refused', 'killed');

@@ -12,6 +12,7 @@
 - **Conditional Paths**: none
 
 ## Plan / Todo
+- [x] Limit signed workstation reports to a stop. Require owner authority for a permanent ban. Refuse reports by an already revoked key.
 - [x] Use the shared control store interface for optional PostgreSQL link tracking. Confirm that no screen changed.
 - [x] Bind authenticated link keys to the current broker before admission and retain stop targets across takeover until release. Pin the updated renders and check two running predecessors.
 - [x] Pin the observed predecessor before claiming, retry interrupted enrolment startup, and correlate stop audit outcomes with the original order across retries.
@@ -34,7 +35,8 @@
 - [x] Require durable order receipts, a writing journal and a fresh clock proof. Exercise missing state and workstation stops in migration-job-pg.test.ts.
 - [x] Remove the crash, clock and post-permit latches. Verify claim, takeover, hold and automatic resume on PostgreSQL.
 - [x] Keep immediate stops pending through commit. Test both crash windows, rollouts and 60 s silence.
-- [ ] Run typecheck, lint, unit and dedicated database tests. Open a draft on M1a. Production needs owner approval.
+- [x] Run typecheck, lint, unit and dedicated database tests in series. Exercise two replacements between pinned runtime images.
+- [x] Prepare the draft on M1a and document the workstation dependency and rollback. Production needs owner approval.
 
 ## Feedback Loop
 - [x] V2 supersedes BRNG-EX1. Keep M1a's reverted page byte-for-byte and leave the dormant legacy copy with ds.
