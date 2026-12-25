@@ -131,6 +131,7 @@ export const messages = {
   'pane.trackingUnavailable': { en: 'Tracking unavailable', fr: 'Suivi indisponible' },
   'sessions.title': { en: 'Sessions', fr: 'Sessions' },
   'sessions.close': { en: 'Close', fr: 'Fermer' },
+  'sessions.back': { en: 'Back to the sessions', fr: 'Revenir aux sessions' },
   // An empty list says why, and what to do next.
   'sessions.loading': { en: 'Loading your sessions…', fr: 'Chargement de tes sessions…' },
   'sessions.none': {
@@ -306,6 +307,12 @@ export const messages = {
   'terminal.pasteBlocked': { en: 'Paste blocked. Use up to 4 KiB of text without terminal control characters.', fr: 'Collage bloqué. Utilise 4 Kio de texte au plus, sans caractères de contrôle.' },
   'terminal.inputFull': { en: 'Input buffer full. Wait for the terminal to catch up.', fr: 'Saisie saturée. Attends que le terminal rattrape son retard.' },
   'terminal.inputRefused': { en: 'Input refused. Take control again to continue.', fr: 'Saisie refusée. Reprends le contrôle pour continuer.' },
+  'terminal.inputMissed': {
+    en: 'Some of your input did not arrive: the terminal is catching up. Check the line before you go on.',
+    fr: 'Une partie de ta saisie n’est pas arrivée : le terminal rattrape son retard. Vérifie la ligne avant de continuer.',
+  },
+  'terminal.interruptRefused': { en: 'Ctrl-C did not arrive: the terminal is catching up. Try again in a moment.', fr: 'Ctrl-C n’est pas arrivé : le terminal rattrape son retard. Réessaie dans un moment.' },
+  'terminal.interruptBehind': { en: 'Ctrl-C was not sent: what you sent before was still leaving. Try again.', fr: 'Ctrl-C n’est pas parti : ton envoi d’avant n’était pas fini. Réessaie.' },
   'terminal.inputUncertain': { en: 'Input may have been delivered. Check the terminal: nothing is resent automatically.', fr: 'Saisie peut-être reçue. Vérifie le terminal : rien n’est renvoyé automatiquement.' },
   'terminal.inputChecking': { en: 'Checking input delivery…', fr: 'Vérification de la saisie…' },
   'terminal.outputGap': { en: 'Some earlier output is unavailable.', fr: 'Sortie antérieure incomplète.' },
@@ -329,6 +336,15 @@ export const messages = {
   'terminal.minutes': { en: 'for {count} min', fr: 'depuis {count} min' },
   // The site or the link comes back by itself, whatever the cause: nobody has anything to do.
   'terminal.resuming': { en: 'Resuming…', fr: 'Reprise en cours…' },
+  // A repair that lasts. The button next to them opens the terminal again.
+  'terminal.behind': {
+    en: 'The terminal is behind. Try again: it opens with its screen of now.',
+    fr: 'Le terminal a du retard. Réessaie\u00a0: il s’ouvre avec son écran de maintenant.',
+  },
+  'terminal.behindKeys': {
+    en: 'The terminal is behind and its keys stay closed. Try again: it opens with its screen of now, then take control again.',
+    fr: 'Le terminal a du retard et ses touches restent fermées. Réessaie\u00a0: il s’ouvre avec son écran de maintenant, puis reprends le contrôle.',
+  },
   'terminal.ended': { en: 'Session ended', fr: 'Session terminée' },
   // Once what closed the terminal has passed: the button next to them opens the session again.
   'terminal.closedByStop': { en: 'The general stop closed this terminal.', fr: 'L’arrêt général a fermé ce terminal.' },
@@ -363,7 +379,8 @@ export const messages = {
   'key.enter': { en: 'Enter', fr: 'Entrée' },
 
   // Conversation
-  'chat.message': { en: 'Message the agent', fr: 'Message à l’agent' },
+  'chat.message': { en: 'Message to the agent', fr: 'Message à l’agent' },
+  'chat.messageTo': { en: 'Message to {agent}', fr: 'Message à {agent}' },
   'chat.send': { en: 'Send message', fr: 'Envoyer le message' },
   'chat.stop': { en: 'Stop the answer', fr: 'Arrêter la réponse' },
   'chat.takeStop': { en: 'Take control and stop', fr: 'Prendre la main et arrêter' },
@@ -371,7 +388,10 @@ export const messages = {
   'chat.unstopped': { en: 'The stop is not confirmed. Check the terminal.', fr: 'L’arrêt n’est pas confirmé. Vérifie le terminal.' },
   // Nothing of it reached the program: there is nothing to check.
   'chat.stopUnsent': { en: 'The stop was not sent: control did not come. Try again.', fr: 'L’arrêt n’est pas parti\u00a0: le contrôle n’est pas venu. Réessaie.' },
-  'chat.stopLate': { en: 'The stop was not sent: the terminal is catching up. Try again.', fr: 'L’arrêt n’est pas parti\u00a0: le terminal rattrape son retard. Réessaie.' },
+  'chat.stopLate': {
+    en: 'The stop was not sent: the terminal is catching up. Try again, or press Ctrl-C in the terminal.',
+    fr: 'L’arrêt n’est pas parti\u00a0: le terminal rattrape son retard. Réessaie, ou appuie sur Ctrl-C dans le terminal.',
+  },
   'chat.stopBehind': { en: 'The stop was not sent: your text was still leaving. Try again.', fr: 'L’arrêt n’est pas parti\u00a0: ton texte partait encore. Réessaie.' },
   'chat.new': { en: 'New messages', fr: 'Nouveaux messages' },
   'chat.latest': { en: 'Go to the latest message', fr: 'Aller au dernier message' },

@@ -10,11 +10,19 @@ import { capabilities, conversationSite, flow } from './site.ts';
 /** What a workstation says of a session today: it is read here, and written in its terminal. */
 export const readOnly = { ...capabilities, readyForInput: false, literalInput: 'unavailable' };
 
-/** The conversation of an open session, without control. `before`: what the person does there while no conversation is known yet. */
-export async function conversation(t: TestContext, { says = readOnly, story = [], phone = false, before }:
-  { says?: Fields; story?: readonly ChatEvent[]; phone?: boolean; before?: (page: ReturnType<typeof browserFixture>) => void } = {}) {
+/**
+ * The conversation of an open session, without control. `before`: what the person does there while no conversation is known yet.
+ * `old`: a browser whose sheets cannot give a field the height of its text.
+ */
+export async function conversation(t: TestContext, { says = readOnly, story = [], phone = false, old = false, before }:
+  { says?: Fields; story?: readonly ChatEvent[]; phone?: boolean; old?: boolean; before?: (page: ReturnType<typeof browserFixture>) => void } = {}) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const f = browserFixture();
+  const watched = new Map<Element, () => void>();
+  if (old) {
+    Object.defineProperty(f.window, 'CSS', { value: { supports: () => false } });
+    f.window.ResizeObserver = function (heard: () => void) { return { observe: (node: Element) => watched.set(node, heard), disconnect() {} }; } as never;
+  }
   if (phone) f.window.matchMedia = ((query: string) => ({ matches: query.includes('coarse'), addEventListener() {}, removeEventListener() {} })) as never;
   const site = conversationSite();
   const app = mountRemote(f.root, { ...f, fetchImpl: site.fetch, autoReconnect: true, schedule: () => () => {} });
@@ -44,6 +52,8 @@ export async function conversation(t: TestContext, { says = readOnly, story = []
       return event.defaultPrevented;
     },
     grant: (epoch = 7) => socket.emit({ ...address, t: 'term.ctl.state', state: 'granted', epoch }),
+    /** The field comes back in sight, or has another width. */
+    resized: () => watched.get(field)?.(),
     /** The list says something else of this session. */
     list: (catSeq: number, state: string) => socket.emit({ t: 'cat.delta', ch: 1, catSeq, nodeId: 'desk', removes: [],
       upserts: [{ ...work, summary: { state } } as unknown as typeof work] }),

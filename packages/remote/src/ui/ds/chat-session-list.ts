@@ -1,6 +1,6 @@
-import type { ChatSession, SessionListProperties, Shape, Tone } from './contract.ts';
+import type { ChatSession, SessionListProperties } from './contract.ts';
 import { make, mark } from './drawn.ts';
-import { icon } from './icons.ts';
+import { sign } from './icons.ts';
 
 const CLASS = 'st-chatSessionList';
 const contents = new WeakMap<HTMLButtonElement, string>();
@@ -29,7 +29,7 @@ export function paintSession(button: HTMLButtonElement, session: ChatSession, pr
     const text = about[name];
     return text ? [own(name, make(doc, 'span', className, text))] : [];
   };
-  const state = name ? [own('state', signOf(doc, name, tone, shape))] : [];
+  const state = name ? [own('state', sign(doc, tone, shape, name))] : [];
   const time = part('time');
   time[0]?.prepend(make(doc, 'span', 'st-visually-hidden', `${labels.progress} `));
   const meta = make(doc, 'span', `${CLASS}__meta`);
@@ -42,12 +42,4 @@ export function paintSession(button: HTMLButtonElement, session: ChatSession, pr
   button.replaceChildren(...state, make(doc, 'span', `${CLASS}__title`, title), meta, last, end);
   mark(button, 'aria-describedby', [...button.querySelectorAll('[id]')].map((node) => node.id).join(' '));
   mark(button, 'title', name);
-}
-
-function signOf(doc: Document, name: string, tone: Tone, shape: Shape): HTMLElement {
-  const sign = make(doc, 'span', `${CLASS}__sign ${CLASS}__sign--${shape} ${CLASS}__sign--${tone}`);
-  sign.setAttribute('role', 'img');
-  sign.setAttribute('aria-label', name);
-  sign.append(shape === 'dot' ? make(doc, 'span', `st-statusDot__dot st-statusDot__dot--${tone}`) : icon(doc, shape));
-  return sign;
 }
