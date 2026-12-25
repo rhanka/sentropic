@@ -166,6 +166,27 @@ it.each(['attach', 'restart'])('drops receipt reservations on journal %s', actio
   expect(journal.reserved).toBe(false);
 });
 
+it('counts both held and queued bytes up to the last byte of a receipt', () => {
+  const sid = 'native:demo';
+  const journal = new ConversationJournal(sid);
+  const max = Number.MAX_SAFE_INTEGER;
+  const size = (cliSeq: number, kind: string, turnId: string, data: unknown) =>
+    Buffer.byteLength(JSON.stringify({ v: 1, t: 'sx.event', sid, producer: journal.producer,
+      ch: max, s: max, cliSeq, kind, payload: { turnId, sequence: 1, data } }));
+  const done = { finishReason: 'stop' } as const;
+  const receipt = size(max, 'status', 'view:a', { status: 'delivery',
+    metadata: { requestId: 'a', disposition: 'refused', reason: 'already-answered' } });
+  const bytes = size(3, 'done', 'ordinary', done) + 2 * receipt;
+  const watch = { v: 1, t: 'x-sx-watch', ch: 2, s: 1, sid, producer: null, afterCliSeq: 0,
+    receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 3, sendLimitBytes: bytes - 1 } as const;
+  expect(journal.attach(watch, false)).toBe(true);
+  journal.append([{ turnId: 'ordinary', kind: 'done', data: done }]);
+  expect(journal.reserve('view:a', 'a')).toBe(true);
+  expect(journal.reserve('view:b', 'b')).toBe(false);
+  expect(journal.grant({ ...watch, s: 2, sendLimitBytes: bytes })).toBe(true);
+  expect(journal.reserve('view:b', 'b')).toBe(true);
+});
+
 it('accounts for two independent receipts, including byte credit, cancellation and exact consumption', () => {
   const sid = 'native:demo';
   const journal = new ConversationJournal(sid);

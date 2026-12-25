@@ -4,7 +4,7 @@ import { expect, it, vi } from 'vitest';
 import { trunkRecordJcsBytes, type SxPermission } from '../../../src/trunk/index.js';
 import { details } from '../../../src/workstation/conversation/approval.js';
 import { shared, until } from './broker.js';
-import { SESSION, user } from './fixtures.js';
+import { answer, SESSION, user } from './fixtures.js';
 import { waiting } from './poll.js';
 
 const examples = JSON.parse(readFileSync(new URL('../../fixtures/ANSWER-EXAMPLES.json', import.meta.url), 'utf8'));
@@ -449,6 +449,56 @@ async function stalled(sent: number) {
   expect(t.sent).toHaveLength(sent);
   return t;
 }
+
+async function answerAtQueue(t: Awaited<ReturnType<typeof showing>>) {
+  let written = false;
+  t.channel.withLease = async (_record, publish) => {
+    publish();
+    written = existsSync(t.path('answer'));
+    if (written) renameSync(t.path('answer'), t.path('taken'));
+    return true;
+  };
+  await t.answer();
+  return written;
+}
+
+it.each([6, 7])('counts queued text before reserving a receipt with %i records sent', async count => {
+  const t = await stalled(count);
+  t.handoff.mockImplementationOnce(() => { throw new Error('retry handoff'); });
+  t.claude.append(answer('a', 'queued', null));
+  await t.poll();
+  expect(t.handoff.mock.results.at(-1)?.type).toBe('throw');
+  expect(t.sent).toHaveLength(count);
+  const written = await answerAtQueue(t);
+  expect(written).toBe(count === 6);
+  if (count === 7) {
+    expect(t.sent[7].payload.data).toEqual({ delta: 'queued' });
+    const bytes = t.sent.reduce((sum, record) => sum + Buffer.byteLength(JSON.stringify(record)), 0);
+    t.stream.grant({ ...t.watch, s: 2, receivedThroughSeq: 8, receivedThroughBytes: bytes,
+      sendLimitSeq: 9, sendLimitBytes: bytes + 131072 });
+    await t.poll();
+    expect(t.last()).toMatchObject({ disposition: 'refused', reason: 'not-taken' });
+    return;
+  }
+  expect(metadata(t.sent[6])).toEqual(metadata(answers[0].receipt.record));
+  expect(t.sent[7].payload.data).toEqual({ delta: 'queued' });
+  expect(t.sent.map(r => r.cliSeq)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+  const tail = structuredClone(t.sent.slice(count));
+  expect(t.stream.attach(t.channel, { ...t.watch, producer: t.producer, afterCliSeq: count }, true)).toBe(true);
+  await t.poll();
+  expect(t.sent.slice(8, 10)).toEqual(tail);
+  expect(t.sent.slice(8).map(r => r.cliSeq)).toEqual([7, 8, 9]);
+});
+
+it('refuses before writing during replay even with spare credit', async () => {
+  const t = await stalled(4);
+  const replay = structuredClone(t.sent[3]);
+  expect(t.stream.attach(t.channel, { ...t.watch, producer: t.producer, afterCliSeq: 3 }, true)).toBe(true);
+  expect(await answerAtQueue(t)).toBe(false);
+  await t.poll();
+  expect(t.sent[4]).toEqual(replay);
+  expect(t.last()).toMatchObject({ disposition: 'refused', reason: 'not-taken' });
+});
 
 it('refuses before writing when the site has seen seven and the workstation sent eight', async () => {
   const t = await stalled(7);
