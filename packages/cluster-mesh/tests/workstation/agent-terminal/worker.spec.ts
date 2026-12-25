@@ -44,6 +44,36 @@ it('binds the job before spawn and never repeats it during work, after completio
   expect(f.launch).toHaveBeenCalledTimes(1);
 });
 
+it('shows the conflicting run alongside the original job without changing its receipt', async () => {
+  const first = await f.run(), conflict = await f.run({ maxTurns: 2 });
+  expect(await f.pilot.readLaneStatus({ laneName: 'job' })).toEqual({ ...first, conflictRunId: conflict.runId });
+  expect(JSON.parse(readFileSync(conflict.resultPath, 'utf8')).code).toBe('lane-job-conflict');
+  expect(await f.run()).toEqual(first);
+});
+
+it.each([{ maxTurns: 31 }, { maxTokens: 600001 }])('rejects %o before binding the name', async limits => {
+  expect((await f.run(limits)).code).toBe('lane-job-invalid');
+  expect((await f.run({ maxTurns: 30, maxTokens: 600000 })).state).toBe('done');
+});
+
+it('allows correction of an unknown model and replays without discovery', async () => {
+  f.find.mockResolvedValueOnce({ id: 'other', state: 'down', provider: 'fake', contextWindow: 1, maxOutput: 1 });
+  expect((await f.run({ model: 'typo' })).code).toBe('lane-model-not-allowed');
+  const first = await f.run();
+  expect(first.state).toBe('done');
+  f.find.mockClear();
+  expect(await f.run()).toEqual(first);
+  expect(f.find).not.toHaveBeenCalled();
+});
+
+it('keeps a timely answer when shutdown and audit finish past the deadline', async () => {
+  f.onClose.mockImplementation(() => vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 6000));
+  const receipt = await f.run();
+  expect(receipt.state).toBe('done');
+  expect(receipt.runDurationMs).toBeGreaterThanOrEqual(6000);
+  expect(readFileSync(receipt.logs.stdout, 'utf8')).toBe('done\n');
+});
+
 it('refuses unverified or nested callers, unsafe features and invalid limits before launch', async () => {
   expect((await createLanePilot().launchHeadlessLane(f.request)).code).toBe('lane-nested-caller-forbidden');
   f.group.mockReturnValueOnce('0::/h2a-agents-lanes.slice/test');
