@@ -101,11 +101,10 @@ export const messages = {
   'control.releasing': { en: 'Releasing control…', fr: 'Libération du contrôle…' },
   'control.revoked': { en: 'Control revoked on this connection. Take control again with your passkey.', fr: 'Contrôle révoqué sur cette connexion. Reprends-le avec ta passkey.' },
   'control.granted': { en: 'You have control', fr: 'Tu as le contrôle' },
-  'control.unsure': { en: 'Typing is closed: first check your last input in the terminal.', fr: 'Frappe fermée : vérifie d’abord ta dernière saisie dans le terminal.' },
+  // The one thing to say after a cut: something left, and nothing says that it arrived. Typing is closed until the person has looked.
+  'control.unsure': { en: 'Check that your last message arrived.', fr: 'Vérifie que ton dernier message est bien arrivé.' },
   'control.released': { en: 'Viewing only', fr: 'Lecture seule' },
   'control.taken-back': { en: 'Control taken back on the workstation', fr: 'Contrôle repris sur le poste' },
-  // The site says it on return, whichever side was away.
-  'control.lost-link': { en: 'Control was released during the cut.', fr: 'Contrôle rendu pendant la coupure.' },
   'control.idle-released': { en: 'Control released after inactivity', fr: 'Contrôle rendu après inactivité' },
   // §4.3.2: the broker ended the lease at its deadline.
   'control.lease-expired': { en: 'Control ended: its time limit was reached', fr: 'Contrôle terminé : durée maximale atteinte' },

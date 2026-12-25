@@ -497,7 +497,8 @@ test('should name every way the broker ends control, and give the control back t
     button(f.root, 'Take control').click();
     socket.emit({ ...address, t: 'term.ctl.state', state: 'granted', epoch: 1 });
     socket.emit({ ...address, t: 'term.ctl.state', state, epoch: 1 });
-    assert.ok(f.root.textContent!.includes(messages[`control.${state}`].en), state);
+    // A cut has its own sentence, while it lasts.
+    assert.ok(f.root.textContent!.includes(messages[state === 'lost-link' ? 'control.released' : `control.${state}`].en), state);
     assert.equal(button(f.root, 'Take control again').disabled, false, state);
   }
 });

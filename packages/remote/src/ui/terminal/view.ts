@@ -375,8 +375,10 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   /** What the status says of an open terminal: « You have control » only while a key would arrive, on the output of now. */
   function standing(): MessageKey {
     if (paused()) return 'terminal.resuming';
-    if (epoch === undefined) return lost ?? (uncertain ? 'control.unsure' : watching());
+    // A control that ended with a cut has nothing to say for itself: its button is there.
+    if (epoch === undefined && lost && lost !== 'control.released') return lost;
     if (uncertain) return 'control.unsure';
+    if (epoch === undefined) return watching();
     if (syncing) return 'terminal.inputChecking';
     if (repairing()) return 'terminal.resuming';
     if (opening.going) return 'terminal.opening';
@@ -407,7 +409,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
 
   /** The same, when the site can still hold it. A late answer never passes for the one to the next request. */
   function leaveOpen(): boolean {
-    if (epoch !== undefined) fenceWrites('control.lost-link');
+    if (epoch !== undefined) fenceWrites('control.released');
     if (!send({ t: 'term.close', ch, sid })) return false;
     leaveChannel();
     return true;
@@ -1103,7 +1105,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       clearPending();
       epoch = undefined;
       syncing = false;
-      lost = leaving ? undefined : `control.${frame.state}`;
+      lost = leaving ? undefined : frame.state === 'lost-link' ? 'control.released' : `control.${frame.state}`;
       if (frame.state !== 'released') keptUntil = 0;
       if (leaving) uncertain = leaving = false;
       stopRequest?.abort();
@@ -1555,7 +1557,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
           if (frame.retryable && frame.resuming) {
             admit();
             settleOpen();
-            fenceWrites('control.lost-link');
+            fenceWrites('control.released');
             if (frame.code === 'broker-superseded') waitForListing = true;
             settling = undefined;
             mapped = false;
@@ -1653,7 +1655,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       if (recovery || applying) {
         dropHalf();
         empty();
-        fenceWrites('control.lost-link');
+        fenceWrites('control.released');
       }
       settleOpen();
       credit = receiveWindow(ch, () => false);
