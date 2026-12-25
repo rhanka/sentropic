@@ -627,7 +627,10 @@ export function createMondayRemoteRuntime(
     }
     if (!before.killed && snap.killed) {
       // Deliver a newly discovered durable kill before refresh closes the link.
-      void trunk.killAll({ reason: 'killed', persist: false }).catch(() => undefined);
+      const latest = Object.entries(source.control_orders ?? {})
+        .filter(([, order]) => order.operation === 'killed')
+        .sort(([, a], [, b]) => Number(b.generation) - Number(a.generation))[0];
+      void trunk.killAll({ reason: 'killed', persist: false, orderId: latest?.[0] }).catch(() => undefined);
     }
     const revoked = snap.revokedNodeFingerprints.length !== before.revokedNodeFingerprints.length;
     const added = (!before.killed && snap.killed) || (!before.quarantined && snap.quarantined);
@@ -755,7 +758,9 @@ export function createMondayRemoteRuntime(
   const enrollment = dbConnectionString && liveAuth
     ? createEnrollmentStore(config, dbConnectionString, auditSink, () => clock.now(), log,
       decodeSessionKeyFile(readSecretFile(credentialFile('REMOTE_REFRESH_NONCE_KEY_REF'), readCredential),
-        'REMOTE_REFRESH_NONCE_KEY_REF')) : undefined;
+        'REMOTE_REFRESH_NONCE_KEY_REF'),
+      () => generationConfirmed() && brokerGeneration.barrierComplete() && server.isAuditHealthy() &&
+        !controlState.pendingRestrictive()) : undefined;
   const workspaceAuthority = dbConnectionString && !deps.verifyWorkspace
     ? createWorkspaceAuthority({ connectionString: dbConnectionString, log }) : undefined;
   const trunk = createTrunkAdapter({
@@ -823,8 +828,13 @@ export function createMondayRemoteRuntime(
       const conflict = receipt && (receipt.operation !== 'killed' || Boolean(receipt.revoked?.length) !== revokeKey);
       const code = conflict ? 'order-conflict' : receipt && !snap.killed ? 'order-lifted' : undefined;
       const persisted = !!receipt && !code && snap.persisted;
+      // Both sides can commit the order. Only the current broker can
+      // acknowledge enforcement after the predecessor lease has expired.
+      const owner = brokerIdentity();
+      const enforced = persisted && !superseded && brokerGeneration.barrierComplete() && !!owner &&
+        (snap.bootId === null || (owner.bootId === snap.bootId && owner.brokerGeneration === snap.brokerGeneration));
       return {
-        fenced: snap.killed, persisted, workstationAcked, ...(code && { code }),
+        fenced: snap.killed, persisted, enforced, workstationAcked, ...(code && { code }),
         stateGeneration: String(snap.stateGeneration),
       };
     },

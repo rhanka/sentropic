@@ -415,14 +415,36 @@ for (const at of ['before commit', 'after commit before reply', 'after reply'] a
     });
     const next = await restart();
     if (at === 'before commit') {
-      assert.equal((await stopOrder(next.live)).status, 200);
+      assert.equal((await stopOrder(next.live)).status, 503);
     }
     for (let i = 0; i < 4; i++) await next.beat();
+    assert.equal((await stopOrder(next.live)).status, 200);
     assert.equal(await next.ready(), 503);
     assert.equal((await workstation(t, next.live, [], 'err')).first.code, 'killed');
     assert.deepEqual((await next.status()).latches, ['killed']);
   });
 }
+
+test('both brokers take stops during handover and only the fenced successor confirms them', { skip }, async t => {
+  await setup();
+  const keys = siteKeys();
+  const previous = await timedSite(t, undefined, keys);
+  await previous.activate();
+  const next = await timedSite(t, undefined, keys);
+  const secondId = 'YW5vdGhlcnJhbmRvbWlkMg';
+  for (const [runtime, id] of [[next.live, orderId], [previous.live, secondId]] as const) {
+    const reply = await stopOrder(runtime, id);
+    assert.equal(reply.status, 503);
+    assert.equal((await reply.json()).code, 'stop-pending');
+  }
+  const before = await asRole(app, async c => (await c.query('select * from remote.v1_control_state')).rows[0]);
+  assert.equal(before.killed, true);
+  assert.deepEqual(Object.keys(before.control_orders).sort(), [orderId, secondId].sort());
+  previous.clock.advance(8_000);
+  for (let i = 0; i < 4; i++) await next.beat();
+  for (const id of [orderId, secondId]) assert.equal((await stopOrder(next.live, id)).status, 200);
+  assert.equal(next.live.controlState.snapshot().stateGeneration, Number(before.state_generation));
+});
 
 test('lost commit replies reconcile the stop and owner release by id without replaying either', { skip }, async t => {
   await setup();

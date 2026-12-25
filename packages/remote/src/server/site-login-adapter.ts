@@ -41,6 +41,7 @@ export interface KillWireResult {
   readonly code?: 'order-lifted' | 'order-conflict';
   readonly fenced: boolean;
   readonly persisted: boolean;
+  readonly enforced?: boolean;
   readonly workstationAcked: boolean;
   readonly stateGeneration: string | null;
 }
@@ -159,7 +160,7 @@ export function createSiteLoginAdapter(options: SiteLoginAdapterOptions): SiteLo
           const body: KillWireResult = result ?? {
             fenced: true, persisted: false, workstationAcked: false, stateGeneration: null,
           };
-          const status = body.code ? 409 : body.persisted ? 200 : 503;
+          const status = body.code ? 409 : body.persisted && body.enforced !== false ? 200 : 503;
           return new Response(JSON.stringify({ ...body, orderId, ok: status === 200,
             ...(status === 503 && { code: 'stop-pending' }) }), {
             status,

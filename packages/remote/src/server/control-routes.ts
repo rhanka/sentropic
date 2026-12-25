@@ -422,17 +422,9 @@ export function mountControlRoutes(app: Hono, options: ControlRoutesOptions): vo
       options.audit.record(auditEvent, 1, { opId, phase: 'outcome', outcome: 'refused', reason: mapped.code, ...stamp });
       return fail(jsonResponse({ ok: false, code: mapped.code }, mapped.status), 'cancelled');
     }
-    // A stale completion grants nothing. Publish the committed owner action
-    // and any newer restriction, without inventing a second owner action.
-    const fenceAtStep9 = options.recovery.authorizationFence();
+    // The CAS has committed. A closing connection or expired lease cannot
+    // undo it. Report the current latches and never issue a grant here.
     const after = options.controlState.snapshot();
-    if (after.stateGeneration !== result.stateGeneration || options.controlState.pendingRestrictive() ||
-        fenceAtStep9 !== challenge.authorizationFence || !authorityOk() ||
-        !options.recovery.isConnectionLive(challenge.connectionId, challenge.siteSessionId)) {
-      options.recovery.refreshConnState();
-      options.audit.record(auditEvent, 1, { opId, phase: 'outcome', outcome: 'refused', reason: 'refused-state-changed', ...stamp });
-      return fail(jsonResponse({ ok: false, code: 'refused-state-changed' }, 409), 'cancelled');
-    }
     options.recovery.completeRecoveryChallenge(challenge.recoveryChallengeId, 'consumed');
     options.audit.record(auditEvent, 1, {
       opId, phase: 'outcome', outcome: 'applied', jti: stepUp.jti, reason: op, ...stamp,
@@ -440,7 +432,9 @@ export function mountControlRoutes(app: Hono, options: ControlRoutesOptions): vo
     // MAJOR-5: the live tab republishes `conn.state` at once instead of
     // waiting for the socket reconnect.
     options.recovery.refreshConnState();
-    // Success: `{ control, latches, stateGeneration }` — decimal string.
+    if (options.controlState.pendingRestrictive()) {
+      return jsonResponse({ ok: false, code: 'stop-pending' }, 503);
+    }
     const latches: string[] = [
       ...(after.killed ? ['killed'] : []),
       ...(after.quarantined ? ['quarantined'] : []),
@@ -450,7 +444,7 @@ export function mountControlRoutes(app: Hono, options: ControlRoutesOptions): vo
       ok: true,
       control,
       latches,
-      stateGeneration: String(result.stateGeneration),
+      stateGeneration: String(after.stateGeneration),
     }, 200);
   }
 
