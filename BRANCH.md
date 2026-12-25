@@ -7,7 +7,7 @@
 - [x] Single branch, make only, isolated `test-remote-pane-a0`, one pinned container, two CPUs, two test processes, no exposed ports, image build or push.
 
 ## Branch Scope Boundaries
-- **Allowed Paths**: `BRANCH.md`, `packages/chat-ui/**`, `packages/remote/src/ui/**`, `packages/remote/tests/**`, `packages/remote/build.mjs`, `packages/remote/package.json`, `packages/remote/Makefile`, `packages/remote/Dockerfile`, `packages/remote/equivalence.json`, `Makefile`, `.github/workflows/ci.yml`, `package-lock.json`
+- **Allowed Paths**: `BRANCH.md`, `packages/chat-ui/**`, `packages/remote/src/ui/**`, `packages/remote/tests/**`, `packages/remote/build.mjs`, `packages/remote/scripts/candidate-gate.sh`, `packages/remote/README.md`, `packages/remote/package.json`, `packages/remote/Makefile`, `packages/remote/Dockerfile`, `packages/remote/equivalence.json`, `Makefile`, `.github/workflows/ci.yml`, `package-lock.json`
 - **Forbidden Paths**: `docker-compose*.yml`, `.cursor/rules/**`, `packages/remote/src/broker/**`, `packages/remote/src/server/**`
 - **Conditional Paths**: root build, lock and workflow changes under BRA0-EX1 only
 
@@ -21,6 +21,7 @@
 - [x] Use the standalone lock for the published pane build. Check the alias identity and exact version in the image contract.
 - [x] Keep the UI archive in candidates/page and check its version in standalone, workspace, packed and image builds. The server tools use only server dependencies.
 - [x] Compare literal row keys and save activity height only after keyboard or pointer adjustment. Test keyboard focus and untouched storage.
+- [x] BRA0-EX2. Inventory the real image filesystem at smoke time to catch page dependencies. Revert the inventory with its smoke assertion. Independently reject Svelte version drift in the DOM sink test.
 - [ ] Localize and size the tree and activity panel. Persist the split on user changes only.
 - [ ] Bind the catalogue to the pane. Preserve measured status, focus, draft and reading position. Separate selection from opening.
 - [ ] Exercise pane DOM, Remote catalogue, image contract, login and phone tests. Inspect both themes at 360 by 640 on the final commit.
