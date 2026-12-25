@@ -30,10 +30,11 @@ async function page(t: TestContext) {
 }
 
 test('a text that was not sent waits in its session, whatever the person opens meanwhile', async (t) => {
-  const { open, write, root, window } = await page(t);
+  const { app, open, write, root, window } = await page(t);
   assert.deepEqual(open(), ['', '']);
   write('Now the month\nby week', 'git status');
   assert.deepEqual(open(other), ['', ''], 'a text belongs to the session it was written for');
+  assert.equal(app.hasDrafts(), true, 'a reload would discard the hidden draft');
   write('Send it on Friday', '');
   assert.deepEqual(open(), ['Now the month\nby week', 'git status']);
   button(root, 'Close terminal').click();

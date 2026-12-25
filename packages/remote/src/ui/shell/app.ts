@@ -1,3 +1,4 @@
+import { watchVersion } from './version.ts';
 import { enrollmentPage } from './enrollment.ts';
 import { mountRemote } from '../catalogue/index.ts';
 import type { ConnState } from '../catalogue/index.ts';
@@ -117,7 +118,8 @@ export async function bootstrapRemoteShell(
   const fetchFn = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
   const doc = root.ownerDocument;
   let disposed = false;
-  let mounted: { dispose(): void } | undefined;
+  let mounted: ReturnType<typeof mountRemoteShell> | undefined;
+  const unwatch = watchVersion(doc, fetchFn, () => mounted?.busy() ?? false);
   const settle = (probe: SessionProbe, focusRetry = false) => {
     if (disposed) return;
     if (probe.kind === 'ok') {
@@ -147,6 +149,7 @@ export async function bootstrapRemoteShell(
   return {
     dispose() {
       disposed = true;
+      unwatch();
       if (mounted) mounted.dispose();
       else root.replaceChildren();
     },
@@ -158,7 +161,7 @@ function mountRemoteShell(
   session: RemoteShellSessionInfo,
   fetchFn: typeof fetch,
   options: BootstrapRemoteShellOptions,
-): { dispose(): void } {
+): { dispose(): void; busy(): boolean } {
   const doc = root.ownerDocument;
   const container = Object.assign(doc.createElement('div'), { className: 'st-appShell st-appShell--workspace' });
   container.dataset.panelCollapse = 'accordion';
@@ -844,6 +847,7 @@ function mountRemoteShell(
   drawCard();
   stops.go();
   return {
+    busy: () => signedOut || reviewing || !!recoveryRequest || !!stops.pending || !!remote?.hasDrafts(),
     dispose() {
       disposed = true;
       header.dispose();
