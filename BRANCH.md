@@ -8,10 +8,11 @@
 
 ## Branch Scope Boundaries
 - **Allowed Paths**: `BRANCH.md`, `packages/remote/src/main.ts`, `packages/remote/src/health/**`, `packages/remote/deploy/sql/step-up-schema.sql`, `packages/remote/src/server/**`, `packages/remote/src/ports/remote.ts`, `packages/remote/src/broker/**`, `packages/remote/src/audit/**`, `packages/remote/tests/**`, `packages/remote/README.md`, `packages/remote/Makefile`, `packages/remote/equivalence.json`
-- **Forbidden Paths**: `Makefile`, `docker-compose*.yml`, `.github/**`, `.cursor/rules/**`, `packages/cluster-mesh/**`
-- **Conditional Paths**: `packages/remote/src/ui/**` under BRNG-EX1
+- **Forbidden Paths**: `Makefile`, `docker-compose*.yml`, `.github/**`, `.cursor/rules/**`, `packages/cluster-mesh/**`, `packages/remote/src/ui/**`
+- **Conditional Paths**: none
 
 ## Plan / Todo
+- [x] Use the shared control store interface for optional PostgreSQL link tracking. Confirm that no screen changed.
 - [x] Bind authenticated link keys to the current broker before admission and retain stop targets across takeover until release. Pin the updated renders and check two running predecessors.
 - [x] Pin the observed predecessor before claiming, retry interrupted enrolment startup, and correlate stop audit outcomes with the original order across retries.
 - [x] Reproduce lost claims, revocation across brokers and missing audit outcomes. Preserve the old rollback SQL and allow eight minutes for the real lease and silence tests.
@@ -26,17 +27,17 @@
 - [x] Keep each pending order distinct. A stale heartbeat cannot erase a pending cut or reapply a released stop.
 - [x] Record owner releases with their audit operation ID and resolve ambiguous replies by ID. Keep legacy workstation errors terminal.
 - [x] Reserve the stopped banner and terminal exits for committed restrictions. Reconfirm held observations without a restart ceremony.
-- [x] Drop the recovery flag from control reads, writes, admission and audit. The rollback column remains in SQL.
+- [x] Ignore the technical flag on reads and clear legacy values on claim unless a human restriction remains. Keep the column for rollback.
 - [x] Seed once and retry a missing or interrupted claim with a stable boot identity. Clear only obsolete restart state.
 - [x] Add child-server SIGKILL witnesses around real PostgreSQL commits and the workstation acknowledgement.
 - [x] Merge the M1a rollback at bb07ad9ea0. Preserve the page unchanged. Confirm the four latch causes and audit regressions.
-- [ ] Require durable order receipts, a writing journal and a fresh clock proof. Exercise missing state and workstation stops in migration-job-pg.test.ts.
-- [ ] Remove the crash, clock and post-permit latches. Verify claim, takeover, hold and automatic resume on PostgreSQL.
-- [ ] Keep immediate stops pending through commit. Test both crash windows, rollouts and 60 s silence.
+- [x] Require durable order receipts, a writing journal and a fresh clock proof. Exercise missing state and workstation stops in migration-job-pg.test.ts.
+- [x] Remove the crash, clock and post-permit latches. Verify claim, takeover, hold and automatic resume on PostgreSQL.
+- [x] Keep immediate stops pending through commit. Test both crash windows, rollouts and 60 s silence.
 - [ ] Run typecheck, lint, unit and dedicated database tests. Open a draft on M1a. Production needs owner approval.
 
 ## Feedback Loop
-- [x] BRNG-EX1 for ds. Remove obsolete recovery handling where the narrower protocol requires it. Revert with the protocol and tests.
+- [x] V2 supersedes BRNG-EX1. Keep M1a's reverted page byte-for-byte and leave the dormant legacy copy with ds.
 
 # Feature: Resume opens, gaps and stop state after a database silence (`fix/remote-m1a-resume-ui`)
 
