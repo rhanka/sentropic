@@ -127,6 +127,7 @@
     "src/ui/i18n/text.ts",
     "src/ui/login/login.ts",
     "src/ui/session-controls/kill.ts",
+    "src/ui/session-controls/stop-order.ts",
     "src/ui/shell/SENT-logo-squared.svg",
     "src/ui/shell/app.ts",
     "src/ui/shell/base.css",
