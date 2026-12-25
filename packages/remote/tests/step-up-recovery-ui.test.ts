@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import type { BrowserRecord } from '../src/broker/protocol.ts';
-import { controlSummaryOf } from '../src/ui/catalogue/conn-state.ts';
 import { messages } from '../src/ui/i18n/messages.ts';
 import { bootstrapRemoteShell } from '../src/ui/shell/app.ts';
 import type { RemoteShellSessionInfo } from '../src/ui/shell/app.ts';
@@ -18,17 +17,15 @@ import { browserFixture, button } from './fixtures/ui/browser.ts';
 import { same } from './fixtures/ui/same.ts';
 
 const recoveryButtonLabels = {
-  'resume-after-unclean': messages['recover.resume-after-unclean'].en,
   reactivate: messages['recover.reactivate'].en,
   unquarantine: messages['recover.unquarantine'].en,
 };
-const recoveryDialogCopy = { keepStopped: messages['lock.keepStopped'].en, revokeKey: messages['lock.revokeKey'].en };
-const killFactCopy = {
-  fenced: messages['stop.fenced'].en,
-  persistedNo: messages['stop.notPersisted'].en,
-  ackedYes: messages['stop.acked'].en,
-  ackedNo: messages['stop.notAcked'].en,
-};
+
+/** What the card of the locks says and offers, line by line. */
+function told(root: HTMLElement) {
+  const card = root.querySelector<HTMLElement>('.remote-latch-banner')!;
+  return card.hidden ? [] : [...card.children].map((node) => node.textContent);
+}
 
 /** Not free for a moment: a disabled button, or the stop of the bar while one is on its way. */
 const held = (node: HTMLButtonElement) => node.disabled || node.getAttribute('aria-busy') === 'true';
@@ -192,18 +189,10 @@ function harness(options: HarnessOptions = {}) {
   return { fixture, scheduler, bus, popups, calls, fetchImpl, stepUp, allowNextPopup() { allowPopup = true; } };
 }
 
-function latchSet(names: readonly string[]) {
-  return {
-    killed: names.includes('killed'),
-    quarantined: names.includes('quarantined'),
-    recoveryRequired: names.includes('recovery-required'),
-  };
-}
-
 function connState(names: readonly string[], extra: Record<string, unknown> = {}) {
   return {
-    t: 'conn.state', ch: 0, mode: 'restricted', control: controlSummaryOf(latchSet(names)), controlGrant: false,
-    latches: [...names], recoveryAvailable: true, brokerFencePending: false, persisted: true,
+    t: 'conn.state', ch: 0, mode: 'restricted', control: names[0] ?? 'active', controlGrant: false,
+    latches: [...names], brokerFencePending: false, persisted: true,
     // The broker names the generation of every state it holds: null only comes without any lock.
     stateGeneration: '42',
     ...extra,
@@ -211,7 +200,6 @@ function connState(names: readonly string[], extra: Record<string, unknown> = {}
 }
 
 const noLatches: readonly string[] = [];
-const recoveryRequired = ['recovery-required'] as const;
 const killed = ['killed'] as const;
 const quarantined = ['quarantined'] as const;
 
@@ -234,55 +222,102 @@ async function mountShell(h: ReturnType<typeof harness>) {
   return shell;
 }
 
-test('should render fenced, persisted and workstationAcked as three distinct facts, and send revokeKey', async (t) => {
+test('should say in one card that a stop is on its way until the site has written it, then done, with its hour and its passkey', async (t) => {
+  const h = harness();
+  const shell = await mountShell(h);
+  t.after(async () => { shell.dispose(); await h.fixture.window.happyDOM.close(); });
+  const { root, sockets: [socket] } = h.fixture;
+  const at = Date.now();
+  const hour = new Intl.DateTimeFormat('en', { hour: '2-digit', minute: '2-digit' }).format(at);
+  const lastStop = { reason: 'owner-kill', at } as const;
+  const writing = [messages['stop.writing'].en];
+  const done = `You stopped everything at ${hour}`;
+
+  // Cut at once, written after: a restart could still forget it, and the site takes no passkey yet.
+  socket.emit(connState(killed, { persisted: false, lastStop }));
+  assert.deepEqual(told(root), writing);
+  socket.emit(connState([], { control: 'killed', persisted: false, lastStop }));
+  assert.deepEqual(told(root), writing, 'the summary alone says it too');
+  socket.emit(connState(killed, { lastStop }));
+  assert.deepEqual(told(root), [done, recoveryButtonLabels.reactivate]);
+  // The site makes sure of its place: it would refuse the passkey, so there is no dead button.
+  socket.emit(connState(killed, { lastStop, brokerFencePending: true }));
+  assert.deepEqual(told(root), [done, messages['terminal.resuming'].en]);
+  socket.emit(connState(killed));
+  assert.deepEqual(told(root), ['You stopped everything', recoveryButtonLabels.reactivate], 'without its hour');
+
+  // The site says its state again every two seconds: the button under the finger stays the same one.
+  const lift = button(root, recoveryButtonLabels.reactivate);
+  lift.focus();
+  socket.emit(connState(killed));
+  same(h.fixture.window.document.activeElement as unknown as Node, lift);
+  socket.emit(connState([], { mode: 'full' }));
+  assert.deepEqual(told(root), []);
+});
+
+test('should show what the site answered to a stop until its state says it, and send revokeKey', async (t) => {
   const h = harness({
-    killResponse: { status: 200, body: { fenced: true, persisted: false, workstationAcked: true, stateGeneration: '9007199254740993' } },
+    killResponse: { status: 200, body: { fenced: true, persisted: false, workstationAcked: false, stateGeneration: '9007199254740993' } },
   });
   const shell = await mountShell(h);
   t.after(async () => { shell.dispose(); await h.fixture.window.happyDOM.close(); });
+  const { root, sockets } = h.fixture;
 
-  button(h.fixture.root, 'Stop all').click();
-  const panel = h.fixture.root.querySelector<HTMLElement>('[role="group"][aria-label="Confirm stop all"]')!;
+  button(root, 'Stop all').click();
+  const panel = root.querySelector<HTMLElement>('[role="group"][aria-label="Confirm stop all"]')!;
   assert.equal(panel.hidden, false);
   const checkbox = panel.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
   assert.ok(checkbox, 'the danger checkbox for key revocation is offered');
   checkbox.checked = true;
-  button(h.fixture.root, 'Confirm stop all').click();
+  button(root, 'Confirm stop all').click();
   await flush();
   await flush();
-
   const killCalls = h.calls.filter((call) => call.url === '/api/v1/kill');
-  assert.equal(killCalls.length, 1);
-  assert.deepEqual(killCalls[0].body, { revokeKey: true }, 'the checkbox state is sent as revokeKey');
+  assert.deepEqual(killCalls.map(({ body }) => body), [{ revokeKey: true }], 'the checkbox state is sent as revokeKey');
 
-  const facts = [...h.fixture.root.querySelectorAll<HTMLElement>('.remote-kill-facts p')].map((p) => p.textContent);
-  assert.ok(facts.includes(killFactCopy.fenced), 'fenced fact rendered');
-  assert.ok(facts.includes(killFactCopy.persistedNo), 'persisted fact rendered separately');
-  assert.ok(facts.includes(killFactCopy.ackedYes), 'workstationAcked fact rendered separately');
-  assert.ok(facts.includes('Key revocation requested.'), 'the answer proves the request only, never the revocation');
-  assert.doesNotMatch(h.fixture.root.textContent!, /9007199254740993/, 'the state generation is not a text for a person');
-  assert.ok(h.fixture.root.textContent!.includes(messages['lock.notPersisted'].en),
-    'a red banner while the stop is not yet persisted');
-  // The status line derives from the three facts: unpersisted stop is not announced as saved.
-  assert.match(h.fixture.root.textContent!, /Stop active on the server that answered\. Stop not recorded yet\. Workstation confirmed\./);
+  // The answer proves that the key was asked for, never that it is revoked.
+  const answer = [messages['stop.writing'].en, 'Key revocation requested.'];
+  assert.deepEqual(told(root), answer);
+  // Today the site says « not confirmed » for a workstation that did stop: nothing is built on it.
+  assert.doesNotMatch(root.textContent!, /confirm(ed)? this|did not confirm|9007199254740993/);
+  sockets[0].emit(connState([], { mode: 'full' }));
+  assert.deepEqual(told(root), answer, 'a state sent before the stop does not hide it');
+  sockets[0].handlers.close({ code: 1006 });
+  await flush();
+  assert.deepEqual(told(root), answer);
+
+  h.scheduler.advance(1_000);
+  sockets[1].ready();
+  sockets[1].emit(connState(killed));
+  assert.deepEqual(told(root), ['You stopped everything', 'Key revocation requested.', recoveryButtonLabels.reactivate]);
+  // Lifted from another screen while this one was cut: the next connection says that nothing is stopped any more.
+  sockets[1].handlers.close({ code: 1006 });
+  h.scheduler.advance(1_000);
+  sockets[2].ready();
+  sockets[2].emit(connState([], { mode: 'full' }));
+  assert.deepEqual(told(root), []);
 });
 
 test('should treat an unparseable 200 kill body as a failed, unconfirmed stop', async (t) => {
   const h = harness({ killResponse: { status: 200, body: 'not-a-kill-result' } });
   const shell = await mountShell(h);
   t.after(async () => { shell.dispose(); await h.fixture.window.happyDOM.close(); });
+  const { root, sockets: [socket] } = h.fixture;
 
-  button(h.fixture.root, 'Stop all').click();
-  button(h.fixture.root, 'Confirm stop all').click();
+  button(root, 'Stop all').click();
+  button(root, 'Confirm stop all').click();
   await flush();
   await flush();
   assert.ok(h.calls.some((call) => call.url === '/api/v1/kill'), 'the kill was posted');
-  // No fact lines and no absolute claim: the stop is unconfirmed.
-  assert.equal(h.fixture.root.querySelector('.remote-kill-facts')!.hidden, true, 'no facts are rendered for an unparseable body');
-  assert.match(h.fixture.root.textContent!, /Stop unconfirmed/);
-  assert.doesNotMatch(h.fixture.root.textContent!, /Remote control stopped/i);
+  // No card and no absolute claim: the stop is unconfirmed.
+  assert.deepEqual(told(root), [], 'nothing is said to be stopped');
+  assert.match(root.textContent!, /Stop unconfirmed/);
   // MAJOR-2: the stop was never confirmed, so the one control that can retry it stays usable.
-  assert.equal(held(button(h.fixture.root, 'Stop all')), false, 'Stop all is free for a retry');
+  assert.equal(held(button(root, 'Stop all')), false, 'Stop all is free for a retry');
+  // The site then says by itself that it is stopped: the doubt leaves.
+  socket.emit(connState(killed));
+  assert.deepEqual(told(root), ['You stopped everything', recoveryButtonLabels.reactivate]);
+  assert.doesNotMatch(root.textContent!, /Stop unconfirmed/);
 });
 
 test('should stop again after a stop and a recovery, without a reload', async (t) => {
