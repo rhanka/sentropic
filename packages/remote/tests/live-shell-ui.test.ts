@@ -930,3 +930,48 @@ test('should grant the catalogue credit again when a restricted connection becom
   fixture.sockets[0].emit(connState([]));
   assert.equal(credits(), 2, 'the return of the site grants the catalogue credit again');
 });
+
+test('should check the served bundle on restore and foreground, protecting input during the probe', async (t) => {
+  const { root, window, connect, terminal } = desktopFixture();
+  const doc = root.ownerDocument;
+  const script = doc.createElement('script');
+  script.setAttribute('type', 'module');
+  script.setAttribute('src', '/assets/app.js?v=aaaaaaaaaaaaaaaa');
+  doc.head.append(script);
+  let reloads = 0;
+  window.location.reload = () => { reloads++; };
+  const checks: (RequestCache | undefined)[] = [];
+  let version = 'aaaaaaaaaaaaaaaa';
+  const shell = await bootstrapRemoteShell(root, { connect, terminal, fetchImpl: async (url, init) => {
+    if (url === '/auth/session') return Response.json(sessionOk);
+    if (url !== '/') return new Response(null, { status: 404 });
+    checks.push(init?.cache);
+    return new Response(`<script type="module" src="/assets/app.js?v=${version}"></script>`);
+  } });
+  t.after(async () => { shell.dispose(); await window.happyDOM.close(); });
+  const show = (persisted: boolean) => window.dispatchEvent(Object.assign(new window.Event('pageshow'), { persisted }));
+  show(false);
+  assert.equal(checks.length, 0);
+  show(true);
+  await settleProbe();
+  assert.deepEqual(checks, ['no-store']);
+  assert.equal(reloads, 0);
+  version = 'bbbbbbbbbbbbbbbb';
+  doc.dispatchEvent(new window.Event('visibilitychange') as unknown as Event);
+  await settleProbe();
+  assert.equal(reloads, 1);
+  show(true);
+  const field = doc.createElement('textarea');
+  root.append(field);
+  field.value = 'unfinished';
+  await settleProbe();
+  assert.equal(reloads, 1);
+  field.remove();
+  show(true);
+  await settleProbe();
+  assert.equal(reloads, 2);
+  shell.dispose();
+  show(true);
+  await settleProbe();
+  assert.equal(reloads, 2);
+});

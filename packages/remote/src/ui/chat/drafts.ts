@@ -27,6 +27,7 @@ export function draftBook() {
       if (found) found.conversation.text = found.terminal.text = '';
       kept.delete(key(nodeId, sid));
     },
+    hasDrafts() { return [...kept.values()].some(({ conversation, terminal }) => conversation.text || terminal.text); },
     clear() { kept.clear(); },
   };
 }

@@ -613,6 +613,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     reconnect: renew,
     /** The person has stopped everything, or the site has said what became of it. */
     stopChanged: follow,
+    hasDrafts: drafts.hasDrafts,
     // This answer took a longer way than the list of the workstations: without one now, there is none.
     setSiteConnection(site: Partial<SiteConnection>) { empty.setSiteConnection(site); settle(); },
     localize() {
