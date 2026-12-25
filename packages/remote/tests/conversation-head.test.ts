@@ -22,7 +22,7 @@ async function head(t: TestContext, options?: Parameters<typeof conversation>[1]
     tap: (key: MessageKey) => button(page.root, says(key)).click(),
     sign: () => bar.querySelector('.remote-state [aria-hidden=true]'),
     /** What a person reads under the name. */
-    state: () => texts([...bar.querySelector('.remote-state')!.children].filter((node) => !node.matches('.st-visually-hidden, [hidden]'))).join(' · '),
+    state: () => texts([...bar.querySelector('.remote-state')!.children].filter((node) => !node.matches('.st-visually-hidden, [hidden]'))).filter(Boolean).join(' · '),
     /** The view that is pressed, then the one on screen. */
     shows: () => [texts(bar.querySelectorAll('[role=group] > [aria-pressed=true]')).join(),
       ['conversation', 'terminal-panel'].filter((id) => !page.root.querySelector<HTMLElement>('#' + id)!.hidden).join()],
