@@ -2,6 +2,7 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import * as headings from '../../../src/workstation/conversation/pane-title.js';
+import { CATALOGUE_MAX_ROWS } from '../../../src/workstation/local/h2a/runtime/remote-agent/types.js';
 import { findClaudeSession } from '../../../src/workstation/conversation/claude-session.js';
 import { SummaryPublisher, type SummaryBindings } from '../../../src/workstation/conversation/summary.js';
 import { shared, until } from './broker.js';
@@ -39,6 +40,19 @@ it('retains the verified title when the next heading times out, only for its own
     writeFileSync(join(fake.path, '..', sessionId + '.jsonl'), user('next', 'Fresh', { sessionId }));
     expect(await poll()).toMatchObject({ name: 'Claude Code', lastLine: 'Fresh' });
   } finally { miss.mockRestore(); }
+});
+
+it('evicts the least recently used title beyond two full catalogues', async () => {
+  const { sessions, poll } = watch([aiTitle('Known'), user('q', 'Go')]);
+  await poll();
+  const bound = sessions.get('terminal')!;
+  for (let i = 1; i < 2 * CATALOGUE_MAX_ROWS; i++) sessions.set('row' + i, bound);
+  await poll();
+  await poll({ sid: 'extra' });
+  expect(sessions.size).toBe(2 * CATALOGUE_MAX_ROWS);
+  expect(sessions.get('terminal')?.title?.name).toBe('Known');
+  expect(sessions.has('row1')).toBe(false);
+  expect(sessions.has('extra')).toBe(true);
 });
 
 it.each(['user', 'auto', undefined])('uses only an explicit user name on restart and resume (%s)', async nameSource => {
