@@ -12,6 +12,7 @@
 - **Conditional Paths**: none
 
 ## Plan / Todo
+- [x] Return 503 with a five-second delay during a site stop, retain 403 for removal or quarantine and separate the pairing lifetime from the renewable socket cutoff. Signed PostgreSQL enrollment passed.
 - [x] Exercise a real server replacement with an open page, lost and restored lease confirmation, owner passkeys and localized stop and removal. Both Chromium files passed 19/19.
 - [x] Prefer a valid Idempotency-Key, then a valid body orderId. Replay the released order with empty and malformed headers on PostgreSQL.
 - [x] BRNG-EX2. Run the joint smoke suite from the same verified Remote pin as the browser. This affects test selection only. Revert the image.mk prerequisite and source selection to roll back.
