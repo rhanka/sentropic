@@ -4,6 +4,7 @@ import type { TurnEvent } from './claude-turns.js';
 import type { LiveAsk } from './live-text.js';
 import { details, SEND_ANSWERS, unknown, type Details } from './approval.js';
 import type { SxPermission } from '../../trunk/index.js';
+import { screenedEvent } from './wire-screen.js';
 
 const MONTH = 30 * 24 * 60 * 60 * 1000;
 // The local clocks must agree on the wait start within one second. A
@@ -138,9 +139,9 @@ export class WaitNotices {
     if (!open) return [];
     const { turnId, displayId } = open;
     const events: TurnEvent[] = [];
-    if (open.shown) events.push({ turnId, kind: 'status',
-      data: { status: 'approval_resolved', metadata: { displayId, outcome: 'cancelled' } } });
-    if (open.own) events.push({ turnId, kind: 'done', data: { finishReason: 'stop' } });
+    if (open.shown) events.push(screenedEvent(turnId, 'status',
+      { status: 'approval_resolved', metadata: { displayId, outcome: 'cancelled' } }));
+    if (open.own) events.push(screenedEvent(turnId, 'done', { finishReason: 'stop' }));
     return events;
   }
 
@@ -157,9 +158,9 @@ export class WaitNotices {
     if (!this.#wait || !this.#offer || this.#open?.shown || !this.fresh(now)) return null;
     const displayId = this.#open?.displayId ?? `ask:${this.#wait.stamp}:${++serial}`;
     const own = this.#open || !turn || this.#wait.separate;
-    if (own && !this.#open) return { turnId: displayId, kind: 'status', data: { status: 'started', metadata: {} } };
-    const card = (content: Details): TurnEvent => ({ turnId: own ? displayId : turn!, kind: 'status',
-      data: { status: 'approval_required', metadata: { displayId, toolCallId: displayId, ...content, expiresAt: now + MONTH } } });
+    if (own && !this.#open) return screenedEvent(displayId, 'status', { status: 'started', metadata: {} });
+    const card = (content: Details): TurnEvent => screenedEvent(own ? displayId : turn!, 'status',
+      { status: 'approval_required', metadata: { displayId, toolCallId: displayId, ...content, expiresAt: now + MONTH } });
     const exact = this.#offer.exact && card(this.#offer.exact);
     return exact && encodable(exact) ? exact : card(this.#offer.content);
   }
