@@ -4,6 +4,7 @@ import type { ModelRow, SessionStore } from '../types.js';
 import type { Keyboard } from './keyboard.js';
 import type { PlainScreen } from './screen.js';
 import { TEXTS } from './texts.js';
+import { programOf } from '../engines/index.js';
 
 export interface ChoosingParts {
   readonly screen: PlainScreen;
@@ -51,16 +52,18 @@ export async function seatMenu({ keyboard, screen, models }: ChoosingParts): Pro
 export async function modelMenu(parts: ChoosingParts, offerToKeep: boolean): Promise<ModelRow | null> {
   const { keyboard, screen, models, env } = parts;
   if (!keyboard) return null;
+  let local = models.local?.() ?? [];
   for (;;) {
     // The models with tools first.
-    const rows = (await models.models()).filter(usable).sort((a, b) => Number(a.state === 'answers') - Number(b.state === 'answers'));
+    const rows = (local.length ? local : await models.models()).filter(usable).sort((a, b) => Number(a.state === 'answers') - Number(b.state === 'answers'));
     if (rows.length === 0) {
       screen.line('warning', TEXTS.noModel);
       if (!await seatMenu(parts)) return null;
       continue;
     }
     screen.text([TEXTS.modelsTitle, ...rows.map((row, index) => TEXTS.modelRow(String(index + 1), row))].join('\n'));
-    const choice = await pick(keyboard, screen, TEXTS.modelPrompt, rows.length, ['s']);
+    const choice = await pick(keyboard, screen, local.length ? TEXTS.localPrompt : TEXTS.modelPrompt, rows.length, local.length ? ['s', 'g'] : ['s']);
+    if (choice === 'g') { local = []; continue; }
     if (choice === 's') { await seatMenu(parts); continue; }
     if (typeof choice !== 'number') return null;
     const row = rows[choice]!;
@@ -78,7 +81,9 @@ export async function modelMenu(parts: ChoosingParts, offerToKeep: boolean): Pro
 /** The model of the start. Null when the owner leaves, or when nobody is there to choose. */
 export async function startModel(parts: ChoosingParts, wanted: string | null, configured: boolean): Promise<ModelRow | null> {
   const { screen, models, keyboard } = parts;
-  const rows = await models.models();
+  const local = models.local?.() ?? [];
+  if (local.length && wanted === null && keyboard) return modelMenu(parts, !configured);
+  const rows = local.length || (wanted && models.local && programOf(wanted)) ? local : await models.models();
   const found = wanted === null ? null : rows.find(({ id }) => id === wanted) ?? await models.find(wanted);
   const choice = chooseStart(wanted, found, rows);
   if (choice.kind === 'use') return choice.row;
@@ -94,7 +99,8 @@ export async function startModel(parts: ChoosingParts, wanted: string | null, co
 /** `/model <name>`: the exact name, or the only one that contains the word. */
 export async function namedModel({ screen, models }: ChoosingParts, words: string): Promise<ModelRow | null> {
   const [name = '', again] = words.trim().split(/\s+/);
-  const rows = await models.models(), near = rows.filter(({ id }) => id.includes(name));
+  const rows = models.local && programOf(name) ? models.local() : await models.models();
+  const near = rows.filter(({ id, local }) => !local && id.includes(name));
   const row = rows.find(({ id }) => id === name) ?? (near.length === 1 ? near[0]! : await models.find(name));
   if (!row) {
     screen.line('warning', near.length > 1 ? TEXTS.severalModels(near.map(({ id }) => id)) : TEXTS.modelRefused(name, TEXTS.unknownModel));

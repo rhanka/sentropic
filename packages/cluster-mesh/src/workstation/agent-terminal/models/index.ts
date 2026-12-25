@@ -1,9 +1,10 @@
 import type { ModelAccess, ModelRow } from '../types.js';
+import { localRows, programOf } from '../engines/index.js';
 import { TEXTS } from '../terminal/texts.js';
 import { createGateway, type Gateway, type GatewayOptions } from './gateway.js';
 import { enrolSeat, listAccounts, ModelProblem, type Account } from './h2a.js';
 import { readOutcomes, type Outcome } from './outcomes.js';
-import { refusalOf, SEATS, seatRows, type SeatRow } from './seats.js';
+import { refusalOf, seatRows, type SeatRow } from './seats.js';
 
 /** What stp reads in the catalog of llm-mesh. */
 export interface Catalog {
@@ -12,6 +13,8 @@ export interface Catalog {
   resolveRequestedTargets(input: { requestedModel: string }): { readonly kind: string; readonly targets?: readonly { readonly reason: string }[] };
 }
 export interface Models extends ModelAccess {
+  /** Installed programs, without opening the gateway or an account store. */
+  local?(): ModelRow[];
   /** The row of a name, also for a model that the gateway does not list now. Null when nobody knows this name. */
   find(id: string): Promise<ModelRow | null>;
   seats(): Promise<readonly SeatRow[]>;
@@ -48,12 +51,14 @@ export function createModels(options: ModelsOptions): Models {
     if (seat?.state === 'login') return { ...row, state: 'login', note: TEXTS.loginAsked };
     if (seat?.state === 'none') return { ...row, state: 'login', note: TEXTS.noSeat };
     if (calls.filter(({ model }) => model === id).at(-1)?.kind === 'unknown-model') return { ...row, state: 'down', note: TEXTS.notOffered };
-    return seat?.tools === false ? { ...row, state: 'answers', note: TEXTS.answersOnly } : { ...row, state: 'ready' };
+    return { ...row, state: 'ready' };
   }
 
+  let opened = false;
+  const ensure = () => { opened = true; return gateway.ensure(); };
   const listed = (): Promise<readonly { id: string; provider: string }[]> => list().finally(() => gateway.used());
   async function list(): Promise<readonly { id: string; provider: string }[]> {
-    const { endpoint, token } = await gateway.ensure();
+    const { endpoint, token } = await ensure();
     const response = await fetch(`${endpoint}/v1/models`, { headers: { 'x-api-key': token }, redirect: 'error', signal: AbortSignal.timeout(10_000) }).catch(() => null);
     const data = response?.ok ? ((await response.json()) as { data?: unknown }).data : null;
     if (!Array.isArray(data)) throw new ModelProblem(TEXTS.modelsUnreadable);
@@ -62,9 +67,10 @@ export function createModels(options: ModelsOptions): Models {
   }
 
   const models: Models = {
-    ensure: () => gateway.ensure(),
+    local: () => localRows(options.env, options.folder),
+    ensure,
     used: () => gateway.used(),
-    stop: () => gateway.stop(),
+    stop: async () => { if (opened) await gateway.stop(); },
     async models() {
       const [list, mine, names] = await Promise.all([listed(), accounts(), catalog()]);
       const calls = outcomes(), seats = seatRows(mine, calls);
@@ -74,13 +80,15 @@ export function createModels(options: ModelsOptions): Models {
         const { kind, targets = [] } = names.resolveRequestedTargets({ requestedModel: id });
         return kind === 'known' && targets.length > 0 && targets.every(({ reason }) => reason === 'exact');
       };
-      return list.filter(({ id }) => own(id)).map(({ id, provider }) => rowOf(id, provider, names, seats, calls));
+      return [...list.filter(({ id, provider }) => !programOf(id, provider) && own(id))
+        .map(({ id, provider }) => rowOf(id, provider, names, seats, calls)), ...localRows(options.env, options.folder)];
     },
     async find(id) {
+      if (programOf(id)) return localRows(options.env, options.folder).find(row => row.id === id) ?? null;
       const known = (await models.models()).find((row) => row.id === id);
       if (known) return known;
       const names = await catalog(), profile = names.modelProfiles.find(({ modelId }) => modelId === id);
-      if (!profile) return null;
+      if (!profile || programOf(id, profile.providerId)) return null;
       const calls = outcomes(), row = rowOf(id, profile.providerId, names, seatRows(await accounts(), calls), calls);
       // The seat works and the gateway still does not list the model.
       return row.state === 'ready' || row.state === 'answers' ? { ...row, state: 'down', note: TEXTS.notOffered } : row;
@@ -91,6 +99,7 @@ export function createModels(options: ModelsOptions): Models {
       return { worked, reloaded: worked ? await gateway.reload() : true };
     },
     async explain(id, since) {
+      if (programOf(id)) return null;
       // The gateway writes its line just after its answer.
       for (let attempt = 0; attempt < LOG_TRIES; attempt += 1) {
         const last = outcomes().filter(({ model, at }) => model === id && Date.parse(at) >= since).at(-1);
@@ -99,7 +108,7 @@ export function createModels(options: ModelsOptions): Models {
       }
       return null;
     },
-    tryAgain: ({ note: _note, ...row }) => ({ ...row, state: SEATS.find(({ provider }) => provider === row.provider)?.tools === false ? 'answers' : 'ready' }),
+    tryAgain: ({ note: _note, ...row }) => ({ ...row, state: 'ready' }),
   };
   return models;
 }
