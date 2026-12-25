@@ -524,7 +524,7 @@ export class RemoteBroker {
   readonly #authorizer: BrokerOperationAuthorizer;
   readonly #v1ExpiresAtMs?: number;
   readonly #controlStateStore?: ControlStateStore;
-  readonly #isGenerationConfirmed?: () => boolean;
+  readonly #isGenerationConfirmed: () => boolean;
   readonly #isSuperseded?: () => boolean;
   readonly #barrierComplete?: () => boolean;
   readonly #authorityValid?: () => boolean;
@@ -568,8 +568,10 @@ export class RemoteBroker {
     this.#durableAudit = options?.durableAudit ?? false;
     this.#v1ExpiresAtMs = options?.v1ExpiresAtMs;
     this.#controlStateStore = options?.controlState;
-    this.#isGenerationConfirmed = options?.isGenerationConfirmed;
     this.#isSuperseded = options?.isSuperseded;
+    // Supersession wins even if a generation probe still reports the old lease.
+    const confirmed = options?.isGenerationConfirmed;
+    this.#isGenerationConfirmed = () => !this.#isSuperseded?.() && (!confirmed || confirmed());
     this.#barrierComplete = options?.barrierComplete;
     this.#authorityValid = options?.authorityValid;
     this.#authorityExpiresAtMs = options?.authorityExpiresAtMs;
@@ -1069,7 +1071,7 @@ export class RemoteBroker {
    * `ctl.recover` exchange — no catalogue, no `term.*`.
    */
   restrictedReason(): RestrictedReason | undefined {
-    if (this.#isGenerationConfirmed !== undefined && !this.#isGenerationConfirmed()) return 'broker-generation-unconfirmed';
+    if (!this.#isGenerationConfirmed()) return 'broker-generation-unconfirmed';
     const snap = this.#controlStateStore?.snapshot();
     if (!snap) return undefined;
     if (snap.killed) return 'killed';
@@ -1084,7 +1086,7 @@ export class RemoteBroker {
    * durable latch is set; `brokerFencePending` is published on `conn.state`.
    */
   brokerFencePending(): boolean {
-    if (this.#isGenerationConfirmed !== undefined && !this.#isGenerationConfirmed()) return true;
+    if (!this.#isGenerationConfirmed()) return true;
     if (this.#barrierComplete !== undefined && !this.#barrierComplete()) return true;
     return false;
   }
@@ -1159,7 +1161,7 @@ export class RemoteBroker {
           : snap?.recoveryRequired
             ? 'recovery_required' as const
             : undefined;
-    const generationConfirmed = this.#isGenerationConfirmed === undefined || this.#isGenerationConfirmed();
+    const generationConfirmed = this.#isGenerationConfirmed();
     const authorityValid = this.#authorityValid === undefined || this.#authorityValid();
     const barrierComplete = this.#barrierComplete === undefined || this.#barrierComplete();
     const clockQualified = this.#clockQualified === undefined || this.#clockQualified();
@@ -1393,7 +1395,7 @@ export class RemoteBroker {
     }
     const snap = this.#controlStateStore?.snapshot();
     const now = this.#clock.now();
-    const generationConfirmed = this.#isGenerationConfirmed === undefined || this.#isGenerationConfirmed();
+    const generationConfirmed = this.#isGenerationConfirmed();
     const refuse = (reason: ControlRefusalReason | undefined): void => {
       this.#audit.record('control-refused', 1, {
         connectionId: browser.id,
@@ -1431,7 +1433,7 @@ export class RemoteBroker {
       // term stays vacuous (as before).
       keyEligible: this.#pinnedKeyFingerprint === undefined ||
         !snap.revokedNodeFingerprints.includes(this.#pinnedKeyFingerprint),
-      supersededOrDraining: !this.#accepting || (this.#isGenerationConfirmed !== undefined && !this.#isGenerationConfirmed()),
+      supersededOrDraining: !this.#accepting || !this.#isGenerationConfirmed(),
     });
     if (!init.ok) return refuse(this.#refusalReason(init));
 
