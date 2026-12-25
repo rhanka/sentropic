@@ -94,6 +94,19 @@ test('a control that the site confirms a moment later still sends', (t) => {
   assert.deepEqual(texts(), ['Go on']);
 });
 
+test('what waits for control does not wait for the end of a repair too: when control comes in the middle of one, it is told at once', (t) => {
+  const { view, windows, control } = watched(t);
+  const told: string[] = [];
+  view.withControl(() => { told.push('left'); }, () => { told.push('dropped'); });
+  control(ticket);
+  // Some output is lost: the terminal opens again, and its whole screen is still to come.
+  view.receive({ ...opened, gap: true, latestSeq: 2, v: 1, s: 3 });
+  windows[0].proved!();
+  assert.deepEqual(told, []);
+  control({ state: 'granted', epoch: 1 });
+  assert.deepEqual(told, ['dropped']);
+});
+
 for (const [when, early] of [['while the lines of the past come again', true], ['once the output of now is there', false]] as const) {
   test(`a text that waits for control does not leave when the terminal opens again meanwhile and control comes ${when}`, (t) => {
     const { view, field, send, windows, control, texts, says } = watched(t);
