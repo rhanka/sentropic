@@ -187,6 +187,32 @@ for (const [way, happens] of Object.entries(ways)) {
   });
 }
 
+test('a session opened while its site holds says that it resumes, then opens by itself, once and with all of its lines', async (t) => {
+  const site = start();
+  const p = page(t, site);
+  site.workstation(row);
+  p.pump();
+  // The person taps before the page hears of it.
+  site.silence();
+  p.opens();
+  for (let time = 0; time < 4; time++) {
+    site.beat();
+    p.pump();
+    assert.deepEqual(p.shown(), { status: en('terminal.resuming'), text: '', open: ['Close terminal'] });
+  }
+  site.answer();
+  site.beat();
+  p.pump();
+  const back = site.workstation(row);
+  site.beat();
+  p.pump();
+  back.writes('all of it');
+  p.pump();
+  site.beat();
+  p.pump();
+  assert.deepEqual([p.shown().status, p.shown().text, back.asked(), back.keys()], [en('control.released'), 'all of it', [null], 0]);
+});
+
 test('a quarantine takes the terminal away until a person lifts it, then it comes back by itself with all of its lines', async (t) => {
   const { site, p } = await reading(t);
   await site.quarantine();
