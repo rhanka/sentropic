@@ -39,15 +39,11 @@ const connectText = [
   "h2a remote on 'SESSION_NAME' --confirm on",
 ].join('\n');
 
-function connStateFrame(
-  mode: 'full' | 'restricted',
-  control: 'active' | 'killed' | 'quarantined' | 'recovery-required',
-  latches: readonly ('killed' | 'quarantined' | 'recovery-required')[],
-  brokerFencePending = false,
-  recoveryAvailable = false,
-) {
-  return { t: 'conn.state' as const, ch: 0 as const, mode, control, controlGrant: false, latches, recoveryAvailable, brokerFencePending, persisted: true, stateGeneration: null };
-}
+/** What the site says of itself: it serves, unless a lock or `more` says the contrary. */
+const connState = (latches: readonly ('killed' | 'quarantined')[], more: object = {}) => ({
+  t: 'conn.state', ch: 0, mode: latches.length ? 'restricted' : 'full', control: latches[0] ?? 'active', controlGrant: false, latches,
+  brokerFencePending: false, persisted: true, stateGeneration: null, ...more,
+}) as never;
 
 function makeFetch(responses: Record<string, { status: number; body?: unknown }>) {
   const calls: { url: string; method: string; credentials?: RequestCredentials }[] = [];
@@ -405,13 +401,7 @@ test('should reconnect with bounded backoff, confirm Stop all, and build CSP-cle
   button(fixture.root, 'Confirm stop all').click();
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.ok(calls.some((call) => call.method === 'POST' && call.url === '/api/v1/kill' && call.credentials === 'same-origin'));
-  // The status line is derived from the three stop facts, not an absolute claim.
-  assert.match(fixture.root.textContent!, /Stop active on the server that answered\. Stop recorded\. Workstation confirmed\./);
-  // The three kill facts render as separate lines.
-  const facts = [...fixture.root.querySelectorAll<HTMLElement>('.remote-kill-facts p')].map((p) => p.textContent);
-  assert.ok(facts.includes('Stop active on the server that answered.'));
-  assert.ok(facts.includes('Stop recorded.'));
-  assert.ok(facts.includes('Workstation confirmed.'));
+  assert.match(fixture.root.querySelector('.remote-latch-banner')!.textContent!, /^You stopped everything/);
   assert.equal(fixture.window.localStorage.length + fixture.window.sessionStorage.length, 0);
   const result = spawnSync(process.execPath, [fileURLToPath(new URL('../build.mjs', import.meta.url))], { encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr);
@@ -981,68 +971,45 @@ test('should show the connection commands again when the connected workstation g
   assert.equal(fixture.root.querySelector('.st-codeSnippet code')?.textContent, connectText);
 });
 
-test('should hide the connection commands while a latch locks the site and show them again after recovery', async (t) => {
+test('an empty page says that the site resumes while it holds, and what to do once a stop is lifted', async (t) => {
   const fixture = browserFixture();
   const app = mountRemote(fixture.root, fixture);
   t.after(async () => { app.dispose(); await fixture.window.happyDOM.close(); });
-  fixture.sockets[0].ready();
+  const [socket] = fixture.sockets;
+  socket.ready();
   app.setSiteConnection(siteConnection);
-  const root = fixture.root;
-  assert.equal(root.querySelector('.st-codeSnippet code')?.textContent, connectText);
-  const locked = 'The site is locked. Unlock it at the top of this page first.';
-  for (const [control, latches] of [
-    ['recovery-required', ['recovery-required']],
-    ['killed', ['killed']],
-    ['quarantined', ['quarantined']],
-  ] as const) {
-    fixture.sockets[0].emit(connStateFrame('restricted', control, latches, false, true));
-    assert.equal(root.querySelector('.st-empty-state__message')?.textContent, locked);
-    same(root.querySelector('.st-codeSnippet code'), null);
-    assert.deepEqual([...root.querySelectorAll('button')].map(b => b.textContent ?? '').filter(name => /copy/i.test(name)), []);
+  const panel = fixture.root.querySelector<HTMLElement>('.st-empty-state')!;
+  const list = () => [...fixture.root.querySelectorAll('aside [role=status], st-chat-session-list')].map((node) => node.textContent).join('');
+  /** The title and the words of the panel, its commands, and whether it offers to check again. */
+  const shown = () => panel.hidden ? [] : [...panel.querySelectorAll('h2, .st-empty-state__content p')].map((node) => node.textContent)
+    .concat(panel.querySelector('code')?.textContent ?? [], button(panel, messages['empty.again'][fixture.window.document.documentElement.lang === 'fr' ? 'fr' : 'en']).hidden ? [] : 'again');
+  const free = shown();
+  assert.deepEqual(free.slice(2), [connectText, 'again']);
+
+  // A silent database, an audit that does not write, and a lock that this page has never heard of: nobody has to do anything.
+  for (const more of [{ reason: 'broker-generation-unconfirmed', brokerFencePending: true }, { reason: 'audit-unavailable' }, { control: 'held', latches: ['held'] }]) {
+    socket.emit(connState([], { mode: 'restricted', ...more }));
+    assert.deepEqual([shown(), list()], [['Resuming…', 'The site resumes by itself.'], '']);
   }
   fixture.window.document.documentElement.lang = 'fr';
   app.localize();
-  assert.equal(root.querySelector('.st-empty-state__message')?.textContent,
-    'Le site est verrouillé. Déverrouille-le d’abord en haut de cette page.');
-  same(root.querySelector('.st-codeSnippet code'), null);
-  fixture.sockets[0].emit(connStateFrame('full', 'active', []));
-  assert.equal(root.querySelector('.st-codeSnippet code')?.textContent, connectText);
-});
+  assert.deepEqual([shown(), list()], [['Reprise en cours…', 'Le site reprend seul.'], '']);
+  fixture.window.document.documentElement.lang = 'en';
+  app.localize();
+  socket.emit(connState([]));
+  assert.deepEqual(shown(), free);
 
-test('should hide the connection commands while a latch locks the site even with a workstation connected', async (t) => {
-  const fixture = browserFixture();
-  const app = mountRemote(fixture.root, fixture);
-  t.after(async () => { app.dispose(); await fixture.window.happyDOM.close(); });
-  fixture.sockets[0].ready();
-  app.setSiteConnection(siteConnection);
-  const root = fixture.root;
-  fixture.sockets[0].emit(snapshotPart(1, 'studio', 'a', [work]));
-  fixture.sockets[0].emit(snapshotEnd(2, 'studio', 'a'));
-  assert.equal(root.querySelector('.st-empty-state__title')?.textContent, 'Select a session');
-  fixture.sockets[0].emit(connStateFrame('restricted', 'recovery-required', ['recovery-required'], false, true));
-  assert.equal(root.querySelector('.st-empty-state__message')?.textContent,
-    'The site is locked. Unlock it at the top of this page first.');
-  same(root.querySelector('.st-codeSnippet code'), null);
-  assert.deepEqual([...root.querySelectorAll('button')].map(b => b.textContent ?? '').filter(name => /copy/i.test(name)), []);
-  fixture.sockets[0].emit(connStateFrame('full', 'active', []));
-  assert.equal(root.querySelector('.st-empty-state__title')?.textContent, 'Select a session');
-});
-
-test('should name the recovery button only while recovery is available', async (t) => {
-  const fixture = browserFixture();
-  const app = mountRemote(fixture.root, fixture);
-  t.after(async () => { app.dispose(); await fixture.window.happyDOM.close(); });
-  fixture.sockets[0].ready();
-  app.setSiteConnection(siteConnection);
-  const root = fixture.root;
-  assert.equal(root.querySelector('.st-codeSnippet code')?.textContent, connectText);
-  const waiting = 'The site is locked. Wait for the message at the top of this page to clear.';
-  const button = 'The site is locked. Unlock it at the top of this page first.';
-  fixture.sockets[0].emit(connStateFrame('restricted', 'recovery-required', ['recovery-required'], true, false));
-  assert.equal(root.querySelector('.st-empty-state__message')?.textContent, waiting);
-  same(root.querySelector('.st-codeSnippet code'), null);
-  fixture.sockets[0].emit(connStateFrame('restricted', 'recovery-required', ['recovery-required'], false, true));
-  assert.equal(root.querySelector('.st-empty-state__message')?.textContent, button);
+  // The card at the top of the page speaks alone of a lock.
+  for (const [latch, after] of [['quarantined', free], ['killed', ['No workstation connected.', messages['stop.restart'].en]]] as const) {
+    socket.emit(connState([latch]));
+    assert.deepEqual([shown(), list()], [[], ''], latch);
+    socket.emit(connState([]));
+    assert.deepEqual(shown(), after, latch);
+  }
+  assert.equal(list(), '', 'it is not said twice');
+  // The workstation is back, and shares nothing yet.
+  socket.emit({ ...snapshotEnd(1, 'desk', 'a'), partCount: 0, totalRows: 0 });
+  assert.deepEqual([shown()[0], shown()[2]], ['No sessions available', "h2a remote on 'SESSION_NAME' --confirm on"]);
 });
 
 test('should hide the connection commands while the predecessor barrier is pending', async (t) => {
