@@ -123,7 +123,12 @@ for (const theme of ['light', 'dark'] as const) {
     await panel.getByText(fr('empty.redo')).waitFor();
     assert.match(await commands.first().innerText(), /H2A_REMOTE_ENROLMENT_REF='[^']+'\s+h2a remote down\s+h2a remote up --confirm up$/);
     assert.equal(await commands.last().innerText(), "h2a remote on 'SESSION_NAME' --confirm on");
-    for (const width of [412, 360]) assert.deepEqual(await overflowing(page, width), [], `${width} px`);
+    for (const width of [412, 360]) {
+      assert.deepEqual(await overflowing(page, width), [], `${width} px`);
+      await page.setViewportSize({ width, height: 900 });
+      const lines = await commands.locator('span').evaluateAll((options) => options.map((option) => [option.textContent, option.getClientRects().length]));
+      assert.deepEqual(lines, [['--confirm', 1], ['--confirm', 1]], `${width} px: no option goes over two lines`);
+    }
     await shoot(page, 'commands');
     await page.setViewportSize({ width: 360, height: 780 });
     await page.screenshot({ path: `/shots/open-${theme}-commands-360.png`, animations: 'disabled' });

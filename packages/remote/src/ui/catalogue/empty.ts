@@ -70,11 +70,18 @@ export function sessionEmptyState(doc: Document) {
     setText(text, key);
     return text;
   }
-  /** One command for each step. Its number is drawn beside it, and never copied with it. */
+  /**
+   * One command for each step. Its number is drawn beside it, and never copied with it. An option stays in one piece: a person
+   * reads it on a phone and types it on the workstation, where `-- confirm` is something else.
+   */
   function block(steps: readonly string[], numbered = true) {
     const snippet = Object.assign(make('pre', 'st-codeSnippet st-typography--align-start'), { dir: 'ltr' });
-    snippet.append(...steps.map((step, at) =>
-      Object.assign(make('code', 'st-codeSnippet__code' + (numbered ? ' remote-step' : '')), { textContent: at + 1 < steps.length ? step + '\n' : step })));
+    snippet.append(...steps.map((step, at) => {
+      const code = make('code', 'st-codeSnippet__code' + (numbered ? ' remote-step' : ''));
+      const parts = (at + 1 < steps.length ? step + '\n' : step).split(/(--\w+)/);
+      code.append(...parts.map((part, odd) => odd % 2 ? Object.assign(make('span', 'remote-option'), { textContent: part }) : part));
+      return code;
+    }));
     return snippet;
   }
 
