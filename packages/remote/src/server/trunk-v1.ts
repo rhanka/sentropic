@@ -557,8 +557,9 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
       : { t: 'err', ch: 0, code: 'handshake_busy', retryable: true, retryAfterMs: 5_000 });
   }
 
-  function rejectIfControlFenced(link: Link): boolean {
-    if (link.fingerprint && controlState.isKeyRevoked(link.fingerprint)) {
+  // A question passes the same gates with the key it proved, without holding it.
+  function rejectIfControlFenced(link: Link, fingerprint = link.fingerprint): boolean {
+    if (fingerprint && controlState.isKeyRevoked(fingerprint)) {
       emit(link, { t: 'err', ch: 0, code: 'public-key-revoked', retryable: false });
       shutdown(link, 'protocol-error', WS_POLICY_VIOLATION);
       return true;
@@ -833,7 +834,9 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
 
   function validQuery(record: Record<string, unknown>): boolean {
     const id = (value: unknown) => typeof value === 'string' && value.length > 0 && value.length <= 128;
+    const { signature } = record;
     return Object.keys(record).sort().join() === QUERY_FIELDS.join() && record.s === 1 &&
+      record.ch === 0 && record.t === 'link.query' && typeof signature === 'string' &&
       id(record.nodeId) && id(record.enrolmentRef) && isPositiveIntArray(record.protocolVersions) &&
       record.protocolVersions.includes(2) && typeof record.clientTime === 'number' &&
       Number.isSafeInteger(record.clientTime) && record.clientTime >= 0;
@@ -873,7 +876,8 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
     if (clock.now() - issued.issuedAt >= NONCE_TTL_MS) return refuse(link, 'auth-refused', 'challenge-expired');
     if (!validQuery(record)) return refuse(link, 'auth-refused', 'invalid-record');
     const sigBytes = decodeSignature(record.signature);
-    if (!sigBytes) return refuse(link, 'auth-refused', 'invalid-signature');
+    // The workstation signs canonical base64 only (cluster-mesh link-query.ts).
+    if (!sigBytes || sigBytes.toString('base64') !== record.signature) return refuse(link, 'auth-refused', 'invalid-signature');
     const signed = queryBytes(issued, record);
     lookup(link, record.nodeId as string, record.enrolmentRef as string, (approved) => {
       if (link.closed || !preAuth.has(link) || link.challenge !== issued || link.query !== 'pending') return;
@@ -887,6 +891,14 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
       }
       if (!valid) return refuse(link, 'auth-refused', 'invalid-signature');
       const fingerprint = computeKeyFingerprint(approved.publicKey);
+      // Verified first, then every gate a connection proof meets, with its
+      // refusal: a revoked key, a latch or a doubtful generation learns nothing.
+      if (hardExpired || clock.now() >= config.v1ExpiresAtMs) return refuse(link, 'timebox-expired', 'v1-timebox-expired');
+      if (rejectIfControlFenced(link, fingerprint)) return;
+      if (config.authority) {
+        const owner = config.authority();
+        if (!owner || clock.now() >= owner.authorityExpiresAtMs) return refuse(link, 'auth-refused', 'broker-generation-unconfirmed');
+      }
       const answer = (proven: boolean) => {
         if (link.closed || !preAuth.has(link) || link.challenge !== issued || link.query !== 'pending') return;
         link.query = 'answered';

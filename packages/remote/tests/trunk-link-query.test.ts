@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { test } from 'node:test';
 import type { BrokerAudit } from '../src/audit/broker.ts';
-import { InMemoryControlStateStore } from '../src/server/control-state-store.ts';
+import { computeKeyFingerprint, InMemoryControlStateStore } from '../src/server/control-state-store.ts';
 import { canonicalBytes, encodeRecord, FrameDecoder } from '../src/server/jcs-wire.ts';
 import { createTrunkAdapter } from '../src/server/trunk-v1.ts';
 import type { TrunkAdapter, TrunkConfig, UpgradeSocket } from '../src/server/trunk-v1.ts';
@@ -335,16 +335,17 @@ async function asked(adapter: TrunkAdapter) {
   return peer.records().at(-1)!;
 }
 
-test('answers occupied whenever this process cannot rule out another server', async () => {
+test('never answers clear while this process cannot rule out another server', async () => {
   // Each doubt appears after the hello: the dial itself refuses a site that already doubts.
-  const doubts: [string, (sure: () => boolean, now: () => number) => Partial<TrunkConfig>][] = [
-    ['generation unconfirmed', (sure) => ({ generationConfirmed: sure })],
-    ['predecessor barrier pending', (sure) => ({ barrierComplete: sure })],
-    ['doubtful clock', (sure) => ({ clockQualified: sure })],
-    ['no authority', (sure) => ({ authority: () => sure() ? { brokerGeneration: 1, bootId: 'b', stateGeneration: 1, trunkId: '', authorityExpiresAtMs: timeboxEnd } : undefined })],
-    ['authority window over', (sure, now) => ({ authority: () => ({ brokerGeneration: 1, bootId: 'b', stateGeneration: 1, trunkId: '', authorityExpiresAtMs: sure() ? timeboxEnd : now() }) })],
+  // A doubt a connection proof is refused for gets the same refusal; the others, occupied.
+  const doubts: [string, (sure: () => boolean, now: () => number) => Partial<TrunkConfig>, string][] = [
+    ['generation unconfirmed', (sure) => ({ generationConfirmed: sure }), 'broker-generation-unconfirmed'],
+    ['predecessor barrier pending', (sure) => ({ barrierComplete: sure }), 'broker-fence-pending'],
+    ['doubtful clock', (sure) => ({ clockQualified: sure }), 'occupied'],
+    ['no authority', (sure) => ({ authority: () => sure() ? { brokerGeneration: 1, bootId: 'b', stateGeneration: 1, trunkId: '', authorityExpiresAtMs: timeboxEnd } : undefined }), 'broker-generation-unconfirmed'],
+    ['authority window over', (sure, now) => ({ authority: () => ({ brokerGeneration: 1, bootId: 'b', stateGeneration: 1, trunkId: '', authorityExpiresAtMs: sure() ? timeboxEnd : now() }) }), 'broker-generation-unconfirmed'],
   ];
-  for (const [name, doubt] of doubts) {
+  for (const [name, doubt, expected] of doubts) {
     let sure = true;
     let now = () => 0;
     const { adapter, events, clock } = site({ config: doubt(() => sure, () => now()) });
@@ -353,9 +354,11 @@ test('answers occupied whenever this process cannot rule out another server', as
     sure = false;
     peer.send(query(peer));
     await settle();
-    assert.equal(peer.last('link.state').state, 'occupied', name);
-    assert.equal(peer.closes, 0, name);
-    assert.deepEqual(events, [], name);
+    const answer = peer.records().at(-1)!;
+    assert.equal(answer.t === 'link.state' ? answer.state : answer.code, expected, name);
+    assert.equal(peer.types().includes('link.state'), expected === 'occupied', name);
+    assert.equal(peer.closes, expected === 'occupied' ? 0 : 1, name);
+    assert.deepEqual(events.filter((event) => event !== 'auth-refused'), [], name);
   }
 });
 
@@ -386,7 +389,7 @@ test('a local link or a local doubt answers occupied without asking the shared s
   barrier = false;
   peer.send(query(peer));
   await settle();
-  assert.equal(peer.last('link.state').state, 'occupied');
+  assert.equal(peer.last('err').code, 'broker-fence-pending');
   assert.equal(reads, 1);
 });
 
@@ -403,4 +406,78 @@ test('a link authenticated while the shared state is read still makes the answer
   release(true);
   await settle();
   assert.equal(peer.last('link.state').state, 'occupied');
+});
+
+// Each gate of a connection proof, applied after the hello: the question gets
+// the refusal the proof gets, before any answer, so a revoked key or a latch
+// learns nothing about the links of its key.
+const gates: [string, (control: InMemoryControlStateStore) => void | Promise<unknown>, string][] = [
+  ['revoked key', () => {}, 'public-key-revoked'],
+  ['site stop', (control) => control.restrict('killed'), 'handshake_busy'],
+  ['quarantine', (control) => control.restrict('quarantined'), 'node-quarantined'],
+];
+for (const [name, close, code] of gates) {
+  test(`refuses a question for a ${name} exactly as a connection proof`, async () => {
+    const outcome = async (record: (peer: Peer) => Record<string, unknown>) => {
+      const clock = new Clock();
+      const control = new InMemoryControlStateStore({ now: () => clock.now(),
+        initial: name === 'revoked key' ? { revokedNodeFingerprints: [computeKeyFingerprint(keys.publicKey)] } : {} });
+      const { adapter } = site({ config: { clock, controlState: control } });
+      const peer = dial(adapter);
+      await close(control);
+      peer.send(record(peer));
+      await settle();
+      return [peer.records().at(-1)!.code, peer.types().includes('link.state'), peer.closes];
+    };
+    const asked = await outcome((peer) => query(peer));
+    assert.deepEqual(asked, await outcome((peer) => auth(peer)));
+    assert.deepEqual(asked, [code, false, 1]);
+  });
+}
+
+test('refuses a question past the v1 deadline exactly as a connection proof', async () => {
+  const outcome = async (record: (peer: Peer) => Record<string, unknown>) => {
+    const clock = new Clock();
+    let late = 0;
+    // Time moves past the deadline without the timebox timer firing first.
+    const { adapter } = site({ config: { v1ExpiresAtMs: 1_000,
+      clock: { now: () => clock.now() + late, schedule: (ms, run) => clock.schedule(ms, run) } } });
+    const peer = dial(adapter);
+    late = 1_000;
+    peer.send(record(peer));
+    await settle();
+    return [peer.records().at(-1)!.code, peer.types().includes('link.state')];
+  };
+  const asked = await outcome((peer) => query(peer));
+  assert.deepEqual(asked, await outcome((peer) => auth(peer)));
+  assert.deepEqual(asked, ['v1-timebox-expired', false]);
+});
+
+test('a link held for its duplicate probe never lets a question through', async () => {
+  const { adapter } = site();
+  const first = await connect(adapter);
+  const second = dial(adapter);
+  second.send(auth(second));
+  await settle();
+  assert.equal(second.last('err').code, 'node-quarantined');
+  assert.equal(typeof first.last('ping').probeId, 'string');
+  // The probe latches the site: a later dial is refused before any question.
+  const peer = new Peer();
+  assert.equal(adapter.dial(new Request('https://preprod.remote.sent-tech.ca/trunk/v1', { headers: upgrade }), peer), undefined);
+  assert.equal(peer.last('err').code, 'node-quarantined');
+});
+
+test('refuses a question on another channel or with a non-canonical signature', async () => {
+  const { adapter } = site();
+  for (const change of [{ ch: 5 }, { signature: null }]) {
+    const peer = dial(adapter);
+    const record = query(peer);
+    const signature = String(record.signature);
+    // Same 64 bytes, other text: base64 without its padding is still decoded alike.
+    const altered = change.signature === null ? { signature: signature.replace(/=+$/u, '') + 'A=' } : change;
+    peer.send({ ...record, ...altered });
+    await settle();
+    assert.equal(peer.types().includes('link.state'), false, JSON.stringify(change));
+    assert.equal(peer.closes, 1);
+  }
 });
