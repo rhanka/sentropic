@@ -1,64 +1,222 @@
-# Feature: Read a Claude session from Remote (`integ/cluster-mesh-remote-conversation`)
+# Feature: Remote survives a short database outage (`fix/remote-db-outage-resilience`)
 
 ## Objective
-- [ ] From Remote, a person reads the conversation of a shared Claude session running on their workstation, sees what it writes and what it waits for, and opens its terminal at the present; the workstation decides what may leave.
+- [x] Keep grants fenced during an outage and allow fresh control only after the same broker proves ownership again.
 
 ## Scope / Guardrails
-- [x] Scope limited to `packages/cluster-mesh`, the release versions (`BRCV-EX1`) and the Remote unlock test (`BRCV-EX3`).
-- [x] No migration, no route, no new runtime dependency.
-- [x] Make-only workflow; `ENV=test-cm-conversation` as the last argument; heavy gates run in the CI.
-- [x] Isolated worktree `tmp/cm-integration`; the root workspace stays untouched.
-- [x] All new text in English; no attribution trailer; no force-push; no merge to main from this session.
-- [ ] Commits of at most 150 changed lines: not met for 4 of 190 non-merge commits before this plan (largest 252), nor for the commit that replaces the inherited plan.
+- [x] Merged `origin/main` at `d5e4dedd48` after #1355 and retargeted draft #1356 to main. One branch, one test process, pinned local images, no public ports, `ENV=test-remote-dboutage`. Production needs owner approval.
 
-## Branch Scope Boundaries (MANDATORY)
-- **Allowed Paths (implementation scope)**:
-  - `BRANCH.md`
-  - `packages/cluster-mesh/**`
-  - `packages/remote/tests/browser-gate/unlock.browser.ts`
-- **Forbidden Paths (must not change in this branch)**:
-  - `Makefile`
-  - `docker-compose*.yml`
-  - `.cursor/rules/**`
-  - `plan/NN-BRANCH_*.md`
-  - `api/**`, `ui/**`, `apps/**` and `packages/remote/**`, except under `BRCV-EX1` and `BRCV-EX3`
-- **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
-  - `package-lock.json`
-  - `api/package-lock.json`
-  - `packages/remote/package.json`
-  - `.github/workflows/**`
-- **Exception process**:
-  - Declare exception ID `BRCV-EXn` in `## Feedback Loop` before touching any conditional/forbidden path.
-  - Include reason, impact, and rollback strategy.
+## Branch Scope Boundaries
+- **Allowed Paths**: `BRANCH.md`, `packages/remote/src/main.ts`, `packages/remote/src/server/**`, `packages/remote/src/audit/**`, `packages/remote/src/broker/**`, `packages/remote/src/health/probes.ts`, `packages/remote/src/ui/catalogue/conn-state.ts`, `packages/remote/tests/**`, `packages/remote/README.md`, `packages/remote/Makefile`, `packages/remote/deploy/sql/step-up-schema.sql`, `packages/remote/equivalence.json`
+- **Forbidden Paths**: `Makefile`, `docker-compose*.yml`, `.cursor/rules/**`, `.github/**`, `packages/cluster-mesh/**`
+- **Conditional Paths**: `packages/remote/src/ui/terminal/view.ts` under BRDB-EX3, `packages/remote/src/ui/i18n/messages.ts` under BRDB-EX4
+
+## Round 6 · PR #1356
+- [x] Owner round 6 supersedes B6 for recovery and changes the page notification for B3. Five PostgreSQL cases failed at `78fecb7090`. A sleep or clock jump installs the recovery latch. A successor fences the old broker. Both reached `src/broker/broker.ts:1706-1720` and the generic end at `src/ui/terminal/view.ts:1401`.
+- [x] Keep recovery on the same browser channel until owner approval, a locked heartbeat and the checked list. During supersession send the retry hint and synchronously retire the old channel before socket close. No new workstation codes. Updated the protocol pin under BRDB-EX2. All ten focused PostgreSQL cases passed, including the early redial with an obsolete state generation and the next signed redial from sequence 1.
+- [x] Fourteen assertions exposed missing exit reasons. Report the local kill and hard deadlines before closing the socket. Preserve `opt-out` for explicit withdrawal, use `not-opted-in` for a lost share and `stale-incarnation` for a changed terminal. This updates the historical R row below. Eight held-channel cases check the complete exit and zero late output. Observation, withdrawal, broker and relocation tests passed 136/136. BRDB-EX2 covers the protocol and observation test pins.
+- [x] BRDB-EX3 for ds. With the retry hint alone, the mounted page sent `resume`, credit and `term.close` before the successor unlocked. `src/ui/terminal/view.ts` now waits for the matching row on a new socket and keeps the waiting text across repeated recovery hints. Existing content clearing and write fences remain. Revert with the reconnect test and BRDB-EX2 pin. Two real sites shared PostgreSQL and test keys. The same cookie and page resumed at sequence 2 after owner recovery. BRDB-EX1 increases the database count to 92. Eight focused PostgreSQL and 48 UI and relocation tests passed.
+- [x] BRDB-EX3/4 for ds. Eight of nine named exits displayed a generic end. Map all nine in `src/ui/terminal/view.ts`, with three missing translations in `src/ui/i18n/messages.ts`. The package README records the two retry codes and all exit reasons. Updated the view pin under BRDB-EX2. Typecheck and all 95 focused UI and relocation cases passed, including both languages after disconnect and a late output attempt.
+- [x] B3. The production generation check already includes the superseded flag. With the two inputs deliberately inconsistent in a broker test, teardown was synchronous but a new open reached the old link. Give supersession precedence at the broker itself. Also exercised recovery first seen during live output, including credits and the cursor after the permit. Observation, authorization and relocation tests passed 59/59. BRDB-EX2 covers the test pin.
+- [x] At `01ff4bcce0`, two workstation errors spelling `recovery-required` caused two extra opens without a site latch. Only a locally confirmed latch can trigger that retry. The broker tests cover both retry flags, the real latch, and zero late output on all nine definitive reasons. Broker, observation and relocation passed 63/63 under BRDB-EX2. Added a simulated 20 s host sleep with no DB stall alongside the existing 7 s sleep during a blocked renewal. Both cases and the mounted successor test passed on PostgreSQL. BRDB-EX1 increases the database count to 93.
+
+## Round 6 verification
+- [x] Ran `typecheck-remote lint-remote test-remote test-remote-db` at `91d76f15a9` with `nice -n 19`, one worker, pinned local images, pulls disabled and `ENV=test-remote-dboutage-r6`. Typecheck and lint passed. Remote ran 1,608 tests with 1,475 passed, 0 failed and 133 skipped (41 copy, 87 database and 5 rendered manifests).
+- [x] The dedicated suites passed 41/41 copy tests and 93/93 PostgreSQL tests with no failures or skips. The migration and replay passed. Disk samples stayed at or above 49.86 GiB free. No test container or copy network remained. Harness C1 and C2 passed.
+- [x] Under `packages/remote`, see `README.md:204-230` and `src/broker/protocol.ts:384-391` for the two retry codes and nine exit reasons. The workstation protocol is unchanged. The only UI changes for ds are `src/ui/terminal/view.ts:102-112,1403-1429,1454-1463,1505-1512` and `src/ui/i18n/messages.ts:303-305`.
+- [x] `src/main.ts:607-612,696-728` and `src/broker/broker.ts:1702-1705,1725-1737,1755-1766,1788-1816` hold the delivered cursor through clock uncertainty and recovery. PostgreSQL cases 54–57 refused output, keys, approval and stop, then resumed at sequence 2 after owner recovery. Case 70 repeated the 30 s idle outage and real withdrawal.
+- [x] `src/main.ts:652-660` and `src/broker/broker.ts:574,1720-1724` fence the predecessor, notify the page and retire channels synchronously. PostgreSQL cases 48 and 51 checked delayed output and the mounted terminal across two sites with real WebSockets. The page sent a single resume after verification on the successor.
+- [x] `tests/observe-gate.test.ts:357-410` checks the exact definitive exits and no late output. See `src/broker/broker.ts:483-489,844,862,906,1708-1711,1727,1994,3781-3786,3851,3887,4232-4244`. `tests/workstation-cut.test.ts:139-166` checks the nine messages in both languages after disconnect.
+- [ ] Independent review remains with the conductor. The h2a MCP was disconnected.
+
+## Round 5
+- [x] B4/B5. At `f7f4e10c92` a second resume could change the cursor from 1 to 99 during redial. A list disabling the share could also leave a held channel alive during verification. Preserve the delivery position and credit, refuse writes and honor a real disablement immediately. Both regressions and all 143 focused tests passed. Updated the outage notes in the package README. No round 5 UI edits.
+- [x] B1/B2/B6 negative checks. Drop each of generation, authority and barrier independently after reopening. Stop at session or timebox expiry and on an unpersisted restriction. A query-only heartbeat cannot authorize a replay. All 70 focused tests passed. With PostgreSQL, an independent writer saw `55P03` while both readiness probes were green and the terminal was still waiting. Both this case and the 30 s outage with explicit page hints passed. BRDB-EX1 adds one database case and BRDB-EX2 refreshes the affected test pins.
+- [x] B1/B2/B4/B5 and security NB-2. Fourteen failing checks exposed early retries or missing hints. Use the next locked heartbeat even for a hold inside a valid lease. Only a confirmed row under the lock can start replay. A replacement link still needs its first checked list. Check authority again for each open, gap and output. Never credit ignored frames. Temporary open failures carry `retryable: true, resuming: true`. The focused broker and runtime run passed 189/189 and PostgreSQL passed 18/18. BRDB-EX2 covers the affected pins.
+- [x] B3/B6. Before the fix seven PostgreSQL assertions failed. Supersession closed the transport without ending the channel synchronously. Durable refusals lost their reason. Close subscriptions before leaving invalidation and report the actual restriction on the browser's `term.exit`. The workstation vocabulary stays unchanged. All 11 focused cases passed, including a real successor and delayed decoded output. BRDB-EX1 adds three cases, BRDB-EX2 updates the protocol pin.
+- [x] Split-brain N2. At the 1,500 ms boundary with UTC stepped back, the expired reply skipped the retry. Use one monotonic deadline for pool checkout, renewal and the locked resume read. All 21 focused generation and relocation tests passed. Refresh the three affected BRDB-EX2 pins.
+- [x] At the round 4 head, `src/broker/broker.ts:4081-4092,3789-3796,4034-4045,4140-4145,876-891` converted a timeout into a confirmed withdrawal. Expiry now suspends observation, releases control and preserves the existing page's cursor without reporting a revocation. Other pages lose the row. A checked list can restore observation or really withdraw the share. The 30 s witness passed, as did all 102 focused workspace, withdrawal and observation cases.
+- [x] At `0e4841878c`, lock all application tables for 30 real seconds and confirm a blocked workspace query in PostgreSQL. Two idle tabs share the cut. The tab still shared got a reasonless `term.exit` on channel 2 before redial. The other share was withdrawn offline. The test delays the new link's first list past a renewal. BRDB-EX1 adds one case to the exact database total.
+
+## Round 5 verification
+- [x] Ran the four gates at `de66b640be` with `nice -n 19`, one worker, local pinned images, pulls disabled and `ENV=test-remote-dboutage-r5`. Typecheck and lint passed. `test-remote` ran 1,587 tests with 1,456 passed, 0 failed and 131 skipped (41 copy, 85 database, 5 rendered manifests).
+- [x] `test-remote-db` passed 41/41 copy and 91/91 PostgreSQL tests with no failures or skips. The migration Job passed twice. Database tests 40–51 cover recovery and real restrictions, 68 covers the 30 s idle outage. No test containers or network remain. Free disk was 53 GiB after cleanup. Harness C1 and C2 passed.
+- [x] A. Paths below are relative to `packages/remote`. At `src/broker/broker.ts:3835-3856,4143-4156`, a missed check pauses an existing session at expiry. A negative answer or missing row still withdraws it at 4136,4207. `tests/migration-job-pg.test.ts:978` compares two idle tabs during the same real 30 s PostgreSQL outage. The retained tab received sequences 1 and 2 once each. The withdrawn tab received no output.
+- [x] B1. `src/broker/broker.ts:1162-1179,2046-2063,3213-3222` and `src/broker/predicates.ts:95-110` preserve the live authority checks. `tests/observe-gate.test.ts:300` drops generation, authority or barrier just before delivery.
+- [x] B2. `src/server/broker-generation.ts:258-272,424-442`, `src/main.ts:695-728` and `src/broker/broker.ts:1740-1750` require a locked heartbeat for held channels. The watchdog, state refresh, audit probe and readiness routes cannot release them. See `tests/migration-job-pg.test.ts:593` and `tests/broker-generation-r4.test.ts:173`.
+- [x] B3. `src/main.ts:652-660` sets `superseded` before invalidating the old boot. `src/broker/broker.ts:832,1706-1720` ends held channels synchronously. The broker stores no withheld output. `tests/migration-job-pg.test.ts:549-590` checks the flag, socket, reason and zero bytes after a successor takes over, including an already decoded record.
+- [x] B4/B5. `src/broker/broker.ts:1326-1334,1773-1801,1891-1897,2062-2095,4207-4223` preserves the page cursor and unused credit, discards late frames and waits for the new link's first verified list. `tests/control-withdrawal.test.ts:811,856,882` covers keys, output, a duplicate resume, a delayed list and a disabled share. `tests/observe-gate.test.ts:213` covers a partial UTF-8 character.
+- [x] B6. `src/broker/broker.ts:483-495,889-905,1714-1720,3830-3833,3866-3869` retains definitive closure. `tests/observe-gate.test.ts:275` covers session, timebox and pending restrictions. `tests/migration-job-pg.test.ts:417,507,550` covers withdrawal, owner stop, quarantine, recovery and revocation. Kills and revoked keys produce the actual reason and zero bytes.
+- [x] C. `src/server/broker-generation.ts:232-269` shares one monotonic clock budget across the entire heartbeat. `src/broker/broker.ts:1700-1704,1723-1729,1754-1756,1781-1782,1987-1993` makes temporary failures retryable at both open stages. See `tests/broker-generation-r4.test.ts:147` and `tests/observe-gate.test.ts:176`.
+
+## Round 4
+- [x] Reproduce the false end at `5e41286be4`. All five focused PostgreSQL cases in `tests/migration-job-pg.test.ts` received `term.exit` on channel 2. The 5,900 ms test had required this false exit. The four new cases verify that both 1,500 ms attempts reach distinct PostgreSQL backends before the workstation writes at 5,000 ms. Only the clock is synthetic.
+- [x] At the same baseline `src/broker/broker.ts:1657-1662,1857-1862,1932-1944` deletes the subscription on any failed observation. Lines 1763–1769 can advance through a gap without checking observation. Lines 1110–1144 do not check the durable audit gate. All five regression cases in `tests/observe-gate.test.ts` failed, including a second record in flight, a gap and an unsuccessful audit probe.
+- [x] Keep the browser subscription, credit and last delivered cursor during a refusal. Leave the workstation binding in place to receive real exits and withdrawals. Discard in-flight output and gaps without credit. Recheck the full predicate before reopening from the cursor, including on a surviving link. The five PostgreSQL cases and 185 focused broker, runtime, workspace, withdrawal and relocation tests passed.
+- [x] Check a split UTF-8 character in `tests/observe-gate.test.ts` and `tests/broker.test.ts`. Before the fix, a partial first chunk had a null sequence and reconnect sent segment zero to the page twice. Keep the predecessor sequence and consume replayed prefix bytes only on the workstation hop. All 67 focused tests passed.
+- [x] BRDB-EX3, owner round 4, for ds review. At `ded520c`, `src/ui/terminal/view.ts:370-385,1403-1411` answers a retryable terminal error by sending `term.close`. Five mounted-page tests failed in `tests/workstation-cut.test.ts`. Recognize only `err { retryable: true, resuming: true }` and use the existing waiting text. All 96 focused cases passed. Revert this handler and the optional browser hint together to roll back.
+- [x] At `1334e02`, restricted input and stop, a failed resize audit and a missed workspace recheck could still prompt a page close. All three regressions failed before the fix. Resume observation only. Never replay a mutation. A real workspace refusal or its existing deadline still removes the share. All nine focused PostgreSQL cases passed, including the four external restrictions applied on the first returning row with output outstanding.
+- [x] At `a46791c`, the workstation could free the page's first open on a retryable refusal. The periodic sweep could also restore output with a stale waiting hint. Three tests failed before correction, then all 87 focused tests passed. BRDB-EX3 retains the existing manual capacity retry alongside automatic retry.
+- [x] Repeat the four gates on `3be77d609d` under `nice -n 19` with a single test worker, pinned local images, pulls disabled and `ENV=test-remote-dboutage-r4`. Both `typecheck-remote` and `lint-remote` passed. `test-remote` ran 1,571 tests with 1,445 passed, 0 failed and 126 skipped (41 copy, 80 database, 5 rendered manifests).
+- [x] `test-remote-db` passed 41/41 copy tests and 86/86 PostgreSQL tests, no failures or skips. The migration Job and replay both passed. PostgreSQL tests 39–47 cover the lease boundary, two blocked heartbeat attempts, both return paths and genuine closures. Tests 64–66 cover real 3, 5 and 10 second silences. No test containers or copy network remain. Final free disk was 55 GiB. Harness C1 and C2 passed.
+
+## Round 4 channel audit
+- [x] Paths below are relative to `packages/remote/src`. `broker/predicates.ts:90-110,191` and `broker/broker.ts:475-491,3160-3175` distinguish temporary authority, clock, barrier and audit failures from a real loss of identity, opt-in, session or authorization. A concurrent withdrawal wins.
+- [x] `broker/broker.ts:1678-1726,1736-1759,1938-1944` checks observation before forwarding and publishing an open. Wait on temporary refusal or a pending workspace check. On a definitive refusal, send an error or end the waiting subscription at 1712,1717. Malformed identity at 1916-1918 and changed identity or revision at 1926-1930 remain terminal.
+- [x] `broker/broker.ts:1848-1857,1997-2057` checks gaps and output before delivery or credit. Only a definitive refusal sends `term.exit` and removes at 2001-2002. Keep exits and withdrawals readable while ignoring further stream frames. Retry via sweep, audit probe, redial or confirmed heartbeat at 609,623,734,966. Reopen from delivered sequence and partial bytes. Skip the prefix already shown.
+- [x] `broker/broker.ts:638,824-829,972,1007,1311,3719-3728,3784,3806` retains teardown for scope change, owner kill, logout, drain, page close, hard end and session expiry. `main.ts:654-668,695-719,810-811` disconnects superseded browsers, drops only the workstation on unconfirmed generation, applies the returning row before reopening and closes on owner kill.
+- [x] `broker/broker.ts:711-712,847-848,876-891,4038,4145` closes stale workstation identities, explicit share revocations, confirmed opt-outs and catalogue or workspace removals, including during a wait. Only an explicit opt-out carries that reason.
+- [x] `broker/broker.ts:1790-1797,1808-1815` retires only the old workstation binding. Opt-out on an old binding still withdraws the SID. At 1820-1824 an expired controller lease or lost control releases write rights only. At 1832-1839,1866-1879,1896-1903 a real workstation close, exit or closed message ends the active channel, even during opening.
+- [x] `broker/broker.ts:3909-3932` withdraws on exclusion or missing opt-in, retries a temporary workstation error on the same browser channel even before the first open, and removes on final error only. `broker/protocol.ts:386` and `ui/terminal/view.ts:353-357,370-385,1389-1425` keep a managed retry from sending `term.close`. A real exit still ends the screen.
+- [x] `broker/broker.ts:1314-1324,1547,1572,1599-1643,2139,2252,2830,2894,3040,3096,3124,3225-3245,3273-3292,3320-3403` rejects unadmitted opens, unavailable chat views, control and writes without deleting an active subscription. Retryable write failures can restart observation. No input, resize, stop or permission is replayed.
+- [x] `broker/broker.ts:1659,1744,1974,2675-2677,3481,3581,3597-3624,3650-3664,3732-3747,3822-3829` releases a lease or detaches a workstation mapping only. `broker/broker.ts:2647-2656,3699-3715,3756-3761` removes abandoned pages on authorized takeover, browser loss without a retained lease, or grace cleanup. Only `broker/broker.ts:3666-3673` deletes the browser and node subscription together.
+
+## Round 3
+- [x] Run the application queries from main at `956133ccc4` on the migrated singleton in `tests/control-state-schema-pg.test.ts`. Check the old permit CAS and the survival of both quarantine and stop history through a clean drain.
+- [x] Block the actual PostgreSQL renewal in `tests/migration-job-pg.test.ts`. Accept input and output at 5,899 ms and refuse both at 5,900 ms with the sockets still open. Confirm the terminal stop, structured input and permission paths before the cut and reject them afterwards. The v1 feed cannot issue a permission handle, so test the broker with the authenticated view as well as the HTTP refusal.
+- [x] Keep the same browser through the cut. It reads terminal output after a signed redial but cannot type until a new request, step-up and a higher epoch.
+- [x] Check the first returning row after another session writes an owner stop with all latches, quarantine, recovery or a pinned key revocation. Each blocks a fresh open and workstation admission.
+- [x] At `3140a50` the retry could reopen control before the sweep after a clock jump (HTTP 200). Sleep also advances UTC and BOOTTIME together. Compare with Linux monotonic elapsed time in `server/broker-generation.ts`, check continuity on every returning row in `main.ts` and latch recovery before publishing. Nine focused tests passed including all three clock orders.
+- [x] At `5f4f51e` an old heartbeat committed just before a successor claimed the lease could reopen control (HTTP 200) if the reply was still inside 1.5 s. On reconfirmation, read the running owner and full state again under a PostgreSQL share lock. Keep the original timeout through this read and release the lock after applying the row. The four takeover orders passed together with the other nine heartbeat cases.
+- [x] Exercise the new lock in PostgreSQL. After 900 ms for the update and another 599 ms waiting for the read, a competing writer gets `55P03`. At 1,500 ms the socket is discarded. The successor claims and the late answer cannot reopen the old broker. All 14 focused heartbeat cases passed.
+- [x] Run the four gates at `9078e0d967` under `nice -n 19` with one worker, pinned local images, pulls disabled and `ENV=test-remote-dboutage`. Typecheck and lint passed. Remote ran 1,555 tests with 1,433 passed, 0 failed and 122 skipped (41 copy, 76 database, 5 rendered manifests).
+- [x] The dedicated copy suite passed 41/41 and PostgreSQL passed 82/82 including all 15 new tests. Neither suite skipped a test. The migration Job applied and replayed successfully. No test container or copy network remains. Harness C1 and C2 passed.
+
+## Round 2
+- [x] Reproduce the isolated backend stall. At `46c5cbde1c`, `server/broker-generation.ts:212,226-232,350,514-522` allows five seconds for the one socket after two seconds of waiting, past the request's 5.9 s cap. The PostgreSQL test saw 503 at six seconds, and the late-result test saw no discarded client.
+- [x] Check the workstation at `server/trunk-v1.ts:880-883`. Round one already makes this refusal retryable at line 492 after #1343. Cover absent authority independently of expired authority and check retryability on generation drift.
+- [x] Bound checkout and heartbeat together at 1.5 s, discard the failed connection and retry once with its own clock sample. The SQL still requires the same generation, boot and running state. Schedule two seconds from the last request so two attempts finish by five seconds, within 5.4 s even at maximum UTC uncertainty.
+- [x] With two 1 s attempts, the three-second database lock ended after both attempts failed and the grant was lost. With 1.5 s attempts the key reaches the workstation. The isolated ten-second stall preserves all three keys on the same grant and the delayed PostgreSQL result never merges.
+- [x] Record lease loss in the journal and audit. The PostgreSQL tests initially found null causes. They now read `no-answer` after connection refusal, `superseded` after takeover and `timeout` after ten seconds of silence. A runtime test checks `clock` when the clock is unavailable. A failed audit append carries its reason to the next durable probe.
+- [x] Exercise `resume-after-unclean` after ten seconds of silence with an existing restriction. A fresh durable probe restored the writer. The latch held until the passkey succeeded. Both the broker generation and boot ID stayed unchanged.
+- [x] Run the serial gates at `c82588d0db` and check the draft against main. The test containers and the copy network are gone.
+- [x] Integrate `origin/main` again at `956133ccc4` after #1343 merged during verification. Preserve the new base plan and resolve the relocation hashes from the combined sources.
+- [x] Repeat all four serial checks on `eaefe70621` with the new workstation tests from #1343. No failures. The dedicated test containers and copy network are gone.
 
 ## Feedback Loop
-- [x] `BRCV-EX4` — `attention` (CONTROL-0510) — `packages/remote/tests/control-workstation.test.ts`. Check addressed refusals and the five-second native release deadline in 0.51.0 while retaining 0.48.3 records. Test only. Revert this patch to restore the previous expectations.
-- [x] `BRCV-EX3` — `attention` (CM-CI-3) — `packages/remote/tests/browser-gate/unlock.browser.ts`. The socket can hide the banner before the recovery POST completes. Wait for the reply and its visible confirmation within the same deadline. Test only. Revert this patch to restore the banner-only wait.
-- [x] `BRCV-EX1` — `attention`: `package-lock.json`, `api/package-lock.json`, `packages/remote/package.json` (`clusterMeshCandidate`). Reason: the CI asks for a version bump of cluster-mesh and these files mirror that number. Impact: version strings only, no dependency change. Rollback: restore `0.48.3` in the three files.
-- [x] `BRCV-EX2` — `attention`: the comments leaf accepts cluster-mesh below `0.52.0` (`packages/cluster-mesh/src/modules/catalog.ts`, `packages/cluster-mesh/tests/modules/registry.spec.ts`), as each release raised it before. Reason: `validate-cluster-mesh (comments installed)` refused `0.51.0`. Both files are already in the allowed paths; this line records the change of an accepted range. Impact: one range and its test. Rollback: revert the commit.
-- [ ] `BRCV-FL1` — `attention` (review, minor): a `down` that joins a `killed` stop now keeps 1,500 ms for its private cleanup; `down` then `lifetime-exceeded` still loses the hard-expiry scan.
-- [x] `BRCV-FL2` — `attention` (review, minor): corrected; an unreadable boot time disables parking for that pool of readers.
-- [ ] `BRCV-FL3` — `attention` (review, minor): after a failed directory sync, a published withdrawal now signals the agent and reports `deny-unconfirmed`; a published grant is still reported as unavailable.
-- [x] `BRCV-FL4` — `acknowledge`: `SEND_WAIT_NOTICES` is `true`; that the page removes resolved cards is not verified from this branch.
-- [ ] `BRCV-FL5` — `attention`: still to be done: the official test suite, the trial of the whole with a real Claude session, and a real browser on the joined opening. The sentence lot passed its real-Claude check (5 of 5), and so did the mandatory live check on the follow-up lot (5 of 5), before the second terminal lot was joined.
-- [x] `BRCV-FL6` — `attention`: corrected; a fresh watch republishes unchanged summaries, and after a refused list the first changed list that fits restarts the watch once.
-- [ ] `BRCV-FL7` — `attention`: a second watch is counted as credit.
-- [ ] `BRCV-FL8` — `attention`: mixed versions are unchanged; an older CLI or worker can leave private files without warning, and refuses the whole share list once a history agreement is recorded.
-- [ ] `BRCV-FL9` — `attention` (review of the sentence lot, five minors): in two fault cases the notice can precede the sentence within one refresh; an unchanged file skips the replay binding, with no disclosure; a finished file without removal token stays until the reader removes it; with a misaligned transcript the end of a sentence is left out behind a gap.
-- [ ] `BRCV-FL10` — `attention`: terminal opening limits: output is not masked, as before; a whole cursor of 2 or more needs a validated screen, otherwise the resume is refused and a fresh open is needed; a change of height alone can lose lines above until h2a refreshes its history; live resize needs the relay of stp-apps and the page; tmux sessions stay not operable.
-- [x] `BRCV-FL11` — `acknowledge`: terminal reviews closed. Second review: 0 blocker, and its last major is corrected in this branch (a contiguous replacement screen is marked before its first byte). Review of the follow-up lot and of its join: PASS, 0 blocker, 0 major, 4 minors (`BRCV-FL12`). The last lot (CI and terminal corrections) has no independent review of its own.
-- [ ] `BRCV-FL12` — `attention` (review, four minors): a refused catalogue that stays unchanged keeps conversations closed until a change or a reconnection; one unreadable boot time disables parking until the worker restarts; a dead sender whose process id is reused can block the confirmation of a stop; the comment above `SEND_WAIT_NOTICES` still states the former precondition.
+- [x] BRDB-EX4 · #1356 · remote / ds review · high. The page needs distinct English and French messages for a revoked workstation key, a pending restriction and an expired login. The existing translations cover the other reasons. Revert the three entries with the terminal mapping and its tests.
+- [x] BRDB-EX3 · #1356 · remote / ds review · high · fixed and tested. Write during two blocked renewals. The page displayed a false session end or sent a close after a retryable error. Preserve the same screen and replay from the last delivery. Witnesses in `tests/migration-job-pg.test.ts` and `tests/workstation-cut.test.ts`.
+- [x] Baseline references below are relative to `packages/remote/src` at #1355. The lab journal shows `audit-saturated` and repeated `audit-unavailable` while diagnostics say audit is up.
+- [x] 1. `server/trunk-v1.ts:767-777,910-921` turns lookup errors into identity mismatch and revocation respectively. Line 809 returns after a duplicate, lines 812–816 and 952 set timers, and 866 is a grant count. The unconditional final refusal at 474 affects the timeout at 816 and missing authority at 827. Lines 1270–1278 also mark temporary authority loss final.
+- [x] 2. `audit/broker.ts:249-252,276-279,316-327` fences even on asynchronous outcomes. `broker/operation-authorizer.ts:129-137,236-245` has a separate health flag. `main.ts:828-836,980-987` resets only on a failed authorizer flag and sink readiness via startup or mutation checks. `audit/pg-sink.ts:95-103` can itself require a successful append.
+- [x] 3. `health/probes.ts:69-83,95-105,115-117` deliberately keeps the sole replica reachable. Use private `/readyz/control` for alerts and keep recovery and liveness accessible.
+- [x] 4. `main.ts:1090-1098` ignores flush and marker failure and skips pending or superseded drains. `server/broker-generation.ts:37-47,71-75,578-587` leaves a running predecessor on failure. `audit/broker.ts:20` only declares the event. The CLI forces exit after 15 s at `main.ts:60,1129`. Line 1122 handles supersession. Log a fixed reason locally too, since the same outage can prevent storing the receipt.
+- [x] 5. `main.ts:661-682` compares only across a heartbeat. `server/control-state-store.ts:536-539,628-644,665-671` can merge a restriction first or observe a committed permit before its local clear. Keep #1355's stable challenge on unchanged rows.
+- [x] 6. `broker/broker.ts:827-883,1056-1065` calls any unconfirmed generation superseded and labels every restricted browser error killed. Pass the actual refusal and `conn.state.lastStop` to the page. Store optional display history separately from mutable `updated_at`. Deploy the additive SQL before the server.
+- [x] Pure silence requires no durable latch. `main.ts:624-648` currently writes one on non-hard authority expiry. Fence locally until the conditional heartbeat (`server/broker-generation.ts:54-57`) proves the same generation, boot and running state inside its original deadline. Zero rows permanently fence the old server. The successor waits seven seconds for all earlier authority (at most 5.9 seconds) and requires owner recovery after a running predecessor. Never clear a latch on heartbeat.
+- [x] BRDB-EX1. Update only the package Makefile's exact PostgreSQL test count so new cases run under the existing gate. Revert together with those cases.
+- [x] BRDB-EX2. The relocation contract in `tests/relocation-equivalence.test.ts:128-141` flagged nine changed files. Refresh just their pins in `equivalence.json` alongside the code and test changes.
+- [x] A transient heartbeat failure can strand a page opened before the watchdog fires. Republish on reconfirmation. Reject malformed authentication before lookup as `invalid-record`. Both regressions reproduced, then passed in the serial suite.
+- [x] An audit probe won by `/startupz` also needs to notify live pages. Reproduced with a timed-out input receipt. All 60 focused runtime, trunk and relocation tests passed after the fix.
+- [x] Two further negative checks caught a takeover reported as a temporary disconnect. Send `broker-superseded` on the last `conn.state` only after a definitive lease loss. Preserve the terminal error vocabulary.
+
+## Recovery evidence
+- `tests/migration-job-pg.test.ts:275-355` blocks only the heartbeat PID before it takes a row lock and independently holds delivery of a committed response past the retry.
+- `tests/migration-job-pg.test.ts:357-470` refuses new PostgreSQL connections, races a real second broker against a blocked heartbeat, exercises recovery after a full outage, revokes audit INSERT and clean marker UPDATE, and blocks enrolment reads. The tests use the HTTP and WebSocket routes, signed workstation authentication and a test identity provider for the passkey proof.
+- `tests/migration-job-pg.test.ts:471-524` holds locks on all application tables. A 3 s lock can delay one still-authorized key. After longer losses the workstation must acquire a new epoch and no input crosses into it. The 10 s case attempts keys at 2, 6 and 9 seconds and checks readiness and liveness while locked.
+- `tests/main-startup.test.ts:889-1000` covers NB-1 to NB-4 with both stores. A refresh or permit reload that discovers a new restriction fences the current ceremony. A heartbeat that sees our committed permit before its response leaves the ceremony valid. A revocation alone, a failed heartbeat followed by a changed row, and a replacement during the ceremony all deny stale recovery.
+- `src/broker/protocol.ts:194-204,221-229` defines optional `conn.state.lastStop` as `{ reason: "owner-kill" | "recovery", at: <epoch ms> }`. Store only the last recorded owner kill or detection of required recovery. Quarantine alone and connectivity loss do not create history. No timestamp is inferred from older rows without this metadata.
+
+## Plan / Todo
+- [x] Test failed entry, activation and sweep in `trunk-v1.test.ts` and preserve definitive denials on real answers. Five failures before the change, all 23 trunk tests passing afterwards.
+- [x] Add PostgreSQL entry and controlled input cases for 3, 5 and 10 second locks in `migration-job-pg.test.ts`.
+- [x] Exercise refused connections, competing claim and passkey recovery in `migration-job-pg.test.ts`.
+- [x] Fence stale authority and verify renewal, clock and hard expiry in `broker-generation-r4.test.ts` and `main-startup.test.ts`. All 37 focused lease and runtime cases passed.
+- [x] Probe a saturated writer with a durable receipt and cover concurrent failures in `audit-saturation.test.ts`. Passed all 36 focused audit and authorization cases.
+- [x] Verify discovery, permit ordering and unchanged challenges in `main-startup.test.ts`. Three regressions reproduced before the fix, all 27 runtime cases now pass.
+- [x] Report control readiness and stop reasons. Check wire parsing in `conn-state-ui.test.ts` and PostgreSQL replay in `control-state-schema-pg.test.ts`. Preserve the workstation epoch across test reconnects.
+- [x] Record conditional clean drain outcomes in `main-startup.test.ts`. Check the database receipt after UPDATE is revoked. All 68 focused tests passed, including a kill over an earlier recovery latch.
+- [x] Run typecheck, lint, Remote and database gates serially. Check the full diff with the harness and prepare the draft for the requested base.
+
+## Round 2 verification
+- Typecheck and lint passed. The package suite passed 1,433 of 1,540 tests with zero failures. It skipped 41 copy cases, 61 database cases and five cases requiring rendered manifests. The dedicated two-server copy suite passed 41/41 and the PostgreSQL suite passed 67/67. Neither skipped any cases. The migration Job script ran twice against the same database.
+- Used local pinned images and `nice -n 19 make -f packages/remote/Makefile typecheck-remote lint-remote test-remote test-remote-db` with `ENV=test-remote-dboutage` last. The `REMOTE_SUITE` override keeps the same test glob and sets `--test-concurrency=1`. Both database suites already use one worker.
+- The harness passed C1 and C2. Independent peer review is outstanding because the h2a connection is unavailable. No production changes or merge.
+
+---
+
+# Fix: Take control back from a page that is gone (`fix/remote-retake-control`)
+
+## Objective
+- [ ] A page closes while it holds control. The same person opens Remote again and takes control at once, instead of reading "another connection has control" with no way out.
+
+## Rule
+- An acquire that meets a lease on the same terminal takes it over at once when all hold: the page of the holder is gone (its browser has no socket and the lease is in grace), and the holder is the same user, in the same tenant and mesh, as the requester.
+- The acquire passes every check it passes today (base, opt-in, session, grant or passkey, audit, deadlines): none removed, none added. The takeover happens only when the acquire is authorized, never at a mere request: a refused or abandoned request leaves the old lease as it is.
+- Order, close then acquire: the broker forgets the old epoch, closes the old channel (and the one a resume left behind), and sends the new acquire in the same turn, on the same ordered link. The workstation ends the old lease as it reads the close, before it reads the acquire, and grants only a terminal without a controller: there are never two. Nothing waits. A native host that still holds the old lease answers `refused-held`; nothing asks again by itself. No input of the old epoch is replayed or moved. The old page, if it comes back, is told that it lost control and does not get it back by itself.
+- One acquire at a time on a terminal, until the workstation answers it: an answer names no request. Without an answer in 30 s, that request alone ends with `refused-held`; the link and its other sessions stay, and a late grant is given back. A page that leaves before the answer closes its channel, and the workstation decides for the next request.
+- A record of control is read only where it can be the answer: a refusal while an acquire is asked, with no epoch or the current one; a loss with the epoch it ends; a generation and incarnation, when named, the ones of the channel. A record that ends a channel names its session, also on a channel the site has retired; a record on a channel that the site no longer knows names nothing.
+- When a session leaves the list or the workstation withdraws it on a channel, the broker drops only that session's pages, leases, requests, tickets and passkey steps. Its channels close after 5 s unless the workstation has already closed them. The connection grant continues to cover other sessions. A fresh passkey is required for the withdrawn session after it returns. A change of key or owner for the same node in the same tenant and mesh, an emergency stop or explicit workstation withdrawal invalidates all grants. The table below gives the event order.
+- The workstation refuses one operation with `err not-controller` and keeps its channel: the control ends there, the terminal stays. A failed check or write while a request waits answers that page, and asks nothing of the workstation. A request is refused at once while the workstation is away, or while a page that comes back waits for its answer; a request already asked ends when the workstation goes away. A stop, a resize or an input acts only under the lease it was asked under.
+- Nothing changes between two open pages, for another user, or when the workstation link is cut while the pages are open.
+- One audit event names the takeover: `control-taken-over`.
+
+## Withdrawal and removal: one state machine
+One per session of a workstation, held on its node (`#withdraw` in `packages/remote/src/broker/broker.ts`). A **mark** says what withdrew the session: `channel`, the workstation on one of its channels; `list`, the list shown, which left it out.
+
+| Event \ State | **Shared** (no mark) | **Withdrawn** (mark `channel`) | **Left out** (mark `list`) |
+|---|---|---|---|
+| **W**: `term.closed {opt-out}` or `err {excluded}` on an open, opening, parked or retired channel | Every page of this session gets one opt-out exit. Drop this session's rights as at R. Delay closes 5 s except for a refused open or a channel already closed. → Withdrawn | No second exit or drop. → Withdrawn | Its rights went at R. Keep the stronger mark. → Withdrawn |
+| **R**: list removal, omission or confirmed workspace refusal | Pages exit without a cause. Drop this session's rights immediately, including tickets and held requests, even with no channel. Delay closes 5 s. Each newly known loss counts once per SID. One wire list may remove A now and B on its verdict. Neither advances the global fence or touches C. → Left out | No second drop. → Withdrawn | No second drop, including a delta after refusal. → Left out |
+| **N**: fresh upsert or completed snapshot naming the session | Same authorized row stays shared. A new identity must pass the checks. | A later positive list permits verification. Until it succeeds the session stays unavailable. → Shared on success | Same as Withdrawn. → Shared on success |
+| **C**: successful check without a new listing of this SID | Keep lease and grant. End any workspace grace. → Shared | Keep the channel mark. → Withdrawn | A retained raw row is shown again. It still needs a new passkey. → Shared |
+| **D**: offline and same-identity redial, before the first list | Show offline. Queue authorized opens. Reopen on admission and sync surviving epochs. First omission is R. → Shared | Deny opens during both phases. Other terminals resume. → Withdrawn | Deny opens during both phases. Other terminals resume. → Left out |
+| **O**: a page opens or resumes | Forward only if the row is verified, operable and authorized. No new view during workspace grace. → Shared | Return `not-available` on that channel. No forward. A listed row is inoperable and excluded. → Withdrawn | Return `not-available` on that channel. No forward. → Left out |
+| **S** — snapshot in progress, then W before its end | Use the prior list until W. W wins over that snapshot. → Withdrawn | No unmask at end. → Withdrawn | W promotes the mark. No unmask at end. → Withdrawn |
+| **T** — watch stops and restarts | Keep the last checked state. Apply an already credited removal as R. → Shared absent R | Keep the mark. → Withdrawn | Keep the mark. → Left out |
+| **V** — verification pending | Keep the last checked row only while the same share and workspace remain operable. A raw omission or refusal of that row is R immediately, even during a newer pending check. A newer verified row supersedes an old answer. | Deny access. A fresh N permits checking, with no access until success. | Deny access until the check succeeds. |
+| **G** — verifier timeout or unavailable database, including a timeout while offline | Keep the previous verified row and existing terminal control for at most 10 s from the first miss. No new control, approval or preview. Repeated misses keep the original deadline. Other verified workspaces have independent checks and deadlines. → Shared in grace | No new rights. → Withdrawn | No new rights. → Left out |
+| **X** — 10 s without a fresh verdict | Apply R even offline. → Left out | No second drop. → Withdrawn | No second drop. → Left out |
+| **E** — catalogue error on channel 1 | Clear displayed rows, deny opens, keep any deadline and wait for a fresh snapshot. | Same failure handling. Keep the mark until N. | Same failure handling. Keep the mark until N. |
+| **F** — key or owner change for the node, emergency stop or explicit whole-workstation withdrawal | Advance the global fence once. Invalidate all grants, requests, tickets and leases. | Same global invalidation, including the other sessions. | Same global invalidation, including the other sessions. |
+
+- A refusal includes a missing membership or malformed identity record. It applies immediately to the still-verified row, even after the 2 s query deadline or link loss. A successful check of a newer list supersedes a late refusal or timeout. Rows without a verified predecessor never enter grace. Credit failure after publication puts the link offline after applying R. A W received on a retained binding after a new listing is authoritative for its SID because it carries no revision.
+- `tests/control-withdrawal.test.ts` exercises both forms of N, both wire forms of R, W, D and O with verification enabled. Each case probes both open and resume on fresh channels, counts per-session revocations, checks the global fence and tests input on B. The workspace stories cover C, refusal and a legal removal after refusal. Separate cases check held proofs, tickets, delayed closes, an unopened SID, multiple losses, identity replacement, explicit global revocation and emergency stop.
+- Not part of it: `revokeShare(sid)` of the server API (`h2a remote off` known to the site, with no node), unchanged.
+
+## Scope / Guardrails
+- [x] From `origin/main` at `e2b5bfb286`; isolated worktree `tmp/remote-retake-control`.
+- [x] Make targets use `ENV=test-remote-retake` or `ENV=test-remote-retake-r6` last. No host port is used. Heavy gates run in CI.
+- [x] Server only through round 6. The merge allows one page change under `BR1343-EX2`. The workstation, routes, database and durations stay unchanged.
+- [x] Commits of at most 150 changed lines; no attribution trailer; no force-push; no merge to main.
+
+## Branch Scope Boundaries (MANDATORY)
+- **Allowed Paths**:
+  - `BRANCH.md`
+  - `packages/remote/**`
+- **Forbidden Paths**: every other path, including the root `Makefile`, `docker-compose*.yml`, `.github/**`, `apps/**`, `packages/cluster-mesh/**` and `packages/remote/src/ui/**` except the file under `BR1343-EX2`.
+- **Conditional Paths**: `spec/SPEC_EVOL_REMOTE_FASTLANE.md` under `BR1343-EX1` and `packages/remote/src/ui/terminal/view.ts` under `BR1343-EX2` only.
+- **Exception process**: `BR1343-EXn`, reported to the conductor with rationale, impact and rollback before use.
+  - `BR1343-EX1`, asked by the conductor on 23 December 2026, who reports the agreement of sentropic: sections 5.4 and 7.5 of `spec/SPEC_EVOL_REMOTE_FASTLANE.md` stop stating the opposite of the rule. Reason: the specification has to describe the takeover before it is merged. Impact: none on the program. Rollback: revert the commit.
+  - `BR1343-EX1` extended by the 24 December round 6 mandate, m2. Align only the RM-S acceptance sentence in §10.2 with §5.4. Documentation only. Revert that sentence to roll back.
+  - `BR1343-EX2`, owner GO on 24 December, for ds review. Let the terminal recognize the loss that ends an input sync so the first press can ask for control. Keep key and output gates intact. Revert the merge fix and its digest together to roll back.
+
+## Feedback Loop
+- [ ] `BRTC-FL1` — `attention`: the phone-size trial measured 60.9 s before a reloaded page could take control. The grace of the server is 30 s. The rest is in the page: after `refused-held` it keeps its passkey step open and its button grey for up to 60 s (`packages/remote/src/ui/step-up/port.ts`). Nothing is sent to a refused page when control becomes free, so it has to ask again. Both belong to the pages, outside this branch.
+- [x] `BRTC-FL2` — `attention`: the workstation answers a refused or ended control with the channel and the session only, without the generation and incarnation of the terminal. The broker ignored those answers; it now reads them, as cluster-mesh 0.48.3 writes them (`tests/control-workstation.test.ts`). The records themselves belong to `packages/cluster-mesh`.
+- [x] `BRTC-FL3` — `attention`: if the workstation link is also cut after the page is gone, the workstation keeps its own lease for 30 s after the cut and no channel is left to release it on: the request stays `refused-held` until then. Once both graces are over, one press takes control, against cluster-mesh as it runs (`tests/control-workstation.test.ts`).
+- [ ] `BRTC-FL4` — `attention`: the broker sends no ping to the pages. A page that disappears without closing its connection still counts as open, and the takeover does not apply to it. Open, owner ds (the page answers the ping), in a lot of its own on the server.
+- [x] `BRTC-FL5` — `attention`: `spec/SPEC_EVOL_REMOTE_FASTLANE.md` stated the former rule in sections 5.4 and 7.5. Amended under `BR1343-EX1`.
+- [x] `BRTC-FL6` — `attention`: section 5.4, point (2), of the specification described a release and a wait of 30 s before the new acquire. It now describes the close then the acquire in one turn, and the old lease kept up to the authorized close, under `BR1343-EX1`, as the conductor asked (`REVIEW-1343-r3` m4).
+- [x] `BRTC-FL7` — `attention`: `term.closed { reason: opt-out }` on an open channel released and closed at once, and its page read a plain exit before the one with the cause. It now ends the channel and the lease without a frame back, with one exit that keeps the cause. `tests/r3-acceptance.test.ts` (SAT-19, pinned) checks that; its digest is updated.
+- [ ] `BRTC-FL8` — `attention`: a frame the site sends while the workstation retires the same channel still crosses it, and the workstation cuts the link for a channel it no longer has. The site part is done: a session that leaves the list closes its channels 5 s later, unless the workstation did, tested in both orders with another terminal open. When 257 closes wait on one link at once, the oldest goes at once and can still cross (`REVIEW-1343-r3` m1). Open, owner sentropic: a close that ignores a retired channel, in `packages/cluster-mesh`.
+- [ ] `BRTC-FL9` — `attention`: the page part is outside this scope: `taken-back` must not end the terminal (`ui/terminal/view.ts:896-902`), and the offline marker sent when the workstation leaves a question unanswered is the one of a cut link. Open, owner ds.
+- [ ] `BRTC-FL10` — `attention`: a request that the workstation never answers ends for its page after 30 s, but the terminal takes no other request until an answer or a cut, as the rule wants, with no bound. Another terminal keeps its control and its input meanwhile (`tests/control-records.test.ts`). A bounded way out needs a fresh channel on an explicit press. Open, owner sentropic.
+- [ ] `BRTC-FL11` — `attention`: after a late pong, the site closes the link; if that close is lost, the workstation redials only 47 s after its last pong, past the grace of 30 s, and the page has lost its lease by then. Both closes are tested against cluster-mesh as it runs, with its redial and the input after (`tests/control-workstation.test.ts`); the replay is not. The redial is in `packages/cluster-mesh` (`trunk-client.ts`). Open, owner sentropic.
+- [x] `BRTC-FL12` — reversed in r5 by the conductor: a session that leaves a list takes only its own grant, lease, requests and channels (a failed read on a slow disk makes a live session leave the list about every 8 minutes; the owner closes sessions often). Done in `7cbef30736`. Round 6 applies the same rule to W under FL13.
+- [x] `BRTC-FL13` — conductor decision, round 6. W drops only the named session's rights, even when it precedes R by 0.4–1.2 s. An explicit workstation revocation uses global invalidation. The wire has no distinct whole-workstation signal. A list dropping all sessions revokes each of them.
+- [ ] `BRTC-FL14` — `minor`: a node id that changes with the same enrolment reads as another workstation in the same scope: a grant of before covers it, as any workstation added to the scope (not changed here). Two owners of one tenant with one node id each take every grant when the other dials. A session that leaves a list is left on every connection, not only those of its owner: a page of another owner, with a session of the same `sid`, asks a passkey again on it (availability only; a `sid` is minted by its workstation). Owner: sentropic.
 
 ## AI Flaky tests
-- [x] N-A: no AI provider in the automated tests of this scope.
+- [x] N-A: no AI provider in this scope.
 
 ## Orchestration Mode (AI-selected)
 - [x] **Mono-branch + cherry-pick**
 - [ ] **Multi-branch**
-- [x] Rationale: one package and one test cycle; side branches are joined into this one.
+- Rationale: one defect, one test cycle.
 
 ## UAT Management (in orchestration context)
-- [ ] The owner opens on a phone a shared Claude session with a long history: terminal at the present, conversation, live text, older messages after the agreement, then stop sharing.
+- The owner takes control on his phone, closes the page, opens Remote again and takes control.
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**
@@ -110,9 +268,6 @@
   - [x] The keys stay in their place when the screen of an opening shows; read at 412 × 740.
   - [x] The title of a terminal has the focus while its screen is blank; the keyboard comes back with the screen, except from who went elsewhere.
 - [x] **Lot 5i — After the trials of the small lot** (one test seen failing first for each defect)
-  - [x] Started from `origin/main` at `fab25f9dcd`; `origin/main` at `7c1d3b4714`, `9b22468562` and `9b5c28451d`, merged in.
-  - [x] Scope validated: before `BRCV-EX1`, every file of `origin/main...HEAD` is under `packages/cluster-mesh`.
-- [x] From `origin/main` at `9b5c28451d`, the remote screen and no work of this branch: **Lot 5i — After the trials of the small lot** (one test seen failing first for each defect)
   - [x] The lines of the past that a person asks to see let nothing in, by any way, until the output of now is there: the page says so over them, and what closes the keys ends by itself.
   - [x] Whoever takes control or types in the terminal before a conversation is known stays there: the page says that the conversation is ready, and one tap shows it.
   - [x] Nor does a text of the terminal that waited for control leave once the terminal opened again, or the terminal answer its program by itself. A message of the conversation and a stop do not wait for the lines of the terminal, and a message never answers a question of Claude.
@@ -121,17 +276,6 @@
   - [x] A plan or another request that the workstation cut says that its rest is in the terminal; no name of a tool stands above a plan in place of a reason.
   - [x] The end of a line written at once, by a dictation or a paste, is in sight once the program has written it, unless a finger moved the lines.
   - [x] No sign of the French words of a long opening goes alone to the next line.
-- [ ] **Lot 6 — Gate**
-  - [ ] `make -f packages/remote/Makefile typecheck-remote` and `test-remote`.
-  - [x] Captures of the browser gate at 1440, 768 and 412 px, in a light and in a dark browser.
-- [ ] **Lot 9 — The statuses of the h2a pane** (branch `feat/remote-screen-ds-pane`, contract of the pane version 2)
-  - [x] Each figure that a workstation measures is read by itself: one that is wrong is dropped, never its row, and what is absent is not shown.
-  - [x] One sign for each state, the first that fits, as in the pane. It has a name and a shape, never its colour alone; red is the one that needs the person.
-  - [x] A row says the short name of the model, what is left of the context and of the quota, and when the session last went forward. A finished one keeps its last line, its model and its time.
-  - [x] The list has the whole height of its column at every width. On a phone it takes the place that the card under it leaves, and its rows have 24 px more.
-  - [x] Read at 360 px and at 768 px, with one session for each sign and the longest texts that a row can hold.
-  - [x] A row also says the seat, the gateway, the model that answered in place of the one that was asked, the waiting messages and the jobs, none included. The list says once that they are not live.
-  - [ ] The site relays these fields (stp-apps). Until then the touch tests add them to the list that the page reads.
 
 ## `REVIEW-1343-r3`: finding, commit, test
 Each test was run on the broker before its fix and failed there, then passed with it (targeted runs of `tests/control-withdrawal.test.ts`, `tests/control-records.test.ts`, `tests/control-requests.test.ts`).
@@ -218,87 +362,3 @@ Each test was run on the broker before its fix and failed there, then passed wit
 - [x] The phone test now confirms the passkey on the first tap and checks both workstation answers. A grant lets only the next deliberate key through. A real `refused-held` during grace still shows `control.refused-kept`, keeps the keys closed and offers another try.
 - [x] Phone follow-up on `kiri` with local images, pulls disabled, `nice -n 19` and one worker. Typecheck and lint passed. `control-page`, `workstation-cut`, `terminal-control`, `control-takeover` and `terminal-opening` passed 67/67. `test-remote-login` passed 73/73 with the added case. Neither run skipped a test. No change to `src/ui`.
 - [ ] ds review of `packages/remote/src/ui/terminal/view.ts` under `BR1343-EX2`. Independent review remains with the conductor because h2a MCP was disconnected.
-  - [x] Isolated worktree `tmp/cm-inbox-scan` from `9b5c28451d`.
-  - [x] Failures reproduced on the base with tests first (author run).
-- [x] **Lot 1 — One reading of the alias log**
-  - [x] Strip leading NUL bytes only; require `instance`, `legacyInstance` and `at`; the earliest claim wins.
-  - [x] Scan one stable alias revision, count the skipped rows and refuse on an uncertain read.
-- [x] **Lot 2 — Old alias indexes**
-  - [x] An unmarked alias index falls back to the full log until it is rebuilt.
-- [x] **Lot 3 — Release `0.48.5`**
-  - [x] Package version and changelog.
-  - [x] Other mirrors of the version (`BRIS-FL1`, `BRIS-EX1`).
-- [x] **Lot N-2 — UAT**
-  - [x] N-A.
-
-- [ ] **Lot 1 — Conversation of a Claude session**
-  - [x] Find the transcript of one running Claude process and read it within bounds.
-  - [x] Turn records into events; stream them within consent and the credit granted by the site.
-  - [x] Screen tool results and finished text; withhold image data and URIs.
-  - [x] Publish consented session summaries from the catalogue watch.
-  - [ ] Lot gate:
-    - [ ] `make typecheck-cluster-mesh ENV=test-cm-conversation`
-    - [ ] `make lint-cluster-mesh ENV=test-cm-conversation`
-    - [ ] `make test-cluster-mesh ENV=test-cm-conversation`
-
-- [ ] **Lot 2 — Live text**
-  - [x] Ship the live text plugin with the package (`assets/claude-live-text`).
-  - [x] Validate, screen and bound the text read from private files; reconcile it with the transcript.
-  - [x] Resume after a cut; stop the plugin work when its step ends; sweep expired files.
-  - [ ] Lot gate: as Lot 1, plus the validation of the plugin by a real Claude.
-
-- [ ] **Lot 3 — Requests of Claude**
-  - [x] Project the permission, question or plan that waits, screened and without delaying the question.
-  - [x] Offer the notice only on an explicit request; remove its files on displacement and close.
-  - [x] Turn `SEND_WAIT_NOTICES` on (`BRCV-FL4`).
-  - [ ] Lot gate: as Lot 1.
-
-- [ ] **Lot 4 — History on consent**
-  - [x] Ask the agreement on the local terminal only; record it in the share store.
-  - [x] Gate every read on it; page older messages by single-use cursor, resumed where interrupted.
-  - [ ] Lot gate: as Lot 1.
-
-- [ ] **Lot 5 — Stop and withdrawal**
-  - [x] A withdrawal cancels pending sends before it is published and reports the unconfirmed ones.
-  - [x] Stop, drain, kill and expiry retire authority and shares; one drain result for all causes.
-  - [x] One share store for the local and the public entry points.
-  - [x] Parked readers are closed on withdrawal, shutdown and unmeasurable pause.
-  - [ ] Lot gate: as Lot 1.
-
-- [ ] **Lot 6 — Disk and link admission**
-  - [x] Fence overdue links on the boot clock before draining stop and revocation orders.
-  - [x] Admit the workstation without disk writes during synchronisation.
-  - [x] Sync revocations to disk; keep a silent network from quarantining the workstation.
-  - [x] Ask the site before authenticating; keep the former wait on sites without the question.
-  - [ ] Lot gate: as Lot 1.
-
-- [ ] **Lot 7 — Terminal opened at the present**
-  - [x] First opening sends the screen of now with the last lines above, then live output.
-  - [x] Fall back to the kept output when the host has no screen to give.
-  - [x] Terminal traffic no longer holds up the conversation.
-  - [x] A withdrawal still stops everything, proved in two processes.
-  - [ ] Lot gate: as Lot 1, plus a real browser on the joined opening.
-
-- [ ] **Lot 8 — Sentences before the card**
-  - [x] `feat/cluster-mesh-conversation` at `62867c2c13` joined into this branch.
-  - [x] The retained sentence is published before the permission notice; each preview is reconciled once.
-  - [x] Real-Claude check of this lot: 5 of 5.
-  - [ ] Lot gate: as Lot 1.
-
-- [ ] **Lot N-2 — UAT**
-  - [ ] Phone, real Claude session: terminal at the present, with timings.
-  - [ ] Conversation, live text, what Claude waits for, older messages after the agreement.
-  - [ ] Stop sharing and stop the link while text is arriving: nothing leaves afterwards.
-  - [ ] Non-regression: terminal control and input, return after sleep and network change.
-
-- [x] **Lot N-1 — Docs consolidation**
-  - [x] N-A: this branch adds no `spec/BRANCH_SPEC_EVOL.md`.
-
-- [ ] **Lot N — Final validation**
-  - [ ] Typecheck & Lint
-  - [x] Retest UI, API and e2e: N-A, no change under `ui`, `api/src` or `e2e`.
-  - [ ] Full cluster-mesh suite in the CI.
-  - [x] Bump `packages/cluster-mesh` to `0.51.0` (`BRCV-EX1`).
-  - [ ] Final gate step 1: create/update PR using `BRANCH.md` text as PR body (source of truth).
-  - [ ] Final gate step 2: run/verify branch CI on that PR and resolve remaining blockers.
-  - [ ] Final gate step 3: once UAT + CI are both `OK`, commit removal of `BRANCH.md`, push, and merge.

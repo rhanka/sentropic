@@ -66,6 +66,7 @@ interface Options<Router> {
   onAuditUnavailable?: () => void;
   /** §4.3.9: `false` while the broker generation is unconfirmed. */
   isGenerationConfirmed?: () => boolean;
+  isSuperseded?: () => boolean;
   /** r4 §4.3.2/§4.3.9: the suspend-aware clock is currently qualified. */
   clockQualified?: () => boolean;
   /** r4 §4.3.9: the request-anchored generation-authority window is valid. */
@@ -114,6 +115,7 @@ export function createRemoteServer<Router>(options: Options<Router>) {
     controlState: options.controlState,
     onAuditUnavailable: options.onAuditUnavailable,
     isGenerationConfirmed: options.isGenerationConfirmed,
+    isSuperseded: options.isSuperseded,
     clockQualified: options.clockQualified,
     authorityValid: options.authorityValid,
     authorityExpiresAtMs: options.authorityExpiresAtMs,
@@ -179,7 +181,7 @@ export function createRemoteServer<Router>(options: Options<Router>) {
     /** §4.3.2: the 1 s deadline sweep, driven by the composition root. */
     sweep: () => { broker.sweep(); chatViews.sweep(clock.now()); },
     isAuditHealthy: () => broker.isAuditHealthy(),
-    resetAuditHealthy: () => broker.resetAuditHealthy(),
+    probeAudit: () => broker.probeAudit(),
     releaseAllLeases: () => broker.releaseAllLeases(),
     /** r4 §4.3.8/§4.3.9 M8: fence every grant, ceremony, ticket and checking reservation. */
     invalidateAuthorizations: (reason: string) => broker.invalidateAuthorizations(reason),
@@ -190,6 +192,8 @@ export function createRemoteServer<Router>(options: Options<Router>) {
     revokeShare: (sid: string) => broker.revokeShare(sid),
     /** §4.3.9: re-read durable state and republish `conn.state`; closes the trunk on a latch. */
     refreshConnState: () => broker.refreshConnState(),
+    needsReconfirmation: () => broker.needsReconfirmation(),
+    reconfirmObservations: () => broker.reconfirmObservations(),
     closeTrunk: () => broker.closeTrunk(),
     /** §2.4 phase 1/3 r4: the recovery challenge reservation exchange lives on the broker. */
     reserveRecoveryChallenge: (id: string): RecoveryChallenge | undefined => broker.reserveRecoveryChallenge(id),
