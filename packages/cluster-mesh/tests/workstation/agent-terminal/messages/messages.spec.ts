@@ -84,6 +84,54 @@ it('starts nothing before the first need, and starts again after the child died'
   expect(readFileSync(log, 'utf8')).toBe('open\nopen\n');
 });
 
+it('forwards pane facts without inheriting the calling agent identity in ordinary sessions', async () => {
+  const env = { PATH: folder, HOME: folder, H2A_NATIVE_PTY_SESSION: 'pane', H2A_SESSION_CLASS: 'shell',
+    H2A_NATIVE_PRESENCE_PID: '999', H2A_INSTANCE: 'other', CODEX_THREAD_ID: 'other' };
+  writeFileSync(join(folder, 'h2a'), '#!' + process.execPath + '\n' +
+    "require('node:fs').writeFileSync('env', JSON.stringify(process.env));\n", { mode: 0o700 });
+  const client = createMessages({ folder, env });
+  try {
+    await expect(client.count()).rejects.toThrow();
+    const child = JSON.parse(readFileSync(join(folder, 'env'), 'utf8'));
+    expect(child).toMatchObject({ H2A_NATIVE_PTY_SESSION: 'pane', H2A_SESSION_CLASS: 'shell', H2A_NATIVE_PRESENCE_PID: String(process.pid) });
+    expect(child.H2A_INSTANCE).toBeUndefined();
+    expect(child.CODEX_THREAD_ID).toBeUndefined();
+  } finally { await client.close(); }
+});
+
+it('requires the signed event shape and target, and reads only, even across a reconnect', async () => {
+  const actor = { instance: 'codex:one' }, body = { kind: 'message', topic: 'MESSAGE', text: 'hello' };
+  const valid = { actor, type: 'event', body, target: { instance: 'stp:a' }, createdAt: new Date().toISOString() };
+  const envelopes = [valid, { ...valid, type: 'request' }, { ...valid, body: { ...body, kind: 'other' } },
+    { ...valid, body: { ...body, topic: 'other' } }, { ...valid, body: { ...body, text: 5 } },
+    { ...valid, target: { instance: 'another' } }].map((entry, i) => ({ ...entry, id: String(i) }));
+  const verify = vi.fn(async () => true);
+  let name = 'stp:a', down = false;
+  const read = vi.fn();
+  const client = createMessages({ folder, verify, open: () => ({
+    close: async () => {},
+    async call(tool, args) {
+      if (down) throw Error('lost');
+      if (tool === 'h2a_identity_status') return { state: 'identity_ready', instance: name };
+      read(tool, args);
+      return { envelopes };
+    },
+  }) });
+  try {
+    const first = await client.read();
+    expect(first.map(m => m.verified)).toEqual([true, false, false, false, false, false]);
+    expect(verify).toHaveBeenCalledTimes(1);
+    down = true;
+    await expect(client.read()).rejects.toThrow();
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 6000 });
+    down = false;
+    name = 'stp:b';
+    const again = await client.read([{ instance: 'stp:a', since: 0 }], new Set(first.map(mailKey)));
+    expect(again.map(m => m.box)).toEqual(Array(6).fill('stp:b'));
+    expect(read.mock.calls).toEqual(['stp:a', 'stp:b', 'stp:a'].map(instance => ['h2a_inbox', { action: 'read', instance }]));
+  } finally { await client.close(); }
+});
+
 it('says that h2a is missing', async () => {
   const none = createMessages({ folder, env: { PATH: folder } });
   await expect(none.count()).rejects.toThrow('h2a is not on the PATH');
