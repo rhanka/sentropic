@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Page } from 'playwright';
+import { GONE_MS } from '../../src/ui/catalogue/absence.ts';
 import { messages } from '../../src/ui/i18n/messages.ts';
 import type { MessageKey } from '../../src/ui/i18n/messages.ts';
 import { liveBrowser, running, screenshots } from '../fixtures/live/chromium.ts';
@@ -74,6 +75,10 @@ test('should keep the place of who reads above, and lead back to the last line',
 
 test('should say why a session does not open, who took control and what a cut does, each with its way out', async (t) => {
   const { live, page, confirmPasskey } = await liveBrowser(t);
+  await page.route('**/api/v1/enrollment/site-connection', (route) => route.fulfill({ json: {
+    endpoint: 'wss://remote.example/trunk/v1', meshId: 'mesh-1', tenantId: 'tenant-1', enrolmentRef: 'enrolment-1',
+  } }));
+  await page.reload();
   const desk = await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name });
   const bar = page.locator('[slot=header-actions]');
   const says = (key: MessageKey) => bar.getByText(fr(key)).waitFor({ timeout: 5_000 });
@@ -100,10 +105,23 @@ test('should say why a session does not open, who took control and what a cut do
   assert.equal(await offer('control.takeAgain').isEnabled(), true);
   await screenshots(page, 'terminal-taken-back');
 
+  await page.clock.install();
   desk.drop();
-  await bar.getByText(fr('workstation.gone')).waitFor({ timeout: 1_000 });
+  await says('workstation.gone');
   assert.equal(await screen.getByText('report ready').isVisible(), true, 'a cut takes nothing off the screen');
   await screenshots(page, 'terminal-cut');
+  await page.clock.fastForward(GONE_MS);
+  await says('workstation.late');
+  assert.equal(await screen.getByText('report ready').isVisible(), true);
+  await screenshots(page, 'terminal-late');
+  await bar.getByText(fr('empty.guide')).click();
+  assert.match(await bar.locator('pre').first().innerText(), /'enrolment-1'\s+h2a remote down\s+h2a remote up --confirm up$/);
+  await screenshots(page, 'terminal-commands');
+  await page.setViewportSize({ width: 360, height: 780 });
+  await page.screenshot({ path: '/shots/terminal-commands-360.png', animations: 'disabled' });
+  const cut = await page.evaluate(() => [document.documentElement, ...document.querySelectorAll('.remote-guide, .remote-guide pre')]
+    .filter((node) => node.scrollWidth > node.clientWidth).map(({ tagName }) => tagName));
+  assert.deepEqual(cut, [], 'every command can be read');
 });
 
 test('should send a stop again to the next server before anything opens there, when the first one dies on it', async (t) => {

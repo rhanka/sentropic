@@ -6,7 +6,8 @@ import type { SiteConnection } from '../src/ui/catalogue/empty.ts';
 import { mountRemote } from '../src/ui/catalogue/index.ts';
 import { messages } from '../src/ui/i18n/messages.ts';
 import type { MessageKey } from '../src/ui/i18n/messages.ts';
-import { browserFixture, button, snapshotEnd, snapshotPart, work } from './fixtures/ui/browser.ts';
+import { address, browserFixture, button, opened, snapshotEnd, snapshotPart, work } from './fixtures/ui/browser.ts';
+import { same } from './fixtures/ui/same.ts';
 
 const fr = (key: MessageKey) => messages[key].fr;
 const share = "h2a remote on 'SESSION_NAME' --confirm on";
@@ -94,7 +95,7 @@ test('the three steps are copied as one block, and stay as they are while nothin
   page.link().emit(state());
   page.leaves();
   t.mock.timers.tick(60 * 60_000);
-  assert.equal(page.panel.querySelector('pre'), block);
+  same(page.panel.querySelector('pre'), block);
   assert.equal(page.panel.querySelector('[role=status]')!.textContent, fr('empty.copied'));
   // Another command never keeps the word on the one before it.
   page.shares();
@@ -120,6 +121,42 @@ test('a page counts from when it first saw the workstation gone, a cut of its ow
   assert.deepEqual(page.shown(), gone);
   t.mock.timers.tick(GONE_MS);
   assert.deepEqual(page.shown().slice(0, 2), late);
+});
+
+test('beside an open session, or one that a stop closed, the same commands unfold under what is said of its workstation', (t) => {
+  const page = visit(t);
+  const guide = page.root.querySelector('details')!;
+  const told = () => [page.root.querySelector('[slot=header-actions] [role=status]')!.textContent, !guide.hidden && [...guide.querySelectorAll('pre')].map((block) => block.textContent)];
+  const commands = [restart.join('\n'), share];
+  page.shares(work);
+  button(page.root, work.name!).click();
+  page.link().emit(opened);
+  page.link().emit({ ...address, t: 'term.out', firstSeq: 1, lastSeq: 1, seg: 0, segLast: true, dataB64: btoa('hello') });
+  page.leaves();
+  assert.deepEqual(told(), [fr('workstation.gone'), false]);
+  t.mock.timers.tick(GONE_MS);
+  assert.deepEqual([told(), guide.open], [[fr('workstation.late'), commands], false]);
+  assert.equal(Buffer.concat(page.surfaces[0].chunks).toString(), 'hello', 'the screen stays');
+  guide.open = true;
+  page.leaves();
+  assert.equal(guide.open, true, 'nothing that the site says again folds them');
+  page.app.setSiteConnection({ ...site, enrolmentRef: undefined });
+  assert.deepEqual(told(), [fr('workstation.late'), false]);
+  page.app.setSiteConnection(site);
+  page.shares(work);
+  assert.deepEqual([told()[1], guide.open], [false, false]);
+
+  // A stop closes it, and the site cuts its workstation. Once it is lifted, this absence is like any other.
+  page.link().emit(state({ mode: 'restricted', control: 'killed', latches: ['killed'] }));
+  page.leaves();
+  t.mock.timers.tick(GONE_MS);
+  assert.deepEqual(told(), [fr('terminal.closedByStop'), false]);
+  page.link().emit(state({ stateGeneration: '2' }));
+  t.mock.timers.tick(GONE_MS);
+  assert.deepEqual(told(), [`${fr('terminal.closedByStop')} ${fr('workstation.late')}`, commands]);
+  // Without its own link, the page knows nothing of the workstation.
+  page.link().handlers.close();
+  assert.deepEqual(told(), [fr('terminal.closedByStop'), false]);
 });
 
 test('without every value of the site the page shows no command at all: only what to do on the workstation', (t) => {
