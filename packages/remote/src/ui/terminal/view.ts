@@ -1221,7 +1221,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     const halted = open && options.halted?.() === true;
     const offered = open && !halted && !(byStop && options.away?.());
     const say = halted ? 'stop.restart' : offered || byStop ? after : undefined;
-    if (offered !== reopen.hidden && (!say || shows(status, say))) return;
+    if (offered === !reopen.hidden && (!say || shows(status, say))) return;
     if (say) setText(status, say);
     if (offered) {
       setText(reopen, 'terminal.reopen');
