@@ -4,7 +4,7 @@ import type { KeyObject } from 'node:crypto';
 import { isRemoteDecision } from '../chat/decisions.ts';
 import type { ApprovedKey } from './enrollment-store.ts';
 import type { BrokerAudit } from '../audit/broker.ts';
-import type { BrokerClock, BrokerSocket, TrunkFrame, TrunkRecord } from '../broker/protocol.ts';
+import type { BrokerClock, BrokerSocket, SummaryNotice, TrunkFrame, TrunkRecord } from '../broker/protocol.ts';
 import { systemClock } from '../broker/protocol.ts';
 import type { CatalogueAttachment } from '../catalogue/read-model.ts';
 import { remoteMounts } from '../ports/remote.ts';
@@ -14,7 +14,7 @@ import {
   InMemoryControlStateStore,
 } from './control-state-store.ts';
 import type { ControlStateStore } from './control-state-store.ts';
-import { FrameDecoder, LinkSequence, TRUNK_RECORD_MAX_BYTES, canonicalBytes, encodeRecord } from './jcs-wire.ts';
+import { CATALOGUE_RECORD_MAX_BYTES, FrameDecoder, LinkSequence, TRUNK_RECORD_MAX_BYTES, canonicalBytes, encodeRecord } from './jcs-wire.ts';
 
 /**
  * Enrollment-backed `/trunk/v1` admission aligned with `SPEC §7.2`
@@ -412,8 +412,22 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
     return typeof type === 'string' && (type.startsWith('sx.') || type === 'x-sx-watch');
   }
 
+  // Consume the sequence even for an ignored extension. Only remember the
+  // length of a canonical summary, with a depth bound before recursive encoding.
+  const summaries = new WeakMap<object, number>();
+  function bounded(value: unknown, depth = 8): boolean {
+    if (typeof value === 'number') return Number.isFinite(value);
+    if (!value || typeof value !== 'object') return true;
+    return depth > 0 && Object.values(value).every(item => bounded(item, depth - 1));
+  }
+
   // Check before x-* extension handling, casts and recursive canonicalization.
   function acceptInbound(frame: Record<string, unknown>, bytes: Buffer): boolean {
+    if (frame.t === 'x-sx-summary') {
+      if (frame.ch === 0 && bytes.length <= CATALOGUE_RECORD_MAX_BYTES && bounded(frame) &&
+          bytes.equals(canonicalBytes(frame))) summaries.set(frame, bytes.length);
+      return true;
+    }
     if (frame.t === 'term.gap') return frame.filled === undefined || typeof frame.filled === 'boolean';
     if (!structured(frame.t)) return true;
     return trunkRecordDirection(frame.t) === 'node-to-app' && isSxRecord(frame) &&
@@ -1146,6 +1160,11 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
   function deliver(link: Link, record: Record<string, unknown>): void {
     // Data already in flight cannot reach the broker or preempt the removal reply.
     if (link.awaitingKillBye && (record.ch !== 0 || record.t !== 'bye')) return;
+    if (record.t === 'x-sx-summary') {
+      const bytes = summaries.get(record);
+      if (bytes && link.live && !link.probing && !link.closed) link.connection?.receive(record as SummaryNotice, bytes);
+      return;
+    }
     if (handleChannel0(link, record)) return;
     if (link.probing) return;
     if (preAuth.has(link)) {

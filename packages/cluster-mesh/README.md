@@ -3,6 +3,45 @@
 Injectable Cluster Mesh control-plane contracts and a functional single-instance
 runtime.
 
+## Sharing a Claude conversation with Remote
+
+The workstation asks for consent before sharing existing and future exchanges
+with the site. This includes prompts, replies, tool calls and results, permission
+requests and the session title. The current agreement is `masked-history-v3`.
+An older grant still allows the terminal but requires fresh consent for history.
+
+The workstation replaces recognized passwords, keys and tokens with `[masked]`
+before sending conversation text. For example, `curl --password=violet url`
+becomes `curl --password=[masked] url`. A quoted Authorization header can span
+lines without hiding the next argument. Ambiguous assignments can hide a
+whole line. Live text can pause while the next word resolves a possible
+line break in a URL password or GitHub token.
+
+**Unrecognized secrets can reach the site unchanged.** Check free sentences,
+unfamiliar formats, encoded values and values continued on the next line or
+in another message. The terminal view shows the raw terminal, including secrets.
+
+The short status line includes the reason for an unexpected stop. For example,
+`link=stopped:enrolment-hard-expired` indicates that the agreement expired. An ordinary
+`down` leaves the line at `link=stopped`.
+
+## Renewing a Remote pairing
+
+**Before upgrading h2a to 1.0, let each workstation complete one renewal
+with cluster-mesh 0.52.0 while still running h2a 0.x.** The site must accept
+the renewal. Older pairing records lack a client version, so this first
+renewal saves the accepted version family. Skipping it can trigger a new
+two-factor check on the current site.
+
+For renewals, `0.98.12` and `h2a/0.98.12` identify the same program. The
+workstation keeps the prefix style and major version used at pairing.
+A different program name still triggers verification.
+
+After a power cut, this release cannot automatically reclaim a renewal lock
+left on ZFS, NFS or overlay filesystems. The workstation retries, but the
+link can lapse if the lock still blocks renewal when the lease expires.
+Within the same boot, it can reclaim a lock once it proves the owner died.
+
 ## Compatibility and releases
 
 Sentropic owns this package and its releases in `rhanka/sentropic`. Starting with
@@ -323,6 +362,21 @@ once at `mounts[namespace] ?? namespace`. A standalone gateway host passes
 Tenant identity and workspace identity are intentionally distinct. `tid` is returned by
 the authoritative membership resolver; it is never copied from a request workspace id.
 An unresolved membership throws `TenantBoundaryError`.
+
+## Claude session pane
+
+After `/clear`, the pane keeps a `/rename` title copied into the new transcript or shows “Claude Code” until the first question, which stays as the name until Claude records a title.
+
+After Escape, an armed loop stays armed until the next Stop because the plugin cannot confirm loop changes during the interrupted turn.
+
+After `/resume`, the pane can show a blank context percentage until Claude
+finishes its next answer. The plugin waits for the first completed answer
+before publishing a fresh context measurement.
+
+On return, `filled: true` on `term.gap` means the viewer gets the same host screen
+and last 1,000 available history lines (all if fewer) as on a fresh open. Neither
+can recover lines the host has lost. A missing screen or history page, a truncated
+page or an inconsistent total leaves the warning in place.
 
 ## Central control plane
 

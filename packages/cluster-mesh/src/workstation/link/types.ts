@@ -376,6 +376,9 @@ export interface TermGap {
   readonly sid: string;
   readonly fromSeq: number;
   readonly toSeq: number;
+  /** Same as a fresh open, with the host screen and the last 1,000 lines the host holds (all if fewer).
+   * Lines the host has lost are unavailable to both. Still reset and apply the replacement in full. */
+  readonly filled?: true;
 }
 
 export interface TermIn {
@@ -894,7 +897,8 @@ export function isTrunkRecord(value: unknown): value is TrunkRecord {
         typeof rec["dataB64"] === "string"
       );
     case "term.gap":
-      return ch >= 2 && isNonEmptyString(rec["sid"]) && isSafeNonNegInt(rec["fromSeq"]) && isSafeNonNegInt(rec["toSeq"]);
+      return ch >= 2 && isNonEmptyString(rec["sid"]) && isSafeNonNegInt(rec["fromSeq"]) && isSafeNonNegInt(rec["toSeq"]) &&
+        (rec["filled"] === undefined || rec["filled"] === true);
     case "term.in":
       return (
         ch >= 2 &&

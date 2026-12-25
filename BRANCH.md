@@ -1,3 +1,263 @@
+# Fix Remote recovery and stop receipts (`fix/remote-site-lot-2712-a-r-o`)
+
+## Branch Scope Boundaries
+- **Allowed Paths**: `BRANCH.md`, `packages/remote/src/main.ts`, `packages/remote/src/server/**`, `packages/remote/tests/**`, `packages/remote/equivalence.json`, `packages/remote/Makefile`
+- **Forbidden Paths**: `packages/remote/src/ui/**`, `Makefile`, `.github/**`
+- **Conditional Paths**: none
+
+## Plan / Todo
+- [x] A — Publish committed generation before the permit reload and verify first link renewal.
+- [x] R — Verify refresh refusal precedence with missing control data.
+- [x] O — Select active receipts across releases and stale snapshots.
+- [x] O2 — Verify HTTP retry classification across the legacy stop replay.
+
+---
+# Feature: Read a Claude session from Remote (`integ/cluster-mesh-0520`)
+
+## Objective
+- [ ] From Remote, a person reads the conversation of a shared Claude session running on their workstation, sees what it writes and what it waits for, and opens its terminal at the present; the workstation decides what may leave.
+
+## Scope / Guardrails
+- [x] Scope limited to `packages/cluster-mesh`, the structured chat specification (`BRCV-EX4`), the release versions (`BRCV-EX1`) and the Remote unlock test (`BRCV-EX3`).
+- [x] No migration, no route, no new runtime dependency.
+- [x] Make-only workflow; `ENV=test-cm-conversation` as the last argument; heavy gates run in the CI.
+- [x] Join the lots in the isolated worktree `tmp/cm-join` with `ENV=test-cm-join`.
+- [x] All new text in English; no attribution trailer; no force-push; no merge to main from this session.
+- [ ] Commits of at most 150 changed lines: not met for 4 of 190 non-merge commits before this plan (largest 252), nor for the commit that replaces the inherited plan.
+
+## Branch Scope Boundaries (MANDATORY)
+- **Allowed Paths (implementation scope)**:
+  - `BRANCH.md`
+  - `packages/cluster-mesh/**`
+  - `package-lock.json` and `api/package-lock.json` for the cluster-mesh workspace version only (BRCV-EX1, BRCV-EX5)
+  - `spec/SPEC_EVOL_REMOTE_FASTLANE.md`
+  - `packages/remote/tests/browser-gate/unlock.browser.ts`
+- **Forbidden Paths (must not change in this branch)**:
+  - `Makefile`
+  - `docker-compose*.yml`
+  - `.cursor/rules/**`
+  - `plan/NN-BRANCH_*.md`
+  - `api/**`, `ui/**`, `apps/**` and `packages/remote/**`, except under `BRCV-EX1`, `BRCV-EX3` and `BRCV-EX6`
+- **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
+  - `package-lock.json`
+  - `api/package-lock.json`
+  - `packages/remote/package.json`
+  - `.github/workflows/**`
+- **Exception process**:
+  - Declare exception ID `BRCV-EXn` in `## Feedback Loop` before touching any conditional/forbidden path.
+  - Include reason, impact, and rollback strategy.
+
+## Feedback Loop
+- [x] `BRCV-EX5` — `attention` The root and API package locks mirror the cluster-mesh workspace version for `0.52.0` under `BRCV-EX1`. Only the linked version changes. Restore the previous version in both locks to roll back. The Remote candidate pin follows under `BRCV-EX6`.
+- [x] `BRCV-EX6` — `attention`: `packages/remote/package.json` (`clusterMeshCandidate`). Reason: the Remote package pins the version of cluster-mesh, and `packages/remote/Makefile` compares the two. Impact: that version string only, no dependency change. Rollback: revert the commit.
+- [x] `BRCV-EX3` — `attention` (CM-CI-3) — `packages/remote/tests/browser-gate/unlock.browser.ts`. The socket can hide the banner before the recovery POST completes. Wait for the reply and its visible confirmation within the same deadline. Test only. Revert this patch to restore the banner-only wait.
+- [x] `BRCV-EX4` — `attention` Update section 7.6 of `spec/SPEC_EVOL_REMOTE_FASTLANE.md` with A1 as requested in the answer contract. The change documents Claude's one-time choices and the link limit. Revert the section with the grammar to roll back.
+- [x] `BRCV-EX1` — `attention`: `package-lock.json`, `api/package-lock.json`, `packages/remote/package.json` (`clusterMeshCandidate`). Reason: the CI asks for a version bump of cluster-mesh and these files mirror that number. Impact: version strings only, no dependency change. Rollback: restore `0.48.3` in the three files.
+- [x] `BRCV-EX2` — `attention` The comments leaf needs to admit the current cluster-mesh release. Raise its ceiling to `<0.53.0` in `packages/cluster-mesh/src/modules/catalog.ts` and test the new boundary in `packages/cluster-mesh/tests/modules/registry.spec.ts`. Restore the previous ceiling and test to roll back.
+- [ ] `BRCV-FL1` — `attention` (review, minor): a `down` that joins a `killed` stop now keeps 1,500 ms for its private cleanup; `down` then `lifetime-exceeded` still loses the hard-expiry scan.
+- [x] `BRCV-FL2` — `attention` (review, minor): corrected; an unreadable boot time disables parking for that pool of readers.
+- [ ] `BRCV-FL3` — `attention` (review, minor): after a failed directory sync, a published withdrawal now signals the agent and reports `deny-unconfirmed`; a published grant is still reported as unavailable.
+- [x] `BRCV-FL4` — `acknowledge`: `SEND_WAIT_NOTICES` is `true`; that the page removes resolved cards is not verified from this branch.
+- [ ] `BRCV-FL5` — `attention`: still to be done: the official test suite, the trial of the whole with a real Claude session, and a real browser on the joined opening. The sentence lot passed its real-Claude check (5 of 5), and so did the mandatory live check on the follow-up lot (5 of 5), before the second terminal lot was joined.
+- [x] `BRCV-FL6` — `attention`: corrected; a fresh watch republishes unchanged summaries, and after a refused list the first changed list that fits restarts the watch once.
+- [ ] `BRCV-FL7` — `attention`: a second watch is counted as credit.
+- [ ] `BRCV-FL8` — `attention`: mixed versions are unchanged; an older CLI or worker can leave private files without warning, and refuses the whole share list once a history agreement is recorded.
+- [ ] `BRCV-FL9` — `attention` (review of the sentence lot, five minors): in two fault cases the notice can precede the sentence within one refresh; an unchanged file skips the replay binding, with no disclosure; a finished file without removal token stays until the reader removes it; with a misaligned transcript the end of a sentence is left out behind a gap.
+- [ ] `BRCV-FL10` — `attention`: terminal opening limits: output is not masked, as before; a whole cursor of 2 or more needs a validated screen, otherwise the resume is refused and a fresh open is needed; a change of height alone can lose lines above until h2a refreshes its history; live resize needs the relay of stp-apps and the page; tmux sessions stay not operable.
+- [x] `BRCV-FL11` — `acknowledge`: terminal reviews closed. Second review: 0 blocker, and its last major is corrected in this branch (a contiguous replacement screen is marked before its first byte). Review of the follow-up lot and of its join: PASS, 0 blocker, 0 major, 4 minors (`BRCV-FL12`). The last lot (CI and terminal corrections) has no independent review of its own.
+- [ ] `BRCV-FL12` — `attention` (review, four minors): a refused catalogue that stays unchanged keeps conversations closed until a change or a reconnection; one unreadable boot time disables parking until the worker restarts; a dead sender whose process id is reused can block the confirmation of a stop; the comment above `SEND_WAIT_NOTICES` still states the former precondition.
+
+## AI Flaky tests
+- [x] N-A: no AI provider in the automated tests of this scope.
+
+## Orchestration Mode (AI-selected)
+- [x] **Mono-branch + cherry-pick**
+- [ ] **Multi-branch**
+- [x] Rationale: one package and one test cycle; side branches are joined into this one.
+
+## UAT Management (in orchestration context)
+- [ ] The owner opens on a phone a shared Claude session with a long history: terminal at the present, conversation, live text, older messages after the agreement, then stop sharing.
+
+## Plan / Todo (lot-based)
+- [x] **Lot 0 — Baseline & constraints**
+  - [x] Started from `origin/main` at `fab25f9dcd`; `origin/main` at `7c1d3b4714`, `9b22468562` and `9b5c28451d`, merged in.
+  - [x] Scope validated: before `BRCV-EX1`, every file of `origin/main...HEAD` is under `packages/cluster-mesh`.
+- [x] From `origin/main` at `9b5c28451d`, the remote screen and no work of this branch: **Lot 5i — After the trials of the small lot** (one test seen failing first for each defect)
+  - [x] The lines of the past that a person asks to see let nothing in, by any way, until the output of now is there: the page says so over them, and what closes the keys ends by itself.
+  - [x] Whoever takes control or types in the terminal before a conversation is known stays there: the page says that the conversation is ready, and one tap shows it.
+  - [x] Nor does a text of the terminal that waited for control leave once the terminal opened again, or the terminal answer its program by itself. A message of the conversation and a stop do not wait for the lines of the terminal, and a message never answers a question of Claude.
+  - [x] Who comes back to the page while the window of the passkey is still open can start over at once, and a proof that comes after all is still taken.
+  - [x] A stop that never left says so, and what kept it: no control, or a text that was still leaving.
+  - [x] A plan or another request that the workstation cut says that its rest is in the terminal; no name of a tool stands above a plan in place of a reason.
+  - [x] The end of a line written at once, by a dictation or a paste, is in sight once the program has written it, unless a finger moved the lines.
+  - [x] No sign of the French words of a long opening goes alone to the next line.
+
+- [ ] **Lot 1 — Conversation of a Claude session**
+  - [x] Find the transcript of one running Claude process and read it within bounds.
+  - [x] Turn records into events; stream them within consent and the credit granted by the site.
+  - [x] Screen tool results and finished text; withhold image data and URIs.
+  - [x] Publish consented session summaries from the catalogue watch.
+  - [ ] Lot gate:
+    - [ ] `make typecheck-cluster-mesh ENV=test-cm-conversation`
+    - [ ] `make lint-cluster-mesh ENV=test-cm-conversation`
+    - [ ] `make test-cluster-mesh ENV=test-cm-conversation`
+
+- [ ] **Lot 2 — Live text**
+  - [x] Ship the live text plugin with the package (`assets/claude-live-text`).
+  - [x] Validate, screen and bound the text read from private files; reconcile it with the transcript.
+  - [x] Resume after a cut; stop the plugin work when its step ends; sweep expired files.
+  - [ ] Lot gate: as Lot 1, plus the validation of the plugin by a real Claude.
+
+- [ ] **Lot 3 — Requests of Claude**
+  - [x] Project the permission, question or plan that waits, screened and without delaying the question.
+  - [x] Offer the notice only on an explicit request; remove its files on displacement and close.
+  - [x] Turn `SEND_WAIT_NOTICES` on (`BRCV-FL4`).
+  - [ ] Lot gate: as Lot 1.
+
+- [ ] **Lot 4 — History on consent**
+  - [x] Ask the agreement on the local terminal only; record it in the share store.
+  - [x] Gate every read on it; page older messages by single-use cursor, resumed where interrupted.
+  - [x] Verify older pages against one continuous read across split lines, reordered tool results, withheld image data and scan deadlines.
+  - [x] Open verified conversations after a slow scan and retry older pages for up to three reads per request.
+  - [x] Bound unverified first-page retries to 20 reads and keep following live lines as they grow past 8 MiB.
+  - [ ] Lot gate: as Lot 1.
+
+- [ ] **Lot 5 — Stop and withdrawal**
+  - [x] A withdrawal cancels pending sends before it is published and reports the unconfirmed ones.
+  - [x] Stop, drain, kill and expiry retire authority and shares; one drain result for all causes.
+  - [x] One share store for the local and the public entry points.
+  - [x] Parked readers are closed on withdrawal, shutdown and unmeasurable pause.
+  - [ ] Lot gate: as Lot 1.
+
+- [ ] **Lot 6 — Disk and link admission**
+  - [x] Fence overdue links on the boot clock before draining stop and revocation orders.
+  - [x] Admit the workstation without disk writes during synchronisation.
+  - [x] Sync revocations to disk; keep a silent network from quarantining the workstation.
+  - [x] Ask the site before authenticating; keep the former wait on sites without the question.
+  - [ ] Lot gate: as Lot 1.
+
+- [ ] **Lot 7 — Terminal opened at the present**
+  - [x] First opening sends the screen of now with the last lines above, then live output.
+  - [x] Fall back to the kept output when the host has no screen to give.
+  - [x] Terminal traffic no longer holds up the conversation.
+  - [x] A withdrawal still stops everything, proved in two processes.
+  - [ ] Lot gate: as Lot 1, plus a real browser on the joined opening.
+
+- [ ] **Lot 8 — Sentences before the card**
+  - [x] `feat/cluster-mesh-conversation` at `62867c2c13` joined into this branch.
+  - [x] The retained sentence is published before the permission notice; each preview is reconciled once.
+  - [x] Real-Claude check of this lot: 5 of 5.
+  - [ ] Lot gate: as Lot 1.
+
+- [ ] **Lot 9 — After the trials of the session pane (0.52.0)**
+  - [x] Tests: failed dials across a site installation keep ordinary retries; a lost reply still waits.
+  - [x] Tests: the duplicate link wait survives a worker stop before the site replies.
+  - [x] After a clean site close, a dial failing before the greeting follows ordinary delays; a lost reply waits 47 s.
+  - [x] After Escape follow Claude’s session status, preserve armed loops and ignore stale task counts.
+  - [x] Reset the old summary on session change and document context timing after `/resume`.
+  - [x] Guard pane files by modification time when a process number is reused.
+  - [x] Mark terminal returns filled only with the host screen and the last 1,000 available history lines.
+  - [x] Preserve split resets across snapshots, distinguish cleared summaries and keep live pane files across clock changes.
+  - [x] Suppress carried names after `/clear` and verify distinct names on `/resume`.
+  - [x] Flush pending terminal bytes before snapshots and handle registry decoder failures.
+  - [x] A stale session list withholds finished session summaries as well as live ones.
+  - [ ] Lot gate: as Lot 1.
+
+- [ ] **Lot 10 — Session pane**
+  - [x] Publish verified activity, progress and account details only for eligible shares.
+  - [x] Check title changes and finished rows in `pane.spec.ts` and `pane-title.spec.ts`.
+  - [ ] Verify the pane on a phone after reconnecting.
+
+- [ ] **Lot 11 — Conversation masking**
+  - [x] Screen previews, history, notices and labels under fresh local consent.
+  - [x] Verify individual consent changes and rejected frames in `consent.spec.ts` and `masking-wire.spec.ts`.
+  - [x] Mask credentials continued on the next line and name that limit in the agreement (`masking-lines.spec.ts`).
+  - [ ] Review the masking notice and raw terminal warning on the workstation.
+
+- [ ] **Lot 12 — Pairing renewal**
+  - [x] Renew the pairing across sleep and outages while respecting expiry and local stops.
+  - [x] Check lease changes and verification in `link-renewal.spec.ts` and `renewal-stops.spec.ts`.
+  - [x] Keep the paired h2a family across version formats, so an update asks for nothing (`renewal-protocol.spec.ts`).
+  - [ ] Verify renewal and recovery with the deployed site.
+
+- [ ] **Lot 13 — Reconnection hold-off**
+  - [x] Bound the wait after reboot and preserve it across unanswered admission attempts.
+  - [x] Check the last millisecond before authentication in `link-holdoff.spec.ts` and `link-query-restart.spec.ts`.
+  - [ ] Verify a restart after a workstation reboot.
+
+- [ ] **Lot 14 — Refused start**
+  - [x] Preserve the serving worker, grants and pending sends when another start fails.
+  - [x] Check competing starts and stop confirmation in `refused-up.spec.ts` and `local-h2a-remote-up-return.spec.ts`.
+  - [x] Show the reason of an unexpected stop on the status line.
+  - [ ] Verify the refusal and stop messages from a second terminal.
+
+- [ ] **Lot 15 — Control kept after a short link loss**
+  - [x] Keep control suspended for 30 s after a link loss instead of releasing it after 200 ms (found by h2a on a9bfc02975).
+  - [x] Accept no input before a complete fresh list.
+  - [x] Release control on a withdrawn share, a stop, a kill, an ended session, an expired agreement or a lost clock qualification.
+  - [x] Confirm a stop by `kill` only when the exit of that exact worker is proved.
+  - [x] Word the status `enrolment-hard-expired`.
+  - [x] Mistral review: `APPROVE`, no defect.
+  - [x] In container, whole `tests/workstation`: 2,053 passed, 12 skipped and 1 failed; that one corrected in the test and replayed 22 of 22. Types and lint without error.
+  - [x] Replay the h2a tests on the new archive. Done on 25/12: lh09 31 of 31, lh09-host 9 of 9, r50 4 of 4, the two tests seen red once green 10 times of 10.
+
+- [ ] **Lot N-2 — UAT**
+  - [ ] Phone, real Claude session: terminal at the present, with timings.
+  - [ ] Conversation, live text, what Claude waits for, older messages after the agreement.
+  - [ ] Stop sharing and stop the link while text is arriving: nothing leaves afterwards.
+  - [ ] Non-regression: terminal control and input, return after sleep and network change.
+
+- [x] **Lot N-1 — Docs consolidation**
+  - [x] N-A: this branch adds no `spec/BRANCH_SPEC_EVOL.md`.
+
+- [ ] **Lot N — Final validation**
+  - [ ] Typecheck & Lint
+  - [x] Retest UI, API and e2e: N-A, no change under `ui`, `api/src` or `e2e`.
+  - [ ] Full cluster-mesh suite in the CI.
+  - [x] Bump `packages/cluster-mesh` to `0.52.0` (`BRCV-EX5`).
+  - [x] CI of #1358: the phone answer reaches the trunk through its entry point; both consumer lists follow.
+  - [x] CI of #1358: the packed vectors expect the longer permission records (grant, `answers`, `words`).
+  - [ ] Final gate step 1: create/update PR using `BRANCH.md` text as PR body (source of truth).
+  - [ ] Final gate step 2: run/verify branch CI on that PR and resolve remaining blockers.
+  - [ ] Final gate step 3: once UAT + CI are both `OK`, commit removal of `BRANCH.md`, push, and merge.
+
+---
+
+# Feature: Relay the pane status of each session to the page (`feat/remote-pane-relay`)
+
+## Objective
+- [x] Follow pane contract v2 and the single `waiting_human` decision of 24 December. The page reads `row.summary` on `cat.snapshot.part`.
+
+## Scope / Guardrails
+- [x] Mono-branch. Keep the workstation and screen unchanged. No deployment. Production needs owner approval.
+- [x] Use one test worker, local pinned images, no pulls, nice 19 and `ENV=test-remote-pane`. Stop below 42 GB free.
+
+## Branch Scope Boundaries
+- **Allowed Paths**: `BRANCH.md`, `packages/remote/src/broker/**`, `packages/remote/src/server/trunk-v1.ts`, `packages/remote/tests/pane-*.test.ts`, `packages/remote/tests/trunk-v1.test.ts`, `packages/remote/equivalence.json`
+- **Forbidden Paths**: `Makefile`, `docker-compose*.yml`, `.cursor/rules/**`, `.github/**`, `packages/cluster-mesh/**`, `packages/remote/src/ui/**`
+- **Conditional Paths**: `packages/remote/tests/joint-manifests.test.ts` only if a render changes.
+
+## Feedback Loop
+- [x] #1357 is in main. #1348 is still a draft at d7a2fd9e66. Use only the summary part of its design with main's current observation and workspace checks. Coordinate the shared files before merging.
+- [x] Reproduced a stale share still displaying a summary after its channel closed. Remember the refused revision across lists and redials. An old channel cannot hide a newer share. All 176 focused tests passed.
+- [x] Reproduced a lost first summary on share replacement. A reading can precede its row but only that exact, checked share can use it. Covered a mixed list with a refused workspace. All 62 focused tests passed.
+- [x] Reproduced stale live readings on a retained row before its final notice. Drop those readings at once, keeping only the fields allowed for a finished session. Covered in `pane-relay.test.ts`.
+- [x] PR #1363 round 2, B1. Omit `stalled` and `stuck` so the page and catalogue use the legacy state. Neither gets priority in the 512-row test. Drop expired quota windows at receipt and omit seats or job counts over 10,000. The trunk and broker preserve `term.gap.filled`. All 59 pane, trunk and relocation tests passed.
+
+## Plan / Todo
+- [x] **Lot 1** Validate the legacy summary and each optional pane value. Exercise the wire schema in `pane-summary.test.ts`.
+- [x] **Lot 2** Pass bounded summaries from an admitted workstation on channel zero. The schema, trunk and relocation suites passed 38/38.
+- [x] **Lot 3** Bind summaries to one watch, share and verified workspace. Test replacement, withdrawal, grace and finished rows in `pane-relay.test.ts`.
+  - [x] Keep pending readings separate from the last checked values during workspace verification.
+- [x] **Lot 4** Exercise withdrawal during a credit delay and 512 rows under pressure in `pane-relay.test.ts`. All 55 focused tests passed.
+  - [x] Recheck the share before delivery. Keep at most 32 parts, count exact bytes and prioritize sessions waiting for a person.
+- [x] **Lot 5** Both `typecheck-remote` and `lint-remote` passed. `test-remote` counted 1,651 tests, 1,518 passed, 0 failed and 133 skipped (128 PostgreSQL, 5 renders). The relocation inventory passed.
+  - [x] Check field bounds and the cluster-mesh encoder. With rendered manifests, the pane, trunk and manifest suites passed 169/169, including all six pins for Remote alone.
+  - [x] All eleven optional fields have consumers in `ui/catalogue/status.ts` and `rows.ts`. The workstation checks use fixtures, including the old three-field summary.
+- [x] **Round 2** Updated the `catalogue.ts` digest in `equivalence.json`. Typecheck and lint passed. The single-worker Remote run counted 1,655 tests with 1,522 passed, 0 failed and 133 skipped (87 database, 41 copy, 5 renders).
+
+---
+
 # Fix: Fingerprint Remote page assets (`fix/remote-page-revalidate`)
 
 ## Branch Scope Boundaries
@@ -489,3 +749,29 @@ Each test was run on the broker before its fix and failed there, then passed wit
 - [x] Play the page against a server that dies just after « Stop all », following the contract of #1364.
 - [x] Types, unit tests and browser tests, at 360 px too.
 - [ ] Lab: replay the page with the server of #1364.
+
+# Feature: Remote page: the conversation first (`feat/remote-screen-ds-reader`, PR #1354)
+
+## Objective
+- [x] A person reads and answers the agent of a session as the approved screen 18 shows it, and loses neither their place nor their text.
+
+## Scope / Guardrails
+- [x] Page and its tests only, `ENV=test-remote-ds5`, two test processes at most. No push from the lane.
+
+## Branch Scope Boundaries
+- [x] **Allowed Paths**: `BRANCH.md`, `packages/remote/src/ui/**`, `packages/remote/tests/**`, `packages/remote/README.md`, `packages/remote/equivalence.json`
+- [x] **Forbidden Paths**: `Makefile`, `docker-compose*.yml`, `.cursor/rules/**`, `.github/**`, `packages/remote/src/broker/**`, `packages/remote/src/server/**`
+
+## Plan / Todo
+- [x] Match the versioned chat stylesheet by path so the fallback composer test still disables native sizing.
+- [x] Integrate #1361 at `fe75d019e9`. A matching open restores the online listing without clearing the reader draft or lifting the input check.
+- [x] Merge `main`, then the branch of #1361: what it removed stays removed.
+- [x] Keep the text of the field when the terminal opened again while this text waited for control.
+- [x] Open the keys again after a loss only on the word of the workstation, and leave a way out when it does not come.
+- [x] Keep the line of who reads when a newer reading tells it in another answer.
+- [x] Screen 18, the sign of a session: one drawing for the list and for the head.
+- [x] Screen 18, the field: « Message à Claude », in one row, with an arrow or a square.
+- [x] Screen 18, the head on a phone: the way back, the name, what the session does, and two tabs.
+- [x] Screen 18, the conversation of a phone: no button that it does not need, and every way out that it needs.
+- [x] Screen 18, its browser test at 360 px, with the sides and the heights of the drawing.
+- [x] Types, unit tests and browser tests, at 360 px too.

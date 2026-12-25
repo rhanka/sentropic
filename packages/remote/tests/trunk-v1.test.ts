@@ -32,6 +32,11 @@ class Peer implements UpgradeSocket {
   onClose(listener: () => void) { this.#close = listener; }
 
   send(record: unknown) { this.#message(encodeRecord(record, 32_768)); }
+  raw(body: Buffer) {
+    const size = Buffer.alloc(4);
+    size.writeUInt32BE(body.length);
+    this.#message(Buffer.concat([size, body]));
+  }
   hangUp() { this.#close(); }
 
   records(): Record<string, unknown>[] {
@@ -491,6 +496,52 @@ function chatPeer() {
   peer.send(stateApplied(peer));
   return { peer, socket: admissions[0]!.socket, received };
 }
+
+test('the trunk forwards a filled terminal gap to the broker unchanged', () => {
+  const { peer, received } = chatPeer();
+  const gap = { v: 1, t: 'term.gap', ch: 2, s: 3, fromSeq: 1, toSeq: 8, filled: true };
+  peer.send(gap);
+  assert.deepEqual(received.at(-1)?.record, gap);
+});
+
+test('only an admitted workstation can send a canonical channel-zero summary, ignored extensions consume sequence', () => {
+  const notice = { v: 1, t: 'x-sx-summary', ch: 0, sid: 'one', shareRevision: 'a'.repeat(22),
+    name: 'Review', state: 'waiting', lastLine: 'Ready', activity: 'waiting_human' };
+  const early = harness();
+  const waiting = connected(early.adapter).peer;
+  waiting.send({ ...notice, s: 1 });
+  assert.deepEqual([early.received.length, waiting.closes], [0, 0]);
+  const { peer, received } = chatPeer();
+  peer.send({ ...notice, ch: 1, s: 3 });
+  peer.send({ ...notice, s: 4, extra: 'é'.repeat(4096) });
+  peer.raw(Buffer.from(JSON.stringify({ ...notice, s: 5 })));
+  peer.raw(Buffer.from('{"ch":0,"s":6,"t":"x-sx-summary","v":1,"x":1e400}'));
+  peer.raw(Buffer.from('{"ch":0,"s":7,"t":"x-sx-summary","v":1,"x":' + '['.repeat(3000) + ']'.repeat(3000) + '}'));
+  const broken = Buffer.from(canonicalBytes({ ...notice, s: 8 }));
+  broken[broken.indexOf('Review')] = 0xff;
+  peer.raw(broken);
+  const record = { ...notice, s: 9 };
+  peer.raw(Buffer.from(trunkRecordJcsBytes(record)));
+  assert.deepEqual(received, [{ record, bytes: canonicalBytes(record).length }]);
+  assert.equal(peer.closes, 0);
+});
+
+test('a summary sent after a key revocation never reaches the broker and the bye still ends the kill', async () => {
+  const { adapter, events, received } = harness();
+  const { peer } = connected(adapter);
+  peer.send(auth(challenge(peer.last('hello'))));
+  peer.send(stateApplied(peer));
+  const killDone = adapter.killAll({ revokeKey: true });
+  const { killId } = peer.last('kill');
+  peer.send({ v: 1, t: 'x-sx-summary', ch: 0, s: 3, sid: 'one', shareRevision: 'a'.repeat(22),
+    name: 'Review', state: 'waiting', lastLine: 'Ready', activity: 'waiting_human' });
+  peer.send({ v: 1, t: 'bye', ch: 0, s: 4, reason: 'killed', killId });
+  await killDone;
+  assert.deepEqual(received, []);
+  assert.equal(peer.closes, 1);
+  assert.equal(adapter.activeLinkCount(), 0);
+  assert.ok(events.includes('disconnected'));
+});
 
 test('M4 vectors preserve both sequences, both decisions and exact encoded credit', () => {
   const { peer, socket, received } = chatPeer();

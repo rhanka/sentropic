@@ -62,7 +62,7 @@ export async function withHandoff(
 
 /** A PID that cannot be probed might still be alive. Only ESRCH proves death
  * in the shared PID namespace. Never follow a replacement symlink. */
-function cancelRemote(pin: string, pid?: string): 'gone' | 'live' | 'unknown' {
+function cancelRemote(pin: string, pid?: string, checkOnly = false): 'gone' | 'live' | 'unknown' {
   const info = lstatSync(pin, { throwIfNoEntry: false });
   if (!info?.isDirectory() || info.uid !== process.getuid!()) return 'gone';
   let live = false;
@@ -73,11 +73,12 @@ function cancelRemote(pin: string, pid?: string): 'gone' | 'live' | 'unknown' {
       live = true;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ESRCH') {
-        rmdirSync(pin);
+        if (!checkOnly) rmdirSync(pin);
         return 'gone';
       }
     }
   }
+  if (checkOnly) return live ? 'live' : 'unknown';
   const fd = openSync(pin, constants.O_DIRECTORY | constants.O_NOFOLLOW);
   try {
     if (fstatSync(fd).uid === process.getuid!()) fchmodSync(fd, 0o500);
@@ -87,15 +88,15 @@ function cancelRemote(pin: string, pid?: string): 'gone' | 'live' | 'unknown' {
 
 /** Cancel before publication, then catch readers racing publication. Only
  * confirmation can wait. A stop must continue even on a failed scan. */
-export function drainHandoffs(directory: string, confirmation: 'wait' | 'immediate' = 'wait'): boolean {
+export function drainHandoffs(directory: string, confirmation: 'wait' | 'immediate' | 'check' = 'wait'): boolean {
   if (process.platform !== 'linux') return true;
   try {
     if (statfsSync(memory).type !== tmpfs) return true;
-    return cancelAndCheck(directory, confirmation === 'wait');
+    return cancelAndCheck(directory, confirmation === 'wait', confirmation === 'check');
   } catch { return false; }
 }
 
-function cancelAndCheck(directory: string, mayWait: boolean): boolean {
+function cancelAndCheck(directory: string, mayWait: boolean, checkOnly: boolean): boolean {
   const id = key(statSync(directory, { bigint: true }));
   const pending: string[] = [];
   let complete = true;
@@ -106,6 +107,7 @@ function cancelAndCheck(directory: string, mayWait: boolean): boolean {
     const pin = join(memory, name);
     const state = local.get(pin);
     if (state) {
+      if (checkOnly) return false;
       state.cancelled = true;
       // An immediate stop reports outstanding senders, even on this event
       // loop. Cancellation alone does not mean the handoff has returned.
@@ -113,7 +115,7 @@ function cancelAndCheck(directory: string, mayWait: boolean): boolean {
       continue;
     }
     try {
-      const status = cancelRemote(pin, pid);
+      const status = cancelRemote(pin, pid, checkOnly);
       if (status === 'live') pending.push(pin);
       if (status === 'unknown') complete = false;
     } catch (error) {

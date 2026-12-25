@@ -6,7 +6,9 @@ import {
   controlStateRestrictSql,
   controlStateSchemaCheckSql,
   controlStateSelectSql,
+  InMemoryControlStateStore,
   PgControlStateStore,
+  selectStop,
 } from '../src/server/control-state-store.ts';
 import type { ControlStatePool, ControlStateRow } from '../src/server/control-state-store.ts';
 import { PgStepUpJtiStore, stepUpJtiSchemaCheckSql } from '../src/server/step-up.ts';
@@ -84,6 +86,9 @@ function createFakeControlPool() {
             row[latch] === true &&
             !keyRevoked) {
           row = { ...row, [latch]: false, state_generation: Number(row.state_generation) + 1 };
+          // The release receipt, keyed by $6 as in controlStatePermitSql.
+          row.control_orders = { ...row.control_orders, [String(values[5])]: {
+            operation: latch === 'killed' ? 'reactivate' : 'unquarantine', generation: String(row.state_generation), outcome: 'applied' } };
           return { rows: [{ state_generation: row.state_generation }], rowCount: 1 };
         }
         return { rows: [], rowCount: 0 };
@@ -352,4 +357,155 @@ test('BLOCKER-4: two restrictive transitions during an outage converge and recov
     { ok: true, stateGeneration: gen0 + 3 },
     'post-recovery CAS succeeds with the snapshot generation',
   );
+});
+
+test('fix A: a committed permit is published before its reload, and a newer stop still wins', async (t) => {
+  const fake = createFakeControlPool();
+  fake.setTableExists(true);
+  const key = computeKeyFingerprint(generateKeyPairSync('ed25519').publicKey);
+  let hold: PromiseWithResolvers<void> | undefined;
+  const reached = Promise.withResolvers<void>();
+  let permitted = false;
+  const pool: ControlStatePool = {
+    query: (async (sql: string, values?: unknown[]) => {
+      if (permitted && sql === controlStateSelectSql && hold) {
+        permitted = false;
+        reached.resolve();
+        await hold.promise;
+      }
+      const result = await fake.pool.query(sql, values);
+      if (sql.includes('= false') && sql.startsWith('update remote.v1_control_state set ')) permitted = true;
+      return result;
+    }) as ControlStatePool['query'],
+  };
+  const store = new PgControlStateStore({ pool, now: () => 1_700_000_000_000, retryMs: 25 });
+  t.after(() => store.close());
+  assert.equal(await store.load(), true);
+  await store.restrict('killed', { reason: 'owner-kill' });
+  const n = store.snapshot().stateGeneration;
+  const seen: Array<{ source: string; killed: boolean; generation: number }> = [];
+  store.observeChanges(source => {
+    const snap = store.snapshot();
+    seen.push({ source: source === 'local' ? 'local' : 'row', killed: snap.killed, generation: snap.stateGeneration });
+  });
+  hold = Promise.withResolvers<void>();
+  const permit = store.permit('reactivate', n, key, { brokerGeneration: 1, bootId: 'boot-1' });
+  await reached.promise;
+  assert.deepEqual(seen, [{ source: 'local', killed: false, generation: n + 1 }],
+    'the cleared latch and N+1 are published together before the reload completes');
+  // Another broker stops the site at N+2 before the reload reads the row.
+  const row = fake.getRow();
+  Object.assign(row, { killed: true, state_generation: Number(row.state_generation) + 1 });
+  hold.resolve();
+  assert.deepEqual(await permit, { ok: true, stateGeneration: n + 1 });
+  assert.equal(store.snapshot().killed, true);
+  assert.equal(store.snapshot().stateGeneration, n + 2);
+  assert.deepEqual(seen.at(-1), { source: 'row', killed: true, generation: n + 2 });
+});
+
+test('fix A: a zero-row permit publishes nothing, and memory permits publish like PostgreSQL', async (t) => {
+  const fake = createFakeControlPool();
+  fake.setTableExists(true);
+  const key = computeKeyFingerprint(generateKeyPairSync('ed25519').publicKey);
+  const store = new PgControlStateStore({ pool: fake.pool, now: () => 1_700_000_000_000, retryMs: 25 });
+  t.after(() => store.close());
+  assert.equal(await store.load(), true);
+  await store.restrict('killed', { reason: 'owner-kill' });
+  const n = store.snapshot().stateGeneration;
+  const local: number[] = [];
+  store.observeChanges(source => { if (source === 'local') local.push(store.snapshot().stateGeneration); });
+  const refused = await store.permit('reactivate', n - 1, key, { brokerGeneration: 1, bootId: 'boot-1' });
+  assert.deepEqual(refused, { ok: false, reason: 'refused-state-changed' });
+  assert.deepEqual(local, [], 'a zero-row CAS cannot invent a label');
+  assert.equal(store.snapshot().stateGeneration, n);
+
+  const memory = new InMemoryControlStateStore({ initial: { killed: true, stateGeneration: 4 } });
+  const memorySeen: Array<[boolean, number]> = [];
+  memory.observeChanges(() => memorySeen.push([memory.snapshot().killed, memory.snapshot().stateGeneration]));
+  assert.deepEqual(await memory.permit('reactivate', 4, key), { ok: true, stateGeneration: 5 });
+  assert.deepEqual(memorySeen, [[false, 5]]);
+});
+
+const applied = (operation: 'killed' | 'quarantined' | 'reactivate' | 'unquarantine', generation: string) =>
+  ({ operation, generation, outcome: 'applied' as const });
+
+test('§4 selection: the last release bounds the attributable stop, whatever the key order', () => {
+  // Generations 9 and 10 compare as numbers, never as strings or object order.
+  const orders = { z: applied('killed', '10'), a: applied('killed', '9'), m: applied('quarantined', '11'),
+    q: applied('unquarantine', '12') };
+  assert.deepEqual(selectStop(orders, 12), { releasedThrough: 0n, consistent: true, orderId: 'z' });
+  // Two stops before one release: neither is attributable afterwards.
+  const released = { ...orders, r: applied('reactivate', '13') };
+  assert.deepEqual(selectStop(released, 14), { releasedThrough: 13n, consistent: true });
+  // A stop after that release is.
+  assert.deepEqual(selectStop({ ...released, b: applied('killed', '15') }, 15),
+    { releasedThrough: 13n, consistent: true, orderId: 'b' });
+  // An accepted boundary is never lowered by an older history.
+  assert.deepEqual(selectStop(orders, 12, 13n), { releasedThrough: 13n, consistent: true });
+  // A stop newer than the row, a duplicate or a malformed generation is not confirmed.
+  for (const broken of [{ ...orders, x: applied('killed', '13') }, { ...orders, x: applied('killed', '10') },
+    { ...orders, x: applied('killed', '010') }, { ...orders, x: applied('reactivate', '-1') }]) {
+    assert.equal(selectStop(broken, 12).consistent, false);
+    assert.equal(selectStop(broken, 12).orderId, undefined);
+  }
+});
+
+test('§4 PostgreSQL store: an unnumbered stop after a release shows neither the old order nor its time', async (t) => {
+  const fake = createFakeControlPool();
+  fake.setTableExists(true);
+  const key = computeKeyFingerprint(generateKeyPairSync('ed25519').publicKey);
+  const store = new PgControlStateStore({ pool: fake.pool, now: () => 1_700_000_000_000, retryMs: 25 });
+  t.after(() => store.close());
+  assert.equal(await store.load(), true);
+  await store.restrict('killed', { orderId: 'order-a', reason: 'owner-kill' });
+  assert.equal(store.snapshot().orderId, 'order-a');
+  assert.ok(store.snapshot().lastStop);
+  const stopped = store.snapshot().stateGeneration;
+  assert.equal((await store.permit('reactivate', stopped, key, { brokerGeneration: 1, bootId: 'boot-1' }, 'release-a')).ok, true);
+  assert.equal(store.snapshot().killed, false);
+  assert.ok(store.snapshot().lastStop, 'a normal release keeps the historical time');
+  // An older site sets the latch and the generation, without a receipt or a time.
+  const row = fake.getRow();
+  Object.assign(row, { killed: true, state_generation: Number(row.state_generation) + 2 });
+  assert.equal(await store.refresh(), true);
+  const legacy = store.snapshot();
+  assert.equal(legacy.killed, true);
+  assert.equal(legacy.persisted, true);
+  assert.equal(legacy.orderId, undefined);
+  assert.equal(legacy.lastStop, undefined);
+  // A stale heartbeat from before the release cannot bring A back.
+  store.mergeRow({ ...row, control_orders: { 'order-a': applied('killed', String(stopped)) }, state_generation: stopped });
+  assert.equal(store.snapshot().orderId, undefined);
+  // A numbered stop after the release is displayed with its own time.
+  await store.restrict('killed', { orderId: 'order-b', reason: 'owner-kill' });
+  assert.equal(store.snapshot().orderId, 'order-b');
+  assert.ok(store.snapshot().lastStop);
+  // A pending order overlays it, without the saved time.
+  fake.setDbDown(true);
+  assert.equal((await store.restrict('killed', { orderId: 'order-c', reason: 'owner-kill' })).persisted, false);
+  const pending = store.snapshot();
+  assert.equal(pending.orderId, 'order-c');
+  assert.equal(pending.persisted, false);
+  assert.equal(pending.lastStop, undefined);
+  fake.setDbDown(false);
+  assert.equal(await store.flushPending(), true);
+  assert.equal(store.snapshot().orderId, 'order-c');
+});
+
+test('§4 memory store: releases are recorded and select the stop like PostgreSQL', async () => {
+  const key = computeKeyFingerprint(generateKeyPairSync('ed25519').publicKey);
+  const store = new InMemoryControlStateStore({ now: () => 1_700_000_000_000 });
+  await store.restrict('killed', { orderId: 'order-a' });
+  const stopped = store.snapshot().stateGeneration;
+  assert.deepEqual(await store.permit('reactivate', stopped, key, undefined, 'release-a'), { ok: true, stateGeneration: stopped + 1 });
+  assert.deepEqual(store.receipt('release-a'), { ...applied('reactivate', String(stopped + 1)), attributed: true });
+  // An older site's stop arrives through a merged row.
+  store.mergeRow({ killed: true, state_generation: stopped + 3, control_orders: {
+    'order-a': applied('killed', String(stopped)), 'release-a': applied('reactivate', String(stopped + 1)) } });
+  const legacy = store.snapshot();
+  assert.equal(legacy.killed, true);
+  assert.equal(legacy.orderId, undefined);
+  assert.equal(legacy.lastStop, undefined);
+  assert.deepEqual(await store.permit('reactivate', stopped + 3, key, undefined, 'release-b'), { ok: true, stateGeneration: stopped + 4 });
+  assert.equal(store.receipt('release-b')?.attributed, false, 'the release of an unnumbered stop is unattributed');
 });

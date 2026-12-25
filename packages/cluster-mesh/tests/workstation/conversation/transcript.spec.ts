@@ -112,9 +112,11 @@ describe('last complete turns', () => {
     const page = await readPage(await file([user('u', 'go'), toolUse('t', 'toolu_1', {}),
       fragment, toolResult('real', 'toolu_1', 'verified'), answer('a', 'done')].join('')), SESSION);
     expect(page!.events[2]).toEqual({ turnId: 'u', kind: 'content_delta',
-      data: { delta: '', truncated: true, originalBytes: Buffer.byteLength(fragment) } });
+      data: { delta: '[hidden: message too large]' } });
     expect(page!.events.filter(event => event.kind === 'tool_call_result').map(event => event.data))
       .toEqual([{ toolCallId: 'toolu_1', output: 'verified', isError: false }]);
-    expect(text(page!.events)).toBe('done');
+    expect(text(page!.events)).toBe('[hidden: message too large]done');
+    const single = await readPage(await file('{}\n' + fragment), SESSION);
+    expect(single!.events[0]?.turnId).not.toContain('at:');
   });
 });
