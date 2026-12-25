@@ -1429,6 +1429,23 @@ test('screen 19 shows each answer state at 360 × 640', async (t) => {
           const said = await card.getByText(fact, { exact: true }).boundingBox();
           const gap = reply && said && said.y - (reply.y + reply.height);
           assert.ok(gap !== null && gap >= 0 && gap < 40, `the answer follows Claude’s text within 40 px (gap: ${gap})`);
+          if (state === 'handed' && locale === 'fr') {
+            const notice = conversation.getByText(fr('chat.olderNone'), { exact: true });
+            assert.ok(await inSight(notice));
+            assert.equal(await notice.evaluate(node => {
+              const word = 'celui-ci';
+              const nodes = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+              for (let child = nodes.nextNode(); child; child = nodes.nextNode()) {
+                const start = child.textContent!.indexOf(word);
+                if (start < 0) continue;
+                const range = document.createRange();
+                range.setStart(child, start);
+                range.setEnd(child, start + word.length);
+                return range.getClientRects().length;
+              }
+              return 0;
+            }), 1, 'celui-ci is drawn on one line');
+          }
         }
         if (state === 'no-control') {
           const subtitle = page.locator('[slot=header-actions]').getByText(messages['control.refused-held'][locale]);
@@ -1440,6 +1457,14 @@ test('screen 19 shows each answer state at 360 × 640', async (t) => {
           assert.ok(await inSight(take));
           const [takeBox, cardBox] = [await take.boundingBox(), await conversation.locator('.st-chatPermission').boundingBox()];
           assert.ok(takeBox && cardBox && takeBox.y < cardBox.y, 'take control comes before the request card');
+          const tabs = await page.locator('.remote-tabs').boundingBox();
+          const ownerBubble = await conversation.locator('.st-chatMessage--user .st-chatMessage__bubble').boundingBox();
+          assert.ok(tabs && ownerBubble);
+          const above = takeBox.y - (tabs.y + tabs.height);
+          const below = ownerBubble.y - (takeBox.y + takeBox.height);
+          const conversationGap = await conversation.evaluate(node => parseFloat(getComputedStyle(node).rowGap));
+          assert.ok(above > conversationGap && Math.abs(above - below) <= 1,
+            `take control has matching clearance above and below (above: ${above}, below: ${below})`);
           assert.equal(await conversation.getByText(messages['chat.answer.unsent'][locale], { exact: true }).count(), 0,
             'no send was attempted, so nothing is said of one');
           for (const key of ['chat.answer.once', 'chat.answer.no'] as const) {

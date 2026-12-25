@@ -92,7 +92,12 @@ export function chatThread(win: Win) {
       log.setAttribute('aria-label', label);
       older.textContent = loadingOlder ? labels.loadingOlder : labels.older;
       mark(older, 'aria-disabled', loadingOlder && 'true');
-      notice.textContent = olderNotice;
+      if (notice.textContent !== olderNotice) {
+        // Keep translated compounds together without relying on a non-breaking hyphen glyph.
+        const parts = olderNotice.split(/(\p{L}+(?:-\p{L}+)+)/u);
+        notice.replaceChildren(...parts.map((part, index) =>
+          index % 2 ? Object.assign(make(doc, 'span'), { textContent: part }) : part));
+      }
       place(past, hasOlder ? [older] : olderNotice ? [notice] : []);
       place(list, [...this.#views.values()].map(({ node }) => node));
       // The place is there before the word: the line under a finger does not move when it comes. The last older messages take it.
