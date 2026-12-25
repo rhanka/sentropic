@@ -3,6 +3,7 @@
  * effects, bridge, catalogue, share store, agreement, transcript. The broker is
  * an in-memory peer; the terminal host and the Claude folder are invented.
  */
+import { HISTORY_CONSENT } from '../../../src/workstation/conversation/consent.js';
 import { createHash } from 'node:crypto';
 import { afterEach, expect, vi } from 'vitest';
 import { trunkRecordJcsBytes } from '../../../src/trunk/wire.js';
@@ -142,7 +143,7 @@ export async function shared(agreed: boolean, label = 'demo', readBootMs?: () =>
   if (!runner) client.start();
   // A fresh runner intentionally forgets every earlier opt-in.
   const share = setShareOptIn({ ...where, sid, hostGeneration: 'g1', incarnation: 'i1', liveChat: true,
-    ...(agreed ? { historyConsent: 'unmasked-history-v1' as const } : {}) });
+    ...(agreed ? { historyConsent: HISTORY_CONSENT } : {}) });
   if (!share.ok) throw new Error(share.message);
   const attach = async () => {
     await until(() => client.getState() === 'ready');

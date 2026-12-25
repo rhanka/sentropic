@@ -1,3 +1,4 @@
+import { HISTORY_CONSENT } from '../../../src/workstation/conversation/consent.js';
 import { findClaudeSession } from '../../../src/workstation/conversation/claude-session.js';
 import { FinishedRows } from '../../../src/workstation/local/h2a/runtime/remote-agent/finished-rows.js';
 import { expect, it, onTestFinished, vi } from 'vitest';
@@ -314,7 +315,7 @@ it.each([false, true])('forgets the old name on confirmed exit (lookup pending=%
   claude.setSession({ sessionId });
   const incarnation = 'new';
   expect(setShareOptIn({ ...where, sid, hostGeneration: native.generation, incarnation,
-    liveChat: true, historyConsent: 'unmasked-history-v1' }).ok).toBe(true);
+    liveChat: true, historyConsent: HISTORY_CONSENT }).ok).toBe(true);
   const before = broker.of('x-sx-summary').length;
   readNativeInventory.mockClear().mockResolvedValue({ complete: true, sessions: [{ ...native, incarnation }] });
   await until(() => readNativeInventory.mock.calls.length >= 3);

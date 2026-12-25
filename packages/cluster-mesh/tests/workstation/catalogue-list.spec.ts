@@ -1,3 +1,4 @@
+import { HISTORY_CONSENT } from '../../src/workstation/conversation/consent.js';
 import { writeFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
@@ -34,7 +35,7 @@ describe.each([['link', link], ['local', local]] as const)('%s session list', (_
     watch.onUnavailable(unavailable);
     function grant() {
       const result = setShareOptIn({ ...box, sid, hostGeneration: 'g1', incarnation: 'i1',
-        liveChat: true, historyConsent: 'unmasked-history-v1' });
+        liveChat: true, historyConsent: HISTORY_CONSENT });
       if (!result.ok) throw new Error(result.message);
       return result.entry.shareRevision;
     }
