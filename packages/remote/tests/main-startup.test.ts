@@ -1221,12 +1221,13 @@ test('R2 fix2 B1: watchdog in the bound window sends the hard-expiry notice, no 
   assert.equal(controlStateStore.snapshot().mode, 'active', 'hard expiry must not latch recovery-required');
 });
 
-test('R2 fix2 m3: a kill written by another broker reaches this trunk as `kill`', async (t) => {
+test('a site stop written by another broker closes the trunk silently', async (t) => {
   const { runtime, clock, row, controlStateStore, auditEvents, flush } =
     await runtimeWithFakeGeneration(t, Date.parse(validExpiresAt));
   for (let i = 0; i < 8; i++) { clock.advance(1_500); await flush(); }
   const peer = new RuntimePeer();
-  const seq = runtimeHandshake(runtime, peer);
+  runtimeHandshake(runtime, peer);
+  const before = peer.records();
   auditEvents.length = 0;
   // Another broker kills the node; the next heartbeat merges the full row.
   row.killed = true;
@@ -1244,12 +1245,8 @@ test('R2 fix2 m3: a kill written by another broker reaches this trunk as `kill`'
     auditEvents.filter((e) => e === 'site-kill-all').length, 0,
     'cross-broker kill discovery must not record a second site-kill-all',
   );
-  assert.deepEqual(peer.closeCodes, [], 'cross-broker kill must send `kill` before any close');
-  const kill = peer.last('kill');
-  assert.match(String(kill.killId), /^[A-Za-z0-9_-]{22}$/u);
-  peer.send({ v: 1, t: 'bye', ch: 0, s: seq, reason: 'killed', killId: kill.killId });
-  await flush();
-  assert.deepEqual(peer.closeCodes, [1000], 'the acked kill closes draining 1000 exactly once');
+  assert.deepEqual(peer.records(), before);
+  assert.deepEqual(peer.closeCodes, [1000]);
 });
 
 test('R2 fix3 M1-r2: a local kill is not re-fired by the next heartbeat', async (t) => {

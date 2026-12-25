@@ -450,7 +450,7 @@ test('should bridge live trunk catalogue and terminal I/O to browser and close b
   // sends `kill`, waits for `bye`, closes both hops, and rejects subsequent trunk reconnects.
   state.auditReady = false;
   const killResponsePromise = fetch('http://127.0.0.1:' + port + '/api/v1/kill', {
-    method: 'POST', headers: { origin, cookie: validCookie },
+    method: 'POST', headers: { origin, cookie: validCookie }, body: JSON.stringify({ revokeKey: true }),
   });
   await trunk.waitFor((frame) => frame.t === 'kill');
   trunk.send({ t: 'bye', ch: 0, reason: 'killed', killId: trunk.last('kill').killId });
@@ -459,12 +459,12 @@ test('should bridge live trunk catalogue and terminal I/O to browser and close b
   await Promise.all([browser.closed, trunk.closed]);
   assert.ok(events.includes('site-kill-all'));
 
-  // Reconnect after kill is rejected before ready with `killed` + 1008.
+  // A removed workstation cannot reconnect.
   const reconnect = new TrunkClient('ws://127.0.0.1:' + port + '/trunk/v1');
   t.after(() => reconnect.close());
   await reconnect.opened;
   const err = await reconnect.waitFor((frame) => frame.t === 'err');
-  assert.equal(err.code, 'killed');
+  assert.equal(err.code, 'public-key-revoked');
   assert.equal(await reconnect.closed, 1008);
 });
 

@@ -42,7 +42,8 @@ export interface KillWireResult {
   readonly fenced: boolean;
   readonly persisted: boolean;
   readonly enforced?: boolean;
-  readonly workstationAcked: boolean;
+  /** Present only for removal, which sends a workstation kill. */
+  readonly workstationAcked?: boolean;
   readonly stateGeneration: string | null;
 }
 
@@ -158,7 +159,7 @@ export function createSiteLoginAdapter(options: SiteLoginAdapterOptions): SiteLo
           const result = await kill({ orderId, revokeKey, siteSessionId: session.siteSessionId });
           // §4.3.3: fenced / persisted / workstationAcked reported separately.
           const body: KillWireResult = result ?? {
-            fenced: true, persisted: false, workstationAcked: false, stateGeneration: null,
+            fenced: true, persisted: false, ...(revokeKey && { workstationAcked: false }), stateGeneration: null,
           };
           const status = body.code ? 409 : body.persisted && body.enforced !== false ? 200 : 503;
           return new Response(JSON.stringify({ ...body, orderId, ok: status === 200,
