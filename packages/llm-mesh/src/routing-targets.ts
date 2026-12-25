@@ -85,8 +85,14 @@ export const DEFAULT_TARGET_MAPPINGS: Readonly<Record<string, TargetMapping>> = 
   'claude-sonnet-5': {
     providerId: 'anthropic', transportProviderId: 'claude-code', model: 'claude-sonnet-5',
   },
+  'claude-sonnet-5-6': {
+    providerId: 'anthropic', transportProviderId: 'claude-code', model: 'claude-sonnet-5-6',
+  },
   'claude-opus-5': {
     providerId: 'anthropic', transportProviderId: 'claude-code', model: 'claude-opus-5',
+  },
+  'claude-opus-5-6': {
+    providerId: 'anthropic', transportProviderId: 'claude-code', model: 'claude-opus-5-6',
   },
   'claude-opus-4-8': {
     providerId: 'anthropic', transportProviderId: 'claude-code', model: 'claude-opus-4-8',

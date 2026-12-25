@@ -82,7 +82,9 @@ describe('llm-mesh model projections', () => {
       'claude-fable-5-2',
       'claude-opus-4-8',
       'claude-opus-5',
+      'claude-opus-5-6',
       'claude-sonnet-5',
+      'claude-sonnet-5-6',
     ]);
     expect(modelsByProvider('mistral')).toEqual([
       'deepseek-v4-1-flash-1017',
@@ -110,7 +112,7 @@ describe('llm-mesh model projections', () => {
       'muse-wonder-1.0',
       'muse-wonder-full-1.0',
     ]);
-    expect(data.models).toHaveLength(50);
+    expect(data.models).toHaveLength(52);
 
     expect(data.defaults).toBeDefined();
     expect(typeof data.defaults.provider_id).toBe('string');
