@@ -23,7 +23,9 @@ import {
   brokerHeartbeatSql,
 } from '../src/server/broker-generation.ts';
 import type { BrokerGenerationPool } from '../src/server/broker-generation.ts';
-import { InMemoryControlStateStore } from '../src/server/control-state-store.ts';
+import {
+  InMemoryControlStateStore, PgControlStateStore, controlStateRestrictSql, controlStatePermitSql,
+} from '../src/server/control-state-store.ts';
 import { canonicalBytes, encodeRecord, FrameDecoder } from '../src/server/jcs-wire.ts';
 import type { SiteLoginBackend } from '../src/server/site-login-adapter.ts';
 import { PgStepUpJtiStore, stepUpJtiConsumeSql, stepUpJtiSchemaCheckSql } from '../src/server/step-up.ts';
@@ -416,7 +418,7 @@ test('should fail closed on real /trunk/v1 and /ws/v1 dials past REMOTE_V1_EXPIR
   assert.equal(runtime.trunk.activeLinkCount(), 0);
 });
 
-test('should flip /readyz to 503 immediately on write-ahead audit outage and recover when AuditPgSink probes healthy again', async (t) => {
+test('should keep recovery reachable and notify the page when the audit probe commits without restoring a grant', async (t) => {
   const clock = new Clock();
   clock.advance(nowMs);
   const origin = 'https://preprod.remote.sent-tech.ca';
@@ -673,6 +675,10 @@ test('should flip /readyz to 503 immediately on write-ahead audit outage and rec
   assert.equal((await fetch(`http://127.0.0.1:${ports.healthPort}/startupz`)).status, 503);
   const controlDown = await (await fetch(`http://127.0.0.1:${ports.healthPort}/healthz/control`)).json() as { audit: boolean };
   assert.equal(controlDown.audit, false);
+  assert.equal((await fetch(`http://127.0.0.1:${ports.healthPort}/readyz/control`)).status, 503);
+  const restricted = await waitBrowser(r => r.t === 'conn.state' && r.reason === 'audit-unavailable');
+  assert.equal(restricted.controlGrant, false);
+  const beforeProbe = browserReceived.length;
 
   // When AuditPgSink recovers after the 10 s probe cache expires, /startupz
   // and /healthz/control report healthy again; /readyz never left 200.
@@ -682,6 +688,10 @@ test('should flip /readyz to 503 immediately on write-ahead audit outage and rec
   assert.equal((await fetch(`http://127.0.0.1:${ports.healthPort}/startupz`)).status, 200);
   const controlUp = await (await fetch(`http://127.0.0.1:${ports.healthPort}/healthz/control`)).json() as { audit: boolean };
   assert.equal(controlUp.audit, true);
+  assert.equal((await fetch(`http://127.0.0.1:${ports.healthPort}/readyz/control`)).status, 200);
+  const reopened = await waitBrowser(r => browserReceived.indexOf(r) >= beforeProbe &&
+    r.t === 'conn.state' && r.mode === 'full');
+  assert.equal(reopened.controlGrant, false);
   // r4 §4.3.5 / §4.3.8 M8: the transition into audit-unavailable invalidated the
   // connection grant, and audit recovery does NOT restore it. The saturation
   // fence also closed the trunk link and unmapped the browser channel, so the
@@ -727,6 +737,12 @@ test('r4 §3.5 D6: /healthz/control carries the full r4 control-plane fields (de
   });
 
   let cleanMarkers = 0;
+  const receipts: BrokerReceipt[] = [];
+  const append = auditSink.append.bind(auditSink);
+  t.mock.method(auditSink, 'append', async (receipt: BrokerReceipt) => {
+    receipts.push(receipt);
+    await append(receipt);
+  });
   const spiedGeneration = (): BrokerGeneration => {
     const inner = fakeClaimedBrokerGeneration(clock);
     return {
@@ -779,6 +795,7 @@ test('r4 §3.5 D6: /healthz/control carries the full r4 control-plane fields (de
   clock.advance(5_000);
   await stopping1;
   assert.equal(cleanMarkers, 1, 'a clean drain writes the conditional clean-stop marker');
+  assert.equal(receipts.find(r => r.event === 'clean-stop')?.outcome, 'applied');
 
   // 3. A pending/unpersisted restrictive transition forbids the marker: the
   //    replacement must start locked (fail-closed), never clean.
@@ -796,7 +813,40 @@ test('r4 §3.5 D6: /healthz/control carries the full r4 control-plane fields (de
   clock.advance(5_000);
   await stopping2;
   assert.equal(cleanMarkers, 1, 'no clean-stop marker while restrictive persistence is pending or ambiguous');
+  const missed = receipts.filter(r => r.event === 'clean-stop' && r.outcome === 'refused');
+  assert.equal(missed.length, 1);
+  assert.equal(missed[0].reason, 'pending-restriction');
 });
+
+for (const failure of ['false', 'throw']) {
+  test(`a clean-stop marker failure (${failure}) records a sanitized reason once`, async t => {
+    const receipts: BrokerReceipt[] = [];
+    const logs: string[] = [];
+    const config = readMondayServerConfig(mondayEnv(), { readCredential: readFakeCredential, now: () => nowMs });
+    const clock = new Clock();
+    clock.advance(nowMs);
+    const runtime = createMondayRemoteRuntime(config, {
+      readCredential: readFakeCredential, clock, host: '127.0.0.1', log: line => logs.push(line),
+      controlStateStore: new InMemoryControlStateStore(),
+      auditSink: { isReady: () => true, append: async receipt => { receipts.push(receipt); } },
+      stepUpJtiStore: { isReady: () => true, consumeOnce: async () => true },
+      brokerGeneration: {
+        ...fakeClaimedBrokerGeneration(clock),
+        async markCleanStop() {
+          if (failure === 'throw') throw new Error('secret-dsn');
+          return false;
+        },
+      },
+    });
+    await runtime.start();
+    t.after(() => runtime.stop());
+    await Promise.all([runtime.stop(), runtime.stop()]);
+    assert.deepEqual(receipts.filter(r => r.event === 'clean-stop').map(r => [r.outcome, r.reason]),
+      [['uncertain', 'marker-unconfirmed']]);
+    assert.ok(logs.some(line => line.includes('clean-stop') && line.includes('marker-unconfirmed')));
+    assert.doesNotMatch(JSON.stringify([receipts, logs]), /secret-dsn/u);
+  });
+}
 
 interface RuntimeGenRow {
   broker_generation: number; boot_id: string | null; killed: boolean; quarantined: boolean;
@@ -836,16 +886,37 @@ function fakeGenerationPool(initial: Partial<RuntimeGenRow> = {}) {
   return { pool, row, heartbeatFailure };
 }
 
-for (const scenario of [4, 10, 60, 'quarantine', 'another stop', 'recovery required', 'expired'] as const) {
-  const reopens = typeof scenario === 'number';
-  test(reopens ? `should reopen after an owner stop and a ${scenario} s passkey wait`
+for (const scenario of [4, 10, 60, 'quarantine', 'another stop', 'recovery required', 'expired',
+  'revocation', 'refresh', 'heartbeat failure', 'superseded', 'permit race', 'permit conflict'] as const) {
+  const reopens = typeof scenario === 'number' || scenario === 'permit race';
+  test(scenario === 'permit race' ? 'a heartbeat observing the committed permit does not invalidate its own challenge'
+    : reopens ? `should reopen after an owner stop and a ${scenario} s passkey wait`
     : `should refuse the pending recovery after an owner stop: ${scenario}`, async (t) => {
     t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
-    const { pool, row } = fakeGenerationPool();
+    const { pool, row, heartbeatFailure } = fakeGenerationPool();
     const queries = t.mock.method(pool, 'query');
     const heartbeats = () => queries.mock.calls.filter(({ arguments: args }) => args[0] === brokerHeartbeatSql).length;
     const receipts: BrokerReceipt[] = [];
-    const controlStateStore = new InMemoryControlStateStore({ now: Date.now });
+    const controlStateStore = ['refresh', 'permit race', 'permit conflict'].includes(String(scenario))
+      ? new PgControlStateStore({ now: Date.now, pool: {
+        query: (async (sql: string) => {
+          if (sql === controlStateRestrictSql) {
+            row.killed = true;
+            row.state_generation++;
+          }
+          if (sql === controlStatePermitSql('killed')) {
+            row.state_generation++;
+            if (scenario === 'permit conflict') {
+              row.quarantined = true;
+              return { rows: [] }; // The CAS lost. Its own reload observes the new restriction.
+            }
+            row.killed = false;
+            await advance(brokerHeartbeatMs); // Commit is visible before the CAS response.
+          }
+          return { rows: [{ ...row }] };
+        }) as BrokerGenerationPool['query'],
+      } })
+      : new InMemoryControlStateStore({ now: Date.now });
     const live = await liveRuntime(t, {}, undefined, {
       // Run the production claim, barrier and heartbeat against the fixture's row.
       brokerGeneration: undefined, brokerGenerationPool: pool, controlStateStore,
@@ -887,9 +958,25 @@ for (const scenario of [4, 10, 60, 'quarantine', 'another stop', 'recovery requi
     if (scenario === 'quarantine' || scenario === 'another stop') row.state_generation++;
     // A newly merged latch must also fence independently of the generation check.
     if (scenario === 'recovery required') row.recovery_required = true;
-    const wait = scenario === 'expired' ? challenge.expiresAtMs - live.clock.now() + 1 : (reopens ? scenario : 4) * 1_000;
+    if (scenario === 'revocation') row.revoked_node_fingerprints = ['revoked-only'];
+    if (scenario === 'refresh') {
+      row.state_generation++;
+      assert.equal(await controlStateStore.refresh(), true);
+    }
+    if (scenario === 'heartbeat failure') {
+      heartbeatFailure.fail = true;
+      await advance(brokerHeartbeatMs);
+      heartbeatFailure.fail = false;
+      row.state_generation++;
+    }
+    const replacement = scenario === 'superseded' ? receive() : undefined;
+    if (scenario === 'superseded') row.boot_id = 'other-boot';
+    const wait = scenario === 'expired' ? challenge.expiresAtMs - live.clock.now() + 1 :
+      (typeof scenario === 'number' ? scenario : 4) * 1_000;
     await advance(wait);
-    assert.equal(heartbeats() - before, Math.floor(wait / brokerHeartbeatMs));
+    if (replacement) assert.equal((await replacement).reason, 'broker-superseded');
+    const expected = scenario === 'superseded' ? 1 : Math.floor(wait / brokerHeartbeatMs) + (scenario === 'heartbeat failure' ? 2 : 0);
+    assert.equal(heartbeats() - before, expected);
     assert.equal(controlStateStore.snapshot().killed, true);
     const callback = live.provider.approve(start.headers.get('location')!, live.clock.now());
     const confirmation = await live.request(callback);
@@ -908,7 +995,8 @@ for (const scenario of [4, 10, 60, 'quarantine', 'another stop', 'recovery requi
     }
     const discoveries = receipts.filter((r) =>
       r.event === 'authorizations-invalidated' && r.reason === 'durable-restriction-discovered');
-    assert.equal(discoveries.length, reopens || scenario === 'expired' ? 0 : 1);
+    assert.equal(discoveries.length, reopens || scenario === 'expired' || scenario === 'superseded' ? 0 : 1);
+    if (scenario === 'superseded') assert.ok(receipts.some(r => r.event === 'broker-superseded'));
   });
 }
 
@@ -992,13 +1080,22 @@ async function runtimeWithFakeGeneration(
   await runtime.start();
   t.after(async () => { const stopping = runtime.stop(); clock.advance(5_000); await stopping; });
   const flush = () => new Promise((r) => setTimeout(r, 0));
-  return { runtime, clock, row, controlStateStore, heartbeatFailure, auditEvents, flush };
+  return { runtime, clock, row, controlStateStore, heartbeatFailure, auditEvents, qualifiedClock, flush };
 }
+
+test('losing the qualified clock records the cause on the lease receipt', async t => {
+  const { runtime, clock, qualifiedClock, flush } = await runtimeWithFakeGeneration(t, Date.parse(validExpiresAt));
+  const records = t.mock.method(runtime.audit, 'record');
+  t.mock.method(qualifiedClock, 'sample', () => null);
+  for (let i = 0; i < 4; i++) { clock.advance(1_500); await flush(); }
+  const loss = records.mock.calls.find(call => call.arguments[0] === 'broker-generation-unconfirmed');
+  assert.equal(loss?.arguments[2]?.reason, 'clock');
+});
 
 test('should announce the end of the predecessor barrier to a page opened during the barrier', async (t) => {
   const clock = new Clock();
   clock.advance(nowMs);
-  const { pool } = fakeGenerationPool();
+  const { pool, heartbeatFailure } = fakeGenerationPool();
   const okPool = {
     query: (async (sql: string) => {
       if (sql === auditReadinessProbeSql) return { rows: [{ has_table_privilege: true }], rowCount: 1 };
@@ -1075,6 +1172,24 @@ test('should announce the end of the predecessor barrier to a page opened during
   );
   const full = connStates().findIndex((r) => r.mode === 'full' && r.brokerFencePending === false);
   assert.ok(full > 0, 'the full hint is a second conn.state, not the open-time one');
+
+  // A page can also arrive after a single heartbeat error but before lease expiry.
+  heartbeatFailure.fail = true;
+  clock.advance(brokerHeartbeatMs);
+  await setImmediate();
+  const second = new WebSocket(browserWs.url, { headers: { origin, cookie } });
+  t.after(() => second.terminate());
+  const states: Record<string, unknown>[] = [];
+  second.on('message', data => {
+    const frame = JSON.parse(String(data));
+    if (frame.t === 'conn.state') states.push(frame);
+  });
+  await until(() => states.length > 0, 'a page opened during a failed heartbeat');
+  assert.equal(states[0].reason, 'broker-generation-unconfirmed');
+  heartbeatFailure.fail = false;
+  clock.advance(brokerHeartbeatMs);
+  await until(() => states.at(-1)?.mode === 'full', 'reconfirmation without a reload');
+  assert.equal(states.at(-1)?.lastStop, undefined);
 });
 
 test('R2 fix2 B1: watchdog in the bound window sends the hard-expiry notice, no recovery latch', async (t) => {
@@ -1183,7 +1298,7 @@ test('R2 fix3 M1-r2: booting against a killed row writes no restrict and no site
   );
 });
 
-test('R2 fix3 m3-r2: PG outage well before v1 latches recovery-required (hardExpiry false)', async (t) => {
+test('PG silence fences the link until the same boot answers without creating a recovery latch', async (t) => {
   const { runtime, clock, controlStateStore, heartbeatFailure, flush } =
     await runtimeWithFakeGeneration(t, Date.parse(validExpiresAt));
   for (let i = 0; i < 7; i++) { clock.advance(1_500); await flush(); }
@@ -1211,7 +1326,13 @@ test('R2 fix3 m3-r2: PG outage well before v1 latches recovery-required (hardExp
     'a non-hard authority loss sends no hard-expired notice',
   );
   assert.deepEqual(peer.closeCodes, [1008]);
-  assert.equal(controlStateStore.snapshot().recoveryRequired, true, 'recovery-required is latched');
+  assert.equal(peer.last('err').retryable, true);
+  assert.equal(controlStateStore.snapshot().recoveryRequired, false);
+  heartbeatFailure.fail = false;
+  await step();
+  await step();
+  runtimeHandshake(runtime, new RuntimePeer());
+  assert.equal(runtime.trunk.activeLinkCount(), 1);
 });
 
 test('R2 fix3 m3-r2: explicit hardExpiry:false wins over the clock fallback in the final window', async (t) => {
@@ -1246,5 +1367,5 @@ test('R2 fix3 m3-r2: explicit hardExpiry:false wins over the clock fallback in t
     'the clock fallback must not turn a non-hard loss into hard expiry',
   );
   assert.deepEqual(peer.closeCodes, [1008]);
-  assert.equal(controlStateStore.snapshot().recoveryRequired, true, 'recovery-required is latched');
+  assert.equal(controlStateStore.snapshot().recoveryRequired, false, 'silence is not an unclean restart');
 });
