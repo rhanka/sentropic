@@ -11,7 +11,8 @@ import { remoteControlKillFlagFile, runRemoteControlVerb, setRemoteControlKillFl
 import { disableRemoteControlServing, resolveShareServingStatePath } from '../../src/workstation/local/h2a/runtime/remote-agent/serving-state.js';
 import { setShareOptIn, shareStoreStamp } from '../../src/workstation/local/h2a/runtime/remote-agent/share-allowlist.js';
 import { publishTrunkPongAnchorBootMs, readTrunkPongAnchorBootMs } from '../../src/workstation/local/h2a/runtime/remote-agent/trunk-pong-anchor.js';
-import { createRemoteAgentSandbox } from './fixtures/remote-agent-sandbox.js';
+import { readLinkStatusFile, writeLinkStatusFile, type TrunkConnectionHandlers } from '../../src/workstation/local/h2a/runtime/remote-agent/trunk-client.js';
+import { createRemoteAgentSandbox, FAKE_ENROLMENT } from './fixtures/remote-agent-sandbox.js';
 import { withHandoff } from '../../src/workstation/conversation/handoff.js';
 import { resolveExclusionsDir } from '../../src/workstation/local/h2a/runtime/remote-agent/exclusions.js';
 
@@ -78,6 +79,32 @@ it('refuses before withdrawing shares when a previous sender cannot finish', asy
   });
 });
 
+it('replays a hello received during the first open and answers it once after admission', async () => {
+  const box = setup();
+  const wiring = productionUpWiring(box);
+  const contract = wiring.contract!;
+  const sent: { published: boolean; frame: Uint8Array }[] = [];
+  const published = () => readRemoteRunnerRecord(box) !== null;
+  let publishedAtOpen = false;
+  const open = vi.fn((_url: string, peer: TrunkConnectionHandlers) => {
+    publishedAtOpen = published();
+    peer.onMessage(contract.encodeFrame({ v: 1, t: 'hello', ch: 0, s: 1, ...FAKE_ENROLMENT,
+      nonce: Buffer.alloc(32, 1).toString('base64url'), serverTime: Date.now(), protocolVersions: [1, 2] }));
+    return { send(frame: Uint8Array) { sent.push({ published: published(), frame }); }, close() {} };
+  });
+  const worker = await startRemoteRunnerWorker({ ...box, wiring: { ...wiring, connector: { open } } });
+  try {
+    expect(worker).toMatchObject({ ok: true });
+    expect(open).toHaveBeenCalledOnce();
+    expect(publishedAtOpen).toBe(false);
+    expect(sent).toHaveLength(1);
+    expect(sent[0].published).toBe(true);
+    expect(contract.decodeFrame(sent[0].frame)).toMatchObject({
+      ok: true, record: { t: 'auth', s: 1, nodeId: box.nodeId },
+    });
+  } finally { if (worker.ok) worker.cleanup(); }
+});
+
 it('honours a local kill that arrives while the first socket opens', async () => {
   const box = setup();
   expect(setShareOptIn({ ...box, sid: nativeCatalogueSid('demo'), hostGeneration: 'g', incarnation: 'i' }).ok).toBe(true);
@@ -113,9 +140,12 @@ it.each(['missing', 'unreachable'])('down refuses to confirm a live owner when t
     if (mode === 'unreachable') writeRemoteRunnerRecord(box, {
       pid: process.pid, runnerId: 'owner', socketPath: join(box.base, 'absent'),
     });
+    const prior = { state: 'ready' as const, updatedAt: 123 };
+    writeLinkStatusFile(box.root, prior);
     const result = runRemoteControlVerb('down', { ...box, stopAgent: () => false });
     const stopped = await stopDetachedRunner({ ...box, reason: 'down' });
     expect(stopped.stopped).toBe(false);
     expect(result).toMatchObject({ ok: false, reason: 'stop-unconfirmed', message: 'Could not confirm that Remote stopped.' });
+    expect(readLinkStatusFile(box.root)).toEqual(prior);
   } finally { slot.handle.release(); }
 });

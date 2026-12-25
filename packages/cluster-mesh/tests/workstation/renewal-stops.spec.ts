@@ -202,7 +202,11 @@ it('keeps observation and lease refresh during step-up, then resumes operation a
   socket.receive('term.open', { ch: 2, sid: 'demo', mode: 'observe', afterSeq: null, receivedSegBytes: 0 });
   socket.receive('x-sx-watch', { ch: 2, sid: 'demo' });
   const acquire = { ...identity, ch: 2, action: 'acquire' };
+  const beforeAcquire = socket.sent.length;
   socket.receive('term.ctl', acquire);
+  expect(socket.sent.slice(beforeAcquire)).toMatchObject([
+    { t: 'err', ch: 2, code: 'refused-step-up-required', retryable: false },
+  ]);
   expect(onConversationWatch).toHaveBeenCalledOnce();
   expect(onRecord).not.toHaveBeenCalled();
   link.advance(59_999, false);
