@@ -3,7 +3,7 @@ import { existsSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { callLocalSocket, LocalCallError } from './client.js';
-import type { LocalModuleStatus } from './module-process.js';
+import type { LocalModuleName, LocalModuleStatus } from './module-process.js';
 import type { LocalServiceStatus, PossibleLoss } from './service.js';
 import { assertPrivateDirectory, assertSocketPathLength, localServicePaths } from './paths.js';
 
@@ -18,6 +18,7 @@ const USAGE_TEXT = `Usage: cluster-mesh <command>
   status [--json]                    show the service and its modules
   doctor                             check the folders, the service and its modules
   enable|disable|restart <module>    module: memory or messaging
+  disable|restart remote             enable from a paired terminal with h2a remote autostart --confirm autostart
   memory <command>                   commands of the memory module`;
 
 export interface LocalCliDeps {
@@ -122,13 +123,13 @@ async function changeModule(deps: LocalCliDeps, operation: string, module: strin
       && (error.code === 'local-socket-missing' || error.code === 'local-socket-refused');
     if (!stopped || operation === 'restart') throw error;
     const { setModuleOffline } = await import('./service.js');
-    await setModuleOffline(deps.env, deps.uid, module as 'memory' | 'messaging', operation === 'enable');
+    await setModuleOffline(deps.env, deps.uid, module as LocalModuleName, operation === 'enable');
     deps.out(`${module}: ${operation}d, applied when the service starts`);
     return DONE;
   }
   for (const line of describe(status)) deps.out(line);
   if (operation === 'disable') return DONE;
-  return isUp(status.modules[module as 'memory' | 'messaging']) ? DONE : FAILED;
+  return isUp(status.modules[module as LocalModuleName]) ? DONE : FAILED;
 }
 
 async function doctor(deps: LocalCliDeps): Promise<number> {
@@ -186,7 +187,9 @@ export async function runLocalCli(argv: readonly string[], overrides: Partial<Lo
       return DONE;
     }
     if ((command === 'enable' || command === 'disable' || command === 'restart') && args.length === 1
-      && (args[0] === 'memory' || args[0] === 'messaging')) return await changeModule(deps, command, args[0]);
+      && (args[0] === 'memory' || args[0] === 'messaging' || (args[0] === 'remote' && command !== 'enable'))) {
+      return await changeModule(deps, command, args[0]);
+    }
   } catch (error) {
     deps.err(`Failed: ${explain(error)}`);
     return FAILED;
