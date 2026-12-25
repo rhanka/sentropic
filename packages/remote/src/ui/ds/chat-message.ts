@@ -164,17 +164,21 @@ function answerForm(doc: Document, choose: (value: string) => void) {
   more.append(icon(doc, 'down'), below);
   const sight = new win.IntersectionObserver((entries) => {
     for (const { target, isIntersecting, intersectionRatio, time } of entries) {
-      if (target === end) read ||= intersectionRatio === 1;
+      if (target === end) {
+        frame.toggleAttribute('data-overflow', frame.scrollHeight > frame.clientHeight);
+        read ||= intersectionRatio === 1;
+      }
       else if (!isIntersecting) since.delete(target);
       else if (!since.has(target)) since.set(target, time);
     }
     more.classList.toggle('st-chatPermission__more--shown', !read);
   }, { threshold: [0, 1] });
-  for (const part of [frame, actions, end]) sight.observe(part);
+  sight.observe(end);
 
-  function build(value: string, part: Element): HTMLButtonElement {
+  function build(value: string): HTMLButtonElement {
     const button = make(doc, 'button');
     button.type = 'button';
+    sight.observe(button);
     // A key that is held down began long ago.
     const begin = (event: Event) => { press = { on: button, at: (event as KeyboardEvent).repeat ? -Infinity : event.timeStamp }; };
     button.addEventListener('pointerdown', begin);
@@ -183,12 +187,12 @@ function answerForm(doc: Document, choose: (value: string) => void) {
       // The finger can have begun on what was here before. A screen reader taps without a finger and without a key.
       const at = press?.on === button ? press.at : detail ? -Infinity : timeStamp;
       press = undefined;
-      if (!shown!.disabled && at - (since.get(part) ?? Infinity) >= CALM_MS) choose(value);
+      if (!shown!.disabled && at - (since.get(button) ?? Infinity) >= CALM_MS) choose(value);
     });
     return button;
   }
-  function button({ value, label }: ChatChoice, part: Element, kind: string): HTMLButtonElement {
-    const node = buttons.get(value) ?? build(value, part);
+  function button({ value, label }: ChatChoice, kind: string): HTMLButtonElement {
+    const node = buttons.get(value) ?? build(value);
     buttons.set(value, node);
     node.className = `st-button st-button--sm st-button--${kind}`;
     spell(node, label);
@@ -208,11 +212,11 @@ function answerForm(doc: Document, choose: (value: string) => void) {
       const list = options.flatMap((choice) => {
         const under = make(doc, 'p');
         spell(under, choice.description ?? '');
-        return [button(choice, frame, 'secondary'), ...(choice.description ? [under] : [])];
+        return [button(choice, 'secondary'), ...(choice.description ? [under] : [])];
       });
       place(frame, [asked.node, ...list, end]);
       write(below, labels.more ?? '');
-      const row = choices.map((choice, at) => button(choice, actions, at < choices.length - 1 ? 'primary' : 'secondary'));
+      const row = choices.map((choice, at) => button(choice, at < choices.length - 1 ? 'primary' : 'secondary'));
       place(actions, [...row.slice(0, -1), more, ...row.slice(-1)]);
     },
     close() { sight.disconnect(); },
@@ -232,6 +236,7 @@ function permission(doc: Document, say: Say): Part<'permission'> {
   let shown: BlockOf<'permission'>;
   node.setAttribute('role', 'group');
   status.setAttribute('role', 'status');
+  status.tabIndex = -1;
   button.type = 'button';
   button.addEventListener('click', () => say('st-permission-fallback', { toolCallId: shown.toolCallId }));
   return {
@@ -240,6 +245,7 @@ function permission(doc: Document, say: Say): Part<'permission'> {
       shown = block;
       const { labels, choices } = block;
       const here = choices.length > 0;
+      const wasFocused = node.contains(doc.activeElement);
       if (here) form ??= answerForm(doc, (value) => say('st-permission-choice', { toolCallId: shown.toolCallId, value }));
       else { form?.close(); form = undefined; }
       form?.update(block);
@@ -250,12 +256,13 @@ function permission(doc: Document, say: Say): Part<'permission'> {
       write(target, block.target);
       notice.textContent = block.notice ?? '';
       write(status, block.status ?? '');
-      button.className = `st-button st-button--sm st-button--${here ? 'secondary' : 'primary'} st-chatPermission__fallbackAction`;
+      button.className = `st-button st-button--sm st-button--${here || block.status ? 'ghost' : 'primary'} st-chatPermission__fallbackAction`;
       button.textContent = labels.fallbackAction;
       const when = (there: unknown, part?: HTMLElement) => there && part ? [part] : [];
       // The line of the answer is there before its first word: a screen reader says what comes in it.
       place(node, [...when(labels.title, title), ...when(block.detail, reason), ...when(block.target, target), ...when(block.notice, notice),
         ...when(here, form?.frame), ...when(here || block.status, status), ...when(here, form?.actions), ...when(labels.fallbackAction, button)]);
+      if (wasFocused && block.status && !node.contains(doc.activeElement)) status.focus({ preventScroll: true });
     },
   };
 }
@@ -286,7 +293,8 @@ export function messageView(doc: Document, toggle: Toggle, say: Say) {
       node.dataset.role = role;
       mark(node, 'data-align', role === 'user' && 'end');
       node.setAttribute('aria-label', message.authorLabel);
-      node.setAttribute('aria-busy', String(working));
+      // Live delivery updates must be announced while the turn is still active.
+      node.setAttribute('aria-busy', String(working && !message.blocks.some(block => block.type === 'permission')));
       parts = new Map(message.blocks.map((block) => {
         const part = parts.get(block.id) ?? (block.type === 'text' ? text(doc) : block.type === 'tool-call' ? tool(doc, toggle) : permission(doc, say)) as Part;
         part.update(block);

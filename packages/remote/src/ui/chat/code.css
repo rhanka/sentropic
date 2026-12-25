@@ -368,11 +368,16 @@ st-chat-thread > .st-chatThread {
 }
 
 .st-chatPermission {
-  border: 1px solid var(--st-semantic-feedback-warning); border-radius: var(--st-radius-md, .5rem); display: grid; font-size: .875rem;
-  gap: var(--st-spacing-2, .5rem); grid-template-columns: minmax(0, 1fr); padding: var(--st-spacing-3, .75rem);
+  display: grid; font-size: .875rem; gap: .5rem; grid-template-columns: minmax(0, 1fr);
+  padding-block-start: .5rem;
 }
 .st-chatPermission > p { margin: 0; overflow-wrap: anywhere; }
-.st-chatPermission__title { font-weight: 600; }
+.st-chatPermission__title { font-size: 1rem; font-weight: 600; }
+.st-chatPermission__status:empty { position: absolute; }
+.st-chatPermission__status:focus-visible { outline: 2px solid var(--st-semantic-border-interactive); }
+.st-chatPermission .st-button { block-size: auto; min-block-size: max(44px, 2.75rem); overflow-wrap: anywhere; white-space: normal; }
+.st-chatMessage__bubble:has(.st-chatPermission) { border-inline-width: 0; }
+.st-chatMessage__bubble:has(.st-chatPermission) .st-chatMessage__pulse { display: none; }
 /* Both texts can be long. They share the height of the thread with the title and the button, which stay in sight with
    them, and each one scrolls by itself. */
 .st-chatPermission { --remote-ask: max(10rem, 100cqb - 10rem); }
@@ -384,7 +389,7 @@ st-chat-thread > .st-chatThread {
 
 /* A card that is answered here. The whole request scrolls in one frame: what became of the answer and the buttons stay in
    reach under it, and none of them moves while a finger is on it. */
-.st-chatPermission:has(> .st-chatPermission__actions) { --remote-ask: max(8rem, 100cqb - 15rem); }
+.st-chatPermission:has(> .st-chatPermission__actions) { --remote-ask: max(6rem, 100cqb - 14rem); }
 .st-chatPermission__request {
   background: var(--st-semantic-surface-default); border: 1px solid var(--st-semantic-border-subtle); border-radius: var(--st-radius-small, .375rem);
   display: grid; gap: var(--st-spacing-2, .5rem); grid-template-columns: minmax(0, 1fr); max-block-size: var(--remote-ask); overflow: auto; padding: var(--st-spacing-2, .5rem);
@@ -395,13 +400,18 @@ st-chat-thread > .st-chatThread {
 .st-chatPermission__request > p { color: var(--st-semantic-text-secondary); margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
 /* Its last pixel: once it is in sight, all the rest was. */
 .st-chatPermission__end { block-size: 1px; }
-.st-chatPermission__actions { align-items: center; display: flex; gap: var(--st-spacing-2, .5rem); }
-.st-chatPermission__actions > .st-button { flex: none; min-block-size: 2.75rem; min-inline-size: 4rem; }
+.st-chatPermission__actions { display: grid; gap: .5rem; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.st-chatPermission__actions > .st-button { min-block-size: max(48px, 3rem); min-inline-size: 0; }
+.st-chatPermission__actions > .st-button:only-of-type { grid-column: 1 / -1; }
+.st-chatPermission__actions > .st-button[aria-pressed], .st-chatPermission__request > .st-button[aria-pressed] {
+  outline: 2px solid currentColor; outline-offset: -5px;
+}
 .st-chatPermission__more {
-  align-items: center; color: var(--st-semantic-text-secondary); display: flex; flex: 1 1 0; font-size: .8125rem; gap: var(--st-spacing-1, .25rem);
+  align-items: center; color: var(--st-semantic-text-secondary); display: flex; grid-column: 1 / -1; grid-row: 1; font-size: .8125rem; gap: var(--st-spacing-1, .25rem);
   min-inline-size: 0; visibility: hidden;
 }
 .st-chatPermission__more--shown { visibility: visible; }
+.st-chatPermission:not(:has(.st-chatPermission__request[data-overflow])) .st-chatPermission__more { display: none; }
 .st-chatPermission__more > svg { block-size: 1rem; flex: none; inline-size: 1rem; }
 .st-chatPermission .st-button[aria-disabled] { cursor: default; }
 .st-chatPermission .st-button[aria-disabled]:not([aria-pressed]) { opacity: .5; }

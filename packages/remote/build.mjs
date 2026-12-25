@@ -11,6 +11,8 @@ const distAssets = new URL('./dist/ui/assets/', import.meta.url);
 const assetDir = fileURLToPath(distAssets);
 const assetUrls = new Map();
 const require = createRequire(import.meta.url);
+// Use the theme paired with the installed Elements bundle. It follows the browser's colour scheme.
+const elements = createRequire(require.resolve('@sentropic/design-system-elements/login'));
 
 let stagingSeq = 0;
 async function writeAtomic(dest, content) {
@@ -65,7 +67,7 @@ await Promise.all([
   // The published stylesheet is framework-neutral; no React code enters the bundle.
   writeAtomic(new URL('SENT-logo-squared.svg', distAssets), await readFile(new URL('./src/ui/shell/SENT-logo-squared.svg', import.meta.url))),
   writeAtomic(new URL('design-system.css', distAssets), await readFile(require.resolve('@sentropic/design-system-react/styles.css'))),
-  writeAtomic(new URL('entropic.css', distAssets), await readFile(require.resolve('@sentropic/design-system-themes/css/entropic.css'))),
+  writeAtomic(new URL('entropic.css', distAssets), await readFile(elements.resolve('@sentropic/design-system-themes/css/entropic.css'))),
   writeAtomic(new URL('login.css', distAssets), await readFile(require.resolve('@sentropic/design-system-elements/login.css'))),
   writeAtomic(new URL('inter-license.txt', distAssets), await readFile(require.resolve('@fontsource-variable/inter/LICENSE'))),
   writeAtomic(new URL('inter.woff2', distAssets), await readFile(require.resolve('@fontsource-variable/inter/files/inter-latin-wght-normal.woff2'))),
