@@ -263,7 +263,9 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   };
 
   function open(nodeId: string, row: CatalogueRow) {
-    const back = activeRow?.nodeId === nodeId && activeRow.sid === row.sid;
+    const now = active?.snapshot();
+    // A terminal that closed says to open it again from here.
+    const back = activeRow?.nodeId === nodeId && activeRow.sid === row.sid && !now?.ended && !now?.refused;
     if (!back && (!ready || !row.operable || row.excluded || row.instanceStatus === 'revoked')) return;
     drawer = false;
     syncPane();

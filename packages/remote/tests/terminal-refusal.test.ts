@@ -375,6 +375,19 @@ test('a terminal that another server of the site takes over keeps its lines and 
   assert.equal(locked.asked().length, 2);
 });
 
+test('a session that closed opens again from its row in the list, and the row of an open one asks for nothing', (t) => {
+  const refused = open(t);
+  refused.refuse('stale-incarnation');
+  for (const page of [ended(t, { reason: 'restrictive-pending' }), refused]) {
+    button(page.root, work.name!).click();
+    assert.equal(page.asked().length, 2);
+    page.sockets[0].emit({ ...opened, ch: page.asked()[1].ch });
+    assert.equal(page.said(), 'Viewing only');
+    button(page.root, work.name!).click();
+    assert.equal(page.asked().length, 2);
+  }
+});
+
 test('nothing is asked again after a final refusal, nor once the person or the link has left', (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const ends: Record<string, (page: ReturnType<typeof open>) => void> = {
