@@ -134,81 +134,121 @@ async function reading(t: TestContext) {
   return { site, p, before };
 }
 
-    const quarantine = way.startsWith('puts');
-    if (quarantine) {
-      await site.state.restrict('quarantined');
-      site.broker.invalidateAuthorizations('quarantined');
-    } else if (way.startsWith('locks')) {
-      await site.state.restrict('recovery_required');
-      site.beat();
-    } else {
-      if (way.startsWith('gives')) {
-        site.replace();
-        p.pump();
-        assert.deepEqual([p.shown().status, p.shown().text], [en('terminal.resuming'), 'before']);
-      }
-      site = start(true);
-      p.now.cut();
+type Site = ReturnType<typeof start>;
+const ways: Record<string, (site: Site, p: ReturnType<typeof page>) => Site> = {
+  'starts again': (_site, p) => {
+    p.now.cut();
+    return start();
+  },
+  'gives its place to another server': (site, p) => {
+    site.replace();
+    p.pump();
+    assert.deepEqual([p.shown().status, p.shown().text], [en('terminal.resuming'), 'before']);
+    p.now.cut();
+    return start();
+  },
+  'has a silent database': (site) => { site.silence(); return site; },
+  'starts again with a silent database': (_site, p) => {
+    p.now.cut();
+    const next = start();
+    next.silence();
+    return next;
+  },
+};
+for (const [way, happens] of Object.entries(ways)) {
+  test(`a terminal comes back by itself, at the right place and without a word more, when its site ${way}`, async (t) => {
+    const { site: first, p } = await reading(t);
+    const site = happens(first, p);
+    if (site !== first) {
       p.now.site = site;
       p.retry();
     }
     for (let time = 0; time < 4; time++) {
-      p.pump();
-      assert.deepEqual(p.shown(), { status: en(quarantine ? 'refused.node-quarantined' : 'refused.recovery-required'), text: '', open: ['Back to the list', 'Try again'] });
       site.beat();
+      p.pump();
+      assert.deepEqual([p.shown().status, p.shown().text], [en('terminal.resuming'), 'before']);
+      p.surfaces[0].callbacks.key('x');
     }
+    site.answer();
+    site.beat();
+    p.pump();
+    assert.deepEqual([p.shown().status, p.shown().text], [en('terminal.resuming'), 'before'], 'nobody has to do anything');
 
-    assert.equal((await site.state.permit(quarantine ? 'unquarantine' : 'resume-after-unclean', site.state.snapshot().stateGeneration, 'key')).ok, true);
-    site.beat();
-    p.pump();
-    assert.equal(p.shown().status, en('terminal.cut'));
     // Then the workstation comes back with its first list.
-    const back = site.workstation();
+    const back = site.workstation(row);
     site.beat();
     p.pump();
-    back.writes('before, and after');
+    back.writes(', and after', 2);
     p.pump();
     site.beat();
-    assert.deepEqual([p.shown().status, p.shown().text, back.asked()], ['Viewing only', 'before, and after', [null]], 'asked for once, with all of its lines');
+    p.pump();
+    assert.deepEqual([p.shown().status, p.shown().text, back.asked(), back.keys()], [en('control.released'), 'before, and after', [1], 0]);
     assert.ok(p.shown().open.includes('Take control'));
   });
 }
 
-test('a terminal that a person stopped tells the stop until it is lifted, then opens again on one tap', async (t) => {
-  const site = start();
-  const p = page(t, site);
-  const before = site.workstation();
-  p.pump();
-  button(p.root, 'Unnamed session').click();
-  p.pump();
-  before.writes('before');
-  p.pump();
-
-  // The site ends its pages first, then writes the stop.
-  site.broker.killAll();
-  await site.state.restrict('killed');
-  p.pump();
-  p.now.cut();
-  p.retry();
-  for (let time = 0; time < 3; time++) {
-    p.pump();
-    assert.deepEqual(p.shown(), { status: en('lock.killed'), text: '', open: ['Back to the list'] });
+test('a quarantine takes the terminal away until a person lifts it, then it comes back by itself with all of its lines', async (t) => {
+  const { site, p } = await reading(t);
+  await site.quarantine();
+  for (let time = 0; time < 4; time++) {
     site.beat();
+    p.pump();
+    assert.deepEqual(p.shown(), { status: en('refused.node-quarantined'), text: '', open: ['Back to the list', 'Try again'] });
   }
-
-  assert.equal((await site.state.permit('reactivate', site.state.snapshot().stateGeneration, 'key')).ok, true);
+  await site.lift('unquarantine');
   site.beat();
   p.pump();
-  assert.deepEqual(p.shown(), { status: en('terminal.closedByStop'), text: '', open: ['Back to the list', 'Open again'] });
-  // Its workstation is not there yet: the page says that it waits for it.
-  button(p.root, 'Open again').click();
-  p.pump();
   assert.equal(p.shown().status, en('terminal.cut'));
-  const back = site.workstation();
+  const back = site.workstation(row);
   site.beat();
   p.pump();
   back.writes('before, and after');
   p.pump();
+  assert.deepEqual([p.shown().status, p.shown().text, back.asked()], [en('control.released'), 'before, and after', [null]]);
+});
+
+test('after a stop and its lift nothing opens again by itself: the workstation shares its sessions again, and the list opens them', async (t) => {
+  const { site, p } = await reading(t);
+  // Three more pages: one still waits for its terminal, one sleeps through the stop and its lift, one comes after them.
+  const [late, asleep] = [page(t, site), page(t, site)];
+  for (const other of [late, asleep]) {
+    other.pump();
+    other.opens();
+  }
+  asleep.now.cut();
+  await site.stop();
+  for (const other of [p, late]) {
+    other.pump();
+    other.now.cut();
+    other.retry();
+  }
+  const stopped = { status: en('terminal.closedByStop'), text: '', open: ['Back to the list'] };
+  for (let time = 0; time < 3; time++) {
+    for (const other of [p, late]) assert.deepEqual([other.shown(), other.list()], [stopped, '']);
+    site.beat();
+    for (const other of [p, late]) other.pump();
+  }
+
+  await site.lift('reactivate');
   site.beat();
-  assert.deepEqual([p.shown().status, p.shown().text, back.asked()], ['Viewing only', 'before, and after', [null]]);
+  asleep.retry();
+  const fresh = page(t, site);
+  const all = [p, late, asleep];
+  for (const other of [...all, fresh]) other.pump();
+  // The stop ended the program of the workstation too: no button here can bring it back.
+  for (const other of all) assert.deepEqual([other.shown(), other.list()], [{ ...stopped, status: en('stop.restart') }, en('stop.restart')]);
+
+  // A person starts it again there: its shares are gone, then come back one by one, as new ones.
+  const back = site.workstation();
+  site.beat();
+  for (const other of [...all, fresh]) other.pump();
+  for (const other of all) assert.deepEqual([other.list(), other.root.querySelectorAll('#terminal-panel > section').length], [en('sessions.gone', NAME), 0]);
+  back.names([{ ...row, shareRevision: 'again' }]);
+  site.beat();
+  for (const other of [...all, fresh]) other.pump();
+  assert.deepEqual(back.asked(), [], 'nothing opens by itself');
+  p.opens();
+  back.writes('all of it');
+  p.pump();
+  assert.deepEqual([p.shown().status, p.shown().text, back.asked()], [en('control.released'), 'all of it', [null]]);
 });
