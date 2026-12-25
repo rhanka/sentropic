@@ -1,3 +1,16 @@
+# Fix Remote recovery and stop receipts (`fix/remote-site-lot-2712-a-r-o`)
+
+## Branch Scope Boundaries
+- **Allowed Paths**: `BRANCH.md`, `packages/remote/src/main.ts`, `packages/remote/src/server/**`, `packages/remote/tests/**`, `packages/remote/equivalence.json`, `packages/remote/Makefile`
+- **Forbidden Paths**: `packages/remote/src/ui/**`, `Makefile`, `.github/**`
+- **Conditional Paths**: none
+
+## Plan / Todo
+- [x] A — Publish committed generation before the permit reload and verify first link renewal.
+- [ ] R — Verify refresh refusal precedence with missing control data.
+- [ ] O — Select active receipts across releases and stale snapshots.
+- [ ] O2 — Verify HTTP retry classification across the legacy stop replay.
+
 # Fix: Fingerprint Remote page assets (`fix/remote-page-revalidate`)
 
 ## Branch Scope Boundaries

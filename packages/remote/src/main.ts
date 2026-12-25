@@ -623,6 +623,7 @@ export function createMondayRemoteRuntime(
     const before = lastDiscovered;
     const snap = controlState.snapshot();
     lastDiscovered = snap;
+    if (snap.persisted) brokerGeneration.adoptStateGeneration(snap.stateGeneration);
     if (source === 'local') {
       // A background retry can commit between heartbeats. The pages that
       // saw the local fence need its durable generation immediately.
@@ -649,7 +650,6 @@ export function createMondayRemoteRuntime(
       server.refreshConnState();
     }
   }
-  controlState.observeChanges?.(discover);
   const brokerGeneration = deps.brokerGeneration ?? createBrokerGeneration({
     connectionString: dbConnectionString,
     pool: deps.brokerGenerationPool,
@@ -742,6 +742,7 @@ export function createMondayRemoteRuntime(
       },
     },
   });
+  controlState.observeChanges?.(discover);
   function brokerIdentity() {
     const { brokerGeneration: generation, bootId } = brokerGeneration.state();
     return generation !== null && bootId !== null ? { brokerGeneration: generation, bootId } : undefined;

@@ -1371,3 +1371,24 @@ test('R2 fix3 m3-r2: explicit hardExpiry:false wins over the clock fallback in t
   assert.deepEqual(peer.closeCodes, [1008]);
   assert.equal(controlStateStore.snapshot().mode, 'active', 'silence is not an unclean restart');
 });
+
+test('fix A: the broker label adopts only committed generations, never an unpersisted memory restriction', async (t) => {
+  const clock = new Clock();
+  const store = new InMemoryControlStateStore({ now: clock.now });
+  const adopted: number[] = [];
+  const generation = fakeClaimedBrokerGeneration(clock);
+  const adopt = generation.adoptStateGeneration.bind(generation);
+  await liveRuntime(t, {}, undefined, {
+    clock, controlStateStore: store,
+    brokerGeneration: { ...generation, adoptStateGeneration: (n: number) => { adopted.push(n); adopt(n); } },
+  });
+  adopted.length = 0;
+  store.setDbAvailable(false);
+  await store.restrict('quarantined', { reason: 'test' });
+  assert.deepEqual(adopted, [], 'an unpersisted local transition never reaches ready or renewal');
+  store.setDbAvailable(true);
+  await store.restrict('killed', { reason: 'owner-kill' });
+  const stopped = store.snapshot().stateGeneration;
+  assert.deepEqual(adopted, [stopped]);
+  assert.equal(generation.state().stateGeneration, stopped);
+});

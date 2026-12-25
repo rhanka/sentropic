@@ -6,6 +6,7 @@ import {
   controlStateRestrictSql,
   controlStateSchemaCheckSql,
   controlStateSelectSql,
+  InMemoryControlStateStore,
   PgControlStateStore,
 } from '../src/server/control-state-store.ts';
 import type { ControlStatePool, ControlStateRow } from '../src/server/control-state-store.ts';
@@ -352,4 +353,71 @@ test('BLOCKER-4: two restrictive transitions during an outage converge and recov
     { ok: true, stateGeneration: gen0 + 3 },
     'post-recovery CAS succeeds with the snapshot generation',
   );
+});
+
+test('fix A: a committed permit is published before its reload, and a newer stop still wins', async (t) => {
+  const fake = createFakeControlPool();
+  fake.setTableExists(true);
+  const key = computeKeyFingerprint(generateKeyPairSync('ed25519').publicKey);
+  let hold: PromiseWithResolvers<void> | undefined;
+  const reached = Promise.withResolvers<void>();
+  let permitted = false;
+  const pool: ControlStatePool = {
+    query: (async (sql: string, values?: unknown[]) => {
+      if (permitted && sql === controlStateSelectSql && hold) {
+        permitted = false;
+        reached.resolve();
+        await hold.promise;
+      }
+      const result = await fake.pool.query(sql, values);
+      if (sql.includes('= false') && sql.startsWith('update remote.v1_control_state set ')) permitted = true;
+      return result;
+    }) as ControlStatePool['query'],
+  };
+  const store = new PgControlStateStore({ pool, now: () => 1_700_000_000_000, retryMs: 25 });
+  t.after(() => store.close());
+  assert.equal(await store.load(), true);
+  await store.restrict('killed', { reason: 'owner-kill' });
+  const n = store.snapshot().stateGeneration;
+  const seen: Array<{ source: string; killed: boolean; generation: number }> = [];
+  store.observeChanges(source => {
+    const snap = store.snapshot();
+    seen.push({ source: source === 'local' ? 'local' : 'row', killed: snap.killed, generation: snap.stateGeneration });
+  });
+  hold = Promise.withResolvers<void>();
+  const permit = store.permit('reactivate', n, key, { brokerGeneration: 1, bootId: 'boot-1' });
+  await reached.promise;
+  assert.deepEqual(seen, [{ source: 'local', killed: false, generation: n + 1 }],
+    'the cleared latch and N+1 are published together before the reload completes');
+  // Another broker stops the site at N+2 before the reload reads the row.
+  const row = fake.getRow();
+  Object.assign(row, { killed: true, state_generation: Number(row.state_generation) + 1 });
+  hold.resolve();
+  assert.deepEqual(await permit, { ok: true, stateGeneration: n + 1 });
+  assert.equal(store.snapshot().killed, true);
+  assert.equal(store.snapshot().stateGeneration, n + 2);
+  assert.deepEqual(seen.at(-1), { source: 'row', killed: true, generation: n + 2 });
+});
+
+test('fix A: a zero-row permit publishes nothing, and memory permits publish like PostgreSQL', async (t) => {
+  const fake = createFakeControlPool();
+  fake.setTableExists(true);
+  const key = computeKeyFingerprint(generateKeyPairSync('ed25519').publicKey);
+  const store = new PgControlStateStore({ pool: fake.pool, now: () => 1_700_000_000_000, retryMs: 25 });
+  t.after(() => store.close());
+  assert.equal(await store.load(), true);
+  await store.restrict('killed', { reason: 'owner-kill' });
+  const n = store.snapshot().stateGeneration;
+  const local: number[] = [];
+  store.observeChanges(source => { if (source === 'local') local.push(store.snapshot().stateGeneration); });
+  const refused = await store.permit('reactivate', n - 1, key, { brokerGeneration: 1, bootId: 'boot-1' });
+  assert.deepEqual(refused, { ok: false, reason: 'refused-state-changed' });
+  assert.deepEqual(local, [], 'a zero-row CAS cannot invent a label');
+  assert.equal(store.snapshot().stateGeneration, n);
+
+  const memory = new InMemoryControlStateStore({ initial: { killed: true, stateGeneration: 4 } });
+  const memorySeen: Array<[boolean, number]> = [];
+  memory.observeChanges(() => memorySeen.push([memory.snapshot().killed, memory.snapshot().stateGeneration]));
+  assert.deepEqual(await memory.permit('reactivate', 4, key), { ok: true, stateGeneration: 5 });
+  assert.deepEqual(memorySeen, [[false, 5]]);
 });

@@ -463,6 +463,7 @@ export class InMemoryControlStateStore implements ControlStateStore {
     this.#latches[target] = false;
     this.#stateGeneration += 1;
     this.#updatedAtMs = this.#now();
+    this.#observer?.('local');
     return { ok: true, stateGeneration: this.#stateGeneration };
   }
 
@@ -709,6 +710,7 @@ export class PgControlStateStore implements ControlStateStore {
         this.#latches[target] = false;
       }
       this.#stateGeneration = Math.max(this.#stateGeneration, committed);
+      this.#observer?.('local');
       // Reload so the cleared latch and the new generation are both durable facts.
       const refreshed = await this.#read();
       if (!refreshed) return { ok: false, reason: 'store-unavailable' };

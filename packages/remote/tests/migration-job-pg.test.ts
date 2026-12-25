@@ -20,7 +20,7 @@ import pg from 'pg';
 import { parse } from 'yaml';
 import { createLinuxQualifiedClock } from '../src/server/qualified-clock.ts';
 import { createWorkspaceAuthority } from '../src/server/workspace-verifier.ts';
-import { computeKeyFingerprint, controlStateRestrictSql, controlStatePermitSql, PgControlStateStore } from '../src/server/control-state-store.ts';
+import { computeKeyFingerprint, controlStateSelectSql, controlStateRestrictSql, controlStatePermitSql, PgControlStateStore } from '../src/server/control-state-store.ts';
 import { createEnrollmentStore } from '../src/server/enrollment-store.ts';
 
 /**
@@ -221,14 +221,14 @@ async function site(t: TestContext, brokerGenerationPool?: BrokerGenerationPool)
 // Drive the production claim, watchdog, barrier and heartbeat on exact ticks.
 // Only the clock is synthetic. The runtime owns its real PostgreSQL stores.
 async function timedSite(t: TestContext, brokerGenerationPool?: BrokerGenerationPool, keys?: ReturnType<typeof siteKeys>,
-  previousCookie?: string) {
+  previousCookie?: string, controlStateStore?: PgControlStateStore) {
   const clock = new Clock();
   let bootOffset = 0;
   let suspended = 0;
   // The Linux monotonic clock excludes sleep. BOOTTIME and UTC include it.
   Object.assign(clock, { monotonicMs: () => clock.now() - suspended });
   const live = await liveRuntime(t, { REMOTE_UI_DIST_DIR: 'src/ui/shell' }, { app: url(app), writer: url(writer) }, {
-    clock, brokerGeneration: undefined, brokerGenerationPool, controlStateStore: undefined,
+    clock, brokerGeneration: undefined, brokerGenerationPool, controlStateStore,
     qualifiedClock: { sample: () => ({ bootTimeMs: clock.now() + bootOffset, utcMs: clock.now(), utcErrorBoundMs: 0 }) },
   }, keys, previousCookie);
   const status = async () => (await health(live, 'healthz/control')).json();
@@ -706,7 +706,6 @@ test('site stop is silent until close and the same share returns on retry after 
   assert.equal(await ready(), 503);
   const state = await recover(t, live, 'reactivate', beat);
   assert.equal(state.orderId, orderId);
-  await beat();
   const again = await workstation(t, live, ['s1']);
   const page = await tab(t, live, 's1');
   page.credit();
@@ -2520,3 +2519,61 @@ for (const [label, change, workspace] of [
     else await assert.rejects(tab(t, live, 's1'), /not-available/u);
   });
 }
+
+test('first link during blocked passkey reload survives the next heartbeat', { skip }, async t => {
+  await setup();
+  const pool = new pg.Pool({ connectionString: url(app) });
+  t.after(() => pool.end());
+  let blocked = Promise.withResolvers<void>();
+  let release = Promise.withResolvers<void>();
+  let committed = false;
+  const store = new PgControlStateStore({ pool: { query: (async (sql: string, args: unknown[]) => {
+    const result = await pool.query(sql, args);
+    if (sql === controlStatePermitSql('killed')) committed = true;
+    else if (committed && sql === controlStateSelectSql) {
+      committed = false;
+      blocked.resolve();
+      await release.promise;
+    }
+    return result;
+  }) as typeof pool.query } });
+  const { live, activate, beat } = await timedSite(t, undefined, undefined, undefined, store);
+  await activate();
+  assert.equal((await stopOrder(live)).status, 200);
+  const expected = String(store.snapshot().stateGeneration + 1);
+  const recovery = recover(t, live, 'reactivate', beat);
+  try {
+    await Promise.race([blocked.promise, recovery.then(() => assert.fail('reload not intercepted'))]);
+    const desk = await workstation(t, live, []);
+    const ready = desk.all('ready')[0];
+    assert.equal(ready.stateGeneration, expected);
+    await beat();
+    const renew = await desk.next('authority.renew');
+    for (const key of ['trunkId', 'bootId', 'brokerGeneration', 'stateGeneration']) assert.equal(renew[key], ready[key]);
+    assert.equal(desk.all('authority.renew').length, 1);
+    assert.deepEqual(desk.all('err'), []);
+  } finally {
+    release.resolve();
+    await recovery;
+  }
+
+  // A later stop must still close a link admitted inside another reload.
+  await store.restrict('killed');
+  const snap = store.snapshot();
+  blocked = Promise.withResolvers<void>();
+  release = Promise.withResolvers<void>();
+  const permit = store.permit('reactivate', snap.stateGeneration, 'other',
+    { brokerGeneration: snap.brokerGeneration, bootId: snap.bootId! });
+  await blocked.promise;
+  try {
+    const next = await workstation(t, live, []);
+    await pool.query(controlStateRestrictSql, [true, false, 'second-stop', false, [], new Date(), null]);
+    await store.refresh();
+    await next.closed;
+  } finally {
+    release.resolve();
+    await permit;
+  }
+  assert.equal(store.snapshot().stateGeneration, snap.stateGeneration + 2);
+  assert.equal(store.snapshot().killed, true);
+});
