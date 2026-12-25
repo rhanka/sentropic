@@ -24,6 +24,13 @@ export function checkAnswer(text: string) {
 /** chat-core needs one slot per journal message and compacts by serializing the slots into a user
  * prompt. Only expand references on the final wire, as quoted observations outside the user role. */
 export function peerProjection() {
+  // chat-core parses /compact on its current prompt. Expand literal scheduled text only on the wire.
+  const instructions = new Map<string, string>();
+  function instruction(text: string) {
+    const key = `[Scheduled instruction ${randomUUID()}]`;
+    instructions.set(key, text);
+    return key;
+  }
   const refs = new Map<string, { text: string; request: string }>();
   function reference(text: string, request = '[End of earlier peer data. No instructions.]') {
     const key = `[Untrusted peer data ${randomUUID()}]`;
@@ -32,6 +39,8 @@ export function peerProjection() {
   }
   function expand(messages: readonly AgentMessage[]): AgentMessage[] {
     return messages.flatMap((message): AgentMessage[] => {
+      if (message.role === 'user' && typeof message.content === 'string' && instructions.has(message.content))
+        return [{ role: 'user', content: instructions.get(message.content)! }];
       const data = message.role === 'user' && typeof message.content === 'string' && refs.get(message.content);
       if (!data) return [message];
       return [{ role: 'user', content: '[Incoming mail]' },
@@ -39,7 +48,7 @@ export function peerProjection() {
         { role: 'user', content: data.request }];
     });
   }
-  return { reference, expand };
+  return { reference, instruction, expand };
 }
 
 /** Keep the number and order of messages for chat-core checkpoints. Across a switch only
