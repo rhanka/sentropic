@@ -25,6 +25,23 @@ The short status line includes the reason for an unexpected stop. For example,
 `link=stopped:hard-expired` indicates that the agreement expired. An ordinary
 `down` leaves the line at `link=stopped`.
 
+## Renewing a Remote pairing
+
+**Before upgrading h2a to 1.0, let each workstation complete one renewal
+with cluster-mesh 0.52.0 while still running h2a 0.x.** The site must accept
+the renewal. Older pairing records lack a client version, so this first
+renewal saves the accepted version family. Skipping it can trigger a new
+two-factor check on the current site.
+
+For renewals, `0.98.12` and `h2a/0.98.12` identify the same program. The
+workstation keeps the prefix style and major version used at pairing.
+A different program name still triggers verification.
+
+After a power cut, this release cannot automatically reclaim a renewal lock
+left on ZFS, NFS or overlay filesystems. The workstation retries, but the
+link can lapse if the lock still blocks renewal when the lease expires.
+Within the same boot, it can reclaim a lock once it proves the owner died.
+
 ## Compatibility and releases
 
 Sentropic owns this package and its releases in `rhanka/sentropic`. Starting with
