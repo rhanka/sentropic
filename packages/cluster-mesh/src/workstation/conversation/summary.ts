@@ -11,6 +11,7 @@ import { sourceStop } from './transcript-file.js';
 import type { ClaudeSession } from './claude-session.js';
 import { readPage } from './snapshot.js';
 import { wellFormed } from './wire-text.js';
+import { screenedSummary } from './wire-screen.js';
 import type { Current, Handoff } from './handoff.js';
 
 export interface SummaryTarget {
@@ -176,7 +177,7 @@ export class SummaryPublisher {
       }
       const prior = this.cache.get(target.sid);
       const elapsed = Date.now() - (this.#measured.get(target.sid) ?? -Infinity);
-      const record = minuteUpdate(prior, next, elapsed);
+      const record = screenedSummary(minuteUpdate(prior, next, elapsed));
       const stamp = JSON.stringify(record);
       if (this.#previous.get(target.sid) === stamp || this.#stopped) return;
       await target.handoff(current => {

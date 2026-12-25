@@ -1,5 +1,6 @@
 import { fields, string } from './claude-record.js';
 import { ClaudeTurns } from './claude-turns.js';
+import { screened } from './masking.js';
 import { HEAD_BYTES, readRange, withFile, type FileIdentity } from './transcript-file.js';
 
 export const PANE_LIMITS = { turns: 1, events: 48, ms: 100, bytes: 48 * 1024 };
@@ -48,7 +49,7 @@ export async function readHeading(file: FileIdentity, sessionId: string, cwd: st
       const custom = row.type === 'custom-title';
       const name = string(custom ? row.customTitle : row.aiTitle).trim();
       if (name && (!title || (custom && !title.custom) || (custom === title.custom && end > title.end))) {
-        title = { sessionId, file, end, name, custom };
+        title = { sessionId, file, end, name: screened(name), custom };
       }
     }
     let offset = 0;

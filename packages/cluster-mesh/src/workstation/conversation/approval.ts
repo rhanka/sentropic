@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto';
 import { isAbsolute, relative } from 'node:path';
 import type { SxApproval } from '../../trunk/index.js';
 import { fields, string, visibleTool, type Fields } from './claude-record.js';
-import { extractText } from './wire-text.js';
+import { extractText, wireToolName } from './wire-text.js';
+import { HIDDEN, screened } from './masking.js';
 
 export const SEND_ANSWERS = false;
 export type Details = Pick<SxApproval, 'toolName' | 'target' | 'detail' | 'scope' | 'argsDigest' | 'requestId'>;
@@ -14,7 +15,7 @@ const keys = new Set(['prompt', 'agent', 'tool', 'input', 'id']);
 const invisible = /[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\p{Zl}\p{Zp}\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]/gu;
 
 function literal(value: string, keepLines = false): string {
-  const escaped = value.replace(invisible, char => keepLines && char === '\n' ? char :
+  const escaped = screened(value).replace(invisible, char => keepLines && char === '\n' ? char :
     char.split('').map(unit => '\\u' + unit.charCodeAt(0).toString(16).padStart(4, '0')).join(''));
   const piece = extractText(escaped, 3000);
   if (!piece.truncated) return piece.text;
@@ -127,11 +128,19 @@ export function details(value: unknown, cwd: string): Description | null {
       !/^[a-z0-9_-]{1,128}$/i.test(prompt) ||
       !identifier.test(toolName) || input !== request.input ||
       !visibleTool({ type: 'tool_use', id: 'display', name: toolName, input })) return null;
-  const json = JSON.stringify(input);
-  const { target, detail, summary } = describe(input, cwd, toolName, json);
+  const raw = JSON.stringify(input);
+  const json = screened(raw);
+  const name = wireToolName(toolName);
+  if (json === HIDDEN) return { prompt, content: {
+    toolName: name, target: HIDDEN, detail: HIDDEN, scope: 'once', argsDigest: digest(HIDDEN),
+  } };
+  const safe = json === raw ? input : fields(JSON.parse(json));
+  const { target, detail, summary } = describe(safe, cwd, name, json);
   const word = target.trimStart().split(/\s/, 1)[0]!;
-  const content = { toolName, target, detail, scope: identifier.test(word) ? word : 'once', argsDigest: digest(json) };
+  const content = { toolName: name, target, detail, scope: identifier.test(word) ? word : 'once', argsDigest: digest(json) };
   const id = string(request.id);
+  // Confirmation must never act on an edited command.
+  if (raw !== json || name !== toolName) return { prompt, content, id };
   const options = allowedInput(toolName, input);
   if (!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(id) || options === null) {
     return { prompt, content, id };
