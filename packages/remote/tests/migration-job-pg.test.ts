@@ -1,13 +1,13 @@
 import { exerciseEnrollment } from './fixtures/enrollment-pg.ts';
 import { seedWorkspace } from './fixtures/identity-pg.ts';
 import { tab, workstation } from './fixtures/live/peers.ts';
-import { liveRuntime } from './fixtures/live/runtime.ts';
+import { liveRuntime, siteKeys } from './fixtures/live/runtime.ts';
 import { Clock } from './fixtures/broker/scenario.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test, type TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { systemClock } from '../src/broker/protocol.ts';
+import { systemClock, type BrowserFrame, type BrowserRecord } from '../src/broker/protocol.ts';
 import { RemoteBroker, type ChatMutation } from '../src/broker/broker.ts';
 import type { LiveRuntime } from './fixtures/live/runtime.ts';
 import { brokerClaimSql, brokerHeartbeatSql, createBrokerGeneration, type BrokerGenerationPool } from '../src/server/broker-generation.ts';
@@ -215,7 +215,7 @@ async function site(t: TestContext, brokerGenerationPool?: BrokerGenerationPool)
 
 // Drive the production claim, watchdog, barrier and heartbeat on exact ticks.
 // Only the clock is synthetic. The runtime owns its real PostgreSQL stores.
-async function timedSite(t: TestContext, brokerGenerationPool?: BrokerGenerationPool) {
+async function timedSite(t: TestContext, brokerGenerationPool?: BrokerGenerationPool, keys?: ReturnType<typeof siteKeys>) {
   const clock = new Clock();
   let bootOffset = 0;
   let suspended = 0;
@@ -224,7 +224,7 @@ async function timedSite(t: TestContext, brokerGenerationPool?: BrokerGeneration
   const live = await liveRuntime(t, {}, { app: url(app), writer: url(writer) }, {
     clock, brokerGeneration: undefined, brokerGenerationPool, controlStateStore: undefined,
     qualifiedClock: { sample: () => ({ bootTimeMs: clock.now() + bootOffset, utcMs: clock.now(), utcErrorBoundMs: 0 }) },
-  });
+  }, keys);
   const status = async () => (await health(live, 'healthz/control')).json();
   const ready = async () => (await health(live, 'readyz/control')).status;
   async function beat(ms = 2_000) {
@@ -328,15 +328,15 @@ async function recoveryPage(t: TestContext, live: LiveRuntime, op: 'resume-after
   };
 }
 
-async function recover(t: TestContext, live: LiveRuntime, op: 'resume-after-unclean' | 'reactivate') {
+async function recover(t: TestContext, live: LiveRuntime, op: 'resume-after-unclean' | 'reactivate', beat?: () => Promise<void>) {
   const page = await recoveryPage(t, live, op);
   const challenge = await page.start();
   const start = await live.request('/auth/step-up/start', {
     method: 'POST', body: new URLSearchParams({ startTicket: challenge.startTicket }),
   });
   assert.equal(start.status, 303);
-  await sleep(2_200); // An unchanged heartbeat must preserve the challenge.
-  assert.equal((await live.request(live.provider.approve(start.headers.get('location')!, Date.now()))).status, 303);
+  await (beat ? beat() : sleep(2_200)); // An unchanged heartbeat must preserve the challenge.
+  assert.equal((await live.request(live.provider.approve(start.headers.get('location')!, beat ? live.clock.now() : Date.now()))).status, 303);
   const response = await live.request('/api/v1/reactivate', {
     method: 'POST', body: JSON.stringify({ recoveryChallengeId: challenge.recoveryChallengeId }),
   });
@@ -442,10 +442,12 @@ for (const outcome of ['live link', 'redial', 'withdrawal', 'owner stop'] as con
       assert.deepEqual(desk.all('term.close'), []);
       if (outcome === 'withdrawal') {
         desk.withdraw('s1');
-        assert.equal((await phone.received.next('term.exit')).ch, 2);
+        const exit = await phone.received.next('term.exit');
+        assert.deepEqual([exit.ch, exit.reason], [2, 'not-opted-in']);
       } else if (outcome === 'owner stop') {
         stop = live.request('/api/v1/kill', { method: 'POST' });
         await eventually(async () => phone.closed(), 'owner kill must end the browser before the lock is released');
+        assert.deepEqual(phone.received.all('term.exit').map(f => [f.ch, f.reason]), [[2, 'killed']]);
         assert.equal((await desk.next('kill')).reason, 'owner-kill');
       } else if (outcome === 'redial') {
         clock.advance(2_000);
@@ -536,7 +538,12 @@ for (const [change, refusal, latches] of [
     assert.ok(phone.received.all('conn.state').slice(states).every(frame => !frame.controlGrant && (!latches.length || frame.mode === 'restricted')));
     phone.observe(3);
     assert.equal((await phone.received.next('err', frame => frame.ch === 3)).code, latches.length ? refusal : 'not-available');
-    assert.deepEqual(phone.received.all('term.exit').map(frame => [frame.ch, frame.reason]), [[2, refusal]]);
+    assert.deepEqual(phone.received.all('term.exit').map(frame => [frame.ch, frame.reason]),
+      refusal === 'recovery-required' ? [] : [[2, refusal]]);
+    if (refusal === 'recovery-required') {
+      assert.deepEqual(phone.received.all('err').filter(f => f.ch === 2).map(f => [f.code, f.retryable, f.resuming]),
+        [[refusal, true, true]]);
+    }
     const rejected = await workstation(t, live, ['s1'], 'err');
     assert.equal(rejected.first.code, refusal);
     assert.deepEqual(rejected.all('state.active'), []);
@@ -581,14 +588,102 @@ for (const reason of ['broker-superseded', 'killed', 'public-key-revoked'] as co
     // Also deliver an already decoded record even if the transport has closed.
     oldLink.receive({ t: 'term.out', ch: 2, sid: 's1', incarnation: 'inc-1',
       firstSeq: 2, lastSeq: 2, seg: 0, segLast: true, dataB64: 'YQ==' });
-    if (takeover) await eventually(async () => phone.closed(), 'supersession left the browser open');
-    else await phone.received.next('term.exit');
-    assert.deepEqual(phone.received.all('term.exit').map(f => [f.ch, f.reason]), [[2, reason]]);
+    if (takeover) {
+      await eventually(async () => phone.closed(), 'supersession left the browser open');
+      assert.deepEqual(phone.received.all('term.exit'), []);
+      const retry = phone.received.all('err').at(-1);
+      assert.deepEqual(retry, { v: 1, s: retry?.s, t: 'err', ch: 2, code: reason, retryable: true, resuming: true });
+      assert.equal((links.mock.calls[0].this as RemoteBroker).needsReconfirmation(), false);
+    } else {
+      await phone.received.next('term.exit');
+      assert.deepEqual(phone.received.all('term.exit').map(f => [f.ch, f.reason]), [[2, reason]]);
+    }
     assert.deepEqual(phone.received.all('term.out'), []);
     assert.equal(desk.all('term.open').length, 1);
     assert.equal(await ready(), 503);
   });
 }
+
+test('broker-superseded reconnects the mounted terminal to its locked successor with the same cookie and all of its lines', { skip }, async t => {
+  const { browserFixture, button } = await import('./fixtures/ui/browser.ts');
+  const { mountRemote } = await import('../src/ui/catalogue/index.ts');
+  await setup();
+  const keys = siteKeys();
+  const old = await timedSite(t, undefined, keys);
+  await old.activate();
+  const { tenantId, ownerUserId: userId } = old.live.config;
+  await asMigration(client => seedWorkspace(client, { tenantId, userId, workspaceId: 'ws-live', name: 'Live' }));
+  const desk = await workstation(t, old.live, ['s1']);
+  const page = browserFixture();
+  const routes = [old.live];
+  const received: BrowserFrame[][] = [];
+  const sent: BrowserRecord[][] = [];
+  const retries: (() => void)[] = [];
+  const closed: number[] = [];
+  const app = mountRemote(page.root, {
+    terminal: page.terminal, autoReconnect: true, fetchImpl: async () => new Response(null, { status: 404 }),
+    schedule(_ms, retry) { retries.push(retry); return () => {}; },
+    connect(handlers) {
+      const site = routes.shift()!;
+      const socket = new WebSocket(`ws://127.0.0.1:${site.publicPort}/ws/v1`, { headers: old.live.headers() });
+      const frames: BrowserFrame[] = [];
+      const records: BrowserRecord[] = [];
+      received.push(frames);
+      sent.push(records);
+      socket.on('open', handlers.open);
+      socket.on('message', data => {
+        const frame = JSON.parse(String(data)) as BrowserFrame;
+        frames.push(frame);
+        handlers.frame(frame, Buffer.byteLength(String(data)));
+      });
+      socket.on('close', code => { closed.push(code); handlers.close({ code }); });
+      return {
+        close() { socket.close(); },
+        send(record) {
+          records.push(record);
+          socket.send(JSON.stringify({ v: 1, s: records.length, ...record }));
+          return true;
+        },
+      };
+    },
+  });
+  t.after(async () => { app.dispose(); await page.window.happyDOM.close(); });
+  await eventually(async () => received[0].some(f => f.t === 'cat.snapshot.end'), 'missing initial catalogue');
+  button(page.root, 'Work in s1').click();
+  await desk.opening();
+  desk.output('before');
+  const screen = () => Buffer.concat(page.surfaces[0].chunks).toString();
+  await eventually(async () => screen() === 'before', 'the first line was not painted');
+
+  const next = await timedSite(t, undefined, keys);
+  old.clock.advance(2_000);
+  await eventually(async () => retries.length === 1, 'the old browser did not reconnect');
+  assert.deepEqual(closed, [1001]);
+  assert.equal((await old.status()).superseded, true);
+  desk.output('old');
+  assert.deepEqual(received[0].filter(f => f.t === 'term.exit' || f.t === 'term.out').map(f => f.t), ['term.out']);
+  assert.deepEqual(received[0].filter(f => f.t === 'err').map(f => [f.code, f.retryable, f.resuming]),
+    [['broker-superseded', true, true]]);
+  routes.push(next.live);
+  retries.shift()!();
+  await eventually(async () => received[1].some(f => f.t === 'conn.state' && f.control === 'recovery-required'), 'no successor latch');
+  page.surfaces[0].callbacks.key('x');
+  assert.deepEqual(sent[1].filter(r => r.ch !== 1), []);
+  for (let i = 0; i < 4; i++) await next.beat();
+  await recover(t, next.live, 'resume-after-unclean', next.beat);
+  await next.beat();
+  const back = await workstation(t, next.live, ['s1']);
+  const open = await back.opening();
+  // The lock took « before » off the screen: the page asks for it again, and does so once.
+  assert.deepEqual([open.sid, open.mode, open.afterSeq, open.receivedSegBytes], ['s1', 'observe', null, 0]);
+  back.keep('s1', ['before', 'after']);
+  back.replay(2);
+  await eventually(async () => screen() === 'beforeafter', 'the terminal did not come back');
+  assert.equal(page.surfaces.length, 1);
+  assert.deepEqual(received[1].filter(f => f.t === 'term.out').map(f => f.firstSeq), [1, 2]);
+  assert.deepEqual(sent[1].filter(r => r.t !== 'credit').map(r => r.t), ['term.open']);
+  assert.equal(back.typed(), '');
+});
 
 test('a held open inside a valid lease waits for the locked heartbeat even when readiness is green', { skip }, async t => {
   const pool = new pg.Pool({ connectionString: url(app), max: 1 });
@@ -653,18 +748,29 @@ test('the same browser resumes read-only and needs fresh control and step-up', {
   assert.equal(next.typed(), 'a');
 });
 
-for (const fault of ['a boot clock jump during retry', 'a boot clock jump before retry', 'host sleep'] as const) {
+for (const fault of ['a boot clock jump during retry', 'a boot clock jump before retry', 'host sleep', '20 s host sleep without a DB stall'] as const) {
   test(`${fault} stays clock-uncertain until owner recovery`, { skip }, async t => {
     t.mock.timers.enable({ apis: ['setInterval'] });
     const site = await controlledSite(t);
-    const { live, status, ready, phone } = site;
+    const { live, status, ready, phone, desk, epoch } = site;
+    desk.output('before');
+    await phone.received.next('term.out');
     t.mock.timers.tick(1_000); // Establish continuity before the machine sleeps.
     const states = phone.received.all('conn.state').length;
-    if (fault === 'a boot clock jump before retry') site.jump(10_000);
-    await cut(site, async () => {
-      if (fault === 'a boot clock jump during retry') site.jump(10_000);
-      if (fault === 'host sleep') site.suspend(7_000);
-    });
+    if (fault === '20 s host sleep without a DB stall') {
+      // UTC and BOOTTIME move ahead together. No callbacks run and
+      // CLOCK_MONOTONIC does not advance while the host is asleep.
+      const awake = site.clock.now;
+      site.clock.now = () => awake() + 20_000;
+      site.suspend(20_000);
+      await site.beat();
+    } else {
+      if (fault === 'a boot clock jump before retry') site.jump(10_000);
+      await cut(site, async () => {
+        if (fault === 'a boot clock jump during retry') site.jump(10_000);
+        if (fault === 'host sleep') site.suspend(7_000);
+      });
+    }
     await eventually(async () => (await status()).brokerGenerationConfirmedAgeMs === 0, 'no returning heartbeat');
     // The socket can run before the overdue one-second sweep.
     assert.equal(await ready(), 503);
@@ -679,6 +785,38 @@ for (const fault of ['a boot clock jump during retry', 'a boot clock jump before
       return row.recovery_required && row.logged;
     }), 'the clock loss must be audited and latched durably');
     assert.equal((await workstation(t, live, [], 'err')).first.code, 'recovery-required');
+    assert.deepEqual(phone.received.all('term.exit'), []);
+    assert.deepEqual(phone.received.all('err').map(f => [f.ch, f.code, f.retryable, f.resuming]),
+      [[2, 'recovery-required', true, true]]);
+    phone.type(epoch, 1);
+    phone.stop();
+    const response = await live.request('/api/v1/chat/messages/turn/approvals/choice', {
+      method: 'POST', body: JSON.stringify({ decision: 'allow-once', argsDigest: 'a'.repeat(64) }),
+      headers: { 'X-Remote-View': String(phone.opened.chatViewRef), 'X-Remote-Epoch': String(epoch),
+        'X-Remote-Revision': '1', 'Content-Type': 'application/json', 'Idempotency-Key': epoch + ':abcdefghijklmnop' },
+    });
+    assert.equal(response.status, 403);
+    await eventually(async () => phone.received.all('err').length >= 3, 'no refusal for input and stop');
+    assert.ok(phone.received.all('err').every(f => f.code === 'recovery-required' && f.retryable && f.resuming));
+    assert.equal(phone.received.all('term.out').length, 1);
+    await recover(t, live, 'resume-after-unclean', site.beat);
+    // This link still has the generation from before the permit. Its first
+    // renewal must retire it, without losing the browser's subscription.
+    const early = await workstation(t, live, ['s1']);
+    await early.next('credit', frame => frame.ch === 1);
+    await site.beat();
+    assert.equal((await early.next('err')).code, 'broker-generation-unconfirmed');
+    assert.deepEqual(early.all('term.open'), []);
+    const next = await workstation(t, live, ['s1'], 'state.active', undefined, undefined, undefined, epoch);
+    const request = await next.opening();
+    assert.deepEqual([request.mode, request.afterSeq, request.receivedSegBytes], ['observe', 1, 0]);
+    next.keep('s1', ['before', 'during']);
+    next.replay(2);
+    await phone.received.next('term.out', frame => frame.lastSeq === 2);
+    assert.deepEqual(phone.received.all('term.out').map(f => [f.ch, f.firstSeq]), [[2, 1], [2, 2]]);
+    assert.deepEqual(phone.received.all('term.exit'), []);
+    for (const action of ['term.in', 'term.stop', 'sx.permission']) assert.deepEqual([...desk.all(action), ...next.all(action)], []);
+    assert.deepEqual(next.all('term.ctl'), []);
   });
 }
 
@@ -1013,7 +1151,8 @@ test('30 seconds of idle PostgreSQL silence: the first list resumes one tab and 
   assert.deepEqual(next.all('term.open'), []);
   assert.deepEqual(next.all('credit').filter(frame => frame.ch !== 1), []);
   next.list(shared);
-  assert.equal((await removed.received.next('term.exit')).ch, 2);
+  const exit = await removed.received.next('term.exit');
+  assert.deepEqual([exit.ch, exit.reason], [2, 'not-opted-in']);
   const request = await next.opening();
   assert.deepEqual([request.sid, request.afterSeq, request.receivedSegBytes], ['s1', 1, 0]);
   next.keep('s1', ['before', 'after']);

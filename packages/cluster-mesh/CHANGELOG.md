@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.51.0
+
+- Remote reads the conversation of a shared Claude session: live text (through
+  the plugin in `assets/claude-live-text`), older messages after an agreement
+  typed on the workstation terminal, stop and withdrawal. The conversation is
+  sent as written: passwords and keys are not hidden.
+- Notices of what Claude waits for are sent to the page.
+- A terminal opens at the present: the screen of now with the last lines above,
+  then live output. Without a screen from the host, the kept output is sent.
+- The link recovers after a sleep or a network change, and admits the
+  workstation without disk writes during synchronisation.
+- A shared session stays in the list through missed reads. After ten seconds
+  without confirmation it shows `unknown` and cannot be used; a withdrawal or an
+  exit still applies at once.
+- A terminal reader that falls behind gets the screen of now when the host can
+  give it, and the kept output otherwise. Keys typed during the repair are
+  refused.
+- A single Ctrl-C still passes while a terminal is being repaired.
+- Upgrade: an older program refuses the whole share list once a history
+  agreement is recorded.
+
+## 0.48.5
+
+- Inbox notifications recover complete alias rows after leading NUL bytes, skip malformed rows and retry once on a concurrent append.
+
 ## 0.48.3
 
 - The package now ships `dist/package.json`, written by the build:

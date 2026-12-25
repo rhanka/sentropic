@@ -127,8 +127,8 @@ for (const [state, events] of Object.entries(table) as [State, Partial<Record<Ev
       assert.deepEqual([b.page.grant(), b.page.state().state], [true, 'granted'], cell);
       if (link === node) assert.deepEqual(node.socket.frames.slice(from).filter((frame) => frame.ch === ch), [], `${cell}: nothing back at once`);
       if (state === 'shared' && (event === 'removal' || event === 'omission')) {
-        // m2: the list confirms no cause: the page reads a plain end, not a confirmed opt-out.
-        assert.deepEqual(owner.socket.all('term.exit').map(({ reason }) => reason), [undefined], cell);
+        // The list establishes loss of opt-in. Only a workstation withdrawal confirms an opt-out.
+        assert.deepEqual(owner.socket.all('term.exit').map(({ reason }) => reason), ['not-opted-in'], cell);
       }
       if (next === 'withdrawn' && link === node && state !== 'left out' && event !== 'removal' && event !== 'omission') {
         // A row the list still has is shown to a new page as not shared: not operable, excluded.
@@ -223,7 +223,7 @@ test('sessions that leave one list end first, the one still listed keeps its lea
     const said = () => node.socket.frames.slice(from).filter((frame) => frame.ch !== 1).map(({ t, ch }) => `${t} ${ch}`);
     assert.deepEqual(said(), [], `${write}: nothing goes at once, not even a release of the terminal still shared`);
     assert.deepEqual([invalidated(h), revoked(h, terminal.sid), revoked(h, second.sid)], [0, 1, 1], write);
-    for (const gone of [a, b]) assert.deepEqual(gone.page.socket.all('term.exit').map(({ reason }) => reason), [undefined], write);
+    for (const gone of [a, b]) assert.deepEqual(gone.page.socket.all('term.exit').map(({ reason }) => reason), ['not-opted-in'], write);
     assert.equal(c.page.socket.all('term.exit').length, 0, `${write}: the third terminal stays`);
     assert.deepEqual([c.page.state().state, c.page.grant()], ['granted', true], `${write}: and keeps its lease and grant`);
     h.clock.advance(4_999);
@@ -264,7 +264,7 @@ test('withdrawal table: a check of its workspace that passes again shares only a
     assert.deepEqual([revoked(h, terminal.sid), held(b.page, 3), b.page.grant()], [1, 'granted', true]);
     assert.deepEqual(node.socket.frames.slice(from).filter(frame => frame.ch === ch), []);
     assert.deepEqual(owner.socket.all('term.exit').map(({ reason }) => reason),
-      [story === 'the workstation, then the check' ? 'opt-out' : undefined]);
+      [story === 'the workstation, then the check' ? 'opt-out' : 'not-opted-in']);
     if (story === 'the check, then the workstation') node.receive({ t: 'err', ch, code: 'excluded', retryable: false });
     await check(false);
     assert.deepEqual([invalidated(h), revoked(h, terminal.sid)], [0, 1], story);
@@ -469,7 +469,7 @@ for (const when of ['credit fails', 'watch stopped']) {
       node.drop();
     } else {
       assert.equal(page.grant(), true);
-      assert.deepEqual(page.socket.all('term.exit').map(({ ch, reason }) => [ch, reason]), [[2, undefined]]);
+      assert.deepEqual(page.socket.all('term.exit').map(({ ch, reason }) => [ch, reason]), [[2, 'not-opted-in']]);
     }
     assert.equal(node.socket.closed, 'disconnected');
     denied(late);
@@ -575,12 +575,12 @@ test('one list removes A now and B on refusal, even while C is still being check
   denyB = true;
   node.changes({ removes: [terminal.sid] });
   const exits = () => owner.socket.all('term.exit').map(({ ch, reason }) => [ch, reason]);
-  assert.deepEqual(exits(), [[2, undefined]]);
+  assert.deepEqual(exits(), [[2, 'not-opted-in']]);
   assert.equal(held(owner, 3), 'granted');
   const c = await controlling(h, node, third, 4);
   answer();
   await settle();
-  assert.deepEqual(exits(), [[2, undefined], [3, undefined]]);
+  assert.deepEqual(exits(), [[2, 'not-opted-in'], [3, 'not-opted-in']]);
   assert.deepEqual([revoked(h, terminal.sid), revoked(h, second.sid)], [1, 1]);
   assert.deepEqual([c.page.grant(), held(c.page, 4), h.broker.authorizationFence()], [true, 'granted', fence]);
   finish();
@@ -629,7 +629,7 @@ for (const personal of [false, true]) {
     assert.equal(h.typed(node), 2);
     await check('miss');
     await check('no');
-    assert.deepEqual(owner.socket.all('term.exit').map(({ reason }) => reason), [undefined]);
+    assert.deepEqual(owner.socket.all('term.exit').map(({ reason }) => reason), ['not-opted-in']);
     denied(owner);
     assert.equal(revoked(h, terminal.sid), 1);
   });
@@ -652,7 +652,7 @@ test('an admitted observer waits through a missed workspace check and a remap un
   node.opened(node.socket.last('term.open').ch, 0, terminal);
   assert.deepEqual(owner.socket.all('term.opened').map(f => f.ch), [2]);
   await check('no');
-  assert.deepEqual(owner.socket.all('term.exit').map(f => f.ch), [2]);
+  assert.deepEqual(owner.socket.all('term.exit').map(f => [f.ch, f.reason]), [[2, 'not-opted-in']]);
 });
 
 test('repeated misses cannot extend ten seconds of control, even offline or with no more lists', async () => {
@@ -885,7 +885,7 @@ test('a list disabling a held share ends it even while the next workspace query 
   await check('miss');
   h.clock.advance(10_000);
   node.changes({ upserts: [h.row(terminal, { workspaceId: 'lab', operable: false })] });
-  assert.deepEqual(owner.socket.all('term.exit').map(f => f.ch), [2]);
+  assert.deepEqual(owner.socket.all('term.exit').map(f => [f.ch, f.reason]), [[2, 'not-opted-in']]);
   await settle();
   h.broker.reconfirmObservations();
   assert.equal(opens(node, terminal.sid), 1);

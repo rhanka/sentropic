@@ -5,9 +5,6 @@ import { controlledPages } from './fixtures/broker/controlled-pages.ts';
 import { meshWorkstation, NativeTerminal } from './fixtures/broker/mesh-workstation.ts';
 import { terminal } from './fixtures/broker/scenario.ts';
 
-// The requests for control, answered by the workstation as cluster-mesh 0.48.3 runs it: its
-// records of refusal and loss name the channel and the session only. Each case keeps the link.
-
 const turn = () => new Promise<void>((done) => setImmediate(done));
 async function until(what: string, done: () => boolean, turns = 400) {
   for (let i = 0; i < turns && !done(); i++) await turn();
@@ -64,14 +61,34 @@ test('a person typing at the workstation: its refusal reaches the page at once, 
   const phone = await page();
   await phone.take(phone.confirm().challenge);
   await until('the refusal', () => phone.state().state === 'refused-recent-human');
-  const [refusal] = states();
-  assert.equal('generation' in refusal! || 'incarnation' in refusal!, false, 'the record names neither');
+  const { sid, generation, incarnation, state } = states()[0]!;
+  assert.deepEqual({ sid, generation, incarnation, state }, { ...terminal, state: 'refused-recent-human' });
   assert.deepEqual([phone.state().generation, phone.state().incarnation], [terminal.generation, terminal.incarnation]);
   await pass(h, 60_000);
   kept();
   native.recentHuman = false;
   await phone.take();
   await until('control, with no passkey', () => phone.state().state === 'granted');
+});
+
+test('0.48.3 refusals name only the channel and session, and the site supplies the terminal identity', async () => {
+  const h = controlledPages();
+  const { node, owner } = await h.inControl();
+  owner.drop();
+  const phone = h.page();
+  const ch = phone.open(node);
+  await phone.take();
+  await phone.take(phone.confirm().challenge);
+  // The old workstation asked the native host immediately, even while the previous lease was ending.
+  assert.equal(node.socket.last('term.ctl').ch, ch);
+  node.states(ch, 'refused-held');
+  assert.equal(phone.state().state, 'refused-held');
+  await phone.take();
+  node.states(ch, 'refused-recent-human');
+  const { sid, generation, incarnation, state } = phone.state();
+  assert.deepEqual({ sid, generation, incarnation, state }, { ...terminal, state: 'refused-recent-human' });
+  h.clock.advance(60_000);
+  assert.equal(node.socket.closed, undefined);
 });
 
 test('a person who types at the workstation takes control back: the page is told, and the link stays', async (t) => {
@@ -101,22 +118,43 @@ test('a page of the same person takes control over the one it left behind', asyn
   kept();
 });
 
-test('a native host that still holds the old lease refuses the request, and nothing asks again by itself', async (t) => {
-  const { native, page, inControl, kept, ws } = await desk(t);
+test('an unconfirmed native release gets one refusal at five seconds, and nothing asks again by itself', async (t) => {
+  const { h, native, page, inControl, kept, ws, states } = await desk(t);
   const desktop = await inControl();
   desktop.drop();
   const slow = gate();
-  native.before = (operation) => operation === 'release' || operation === 'close' ? slow.held : undefined;
+  const operations: string[] = [];
+  native.before = (operation) => {
+    operations.push(operation);
+    if (operation === 'release' || operation === 'close') return slow.held;
+  };
   const phone = await page();
+  const asked = () => ws.site.filter(({ t: type, action }) => type === 'term.ctl' && action === 'acquire').length;
+  const answers = () => phone.socket.all('term.ctl.state').map(({ state }) => state);
+  // Native release uses a process timer, separate from the injected link and broker clock.
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const advance = async (ms: number) => { t.mock.timers.tick(ms); await pass(h, ms); };
   await phone.take(phone.confirm().challenge);
-  await until('the refusal', () => phone.state().state === 'refused-held');
-  const asked = ws.site.filter(({ t: type, action }) => type === 'term.ctl' && action === 'acquire').length;
+  await advance(4_999);
+  assert.deepEqual(operations, ['release']);
+  assert.deepEqual(answers(), ['refused-step-up-required'], 'only the passkey challenge');
+  assert.equal(native.holder, 1);
+  await advance(1);
+  assert.deepEqual(operations, ['release', 'close']);
+  assert.deepEqual(states().map(({ state }) => state), ['granted', 'refused-held']);
+  assert.equal(phone.state().state, 'refused-held');
+  await advance(30_000);
+  assert.equal(native.holder, 1, 'the host has yet to observe the close');
+  assert.equal(asked(), 2, 'one request per page, even past the site deadline');
   slow.go();
-  for (let i = 0; i < 40; i++) await turn();
-  assert.equal(ws.site.filter(({ t: type, action }) => type === 'term.ctl' && action === 'acquire').length, asked);
-  native.before = () => {};
+  await advance(30_000);
+  assert.equal(native.holder, null);
+  assert.equal(asked(), 2, 'no retry after the late release');
+  assert.deepEqual(operations, ['release', 'close']);
+  assert.deepEqual(answers(), ['refused-step-up-required', 'refused-held']);
   await phone.take();
   await until('control', () => phone.state().state === 'granted');
+  assert.deepEqual([asked(), phone.state().epoch, native.holder], [3, 2, 2]);
   kept();
 });
 

@@ -15,16 +15,17 @@ import { identityProvider } from './identity.ts';
 
 const origin = preprodConfig.REMOTE_PUBLIC_ORIGIN;
 
+export const siteKeys = () => ({ ...generateKeyPairSync('ed25519'), sessionKey: randomBytes(32).toString('base64') });
+
 export async function liveRuntime(t: TestContext, env: Record<string, string> = {}, database?: { app: string; writer: string },
-  overrides: MondayRuntimeDeps = {}) {
+  overrides: MondayRuntimeDeps = {}, keys = siteKeys()) {
   const clock = overrides.clock instanceof Clock ? overrides.clock : new Clock();
   clock.advance(Date.now());
-  const keys = generateKeyPairSync('ed25519');
   const credentials: Record<string, string> = {
     ...(database ? { REMOTE_DB_URL: database.app, REMOTE_AUDIT_DB_URL: database.writer } : {}),
     REMOTE_PINNED_NODE_PUBLIC_KEY: keys.publicKey.export({ type: 'spki', format: 'pem' }).toString(),
     REMOTE_REFRESH_NONCE_KEY: randomBytes(32).toString('base64'),
-    REMOTE_SESSION_KEY: randomBytes(32).toString('base64'),
+    REMOTE_SESSION_KEY: keys.sessionKey,
     REMOTE_OIDC_CLIENT_SECRET: randomBytes(24).toString('hex'),
   };
   const readCredential = (path: string) => credentials[path.slice(path.lastIndexOf('/') + 1)] ?? 'postgres://stub@127.0.0.1:1/stub';

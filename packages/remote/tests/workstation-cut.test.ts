@@ -67,6 +67,38 @@ for (const code of ['audit-unavailable', 'broker-generation-unconfirmed', 'autho
   });
 }
 
+test('a recovery latch keeps its reason through repeated hints, and all of the terminal comes back after it', { timeout }, async t => {
+  const f = browserFixture();
+  const app = mountRemote(f.root, f);
+  t.after(async () => { app.dispose(); await f.window.happyDOM.close(); });
+  const [socket] = f.sockets;
+  socket.ready();
+  socket.emit(snapshotPart(1, 'desk', 'a', [work]));
+  socket.emit(snapshotEnd(2, 'desk', 'a'));
+  button(f.root, work.name!).click();
+  socket.emit(opened);
+  socket.emit({ ...address, t: 'term.out', firstSeq: 1, lastSeq: 1, seg: 0, segLast: true, dataB64: btoa('before') });
+  const state = { t: 'conn.state', ch: 0, mode: 'restricted', control: 'recovery-required', controlGrant: false,
+    latches: ['recovery-required'], recoveryAvailable: true, brokerFencePending: false, persisted: true, stateGeneration: '2' } as const;
+  socket.emit(state);
+  socket.emit({ t: 'err', ch: 2, code: 'recovery-required', retryable: true, resuming: true });
+  socket.emit(state);
+  const status = () => f.root.querySelector('#terminal-panel [role="status"]')?.textContent;
+  assert.equal(status(), messages['refused.recovery-required'].en);
+  assert.deepEqual(f.surfaces[0].chunks, []);
+  f.surfaces[0].callbacks.key('x');
+  socket.emit({ ...state, mode: 'full', control: 'active', latches: [], recoveryAvailable: false, stateGeneration: '3' });
+  // The site would go on after « before », which is not on screen any more: this page leaves that channel, and asks for all of it.
+  const sent = socket.sent.filter(r => r.t !== 'credit') as { t: string; ch: number; afterSeq?: number | null }[];
+  assert.deepEqual(sent.map(r => [r.t, r.ch, r.afterSeq]), [['term.open', 2, null], ['term.close', 2, undefined], ['term.open', 3, null]]);
+  socket.emit({ ...opened, ch: 3 });
+  for (const [at, text] of ['before', ', after'].entries()) {
+    socket.emit({ ...address, ch: 3, t: 'term.out', firstSeq: at + 1, lastSeq: at + 1, seg: 0, segLast: true, dataB64: btoa(text) });
+  }
+  assert.equal(Buffer.concat(f.surfaces[0].chunks).toString(), 'before, after');
+  assert.equal(status(), messages['control.released'].en);
+});
+
 test('the workstation refusing a resize on an expired lease leaves observation open', { timeout }, async t => {
   const j = await joined(t);
   const ch = j.node.socket.last('term.open').ch;
@@ -106,6 +138,35 @@ test('a first capacity refusal still offers a retry while the original channel c
   assert.equal(socket.sent.some(r => r.t === 'term.close'), false);
   assert.equal(button(f.root, 'Take control').disabled, false);
 });
+
+for (const [reason, key] of [
+  ['killed', 'lock.killed'], ['node-quarantined', 'refused.node-quarantined'],
+  ['public-key-revoked', 'terminal.keyRevoked'], ['restrictive-pending', 'terminal.restrictionPending'],
+  ['timebox-expired', 'refused.timebox-expired'], ['session-expired', 'terminal.sessionExpired'],
+  ['not-opted-in', 'refused.excluded'], ['opt-out', 'terminal.optOut'], ['stale-incarnation', 'refused.stale-incarnation'],
+] as const) {
+  test(`the terminal explains ${reason} in both languages and ignores late output`, { timeout }, async t => {
+    const f = browserFixture();
+    const app = mountRemote(f.root, { ...f, autoReconnect: true });
+    t.after(async () => { app.dispose(); await f.window.happyDOM.close(); });
+    const [socket] = f.sockets;
+    socket.ready();
+    socket.emit(snapshotPart(1, 'desk', 'a', [work]));
+    socket.emit(snapshotEnd(2, 'desk', 'a'));
+    button(f.root, work.name!).click();
+    socket.emit(opened);
+    socket.emit({ t: 'term.exit', ch: 2, sid: work.sid, reason });
+    const status = () => f.root.querySelector('#terminal-panel [role="status"]')?.textContent;
+    assert.notEqual(status(), messages['terminal.ended'].en);
+    assert.equal(status(), messages[key].en);
+    socket.emit({ ...address, t: 'term.out', firstSeq: 1, lastSeq: 1, seg: 0, segLast: true, dataB64: btoa('late') });
+    assert.deepEqual(f.surfaces[0].chunks, []);
+    socket.handlers.close();
+    f.window.document.documentElement.lang = 'fr';
+    app.localize();
+    assert.equal(status(), messages[key].fr);
+  });
+}
 
 test('a stop during the cut empties the screen, and the wait says nothing over it', { timeout }, async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });

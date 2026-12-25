@@ -16,7 +16,7 @@ import { localizeTexts, setLabel, setText, shows } from '../i18n/text.ts';
 import { mountOpening } from './opening.ts';
 import { mountPromptBar } from './prompt-bar.ts';
 import type { SendState } from './prompt-bar.ts';
-import { endOf, refusalOf } from './refusals.ts';
+import { refusalOf } from './refusals.ts';
 import type { Lock, Refusal } from './refusals.ts';
 import { gridOf } from './size.ts';
 import { createSubmission, records, RETURN, STOP } from './submission.ts';
@@ -100,6 +100,18 @@ const WAYS = { retry: 'terminal.retry', take: 'terminal.retry', reconnect: 'link
 const HELD: readonly MessageKey[] = ['control.granted', 'control.unsure', 'control.requesting', 'terminal.inputChecking', 'terminal.resuming', 'terminal.opening'];
 /** What closes the keys, said next to them. */
 const CLOSED: readonly MessageKey[] = ['terminal.keys.check', 'terminal.keys.take', 'terminal.keys.wait'];
+type ExitReason = NonNullable<Extract<BrowserFrame, { t: 'term.exit' }>['reason']>;
+const EXIT_MESSAGES: Readonly<Record<ExitReason, MessageKey>> = {
+  killed: 'lock.killed',
+  'node-quarantined': 'refused.node-quarantined',
+  'public-key-revoked': 'terminal.keyRevoked',
+  'restrictive-pending': 'terminal.restrictionPending',
+  'timebox-expired': 'refused.timebox-expired',
+  'session-expired': 'terminal.sessionExpired',
+  'not-opted-in': 'refused.excluded',
+  'stale-incarnation': 'refused.stale-incarnation',
+  'opt-out': 'terminal.optOut',
+};
 /** An open the workstation leaves unanswered this long ends in a message and a retry. */
 export const OPEN_TIMEOUT_MS = 10_000;
 /** An opening that the site refuses for now is asked again by itself after each of these waits, then by the person alone. */
@@ -234,6 +246,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   let cancelAway: (() => void) | undefined;
   // The site no longer knows this channel, or what it was painting is incomplete.
   let mustRequest = false;
+  let waitForListing = false;
   let refused: Refusal | undefined;
   let cutAt: number | undefined;
   let ticking: ReturnType<typeof setInterval> | undefined;
@@ -1269,8 +1282,9 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       const before = shown;
       shown = !host.closest('[hidden], [inert]');
       surface.setInputEnabled(keysOpen() && shown);
-      // When a window opens in the same gesture, a browser can keep the new size of the terminal for itself.
-      if (shown && !before) surface.settle?.();
+      // When a window opens in the same gesture, a browser can keep the new size of the terminal for itself. It says nothing
+      // either of a terminal that leaves the screen before its first image.
+      if (shown !== before) surface.settle?.();
     },
     snapshot,
     subscribe(listener: (state: TerminalState) => void) {
@@ -1317,6 +1331,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
           const firstOpen = !opened;
           const wasResuming = resuming;
           resuming = false;
+          waitForListing = false;
           settleOpen();
           // A site that opens and refuses in turn is not asked for ever: only an opening that lasts starts the count again.
           if (tries) wait(RETRY_DELAYS_MS.at(-1)!, () => { tries = 0; });
@@ -1459,28 +1474,24 @@ export function openTerminal(parent: HTMLElement, options: Options) {
           return;
         case 'term.exit':
           if (frame.sid !== sid) return;
-          // The session goes on: the site opens it again once its lock is lifted, or once its other server answers.
-          if (frame.reason === 'recovery-required' || frame.reason === 'broker-superseded') {
-            refuse(refusalOf(frame.reason, true), true);
-            return;
-          }
-          // r4 (M7): a broker-confirmed opt-out arrives as a `term.exit` carrying the
-          // cause and is rendered distinctly from a disconnected or unavailable
-          // workstation; a delayed broker notification is never reported as a
-          // failed local revocation.
-          if (frame.reason === 'opt-out') {
+          if (frame.reason === 'opt-out' || frame.reason === 'not-opted-in') {
             options.forget?.();
             promptBar.clear();
+          }
+          if (frame.reason !== undefined) {
             empty();
             close.focus();
           }
-          finish(endOf(frame));
+          // Only the record of the workstation names the life that ended: without it, the session can go on.
+          finish(frame.reason === undefined ? 'incarnation' in frame ? 'terminal.ended' : 'refused.unknown' :
+            Object.hasOwn(EXIT_MESSAGES, frame.reason) ? EXIT_MESSAGES[frame.reason] : 'refused.unknown');
           return;
         case 'err': {
           if (frame.retryable && frame.resuming) {
             admit();
             settleOpen();
             fenceWrites('control.lost-link');
+            if (frame.code === 'broker-superseded' || frame.code === 'recovery-required') waitForListing = true;
             settling = undefined;
             mapped = false;
             resuming = !!opened;
@@ -1527,7 +1538,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     served() {
       if (disposed || ended) return;
       revoked = false;
-      askAgain();
+      // Its workstation comes back after it: before the list names this session, the site could only refuse.
+      if (refused?.way === 'retry' && options.away?.()) hold(); else askAgain();
     },
     // r4 (M8): controlGrant became false or the state generation changed on this connection —
     // grants, ceremonies and leases are invalidated immediately at the UI too.
@@ -1579,6 +1591,14 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       waiting = false;
       syncing = false;
       dropConnectionCeremony();
+      // A successor may still be locked. Only back() on a matching
+      // catalogue row can request this cursor on the new connection.
+      if (waitForListing) {
+        onHold = mustRequest = true;
+        say('terminal.resuming');
+        refresh();
+        return;
+      }
       request();
     },
     disconnected() { finish('link.closed'); },

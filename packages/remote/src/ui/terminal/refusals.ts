@@ -1,4 +1,4 @@
-import type { BrowserErrorCode, BrowserFrame } from '../../broker/protocol.ts';
+import type { BrowserErrorCode } from '../../broker/protocol.ts';
 import type { MessageKey } from '../i18n/messages.ts';
 
 /**
@@ -11,7 +11,7 @@ export interface Refusal { readonly say: MessageKey; readonly way: WayOut }
 export type Lock = Extract<BrowserErrorCode, 'killed' | 'node-quarantined' | 'recovery-required'>;
 
 /** Every reason of the site has its sentence and its way out: the type refuses a list with a hole. */
-const REFUSALS: Readonly<Record<BrowserErrorCode | 'broker-superseded', Refusal>> = {
+const REFUSALS: Readonly<Record<BrowserErrorCode, Refusal>> = {
   'not-available': { say: 'refused.not-available', way: 'retry' },
   capacity: { say: 'refused.capacity', way: 'retry' },
   'stale-incarnation': { say: 'refused.stale-incarnation', way: 'list' },
@@ -24,26 +24,10 @@ const REFUSALS: Readonly<Record<BrowserErrorCode | 'broker-superseded', Refusal>
   'recovery-required': { say: 'refused.recovery-required', way: 'retry' },
   'audit-unavailable': { say: 'refused.audit-unavailable', way: 'retry' },
   'broker-generation-unconfirmed': { say: 'refused.broker-generation-unconfirmed', way: 'retry' },
-  'broker-superseded': { say: 'refused.broker-superseded', way: 'retry' },
   'protocol-error': { say: 'refused.protocol-error', way: 'reload' },
 };
 
 /** The site can know a reason that this page does not know yet. */
 export function refusalOf(code: string, retryable: boolean): Refusal {
   return Object.hasOwn(REFUSALS, code) ? REFUSALS[code as BrowserErrorCode] : { say: 'refused.unknown', way: retryable ? 'retry' : 'list' };
-}
-
-type Exit = Extract<BrowserFrame, { t: 'term.exit' }>;
-/** Why the site closes a terminal for good. The session itself can go on at the workstation. */
-const ENDS: Readonly<Record<Exclude<NonNullable<Exit['reason']>, 'recovery-required' | 'broker-superseded'>, MessageKey>> = {
-  'opt-out': 'terminal.optOut', killed: 'ended.killed', 'node-quarantined': 'ended.node-quarantined',
-  'public-key-revoked': 'ended.public-key-revoked', 'restrictive-pending': 'ended.restrictive-pending',
-  'timebox-expired': 'ended.timebox-expired', 'session-expired': 'ended.session-expired',
-};
-
-/** Only the workstation can say that a session is over: its record names the life that ended, and the ones of the site never do. */
-export function endOf(frame: Exit): MessageKey {
-  const reason: string | undefined = frame.reason;
-  if (reason !== undefined && Object.hasOwn(ENDS, reason)) return ENDS[reason as keyof typeof ENDS];
-  return reason === undefined && 'incarnation' in frame ? 'terminal.ended' : 'ended.unknown';
 }
