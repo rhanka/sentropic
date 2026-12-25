@@ -30,6 +30,7 @@
 - [x] Keep a settled answer in the reading flow, with no empty gap above it.
 - [x] At rest in viewing only, keep the message field visibly inactive with a send arrow.
 - [x] Stand the typing pulse only before the first word of an answer.
+- [x] Give the phone control button matching spacing and keep the French history notice’s compound intact.
 
 # Fix: Fingerprint Remote page assets (`fix/remote-page-revalidate`)
 

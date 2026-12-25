@@ -172,6 +172,7 @@ st-chat-composer[data-inactive] > .st-button { opacity: .55; }
 @media (max-width: 47.999rem) {
   /* The turns and the field have the same sides as the views above them. */
   #conversation { padding-block-end: max(var(--st-spacing-1), env(safe-area-inset-bottom)); }
+  #conversation > .remote-chat-take { margin-block: var(--st-spacing-1); }
   #conversation .st-chatThread { padding-inline: 0; }
   st-chat-code-workspace > #main-panel { grid-area: 1 / 1; }
   st-chat-code-workspace > aside { grid-area: 1 / 1; z-index: 1; background: var(--st-semantic-surface-default); }
@@ -320,6 +321,7 @@ st-chat-thread > .st-chatThread {
 .st-chatThread__past { align-items: center; display: flex; justify-content: center; margin-block-end: var(--st-spacing-3, .75rem); min-block-size: 2.75rem; text-align: center; }
 .st-chatThread__older { min-block-size: 2.75rem; }
 .st-chatThread__notice { text-wrap: balance; }
+.st-chatThread__notice > span { white-space: nowrap; }
 .st-chatThread__older[aria-disabled] { cursor: progress; opacity: .7; }
 /* The way back to the end has its own place under the thread: a finger that aims at a line meets nothing else. */
 .st-chatThread__newMessages {

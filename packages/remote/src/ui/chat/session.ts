@@ -63,7 +63,7 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
   }), draw);
   // Keep the control action above the scrollable conversation.
   const take = action(parent, 'control.take', () => terminal.acquire(), 'primary');
-  take.classList.add('remote-touch');
+  take.classList.add('remote-touch', 'remote-chat-take');
   take.hidden = true;
   const log = threadView(parent, (byHand) => void feed.askOlder(byHand), answer, given.choose);
   const actions = commands(sid, fetcher, terminal, draft, () => {
