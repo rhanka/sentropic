@@ -121,7 +121,7 @@ test('should keep the place of who reads the lines of a file while it is written
   const { open: answer, hold } = past();
   const { page, desk, conversation, thread, call, open } = await opened(t, turn.events, hold);
   await open('Write');
-  const frame = call('Write').getByRole('group', { name: 'content' });
+  const frame = call('Write').getByRole('group', { name: fr('chat.field.content'), exact: true });
   const place = async () => ({ top: await frame.evaluate((node) => node.scrollTop), line: (await frame.getByText(line(30), { exact: true }).boundingBox())!.y });
   const [{ x, y, width, height }, edge] = [(await frame.boundingBox())!, (await thread.boundingBox())!];
   const from = Math.min(y + height, edge.y + edge.height) - 20;

@@ -6,6 +6,7 @@
 - **Conditional Paths**: none
 
 ## Plan / Todo
+- [x] Locate the French Write region by its translated accessible name during streaming.
 - [x] Check the translated content label after a partial Write request is reconstructed.
 - [x] Capture all eight phone states in French light and dark and English light at 360 × 640.
 - [x] Translate known request fields, preserve values and isolate receipts from reused handles and missing agent identities.
