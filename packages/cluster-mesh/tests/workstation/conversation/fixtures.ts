@@ -5,6 +5,8 @@ import { join } from 'node:path';
 import { afterEach } from 'vitest';
 
 export const SESSION = '11111111-2222-4333-8444-555555555555';
+export const aiTitle = (aiTitle: string, sessionId = SESSION) =>
+  JSON.stringify({ type: 'ai-title', aiTitle, sessionId }) + '\n';
 export const sample = (text: string, more = {}) => ({
   v: 1, source: 'claude-code', session: SESSION, prompt: 'prompt-1', step: 0, attempt: 0, block: 0, text, ...more,
 } as const);

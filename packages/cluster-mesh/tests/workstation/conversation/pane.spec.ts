@@ -1,14 +1,14 @@
 import { findClaudeSession } from '../../../src/workstation/conversation/claude-session.js';
 import { FinishedRows } from '../../../src/workstation/local/h2a/runtime/remote-agent/finished-rows.js';
-import { expect, it } from 'vitest';
-import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { expect, it, onTestFinished, vi } from 'vitest';
+import { appendFileSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { clearShareOptIn, resolveShareAllowlistFilePath } from '../../../src/workstation/local/h2a/runtime/remote-agent/share-allowlist.js';
+import { clearShareOptIn, resolveShareAllowlistFilePath, setShareOptIn } from '../../../src/workstation/local/h2a/runtime/remote-agent/share-allowlist.js';
 import { SummaryPublisher } from '../../../src/workstation/conversation/summary.js';
 import { pane } from '../../../src/workstation/conversation/pane.js';
 import { readLoops } from '../../../src/workstation/conversation/pane-loops.js';
 import { shared, until } from './broker.js';
-import { fakeClaude, temporaryFolder, turnEnd, user } from './fixtures.js';
+import { aiTitle, fakeClaude, SESSION, temporaryFolder, turnEnd, user } from './fixtures.js';
 
 it.each([
   ['busy', 'working'], ['waiting', 'waiting_human'], ['idle', 'idle'],
@@ -256,6 +256,89 @@ it('clears the previous name and text before the new transcript exists', async (
   await until(() => last()?.name === 'Claude Code' && last()?.activity === 'working');
 });
 
+it.each(['page reopened', 'link lost', 'one incomplete inventory', 'clear with no page'])(
+  'keeps the old name off the empty pane and the first new question after %s', async scenario => {
+    const { broker, claude, readNativeInventory, attach } =
+      await shared(true, 'demo', undefined, undefined, scenario === 'link lost');
+    const summaries = () => broker.of('x-sx-summary');
+    const last = () => summaries().at(-1);
+    await until(() => last()?.name === 'demo');
+    const initial = summaries().length;
+    if (scenario === 'clear with no page') broker.say({ t: 'watch.stop', ch: 1 });
+    const sessionId = 'new-session';
+    const path = join(claude.path, '..', sessionId + '.jsonl');
+    const header = turnEnd('empty').replace(SESSION, sessionId);
+    writeFileSync(path, header);
+    claude.setSession({ sessionId });
+    if (scenario !== 'clear with no page') await until(() => last()?.name === 'Claude Code');
+    const before = summaries().length;
+    if (scenario === 'link lost') {
+      broker.cut();
+      await until(() => broker.of('link.query').length === 2);
+      broker.clear();
+      await attach();
+    } else if (scenario === 'one incomplete inventory') {
+      readNativeInventory.mockResolvedValueOnce({ complete: false, sessions: [] });
+    } else {
+      if (scenario === 'page reopened') broker.say({ t: 'watch.stop', ch: 1 });
+      broker.say({ t: 'watch.start', ch: 1 });
+    }
+    await until(() => summaries().length > before);
+    const empty = last();
+    writeFileSync(path, header + user('first', 'New subject', { sessionId }));
+    await until(() => last()?.lastLine === 'New subject');
+    expect.soft(empty).toMatchObject({ name: 'Claude Code', lastLine: '' });
+    expect(last()).toMatchObject({ name: 'New subject', lastLine: 'New subject' });
+    expect(JSON.stringify(summaries().slice(initial))).not.toContain('"demo"');
+    expect(JSON.stringify(summaries())).not.toContain(SESSION);
+    expect(JSON.stringify(summaries())).not.toContain(sessionId);
+  });
+
+it.each([false, true])('forgets the old name on confirmed exit (lookup pending=%s)', async pending => {
+  const { broker, claude, catalogue, readNativeInventory, native, sid, where } = await shared(true);
+  const last = () => broker.of('x-sx-summary').at(-1);
+  await until(() => last()?.name === 'demo');
+  let release: (() => void) | undefined;
+  if (pending) {
+    const session = await findClaudeSession(claude.pid, claude);
+    const lookup = vi.spyOn(await import('../../../src/workstation/conversation/claude-session.js'), 'findClaudeSession')
+      .mockImplementationOnce(() => new Promise(resolve => { release = () => resolve(session); }));
+    onTestFinished(() => { release?.(); lookup.mockRestore(); });
+    await until(() => !!release);
+  }
+  readNativeInventory.mockResolvedValue({ complete: true, sessions: [] });
+  await until(() => catalogue.getProjection()?.rows[0]?.workStatus === 'done');
+  release?.();
+  await until(() => last()?.activity === 'finished');
+  const sessionId = 'new-session';
+  claude.setSession({ sessionId });
+  const incarnation = 'new';
+  expect(setShareOptIn({ ...where, sid, hostGeneration: native.generation, incarnation,
+    liveChat: true, historyConsent: 'unmasked-history-v1' }).ok).toBe(true);
+  const before = broker.of('x-sx-summary').length;
+  readNativeInventory.mockClear().mockResolvedValue({ complete: true, sessions: [{ ...native, incarnation }] });
+  await until(() => readNativeInventory.mock.calls.length >= 3);
+  expect(broker.of('x-sx-summary')).toHaveLength(before);
+  writeFileSync(join(claude.path, '..', sessionId + '.jsonl'), aiTitle('demo', sessionId) + user('first', 'New subject', { sessionId }));
+  await until(() => last()?.lastLine === 'New subject');
+  expect(last()?.name).toBe('demo');
+});
+
+it.each(['Salary review', ''])('restores the cleared conversation name on /resume when the empty name is %j', async name => {
+  const { broker, claude } = await shared(true, 'Salary review');
+  const last = () => broker.of('x-sx-summary').at(-1);
+  writeFileSync(claude.path, aiTitle('Salary review') + user('old', 'Previous question'));
+  await until(() => last()?.lastLine === 'Previous question');
+  claude.setSession({ sessionId: 'new-session', name });
+  await until(() => last()?.name === 'Claude Code' && last()?.lastLine === '');
+  claude.setSession({ name: 'Salary review' });
+  await until(() => last()?.lastLine === 'Previous question');
+  const resumed = last();
+  claude.append(user('next', 'Go on with it'));
+  await until(() => last()?.lastLine === 'Go on with it');
+  expect([resumed?.name, last()?.name]).toEqual(['Salary review', 'Salary review']);
+});
+
 it('keeps a genuine blank summary across a missed transcript read', async () => {
   const fake = fakeClaude([user('first', '123')]);
   fake.setSession({ name: '' });
@@ -270,8 +353,8 @@ it('keeps a genuine blank summary across a missed transcript read', async () => 
   expect(sent).toHaveLength(1);
 });
 
-it('drops a carried name after /clear until Claude supplies a new one', async () => {
-  const fake = fakeClaude([user('old', 'Previous question')]);
+it('drops a carried AI name after /clear until Claude supplies a new one', async () => {
+  const fake = fakeClaude([aiTitle('demo'), user('old', 'Previous question')]);
   const sent: unknown[] = [];
   const publisher = new SummaryPublisher(pid => findClaudeSession(pid, fake), record => { sent.push(record); return true; }, async () => true);
   const poll = () => publisher.refresh([{ pid: fake.pid, sid: 'terminal', shareRevision: 'revision-1', env: fake.env,
@@ -285,8 +368,11 @@ it('drops a carried name after /clear until Claude supplies a new one', async ()
   const header = JSON.stringify({ ...JSON.parse(turnEnd('empty')), sessionId }) + '\n';
   writeFileSync(path, header);
   await poll();
-  writeFileSync(path, header + user('first', 'New question', { sessionId }));
+  appendFileSync(path, user('first', 'New question', { sessionId }));
   await poll();
+  appendFileSync(path, user('second', 'Second question', { sessionId }));
+  await poll();
+  appendFileSync(path, aiTitle('New topic', sessionId));
   fake.setSession({ sessionId, name: 'New topic' });
   await poll();
   fake.setSession({});
@@ -296,7 +382,8 @@ it('drops a carried name after /clear until Claude supplies a new one', async ()
     { name: 'Claude Code', lastLine: '' },
     { name: 'Claude Code', lastLine: '' },
     { name: 'New question', lastLine: 'New question' },
-    { name: 'New topic', lastLine: 'New question' },
+    { name: 'New question', lastLine: 'Second question' },
+    { name: 'New topic', lastLine: 'Second question' },
     { name: 'demo', lastLine: 'Previous question' },
   ]);
 });
