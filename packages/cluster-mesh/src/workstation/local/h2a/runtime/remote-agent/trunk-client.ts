@@ -841,7 +841,10 @@ export class TrunkClient {
     this.#clearReconnectTimer();
     // A new link has flushed nothing: the latch describes THIS connection.
     this.#byeFlushed = false;
-    return this.#attemptConnect();
+    const attempt = this.#attemptConnect();
+    // A synchronous transport failure can already have queued a retry.
+    // Keep the runner slot while the v1 schedule still owns recovery.
+    return !attempt.ok && this.#pairing && !this.#terminalStopped ? { ok: true } : attempt;
   }
 
   /** Fence watches and admission while the link can still send lease releases. */
@@ -1219,7 +1222,7 @@ export class TrunkClient {
       env: this.#opts.nodeKeyOptions?.env ?? this.#resolveEnv() });
     return new PairingRenewal({
       clock: this.#opts.clock, boot: () => this.#bootNowMs(), random: this.#random,
-      renew: async signal => {
+      renew: async (signal, force, checkStepUp) => {
         const pairedKey = () => {
           const key = this.#loadKey(this.#resolveEnv());
           // An I/O or parse failure proves no loss. Abort this exchange and
@@ -1230,9 +1233,11 @@ export class TrunkClient {
         const key = pairedKey();
         if (!key) return { kind: "stop", reason: "node-key-unavailable" };
         return renewPairing({
-          binding, directory, privateKeyPem: key.privateKeyPem, signal, clientVersion: this.#opts.clientVersion,
+          binding, directory, privateKeyPem: key.privateKeyPem, signal, force, checkStepUp,
+          clientVersion: this.#opts.clientVersion,
           enabled: () => {
             if (!this.#renewalEnabled() || (this.#activeConn && this.#fenceIfExpired(this.#activeConn))) return false;
+            if (!this.#pairing?.canProve()) return false;
             if (pairedKey()) return true;
             this.#refuseRenewal("node-key-unavailable");
             return false;
@@ -1241,7 +1246,8 @@ export class TrunkClient {
         });
       },
       renewed: waiting => {
-        if (!this.#renewalEnabled()) return;
+        if (!this.#renewalEnabled() || !this.#pairing) return;
+        this.#updateLifetime(this.#pairing.workerDeadline);
         const conn = this.#activeConn;
         if (!conn) {
           if (waiting) this.#scheduleReconnectWithDelay(0);
@@ -1256,6 +1262,13 @@ export class TrunkClient {
       },
       refused: reason => this.#refuseRenewal(reason)
     });
+  }
+
+  #updateLifetime(deadline: number | null): void {
+    if (this.#hardDeadlineBootMs === 0) return;
+    this.#hardDeadlineBootMs = deadline;
+    this.#siteTimebox = this.#pairing?.timeboxed ?? false;
+    this.#workerLifetime?.onReady();
   }
 
   #refuseRenewal(reason: RenewalReason): void {
@@ -1363,6 +1376,9 @@ export class TrunkClient {
         }
         return { ok: !this.#terminalStopped };
       }
+      // Replace the runner's two-hour startup timer even when the site is
+      // stopped. Only the pairing schedule can bound a never-admitted v1 link.
+      if (this.#hardDeadlineBootMs === null) this.#updateLifetime(this.#pairing.workerDeadline);
     }
 
     // A crash can precede state.active. The previous socket's timestamp
@@ -1812,6 +1828,7 @@ export class TrunkClient {
   #sendProof(conn: ActiveConnectionState, authPayload: TrunkAuthPayload, t: "auth" | "link.query"): void {
     const canonicalBytes = t === "link.query" ? canonicalLinkQueryBytes(authPayload) : this.#opts.contract!.canonicalAuthBytes(authPayload);
     const signature = signTrunkBytes(canonicalBytes, conn.loadedPrivateKeyPem);
+    if (t === "auth") this.#pairing?.authenticating();
     this.#sendRecord(conn, {
       t,
       ch: 0,
@@ -1836,6 +1853,13 @@ export class TrunkClient {
       });
       const retryDelay = Math.max(BACKOFF_MIN_MS, err.retryAfterMs ?? 60_000);
       this.#scheduleReconnectWithDelay(retryDelay);
+      return;
+    }
+    if (code === "identity-mismatch" && this.#pairing) {
+      this.#fenceRunnerAuthority();
+      this.#state = "disconnected";
+      this.#persistStatus({ state: this.#state, reason: code, updatedAt: this.#opts.clock.now() });
+      if (!this.#pairing.leaseRefused()) this.#scheduleReconnectBackoff();
       return;
     }
     const retryable = err.retryable || SITE_STATE_REFUSALS.has(code);
@@ -1898,12 +1922,10 @@ export class TrunkClient {
     conn.authority = parse.authority;
     conn.hardDeadlineFloor = createDeadlineFloor(parse.hardExpiresAtMs);
     const boundExpiresAtMs = Math.min(parse.authority.authorityExpiresAtMs, conn.hardDeadlineFloor.current());
-    // Keep the earliest accepted hard ceiling across transport loss and reconnect.
     const deadline = server.bootMs + (parse.hardExpiresAtMs - server.serverNowMs);
-    const ceiling = this.#pairing?.workerDeadline(parse.hardExpiresAtMs, deadline) ?? deadline;
-    if (this.#pairing?.outlives(parse.hardExpiresAtMs)) this.#siteTimebox = true;
-    this.#hardDeadlineBootMs = Math.min(this.#hardDeadlineBootMs ?? ceiling, ceiling);
-    this.#workerLifetime?.onReady();
+    this.#pairing?.admitted(parse.hardExpiresAtMs, deadline);
+    this.#updateLifetime(this.#pairing ? this.#pairing.workerDeadline :
+      Math.min(this.#hardDeadlineBootMs ?? deadline, deadline));
     this.#armAuthorityDeadline(conn, boundExpiresAtMs);
     conn.credit = new TrunkCreditManager({
       maxWindowRecords: MAX_CREDIT_WINDOW_RECORDS,

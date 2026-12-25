@@ -11,7 +11,8 @@ interface PairingOptions {
   clock: PairingClock;
   boot(): number | null;
   random(): number;
-  renew(signal: AbortSignal): Promise<RenewalResult>;
+  renew(signal: AbortSignal, force: boolean, checkStepUp: boolean): Promise<RenewalResult>;
+  verification?(pending: boolean): void;
   renewed(waitingForDial: boolean): void;
   refused(reason: RenewalReason): void;
 }
@@ -25,12 +26,17 @@ export class PairingRenewal {
   #busy = false;
   #waiting = false;
   #retry = 0;
-  #badNonces = 0;
   #next = 0;
   #window = Infinity;
   #hard = Infinity;
   #link = 0;
   #linkEnd = 0;
+  #leaseAtAuth = 0;
+  #proofDuringAuth = false;
+  #deployment = Infinity;
+  #recovering = false;
+  #pending = false;
+  #notice = 0;
 
   constructor(opts: PairingOptions) { this.#opts = opts; }
 
@@ -39,19 +45,74 @@ export class PairingRenewal {
     this.#clear();
   }
 
-  // The v1 socket's immutable cutoff may be the short link lease. Only
-  // separate it from the worker ceiling when the site confirms that exact end.
-  workerDeadline(readyEnd: number, bootDeadline: number): number {
-    return readyEnd === this.#linkEnd ? this.#hard : Math.min(bootDeadline, this.#hard);
+  authenticating(): void {
+    this.#leaseAtAuth = this.#linkEnd;
+    this.#proofDuringAuth = false;
+  }
+
+  // The cutoff is the minimum of two deadlines. A handshake spanning a
+  // refresh can name either lease, or a new one we have not yet received.
+  // With no prior lease the cutoff binds the socket alone.
+  admitted(readyEnd: number, bootDeadline: number): void {
+    this.#recovering = false;
+    this.#deployment = readyEnd < Math.min(this.#leaseAtAuth, this.#linkEnd) ? bootDeadline : Infinity;
+  }
+
+  get timeboxed(): boolean { return this.#deployment < this.#hard; }
+
+  get workerDeadline(): number | null {
+    const end = Math.min(this.#deployment, this.#linkEnd ? this.#hard : this.#window);
+    return Number.isFinite(end) ? end : null;
   }
 
   outlives(cutoff: number): boolean { return this.#linkEnd > cutoff; }
 
   beforeDial(boot: number): boolean {
-    if (!this.#busy && !this.#retry && boot < this.#link && boot < this.#next) return true;
-    this.#waiting = true;
+    // The first proof runs asynchronously. Neither it nor an HTTPS outage
+    // may hold up a dial unless a known lease has actually expired.
+    if (!this.#linkEnd) this.#window = Math.min(this.#window,
+      boot + DEFAULT_ENROLMENT_SECURITY_CONFIG.refreshWindowDays * 86_400_000);
+    this.#proofDuringAuth = false;
+    this.#waiting = this.#linkEnd !== 0 && boot >= this.#link;
     this.#poll();
-    return false;
+    return !this.#waiting && !this.#controller.signal.aborted;
+  }
+
+  leaseRefused(): boolean {
+    if (this.#recovering) return false;
+    this.#recovering = true;
+    if (this.#proofDuringAuth) {
+      this.#opts.renewed(true);
+      return true;
+    }
+    this.#waiting = true;
+    if (!this.#retry) this.#next = 0;
+    this.#poll();
+    return true;
+  }
+
+  // Sleep can span the challenge even when there is no socket to fence.
+  canProve(): boolean {
+    const boot = this.#opts.boot();
+    return boot !== null && boot < Math.min(this.#hard, this.#window, this.#deployment);
+  }
+
+  get stepUpRequired(): boolean { return this.#pending; }
+
+  requireVerification(): void {
+    this.#notice++;
+    this.#setPending(true);
+    if (!this.#busy) this.#poll();
+  }
+
+  #setPending(pending: boolean): void {
+    if (pending) {
+      const boot = this.#opts.boot();
+      if (boot !== null) this.#next = Math.min(this.#next, boot + 60_000);
+    }
+    if (pending === this.#pending) return;
+    this.#pending = pending;
+    this.#opts.verification?.(pending);
   }
 
   #clear(): void {
@@ -85,30 +146,33 @@ export class PairingRenewal {
 
   async #run(started: number): Promise<void> {
     const signal = this.#controller.signal;
+    const notice = this.#notice;
     let result: RenewalResult;
     try {
       // Finish the synchronous start or timer batch before touching the key.
       await Promise.resolve();
       if (signal.aborted) return;
-      result = await this.#opts.renew(signal);
+      result = await this.#opts.renew(signal, this.#recovering && this.#waiting, this.#pending);
     } catch {
-      result = { kind: 'stop', reason: 'refresh-invalid' };
+      result = { kind: 'retry' };
     }
     this.#busy = false;
-    if (signal.aborted || result.kind === 'cancelled') return;
+    if (signal.aborted) return;
+    if (result.kind === 'cancelled') return this.#schedule(1000);
     if (result.kind === 'stop') return this.#refuse(result.reason);
     const boot = this.#opts.boot();
     if (boot === null || boot < started) return this.#schedule(1000);
     if (result.kind === 'retry') {
-      // A cold start has no server deadline until the first successful exchange.
-      if (!this.#linkEnd) this.#window = Math.min(this.#window,
-        started + DEFAULT_ENROLMENT_SECURITY_CONFIG.refreshWindowDays * 86_400_000);
-      if (result.nonce && ++this.#badNonces >= 3) return this.#refuse('refresh-nonce-invalid');
+      if (result.stepUp) this.#setPending(true);
       const base = Math.min(300_000, 2_000 * 2 ** Math.min(8, this.#retry++));
       this.#next = boot + Math.max(result.afterMs ?? 0, base * (0.9 + 0.2 * this.#opts.random()));
       return this.#poll();
     }
-    this.#retry = this.#badNonces = 0;
+    // If a refusal crossed a challenge, a cached receipt is insufficient.
+    // Conversely a fresh proof that crossed auth counts as the one retry.
+    if (this.#recovering && this.#waiting && result.cached) return this.#poll();
+    this.#proofDuringAuth = !result.cached;
+    this.#retry = 0;
     const { lease, due } = result;
     // Charge the full exchange to the lease. A late HTTP reply must never
     // buy extra time, even if the machine slept while it was in flight.
@@ -118,7 +182,9 @@ export class PairingRenewal {
     this.#linkEnd = Date.parse(lease.linkAuthExpiresAt);
     this.#link = offset + this.#linkEnd;
     this.#next = offset + due;
-    if (boot >= this.#next) return this.#poll();
+    // A proof started before a notice cannot lift its restriction.
+    this.#setPending(lease.stepUpRequired || notice !== this.#notice);
+    if (boot >= Math.min(this.#hard, this.#window, this.#next)) return this.#poll();
     const waiting = this.#waiting;
     this.#waiting = false;
     this.#schedule(this.#next - boot);
