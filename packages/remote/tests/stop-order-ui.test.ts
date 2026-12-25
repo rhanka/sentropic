@@ -113,3 +113,63 @@ test('should keep a stop that was asked for without a network', async (t) => {
   await site.advance(4_000);
   assert.deepEqual([site.card, site.receipts.size, site.log.some((said) => opens.test(said))], [done, 1, false]);
 });
+
+test('should take the word of the next server for a stop that was written before its answer was lost', async (t) => {
+  for (const lifted of [false, true]) {
+    const site = stopSite(t);
+    const { root, log } = site;
+    await site.load();
+    button(root, work.name!).click();
+    await settled();
+    site.fate = 'dies before it answers';
+    await site.stop();
+    assert.deepEqual(site.card, writing);
+    site.serve();
+    site.fate = 'written';
+    // From another screen, before this page is back.
+    if (lifted) site.lift();
+    await site.advance(6_000);
+    assert.equal(site.receipts.size, 1);
+    assert.deepEqual(site.card, lifted ? [] : done);
+    assert.equal(root.textContent!.includes(messages['stop.lifted'].en), lifted);
+    const [, order, ...after] = log;
+    assert.deepEqual([...new Set(after)], [order], 'it is not stopped again under another number, and nothing opens by itself');
+    if (!lifted) continue;
+    button(root, messages['terminal.reopen'].en).click();
+    assert.equal(log.at(-1), 'term.open', 'the person opens it again');
+  }
+});
+
+test('should say that the site refused a stop whose number it knows for something else, and not send it again', async (t) => {
+  const site = stopSite(t);
+  const { root, log, receipts } = site;
+  await site.load();
+  site.fate = 'dies before it writes';
+  await site.stop();
+  receipts.set(log[0], true);
+  site.serve();
+  await site.advance(30_000);
+  assert.equal(log.length, 2);
+  assert.deepEqual(site.card, []);
+  assert.ok(root.textContent!.includes(messages['stop.refused'].en));
+  site.fate = 'written';
+  await site.stop();
+  assert.notEqual(log.at(-1), log[0], 'a new gesture has a new number');
+  assert.equal(root.textContent!.includes(messages['stop.refused'].en), false);
+});
+
+test('should keep a stop until its owner has signed in again', async (t) => {
+  const site = stopSite(t);
+  const redirects: string[] = [];
+  site.window.location.replace = (url) => { redirects.push(String(url)); };
+  await site.load();
+  site.signedOut = true;
+  await site.stop();
+  assert.deepEqual([redirects, site.log.length, site.receipts.size], [['/auth/login'], 1, 0]);
+  await site.advance(30_000);
+  assert.equal(site.log.length, 1, 'nothing leaves without a session');
+  site.signedOut = false;
+  await site.load();
+  await site.advance(2_000);
+  assert.deepEqual([site.card, [...site.receipts.keys()]], [done, [site.log[0]]]);
+});
