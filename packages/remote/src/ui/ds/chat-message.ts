@@ -1,5 +1,5 @@
-import type { ChatArgument, ChatBlock, ChatMessage, ElementEvents } from './contract.ts';
-import { make, mark, place, write } from './drawn.ts';
+import type { ChatArgument, ChatBlock, ChatChoice, ChatMessage, ElementEvents } from './contract.ts';
+import { aloud, make, mark, place, spell, write } from './drawn.ts';
 import { icon } from './icons.ts';
 
 type Kind = ChatBlock['type'];
@@ -7,7 +7,7 @@ type BlockOf<Type extends Kind> = Extract<ChatBlock, { type: Type }>;
 interface Part<Type extends Kind = Kind> { readonly node: HTMLElement; update(block: BlockOf<Type>): void }
 /** `line`: what the person touched. */
 type Toggle = (detail: ElementEvents['st-tool-toggle'], line: HTMLElement) => void;
-type Answer = (detail: ElementEvents['st-permission-fallback']) => void;
+type Say = <Type extends 'st-permission-choice' | 'st-permission-fallback'>(type: Type, detail: ElementEvents[Type]) => void;
 
 function text(doc: Document): Part<'text'> {
   const node = make(doc, 'div', 'st-chatMessage__part');
@@ -41,14 +41,14 @@ function argument(doc: Document) {
   return {
     node,
     update(arg: ChatArgument, title: string) {
-      write(name, arg.name ?? '');
-      if ('text' in arg) write(words, arg.text);
+      spell(name, arg.name ?? '');
+      if ('text' in arg) spell(words, arg.text);
       else {
-        frame.setAttribute('aria-label', arg.name ?? title);
+        frame.setAttribute('aria-label', aloud(arg.name ?? title));
         lines = arg.lines.map(({ text, change }, at) => {
           const tag = change === 'removed' ? 'del' : change === 'added' ? 'ins' : 'span';
           const line = lines[at]?.localName === tag ? lines[at] : make(doc, tag, 'st-chatCode__line');
-          write(line, text);
+          spell(line, text);
           return line;
         });
         place(frame, lines);
@@ -70,7 +70,7 @@ function request(doc: Document) {
       asked = args;
       const ranks = new Map<string, number>();
       parts = new Map(args.map((arg) => {
-        const { name = '' } = arg;
+        const name = aloud(arg.name ?? '');
         ranks.set(name, (ranks.get(name) ?? 0) + 1);
         const key = ranks.get(name) + ' ' + name;
         const part = parts.get(key) ?? argument(doc);
@@ -138,35 +138,130 @@ function tool(doc: Document, toggle: Toggle): Part<'tool-call'> {
   };
 }
 
-/** A request that is read here and answered elsewhere: its button leads there. */
-function permission(doc: Document, answer: Answer): Part<'permission'> {
+/** What comes in sight takes no press for this long, nor one that began before: that finger was on its way to something else. */
+const CALM_MS = 700;
+
+/**
+ * The whole request in one frame that scrolls, then the buttons that answer it. They stay in place, also when they are locked:
+ * nothing else comes under a finger that taps twice.
+ */
+function answerForm(doc: Document, choose: (value: string) => void) {
+  const win = doc.defaultView!;
+  const frame = make(doc, 'div', 'st-chatPermission__request');
+  const asked = request(doc);
+  const end = make(doc, 'span', 'st-chatPermission__end');
+  const actions = make(doc, 'div', 'st-chatPermission__actions');
+  const more = make(doc, 'span', 'st-chatPermission__more');
+  const below = make(doc, 'span');
+  const buttons = new Map<string, HTMLButtonElement>();
+  /** Since when each part is in sight. */
+  const since = new Map<Element, number>();
+  let press: { readonly on: Element; readonly at: number } | undefined;
+  let read = false;
+  let shown: BlockOf<'permission'> | undefined;
+  frame.tabIndex = 0;
+  frame.setAttribute('role', 'group');
+  more.append(icon(doc, 'down'), below);
+  const sight = new win.IntersectionObserver((entries) => {
+    for (const { target, isIntersecting, intersectionRatio, time } of entries) {
+      if (target === end) read ||= intersectionRatio === 1;
+      else if (!isIntersecting) since.delete(target);
+      else if (!since.has(target)) since.set(target, time);
+    }
+    more.classList.toggle('st-chatPermission__more--shown', !read);
+  }, { threshold: [0, 1] });
+  for (const part of [frame, actions, end]) sight.observe(part);
+
+  function build(value: string, part: Element): HTMLButtonElement {
+    const button = make(doc, 'button');
+    button.type = 'button';
+    // A key that is held down began long ago.
+    const begin = (event: Event) => { press = { on: button, at: (event as KeyboardEvent).repeat ? -Infinity : event.timeStamp }; };
+    button.addEventListener('pointerdown', begin);
+    button.addEventListener('keydown', begin);
+    button.addEventListener('click', ({ detail, timeStamp }) => {
+      // The finger can have begun on what was here before. A screen reader taps without a finger and without a key.
+      const at = press?.on === button ? press.at : detail ? -Infinity : timeStamp;
+      press = undefined;
+      if (!shown!.disabled && at - (since.get(part) ?? Infinity) >= CALM_MS) choose(value);
+    });
+    return button;
+  }
+  function button({ value, label }: ChatChoice, part: Element, kind: string): HTMLButtonElement {
+    const node = buttons.get(value) ?? build(value, part);
+    buttons.set(value, node);
+    node.className = `st-button st-button--sm st-button--${kind}`;
+    spell(node, label);
+    mark(node, 'aria-disabled', shown!.disabled && 'true');
+    mark(node, 'aria-pressed', shown!.chosen === value && 'true');
+    return node;
+  }
+  return {
+    frame, actions,
+    update(block: BlockOf<'permission'>) {
+      // Buttons that come back are new under the finger.
+      if (shown?.disabled && !block.disabled) for (const part of since.keys()) since.set(part, win.performance.now());
+      shown = block;
+      const { args = [], options = [], choices, labels, toolName } = block;
+      frame.setAttribute('aria-label', toolName);
+      asked.update(args, toolName);
+      const list = options.flatMap((choice) => {
+        const under = make(doc, 'p');
+        spell(under, choice.description ?? '');
+        return [button(choice, frame, 'secondary'), ...(choice.description ? [under] : [])];
+      });
+      place(frame, [asked.node, ...list, end]);
+      write(below, labels.more ?? '');
+      const row = choices.map((choice, at) => button(choice, actions, at < choices.length - 1 ? 'primary' : 'secondary'));
+      place(actions, [...row.slice(0, -1), more, ...row.slice(-1)]);
+    },
+    close() { sight.disconnect(); },
+  };
+}
+
+/** A request. With choices it is answered here, and its last button leads to the others. Without, that button leads to its answer. */
+function permission(doc: Document, say: Say): Part<'permission'> {
   const node = make(doc, 'section', 'st-chatPermission');
   const title = make(doc, 'p', 'st-chatPermission__title');
   const reason = make(doc, 'p', 'st-chatPermission__reason');
   const target = code(doc, ' st-chatPermission__target');
-  const button = make(doc, 'button', 'st-button st-button--sm st-button--primary st-chatPermission__fallbackAction');
+  const notice = make(doc, 'p', 'st-chatPermission__notice');
+  const status = make(doc, 'p', 'st-chatPermission__status');
+  const button = make(doc, 'button');
+  let form: ReturnType<typeof answerForm> | undefined;
   let shown: BlockOf<'permission'>;
   node.setAttribute('role', 'group');
+  status.setAttribute('role', 'status');
   button.type = 'button';
-  button.addEventListener('click', () => answer({ toolCallId: shown.toolCallId }));
+  button.addEventListener('click', () => say('st-permission-fallback', { toolCallId: shown.toolCallId }));
   return {
     node,
     update(block) {
       shown = block;
-      const { labels } = block;
-      node.setAttribute('aria-label', labels.title);
+      const { labels, choices } = block;
+      const here = choices.length > 0;
+      if (here) form ??= answerForm(doc, (value) => say('st-permission-choice', { toolCallId: shown.toolCallId, value }));
+      else { form?.close(); form = undefined; }
+      form?.update(block);
+      mark(node, 'aria-label', labels.title);
       title.textContent = labels.title;
       write(reason, block.detail);
       target.setAttribute('aria-label', block.toolName);
       write(target, block.target);
+      notice.textContent = block.notice ?? '';
+      write(status, block.status ?? '');
+      button.className = `st-button st-button--sm st-button--${here ? 'secondary' : 'primary'} st-chatPermission__fallbackAction`;
       button.textContent = labels.fallbackAction;
-      place(node, [title, ...(block.detail ? [reason] : []), ...(block.target ? [target] : []), button]);
+      const when = (there: unknown, part?: HTMLElement) => there && part ? [part] : [];
+      // The line of the answer is there before its first word: a screen reader says what comes in it.
+      place(node, [...when(labels.title, title), ...when(block.detail, reason), ...when(block.target, target), ...when(block.notice, notice),
+        ...when(here, form?.frame), ...when(here || block.status, status), ...when(here, form?.actions), ...when(labels.fallbackAction, button)]);
     },
   };
 }
 
 /** One turn of one side. A part that stays is never replaced: its focus and its scroll stay with it. */
-export function messageView(doc: Document, toggle: Toggle, answer: Answer) {
+export function messageView(doc: Document, toggle: Toggle, say: Say) {
   const node = make(doc, 'article');
   const above = make(doc, 'p', 'st-chatMessage__notice');
   const bubble = make(doc, 'div', 'st-chatMessage__bubble');
@@ -193,7 +288,7 @@ export function messageView(doc: Document, toggle: Toggle, answer: Answer) {
       node.setAttribute('aria-label', message.authorLabel);
       node.setAttribute('aria-busy', String(working));
       parts = new Map(message.blocks.map((block) => {
-        const part = parts.get(block.id) ?? (block.type === 'text' ? text(doc) : block.type === 'tool-call' ? tool(doc, toggle) : permission(doc, answer)) as Part;
+        const part = parts.get(block.id) ?? (block.type === 'text' ? text(doc) : block.type === 'tool-call' ? tool(doc, toggle) : permission(doc, say)) as Part;
         part.update(block);
         return [block.id, part];
       }));

@@ -499,7 +499,7 @@ describe('installed command', () => {
 
   /** The shape of an installed package: compiled files, a linked command, a memory module, an h2a. */
   const install = (): void => {
-    for (const folder of ['local', 'shared']) {
+    for (const folder of ['local', 'shared', 'consent', 'local/h2a/runtime/identity']) {
       const source = new URL(`../../src/workstation/${folder}/`, import.meta.url);
       mkdirSync(join(home, 'dist/workstation', folder), { recursive: true });
       for (const name of readdirSync(source).filter((file) => file.endsWith('.ts'))) {

@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { mountRemote } from '../src/ui/catalogue/index.ts';
+import { messages } from '../src/ui/i18n/messages.ts';
 import { browserFixture, button, opened, snapshotEnd, snapshotPart, work } from './fixtures/ui/browser.ts';
 import { same } from './fixtures/ui/same.ts';
+
+/** The name of the sign of a row, as a screen reader says it. */
+const signOf = (row: Element) => row.querySelector('[role="img"]')!.getAttribute('aria-label');
 
 test('should publish independent node snapshots atomically and display omitted sessions', async (t) => {
   const fixture = browserFixture();
@@ -68,18 +72,19 @@ test('session navigation retains focus and marks only the selected workstation a
   socket.emit(snapshotPart(3, 'studio', 'b', [other]));
   socket.emit(snapshotEnd(4, 'studio', 'b'));
   const updated = () => button(fixture.root, other.name);
-  assert.match(updated().textContent!, /^Nightly run.*working.*Codex$/);
+  assert.equal(updated().textContent, 'Nightly runCodex', 'a sign has no word next to it');
+  assert.equal(signOf(updated()), 'session open');
   assert.doesNotMatch(fixture.root.innerHTML, /desk|studio/, 'the identifier of a workstation is not its name');
   updated().focus();
   socket.emit({ t: 'cat.delta', ch: 1, catSeq: 5, nodeId: 'studio', upserts: [{ ...other, workStatus: 'idle' }], removes: [] });
   same(fixture.root.ownerDocument.activeElement, updated());
-  assert.doesNotMatch(updated().textContent!, /working|idle/, 'a quiet session says nothing of its state');
+  assert.equal(signOf(updated()), 'idle');
   updated().click();
   socket.emit(opened);
   assert.equal(updated().getAttribute('aria-current'), 'true');
   assert.equal(fixture.root.querySelectorAll('[aria-current]').length, 1);
   assert.ok(fixture.root.querySelector('main#main-panel #terminal-panel section.st-panelSection'));
-  same(fixture.root.ownerDocument.activeElement, button(fixture.root, 'Close terminal'));
+  same(fixture.root.ownerDocument.activeElement, button(fixture.root, 'Back to the sessions'));
   button(fixture.root, 'Close terminal').click();
   same(fixture.root.ownerDocument.activeElement, updated());
   same(fixture.root.querySelector('[aria-current]'), null);
@@ -158,14 +163,46 @@ test('the list marks what was said since a session was open, and holds its place
   assert.match(row('Release notes'), /Draft ready$/, 'nothing is new on arrival');
   list.dispatchEvent(new f.window.Event('pointerenter'));
   update({ ...other, summary: { lastLine: 'Which version?', state: 'waiting' } });
-  assert.match(row('Release notes'), /waiting for your answer.*Which version\?.*New activity$/);
+  assert.match(row('Release notes'), /Which version\?.*New activity$/);
+  assert.equal(signOf(button(list, 'Release notes')), 'waiting for your answer');
   const order = () => [...list.querySelectorAll('li button')].map((item: any) => item.getAttribute('aria-label'));
   assert.deepEqual(order(), ['Build review', 'Release notes']);
   list.dispatchEvent(new f.window.Event('pointerleave'));
   assert.deepEqual(order(), ['Release notes', 'Build review']);
-  assert.match(list.textContent!, /^Your answer is needed.*Other sessions/s);
+  assert.match(list.textContent!, /^Needs you.*Other sessions/s);
   button(list, 'Release notes').click();
   assert.doesNotMatch(row('Release notes'), /New activity/);
+});
+
+test('a session that ends keeps its row and its last words, says so, and does not open any more', async t => {
+  const f = browserFixture();
+  const app = mountRemote(f.root, f);
+  t.after(async () => { app.dispose(); await f.window.happyDOM.close(); });
+  const [socket] = f.sockets;
+  const row = () => button(f.root, 'Build review');
+  const change = (catSeq: number, upsert: object) =>
+    socket.emit({ t: 'cat.delta', ch: 1, catSeq, nodeId: 'desk', upserts: [{ ...work, ...upsert } as typeof work], removes: [] });
+  const summary = { model: 'claude-opus-5-6', contextUsed: 38, messages: 2, lastLine: 'Tests pass' };
+  const legend = () => f.root.querySelector('.st-chatSessionList__legend')?.textContent;
+  socket.ready();
+  socket.emit(snapshotPart(1, 'desk', 'a', [{ ...work, summary: { ...summary, activity: 'working' } } as typeof work]));
+  socket.emit(snapshotEnd(2, 'desk', 'a'));
+  assert.equal(row().textContent, 'Build reviewCodexOpus 5.6context left: 62%messages waiting:\u00a02Tests pass');
+  assert.match(legend()!, /^Gateway, messages .* not live\.$/);
+  row().click();
+  socket.emit(opened);
+  change(3, { operable: false, workStatus: 'done', summary: { ...summary, activity: 'finished', state: 'unknown' } });
+  assert.match(f.root.querySelector('aside [role="status"]')!.textContent!, /“Build review” ended/);
+  assert.equal(f.surfaces[0].disposed, true);
+  assert.deepEqual([signOf(row()), row().textContent, legend()], ['finished', 'Build reviewCodexOpus 5.6Tests pass', undefined], 'nothing more is left of it');
+  assert.equal(row().getAttribute('aria-disabled'), 'true');
+  row().click();
+  assert.equal(f.surfaces.length, 1);
+  // Claude has left, and its terminal lives: the row opens.
+  change(4, { summary: { ...summary, activity: 'finished', state: 'unknown' } });
+  assert.deepEqual([signOf(row()), row().hasAttribute('aria-disabled')], ['finished', false]);
+  row().click();
+  assert.equal(f.surfaces.length, 2);
 });
 
 test('the terminal is headed by the name of the list, never by an identifier', async t => {
@@ -188,6 +225,37 @@ test('the terminal is headed by the name of the list, never by an identifier', a
   assert.deepEqual([heading.textContent, heading.title], ['Friday numbers', 'Friday numbers']);
 });
 
+test('the open session that leaves the list is named there, until the person opens one', async t => {
+  const f = browserFixture();
+  const app = mountRemote(f.root, f);
+  t.after(async () => { app.dispose(); await f.window.happyDOM.close(); });
+  const [socket] = f.sockets;
+  let seq = 2;
+  const change = (upserts: object[], removes: string[] = []) =>
+    socket.emit({ t: 'cat.delta', ch: 1, catSeq: ++seq, nodeId: 'desk', upserts: upserts as typeof work[], removes });
+  const said = () => f.root.querySelector('aside [role="status"]')!.textContent;
+  const [gone, replaced] = ['The session “Build review” ended or is no longer shared.',
+    'The session “Build review” restarted or was shared again. Open it again from the list.'];
+  socket.ready();
+  socket.emit(snapshotPart(1, 'desk', 'a', [work]));
+  socket.emit(snapshotEnd(2, 'desk', 'a'));
+  const open = () => { button(f.root, 'Build review').click(); assert.equal(said(), ''); };
+  open();
+  change([], [work.sid]);
+  assert.equal(said(), gone);
+  change([{ ...work, shareRevision: 'second' }]);
+  assert.equal(said(), replaced, 'it can be opened again');
+  open();
+  change([{ ...work, shareRevision: 'third' }]);
+  assert.equal(said(), replaced);
+  open();
+  change([{ ...work, shareRevision: 'third', excluded: true }]);
+  assert.equal(said(), gone, 'its row stays in the list, and opens no more');
+  app.switchTenant();
+  f.sockets[1].ready();
+  assert.equal(said(), '', 'another account reads nothing of it');
+});
+
 test('an empty list always says why, and what to do next', async t => {
   const f = browserFixture();
   const retries: (() => void)[] = [];
@@ -202,10 +270,11 @@ test('an empty list always says why, and what to do next', async t => {
   socket.ready();
   assert.match(said(), /Loading your sessions…$/, 'a silence is not an answer yet');
   assert.equal(panel.hidden, true);
-  // The site answers, and still names no workstation.
-  app.setSiteConnectionFailed();
-  assert.match(said(), /No workstation connected\. Check that yours is on and online/);
-  assert.equal(panel.hidden, false);
+  // The site answers, and still names no workstation: the page beside the list says it, once.
+  app.setSiteConnection({});
+  const absent = messages['empty.none'].en + messages['workstation.gone'].en;
+  assert.doesNotMatch(said(), /workstation|Loading/);
+  assert.deepEqual([panel.hidden, panel.textContent], [false, absent]);
   socket.emit({ ...snapshotEnd(1, 'desk', 'a'), ...nothing });
   assert.ok(said().endsWith(restart));
   assert.equal(panel.querySelector('code')!.textContent, "h2a remote on 'SESSION_NAME' --confirm on");
@@ -215,12 +284,14 @@ test('an empty list always says why, and what to do next', async t => {
   socket.emit(snapshotEnd(3, 'desk', 'b'));
   assert.doesNotMatch(said(), /no session is shared/);
   socket.emit({ ...snapshotEnd(4, 'desk', 'c'), ...nothing, offline: true });
-  assert.match(said(), /No workstation connected\..*Build review.*workstation away/s);
+  assert.equal(panel.textContent, absent);
+  assert.match(said(), /Build review.*workstation away/s);
+  assert.doesNotMatch(said(), /Your workstation/);
   button(f.root, 'Build review').click();
   assert.equal(f.surfaces.length, 0);
   socket.emit(snapshotPart(5, 'desk', 'd', [work]));
   socket.emit(snapshotEnd(6, 'desk', 'd'));
-  assert.doesNotMatch(said(), /No workstation|away/);
+  assert.doesNotMatch(said() + panel.textContent, /not connected|away/);
 
   // The page loses its own connection: the same sessions wait for it. Then none is shared any more.
   socket.handlers.close();

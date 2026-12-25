@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import type { BrowserRecord, ControlState } from '../src/broker/protocol.ts';
 import type { ConnStateHint } from '../src/ui/catalogue/conn-state.ts';
+import { commands } from '../src/ui/chat/commands.ts';
 import { messages } from '../src/ui/i18n/messages.ts';
 import type { MessageKey } from '../src/ui/i18n/messages.ts';
 import { t as text } from '../src/ui/i18n/text.ts';
@@ -42,9 +43,11 @@ function watched(t: TestContext) {
   view.start();
   view.receive({ ...opened, v: 1, s: 1 });
   const field = f.root.querySelector<HTMLInputElement>('input[aria-label="Send line to terminal"]')!;
-  const control = (state: object) => view.receive({ ...address, v: 1, s: 2, t: 'term.ctl.state', ...state } as unknown as ControlState & { v: 1; s: number });
+  /** Where the page asked for this terminal last. */
+  const ch = () => sent.filter((record) => record.t === 'term.open' || record.t === 'resume').at(-1)!.ch;
+  const control = (state: object) => view.receive({ ...address, ch: ch(), v: 1, s: 2, t: 'term.ctl.state', ...state } as unknown as ControlState & { v: 1; s: number });
   return {
-    ...f, view, site, field, windows, control,
+    ...f, view, site, field, windows, ch, control,
     send(text: string, name = take) { field.value = text; button(f.root, name).click(); },
     asked: () => sent.filter((record) => record.t === 'term.ctl').length,
     texts: () => sent.filter((record) => record.t === 'term.in').map(({ dataB64 }) => Buffer.from(dataB64, 'base64').toString()),
@@ -82,7 +85,7 @@ test('one tap takes control, with the passkey, and sends what the field shows th
 
 test('a control that the site confirms a moment later still sends', (t) => {
   const { site, send, control, texts, view } = watched(t);
-  const hint = { mode: 'full', latches: { killed: false, quarantined: false, recoveryRequired: false }, brokerFencePending: false } as unknown as ConnStateHint;
+  const hint = { mode: 'full', latches: { killed: false, quarantined: false }, brokerFencePending: false } as unknown as ConnStateHint;
   site.hint = { ...hint, controlGrant: false };
   send('Go on');
   control({ state: 'granted', epoch: 1 });
@@ -92,7 +95,64 @@ test('a control that the site confirms a moment later still sends', (t) => {
   assert.deepEqual(texts(), ['Go on']);
 });
 
-/** What can come between a tap and control, and what the page then says next to the keys. The bar speaks alone of a lock. */
+test('what waits for control does not wait for the end of a repair too: when control comes in the middle of one, it is told at once', (t) => {
+  const { view, windows, control } = watched(t);
+  const told: string[] = [];
+  view.withControl(() => { told.push('left'); }, () => { told.push('dropped'); });
+  control(ticket);
+  // Some output is lost: the terminal opens again, and its whole screen is still to come.
+  view.receive({ ...opened, gap: true, latestSeq: 2, v: 1, s: 3 });
+  windows[0].proved!();
+  assert.deepEqual(told, []);
+  control({ state: 'granted', epoch: 1 });
+  assert.deepEqual(told, ['dropped']);
+});
+
+for (const [when, early] of [['while the lines of the past come again', true], ['once the output of now is there', false]] as const) {
+  test(`a text that waits for control does not leave when the terminal opens again meanwhile and control comes ${when}`, (t) => {
+    const { view, field, send, windows, control, texts, says } = watched(t);
+    const output = (seq: number) => view.receive({ ...address, v: 1, s: 4, t: 'term.out', firstSeq: seq, lastSeq: seq, seg: 0, segLast: true, dataB64: btoa('Delete it? ') });
+    // Nothing was on this screen at the tap.
+    send('Yes');
+    control(ticket);
+    view.receive({ ...opened, latestSeq: 2, v: 1, s: 3 });
+    output(1);
+    if (!early) output(2);
+    windows[0].proved!();
+    control({ state: 'granted', epoch: 1 });
+    if (early) output(2);
+    assert.deepEqual([texts(), field.value, says('terminal.send.refused')], [[], 'Yes', true], 'nor does it leave after them');
+    send('Yes', messages['terminal.send'].en);
+    assert.deepEqual(texts(), ['Yes'], 'the person has seen the question');
+  });
+}
+
+for (const direct of [false, true]) {
+  test(`a text of the conversation that waits for control ${direct ? 'goes to a program that takes it as a message, whatever its screen shows' : 'does not leave either when the terminal opens again meanwhile: it would be typed there'}`, (t) => {
+    const { view, windows, control, texts } = watched(t);
+    const posted: unknown[] = [];
+    const draft = { text: 'Yes' };
+    const capabilities = direct ? { literalInput: 'installed-qualified', readyForInput: true, revision: 4 } : undefined;
+    const chat = commands(address.sid, (path) => { posted.push(path); return new Promise(() => {}); }, view, draft,
+      () => ({ state: 'live', capabilities, requests: 0, waiting: false, turn: undefined }), () => {}, () => {});
+    t.after(() => chat.dispose());
+    const opens = (latestSeq: number) => view.receive({ ...opened, chatViewRef: 'v'.repeat(32), latestSeq, v: 1, s: 3 });
+    opens(0);
+    chat.send('Yes');
+    control(ticket);
+    opens(1);
+    view.receive({ ...address, v: 1, s: 4, t: 'term.out', firstSeq: 1, lastSeq: 1, seg: 0, segLast: true, dataB64: btoa('Delete it? ') });
+    windows[0].proved!();
+    control({ state: 'granted', epoch: 1 });
+    assert.deepEqual([texts(), posted.length, draft.text, chat.outcome], [[], direct ? 1 : 0, 'Yes', direct ? 'pending' : 'kept']);
+    if (direct) return;
+    chat.send('Yes');
+    assert.deepEqual(texts(), ['Yes'], 'the person has seen the question');
+  });
+}
+
+const holds = { mode: 'restricted', latches: { killed: false, quarantined: false }, controlGrant: false, brokerFencePending: true } as unknown as ConnStateHint;
+/** What can come between a tap and control, and what the page then says next to the keys. The bar speaks alone of a quarantine. */
 const losses: readonly [string, (terminal: ReturnType<typeof watched>) => void, MessageKey?][] = [
   ['the site refuses control', ({ control }) => control({ state: 'refused-held' }), 'terminal.keys.take'],
   ['the person gives up', ({ control, root }) => {
@@ -101,13 +161,20 @@ const losses: readonly [string, (terminal: ReturnType<typeof watched>) => void, 
   }, 'terminal.keys.take'],
   ['the link is cut', ({ view }) => view.suspend(), 'terminal.keys.wait'],
   ['the workstation leaves during the passkey step', ({ view, control }) => { control(ticket); view.hold(); }, 'terminal.keys.wait'],
-  ['the site locks', ({ view }) => view.restrict()],
+  ['the site holds', ({ view, site }) => {
+    site.hint = holds;
+    view.grantRevoked();
+    view.receive({ v: 1, s: 4, t: 'err', ch: 2, code: 'broker-generation-unconfirmed', retryable: true, resuming: true });
+  }, 'terminal.keys.wait'],
+  ['the site is in quarantine', ({ view }) => view.restrict('node-quarantined')],
 ];
 /** What was cut comes back. */
-function mend(name: string, { view }: ReturnType<typeof watched>) {
+function mend(name: string, { view, site, ch }: ReturnType<typeof watched>) {
+  site.hint = undefined;
   if (name.includes('link')) view.resume();
+  if (/link|quarantine/u.test(name)) view.served();
   view.back();
-  view.receive({ ...opened, v: 1, s: 5 });
+  view.receive({ ...opened, ch: ch(), v: 1, s: 5 });
 }
 /** The person takes control, or ends the passkey step that goes on. */
 function regain({ view, windows, control }: ReturnType<typeof watched>) {

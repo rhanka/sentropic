@@ -15,10 +15,9 @@
  */
 
 import type { RunnerAuthorityCheck } from "./runner-authority.js";
-import { settleFailedUpLinkStatus, type RemoteControlRunnerStart } from "./service.js";
+import type { RemoteControlRunnerStart } from "./service.js";
 import { createCatalogueProjector } from "./catalogue-watch.js";
 import { resolveNodeKeyDir } from "./keyring.js";
-import { enableRemoteControlServing } from "./serving-state.js";
 import { createStaticTrunkContractProvider } from "./trunk-contract.js";
 import type {
   TrunkCatalogueSource,
@@ -29,13 +28,19 @@ import type {
 } from "./trunk-client.js";
 import type { QualifiedNativeClockOptions } from "./qualified-native-clock.js";
 import { createWebSocketTrunkConnector } from "./trunk-websocket.js";
-import { spawnRemoteRunnerWorker } from "./runner-control.js";
+import { writeLinkStatusFile } from "./trunk-client.js";
+import { readRemoteRunnerRecord, spawnRemoteRunnerWorker } from "./runner-control.js";
+import { probeRunnerStatus } from "./runner-session.js";
+import { readRunnerLockOwner } from "./runner-lock.js";
 import { createRemoteUpNativeEffects, type RemoteUpCatalogue } from "./up-native-effects.js";
-import { createRemoteUpRunner, type RemoteDrainReport, type RemoteUpRunner } from "./up-runner.js";
+import { createRemoteUpRunner, type RemoteDrainOptions, type RemoteDrainReport, type RemoteUpRunner, type RemoteUpRunnerOptions } from "./up-runner.js";
 import type { TerminalBridgeOptions } from "./terminal-bridge.js";
 import type { TerminalInputOptions } from "./terminal-input.js";
 
 export interface CliUpRunnerOptions {
+  readonly automatic?: RemoteUpRunnerOptions["automatic"];
+  readonly clientVersion?: string;
+  readonly worker?: RemoteUpRunnerOptions["worker"];
   readonly root: string;
   readonly configDir?: string;
   readonly env: Readonly<Record<string, string | undefined>>;
@@ -95,11 +100,18 @@ export function activeRemoteUpRunner(): RemoteUpRunner | null {
  *                   the trunk's catalogue and the PTY boundary's allowlist.
  */
 export function productionUpWiring(options: {
+  readonly automatic?: CliUpRunnerOptions["automatic"];
   readonly root: string;
   readonly configDir?: string;
   readonly env: Readonly<Record<string, string | undefined>>;
 }): Pick<CliUpRunnerOptions, "connector" | "contract" | "catalogue" | "catalogueSource"> {
   const catalogue = createCatalogueProjector({
+    ...(options.automatic && { automatic: {
+      selected: options.automatic.selected,
+      withheld: (count: number, noNative?: true) => {
+        writeLinkStatusFile(options.root, { withheldShares: count, noNative });
+      }
+    } }),
     root: options.root,
     ...(options.configDir !== undefined ? { configDir: options.configDir } : {}),
     env: options.env
@@ -115,14 +127,11 @@ export function productionUpWiring(options: {
 /**
  * Start the authoritative runner for this workstation.
  *
- * The serving latch is cleared FIRST, and only here: a fresh interactive `up` is
- * the one path the review allows back out of `serving.json` (P2-1). Clearing it
- * before the link opens means a runner that fails to start leaves the latch
- * exactly as it found it, which stays fail-closed.
+ * Only a confirmed start may clear the serving latch.
  */
 export function startRemoteUpRunnerForCli(options: CliUpRunnerOptions): RemoteControlRunnerStart {
   if (active !== null) {
-    return { ok: true, reason: "already-running", pid: process.pid };
+    return { ok: false, reason: "runner-lock-held", message: "Remote is already running." };
   }
   // RULING H2A-RA §2.1: "Retain in-process execution in
   // `startRemoteUpRunnerForCli` only when unit tests inject in-memory mock
@@ -164,11 +173,16 @@ export function startRemoteUpRunnerForCli(options: CliUpRunnerOptions): RemoteCo
     ...(options.bridge !== undefined ? { bridge: options.bridge } : {}),
     ...(options.input !== undefined ? { input: options.input } : {}),
     ...(options.readBootMs !== undefined ? { readBootMs: options.readBootMs } : {}),
+    monotonicNow: options.clock?.monotonicNow?.bind(options.clock),
     // The boundary asks the RUNNER on every effect, so a gate the runner
     // installs after `up` is honoured and one it withdrew is not.
     readRunnerAuthority: (): RunnerAuthorityCheck | undefined => activeRunnerGate()
   });
   const runner = createRemoteUpRunner({
+    worker: options.worker,
+    automatic: options.automatic,
+    clientVersion: options.clientVersion,
+    interactive: !options.automatic,
     root: options.root,
     ...(options.configDir !== undefined ? { configDir: options.configDir } : {}),
     env: options.env,
@@ -198,14 +212,17 @@ export function startRemoteUpRunnerForCli(options: CliUpRunnerOptions): RemoteCo
     runner,
     dispose: () => effects.dispose()
   };
-  const started = runner.start();
-  if (!started.ok) {
-    active = null;
-    effects.dispose();
-    return { ok: false, ...(started.reason !== undefined ? { reason: started.reason } : {}) };
+  let started;
+  try {
+    started = runner.start();
+    if (!started.ok) return started;
+    return { ok: true, pid: process.pid, servingRestored: true };
+  } finally {
+    if (!started?.ok) {
+      active = null;
+      effects.dispose();
+    }
   }
-  enableRemoteControlServing(options.root);
-  return { ok: true, pid: process.pid, servingRestored: true };
 }
 
 /** The gate the live link published, or `undefined` once the runner is gone. */
@@ -250,7 +267,15 @@ export async function startRemoteUpInProcess(
   });
   if (!spawned.ok) {
     const reason = spawned.reason ?? "worker-refused";
-    settleFailedUpLinkStatus(options.root, reason);
+    if (reason === "runner-lock-held") {
+      const record = readRemoteRunnerRecord(options);
+      if (record && record.pid === readRunnerLockOwner(options)?.pid) {
+        const status = await probeRunnerStatus(options);
+        if (status?.ok && status.running && status.pid === record.pid && status.runnerId === record.runnerId) {
+          return { ok: false, reason, message: "Remote is already running." };
+        }
+      }
+    }
     return {
       ok: false,
       reason,
@@ -288,7 +313,7 @@ export function stopRemoteUpRunnerForCli(reason = "down"): boolean {
  */
 export async function drainRemoteUpRunnerForCli(
   reason = "down",
-  options: { readonly deadlineMs?: number } = {}
+  options: RemoteDrainOptions = {}
 ): Promise<RemoteDrainReport | null> {
   if (active === null) return null;
   const { runner, dispose } = active;
@@ -297,7 +322,9 @@ export async function drainRemoteUpRunnerForCli(
   // runner it could start using again.
   active = null;
   try {
-    return await runner.drain(reason, options);
+    const report = await runner.drain(reason, options);
+    if (report.stopUnconfirmed) throw new Error("stop-unconfirmed: Remote may restart. Retry remote down.");
+    return report;
   } finally {
     dispose();
   }

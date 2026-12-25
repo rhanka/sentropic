@@ -14,6 +14,8 @@ const manifest = JSON.parse(readFileSync(new URL('../../package.json', import.me
   bin?: Record<string, string>;
   files: readonly string[];
   engines?: { node?: string };
+  peerDependencies?: Record<string, string>;
+  peerDependenciesMeta?: Record<string, { optional?: boolean }>;
   exports: Record<string, { types?: string; import?: string }>;
 };
 
@@ -28,17 +30,25 @@ const EXPECTED_EXPORTS = [
   ['./workstation/terminal', 'workstation/terminal'],
   ['./workstation/process-pilot', 'workstation/process-pilot'],
   ['./workstation/lane-pilot', 'workstation/lane-pilot'],
+  ['./workstation/agent-terminal', 'workstation/agent-terminal'],
 ] as const;
 
 describe('cluster-mesh workstation package surface', () => {
-  it('declares version 0.50.0 and preserves the node:sqlite engines floor', () => {
-    expect(manifest.version).toBe('0.50.0');
+  it('declares version 0.54.0 and preserves the node:sqlite engines floor', () => {
+    expect(manifest.version).toBe('0.54.0');
     expect(manifest.engines?.node).toBe('>=24.15.0 <25.0.0 || >=25.9.0');
   });
 
   it('publishes the command of the local service with its unit, its plugin and its guide', () => {
     expect(manifest.bin?.['cluster-mesh']).toBe('./dist/workstation/local/cli.js');
     expect(manifest.files).toEqual(expect.arrayContaining(['assets/local', 'assets/memory-host', 'docs/memory-workstation.md']));
+    expect(manifest.files).toContain('assets/claude-live-text');
+  });
+
+  it('publishes the stp command with an optional chat-core peer', () => {
+    expect(manifest.bin?.['cluster-mesh-stp']).toBe('./dist/workstation/agent-terminal/cli.js');
+    expect(manifest.peerDependencies?.['@sentropic/chat-core']).toBe('^0.3.4');
+    expect(manifest.peerDependenciesMeta?.['@sentropic/chat-core']?.optional).toBe(true);
   });
 
   it('exports every workstation subpath with dist import and types', () => {

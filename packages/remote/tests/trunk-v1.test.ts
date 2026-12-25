@@ -7,7 +7,7 @@ import type { BrokerAudit } from '../src/audit/broker.ts';
 import type { BrokerSocket, TrunkFrame } from '../src/broker/protocol.ts';
 import { canonicalBytes, encodeRecord, FrameDecoder } from '../src/server/jcs-wire.ts';
 import { createTrunkAdapter } from '../src/server/trunk-v1.ts';
-import type { TrunkAdapter, TrunkTransport, UpgradeSocket } from '../src/server/trunk-v1.ts';
+import type { TrunkAdapter, TrunkConfig, TrunkTransport, UpgradeSocket } from '../src/server/trunk-v1.ts';
 import { Clock } from './fixtures/broker/scenario.ts';
 
 const keys = generateKeyPairSync('ed25519');
@@ -32,6 +32,11 @@ class Peer implements UpgradeSocket {
   onClose(listener: () => void) { this.#close = listener; }
 
   send(record: unknown) { this.#message(encodeRecord(record, 32_768)); }
+  raw(body: Buffer) {
+    const size = Buffer.alloc(4);
+    size.writeUInt32BE(body.length);
+    this.#message(Buffer.concat([size, body]));
+  }
   hangUp() { this.#close(); }
 
   records(): Record<string, unknown>[] {
@@ -46,9 +51,8 @@ class Peer implements UpgradeSocket {
   }
 }
 
-function harness(authority?: () => {
-  brokerGeneration: number; bootId: string; stateGeneration: number; trunkId: string; authorityExpiresAtMs: number;
-}, expiresAt = Infinity, operate = true) {
+function harness(authority?: TrunkConfig['authority'], expiresAt = Infinity, operate = true,
+  beforeLookup: () => void | Promise<undefined> = () => {}) {
   const clock = new Clock();
   const events: string[] = [];
   const received: { record: unknown; bytes: number | undefined }[] = [];
@@ -63,6 +67,8 @@ function harness(authority?: () => {
     tenantId: 'sentropic',
     userId: 'owner',
     lookup: (nodeId, ref) => {
+      const failed = beforeLookup();
+      if (failed) return failed;
       const key = approvedKey({ nodeId: 'workstation-1', enrollmentRef: 'remote-pinned-node', publicKey: keys.publicKey })(nodeId, ref);
       return key && { ...key, expiresAt, operate };
     },
@@ -142,6 +148,80 @@ function stateApplied(peer: Peer, s = 2) {
   const imageSha256 = createHash('sha256').update(canonicalBytes(begin)).digest('hex');
   return { v: 1, t: 'state.applied', ch: 0, s, syncGeneration: 1, stateRevision: 0, imageSha256 };
 }
+
+for (const phase of ['auth', 'activation', 'sweep'] as const) {
+  test(`should let the workstation retry a failed ${phase} lookup without declaring its key invalid`, async () => {
+    let down = false;
+    const { adapter, admissions } = harness(undefined, Infinity, true, () => {
+      if (down) return Promise.reject(new Error('statement timeout'));
+    });
+    const { peer } = connected(adapter);
+    down = phase === 'auth';
+    peer.send(auth(challenge(peer.last('hello'))));
+    if (!down) {
+      down = phase === 'activation';
+      peer.send(stateApplied(peer));
+    }
+    if (!down) {
+      down = true;
+      adapter.sweep();
+    }
+    await new Promise(resolve => setImmediate(resolve));
+    const failure = peer.last('err');
+    assert.equal(failure.code, 'broker-generation-unconfirmed');
+    assert.equal(failure.retryable, true);
+    assert.equal(peer.closes, 1);
+    assert.equal(adapter.activeLinkCount(), 0);
+    assert.equal(admissions.length, phase === 'sweep' ? 1 : 0);
+    down = false;
+    const next = connected(adapter).peer;
+    next.send(auth(challenge(next.last('hello'))));
+    next.send(stateApplied(next));
+    assert.equal(adapter.activeLinkCount(), 1);
+  });
+}
+
+test('should distinguish an empty answer from a synchronous database failure', async () => {
+  let missing = false;
+  const { adapter } = harness(undefined, Infinity, true, () => {
+    if (missing) return Promise.resolve(undefined);
+    throw new Error('unavailable');
+  });
+  const malformed = connected(adapter).peer;
+  malformed.send({ ...auth(challenge(malformed.last('hello'))), nodeId: '' });
+  assert.equal(malformed.last('err').code, 'invalid-record');
+  for (const absent of [false, true]) {
+    missing = absent;
+    const { peer } = connected(adapter);
+    peer.send(auth(challenge(peer.last('hello'))));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(peer.last('err').code, absent ? 'identity-mismatch' : 'broker-generation-unconfirmed');
+    assert.equal(peer.last('err').retryable, !absent);
+  }
+});
+
+test('should let a workstation retry when authority is missing before ready', () => {
+  const { adapter, admissions } = harness(() => undefined);
+  const { peer } = connected(adapter);
+  peer.send(auth(challenge(peer.last('hello'))));
+  const error = peer.last('err');
+  assert.equal(error.code, 'broker-generation-unconfirmed');
+  assert.equal(error.retryable, true);
+  assert.equal(admissions.length, 0);
+  assert.equal(peer.closes, 1);
+});
+
+test('should mark expired authority at ready and a lost generation as retryable', () => {
+  const { adapter } = harness(() => ({
+    brokerGeneration: 1, bootId: 'boot', stateGeneration: 1, trunkId: '', authorityExpiresAtMs: 0,
+  }));
+  const { peer } = connected(adapter);
+  peer.send(auth(challenge(peer.last('hello'))));
+  assert.equal(peer.last('err').retryable, true);
+  const pending = connected(adapter).peer;
+  adapter.closeTrunk('unconfirmed');
+  assert.equal(pending.last('err').retryable, true);
+});
 
 test('should expose a canonical hello challenge bound to the pinned node tuple without leaking nodeId', () => {
   const { adapter } = harness();
@@ -304,7 +384,7 @@ test('should send kill to every active trunk, wait for bye, and disconnect it', 
   const { peer } = connected(adapter);
   peer.send(auth(challenge(peer.last('hello'))));
   peer.send(stateApplied(peer));
-  const killDone = adapter.killAll();
+  const killDone = adapter.killAll({ revokeKey: true });
   assert.equal(peer.last('kill').ch, 0);
   const kill = peer.last('kill');
   peer.send({ v: 1, t: 'bye', ch: 0, s: 3, reason: 'killed', killId: kill.killId });
@@ -349,6 +429,19 @@ test('should forward the workstation opaque terminal generation verbatim, never 
   assert.equal(second.received.at(-1)?.record.generation, generation);
 });
 
+// h2a names the instance only when it grants control. The broker reads the rest by channel.
+test('should hand a refusal or a loss of control that names only its channel to the broker', () => {
+  const { adapter, received } = harness();
+  const { peer } = connected(adapter);
+  peer.send(auth(challenge(peer.last('hello'))));
+  peer.send(stateApplied(peer));
+  const states = [{ state: 'refused-recent-human' }, { state: 'released', epoch: 7 }];
+  states.forEach((state, index) => peer.send({ v: 1, t: 'term.ctl.state', ch: 2, s: 3 + index, sid: 'sess-1', ...state }));
+  assert.deepEqual(received.map(({ record }) => record), states.map((state, index) =>
+    ({ v: 1, t: 'term.ctl.state', ch: 2, s: 3 + index, sid: 'sess-1', ...state })));
+  assert.equal(peer.closes, 0);
+});
+
 // Row 18 (R2 B1, amendment 6): `stateGeneration` is fixed for the life of a link.
 test('should cap broker renewals and close at the workstation deadline without a sweep', () => {
   const authority = { brokerGeneration: 1, bootId: 'boot-test', stateGeneration: 1, trunkId: '', authorityExpiresAtMs: 1000 };
@@ -391,6 +484,7 @@ test('should close a trunk link instead of renewing it under a drifted state gen
   assert.equal(renewed, 0, 'no link may be renewed under a drifted state generation');
   assert.deepEqual(peer.records().filter((record) => record.t === 'authority.renew'), []);
   assert.equal(peer.records().at(-1)?.code, 'broker-generation-unconfirmed');
+  assert.equal(peer.last('err').retryable, true);
   assert.ok(peer.closes > 0, 'the link is closed so the workstation re-handshakes');
   assert.equal(h.adapter.activeLinkCount(), 0);
 });
@@ -402,6 +496,52 @@ function chatPeer() {
   peer.send(stateApplied(peer));
   return { peer, socket: admissions[0]!.socket, received };
 }
+
+test('the trunk forwards a filled terminal gap to the broker unchanged', () => {
+  const { peer, received } = chatPeer();
+  const gap = { v: 1, t: 'term.gap', ch: 2, s: 3, fromSeq: 1, toSeq: 8, filled: true };
+  peer.send(gap);
+  assert.deepEqual(received.at(-1)?.record, gap);
+});
+
+test('only an admitted workstation can send a canonical channel-zero summary, ignored extensions consume sequence', () => {
+  const notice = { v: 1, t: 'x-sx-summary', ch: 0, sid: 'one', shareRevision: 'a'.repeat(22),
+    name: 'Review', state: 'waiting', lastLine: 'Ready', activity: 'waiting_human' };
+  const early = harness();
+  const waiting = connected(early.adapter).peer;
+  waiting.send({ ...notice, s: 1 });
+  assert.deepEqual([early.received.length, waiting.closes], [0, 0]);
+  const { peer, received } = chatPeer();
+  peer.send({ ...notice, ch: 1, s: 3 });
+  peer.send({ ...notice, s: 4, extra: 'é'.repeat(4096) });
+  peer.raw(Buffer.from(JSON.stringify({ ...notice, s: 5 })));
+  peer.raw(Buffer.from('{"ch":0,"s":6,"t":"x-sx-summary","v":1,"x":1e400}'));
+  peer.raw(Buffer.from('{"ch":0,"s":7,"t":"x-sx-summary","v":1,"x":' + '['.repeat(3000) + ']'.repeat(3000) + '}'));
+  const broken = Buffer.from(canonicalBytes({ ...notice, s: 8 }));
+  broken[broken.indexOf('Review')] = 0xff;
+  peer.raw(broken);
+  const record = { ...notice, s: 9 };
+  peer.raw(Buffer.from(trunkRecordJcsBytes(record)));
+  assert.deepEqual(received, [{ record, bytes: canonicalBytes(record).length }]);
+  assert.equal(peer.closes, 0);
+});
+
+test('a summary sent after a key revocation never reaches the broker and the bye still ends the kill', async () => {
+  const { adapter, events, received } = harness();
+  const { peer } = connected(adapter);
+  peer.send(auth(challenge(peer.last('hello'))));
+  peer.send(stateApplied(peer));
+  const killDone = adapter.killAll({ revokeKey: true });
+  const { killId } = peer.last('kill');
+  peer.send({ v: 1, t: 'x-sx-summary', ch: 0, s: 3, sid: 'one', shareRevision: 'a'.repeat(22),
+    name: 'Review', state: 'waiting', lastLine: 'Ready', activity: 'waiting_human' });
+  peer.send({ v: 1, t: 'bye', ch: 0, s: 4, reason: 'killed', killId });
+  await killDone;
+  assert.deepEqual(received, []);
+  assert.equal(peer.closes, 1);
+  assert.equal(adapter.activeLinkCount(), 0);
+  assert.ok(events.includes('disconnected'));
+});
 
 test('M4 vectors preserve both sequences, both decisions and exact encoded credit', () => {
   const { peer, socket, received } = chatPeer();

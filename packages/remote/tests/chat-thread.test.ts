@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
-import { joined, projection, turnsOf } from '../src/ui/chat/model.ts';
+import { above, joined, projection, turnsOf } from '../src/ui/chat/model.ts';
 import type { Message, Permission } from '../src/ui/chat/model.ts';
 import { subjectOf, threadView } from '../src/ui/chat/thread.ts';
 import type { Reading } from '../src/ui/chat/thread.ts';
@@ -76,6 +76,7 @@ test('the line of a tool says what it is about, without the rest of its path', (
     ['{"command":"npm run build\\nnpm run lint"}', 'npm run build'], ['{"file_path":"/home/someone/work/src/weekly.ts","content":"x"}', 'weekly.ts'],
     ['{"file_path":"C:\\\\work\\\\weekly.ts"}', 'weekly.ts'], ['{"pattern":"TODO","path":"src"}', 'TODO'],
     ['{"command":"npm ru', 'npm ru'], ['{"command":"caf\\u00', 'caf'], ['{"command":"a\\', 'a'],
+    ['{"command":"ls\\r\\nrm x"}', 'ls'], ['{"file_path":"/work/\\u202etxt.exe"}', '\\u202etxt.exe'],
     ['{"other":1}', undefined], ['', undefined], ['{"command":""}', undefined],
   ] as const) assert.equal(subjectOf(args), subject, args);
   assert.equal(subjectOf(JSON.stringify({ command: '👋'.repeat(300) })), '👋'.repeat(120));
@@ -129,10 +130,12 @@ test('a request says what the agent waits for, and leads to the terminal', (t) =
     return [...root.querySelector('.st-chatPermission')!.children].map(({ textContent }) => textContent);
   };
   const long = 'make chart && '.repeat(214) + 'end…';
-  const [terminal, away] = ['Answer in the terminal', 'The detail is in the terminal.'];
-  assert.deepEqual(said('Bash', 'Draw the charts', long), ['Claude is waiting for your permission', 'Draw the charts', long, terminal]);
+  const [terminal, away, rest] = ['Answer in the terminal', 'The detail is in the terminal.', 'The rest is in the terminal.'];
+  assert.deepEqual(said('Bash', 'Draw the charts', long), ['Claude is waiting for your permission', 'Draw the charts', long, rest, terminal]);
   assert.deepEqual(said('AskUserQuestion', 'Which week?', 'This one\nThe last one'), ['Claude is asking you a question', 'Which week?', 'This one\nThe last one', terminal]);
-  assert.deepEqual(said('ExitPlanMode', 'ExitPlanMode', '{"plan":"1. Draw"}'), ['Claude suggests a plan', 'ExitPlanMode', '{"plan":"1. Draw"}', terminal]);
+  assert.deepEqual(said('ExitPlanMode', 'ExitPlanMode', '1. Draw'), ['Claude suggests a plan', '1. Draw', terminal], 'the name of a tool says nothing more');
+  assert.deepEqual(said('ExitPlanMode', 'Draw them in blue', '1. Draw'), ['Claude suggests a plan', 'Draw them in blue', '1. Draw', terminal]);
+  assert.deepEqual(said('Bash', 'Bash', 'ls'), ['Claude is waiting for your permission', 'Bash', 'ls', terminal], 'here it does');
   assert.deepEqual(said('unknown', 'permission prompt', 'terminal'), ['Claude is waiting for your permission', away, terminal]);
   assert.deepEqual(said('unknown', 'input needed', 'terminal'), ['Claude is waiting for your answer', away, terminal]);
   assert.deepEqual(said('Bash', 'input needed', 'ls', ''), ['The agent is waiting for your permission', 'input needed', 'ls', terminal]);
@@ -142,6 +145,42 @@ test('a request says what the agent waits for, and leads to the terminal', (t) =
   assert.equal(answers, 1);
 });
 
+/** What a workstation sends of a text: up to 3,000 bytes, as they are written in its record. */
+function sentOf(text: string) {
+  const fits = (words: string) => new TextEncoder().encode(JSON.stringify(words)).length <= 3_000;
+  if (fits(text)) return text;
+  const letters = [...text].slice(0, 3_000);
+  while (!fits(letters.join('') + '…')) letters.pop();
+  return letters.join('') + '…';
+}
+
+test('a request that the workstation cut says where its rest is', (t) => {
+  const { root, render } = mounted(t);
+  const said = (detail: string, target: string, toolName = 'ExitPlanMode') => {
+    const messages = turnsOf(saveReport({ toolName, detail, target }));
+    render(messages, { working: true, requests: requestsIn(messages) });
+    return [...root.querySelector('.st-chatPermission')!.children].map(({ textContent }) => textContent).slice(-2);
+  };
+  const [rest, terminal] = ['The rest is in the terminal.', 'Answer in the terminal'];
+  for (const line of ['1. Draw one chart for each day.\n', '1. Dessine l’été, puis « l’hiver ».\n', '図表を描く\n', '\t"a\\b"\n', '👋 ']) {
+    const cut = sentOf(line.repeat(600));
+    assert.ok(cut.endsWith('…'), line);
+    assert.deepEqual(said('ExitPlanMode', cut), [rest, terminal], line);
+    assert.deepEqual(said(cut, 'ls', 'Bash'), [rest, terminal], 'a reason is cut in the same way');
+  }
+  const whole = 'x'.repeat(2_998);
+  assert.equal(sentOf(whole), whole);
+  for (const target of [whole, '1. Draw, and so on…', '…']) assert.deepEqual(said('ExitPlanMode', target), [target, terminal]);
+});
+
+/** The order of the letters turned round, a letter without a width or without ink, a key of the terminal, half a letter. */
+const HIDDEN = [
+  ['\u202e', '\\u202e'], ['\u2066', '\\u2066'], ['\u200f', '\\u200f'], ['\u200b', '\\u200b'], ['\ufeff', '\\ufeff'], ['\u00ad', '\\u00ad'],
+  ['\u3164', '\\u3164'], ['\ufe0f', '\\ufe0f'], ['\u00a0', '\\u00a0'], ['\u2800', '\\u2800'], ['\u2028', '\\u2028'], ['\0', '\\u0000'],
+  ['\b', '\\u0008'], ['\x1b', '\\u001b'], ['\r', '\\u000d'], ['\x7f', '\\u007f'], ['\x85', '\\u0085'], ['\ue000', '\\ue000'],
+  ['\u{e0041}', '\\udb40\\udc41'], ['\ud800', '\\ud800'],
+];
+
 test('a request shows what an eye cannot see, and no command passes for another one', (t) => {
   const { root, render } = mounted(t);
   const said = (toolName: unknown, detail: unknown, target: unknown) => {
@@ -150,13 +189,7 @@ test('a request shows what an eye cannot see, and no command passes for another 
     const [, reason, code] = [...root.querySelector('.st-chatPermission')!.children];
     return [code.getAttribute('aria-label'), reason.textContent, code.textContent];
   };
-  // The order of the letters turned round, a letter without a width or without ink, a key of the terminal, half a letter.
-  for (const [hidden, shown] of [
-    ['\u202e', '\\u202e'], ['\u2066', '\\u2066'], ['\u200f', '\\u200f'], ['\u200b', '\\u200b'], ['\ufeff', '\\ufeff'], ['\u00ad', '\\u00ad'],
-    ['\u3164', '\\u3164'], ['\ufe0f', '\\ufe0f'], ['\u00a0', '\\u00a0'], ['\u2800', '\\u2800'], ['\u2028', '\\u2028'], ['\0', '\\u0000'],
-    ['\b', '\\u0008'], ['\x1b', '\\u001b'], ['\r', '\\u000d'], ['\x7f', '\\u007f'], ['\x85', '\\u0085'], ['\ue000', '\\ue000'],
-    ['\u{e0041}', '\\udb40\\udc41'], ['\ud800', '\\ud800'],
-  ]) {
+  for (const [hidden, shown] of HIDDEN) {
     assert.deepEqual(said(`Ba${hidden}sh`, `Read${hidden} it`, `rm ${hidden}x # ls`), [`Ba${shown}sh`, `Read${shown} it`, `rm ${shown}x # ls`], shown);
   }
   // The lines and the tabs of a plan stay, and so do the letters of every language.
@@ -164,6 +197,31 @@ test('a request shows what an eye cannot see, and no command passes for another 
   assert.deepEqual(said('ExitPlanMode', plan, plan.replaceAll('\n', '\r\n')), ['ExitPlanMode', plan, plan]);
   const [name] = said('\u202e'.repeat(60_000), 'Read it', 'ls');
   assert.ok(name!.startsWith('\\u202e') && name!.length < 500, 'a name is short, whatever it holds');
+});
+
+test('the line of a call shows what an eye cannot see too, and so does what it asks for', (t) => {
+  const { root, render, line } = mounted(t);
+  const calls = tape('t');
+  HIDDEN.forEach(([hidden], at) => calls.tool('call-' + at, `Ba${hidden}sh`, { command: `${hidden}rm ${hidden}x # ls`, [`no${hidden}te`]: [`Read${hidden} it`] }));
+  render(turnsOf(calls.events));
+  for (const [, shown] of HIDDEN) {
+    const call = line(`Ba${shown}sh · ${shown}rm ${shown}x # ls · completed`);
+    call.click();
+    assert.equal(root.querySelector('.st-chatToolCall__body')!.textContent, `Requestcommand${shown}rm ${shown}x # lsno${shown}te- Read${shown} it`);
+    call.click();
+  }
+  const long = tape('long');
+  long.tool('long', '\u202e'.repeat(60_000), { command: 'ls' });
+  render(turnsOf(long.events));
+  const name = root.querySelector('.st-chatToolCall__name')!.textContent!;
+  assert.ok(name.startsWith('\\u202e') && name.length < 500, 'a name is short, whatever it holds');
+  // What is cut is cut between two letters.
+  for (const [command, shown] of [['c'.repeat(118) + '\u202e and more', 'c'.repeat(118)], ['c'.repeat(114) + '\u202e and more', 'c'.repeat(114) + '\\u202e']]) {
+    const cut = tape('cut');
+    cut.tool('cut', 'n'.repeat(63) + '👋👋', { command });
+    render(turnsOf(cut.events));
+    assert.ok(line(`${'n'.repeat(63)}👋… · ${shown} · completed`));
+  }
 });
 
 test('a request that lacks its tool, its reason or its content leads to the terminal, where the detail is', (t) => {
@@ -218,6 +276,21 @@ test('the top of the conversation offers what comes before, or says that it cann
   assert.match(root.querySelector('article')!.textContent!, /^Messages are missing here/);
 });
 
+test('the place above the first message goes with the last older page, and no line moves for it before', (t) => {
+  const { root, render } = mounted(t);
+  const kept = () => root.querySelector('.st-chatThread__past') !== null;
+  const turn = (id: string) => { const one = tape(id); one.user('Count the sales of ' + id + '.'); one.done(); return turnsOf(one.events); };
+  const [monday, friday, now] = ['monday', 'friday', 'today'].map(turn);
+  render(now, { older: 'unknown' });
+  render(now);
+  assert.equal(kept(), true, 'nothing came before: the line that the person reads stays where it is');
+  render([...friday, ...now], { older: 'offered' });
+  assert.equal(kept(), true);
+  render([...friday, ...now], { older: 'loading' });
+  render([...monday, ...friday, ...now]);
+  assert.equal(kept(), false);
+});
+
 test('a reader above the end keeps the same line, also when the beginning of its text arrives', (t) => {
   const { view, element, render } = mounted(t);
   const end = tape('t');
@@ -242,4 +315,81 @@ test('a reader above the end keeps the same line, also when the beginning of its
   assert.deepEqual(restored, [{ ...anchor, character: 7 + 'first half, '.length }]);
   view.keep(undefined, () => render([...turnsOf(weeklyReport()), ...turnsOf(whole.events)]));
   assert.deepEqual(restored[1], anchor, 'also when older messages come above it');
+});
+
+/** A reader whose place the test gives, as there is no layout here, and the places that the thread gets back. */
+function reader(element: any) {
+  const place = { now: undefined as object | undefined, restored: [] as object[] };
+  Object.defineProperties(element, {
+    atBottom: { get: () => false }, captureAnchor: { value: () => place.now }, restoreAnchor: { value: (anchor: object) => { place.restored.push(anchor); return true; } },
+  });
+  return place;
+}
+const LOOK = 'I look at the next one of these files, and at the numbers that it gives for the whole week.';
+const CHART = 'Then the chart of the week, with one point for each of its days and the total of all seven under it.';
+const told = (streamId: string, tell: (turn: ReturnType<typeof tape>) => void) => { const turn = tape(streamId); tell(turn); return turnsOf(turn.events); };
+/** What the page shows once a newer reading has come. */
+const after = (shown: readonly Message[], newer: readonly Message[]) => joined([above(shown, newer).messages, newer], true);
+
+test('who reads after a missing part keeps their line when a newer reading brings this part, and tells all of it as one answer', (t) => {
+  const { view, element, render } = mounted(t);
+  const place = reader(element);
+  const shown = [...told('t', (turn) => turn.words('First the numbers. ' + LOOK)), { ...told('end', (turn) => turn.words(CHART + '\n\nDone.'))[0], gap: true }];
+  const newer = told('other', (turn) => turn.words(LOOK + ' It is right.\n\n' + CHART + '\n\nDone. Nothing is left.'));
+  render(shown);
+  const [head, tail] = element.props.messages;
+  const whole = `First the numbers. ${LOOK} It is right.\n\n${CHART}\n\nDone. Nothing is left.`;
+  const from = whole.indexOf(CHART);
+  // In the middle of a line, on an empty one, in the last word, then a text that begins in sight.
+  for (const at of [
+    { offset: -40, character: CHART.indexOf('one point'), line: -8 }, { offset: -80, character: CHART.length + 1, line: 3 },
+    { offset: -90, character: (CHART + '\n\nDo').length, line: 0 }, { offset: 25 },
+  ]) {
+    render(shown);
+    place.now = { messageId: tail.id, blockId: tail.blocks[0].id, ...at };
+    view.keep(undefined, () => render(after(shown, newer)));
+    assert.equal(element.props.messages[0].blocks[0].text, whole);
+    assert.deepEqual(place.restored.pop(), { ...at, messageId: head.id, blockId: head.blocks[0].id, character: from + (at.character ?? 0) });
+  }
+});
+
+test('who reads an answer that is told again from before its beginning keeps their line, whatever the new reading calls it', (t) => {
+  for (const name of ['t', 'other']) {
+    const { view, element, render } = mounted(t);
+    const place = reader(element);
+    const shown = [{ ...told('t', (turn) => turn.words(CHART))[0], gap: true }];
+    render(shown);
+    const [{ id, blocks: [block] }] = element.props.messages;
+    place.now = { messageId: id, blockId: block.id, offset: -40, character: 30 };
+    view.keep(undefined, () => render(after(shown, told(name, (turn) => turn.words(LOOK + ' ' + CHART + ' Done.')))));
+    const [answer] = element.props.messages;
+    assert.deepEqual(place.restored, [{ messageId: answer.id, blockId: answer.blocks[0].id, offset: -40, character: LOOK.length + 1 + 30 }], name);
+  }
+});
+
+test('a call that is told again inside another answer stays open, and in its place', (t) => {
+  const { view, element, render, line, root } = mounted(t);
+  const place = reader(element);
+  const read = (turn: ReturnType<typeof tape>) => { turn.tool('read', 'Read', { file_path: 'day.csv' }, 'Seven days.'); turn.words(CHART); };
+  const shown = [...told('t', (turn) => turn.words(LOOK)), { ...told('end', read)[0], gap: true }];
+  render(shown);
+  line('Read · day.csv · completed').click();
+  const [head, { id, blocks: [call] }] = element.props.messages;
+  place.now = { messageId: id, blockId: call.id, offset: 12 };
+  view.keep(undefined, () => render(after(shown, told('other', (turn) => { turn.words(LOOK + ' It is right.'); read(turn); }))));
+  assert.equal(element.props.messages.length, 1);
+  assert.deepEqual(place.restored, [{ messageId: head.id, blockId: call.id, offset: 12 }]);
+  assert.match(root.textContent!, /Seven days\./, 'it is still open');
+});
+
+test('a line that nobody tells again leaves the thread where it is', (t) => {
+  const { view, element, render } = mounted(t);
+  const place = reader(element);
+  const shown = told('t', (turn) => turn.words(LOOK));
+  render(shown);
+  const [{ id, blocks: [{ id: blockId }] }] = element.props.messages;
+  place.now = { messageId: id, blockId, offset: -40, character: 7 };
+  // The person has asked for the very same words: they are not the answer that was read.
+  view.keep(undefined, () => render(told('new', (turn) => { turn.user(LOOK); turn.words(CHART); })));
+  assert.deepEqual(place.restored, [place.now]);
 });

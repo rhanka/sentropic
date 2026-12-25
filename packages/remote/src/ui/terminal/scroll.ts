@@ -82,6 +82,8 @@ export function scrollTerminal(host: HTMLElement, terminal: Terminal, moved: () 
 
   /** After any change of the lines or of the frame. */
   function settle() {
+    // Also before the first drawing, when no row has a height yet: what is drawn next has no width.
+    if (!host.clientHeight) hidden = true;
     const height = parseFloat(row()?.height ?? '') || 0;
     if (!height) return;
     if (height !== cell) {
@@ -90,10 +92,14 @@ export function scrollTerminal(host: HTMLElement, terminal: Terminal, moved: () 
     }
     host.style.setProperty('--remote-grid', Math.round(terminal.rows * cell) + 'px');
     host.style.setProperty('--remote-older', Math.round(buffer().baseY * cell) + 'px');
-    if (!host.clientHeight) { hidden = true; return; }
+    if (!host.clientHeight) return;
     if (hidden) {
       hidden = false;
       host.scrollLeft = left;
+      // Out of sight a letter has no width: one that is drawn there for the first time takes one cell too many. The library
+      // keeps no such width, but by itself it draws a row again only once the program has written. It counts the rows from
+      // the first one in sight, however many lines are above it.
+      terminal.refresh(0, terminal.rows - 1);
     }
     const now = foot();
     if (now >= end || end > host.scrollHeight - host.clientHeight) {
@@ -109,6 +115,13 @@ export function scrollTerminal(host: HTMLElement, terminal: Terminal, moved: () 
     if (Math.abs(host.scrollTop - top) >= 1) host.scrollTop = top;
     show();
     moved();
+  }
+
+  /** Sideways only: to the column where the next letter goes. */
+  function toColumn() {
+    const letter = parseFloat(row()?.width ?? '') / terminal.cols || 0;
+    const left = buffer().cursorX * letter;
+    if (left < host.scrollLeft || left + 4 * letter > host.scrollLeft + host.clientWidth) host.scrollLeft = left - host.clientWidth / 2;
   }
 
   host.addEventListener('scroll', () => {
@@ -166,15 +179,14 @@ export function scrollTerminal(host: HTMLElement, terminal: Terminal, moved: () 
     },
     /** To the end, and to the column where the next letter goes. */
     toEnd() {
-      const { baseY, cursorX, cursorY } = buffer();
+      const { baseY, cursorY } = buffer();
       if (!following || (baseY + cursorY) * cell < top) {
         [following, end, reached] = [true, 0, -1];
         settle();
       }
-      const letter = parseFloat(row()?.width ?? '') / terminal.cols || 0;
-      const left = cursorX * letter;
-      if (left < host.scrollLeft || left + 4 * letter > host.scrollLeft + host.clientWidth) host.scrollLeft = left - host.clientWidth / 2;
+      toColumn();
     },
+    toColumn,
     dispose() {
       events.abort();
       clearTimeout(still);
