@@ -5,7 +5,7 @@ export class GatewayControlError extends Error {
   constructor(readonly code: string) { super('gateway control operation refused'); }
 }
 
-export const createSocketControlTransport = (controlSocket: string): ControlTransport => ({
+export const createSocketControlTransport = (controlSocket: string, timeoutMs = 5_000): ControlTransport => ({
   invoke(op, args, token) {
     const body = JSON.stringify({ op, args, token });
     if (Buffer.byteLength(body) > 65_536) return Promise.reject(new GatewayControlError('CONTROL-BAD-BODY'));
@@ -29,7 +29,8 @@ export const createSocketControlTransport = (controlSocket: string): ControlTran
           } catch { reject(new GatewayControlError('CONTROL-BAD-BODY')); }
         });
       });
-      req.setTimeout(5_000, () => req.destroy());
+      const deadline = setTimeout(() => req.destroy(), timeoutMs);
+      req.once('close', () => clearTimeout(deadline));
       req.on('error', () => reject(new GatewayControlError('CONTROL-UNAVAILABLE')));
       req.end(body);
     });

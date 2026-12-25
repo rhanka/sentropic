@@ -8,6 +8,7 @@
  */
 import { createHash, timingSafeEqual } from 'node:crypto';
 
+import type { GatewayAccountControl } from './host-types.js';
 import { GatewaySessionService } from '../session-service.js';
 import type { CaptureVaultPort } from '../ports/capture-vault.js';
 
@@ -39,7 +40,7 @@ export class ControlServer {
   private readonly controlDigest: Buffer;
   private readonly ownerScopeRef: string;
 
-  constructor(private readonly options: { service: GatewaySessionService; controlToken: string; ownerScopeRef: string; beforeAcquire?: (input: Record<string, unknown>) => Promise<void>; captureVault?: CaptureVaultPort }) {
+  constructor(private readonly options: { service: GatewaySessionService; controlToken: string; ownerScopeRef: string; beforeAcquire?: (input: Record<string, unknown>) => Promise<void>; captureVault?: CaptureVaultPort; accounts?: GatewayAccountControl }) {
     if (!options.controlToken || options.controlToken.length < 16) {
       throw new ControlAuthError();
     }
@@ -61,6 +62,13 @@ export class ControlServer {
     if (supplied.ownerScopeRef !== undefined && supplied.ownerScopeRef !== this.ownerScopeRef) throw new ControlAuthError();
     const input = { ...supplied, ownerScopeRef: this.ownerScopeRef };
     switch (op) {
+      case 'importMistralKey':
+        if (!this.options.accounts || typeof supplied.apiKey !== 'string') throw new ControlOpError(op);
+        try { return await this.options.accounts.importMistralKey(supplied.apiKey); }
+        catch { throw new Error('Mistral API key could not be saved'); }
+      case 'listAccounts':
+        if (!this.options.accounts) throw new ControlOpError(op);
+        return this.options.accounts.listAccounts();
       case 'acquireSession':
         await this.options.beforeAcquire?.(input);
         return this.service.acquireSession(input as never);
