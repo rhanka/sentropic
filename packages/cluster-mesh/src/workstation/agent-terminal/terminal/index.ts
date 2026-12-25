@@ -65,7 +65,7 @@ export async function runTerminal(argv: readonly string[], parts: TerminalParts)
     clearInterval(poller);
     mail?.stop();
     mail = undefined;
-    conductor?.stop();
+    await conductor?.stop();
     if (memory && session) await memory.end(session.id).catch(() => {});
     if (loop) await loop.close();
     else await session?.close();
@@ -159,13 +159,14 @@ export async function runTerminal(argv: readonly string[], parts: TerminalParts)
       // A look that found nothing leaves no line.
       if (!same) await status();
       same = false;
-      const typed = schedule ? await schedule.read(keyboard!) : await keyboard!.read('> ', conductor?.wake());
+      const typed = schedule ? await schedule.read(keyboard!) : await keyboard!.read('> ', conductor?.wake(), false, conductor?.interrupt);
       if (typed.kind === 'wake') {
         await schedule?.tick(async () => mail?.poll(), text => perform(running => running.turn(text, { from: 'schedule' })));
         continue;
       }
       if (typed.kind === 'end') return 0;
       if (typed.kind === 'interrupt') {
+        conductor?.interrupt();
         if (Date.now() - interruptedAt < INTERRUPT_MS) return 0;
         interruptedAt = Date.now();
         screen.line('notice', TEXTS.interruptAgain);
@@ -222,7 +223,7 @@ export async function runTerminal(argv: readonly string[], parts: TerminalParts)
     const recording = memory?.state();
     if (recording?.on === false) screen.line('notice', TEXTS.memoryOff(recording.why));
     // Between a turn and the next question, a second Ctrl-C must not end stp.
-    const free = keyboard!.onInterrupt(() => {});
+    const free = keyboard!.onInterrupt(() => conductor?.interrupt());
     try { return await talk(); } finally { free(); }
   } catch (error) {
     screen.line('error', cause(error));

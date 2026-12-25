@@ -24,5 +24,6 @@ export interface Conductor {
   loop(word: string): string;
   /** `/seat`: the address of this session and who holds the seat. */
   seat(): Promise<string>;
-  stop(): void;
+  interrupt(): void;
+  stop(): Promise<void>;
 }

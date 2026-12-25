@@ -95,7 +95,7 @@ export async function runStp(argv: readonly string[], options: ProgramOptions = 
     const keyboard = options.parts?.keyboard ?? (process.stdin.isTTY && process.stdout.isTTY ? createKeyboard({ input: process.stdin, output: process.stdout }) : null);
     // Its lines come while the owner may be typing.
     const beside: Pick<typeof screen, 'line'> = { line: (kind, text) => { if (keyboard) keyboard.aside(() => screen.line(kind, text)); else screen.line(kind, text); } };
-    const conductor: Conductor | null = conducts && messages ? createConductor({ settings, messages, screen: beside, mask: masked, state: () => stateOf(folder) }) : null;
+    const conductor: Conductor | null = conducts && messages ? createConductor({ settings, messages, env, screen: beside, mask: masked, state: () => stateOf(folder) }) : null;
     if (conducts) for (const notice of notices) screen.line('notice', notice);
 
     // A closed terminal or a polite stop: the running command must not stay behind.
@@ -104,7 +104,7 @@ export async function runStp(argv: readonly string[], options: ProgramOptions = 
       leaving = true;
       for (const out of [process.stdout, process.stderr]) out.on('error', () => { /* the terminal is gone */ });
       setTimeout(() => process.exit(EXIT_CODES[signal]), LEAVE_MS);
-      void Promise.allSettled([loop?.close(), messages?.close()]).then(() => models.stop()).finally(() => process.exit(EXIT_CODES[signal]));
+      void Promise.allSettled([conductor?.stop(), loop?.close(), messages?.close()]).then(() => models.stop()).finally(() => process.exit(EXIT_CODES[signal]));
     };
     for (const signal of ['SIGHUP', 'SIGTERM'] as const) {
       const act = (): void => leave(signal);
