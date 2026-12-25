@@ -324,7 +324,7 @@ async function success(page) {
   await page.getByRole('button', { name: 'Conversation', exact: true }).click();
   const draft = page.locator('st-chat-composer textarea');
   await draft.fill('unsent local text');
-  await page.getByRole('button', { name: 'Sessions', exact: true }).click();
+  await page.getByRole('button', { name: 'Back to the sessions', exact: true }).click();
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name: 'Terminal', exact: true }).click();
   assert.ok(await terminal.evaluate(node => node === document.getElementById('terminal-panel')));
