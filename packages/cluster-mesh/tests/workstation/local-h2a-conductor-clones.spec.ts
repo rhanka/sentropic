@@ -286,6 +286,56 @@ describe.skipIf(process.platform !== 'linux')('one conductor per local clone', (
 });
 
 describe.skipIf(process.platform !== 'linux')('delegation boundaries', () => {
+  it('does not cross a vacant copy to reach a different repository below it', () => {
+    const { main, copy, open, grant, grantor, a } = fixture();
+    const middle = join(main, 'copy'), inner = join(middle, 'inner');
+    renameSync(copy, middle);
+    mkdirSync(inner);
+    fixtureCommit(inner, 'inner');
+    const holder = open(a, main), control = open(grantor, main);
+    grant(a, main);
+    for (const caller of [holder, control]) expect(caller.delegate(inner)).toThrow(refused);
+  });
+
+  function traceGit(dir: string, failRoot = '', after = 0) {
+    const log = join(dir, 'calls');
+    writeFileSync(join(dir, 'git'), `#!/bin/sh
+echo "$2 $3" >> "$TRACE_CALLS"
+if [ "$2" = "$FAIL_ROOT" ] && [ "$(wc -l < "$TRACE_CALLS")" -gt ${after} ]; then
+  echo "fixture Git failure" >&2
+  exit 1
+fi
+PATH="$REAL_PATH" exec git "$@"
+`, { mode: 0o700 });
+    vi.stubEnv('TRACE_CALLS', log);
+    vi.stubEnv('FAIL_ROOT', failRoot);
+    vi.stubEnv('REAL_PATH', process.env.PATH);
+    vi.stubEnv('PATH', `${dir}:${process.env.PATH}`);
+  }
+
+  for (const role of ['CONTROL', 'conductor']) {
+    it(`reports caller Git failure for ${role} before authorizing a vacant repository`, () => {
+      const { dir, main, copy, grantor, open, grant, a } = fixture();
+      const nested = join(main, 'nested');
+      if (role === 'CONTROL') renameSync(copy, nested);
+      else { mkdirSync(nested); fixtureCommit(nested, 'nested'); }
+      const caller = open(role === 'CONTROL' ? grantor : a, main);
+      if (role !== 'CONTROL') grant(a, main);
+      traceGit(dir, main);
+      expect(caller.delegate(nested)).toThrow(expect.objectContaining({
+        message: expect.stringContaining(main + ': fixture Git failure'),
+      }));
+    });
+  }
+
+  it('reports a failed seat recheck after successful target binding', () => {
+    const { dir, main, a, open, grant } = fixture();
+    const holder = open(a, main);
+    grant(a, main);
+    traceGit(dir, main, 2);
+    expect(holder.delegate(main)).toThrow(/claim-clone-ambiguous/);
+  });
+
   async function routing({ dir, root, grantor }: ReturnType<typeof fixture>, cwd: string, peer: string, recipient?: string) {
     const tempRoot = join(dir, 'temps');
     mkdirSync(tempRoot);
@@ -370,7 +420,7 @@ PATH="$REAL_PATH" exec git "$@"
     expect(outer.delegate(nested, join(main, 'fresh'))).toThrow(refused);
   });
 
-  it('uses only the target repository seat below an occupied intermediate repository', () => {
+  it('respects an occupied intermediate repository above a vacant checkout', () => {
     const { main, open, grant, a, b } = fixture();
     const middle = join(main, 'middle'), inner = join(middle, 'inner');
     mkdirSync(inner, { recursive: true });
@@ -378,10 +428,12 @@ PATH="$REAL_PATH" exec git "$@"
     fixtureCommit(inner, 'inner');
     const holder = open(a, main);
     grant(a, main);
-    open(b, middle);
-    grant(b, middle);
-    expect(holder.delegate(middle)).toThrow(refused);
     expect(holder.delegate(inner)).not.toThrow();
+    const nearer = open(b, middle);
+    grant(b, middle);
+    expect(nearer.delegate(inner)).not.toThrow();
+    expect(holder.delegate(middle)).toThrow(refused);
+    expect(holder.delegate(inner)).toThrow(refused);
   });
 
   it('lets the main conductor and CONTROL delegate into an occupied linked worktree inside main', () => {

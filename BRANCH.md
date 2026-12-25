@@ -39,6 +39,7 @@
   - Include reason, impact, and rollback strategy.
 
 ## Feedback Loop
+- [x] BR05-EX1 allows `packages/cluster-mesh/src/workstation/local/h2a/runtime/onboarding-core.ts` to pass Git failure details to delegation. Existing callers retain the undefined return. Revert the optional callback and its use to roll back.
 - [ ] `attention`: the branch is stacked on `integ/cluster-mesh-0520`, which is not on `main`.
 - [x] Refuse delegation with a Git diagnostic when the target or its main worktree cannot be identified, including before the first commit.
 - [ ] `attention`: the package version stays 0.52.0, carried by the base; decide the release number before publication.
