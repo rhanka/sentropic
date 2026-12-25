@@ -13,7 +13,7 @@ import {
   stoppedHere,
 } from '../src/ui/catalogue/conn-state.ts';
 import { t as say } from '../src/ui/i18n/text.ts';
-import { readKillResult, readStopAnswer, stoppedAt } from '../src/ui/session-controls/kill.ts';
+import { readStopAnswer, stoppedAt } from '../src/ui/session-controls/kill.ts';
 
 // r4 §2.4 step 0: the frame of the site, with its ordered latches and its required-but-nullable generation.
 function connStateFrame(names: readonly string[], extra: Record<string, unknown> = {}) {
@@ -122,20 +122,6 @@ test('should read what a lift answered, and nothing from half an answer', () => 
     { control: 'active', latches: [], stateGeneration: 43 }, { control: 'active', latches: [] }]) {
     assert.equal(readRecoverySuccessBody(body), null);
   }
-});
-
-test('should read the kill result with fenced, persisted and workstationAcked as separate facts', () => {
-  assert.deepEqual(readKillResult({
-    fenced: true, persisted: false, workstationAcked: true, stateGeneration: '9007199254740993',
-  }), { fenced: true, persisted: false, workstationAcked: true, stateGeneration: '9007199254740993' });
-  assert.deepEqual(readKillResult({ fenced: true, persisted: true, workstationAcked: false }), {
-    fenced: true, persisted: true, workstationAcked: false, stateGeneration: null,
-  });
-  // fenced must be literally true: nothing else is a local fence.
-  assert.equal(readKillResult({ fenced: 'true', persisted: true, workstationAcked: true }), null);
-  assert.equal(readKillResult({ persisted: true, workstationAcked: true }), null);
-  // A numeric stateGeneration is not accepted: decimal string only.
-  assert.equal(readKillResult({ fenced: true, persisted: true, workstationAcked: true, stateGeneration: 7 }), null);
 });
 
 test('should take a stop for done only on its whole confirmation, under its own number', () => {

@@ -22,13 +22,10 @@ export const messages = {
   // Stop everything
   'stop.all': { en: 'Stop all', fr: 'Tout arrêter' },
   'stop.allName': { en: 'Stop all remote control', fr: 'Tout arrêter : contrôle à distance' },
-  'stop.sent': { en: 'Stop requested. Waiting for the answer…', fr: 'Arrêt demandé. En attente de la réponse…' },
   'stop.confirm': { en: 'Confirm stop all', fr: 'Confirmer l’arrêt' },
   'stop.cancel': { en: 'Cancel', fr: 'Annuler' },
   // The stop is one of the site alone: nothing is said of the workstation.
   'stop.explain': { en: 'Cuts remote access here. To reopen it, you will need your passkey.', fr: 'Coupe l’accès distant ici. Pour rouvrir, il faudra ta passkey.' },
-  'stop.signedOut': { en: 'Not stopped: your session ended. Sign in, then stop again.', fr: 'Pas arrêté : ta session a expiré. Connecte-toi, puis arrête de nouveau.' },
-  'stop.unconfirmed': { en: 'Stop unconfirmed. Try again. On the workstation: h2a remote kill', fr: 'Arrêt non confirmé. Réessaie. Sur le poste : h2a remote kill' },
   // Next to « not recorded yet »: the page goes on by itself, and nobody has to wait for it.
   'stop.noAnswer': {
     en: 'No answer: everything may not be stopped. This page sends the stop again by itself. You can also run on your workstation: h2a remote kill',
