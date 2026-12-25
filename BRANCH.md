@@ -104,6 +104,7 @@
   - [x] Ask the agreement on the local terminal only; record it in the share store.
   - [x] Gate every read on it; page older messages by single-use cursor, resumed where interrupted.
   - [x] Verify older pages against one continuous read across split lines, reordered tool results, withheld image data and scan deadlines.
+  - [x] Open verified conversations after a slow scan and retry older pages for up to three reads per request.
   - [ ] Lot gate: as Lot 1.
 
 - [ ] **Lot 5 — Stop and withdrawal**

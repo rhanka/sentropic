@@ -4,9 +4,12 @@ import { isDeepStrictEqual } from 'node:util';
 import { expect, it, vi } from 'vitest';
 import * as records from '../../../src/workstation/conversation/claude-record.js';
 import { ClaudeTurns, type TurnEvent } from '../../../src/workstation/conversation/claude-turns.js';
+import { History } from '../../../src/workstation/conversation/history.js';
 import { readPage, SNAPSHOT_LIMITS, type PageLimits, type TranscriptPage } from '../../../src/workstation/conversation/snapshot.js';
 import { identifyFile, MAX_LINE_BYTES, MAX_SCAN_BYTES } from '../../../src/workstation/conversation/transcript-file.js';
 import { answer, SESSION, temporaryFolder, toolResult, toolUse, turnEnd, user } from './fixtures.js';
+import { opened } from './poll.js';
+import { until } from './reader.js';
 
 const history = { turns: 20, events: 48, bytes: 48 * 1024, ms: 100 };
 
@@ -163,6 +166,67 @@ async function expireDuringScan(at: string, check: (now: () => number) => Promis
   } finally { spy.mockRestore(); }
 }
 
+it('opens a slow snapshot at the live boundary and leaves the whole large row for history', async ({ onTestFinished }) => {
+  const { stream, claude, sent, closed, older, pages } = await opened(8, null);
+  const hidden = toolUse('h', 'hidden', {}, 'Agent');
+  claude.append(user('u', 'go'), 'x'.repeat(MAX_SCAN_BYTES) + '\n', hidden,
+    answer('large', 'x'.repeat(220_000) + 'data:im', null));
+  let ms = 0;
+  const clock = vi.spyOn(performance, 'now').mockImplementation(() => ms += 100);
+  onTestFinished(() => { clock.mockRestore(); stream.close(); });
+  for (let i = 0; i < 4; i++) await stream.tick();
+  expect(sent).toEqual([]);
+  expect(closed).not.toHaveBeenCalled();
+  await expireDuringScan(hidden, async now => {
+    clock.mockImplementation(now);
+    await stream.tick();
+  });
+  expect(sent).toMatchObject([{ payload: { data: { status: 'capabilities',
+    metadata: { reason: 'partial-history', liveBoundary: 1 } } } }]);
+  claude.append(toolResult('r', 'hidden', 'PRIVATE'), answer('b', 'age/png;base64,PRIVATE', null), answer('c', 'live'));
+  await stream.tick();
+  expect(sent.at(-1)?.payload.data.delta.trim()).toBe('live');
+  older();
+  await until(() => pages.at(-1)?.last);
+  expect(pages.at(-1)?.event.data.delta).toMatch(/data:im$/);
+  expect(JSON.stringify([sent, pages])).not.toContain('PRIVATE');
+  expect(closed).not.toHaveBeenCalled();
+});
+
+it.each([2, 3])('answers once after %i slow reads and preserves the split cursor', async slow => {
+  const { stream, channel, producer, claude, lookup } = await opened();
+  claude.append(answer('a', 'x'.repeat(56_000)));
+  const session = (await lookup(claude.pid))!;
+  const start = (await readPage(session.transcript!, SESSION, history, undefined, () => 0))!;
+  const reader = new History(session, start, producer);
+  const request = (before: string | null) => reader.request({ v: 1, t: 'x-sx-history', s: 2, ch: channel.ch,
+    sid: channel.sid, producer, requestId: before ? 'retry' : 'first', before }, channel);
+  const pages: Record<string, any>[] = [];
+  const drain = () => reader.drain(channel, async () => true, async record => { pages.push(record); return true; });
+  expect(request(null)).toBe(true);
+  let ms = 0;
+  const clock = vi.spyOn(performance, 'now').mockImplementation(() => ms += 100);
+  try {
+    await drain();
+    await drain();
+    expect(pages).toEqual([]);
+    if (slow === 3) await drain();
+  } finally { clock.mockRestore(); }
+  if (slow === 3) {
+    expect(pages).toMatchObject([{ requestId: 'first', index: 0, last: true, partial: true, before: expect.any(String) }]);
+    expect(pages[0]).not.toHaveProperty('event');
+    await drain();
+    expect(request(null)).toBe(false);
+    expect(request(pages[0]!.before)).toBe(true);
+  }
+  await drain();
+  await drain();
+  expect(pages.filter(p => p.last)).toHaveLength(slow === 3 ? 2 : 1);
+  expect(pages.filter(p => p.event).map(p => p.event.kind)).toEqual(['status', 'content_delta', 'content_delta']);
+  expect(pages.at(-1)).toMatchObject({ requestId: slow === 3 ? 'retry' : 'first', last: true, before: null });
+  stream.close();
+});
+
 it('never starts or resumes a split with incomplete context after a scan timeout', async () => {
   const path = join(temporaryFolder(), 'split.jsonl');
   const ids = Array.from({ length: 8 }, (_, i) => `call${i}`);
@@ -171,12 +235,13 @@ it('never starts or resumes a split with incomplete context after a scan timeout
   writeFileSync(path, user('u', 'go') + calls.join('') + results('r', order, 'x'.repeat(7_000)));
   const file = (await identifyFile(path))!;
   await expireDuringScan(calls[1]!, async now => {
-    expect(await readPage(file, SESSION, history, undefined, now)).toBeNull();
+    expect(await readPage(file, SESSION, history, undefined, now)).toMatchObject({ events: [], partial: true, verified: true });
   });
   const page = (await readPage(file, SESSION, history, undefined, () => 0))!;
   expect(page.events).toHaveLength(6);
   await expireDuringScan(calls[1]!, async now => {
-    expect(await readPage(file, SESSION, history, page.before, now, undefined, page.prefix)).toBeNull();
+    expect(await readPage(file, SESSION, history, page.before, now, undefined, page.prefix))
+      .toMatchObject({ events: [], partial: true, before: page.before, prefix: page.prefix });
   });
   const retry = (await readPage(file, SESSION, history, page.before, () => 0, undefined, page.prefix))!;
   expect([...retry.events, ...page.events].flatMap(e => e.kind === 'tool_call_result' ? [e.data.toolCallId] : []))

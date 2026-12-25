@@ -19,6 +19,8 @@ export interface TranscriptPage {
   /** Revisit a prompt for its preceding done, or replay an over-limit row from the same context. */
   readonly prefix?: 'prompt' | { readonly from: number; readonly remaining: number };
   readonly partial: boolean;
+  /** No progress this read. Retry the same position, including any split. */
+  readonly retry?: true;
   readonly skipFragment: boolean;
   readonly verified: boolean;
 }
@@ -41,15 +43,15 @@ export async function readPage(
     if (end !== undefined && end > size) return null;
     const boundary = end ?? await lastBoundary(handle, size, expired);
     const translator = new ClaudeTurns(sessionId, cwd);
-    if (boundary === null) {
-      if (expired()) return null;
-      return { events: [], turns: translator, fileBytes: size, boundary: size, before: size - MAX_SCAN_BYTES,
-        partial: true, skipFragment: true, verified: false };
-    }
+    let verified = false;
+    // Preserve the translator's screening state for live rows, but send no uncertain suffix.
+    const defer = (): TranscriptPage => ({ events: [], turns: translator, fileBytes: size,
+      boundary: boundary ?? size, before: boundary ?? size, prefix, partial: true, retry: true,
+      skipFragment: boundary === null, verified });
+    if (boundary === null) return defer();
     const lines: TranscriptLine[] = [];
     const split = prefix === 'prompt' ? undefined : prefix;
     let starts = 0;
-    let verified = false;
     let lastComplete = 0;
     let afterEnd = 0;
     let newestPrompt: number | undefined;
@@ -74,8 +76,8 @@ export async function readPage(
       // Even a partial page needs the prompt and visible calls of its newest turn.
       return starts < limits.turns && (!starts || lines.length < limits.events);
     }, MAX_SCAN_BYTES - (end === undefined ? size - boundary : 0), expired);
+    if (expired() && (split || !verified)) return defer();
     if (split && scan.before !== split.from) return null;
-    if (expired() && (split || !lines.length)) return null;
     // Without the prompt, leave the interrupted turn (including its done) for the older scan.
     if (!split && scan.before > 0) lines.length = lastComplete || afterEnd || lines.length;
     let missingContext = !split && scan.before > 0 && !lastComplete && !afterEnd;
@@ -87,7 +89,7 @@ export async function readPage(
     for (const line of context.reverse()) {
       // An incomplete replay could authorize a result after the call was hidden or closed.
       if (expired()) {
-        if (split) return null;
+        if (split) return defer();
         translator.end();
         missingContext = true;
         break;
@@ -140,7 +142,7 @@ export async function readPage(
       else if (first > row.first) {
         // Keep the row together unless even an empty page cannot hold it.
         if (row.after < events.length && pageStart(row.after, row.first) === row.first) first = row.after;
-        else if (missingContext && expired()) return null;
+        else if (missingContext && expired()) return defer();
         else next = { from, remaining: first - row.first };
       }
       before = next ? row.line.end : row.line.start;
