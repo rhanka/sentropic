@@ -16,7 +16,7 @@ import {
   randomBytes,
 } from 'node:crypto';
 import {
-  chmod,
+  lstat,
   link,
   mkdir,
   open,
@@ -26,7 +26,8 @@ import {
   unlink,
   writeFile,
 } from 'node:fs/promises';
-import { join } from 'node:path';
+import { constants } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 
 import {
   GatewayStateError,
@@ -138,14 +139,62 @@ const emptyState = (): StoredState => ({
   receipts: {},
 });
 
-const pidAlive = (pid: number): boolean => {
+type LockIdentity = { pid?: unknown; token?: unknown; bootId?: unknown; startTime?: unknown };
+
+const bootId = async () => (await readFile('/proc/sys/kernel/random/boot_id', 'utf8')).trim();
+
+async function processStart(pid: number): Promise<string | undefined> {
   try {
-    process.kill(pid, 0);
-    return true;
+    const raw = await readFile(`/proc/${pid}/stat`, 'utf8');
+    const fields = raw.slice(raw.lastIndexOf(')') + 2).split(' ');
+    return /^[ZXx]$/.test(fields[0] ?? '') ? undefined : fields[19];
   } catch (error) {
-    return !isCode(error, 'ESRCH');
+    if (['ENOENT', 'ESRCH', 'EACCES', 'EPERM'].some((code) => isCode(error, code))) return undefined;
+    throw error;
   }
-};
+}
+
+async function lockAlive(owner: LockIdentity, boot: string): Promise<boolean> {
+  if (typeof owner.pid !== 'number' || !Number.isSafeInteger(owner.pid) || owner.pid <= 0) return false;
+  if (owner.bootId !== undefined && owner.bootId !== boot) return false;
+  const start = await processStart(owner.pid);
+  if (!start) return false;
+  // A legacy record cannot distinguish a recycled PID from its original owner.
+  return owner.startTime === undefined || owner.startTime === start;
+}
+
+async function readPrivate(path: string, lock = false): Promise<string> {
+  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const info = await file.stat();
+    if (!info.isFile() || info.uid !== process.getuid?.() || (info.mode & 0o7777) !== 0o600
+      || (lock && info.size > 4096)) {
+      throw new GatewayStateError('gateway file must be private', 'STORE-FAILED');
+    }
+    if (!lock && info.nlink !== 1) throw new GatewayStateError('gateway file must be private', 'STORE-FAILED');
+    if (lock && info.nlink !== 1) {
+      // A claim may share an inode with its published name until the claim
+      // or retirement fence is removed. Other hard links are refused.
+      const name = basename(path), dir = dirname(path);
+      const prefix = name.startsWith('.host-lock') ? '.host-lock' : '.lock';
+      let matched = false;
+      if (info.nlink === 2) {
+        for (const entry of await readdir(dir)) {
+          if (entry === name || !(entry === prefix || entry.startsWith(`${prefix}.retire-`)
+            || (entry.startsWith(`${prefix}.`) && entry.endsWith('.claim')))) continue;
+          const other = await lstat(join(dir, entry)).catch(() => undefined);
+          if (other?.dev === info.dev && other.ino === info.ino) { matched = true; break; }
+        }
+      }
+      const links = (await file.stat()).nlink;
+      if (!links) throw Object.assign(new Error('lock disappeared'), { code: 'ENOENT' });
+      if (!matched && links !== 1) {
+        throw new GatewayStateError('gateway file must be private', 'STORE-FAILED');
+      }
+    }
+    return await file.readFile('utf8');
+  } finally { await file.close(); }
+}
 
 export class FileGatewayStateStore implements GatewayStateStore {
   private readonly stateDir: string;
@@ -167,7 +216,10 @@ export class FileGatewayStateStore implements GatewayStateStore {
 
   private async ensureDir(): Promise<void> {
     await mkdir(this.stateDir, { recursive: true, mode: 0o700 });
-    await chmod(this.stateDir, 0o700);
+    const info = await lstat(this.stateDir);
+    if (!info.isDirectory() || info.uid !== process.getuid?.() || (info.mode & 0o7777) !== 0o700) {
+      throw new GatewayStateError('gateway directory must be private', 'STORE-FAILED');
+    }
   }
 
   private async dek(): Promise<string> {
@@ -192,10 +244,10 @@ export class FileGatewayStateStore implements GatewayStateStore {
     await this.ensureDir();
     let raw: string;
     try {
-      raw = await readFile(join(this.stateDir, STATE_FILE), 'utf8');
+      raw = await readPrivate(join(this.stateDir, STATE_FILE));
     } catch (error) {
       if (isCode(error, 'ENOENT')) {
-        try { await readFile(join(this.stateDir, INITIALIZED_FILE)); }
+        try { await readPrivate(join(this.stateDir, INITIALIZED_FILE)); }
         catch (markerError) {
           if (isCode(markerError, 'ENOENT')) return emptyState();
           throw new GatewayStateError('state initialization evidence unreadable', 'STORE-FAILED');
@@ -217,6 +269,7 @@ export class FileGatewayStateStore implements GatewayStateStore {
   }
 
   async load(): Promise<StoredState> {
+    await this.ensureDir();
     await this.dek();
     return this.readRaw();
   }
@@ -226,7 +279,7 @@ export class FileGatewayStateStore implements GatewayStateStore {
     try { handle = await open(join(this.stateDir, INITIALIZED_FILE), 'wx', 0o600); }
     catch (error) {
       if (!isCode(error, 'EEXIST')) throw new GatewayStateError('state initialization evidence unavailable', 'STORE-FAILED');
-      if (await readFile(join(this.stateDir, INITIALIZED_FILE), 'utf8') !== 'gateway-state/v1\n') throw corrupt('initialization evidence invalid');
+      if (await readPrivate(join(this.stateDir, INITIALIZED_FILE)) !== 'gateway-state/v1\n') throw corrupt('initialization evidence invalid');
       return;
     }
     try { await handle.writeFile('gateway-state/v1\n'); await handle.sync(); } finally { await handle.close(); }
@@ -234,28 +287,34 @@ export class FileGatewayStateStore implements GatewayStateStore {
     try { await directory.sync(); } finally { await directory.close(); }
   }
 
-  private async sweepDeadLockArtifacts(name: string, fsReaddir: typeof readdir, fsReadFile: typeof readFile, fsUnlink: typeof unlink): Promise<void> {
+  private async sweepDeadLockArtifacts(name: string, fsReaddir: typeof readdir, fsReadFile: (path: string) => Promise<string>, fsUnlink: typeof unlink, boot: string): Promise<void> {
     const entries = await fsReaddir(this.stateDir).catch(() => [] as string[]);
     for (const entry of entries) {
       if (!entry.startsWith(`${name}.retire-`) && !(entry.startsWith(`${name}.`) && (entry.endsWith('.claim') || entry.endsWith('.staging')))) continue;
       const entryPath = join(this.stateDir, entry);
       let raw = '';
-      try { raw = (await fsReadFile(entryPath, 'utf8')) as string; } catch { continue; }
-      let entryPid: unknown;
-      try { entryPid = (JSON.parse(raw) as { pid?: unknown }).pid; } catch { entryPid = undefined; }
-      if (typeof entryPid === 'number' && Number.isSafeInteger(entryPid) && entryPid > 0 && pidAlive(entryPid)) continue;
+      try { raw = (await fsReadFile(entryPath)) as string; } catch { continue; }
+      let owner: LockIdentity = {};
+      try { owner = JSON.parse(raw) ?? {}; } catch { /* incomplete claim */ }
+      if (await lockAlive(owner, boot).catch(() => true)) continue;
       await fsUnlink(entryPath).catch(() => undefined);
     }
   }
 
   private async acquireLock(name = LOCK_FILE): Promise<string> {
-    const fsReadFile = this.fsOps?.readFile ?? readFile; const fsWriteFile = this.fsOps?.writeFile ?? writeFile;
+    const fsReadFile = (path: string) => this.fsOps?.readFile
+      ? this.fsOps.readFile(path, 'utf8')
+      : readPrivate(path, true);
+    const boot = await bootId();
+    const startTime = await processStart(process.pid);
+    if (!startTime) throw new GatewayStateError('lock process identity unavailable', 'STORE-FAILED');
+    const fsWriteFile = this.fsOps?.writeFile ?? writeFile;
     const fsLink = this.fsOps?.link ?? link; const fsUnlink = this.fsOps?.unlink ?? unlink;
     const fsRename = this.fsOps?.rename ?? rename; const fsReaddir = this.fsOps?.readdir ?? readdir;
     const path = join(this.stateDir, name);
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const token = randomBytes(8).toString('hex');
-      const claim = JSON.stringify({ pid: process.pid, token, startedAt: Date.now() });
+      const claim = JSON.stringify({ pid: process.pid, token, bootId: boot, startTime, startedAt: Date.now() });
       const claimPath = `${path}.${process.pid}.${token}.claim`;
       try {
         await fsWriteFile(claimPath, claim, { flag: 'wx', mode: 0o600 });
@@ -265,7 +324,7 @@ export class FileGatewayStateStore implements GatewayStateStore {
       try {
         await fsLink(claimPath, path);
         await fsUnlink(claimPath).catch(() => undefined);
-        await this.sweepDeadLockArtifacts(name, fsReaddir, fsReadFile, fsUnlink);
+        await this.sweepDeadLockArtifacts(name, fsReaddir, fsReadFile, fsUnlink, boot);
         return token;
       } catch (error) {
         if (!isCode(error, 'EEXIST')) {
@@ -275,18 +334,18 @@ export class FileGatewayStateStore implements GatewayStateStore {
       }
       let held = '{}';
       try {
-        held = (await fsReadFile(path, 'utf8')) as string;
+        held = (await fsReadFile(path)) as string;
       } catch (error) {
         await fsUnlink(claimPath).catch(() => undefined);
         if (isCode(error, 'ENOENT')) continue;
         throw new GatewayStateError('lock claim failed', 'STORE-FAILED');
       }
-      let parsed: { pid?: unknown; token?: unknown };
-      try { parsed = JSON.parse(held) as { pid?: unknown; token?: unknown }; } catch { await fsUnlink(claimPath).catch(() => undefined); throw corrupt('unreadable lock'); }
+      let parsed: LockIdentity;
+      try { parsed = JSON.parse(held) ?? {}; } catch { await fsUnlink(claimPath).catch(() => undefined); throw corrupt('unreadable lock'); }
       const pid = parsed.pid;
       const staleToken = typeof parsed.token === 'string' && parsed.token.length > 0 ? parsed.token : '';
       if (typeof pid !== 'number' || !Number.isSafeInteger(pid) || pid <= 0) { await fsUnlink(claimPath).catch(() => undefined); throw corrupt('invalid lock owner'); }
-      if (pidAlive(pid)) { await fsUnlink(claimPath).catch(() => undefined); throw new GatewayStateError('state store locked by a live writer', 'CONFLICT'); }
+      if (await lockAlive(parsed, boot)) { await fsUnlink(claimPath).catch(() => undefined); throw new GatewayStateError('state store locked by a live writer', 'CONFLICT'); }
       const fenceKey = (staleToken || String(pid)).replace(/[^a-zA-Z0-9_-]/g, '_');
       let fencePath = join(this.stateDir, `${name}.retire-${fenceKey}`);
       const priorFences: string[] = [];
@@ -296,10 +355,10 @@ export class FileGatewayStateStore implements GatewayStateStore {
         catch (error) {
           if (!isCode(error, 'EEXIST')) { await fsUnlink(claimPath).catch(() => undefined); throw new GatewayStateError('lock claim failed', 'STORE-FAILED'); }
           let fenceRaw = '';
-          try { fenceRaw = (await fsReadFile(fencePath, 'utf8')) as string; }
+          try { fenceRaw = (await fsReadFile(fencePath)) as string; }
           catch (readError) {
             if (isCode(readError, 'ENOENT')) {
-              if (((await fsReadFile(path, 'utf8').catch(() => '')) as string) !== held) {
+              if (((await fsReadFile(path).catch(() => '')) as string) !== held) {
                 await fsUnlink(claimPath).catch(() => undefined);
                 throw new GatewayStateError('state store locked by a live writer', 'CONFLICT');
               }
@@ -308,9 +367,9 @@ export class FileGatewayStateStore implements GatewayStateStore {
             await fsUnlink(claimPath).catch(() => undefined);
             throw new GatewayStateError('lock claim failed', 'STORE-FAILED');
           }
-          let fencePid: unknown;
-          try { fencePid = (JSON.parse(fenceRaw) as { pid?: unknown }).pid; } catch { fencePid = undefined; }
-          if (typeof fencePid === 'number' && Number.isSafeInteger(fencePid) && fencePid > 0 && pidAlive(fencePid)) {
+          let owner: LockIdentity = {};
+          try { owner = JSON.parse(fenceRaw) ?? {}; } catch { /* incomplete fence */ }
+          if (await lockAlive(owner, boot)) {
             await fsUnlink(claimPath).catch(() => undefined);
             throw new GatewayStateError('state store locked by a live writer', 'CONFLICT');
           }
@@ -321,14 +380,14 @@ export class FileGatewayStateStore implements GatewayStateStore {
       }
       if (retryOuter) { await fsUnlink(claimPath).catch(() => undefined); continue; }
       try {
-        const currentRaw = (await fsReadFile(path, 'utf8').catch(() => '')) as string;
-        const fenceVerify = (await fsReadFile(fencePath, 'utf8').catch(() => '')) as string;
+        const currentRaw = (await fsReadFile(path).catch(() => '')) as string;
+        const fenceVerify = (await fsReadFile(fencePath).catch(() => '')) as string;
         if (currentRaw !== held || fenceVerify !== claim) {
           throw new GatewayStateError('state store locked by a live writer', 'CONFLICT');
         }
         await fsRename(claimPath, path);
         for (const oldFence of priorFences) await fsUnlink(oldFence).catch(() => undefined);
-        await this.sweepDeadLockArtifacts(name, fsReaddir, fsReadFile, fsUnlink);
+        await this.sweepDeadLockArtifacts(name, fsReaddir, fsReadFile, fsUnlink, boot);
         return token;
       } finally {
         await fsUnlink(fencePath).catch(() => undefined);
@@ -341,7 +400,7 @@ export class FileGatewayStateStore implements GatewayStateStore {
   private async releaseLock(token: string, name = LOCK_FILE): Promise<void> {
     const path = join(this.stateDir, name);
     try {
-      const held = JSON.parse(await readFile(path, 'utf8')) as { token: string };
+      const held = JSON.parse(await readPrivate(path, true)) as { token: string };
       if (held.token === token) await unlink(path);
     } catch {
       return;
@@ -368,11 +427,15 @@ export class FileGatewayStateStore implements GatewayStateStore {
       if (fresh.revision !== expectedRevision || next.revision !== fresh.revision + 1) {
         throw new GatewayStateError('concurrent write', 'CONFLICT');
       }
-      const sealed = sealStateEnvelope(await this.dek(), next);
+      const now = Date.now();
+      const referenced = new Set(Object.values(next.receipts).map((receipt) => receipt.sessionRef));
+      const sessions = Object.fromEntries(Object.entries(next.sessions).filter(([ref, session]) =>
+        referenced.has(ref) || (session.revokedAt === undefined && Date.parse(session.expiresAt) > now)));
+      const sealed = sealStateEnvelope(await this.dek(), { ...next, sessions });
       await this.markInitialized();
       const destination = join(this.stateDir, STATE_FILE);
       const temporary = `${destination}.${token}.tmp`;
-      const handle = await open(temporary, 'w', 0o600);
+      const handle = await open(temporary, 'wx', 0o600);
       try {
         await handle.writeFile(sealed, 'utf8');
         await handle.sync();
@@ -380,7 +443,6 @@ export class FileGatewayStateStore implements GatewayStateStore {
         await handle.close();
       }
       await rename(temporary, destination);
-      await chmod(destination, 0o600);
       const dir = await open(this.stateDir, 'r');
       try {
         await dir.sync();
