@@ -41,6 +41,8 @@ export interface TerminalState {
   readonly catchingUp: boolean;
   /** What one tap on « Send » does now, here and in the conversation. */
   readonly send: SendState;
+  /** The opening that these lines come from: after another one the screen can ask something else. */
+  readonly lines: object | undefined;
   readonly status: string;
 }
 
@@ -498,6 +500,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       mapped: live, ended: ended || disposed || revoked, refused: refused !== undefined, view: live && !revoked ? viewRef : undefined,
       epoch: live ? epoch : undefined, writable: canType(), status: status.textContent ?? '',
       canAcquire: live && !take.disabled, canRelease: live && !release.disabled, take: takeName(), unsure: uncertain, catchingUp: catchingUp(), send: sendState(),
+      lines: opened,
     });
   }
 
