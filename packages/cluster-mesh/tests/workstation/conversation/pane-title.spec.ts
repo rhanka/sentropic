@@ -1,15 +1,67 @@
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
+import * as headings from '../../../src/workstation/conversation/pane-title.js';
 import { findClaudeSession } from '../../../src/workstation/conversation/claude-session.js';
-import { SummaryPublisher } from '../../../src/workstation/conversation/summary.js';
+import { SummaryPublisher, type SummaryBindings } from '../../../src/workstation/conversation/summary.js';
 import { shared, until } from './broker.js';
-import { aiTitle, fakeClaude, SESSION, user } from './fixtures.js';
+import { aiTitle, answer, fakeClaude, SESSION, toolResult, toolUse, user } from './fixtures.js';
 
 function rename(customTitle: string, sessionId = SESSION) {
   return JSON.stringify({ type: 'custom-title', customTitle, sessionId }) + '\n' +
     JSON.stringify({ type: 'agent-name', agentName: customTitle, sessionId }) + '\n';
 }
+
+function watch(rows: string[]) {
+  const fake = fakeClaude(rows);
+  const sessions: SummaryBindings = new Map();
+  const target = { pid: fake.pid, sid: 'terminal', shareRevision: 'revision-1', env: fake.env,
+    allowed: async () => true, handoff: async (send: (ok: () => boolean) => void) => send(() => true) };
+  const create = () => new SummaryPublisher(pid => findClaudeSession(pid, fake), () => true,
+    async () => true, new Map(), sessions);
+  const publisher = create();
+  const poll = async (extra = {}) => {
+    await publisher.refresh([{ ...target, ...extra }]);
+    return publisher.cache.get(target.sid);
+  };
+  return { fake, sessions, target, publisher, create, poll };
+}
+
+it('retains the verified title when the next heading times out, only for its own transcript', async () => {
+  const { fake, poll } = watch([aiTitle('Launch'), user('q', 'Start')]);
+  expect(await poll()).toMatchObject({ name: 'Launch' });
+  const miss = vi.spyOn(headings, 'readHeading').mockResolvedValue(undefined);
+  try {
+    fake.append(answer('a', 'Updated'));
+    expect(await poll()).toMatchObject({ name: 'Launch', lastLine: 'Updated' });
+    const sessionId = 'next-session';
+    fake.setSession({ sessionId });
+    writeFileSync(join(fake.path, '..', sessionId + '.jsonl'), user('next', 'Fresh', { sessionId }));
+    expect(await poll()).toMatchObject({ name: 'Claude Code', lastLine: 'Fresh' });
+  } finally { miss.mockRestore(); }
+});
+
+it.each(['user', 'auto', undefined])('uses only an explicit user name on restart and resume (%s)', async nameSource => {
+  const { fake, poll, sessions } = watch([aiTitle('Automatic'), user('q', 'First'), '{}\n'.repeat(20000),
+    rename('Not in either window'), '{}\n'.repeat(3000), user('second', 'Second')]);
+  const name = nameSource === 'user' ? 'Launch password=[masked]' : 'Automatic';
+  fake.setSession({ name: 'Launch password=lilac', nameSource });
+  expect(await poll()).toMatchObject({ name, lastLine: 'Second' });
+  expect(sessions.get('terminal')?.session.name).toBe('Launch password=[masked]');
+  fake.setSession({ sessionId: 'new-session' });
+  expect(await poll()).toMatchObject({ name: 'Claude Code', lastLine: '' });
+  fake.setSession({ name: 'Launch password=lilac', nameSource });
+  expect(await poll()).toMatchObject({ name });
+});
+
+it('does not publish a stale user name if the session changes during lookup', async () => {
+  const { fake, poll } = watch([aiTitle('Old'), user('q', 'First')]);
+  fake.setSession({ name: 'Old user name', nameSource: 'user' });
+  const sessionId = 'next-session';
+  writeFileSync(join(fake.path, '..', sessionId + '.jsonl'), user('u', 'Other', { sessionId }));
+  expect(await poll({ waiting: async () => { fake.setSession({ sessionId }); } })).toBeUndefined();
+  expect(await poll()).toMatchObject({ name: 'Other', lastLine: 'Other' });
+});
 
 it.each([false, true])('shows a copied /rename before the first message (/rename X and /clear between polls=%s)', async between => {
   const { broker, claude } = await shared(true);
