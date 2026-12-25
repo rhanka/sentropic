@@ -183,8 +183,13 @@ const emptyCatalogue: CatalogueSlice = { rows: [], truncatedRows: 0 };
 const losses: ReadonlySet<string> = new Set(['taken-back', 'idle-released', 'lost-link', 'released', 'lease-expired', 'clock-jump']);
 const refusals: ReadonlySet<string> = new Set(['refused-recent-human', 'refused-held', 'refused-step-up-required']);
 /** The workstation says that a session is not shared any more. */
-const withdrawn = (record: TrunkRecord) => (record.t === 'term.closed' && record.reason === 'opt-out') ||
-  (record.t === 'err' && (record.code === 'excluded' || record.code === 'not-opted-in'));
+function withdrawalReason(record: TrunkRecord) {
+  if (record.t === 'term.closed' && record.reason === 'opt-out') return 'opt-out';
+  if (record.t === 'err') {
+    if (record.code === 'not-opted-in') return record.code;
+    if (record.code === 'excluded' || record.code === 'opt-out') return 'opt-out';
+  }
+}
 
 interface Identity {
   generation: Generation;
@@ -327,6 +332,8 @@ interface Mapping {
   ch: number;
   credit: CreditLedger;
   opened: boolean;
+  /** A reset marker can precede the next open without losing any output. */
+  missingOutput?: boolean;
   wire: Cursor;
   segment: number;
   /** The acquire sent on this channel and not answered yet. There is one at most: an answer names no request. */
@@ -383,6 +390,8 @@ interface Channel {
   delivered: Cursor;
   /** The workstation may be ahead. Reopen from delivered before relaying any more output. */
   waitingForObserve?: 'heartbeat' | 'recovery' | 'catalogue';
+  /** Retained before first admission. It cannot keep an expired workspace row visible. */
+  pendingOpen?: boolean;
   credit: CreditLedger;
   browserReady: boolean;
   epochFloor: number;
@@ -898,7 +907,7 @@ export class RemoteBroker {
    * own rights (FL13), even after the last page leaves. A session is withdrawn once
    * until a list names it again (M1); the mark is on the node, which a new link keeps (M3).
    */
-  #withdraw(node: Node, sids: readonly string[], reason: 'opt-out' | null): void {
+  #withdraw(node: Node, sids: readonly string[], reason: 'opt-out' | 'not-opted-in' | null): void {
     const link = node.link;
     for (const sid of sids) {
       node.workspaceGrace?.delete(sid);
@@ -1191,7 +1200,7 @@ export class RemoteBroker {
       clockQualified,
       ...(authorityExpiresAtMs !== undefined && authorityExpiresAtMs !== null ? { authorityExpiresAtMs } : {}),
       barrierComplete,
-      unpersistedRestrictive: snap !== undefined && !snap.persisted,
+      unpersistedRestrictive: snap !== undefined && !snap.persisted && !snap.installingRecovery,
     });
   }
 
@@ -1339,6 +1348,10 @@ export class RemoteBroker {
       if (channel?.sid === record.sid) this.#remove(channel);
       return;
     }
+    // A page retry can cross the site's open on the wire. Neither replace
+    // its cursor nor reject the channel while the workstation is answering.
+    if (record.t === 'term.open' && channel?.pendingOpen && channel.mapping && channel.sid === record.sid &&
+        channel.node.attachment.nodeId === record.nodeId) return;
     // A managed retry owns the existing page's cursor. A duplicate resume
     // cannot replace it, and no command is queued behind the missing list.
     if (channel?.waitingForObserve && channel.browserReady && !(record.t === 'term.ctl' && record.action === 'release')) {
@@ -1349,6 +1362,8 @@ export class RemoteBroker {
       return;
     }
     if (restriction !== undefined) {
+      if (restriction === 'broker-generation-unconfirmed' && !this.#isSuperseded?.() &&
+          record.t === 'term.open' && record.ch > 1 && !channel) return this.#open(browser, record);
       if (record.t === 'term.ctl' && record.action === 'release') {
         if (channel?.lease?.epoch === record.epoch) this.#release(channel, 'released');
         return;
@@ -1655,7 +1670,12 @@ export class RemoteBroker {
     // the exact identity (incarnation, generation, share revision). A fenced
     // broker refuses the open here instead of relying on trunk-admission
     // gates to have masked it at boot.
-    if (!node || (node.workspaceGrace?.has(sid) && !previous?.lease)) {
+    // A retry on another channel cannot queue a second open behind the
+    // same missing check. An established subscription already owns replay.
+    const checking = node?.workspaceGrace?.has(sid);
+    const duplicate = !previous && [...browser.channels.values()].some(c =>
+      c.node === node && c.sid === sid && (c.pendingOpen || checking));
+    if (!node || duplicate || (resume && checking && !previous?.lease)) {
       this.#sendBrowser(browser, { t: 'err', ch, code: 'not-available', retryable: true });
       return;
     }
@@ -1670,7 +1690,7 @@ export class RemoteBroker {
       return;
     }
     const observe = this.#observeOpen(browser, node.attachment, sid, previous?.identity ?? freshIdentity);
-    if (!observe.ok) {
+    if (!observe.ok && (resume || !temporaryRefusal(observe.reason))) {
       const code = this.#observeErrorCode(observe);
       this.#sendBrowser(browser, { t: 'err', ch, code, retryable: temporaryRefusal(observe.reason) || code === 'not-available' });
       return;
@@ -1710,10 +1730,19 @@ export class RemoteBroker {
     }
     browser.channels.set(ch, channel);
     node.channels.add(channel);
+    if (!resume && (!observe.ok || checking)) {
+      channel.pendingOpen = true;
+      if (!this.#waitForObserve(channel, observe, true)) this.#retryChannel(channel, 'not-available');
+      return;
+    }
     this.#openMapping(channel);
   }
 
   #retryChannel(channel: Channel, code: BrowserErrorCode): void {
+    if (this.#controlStateStore?.snapshot().recoveryRequired) {
+      if (channel.waitingForObserve === 'recovery') return;
+      code = 'recovery-required';
+    }
     channel.waitingForObserve = code === 'recovery-required' ? 'recovery' : 'heartbeat';
     channel.acquireOnOpen = false;
     this.#sendChannel(channel, { t: 'err', ch: channel.ch, code, retryable: true, resuming: true });
@@ -1767,10 +1796,16 @@ export class RemoteBroker {
 
   /** Called synchronously from the locked renewal, after merging all restrictions. */
   reconfirmObservations(): void {
-    if (!this.#accepting || !this.isAuditHealthy()) return;
+    if (!this.#accepting) return;
     for (const node of this.#nodes.values()) {
       for (const channel of node.channels) {
-        if (!channel.waitingForObserve || channel.waitingForObserve === 'catalogue' || !this.#base(channel.browser).ok) continue;
+        if (!channel.waitingForObserve) continue;
+        const base = this.#base(channel.browser);
+        if (!base.ok) {
+          if (terminalRestriction(base.reason)) this.#endObservation(channel, base.reason);
+          continue;
+        }
+        if (channel.waitingForObserve === 'catalogue' || !this.isAuditHealthy()) continue;
         // A redial still owes its first verified list. Neither this transition
         // nor the list grants authority: every forward and relay checks it live.
         channel.waitingForObserve = 'catalogue';
@@ -1815,6 +1850,8 @@ export class RemoteBroker {
       if (channel.mapping) {
         this.#release(channel, 'released');
         this.#unmap(channel, true);
+        // A failed close drops the link synchronously. Keep the catalogue
+        // hold until the replacement has supplied its own checked list.
         if (channel.node.link !== link) return;
       }
       channel.waitingForObserve = undefined;
@@ -1883,7 +1920,8 @@ export class RemoteBroker {
         // A channel still opening there ends with its error, and nothing closes it after.
         bound.at = undefined;
       }
-      if (withdrawn(record)) this.#withdraw(link.node, [bound.sid], 'opt-out');
+      const reason = withdrawalReason(record);
+      if (reason) this.#withdraw(link.node, [bound.sid], reason);
       return;
     }
     // A resume can leave two mappings for one terminal on the same link.
@@ -1901,7 +1939,8 @@ export class RemoteBroker {
       channel.parked = undefined;
       if (record.t === 'err' && parked.opened) this.#closeLater(link, record.ch, channel.sid);
       else this.#bind(link, record.ch, { sid: channel.sid, opened: parked.opened });
-      if (withdrawn(record)) this.#withdraw(link.node, [channel.sid], 'opt-out');
+      const reason = withdrawalReason(record);
+      if (reason) this.#withdraw(link.node, [channel.sid], reason);
       return;
     }
     const mapping = channel.mapping;
@@ -1942,11 +1981,19 @@ export class RemoteBroker {
     if (record.t === 'term.opened') return this.#opened(channel, mapping, record);
     if (record.t === 'term.gap') {
       if (!this.#mayRelay(channel)) return;
+      const { fromSeq, toSeq, filled } = record;
+      if (!ordinal(fromSeq) || !ordinal(toSeq, fromSeq)) return this.#dropLink(link, 'protocol-error');
       mapping.opened = false;
-      mapping.wire = copyCursor(record.toSeq, 0);
+      // The workstation can mark the predecessor of its screen even when
+      // that record was delivered. Never rewind or erase a split prefix.
+      const { seq, bytes } = channel.delivered;
+      if (seq !== null && (toSeq < seq || (toSeq === seq && (!filled || bytes)))) return;
+      mapping.missingOutput = !filled;
+      mapping.wire = copyCursor(toSeq, 0);
       mapping.segment = 0;
-      if (this.#sendChannel(channel, { ...record, ch: channel.ch })) {
-        channel.delivered = copyCursor(record.toSeq, 0);
+      if (this.#sendChannel(channel, { t: 'term.gap', ch: channel.ch, fromSeq, toSeq,
+        ...(filled === undefined ? {} : { filled }) })) {
+        channel.delivered = copyCursor(toSeq, 0);
       }
       return;
     }
@@ -1956,7 +2003,7 @@ export class RemoteBroker {
     if (('sid' in named || named.t === 'term.exit' || named.t === 'term.closed') && named.sid !== channel.sid) {
       return this.#dropLink(link, 'protocol-error');
     }
-    if (record.t === 'term.closed' && withdrawn(record)) {
+    if (record.t === 'term.closed' && record.reason === 'opt-out') {
       this.#unmap(channel, false);
       return this.#withdraw(link.node, [channel.sid], 'opt-out');
     }
@@ -2042,7 +2089,12 @@ export class RemoteBroker {
       shareRevision: revision,
     };
     channel.epochFloor = Math.max(channel.epochFloor, record.controllerEpoch);
-    const { status, latestSeq, gap, modePrefix, controllerEpoch, holderKind, size } = record;
+    channel.pendingOpen = false;
+    const { status, latestSeq, modePrefix, controllerEpoch, holderKind, size } = record;
+    // On replay only a gap that moved the cursor can skip bytes. Output
+    // otherwise has to start at the next sequence in #output.
+    const gap = mapping.missingOutput ?? (channel.delivered.seq === null && latestSeq > 0 && record.gap);
+    mapping.missingOutput = undefined;
     channel.size = { cols: size.cols, rows: size.rows };
     mapping.opened = true;
     // A PTY gap can re-open the same allocation. A new mapping always gets a fresh reference.
@@ -3833,6 +3885,7 @@ export class RemoteBroker {
       if (channel.lease) this.#suspend(channel.lease);
       if (channel.parked?.link === link) channel.parked = undefined;
       if (channel.mapping?.link === link) {
+        if (channel.pendingOpen && !channel.waitingForObserve) channel.waitingForObserve = 'catalogue';
         const asked = channel.mapping.asking;
         if (asked !== undefined && channel.attempt === asked) this.#answered(channel, asked, 'refused-held', 'link-lost');
         if (channel.sync && !channel.lease) {
@@ -4052,7 +4105,12 @@ export class RemoteBroker {
       connectionId: channel.browser.id,
     });
     // Exclusion ends the subscription with the same cause on every page, including this one.
-    if (withdrawn(record)) return this.#withdraw(link.node, [channel.sid], 'opt-out');
+    const reason = withdrawalReason(record);
+    if (reason) return this.#withdraw(link.node, [channel.sid], reason);
+    if (terminalRestriction(record.code)) {
+      this.#retire(channel);
+      return this.#endObservation(channel, record.code);
+    }
     // Only the site's latch can put a terminal into recovery. A workstation
     // error with that spelling alone must never trigger a new open.
     const retry = record.code === 'recovery-required'
@@ -4369,7 +4427,7 @@ export class RemoteBroker {
         // The page treats omission as a withdrawal. Only its existing
         // subscription may retain the old checked row while it waits.
         const rows = slice.rows.filter(row => node.workspaceGrace?.get(row.sid) !== Infinity ||
-          [...browser.channels.values()].some(c => c.node === node && c.sid === row.sid && c.browserReady));
+          [...browser.channels.values()].some(c => c.node === node && c.sid === row.sid && c.browserReady && !c.pendingOpen));
         slice = { ...slice, rows, truncatedRows: slice.truncatedRows + slice.rows.length - rows.length };
       }
       if (slice) {
