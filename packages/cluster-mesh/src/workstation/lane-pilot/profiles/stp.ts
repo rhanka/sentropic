@@ -15,7 +15,7 @@ export function createStpProcessProfile(covered: string[] = []): LockedProcessPr
       stdinPayload: JSON.stringify({ prompt: ctx.promptText, covered }) + '\n',
       envAdditions: {}, copyInStateHomeRel: [], ephemeralCacheHomeRel: [], roHomeFiles: [], tmpfsHomeRel: [],
     }),
-    // Only the supervisor's engine adapter can attest the model. Never parse tool output as evidence.
+    // Only the supervisor reads the gateway response. Never parse worker output as model evidence.
     inspectPipeChunk: () => ({}),
   };
 }
