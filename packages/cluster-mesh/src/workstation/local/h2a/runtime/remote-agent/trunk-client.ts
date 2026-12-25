@@ -528,9 +528,13 @@ export function readLinkStatusFile(root: string, options?: { readonly timeoutMs?
   }
 }
 
+// Resolve the conditional clear under the status lock, including after a busy retry.
+const CLEAR_REFRESH_REFUSED = Symbol("clear-refresh-refused");
+type LinkStatusPatch = Partial<Omit<TrunkLinkStatus, "reason">> & { reason?: string | typeof CLEAR_REFRESH_REFUSED };
+
 export function writeLinkStatusFile(
   root: string,
-  patch: Partial<TrunkLinkStatus>,
+  patch: LinkStatusPatch,
   options?: { readonly timeoutMs?: number; readonly initial?: Pick<TrunkLinkStatus, "state" | "linkGeneration"> }
 ): { readonly ok: boolean; readonly busy?: boolean; readonly status?: TrunkLinkStatus } {
   try {
@@ -550,6 +554,9 @@ export function writeLinkStatusFile(
         const merged = sanitizeStatus({
           ...(existing ?? options?.initial),
           ...patch,
+          ...(patch.reason === CLEAR_REFRESH_REFUSED && {
+            reason: existing?.reason === "refresh-refused" ? undefined : existing?.reason
+          }),
           state: patch.state ?? existing?.state ?? options?.initial?.state ?? "idle",
           updatedAt: patch.updatedAt ?? existing?.updatedAt ?? Date.now()
         })!;
@@ -708,7 +715,7 @@ export class TrunkClient {
    */
   #byeFlushed = false;
   #statusRetryTimer: unknown = null;
-  #pendingStatusPatch: Partial<TrunkLinkStatus> | null = null;
+  #pendingStatusPatch: LinkStatusPatch | null = null;
   #instanceManager: TrunkInstanceManager | null = null;
   #activeAuthority: TrunkAuthorityState | null = null;
   /**
@@ -720,13 +727,15 @@ export class TrunkClient {
   #pairing?: PairingRenewal;
   #pairedKeyId?: string;
   #renewalFailure?: RenewalReason;
-  #refreshRefused = false;
+  #refreshRefused: boolean;
   #siteTimebox = false;
   #workerLifetime?: { onReady: () => void; onEnd: (cause: TrunkLinkTerminationCause) => void };
   #workerEndCause?: TrunkLinkTerminationCause;
 
   constructor(options: TrunkClientOptions) {
     this.#opts = options;
+    this.#refreshRefused = options.enrolment.endpoint.endsWith("/trunk/v1") &&
+      readLinkStatusFile(options.root, { timeoutMs: 0 })?.reason === "refresh-refused";
     this.#protocolVersions = options.protocolVersions && options.protocolVersions.length > 0
       ? [...options.protocolVersions]
       : [1, 2];
@@ -1221,7 +1230,8 @@ export class TrunkClient {
   #setRefreshRefused(refused: boolean): void {
     if (this.#refreshRefused === refused) return;
     this.#refreshRefused = refused;
-    this.#persistStatus({ state: this.#state, reason: undefined, updatedAt: this.#opts.clock.now() });
+    this.#persistStatus({ state: this.#state, reason: refused ? "refresh-refused" : CLEAR_REFRESH_REFUSED,
+      updatedAt: this.#opts.clock.now() });
   }
 
   #renewalEnabled(): boolean {
@@ -1268,7 +1278,7 @@ export class TrunkClient {
           random: this.#random, now: () => this.#opts.clock.now(),
         });
         if (!signal.aborted) {
-          if (result.kind === "retry" && result.refused) this.#setRefreshRefused(true);
+          if (result.kind === "retry" && result.refused && !result.stepUp) this.#setRefreshRefused(true);
           if (result.kind === "renewed" && !result.cached) this.#setRefreshRefused(false);
         }
         return result;
@@ -3278,10 +3288,10 @@ export class TrunkClient {
     }
   }
 
-  #persistStatus(patch: Partial<TrunkLinkStatus>): void {
+  #persistStatus(patch: LinkStatusPatch): void {
     this.#pendingStatusPatch = { ...(this.#pendingStatusPatch ?? {}), ...patch,
-      ...(!this.#terminalStopped && this.#pairing?.stepUpRequired && { reason: "step-up-required" }),
-      ...(!this.#terminalStopped && this.#refreshRefused && { reason: "refresh-refused" }) };
+      ...(!this.#terminalStopped && this.#refreshRefused && { reason: "refresh-refused" }),
+      ...(!this.#terminalStopped && this.#pairing?.stepUpRequired && { reason: "step-up-required" }) };
     // Coalesce syncing into activation or failure. Even the status lock
     // can require a disk sync.
     if (this.#state === "syncing") return;
