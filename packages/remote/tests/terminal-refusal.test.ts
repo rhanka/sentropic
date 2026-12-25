@@ -421,7 +421,7 @@ test('a terminal that another server of the site takes over is asked for once, w
     page.retry();
     const [, next] = page.sockets;
     next.ready();
-    assert.deepEqual([page.said(), page.text()], [en('terminal.resuming'), 'hello']);
+    assert.deepEqual([page.said(), page.text()], [en('terminal.waiting'), 'hello']);
     if (locked) {
       next.emit(site('recovery-required', '2'));
       assert.deepEqual([page.said(), page.text()], [en('refused.recovery-required'), '']);
@@ -449,7 +449,7 @@ test('a terminal that waits for the list of another server leaves a way out when
   next.ready();
   const now = () => [page.said(), page.offered().includes('Try again'), page.asked().length, page.text()];
   t.mock.timers.tick(OPEN_TIMEOUT_MS - 1);
-  assert.deepEqual(now(), [en('terminal.resuming'), false, 0, 'hello']);
+  assert.deepEqual(now(), [en('terminal.waiting'), false, 0, 'hello']);
   t.mock.timers.tick(1);
   assert.deepEqual(now(), [en('terminal.late'), true, 0, 'hello']);
 

@@ -344,6 +344,7 @@ export const messages = {
   'terminal.minutes': { en: 'for {count} min', fr: 'depuis {count} min' },
   'terminal.away': { en: 'Workstation away. This terminal resumes when it returns.', fr: 'Poste absent. Ce terminal reprendra à son retour.' },
   'terminal.resuming': { en: 'Resuming terminal…', fr: 'Reprise du terminal…' },
+  'terminal.waiting': { en: 'Waiting for your workstation. This terminal then resumes by itself.', fr: 'En attente de ton poste. Ce terminal reprendra ensuite tout seul.' },
   'terminal.paused': {
     en: 'The site is unavailable for now: this screen no longer changes, and typing is closed. It comes back by itself.',
     fr: 'Le site est indisponible pour le moment\u00a0: l’écran ne bouge plus et la frappe est fermée. Il revient tout seul.',
@@ -354,12 +355,12 @@ export const messages = {
     fr: 'Le terminal n’est pas encore revenu. Il s’ouvrira tout seul dès que le site le pourra. Tu peux aussi réessayer.',
   },
   'terminal.ended': { en: 'Session ended', fr: 'Session terminée' },
-  'terminal.keyRevoked': { en: 'The workstation key was revoked.', fr: 'La clé du poste a été révoquée.' },
   // Once what closed the terminal has passed: the button next to them opens the session again.
   'terminal.closedByStop': { en: 'The general stop closed this terminal.', fr: 'L’arrêt général a fermé ce terminal.' },
   'terminal.closedByQuarantine': { en: 'The quarantine closed this terminal.', fr: 'La quarantaine a fermé ce terminal.' },
   'terminal.closedBySite': { en: 'The site closed this terminal.', fr: 'Le site a fermé ce terminal.' },
   'terminal.reopen': { en: 'Open again', fr: 'Rouvrir' },
+  'terminal.keyRevoked': { en: 'The workstation key was revoked.', fr: 'La clé du poste a été révoquée.' },
   'terminal.restrictionPending': { en: 'Remote access is blocked while the site saves a restriction.', fr: 'L’accès distant est bloqué pendant que le site enregistre une restriction.' },
   'terminal.sessionExpired': { en: 'Your login session has expired.', fr: 'Ta session de connexion a expiré.' },
   // r4 (M7): confirmed by the broker, distinct from a disconnected workstation.
