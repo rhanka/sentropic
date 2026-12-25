@@ -307,6 +307,7 @@
     "tests/pages-data-copy-refusals-pg.test.ts",
     "tests/pipeline.test.ts",
     "tests/relocation-equivalence.test.ts",
+    "tests/renewal-policy.test.ts",
     "tests/repository/ci-workflow.repo-test.ts",
     "tests/role-names.test.ts",
     "tests/server-composition.test.ts",
