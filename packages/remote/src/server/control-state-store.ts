@@ -714,140 +714,60 @@ export class PgControlStateStore implements ControlStateStore {
     }
   }
 
-  /**
-   * BLOCKER-3: merges a durable row with local state as a guarded union —
-   * `local || durable || pending` — applied ONLY when the row's
-   * `state_generation` is at least the accepted snapshot generation. A row
-   * read before a restrictive transition committed, but processed after that
-   * transition's flush cleared the pending bitmap, must never clear the live
-   * latch (§4.3.8 rule 1). The single clearing path is a committed
-   * `permit()` CAS, never a merge. Revoked fingerprints are additive and
-   * always unioned: no operation ever removes one.
-   */
+  // Pending orders overlay this durable snapshot until their own receipts
+  // arrive. A delayed row cannot overwrite a newer decision in either direction.
   #mergeRow(row: DurableControlRow): void {
-    const pending = this.#pending;
     const rowGen = toNumber(row.state_generation);
     if (rowGen >= this.#stateGeneration) {
       this.#orders = row.control_orders ?? this.#orders;
-      this.#latches.killed = this.#latches.killed || Boolean(row.killed) || pending.kill;
-      this.#latches.quarantined = this.#latches.quarantined || Boolean(row.quarantined) || pending.quarantine;
-      this.#overlapObserved = this.#overlapObserved || Boolean(row.overlap_observed) || pending.overlap;
+      if (row.killed !== undefined) this.#latches.killed = row.killed;
+      if (row.quarantined !== undefined) this.#latches.quarantined = row.quarantined;
+      this.#overlapObserved ||= Boolean(row.overlap_observed);
+      for (const id of this.#pending.keys()) if (this.receipt(id)) this.#pending.delete(id);
       this.#stateGeneration = rowGen;
       this.#fencedThroughGeneration = Math.max(this.#fencedThroughGeneration, toNumber(row.fenced_through_generation));
       this.#brokerGeneration = Math.max(this.#brokerGeneration, toNumber(row.broker_generation));
       this.#bootId = row.boot_id ?? this.#bootId;
       this.#runState = row.run_state ?? this.#runState;
       this.#updatedAtMs = toNumber(row.updated_at_ms) || this.#now();
-      this.#lastStop = pending.stop ?? readLastStop(row.last_stop) ?? this.#lastStop;
-    } else {
-      // Stale row: it can add nothing but fingerprints. Unpersisted local
-      // transitions stay fenced regardless of what it claims.
-      this.#latches.killed = this.#latches.killed || pending.kill;
-      this.#latches.quarantined = this.#latches.quarantined || pending.quarantine;
-      this.#overlapObserved = this.#overlapObserved || pending.overlap;
+      const stop = readLastStop(row.last_stop);
+      if (stop?.reason === 'owner-kill') this.#lastStop = stop;
     }
     for (const fp of row.revoked_node_fingerprints ?? []) this.#revoked.add(fp);
-    for (const fp of pending.revoked) this.#revoked.add(fp);
   }
 
-  /**
-   * BLOCKER-4: persists every outstanding restrictive transition and adopts
-   * the durable `state_generation` from `RETURNING` — never an invented
-   * local value. Coalesced transitions commit as one durable increment, so a
-   * double restrict during an outage advances both sides together and the
-   * post-recovery CAS matches the snapshot generation. `true` when none remain.
-   *
-   * MAJOR-10: single-flight with snapshot-and-clear. Concurrent callers share
-   * one in-flight statement; the commit clears only the bindings the statement
-   * carried, so a transition issued (or a flush that failed) during the await
-   * stays pending and is retried instead of being reported persisted.
-   * A waiter whose in-flight statement failed retries immediately rather
-   * than after the scheduled backoff; N concurrent callers during an outage
-   * therefore drive up to N serialized immediate attempts before the timer
-   * path takes over — bounded by concurrent callers, fail-closed throughout.
-   */
+  // A single writer drains distinct orders in intake order. The row lock
+  // serializes competing brokers and the SQL predicate excludes replays.
   async #flush(): Promise<boolean> {
-    for (;;) {
-      if (this.#closed) return !this.pendingRestrictive();
-      if (!this.pendingRestrictive()) return true;
-      const inFlight = this.#flushInFlight;
-      if (inFlight) {
-        try {
-          await inFlight;
-        } catch {
-          // The settlement below re-evaluates pending; a failure already
-          // scheduled its own retry.
-        }
-        continue;
-      }
-      const task = this.#flushOnce();
-      this.#flushInFlight = task;
-      try {
-        return await task;
-      } finally {
-        if (this.#flushInFlight === task) this.#flushInFlight = undefined;
-      }
-    }
+    if (this.#flushInFlight) return this.#flushInFlight;
+    this.#flushInFlight = this.#drain().finally(() => {
+      this.#flushInFlight = undefined;
+      if (this.pendingRestrictive()) this.#scheduleRetry();
+    });
+    return this.#flushInFlight;
   }
 
-  async #flushOnce(): Promise<boolean> {
-    const pending = this.#pending;
-    // Snapshot what this statement carries: transitions issued during the
-    // await are not in this snapshot and stay pending on success.
-    const carried: Binding = {
-      stop: pending.stop,
-      kill: pending.kill,
-      quarantine: pending.quarantine,
-      orderId: pending.orderId,
-      overlap: pending.overlap,
-      revoked: [...pending.revoked],
-    };
-    if (!carried.kill && !carried.quarantine && !carried.overlap && carried.revoked.length === 0) {
-      return true;
-    }
-    try {
-      const result = await this.#pool.query<{ state_generation: number | string }>(controlStateRestrictSql, [
-        carried.kill,
-        carried.quarantine,
-        carried.orderId,
-        carried.overlap,
-        carried.revoked,
-        new Date(this.#updatedAtMs).toISOString(),
-        carried.stop ?? null,
-      ]);
-      const adopted = result.rows[0] !== undefined ? toNumber(result.rows[0].state_generation) : NaN;
-      if (!Number.isSafeInteger(adopted)) {
-        // The singleton row is missing: without a durable generation the
-        // transition stays pending and is retried, never invented.
+  async #drain(): Promise<boolean> {
+    for (const [id, order] of this.#pending) {
+      if (this.#closed) return false;
+      try {
+        const { rows } = await this.#pool.query<DurableControlRow>(controlStateRestrictSql, [
+          order.latch === 'killed', order.latch === 'quarantined', id, order.overlap,
+          order.revoked, new Date(order.at).toISOString(), stopFor(order.latch, order.at) ?? null,
+        ]);
+        if (rows[0]) this.#mergeRow(rows[0]);
+      } catch {
         this.#dbReachable = false;
-        this.#scheduleRetry();
-        return false;
       }
-      // Adopt the durable generation, then clear only the bindings this
-      // statement carried; a transition issued during the await keeps its own
-      // flag and is retried.
-      this.#stateGeneration = Math.max(this.#stateGeneration, adopted);
-      if (pending.stop === carried.stop) pending.stop = undefined;
-      if (carried.kill && pending.stop?.reason !== 'owner-kill') pending.kill = false;
-      if (carried.quarantine) pending.quarantine = false;
-      if (pending.orderId === carried.orderId) pending.orderId = undefined;
-      if (carried.overlap) pending.overlap = false;
-      if (carried.revoked.length > 0) {
-        const carriedSet = new Set(carried.revoked);
-        pending.revoked = pending.revoked.filter((fp) => !carriedSet.has(fp));
-      }
+      // A zero-row update can be a retry after a lost COMMIT answer.
+      if (!this.receipt(id)) await this.#read();
+      if (!this.receipt(id)) return false;
       this.#dbReachable = true;
       this.#retryDelayMs = this.#retryMs;
       this.#clearRetry();
-      const stillPending = this.pendingRestrictive();
-      if (stillPending) this.#scheduleRetry();
       this.#observer?.('local');
-      return !stillPending;
-    } catch {
-      this.#dbReachable = false;
-      this.#scheduleRetry();
-      return false;
     }
+    return true;
   }
 
   #scheduleRetry(): void {
