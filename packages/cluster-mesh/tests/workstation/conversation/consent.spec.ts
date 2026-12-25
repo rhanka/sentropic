@@ -35,6 +35,7 @@ describe('conversation agreement', () => {
     expect(CONVERSATION_TERMS_TEXT).toMatch(/on this workstation/i);
     expect(CONVERSATION_TERMS_TEXT).toMatch(/unrecognized secrets.*unchanged/i);
     expect(CONVERSATION_TERMS_TEXT).toContain('free sentences');
+    expect(CONVERSATION_TERMS_TEXT).toContain('values continued on the next line');
     expect(CONVERSATION_TERMS_TEXT).toMatch(/terminal view.*raw/i);
     expect(HISTORY_CONSENT).not.toBe('unmasked-history-v1');
   });
