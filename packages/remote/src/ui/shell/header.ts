@@ -1,4 +1,4 @@
-import { button, disclosure } from '../ds/controls.ts';
+import { appChrome, button, identityMenu, languageToggle } from '../ds/controls.ts';
 import { icon } from '../ds/icons.ts';
 import { chosenLocale, localeOf, preferredLocale, rememberLocale, setLabel, setText } from '../i18n/text.ts';
 import type { Locale } from '../i18n/text.ts';
@@ -31,19 +31,7 @@ export function siteHeader(doc: Document, options: HeaderOptions) {
   const win = doc.defaultView;
   const make = <K extends keyof HTMLElementTagNameMap>(tag: K, className = '') =>
     Object.assign(doc.createElement(tag), { className });
-  const root = make('header', 'st-appChrome st-appHeader');
-  const bar = make('div', 'st-appHeader__bar remote-bar');
-  const logo = make('div', 'st-appHeader__logo');
-  const brand = Object.assign(make('a', 'st-appChrome__brand'), { href: '/' });
-  brand.setAttribute('aria-label', `${FAMILY} ${PRODUCT}`);
-  const names = make('span', 'st-appChrome__brandCopy');
-  names.append(
-    Object.assign(make('strong', 'st-appChrome__brandName remote-brand-family'), { textContent: FAMILY }),
-    Object.assign(make('span', 'st-appChrome__brandProduct'), { textContent: PRODUCT }),
-  );
-  brand.append(Object.assign(make('img', 'st-appChrome__brandMark'), { src: '/assets/SENT-logo-squared.svg', alt: '' }), names);
-  logo.append(brand);
-  const end = make('div', 'st-appHeader__actions remote-bar-end');
+  const { root, actions } = appChrome(doc, FAMILY, PRODUCT, '/assets/SENT-logo-squared.svg');
 
   // Safety: an icon and its words at every width, one tap to the review, never disabled.
   const stop = button(doc, 'danger');
@@ -54,13 +42,8 @@ export function siteHeader(doc: Document, options: HeaderOptions) {
   stop.append(icon(doc, 'siren'), stopText);
   stop.addEventListener('click', () => { languages.close(); account.close(); options.stop(); });
 
-  const locale = make('div', 'st-appChrome__localeWrap st-appChrome__menuWrap');
-  const language = Object.assign(make('button', 'st-appChrome__control st-appHeader__control remote-touch'), { type: 'button' });
-  const code = make('span');
-  const globe = icon(doc, 'globe');
-  globe.classList.add('remote-globe');
-  language.append(globe, code);
-  const choices = Object.assign(make('div', 'st-appChrome__menu'), { id: 'language-choices' });
+  const languages = languageToggle(doc);
+  const { trigger: language, code, panel: choices } = languages;
   const lines = LANGUAGES.map((choice) => {
     const line = Object.assign(make('button', 'st-appChrome__menuItem remote-touch'), { type: 'button' });
     const mark = make('span', 'st-appChrome__check');
@@ -73,17 +56,9 @@ export function siteHeader(doc: Document, options: HeaderOptions) {
     choices.append(line);
     return { choice, line, mark };
   });
-  locale.append(language, choices);
-  const languages = disclosure(language, choices);
 
-  const identity = make('div', 'st-appChrome__identity');
-  const menu = make('div', 'st-identityMenu st-identityMenu--compact');
-  const person = Object.assign(make('button', 'st-identityMenu__trigger remote-touch remote-identity'), { type: 'button' });
-  setLabel(person, 'account.menu');
-  const avatar = Object.assign(make('span', 'st-identityMenu__avatar'), { textContent: initials(options.email) });
-  avatar.setAttribute('aria-hidden', 'true');
-  person.append(avatar);
-  const panel = Object.assign(make('div', 'st-identityMenu__menu remote-identity-panel'), { id: 'account-actions' });
+  const account = identityMenu(doc, initials(options.email));
+  const { panel } = account;
   const who = make('div', 'st-identityMenu__meta remote-identity-text');
   who.append(Object.assign(make('strong', 'st-identityMenu__name'), { textContent: options.email }));
   if (options.organisation) {
@@ -108,13 +83,7 @@ export function siteHeader(doc: Document, options: HeaderOptions) {
     });
   });
   panel.append(who, failure, make('div', 'st-identityMenu__divider'), leave);
-  menu.append(person, panel);
-  const account = disclosure(person, panel);
-  identity.append(menu);
-
-  end.append(stop, locale, identity);
-  bar.append(logo, end);
-  root.append(bar);
+  actions.append(stop, languages.root, account.root);
 
   function choose(choice: Locale | undefined) {
     rememberLocale(win, choice);

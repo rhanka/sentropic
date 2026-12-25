@@ -1,6 +1,7 @@
 import type { MessageKey } from '../i18n/messages.ts';
 import { setLabel, setText } from '../i18n/text.ts';
 import type { Values } from '../i18n/text.ts';
+import { make } from './drawn.ts';
 import { icon } from './icons.ts';
 import type { IconName } from './icons.ts';
 
@@ -109,4 +110,52 @@ export function contentSwitcher<Value extends string>(doc: Document,
       });
     },
   };
+}
+
+/** AppChrome's brand and header actions, in reading order. */
+export function appChrome(doc: Document, family: string, product: string, image: string) {
+  const root = make(doc, 'header', 'st-appChrome st-appHeader');
+  const bar = make(doc, 'div', 'st-appHeader__bar remote-bar');
+  const logo = make(doc, 'div', 'st-appHeader__logo');
+  const brand = Object.assign(make(doc, 'a', 'st-appChrome__brand'), { href: '/' });
+  brand.setAttribute('aria-label', family + ' ' + product);
+  const names = make(doc, 'span', 'st-appChrome__brandCopy');
+  names.append(make(doc, 'strong', 'st-appChrome__brandName remote-brand-family', family),
+    make(doc, 'span', 'st-appChrome__brandProduct', product));
+  brand.append(Object.assign(make(doc, 'img', 'st-appChrome__brandMark'), { src: image, alt: '' }), names);
+  logo.append(brand);
+  const actions = make(doc, 'div', 'st-appHeader__actions remote-bar-end');
+  bar.append(logo, actions);
+  root.append(bar);
+  return { root, actions };
+}
+
+function headerMenu(doc: Document, id: string, wrap: string, control: string, content: string) {
+  const root = make(doc, 'div', wrap);
+  const trigger = Object.assign(make(doc, 'button', control + ' remote-touch'), { type: 'button' });
+  const panel = Object.assign(make(doc, 'div', content), { id });
+  root.append(trigger, panel);
+  return { root, trigger, panel, ...disclosure(trigger, panel) };
+}
+
+export function languageToggle(doc: Document) {
+  const menu = headerMenu(doc, 'language-choices', 'st-appChrome__localeWrap st-appChrome__menuWrap',
+    'st-appChrome__control st-appHeader__control', 'st-appChrome__menu');
+  const code = make(doc, 'span');
+  const globe = icon(doc, 'globe');
+  globe.classList.add('remote-globe');
+  menu.trigger.append(globe, code);
+  return { ...menu, code };
+}
+
+export function identityMenu(doc: Document, initials: string) {
+  const menu = headerMenu(doc, 'account-actions', 'st-identityMenu st-identityMenu--compact',
+    'st-identityMenu__trigger remote-identity', 'st-identityMenu__menu remote-identity-panel');
+  const root = make(doc, 'div', 'st-appChrome__identity');
+  const avatar = make(doc, 'span', 'st-identityMenu__avatar', initials);
+  avatar.setAttribute('aria-hidden', 'true');
+  setLabel(menu.trigger, 'account.menu');
+  menu.trigger.append(avatar);
+  root.append(menu.root);
+  return { ...menu, root };
 }
