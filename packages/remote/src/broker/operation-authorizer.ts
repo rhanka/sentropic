@@ -197,7 +197,7 @@ export class WriteAheadAuditGate {
 
   recordOutcome(
     event: BrokerEvent,
-    meta: BrokerReceiptMeta & { readonly outcome: 'applied' | 'refused' | 'uncertain' },
+    meta: BrokerReceiptMeta & { readonly outcome: NonNullable<BrokerReceiptMeta['outcome']> },
   ): void {
     this.#audit.record(event, 1, { ...meta, ...this.#stamp(), phase: 'outcome' });
     // MAJOR-4: a saturated outcomes queue fences write control through the

@@ -65,13 +65,11 @@ async function renews(_context: Context, workstation: Workstation): Promise<void
 
 async function kills(context: Context, workstation: Workstation): Promise<void> {
   const answer = await ownerKill(context.tier);
-  await until(3_000, () => workstation.status().state !== 'ready');
-  const status = workstation.status();
-  if (!answer.fenced || !answer.persisted || !answer.workstationAcked || status.state !== 'killed') {
-    const sent = ['kill', 'bye'].map((t) => `${t} ${workstation.tap.events.some(({ record }) => record.t === t) ? 'on' : 'absent from'} the wire`);
-    throw new Error(`the route answered fenced ${answer.fenced}, persisted ${answer.persisted}, workstationAcked ${answer.workstationAcked}; ${sent.join(', ')}; `
-      + `h2a ${status.state}/${status.reason}`);
-  }
+  assert.deepEqual([answer.fenced, answer.persisted, answer.enforced], [true, true, true]);
+  assert.equal('workstationAcked' in answer, false);
+  assert.ok(await until(3_000, () => workstation.status().state !== 'ready'), 'site stop left the link ready');
+  assert.equal(workstation.tap.count('broker', 'kill'), 0);
+  assert.equal(workstation.killed(), false);
 }
 
 // This row hands h2a a `kill` record on a live link and reads the

@@ -160,9 +160,20 @@ REMOTE_MANIFEST_TESTS += tests/joint-manifests.test.ts
 # the package test glob, so the three installation topologies never select them.
 REMOTE_REPOSITORY_TESTS := tests/repository/ci-workflow.repo-test.ts
 REMOTE_DB_TESTS := tests/audit-pg.test.ts tests/step-up-pg.test.ts tests/control-state-schema-pg.test.ts tests/migration-job-pg.test.ts
+# Node applies the timeout to the whole file. The six server crash cases
+# include a real 60 s database lock on top of the real lease waits.
 # Exact TAP pass total of the DB leg, pinned so a silently skipped suite
 # cannot read green. Update together with any test change.
-REMOTE_DB_EXPECTED_PASS := 101
+REMOTE_DB_EXPECTED_PASS := 131
+# Published workstation runners use the DB gate's locked dependencies. Verify
+# the release archives before unpacking either one into container scratch.
+REMOTE_WORKSTATIONS = for version in 0.48.3 0.48.5; do \
+	case "$$version" in \
+	  0.48.3) hash=2d2586798125760199d63e9ceb78a31d911536838b6398b1124071437aceac1025c0a33357da149e5bc264f94a840d0aadb1a23020ff1ca745aba587fbdd2ed2;; \
+	  0.48.5) hash=55ad0d0554543da15fcfb7475255ef955793a35f8e24fe7bb3be3a61f666e7c92547c8a343ce19cf87b89a17b2472bb05455b2e5d52de877a0ccd9b4703a64f8;; \
+	esac; file=$$(npm pack --ignore-scripts --silent "@sentropic/cluster-mesh@$$version"); \
+	echo "$$hash  $$file" | sha512sum -c - >/dev/null; \
+	mkdir ".desk-$$version"; tar -xzf "$$file" -C ".desk-$$version"; done
 REMOTE_GATE_RUN = $(REMOTE_CONTAINER) --mount "type=bind,source=$(REMOTE_PACKAGE_DIR),target=/pkg,readonly" \
 	--mount "type=bind,source=$(CHAT_SERVER_DIR),target=/chat-server,readonly" \
 	--mount "type=bind,source=$(REMOTE_PACKAGE_DIR)/../auth-hono,target=/auth-hono,readonly" \
@@ -252,7 +263,7 @@ test-remote-db: check-env test-remote-copy
 		-c 'drop role if exists audit_owner' >/dev/null; \
 	status=0; out=$$($(REMOTE_GATE_RUN) --network "container:$$c" \
 		-e REMOTE_DB_SERVER_URL=$(REMOTE_DB_SUPERUSER_URL) -e DATABASE_URL=$(REMOTE_DB_SUPERUSER_URL) $(REMOTE_NODE_IMAGE) \
-		sh -ec 'pkg=/pkg; $(REMOTE_STANDALONE); $(REMOTE_NODE_TEST) --test-reporter=tap --test-concurrency=1 --test-timeout=300000 -- $(REMOTE_DB_TESTS)' 2>&1) || status=$$?; \
+		sh -ec 'pkg=/pkg; $(REMOTE_STANDALONE); $(REMOTE_WORKSTATIONS); $(REMOTE_NODE_TEST) --test-reporter=tap --test-concurrency=1 --test-timeout=480000 -- $(REMOTE_DB_TESTS)' 2>&1) || status=$$?; \
 	printf '%s\n' "$$out"; \
 	[ $$status -eq 0 ] && printf '%s\n' "$$out" | grep -q "^# pass $(REMOTE_DB_EXPECTED_PASS)$$" && \
 	printf '%s\n' "$$out" | grep -q '^# skipped 0$$' && printf '%s\n' "$$out" | grep -q '^# fail 0$$'
@@ -342,6 +353,20 @@ test-remote-login: check-remote-env
 	@$(subst run --rm,run --init --rm,$(REMOTE_GATE_RUN)) \
 		--mount "type=bind,source=$(REMOTE_REPO_DIR)/tmp/remote-login-shots,target=/shots" $(REMOTE_BROWSER_IMAGE) \
 		sh -ec 'pkg=/pkg; $(REMOTE_STANDALONE); node build.mjs; nice -n 19 node --disable-warning=ExperimentalWarning --test --test-concurrency=1 tests/browser-gate/login.browser.ts'
+
+# Run with the production page in Git history. Only its assets enter the new server.
+.PHONY: test-remote-old-page
+test-remote-old-page: check-remote-env remote-auth-candidate
+	@set -eu; old=d5e4dedd48ae99787ba2cf6df5fde238329cba2a; \
+	git cat-file -e "$$old:packages/remote/src/ui/shell/app.ts"; \
+	cid=$$(docker run --pull=never -d --rm --tmpfs /var/lib/postgresql/data -e POSTGRES_PASSWORD=postgres $(REMOTE_PG_IMAGE)); \
+	trap 'docker rm -f "$$cid" >/dev/null' EXIT; \
+	git archive "$$old:packages/remote" build.mjs package.json src | \
+	$(REMOTE_GATE_RUN) --pull=never --network "container:$$cid" -e DATABASE_URL=$(REMOTE_DB_SUPERUSER_URL) $(REMOTE_BROWSER_IMAGE) \
+		sh -ec 'mkdir old; tar -C old -xf -; pkg=/pkg; $(REMOTE_STANDALONE); \
+		ln -s /work/pkg/node_modules /work/old/node_modules; node /work/old/build.mjs; \
+		mkdir -p dist; cp -R /work/old/dist/ui dist/; \
+		nice -n 19 $(REMOTE_NODE_TEST) --test-concurrency=1 tests/browser-gate/old-page.browser.ts'
 
 .PHONY: test-remote-browser
 # The sign-in window cut from the page that opened it is only seen by the first target:
