@@ -1,8 +1,11 @@
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { nativeCatalogueSid } from '../../src/workstation/local/h2a/runtime/remote-agent/catalogue.js';
 import { productionUpWiring } from '../../src/workstation/local/h2a/runtime/remote-agent/cli-up-runner.js';
+import { procStartInfo } from '../../src/workstation/local/h2a/runtime/local-files/succession-lock.js';
 import { readRemoteRunnerRecord, remoteRunnerRecordPath, writeRemoteRunnerRecord } from '../../src/workstation/local/h2a/runtime/remote-agent/runner-control.js';
 import { stopDetachedRunner } from '../../src/workstation/local/h2a/runtime/remote-agent/runner-detached.js';
 import { acquireRunnerLock } from '../../src/workstation/local/h2a/runtime/remote-agent/runner-lock.js';
@@ -131,6 +134,56 @@ it('does not replace a live address whose slot has disappeared', async () => {
   expect(readRemoteRunnerRecord(box)).toEqual(record);
   expect(open).not.toHaveBeenCalled();
 });
+
+it.each(['exited', 'no machine id', 'alive', 'wrong start', 'unknown start', 'wrong pid', 'successor'])(
+  'confirms a kill racing socket teardown only for the exact worker (%s)', async mode => {
+    const box = setup();
+    // me() caches the machine identity. Give each case a fresh reader and keep /proc real.
+    vi.resetModules();
+    vi.doMock('node:fs', async (original) => {
+      const fs = await original<typeof import('node:fs')>();
+      const id = mode === 'no machine id' ? '' : 'a1'.repeat(16);
+      return {
+        ...fs, default: fs,
+        readFileSync: (path: string, ...rest: []) => path === '/etc/machine-id' ? id : fs.readFileSync(path, ...rest),
+      };
+    });
+    onTestFinished(() => { vi.doUnmock('node:fs'); vi.resetModules(); });
+    const runner = await import('../../src/workstation/local/h2a/runtime/remote-agent/runner-detached.js');
+    const control = await import('../../src/workstation/local/h2a/runtime/remote-agent/runner-control.js');
+    const locks = await import('../../src/workstation/local/h2a/runtime/remote-agent/runner-lock.js');
+    const slot = locks.acquireRunnerLock(box);
+    if (!slot.ok) throw new Error(slot.message);
+    const child = spawn(process.execPath, ['-e', 'process.stdin.resume()'], { env: box.env });
+    const exited = once(child, 'exit');
+    const send = vi.spyOn(control, 'sendRemoteRunnerControl');
+    try {
+      const pid = child.pid!;
+      const lock = JSON.parse(readFileSync(slot.handle.path, 'utf8'));
+      expect(lock.provenance.hostKind).toBe(mode === 'no machine id' ? 'weak' : 'machine-id');
+      const start = procStartInfo(pid)?.start;
+      expect(start).toBeTruthy();
+      lock.pid = lock.provenance.pid = mode === 'wrong pid' ? process.pid : pid;
+      lock.provenance.start = mode === 'wrong start' ? 'proc:1' : mode === 'unknown start' ? null : start;
+      writeFileSync(slot.handle.path, JSON.stringify(lock));
+      expect(writeRemoteRunnerRecord(box, { pid, runnerId: 'worker', socketPath: join(box.base, 'control') })).toBe(true);
+      send.mockImplementationOnce(async () => {
+        slot.handle.release();
+        control.clearRemoteRunnerRecord(box);
+        if (mode === 'successor') writeRemoteRunnerRecord(box, { pid, runnerId: 'next', socketPath: join(box.base, 'next') });
+        if (mode !== 'alive') child.stdin.end();
+        if (mode === 'no machine id') await exited;
+        return { ok: false, op: 'stop', reason: 'socket-error' };
+      });
+      const result = await runner.stopDetachedRunner({ ...box, reason: 'kill' }, () => ({ killFlagFile: setRemoteControlKillFlag(box.root) }));
+      expect(result).toMatchObject(mode === 'exited' ? { stopped: true, via: 'socket' }
+        : { stopped: false, via: 'none', response: { reason: 'socket-error' } });
+    } finally {
+      send.mockRestore();
+      child.stdin.end();
+      await exited;
+    }
+  });
 
 it.each(['missing', 'unreachable'])('down refuses to confirm a live owner when the address is %s', async mode => {
   const box = setup();
