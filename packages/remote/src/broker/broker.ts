@@ -22,9 +22,12 @@ import type {
   StepUpGatePort,
 } from '../ports/remote.ts';
 import type { ControlStateStore } from '../server/control-state-store.ts';
+import { CATALOGUE_RECORD_MAX_BYTES } from '../server/jcs-wire.ts';
 import { ChatWatch } from './chat-watch.ts';
 import type { ChatSink, ChatCheckpoint } from './chat-watch.ts';
 import { BrowserCatalogue } from './catalogue.ts';
+import type { PaneSummary } from './pane-summary.ts';
+import { SummaryWatch } from './summary-watch.ts';
 import { base64Bytes, CreditLedger, inputBytes, inputRecords, ordinal, recordBytes, windowBytes, windowRecords } from './flow.ts';
 import { BrokerOperationAuthorizer, WriteAheadAuditGate } from './operation-authorizer.ts';
 import {
@@ -263,6 +266,8 @@ interface Node {
    * On the node, with the list it masks, so that a new link keeps it (M3).
    */
   withdrawn?: ReadonlyMap<string, Mark>;
+  /** A crossing list cannot revive a refused summary under the same revision. */
+  refusedSummaries?: Map<string, string>;
 }
 
 /**
@@ -285,8 +290,11 @@ interface Link {
    * closes one that the workstation may still have open: see `#closeLater`.
    */
   retired: Map<number, { sid: string; at?: number; opened: boolean }>;
+  /** Revision at open, kept exactly as long as the active or retired channel. */
+  revisions: Map<number, string>;
   nextCh: number;
   watching: boolean;
+  summaries?: SummaryWatch;
   /** A snapshot is one projection, older than any withdrawal received between its parts and end. */
   snapshotWithdrawals?: Set<string>;
   /** Undefined until the first list of this link, false once the workstation withdrew its list. */
@@ -744,7 +752,7 @@ export class RemoteBroker {
     this.#nodes.set(key, node);
     const link: Link = {
       node, socket, mayOperate, catalogue: this.#catalogue.onAdmitted(node.attachment),
-      credit: new CreditLedger(), channels: new Map(), retired: new Map(), nextCh: 2, watching: false,
+      credit: new CreditLedger(), channels: new Map(), retired: new Map(), revisions: new Map(), nextCh: 2, watching: false,
     };
     node.link = link;
     this.#audit.record('trunk-connected', 1, { nodeId });
@@ -863,6 +871,9 @@ export class RemoteBroker {
    * revoke the lease at once, not after the next catalogue poll.
    */
   revokeShare(sid: string): void {
+    for (const node of this.#nodes.values()) {
+      if (this.#refuseSummary(node, sid) && node.link) this.#publishSummaries(node.link);
+    }
     let touched = false;
     for (const browser of this.#browsers.values()) {
       for (const channel of [...browser.channels.values()]) {
@@ -900,7 +911,11 @@ export class RemoteBroker {
    */
   #withdraw(node: Node, sids: readonly string[], reason: 'opt-out' | 'not-opted-in' | null): void {
     const link = node.link;
-    for (const sid of sids) node.workspaceGrace?.delete(sid);
+    for (const sid of sids) {
+      node.workspaceGrace?.delete(sid);
+      if (reason) this.#refuseSummary(node, sid);
+      else link?.summaries?.forget(sid);
+    }
     // A failed page write drops the whole browser synchronously. Detach the entire batch
     // before that can close any of these channels back to the workstation.
     const detached = new Map<Channel, Lease | undefined>();
@@ -1830,6 +1845,7 @@ export class RemoteBroker {
       wire: copyCursor(channel.delivered.seq, 0),
     };
     link.channels.set(ch, channel);
+    if (channel.identity?.shareRevision) link.revisions.set(ch, channel.identity.shareRevision);
     this.#sendTrunk(link, {
       t: 'term.open', ch, sid: channel.sid, mode: 'observe',
       afterSeq: channel.delivered.seq, receivedSegBytes: channel.delivered.bytes, ...channel.size,
@@ -1848,6 +1864,15 @@ export class RemoteBroker {
   }
 
   #fromTrunk(link: Link, record: TrunkRecord, encodedBytes?: number): void {
+    if (record.t === 'x-sx-summary') {
+      if (!link.watching || link.quiet || typeof record.sid !== 'string' ||
+          (encodedBytes !== undefined && (!ordinal(encodedBytes, 1) || encodedBytes > CATALOGUE_RECORD_MAX_BYTES))) return;
+      const mark = link.node.withdrawn?.get(record.sid);
+      // A relisted share can be awaiting a workspace answer. Stage its
+      // matching notice only, without accepting anything for an absent row.
+      if (mark !== 'channel') link.summaries?.receive(record, mark === undefined);
+      return;
+    }
     if (record.ch === 1) {
       if (record.t === 'cat.snapshot.part' || record.t === 'cat.snapshot.end' || record.t === 'cat.delta') {
         this.#fromCatalogue(link, record, encodedBytes);
@@ -1859,6 +1884,11 @@ export class RemoteBroker {
       return;
     }
     const channel = link.channels.get(record.ch);
+    if (record.t === 'err' && record.code === 'stale-share-revision') {
+      const sid = channel?.sid ?? link.retired.get(record.ch)?.sid;
+      const revision = link.revisions.get(record.ch);
+      if (sid && revision && this.#refuseSummary(link.node, sid, revision)) this.#publishSummaries(link);
+    }
     if (!channel) {
       if (!ordinal(record.ch, 2) || record.ch >= link.nextCh) return this.#dropLink(link, 'protocol-error');
       // A channel that no page uses any more: the workstation closes it itself, or tells that its
@@ -3738,6 +3768,7 @@ export class RemoteBroker {
     const done = [...link.retired].find(([, entry]) => entry.at === undefined);
     const [old, entry] = done ?? link.retired.entries().next().value!;
     link.retired.delete(old);
+    link.revisions.delete(old);
     if (!done) this.#sendTrunk(link, { t: 'term.close', ch: old, sid: entry.sid });
   }
 
@@ -3984,8 +4015,33 @@ export class RemoteBroker {
     const watching = [...this.#browsers.values()].some((browser) => browser.socket && sameScope(browser.session, node.attachment));
     if (watching === link.watching) return;
     link.watching = watching;
+    this.#resetSummaries(link);
     if (this.#sendTrunk(link, { t: watching ? 'watch.start' : 'watch.stop', ch: 1 }) && watching) {
       this.#grantCatalogue(link);
+    }
+  }
+
+  #refuseSummary(node: Node, sid: string, stale?: string): boolean {
+    const revision = this.#readModel.read(node.attachment)?.rows.find(row => row.sid === sid)?.shareRevision;
+    if (stale && stale !== revision) return false;
+    if (typeof revision === 'string') (node.refusedSummaries ??= new Map()).set(sid, revision);
+    return node.link?.summaries?.forget(sid) ?? false;
+  }
+
+  #resetSummaries(link: Link): void {
+    const watch = new SummaryWatch(this.#clock, () => {
+      if (link.summaries === watch) this.#publishSummaries(link);
+    });
+    link.summaries = link.watching ? watch : undefined;
+  }
+
+  /** Display changes never enter the share, channel or grant update paths. */
+  #publishSummaries(link: Link): void {
+    const { node } = link;
+    if (node.link !== link || !link.catalogueChecked || !link.watching || link.quiet) return;
+    node.revision = ++this.#catalogueRevision;
+    for (const browser of this.#browsers.values()) {
+      if (sameScope(browser.session, node.attachment)) this.#publish(browser);
     }
   }
 
@@ -4005,6 +4061,7 @@ export class RemoteBroker {
     node.verifySeq = (node.verifySeq ?? 0) + 1;
     link.catalogueReady = false;
     link.catalogueChecked = false;
+    this.#resetSummaries(link);
     for (const channel of node.channels) channel.mapping?.chat?.watch?.close('closed');
     this.#audit.record('catalogue-invalidated', 1, {
       nodeId: node.attachment.nodeId,
@@ -4087,8 +4144,19 @@ export class RemoteBroker {
 
   #broadcastCatalogue(node: Node): void {
     const link = node.link;
+    const raw = link?.catalogueReady ? this.#readModel.read(node.attachment) : undefined;
+    if (raw) {
+      link?.summaries?.checking(raw.rows);
+      // Refusals follow the node across redials, bounded by the current list.
+      if (node.refusedSummaries?.size) {
+        const listed = new Map(raw.rows.map(row => [row.sid, row.shareRevision]));
+        for (const [sid, revision] of node.refusedSummaries) {
+          if (listed.get(sid) === revision) link?.summaries?.forget(sid);
+          else node.refusedSummaries.delete(sid);
+        }
+      }
+    }
     if (this.#verifyWorkspace && link?.catalogueReady) {
-      const raw = this.#readModel.read(node.attachment);
       if (!raw) return;
       const seq = (node.verifySeq ?? 0) + 1;
       node.verifySeq = seq;
@@ -4096,7 +4164,8 @@ export class RemoteBroker {
       void this.#verifySlice(node, link, raw, seq);
       return;
     }
-    this.#commitCatalogue(node, link?.catalogueReady ? this.#readModel.read(node.attachment) : undefined, link);
+    if (raw) link?.summaries?.checked(raw.rows);
+    this.#commitCatalogue(node, raw, link);
   }
 
   /**
@@ -4169,6 +4238,7 @@ export class RemoteBroker {
 
   async #verifySlice(node: Node, link: Link, raw: CatalogueSlice, seq: number): Promise<void> {
     const verify = this.#verifyWorkspace!;
+    const watch = link.summaries;
     const { userId, tenantId } = node.attachment;
     const groups = new Map<string | undefined, CatalogueRow[]>();
     for (const row of raw.rows) {
@@ -4248,6 +4318,8 @@ export class RemoteBroker {
     if (refused > 0) this.#audit.record('catalogue-omitted', refused, { nodeId: node.attachment.nodeId, reason: 'workspace-refused' });
     const slice = Object.freeze({ rows: Object.freeze(verified), truncatedRows: raw.truncatedRows + refused });
     node.verifiedSlice = slice;
+    // A late answer for an earlier watch cannot unlock this watch's summaries.
+    if (watch === link.summaries) watch?.checked(slice.rows, node.workspaceGrace);
     this.#commitCatalogue(node, slice, link);
   }
 
@@ -4293,6 +4365,27 @@ export class RemoteBroker {
     if (credit) this.#sendTrunk(link, credit);
   }
 
+  /** Display only. A finished row can retain its summary under the same
+   * checks, but remains ineligible for chat, terminal open and control. */
+  #pageSummary(browser: Browser, link: Link, row: CatalogueRow, previous?: PaneSummary): PaneSummary | undefined {
+    const { node } = link;
+    const summary = link.summaries?.get(row);
+    if (!summary || !this.#accepting || !browser.socket || node.link !== link || !link.watching || link.quiet ||
+        !link.catalogueChecked || !sameScope(browser.session, node.attachment) || node.withdrawn?.has(row.sid) ||
+        this.#isSuperseded?.() || !this.isAuditHealthy()) return;
+    const generation = normalizeGeneration(row.generation);
+    if (!generation || !row.incarnation) return;
+    if (row.operable) {
+      const identity = { generation, incarnation: row.incarnation, shareRevision: row.shareRevision };
+      if (!this.#observeOpen(browser, node.attachment, row.sid, identity).ok) return;
+    } else if (row.workStatus !== 'done' || !this.#base(browser).ok ||
+        !this.#visibleSlice(node.attachment)?.rows.includes(row)) return;
+    // No new recipient or reading during workspace grace.
+    const until = node.workspaceGrace?.get(row.sid);
+    if (until !== undefined) return until !== Infinity && this.#clock.now() < until ? previous : undefined;
+    return summary;
+  }
+
   #publish(browser: Browser): void {
     if (!browser.socket) return;
     // MAJOR-1 (§4.3.9 restricted mode): a fenced broker serves `conn.state`
@@ -4316,7 +4409,11 @@ export class RemoteBroker {
         slice = { ...slice, rows, truncatedRows: slice.truncatedRows + slice.rows.length - rows.length };
       }
       if (slice) {
-        entries.push({ nodeId: node.attachment.nodeId, revision: node.revision, slice });
+        const link = node.link;
+        const summary = link?.summaries && !slice.offline
+          ? (row: CatalogueRow, previous?: PaneSummary) => this.#pageSummary(browser, link, row, previous)
+          : undefined;
+        entries.push({ nodeId: node.attachment.nodeId, revision: node.revision, slice, summary });
         if (slice.offline) offlineNodes.add(node.attachment.nodeId);
       }
     }

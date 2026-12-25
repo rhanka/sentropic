@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
-import { CLOSED_MS, QUIET_MS, conversationFeed } from '../src/ui/chat/feed.ts';
+import { CLOSED_MS, LONGEST_MS, QUIET_MS, conversationFeed } from '../src/ui/chat/feed.ts';
+import { turnsOf } from '../src/ui/chat/model.ts';
+import type { Message } from '../src/ui/chat/model.ts';
 import type { ChatEvent } from '../src/ui/chat/reader.ts';
 import { capabilities, conversationSite, flow } from './fixtures/ui/site.ts';
 import { pageOf, tape } from './fixtures/ui/tape.ts';
@@ -16,6 +18,21 @@ const turn = (id: string, words = 'Say ' + id): ChatEvent[] => {
   return one.events;
 };
 const turns = (...ids: string[]) => ids.flatMap((id) => turn(id));
+
+/** A turn that is too long for one reading: a call after each tenth day. */
+const long = tape('long');
+long.user('Check each day');
+for (let day = 1; day <= 60; day++) {
+  long.words(`On day ${day} the total was right.\n\n`);
+  if (day % 10 === 0) long.tool('sum' + day, 'Read', { file_path: day + '.csv' }, 'ok');
+}
+/** Its events up to this day. */
+const upTo = (day: number) => long.events.findIndex(({ data }, at) => data.delta === `${day + 1} ` && long.events[at - 1].data.delta === 'day ') - 2;
+/** What a reading tells of it, from the first word of this day on. The workstation can give it another name: it has not read its question. */
+const part = (from: number, to: number, streamId = 'long') => long.events.slice(upTo(from - 1), upTo(to)).map((event, index) => ({ ...event, streamId, sequence: index + 1 }));
+const answerOf = (events: readonly ChatEvent[]) => readable(turnsOf(events).at(-1)!);
+const readable = ({ blocks }: Message) => blocks.map((block) => block.type === 'text' ? block.text : block.type === 'tool-call' ? `${block.name} ${block.status}` : block.type);
+const namesOf = ({ key, blocks }: Message) => [key, ...blocks.map((block) => block.key)];
 
 async function opened(t: TestContext, ...ids: string[]) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -87,6 +104,203 @@ test('after a long absence the last turns take their place under the older ones,
   await wait(QUIET_MS);
   assert.deepEqual([shown(), changes()], ['a b c d', before + 1]);
   assert.match(JSON.stringify(feed.messages), /Say b again/);
+});
+
+test('an answer that goes on is told again with all its words, or keeps those on screen for 3 s', async (t) => {
+  const { site, feed, wait } = await opened(t, 'a');
+  const [question, ...words] = turn('b', 'All of b').slice(0, -1);
+  await site.tell([question, ...words]);
+  const answer = () => feed.messages.at(-1)?.blocks.map((block) => block.type === 'text' ? block.text : block.type);
+  feed.open('v2');
+  await flow();
+  await site.say(capabilities);
+  await site.tell([...turn('a'), question]);
+  await wait(QUIET_MS);
+  assert.deepEqual(answer(), ['All of b'], 'the question alone does not take the words off the screen');
+  await site.tell(words.slice(0, 1));
+  await wait(QUIET_MS);
+  assert.deepEqual([answer(), feed.reading], [['All of b'], true], 'nor does the beginning of the answer');
+  await site.tell(words.slice(1));
+  await wait(QUIET_MS);
+  assert.deepEqual([answer(), feed.reading], [['All of b'], false]);
+  feed.open('v3');
+  await flow();
+  await site.say(capabilities);
+  await site.tell([...turn('a'), question]);
+  await wait(LONGEST_MS);
+  assert.deepEqual(answer(), [], 'a source that says no more is believed');
+});
+
+test('what is told again has the last call of the message, and needs neither its request that is over nor its older page', async (t) => {
+  const { site, feed, wait } = await opened(t, 'a');
+  const written = (asks: boolean) => {
+    const one = tape('b');
+    one.words('I look. ');
+    if (asks) {
+      one.emit('status', { state: 'approval_required', displayId: 'x', toolName: 'Bash', detail: 'Bash', target: 'ls', scope: 'ls', expiresAt: 1 });
+      one.emit('status', { state: 'approval_resolved', displayId: 'x', outcome: 'cancelled' });
+    }
+    one.words('Then I read.');
+    one.tool('c', 'Read', { file_path: 'a.ts' });
+    return one.events;
+  };
+  await site.tell(written(true));
+  const last = () => feed.messages.at(-1)!.blocks.map((block) => block.type === 'text' ? block.text : block.type);
+  assert.deepEqual(last(), ['I look. ', 'permission', 'Then I read.', 'tool-call']);
+  const again = written(false);
+  feed.open('v2');
+  await flow();
+  await site.say(capabilities);
+  await site.tell(again.slice(0, -2));
+  await wait(QUIET_MS);
+  assert.equal(feed.reading, true, 'its call has not come yet');
+  await site.tell(again.slice(-2));
+  await wait(QUIET_MS);
+  assert.deepEqual([last(), feed.reading], [['I look. Then I read.', 'tool-call'], false]);
+  const before = tape('b');
+  before.user('Ask b');
+  before.words('The site has not kept this. ');
+  site.next.pages = [{ events: pageOf(before.events), before: null, partial: false }];
+  await feed.askOlder();
+  assert.deepEqual(last(), ['The site has not kept this. I look. Then I read.', 'tool-call']);
+  feed.open('v3');
+  await flow();
+  await site.say(capabilities);
+  await site.tell(again);
+  await wait(QUIET_MS);
+  assert.deepEqual([last(), feed.reading], [['The site has not kept this. I look. Then I read.', 'tool-call'], false], 'what the older page brought stays');
+});
+
+test('an answer that is told again from its middle keeps its beginning, and each part of it keeps its name', async (t) => {
+  for (const name of ['long', 'its-middle']) {
+    const { site, feed, wait, shown } = await opened(t, 'a');
+    await site.tell(long.events.slice(0, upTo(35)));
+    const before = namesOf(feed.messages.at(-1)!);
+    feed.open('v2');
+    await flow();
+    await site.say(capabilities);
+    await site.tell(part(17, 35, name));
+    await wait(QUIET_MS);
+    assert.deepEqual([shown(), feed.reading], ['a long', false], name);
+    assert.deepEqual(readable(feed.messages.at(-1)!), answerOf(long.events.slice(0, upTo(35))));
+    assert.deepEqual(namesOf(feed.messages.at(-1)!), before);
+    await site.tell(part(17, 50, name).slice(part(17, 35).length));
+    assert.deepEqual(readable(feed.messages.at(-1)!), answerOf(long.events.slice(0, upTo(50))), 'and it goes on');
+    assert.equal(feed.messages.some(({ gap }) => gap), false);
+    feed.dispose();
+    t.mock.timers.reset();
+  }
+});
+
+test('an answer that went on for too long says where a part of it is missing, until older pages bring it', async (t) => {
+  const { site, feed, wait, shown } = await opened(t, 'a');
+  await site.tell(long.events.slice(0, upTo(15)));
+  const before = namesOf(feed.messages.at(-1)!);
+  const parts = () => feed.messages.slice(3).map((message) => [message.gap === true, ...readable(message)]);
+  for (const [view, name] of [['v2', 'long'], ['v3', 'its-end']]) {
+    feed.open(view);
+    await flow();
+    await site.say(capabilities);
+    await site.tell(part(33, 40, name));
+    await wait(LONGEST_MS);
+    assert.deepEqual(parts(), [[false, ...answerOf(part(1, 15))], [true, ...answerOf(part(33, 40))]], 'what was read stays, and the hole is said');
+    assert.equal(new Set(feed.messages.map(({ key }) => key)).size, 5, 'two parts, two names');
+    assert.deepEqual(namesOf(feed.messages[3]), before);
+  }
+  site.next.pages = [[28, 32], [23, 27], [18, 22], [13, 17]].map(([from, to]) => ({ events: pageOf(part(from, to, 'part-' + from)), before: from > 13 ? place(from) : null, partial: false }));
+  await feed.askOlder();
+  assert.deepEqual([shown(), ...parts()], ['a long', [false, ...answerOf(long.events.slice(0, upTo(40)))]]);
+  assert.deepEqual(namesOf(feed.messages[3]).slice(0, before.length), before);
+});
+
+test('older pages bring the whole of an answer once, wherever each of them begins', async (t) => {
+  const { site, feed, wait, shown } = await opened(t);
+  for (const [view, from, to] of [['v2', 5, 15], ['v3', 33, 40]] as const) {
+    feed.open(view);
+    await flow();
+    await site.say(capabilities);
+    await site.tell(part(from, to, 'from-' + from));
+    await wait(LONGEST_MS);
+  }
+  assert.deepEqual(feed.messages.map(({ gap }) => gap === true), [false, true]);
+  // The last but one begins a few words after the first of the screen.
+  site.next.pages = [[28, 32], [23, 27], [18, 22], [13, 17], [10, 12], [6, 9]].map(([from, to]) => ({ events: pageOf(part(from, to, 'part-' + from)), before: place(from), partial: false }));
+  site.next.pages.push({ events: pageOf(long.events.slice(0, upTo(5))), before: null, partial: false });
+  await feed.askOlder();
+  assert.deepEqual([shown(), feed.messages.length, feed.older], ['long', 2, 'none']);
+  assert.deepEqual(readable(feed.messages[1]), answerOf(long.events.slice(0, upTo(40))));
+});
+
+test('older pages that are asked for again after a cut take no word away, and tell none twice', async (t) => {
+  const { site, feed, wait } = await opened(t);
+  await site.say(capabilities);
+  await site.tell(part(33, 40));
+  await wait(QUIET_MS);
+  // They do not begin at the same places any more.
+  for (const [from, top] of [[32, 32], [28, 28], [31, 28]]) {
+    site.next.pages = [{ events: pageOf(part(from, 32, 'from-' + from)), before: place(from), partial: false }, 504];
+    await feed.askOlder();
+    assert.deepEqual(feed.messages.map((message) => [message.gap === true, ...readable(message)]), [[false, ...answerOf(part(top, 40))]], 'from day ' + from);
+    site.next.bootstrap = { continued: true, events: [] };
+    feed.open('after-' + from);
+    await flow();
+  }
+});
+
+test('the text that follows a request keeps its name once the request is over, and is not told again', async (t) => {
+  const { site, feed, wait } = await opened(t, 'a');
+  const written = (asks: boolean) => {
+    const one = tape('b');
+    one.user('Ask b');
+    one.emit('tool_call_start', { tool_call_id: 'c', name: 'Bash', args: '{"command":"ls"}' });
+    if (asks) {
+      one.emit('status', { state: 'approval_required', displayId: 'x', toolName: 'Bash', detail: 'Bash', target: 'ls', scope: 'ls', expiresAt: 1 });
+      one.emit('status', { state: 'approval_resolved', displayId: 'x', outcome: 'cancelled' });
+    }
+    one.emit('tool_call_result', { tool_call_id: 'c', result: { status: 'completed', output: 'days.csv' } });
+    one.words('There is one file.');
+    return one.events;
+  };
+  await site.tell(written(true));
+  const last = () => feed.messages.at(-1)!.blocks.filter(({ type }) => type !== 'permission').map(({ key }) => key);
+  const before = last();
+  feed.open('v2');
+  await flow();
+  await site.say(capabilities);
+  await site.tell([...turn('a'), ...written(false)]);
+  await wait(QUIET_MS);
+  assert.deepEqual([feed.reading, last()], [false, before]);
+});
+
+test('as many other words do not take the ones on screen away', async (t) => {
+  const { site, feed, wait } = await opened(t, 'a');
+  await site.tell(turn('b', 'All of b is here').slice(0, -1));
+  feed.open('v2');
+  await flow();
+  await site.say(capabilities);
+  await site.tell(turns('a').concat(turn('b', 'None of it is there').slice(0, -1)));
+  await wait(QUIET_MS);
+  assert.deepEqual([readable(feed.messages.at(-1)!), feed.reading], [['All of b is here'], true]);
+  await wait(LONGEST_MS);
+  assert.deepEqual([readable(feed.messages.at(-1)!), feed.reading], [['None of it is there'], false], 'a source that says no more is believed');
+});
+
+test('something is missing where nothing was read, and nowhere else', async (t) => {
+  const { site, feed, wait, shown } = await opened(t, 'a', 'b');
+  /** The same words can come in one piece. */
+  const whole = (id: string) => { const one = tape(id); one.user('Ask ' + id); one.emit('content_delta', { delta: 'Say ' + id }); one.done(); return one.events; };
+  const read = async (view: string, truncated: boolean, events: readonly ChatEvent[]) => {
+    site.next.bootstrap = { truncated, events: events.map(({ type, ...event }) => ({ ...event, eventType: type })) };
+    feed.open(view);
+    await flow();
+    await wait(LONGEST_MS);
+  };
+  await read('v2', true, ['b', 'c'].flatMap(whole));
+  assert.equal(shown(), 'a b c', 'the site has lost what the page still has');
+  await read('v3', true, ['x', 'y'].flatMap(whole));
+  assert.equal(shown(), 'a b c ?x y');
+  await read('v4', false, turns('x', 'y', 'z'));
+  assert.equal(shown(), 'a b c ?x y z', 'nothing came to fill it meanwhile');
 });
 
 test('turns that do not meet the former ones say that something is missing', async (t) => {
