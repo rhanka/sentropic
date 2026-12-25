@@ -218,7 +218,8 @@ async function site(t: TestContext, brokerGenerationPool?: BrokerGenerationPool)
 
 // Drive the production claim, watchdog, barrier and heartbeat on exact ticks.
 // Only the clock is synthetic. The runtime owns its real PostgreSQL stores.
-async function timedSite(t: TestContext, brokerGenerationPool?: BrokerGenerationPool, keys?: ReturnType<typeof siteKeys>) {
+async function timedSite(t: TestContext, brokerGenerationPool?: BrokerGenerationPool, keys?: ReturnType<typeof siteKeys>,
+  previousCookie?: string) {
   const clock = new Clock();
   let bootOffset = 0;
   let suspended = 0;
@@ -227,7 +228,7 @@ async function timedSite(t: TestContext, brokerGenerationPool?: BrokerGeneration
   const live = await liveRuntime(t, {}, { app: url(app), writer: url(writer) }, {
     clock, brokerGeneration: undefined, brokerGenerationPool, controlStateStore: undefined,
     qualifiedClock: { sample: () => ({ bootTimeMs: clock.now() + bootOffset, utcMs: clock.now(), utcErrorBoundMs: 0 }) },
-  }, keys);
+  }, keys, previousCookie);
   const status = async () => (await health(live, 'healthz/control')).json();
   const ready = async () => (await health(live, 'readyz/control')).status;
   async function beat(ms = 2_000) {
@@ -488,7 +489,7 @@ test('a delayed claim retry cannot take over from the winner after losing the re
     }
     return result;
   });
-  const { status, ready } = await timedSite(t, pool);
+  const { status, ready } = await timedSite(t, pool, undefined, '');
   await eventually(async () => {
     const current = await status();
     return current.superseded || current.brokerGeneration !== null;
@@ -500,9 +501,14 @@ test('a delayed claim retry cannot take over from the winner after losing the re
 
 test('a silent database on first claim leaves the stop route up and retries with the original restrictions', { skip }, async t => {
   await setup();
+  const keys = siteKeys();
+  const owner = await liveRuntime(t, {}, undefined, {}, keys);
+  await owner.stop();
   await asRole(app, async c => {
     await c.query('begin; update remote.v1_control_state set quarantined=true');
-    const { live, status, ready } = await timedSite(t);
+    const start = Date.now();
+    const { live, status, ready } = await timedSite(t, undefined, keys, owner.headers().cookie);
+    assert.ok(Date.now() - start < 1_500, 'listening waited for the first claim');
     assert.equal((await health(live, 'startupz')).status, 200);
     assert.equal((await status()).brokerGeneration, null);
     assert.equal(await ready(), 503);
@@ -514,6 +520,58 @@ test('a silent database on first claim leaves the stop route up and retries with
     assert.equal((await workstation(t, live, [], 'err')).first.code, 'handshake_busy');
   });
 });
+
+for (const fault of ['silent', 'refusing for 30 seconds']) {
+  test(`both ports serve the emergency stop alone at boot with PostgreSQL ${fault}`, { skip }, async t => {
+    await setup();
+    const keys = siteKeys();
+    const owner = await liveRuntime(t, {}, undefined, {}, keys);
+    await owner.stop();
+    const boot = async () => {
+      const start = Date.now();
+      const site = await timedSite(t, undefined, keys, owner.headers().cookie);
+      const { live, ready } = site;
+      assert.ok(Date.now() - start < 1_500, 'listening waited for PostgreSQL');
+      for (const path of ['startupz', 'livez', 'readyz']) assert.equal((await health(live, path)).status, 200);
+      assert.equal(await ready(), 503);
+      for (const path of ['/', '/auth/login', '/api/v1/reactivate']) {
+        assert.equal((await live.request(path, path.startsWith('/api') ? { method: 'POST' } : {})).status, 503, path);
+      }
+      const browser = new WebSocket(`ws://127.0.0.1:${live.publicPort}/ws/v1`, { headers: live.headers() });
+      t.after(() => browser.terminate());
+      await assert.rejects(once(browser, 'open'), /503/u);
+      const refused = await workstation(t, live, [], 'err');
+      assert.equal(refused.first.retryable, true);
+      assert.deepEqual(refused.all('ready'), []);
+      const pending = await stopOrder(live);
+      assert.equal(pending.status, 503);
+      const body = await pending.json();
+      assert.deepEqual([body.orderId, body.fenced, body.persisted, body.code], [orderId, true, false, 'stop-pending']);
+      return site;
+    };
+    let site: Awaited<ReturnType<typeof boot>>;
+    if (fault === 'silent') {
+      await silence(0, async () => { site = await boot(); });
+    } else {
+      await admin(c => c.query(`alter role ${app} nologin`));
+      try {
+        const start = Date.now();
+        site = await boot();
+        while (Date.now() - start < 30_000) {
+          assert.equal((await health(site.live, 'startupz')).status, 200);
+          assert.equal(await site.ready(), 503);
+          await sleep(1_000);
+        }
+      } finally { await admin(c => c.query(`alter role ${app} login`)); }
+    }
+    const { live, status, beat } = site!;
+    await eventually(async () => (await status()).brokerGeneration !== null &&
+      !!live.controlState.receipt!(orderId), 'the same listener must claim and persist the pending stop');
+    for (let i = 0; i < 4; i++) await beat();
+    assert.equal((await stopOrder(live)).status, 200);
+    assert.equal((await workstation(t, live, [], 'err')).first.code, 'handshake_busy');
+  });
+}
 
 test('a committed emergency stop has a correlated audit intent and outcome', { skip }, async t => {
   await setup();
@@ -670,7 +728,7 @@ test('a missing singleton survives migration replay and the waiting site retries
   await inspect(c => c.query('delete from remote.v1_control_state'));
   await asMigration(c => c.query(boundStepUp));
   assert.equal(await inspect(async c => (await c.query('select * from remote.v1_control_state')).rowCount), 0);
-  const { live, ready, status } = await timedSite(t);
+  const { live, ready, status } = await timedSite(t, undefined, undefined, '');
   assert.equal(await ready(), 503);
   assert.equal((await status()).pg, false);
   assert.equal((await health(live, 'startupz')).status, 200);

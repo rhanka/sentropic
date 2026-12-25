@@ -38,7 +38,7 @@ import { mountChatRoutes } from './server/chat-routes.ts';
 import { mountChatCommands } from './server/chat-command-routes.ts';
 import { chatStream } from './server/chat-stream.ts';
 import { createRemoteServer } from './server/remote.ts';
-import { createSiteLoginAdapter } from './server/site-login-adapter.ts';
+import { createSiteLoginAdapter, killPath } from './server/site-login-adapter.ts';
 import type { KillWireResult, SiteLoginAdapter, SiteLoginBackend } from './server/site-login-adapter.ts';
 import {
   createStepUpGate,
@@ -596,6 +596,7 @@ export function createMondayRemoteRuntime(
 
   // §4.3.9 broker-generation fencing. The hooks close sockets and fence the
   // broker the moment the generation can no longer be confirmed.
+  let pending = true;
   let superseded = false;
   let generationLost = false;
   let clockFenced = false;
@@ -748,9 +749,16 @@ export function createMondayRemoteRuntime(
     log,
   });
   /** `false` while the generation is unconfirmed or this broker was superseded. */
-  const generationConfirmed = () => !superseded && !clockFenced && brokerGeneration.isConfirmed() && brokerGeneration.authorityValid();
+  const generationConfirmed = () => !pending && !superseded && !clockFenced &&
+    brokerGeneration.isConfirmed() && brokerGeneration.authorityValid();
 
   const app = new Hono();
+  app.use('*', async (context, next) => {
+    if (pending && !(context.req.method === 'POST' && context.req.path === killPath)) {
+      return new Response(null, { status: 503, headers: { 'Cache-Control': 'no-store', 'Retry-After': '2' } });
+    }
+    return next();
+  });
   const csp = buildContentSecurityPolicy(config.base.publicOrigin);
   let server!: ReturnType<typeof createRemoteServer>;
 
@@ -897,10 +905,10 @@ export function createMondayRemoteRuntime(
     const gen = brokerGeneration.state();
     let pgOk = true;
     let auditOk = true;
-    try { pgOk = await controlState.isReady() && await health.schemaCompatible(); } catch { pgOk = false; }
+    try { pgOk = !pending && await controlState.isReady() && await health.schemaCompatible(); } catch { pgOk = false; }
     // Mirror the audit check: a non-probing HTTP sink is never "up".
     try {
-      auditOk = !(auditSink instanceof AuditHttpSink) && server.isAuditHealthy() && (await auditSink.isReady()) === true;
+      auditOk = !pending && !(auditSink instanceof AuditHttpSink) && server.isAuditHealthy() && (await auditSink.isReady()) === true;
     } catch { auditOk = false; }
     const latches = [
       ...(snap.killed ? ['killed'] as const : []),
@@ -931,6 +939,7 @@ export function createMondayRemoteRuntime(
 
   const host = createRemoteMeshHost({
     app,
+    pending: () => pending,
     audit,
     origin: config.base.publicOrigin,
     cookieName: config.cookieName,
@@ -1048,14 +1057,19 @@ export function createMondayRemoteRuntime(
   let retryClaim: ReturnType<typeof setTimeout> | undefined;
 
   async function claimGeneration(delay = 250): Promise<void> {
-    const claim = await brokerGeneration.claim();
+    const initialized = !enrollment || await enrollment.initialize().then(() => true, () => false);
     if (stopped || superseded) return;
-    if (claim.kind === 'unavailable') {
-      log('Remote control state missing or unreachable. Check PostgreSQL and restore missing state. Retrying claim.');
+    const claim = initialized && await brokerGeneration.claim();
+    if (stopped || superseded) return;
+    if (!claim || claim.kind === 'unavailable') {
+      log(!initialized ? 'Remote enrollment database unavailable. Retrying startup.' :
+        'Remote control state missing or unreachable. Check PostgreSQL and restore missing state. Retrying claim.');
       retryClaim = setTimeout(() => { void claimGeneration(Math.min(5_000, delay * 2)); }, delay);
       retryClaim.unref();
       return;
     }
+    // The claim hook has merged the full row, including any pending stops.
+    pending = false;
     brokerGeneration.start();
     reconciler.start(() => brokerGeneration.barrierComplete() ? brokerIdentity() : undefined);
   }
@@ -1067,13 +1081,12 @@ export function createMondayRemoteRuntime(
     audit,
     controlState,
     async start() {
-      // §4.3.9 boot claim BEFORE any trunk link or operation is accepted. An
-      // unreachable database keeps the trunk closed: static UI, login and the
-      // emergency plane only.
-      await enrollment?.initialize().catch(() => log('Remote enrollment database unavailable'));
-      await claimGeneration();
-      if (brokerIdentity()) await controlState.load().catch(() => false);
-      await server.probeAudit();
+      // The joint worker reports listening as soon as start resolves. Never
+      // put an enrollment, lease or journal round trip on that path.
+      const boundHealthPort = await host.listenHealth(config.healthPort);
+      const boundPublicPort = await host.listenPublic(config.publicPort);
+      void claimGeneration();
+      void server.probeAudit();
       if (jtiStore.pruneExpired) {
         pruneTimer = setInterval(() => {
           void jtiStore.pruneExpired?.().catch(() => undefined);
@@ -1084,7 +1097,7 @@ export function createMondayRemoteRuntime(
       // timers — plus the clock-continuity check: clock uncertainty fences the
       // data plane and invalidates grants and pending ceremonies.
       sweepTimer = setInterval(() => {
-        checkClock();
+        if (!pending) checkClock();
         server.sweep();
         trunk.sweep();
         // A latched owner cannot take control to trigger a health check.
@@ -1092,8 +1105,6 @@ export function createMondayRemoteRuntime(
         if (!server.isAuditHealthy()) void server.probeAudit();
       }, 1_000);
       sweepTimer.unref();
-      const boundHealthPort = await host.listenHealth(config.healthPort);
-      const boundPublicPort = await host.listenPublic(config.publicPort);
       return { publicPort: boundPublicPort, healthPort: boundHealthPort };
     },
     stop() {

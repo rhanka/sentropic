@@ -283,6 +283,7 @@ test('should boot dual listeners with AuditPgSink fail-closed, strict UI CSP, po
     auditSink,
     stepUpJtiStore: jtiStore,
     controlStateStore: new InMemoryControlStateStore({ now: () => clock.now() }),
+    brokerGeneration: fakeClaimedBrokerGeneration(clock),
     host: '127.0.0.1',
   });
   const ports = await runtime.start();
