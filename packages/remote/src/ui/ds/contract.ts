@@ -128,8 +128,9 @@ export interface ThreadAnchor {
   readonly messageId: string;
   readonly blockId?: string;
   readonly offset: number;
-  /** In a long text: its first visible character. */
+  /** In a long text: its first visible character, and from the top of the thread to the top of its line. Without `line`, the text begins there. */
   readonly character?: number;
+  readonly line?: number;
 }
 export interface ThreadProperties {
   readonly label: string;
