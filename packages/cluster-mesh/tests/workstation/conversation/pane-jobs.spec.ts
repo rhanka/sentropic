@@ -204,3 +204,10 @@ it('samples a changing queue only seven times across three minutes', async () =>
   }
   expect(read).toHaveBeenCalledTimes(7);
 });
+
+it('reports a decoder rejection without exposing its details', async () => {
+  const module = join(temporaryFolder(), 'reject.mjs');
+  writeFileSync(module, "export async function readTempAuditRegistry() { throw new Error('private'); }");
+  const read = ports.registryWorker(pathToFileURL(module));
+  await expect(read('demo', AbortSignal.timeout(1000))).rejects.toThrow('Registry decode failed');
+});

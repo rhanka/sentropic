@@ -1,4 +1,4 @@
-import { PANE_SAMPLE_MS } from "./pane.js";
+import { PANE_SAMPLE_MS } from './pane.js';
 import { lstat, opendir, realpath } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { isH2AEnvelope } from '../local/h2a/envelope.js';
@@ -7,10 +7,10 @@ import { identifyFile, readRange, withFile } from './transcript-file.js';
 
 async function stamp(path: string, directory = false) {
   const info = await lstat(path, { bigint: true }).catch(error => {
-    if (error.code !== "ENOENT") throw error;
+    if (error.code !== 'ENOENT') throw error;
   });
-  if (directory && info && !info.isDirectory()) throw new Error("invalid inbox");
-  return info ? [info.dev, info.ino, info.mtimeNs, info.ctimeNs].join(":") : "missing";
+  if (directory && info && !info.isDirectory()) throw new Error('invalid inbox');
+  return info ? [info.dev, info.ino, info.mtimeNs, info.ctimeNs].join(':') : 'missing';
 }
 
 async function unchanged(stamps: Map<string, string>) {
@@ -72,13 +72,13 @@ export async function messages(root: string, owner: string, stamps = new Map<str
       if (--entries < 0 || performance.now() >= deadline) return;
       const version = await stamp(dir, true);
       stamps.set(dir, version);
-      if (version === "missing") continue;
+      if (version === 'missing') continue;
       // Bound concurrent file handles while allowing independent reads to overlap.
       const batch: string[] = [];
       const flush = async () => {
         for (const text of await Promise.all(batch.splice(0).map(read))) {
           const value: unknown = JSON.parse(text);
-          if (!isH2AEnvelope(value) || !value.id) throw new Error("invalid envelope");
+          if (!isH2AEnvelope(value) || !value.id) throw new Error('invalid envelope');
           seen.add(JSON.stringify([recipient, value.id]));
         }
       };

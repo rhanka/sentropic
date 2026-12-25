@@ -1,4 +1,4 @@
-import { pane, PANE_SAMPLE_MS } from "./pane.js";
+import { pane, PANE_SAMPLE_MS } from './pane.js';
 
 type State = 'off' | 'unknown' | 'unavailable' | 'active' | 'idle' | 'rate-limited';
 type Reading = { gateway: State; served?: string };

@@ -2,7 +2,7 @@ import { once } from 'node:events';
 import { Worker } from 'node:worker_threads';
 import type { H2aRuntimePort } from './inject-ports.js';
 
-type RegistryReader = NonNullable<H2aRuntimePort["readTempAuditRegistryAsync"]>;
+type RegistryReader = NonNullable<H2aRuntimePort['readTempAuditRegistryAsync']>;
 
 /** Adapt the host's trusted registry module without loading a second runtime on the main thread. */
 export function registryWorker(module: URL): RegistryReader {
@@ -33,11 +33,12 @@ export function registryWorker(module: URL): RegistryReader {
     worker.once('messageerror', error => failed.abort(error));
     const stop = failed.signal;
     const abort = () => failed.abort(signal.reason);
-    signal.addEventListener("abort", abort, { once: true });
+    signal.addEventListener('abort', abort, { once: true });
     try {
       const reply = once(worker, 'message', { signal: stop });
       worker.postMessage(path);
-      const [result] = await reply as [Awaited<ReturnType<RegistryReader>>];
+      const [result] = await reply as [Awaited<ReturnType<RegistryReader>> | null];
+      if (result === null) throw new Error('Registry decode failed');
       // Allow one more poll plus scheduling slack. Never keep the host alive.
       if (!warm && !idle) {
         idle = { worker, expiry: setTimeout(discard, 35000).unref() };
@@ -48,7 +49,7 @@ export function registryWorker(module: URL): RegistryReader {
       stop.throwIfAborted();
       throw error;
     } finally {
-      signal.removeEventListener("abort", abort);
+      signal.removeEventListener('abort', abort);
       worker.once('error', discard);
       if (idle?.worker !== worker) discard();
     }
