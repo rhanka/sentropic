@@ -51,6 +51,8 @@ for (const [lang, theme] of [['en', 'light'], ['fr', 'dark']] as const) {
     assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
     assert.equal((await toggle.boundingBox())!.height, 44);
     const tree = pane.locator('[data-zone=tree]');
+    assert.equal(await tree.locator('.st-chatSessionList__title').first().evaluate(node => getComputedStyle(node).fontSize), '12px');
+    assert.equal(await tree.locator('.st-chatSessionList__meta').first().evaluate(node => getComputedStyle(node).fontSize), '11px');
     const last = tree.locator('[data-row]').last();
     const edge = (await toggle.boundingBox())!.y;
     const bottom = () => last.evaluate(el => el.getBoundingClientRect().bottom);
@@ -75,7 +77,8 @@ for (const [lang, theme] of [['en', 'light'], ['fr', 'dark']] as const) {
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 360);
     const widths = await pane.locator('[data-row]').evaluateAll(rows => rows.slice(0, 3).map(el => el.getBoundingClientRect().left));
     assert.ok(widths[2] > widths[1] && widths[1] > widths[0]);
-    assert.deepEqual(await pane.locator('button,[role=separator]').evaluateAll(els => els.filter(el => {
+    assert.equal(await pane.getByRole('button', { name: messages['pane.expand'][lang] + ' ' + names[lang][0], exact: true }).count(), 0);
+    assert.deepEqual(await pane.locator('button:visible,[role=separator]:visible').evaluateAll(els => els.filter(el => {
       const rect = el.getBoundingClientRect();
       return rect.height < 44 || rect.width < 44;
     }).map(el => el.outerHTML)), []);
@@ -161,6 +164,8 @@ test('should keep the draft and reading place while changing the selected row in
   const thread = page.locator('#conversation').getByRole('log');
   const draft = page.locator('st-chat-composer textarea');
   await thread.getByText('Daily total, sales and returns.').waitFor({ timeout: 5000 });
+  assert.deepEqual(await thread.locator('.st-chatMessage__text').evaluateAll(nodes => [...new Set(nodes.map(node => getComputedStyle(node).fontSize))]), ['12px']);
+  assert.equal(await draft.evaluate(node => getComputedStyle(node).fontSize), '16px');
   await draft.fill('Still writing', { timeout: 5000 });
   await thread.evaluate(el => { el.scrollTop = 100; });
   const sessions = page.locator('#main-panel').getByRole('button', { name: messages['sessions.back'].en, exact: true });
