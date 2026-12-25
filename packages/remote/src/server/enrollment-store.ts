@@ -148,7 +148,12 @@ export function createEnrollmentStore(config: MondayServerConfig, connectionStri
     }
   }
 
-  const lookup = (nodeId: string, ref: string) => approvedKey(nodeId, ref, false);
+  async function lookup(nodeId: string, ref: string) {
+    // A cold boot may have reached a silent database. The first returning
+    // workstation must not depend on an operator visiting diagnostics.
+    await initialize();
+    return approvedKey(nodeId, ref, false);
+  }
 
   // The workspace of a session that names none. The scope comes from the live
   // enrolment that admitted the connection, and the mesh store must confirm that

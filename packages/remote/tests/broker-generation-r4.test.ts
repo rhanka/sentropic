@@ -4,7 +4,7 @@ import {
   brokerAdvanceWatermarkSql,
   brokerAuthBootCapMs,
   brokerAuthGuardMs,
-  brokerClaimSql,
+  brokerClaimSql, predecessorSql,
   brokerHeartbeatSql,
   brokerLeaseTtlMs,
   createBrokerGeneration,
@@ -56,6 +56,7 @@ function createPool() {
     query: (async (sql: string, values: unknown[] = []) => {
       queries.push({ sql, values });
       if (fail) throw new Error('pg down');
+      if (sql === predecessorSql) return { rows: [{ broker_generation: row.broker_generation }] };
       if (sql === brokerClaimSql) {
         row.broker_generation += 1;
         row.boot_id = values[0] as string;

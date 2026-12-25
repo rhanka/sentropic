@@ -499,6 +499,7 @@ export function createMondayRemoteRuntime(
     log,
   });
   const controlState = deps.controlStateStore ?? new PgControlStateStore({
+    onStopCommit: opId => audit.record('site-kill-all', 1, { opId, phase: 'outcome', outcome: 'applied', ...brokerIdentity() }),
     connectionString: dbConnectionString,
     now: () => clock.now(),
     log,
@@ -774,6 +775,7 @@ export function createMondayRemoteRuntime(
     clock,
     audit,
     controlState,
+    brokerIdentity,
     generationConfirmed: () => generationConfirmed() && server.isAuditHealthy(),
     clockQualified,
     // r4 §4.3.9: no trunk `ready` before the predecessor barrier completed, and
@@ -1049,7 +1051,7 @@ export function createMondayRemoteRuntime(
 
   async function claimGeneration(delay = 250): Promise<void> {
     const claim = await brokerGeneration.claim();
-    if (stopped) return;
+    if (stopped || superseded) return;
     if (claim.kind === 'unavailable') {
       log('Remote control state missing or unreachable. Check PostgreSQL and restore missing state. Retrying claim.');
       retryClaim = setTimeout(() => { void claimGeneration(Math.min(5_000, delay * 2)); }, delay);

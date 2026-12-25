@@ -460,6 +460,7 @@ export class InMemoryControlStateStore implements ControlStateStore {
 }
 
 export interface PgControlStateStoreOptions {
+  readonly onStopCommit?: (orderId: string) => void;
   readonly connectionString?: string;
   readonly pool?: ControlStatePool;
   readonly now?: () => number;
@@ -484,6 +485,7 @@ interface Binding {
 export class PgControlStateStore implements ControlStateStore {
   #observer?: (source: 'local' | DurableControlRow) => void;
   observeChanges(listener: (source: 'local' | DurableControlRow) => void) { this.#observer = listener; }
+  readonly #onStopCommit?: (orderId: string) => void;
   readonly #pool: ControlStatePool;
   readonly #now: () => number;
   readonly #log: (message: string) => void;
@@ -512,6 +514,7 @@ export class PgControlStateStore implements ControlStateStore {
   #flushInFlight: Promise<boolean> | undefined;
 
   constructor(options: PgControlStateStoreOptions) {
+    this.#onStopCommit = options.onStopCommit;
     this.#pool = options.pool ?? new pg.Pool({
       ...(options.connectionString === undefined ? {} : { connectionString: options.connectionString }),
       max: 2,
@@ -725,7 +728,14 @@ export class PgControlStateStore implements ControlStateStore {
       if (row.killed !== undefined) this.#latches.killed = row.killed;
       if (row.quarantined !== undefined) this.#latches.quarantined = row.quarantined;
       this.#overlapObserved ||= Boolean(row.overlap_observed);
-      for (const id of this.#pending.keys()) if (this.receipt(id)) this.#pending.delete(id);
+      for (const id of this.#pending.keys()) {
+        const receipt = this.receipt(id);
+        if (!receipt) continue;
+        this.#pending.delete(id);
+        if (receipt.operation === 'killed') {
+          try { this.#onStopCommit?.(id); } catch { this.#log('Remote stop outcome audit unavailable'); }
+        }
+      }
       this.#stateGeneration = rowGen;
       this.#fencedThroughGeneration = Math.max(this.#fencedThroughGeneration, toNumber(row.fenced_through_generation));
       this.#brokerGeneration = Math.max(this.#brokerGeneration, toNumber(row.broker_generation));

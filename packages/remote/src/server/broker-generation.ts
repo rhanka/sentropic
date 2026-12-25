@@ -33,6 +33,9 @@ export const predecessorBarrierMs = 7_000;
 /** Request-anchored boot-time cap of at most 5 900 ms. */
 export const brokerAuthBootCapMs = 5_900;
 
+export const predecessorSql =
+  'select broker_generation from remote.v1_control_state where singleton_id = true';
+
 /** A retry after a lost response reuses the same boot and generation. */
 export const brokerClaimSql =
   'update remote.v1_control_state set ' +
@@ -44,7 +47,7 @@ export const brokerClaimSql =
   'state_generation = state_generation + (boot_id is distinct from $1)::int, ' +
   'heartbeat_at = clock_timestamp(), ' +
   'updated_at = clock_timestamp() ' +
-  'where singleton_id = true ' +
+  'where singleton_id = true and (broker_generation = $2 or boot_id = $1) ' +
   'returning *';
 
 /**
@@ -295,6 +298,7 @@ export function createBrokerGeneration(options: BrokerGenerationOptions = {}): B
 
   let brokerGeneration: number | null = null;
   let bootId: string | null = null;
+  let predecessor: string | number | undefined;
   let confirmed = false;
   let superseded = false;
   let claimedAt = -1;
@@ -546,11 +550,19 @@ export function createBrokerGeneration(options: BrokerGenerationOptions = {}): B
     async claim() {
       bootId ??= randomBytes(16).toString('hex');
       nextHeartbeatAt = clock.now() + heartbeatMs;
-      const requestSample = qualifiedSample();
       try {
-        const result = await pool.query<ClaimRow>(brokerClaimSql, [bootId]);
+        // Pin the predecessor before the first write. A lost acknowledgement
+        // can be retried by this boot, but cannot displace a later claimant.
+        predecessor ??= (await pool.query<ClaimRow>(predecessorSql)).rows[0]?.broker_generation;
+        if (predecessor === undefined) return { kind: 'unavailable' };
+        const requestSample = qualifiedSample();
+        const result = await pool.query<ClaimRow>(brokerClaimSql, [bootId, predecessor]);
         const row = result.rows[0];
-        if (!row) return { kind: 'unavailable' };
+        if (!row) {
+          const current = (await pool.query<ClaimRow>(predecessorSql)).rows[0];
+          if (current && Number(current.broker_generation) !== Number(predecessor)) fenceSelf();
+          return { kind: 'unavailable' };
+        }
         brokerGeneration = toNumber(row.broker_generation);
         confirmed = true;
         claimedAt = clock.now();
