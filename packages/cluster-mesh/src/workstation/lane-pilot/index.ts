@@ -12,6 +12,7 @@ import { checkNodeRuntimeVersion } from './runtime-pin.js';
 import { buildSupervisorServiceArgs, reapOrphanedLanes } from './scope-runner.js';
 import { executeSupervisedLane, type SupervisorDeps, type SupervisorRunPlan } from './supervisor.js';
 import { writeJsonAtomic } from './teardown.js';
+import { claimJob, readJob, saveRefusal, validJob } from './stp-job.js';
 import {
   LANE_RECEIPT_SCHEMA, LANE_SLICE,
   type FleetStatusSnapshot, type HeadlessEngineProfile, type HeadlessLaneReceipt,
@@ -26,6 +27,7 @@ export * from './cage-sockets.js'; export * from './cage-mounts.js'; export * fr
 export * from './scope-runner.js'; export * from './teardown.js'; export * from './supervisor.js';
 export * from './runtime-pin.js'; export * from './doctor.js';
 export * from './profiles/agy.js'; export * from './profiles/vibe.js';
+export * from './profiles/stp.js';
 
 const LANE_NAME_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const readOpt = (p: string): string | undefined => { try { return readFileSync(p, 'utf8'); } catch { return undefined; } };
@@ -49,6 +51,7 @@ export function createLanePilot(opts: LanePilotOptions = {}): LanePilotPort {
     schema: LANE_RECEIPT_SCHEMA, runId, laneName: req.laneName, conductor: req.conductor, profile: req.profile,
     retrySafe: false, gateWaitMs: 0, runDurationMs: 0, denials: 0, auditedCommits: [], allowDocker: false,
     networkMode: 'shared-loopback-deferred-m1', nodeVersion: process.versions.node,
+    ...(req.profile === 'stp' && { jobId: req.laneName, networkMode: 'none' as const }),
     logs: { stdout: join(stateDir, 'runs', `${runId}.stdout.log`), stderr: join(stateDir, 'runs', `${runId}.stderr.log`) },
     resultPath: join(stateDir, 'runs', `${runId}.result.json`),
   });
@@ -73,22 +76,32 @@ export function createLanePilot(opts: LanePilotOptions = {}): LanePilotPort {
         ...(opts.readCgroup ? { readCgroup: opts.readCgroup } : {}),
       });
       if (!caller.ok) return refused(req, runId, stateDir, caller.code, caller.reason);
-      if (req.profile === 'stp') return refused(req, runId, stateDir, 'lane-job-invalid', 'stp launch unavailable');
+      const stp = req.profile === 'stp';
+      if (stp && !validJob(req)) return refused(req, runId, stateDir, 'lane-job-invalid', 'stp requires a foreground review, a private brief and limits within 30 turns, 600000 tokens and 3 hours');
       const modelRes = resolveLaneModel(policy, req.profile, req.model, req.effort);
       if (!modelRes.ok) return refused(req, runId, stateDir, modelRes.code, modelRes.reason);
       const wt = verifyDedicatedWorktree(req.worktree, req.authorizedRepoRoot);
       if (!wt.ok) return refused(req, runId, stateDir, wt.code, wt.reason);
       reapOrphanedLanes(stateDir);
+      if (stp) {
+        const prior = await claimJob(stateDir, req, wt.info, { ...baseReceipt(req, runId, stateDir),
+          state: 'started', requestedModel: modelRes.model, effectiveModel: '' });
+        if (prior) return prior;
+      }
+      const reject = (code: LaneErrorCode, reason: string) => {
+        const receipt = refused(req, runId, stateDir, code, reason);
+        return stp ? saveRefusal(receipt) : receipt;
+      };
       const lock = acquireExternalWorktreeLock(stateDir, wt.info.worktree);
-      if (!lock.ok) return refused(req, runId, stateDir, lock.code, lock.reason);
+      if (!lock.ok) return reject(lock.code, lock.reason);
       const capacity = opts.supervisorDeps?.capacity ?? opts.admissionProbes?.capacity ?? createFileCapacityAdmission({ stateDir, policy, generationId: 'lane-pilot' });
       const adm = evaluateLaneAdmission({ policy, role: req.role, conductor: req.conductor }, { ...opts.admissionProbes, capacity });
-      if (!adm.admitted) { lock.handle.release(); return refused(req, runId, stateDir, adm.code, adm.reason); }
+      if (!adm.admitted) { lock.handle.release(); return reject(adm.code, adm.reason); }
       const runsDir = join(stateDir, 'runs'), runTmp = join(stateDir, 'tmp', runId);
       mkdirSync(runsDir, { recursive: true, mode: 0o700 });
       const resultPath = join(runsDir, `${runId}.result.json`), manifestPath = join(runsDir, `${runId}.lane.json`), doneFile = join(runsDir, `${runId}.done`);
       const plan: SupervisorRunPlan = { runId, req, policy, stateDir, worktree: wt.info, model: modelRes.model, runTmp, resultPath, manifestPath, doneFile, lock: lock.handle };
-      if (req.foreground) { lock.handle.stampSupervisor(process.pid); return executeSupervisedLane(plan, { ...opts.supervisorDeps, capacity }); }
+      if (stp || req.foreground) { lock.handle.stampSupervisor(process.pid); return executeSupervisedLane(plan, { ...opts.supervisorDeps, capacity }); }
       // N3: detached supervisor runs inside its own transient user service, decoupled from caller cgroup.
       const stateFile = join(runsDir, `${runId}.sup-state.json`);
       const lockRef = { lockDir: lock.handle.lockDir, lockFile: lock.handle.lockFile, token: lock.handle.token };
@@ -130,13 +143,18 @@ export function createLanePilot(opts: LanePilotOptions = {}): LanePilotPort {
         if (raw) return JSON.parse(raw) as HeadlessLaneReceipt;
       }
       const runsDir = join(resolveStateDir(polRes.policy), 'runs');
-      if (!existsSync(runsDir)) return null;
-      for (const f of readdirSync(runsDir).filter((n) => n.endsWith('.result.json')).sort().reverse()) {
+      const claimed = LANE_NAME_RE.test(query.laneName) ? readJob(resolveStateDir(polRes.policy), query.laneName) : null;
+      const conflictRunId = claimed && readOpt(claimed.resultPath + '.conflict');
+      const job = claimed && conflictRunId ? { ...claimed, conflictRunId } : claimed;
+      if (!existsSync(runsDir)) return job;
+      const time = (id: string) => Number(id.split('-', 1)[0]);
+      for (const f of readdirSync(runsDir).filter(n => n.endsWith('.result.json')).sort((a, b) => time(b) - time(a))) {
+        if (job && time(f) <= time(job.runId)) break;
         const raw = readOpt(join(runsDir, f)); if (!raw) continue;
         const parsed = JSON.parse(raw) as HeadlessLaneReceipt;
-        if (parsed.laneName === query.laneName) return parsed;
+        if (parsed.laneName === query.laneName && parsed.code !== 'lane-job-conflict') return parsed;
       }
-      return null;
+      return job;
     },
     async readFleetStatus(): Promise<FleetStatusSnapshot> {
       const polRes = getPolicy();
