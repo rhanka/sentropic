@@ -28,6 +28,7 @@ import type {
 } from "./trunk-client.js";
 import type { QualifiedNativeClockOptions } from "./qualified-native-clock.js";
 import { createWebSocketTrunkConnector } from "./trunk-websocket.js";
+import { writeLinkStatusFile } from "./trunk-client.js";
 import { readRemoteRunnerRecord, spawnRemoteRunnerWorker } from "./runner-control.js";
 import { probeRunnerStatus } from "./runner-session.js";
 import { readRunnerLockOwner } from "./runner-lock.js";
@@ -37,6 +38,8 @@ import type { TerminalBridgeOptions } from "./terminal-bridge.js";
 import type { TerminalInputOptions } from "./terminal-input.js";
 
 export interface CliUpRunnerOptions {
+  readonly automatic?: RemoteUpRunnerOptions["automatic"];
+  readonly clientVersion?: string;
   readonly worker?: RemoteUpRunnerOptions["worker"];
   readonly root: string;
   readonly configDir?: string;
@@ -97,11 +100,18 @@ export function activeRemoteUpRunner(): RemoteUpRunner | null {
  *                   the trunk's catalogue and the PTY boundary's allowlist.
  */
 export function productionUpWiring(options: {
+  readonly automatic?: CliUpRunnerOptions["automatic"];
   readonly root: string;
   readonly configDir?: string;
   readonly env: Readonly<Record<string, string | undefined>>;
 }): Pick<CliUpRunnerOptions, "connector" | "contract" | "catalogue" | "catalogueSource"> {
   const catalogue = createCatalogueProjector({
+    ...(options.automatic && { automatic: {
+      selected: options.automatic.selected,
+      withheld: (count: number, noNative?: true) => {
+        writeLinkStatusFile(options.root, { withheldShares: count, noNative });
+      }
+    } }),
     root: options.root,
     ...(options.configDir !== undefined ? { configDir: options.configDir } : {}),
     env: options.env
@@ -170,7 +180,9 @@ export function startRemoteUpRunnerForCli(options: CliUpRunnerOptions): RemoteCo
   });
   const runner = createRemoteUpRunner({
     worker: options.worker,
-    interactive: true,
+    automatic: options.automatic,
+    clientVersion: options.clientVersion,
+    interactive: !options.automatic,
     root: options.root,
     ...(options.configDir !== undefined ? { configDir: options.configDir } : {}),
     env: options.env,
