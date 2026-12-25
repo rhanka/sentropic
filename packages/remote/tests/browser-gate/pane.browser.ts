@@ -14,11 +14,16 @@ const names = {
   fr: ['Rapport hebdomadaire', 'Vérifier les totaux', 'Notes de réunion', 'Contrôler l’export', 'Bilan du mois', 'Publier le rapport', 'Revoir le graphique', 'Archiver les fichiers'],
 };
 
-async function phone(t: TestContext, lang: 'en' | 'fr', theme: 'light' | 'dark') {
-  const { page, live } = await liveBrowser(t, {}, lang, theme, screen);
+async function paneFixture(t: TestContext, lang: 'en' | 'fr', theme: 'light' | 'dark', capture?: 'phone' | 'desktop') {
+  const { page, live } = await liveBrowser(t, {}, lang, theme, capture === 'desktop' ? undefined : screen);
   const turn = tape('weekly');
-  turn.user('Report by day');
-  turn.words('Daily total, sales and returns.\n'.repeat(60));
+  if (capture) {
+    turn.user(lang === 'fr' ? 'Peux-tu vérifier le total des ventes de la semaine ?' : 'Can you check the weekly sales total?');
+    turn.words(lang === 'fr' ? 'L’export excluait le lundi. En ajoutant les 142 ventes de lundi, le total passe à 1 284 ventes sur sept jours.' : 'The export left out Monday. Adding Monday’s 142 sales brings the seven-day total to 1,284 sales.');
+  } else {
+    turn.user('Report by day');
+    turn.words('Daily total, sales and returns.\n'.repeat(60));
+  }
   turn.done();
   // Give the fixture's shares distinct published names on their way into the real catalogue.
   await page.addInitScript(({ titles, workspaceName }) => {
@@ -38,11 +43,24 @@ async function phone(t: TestContext, lang: 'en' | 'fr', theme: 'light' | 'dark')
 
 for (const [lang, theme] of [['en', 'light'], ['fr', 'dark']] as const) {
   test(`should fill a 360 by 640 phone with the shared rail in ${lang}, ${theme}`, async t => {
-    const { page } = await phone(t, lang, theme);
+    const { page } = await paneFixture(t, lang, theme);
     const pane = page.locator('.remote-pane');
     const activity = pane.locator('[data-zone=activity]');
-    await page.screenshot({ path: `/shots/pane-360x640-${theme}.png`, animations: 'disabled' });
-    assert.equal(await page.getByText('Portfolios', { exact: true }).count(), 1);
+    assert.equal(await page.getByText(lang === 'fr' ? 'Portefeuilles' : 'Portfolios', { exact: true }).count(), 1);
+    const toggle = pane.getByRole('button', { name: messages['pane.activity'][lang], exact: true });
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+    assert.equal((await toggle.boundingBox())!.height, 44);
+    const tree = pane.locator('[data-zone=tree]');
+    const last = tree.locator('[data-row]').last();
+    const edge = (await toggle.boundingBox())!.y;
+    const bottom = () => last.evaluate(el => el.getBoundingClientRect().bottom);
+    assert.ok(await bottom() > edge);
+    await swipe(page, { x: 165, y: edge - 32 }, { y: -320 });
+    assert.ok(await tree.evaluate(el => el.scrollTop > 0));
+    t.diagnostic(`Last row bottom ${await bottom()}px, panel top ${edge}px`);
+    assert.ok(await bottom() <= edge);
+    assert.ok(await last.evaluate(el => el.getBoundingClientRect().top) >= (await tree.boundingBox())!.y);
+    await toggle.tap();
     assert.deepEqual(await activity.getByRole('tab').allInnerTexts(), [messages['pane.decisions'][lang], messages['pane.tracking'][lang]]);
     assert.equal(await activity.getByRole('status').innerText(), messages['pane.decisionsUnavailable'][lang]);
     await activity.getByRole('tab').last().tap();
@@ -67,7 +85,7 @@ for (const [lang, theme] of [['en', 'light'], ['fr', 'dark']] as const) {
 }
 
 test('should resize by finger or keyboard, remember a gesture and scroll both zones independently', async t => {
-  const { page, row } = await phone(t, 'fr', 'light');
+  const { page, row } = await paneFixture(t, 'fr', 'light');
   const split = page.getByRole('separator', { name: messages['pane.resize'].fr });
   const share = () => split.getAttribute('aria-valuenow');
   const saved = () => page.evaluate(key => localStorage.getItem(key), storage);
@@ -78,6 +96,8 @@ test('should resize by finger or keyboard, remember a gesture and scroll both zo
     assert.ok(Math.abs((await activity.boundingBox())!.height - height * percent / 100) < 1);
     assert.equal(await share(), String(percent));
   };
+  const toggle = page.getByRole('button', { name: messages['pane.activity'].fr });
+  await toggle.tap();
   await checkSize(30);
   await split.tap();
   assert.equal(await saved(), null);
@@ -98,6 +118,7 @@ test('should resize by finger or keyboard, remember a gesture and scroll both zo
   await split.press('ArrowUp');
   assert.equal(await saved(), '25');
   await page.reload();
+  await toggle.tap({ timeout: 5000 });
   await split.waitFor({ timeout: 5000 });
   await checkSize(25);
 });
@@ -119,13 +140,14 @@ test('should render hostile share text literally under the site policy', async t
   await page.getByRole('button', { name, exact: true }).tap({ timeout: 5000 });
   const pane = page.locator('.remote-pane');
   assert.equal(await pane.getByText(workspace, { exact: true }).count(), 1);
+  await pane.getByRole('button', { name: messages['pane.activity'].en }).tap();
   assert.equal(await pane.getByText(name, { exact: true }).count(), 2);
   assert.equal(await pane.locator('img, b').count(), 0);
   assert.equal(await page.title(), 'Sentropic Remote');
 });
 
 test('should keep the draft and reading place while changing the selected row in the drawer', async t => {
-  const { page, row, desk } = await phone(t, 'en', 'light');
+  const { page, row, desk } = await paneFixture(t, 'en', 'light');
   await row.tap();
   const pane = page.locator('.remote-pane');
   assert.equal(await row.getAttribute('aria-current'), 'true');
@@ -143,7 +165,7 @@ test('should keep the draft and reading place while changing the selected row in
     await sessions.tap();
     await pane.getByRole('button', { name: names.en[1], exact: true }).tap();
     assert.equal(await page.locator('#main-panel').evaluate(el => el.inert), true);
-    await pane.getByRole('tab').first().focus();
+    await pane.getByRole('button', { name: messages['pane.activity'].en }).focus();
     await page.keyboard.press('Tab');
     assert.equal(await page.locator('aside[slot=side-pane] > .st-navShell__header button:focus').count(), 1);
     if (returnBy === 'escape') await page.keyboard.press('Escape');
@@ -153,3 +175,29 @@ test('should keep the draft and reading place while changing the selected row in
     assert.equal(await sessions.evaluate(el => document.activeElement === el), true);
   }
 });
+
+for (const lang of ['fr', 'en'] as const) for (const theme of ['light', 'dark'] as const) {
+  for (const device of ['phone', 'desktop'] as const) {
+    test(`should open a conversation from the ${device} list in ${lang}, ${theme}`, async t => {
+      const { page, desk } = await paneFixture(t, lang, theme, device);
+      const capture = async (state: string) => {
+        await page.mouse.move(0, 0);
+        await page.evaluate(() => document.fonts.ready.then(() => undefined));
+        await page.screenshot({ path: `/shots/${device}-${state}-${lang}-${theme}.png`, animations: 'disabled' });
+      };
+      if (device === 'phone') await capture('list');
+      const open = page.getByRole('button', { name: messages['pane.open'][lang] + ' ' + names[lang][1], exact: true });
+      await open.click({ timeout: 2000 });
+      assert.equal((await desk.next('term.open')).sid, shares[1]);
+      await page.locator('#conversation').getByText(/142/).waitFor({ timeout: 5000 });
+      if (device === 'desktop') await page.getByRole('button', { name: messages['pane.hideTerminal'][lang], exact: true }).click({ timeout: 2000 });
+      await capture('conversation');
+      if (device === 'phone') {
+        await page.locator('#main-panel').getByRole('button', { name: 'Sessions', exact: true }).click();
+        await open.waitFor({ timeout: 2000 });
+        await capture('drawer');
+      }
+      assert.equal(await page.locator('.remote-pane').isVisible(), true);
+    });
+  }
+}
