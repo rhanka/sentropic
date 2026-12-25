@@ -12,6 +12,7 @@
 - **Conditional Paths**: none
 
 ## Plan / Todo
+- [x] Report the active stop order on pending and committed connections. Rework the three crash windows around PostgreSQL itself and verify replay, release and handover on nine database cases.
 - [x] Cut paired links silently and refuse with a five-second retry before ready. Send kill only on removal and read its matching reply even behind in-flight data. Covered by 94 startup, composition and wire tests.
 - [x] Reproduce V2's unwanted kill and signed metadata authority. Exercise the removal reply and next admission on real PostgreSQL.
 - [x] Limit signed workstation reports to a stop. Require owner authority for a permanent ban. Refuse reports by an already revoked key.

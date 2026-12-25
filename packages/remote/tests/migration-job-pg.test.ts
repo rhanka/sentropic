@@ -326,10 +326,11 @@ async function observingPage(t: TestContext, live: LiveRuntime) {
   };
 }
 
-async function crashSite(t: TestContext) {
+async function crashSite(t: TestContext, holdReply = false) {
   await setup();
   const child = fork(new URL('./fixtures/live/crash-server.ts', import.meta.url), {
-    execArgv: [], env: { ...process.env, CRASH_APP: url(app), CRASH_WRITER: url(writer) },
+    execArgv: [], env: { ...process.env, CRASH_APP: url(app), CRASH_WRITER: url(writer),
+      CRASH_HOLD_REPLY: holdReply ? 'yes' : 'no' },
   });
   const exit = once(child, 'exit');
   async function crash() {
@@ -396,22 +397,22 @@ const stopOrder = (live: LiveRuntime, id = orderId) =>
 
 for (const at of ['before commit', 'after commit before reply', 'after reply'] as const) {
   test(`SIGKILL ${at} preserves the stop without a false acknowledgement`, { skip }, async t => {
-    const { live, desk, crash, restart } = await crashSite(t);
+    const { live, desk, crash, restart } = await crashSite(t, at === 'after commit before reply');
     await asRole(app, async c => {
       if (at === 'before commit') await c.query('begin; select * from remote.v1_control_state for update');
       let answered = false;
       const reply = stopOrder(live).then(r => { answered = true; return r.status; }, () => 0);
-      const kill = await desk.next('kill');
+      await desk.closed;
+      assert.deepEqual(desk.all('kill'), []);
       if (at === 'before commit') {
         assert.equal((await c.query('select killed from remote.v1_control_state')).rows[0].killed, false);
       } else if (at === 'after reply') assert.equal(await reply, 200);
       else await eventually(async () => (await c.query('select killed from remote.v1_control_state')).rows[0].killed,
-        'no commit before workstation acknowledgement');
+        'no commit before HTTP reply');
       assert.equal(answered, at === 'after reply');
       await crash();
       if (at === 'before commit') await c.query('rollback');
       assert.equal(await reply, at === 'after reply' ? 200 : 0);
-      assert.equal(kill.killId, orderId);
     });
     const next = await restart();
     if (at === 'before commit') {
@@ -420,7 +421,8 @@ for (const at of ['before commit', 'after commit before reply', 'after reply'] a
     for (let i = 0; i < 4; i++) await next.beat();
     assert.equal((await stopOrder(next.live)).status, 200);
     assert.equal(await next.ready(), 503);
-    assert.equal((await workstation(t, next.live, [], 'err')).first.code, 'killed');
+    assert.equal((await workstation(t, next.live, [], 'err')).first.code, 'handshake_busy');
+    assert.equal(next.live.controlState.snapshot().orderId, orderId);
     assert.deepEqual((await next.status()).latches, ['killed']);
   });
 }
@@ -457,10 +459,12 @@ test('a successor revokes the keys detached by a first stop on another broker', 
   await a.activate();
   const desk = await workstation(t, { ...a.live, privateKey: paired.privateKey }, []);
   const cut = stopOrder(a.live);
-  assert.equal((await desk.next('kill')).killId, orderId);
+  await desk.closed;
+  assert.deepEqual(desk.all('kill'), []);
   assert.equal((await cut).status, 200);
   const b = await timedSite(t, undefined, pin);
   for (let i = 0; i < 4; i++) await b.beat();
+  assert.equal((await recoveryPage(t, b.live, 'reactivate')).state.orderId, orderId);
   const revokeId = 'cmV2b2tlLXNlY29uZC1pZA';
   const res = await b.live.request('/api/v1/kill', { method: 'POST',
     body: JSON.stringify({ revokeKey: true, orderId: revokeId }) });
@@ -507,7 +511,7 @@ test('a silent database on first claim leaves the stop route up and retries with
     await eventually(async () => (await status()).brokerGeneration !== null, 'no claim after silence');
     await eventually(async () => (await status()).latches.length === 2, 'missing emergency stop or original quarantine');
     assert.deepEqual((await status()).latches, ['killed', 'quarantined']);
-    assert.equal((await workstation(t, live, [], 'err')).first.code, 'killed');
+    assert.equal((await workstation(t, live, [], 'err')).first.code, 'handshake_busy');
   });
 });
 
@@ -673,7 +677,7 @@ test('a missing singleton survives migration replay and the waiting site retries
   await inspect(c => c.query('insert into remote.v1_control_state (killed) values (true)'));
   await eventually(async () => (await status()).brokerGeneration !== null, 'claim was not retried');
   assert.deepEqual((await status()).latches, ['killed']);
-  assert.equal((await workstation(t, live, [], 'err')).first.code, 'killed');
+  assert.equal((await workstation(t, live, [], 'err')).first.code, 'handshake_busy');
 });
 
 test('the first audit write must commit before a link, then admission resumes by itself', { skip }, async t => {
@@ -721,7 +725,7 @@ for (const latch of ['none', 'killed', 'quarantined'] as const) {
     assert.deepEqual((await status()).latches, latch === 'none' ? [] : [latch]);
     assert.equal(live.controlState.isKeyRevoked('revoked'), true);
     assert.equal(live.controlState.snapshot().lastStop, undefined);
-    assert.equal((await workstation(t, live, [], 'err')).first.code, latch === 'killed' ? 'killed'
+    assert.equal((await workstation(t, live, [], 'err')).first.code, latch === 'killed' ? 'handshake_busy'
       : latch === 'quarantined' ? 'node-quarantined' : 'broker-fence-pending');
   });
 }
@@ -733,13 +737,14 @@ test('a committed stop reaches every waiting page before another heartbeat', { s
   const pages = await asRole(app, async actor => {
     await actor.query('begin');
     await actor.query('select * from remote.v1_control_state for update');
-    const reply = await live.request('/api/v1/kill', { method: 'POST' });
+    const reply = await stopOrder(live);
     assert.equal(reply.status, 503);
     assert.equal((await reply.clone().json()).code, 'stop-pending');
     assert.equal((await reply.json()).persisted, false);
     const connected = [await observingPage(t, live), await observingPage(t, live)];
     await eventually(async () => connected.every(p => p.state()?.persisted === false), 'missing pending stop');
     for (const page of connected) {
+      assert.equal(page.state()?.orderId, orderId);
       assert.deepEqual(page.state()?.latches, []);
       assert.equal(page.state()?.lastStop, undefined);
       assert.equal(page.state()?.mode, 'restricted');
@@ -757,6 +762,7 @@ test('a committed stop reaches every waiting page before another heartbeat', { s
       afterSeq: null, receivedSegBytes: 0, cols: 80, rows: 24 });
     await eventually(async () => page.frames.some(f => f.t === 'err'), 'no refusal');
     const confirmed = page.state()!;
+    assert.equal(confirmed.orderId, orderId);
     assert.deepEqual([confirmed.persisted, confirmed.control, confirmed.stateGeneration, confirmed.lastStop],
       [true, 'killed', String(row.state_generation), row.last_stop]);
   }
@@ -902,7 +908,8 @@ for (const outcome of ['live link', 'redial', 'withdrawal', 'owner stop', 'curso
         stop = live.request('/api/v1/kill', { method: 'POST' });
         await eventually(async () => phone.closed(), 'owner kill must end the browser before the lock is released');
         assert.deepEqual(phone.received.all('term.exit').map(f => [f.ch, f.reason]), [[2, 'restrictive-pending']]);
-        assert.equal((await desk.next('kill')).reason, 'owner-kill');
+        await desk.closed;
+        assert.deepEqual(desk.all('kill'), []);
       } else if (outcome === 'redial') {
         clock.advance(2_000);
         assert.equal((await desk.next('err')).code, 'broker-generation-unconfirmed');

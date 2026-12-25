@@ -234,6 +234,8 @@ export interface ConnState {
   control: 'active' | 'killed' | 'quarantined' | 'recovery-required';
   latches: readonly ConnLatch[];
   persisted: boolean;
+  /** Current pending or saved site stop. Omitted after release or for an unnumbered legacy stop. */
+  orderId?: string;
   stateGeneration: string | null;
   brokerFencePending: boolean;
   recoveryAvailable: boolean;

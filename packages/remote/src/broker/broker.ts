@@ -1128,6 +1128,7 @@ export class RemoteBroker {
       control,
       latches,
       persisted: snap?.persisted ?? true,
+      ...(snap?.orderId && { orderId: snap.orderId }),
       // Decimal string, never a JSON number or bigint (§2.4 wire constants).
       stateGeneration: snap ? String(snap.stateGeneration) : null,
       brokerFencePending: fencePending,
