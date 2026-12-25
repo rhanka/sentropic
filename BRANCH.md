@@ -135,7 +135,7 @@ Join the session, the face and the hands of `stp` in one program, `cluster-mesh-
   - [x] `/loop <interval> <instruction>` saves one instruction per conversation (`5m` to `24h`); `/loop`, `/loop off` and `/loop on` show, remove and resume it; a reopened conversation shows it paused.
   - [x] A scheduled turn only lists, reads, searches and runs the fixed Git reads; mail is read first; three failed turns pause the loop; paid gateway calls stay paused unless `loop.allowPaid` is set.
   - [x] 257 tests passed in 18 specs, with fake clocks, models, programs and terminal streams only.
-  - [ ] Limit: no real account, model or live pane tried.
+  - [ ] Limit: real accounts, models and a live pane tried with Mistral and Claude models only; Codex, Muse and Google not tried.
   - [ ] Limit: ceilings are per repository folder (by default 30 turns and 600,000 tokens an hour, ten times that a day), not per account; a usage log rewritten at equal length is not detected.
   - [ ] Limit: a program running under the same account can still type in the pane.
 - [ ] **Lot 9 — One read-only stp job, started by a person (lot C)**
@@ -158,11 +158,14 @@ Join the session, the face and the hands of `stp` in one program, `cluster-mesh-
   - [x] Changed the service-only rule here and in `.h2a/REPORT-WORKER.md` (Lot D). The pane starts the existing pilot directly because it already verifies the caller, claims the ID and enforces the read-only cage.
   - [x] Changed the separate signed grant requirement in both plans. A current seat and the owner's private list authorize these capped reviews. A key on the same account would give no independent proof of approval. A process on that account can change the list.
   - [x] The piped caller check and 19 review cases passed, including claim order, the shared ledger, receipt handling and all four stops. The peer path keeps answers quoted through compaction.
-  - [ ] Confirm the two fixture corrections in the next test run. The accounting case lacked paid permission and usage. A Codex authentication case timed out with the heavier discovery probe.
+  - [x] Confirmed the two fixture corrections by the container run. The accounting case lacked paid permission and usage. A Codex authentication case timed out with the heavier discovery probe.
   - [x] Container trial: 428 tests passed and 1 skipped (no Perl in the image; the same test passed on the workstation). Lanes: 33 passed. Types and lint without error.
   - [x] Five engine switches in one real conversation (Mistral and Claude).
   - [x] Independent review: `APPROVE WITH CHANGES`.
-  - [ ] D1, open: a stop is told as a budget failure.
+  - [x] D1: a requested stop now has its own state, reason and exit in the receipt, the progress, lane status and the pane; the charge is kept.
+  - [x] A finished job asked again shows its completion date.
+  - [ ] A model that gives nothing now shows what was received; the cause for `zai-glm-5-3-flash` stays unknown until a real call.
+  - [x] Container trial on this tree: agent-terminal 440 passed and 1 skipped (no Perl in the image), lane-pilot 33 passed and 1 skipped, types and lint without error.
 - [ ] **Lot 4 — Final validation**
   - [x] Final head of `feat/stp-hands` merged (461d41f622).
   - [x] `make test-cluster-mesh ENV=test-stp-trial` on a159f7dc96: 4395 passed, 2 failed, 1 file stopped in its set-up; the 2 are corrected and pass (20 of 20 in their file).
