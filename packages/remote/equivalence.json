@@ -222,6 +222,7 @@
     "tests/fixtures/live/identity.ts",
     "tests/fixtures/live/peers.ts",
     "tests/fixtures/live/runtime.ts",
+    "tests/fixtures/live/stops.ts",
     "tests/fixtures/manifests/activation-1.env",
     "tests/fixtures/manifests/activation-2.env",
     "tests/fixtures/manifests/overlay.ts",

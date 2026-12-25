@@ -6,6 +6,7 @@ import { messages } from '../../src/ui/i18n/messages.ts';
 import { foreignTexts } from '../fixtures/ui/language.ts';
 import { liveBrowser, locked, screenshots } from '../fixtures/live/chromium.ts';
 import { workstation } from '../fixtures/live/peers.ts';
+import { numberStops } from '../fixtures/live/stops.ts';
 
 // Both themes: the page follows the browser, and its terminal reads its colours when it opens.
 for (const [locale, lang, theme] of [
@@ -22,6 +23,7 @@ for (const [locale, lang, theme] of [
 
   test(`should speak ${lang} from the first screen in a ${locale} browser, ${theme}`, async (t) => {
     const { live, page } = await liveBrowser(t, {}, locale, theme);
+    await numberStops(page);
     const check = async (screen: string) => {
       assert.deepEqual(foreign(await spoken(page.locator('body'))), [], screen);
       await shoot(page, screen);
