@@ -4,9 +4,11 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { conductorSeatActors, fixtureCommit } from './fixtures/conductor-seat-store.js';
+import { switchAgent } from '../../src/workstation/local/h2a/runtime/agent-switch.js';
 import { grantConductorSeat, revokeConductorSeat } from '../../src/workstation/local/h2a/runtime/governance/operator-seat-grant.js';
 import { reconcileDeadConductorClaim } from '../../src/workstation/local/h2a/runtime/governance/reconcile.js';
-import { resolveSeatWorkspace } from '../../src/workstation/local/h2a/runtime/governance/seat-conductor.js';
+import { resolveSeatWorkspace, transferConductorSeat } from '../../src/workstation/local/h2a/runtime/governance/seat-conductor.js';
+import { localStorePaths, presenceFile } from '../../src/workstation/local/h2a/runtime/local-files/paths.js';
 import { authorizeMcpVibeDelegation, hasCloserConductor } from '../../src/workstation/local/h2a/runtime/governance/vibe-delegation.js';
 import { durableWorkspaceId } from '../../src/workstation/local/h2a/runtime/identity/workspace-id.js';
 import { handleConductor, handleConductorAsync, handleConductorClaim, handleConductorLaunch,
@@ -41,40 +43,143 @@ afterEach(() => {
 
 const refused = /requires a live conductor or swarm/;
 const ambiguous = { conductor: null, reason: 'claim-clone-ambiguous' };
-function fixture() {
-  const { dir, root, grantor, repos, agents: [a, b] } = conductorSeatActors(scratch, 2);
+function fixture(count = 2) {
+  const { dir, root, grantor, repos, agents: [a, b, c] } = conductorSeatActors(scratch, count);
   const [{ path: main, id: workspaceId }, { path: copy, id }] = repos;
   expect(id).toMatch(/^ws:[a-f0-9]{64}$/);
   expect(id).toBe(workspaceId);
   const journal = () => readFileSync(join(root, 'governance', 'conductor-claims.jsonl'), 'utf8');
   const grant = (agent: typeof a, workspacePath: string) =>
     grantConductorSeat({ root, grantor, instance: agent.instance, workspacePath, reason: 'fixture', env: {} });
-  function open(agent: typeof a, path: string, mode = 'direct', id = durableWorkspaceId(path)!) {
+  function open(agent: typeof a, path: string, mode = 'direct', id = durableWorkspaceId(path)!, generation = '') {
     const { instance } = agent;
-    const sessionId = `sess:${instance}`;
+    const sessionId = `sess:${instance}${generation}`;
+    const evidence = { host: 'claude', cwd: path, sessionClass: 'human', origin: [], launchId: 'launch',
+      attachmentId: 'attachment', attemptId: 'fixture', agentProcessIdentity: {
+        machineId: 'fixture', bootId: 'boot', pidNamespace: '10', nsNet: '11', pid: process.pid, startTime: 123,
+      } };
     const ready = { state: 'identity_ready', instance, sessionId, signingAvailable: true, attemptId: 'fixture' } as const;
     const invoke = (fn: () => unknown) => fn();
     const server = createMcpServer({
-      root, workspaceRoot: path, sendContext: agent, sessions: { autoHeartbeat: false },
+      root, workspaceRoot: path, sendContext: agent, sessions: { autoHeartbeat: false,
+        ...(mode === 'stdio' ? { provider: () => ({ providerTransport: 'stdio' as const, providerEvidence: evidence }) } : {}) },
       identity: { status: () => ready, retry: () => false } as never,
       participant: mode === 'direct' ? undefined : { call: invoke, ...(mode === 'read' ? { read: invoke } : {}) } as never,
     });
     servers.push(server);
     const row = server.sessions.open({
-      instance, sessionId, pid: process.pid, workspace: { id, path, host: 'claude', label: 'fixture' },
+      instance, sessionId, pid: process.pid, host: 'claude', workspace: { id, path, host: 'claude', label: 'fixture' },
       launchContext: { cwd: path, command: 'fixture', tmux: { session: instance, pane: '%1' } },
     });
     return {
       row, close: () => server.sessions.closeAll(),
+      claim: () => handleConductorClaim(root, { instance, workspaceId: id }, {
+        identity: ready, env: { H2A_SESSION_CLASS: 'human' }, provider: () => evidence, transport: 'stdio',
+      }),
       query: (target = id, workspacePath?: string) => server.callTool('h2a_conductor', { workspaceId: target, workspacePath }),
       delegate: (target: string, lane = target) => () => authorizeMcpVibeDelegation(root, lane, target,
         { delegatorInstance: instance, delegatorTmuxSession: instance }),
     };
   }
-  return { dir, root, grantor, a, b, main, copy, workspaceId, journal, grant, open };
+  return { dir, root, grantor, a, b, c, main, copy, workspaceId, journal, grant, open };
 }
 
 describe.skipIf(process.platform !== 'linux')('one conductor per local clone', () => {
+  for (const state of ['active', 'expired', 'missing', 'unreadable presence', 'invalid signature']) {
+    function abandoned() {
+      const f = fixture();
+      const { root, main, copy, a, grantor, journal, open } = f;
+      for (const path of [main, copy]) execFileSync('git', ['-C', path, 'remote', 'add', 'origin', 'https://example.invalid/repo']);
+      const owner = open(a, main);
+      const first = grantConductorSeat({ root, grantor, instance: a.instance, workspacePath: main,
+        env: {}, reason: 'first', ...(state === 'expired' ? { ttlMs: 1 } : {}) });
+      if (state === 'expired') expect(Date.parse(first.expiresAt)).toBeLessThanOrEqual(Date.now());
+      if (state === 'missing') rmSync(main, { recursive: true });
+      if (state === 'unreadable presence') writeFileSync(presenceFile(localStorePaths(root), owner.row.sessionId), '{');
+      if (state === 'invalid signature') {
+        owner.close();
+        const lines = journal().trimEnd().split('\n');
+        const row = JSON.parse(lines.pop()!);
+        row.signature.value = 'broken';
+        writeFileSync(join(root, 'governance', 'conductor-claims.jsonl'), [...lines, JSON.stringify(row), ''].join('\n'));
+        expect(handleConductor(root, { workspacePath: main })).toMatchObject({ reason: 'operator-grant-invalid' });
+      }
+      return f;
+    }
+
+    it(`accepts B's verified direct claim with A ${state}`, () => {
+      const { open, b, copy } = abandoned();
+      expect(open(b, copy, 'stdio').claim()).toMatchObject({ claimedBy: b.instance });
+    });
+
+    it(`lists, renews and restores B with A ${state}`, async () => {
+      const { open, b, copy, grant, journal } = abandoned();
+      const prefix = journal();
+      const holder = open(b, copy);
+      const first = grant(b, copy);
+      expect(await holder.query()).toMatchObject({ grantId: first.grantId, candidates: [{ instance: b.instance }] });
+      const renewed = grant(b, copy);
+      expect(renewed.grantId).not.toBe(first.grantId);
+      expect(journal().startsWith(prefix)).toBe(true);
+      holder.close();
+      const bytes = journal();
+      const restarted = open(b, copy);
+      expect(await restarted.query()).toMatchObject({ conductor: b.instance, grantId: renewed.grantId });
+      expect(restarted.delegate(copy)).not.toThrow();
+      expect(journal()).toBe(bytes);
+    });
+  }
+
+  it('refuses a bare claim without provider evidence', () => {
+    const { open, a, main, b, copy } = fixture();
+    open(a, main);
+    expect(open(b, copy).claim()).toMatchObject({ error: 'claim-clone-ambiguous' });
+  });
+
+  it('keeps the attended handover prompt and its existing multi-path refusal', async () => {
+    const { root, open, a, main, b, copy, journal } = fixture();
+    const holder = open(b, copy, 'stdio');
+    expect(holder.claim()).toMatchObject({ claimedBy: b.instance });
+    const bytes = journal();
+    const prepare = () => switchAgent({ agent: b.instance, cli: 'muse', model: 'muse-ember-1.1', effort: 'xhigh' },
+      root, { alive: s => s.pid === process.pid, owns: s => s.sessionId === holder.row.sessionId, key: () => b.privateKeyPem }, { H2A_SESSION_CLASS: 'human' });
+    expect(await prepare()).toMatchObject({ phase: 'PREPARE', next: expect.stringContaining('accept or decline') });
+    open(a, main);
+    expect(await prepare()).toMatchObject({ error: 'Ambiguous clone' });
+    expect(journal()).toBe(bytes);
+  });
+
+  it('fails closed when a torn shared journal cannot identify the damaged seat', async () => {
+    const { root, open, grant, a, main, b, copy, journal } = fixture();
+    open(a, main);
+    grant(a, main);
+    const torn = journal().slice(0, -5);
+    writeFileSync(join(root, 'governance', 'conductor-claims.jsonl'), torn);
+    const caller = open(b, copy, 'stdio');
+    const reason = 'claim-journal-reconciliation-required';
+    expect(await caller.query()).toMatchObject({ reason, conductor: null });
+    expect(caller.claim()).toMatchObject({ error: reason });
+    expect(() => grant(b, copy)).toThrow(reason);
+    expect(journal()).toBe(torn);
+  });
+
+  it('requires a fresh grant after a different launch and transfers only B', async () => {
+    const { root, open, grant, grantor, a, b, c, main, copy } = fixture(3);
+    const left = open(a, main);
+    const original = grant(a, main);
+    const right = open(b, copy);
+    const previous = grant(b, copy);
+    right.close();
+    const next = open(b, copy, 'direct', undefined, '-next');
+    expect(await next.query()).toMatchObject({ reason: 'operator-grant-binding-mismatch' });
+    const renewed = grant(b, copy);
+    const receiver = open(c, copy);
+    const transfer = transferConductorSeat({ root, grantor, workspacePath: copy, instance: c.instance, env: {} });
+    expect(transfer.revoked.map(row => row.grantId)).toEqual([previous.grantId, renewed.grantId]);
+    expect(await receiver.query()).toMatchObject({ conductor: c.instance, grantId: transfer.grant.grantId });
+    expect(await left.query()).toMatchObject({ grantId: original.grantId });
+  });
+
   for (const first of ['A', 'B']) {
     it(`keeps A's grant local with both sessions open (${first} first)`, async () => {
       const { root, a, b, main, copy, workspaceId, open, grant, journal } = fixture();
