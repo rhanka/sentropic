@@ -1012,24 +1012,34 @@ test('an empty page says that the site resumes while it holds, and what to do on
   assert.deepEqual([shown()[0], shown()[2]], ['No sessions available', "h2a remote on 'SESSION_NAME' --confirm on"]);
 });
 
-test('should hide the connection commands while the predecessor barrier is pending', async (t) => {
+test('the sessions on screen stay while the site holds or is stopped, and the line above them says what is true', async (t) => {
   const fixture = browserFixture();
   const app = mountRemote(fixture.root, fixture);
   t.after(async () => { app.dispose(); await fixture.window.happyDOM.close(); });
-  fixture.sockets[0].ready();
-  app.setSiteConnection(siteConnection);
-  const root = fixture.root;
-  assert.equal(root.querySelector('.st-codeSnippet code')?.textContent, connectText);
-  fixture.sockets[0].emit(connStateFrame('restricted', 'active', [], true));
-  assert.equal(root.querySelector('.st-empty-state__message')?.textContent,
-    'The site is locked. Wait for the message at the top of this page to clear.');
-  same(root.querySelector('.st-codeSnippet code'), null);
-  fixture.window.document.documentElement.lang = 'fr';
-  app.localize();
-  assert.equal(root.querySelector('.st-empty-state__message')?.textContent,
-    'Le site est verrouillé. Attends que le message en haut de cette page disparaisse.');
-  fixture.sockets[0].emit(connStateFrame('full', 'active', []));
-  assert.equal(root.querySelector('.st-codeSnippet code')?.textContent, connectText);
+  const { root, sockets: [socket] } = fixture;
+  socket.ready();
+  socket.emit(snapshotPart(1, 'studio', 'a', [work]));
+  socket.emit(snapshotEnd(2, 'studio', 'a'));
+  const now = () => [root.querySelector('aside [role=status]')!.textContent, root.querySelector<HTMLElement>('.st-empty-state')!.hidden,
+    root.querySelector('aside')!.textContent!.includes(work.name!)];
+  assert.deepEqual(now(), ['', false, true]);
+  socket.emit(connState([], { mode: 'restricted', reason: 'broker-generation-unconfirmed', brokerFencePending: true }));
+  for (const [lang, words] of [['fr', 'Reprise en cours…'], ['en', 'Resuming…']] as const) {
+    fixture.window.document.documentElement.lang = lang;
+    app.localize();
+    assert.deepEqual(now(), [words, true, true]);
+    assert.doesNotMatch(root.textContent!, /lock|server|passkey|verrou|serveur/i);
+  }
+  socket.emit(connState([]));
+  assert.deepEqual(now(), ['', false, true]);
+  // The card says a stop. Its lift gives no session back: the workstation shares them again.
+  socket.emit(connState(['killed']));
+  assert.deepEqual(now(), ['', true, true]);
+  socket.emit(connState([]));
+  assert.deepEqual(now(), [messages['stop.restart'].en, true, true]);
+  socket.emit(snapshotPart(3, 'studio', 'b', [{ ...work, shareRevision: 'again' }]));
+  socket.emit(snapshotEnd(4, 'studio', 'b'));
+  assert.deepEqual(now(), ['', false, true]);
 });
 
 test('should grant the catalogue credit again when a restricted connection becomes full', async (t) => {
@@ -1039,12 +1049,12 @@ test('should grant the catalogue credit again when a restricted connection becom
   fixture.sockets[0].ready();
   const credits = () => fixture.sockets[0].sent.filter(r => r.t === 'credit' && r.ch === 1).length;
   assert.equal(credits(), 1);
-  fixture.sockets[0].emit(connStateFrame('full', 'active', []));
+  fixture.sockets[0].emit(connState([]));
   assert.equal(credits(), 1, 'a first full hint grants nothing extra');
-  fixture.sockets[0].emit(connStateFrame('restricted', 'recovery-required', ['recovery-required']));
+  fixture.sockets[0].emit(connState([], { mode: 'restricted', brokerFencePending: true }));
   assert.equal(credits(), 1);
-  fixture.sockets[0].emit(connStateFrame('full', 'active', []));
-  assert.equal(credits(), 2, 'the recovery re-grants the catalogue credit');
+  fixture.sockets[0].emit(connState([]));
+  assert.equal(credits(), 2, 'the return of the site grants the catalogue credit again');
 });
 
 test('should remove the connection commands when a later site-connection read fails', async (t) => {

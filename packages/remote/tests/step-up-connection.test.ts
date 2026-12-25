@@ -481,7 +481,7 @@ test('should disable write controls immediately when the grant is invalidated on
   const full = (extra: Record<string, unknown>) => ({
     t: 'conn.state', ch: 0, mode: 'full', control: 'active', controlGrant: true,
     latches: [] as string[],
-    recoveryAvailable: true, brokerFencePending: false, persisted: true, stateGeneration: '10',
+    brokerFencePending: false, persisted: true, stateGeneration: '10',
     ...extra,
   });
   button(fixture.root, 'Take control').click();
@@ -528,7 +528,8 @@ test('should disable write controls immediately when the grant is invalidated on
   assert.equal(keys.disabled, false, 'a fresh granted epoch lifts the write fence');
 });
 
-test('should clear the pending ceremony and acquire challenge when a restrictive latch is set', async (t) => {
+for (const [latch, sentence] of [['killed', 'terminal.closedByStop'], ['quarantined', 'refused.node-quarantined']] as const)
+test(`should clear the pending ceremony and acquire challenge when the site is ${latch}`, async (t) => {
   const { fixture, bus, popups, app } = harness();
   t.after(async () => { app.dispose(); await fixture.window.happyDOM.close(); });
 
@@ -540,32 +541,34 @@ test('should clear the pending ceremony and acquire challenge when a restrictive
   assert.equal(popups[0].posted.length, 1, 'ticket handed to the popup');
   const acquiresBefore = acquireFrames(socket).length;
 
-  // A kill lands on this very connection: the latch set arrives on the wire.
+  // It lands on this very connection: the latch set arrives on the wire.
   socket.emit({
-    t: 'conn.state', ch: 0, mode: 'restricted', control: 'killed', controlGrant: false,
-    latches: ['killed'],
-    recoveryAvailable: false, brokerFencePending: false,
-    persisted: false, stateGeneration: '9007199254740993',
-  });
+    t: 'conn.state', ch: 0, mode: 'restricted', control: latch, controlGrant: false, latches: [latch],
+    brokerFencePending: false, persisted: false, stateGeneration: '9007199254740993',
+  } as never);
   await flushMicrotasks();
 
   assert.equal(popups[0].closed, true, 'the restrictive transition closed the popup');
   assert.equal(fixture.root.querySelector<HTMLElement>('.remote-step-up')!.hidden, true, 'prompt cleared');
-  assert.ok(fixture.root.textContent!.includes(messages['refused.killed'].en));
+  assert.ok(fixture.root.textContent!.includes(messages[sentence].en));
 
   // A late wake-up from the cleared ceremony must not retry the acquire.
   bus.complete();
   await flushMicrotasks();
   assert.equal(acquireFrames(socket).length, acquiresBefore, 'no retry after a restrictive transition');
 
-  // Once the stop is lifted, a fresh take-control starts a new ceremony on the same connection.
   button(fixture.root, 'Take control').click();
-  assert.equal(popups.length, 1, 'there is no terminal to control before that');
+  assert.equal(popups.length, 1, 'there is no terminal to control before its lift');
   socket.emit({
     t: 'conn.state', ch: 0, mode: 'full', control: 'active', controlGrant: false, latches: [],
-    recoveryAvailable: false, brokerFencePending: false, persisted: true, stateGeneration: '9007199254740994',
-  });
+    brokerFencePending: false, persisted: true, stateGeneration: '9007199254740994',
+  } as never);
   socket.emit({ ...opened, ch: 3 });
+  if (latch === 'killed') {
+    assert.equal(button(fixture.root, 'Take control').disabled, true, 'a stop ended this terminal');
+    return;
+  }
+  // After a quarantine a fresh take-control starts a new ceremony on the same connection.
   button(fixture.root, 'Take control').click();
   assert.equal(popups.length, 2, 'a new click opens a new popup');
   assert.equal(acquireFrames(socket).length, acquiresBefore + 1);
@@ -684,7 +687,7 @@ test('should fence writes when the grant lease lapses with no fresh hint', async
   // `conn.state` — the display must fence at expiry, not on the next keystroke.
   const hint = (extra: Record<string, unknown>) => ({
     t: 'conn.state', ch: 0, mode: 'full', control: 'active', controlGrant: true,
-    latches: [] as string[], recoveryAvailable: true, brokerFencePending: false,
+    latches: [] as string[], brokerFencePending: false,
     persisted: true, stateGeneration: '20', ...extra,
   });
   socket.emit(hint({ grantExpiresAtMs: Date.now() + 40 }));
