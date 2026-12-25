@@ -5,6 +5,11 @@ const SECRET_TEXT_RULES: readonly { readonly rule: string; readonly regex: RegEx
   { rule: 'secret:github-token', regex: /\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/ },
   { rule: 'secret:api-sk-token', regex: /\bsk-(?:live-|test-|proj-|ant-)?[A-Za-z0-9_-]{20,}\b/ },
   { rule: 'secret:slack-token', regex: /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/ },
+  { rule: 'secret:stripe-token', regex: /\b[sr]k_(?:live|test)_[\w-]{8,}/ },
+  { rule: 'secret:vendor-token', regex: /\b(?:glpat-|npm_|pypi-|dckr_pat_|hf_|gsk_|xai-)[\w-]{8,}/ },
+  { rule: 'secret:sendgrid-token', regex: /\bSG\.[\w-]{8,}\.[\w-]{8,}/ },
+  { rule: 'secret:twilio-key', regex: /\bSK[a-zA-Z0-9]{32}\b/ },
+  { rule: 'secret:webhook', regex: /https?:\/\/(?:hooks\.slack\.com\/services|(?:\w+\.)?discord(?:app)?\.com\/api\/(?:v\d+\/)?webhooks)\/[^\s"'<>]+/i },
   { rule: 'secret:jwt-bearer', regex: /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/ },
   {
     rule: 'secret:credential-assignment',
@@ -33,10 +38,11 @@ export interface MaskedSecretText {
 }
 
 /** Replace every match of every secret rule. Overlapping matches become one passage, so no part of a value stays. */
-export const maskSecretText = (text: string): MaskedSecretText => {
-  const spans: [number, number][] = [];
+export const maskSecretText = (text: string): MaskedSecretText => maskPassages(text, [], false);
+export const maskPassages = (text: string, spans: [number, number][], assigned = true): MaskedSecretText => {
   let privateKey = false;
   for (const { rule, regex } of SECRET_TEXT_RULES) {
+    if (assigned && rule === 'secret:credential-assignment') continue;
     for (const match of text.matchAll(new RegExp(regex.source, `${regex.flags}g`))) {
       const from = match.index ?? 0;
       spans.push([from, from + match[0].length]);
@@ -52,6 +58,6 @@ export const maskSecretText = (text: string): MaskedSecretText => {
     }
     end = Math.max(end, to);
   }
-  const rest = maskSecretText(out + text.slice(end)); // what is left must match no rule
+  const rest = maskPassages(out + text.slice(end), [], assigned); // what is left must match no rule
   return { text: rest.text, masked: masked + rest.masked, privateKey };
 };
