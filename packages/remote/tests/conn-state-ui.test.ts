@@ -10,6 +10,7 @@ import {
   recoveryExecutePath,
   resumes,
   serves,
+  stoppedHere,
 } from '../src/ui/catalogue/conn-state.ts';
 import { t as say } from '../src/ui/i18n/text.ts';
 import { readKillResult, stoppedAt } from '../src/ui/session-controls/kill.ts';
@@ -56,6 +57,25 @@ test('should read a stop from the latches or from their summary, whatever else t
   for (const latches of [undefined, 'killed', { killed: true, quarantined: false }, [1], [null]]) {
     assert.equal(readControlLatches(latches), null);
     assert.equal(readConnStateHint(connStateFrame([], { latches })), null);
+  }
+});
+
+test('should read a stop from its number before the site has written it, and close everything for one that the site does not know', () => {
+  const orderId = 'order-0123456789';
+  const told = (names: readonly string[], extra: object) => {
+    const { latches, persisted, orderId: named } = readConnStateHint(connStateFrame(names, extra))!;
+    return { ...latches, persisted, named };
+  };
+  assert.deepEqual(told([], { orderId }), { killed: true, quarantined: false, persisted: false, named: orderId });
+  assert.deepEqual(told(['killed'], { orderId, persisted: true }), { killed: true, quarantined: false, persisted: true, named: orderId });
+  assert.deepEqual(told([], { orderId, persisted: true }), { killed: false, quarantined: false, persisted: true, named: orderId }, 'it is over');
+  for (const other of ['short', 7, null]) assert.deepEqual(told([], { orderId: other }), { killed: false, quarantined: false, persisted: false, named: undefined });
+
+  const open = readConnStateHint(connStateFrame(['quarantined'], { mode: 'full', persisted: true, stateGeneration: '7' }))!;
+  for (const said of [open, undefined]) {
+    const here = stoppedHere(said);
+    assert.deepEqual([serves(here), resumes(here), here.persisted, here.latches], [false, false, false, { killed: true, quarantined: said !== undefined }]);
+    assert.equal(here.stateGeneration, said ? '7' : null, 'the rest is what the site says');
   }
 });
 
