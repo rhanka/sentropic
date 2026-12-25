@@ -208,12 +208,12 @@ export function parseShareAllowlistFile(raw: string): StoredShareAllowlistFile |
     if (live && rec["liveChatRevision"] !== rec["shareRevision"]) return null;
     const history = version === 3 && Object.hasOwn(rec, "historyRevision");
     if (history && (!live || rec["historyRevision"] !== rec["shareRevision"])) return null;
-    // Old v3 grants have only a revision. Preserve their terminal access
-    // without carrying history permission into a subsequent store rewrite.
+    // Missing or unfamiliar terms invalidate only this conversation grant.
+    // Keep validating the identity and both revisions before dropping it.
     const agreed = history && rec["historyConsent"] === HISTORY_CONSENT;
     const keys = Object.keys(rec).filter(key =>
       !(live && key === "liveChatRevision") && !(history && key === "historyRevision") &&
-      !(agreed && key === "historyConsent")).sort();
+      !(version === 3 && key === "historyConsent")).sort();
     if (keys.length !== 5) return null;
     if (
       keys[0] !== "hostGeneration" ||

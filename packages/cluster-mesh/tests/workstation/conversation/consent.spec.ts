@@ -34,6 +34,7 @@ describe('conversation agreement', () => {
     expect(CONVERSATION_TERMS_TEXT).toMatch(/passwords, keys and tokens/i);
     expect(CONVERSATION_TERMS_TEXT).toMatch(/on this workstation/i);
     expect(CONVERSATION_TERMS_TEXT).toMatch(/unrecognized secrets.*unchanged/i);
+    expect(CONVERSATION_TERMS_TEXT).toContain('free sentences');
     expect(CONVERSATION_TERMS_TEXT).toMatch(/terminal view.*raw/i);
     expect(HISTORY_CONSENT).not.toBe('unmasked-history-v1');
   });
@@ -64,6 +65,24 @@ describe('conversation agreement', () => {
     expect(await allowed(revision, { hostGeneration: 'g2' })).toBe(false);
     const next = opt(true, false);
     expect([await allowed(revision), await allowed(next)]).toEqual([false, false]);
+  });
+
+  it.each(['unmasked-history-v1', 'masked-history-v2', 'future-history', null])('demotes only the entry with consent %j', async consent => {
+    const { where, opt, allowed } = setup();
+    const revision = opt();
+    const path = join(resolveExclusionsDir(where), 'share-allowlist.json');
+    const saved = JSON.parse(readFileSync(path, 'utf8'));
+    const sid = nativeCatalogueSid('other');
+    saved.entries.push({ ...saved.entries[0], sid, historyConsent: consent });
+    writeFileSync(path, JSON.stringify(saved));
+    expect(await allowed(revision)).toBe(true);
+    expect(await allowed(revision, { sid })).toBe(false);
+    expect(readShareOptIn({ ...where, sid })).toMatchObject({ sid, shareRevision: revision });
+    opt();
+    expect(readShareOptIn({ ...where, sid })).not.toHaveProperty('historyRevision');
+    saved.entries[1].historyRevision = 'different';
+    writeFileSync(path, JSON.stringify(saved));
+    expect(await allowed(revision)).toBe(false);
   });
 
   it('ends at withdrawal, exclusion by alias, or a damaged share store', async () => {
