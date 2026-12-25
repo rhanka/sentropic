@@ -207,7 +207,7 @@ export function createEnrollmentStore(config: MondayServerConfig, connectionStri
           return Response.json({ code: 'refresh-refused' }, { status: 403 });
         }
         if (!control || control.killed || !canRenew()) {
-          return Response.json({ code: 'refresh-unavailable' }, { status: 503, headers: { 'Retry-After': '5' } });
+          return Response.json({ code: 'refresh-unavailable', retryable: true, retryAfterSec: 5 }, { status: 503, headers: { 'Retry-After': '5' } });
         }
         return act();
       });
