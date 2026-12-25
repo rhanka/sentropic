@@ -215,6 +215,22 @@ it.each(['lost', 'unreadable', 'off', 'interrupt', 'close'])('signals the pilot 
   expect(children).toHaveLength(1);
 });
 
+it.each([[1, 410, 410], [0, 0, 0], [undefined, undefined, 80_000]])('shows a stop and preserves the charge after %s turns', async (turns, tokens, charge) => {
+  const conductor = await start();
+  const [first] = children;
+  first.claim();
+  first.kill.mockImplementation(() => {
+    first.stderr.write('[stp · example] Stopped by request\n');
+    first.finish({ state: 'stopped', code: 'lane-stopped', reason: 'Stopped by request', turns, tokens });
+  });
+  conductor.interrupt();
+  await advance();
+  expect(lines).toContain('notice [stp · example] Stopped by request');
+  expect(lines.join('\n')).toContain('"state":"stopped"');
+  expect(await used()).toBe(charge);
+  expect(conductor.take()).toBeFalsy();
+});
+
 it.each(['preflight', 'no call', 'missing usage', 'crash'])('settles conservatively after %s', async reason => {
   await start();
   const [first] = children;

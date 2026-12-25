@@ -2,7 +2,7 @@ import { linkSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { runCli } from '../../../src/workstation/lane-pilot/cli.js';
-import { createLanePilot } from '../../../src/workstation/lane-pilot/index.js';
+import { createLanePilot, reapOrphanedLanes } from '../../../src/workstation/lane-pilot/index.js';
 import * as engines from '../../../src/workstation/agent-terminal/engines/index.js';
 import { fixture } from './worker-fixture.js';
 
@@ -111,7 +111,7 @@ it('retains the full reservation when the gateway reports no usage', async () =>
 it('charges follow-ups to the shared folder budget and refuses oversized requests before transport', async () => {
   f.settings({ allowPaid: true, turnsPerHour: 1 });
   f.fetch.mockResolvedValueOnce(f.response(undefined, [read]));
-  expect((await f.run()).state).toBe('failed');
+  expect(await f.run()).toMatchObject({ state: 'failed', reason: 'Folder budget · turnsPerHour' });
   expect(f.fetch).toHaveBeenCalledTimes(1);
   expect(f.pane()).toContain('turnsPerHour');
 });
@@ -120,6 +120,49 @@ it.each([{ maxTokens: 1 }, { maxTurns: 1 }])('bounds each job by %o', async limi
   f.fetch.mockResolvedValueOnce(f.response(undefined, [read]));
   expect((await f.run(limits)).state).toBe('failed');
   expect(f.fetch).toHaveBeenCalledTimes(limits.maxTokens ? 0 : 1);
+});
+
+// Invoke only the pilot's listener, never the test runner's signal handlers.
+function requestStop(name: NodeJS.Signals) {
+  const before = process.listeners(name);
+  return () => process.listeners(name).find(fn => !before.includes(fn))!(name);
+}
+
+it.each(['en_US', 'fr_CA'])('reports a requested stop with missing native usage in %s', async locale => {
+  vi.stubEnv('LC_ALL', locale);
+  const stop = requestStop('SIGTERM');
+  vi.spyOn(engines, 'engineFor').mockReturnValue(async () => { stop(); throw new Error('interrupted'); });
+  const receipt = await f.run({ model: 'claude-fixture' });
+  expect(receipt).toMatchObject({ state: 'stopped', code: 'lane-stopped', reason: 'Stopped by request',
+    turns: 1, tokens: f.request.maxTokens });
+  const line = locale === 'fr_CA' ? 'Arrêt à la demande' : 'Stopped by request';
+  expect(f.pane()).toContain('[stp · job] ' + line);
+  expect(readFileSync(receipt.logs.stderr, 'utf8')).toContain(line);
+  expect(f.pane()).not.toMatch(/budget|usage|Job failed|Échec/i);
+  expect(reapOrphanedLanes(f.stateDir, { isPidAlive: () => false })).toEqual([]);
+  await checkStatus(receipt);
+});
+
+it.each(['SIGHUP', 'pipe error'])('distinguishes the cause of an interrupted gateway call on %s', async cause => {
+  const stop = requestStop('SIGHUP');
+  f.fetch.mockImplementationOnce(async () => {
+    if (cause === 'SIGHUP') stop();
+    else f.launch.mock.results[0].value.stdin.emit('error', new Error('pipe'));
+    throw new Error('interrupted');
+  });
+  const receipt = await f.run();
+  expect(receipt.state).toBe(cause === 'SIGHUP' ? 'stopped' : 'failed');
+  expect(receipt.tokens).toBeGreaterThan(1024);
+  await checkStatus(receipt);
+});
+
+it('records a stop while waiting for a slot without starting the worker', async () => {
+  const stop = requestStop('SIGINT');
+  f.takeSlot.mockImplementationOnce(() => { stop(); return undefined; });
+  const receipt = await f.run();
+  expect(receipt).toMatchObject({ state: 'stopped', code: 'lane-stopped' });
+  expect(f.launch).not.toHaveBeenCalled();
+  await checkStatus(receipt);
 });
 
 it('aborts a stalled worker and returns its receipt without retry', async () => {
