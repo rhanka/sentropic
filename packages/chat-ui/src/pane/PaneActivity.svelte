@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { tick } from 'svelte';
   import { Badge } from '@sentropic/design-system-svelte';
   import { scopeKey } from './types.js';
   import type { ActiveTab, PaneRow, PaneScope } from './types.js';
@@ -24,14 +23,16 @@
   let showFinished = $state(false);
   let panel: HTMLElement;
   let tablist: HTMLElement;
-  let answered: string | undefined = $state();
+  let answered = $state<{ id: string; selection: string | null }>();
   const selected = $derived(scope && scopeKey(scope));
-  $effect(() => { selected; activeTab; showFinished = false; answered = undefined; });
+  $effect(() => { selected; activeTab; showFinished = false; });
   $effect(() => {
-    if (!answered || decisions.some(row => row.id === answered)) return;
+    if (!answered) return;
+    if (selected !== answered.selection || activeTab !== 'decisions') { answered = undefined; return; }
+    if (decisions.some(row => row.id === answered?.id)) return;
     answered = undefined;
-    void tick().then(() => (panel?.querySelector<HTMLButtonElement>('[data-answer]') ??
-      tablist?.querySelector<HTMLButtonElement>('[aria-selected=true]'))?.focus());
+    (panel.querySelector<HTMLButtonElement>('[data-answer]') ??
+      tablist.querySelector<HTMLButtonElement>('[aria-selected=true]'))?.focus();
   });
   function switchTab(event: KeyboardEvent) {
     const next = event.key === 'Home' ? 'decisions' : event.key === 'End' ? 'tracking'
@@ -73,7 +74,7 @@
                 <Badge tone={row.impact === 'blocking' ? 'error' : 'warning'}>{row.impact === 'blocking' ? 'Bloquante' : 'Attendue'}</Badge>
                 {#if onAnswer}
                   <button type="button" data-answer aria-label={'Répondre à « ' + row.title + ' »'}
-                    onclick={() => { answered = row.id; onAnswer?.(row.id); }}>Répondre</button>
+                    onclick={() => { answered = { id: row.id, selection: selected }; onAnswer?.(row.id); }}>Répondre</button>
                 {/if}
               {/if}
               {#if onOpenDossier}
