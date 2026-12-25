@@ -299,6 +299,11 @@ export const messages = {
   'terminal.minutes': { en: 'for {count} min', fr: 'depuis {count} min' },
   'terminal.away': { en: 'Workstation away. This terminal resumes when it returns.', fr: 'Poste absent. Ce terminal reprendra à son retour.' },
   'terminal.resuming': { en: 'Resuming terminal…', fr: 'Reprise du terminal…' },
+  // The site keeps this opening for later.
+  'terminal.late': {
+    en: 'The terminal is not back yet. It opens by itself as soon as the site can. You can also try again.',
+    fr: 'Le terminal n’est pas encore revenu. Il s’ouvrira tout seul dès que le site le pourra. Tu peux aussi réessayer.',
+  },
   'terminal.ended': { en: 'Session ended', fr: 'Session terminée' },
   // r4 (M7): confirmed by the broker, distinct from a disconnected workstation.
   'terminal.optOut': { en: 'Session no longer shared: the site confirms that the workstation withdrew it.', fr: 'Session retirée du partage : le site confirme que le poste ne la partage plus.' },

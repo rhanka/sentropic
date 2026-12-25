@@ -293,6 +293,40 @@ test('a person who tries again during a try that goes on opens the terminal once
   assert.equal(page.said(), 'Viewing only');
 });
 
+test('an opening that the site keeps for later is asked for once, and leaves a way out when it lasts', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const page = open(t);
+  const [socket] = page.sockets;
+  const kept = () => socket.emit({ t: 'err', ch: page.asked().at(-1)!.ch, code: 'not-available', retryable: true, resuming: true });
+  const now = () => [page.said(), page.offered().includes('Try again')];
+  page.refuse('not-available', true);
+  t.mock.timers.tick(RETRY_DELAYS_MS[0]);
+  kept();
+  assert.deepEqual(now(), [en('terminal.opening'), false], 'nothing was open before: nothing resumes');
+  t.mock.timers.tick(OPEN_TIMEOUT_MS - 1);
+  assert.deepEqual(now(), [en('terminal.opening'), false]);
+  t.mock.timers.tick(1);
+  assert.deepEqual(now(), [en('terminal.late'), true]);
+  t.mock.timers.tick(60 * 60_000);
+  socket.emit(snapshotPart(3, 'desk', 'b', [work]));
+  socket.emit(snapshotEnd(4, 'desk', 'b'));
+  assert.equal(page.asked().length, 2, 'the site opens it by itself');
+  socket.emit({ ...opened, ch: 3 });
+  socket.emit({ ...output, ch: 3 });
+  assert.deepEqual(now(), ['Viewing only', false]);
+
+  // The same for a terminal that was open. A tap asks for another one, and the site forgets the first.
+  kept();
+  assert.deepEqual(now(), [en('terminal.resuming'), false]);
+  t.mock.timers.tick(OPEN_TIMEOUT_MS);
+  page.tap('Try again');
+  assert.deepEqual([page.asked().map(({ ch }) => ch), page.sent('term.close').map(({ ch }) => ch)], [[2, 3, 4], [2, 3]]);
+  socket.emit({ ...opened, ch: 3 });
+  assert.equal(page.said(), en('terminal.resuming'));
+  socket.emit({ ...opened, ch: 4 });
+  assert.deepEqual([page.said(), page.text()], ['Viewing only', 'hello']);
+});
+
 test('nothing is asked again after a final refusal, nor once the person or the link has left', (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const ends: Record<string, (page: ReturnType<typeof open>) => void> = {
