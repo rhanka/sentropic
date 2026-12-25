@@ -1139,7 +1139,7 @@ async function answering(t: TestContext, ask = command('make chart DAY=a'), titl
       // How long after the last card a finger came, by the clock of the page.
       let came = 0;
       new MutationObserver((changes) => {
-        if (changes.some(({ addedNodes }) => [...addedNodes].some((node) => (node as Element).className === 'st-chatPermission'))) came = performance.now();
+        if (changes.some(({ addedNodes }) => [...addedNodes].some((node) => (node as Element).classList?.contains('st-chatPermission')))) came = performance.now();
       }).observe(document.body, { childList: true, subtree: true });
       addEventListener('pointerdown', ({ timeStamp }) => { document.body.dataset.late = String(timeStamp - came); }, true);
     });
