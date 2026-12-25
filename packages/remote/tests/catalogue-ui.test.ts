@@ -295,7 +295,8 @@ test('an empty list always says why, and what to do next', async t => {
 
   // The page loses its own connection: the same sessions wait for it. Then none is shared any more.
   socket.handlers.close();
-  assert.match(said(), /Disconnected\. Next try in 1 s\..*Build review.*workstation away/s);
+  assert.match(said(), /Disconnected\. Next try in 1 s\..*Build review.*site disconnected/s);
+  assert.doesNotMatch(said(), /workstation away/);
   retries.pop()!();
   const next = f.sockets[1];
   next.ready();

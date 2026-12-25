@@ -200,6 +200,7 @@ export const messages = {
   'work.failed': { en: 'failed', fr: 'en échec' },
   'work.out-of-tokens': { en: 'out of tokens', fr: 'jetons épuisés' },
   'work.away': { en: 'workstation away', fr: 'poste absent' },
+  'work.disconnected': { en: 'site disconnected', fr: 'connexion au site interrompue' },
   'pane.conversation': { en: 'Conversation', fr: 'Conversation' },
   'pane.terminal': { en: 'Terminal', fr: 'Terminal' },
   'pane.hideTerminal': { en: 'Hide terminal', fr: 'Masquer le terminal' },
