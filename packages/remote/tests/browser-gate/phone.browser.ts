@@ -1324,3 +1324,45 @@ test('should draw a sign that no one sees apart from the same letters typed in t
   assert.equal(await inSight(signs.first()), true);
   assert.equal(await signs.first().evaluate((sign) => getComputedStyle(sign).borderInlineStartStyle), 'solid', 'a frame, which no letter has');
 });
+
+test('screen 19 keeps both decisions visible across sizes, themes and languages', async (t) => {
+  const { page, conversation } = await answering(t, command('make chart DAY=7'));
+  const colors = new Set<string>();
+  for (const locale of ['fr', 'en'] as const) {
+    if (locale === 'en') {
+      await page.locator('.st-appChrome__localeWrap > button').tap();
+      await page.locator('#language-choices [lang=en]').tap();
+    }
+    const card = conversation.locator('.st-chatPermission');
+    const choices = card.locator('.st-chatPermission__actions button');
+    const names = [messages['chat.answer.once'][locale], messages['chat.answer.no'][locale]];
+    await card.getByRole('button', { name: names[0] }).waitFor({ timeout: 5_000 });
+    assert.deepEqual(await choices.allTextContents(), names);
+    assert.equal(await conversation.getByRole('textbox').count(), 0);
+    assert.equal(await card.getByRole('status').count(), 1);
+    for (const colorScheme of ['light', 'dark'] as const) {
+      await page.emulateMedia({ colorScheme });
+      colors.add(await page.evaluate(() => getComputedStyle(document.body).backgroundColor));
+      for (const [width, height] of [[360, 640], [360, 800], [412, 900], [768, 900], [1440, 900]]) {
+        await page.setViewportSize({ width, height });
+        await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+        await page.screenshot({ path: `/shots/answers-${locale}-${width}x${height}-${colorScheme}.png`, animations: 'disabled' });
+        assert.equal(await inSight(card), true, [locale, colorScheme, width, height].join(' '));
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+        const [left, right] = await choices.evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().toJSON()));
+        assert.deepEqual([left.height, right.height, right.x - left.right, left.width], [48, 48, 8, right.width]);
+        if (width === 360) assert.deepEqual([left.x, right.right], [12, 348]);
+      }
+    }
+  }
+  assert.equal(colors.size, 2);
+  await page.setViewportSize({ width: 360, height: 640 });
+  const css = readFileSync(new URL('../../src/ui/chat/code.css', import.meta.url), 'utf8');
+  await page.route(url => url.pathname === '/assets/chat-code.css', route =>
+    route.fulfill({ contentType: 'text/css', body: css + '\nhtml { font-size: 150% }' }));
+  await page.reload();
+  await page.getByRole('button', { name, exact: true }).tap();
+  await conversation.locator('.st-chatPermission__actions').waitFor({ timeout: 5_000 });
+  assert.equal(await conversation.locator('.st-chatPermission').evaluate(node => node.scrollWidth <= node.clientWidth), true);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 360);
+});

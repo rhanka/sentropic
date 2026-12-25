@@ -1,12 +1,13 @@
 # Feature: Answer Claude in Remote (feat/remote-answers-screen)
 
 ## Branch Scope Boundaries
-- **Allowed Paths**: `BRANCH.md`, `packages/remote/src/ui/**`, `packages/remote/tests/**`
+- **Allowed Paths**: `BRANCH.md`, `packages/remote/build.mjs`, `packages/remote/src/ui/**`, `packages/remote/tests/**`
 - **Forbidden Paths**: `Makefile`, `docker-compose*.yml`, `.github/**`, `packages/remote/src/chat/**`
 - **Conditional Paths**: none
 
 ## Plan / Todo
 - [x] Specify receipt ordering, stale gestures and thread replacement against the shared examples.
+- [x] Fit answer controls, restore focus and use the Elements theme for dark mode.
 - [x] Track answer delivery independently of the current request.
 - [x] Integrate the composer, reading and terminal actions.
 - [ ] Check the phone layout and accessibility in both languages and themes.
