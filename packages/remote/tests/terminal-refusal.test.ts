@@ -499,6 +499,44 @@ test('while the site makes sure of its place, the page says that it waits, and o
   assert.deepEqual(now(), [en('control.revoked'), ['Take control again']]);
 });
 
+const PAUSE = site(undefined, '2', holds);
+const SERVES = site(undefined, '2');
+/** The list of the site says that the workstation is absent. A number out of order would cut the link of the page instead. */
+const lost = (catSeq: number) => ({ ...snapshotEnd(catSeq, 'desk', 'cut'), partCount: 0, totalRows: 0, offline: true }) as never;
+
+// The order of the frames is forced. The site does not send its list again when it serves again.
+test('a session that opens during a pause proves its workstation: a loss after the pause is a real one', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000_000 });
+  const page = open(t);
+  for (const frame of [PAUSE, opened, SERVES, lost(3)]) page.sockets[0].emit(frame);
+  assert.deepEqual([page.said(), page.clock(), page.sockets.length], [en('workstation.gone'), undefined, 1]);
+});
+
+test('a workstation lost during a pause is still on its way back: the session resumes, also after the pause', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000_000 });
+  const page = open(t);
+  for (const frame of [opened, PAUSE, lost(3)]) page.sockets[0].emit(frame);
+  assert.deepEqual([page.said(), page.clock()], [en('terminal.resuming'), 'for 0 s']);
+  page.sockets[0].emit(SERVES);
+  assert.equal(page.said(), en('terminal.resuming'));
+  t.mock.timers.tick(AWAY_MS);
+  assert.deepEqual([page.said(), page.sockets.length], [en('workstation.gone'), 1]);
+});
+
+test('a new link on which nothing opened yet proves no workstation: its absence says that the session resumes', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000_000 });
+  const page = open(t);
+  page.sockets[0].emit(opened);
+  page.sockets[0].handlers.close();
+  page.retry();
+  const [, next] = page.sockets;
+  next.ready();
+  for (const frame of [SERVES, lost(1)]) next.emit(frame);
+  assert.equal(page.said(), en('terminal.resuming'));
+  t.mock.timers.tick(AWAY_MS);
+  assert.deepEqual([page.said(), page.sockets.length], [en('workstation.gone'), 2]);
+});
+
 /** A terminal that was open, and the last thing that the site says of it. */
 function ended(t: TestContext, more: object) {
   const page = open(t);

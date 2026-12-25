@@ -1,8 +1,40 @@
 import { strict as assert } from 'node:assert';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { cases } from './interop-gate/cases.ts';
+import { cases, stopContract } from './interop-gate/cases.ts';
 import { judge } from './interop-gate/verdict.ts';
+import { WireTap } from './interop-gate/wire-tap.ts';
+
+const enforced = { fenced: true, persisted: true, enforced: true };
+const acknowledged = { fenced: true, persisted: true, workstationAcked: true };
+const disconnected = { tap: new WireTap(), killed: () => false, status: () => ({ state: 'disconnected' }) };
+
+test('the candidate requires site enforcement by default and rejects a legacy answer', () => {
+  assert.equal(stopContract().id, 'site-stop-enforced');
+  stopContract('strict').verify(enforced, disconnected);
+  assert.throws(() => stopContract().verify({ fenced: true, persisted: true }, disconnected));
+  assert.throws(() => stopContract().verify(acknowledged, disconnected));
+  assert.throws(() => stopContract().verify({ ...enforced, workstationAcked: false }, disconnected));
+  assert.throws(() => stopContract().verify(enforced, { ...disconnected, killed: () => true }));
+  for (const invalid of ['', 'legacy', 'auto']) assert.throws(() => stopContract(invalid), /REMOTE_INTEROP_STOP_CONTRACT/);
+});
+
+test('the pinned legacy contract requires an acknowledged kill and its matching bye', () => {
+  const { id, verify } = stopContract('legacy-8562bd3f');
+  assert.equal(id, 'legacy-kill-bye');
+  const tap = new WireTap();
+  const workstation = { tap, killed: () => true, status: () => ({ state: 'killed' }) };
+  tap.events.push({ from: 'broker', at: 1, record: { t: 'kill', killId: 'one' } });
+  assert.throws(() => verify(acknowledged, workstation));
+  tap.events.push({ from: 'h2a', at: 2, record: { t: 'bye', reason: 'killed', killId: 'other' } });
+  assert.throws(() => verify(acknowledged, workstation));
+  tap.events[1].record.killId = 'one';
+  verify(acknowledged, workstation);
+  assert.throws(() => verify({ ...acknowledged, workstationAcked: false }, workstation));
+  assert.throws(() => verify({ ...acknowledged, enforced: true }, workstation));
+  assert.throws(() => verify(enforced, workstation));
+  assert.throws(() => stopContract('strict').verify(enforced, { ...disconnected, tap }));
+});
 
 test('the interop suite has 21 distinct cases and exempts none', () => {
   const ids = cases.map(({ id }) => id);

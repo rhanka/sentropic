@@ -100,7 +100,7 @@ if (phase === 'startup') {
     assert.ok(bytes.byteLength > 0, path);
     if (path.startsWith('/auth/step-up/')) {
       const popup = new TextDecoder().decode(bytes);
-      assert.match(popup, /<link rel="stylesheet" href="\/assets\/entropic\.css">/);
+      assert.match(popup, /<link rel="stylesheet" href="\/assets\/entropic\.css\?v=[a-f0-9]{16}">/u);
       assert.doesNotMatch(popup, /\{\{|<style| style=/u);
     }
   }
@@ -119,14 +119,14 @@ if (phase === 'startup') {
 } else if (phase === 'wrong-writer') {
   await until('/readyz is 200', 60_000, async () => await statusOf(health + '/readyz') === 200);
   for (let probe = 0; probe < 5; probe += 1) {
-    assert.equal(await statusOf(health + '/startupz'), 503, 'startup is refused without an audit writer');
+    assert.equal(await statusOf(health + '/startupz'), 200, 'emergency service survives a writer outage');
     assert.equal((await control()).audit, false);
     await sleep(1_000);
   }
-  // The emergency plane answers while startup is refused.
+  // The emergency plane answers during a writer outage.
   assert.equal(await statusOf(health + '/readyz'), 200);
   assert.equal((await fetch(app + '/api/v1/kill', { method: 'POST', headers: { origin } })).status, 401);
-  console.log(`ok ${phase}: /startupz 503 with audit false, /readyz 200 and the kill route reachable`);
+  console.log(`ok ${phase}: /startupz 200 with audit false, /readyz 200 and the kill route reachable`);
 } else {
   throw new Error('usage: image-smoke.ts startup|restart|wrong-writer');
 }

@@ -102,6 +102,8 @@ export async function assertCspCleanHtml(
   html: string,
   expected: { readonly scripts: readonly string[]; readonly stylesheets: readonly string[] },
 ): Promise<void> {
+  // Compare the exact allowlist paths. The HTTP test checks each version against the served bytes.
+  const assetPath = (url: string | null) => url?.replace(/\?v=[a-f0-9]{16}$/u, '');
   const win = new Window({ url: 'https://remote.example/' });
   try {
     const doc = new win.DOMParser().parseFromString(html, 'text/html');
@@ -109,7 +111,7 @@ export async function assertCspCleanHtml(
     const scripts = [...doc.querySelectorAll('script')];
     assert.equal(scripts.length, expected.scripts.length, 'Unexpected <script> count');
     assert.deepEqual(
-      scripts.map((el) => el.getAttribute('src')),
+      scripts.map((el) => assetPath(el.getAttribute('src'))),
       [...expected.scripts],
       'Unexpected <script src> list',
     );
@@ -124,7 +126,7 @@ export async function assertCspCleanHtml(
       assert.equal(link.getAttribute('rel'), 'stylesheet', 'Unexpected <link rel>');
     }
     assert.deepEqual(
-      links.map((el) => el.getAttribute('href')),
+      links.map((el) => assetPath(el.getAttribute('href'))),
       [...expected.stylesheets],
       'Unexpected stylesheet <link href> list',
     );
