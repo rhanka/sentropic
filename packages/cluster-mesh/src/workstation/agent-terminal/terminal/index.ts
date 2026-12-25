@@ -1,5 +1,6 @@
 import { uncertain } from '../messages/dispatch.js';
 import { delivery, LOOK_MS } from '../messages/delivery.js';
+import { mailKey } from '../messages/journal.js';
 import type { Memory } from '../memory/index.js';
 import { configuredModel } from '../models/config.js';
 import type { Loop, ModelRow, Session, TurnEnd } from '../types.js';
@@ -100,10 +101,16 @@ export async function runTerminal(argv: readonly string[], parts: TerminalParts)
 
   const commands = createCommands({ choosing, mask: parts.mask, memory, messages, session: () => session!, poll: () => mail!.poll(), conductor, turn, model: () => model!, use,
     restart: async () => {
+      const state = mail && session!.mail();
+      const waiting = state?.pending.filter(message => !state.displayed.has(mailKey(message))) ?? [];
       for (const key of mail?.seen ?? []) previous.add(key);
+      for (const message of waiting) previous.delete(mailKey(message));
       await closeSession();
       await open(undefined);
-      startLoop();
+      screen.line('notice', TEXTS.cleared);
+      try {
+        for (const message of waiting) await session!.append({ type: 'received', message });
+      } finally { startLoop(); }
     } });
 
   async function command(line: string): Promise<void | 'leave'> {

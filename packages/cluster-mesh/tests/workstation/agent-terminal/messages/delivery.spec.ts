@@ -4,9 +4,10 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { delivery } from '../../../../src/workstation/agent-terminal/messages/delivery.js';
 import { dispatch } from '../../../../src/workstation/agent-terminal/messages/dispatch.js';
-import type { Messages } from '../../../../src/workstation/agent-terminal/messages/index.js';
+import { createMessages, type Messages } from '../../../../src/workstation/agent-terminal/messages/index.js';
 import { createSessionStore } from '../../../../src/workstation/agent-terminal/session/store.js';
 import type { PeerMessage, Session } from '../../../../src/workstation/agent-terminal/types.js';
+import { createDesk } from '../terminal/support.js';
 
 const mail = (text: string, box = 'stp:a', from = 'codex:p'): PeerMessage => ({
   text, from, box, id: 'same', verified: true, at: 'noon',
@@ -60,6 +61,27 @@ it('carries handled keys but no bodies into a cleared conversation using the sam
   expect(await delivery(session, messages, screen, undefined, reader.seen).poll()).toBe(0);
   await restart();
   expect(await delivery(session, messages, screen).poll()).toBe(0);
+});
+
+it('shows a waiting receipt after /clear when the poll stopped before display', async () => {
+  const desk = createDesk(), append = session.append;
+  inbox = [mail('waiting'), mail('later', 'stp:b')];
+  session.append = async record => {
+    if (record.type === 'received' && record.message.box === 'stp:b') throw Error('poll interrupted');
+    await append(record);
+  };
+  messages.count = async () => {
+    await vi.waitFor(() => expect(desk.out).toContain('poll interrupted'));
+    return inbox.length;
+  };
+  desk.parts = { messages, store: { list: async () => [], open: vi.fn(open).mockResolvedValueOnce(session) } };
+  desk.typed = ['', '/clear', '/inbox'];
+  try {
+    expect(await desk.run()).toBe(0);
+    expect(session.mail().pending).toEqual([inbox[0]]);
+    expect(desk.out.match(/\| waiting/g)).toHaveLength(1);
+    expect(desk.out).toMatch(/New conversation\.[\s\S]*\| waiting/);
+  } finally { desk.remove(); }
 });
 
 it('does not mark seen on a failed write or show a queued body until the turn ends', async () => {
@@ -129,6 +151,18 @@ it('writes the intent before dispatch, counts it once, and pairs the receipt by 
   expect(append).toHaveBeenLastCalledWith({ type: 'sent', attempt: expect.any(String), envelopeId: 'env:42' });
   await restart();
   expect(session.mail().uncertain).toEqual([]);
+  expect(session.exchanges()).toHaveLength(1);
+});
+
+it('allows the identical send after restart when no transport opened', async () => {
+  await session.append({ type: 'address', instance: 'stp:a' });
+  const absent = createMessages({ folder: root, env: { HOME: root, PATH: root } });
+  try {
+    await expect(dispatch(session, absent, 'peer', 'hi')).rejects.toThrow('did not leave');
+  } finally { await absent.close(); }
+  await restart();
+  expect(session.work().some(work => work.sent)).toBe(false);
+  expect(await dispatch(session, messages, 'peer', 'hi')).toBe('out');
   expect(session.exchanges()).toHaveLength(1);
 });
 

@@ -4,6 +4,8 @@ import { TEXTS } from '../terminal/texts.js';
 
 /** A cause written for the owner. */
 export class MessageProblem extends Error {}
+/** Local proof that this request never reached stdin. Never inferred from a server error. */
+export class NotWritten extends MessageProblem {}
 export interface Bridge {
   /** One tool of h2a. Gives its JSON answer. */
   call(tool: string, args: object, timeoutMs: number): Promise<Record<string, unknown>>;
@@ -47,7 +49,7 @@ export function openBridge(options: BridgeOptions): Bridge {
   });
 
   function request(method: string, params: object, timeoutMs: number): Promise<Record<string, unknown>> {
-    if (over) return Promise.reject(new MessageProblem(over));
+    if (over) return Promise.reject(new NotWritten(over));
     const id = last += 1;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => { waiting.delete(id); reject(new MessageProblem(TEXTS.messagesLate(timeoutMs))); }, timeoutMs);

@@ -3,7 +3,7 @@ import { findProgram } from '../../local/module-process.js';
 import { ownEnvironment, type Env } from '../models/h2a.js';
 import { TEXTS } from '../terminal/texts.js';
 import type { PeerMessage, MessageClient, PeerSession, Seat } from '../types.js';
-import { MessageProblem, openBridge, type Bridge } from './bridge.js';
+import { MessageProblem, NotWritten, openBridge, type Bridge } from './bridge.js';
 import { mailKey } from './journal.js';
 import { createVerify, type Verify } from './verify.js';
 
@@ -82,7 +82,7 @@ export function createMessages(options: MessagesOptions): Messages {
   }
 
   async function call(tool: string, args: (instance: string) => object): Promise<Record<string, unknown>> {
-    const { bridge: mine, instance: me } = await connect();
+    const { bridge: mine, instance: me } = await connect().catch((error: Error) => { throw new NotWritten(error.message); });
     try { return await mine.call(tool, args(me), CALL_MS); } catch (error) {
       // A refusal, such as an unknown name, comes from a child that still works.
       if (await mine.call('h2a_identity_status', {}, 2_000).then(() => true, () => false)) throw error;

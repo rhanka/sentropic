@@ -121,7 +121,7 @@ export function createSessionStore(options: SessionStoreOptions): SessionStore {
         try {
           for (let sent = 0; sent < line.length;) sent += writeSync(fd, line, sent);
           // Flush before effects, before returning results, and before acknowledging a switch or turn end.
-          if (['intent', 'outcome', 'switch', 'end', 'address', 'received', 'displayed', 'handled', 'send-intent', 'sent'].includes(record.type)
+          if (['intent', 'outcome', 'switch', 'end', 'address', 'received', 'displayed', 'handled', 'send-intent', 'send-cancelled', 'sent'].includes(record.type)
             || (record.type === 'prompt' && record.origin?.from === 'messages')) fsyncSync(fd);
         } catch (error) {
           broken = true;
