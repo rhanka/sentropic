@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { DEFAULT_WORKSTATION_POLICY } from '../../../../src/workstation/lane-pilot/policy.js';
 import { createClosedSpace, type ClosedSpaceOptions } from '../../../../src/workstation/agent-terminal/hands/closed-space.js';
 import { openFolder } from '../../../../src/workstation/agent-terminal/hands/folder.js';
-import { gitPlaces, gitSettings } from '../../../../src/workstation/agent-terminal/hands/git-data.js';
+import { gitPlaces, gitSettings, readOnlyGitSettings } from '../../../../src/workstation/agent-terminal/hands/git-data.js';
 import { createHands } from '../../../../src/workstation/agent-terminal/hands/index.js';
 import { cleanScratch, fakeBwrap, never, scratch } from './scratch.js';
 
@@ -62,6 +62,7 @@ describe('stp hands: what the closed space opens', () => {
     const { run, root } = setup(GIT), { args } = await run({ readOnly: true, gitWrite: true });
     expect(mounts(args).filter((mount) => mount.startsWith('--bind '))).toEqual([]);
     expect(deciding(args, `${root}/.git/refs`)).toMatch(/^--ro-bind/);
+    expect(deciding(args, `${root}/.git/config`)).toBe(`--ro-bind STATE/git-read-config ${root}/.git/config`);
   });
 
   it('keeps git settings and hooks read-only when the history is writable', async () => {
@@ -184,13 +185,6 @@ describe('stp hands: what the closed space opens', () => {
     expect(end.covered).toEqual(['big', 'small/.env']);
   });
 
-  it('does not call a list of changes complete when the folder cannot be read', async () => {
-    const { space, root } = setup({ Makefile: '' });
-    expect(await space.changed(0)).toEqual(['Makefile']);
-    renameSync(root, `${root}-away`);
-    expect(await space.changed(0)).toBeNull();
-  });
-
   it('refuses a folder whose .git is a link, and tells when git data appears', async () => {
     const { run, root, base } = setup({});
     expect((await run({ script: 'mkdir .git' })).end.notes.join()).toContain('created git data');
@@ -207,11 +201,11 @@ describe('stp hands: what the closed space opens', () => {
     expect(gitSettings({})).not.toContain('user');
   });
 
-  it('is tried when the session starts, before the first question', async () => {
+  it('registers bash and only prepares the Git closed space on demand', async () => {
     const { base, root, home } = scratch(), { bwrap, argsFile } = fakeBwrap(base);
     const session = createHands({ folder: root, canAsk: true, closedSpace: { bwrap, home, env: { PATH: process.env['PATH'], HOME: home }, policy: DEFAULT_WORKSTATION_POLICY } });
-    while (!existsSync(argsFile)) await new Promise((done) => { setTimeout(done, 5); });
-    expect(await session.commandsMissing()).toBeNull();
+    expect(session.hands.map(({ name }) => name)).toEqual(expect.arrayContaining(['bash', 'git']));
+    expect(existsSync(argsFile)).toBe(false);
   });
 
   it('leaves no private file behind', async () => {
@@ -258,4 +252,24 @@ describe('stp hands: the git data of a linked worktree', () => {
     writeFileSync(join(root, '.git'), `gitdir: ${elsewhere}\n`);
     expect(gitPlaces(folder)).toBeNull();
   });
+});
+
+it('keeps repository formats and removes executable filter settings from the read-only Git config', () => {
+  const { root } = scratch({ '.git/config': [
+    '[core]', 'repositoryformatversion = 1', 'filemode = true',
+    '[extensions]', 'objectformat = sha256', 'refstorage = reftable',
+    '[filter "synthetic"]', 'clean = false', '',
+  ].join('\n') });
+  const git = { common: join(root, '.git'), own: join(root, '.git') };
+  const config = join(git.common, 'config');
+  const safe = readOnlyGitSettings(git);
+  expect(safe).toContain('repositoryformatversion = 1');
+  expect(safe).toContain('objectformat = sha256');
+  expect(safe).toContain('refstorage = reftable');
+  expect(safe).not.toContain('[filter');
+  writeFileSync(config, ' '.repeat(65_537));
+  expect(() => readOnlyGitSettings(git)).toThrow(/regular file/);
+  renameSync(config, join(root, 'other-config'));
+  symlinkSync(join(root, 'other-config'), config);
+  expect(() => readOnlyGitSettings(git)).toThrow(/regular file/);
 });

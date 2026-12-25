@@ -39,7 +39,7 @@ export interface MaskedSecretText {
 
 /** Replace every match of every secret rule. Overlapping matches become one passage, so no part of a value stays. */
 export const maskSecretText = (text: string): MaskedSecretText => maskPassages(text, [], false);
-export const maskPassages = (text: string, spans: [number, number][], assigned = true): MaskedSecretText => {
+export const collectSecretSpans = (text: string, spans: [number, number][], assigned: boolean): boolean => {
   let privateKey = false;
   for (const { rule, regex } of SECRET_TEXT_RULES) {
     if (assigned && rule === 'secret:credential-assignment') continue;
@@ -49,6 +49,10 @@ export const maskPassages = (text: string, spans: [number, number][], assigned =
       if (rule === 'secret:private-key-pem') privateKey = true;
     }
   }
+  return privateKey;
+};
+export const maskPassages = (text: string, spans: [number, number][], assigned = true): MaskedSecretText => {
+  const privateKey = collectSecretSpans(text, spans, assigned);
   if (spans.length === 0) return { text, masked: 0, privateKey: false };
   let [out, end, masked] = ['', 0, 0];
   for (const [from, to] of spans.sort((a, b) => a[0] - b[0])) {

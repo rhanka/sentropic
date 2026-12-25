@@ -6,16 +6,14 @@ import { compileCageSocketArgs } from '../../lane-pilot/cage-sockets.js';
 import { loadWorkstationPolicy } from '../../lane-pilot/policy.js';
 import type { WorkstationPolicy } from '../../lane-pilot/types.js';
 import { Refusal, inside, type Folder } from './folder.js';
-import { bind, forcedSettings, gitMounts, gitPlaces, gitSettings, guardGit, identityOf, refuseSecondNames, type GitPlaces } from './git-data.js';
+import { bind, forcedSettings, gitMounts, gitPlaces, gitSettings, guardGit, identityOf, readOnlyGitSettings, refuseSecondNames, type GitPlaces } from './git-data.js';
 import { runProcess, type ProcessEnd } from './process.js';
 import { findHidden } from './walk.js';
 
 export const BWRAP = '/usr/bin/bwrap';
 /** bwrap refuses more than 9,000 arguments; each covered place takes three. */
 const MAX_COVERED = 2_500;
-/** Files that a command outside can start without naming them: make, npm, compose, scripts. */
-const STARTS = /(?:^|\/)(?:(?:gnu)?makefile|package\.json|(?:docker-)?compose[^/]*\.ya?ml)$|\.(?:mk|sh)$|(?:^|\/)scripts\//i;
-const CHANGED_MS = 5_000, LINKED_SHOWN = 10;
+const LINKED_SHOWN = 10;
 /** What programs need of the workstation. Everything else is absent: other disks, /opt, /srv, /var, other homes. */
 const SYSTEM = ['/usr', '/bin', '/sbin', '/lib', '/lib32', '/lib64', '/libx32', '/etc'];
 const TMP_BYTES = 1024 * 1024 * 1024;
@@ -43,8 +41,6 @@ export interface ClosedSpace {
   run(request: ClosedRequest): Promise<ClosedEnd>;
   /** Null when commands can run; otherwise the reason of their refusal. */
   missing(): Promise<string | null>;
-  /** Files that start programs and changed since a time. Null when the folder could not be read in time. */
-  changed(since: number): Promise<string[] | null>;
 }
 
 export interface MountPlan {
@@ -66,7 +62,8 @@ export function compileClosedSpace(plan: MountPlan): { readonly args: string[]; 
   const cage = compileCageSocketArgs({
     policy: plan.policy, authorizedRepoRoot: root, hostEnv: plan.env,
     envAdditions: { HOME: home, TERM: 'dumb', NO_COLOR: '1', GIT_CONFIG_GLOBAL: join(home, '.gitconfig'), GIT_CONFIG_NOSYSTEM: '1',
-      GIT_TERMINAL_PROMPT: '0', GIT_PAGER: 'cat', PAGER: 'cat', ...forcedSettings(), ...(plan.readOnly || !plan.gitWrite ? { GIT_OPTIONAL_LOCKS: '0' } : {}) },
+      GIT_TERMINAL_PROMPT: '0', GIT_PAGER: 'cat', PAGER: 'cat', ...forcedSettings(),
+      ...(plan.readOnly || !plan.gitWrite ? { GIT_OPTIONAL_LOCKS: '0', GIT_NO_LAZY_FETCH: '1', GIT_ATTR_NOSYSTEM: '1' } : {}) },
   });
   if (!cage.ok) throw new Refusal(cage.reason);
   const args = ['--unshare-user', '--disable-userns', '--unshare-uts', '--unshare-cgroup-try', ...(plan.network ? [] : ['--unshare-net']),
@@ -78,7 +75,11 @@ export function compileClosedSpace(plan: MountPlan): { readonly args: string[]; 
   // A program changed there would start later, outside, and no question could name it.
   if (!plan.readOnly) for (const path of plan.modules.map((rel) => join(root, rel))) args.push(...(plan.overlay ? ['--overlay-src', path, '--tmp-overlay', path] : bind('--ro-bind', path)));
   if (!plan.readOnly) for (const rel of plan.linked) args.push(...bind('--ro-bind', join(root, rel)));
-  if (git) args.push(...gitMounts(root, git, plan.gitWrite && !plan.readOnly, empty, emptyFolder));
+  if (git) {
+    args.push(...gitMounts(root, git, plan.gitWrite && !plan.readOnly, empty, emptyFolder));
+    const repositoryConfig = join(git.common, 'config');
+    if (plan.readOnly && existsSync(repositoryConfig)) args.push(...bind('--ro-bind', join(state, 'git-read-config'), repositoryConfig));
+  }
   else if (existsSync(join(root, '.git'))) args.push(...bind('--ro-bind', join(root, '.git')));
   // Last, so that nothing above shows again what is covered here.
   for (const rel of plan.folders) args.push(...bind('--ro-bind', emptyFolder, resolve(root, rel)));
@@ -109,12 +110,13 @@ export function createClosedSpace(folder: Folder, options: ClosedSpaceOptions = 
     try {
       writeFileSync(join(state, 'empty'), '', { mode: 0o400 });
       mkdirSync(join(state, 'empty-folder'), { mode: 0o500 });
+      if (git && request.readOnly) writeFileSync(join(state, 'git-read-config'), readOnlyGitSettings(git), { mode: 0o400 });
       writeFileSync(join(state, 'gitconfig'), gitSettings(request.gitWrite ? identityOf(policy, env, home) : {}), { mode: 0o400 });
       const { args, env: inner } = compileClosedSpace({ folder, home, state, policy, env, git, files, folders,
         modules: hidden.modules, linked: hidden.linked, overlay: overlay ??= canOverlay(bwrap),
         network: request.network, gitWrite: request.gitWrite, readOnly: request.readOnly === true });
       const before = git && request.gitWrite ? guardGit(git) : null;
-      const end = await runProcess({ file: bwrap, args: [...args, ...request.argv], cwd: '/', env: inner, timeoutMs: request.timeoutMs, signal: request.signal, closed: true });
+      const end = await runProcess({ file: bwrap, args: [...args, ...request.argv], cwd: '/', env: inner, timeoutMs: request.timeoutMs, signal: request.signal });
       const notes = before ? before() : [];
       if (!stat && existsSync(dotGit)) notes.push('The command created git data (.git) in this folder.');
       if (hidden.linked.length > 0 && !request.readOnly) notes.push(`Read-only in the closed space, because each has a second name (hard link): ${hidden.linked.slice(0, LINKED_SHOWN).join(', ')}${hidden.linked.length > LINKED_SHOWN ? ` and ${hidden.linked.length - LINKED_SHOWN} more` : ''}.`);
@@ -124,18 +126,6 @@ export function createClosedSpace(folder: Folder, options: ClosedSpaceOptions = 
   };
   return {
     run: start,
-    async changed(since) {
-      const found: string[] = [], changedAt = (path: string): number => {
-        // The change time cannot be set by a program. For a link, the file that it names counts too.
-        const of = (read: typeof statSync): number => { try { return read(path).ctimeMs; } catch { return 0; } };
-        return Math.max(of(lstatSync as typeof statSync), of(statSync));
-      };
-      try {
-        await findHidden(folder, AbortSignal.timeout(CHANGED_MS), tooLarge, limits,
-          (rel) => { if (STARTS.test(rel) && changedAt(join(folder.root, rel)) >= since) found.push(rel); });
-      } catch { return null; }
-      return found.filter((rel) => !rel.endsWith('/') || !found.some((other) => other !== rel && other.startsWith(rel))).sort();
-    },
     missing: () => (works ??= start({ argv: ['/bin/true'], network: false, gitWrite: false, timeoutMs: 20_000, signal: new AbortController().signal })
       .then((end) => (end.entered && end.code === 0 ? null : `the closed space does not start (${end.how === 'not-started' ? `${bwrap} is missing` : end.output.trim().slice(0, 300) || `code ${end.code}`})`),
         (error: unknown) => (error instanceof Refusal ? error.message : 'the closed space cannot be prepared'))
@@ -149,7 +139,7 @@ const canOverlay = (bwrap: string): boolean => (spawnSync(bwrap, ['--help'], { e
 const realHome = (home: string): string => { try { return realpathSync(home); } catch { return resolve(home); } };
 
 /** Private folder of the owner, outside the repository and invisible from the closed space. */
-export function stateRoot(env: Readonly<Record<string, string | undefined>>, home: string): string {
+function stateRoot(env: Readonly<Record<string, string | undefined>>, home: string): string {
   const base = env['XDG_STATE_HOME']?.startsWith('/') ? env['XDG_STATE_HOME'] : join(home, '.local', 'state');
   const path = join(base, 'sentropic', 'stp', 'commands');
   mkdirSync(path, { recursive: true, mode: 0o700 });

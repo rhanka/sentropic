@@ -32,7 +32,7 @@ export async function call(hand: Hand, args: object, verdict: Verdict = yes, sig
 
 /**
  * Stands for bwrap where the kernel does not let a container make a closed space: it writes its arguments, then runs
- * the program. `first` is a shell line that sets the pid of the first process of the space. It protects nothing; the protections are proven by `closed-space-host-proof.mjs`.
+ * the program. `first` is a shell line that sets the pid of the first process of the space. It records arguments for unit tests.
  */
 export function fakeBwrap(base: string, overlay = true, first = ''): { bwrap: string; argsFile: string } {
   const bwrap = join(base, 'bwrap'), argsFile = join(base, 'bwrap-args');
