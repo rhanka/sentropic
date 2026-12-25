@@ -376,7 +376,7 @@ export interface TermGap {
   readonly sid: string;
   readonly fromSeq: number;
   readonly toSeq: number;
-  /** The following replacement covers all lines. Still reset and apply it in full. */
+  /** The replacement includes the opening screen and its history window. Still reset and apply it in full. */
   readonly filled?: true;
 }
 
