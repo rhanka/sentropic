@@ -54,6 +54,7 @@ function observeHarness(options?: { authorityValid?: () => boolean; audit?: Brok
     isGenerationConfirmed: options?.isGenerationConfirmed,
     v1ExpiresAtMs: options?.v1ExpiresAtMs,
     controlState: options?.controlState,
+    pinnedKeyFingerprint: 'pinned',
   });
   const trunkFrames: TrunkFrame[] = [];
   const trunkSocket: BrokerSocket<TrunkFrame> = {
@@ -271,25 +272,46 @@ test('output waits for a successful durable audit probe and resumes without anot
   assert.equal(h.trunkFrames.findLast(f => f.t === 'term.open')?.afterSeq, null);
 });
 
-for (const cause of ['session-expired', 'timebox-expired', 'restrictive-pending'] as const) {
-  test(`a held observation still closes on ${cause}`, () => {
+for (const cause of ['session-expired', 'timebox-expired', 'restrictive-pending', 'killed', 'node-quarantined',
+  'public-key-revoked', 'not-opted-in', 'opt-out'] as const) {
+  test(`a held observation still closes on ${cause}`, async () => {
     const controlState = new InMemoryControlStateStore();
     const h = observeHarness({ controlState, v1ExpiresAtMs: cause === 'timebox-expired' ? 1_000 : undefined });
     openChannel(h);
+    h.receive({ t: 'term.opened', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1',
+      status: 'running', latestSeq: 0, gap: false, modePrefix: '', controllerEpoch: 0, holderKind: 'none',
+      size: { cols: 80, rows: 24 } });
+    h.conn.receive({ t: 'credit', ch: 2, receivedThroughSeq: 0, receivedThroughBytes: 0,
+      sendLimitSeq: 8, sendLimitBytes: 131_072 });
     h.setBarrier(false);
     h.receive({ t: 'term.gap', ch: 2, fromSeq: 1, toSeq: 3 });
     assert.equal(h.broker.needsReconfirmation(), true);
-    if (cause === 'restrictive-pending') {
-      controlState.setDbAvailable(false);
-      h.receive({ t: 'term.out', ch: 2, sid: 'sess-1', incarnation: 'inc-1',
-        firstSeq: 4, lastSeq: 4, seg: 0, segLast: true, dataB64: 'YQ==' });
-      assert.equal(h.frames.findLast(f => f.t === 'term.exit')?.reason, cause);
-    } else {
-      h.clock.advance(cause === 'session-expired' ? 8 * 3_600_000 : 1_000);
-      assert.deepEqual(h.closed, ['session-ended']);
+    const send = () => h.receive({ t: 'term.out', ch: 2, sid: 'sess-1', incarnation: 'inc-1',
+      firstSeq: 1, lastSeq: 1, seg: 0, segLast: true, dataB64: 'YQ==' });
+    switch (cause) {
+      case 'session-expired': case 'timebox-expired':
+        h.clock.advance(cause === 'session-expired' ? 8 * 3_600_000 : 1_000);
+        assert.deepEqual(h.closed, ['session-ended']);
+        break;
+      case 'restrictive-pending': controlState.setDbAvailable(false); send(); break;
+      case 'killed': h.broker.killAll(); break;
+      case 'node-quarantined': await controlState.restrict('quarantined'); h.broker.sweep(); break;
+      case 'public-key-revoked':
+        await controlState.restrict('recovery_required', { revokeKeyFingerprint: 'pinned' });
+        h.broker.sweep();
+        break;
+      case 'not-opted-in':
+        h.receive({ v: 1, s: 3, t: 'cat.delta', ch: 1, catSeq: 3, nodeId: 'ws-1', removes: ['sess-1'], upserts: [] }, 160);
+        break;
+      case 'opt-out': h.receive({ t: 'term.closed', ch: 2, sid: 'sess-1', reason: cause }); break;
     }
+    const exits = h.frames.filter(f => f.t === 'term.exit');
+    assert.deepEqual(exits, [{ v: 1, s: exits[0]?.s, t: 'term.exit', ch: 2, sid: 'sess-1', reason: cause }]);
     h.setBarrier(true);
+    controlState.setDbAvailable(true);
     h.broker.reconfirmObservations();
+    send();
+    assert.deepEqual(h.frames.filter(f => f.t === 'term.exit'), exits);
     assert.equal(h.broker.needsReconfirmation(), false);
     assert.equal(h.trunkFrames.filter(f => f.t === 'term.open').length, 1);
     assert.equal(h.frames.some(f => f.t === 'term.out' || f.t === 'term.gap'), false);
@@ -345,10 +367,7 @@ test('MAJOR-1: term.opened with a rebooted incarnation is refused until opted in
     status: 'running', latestSeq: 0, gap: false, modePrefix: '', controllerEpoch: 0, holderKind: 'none',
     size: { cols: 80, rows: 24 },
   });
-  assert.ok(
-    h.frames.some((f) => (f.t === 'term.exit' && f.ch === 2) || (f.t === 'err' && f.ch === 2)),
-    'the rebooted incarnation is refused',
-  );
+  assert.equal(h.frames.findLast(f => f.t === 'term.exit')?.reason, 'stale-incarnation');
   assert.equal(h.frames.filter((f) => f.t === 'term.opened').length, 0);
 });
 

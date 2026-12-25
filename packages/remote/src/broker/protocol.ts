@@ -382,7 +382,7 @@ export type BrowserMessage =
   | (ControlState & { syncEnded?: true })
   | Gap
   // Only the broker can attest these causes. The workstation can report opt-out only.
-  | Exit<'opt-out' | 'killed' | 'node-quarantined' |
+  | Exit<'opt-out' | 'not-opted-in' | 'stale-incarnation' | 'killed' | 'node-quarantined' |
     'public-key-revoked' | 'restrictive-pending' | 'timebox-expired' | 'session-expired'>
   // The old broker has fenced itself. The page resumes on a new connection.
   | { t: 'err'; ch: number; code: 'broker-superseded'; retryable: true; resuming: true }
