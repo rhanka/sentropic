@@ -91,7 +91,7 @@ it.each(['kill', 'off'])('delivers %s over the control socket even when a sender
     vi.stubEnv('H2A_REMOTE_OFF', undefined);
     try {
       const result = verb === 'kill' ? await handleRemoteKillAsync(root) : await handleRemoteOffAsync(root, { session: sid });
-      expect(requests).toEqual([verb === 'kill' ? { op: 'stop', reason: 'kill', runnerId } : { op: 'revoke-session', sid }]);
+      expect(requests).toEqual([verb === 'kill' ? { op: 'stop', reason: 'kill' } : { op: 'revoke-session', sid }]);
       expect(result).toMatchObject({ error: expect.stringMatching(/in force.*retry/i) });
     } finally { vi.unstubAllEnvs(); }
   });
