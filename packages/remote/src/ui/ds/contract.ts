@@ -8,6 +8,11 @@ export type Shape = 'dot' | 'close' | 'play' | 'more' | 'pause' | 'loop' | 'circ
 type Words = Readonly<Record<string, string>>;
 
 export interface ChatSession {
+  /** Grouping keys stay in memory. Labels alone never prove membership. */
+  readonly stationId?: string;
+  readonly stationName?: string;
+  readonly workspaceId?: string;
+  readonly workspaceName?: string;
   readonly id: string;
   readonly title: string;
   readonly agent?: string;
