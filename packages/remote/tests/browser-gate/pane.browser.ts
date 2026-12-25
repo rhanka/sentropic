@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { messages } from '../../src/ui/i18n/messages.ts';
-import { PHONE, liveBrowser } from '../fixtures/live/chromium.ts';
+import { PHONE, liveBrowser, swipe } from '../fixtures/live/chromium.ts';
 import { workstation } from '../fixtures/live/peers.ts';
 import { tape } from '../fixtures/ui/tape.ts';
 
@@ -61,3 +61,91 @@ for (const [lang, theme] of [['en', 'light'], ['fr', 'dark']] as const) {
     assert.equal(await page.evaluate(key => localStorage.getItem(key), storage), null);
   });
 }
+
+test('should resize by finger or keyboard, remember a gesture and scroll both zones independently', async t => {
+  const { page, row } = await phone(t, 'fr', 'light');
+  const split = page.getByRole('separator', { name: messages['pane.resize'].fr });
+  const share = () => split.getAttribute('aria-valuenow');
+  const saved = () => page.evaluate(key => localStorage.getItem(key), storage);
+  const activity = page.locator('[data-zone=activity]');
+  const tree = page.locator('[data-zone=tree]');
+  const checkSize = async (percent: number) => {
+    const height = (await page.locator('.remote-pane').boundingBox())!.height;
+    assert.ok(Math.abs((await activity.boundingBox())!.height - height * percent / 100) < 1);
+    assert.equal(await share(), String(percent));
+  };
+  await checkSize(30);
+  await split.tap();
+  assert.equal(await saved(), null);
+  await row.tap();
+  const box = (await split.boundingBox())!;
+  await swipe(page, { x: box.x + 120, y: box.y + 22 }, { y: -200 });
+  await checkSize(50);
+  assert.equal(await saved(), '50');
+  await split.press('Home');
+  await checkSize(20);
+  const read = await tree.evaluate(el => { el.scrollTop = 75; return el.scrollTop; });
+  assert.ok(read > 0);
+  const scrolled = await activity.evaluate(el => { el.scrollTop = 60; return el.scrollTop; });
+  assert.ok(scrolled > 0);
+  assert.equal(await tree.evaluate(el => el.scrollTop), read);
+  await tree.evaluate(el => { el.scrollTop = 0; });
+  assert.equal(await activity.evaluate(el => el.scrollTop), scrolled);
+  await split.press('ArrowUp');
+  assert.equal(await saved(), '25');
+  await page.reload();
+  await split.waitFor({ timeout: 5000 });
+  await checkSize(25);
+});
+
+test('should render hostile share text literally under the site policy', async t => {
+  const { live, page } = await liveBrowser(t, {}, 'en', 'light', screen);
+  const name = '<img src=x onerror="document.title=1"> Sales';
+  const workspace = '<b>Reports</b>';
+  await page.addInitScript(label => {
+    const parse = JSON.parse;
+    JSON.parse = (text, reviver) => {
+      const frame = parse(text, reviver);
+      if (frame?.t === 'cat.snapshot.part') for (const row of frame.rows) row.workspaceName = label;
+      return frame;
+    };
+  }, workspace);
+  await page.reload();
+  await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name });
+  await page.getByRole('button', { name, exact: true }).tap({ timeout: 5000 });
+  const pane = page.locator('.remote-pane');
+  assert.equal(await pane.getByText(workspace, { exact: true }).count(), 1);
+  assert.equal(await pane.getByText(name, { exact: true }).count(), 2);
+  assert.equal(await pane.locator('img, b').count(), 0);
+  assert.equal(await page.title(), 'Sentropic Remote');
+});
+
+test('should keep the draft and reading place while changing the selected row in the drawer', async t => {
+  const { page, row, desk } = await phone(t, 'en', 'light');
+  await row.tap();
+  const pane = page.locator('.remote-pane');
+  assert.equal(await row.getAttribute('aria-current'), 'true');
+  assert.equal(await page.locator('#conversation').isVisible(), false);
+  const open = page.getByRole('button', { name: 'Open conversation ' + names.en[0], exact: true });
+  await open.tap();
+  assert.equal((await desk.next('term.open')).sid, shares[0]);
+  const thread = page.locator('#conversation').getByRole('log');
+  const draft = page.locator('st-chat-composer textarea');
+  await thread.getByText('Daily total, sales and returns.').waitFor({ timeout: 5000 });
+  await draft.fill('Still writing', { timeout: 5000 });
+  await thread.evaluate(el => { el.scrollTop = 100; });
+  const sessions = page.locator('#main-panel').getByRole('button', { name: 'Sessions', exact: true });
+  for (const returnBy of ['escape', 'same']) {
+    await sessions.tap();
+    await pane.getByRole('button', { name: names.en[1], exact: true }).tap();
+    assert.equal(await page.locator('#main-panel').evaluate(el => el.inert), true);
+    await pane.getByRole('tab').first().focus();
+    await page.keyboard.press('Tab');
+    assert.equal(await page.locator('aside[slot=side-pane] > .st-navShell__header button:focus').count(), 1);
+    if (returnBy === 'escape') await page.keyboard.press('Escape');
+    else await open.tap();
+    assert.equal(await draft.inputValue(), 'Still writing');
+    assert.equal(await thread.evaluate(el => el.scrollTop), 100);
+    assert.equal(await sessions.evaluate(el => document.activeElement === el), true);
+  }
+});
