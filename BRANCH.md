@@ -15,7 +15,8 @@
 - [x] BRA0-EX1. The published archive needs a compiled pane and external CSS. Build them with locked peers, align the version in the root lock and qualify the correct archive in CI. Revert the build and qualification changes with the export.
 
 ## Plan / Todo
-- [ ] Build and verify one Svelte runtime and one known property exclusion. Keep the UI archive out of runtime dependencies.
+- [x] Build chat-ui 1.4.0 with the locked DOM peers and verify the Svelte version, source, runtime count and property exclusion. Registry version 1.3.0.
+- [ ] Keep the UI archive out of runtime dependencies.
 - [ ] Localize and size the tree and activity panel. Persist the split on user changes only.
 - [ ] Bind the catalogue to the pane. Preserve measured status, focus, draft and reading position. Separate selection from opening.
 - [ ] Exercise pane DOM, Remote catalogue, image contract, login and phone tests. Inspect both themes at 360 by 640 on the final commit.
