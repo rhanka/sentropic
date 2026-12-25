@@ -127,6 +127,8 @@ const RETIRED_CHANNEL_LIMIT = 256;
  * its close needs to land.
  */
 const RESUME_HOLD_OFF_MS = 47_000;
+// Allow the full legacy hold-off and three seconds for fresh admission.
+const LEASE_HANDOVER_MS = RESUME_HOLD_OFF_MS + 3_000;
 /**
  * How often the hold-off re-reads `CLOCK_BOOTTIME`. The wait is re-checked
  * rather than slept as one timer because boottime keeps counting across the
@@ -644,6 +646,7 @@ interface ActiveConnectionState {
   syncDeadlineTimer: unknown;
   /** Fires at the authority deadline this link is bound to (BRIEF §4, §7). */
   authorityDeadlineTimer: unknown;
+  handoverTimer?: unknown;
   onScanClosed?: () => void;
   draining?: {
     readonly startedBootMs: number | null;
@@ -992,6 +995,7 @@ export class TrunkClient {
     const allocation = conn.activeChannels.get(ch);
     if (allocation) {
       conn.activeChannels.delete(ch);
+      this.#handoverIfIdle(conn);
       conn.credit.closeChannel(ch);
       conn.retiredChannels.add(ch);
       if (conn.retiredChannels.size > RETIRED_CHANNEL_LIMIT) {
@@ -1262,15 +1266,34 @@ export class TrunkClient {
           if (waiting) this.#scheduleReconnectWithDelay(0);
           return;
         }
-        // The site froze this socket's approval at ready. A longer HTTP
-        // lease cannot authorize any effects here. Get a fresh ready.
-        if (this.#siteTimebox || !conn.hardDeadlineFloor || !this.#pairing?.outlives(conn.hardDeadlineFloor.current()) ||
-            this.#fenceIfExpired(conn)) return;
-        this.#sendRecord(conn, { t: "bye", ch: 0 });
-        if (!conn.draining) this.#handleConnectionLoss(conn, "enrolment-renewed", true);
+        this.#handover(conn);
       },
       refused: reason => this.#refuseRenewal(reason)
     });
+  }
+
+  #handoverIfIdle(conn: ActiveConnectionState): void {
+    if (conn.handoverTimer === undefined || conn.activeChannels.size) return;
+    // Finish any last channel reply before sending the goodbye.
+    this.#opts.clock.clearTimeout(conn.handoverTimer);
+    conn.handoverTimer = this.#opts.clock.setTimeout(() => this.#handover(conn), 0);
+  }
+
+  #handover(conn: ActiveConnectionState): void {
+    if (conn.handoverTimer !== undefined) this.#opts.clock.clearTimeout(conn.handoverTimer);
+    conn.handoverTimer = undefined;
+    const cutoff = conn.hardDeadlineFloor?.current();
+    if (this.#activeConn !== conn || conn.phase !== "ready" || this.#siteTimebox || !cutoff ||
+        !this.#pairing?.outlives(cutoff) || !this.#renewalEnabled() || this.#fenceIfExpired(conn)) return;
+    // Remote freezes approval at ready. HTTP changes the next admission
+    // only. Leave active terminal and conversation channels on this one.
+    const remaining = cutoff - (this.#serverClock(conn)?.serverNowMs ?? cutoff) - LEASE_HANDOVER_MS;
+    if (conn.activeChannels.size && remaining > 0) {
+      conn.handoverTimer = this.#opts.clock.setTimeout(() => this.#handover(conn), Math.min(remaining, 60_000));
+      return;
+    }
+    this.#sendRecord(conn, { t: "bye", ch: 0 });
+    if (!conn.draining) this.#handleConnectionLoss(conn, "enrolment-renewed", true);
   }
 
   #updateLifetime(deadline: number | null): void {
@@ -2284,6 +2307,10 @@ export class TrunkClient {
       this.#opts.terminalConsumer?.onLinkReady?.({ linkGeneration: conn.linkGeneration!, at: now });
       this.#startIdleLiveness(conn);
       this.#instanceManager.activate();
+      // The refresh may have completed while this handshake was in flight.
+      if (!this.#siteTimebox && this.#pairing?.outlives(conn.hardDeadlineFloor.current())) {
+        conn.handoverTimer = this.#opts.clock.setTimeout(() => this.#handover(conn), 0);
+      }
     }
   }
 
@@ -2424,6 +2451,7 @@ export class TrunkClient {
     if (rec.t === "term.close") {
       // The peer has already ended its stream. No local grace is owed.
       conn.activeChannels.delete(rec.ch);
+      this.#handoverIfIdle(conn);
       conn.credit.closeChannel(rec.ch);
       this.#opts.terminalConsumer?.onClose?.(rec.ch, "peer-close");
       return;
@@ -2863,6 +2891,7 @@ export class TrunkClient {
   }
 
   #clearConnectionTimers(conn: ActiveConnectionState): void {
+    if (conn.handoverTimer !== undefined) this.#opts.clock.clearTimeout(conn.handoverTimer);
     conn.queryWait?.cancel();
     conn.queryWait = undefined;
     if (conn.pingTimer !== null) {

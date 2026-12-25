@@ -84,3 +84,107 @@ it('uses a configured two-hour lease and leaves a trunk already good until the h
   link.client.stop();
   await settle();
 });
+
+it.each(['peer', 'local', 'cutoff'])('keeps an open channel across renewal until %s close', async mode => {
+  const onClose = vi.fn();
+  const onConversationWatch = vi.fn();
+  const link = await pairingSite({ terminalConsumer: { onOpen() {}, onClose, onConversationWatch } });
+  const old = link.admit(day);
+  for (const ch of [2, 3]) {
+    old.receive('term.open', { ch, mode: 'observe', sid: 'demo', afterSeq: null, receivedSegBytes: 0 });
+  }
+  link.advance(12 * hour, false);
+  old.receive('pong', { at: link.store.now() });
+  await link.tick();
+  expect(link.posts()).toHaveLength(2);
+  expect(onClose).not.toHaveBeenCalled();
+  old.receive('x-sx-watch', { ch: 3, sid: 'demo' });
+  expect(onConversationWatch).toHaveBeenCalledOnce();
+  old.receive('term.close', { ch: 2, sid: 'demo' });
+  await link.tick();
+  expect(old.close).not.toHaveBeenCalled();
+  if (mode === 'peer') old.receive('term.close', { ch: 3, sid: 'demo' });
+  if (mode === 'local') link.client.closeChannel(3);
+  if (mode === 'cutoff') {
+    link.advance(12 * hour - 50_001, false);
+    old.receive('pong', { at: link.store.now() });
+    await link.tick();
+    expect(old.close).not.toHaveBeenCalled();
+    await link.tick(1);
+  }
+  await link.tick();
+  expect(old.sent.at(-1)?.t).toBe('bye');
+  expect(old.close).toHaveBeenCalledOnce();
+  expect(link.sockets).toHaveLength(2);
+  link.admit(day + 12 * hour);
+  link.client.stop();
+});
+
+it('replaces the deployment end at the next ready and crosses the old cutoff unattended', async () => {
+  const link = await pairingSite();
+  const old = link.admit(20 * hour);
+  expect(link.client.getHardExpiryRemainingMs()).toBe(20 * hour);
+  link.advance(12 * hour, false);
+  old.receive('pong', { at: link.store.now() });
+  await link.tick();
+  expect(old.close).not.toHaveBeenCalled();
+  await link.restartSite();
+  old.peer.onClose('ws-close-1000');
+  await link.tick();
+  const updated = link.admit(36 * hour);
+  expect(link.client.getHardExpiryRemainingMs()).toBe(90 * day - 12 * hour);
+  link.advance(9 * hour, false);
+  updated.receive('pong', { at: link.store.now() });
+  await link.tick();
+  expect(link.client.getAuthority()).not.toBeNull();
+  link.advance(3 * hour, false);
+  updated.receive('pong', { at: link.store.now() });
+  await link.tick();
+  expect(updated.close).toHaveBeenCalledOnce();
+  link.client.stop();
+});
+
+it.each(['old', 'new'])('does not pin the worker to the %s lease when auth crosses the proof', async order => {
+  const link = await pairingSite();
+  const first = link.admit(day);
+  link.advance(12 * hour - 1, false);
+  first.peer.onClose('ws-close-1000');
+  await link.tick();
+  const crossed = link.sockets[1];
+  crossed.hello();
+  crossed.answer('clear');
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  link.transport.mockImplementationOnce(link.handle).mockImplementationOnce(async req => {
+    const reply = await link.handle(req);
+    await held;
+    return reply;
+  });
+  await link.tick(1);
+  expect((await link.lease())?.linkAuthExpiresAt).toBe(new Date(epoch + 36 * hour).toISOString());
+  if (order === 'new') crossed.ready(true, 36 * hour, day);
+  release();
+  await settle();
+  if (order === 'old') crossed.ready(true, day, 12 * hour);
+  expect(link.client.getState()).toBe('ready');
+  expect(link.client.getHardExpiryRemainingMs()).toBe(90 * day - 12 * hour);
+  if (order === 'new') expect(crossed.close).not.toHaveBeenCalled();
+  link.client.stop();
+});
+
+it('does not mistake a pre-refresh admission for deployment expiry on the first auth after restart', async () => {
+  const link = await pairingSite();
+  link.client.stop();
+  link.advance(12 * hour, false);
+  const restarted = link.start();
+  const pending = link.sockets[1];
+  pending.hello();
+  pending.answer('clear');
+  await link.tick();
+  expect(link.posts()).toHaveLength(2);
+  pending.ready(true, day, 12 * hour);
+  expect(restarted.getHardExpiryRemainingMs()).toBe(90 * day - 12 * hour);
+  await link.tick();
+  expect(pending.close).toHaveBeenCalledOnce();
+  restarted.stop();
+});
