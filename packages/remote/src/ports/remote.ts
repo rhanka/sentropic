@@ -126,7 +126,7 @@ export function buildOperateAcquireTargetId(
 /**
  * MONDAY.md r3 §2.4 recovery operations. Each clears **one** latch (§4.3.8).
  */
-export type RecoveryOp = 'reactivate' | 'resume-after-unclean' | 'unquarantine';
+export type RecoveryOp = 'reactivate' | 'unquarantine';
 
 /**
  * Frozen recovery targetId. r3/r4 embed `stateGeneration`, so a recovery whose

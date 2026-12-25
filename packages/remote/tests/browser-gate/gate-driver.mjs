@@ -262,8 +262,9 @@ async function signIn(page) {
     assert.equal(await row.getByText(text, { exact: true }).isVisible(), true, `the only row shows ${text}`);
   }
   // The state is one sign: it is on screen, and its name is the first thing that a screen reader says after the one of the row.
-  assert.equal(await row.getByRole('img', { name: 'working', exact: true }).isVisible(), true, 'the only row shows the sign named working');
-  assert.equal(await row.and(page.getByRole('button', { description: /^working\b/ })).count(), 1, 'the only row says that it is working');
+  // Nobody has read the state of this session yet: it is open, and the page says no more.
+  assert.equal(await row.getByRole('img', { name: 'session open', exact: true }).isVisible(), true, 'the only row shows the sign named session open');
+  assert.equal(await row.and(page.getByRole('button', { description: /^session open\b/ })).count(), 1, 'the only row says that it is open');
   assert.equal(await page.getByText(shells.main.workspace, { exact: true }).count(), 0);
   await page.screenshot({ path: join(artifacts, 'one-workspace.png') });
   await gate({});

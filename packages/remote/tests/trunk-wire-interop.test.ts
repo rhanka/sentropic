@@ -452,7 +452,7 @@ test('should order kill -> bye (1.5 s cap) and reject reconnects before ready (S
   const { adapter, clock, controlState } = harness();
   const l1 = completeH2aHandshake(adapter).peer;
 
-  const killDone = adapter.killAll({ reason: 'owner-stop' });
+  const killDone = adapter.killAll({ revokeKey: true, reason: 'owner-stop' });
   // kill frame sent immediately, TCP not closed yet while waiting for workstation bye.
   assert.equal(l1.last('kill').ch, 0);
   assert.equal(l1.closeCodes.length, 0);
@@ -465,10 +465,10 @@ test('should order kill -> bye (1.5 s cap) and reject reconnects before ready (S
   assert.equal(l1.closeCodes.length, 1);
   assert.equal(adapter.activeLinkCount(), 0);
 
-  // Reconnect rejected before ready with killed + 1008.
+  // Removal is final even on a fresh connection.
   const l2 = new WirePeer();
   dial(adapter, l2);
-  assert.equal(l2.last('err').code, 'killed');
+  assert.equal(l2.last('err').code, 'public-key-revoked');
   assert.equal(l2.closeCodes[0], 1008);
   clock.advance(1_500);
 });
@@ -663,7 +663,7 @@ test('r4 §4.3.3: kill acknowledgement requires matching bye reason+killId; wron
   {
     const { adapter, clock } = harness();
     const l1 = completeH2aHandshake(adapter).peer;
-    const killDone = adapter.killAll({ reason: 'owner-stop' });
+    const killDone = adapter.killAll({ revokeKey: true, reason: 'owner-stop' });
     const kill = l1.last('kill');
     assert.match(String(kill.killId), base64Url22Re);
     l1.send({ v: 1, t: 'bye', ch: 0, s: 3, reason: 'killed', killId: kill.killId });
@@ -674,7 +674,7 @@ test('r4 §4.3.3: kill acknowledgement requires matching bye reason+killId; wron
   {
     const { adapter, clock } = harness();
     const l1 = completeH2aHandshake(adapter).peer;
-    const killDone = adapter.killAll();
+    const killDone = adapter.killAll({ revokeKey: true });
     const kill = l1.last('kill');
     l1.send({ v: 1, t: 'bye', ch: 0, s: 3, reason: 'killed', killId: 'AAAAAAAAAAAAAAAAAAAAAA' });
     clock.advance(1_500);
@@ -684,7 +684,7 @@ test('r4 §4.3.3: kill acknowledgement requires matching bye reason+killId; wron
   {
     const { adapter, clock } = harness();
     const l1 = completeH2aHandshake(adapter).peer;
-    const killDone = adapter.killAll();
+    const killDone = adapter.killAll({ revokeKey: true });
     assert.match(String(l1.last('kill').killId), base64Url22Re);
     l1.close(1000); // EOF / TCP close, no bye at all
     assert.equal((await killDone).ackedByWorkstation, false, 'EOF is never a kill acknowledgement');
@@ -694,7 +694,7 @@ test('r4 §4.3.3: kill acknowledgement requires matching bye reason+killId; wron
   {
     const { adapter, clock } = harness();
     const l1 = completeH2aHandshake(adapter).peer;
-    const killDone = adapter.killAll();
+    const killDone = adapter.killAll({ revokeKey: true });
     l1.last('kill');
     clock.advance(1_500); // the 1.5 s cap elapses with no bye
     assert.equal((await killDone).ackedByWorkstation, false, 'timeout never counts');
@@ -707,7 +707,7 @@ test('r4 §4.3.3: kill acknowledgement requires matching bye reason+killId; wron
     // L2 authenticates while L1 is live -> both quarantined; instead use two
     // separate adapters' worth of links is impossible, so use killAll with one
     // live link plus one pre-auth link: pre-auth links are not targets.
-    const killDone = adapter.killAll();
+    const killDone = adapter.killAll({ revokeKey: true });
     const kill = l1.last('kill');
     l1.send({ v: 1, t: 'bye', ch: 0, s: 3, reason: 'killed', killId: kill.killId });
     assert.equal((await killDone).ackedByWorkstation, true);
@@ -733,7 +733,7 @@ test('MAJOR-3: killAckSnapshot stays truthful while persistence is slow, with th
   const l1 = completeH2aHandshake(adapter).peer;
   const generationBefore = gated.snapshot().stateGeneration;
 
-  const killDone = adapter.killAll({ reason: 'owner-stop' });
+  const killDone = adapter.killAll({ revokeKey: true, reason: 'owner-stop' });
   assert.equal(adapter.killAckSnapshot().ackedByWorkstation, false, 'no ack before the workstation bye');
   const kill = l1.last('kill');
   assert.match(String(kill.killId), base64Url22Re);
@@ -841,7 +841,7 @@ test('R2 defect: composed kill sends `kill` before the trunk closes and reports 
   const { adapter, clock } = composedHarness();
   const peer = completeH2aHandshake(adapter, new WirePeer()).peer;
 
-  const killDone = adapter.killAll({ reason: 'owner-kill' });
+  const killDone = adapter.killAll({ revokeKey: true, reason: 'owner-kill' });
   // Synchronously after the fence: the workstation holds `kill`, the socket is still open.
   const kill = peer.last('kill');
   assert.deepEqual(peer.closeCodes, [], 'the trunk must not close before `kill`');
@@ -896,7 +896,7 @@ test('R2 fix2 M2: composed duplicate quarantine probes L1 before the broker fenc
 test('R2 fix2 m1: trunk.close() closes links held only by an in-flight kill', async () => {
   const { adapter, clock } = harness();
   const l1 = completeH2aHandshake(adapter).peer;
-  const killDone = adapter.killAll({ reason: 'owner-stop' });
+  const killDone = adapter.killAll({ revokeKey: true, reason: 'owner-stop' });
   assert.equal(l1.last('kill').t, 'kill');
   assert.deepEqual(l1.closeCodes, []);
   adapter.close();
@@ -918,11 +918,11 @@ test('R2 fix2 m2: a concurrent killAll with no live links must not erase a settl
   }) as typeof origRestrict;
   const { adapter } = harness({ clock, controlState: gated });
   const l1 = completeH2aHandshake(adapter).peer;
-  const first = adapter.killAll({ reason: 'owner-stop' });
+  const first = adapter.killAll({ revokeKey: true, reason: 'owner-stop' });
   const kill = l1.last('kill');
   l1.send({ v: 1, t: 'bye', ch: 0, s: 3, reason: 'killed', killId: kill.killId });
   assert.equal(adapter.killAckSnapshot().ackedByWorkstation, true);
-  const second = adapter.killAll();
+  const second = adapter.killAll({ revokeKey: true });
   assert.equal(
     adapter.killAckSnapshot().ackedByWorkstation, true,
     'a second kill with no live links must not overwrite the settled snapshot',
@@ -945,13 +945,13 @@ class FlakyPeer extends WirePeer {
 test('R2 fix2 m4: the local fence fires even when emitting to a pre-auth link throws synchronously', async () => {
   const { adapter, clock, fenceLog } = harness();
   const live = completeH2aHandshake(adapter, new WirePeer()).peer;
-  // A pre-auth link whose transport throws on the `err killed` emit: that
+  // A pre-auth link whose transport throws on the revocation refusal emit: that
   // loop runs outside any Promise executor, so a throw there must not
   // bypass the synchronous local fence.
   const flaky = new FlakyPeer();
   dial(adapter, flaky);
   flaky.failWrites = true;
-  const killPromise = adapter.killAll({ reason: 'owner-stop' });
+  const killPromise = adapter.killAll({ revokeKey: true, reason: 'owner-stop' });
   const settled = killPromise.catch((e: unknown) => e);
   // m2-r2: the failing pre-auth emit must not abort the kill to live links,
   // and the in-flight snapshot must be cleared once the kill settles.
@@ -970,7 +970,7 @@ test('R2 fix3 m2-r2: a live-link write throw in killAll still closes the link an
   const flaky = new FlakyPeer();
   completeH2aHandshake(adapter, flaky);
   flaky.failWrites = true;
-  const killPromise = adapter.killAll({ reason: 'owner-stop' });
+  const killPromise = adapter.killAll({ revokeKey: true, reason: 'owner-stop' });
   const settled = killPromise.catch((e: unknown) => e);
   await assert.rejects(killPromise, /transport write failed/);
   await settled;
@@ -1029,7 +1029,7 @@ test('R2 fix4: a throwing site-kill-all audit must not abort the kill to live li
   } as unknown as BrokerAudit;
   const { adapter, clock, fenceLog } = harness({ audit });
   const live = completeH2aHandshake(adapter).peer;
-  const killPromise = adapter.killAll({ reason: 'owner-stop' });
+  const killPromise = adapter.killAll({ revokeKey: true, reason: 'owner-stop' });
   const settled = killPromise.catch((e: unknown) => e);
   const kill = live.last('kill');
   live.send({ v: 1, t: 'bye', ch: 0, s: 3, reason: 'killed', killId: kill.killId });
@@ -1107,7 +1107,7 @@ test('R2 fix2 m5: composed kill route sequence with a browser, silent workstatio
   // main.ts kill route order: broker killAll first, then trunk killAll.
   broker.killAll();
   assert.equal(browserSocket.closed, 'session-ended', 'the broker kill ends browsers at 0 ms');
-  const killSettled = adapter.killAll({ reason: 'owner-kill' });
+  const killSettled = adapter.killAll({ revokeKey: true, reason: 'owner-kill' });
   const kill = peer.last('kill');
   assert.match(String(kill.killId), base64Url22Re);
   assert.deepEqual(peer.closeCodes, [], '`kill` reached the workstation before any close');

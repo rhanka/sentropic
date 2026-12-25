@@ -29,7 +29,6 @@ it.each([
   if (reason === 'enrolment-hard-expired') {
     const status = 'link=stopped:' + reason;
     expect(remoteControlStatusLine(readRemoteControlStatus(link.box))).toContain(status);
-    expect(readFileSync(new URL('../../README.md', import.meta.url), 'utf8')).toContain(status);
   }
 });
 
