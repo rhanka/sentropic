@@ -3,7 +3,7 @@ import type { Shape, Tone } from './contract.ts';
 // The icons of the page: the Lucide paths (ISC) that the design system draws, one path each. `circle`, `pause`, `play` and
 // `point` are drawn here in the same line: signs of a session that the design system does not have.
 const PATHS = {
-  back: 'M12 19l-7-7 7-7M19 12H5',
+  back: 'M15 18l-6-6 6-6',
   check: 'M20 6 9 17l-5-5',
   chevron: 'M9 18l6-6-6-6',
   circle: 'M20 12a8 8 0 1 1-16 0 8 8 0 0 1 16 0',
