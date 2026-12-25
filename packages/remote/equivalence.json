@@ -339,7 +339,7 @@
     "deploy/sql/audit-schema.sql": "e68322e3b6ba80f9b0432a4028647a3fab7ec8995f2e1d0767f96e4fc03ca295",
     "deploy/sql/step-up-schema.sql": "8b84c8c56d7865e3ebbd3dc57c5f1e533149c567674e089616ea82cd496736f3",
     "src/audit/http-sink.ts": "6d758449a136dbe29479717dc3fd691dffd045eccd395df4fe553f34780d1622",
-    "src/audit/pg-sink.ts": "3626e8667e783d2c5eee0b5217253d6d8ac120d91951c74ad6e091f866a525dc",
+    "src/audit/pg-sink.ts": "5de835754e98cb683a2586c12f29c091b8d986942f7772d6837f08528802719b",
     "src/audit/reconciler.ts": "e552090ea62361b69b2560692d8aa08e97fa16b68cfcf987e6c906fea82d0016",
     "src/auth/auth-hono-adapter.ts": "0e545a80215cd37a618d28ba08ca7b8b17e809250ef9cfe7c86264d199254519",
     "src/auth/pg-step-up-jti-store.ts": "359bda42237143501ed705340714662646ff70a2fa0b57dda249b9b329d1b6b5",
@@ -382,7 +382,7 @@
     "tests/r3-acceptance.test.ts": "a90c63371dcba3087cf692932e0aba24975fb3f31dbae0e208d281deac952149",
     "tests/sat-fault-harness.test.ts": "1716d90efc925adec6aca28286a5bcb88967513aa2cfc30b038bb2d225e12dea",
     "tests/site-login-live.test.ts": "1a01f33491309442efd5f5697b114a6fd8da82cab30355c32774916ed28a3044",
-    "tests/step-up-and-authorizer.test.ts": "ff906345f719c3cafdf7bf742831ae19a7e2bc504c8bd1dbb3fb0de1379accac",
+    "tests/step-up-and-authorizer.test.ts": "1cd73c39efac207b58c77476f55ea3329c16cf14d8a2f821cb8761dcc1e0cabc",
     "tests/step-up-gate.test.ts": "0a02933176d34cd0366e256e512b4bfdd04d46a66afe99f7d5662e3fb91fa262",
     "tests/step-up-pg.test.ts": "aead7f2949212b45985ce3d8b73f2e6c09cb6341c758dd646f5d152c48246f7e",
     "tsconfig.json": "9f76fb6a13bbc24cdb727ca6190d793c9afe8dbd1b827c563976e40184da0177"

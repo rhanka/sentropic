@@ -5,7 +5,7 @@ export type BrokerEvent =
   | 'control-granted' | 'control-refused' | 'control-taken-over' | 'taken-back' | 'lost-link' | 'idle-released'
   | 'released' | 'uncertain' | 'protocol-error' | 'catalogue-omitted' | 'draining' | 'audit-unavailable'
   // Monday Option B admission, kill, quarantine, step-up & write-ahead op audit.
-  | 'auth-refused' | 'timebox-expired' | 'site-kill-all' | 'duplicate-key-quarantined'
+  | 'auth-refused' | 'timebox-expired' | 'site-kill-all' | 'revoke-request-ignored' | 'duplicate-key-quarantined'
   | 'step-up-consumed' | 'step-up-consume-intent' | 'step-up-consume-outcome' | 'site-reactivate' | 'quarantine-recovered'
   // r4 M8: the authorization fence advanced and every grant/ceremony/ticket died.
   | 'authorizations-invalidated'
@@ -44,6 +44,7 @@ export function isBrokerLeaseLoss(event: BrokerEvent): boolean {
  */
 export interface BrokerReceiptMeta {
   readonly opId?: string;
+  readonly orderId?: string;
   readonly phase?: 'intent' | 'outcome';
   readonly outcome?: 'pending' | 'applied' | 'refused' | 'uncertain';
   readonly reason?: string;
@@ -158,6 +159,9 @@ export function sanitizeReceipt(
   const chat = event.startsWith('sx-');
   if (meta) {
     if (typeof meta.opId === 'string') clean.opId = meta.opId;
+    if (event === 'revoke-request-ignored' && typeof meta.orderId === 'string' && /^[A-Za-z0-9_-]{16,64}$/u.test(meta.orderId)) {
+      clean.orderId = meta.orderId;
+    }
     if (meta.phase === 'intent' || meta.phase === 'outcome') clean.phase = meta.phase;
     if (meta.outcome === 'pending' || meta.outcome === 'applied' || meta.outcome === 'refused' || meta.outcome === 'uncertain') {
       clean.outcome = meta.outcome;

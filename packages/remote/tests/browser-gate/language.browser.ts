@@ -50,15 +50,17 @@ for (const [locale, lang, theme] of [
     assert.equal('workstationAcked' in receipt, false);
     await page.locator('.remote-latch-banner').getByText(messages['lock.killed'][lang], { exact: true }).waitFor();
     await check('stopped');
-    // Removal still reports the workstation separately in the localized panel.
+    // The legacy checkbox still submits a site stop in either language.
     await page.getByRole('button', { name: messages['stop.allName'][lang], exact: true }).click();
     await page.getByRole('checkbox', { name: messages['stop.revokeKey'][lang] }).check();
+    const checked = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/kill');
     await page.getByRole('button', { name: messages['stop.confirmRevoke'][lang], exact: true }).click();
-    const facts = page.locator('.remote-kill-facts');
-    for (const key of ['stop.fenced', 'stop.persisted', 'stop.keyRequested'] as const) {
-      await facts.getByText(messages[key][lang], { exact: true }).waitFor();
-    }
-    await check('removed');
+    const legacy = await checked;
+    assert.deepEqual(legacy.request().postDataJSON(), { revokeKey: true });
+    assert.equal(legacy.status(), 200);
+    assert.equal('workstationAcked' in await legacy.json(), false);
+    assert.deepEqual(live.controlState.snapshot().revokedNodeFingerprints, []);
+    await check('legacy-stop');
   });
 
   test(`should show the new list without a lock or passkey after restart in ${lang}, ${theme}`, async t => {

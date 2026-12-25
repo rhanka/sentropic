@@ -201,7 +201,7 @@ logs the fault and retries while an operator restores the verified row.
 Replaying the migration cannot seed an existing table.
 
 Before sending a stop, the page must store a random `orderId` (16 to 64
-base64url characters) and `revokeKey` locally. On reconnect it must repeat
+base64url characters) and `revokeKey: false` locally. On reconnect it must repeat
 the same authenticated JSON `POST /api/v1/kill` before opening anything.
 A valid `Idempotency-Key` header takes precedence. If the header is missing,
 empty or invalid, the server uses a valid body `orderId`. If neither is valid,
@@ -216,13 +216,14 @@ retry. A 409 `order-lifted` retires an old order without reapplying it.
 It is absent after release or for a legacy stop without an ID. Treat
 `persisted: false` as pending. Connection hints never acknowledge an HTTP order.
 
-A site stop (`revokeKey: false`) closes the workstation link silently.
+A site stop closes the workstation link silently.
 New links get retryable `handshake_busy` with `retryAfterMs: 5000` before
 `ready`. The same running client keeps its pairing and shares. After the
 owner reopens with a passkey, its next retry can serve the same session.
-Removing a workstation (`revokeKey: true`) bans its key and sends `kill`.
-Only this response includes `workstationAcked`, true for matching replies
-from every targeted link. A local workstation stop stays local.
+An older tab can still send `revokeKey: true`. The site performs the same
+stop and records `revoke-request-ignored` with the order ID. The response
+omits `workstationAcked`. Key bans remain enforceable through the mesh.
+A local workstation stop stays local.
 
 During a site stop, a renewable pairing gets HTTP 503 with `Retry-After: 5`
 on `/enrolment/v1/refresh`. Revocation and quarantine still return 403.

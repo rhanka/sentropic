@@ -113,7 +113,8 @@ export class AuditPgSink<Receipt extends EventRow> implements AuditSinkPort<Rece
     try {
       // A stop can be submitted to both brokers, including after its
       // commit reply was lost. The unique phase is already evidence.
-      const sql = receipt.event === 'site-kill-all' ? auditInsertSql + ' on conflict do nothing' : auditInsertSql;
+      const stop = receipt.event === 'site-kill-all' || receipt.event === 'revoke-request-ignored';
+      const sql = stop ? auditInsertSql + ' on conflict do nothing' : auditInsertSql;
       await this.#pool.query(sql, [
         receipt.event,
         receipt.count,
