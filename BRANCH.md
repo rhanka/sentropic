@@ -12,6 +12,7 @@
 - **Conditional Paths**: `packages/remote/src/ui/**` under BRNG-EX1
 
 ## Plan / Todo
+- [x] Seed once and retry a missing or interrupted claim with a stable boot identity. Clear only obsolete restart state.
 - [x] Add child-server SIGKILL witnesses around real PostgreSQL commits and the workstation acknowledgement.
 - [x] Merge the M1a rollback at bb07ad9ea0. Preserve the page unchanged. Confirm the four latch causes and audit regressions.
 - [ ] Require durable order receipts, a writing journal and a fresh clock proof. Exercise missing state and workstation stops in migration-job-pg.test.ts.

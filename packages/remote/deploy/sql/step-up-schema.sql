@@ -35,14 +35,12 @@ create table if not exists remote.step_up_jti (
 create index if not exists step_up_jti_expires_at_idx
   on remote.step_up_jti (expires_at);
 
--- Durable control state (MONDAY §4.3.8 / §4.3.9): one row of independent
--- latches plus monotonic state and broker generations. The effective state is
--- `active` only when no latch is set. The table shape is the authority document's
--- and must not grow state columns: transitions are statement shapes, not
--- states. The single exception is `reconcile_lock` below, which carries no
--- state at all — no statement reads or writes it — and exists only to carry
--- the UPDATE privilege that a row-locking clause on this table requires.
-create table if not exists remote.v1_control_state (
+-- Only first installation may seed a clean state. A missing row on an
+-- existing installation needs operator restoration, even on Job replay.
+do $
+begin
+if to_regclass('remote.v1_control_state') is null then
+create table remote.v1_control_state (
   singleton_id boolean primary key default true check (singleton_id),
   killed boolean not null default false,
   quarantined boolean not null default false,
@@ -72,6 +70,11 @@ create table if not exists remote.v1_control_state (
   constraint v1_control_state_fenced_through_le_broker_check check (fenced_through_generation <= broker_generation),
   constraint v1_control_state_reconcile_lock_check check (reconcile_lock = 0)
 );
+
+insert into remote.v1_control_state (singleton_id) values (true);
+end if;
+end
+$;
 
 -- The r2 single-enum shape is gone. Dropped before the singleton row is
 -- inserted so a replay of this file never depends on the old columns.
@@ -119,10 +122,10 @@ begin
 end
 $$;
 
--- Exactly one control row. Column defaults already carry the initial values.
-insert into remote.v1_control_state (singleton_id)
-values (true)
-on conflict (singleton_id) do nothing;
+-- Store receipts alongside their decisions. Retrying an order after a
+-- later release can only return its original outcome.
+alter table remote.v1_control_state
+  add column if not exists control_orders jsonb not null default '{}';
 
 alter table remote.step_up_jti owner to remote_owner;
 alter table remote.v1_control_state owner to remote_owner;

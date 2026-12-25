@@ -59,7 +59,7 @@ function createPool() {
       if (sql === brokerClaimSql) {
         row.broker_generation += 1;
         row.boot_id = values[0] as string;
-        row.recovery_required = row.recovery_required || row.run_state === 'running';
+        row.recovery_required = false;
         row.run_state = 'running';
         row.state_generation += 1;
         return { rows: [{ ...row }], rowCount: 1 };

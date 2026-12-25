@@ -43,7 +43,7 @@ function createGenerationPool() {
       if (sql === brokerClaimSql) {
         row.broker_generation += 1;
         row.boot_id = values[0] as string;
-        row.recovery_required = row.recovery_required || row.run_state === 'running';
+        row.recovery_required = false;
         row.run_state = 'running';
         row.state_generation += 1;
         return { rows: [{ ...row }], rowCount: 1 };
@@ -72,7 +72,7 @@ function createGenerationPool() {
   };
 }
 
-test('SAT-13/SAT-19: broker generation claim folds an unclean predecessor into recovery-required and fences itself when superseded', async () => {
+test('SAT-13/SAT-19: broker generation claim waits behind the predecessor barrier and fences itself when superseded', async () => {
   const clock = new Clock();
   clock.advance(startMs);
   const fake = createGenerationPool();
@@ -84,19 +84,15 @@ test('SAT-13/SAT-19: broker generation claim folds an unclean predecessor into r
   const claim1 = await gen1.claim();
   assert.equal(claim1.kind, 'claimed');
   if (claim1.kind === 'claimed') {
-    assert.equal(claim1.claim.recoveryRequired, false);
     assert.equal(claim1.claim.brokerGeneration, 1);
   }
   assert.equal(gen1.isConfirmed(), true);
   gen1.start();
 
-  // A second broker booting while the first is alive (run_state 'running')
-  // starts fail-closed in recovery-required — replacement is fail-closed both
-  // for a crashed and for a still-alive predecessor.
   const gen2 = createBrokerGeneration({ pool: fake.pool, clock });
   const claim2 = await gen2.claim();
   assert.equal(claim2.kind, 'claimed');
-  if (claim2.kind === 'claimed') assert.equal(claim2.claim.recoveryRequired, true);
+  assert.equal(gen2.barrierComplete(), false);
 
   // The first broker's next heartbeat matches no row (superseded) -> self-fence.
   clock.advance(2_000);
@@ -126,23 +122,20 @@ test('SAT-13/SAT-19: broker generation claim folds an unclean predecessor into r
   const genA = createBrokerGeneration({ pool: fake2.pool, clock });
   const claimA = await genA.claim();
   assert.equal(claimA.kind, 'claimed');
-  if (claimA.kind === 'claimed') assert.equal(claimA.claim.recoveryRequired, false);
   assert.equal(await genA.markCleanStop(), true);
   assert.equal(fake2.row.run_state, 'clean');
   const genB = createBrokerGeneration({ pool: fake2.pool, clock });
   const claimB = await genB.claim();
   assert.equal(claimB.kind, 'claimed');
-  if (claimB.kind === 'claimed') assert.equal(claimB.claim.recoveryRequired, false);
 
-  // SIGKILL leaves run_state 'running': the next boot IS recovery-required,
-  // and the latch persists until the owner's 2FA recovery clears it.
+  // A crash requires the same barrier as a clean handover.
   fake2.row.run_state = 'running';
   fake2.row.recovery_required = false;
   const genC = createBrokerGeneration({ pool: fake2.pool, clock });
   const claimC = await genC.claim();
   assert.equal(claimC.kind, 'claimed');
-  if (claimC.kind === 'claimed') assert.equal(claimC.claim.recoveryRequired, true);
-  assert.equal(fake2.row.recovery_required, true);
+  assert.equal(fake2.row.recovery_required, false);
+  assert.equal(genC.barrierComplete(), false);
 
   // PostgreSQL unreachable at claim: unavailable, never confirmed, trunk stays closed.
   fake.setFail(true);
