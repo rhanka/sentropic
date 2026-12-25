@@ -5,10 +5,9 @@ import {
   blocksText, fields, hasInlineImage, inlineImageTail, parseRecord, promptText, resultBlocks, resultText,
   string, visibleText, visibleTool, type Fields, type Line,
 } from './claude-record.js';
-import { extractText, splitText, wireId, wireToolName } from './wire-text.js';
+import { extractText, screenedEvent, splitText, wireId, wireToolName } from './wire-text.js';
 import { LIVE_BYTES, livePiece, livePrefix, type LiveText } from './live-text.js';
 import { finishScreen, screenParts, TOO_LARGE } from './masking.js';
-import { screenedEvent } from './wire-screen.js';
 
 export type TurnEvent = {
   [K in keyof SxData]: { readonly turnId: string; readonly kind: K; readonly data: SxData[K] };
@@ -19,18 +18,29 @@ const FINISH = new Map<string, FinishReason>([
   ['end_turn', 'stop'], ['stop_sequence', 'stop'], ['max_tokens', 'length'], ['refusal', 'content_filter'],
 ]);
 
+// Only the reader can attest a slice of a screened answer. Re-screening
+// a slice alone loses context, such as a declaration in the previous piece.
+const deltas = new WeakSet<object>();
+export const isTurnDelta = (data: object) => deltas.has(data);
+function contentDelta(turnId: string, delta: string) {
+  const event = screenedEvent(turnId, 'content_delta', { delta });
+  deltas.add(event.data);
+  return event;
+}
+
 // A parked reader can verify exactly what its page has seen without
 // retaining provisional words. Offsets and comparison both use UTF-16.
 type Preview = Pick<LiveText, 'step' | 'attempt' | 'block'> & {
   length: number;
   digest: string;
-  restore?: (prefix: string) => void;
+  restore?: (slice: RestoreSlice) => void;
 };
+export type RestoreSlice = (turnId: string, start: number, end: number) => SxData['content_delta'];
 const digest = (text: string) => createHash('sha256').update(text, 'utf16le').digest('hex');
 function confirms(text: string, preview: Preview): boolean {
   const prefix = text.slice(0, preview.length);
   if (prefix.length !== preview.length || digest(prefix) !== preview.digest) return false;
-  preview.restore?.(prefix);
+  preview.restore?.((turnId, start, end) => contentDelta(turnId, prefix.slice(start, end)).data);
   preview.restore = undefined;
   return true;
 }
@@ -80,7 +90,7 @@ export class ClaudeTurns {
     return this.#preview && { prompt: this.#prompt, step: this.#preview.step };
   }
 
-  parkPreview(restore: (prefix: string) => void): number {
+  parkPreview(restore: (slice: RestoreSlice) => void): number {
     if (!this.#preview) return 0;
     this.#preview.restore = restore;
     return this.#preview.length;
@@ -119,7 +129,7 @@ export class ClaudeTurns {
     if (!prefix) return [];
     const delta = livePiece(value.slice(sent), update.end);
     if (!delta) return [];
-    const event = screenedEvent(this.#turn, 'content_delta', { delta });
+    const event = contentDelta(this.#turn, delta);
     this.#moreText = true;
     if (!fits(event)) return [];
     const length = sent + delta.length;
@@ -254,7 +264,7 @@ export class ClaudeTurns {
           }
           this.#preview = null;
         }
-        for (const delta of splitText(text)) events.push(screenedEvent(turnId, 'content_delta', { delta }));
+        for (const delta of splitText(text)) events.push(contentDelta(turnId, delta));
         this.#textTail = inlineImageTail((this.#textTail ?? '') + separator + final);
       } else {
         this.#textTail = null;
@@ -304,6 +314,6 @@ export class ClaudeTurns {
   #oversized(line: Line): TurnEvent[] {
     // Never forward any text from a fragment, including an unverified identifier.
     this.#turn ??= wireId(`local:at:${line.start}`, this.sessionId);
-    return [screenedEvent(this.#turn, 'content_delta', { delta: TOO_LARGE })];
+    return [contentDelta(this.#turn, TOO_LARGE)];
   }
 }
