@@ -538,7 +538,8 @@ test('a committed stop reaches every waiting page before another heartbeat', { s
     await actor.query('begin');
     await actor.query('select * from remote.v1_control_state for update');
     const reply = await live.request('/api/v1/kill', { method: 'POST' });
-    assert.equal(reply.status, 202);
+    assert.equal(reply.status, 503);
+    assert.equal((await reply.clone().json()).code, 'stop-pending');
     assert.equal((await reply.json()).persisted, false);
     const connected = [await observingPage(t, live), await observingPage(t, live)];
     await eventually(async () => connected.every(p => p.state()?.persisted === false), 'missing pending stop');
@@ -704,7 +705,7 @@ for (const outcome of ['live link', 'redial', 'withdrawal', 'owner stop', 'curso
       } else if (outcome === 'owner stop') {
         stop = live.request('/api/v1/kill', { method: 'POST' });
         await eventually(async () => phone.closed(), 'owner kill must end the browser before the lock is released');
-        assert.deepEqual(phone.received.all('term.exit').map(f => [f.ch, f.reason]), [[2, 'killed']]);
+        assert.deepEqual(phone.received.all('term.exit').map(f => [f.ch, f.reason]), [[2, 'restrictive-pending']]);
         assert.equal((await desk.next('kill')).reason, 'owner-kill');
       } else if (outcome === 'redial') {
         clock.advance(2_000);

@@ -804,28 +804,27 @@ export function createMondayRemoteRuntime(
       liveAuth?.forgetSession(siteSessionId);
       server.logout(siteSessionId);
     },
-    kill: async ({ revokeKey, siteSessionId }) => {
-      // MAJOR-3 (§4.3.3, SAT-07/13): the local fence comes before the first
-      // await, and the single restrictive persistence plus the `bye` wait run
-      // concurrently under one deadline under 2 s. The trunk's `restrict` is
-      // the single owner of the kill transition, so the reported generation is
-      // read after both settle instead of one increment behind.
-      void stepUpCeremony.revokeStepUpAuthorizations(siteSessionId).catch(() => undefined);
-      server.killAll();
-      const killSettled = trunk.killAll({ reason: 'owner-kill', revokeKey });
-      // MAJOR-3: the generation is read after the race, and the ack comes
-      // from the per-link state that settled inside the window.
-      const ack = await withKillDeadline(killSettled, killDeadlineMs, log, () => trunk.killAckSnapshot());
-      host.closeBrowsers(1000);
-      // §4.3.3: fenced / persisted / workstationAcked reported separately;
-      // stateGeneration serialized as a decimal string on the wire.
-      const result: KillWireResult = {
-        fenced: true,
-        persisted: !controlState.pendingRestrictive(),
-        workstationAcked: ack.ackedByWorkstation,
-        stateGeneration: String(controlState.snapshot().stateGeneration),
+    kill: async ({ orderId, revokeKey, siteSessionId }): Promise<KillWireResult> => {
+      const prior = controlState.receipt?.(orderId);
+      let workstationAcked = false;
+      if (!prior) {
+        void stepUpCeremony.revokeStepUpAuthorizations(siteSessionId).catch(() => undefined);
+        // Install the pending fence and send kill before ending any browser.
+        const kill = trunk.killAll({ reason: 'owner-kill', orderId, revokeKey });
+        server.killAll();
+        const ack = await withKillDeadline(kill, killDeadlineMs, log, () => trunk.killAckSnapshot(orderId));
+        workstationAcked = ack.ackedByWorkstation;
+        host.closeBrowsers(1000);
+      }
+      const snap = controlState.snapshot();
+      const receipt = controlState.receipt?.(orderId);
+      const conflict = receipt && (receipt.operation !== 'killed' || Boolean(receipt.revoked?.length) !== revokeKey);
+      const code = conflict ? 'order-conflict' : receipt && !snap.killed ? 'order-lifted' : undefined;
+      const persisted = !!receipt && !code && snap.persisted;
+      return {
+        fenced: snap.killed, persisted, workstationAcked, ...(code && { code }),
+        stateGeneration: String(snap.stateGeneration),
       };
-      return result;
     },
   });
 

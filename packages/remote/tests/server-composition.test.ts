@@ -130,10 +130,11 @@ function createHarness(): Harness {
     ownerUserId,
     audit,
     onLogout: (id) => { server.logout(id); },
-    kill: async ({ revokeKey }) => {
+    kill: async ({ revokeKey, orderId }) => {
       server.killAll();
-      await trunk.killAll({ revokeKey });
+      const ack = await trunk.killAll({ revokeKey, orderId });
       host.closeBrowsers(1000);
+      return { fenced: true, persisted: true, workstationAcked: ack.ackedByWorkstation, stateGeneration: null };
     },
   });
 
