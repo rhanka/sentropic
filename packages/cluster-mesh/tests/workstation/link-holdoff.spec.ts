@@ -1,6 +1,9 @@
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it, onTestFinished, vi } from 'vitest';
+import { acquireRunnerLock } from '../../src/workstation/local/h2a/runtime/remote-agent/runner-lock.js';
+import { reachDetachedRunnerStop } from '../../src/workstation/local/h2a/runtime/remote-agent/runner-verbs.js';
+import { runRemoteControlVerb } from '../../src/workstation/local/h2a/runtime/remote-agent/service.js';
 import { guardTrunkPongWindow, publishTrunkPongAnchorBootMs, readTrunkPongAnchorBootMs } from '../../src/workstation/local/h2a/runtime/remote-agent/trunk-pong-anchor.js';
 import { querySite } from './fixtures/query-site.js';
 import { createRemoteAgentSandbox } from './fixtures/remote-agent-sandbox.js';
@@ -89,4 +92,31 @@ it.each(['no XDG', '0.48'])('a clean down after ten minutes leaves up free to au
   sockets[count].hello(legacy);
   expect(sockets[count].sent).toMatchObject([{ t: 'auth' }]);
   next.stop();
+});
+
+it.each(['no XDG', '0.48', 'lost runtime'])('down without a runner lets up authenticate immediately (%s)', mode => {
+  const box = interrupted(mode);
+  expect(runRemoteControlVerb('down', box).ok).toBe(true);
+  const startRunner = () => {
+    const { client, sockets } = querySite({ box, bootAt: 700_000 });
+    expect(sockets).toHaveLength(1);
+    sockets[0].hello(legacy);
+    expect(sockets[0].sent).toMatchObject([{ t: 'auth' }]);
+    client.stop();
+    return { ok: true };
+  };
+  expect(runRemoteControlVerb('up', { ...box, isInteractive: true, confirm: 'up', startRunner }).ok).toBe(true);
+});
+
+it('detached down clears an abandoned guard only when no worker owns the slot', async () => {
+  const box = interrupted('no XDG');
+  const lock = acquireRunnerLock(box);
+  if (!lock.ok) throw new Error(lock.message);
+  try {
+    expect(runRemoteControlVerb('down', box).ok).toBe(true);
+    await reachDetachedRunnerStop('down', box);
+    expect(readTrunkPongAnchorBootMs(box.root)).toBe(last);
+  } finally { lock.handle.release(); }
+  expect(await reachDetachedRunnerStop('down', box)).toMatchObject({ via: 'none' });
+  expect(readTrunkPongAnchorBootMs(box.root)).toBeNull();
 });

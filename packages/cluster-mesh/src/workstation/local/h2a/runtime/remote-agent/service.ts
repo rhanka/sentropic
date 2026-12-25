@@ -42,6 +42,8 @@ import { readLinkStatusFile, writeLinkStatusFile, type TrunkLinkRefusal, type Tr
 import { readShareAllowlist, revokeAllShareOptIns, setShareOptIn, shareStoreStamp } from "./share-allowlist.js";
 import { askConversationConsent, HISTORY_CONSENT, type ConversationAnswer } from "../../../../conversation/consent.js";
 import { isRemoteRunnerSlotLive } from "./runner-control.js";
+import { acquireRunnerLock } from "./runner-lock.js";
+import { clearTrunkPongAnchor, readTrunkPongAnchorBootMs } from "./trunk-pong-anchor.js";
 import { ownerAccessWarningLines } from "./up-runner.js";
 import { revokeAllSessionShares, revokeSessionShare } from "./share-revocation.js";
 import {
@@ -152,6 +154,15 @@ export function retireRunnerAuthority(root: string, options: ExclusionsLocationO
   try { invalidateRunnerAuthority(options); } catch { cleared = false; }
   try { clearQualifiedClockAnchor({ root }); } catch { cleared = false; }
   return cleared;
+}
+
+/** Explicit down with no worker to run TrunkClient.stop(). Claim the slot
+ * so a concurrent up cannot lose its own crash guard. */
+export function clearIdleTrunkPongAnchor(root: string, options: ExclusionsLocationOptions): void {
+  if (readTrunkPongAnchorBootMs(root) === null) return;
+  const slot = acquireRunnerLock({ ...options, waitMs: 0 });
+  if (!slot.ok) return;
+  try { clearTrunkPongAnchor(root); } finally { slot.handle.release(); }
 }
 
 /**
@@ -698,12 +709,13 @@ export function runRemoteControlVerb(
       };
     }
     if (verb === "down") {
-      options.stopAgent?.(reason);
+      const stoppedAgent = options.stopAgent?.(reason);
       const fenced = retireRunnerAuthority(options.root, options);
       const stopped = revokeAllSessionShares(options);
       writeLinkStatusFile(options.root, { state: "stopped", reason, updatedAt: Date.now() });
       if (!fenced) return { ok: false, verb, reason: "deny-unconfirmed", message: "Cannot confirm removal of runner authority." };
       if (!stopped.ok) return { ...stopped, verb };
+      if (!stoppedAgent) clearIdleTrunkPongAnchor(options.root, options);
     } else if (!starts) writeLinkStatusFile(options.root, { state: "stopped", reason, updatedAt: Date.now() });
     // Only a start that names its process is a running agent. The detached start
     // has no pid yet: its caller adds the worker's verdict.
