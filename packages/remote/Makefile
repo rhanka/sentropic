@@ -354,6 +354,20 @@ test-remote-login: check-remote-env
 		--mount "type=bind,source=$(REMOTE_REPO_DIR)/tmp/remote-login-shots,target=/shots" $(REMOTE_BROWSER_IMAGE) \
 		sh -ec 'pkg=/pkg; $(REMOTE_STANDALONE); node build.mjs; nice -n 19 node --disable-warning=ExperimentalWarning --test --test-concurrency=1 tests/browser-gate/login.browser.ts'
 
+# Run with the production page in Git history. Only its assets enter the new server.
+.PHONY: test-remote-old-page
+test-remote-old-page: check-remote-env remote-auth-candidate
+	@set -eu; old=d5e4dedd48ae99787ba2cf6df5fde238329cba2a; \
+	git cat-file -e "$$old:packages/remote/src/ui/shell/app.ts"; \
+	cid=$$(docker run --pull=never -d --rm --tmpfs /var/lib/postgresql/data -e POSTGRES_PASSWORD=postgres $(REMOTE_PG_IMAGE)); \
+	trap 'docker rm -f "$$cid" >/dev/null' EXIT; \
+	git archive "$$old:packages/remote" build.mjs package.json src | \
+	$(REMOTE_GATE_RUN) --pull=never --network "container:$$cid" -e DATABASE_URL=$(REMOTE_DB_SUPERUSER_URL) $(REMOTE_BROWSER_IMAGE) \
+		sh -ec 'mkdir old; tar -C old -xf -; pkg=/pkg; $(REMOTE_STANDALONE); \
+		ln -s /work/pkg/node_modules /work/old/node_modules; node /work/old/build.mjs; \
+		mkdir -p dist; cp -R /work/old/dist/ui dist/; \
+		nice -n 19 $(REMOTE_NODE_TEST) --test-concurrency=1 tests/browser-gate/old-page.browser.ts'
+
 .PHONY: test-remote-browser
 # The sign-in window cut from the page that opened it is only seen by the first target:
 # the browser gate runs both.

@@ -451,7 +451,25 @@ test('both brokers take stops during handover and only the fenced successor conf
   assert.equal(next.live.controlState.snapshot().stateGeneration, Number(before.state_generation));
 });
 
-test('a successor revokes the keys detached by a first stop on another broker', { skip }, async t => {
+async function legacyStop(live: LiveRuntime, id: string) {
+  const response = await live.request('/api/v1/kill', { method: 'POST',
+    body: JSON.stringify({ revokeKey: true, orderId: id }) });
+  assert.equal(response.status, 200);
+  const answer = await response.json();
+  assert.deepEqual([answer.orderId, answer.fenced, answer.persisted, answer.enforced], [id, true, true, true]);
+  assert.equal('workstationAcked' in answer, false);
+  assert.deepEqual(live.controlState.receipt!(id)!.revoked, []);
+  const row = await inspect(async c => (await c.query('select killed, revoked_node_fingerprints from remote.v1_control_state')).rows[0]);
+  assert.deepEqual(row, { killed: true, revoked_node_fingerprints: [] });
+  await live.audit.flush();
+  const audit = await inspect(c => c.query(
+    "select payload from audit.events where event='revoke-request-ignored' and payload->>'orderId'=$1", [id]));
+  assert.deepEqual(audit.rows.map(r => r.payload), [{
+    event: 'revoke-request-ignored', count: 1, orderId: id, opId: 'revoke:' + id, phase: 'outcome', outcome: 'refused',
+  }]);
+}
+
+test('a successor keeps both the site pin and the keys detached by a first stop on another broker', { skip }, async t => {
   await setup();
   const paired = siteKeys();
   const pin = siteKeys();
@@ -468,13 +486,10 @@ test('a successor revokes the keys detached by a first stop on another broker', 
   const b = await timedSite(t, undefined, pin);
   for (let i = 0; i < 4; i++) await b.beat();
   assert.equal((await recoveryPage(t, b.live, 'reactivate')).state.orderId, orderId);
-  const revokeId = 'cmV2b2tlLXNlY29uZC1pZA';
-  const res = await b.live.request('/api/v1/kill', { method: 'POST',
-    body: JSON.stringify({ revokeKey: true, orderId: revokeId }) });
-  assert.equal(res.status, 200);
-  const ban = [pin.publicKey, paired.publicKey].map(computeKeyFingerprint).sort();
-  assert.deepEqual(b.live.controlState.snapshot().revokedNodeFingerprints, ban);
-  assert.deepEqual([...b.live.controlState.receipt!(revokeId)!.revoked!].sort(), ban);
+  const secondId = 'cmV2b2tlLXNlY29uZC1pZA';
+  await legacyStop(b.live, secondId);
+  await legacyStop(b.live, secondId);
+  assert.deepEqual(b.live.controlState.snapshot().revokedNodeFingerprints, []);
 });
 
 test('a delayed claim retry cannot take over from the winner after losing the reply', { skip }, async t => {
@@ -789,34 +804,26 @@ for (const meshVersion of ['0.48.3', '0.48.5']) {
     assert.equal(killed || machine.killed(), false);
     assert.equal(tap.count('broker', 'kill'), 0);
     assert.equal(tap.count('broker', 'ready'), 2);
-    const remove = await live.request('/api/v1/kill', { method: 'POST',
-      body: JSON.stringify({ orderId: 'cmV2b2tlLXNlY29uZC1pZA', revokeKey: true }) });
-    assert.equal(remove.status, 200);
-    assert.equal((await remove.json()).workstationAcked, true);
-    assert.equal(machine.killed(), true);
-    assert.equal(tap.count('broker', 'kill'), 1);
-    assert.equal(tap.count('h2a', 'bye'), 1);
+    await legacyStop(live, 'cmV2b2tlLXNlY29uZC1pZA');
+    await eventually(async () => machine.status().state === 'handshake-busy', 'no retry after legacy stop');
+    assert.equal(machine.killed(), false);
+    assert.equal(tap.count('broker', 'kill'), 0);
+    assert.equal(tap.count('h2a', 'bye'), 0);
   });
 }
 
-test('removal reads the workstation bye before close and bans its key durably', { skip }, async t => {
+test('a legacy revoke request cuts the site without a workstation kill or key ban', { skip }, async t => {
   const { live, desk, beat } = await controlledSite(t);
-  const reply = live.request('/api/v1/kill', { method: 'POST', body: JSON.stringify({ orderId, revokeKey: true }) });
-  const kill = await desk.next('kill');
-  assert.equal(kill.killId, orderId);
-  desk.output('already in flight');
-  desk.acknowledge(kill.killId);
+  await legacyStop(live, orderId);
   await desk.closed;
-  const response = await reply;
-  assert.equal(response.status, 200);
-  assert.equal((await response.json()).workstationAcked, true);
+  assert.deepEqual(desk.all('kill'), []);
   await beat();
-  const fp = computeKeyFingerprint(live.config.publicKey);
-  assert.deepEqual(live.controlState.receipt!(orderId)!.revoked, [fp]);
   const refused = await workstation(t, live, [], 'err');
-  assert.equal(refused.first.retryable, false);
-  assert.equal(refused.first.code, 'public-key-revoked');
+  assert.deepEqual([refused.first.code, refused.first.retryable], ['handshake_busy', true]);
   assert.deepEqual(refused.all('ready'), []);
+  await recover(t, live, 'reactivate', beat);
+  await beat();
+  await workstation(t, live, ['s1']);
 });
 
 for (const miss of [false, true]) {
