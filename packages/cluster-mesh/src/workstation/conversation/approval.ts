@@ -5,7 +5,7 @@ import { fields, string, visibleTool, type Fields } from './claude-record.js';
 import { extractText, wireToolName } from './wire-text.js';
 import { HIDDEN, screened } from './masking.js';
 
-export const SEND_ANSWERS = false;
+export const SEND_ANSWERS = true;
 export type Details = Pick<SxApproval, 'toolName' | 'target' | 'detail' | 'scope' | 'argsDigest' | 'requestId'>;
 type Description = { prompt: string; id?: string; content: Details; exact?: Details; options?: number };
 
@@ -179,7 +179,7 @@ function allowedInput(tool: string, data: Fields): number | null {
       for (const option of q.options.map(fields)) {
         if (!only(option, 'label', 'description') || !nonblank(option.label) ||
             typeof option.description !== 'string') return null;
-        labels.add(string(option.label));
+        labels.add(string(option.label).trim());
       }
       return labels.size === q.options.length ? labels.size : null;
     }
