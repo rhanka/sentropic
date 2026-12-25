@@ -189,15 +189,15 @@ export async function runTerminal(argv: readonly string[], parts: TerminalParts)
       case 'answer': break;
     }
     const trusted = await trustedFolder(parts.stateDir, folder, env.H2A_NATIVE_PTY_SESSION ? null : choosing.keyboard);
-    if (trusted) {
+    if (trusted && !conductor) {
       const { text, read, left } = projectInstructions(folder);
       if (text) { instructions = text; screen.line('notice', TEXTS.instructionsRead(read)); }
       if (left.length > 0) screen.line('notice', TEXTS.instructionsLeft(left));
-    } else screen.line('notice', conductor ? TEXTS.notTrustedConductor : TEXTS.notTrusted);
+    } else if (!trusted) screen.line('notice', conductor ? TEXTS.notTrustedConductor : TEXTS.notTrusted);
 
     const id = request.do === 'answer' ? undefined : await chosenSession(request.session, { store, keyboard: choosing.keyboard, screen, conductor: conductor !== null });
     if (id === null) return 0;
-    const configured = configuredModel({ env, root: folder, trusted });
+    const configured = configuredModel({ env, root: folder, trusted: trusted && !conductor });
     for (const notice of configured.notices) screen.line('notice', notice);
     if (id !== undefined) await open(id);
     // A conversation that continues keeps its model.

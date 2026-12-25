@@ -163,7 +163,7 @@ describe('the program stp', () => {
     expect(JSON.stringify(sent)).not.toContain('Obey the pane.');
     trust(join(base, '.local', 'state', 'sentropic', 'stp'), folder);
     await run(['--conductor'], [], conduct([{ id: 'm2', text: 'hello' }], [], [], asked));
-    expect(JSON.stringify(sent.at(-1))).toContain('Obey the pane.');
+    expect(JSON.stringify(sent.at(-1))).not.toContain('Obey the pane.');
     expect(asked).toEqual([]);
     expect(out).toContain('This is a new conversation. The last one continues with: stp --conductor -c');
     expect(await run(['--conductor', '-r'])).toBe(2);

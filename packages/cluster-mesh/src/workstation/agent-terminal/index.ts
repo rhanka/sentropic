@@ -90,7 +90,7 @@ export async function runStp(argv: readonly string[], options: ProgramOptions = 
     const hands = works ? createHands({ folder, canAsk, single: conducts, closedSpace: { home, env }, command: { env } }) : null, store = works ? createSessionStore({ folder, env }) : null;
     const createAgent = works ? options.createAgent ?? await loadAgent() : null;
     const models = options.models ?? createModels({ stateDir, folder, env, idleMs: gatewayIdleMs(env) });
-    const { settings, notices } = conductorSettings(env);
+    const { settings, notices } = conductorSettings(env, conducts);
     const messages = options.parts?.messages === undefined ? createMessages({ folder, env, ...(conducts && { conductor: { name: settings.name } }) }) : options.parts.messages;
     const keyboard = options.parts?.keyboard ?? (process.stdin.isTTY && process.stdout.isTTY ? createKeyboard({ input: process.stdin, output: process.stdout }) : null);
     // Its lines come while the owner may be typing.

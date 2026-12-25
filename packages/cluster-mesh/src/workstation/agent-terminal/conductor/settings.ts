@@ -1,9 +1,10 @@
-import { ownerValues } from '../models/config.js';
+import { ownerList, type OwnerList } from './list.js';
 import type { Env } from '../models/h2a.js';
 import { TEXTS } from '../terminal/texts.js';
 import type { BudgetLimits } from './budget.js';
 
 export interface ConductorSettings extends BudgetLimits {
+  readonly list?: OwnerList;
   /** Name in the lists of h2a. */
   readonly name: string | null;
   /** 0: no loop. */
@@ -14,8 +15,9 @@ export interface ConductorSettings extends BudgetLimits {
  * `conductor` in the configuration file of the owner. A repository never sets it. The usual budget of one hour: about
  * 40,000 tokens for one message, twelve messages and three regular looks, with some room.
  */
-export function conductorSettings(env: Env): { readonly settings: ConductorSettings; readonly notices: readonly string[] } {
-  const own = ownerValues(env).conductor, notices: string[] = [];
+export function conductorSettings(env: Env, active = true): { readonly settings: ConductorSettings; readonly notices: readonly string[] } {
+  const list = active ? ownerList(env) : undefined;
+  const own = list?.values.conductor, notices: string[] = list ? [list.notice] : [];
   const given = (typeof own === 'object' && own !== null ? own : {}) as Record<string, unknown>;
   const take = <T>(name: string, usual: T, fits: (value: unknown) => boolean): T => {
     if (given[name] === undefined) return usual;
@@ -25,6 +27,7 @@ export function conductorSettings(env: Env): { readonly settings: ConductorSetti
   };
   const count = (from: number, to: number) => (value: unknown): boolean => Number.isSafeInteger(value) && (value as number) >= from && (value as number) <= to;
   const settings: ConductorSettings = {
+    list,
     name: take<string | null>('name', null, (value) => typeof value === 'string' && /^\w[\w.-]{0,59}$/.test(value)),
     coordinator: take<string | null>('coordinator', null, (value) => typeof value === 'string' && /^[\w.-]+:[\w.:~-]{1,200}$/.test(value)),
     everyMinutes: take('everyMinutes', 20, count(0, 1440)),
