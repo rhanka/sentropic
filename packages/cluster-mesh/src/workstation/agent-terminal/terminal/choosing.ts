@@ -55,13 +55,16 @@ export async function modelMenu(parts: ChoosingParts, offerToKeep: boolean): Pro
   let local = models.local?.() ?? [];
   for (;;) {
     // The models with tools first.
-    const rows = (local.length ? local : await models.models()).filter(usable).sort((a, b) => Number(a.state === 'answers') - Number(b.state === 'answers'));
-    if (rows.length === 0) {
+    const offered = local.length ? local : await models.models();
+    const rows = offered.filter(usable).sort((a, b) => Number(a.state === 'answers') - Number(b.state === 'answers'));
+    const unavailable = offered.filter(row => row.local && !usable(row));
+    if (rows.length === 0 && !local.length) {
       screen.line('warning', TEXTS.noModel);
       if (!await seatMenu(parts)) return null;
       continue;
     }
-    screen.text([TEXTS.modelsTitle, ...rows.map((row, index) => TEXTS.modelRow(String(index + 1), row))].join('\n'));
+    screen.text([...(rows.length ? [TEXTS.modelsTitle] : []), ...rows.map((row, index) => TEXTS.modelRow(String(index + 1), row)),
+      ...unavailable.map(row => TEXTS.modelRow('-', row))].join('\n'));
     const choice = await pick(keyboard, screen, local.length ? TEXTS.localPrompt : TEXTS.modelPrompt, rows.length, local.length ? ['s', 'g'] : ['s']);
     if (choice === 'g') { local = []; continue; }
     if (choice === 's') { await seatMenu(parts); continue; }
@@ -83,7 +86,7 @@ export async function startModel(parts: ChoosingParts, wanted: string | null, co
   const { screen, models, keyboard } = parts;
   const local = models.local?.() ?? [];
   if (local.length && wanted === null && keyboard) return modelMenu(parts, !configured);
-  const rows = local.length || (wanted && models.local && programOf(wanted)) ? local : await models.models();
+  const rows = local.some(usable) || (wanted && models.local && programOf(wanted)) ? local : await models.models();
   const found = wanted === null ? null : rows.find(({ id }) => id === wanted) ?? await models.find(wanted);
   const choice = chooseStart(wanted, found, rows);
   if (choice.kind === 'use') return choice.row;
@@ -108,9 +111,9 @@ export async function namedModel({ screen, models }: ChoosingParts, words: strin
   }
   if (usable(row)) return row;
   // The refusal of a provider is kept. Only these words of the owner send one more call.
-  if (row.state === 'down' && again === TEXTS.anywayWord) return models.tryAgain(row);
+  if (!row.local && row.state === 'down' && again === TEXTS.anywayWord) return models.tryAgain(row);
   screen.line('warning', TEXTS.modelRefused(row.id, row.note ?? ''));
-  if (row.state === 'down') screen.line('notice', TEXTS.anywayHint(row.id));
+  if (!row.local && row.state === 'down') screen.line('notice', TEXTS.anywayHint(row.id));
   return null;
 }
 

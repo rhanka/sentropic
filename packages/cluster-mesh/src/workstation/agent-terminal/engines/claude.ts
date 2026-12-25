@@ -24,7 +24,8 @@ export const claude: Program = {
     // No inherited API key, provider overrides, tracing, node preload or other agent's identity.
     const childEnv = { HOME: env.HOME, PATH: env.PATH, LANG: env.LANG, DISABLE_AUTOUPDATER: '1',
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' };
-    return turn => launch(file, childEnv, turn, env);
+    return { state: 'ready', note: 'installed, stp tools available. Pinned ID. Login and managed policy unchecked.',
+      run: turn => launch(file, childEnv, turn, env) };
   },
 };
 
