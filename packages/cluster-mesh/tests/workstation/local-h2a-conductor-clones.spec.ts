@@ -1,10 +1,12 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { conductorSeatActors, fixtureCommit } from './fixtures/conductor-seat-store.js';
 import { switchAgent } from '../../src/workstation/local/h2a/runtime/agent-switch.js';
+import { observeProcess } from '../../src/workstation/local/h2a/runtime/handover/admission.js';
+import { writePresence } from '../../src/workstation/local/h2a/runtime/local-files/presence.js';
 import { grantConductorSeat, revokeConductorSeat } from '../../src/workstation/local/h2a/runtime/governance/operator-seat-grant.js';
 import { reconcileDeadConductorClaim } from '../../src/workstation/local/h2a/runtime/governance/reconcile.js';
 import { resolveSeatWorkspace, transferConductorSeat } from '../../src/workstation/local/h2a/runtime/governance/seat-conductor.js';
@@ -18,7 +20,11 @@ import { createMcpServer, type McpServer } from '../../src/workstation/local/h2a
 // The disposable test image has no machine id.
 vi.mock('node:fs', async (original) => {
   const fs = await original<typeof import('node:fs')>();
-  return { ...fs, default: fs, readFileSync: (path: string, ...rest: []) =>
+  return { ...fs, default: fs,
+    // Sandboxes may mount an empty /tmp/.git even above non-repository fixtures.
+    lstatSync: (path: string, options?: { throwIfNoEntry: false }) =>
+      path === '/tmp/.git' && options?.throwIfNoEntry === false ? undefined : fs.lstatSync(path, options),
+    readFileSync: (path: string, ...rest: []) =>
     path === '/etc/machine-id' || path === '/var/lib/dbus/machine-id' ? 'c4'.repeat(16) : fs.readFileSync(path, ...rest) };
 });
 
@@ -62,12 +68,15 @@ function fixture(count = 2) {
     const invoke = (fn: () => unknown) => fn();
     const server = createMcpServer({
       root, workspaceRoot: path, sendContext: agent, sessions: { autoHeartbeat: false,
+        ...(mode === 'sealed' ? { sealSigner: () => agent,
+          provider: () => ({ providerTransport: 'central' as const, attachmentId: 'attached' }) } : {}),
         ...(mode === 'stdio' ? { provider: () => ({ providerTransport: 'stdio' as const, providerEvidence: evidence }) } : {}) },
       identity: { status: () => ready, retry: () => false } as never,
       participant: mode === 'direct' ? undefined : { call: invoke, ...(mode === 'read' ? { read: invoke } : {}) } as never,
     });
     servers.push(server);
     const row = server.sessions.open({
+      ...(mode === 'sealed' ? { startTime: observeProcess(process.pid).startTime } : {}),
       instance, sessionId, pid: process.pid, host: 'claude', workspace: { id, path, host: 'claude', label: 'fixture' },
       launchContext: { cwd: path, command: 'fixture', tmux: { session: instance, pane: '%1' } },
     });
@@ -129,6 +138,33 @@ describe.skipIf(process.platform !== 'linux')('one conductor per local clone', (
       expect(journal()).toBe(bytes);
     });
   }
+
+  it('reattaches B under a new session ID while A keeps its live grant', async () => {
+    const { a, b, main, copy, open, grant, journal } = fixture();
+    const left = open(a, main);
+    const original = grant(a, main);
+    const before = open(b, copy, 'sealed');
+    const right = grant(b, copy);
+    const bytes = journal();
+    before.close();
+    const after = open(b, copy, 'sealed', undefined, '-restart');
+    expect(after.row.sessionId).not.toBe(before.row.sessionId);
+    expect(after.row.attachmentSeal).toBeTruthy();
+    expect(await after.query()).toMatchObject({ conductor: b.instance, grantId: right.grantId });
+    expect(await left.query()).toMatchObject({ conductor: a.instance, grantId: original.grantId });
+    expect(journal()).toBe(bytes);
+  });
+
+  it('drops a fresh A presence with an exited PID and accepts B’s verified claim', () => {
+    const { root, a, b, main, copy, open, grant } = fixture();
+    const owner = open(a, main);
+    grant(a, main);
+    const exited = spawnSync('true');
+    expect(exited.status).toBe(0);
+    writePresence(root, { ...owner.row, pid: exited.pid, heartbeatAt: new Date().toISOString() });
+    expect(handleConductor(root, { workspacePath: main })).toMatchObject({ conductor: null, candidates: [] });
+    expect(open(b, copy, 'stdio').claim()).toMatchObject({ claimedBy: b.instance });
+  });
 
   it('refuses a bare claim without provider evidence', () => {
     const { open, a, main, b, copy } = fixture();
@@ -216,6 +252,31 @@ describe.skipIf(process.platform !== 'linux')('one conductor per local clone', (
 });
 
 describe.skipIf(process.platform !== 'linux')('delegation boundaries', () => {
+  it('still allows CONTROL to delegate outside any repository', () => {
+    const { grantor, open } = fixture();
+    const dir = mkdtempSync('/tmp/vibe-control-');
+    try {
+      const target = join(dir, 'child');
+      mkdirSync(target);
+      expect(open(grantor, dir, 'direct', 'plain').delegate(target)).not.toThrow();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  for (const location of ['target', 'parent']) {
+    it(`refuses delegation when Git cannot identify the clone at the ${location}`, () => {
+      const { a, main, grant, open } = fixture();
+      const outer = open(a, main);
+      grant(a, main);
+      const nested = join(main, 'nested');
+      const target = location === 'target' ? nested : join(nested, 'child');
+      mkdirSync(target, { recursive: true });
+      writeFileSync(join(nested, '.git'), 'gitdir: missing\n');
+      expect(outer.delegate(target)).toThrow(/cannot identify the target Git clone/);
+    });
+  }
+
   for (const occupied of [false, true]) {
     it(`refuses the enclosing clone when the nested seat is ${occupied ? 'occupied' : 'vacant'}`, () => {
       const { a, b, main, copy, grantor, grant, open } = fixture();
