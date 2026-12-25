@@ -31,3 +31,6 @@ body {
 @media (max-width: 48rem) {
   #terminal-output { block-size: 38dvh; }
 }
+
+/* Proof of pane A0: the host gives the height, the pane shares it. */
+#pane-proof { height: 100dvh; }
