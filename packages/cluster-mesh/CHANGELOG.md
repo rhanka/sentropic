@@ -2,6 +2,16 @@
 
 ## 0.52.0
 
+- Remote masks recognized secrets on the workstation before sharing a
+  conversation. The local consent prompt warns that values continued on the
+  next line can still escape detection. Terminal output remains raw.
+- A password option or quoted Authorization header can now leave the rest
+  of a continued command readable. Masking also catches a line break inside
+  a URL password, just before `@`, or in an incomplete `ghp_` token.
+- Live and paged answer text must come from the conversation reader.
+  Passing raw text to the generic event helper no longer authorizes sending it.
+- The short status line shows the reason after `stopped`, for example
+  `link=stopped:hard-expired`. An ordinary `down` still shows `link=stopped`.
 - After `/clear`, the pane hides the previous conversation's name even when Claude keeps it through the first question.
 - After a clean site shutdown, failed connections before the greeting follow
   ordinary retry delays. A lost authentication or activation reply still

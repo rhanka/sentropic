@@ -3,6 +3,28 @@
 Injectable Cluster Mesh control-plane contracts and a functional single-instance
 runtime.
 
+## Sharing a Claude conversation with Remote
+
+The workstation asks for consent before sharing existing and future exchanges
+with the site. This includes prompts, replies, tool calls and results, permission
+requests and the session title. The current agreement is `masked-history-v3`.
+An older grant still allows the terminal but requires fresh consent for history.
+
+The workstation replaces recognized passwords, keys and tokens with `[masked]`
+before sending conversation text. For example, `curl --password=violet url`
+becomes `curl --password=[masked] url`. A quoted Authorization header can span
+lines without hiding the next argument. Ambiguous assignments can hide a
+whole line. Live text can pause while the next word resolves a possible
+line break in a URL password or GitHub token.
+
+**Unrecognized secrets can reach the site unchanged.** Check free sentences,
+unfamiliar formats, encoded values and values continued on the next line or
+in another message. The terminal view shows the raw terminal, including secrets.
+
+The short status line includes the reason for an unexpected stop. For example,
+`link=stopped:hard-expired` indicates that the agreement expired. An ordinary
+`down` leaves the line at `link=stopped`.
+
 ## Compatibility and releases
 
 Sentropic owns this package and its releases in `rhanka/sentropic`. Starting with
