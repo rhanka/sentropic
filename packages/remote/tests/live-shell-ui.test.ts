@@ -928,4 +928,3 @@ test('should grant the catalogue credit again when a restricted connection becom
   fixture.sockets[0].emit(connState([]));
   assert.equal(credits(), 2, 'the return of the site grants the catalogue credit again');
 });
-
