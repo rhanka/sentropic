@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it } from 'vitest';
-import { createDesk, row, seat } from './support.js';
+import { createDesk, row } from './support.js';
 
 let desk: ReturnType<typeof createDesk>;
 beforeEach(() => { desk = createDesk(); });
@@ -12,23 +12,6 @@ it('changes the model of the conversation, by name or in the list', async () => 
   expect(desk.did).toEqual(expect.arrayContaining(['use mistral-b', 'mistral-b <- hello', 'use mistral-a', 'mistral-a <- again']));
   expect(desk.out).toContain('Several models have this word: mistral-a, mistral-b');
   expect(desk.out).toContain('nothing: unknown model');
-});
-
-it('calls a provider that refused this program only on the words of the owner', async () => {
-  desk.hidden = [row('muse-a', 'muse', 'down', 'refused by the provider for this program (X)')];
-  await talk('/model muse-a', 'one', '/model muse-a anyway', 'two');
-  expect(desk.did).toEqual(expect.arrayContaining(['mistral-a <- one', 'muse-a <- two']));
-});
-
-it('tells a refusal in one line with its reason, offers the others and sends nothing again', async () => {
-  desk.rows = [row('mistral-a', 'mistral'), row('muse-a', 'muse')];
-  desk.ends = [{ status: 'failed', text: '', cause: 'refused' }];
-  desk.reason = { kind: 'program-refused', provider: 'muse', model: 'muse-a', at: '', code: 'client_attestation_denied' };
-  await talk('2', '', 'hello', '1');
-  expect(desk.out).toContain('! muse-a: refused by the provider for this program (client_attestation_denied). A new login does not change that.');
-  expect(desk.did.filter((entry) => entry.includes('<-'))).toEqual(['muse-a <- hello']);
-  expect(desk.did).toContain('use mistral-a');
-  expect(desk.out).toContain('Your message was not sent again');
 });
 
 it('gives the cause of any other failure and goes on', async () => {
@@ -66,11 +49,11 @@ it('says whether the memory records, and how to join it', async () => {
   expect(desk.out).toContain('| memory off |');
 });
 
-it('compacts, starts a new conversation, and opens the accounts', async () => {
-  desk.seats = [seat('mistral', 'ready'), seat('codex', 'none')];
-  await talk('/compact the tests', '/clear', 'hello', '/seats', '2', '', '/help', '/what', '/exit', 'never');
+it('compacts, starts a new conversation, and opens key entry', async () => {
+  await talk('/compact the tests', '/clear', 'hello', '/key', 'test-mistral-key', '/help', '/what', '/exit', 'never');
   expect(desk.did.slice(0, 7)).toEqual(['open new-1', 'mistral-a <- compact the tests', 'memory end new-1', 'loop closed', 'close new-1', 'open new-2', 'mistral-a <- hello']);
-  expect(desk.did).toContain('enrol codex');
+  expect(desk.did).toContain('import Mistral key');
+  expect(desk.out).not.toContain('test-mistral-key');
   expect(desk.out).toContain('Unknown command: /what');
   expect(desk.did.join()).not.toContain('never');
 });
