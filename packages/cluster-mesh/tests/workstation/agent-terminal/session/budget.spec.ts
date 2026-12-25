@@ -48,6 +48,9 @@ it('counts the last allowed turn once, across concurrent conversations, restarts
   expect(again.reason).toBe('turnsPerDay');
   expect(again.daily).toEqual({ turns: 2, tokens: 0 });
   clock.seconds = 100 + 86400;
+  await again.check(true);
+  expect(again.daily.turns).toBe(1);
+  expect(again.reason).toBeUndefined();
   expect(await open().begin(true)).toBe(true);
 });
 
