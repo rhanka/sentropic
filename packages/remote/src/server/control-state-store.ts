@@ -467,10 +467,8 @@ export interface PgControlStateStoreOptions {
 }
 
 interface Binding {
-  stop?: LastStop;
-  kill: boolean;
-  quarantine: boolean;
-  orderId?: string;
+  latch: ControlLatch;
+  at: number;
   overlap: boolean;
   revoked: string[];
 }
@@ -491,8 +489,7 @@ export class PgControlStateStore implements ControlStateStore {
   readonly #latches: Record<ControlLatch, boolean> = {
     killed: false, quarantined: false,
   };
-  /** Restrictive transitions issued here and not yet committed, as a bitmap. */
-  #pending: Binding = { kill: false, quarantine: false, overlap: false, revoked: [] };
+  readonly #pending = new Map<string, Binding>();
   readonly #revoked = new Set<string>();
   #overlapObserved = false;
   #stateGeneration = 0;
@@ -528,15 +525,16 @@ export class PgControlStateStore implements ControlStateStore {
   }
 
   snapshot(): ControlStateSnapshot {
-    const killed = this.#latches.killed;
-    const quarantined = this.#latches.quarantined;
+    const pending = [...this.#pending.values()];
+    const killed = this.#latches.killed || pending.some(order => order.latch === 'killed');
+    const quarantined = this.#latches.quarantined || pending.some(order => order.latch === 'quarantined');
     return Object.freeze({
       mode: modeOf(killed, quarantined),
       stateGeneration: this.#stateGeneration,
       killed,
       quarantined,
-      overlapObserved: this.#overlapObserved,
-      revokedNodeFingerprints: Object.freeze([...this.#revoked].sort()),
+      overlapObserved: this.#overlapObserved || pending.some(order => order.overlap),
+      revokedNodeFingerprints: Object.freeze([...new Set([...this.#revoked, ...pending.flatMap(order => order.revoked)])].sort()),
       persisted: !this.pendingRestrictive(),
       updatedAtMs: this.#updatedAtMs,
       ...(this.#lastStop && { lastStop: this.#lastStop }),
@@ -554,12 +552,11 @@ export class PgControlStateStore implements ControlStateStore {
   }
 
   isKeyRevoked(fingerprint: string): boolean {
-    return this.#revoked.has(fingerprint);
+    return this.#revoked.has(fingerprint) || [...this.#pending.values()].some(order => order.revoked.includes(fingerprint));
   }
 
   pendingRestrictive(): boolean {
-    const pending = this.#pending;
-    return pending.kill || pending.quarantine || pending.overlap || pending.revoked.length > 0;
+    return this.#pending.size > 0;
   }
 
   async load(): Promise<boolean> {
@@ -605,32 +602,13 @@ export class PgControlStateStore implements ControlStateStore {
   }
 
   async restrict(latch: ControlLatch, options: RestrictOptions = {}): Promise<RestrictResult> {
-    // 0 ms local fence, before any await: the latch is effective immediately.
-    // BLOCKER-4: the generation is NOT invented here. It stays at the last
-    // durable value until the flush below commits and the `RETURNING
-    // state_generation` row is adopted — so the snapshot never advertises a
-    // generation PostgreSQL has not confirmed.
-    this.#latches[latch] = true;
-    if (latch === 'quarantined' && options.overlapObserved) this.#overlapObserved = true;
-    const fingerprint = options.revokeKeyFingerprint;
-    if (fingerprint) this.#revoked.add(fingerprint);
-    this.#updatedAtMs = this.#now();
-
-    const binding = this.#pending;
-    binding.orderId ??= randomBytes(16).toString('base64url');
-    const stop = stopFor(latch, this.#updatedAtMs);
-    if (stop) binding.stop = this.#lastStop = stop;
-    if (latch === 'killed') binding.kill = true;
-    if (latch === 'quarantined') binding.quarantine = true;
-    if (latch === 'quarantined' && options.overlapObserved) binding.overlap = true;
-    if (fingerprint && !binding.revoked.includes(fingerprint)) binding.revoked.push(fingerprint);
-    for (const key of options.revokeAdditionalKeys ?? []) {
-      this.#revoked.add(key);
-      if (!binding.revoked.includes(key)) binding.revoked.push(key);
+    const id = options.orderId ?? randomBytes(16).toString('base64url');
+    if (!this.receipt(id) && !this.#pending.has(id)) {
+      const revoked = new Set(options.revokeAdditionalKeys);
+      if (options.revokeKeyFingerprint) revoked.add(options.revokeKeyFingerprint);
+      this.#pending.set(id, { latch, at: this.#now(), overlap: !!options.overlapObserved, revoked: [...revoked] });
+      this.#observer?.('local');
     }
-
-    // A heartbeat can return while the local write is still pending.
-    this.#observer?.('local');
     const persisted = await this.#flush();
     return { fenced: true, persisted, stateGeneration: this.#stateGeneration };
   }
@@ -678,9 +656,7 @@ export class PgControlStateStore implements ControlStateStore {
       const committed = toNumber(row.state_generation);
       // A heartbeat may already have merged a newer restriction. Never
       // erase it, even for the duration of the reload.
-      const restrictedAgain = target === 'killed' ? this.#pending.kill :
-        this.#pending.quarantine;
-      if (this.#stateGeneration <= committed && !restrictedAgain) {
+      if (this.#stateGeneration <= committed) {
         this.#latches[target] = false;
       }
       this.#stateGeneration = Math.max(this.#stateGeneration, committed);
