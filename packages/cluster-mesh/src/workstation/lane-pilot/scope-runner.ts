@@ -110,13 +110,15 @@ export function reapOrphanedLanes(stateDir: string, deps: ReaperDeps = {}): read
     const receipt: HeadlessLaneReceipt = {
       schema: LANE_RECEIPT_SCHEMA, runId: m.runId, laneName: m.laneName, conductor: m.conductor,
       profile: m.profile, state: 'failed', code: 'lane-supervisor-died',
-      reason: `supervisor pid ${m.supervisorPid} exited before writing terminal receipt`,
-      retrySafe: false, requestedModel: 'unknown', effectiveModel: 'unknown',
+      reason: m.profile === 'stp' && existsSync(join(runsDir, m.runId + '.stdout.log'))
+        ? 'Answer exists without a terminal receipt.' : `supervisor pid ${m.supervisorPid} exited before writing terminal receipt`,
+      retrySafe: false, requestedModel: m.requestedModel ?? 'unknown', effectiveModel: m.profile === 'stp' ? '' : 'unknown',
+      ...(m.profile === 'stp' && { jobId: m.laneName }),
       ...(m.scopeUnit ? { scopeUnit: m.scopeUnit } : {}),
       ...(m.supervisorUnit ? { supervisorUnit: m.supervisorUnit } : {}),
       gateWaitMs: 0, runDurationMs: 0, denials: 0, auditedCommits: [],
       allowDocker: m.allowDocker, ...(m.dockerApproval ? { dockerApproval: m.dockerApproval } : {}),
-      networkMode: 'shared-loopback-deferred-m1', nodeVersion: process.versions.node,
+      networkMode: m.profile === 'stp' ? 'none' : 'shared-loopback-deferred-m1', nodeVersion: process.versions.node,
       logs: { stdout: join(runsDir, `${m.runId}.stdout.log`), stderr: join(runsDir, `${m.runId}.stderr.log`) },
       resultPath: m.resultPath,
     };
