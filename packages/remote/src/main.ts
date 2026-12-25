@@ -628,11 +628,8 @@ export function createMondayRemoteRuntime(
     }
     if (!before.killed && snap.killed) {
       // A site stop closes silently, even when committed by another broker.
-      const latest = Object.entries(source.control_orders ?? {})
-        .filter(([, order]) => order.operation === 'killed')
-        .sort(([, a], [, b]) => Number(b.generation) - Number(a.generation))[0];
-      void trunk.killAll({ reason: 'killed', persist: false, orderId: latest?.[0],
-        revokeKey: !!latest?.[1].revoked?.length }).catch(() => undefined);
+      void trunk.killAll({ reason: 'killed', persist: false, orderId: snap.orderId,
+        revokeKey: controlState.isKeyRevoked(trunk.keyFingerprint) }).catch(() => undefined);
     }
     const revoked = snap.revokedNodeFingerprints.length !== before.revokedNodeFingerprints.length;
     const added = (!before.killed && snap.killed) || (!before.quarantined && snap.quarantined);

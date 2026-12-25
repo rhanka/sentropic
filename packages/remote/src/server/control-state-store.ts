@@ -37,6 +37,7 @@ export type ControlPermitRefusal =
 
 export interface ControlStateSnapshot {
   readonly lastStop?: LastStop;
+  readonly orderId?: string;
   readonly mode: ControlMode;
   /** Monotonic, incremented by every transition. */
   readonly stateGeneration: number;
@@ -318,6 +319,7 @@ export class InMemoryControlStateStore implements ControlStateStore {
     killed: false, quarantined: false,
   };
   readonly #orders = new Map<string, OrderReceipt>();
+  #orderId?: string;
   receipt(id: string) { return this.#orders.get(id); }
   readonly #revoked = new Set<string>();
   #overlapObserved = false;
@@ -335,6 +337,7 @@ export class InMemoryControlStateStore implements ControlStateStore {
     this.#now = options.now ?? Date.now;
     this.#updatedAtMs = options.initial?.updatedAtMs ?? this.#now();
     this.#lastStop = options.initial?.lastStop;
+    this.#orderId = options.initial?.orderId;
     this.#stateGeneration = options.initial?.stateGeneration ?? 0;
     this.#fencedThroughGeneration = options.initial?.fencedThroughGeneration ?? 0;
     this.#brokerGeneration = options.initial?.brokerGeneration ?? 0;
@@ -360,6 +363,7 @@ export class InMemoryControlStateStore implements ControlStateStore {
       overlapObserved: this.#overlapObserved,
       revokedNodeFingerprints: Object.freeze([...this.#revoked].sort()),
       persisted: this.#dbAvailable,
+      ...(killed && this.#orderId && { orderId: this.#orderId }),
       updatedAtMs: this.#updatedAtMs,
       ...(this.#lastStop && { lastStop: this.#lastStop }),
       fencedThroughGeneration: this.#fencedThroughGeneration,
@@ -414,6 +418,7 @@ export class InMemoryControlStateStore implements ControlStateStore {
     const id = options.orderId ?? randomBytes(16).toString('base64url');
     if (this.#orders.has(id)) return { fenced: true, persisted: true, stateGeneration: this.#stateGeneration };
     this.#latches[latch] = true;
+    if (latch === 'killed') this.#orderId = id;
     if (options.revokeKeyFingerprint) this.#revoked.add(options.revokeKeyFingerprint);
     for (const key of options.revokeAdditionalKeys ?? []) this.#revoked.add(key);
     if (options.overlapObserved) this.#overlapObserved = true;
@@ -513,6 +518,7 @@ export class PgControlStateStore implements ControlStateStore {
   #updatedAtMs = 0;
   #lastStop?: LastStop;
   #orders: Record<string, OrderReceipt> = {};
+  #orderId?: string;
   receipt(id: string) { return Object.hasOwn(this.#orders, id) ? this.#orders[id] : undefined; }
   #loaded = false;
   #dbReachable = true;
@@ -541,6 +547,7 @@ export class PgControlStateStore implements ControlStateStore {
   snapshot(): ControlStateSnapshot {
     const pending = [...this.#pending.values()];
     const killed = this.#latches.killed || pending.some(order => order.latch === 'killed');
+    const orderId = killed && ([...this.#pending].findLast(([, order]) => order.latch === 'killed')?.[0] ?? this.#orderId);
     const quarantined = this.#latches.quarantined || pending.some(order => order.latch === 'quarantined');
     return Object.freeze({
       mode: modeOf(killed, quarantined),
@@ -550,6 +557,7 @@ export class PgControlStateStore implements ControlStateStore {
       overlapObserved: this.#overlapObserved || pending.some(order => order.overlap),
       revokedNodeFingerprints: Object.freeze([...new Set([...this.#revoked, ...pending.flatMap(order => order.revoked)])].sort()),
       persisted: !this.pendingRestrictive(),
+      ...(orderId && { orderId }),
       updatedAtMs: this.#updatedAtMs,
       ...(this.#lastStop && { lastStop: this.#lastStop }),
       fencedThroughGeneration: this.#fencedThroughGeneration,
@@ -753,7 +761,18 @@ export class PgControlStateStore implements ControlStateStore {
   #mergeRow(row: DurableControlRow): void {
     const rowGen = toNumber(row.state_generation);
     if (rowGen >= this.#stateGeneration) {
-      this.#orders = row.control_orders ?? this.#orders;
+      if (row.control_orders) {
+        this.#orders = row.control_orders;
+        // JSONB object order carries no chronology. A takeover also advances
+        // state_generation, so the current stop may predate that generation.
+        if (row.killed && (!this.#orderId || rowGen > this.#stateGeneration)) {
+          this.#orderId = undefined;
+          for (const [id, receipt] of Object.entries(this.#orders)) {
+            if (receipt.operation === 'killed' && (!this.#orderId ||
+              Number(receipt.generation) > Number(this.#orders[this.#orderId].generation))) this.#orderId = id;
+          }
+        }
+      }
       if (row.killed !== undefined) this.#latches.killed = row.killed;
       if (row.quarantined !== undefined) this.#latches.quarantined = row.quarantined;
       this.#overlapObserved ||= Boolean(row.overlap_observed);
