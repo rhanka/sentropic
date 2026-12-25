@@ -3,7 +3,7 @@ import { hasLivePresenceOwner } from "../local-files/presence.js";
 import { observeProcess } from "../handover/admission.js";
 import { createLocalStore } from "../local-files/store.js";
 import { legacyPathWorkspaceId } from "../identity/workspace-id.js";
-import { readTrustMachineId, resolveLocalRepoBinding } from "../onboarding-core.js";
+import { readTrustMachineId, resolveLocalRepoBinding, type LocalRepoBinding } from "../onboarding-core.js";
 import { claimJournal, foldActiveClaims, isPreCutoffRow, isQualifiedLegacyClaim, LEGACY_CLAIM_ASSURANCE, normalizeGitCommonDir, rowMatchesGitCommonDir, type ConductorSeatAssurance } from "./claims.js";
 import { isLegacyClaimSupersededByGrant, resolveActiveOperatorGrant } from "./operator-seat-grant.js";
 import type { H2ASession } from "../../session.js";
@@ -75,6 +75,17 @@ function liveOwner(session: H2ASession, bootId: string | null | undefined, bootT
   const epoch = { ...(bootId !== undefined ? { bootId } : {}), ...(bootTimeMs !== undefined ? { bootTimeMs } : {}) };
   const seen = observeProcess(session.pid).startTime;
   return hasLivePresenceOwner(session, epoch) && (seen === undefined || session.startTime === undefined || seen === session.startTime);
+}
+
+/** A read may select a clone from a matching main-worktree folder. Never rewrite a presence or a write. */
+export function verifiedConductorRoot(workspaceId: string, binding: LocalRepoBinding | undefined): string | undefined {
+  return binding && !binding.isLinkedWorktree && canonicalAddress(binding.workspaceId) === canonicalAddress(workspaceId)
+    ? binding.repoMainRoot : undefined;
+}
+
+export function conductorRootForPath(workspaceId: string, path?: string): string | undefined {
+  if (typeof path !== "string" || !path) return undefined;
+  return verifiedConductorRoot(workspaceId, resolveLocalRepoBinding(path, readTrustMachineId() ?? ""));
 }
 
 export function conductorFor(opts: ConductorForOptions): ConductorResolution {
