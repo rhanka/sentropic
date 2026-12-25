@@ -96,10 +96,6 @@ export interface RemoteRunnerRecord {
 
 export interface RemoteRunnerRecordOptions extends NodeKeyOptions, ExclusionsLocationOptions {}
 
-export function runnerSlot(options: RemoteRunnerRecordOptions): string | null {
-  return readRunnerLockOwner(options)?.token ?? null;
-}
-
 function uid(): number | undefined {
   return typeof process.getuid === "function" ? process.getuid() : undefined;
 }
@@ -392,10 +388,15 @@ export function isRemoteRunnerSlotLive(options: RemoteRunnerRecordOptions = {}):
 // A missing address cannot prove a stop while the slot is held. A surviving
 // address alone warrants caution, never a signal.
 export function runnerMayBeRunning(options: RemoteRunnerRecordOptions): boolean {
-  if (existsSync(resolveRunnerLockPath(options))) return !isRunnerLockOwnerDead(options);
+  let deadPid: number | undefined;
+  if (existsSync(resolveRunnerLockPath(options))) {
+    deadPid = readRunnerLockOwner(options)?.pid;
+    if (!isRunnerLockOwnerDead(options)) return true;
+  }
   if (!existsSync(remoteRunnerRecordPath(options))) return false;
   const record = readRemoteRunnerRecord(options);
   if (!record) return true;
+  if (record.pid === deadPid) return false;
   try {
     process.kill(record.pid, 0);
     return true;
@@ -407,7 +408,7 @@ export function runnerMayBeRunning(options: RemoteRunnerRecordOptions): boolean 
 /** The `{ op }` documents the control socket carries. No secrets, no shares. */
 export type RemoteRunnerControlRequest =
   | { readonly op: "status" }
-  | { readonly op: "stop"; readonly reason: string; readonly runnerId?: string }
+  | { readonly op: "stop"; readonly reason: string }
   | { readonly op: "revoke-session"; readonly sid: string; readonly shareRevision?: string };
 
 export type RemoteRunnerControlResponse =
@@ -440,23 +441,7 @@ function parseControl(text: string): unknown {
   }
 }
 
-export interface RunnerTarget extends RemoteRunnerRecordOptions {
-  readonly expectedRunner?: Pick<RemoteRunnerRecord, "runnerId" | "pid"> | null;
-  readonly expectedSlot?: string | null;
-}
-
-/** A vanished worker still needs its access closed. Only positive evidence
- * of a different owner protects the store from a targeted withdrawal. */
-export function runnerChanged(options: RunnerTarget, current = readRemoteRunnerRecord(options)): boolean {
-  const expected = options.expectedRunner;
-  if (expected === undefined) return false;
-  if (current && (current.runnerId !== expected?.runnerId || current.pid !== expected.pid)) return true;
-  const owner = readRunnerLockOwner(options);
-  return !!owner && ((!!expected && owner.pid !== expected.pid) ||
-    (options.expectedSlot !== undefined && options.expectedSlot !== owner.token));
-}
-
-export interface RemoteRunnerControlClientOptions extends RunnerTarget {
+export interface RemoteRunnerControlClientOptions extends RemoteRunnerRecordOptions {
   /** Bounded wait for one answer. The caller supplies the §2.3 deadline. */
   readonly timeoutMs: number;
   readonly signal?: AbortSignal;
@@ -476,13 +461,15 @@ export function sendRemoteRunnerControl(
 ): Promise<RemoteRunnerControlResponse> {
   if (options.signal?.aborted) return Promise.resolve({ ok: false, op: request.op, reason: "timeout" });
   const record = readRemoteRunnerRecord(options);
-  if (record === null) {
-    return Promise.resolve({ ok: false, op: request.op, reason: "no-runner" });
+  let socketPath = record?.socketPath;
+  // Startup binds before publication. A stale address can even name an old runtime directory.
+  if (request.op === "stop" && (!record || !existsSync(record.socketPath) || readRunnerLockOwner(options)?.pid !== record.pid)) {
+    try {
+      const bound = remoteRunnerSocketPath(options);
+      if (existsSync(bound)) socketPath = bound;
+    } catch { /* The published path still works across different runtime environments. */ }
   }
-  if (request.op === "stop" && request.runnerId !== undefined && request.runnerId !== record.runnerId) {
-    return Promise.resolve({ ok: false, op: request.op, reason: "runner-changed" });
-  }
-  const socketPath = record.socketPath;
+  if (!socketPath) return Promise.resolve({ ok: false, op: request.op, reason: "no-runner" });
   const resolved = resolveSocketAddress(socketPath);
   if (!resolved.ok) {
     // §4: no safe address is a refusal to surface, never an absent runner.
@@ -517,19 +504,7 @@ export function sendRemoteRunnerControl(
 
     let buffered = "";
     socket.setEncoding("utf8");
-    socket.on("connect", () => {
-      const expected = options.expectedRunner ?? record;
-      if (request.op === "stop" || options.expectedRunner) {
-        const current = readRemoteRunnerRecord(options);
-        if (options.expectedRunner === null || runnerChanged({ ...options, expectedRunner: expected }, current)) {
-          return finish({ ok: false, op: request.op, reason: "runner-changed" });
-        }
-        if (!current) {
-          return finish({ ok: false, op: request.op, reason: "no-runner" });
-        }
-      }
-      socket.write(encodeControl(request.op === "stop" ? { ...request, runnerId: expected.runnerId } : request));
-    });
+    socket.on("connect", () => socket.write(encodeControl(request)));
     socket.on("data", (chunk: string) => {
       options.onProgress?.();
       buffered += chunk;
@@ -655,12 +630,6 @@ export async function startRemoteRunnerControlServer(
         return;
       }
       const request = parsed as RemoteRunnerControlRequest;
-      // A successor binds the same socket before it publishes its address.
-      // Older clients omitted the identity. A supplied identity must match this listener.
-      if (request.op === "stop" && request.runnerId !== undefined && request.runnerId !== options.runnerId) {
-        answer({ ok: false, op: request.op, reason: "runner-changed" });
-        return;
-      }
       if (request.op !== "status" && request.op !== "stop" && request.op !== "revoke-session") {
         answer({ ok: false, op: String((request as { op?: unknown }).op), reason: "unknown-op" });
         return;

@@ -62,22 +62,6 @@ function writeAtomic(dir: string, file: string, payload: unknown): void {
   replaceDurably(join(dir, `.tmp-serving-${randomUUID()}.json`), file, `${JSON.stringify(payload)}\n`);
 }
 
-/** Serialize the identity check and withdrawals with an interactive up's
- * publication of serving. A lock failure must still allow the other fences. */
-export function withServingStop<T>(root: string, change: (close?: () => void) => T): T {
-  const dir = join(root, "remote-control");
-  let entered = false;
-  try {
-    return withServingLock(dir, () => {
-      entered = true;
-      return change(() => writeDisabledState(root, dir, Date.now(), "down"));
-    });
-  } catch (error) {
-    if (entered) throw error;
-    return change();
-  }
-}
-
 /** Both a deliberate down and a failed cleanup require a fresh interactive up. */
 export function disableRemoteControlServing(root: string, now: number = Date.now(),
   reason: ServingDisabledReason = "revocation-ack-unconfirmed"): StoredServingState {
