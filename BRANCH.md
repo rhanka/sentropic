@@ -12,6 +12,7 @@
 - **Conditional Paths**: none
 
 ## Plan / Todo
+- [x] Serve the shell and read-only session check with an existing owner cookie before a claim. Verify the stop reaches the pending server from a new Chromium phone tab, while sign-in and control stay unavailable.
 - [x] A passkey release gives only the cut keys a bounded return. Both clients kept the same terminal and an absent local kill flag across the shortened link deadline. Verify idle keys, expiry and removal independently.
 - [x] Pin SHA-512 for both 0.48.x release archives in the PostgreSQL gate and reuse the production client harness. A shortened link expiry reproduced a failed return on 0.48.5.
 - [x] Return 503 with a five-second delay during a site stop, retain 403 for removal or quarantine and separate the pairing lifetime from the renewable socket cutoff. Signed PostgreSQL enrollment passed.

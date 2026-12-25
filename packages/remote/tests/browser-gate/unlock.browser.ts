@@ -28,6 +28,27 @@ const passkeyOf = async (page: Page, click: () => Promise<void>) => {
 const reconnection = (page: Page) => page.waitForEvent('websocket', { timeout: 15_000 }).then((socket) => socket.waitForEvent('framereceived'));
 const chromeText = (page: Page) => page.locator('.st-appShell__topChrome').innerText();
 
+test('a fresh phone visit with the owner cookie can send a stop before the database claim', async t => {
+  const { page, context, origin, restart } = await liveBrowser(t);
+  await page.close();
+  const clock = new Clock();
+  const pending = await restart({ clock, brokerGeneration: {
+    ...fakeClaimedBrokerGeneration(clock), claim: async () => ({ kind: 'unavailable' }), barrierComplete: () => false,
+  } });
+  const phone = await context.newPage();
+  phone.setDefaultTimeout(3_000);
+  await phone.setViewportSize({ width: 412, height: 900 });
+  assert.equal((await phone.goto(origin + '/'))?.status(), 200);
+  await phone.getByRole('button', { name: messages['stop.allName'].fr, exact: true }).click();
+  const stop = phone.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/kill');
+  await phone.getByRole('button', { name: messages['stop.confirm'].fr, exact: true }).click();
+  const reply = await stop;
+  assert.equal(reply.status(), 503);
+  assert.equal(reply.headers()['retry-after'], '2');
+  assert.equal(pending.controlState.snapshot().killed, true);
+  await phone.close();
+});
+
 test('lease loss asks for nothing and the next confirmed connection shows the sessions', async t => {
   const clock = new Clock();
   let confirmed = true;

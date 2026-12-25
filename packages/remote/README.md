@@ -181,8 +181,9 @@ can still reach the emergency stop and passkey recovery routes.
 
 Both listeners bind before the first database request. The joint worker
 can report `listening` immediately. Until enrollment and the generation
-claim succeed, only an authenticated owner stop is accepted on the public
-port. Health probes stay available. Each retry keeps the boot ID and the
+claim succeed, a phone with a valid owner cookie can load the shell,
+assets and read-only session probe and send a stop. New logins, data and
+reopening wait for the claim. Health probes stay available. Each retry keeps the boot ID and the
 observed predecessor. A lost reply cannot supersede its own worker.
 
 The next heartbeat starts two seconds after the previous request. Checkout

@@ -51,14 +51,15 @@ export async function swipe(page: Page, from: { readonly x: number; readonly y: 
 export async function liveBrowser(t: TestContext, overrides: MondayRuntimeDeps = {}, locale = 'fr-CA', colorScheme: 'light' | 'dark' = 'light',
   screen: BrowserContextOptions = { viewport: { width: 1440, height: 900 } }) {
   const keys = siteKeys();
-  const start = (cookie?: string) => liveRuntime(t, { REMOTE_PUBLIC_PORT: '8080' }, undefined, overrides, keys, cookie);
+  const start = (cookie?: string, deps = overrides) =>
+    liveRuntime(t, { REMOTE_PUBLIC_PORT: '8080' }, undefined, deps, keys, cookie);
   const live = await start();
   // Keep the edge, the open page and its sealed cookie across the server replacement.
-  const restart = async () => {
+  const restart = async (deps?: MondayRuntimeDeps) => {
     const stopped = live.stop();
     live.clock.advance(5_000);
     await stopped;
-    return start(live.headers().cookie);
+    return start(live.headers().cookie, deps);
   };
   const origin = live.config.base.publicOrigin;
   const issuer = live.config.base.oidcIssuer;
