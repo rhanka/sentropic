@@ -856,15 +856,20 @@ is wrong that day, and whoever is in the list needs no family.
 const stopList = createStopList({ signedIn, isListed: (id) => list.has(id) }); // the same `signedIn`
 ```
 
-- `await stopList.here(request)`: `{id, listed}` for whoever has just signed in, or
-  `undefined`. The session of a device lives for weeks, and does not count. The
-  `id` is the SHA-256 of the opaque id of the sign-in, 43 characters in base64url.
-  The page shows it to this person alone, who sends it to the owner for the list.
-- `stopList.areTwo(first, second)`: two different people, both in the list now. The
-  app keeps the `id` of the first one in memory, for ten minutes, and forgets it
-  at a new stop.
+- `await stopList.here(request)`: `{id, listed}` for whoever `signedIn` names, or
+  `undefined`, also when it fails. The `id` is the SHA-256 of the opaque id of the
+  sign-in, 43 characters in base64url. The page shows it to this person alone, who
+  sends it to the owner for the list.
+- The app has to meet one condition: `signedIn` names nobody a minute after their
+  sign-in, as in 2 above. Nothing here looks at a time, and no test of this package
+  shows it. With a cookie that lives for weeks, a phone left open could stop the app,
+  or count for one of the two who open it. So the app has a test of its own, from the
+  sign-in to the stop.
+- `stopList.areTwo(first, second)`: two different people, both in the list now. It
+  looks at no sign-in: both `id` come from `here`, never from a page. The app keeps
+  the first one in memory, for ten minutes, and forgets it at a new stop.
 - The list is a setting, read again at each question. One that cannot be read has
-  nobody. A line of another form stops the start, which names the setting only.
+  nobody, and it never has an `id` of another form.
 - « Closed » is kept outside the base: no restart, lost volume or older copy opens
   the app. The sign-in still answers meanwhile, and no journal has an `id`.
 - While it is closed, a parent still comes in, to refuse or to erase. `onlyKnown`, an
