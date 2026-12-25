@@ -140,7 +140,7 @@ export interface TerminalBridgeOptions {
   readonly catalogue: Pick<
     CatalogueProjector,
     "resolveOpen" | "withShareAllowed" | "onUnavailable"
-  > & Partial<Pick<CatalogueProjector, "withLiveChatAllowed" | "conversationAllowed" | "conversationHandoff">>;
+  > & Partial<Pick<CatalogueProjector, "withLiveChatAllowed" | "conversationAllowed" | "conversationHandoff" | "answersAllowed">>;
   readonly clock?: TerminalBridgeClock;
   readonly rangeIndex?: CoalescedRangeIndex;
   readonly connectNativeClient?: (
@@ -369,6 +369,10 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
 
   const unsubscribeUnavailable = catalogue.onUnavailable((ev: CatalogueUnavailableEvent) => {
     if (disposed) return;
+    // The first poll after reconnect can see an exit before a channel reopens.
+    if (ev.reason === "exit" && ev.generation && ev.incarnation) {
+      input?.onSuspendedExit?.(ev.sid, ev.generation, ev.incarnation);
+    }
     for (const chState of [...channels.values()]) {
       if (chState.closed || chState.sid !== ev.sid) continue;
       if (ev.reason === "excluded" || ev.reason === "catalogue-stale") {
@@ -1359,7 +1363,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
         sid: chState.sid,
         pid: chState.pid,
         identity: JSON.stringify([chState.sid, chState.generation, chState.incarnation, shareRevision]),
-        withLease: async (answer, publish) => {
+        withLease: !catalogue.answersAllowed?.(shareRevision) ? undefined : async (answer, publish) => {
           const { epoch, grantExpiresAtMs, decision } = answer;
           if (!input || !epoch || !grantExpiresAtMs || disposed || chState.closed || channels.get(ch) !== chState) return false;
           return input.withChatLease(ch, {

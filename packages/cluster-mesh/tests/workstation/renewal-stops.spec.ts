@@ -2,10 +2,12 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { deleteNodeKey, generateNodeKey } from '../../src/workstation/enrolment-client/node-key.js';
+import { renewalAdvice } from '../../src/workstation/enrolment-client/renewal-http.js';
 import { REMOTE_CONTROL_ENV } from '../../src/workstation/consent/env.js';
 import { readRemoteControlKillFlag, setRemoteControlKillFlag } from '../../src/workstation/local/h2a/runtime/remote-agent/service.js';
 import { disableRemoteControlServing, readRemoteControlServingState } from '../../src/workstation/local/h2a/runtime/remote-agent/serving-state.js';
 import { readRemoteControlStatus, remoteControlStatusLine } from '../../src/workstation/local/h2a/runtime/remote-agent/status.js';
+import { writeLinkStatusFile } from '../../src/workstation/local/h2a/runtime/remote-agent/trunk-client.js';
 import { mintProof, SESSION } from '../remote/enrolment-testkit.js';
 import { day, hour, pairingSite, settle } from './fixtures/pairing-site.js';
 import { epoch } from './fixtures/rolling-link.js';
@@ -24,6 +26,100 @@ it.each([
   link.client.beginStop();
   link.client.stop(link.client.getState());
   expect(remoteControlStatusLine(readRemoteControlStatus(link.box))).toContain(advice);
+  if (reason === 'enrolment-hard-expired') {
+    const status = 'link=stopped:' + reason;
+    expect(remoteControlStatusLine(readRemoteControlStatus(link.box))).toContain(status);
+  }
+});
+
+it.each(['active', 'unknown', 'unreachable'])(
+  'shows a refusal until renewal succeeds when the status probe is %s', async probe => {
+    const link = await pairingSite();
+    const ended = vi.fn();
+    link.client.watchWorkerLifetime(vi.fn(), ended);
+    const socket = link.admit(2 * day);
+    const line = () => remoteControlStatusLine(readRemoteControlStatus(link.box));
+    const advice = renewalAdvice['refresh-refused'];
+    const unavailable = () => link.transport.mockImplementationOnce(link.handle).mockResolvedValueOnce(
+      Response.json({ code: 'refresh-unavailable', retryable: true, retryAfterSec: 5 }, { status: 503 }));
+    link.advance(12 * hour, false);
+    socket.receive('pong', { at: link.store.now() });
+    unavailable();
+    await link.tick();
+    expect(line()).toContain('link=ready');
+    expect(readRemoteControlStatus(link.box).linkAdvice).toBeNull();
+
+    link.transport.mockImplementationOnce(link.handle)
+      .mockResolvedValueOnce(Response.json({ code: 'refresh-refused' }, { status: 403 }));
+    if (probe === 'unknown') link.transport.mockResolvedValueOnce(
+      Response.json({ status: 'unknown', serverTime: link.site.clock.nowIso() }));
+    if (probe === 'unreachable') link.transport.mockRejectedValueOnce(new Error('offline'));
+    await link.tick(5000);
+    expect(link.requests.at(-1)?.url).toMatch(/\/status$/);
+    expect(line()).toContain(advice);
+    expect(line()).not.toContain('link=ready');
+    link.advance(59_999, false);
+    socket.receive('pong', { at: link.store.now() });
+    await link.tick();
+    expect(link.posts()).toHaveLength(3);
+    unavailable();
+    await link.tick(1);
+    expect(link.posts()).toHaveLength(4);
+    expect(line()).toContain(advice);
+    await link.tick(8000);
+    expect((await link.lease())?.lastRefreshedAt).toBe(link.site.clock.nowIso());
+    expect(line()).not.toContain(advice);
+    expect(line()).toContain('link=ready');
+    expect(ended).not.toHaveBeenCalled();
+    expect(socket.close).not.toHaveBeenCalled();
+    link.client.stop();
+  });
+
+async function refusedRenewal(runningVersion?: string) {
+  const link = await pairingSite({ runningVersion });
+  const socket = link.admit(2 * day);
+  link.advance(12 * hour, false);
+  socket.receive('pong', { at: link.store.now() });
+  link.transport.mockImplementationOnce(link.handle)
+    .mockResolvedValueOnce(Response.json({ code: 'refresh-refused' }, { status: 403 }));
+  await link.tick();
+  expect(link.requests.at(-1)?.url).toMatch(/\/status$/);
+  return link;
+}
+
+it('clears a refusal on the first accepted renewal after a client restart, before admission', async () => {
+  const link = await refusedRenewal();
+  link.client.beginStop(); // Interrupt the worker before stop() writes local-stop.
+  const restarted = link.start();
+  expect(restarted.readLinkStatus()?.reason).toBe('refresh-refused');
+  await link.tick();
+  expect(link.posts()).toHaveLength(3);
+  expect((await link.lease())?.lastRefreshedAt).toBe(link.site.clock.nowIso());
+  expect(restarted.readLinkStatus()).not.toHaveProperty('reason');
+  link.sockets[1].admit(true, 2 * day);
+  expect(remoteControlStatusLine(readRemoteControlStatus(link.box))).toContain('link=ready');
+  restarted.stop();
+});
+
+it('preserves another reason written before the refused renewal succeeds', async () => {
+  const link = await refusedRenewal();
+  expect(link.client.readLinkStatus()?.reason).toBe('refresh-refused');
+  link.advance(60_000, false);
+  link.sockets[0].receive('pong', { at: link.store.now() });
+  writeLinkStatusFile(link.box.root, { reason: 'recovery-required', updatedAt: link.store.now() });
+  await link.tick();
+  expect((await link.lease())?.lastRefreshedAt).toBe(link.site.clock.nowIso());
+  expect(link.client.readLinkStatus()?.reason).toBe('recovery-required');
+  link.client.stop();
+});
+
+it.each(['probe', 'notice'])('prioritizes verification from a %s over a renewal refusal', async source => {
+  const link = await refusedRenewal(source === 'probe' ? 'different/1.0.0' : undefined);
+  if (source === 'notice') link.sockets[0].receive('enrol.lifecycle', { kind: 'step-up-required' });
+  const status = readRemoteControlStatus(link.box);
+  expect(status.link?.reason).toBe('step-up-required');
+  expect(status.linkAdvice).toBe(renewalAdvice['step-up-required']);
+  link.client.stop();
 });
 
 it('honours a revocation made while disconnected and never opens another socket', async () => {
@@ -158,7 +254,8 @@ it('obtains a new direct challenge after sleep during legacy authentication', as
 });
 
 it.each(['replaced', 'unreadable'])('never signs after the key becomes %s between challenge and proof', async change => {
-  const link = await pairingSite();
+  const onLinkTerminated = vi.fn();
+  const link = await pairingSite({ terminalConsumer: { onOpen() {}, onLinkTerminated } });
   const socket = link.admit(day);
   const file = join(link.box.configDir, 'remote', 'keyring', link.node.keyId + '.json');
   const original = readFileSync(file);
@@ -177,6 +274,7 @@ it.each(['replaced', 'unreadable'])('never signs after the key becomes %s betwee
   if (change === 'replaced') {
     expect(link.client.getAuthority()).toBeNull();
     expect(link.client.readLinkStatus()?.reason).toBe('node-key-unavailable');
+    expect(onLinkTerminated).toHaveBeenCalledWith(expect.objectContaining({ cause: 'auth-refused' }));
   } else {
     writeFileSync(file, original);
     await link.tick(2000);

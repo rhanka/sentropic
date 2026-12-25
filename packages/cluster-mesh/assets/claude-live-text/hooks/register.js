@@ -1,4 +1,5 @@
-const SEND_ANSWERS = false
+const SEND_ANSWERS = true
+const answerable = ['Bash', 'Edit', 'Write', 'WebFetch', 'AskUserQuestion']
 
 // The engine records what we yield. Even inspecting a piece must come second.
 export function register(on) {
@@ -10,6 +11,7 @@ export function register(on) {
     updatePane($, pane, 'start', e)
     workspace = undefined
     if (SEND_ANSWERS) void Promise.resolve().then(() => {
+      reset()
       if (e.isInteractive && e.surface === 'terminal') workspace = e.cwd
     }).catch(() => {})
     return result
@@ -46,6 +48,8 @@ export function register(on) {
   })
   on('session.end', async ($, e, next) => {
     const result = next(e)
+    workspace = undefined
+    if (SEND_ANSWERS) await Promise.resolve().then(reset)
     await updatePane($, pane, 'end', e)
     return result
   })
@@ -105,6 +109,7 @@ export function register(on) {
   // Dispatch first. Only a terminal request with no earlier decision can wait.
   on('classic.PermissionRequest', ($, e, next) => {
     const result = next(e)
+    const terminal = SEND_ANSWERS && workspace
     const observed = Promise.resolve().then(() => {
       // The request can arrive on either side of the state change.
       // Two entries prove ambiguity for the rest of this wait.
@@ -114,14 +119,14 @@ export function register(on) {
       const ask = { prompt: e.prompt_id, agent, tool: e.tool_name, input: agent === null ? e.tool_input : {} }
       const entry = { session: e.session_id, ask, at: time($) }
       if (requests.length) requests[0].remote?.cancel()
-      else if (SEND_ANSWERS && workspace && agent === null && !e.mcp_server) {
-        entry.remote = response($, entry, workspace, result, next.signal)
+      else if (terminal && agent === null && !e.mcp_server && answerable.includes(ask.tool)) {
+        entry.remote = response($, entry, terminal, result, next.signal)
       }
       requests.push(entry)
       if (wait) refresh(wait)
       return entry
     }).catch(reset)
-    return SEND_ANSWERS ? observed.then(entry => entry?.remote?.result ?? result).catch(() => result) : result
+    return terminal ? observed.then(entry => entry?.remote?.result ?? result).catch(() => result) : result
   })
   on('session.state', ($, e, next) => {
     const result = next(e)
@@ -170,8 +175,10 @@ export function register(on) {
       }
     }
     const pid = await item.pid
-    const remote = requests.length === 1 && Number.isSafeInteger(pid) && pid > 1 && requests[0].remote
-    const path = remote && await item.file.answerPath(requests[0].session)
+    const remote = requests.length === 1 && requests[0].remote
+    const path = remote && Number.isSafeInteger(pid) && pid > 1 && await item.file.answerPath(requests[0].session)
+    // A later reader may still see the notice. Never hold an unshared prompt for it.
+    if (remote && !path) remote.cancel()
     const id = path && await remote.offer(path)
     const at = await item.now()
     if (!at || !active()) return
@@ -241,12 +248,12 @@ function response($, entry, workspace, prior, signal) {
     signal?.removeEventListener('abort', abort)
   }
   const abort = () => cancel()
-  signal?.addEventListener('abort', abort, { once: true })
+  if (signal?.aborted) abort()
+  else signal?.addEventListener('abort', abort, { once: true })
   const ready = prior.then(r => r && !Object.keys(r).length).catch(() => false)
   const result = ready.then(ok => ok ? done : prior)
   async function offer(path) {
-    if (stopped || signal?.aborted || !['Bash', 'Edit', 'Write', 'WebFetch', 'AskUserQuestion'].includes(ask.tool) ||
-        !await ready) return
+    if (stopped || signal?.aborted || !await ready) return
     try {
       if (!id) {
         if (!await privateForSession($, workspace, path.slice(0, -session.length - 1), ask.prompt)) return cancel()
@@ -303,7 +310,7 @@ function schedule($, ms, run) {
 function publication($, suffix, displaced) {
   let base, session, version
 
-  async function wanted(expected) {
+  async function wanted(expected, forAnswer = false) {
     if (!base) {
       const root = await $.env.get('XDG_CONFIG_HOME') || (await $.env.get('HOME')) + '/.config'
       session = await $.session.id()
@@ -314,6 +321,7 @@ function publication($, suffix, displaced) {
     if (dir.kind !== 'dir' || dir.isLink || dir.realPath !== base) return false
     // list describes entries themselves, even for a dangling link.
     const entries = await $.fs.list(base)
+    if (forAnswer && entries.some(entry => entry.name === 'answers.off')) return false
     const request = entries.find(entry => entry.name === session + '.want')
     const unsafe = entries.some(entry => (entry.name === session + suffix || entry.name === session + '.part') &&
       (entry.isLink || entry.kind !== 'file'))
@@ -387,7 +395,9 @@ function publication($, suffix, displaced) {
     return false
   }
   async function answerPath(expected) {
-    if (await wanted() && session === expected) return base + '/' + session
+    try {
+      if (await wanted(undefined, true) && session === expected) return base + '/' + session
+    } catch { /* Without a verified reader only the terminal can answer. */ }
   }
   return { put, clear, answerPath }
 }

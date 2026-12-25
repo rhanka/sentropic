@@ -898,6 +898,26 @@ function classifyIdentityLiveness(r: LockRec, self: SelfIdent, deps: LivenessDep
     return undecidable;
   }
   if (r.boot !== self.boot) return { verdict: "dead", datable: false }; // rule 3: stale boot
+  return probeSameBoot(r, self, deps);
+}
+
+// Only a local runner can use a weak host. Its boot UUID identifies the
+// running kernel, never a previous boot of the same machine.
+export function sameWeakRunnerHost(r: LockRec, self: SelfIdent): boolean {
+  return process.platform === "linux" && r.hostKind === "weak" && self.hostKind === "weak"
+    && r.host === self.host && r.boot !== null && self.boot !== null
+    && BOOT_ID_RE.test(r.boot) && BOOT_ID_RE.test(self.boot);
+}
+
+export function liveRunnerProcess(r: LockRec, self: SelfIdent): boolean {
+  const status = sameWeakRunnerHost(r, self) && r.boot === self.boot
+    ? probeSameBoot(r, self, {})
+    : classifyIdentityLiveness(r, self, {});
+  return status.verdict === "live" && status.datable;
+}
+
+function probeSameBoot(r: LockRec, self: SelfIdent, deps: LivenessDeps): LivenessInfo {
+  const undecidable = { verdict: "undecidable" as const, datable: false };
   // Namespaces can change on reboot. Only a SAME-boot PID probe requires
   // known, well-formed and equal namespaces.
   if (r.ns === null || self.ns === null || !PID_NS_RE.test(r.ns) || !PID_NS_RE.test(self.ns)) return undecidable;

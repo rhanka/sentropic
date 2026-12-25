@@ -234,6 +234,8 @@ export interface ConnState {
   control: 'active' | 'killed' | 'quarantined' | 'recovery-required';
   latches: readonly ConnLatch[];
   persisted: boolean;
+  /** Current pending or saved site stop. Omitted after release or for an unnumbered legacy stop. */
+  orderId?: string;
   stateGeneration: string | null;
   brokerFencePending: boolean;
   recoveryAvailable: boolean;
@@ -247,11 +249,13 @@ export interface ConnState {
  * connection, not to a channel — so it travels on the connection-level `ch: 0`
  * that already carries `hello` and `kill`.
  */
-export type RecoveryOpWire = 'reactivate' | 'resume-after-unclean' | 'unquarantine';
+export type RecoveryOpWire = 'reactivate' | 'unquarantine';
 export interface RecoverRequest {
   t: 'ctl.recover';
   ch: 0;
-  op: RecoveryOpWire;
+  // Untrusted request from a potentially older page. The broker narrows it
+  // to RecoveryOpWire before issuing a challenge or creating a ticket.
+  op: string;
 }
 export interface RecoverState {
   t: 'ctl.recover.state';
@@ -391,8 +395,11 @@ export type BrowserMessage =
   // The broker still owns this subscription and will reopen it on the same browser channel.
   | { t: 'err'; ch: number; code: BrowserErrorCode; retryable: boolean; resuming?: true };
 export type BrowserFrame = BrowserMessage & { v: 1; s: number };
+/** Untrusted channel-zero extension. Only readSummary selects fields for a page. */
+export type SummaryNotice = { t: 'x-sx-summary'; ch: 0 } & Record<string, unknown>;
 export type TrunkRecord =
   | SxEvent
+  | SummaryNotice
   | CatalogueRecord
   | Opened
   | Output

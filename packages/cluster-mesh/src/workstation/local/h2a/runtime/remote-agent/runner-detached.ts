@@ -12,9 +12,7 @@
  *    host re-reads `runner-authority.json` fail-closed per effect, so this IS
  *    the native invalidation (addendum Q2: no new IPC fence).
  * 3. THEN ask the runner to stop over its control socket.
- * 4. If it does not answer within the §2.3 bound, signal the EXACT verified pid,
- *    never a pattern: a pattern kill is what turns one runner into a stray
- *    `pkill` of somebody else's process.
+ * 4. Signal the verified worker and, only if it leads a separate group, its group.
  *
  * STEP 4 NEVER INTERRUPTS A STATE WRITE. A slow worker is often inside its last
  * status write when the bound expires. Killed there, it left the state lock for
@@ -30,21 +28,24 @@ import { readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import { removeLockOfEndedProcess, withLocksAsync } from "../local-files/locks.js";
-import { endedInThisBoot, me, procStartInfo, type LockIdent } from "../local-files/succession-lock.js";
+import { endedInThisBoot, type LockIdent } from "../local-files/succession-lock.js";
 import { resolveExclusionsLockPath } from "./exclusions.js";
 import { clearIdleTrunkPongAnchor, retireRunnerAuthority } from "./service.js";
 import {
   clearRemoteRunnerRecord,
   killRunnerWorkerProcessGroup,
   readRemoteRunnerRecord,
+  runnerMayBeRunning,
   refuseSelfSignal,
   sendRemoteRunnerControl,
   type RemoteRunnerControlResponse,
   type RemoteRunnerRecordOptions,
   type RunnerSelfSignalRefusal
 } from "./runner-control.js";
-import { isRunnerLockOwnerDead, readRunnerLockOwner, removeDeadRunnerLock } from "./runner-lock.js";
-import { disableRemoteControlServing } from "./serving-state.js";
+import { liveRunnerIdentity, removeDeadRunnerLock } from "./runner-lock.js";
+import { disableRemoteControlServing, readRemoteControlServingState } from "./serving-state.js";
+import { drainHandoffs } from "../../../../conversation/handoff.js";
+import { cancelAutomaticStart } from "../../../remote-setting.js";
 import { revokeAllShareOptIns } from "./share-allowlist.js";
 import { inputLogDir } from "./terminal-input-log.js";
 import { linkStatusFilePath, readLinkStatusFile, writeLinkStatusFile } from "./trunk-client.js";
@@ -66,6 +67,8 @@ const REMOTE_RUNNER_DEATH_WAIT_MS = 1_000;
 const REMOTE_RUNNER_POLL_MS = 25;
 
 export interface StopDetachedRunnerOptions extends RemoteRunnerRecordOptions {
+  /** Disable already handled the switch, including any failure to save the address. */
+  readonly disarmed?: boolean;
   readonly root: string;
   readonly reason: string;
   /** `SIGTERM` first; the caller escalates nothing -- the worker owns its exit. */
@@ -89,7 +92,7 @@ export interface StopDetachedRunnerOptions extends RemoteRunnerRecordOptions {
 }
 
 export interface StopDetachedRunnerResult {
-  /** Did anything answer? `false` when no runner was reachable at all. */
+  /** Was the stop acknowledged or the original worker's exit proved? */
   readonly stopped: boolean;
   /** Which path did it: the socket, the signal, or nothing to do. */
   readonly via: "socket" | "signal" | "none";
@@ -98,6 +101,8 @@ export interface StopDetachedRunnerResult {
   /** Durable steps committed before any of the above. */
   readonly killFlagFile?: string;
   readonly revokedShares?: number;
+  /** Down durably closed serving, retired authority and withdrew every grant and handoff. */
+  readonly withdrawn?: boolean;
   /**
    * Why the fallback signal was withheld. `own-pid` / `own-process-group` mean
    * the record named THIS process, so nothing was signalled and nothing died.
@@ -105,28 +110,14 @@ export interface StopDetachedRunnerResult {
   readonly refusal?: RunnerSelfSignalRefusal;
 }
 
-/**
- * The pid to signal, and only if the SLOT confirms it.
- *
- * `remote-runner.json` is the address book and `.runner.lock` is the identity:
- * the record alone is not enough to justify a kill, because a pid can be
- * recycled by an unrelated process. An absent owner therefore means "not
- * confirmed" and yields no target -- the stale record stays on disk for the
- * operator to read, and `killRunnerWorkerProcessGroup` is never called on a
- * guess.
- */
-export function resolveDetachedRunnerPid(
-  options: RemoteRunnerRecordOptions
-): number | undefined {
-  const record = readRemoteRunnerRecord(options);
-  if (record === null) return undefined;
-  const owner = readRunnerLockOwner(options);
-  if (owner === null) return undefined;
-  if (owner.pid !== record.pid) return undefined;
-  // Both files outlive a killed worker, so they can agree on a pid that belongs
-  // to another process by now.
-  if (isRunnerLockOwnerDead(options)) return undefined;
-  return record.pid;
+/** The address alone cannot identify a process after PID reuse. */
+export function resolveDetachedRunnerIdentity(options: RemoteRunnerRecordOptions, record = readRemoteRunnerRecord(options)) {
+  if (!record) return;
+  const owner = liveRunnerIdentity(options, record.pid);
+  if (!owner) return;
+  const seen = record.provenance;
+  if (seen && (seen.token !== owner.token || seen.boot !== owner.boot || seen.start !== owner.start)) return;
+  return owner;
 }
 
 async function endedWithin(target: LockIdent, waitMs: number): Promise<boolean> {
@@ -190,46 +181,11 @@ export async function stopDetachedRunner(
   options: StopDetachedRunnerOptions,
   durable?: () => { readonly killFlagFile?: string }
 ): Promise<StopDetachedRunnerResult> {
-  const outcome = await stopDetachedRunnerOrReport(options, durable);
-  // The detached worker's stderr does not reach the person who typed down.
-  const { response } = outcome;
-  if (response?.ok && response.op === "stop" &&
-      Array.isArray(response.timedOut) && response.timedOut.includes("conversation")) {
-    process.stderr.write(
-      "Sharing stopped. We could not confirm removal of private conversation files before the deadline. " +
-      "Files ending in .want, .live, .ask or .part may remain in ~/.config/sentropic/live-text " +
-      "(or $XDG_CONFIG_HOME/sentropic/live-text if configured). They can contain live text or approval requests.\n"
-    );
-  }
-  if (outcome.stopped) return outcome;
-  // A stop nobody confirmed still must not leave the workstation serving. The
-  // authority is already retired durably (STEP 2), so the effect gate is
-  // closed; this closes the LATCH as well, exactly as `off` does on an
-  // unacknowledged revoke. Without it, a socket bound somewhere this client
-  // does not look made `down` answer `stopped: false` while the runner kept
-  // serving -- the one hole a verb named `down` may not have.
-  //
-  // A caller that asked for its OWN state only is not the store's owner: it
-  // never retired the authority in STEP 2 either, so it must not close a latch
-  // the real `down` did not close (see `commitLocalStateOnly`).
-  if (options.commitLocalStateOnly === true) return outcome;
-  if (options.reason === "down") clearIdleTrunkPongAnchor(options.root, options);
-  try {
-    disableRemoteControlServing(options.root);
-  } catch {
-    // The latch itself failed: `stopped: false` is still the answer, and the
-    // authority is already gone.
-  }
-  return outcome;
-}
-
-async function stopDetachedRunnerOrReport(
-  options: StopDetachedRunnerOptions,
-  durable?: () => { readonly killFlagFile?: string }
-): Promise<StopDetachedRunnerResult> {
-  // STEP 1 -- durable state, before any side effect on the runner.
+  const before = readRemoteRunnerRecord(options);
+  const worker = resolveDetachedRunnerIdentity(options, before);
   const committed = durable?.() ?? {};
-
+  const down = options.reason === "down";
+  let revoked = 0;
   // STEP 2 -- shares and authority. Fail-closed either way: both functions
   // return their failures rather than throwing, and the authority removal is the
   // native invalidation the host re-reads per effect.
@@ -238,78 +194,109 @@ async function stopDetachedRunnerOrReport(
   // written on `commitLocalStateOnly`: it did not own the store, and retiring
   // it from a parent that is waiting on its own child is how the session the
   // child serves disappears between the spawn and the socket.
-  const purged = options.commitLocalStateOnly === true
-    ? { ok: true as const, revoked: 0 }
-    : revokeAllShareOptIns({
-        ...(options.configDir !== undefined ? { configDir: options.configDir } : {}),
-        ...(options.env !== undefined ? { env: options.env } : {})
-      }, "immediate");
-  if (options.commitLocalStateOnly !== true) {
-    retireRunnerAuthority(options.root, options);
+  function withdraw() {
+    const shares = revokeAllShareOptIns(options, "immediate");
+    if (shares.ok) revoked += shares.revoked;
+    return retireRunnerAuthority(options.root, options) && shares.ok;
   }
-
-  const base = {
-    ...(committed.killFlagFile !== undefined ? { killFlagFile: committed.killFlagFile } : {}),
-    ...(purged.ok ? { revokedShares: purged.revoked } : {})
+  function closeServing() {
+    try { disableRemoteControlServing(options.root, Date.now(), down ? "down" : undefined); return true; }
+    catch { return false; }
+  }
+  let latched = false;
+  if (!options.commitLocalStateOnly) {
+    if (down) latched = closeServing();
+    // Disable already removed its own switch. It must never remove a later one.
+    if (!options.disarmed && (down || options.reason === "kill")) {
+      cancelAutomaticStart(options.root, options.env ?? process.env);
+    }
+    withdraw();
+  }
+  const outcome = await stopWorker(options, worker);
+  // The detached worker's stderr does not reach the person who typed down.
+  const { response } = outcome;
+  if (response?.ok === false && response.op === "stop" && response.reason === "handler-failed") {
+    process.stderr.write("Remote stop-unconfirmed. Remote may restart. Retry remote down.\n");
+  }
+  if (response?.ok && response.op === "stop" &&
+      Array.isArray(response.timedOut) && response.timedOut.includes("conversation")) {
+    process.stderr.write(
+      "Sharing stopped. We could not confirm removal of private conversation files before the deadline. " +
+      "Files ending in .want, .live, .ask or .part may remain in ~/.config/sentropic/live-text " +
+      "(or $XDG_CONFIG_HOME/sentropic/live-text if configured). They can contain live text or approval requests.\n"
+    );
+  }
+  if (options.commitLocalStateOnly) return { ...outcome, ...committed, revokedShares: 0 };
+  if (down || options.reason === "kill") {
+    const pending = runnerMayBeRunning(options, committed.killFlagFile ? "kill" : "down");
+    if (!outcome.stopped && pending && response?.ok === false && response.reason !== "handler-failed") {
+      const hint = down && before && !before.provenance ? " For an old address without a lock, run h2a remote kill." : "";
+      process.stderr.write(`Remote stop unconfirmed.${hint}\n`);
+    }
+  }
+  if (down && !outcome.stopped) clearIdleTrunkPongAnchor(options.root, options);
+  // Startup can publish grants while the stop is in flight, even if the reply is lost.
+  if (down ? !latched || readRemoteControlServingState(options.root).reason !== "down" : !outcome.stopped) latched = closeServing();
+  const withdrawn = withdraw();
+  return {
+    ...outcome, ...committed,
+    ...(withdrawn && { revokedShares: revoked }),
+    withdrawn: latched && withdrawn && drainHandoffs(options.root, "check")
   };
+}
 
-  // STEP 3 -- the socket.
-  const record = readRemoteRunnerRecord(options);
-  if (record === null) return { stopped: false, via: "none", ...base };
+async function stopWorker(
+  options: StopDetachedRunnerOptions, worker: LockIdent | null | undefined
+): Promise<StopDetachedRunnerResult> {
+  // The listener can already be bound while the address book is absent or stale.
   const response = await sendRemoteRunnerControl(
     { ...options, timeoutMs: options.timeoutMs ?? REMOTE_RUNNER_STOP_TIMEOUT_MS },
     { op: "stop", reason: options.reason }
   );
-  if (response.ok && response.op === "stop" && response.running === false &&
-      (response.runnerId === undefined || response.runnerId === record.runnerId) &&
-      (response.pid === undefined || response.pid === record.pid)) {
-    return { stopped: true, via: "socket", response, ...base };
+  if (response.ok && response.op === "stop" && response.running === false) {
+    return { stopped: true, via: "socket", response };
   }
 
-  // STEP 4 -- bounded fallback against the EXACT verified pid, and its group:
-  // the worker is `detached`, so it leads a group of its own.
-  const pid = readRemoteRunnerRecord(options)?.runnerId === record.runnerId ? resolveDetachedRunnerPid(options) : undefined;
-  if (pid === undefined) return { stopped: false, via: "none", response, ...base };
+  // Only fallback signals need a verified process. Never infer a pid from a socket.
+  const record = readRemoteRunnerRecord(options);
+  // The worker can remove both records and reset the socket on its way
+  // out. Neither event proves exit. Check the original process itself.
+  if (!record && worker && !response.ok && await endedWithin(worker, REMOTE_RUNNER_DEATH_WAIT_MS)) {
+    return { stopped: true, via: "socket", response };
+  }
+  const target = resolveDetachedRunnerIdentity(options, record);
+  if (!record || !target) return { stopped: false, via: "none", response };
   // A record can name THIS process: a caller that hosts a runner itself, or an
   // `up` whose hand-off never spawned a separate worker, publishes its own pid.
   // Signalling it is the caller killing itself, so the refusal is NAMED here
   // rather than swallowed by a `kill` that returns `false`.
+  const { pid } = target;
   const selfRefusal = refuseSelfSignal(pid);
   if (selfRefusal !== null) {
-    return { stopped: false, via: "none", response, ...base, refusal: selfRefusal };
+    return { stopped: false, via: "none", response, refusal: selfRefusal };
   }
-  // From here the target is this process, not just this number: every later
-  // look compares its start time.
-  const target: LockIdent = { ...me(), pid, start: procStartInfo(pid)?.start ?? null };
   if (options.reason === "down" && (await endedWithin(target, REMOTE_RUNNER_LAST_WRITE_WAIT_MS))) {
     // The stop was delivered over the socket; only its answer came too late.
     cleanUpEndedRunner(options, pid, record.runnerId, []);
-    return { stopped: true, via: "socket", response, ...base };
+    return { stopped: true, via: "socket", response };
   }
   const { fallbackSignal } = options;
   const locks = [
-    resolveExclusionsLockPath({
-      ...(options.configDir !== undefined ? { configDir: options.configDir } : {}),
-      ...(options.env !== undefined ? { env: options.env } : {})
-    }),
+    resolveExclusionsLockPath(options),
     remoteControlLockPath(options.root),
     join(dirname(linkStatusFilePath(options.root)), ".lock")
   ];
   const signalled = await signalBetweenWrites(target, locks, () => {
-    if (fallbackSignal === undefined) {
-      return killRunnerWorkerProcessGroup(pid);
-    }
-    try {
-      process.kill(pid, fallbackSignal);
-      return true;
-    } catch {
-      return false;
-    }
+    const latest = readRemoteRunnerRecord(options);
+    if (latest?.runnerId !== record.runnerId || latest.pid !== pid) return false;
+    const current = resolveDetachedRunnerIdentity(options, latest);
+    if (!current || current.token !== target.token || current.start !== target.start || current.boot !== target.boot) return false;
+    return killRunnerWorkerProcessGroup(pid, fallbackSignal);
   });
-  if (signalled === false) return { stopped: false, via: "none", response, ...base };
+  if (signalled === false) return { stopped: false, via: "none", response };
   if (!await endedWithin(target, REMOTE_RUNNER_DEATH_WAIT_MS)) {
-    return { stopped: false, via: "signal", response, ...base };
+    return { stopped: false, via: "signal", response };
   }
   cleanUpEndedRunner(options, pid, record.runnerId, locks);
-  return { stopped: true, via: signalled === null ? "socket" : "signal", response, ...base };
+  return { stopped: true, via: signalled === null ? "socket" : "signal", response };
 }

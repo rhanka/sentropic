@@ -18,7 +18,7 @@ export function readRemoteControlKillFlag(root: string): { readonly kill: boolea
 }
 
 export const SERVING_STATE_FILENAME = 'serving.json' as const;
-export type ServingDisabledReason = 'revocation-ack-unconfirmed';
+export type ServingDisabledReason = 'revocation-ack-unconfirmed' | 'down';
 
 export interface ServingStateRead {
   readonly serving: boolean;
@@ -39,6 +39,10 @@ export function readRemoteControlServingState(root: string): ServingStateRead {
     if (record && typeof record === 'object' && !Array.isArray(record) &&
         'version' in record && record.version === 1 && 'serving' in record && record.serving === true) {
       return { serving: true, requiresFreshUp: false };
+    }
+    if (record && typeof record === 'object' && 'version' in record && record.version === 1 &&
+        'serving' in record && record.serving === false && 'reason' in record && record.reason === 'down') {
+      return { serving: false, reason: 'down', requiresFreshUp: true };
     }
   } catch { /* Keep serving disabled. */ }
   return { serving: false, reason: 'revocation-ack-unconfirmed', requiresFreshUp: true };

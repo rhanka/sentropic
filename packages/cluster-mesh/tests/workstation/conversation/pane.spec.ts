@@ -19,9 +19,9 @@ it.each([
 });
 
 it('accepts only the last main turn, prefers a human and rounds progress down', async () => {
-  const { broker, claude } = await shared(true);
+  // The first watch can read session metadata before shared() returns.
+  const { broker, claude } = await shared(true, { name: 'demo', status: 'busy' });
   const last = () => broker.of('x-sx-summary').at(-1);
-  claude.setSession({ status: 'busy' });
   const at = '2026-01-01T00:00:59.123Z';
   const end = { ...JSON.parse(turnEnd('end')), pendingBackgroundAgentCount: 1, timestamp: at };
   claude.append(JSON.stringify(end) + '\n');

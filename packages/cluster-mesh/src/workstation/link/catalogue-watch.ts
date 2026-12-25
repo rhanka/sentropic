@@ -511,7 +511,7 @@ export function createCatalogueProjector(
     }
 
     // 5. Build projected rows and refresh private index.
-    privateIndex.clear();
+    continuity.prepareIndex(privateIndex, knownLiveNatives, inventory.complete);
     knownNonNativeSids.clear();
     sidAliases.clear();
 
@@ -536,7 +536,10 @@ export function createCatalogueProjector(
       const liveRec = knownLiveNatives.get(nativeId);
       const nSid = nativeCatalogueSid(nativeId);
       const pSid = winner ? presenceCatalogueSid(winner.session.sessionId) : undefined;
-      if (pSid) sidAliases.set(nSid, [pSid]);
+      const grant = grants.get(nSid);
+      // A share that moved here also ends with an exclusion of its former IDs.
+      const aliases = [...(pSid ? [pSid] : []), ...(grant?.priorSids ?? [])];
+      if (aliases.length) sidAliases.set(nSid, aliases);
 
       // Suppressed exited PTY: residual presence never resurrects it.
       if (exitedTombstones.has(nativeId) && !liveRec) {
@@ -544,11 +547,10 @@ export function createCatalogueProjector(
       }
 
       const excluded = exclRes.ok
-        ? isSidExcluded(exclRes.file, nSid, pSid ? [pSid] : [])
+        ? isSidExcluded(exclRes.file, nSid, aliases)
         : false;
       // Only a currently authorized entry is published, and the row carries
       // the revision the share lives under (BRIEF r4 §5).
-      const grant = grants.get(nSid);
       const prior = previous.get(nSid);
       if (liveRec && prior?.shareRevision && !excluded && shares.ok && !grant) {
         emitUnavailable({ sid: nSid, reason: "excluded" });
@@ -793,6 +795,7 @@ export function createCatalogueProjector(
   function startWatch(emit: (message: CatalogueEmitMessage) => void): void {
     if (watching) return;
     watching = true;
+    continuity.start();
     watchCycleId += 1;
     const cycleId = watchCycleId;
     emitFn = emit;
@@ -805,7 +808,7 @@ export function createCatalogueProjector(
   }
 
   function stopWatch(): void {
-    continuity.reset();
+    continuity.stop();
     watchCycleId += 1;
     watching = false;
     emitFn = null;
@@ -933,7 +936,7 @@ export function createCatalogueProjector(
     }
     if (isRevoked(sid, identity)) return { allowed: false, reason: "excluded" };
     const revision = frame.shareRevision ?? identity.missingRevision;
-    return withShareGateDecision(
+    return continuity.decision(withShareGateDecision(
       {
         sid,
         hostGeneration: identity.generation,
@@ -947,7 +950,7 @@ export function createCatalogueProjector(
         env
       },
       enqueue
-    );
+    ));
   }
 
   function onUnavailable(callback: (event: CatalogueUnavailableEvent) => void): () => void {
