@@ -20,6 +20,7 @@
 - [x] Retire the proof recipe after the guarded pack passed on the real chat-ui target.
 - [x] Use the standalone lock for the published pane build. Check the alias identity and exact version in the image contract.
 - [x] Keep the UI archive in candidates/page and check its version in standalone, workspace, packed and image builds. The server tools use only server dependencies.
+- [x] Compare literal row keys and save activity height only after keyboard or pointer adjustment. Test keyboard focus and untouched storage.
 - [ ] Localize and size the tree and activity panel. Persist the split on user changes only.
 - [ ] Bind the catalogue to the pane. Preserve measured status, focus, draft and reading position. Separate selection from opening.
 - [ ] Exercise pane DOM, Remote catalogue, image contract, login and phone tests. Inspect both themes at 360 by 640 on the final commit.

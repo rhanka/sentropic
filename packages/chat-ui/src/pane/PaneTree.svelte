@@ -15,9 +15,9 @@
   let { nodes, expanded = [], selectedKey = null, onToggle, onSelect, onOpenConversation }: Props = $props();
   let nav: HTMLElement | undefined = $state();
   const open = (key: string): boolean => expanded.includes(key);
-  // AgentRow nests its buttons inside its own root, so the first focusable control
-  // of a row is a descendant button, not a direct child.
-  const handle = (key: string): HTMLButtonElement | null => nav?.querySelector(`[data-row="${key}"] button`) ?? null;
+  // Keys may contain quotes, brackets or escapes. They never become part of a selector.
+  const handle = (key: string) => Array.from(nav?.querySelectorAll<HTMLElement>('[data-row]') ?? [])
+    .find(row => row.dataset.row === key)?.querySelector('button') ?? null;
   function walk(list: PaneTreeNode[], up: Map<string, string | null>, rows: PaneTreeNode[], parent: string | null): void {
     for (const n of list) { up.set(n.key, parent); rows.push(n); if (open(n.key)) walk(n.children, up, rows, n.key); }
   }

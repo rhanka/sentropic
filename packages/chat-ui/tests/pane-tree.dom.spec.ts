@@ -151,3 +151,14 @@ describe('PaneTree', () => {
     expect(view.container.querySelector(`[data-row="${A}"]`)?.contains(document.activeElement)).toBe(true);
   });
 });
+
+it('moves to a literal row key even when it contains CSS syntax', async () => {
+  const nodes = buildPaneTree(fixture);
+  nodes[1].key = '"] button, [data-row="\\\\';
+  const view = render(PaneTree, { nodes });
+  const [first, second] = view.container.querySelectorAll('[data-row]');
+  const start = first.querySelector('button')!;
+  start.focus();
+  await fireEvent.keyDown(start, { key: 'End' });
+  expect(document.activeElement).toBe(second.querySelector('button'));
+});

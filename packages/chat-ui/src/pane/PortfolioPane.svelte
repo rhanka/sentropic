@@ -24,9 +24,9 @@
   // the `--pane-split` custom property; the height formula and clamp live in
   // the stylesheet below, so no inline sizing declaration is needed.
   let split = $state(loadSplit());
-  $effect(() => { saveSplit(split); });
+
   let paneEl: HTMLElement | undefined = $state();
-  let drag: { top: number; height: number } | null = null;
+  let drag: { top: number; height: number; initial: number; id: number } | null = null;
   function onSplitKeyDown(event: KeyboardEvent): void {
     let next: number | null = null;
     if (event.key === 'ArrowUp' || event.key === 'ArrowRight') next = split + PANE_SPLIT_STEP;
@@ -36,20 +36,25 @@
     else return;
     event.preventDefault();
     split = clampSplit(next);
+    saveSplit(split);
   }
   function onSplitPointerDown(event: PointerEvent): void {
     const rect = paneEl?.getBoundingClientRect();
     if (rect === undefined || rect.height <= 0) return;
-    drag = { top: rect.top, height: rect.height };
+    if (drag || event.button > 0) return;
+    // Preserve the offset between the finger and the boundary of the activity zone.
+    drag = { top: event.clientY - rect.height * (1 - split / 100), height: rect.height, initial: split, id: event.pointerId };
     (event.currentTarget as HTMLElement | null)?.setPointerCapture?.(event.pointerId);
     event.preventDefault();
   }
   function onSplitPointerMove(event: PointerEvent): void {
-    if (drag === null) return;
+    if (!drag || drag.id !== event.pointerId) return;
     split = splitFromPointer(event.clientY, drag.top, drag.height);
   }
   function onSplitPointerUp(event: PointerEvent): void {
-    if (drag === null) return;
+    if (!drag || drag.id !== event.pointerId) return;
+    if (event.type === 'pointercancel') split = drag.initial;
+    else if (drag.initial !== split) saveSplit(split);
     drag = null;
     try { (event.currentTarget as HTMLElement | null)?.releasePointerCapture?.(event.pointerId); } catch { /* capture already released */ }
   }
@@ -121,9 +126,10 @@
   .paneTree { min-height: 0; overflow-y: auto; }
   .paneActivity { height: calc(clamp(20, var(--pane-split, 30), 50) * 1cqh); min-height: 0; overflow-y: auto; }
   .paneSplit {
-    flex: none; block-size: 0.75rem; min-inline-size: 0; cursor: row-resize; touch-action: none;
+    flex: none; block-size: 44px; display: grid; place-items: center; min-inline-size: 0; cursor: row-resize; touch-action: none;
     background: transparent; border-block-start: 1px solid var(--st-semantic-border-subtle, #e5e7eb);
   }
+  .paneSplit::before { content: ''; width: 2.5rem; height: 4px; border-radius: 2px; background: var(--st-semantic-border-strong); }
   .paneSplit:focus-visible {
     outline: 2px solid var(--st-semantic-action-primary, #2563eb); outline-offset: -2px;
   }
