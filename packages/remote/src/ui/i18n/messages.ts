@@ -306,7 +306,39 @@ export const messages = {
   },
   'terminal.ended': { en: 'Session ended', fr: 'Session terminée' },
   // r4 (M7): confirmed by the broker, distinct from a disconnected workstation.
-  'terminal.optOut': { en: 'Session no longer shared: the site confirms that the workstation withdrew it.', fr: 'Session retirée du partage : le site confirme que le poste ne la partage plus.' },
+  'terminal.optOut': {
+    en: 'Session no longer shared: the site confirms that the workstation withdrew it. Share it again there to open it.',
+    fr: 'Session retirée du partage\u00a0: le site confirme que le poste ne la partage plus. Partage-la de nouveau sur le poste pour la rouvrir.',
+  },
+  // Why the site closes a terminal: the session itself can go on, and nothing here says that it is over.
+  'ended.killed': {
+    en: 'Remote access is stopped. The session may go on at the workstation. Lift the stop at the top of this page, then open the session again from the list.',
+    fr: 'L’accès distant est arrêté. La session peut continuer sur le poste. Lève l’arrêt en haut de cette page, puis rouvre la session depuis la liste.',
+  },
+  'ended.node-quarantined': {
+    en: 'This workstation is in quarantine: two connections used the same key. The session may go on there. Check the workstation, then lift the quarantine at the top of this page.',
+    fr: 'Ce poste est en quarantaine\u00a0: deux connexions ont utilisé la même clé. La session peut continuer sur le poste. Vérifie le poste, puis lève la quarantaine en haut de cette page.',
+  },
+  'ended.public-key-revoked': {
+    en: 'The key of this workstation is revoked: the site no longer accepts it. Give it a new key, then share the session again.',
+    fr: 'La clé de ce poste est révoquée\u00a0: le site ne l’accepte plus. Donne-lui une nouvelle clé, puis partage de nouveau la session.',
+  },
+  'ended.restrictive-pending': {
+    en: 'The site is recording a restriction and closed this terminal. The session may go on at the workstation. Open it again from the list in a moment.',
+    fr: 'Le site enregistre une restriction et a fermé ce terminal. La session peut continuer sur le poste. Rouvre-la depuis la liste dans un moment.',
+  },
+  'ended.timebox-expired': {
+    en: 'The time allowed for remote access is over. The session may go on at the workstation. Ask the person who runs this site to extend it.',
+    fr: 'La durée prévue pour l’accès distant est écoulée. La session peut continuer sur le poste. Demande une prolongation à la personne qui gère ce site.',
+  },
+  'ended.session-expired': {
+    en: 'Your sign-in to this site expired. The session may go on at the workstation. Sign in again to open it.',
+    fr: 'Ta connexion à ce site a expiré. La session peut continuer sur le poste. Reconnecte-toi pour la rouvrir.',
+  },
+  'ended.unknown': {
+    en: 'The site closed this terminal, for a reason that this page does not know. The session may go on at the workstation. Go back to the list to see whether it is still there.',
+    fr: 'Le site a fermé ce terminal, pour une raison que cette page ne connaît pas. La session peut continuer sur le poste. Reviens à la liste pour voir si elle y est encore.',
+  },
 
   // Why the site refuses, one sentence for each reason
   'refused.not-available': {
@@ -330,6 +362,7 @@ export const messages = {
   'refused.recovery-required': { en: 'The site restarted and stays locked. Unlock it at the top of this page, then try again.', fr: 'Le site a redémarré et reste verrouillé. Déverrouille-le en haut de cette page, puis réessaie.' },
   'refused.audit-unavailable': { en: 'The site cannot write this in its log, so it refuses. Try again in a moment.', fr: 'Le site ne peut pas l’écrire dans son journal, donc il refuse. Réessaie dans un moment.' },
   'refused.broker-generation-unconfirmed': { en: 'The site just restarted and still checks itself. Try again in a moment.', fr: 'Le site vient de redémarrer et se vérifie encore. Réessaie dans un moment.' },
+  'refused.broker-superseded': { en: 'Another server of the site took over.', fr: 'Un autre serveur du site a pris le relais.' },
   'refused.protocol-error': { en: 'This page and the site no longer understand each other. Reload the page.', fr: 'Cette page et le site ne se comprennent plus. Recharge la page.' },
   'refused.unknown': { en: 'The site refused, for a reason that this page does not know.', fr: 'Le site a refusé, pour une raison que cette page ne connaît pas.' },
   // After a reason that can pass, as long as nobody has anything to do.

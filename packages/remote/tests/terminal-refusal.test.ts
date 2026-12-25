@@ -327,6 +327,54 @@ test('an opening that the site keeps for later is asked for once, and leaves a w
   assert.deepEqual([page.said(), page.text()], ['Viewing only', 'hello']);
 });
 
+/** A terminal that was open, and the last thing that the site says of it. */
+function ended(t: TestContext, more: object) {
+  const page = open(t);
+  page.sockets[0].emit(opened);
+  page.sockets[0].emit(output);
+  page.sockets[0].emit({ t: 'term.exit', ch: 2, sid: work.sid, ...more } as never);
+  return page;
+}
+
+test('each reason that closes a terminal has its own sentence, and only the workstation says that the session is over', (t) => {
+  for (const reason of ['killed', 'node-quarantined', 'public-key-revoked', 'restrictive-pending', 'timebox-expired', 'session-expired'] as const) {
+    const page = ended(t, { reason });
+    assert.deepEqual([page.said(), page.offered()[0]], [en(`ended.${reason}`), 'Back to the list']);
+  }
+  assert.equal(ended(t, { reason: 'opt-out' }).said(), en('terminal.optOut'));
+  // The record of the workstation names the life that ended. The ones that the site writes by itself never do.
+  assert.equal(ended(t, { incarnation: work.incarnation, exitCode: 0 }).said(), en('terminal.ended'));
+  for (const more of [{}, { reason: 'tomorrow' }, { reason: 'toString', incarnation: work.incarnation }]) {
+    assert.equal(ended(t, more).said(), en('ended.unknown'));
+  }
+  const keys = (Object.keys(messages) as MessageKey[]).filter((key) => key.startsWith('ended.'));
+  for (const [language, over, goesOn] of [['en', /session (has )?ended/i, /may go on/], ['fr', /session (est )?terminée/i, /peut continuer/]] as const) {
+    assert.equal(new Set(keys.map((key) => messages[key][language])).size, 7);
+    for (const key of keys) {
+      assert.doesNotMatch(messages[key][language], over);
+      assert.equal(goesOn.test(messages[key][language]), key !== 'ended.public-key-revoked', key);
+    }
+  }
+});
+
+test('a terminal that another server of the site takes over keeps its lines and its place, and comes back by itself', (t) => {
+  const page = ended(t, { reason: 'broker-superseded' });
+  assert.deepEqual([page.said(), page.text()], [en('refused.broker-superseded') + ' ' + en('refused.again'), 'hello']);
+  page.sockets[0].handlers.close();
+  page.retry();
+  page.list(1);
+  const [again] = page.asked() as { t: string; ch: number; afterSeq?: number }[];
+  assert.deepEqual([again.t, again.afterSeq], ['resume', 1]);
+  page.sockets[1].emit({ ...opened, ch: again.ch });
+  assert.deepEqual([page.said(), page.text()], ['Viewing only', 'hello']);
+
+  const locked = ended(t, { reason: 'recovery-required' });
+  locked.sockets[0].emit(site('recovery-required', '2'));
+  assert.equal(locked.said(), en('refused.recovery-required'));
+  locked.sockets[0].emit(site(undefined, '3'));
+  assert.equal(locked.asked().length, 2);
+});
+
 test('nothing is asked again after a final refusal, nor once the person or the link has left', (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const ends: Record<string, (page: ReturnType<typeof open>) => void> = {

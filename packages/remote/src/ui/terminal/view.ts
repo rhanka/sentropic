@@ -16,7 +16,7 @@ import { localizeTexts, setLabel, setText, shows } from '../i18n/text.ts';
 import { mountOpening } from './opening.ts';
 import { mountPromptBar } from './prompt-bar.ts';
 import type { SendState } from './prompt-bar.ts';
-import { refusalOf } from './refusals.ts';
+import { endOf, refusalOf } from './refusals.ts';
 import type { Lock, Refusal } from './refusals.ts';
 import { gridOf } from './size.ts';
 import { createSubmission, records, RETURN, STOP } from './submission.ts';
@@ -1445,17 +1445,22 @@ export function openTerminal(parent: HTMLElement, options: Options) {
           return;
         case 'term.exit':
           if (frame.sid !== sid) return;
+          // The session goes on: the site opens it again once its lock is lifted, or once its other server answers.
+          if (frame.reason === 'recovery-required' || frame.reason === 'broker-superseded') {
+            refuse(refusalOf(frame.reason, true), true);
+            return;
+          }
           // r4 (M7): a broker-confirmed opt-out arrives as a `term.exit` carrying the
           // cause and is rendered distinctly from a disconnected or unavailable
           // workstation; a delayed broker notification is never reported as a
-          // failed local revocation. Any other closure stays cause-less.
+          // failed local revocation.
           if (frame.reason === 'opt-out') {
             options.forget?.();
             promptBar.clear();
             empty();
             close.focus();
           }
-          finish(frame.reason === 'opt-out' ? 'terminal.optOut' : 'terminal.ended');
+          finish(endOf(frame));
           return;
         case 'err': {
           if (frame.retryable && frame.resuming) {
