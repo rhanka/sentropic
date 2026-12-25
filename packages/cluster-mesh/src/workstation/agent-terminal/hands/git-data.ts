@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, rmSync, rmdirSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import type { WorkstationPolicy } from '../../lane-pilot/types.js';
@@ -61,6 +61,26 @@ export function identityOf(policy: WorkstationPolicy, env: Readonly<Record<strin
     catch { return undefined; }
   };
   return { name: policy.ownerName ?? read('user.name'), email: policy.ownerEmail ?? read('user.email') };
+}
+
+/** Preserve on-disk repository formats without bringing repository commands into Git reads. */
+export function readOnlyGitSettings(git: GitPlaces): string {
+  const file = join(git.common, 'config');
+  const info = lstatSync(file, { throwIfNoEntry: false });
+  if (!info) return gitSettings({});
+  if (!info.isFile() || info.size > 65_536) throw new Refusal('The git config is not a readable regular file');
+  const fields = '^(core\\.(repositoryformatversion|filemode|ignorecase|symlinks)|extensions\\.(objectformat|refstorage))$';
+  const answer = spawnSync('/usr/bin/git', ['config', '--file', file, '--no-includes', '--null', '--get-regexp', fields],
+    { env: {}, cwd: '/', timeout: 2_000, maxBuffer: 65_536, encoding: 'utf8' });
+  if (answer.error || (answer.status !== 0 && answer.status !== 1)) throw new Refusal('The git config could not be read');
+  const safe = [gitSettings({})];
+  for (const pair of answer.stdout.split('\0').filter(Boolean)) {
+    const match = /^(core|extensions)\.([a-z]+)\n([a-zA-Z0-9-]+)$/.exec(pair);
+    if (!match) throw new Refusal('The git config contains an invalid repository format or setting');
+    const [, section, name, value] = match;
+    safe.push(`[${section}]\n\t${name} = ${value}\n`);
+  }
+  return safe.join('');
 }
 
 const settingsFolders = (git: GitPlaces): string[] => ['hooks', 'info', 'modules', 'worktrees', 'objects/info'].map((name) => join(git.common, name));

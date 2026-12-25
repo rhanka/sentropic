@@ -77,10 +77,8 @@ const MAX_ENTRIES = 100_000, MAX_MODULES = 1_000_000, MAX_FILES = 500_000, MAX_L
  * Finds the secret files, the secret folders and the other repositories of a folder. Whatever cannot be checked is
  * covered: an unreadable folder, a folder with too many entries. In `node_modules` only the names of secrets count: a
  * package can hold its own git data.
- * `look` receives every entry on the way, a folder with a final slash. The rest of the search is for a command only.
  */
-export async function findHidden(folder: Folder, signal: AbortSignal, tooLarge: Set<string>, limits: HiddenLimits = {},
-  look?: (rel: string) => void): Promise<Hidden> {
+export async function findHidden(folder: Folder, signal: AbortSignal, tooLarge: Set<string>, limits: HiddenLimits = {}): Promise<Hidden> {
   const { entries: max = MAX_ENTRIES, files: maxFiles = MAX_FILES } = limits;
   const files: string[] = [], folders: string[] = [], unchecked: string[] = [], modules: string[] = [], plain: string[] = [], linked: string[] = [], breathe = breather(signal);
   const scan = async (top: string): Promise<void> => {
@@ -107,7 +105,6 @@ export async function findHidden(folder: Folder, signal: AbortSignal, tooLarge: 
   const visit = (rel: string, entry: Parameters<typeof kindOf>[0] & { name: string },
     found: { files: string[]; folders: string[]; modules: string[]; plain: string[] }, waiting: string[]): void => {
     const kind = kindOf(entry);
-    look?.(kind === 'folder' ? `${rel}/` : rel);
     if (kind === 'folder') {
       if (secretRule(rel, 'folder')) found.folders.push(rel);
       else (entry.name === 'node_modules' ? found.modules : waiting).push(rel);
@@ -128,8 +125,6 @@ export async function findHidden(folder: Folder, signal: AbortSignal, tooLarge: 
     if (tooLarge.has(top)) unchecked.push(top);
     else await scan(top);
   }
-  // Nothing that a closed command writes there stays, so a list of changes does not need it.
-  if (look) return { files, folders, unchecked, modules, linked };
   if (plain.length > maxFiles) throw new Refusal(`the folder holds ${plain.length} files, too many to be checked for a second name: commands are refused`);
   for (const [i, rel] of plain.entries()) {
     if (i % 1_000 === 0) await breathe();

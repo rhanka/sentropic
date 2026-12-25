@@ -1,4 +1,4 @@
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { secretRule } from './secrets.js';
@@ -73,7 +73,10 @@ export function locate(folder: Folder, asked: string, mayBeNew = false): Place {
       const code = (error as NodeJS.ErrnoException).code;
       if (code === 'ELOOP') throw new Refusal(`${asked} is a link that leads to itself`);
       if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error;
-      if (lstatSync(known, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Refusal(`${asked} is a link to a missing place`);
+      let entry;
+      try { entry = lstatSync(known, { throwIfNoEntry: false }); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOTDIR') throw error; }
+      if (entry?.isSymbolicLink()) throw new Refusal(`${asked} is a link to a missing place`);
       missing.unshift(basename(known));
       known = dirname(known);
     }
@@ -119,7 +122,17 @@ export function readAt(dir: number, name: string, shown: string, max = MAX_FILE_
     if (!stat.isFile()) throw new Refusal(`${shown} is not a regular file`);
     if (single && stat.nlink > 1) throw new Refusal(`${shown} is a hard link: its other name can be outside the folder`);
     if (stat.size > max) throw new Refusal(`${shown} is larger than ${max / 1024 / 1024} MiB`);
-    return { bytes: readFileSync(fd), mode: stat.mode & 0o777 };
+    const chunks: Buffer[] = [];
+    let size = 0;
+    for (;;) {
+      const chunk = Buffer.allocUnsafe(Math.min(65_536, max - size + 1));
+      const count = readSync(fd, chunk);
+      if (!count) break;
+      size += count;
+      if (size > max) throw new Refusal(`${shown} is larger than ${max / 1024 / 1024} MiB`);
+      chunks.push(chunk.subarray(0, count));
+    }
+    return { bytes: Buffer.concat(chunks, size), mode: stat.mode & 0o777 };
   } finally { closeSync(fd); }
 }
 

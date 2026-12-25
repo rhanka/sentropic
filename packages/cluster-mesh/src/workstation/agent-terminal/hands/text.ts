@@ -1,4 +1,5 @@
 import { SECRET_MASK, maskSecretText } from '../../../live/protected-payload.js';
+import { collectSecretSpans } from '../../../shared/secret-text.js';
 
 export { SECRET_MASK };
 
@@ -31,6 +32,39 @@ export function maskText(text: string): string {
   let out = text.replace(PRIVATE_KEY, (key) => SECRET_MASK + '\n'.repeat(key.split('\n').length - 1));
   for (const rule of OTHER_SECRETS) out = out.replace(rule, SECRET_MASK);
   return maskSecretText(out).text;
+}
+
+// Control strings, CSI sequences and single escape functions.
+const TERMINAL_ESCAPE = /(?:\x1b\]|\x9d)[^\x07\x1b\x90-\x9f]*(?:\x07|\x1b\\|\x9c)|(?:\x1b[P^_X]|[\x90\x98\x9e\x9f])[^\x1b\x90-\x9f]*(?:\x1b\\|\x9c)|(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|\x1b[ -/]*[@-Z\\-_]/g;
+
+function outputSecretSpans(text: string): [number, number][] {
+  const spans: [number, number][] = [];
+  for (const rule of [PRIVATE_KEY, ...OTHER_SECRETS]) {
+    for (const match of text.matchAll(rule)) spans.push([match.index, match.index + match[0].length]);
+  }
+  collectSecretSpans(text, spans, false);
+  return spans;
+}
+
+export function maskTerminalOutput(text: string): string {
+  const separated = text.replace(TERMINAL_ESCAPE, '\r');
+  if (!separated.includes('\r')) return maskText(makeVisible(separated));
+  const compact = separated.replace(/\r/g, '');
+  const offsets: number[] = [];
+  for (let index = 0; index < separated.length; index++) {
+    if (separated[index] !== '\r') offsets.push(index);
+  }
+  const spans = outputSecretSpans(separated);
+  // Match both forms before replacing anything. A partial match must not
+  // hide a longer credential that contains an embedded terminal control.
+  for (const [from, to] of outputSecretSpans(compact)) spans.push([offsets[from]!, offsets[to - 1]! + 1]);
+  let output = '', end = 0;
+  for (const [from, to] of spans.sort(([left], [right]) => left - right)) {
+    if (from >= end) output += separated.slice(end, from) + SECRET_MASK;
+    if (to > end) output += '\n'.repeat(separated.slice(Math.max(from, end), to).split('\n').length - 1);
+    end = Math.max(end, to);
+  }
+  return maskText(makeVisible((output + separated.slice(end)).replace(/\r/g, '')));
 }
 
 export const byteLength = (text: string): number => Buffer.byteLength(text, 'utf8');
