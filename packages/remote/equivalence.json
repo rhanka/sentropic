@@ -251,6 +251,7 @@
     "tests/fixtures/ui/joined.ts",
     "tests/fixtures/ui/same.ts",
     "tests/fixtures/ui/site.ts",
+    "tests/fixtures/ui/stop-site.ts",
     "tests/fixtures/ui/story.ts",
     "tests/fixtures/ui/tape.ts",
     "tests/fixtures/workflows/kubectl-apply.yml",
