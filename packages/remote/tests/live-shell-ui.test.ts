@@ -860,7 +860,7 @@ test('an empty page says that the site resumes while it holds, and leaves a lock
   socket.ready();
   app.setSiteConnection(siteConnection);
   const panel = fixture.root.querySelector<HTMLElement>('.st-empty-state')!;
-  const list = () => [...fixture.root.querySelectorAll('aside > .st-filterBar [role=status], [data-zone=tree]')].map((node) => node.textContent).join('');
+  const list = () => [...fixture.root.querySelectorAll('aside > .st-filterBar [role=status], [data-zone=tree]')].map((node) => node.textContent).join('').trim();
   /** The title and the words of the panel, then its command. */
   const shown = () => panel.hidden ? [] : [...panel.querySelectorAll('h2, .st-empty-state__content p, code')].map((node) => node.textContent);
   const free = shown();
