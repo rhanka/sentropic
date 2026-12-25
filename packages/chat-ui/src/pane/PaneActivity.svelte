@@ -92,3 +92,23 @@
     {/if}
   </div>
 </div>
+
+<style>
+  h3, p { font-size: .875rem; line-height: 1.45; margin: 0; padding: .5rem .75rem; overflow-wrap: anywhere; }
+  h3 { font-weight: 600; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
+  p { color: var(--st-semantic-text-secondary); }
+  [role=tablist] { display: flex; box-shadow: inset 0 -1px var(--st-semantic-border-subtle); }
+  button {
+    min-width: 44px; min-height: 44px; color: inherit; background: transparent; padding: .375rem .75rem;
+    font: inherit; font-size: .875rem; font-weight: 550; cursor: pointer; border: 0; overflow-wrap: anywhere;
+  }
+  button[role=tab] { flex: 1; color: var(--st-semantic-text-secondary); }
+  button[aria-selected=true] { color: var(--st-semantic-text-primary); box-shadow: inset 0 -2px var(--st-semantic-action-primary); }
+  button:hover { background: var(--st-semantic-surface-subtle); }
+  button:focus-visible { outline: 2px solid var(--st-semantic-action-primary); outline-offset: -2px; }
+  .entry { display: flex; align-items: center; flex-wrap: wrap; padding: .5rem .75rem; gap: .25rem; }
+  .title {
+    flex-basis: 100%; min-width: 0; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+    overflow: hidden; overflow-wrap: anywhere; line-height: 1.4;
+  }
+</style>
