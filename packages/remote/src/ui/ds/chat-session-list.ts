@@ -39,7 +39,15 @@ export function paintSession(button: HTMLButtonElement, session: ChatSession, pr
   last.append(...part('preview'), ...time);
   const end = make(doc, 'span', `${CLASS}__end`);
   end.append(...part('pending', 'st-badge'), ...part('unread'));
-  button.replaceChildren(...state, make(doc, 'span', `${CLASS}__title`, title), meta, last, end);
+  const paneTitle = button.querySelector(".st-agentRow__name");
+  if (paneTitle) {
+    paneTitle.classList.add(CLASS + "__title");
+    for (const node of button.querySelectorAll("[data-session-detail]")) node.remove();
+    for (const node of [...state, meta, last, end]) node.dataset.sessionDetail = "";
+    button.append(...state, meta, last, end);
+  } else {
+    button.replaceChildren(...state, make(doc, "span", CLASS + "__title", title), meta, last, end);
+  }
   mark(button, 'aria-describedby', [...button.querySelectorAll('[id]')].map((node) => node.id).join(' '));
   mark(button, 'title', name);
 }

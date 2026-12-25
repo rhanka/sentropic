@@ -7,7 +7,7 @@ import { browserFixture, button, opened, snapshotEnd, snapshotPart, work } from 
 import { same } from './fixtures/ui/same.ts';
 
 /** The name of the sign of a row, as a screen reader says it. */
-const signOf = (row: Element) => row.querySelector('[role="img"]')!.getAttribute('aria-label');
+const signOf = (row: Element) => row.querySelector('[data-session-detail][role="img"]')!.getAttribute('aria-label');
 
 test('should publish independent node snapshots atomically and display omitted sessions', async (t) => {
   const fixture = browserFixture();
