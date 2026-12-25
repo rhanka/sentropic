@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { messages } from '../../src/ui/i18n/messages.ts';
 import { PHONE, liveBrowser, swipe } from '../fixtures/live/chromium.ts';
 import { workstation } from '../fixtures/live/peers.ts';
 import { tape } from '../fixtures/ui/tape.ts';
+import { engineeringPane } from './pane-fixture.ts';
 
 const screen = { ...PHONE, viewport: { width: 360, height: 640 } };
+const phoneCapture = { ...PHONE, viewport: { width: 390, height: 844 } };
 const storage = 'sentropic.chat-ui.pane.split';
 const shares = ['menu', 'terminal', 'tokens', 'checks', 'trace', 'dialog', 'keyboard', 'files'];
 const names = {
@@ -16,7 +19,7 @@ const names = {
 const projects = ['sent-tech-design-system', 'sentropic', 'sent-tech-design-system', 'h2a', 'h2a', 'stp-games', 'stp-games', 'sentropic'];
 
 async function paneFixture(t: TestContext, lang: 'en' | 'fr', theme: 'light' | 'dark', capture?: 'phone' | 'desktop') {
-  const { page, live } = await liveBrowser(t, {}, lang, theme, capture === 'desktop' ? undefined : screen);
+  const { page, live } = await liveBrowser(t, {}, lang, theme, capture === 'desktop' ? undefined : capture === 'phone' ? phoneCapture : screen);
   const turn = tape('resume');
   if (capture) {
     turn.user(lang === 'fr' ? 'Après une reprise, le fil revient mais le terminal reste vide. Tu peux regarder ?' : 'After reconnecting, the thread comes back but the terminal stays empty. Can you check?');
@@ -36,7 +39,7 @@ async function paneFixture(t: TestContext, lang: 'en' | 'fr', theme: 'light' | '
     };
   }, Object.fromEntries(shares.map((sid, index) => [sid, {
     name: names[lang][index], workspaceName: capture ? projects[index] : 'sentropic',
-    workspaceId: capture ? projects[index] : 'ws-live',
+    workspaceId: capture ? 'fixture-' + projects[index] : 'ws-live',
   }])));
   await page.reload();
   const desk = await workstation(t, live, [...shares].sort(), 'state.active', { workspaceId: 'ws-live' }, turn.events);
@@ -51,15 +54,15 @@ for (const [lang, theme] of [['en', 'light'], ['fr', 'dark']] as const) {
     const pane = page.locator('.remote-pane');
     const activity = pane.locator('[data-zone=activity]');
     assert.equal(await page.getByText(lang === 'fr' ? 'Portefeuilles' : 'Portfolios', { exact: true }).count(), 1);
-    const toggle = pane.getByRole('button', { name: messages['pane.activity'][lang], exact: true });
-    assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
-    assert.equal((await toggle.boundingBox())!.height, 44);
+    const split = pane.getByRole('separator');
+    assert.equal(await split.getAttribute('aria-valuenow'), '30');
+    assert.equal((await split.boundingBox())!.height, 44);
     const tree = pane.locator('[data-zone=tree]');
     assert.equal(await tree.locator('.st-chatSessionList__title').first().evaluate(node => getComputedStyle(node).fontSize), '12px');
     assert.equal(await tree.locator('.st-chatSessionList__meta').first().evaluate(node => getComputedStyle(node).fontSize), '11px');
     assert.equal(await tree.getByText("agent", { exact: true }).filter({ visible: true }).count(), 0);
     const last = tree.locator('[data-row]').last();
-    const edge = (await toggle.boundingBox())!.y;
+    const edge = (await split.boundingBox())!.y;
     const bottom = () => last.evaluate(el => el.getBoundingClientRect().bottom);
     assert.ok(await bottom() > edge);
     const cue = () => tree.evaluate(el => getComputedStyle(el, '::after').opacity);
@@ -68,9 +71,8 @@ for (const [lang, theme] of [['en', 'light'], ['fr', 'dark']] as const) {
     assert.ok(await tree.evaluate(el => el.scrollTop > 0));
     t.diagnostic(`Last row bottom ${await bottom()}px, panel top ${edge}px`);
     assert.ok(await bottom() <= edge);
-    assert.equal(await cue(), '0');
+    await page.waitForFunction(() => getComputedStyle(document.querySelector("[data-zone=tree]")!, "::after").opacity === "0");
     assert.ok(await last.evaluate(el => el.getBoundingClientRect().top) >= (await tree.boundingBox())!.y);
-    await toggle.tap();
     assert.deepEqual(await activity.getByRole('tab').allInnerTexts(), [messages['pane.decisions'][lang], messages['pane.tracking'][lang]]);
     assert.equal(await activity.getByRole('status').innerText(), messages['pane.decisionsUnavailable'][lang]);
     await activity.getByRole('tab').last().tap();
@@ -103,12 +105,13 @@ test('should resize by finger or keyboard, remember a gesture and scroll both zo
   const activity = page.locator('[data-zone=activity]');
   const tree = page.locator('[data-zone=tree]');
   const checkSize = async (percent: number) => {
-    const height = (await page.locator('.remote-pane').boundingBox())!.height;
-    assert.ok(Math.abs((await activity.boundingBox())!.height - height * percent / 100) < 1);
+    await page.waitForFunction(expected => {
+      const host = document.querySelector(".remote-pane");
+      const panel = host?.querySelector("[data-zone=activity]");
+      return host && panel && Math.abs(panel.getBoundingClientRect().height - host.getBoundingClientRect().height * expected / 100) < 1;
+    }, percent);
     assert.equal(await share(), String(percent));
   };
-  const toggle = page.getByRole('button', { name: messages['pane.activity'].fr });
-  await toggle.tap();
   await checkSize(30);
   await split.tap();
   assert.equal(await saved(), null);
@@ -129,7 +132,6 @@ test('should resize by finger or keyboard, remember a gesture and scroll both zo
   await split.press('ArrowUp');
   assert.equal(await saved(), '25');
   await page.reload();
-  await toggle.tap({ timeout: 5000 });
   await split.waitFor({ timeout: 5000 });
   await checkSize(25);
 });
@@ -151,7 +153,6 @@ test('should render hostile share text literally under the site policy', async t
   await page.getByRole('button', { name, exact: true }).tap({ timeout: 5000 });
   const pane = page.locator('.remote-pane');
   assert.equal(await pane.getByText(workspace, { exact: true }).count(), 1);
-  await pane.getByRole('button', { name: messages['pane.activity'].en }).tap();
   assert.equal(await pane.getByText(name, { exact: true }).count(), 2);
   assert.equal(await pane.locator('img, b').count(), 0);
   assert.equal(await page.title(), 'Sentropic Remote');
@@ -170,7 +171,10 @@ test('should keep the draft and reading place while changing the selected row in
   const draft = page.locator('st-chat-composer textarea');
   await thread.getByText('Escape restores focus to the menu button.').waitFor({ timeout: 5000 });
   assert.deepEqual(await thread.locator('.st-chatMessage__text').evaluateAll(nodes => [...new Set(nodes.map(node => getComputedStyle(node).fontSize))]), ['12px']);
-  assert.equal(await draft.evaluate(node => getComputedStyle(node).fontSize), '16px');
+  assert.equal(await draft.evaluate(node => getComputedStyle(node).fontSize), '12px');
+  for (const selector of [".remote-name > strong", ".remote-tabs > button", ".remote-stop"]) {
+    assert.equal(await page.locator(selector).first().evaluate(node => getComputedStyle(node).fontSize), "12px");
+  }
   await draft.fill('Still writing', { timeout: 5000 });
   await thread.evaluate(el => { el.scrollTop = 100; });
   const sessions = page.locator('#main-panel').getByRole('button', { name: messages['sessions.back'].en, exact: true });
@@ -178,7 +182,7 @@ test('should keep the draft and reading place while changing the selected row in
     await sessions.tap();
     await pane.getByRole('button', { name: names.en[1], exact: true }).tap();
     assert.equal(await page.locator('#main-panel').evaluate(el => el.inert), true);
-    await pane.getByRole('button', { name: messages['pane.activity'].en }).focus();
+    await pane.getByRole('tab', { name: messages['pane.decisions'].en }).focus();
     await page.keyboard.press('Tab');
     assert.equal(await page.locator('aside[slot=side-pane] > .st-navShell__header button:focus').count(), 1);
     if (returnBy === 'escape') await page.keyboard.press('Escape');
@@ -196,7 +200,7 @@ for (const lang of ['fr', 'en'] as const) for (const theme of ['light', 'dark'] 
       const capture = async (state: string) => {
         await page.mouse.move(0, 0);
         await page.evaluate(() => document.fonts.ready.then(() => undefined));
-        await page.screenshot({ path: `/shots/${device}-${state}-${lang}-${theme}.png`, animations: 'disabled' });
+        await page.screenshot({ path: `/shots/today-${device}-${state}-${lang}-${theme}.png`, animations: 'disabled' });
       };
       if (device === 'phone') await capture('list');
       const open = page.getByRole('button', { name: messages['pane.open'][lang] + ' ' + names[lang][1], exact: true });
@@ -219,7 +223,6 @@ test('should keep one-sided accents off rounded controls', async t => {
   const { page, row } = await paneFixture(t, 'fr', 'light');
   await row.tap();
   assert.equal(await row.getAttribute('aria-current'), 'true');
-  await page.getByRole('button', { name: messages['pane.activity'].fr, exact: true }).tap();
 
   const accents = await page.locator('body *').evaluateAll(elements => elements.flatMap(element => {
     if (element.getClientRects().length === 0) return [];
@@ -243,3 +246,89 @@ test('should keep one-sided accents off rounded controls', async t => {
   }));
   assert.deepEqual(accents, []);
 });
+
+for (const theme of ['light', 'dark'] as const) for (const device of ['phone', 'desktop'] as const) {
+  test(`should show the development portfolio hierarchy on ${device} in French, ${theme}`, async t => {
+    const { page, desk } = await paneFixture(t, "fr", theme, device);
+    await page.getByRole("button", { name: messages["pane.open"].fr + " " + names.fr[1], exact: true }).click();
+    assert.equal((await desk.next("term.open")).sid, shares[1]);
+    await page.locator("#conversation").getByText(/La reprise garde le curseur/).waitFor({ timeout: 5000 });
+    if (device === "phone") {
+      await page.getByRole("button", { name: messages["sessions.back"].fr, exact: true }).click();
+    } else {
+      await page.getByRole("button", { name: messages["pane.hideTerminal"].fr, exact: true }).click();
+    }
+    const target = page.locator('.remote-pane');
+    const modulePath = '/assets/portfolio-pane-fixture.js';
+    const fixtureModule = fileURLToPath(import.meta.resolve('@sentropic/chat-ui/pane'));
+    await page.route('**' + modulePath, route => route.fulfill({ path: fixtureModule, contentType: 'text/javascript' }));
+
+    await page.evaluate(async ({ modulePath, fixture }) => {
+      const { buildPaneTree, mountPortfolioPane, rowsForScope } =
+        await import(modulePath) as typeof import('@sentropic/chat-ui/pane');
+      const host = document.querySelector('.remote-pane')!;
+      const nodes = buildPaneTree(fixture);
+      const portfolio = nodes[0];
+      const workspace = portfolio.children.find(node => node.label === 'sent-tech-design-system')!;
+      let expanded = [portfolio.key, workspace.key];
+      let activeTab: 'decisions' | 'tracking' = 'decisions';
+      let scope = workspace;
+      const find = (key: string, list = nodes): typeof workspace | undefined => {
+        for (const node of list) {
+          if (node.key === key) return node;
+          const child = find(key, node.children);
+          if (child) return child;
+        }
+        return undefined;
+      };
+      const activity = () => ({
+        scope: scope.scope, scopeLabel: scope.label, selectedKey: scope.key, activeTab,
+        decisions: rowsForScope(fixture, scope.scope, 'decisions'),
+        tracking: rowsForScope(fixture, scope.scope, 'tracking'),
+      });
+      host.replaceChildren();
+      const pane = mountPortfolioPane(host, {
+        layout: 'rail', nodes, expanded, ...activity(),
+        words: {
+          title: '', navigation: 'Portefeuilles', expand: 'Développer', collapse: 'Réduire',
+          open: 'Ouvrir la conversation', resize: 'Redimensionner la zone d’activité',
+          decisions: 'Décisions', tracking: 'Suivi',
+          decisionsUnavailable: 'Décisions indisponibles', trackingUnavailable: 'Suivi indisponible',
+        },
+        onToggle(key, show) {
+          expanded = show ? [...expanded, key] : expanded.filter(item => item !== key);
+          pane.update({ expanded });
+        },
+        onSelect(key) {
+          scope = find(key)!;
+          pane.update(activity());
+        },
+        onTabChange(tab) {
+          activeTab = tab;
+          pane.update(activity());
+        },
+      });
+    }, { modulePath, fixture: engineeringPane });
+
+    const conductor = target.locator('[data-row="agent:dev/sent-tech-design-system/Menu au clavier"] > .line')
+      .locator('.st-agentRow[data-decision="blocking"]');
+    assert.equal(await conductor.count(), 1);
+    const capture = async (state: string) => {
+      await page.mouse.move(0, 0);
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+      await page.screenshot({ path: "/shots/" + device + "-" + state + "-fr-" + theme + ".png", animations: 'disabled' });
+    };
+    await target.getByText('Rendre le focus au bouton').waitFor();
+    await capture('folded');
+    await target.getByRole('button', { name: 'Développer Menu au clavier', exact: true }).click();
+    await target.locator("[data-decision=awaiting]").waitFor();
+    await target.getByRole('button', { name: 'Relecture du menu', exact: true }).click();
+    assert.equal(await target.getByRole('button', { name: 'Relecture du menu', exact: true }).getAttribute('aria-current'), 'true');
+    await target.getByText('Rendre le focus au bouton').waitFor();
+    await target.getByRole('tab', { name: 'Suivi', exact: true }).click();
+    await target.getByText('Rejouer les tests clavier').waitFor();
+    await capture("tracking");
+    await target.getByRole("tab", { name: "Décisions", exact: true }).click();
+    await capture("hierarchy");
+  });
+}
