@@ -99,6 +99,23 @@ test('a retained done row keeps the last summary but cannot open a channel', () 
   assert.equal(owner.socket.last('cat.snapshot.end').totalRows, 0);
 });
 
+test('a retained row stops sending live measurements even when the final notice arrives later', () => {
+  const { clock, page, station } = relay();
+  const owner = page(), node = station();
+  node.send(pane);
+  node.list();
+  assert.equal(owner.summary()?.contextUsed, 38);
+  node.list([{ ...row, operable: false, workStatus: 'done' }]);
+  const kept = { ...legacy, state: 'unknown', model: pane.model, lastProgressAt: pane.lastProgressAt };
+  assert.deepEqual(owner.summary(), kept);
+  node.send({ ...pane, activity: 'finished', state: 'unknown', lastLine: 'Complete' });
+  clock.advance(1000);
+  assert.deepEqual(owner.summary(), { ...kept, activity: 'finished', lastLine: 'Complete' });
+  node.send({ state: 'unknown' });
+  clock.advance(1000);
+  assert.deepEqual(owner.summary(), { ...legacy, state: 'unknown' });
+});
+
 test('a missing, excluded, revoked, inoperable or replaced share cannot supply a summary', () => {
   for (const change of [{ shareRevision: undefined }, { excluded: true }, { instanceStatus: 'revoked' as const },
     { operable: false }, { incarnation: 'new' }, { generation: 'new' }, { shareRevision: 'b'.repeat(22) }]) {
