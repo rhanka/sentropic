@@ -223,7 +223,8 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     const session = catalogue.current();
     const state = active?.snapshot();
     // Above the conversation, what the session does, as long as its terminal says nothing but who has control.
-    const doing = detail.hidden && state?.resting && session?.state !== 'unknown' ? session?.state : undefined;
+    const doing = !conversation.hidden && !chat?.answering && session?.state !== 'unknown' &&
+      (session?.state === 'waiting' || (detail.hidden && state?.resting)) ? session?.state : undefined;
     const label = doing ? statusLabels(doc)[doing] : '';
     // The sign of a session at work moves: it is drawn once.
     if (work.textContent !== label) {
@@ -235,7 +236,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     const terminalOnly = state?.mapped && conversation.hidden && chat?.none;
     const came = kept && available && conversation.hidden;
     const words = [state?.status, terminalOnly && t(doc, 'pane.terminalOnly'), came && t(doc, 'pane.chatReady'),
-      pending && t(doc, 'pane.pending', { count: pending })].filter(Boolean).join(' · ');
+      !chat?.answering && pending && t(doc, 'pane.pending', { count: pending })].filter(Boolean).join(' · ');
     if (feedback.textContent !== words) feedback.textContent = words;
     caption.textContent = caption.title = session?.title ?? '';
     active?.renamed();
@@ -370,10 +371,11 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
       terminal: active, sid: row.sid, fetcher: options.fetchImpl ?? globalThis.fetch.bind(globalThis), draft: draft.conversation,
       agent: () => catalogue.current()?.agent ?? '',
       waiting: () => catalogue.current()?.state === 'waiting',
-      answer() {
+      answer(inspect) {
         if (activeRow !== current) return;
         const opens = detail.hidden;
         intent('st-pane-change', { pane: 'terminal', open: true });
+        if (inspect) return;
         active?.answer();
         if (opens) visit = 'opened';
       },

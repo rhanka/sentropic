@@ -141,7 +141,7 @@ test('a permission without CLI-supplied choices stays read-only on the phone', a
   f.input.dispatchEvent(new f.window.KeyboardEvent('keydown', { key: 'Enter' }));
   assert.equal(f.posts.length, 0);
   assert.equal(f.root.querySelector<HTMLElement>('st-chat-composer button')!.dataset.icon, 'stop');
-  assert.match(f.root.textContent!, /A permission is pending/);
+  assert.ok(f.input.closest('[hidden]'));
   // A matching display outcome is not a phone delivery receipt.
   f.emit({ state: 'approval_resolved', displayId: approval.displayId, outcome: 'allow' });
   await f.paint();
@@ -381,7 +381,7 @@ test('discovery timeout shows terminal only until a qualified live snapshot arri
   f.edit('retained');
   f.emit({ reason: 'unsupported' }, 'ping');
   await f.paint();
-  assert.match(f.root.textContent!, /No conversation here yet/);
+  assert.match(f.root.textContent!, /Conversation unavailable/);
   assert.ok(button(f.root, 'Send message').disabled);
   assert.equal(f.root.querySelector<HTMLElement>('#terminal-panel')?.hidden, false);
   // Pings are separate from the ordered journal. Start a new capabilities stream.
@@ -407,19 +407,19 @@ test('a cut of the workstation leaves the conversation on screen, closed to inpu
     truncatedRows: 0, offline: true });
   await f.paint();
   assert.equal(conversation.hidden, false);
-  assert.match(conversation.textContent!, /Reconnecting chat/);
+  assert.match(conversation.textContent!, /Reconnecting/);
   assert.equal(f.input.value, 'draft');
   assert.equal(button(f.root, 'Send message').disabled, true);
   assert.equal(f.posts.length, 0);
   f.socket.emit({ ...opened, chatViewRef: 'w'.repeat(32) });
   await f.paint();
-  assert.match(conversation.textContent!, /Reconnecting chat/, 'the site refuses a view before the list is back');
+  assert.match(conversation.textContent!, /Reconnecting/, 'the site refuses a view before the list is back');
   f.socket.emit(snapshotPart(4, 'desk', 'b', [work]));
   f.socket.emit(snapshotEnd(5, 'desk', 'b'));
   await f.paint();
   await f.paint();
   assert.equal(conversation.hidden, false);
-  assert.doesNotMatch(conversation.textContent!, /Reconnecting chat/);
+  assert.doesNotMatch(conversation.textContent!, /Reconnecting/);
 });
 
 for (const cause of ['a silence of the site', 'a quarantine that a person lifts'] as const) {

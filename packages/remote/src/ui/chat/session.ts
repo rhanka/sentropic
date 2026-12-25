@@ -23,7 +23,7 @@ interface Options {
   /** The list says that this session waits for the person. */
   waiting(): boolean;
   /** The person goes to the terminal, to answer what the agent asks. */
-  answer(): void;
+  answer(inspect: boolean): void;
   /** Whether a conversation can be read here, and how many requests wait in it. */
   panes(available: boolean, requests: number): void;
 }
@@ -44,17 +44,19 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
   let revision: unknown;
   let available = false;
   let silent = false;
+  let answering = false;
   let frame = 0;
   let discovery: ReturnType<typeof setTimeout> | undefined;
   let expiry: ReturnType<typeof setTimeout> | undefined;
 
   // Many events of one moment make one drawing.
   const changed = () => { frame ||= win.requestAnimationFrame(draw); };
-  const feed = conversationFeed({ sid, fetcher, changed, receipt: heard });
+  const feed = conversationFeed({ sid, fetcher, changed, receipt: heard, disconnected: () => given.cut() });
   /** The requests that wait. Of what was asked before a cut, nobody knows whether it still does. */
   const asking = (messages: readonly Message[]) => stateNow(!messages.length) === 'live' && !feed.reading ? requestsOf(current(messages.at(-1))) : [];
+  const eligible = (requests: readonly Permission[]) => agent() === 'Claude' && terminal.snapshot().mapped ? requests.filter(feed.takes) : [];
   const given = answers(sid, fetcher, terminal, () => ({
-    requests: parent.closest('[hidden], [inert]') ? [] : asking(feed.messages).filter(feed.takes), revision: feed.capabilities?.revision,
+    requests: doc.hidden || parent.closest('[hidden], [inert]') ? [] : eligible(asking(feed.messages)), revision: feed.capabilities?.revision,
   }), draw);
   const log = threadView(parent, (byHand) => void feed.askOlder(byHand), answer, given.choose);
   const actions = commands(sid, fetcher, terminal, draft, () => {
@@ -105,14 +107,16 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     const state = stateNow(!messages.length);
     const turn = current(messages.at(-1));
     const requests = asking(messages);
-    const answerable = requests.filter(feed.takes);
+    const answerable = eligible(requests);
     given.keep(answerable);
+    answering = requests.length > 0 && requests.every(request => given.of(request) !== undefined);
     if (state !== 'live') actions.freeze();
     // A cut is not an answer: what is on screen stays there.
     if (state !== 'connecting' && state !== 'offline') available = state === 'live';
     say(state, !messages.length);
-    log.keep(undefined, () => log.render({ messages, agent: agent(), working: turn !== undefined, older, requests, answerable, given: given.of }));
-    panel.render(state === 'closed');
+    log.keep(undefined, () => log.render({ messages, agent: agent(), working: turn !== undefined, older, requests, answerable, given: given.of,
+      revision: feed.capabilities?.revision, reachable: terminal.snapshot().mapped, detached: given.detached(messages) }));
+    panel.render(state === 'closed', requests.length > 0);
     panes(available, requests.length);
     clearTimeout(expiry);
     const next = Math.min(...requests.map(({ expiresAt }) => expiresAt));
@@ -131,7 +135,7 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     if (snapshot.ended) {
       feed.close();
       actions.dispose();
-      given.dispose();
+      given.cut();
     } else feed.open(view);
     draw();
   });
@@ -144,6 +148,7 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
       return { shown: asked(feed.messages.at(-1)), all: asked(feed.last), coming: feed.coming, cut };
     },
     /** Only giving control back opens the field again. */
+    get answering() { return answering; },
     get reacquires() { return actions.blocked() === 'reacquire'; },
     /** The page knows that this session has no conversation. One that is on its way is not missing. */
     get none() { return stateNow(!feed.messages.length) === 'unavailable'; },
