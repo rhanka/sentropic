@@ -89,11 +89,17 @@ describe('accounts: while the app lets in only whoever is known', () => {
     home.onlyKnown = () => false; expect(await new Adult(home, 'sign-in-n', '4821').signIn()).toBe(204);
   });
 
-  it('should create nobody and open no device of a child, whatever the call, and take the same calls once the app is open again', async () => {
-    const { home, A, B, X, a, b } = await closed(); home.onlyKnown = () => false; await home.tablet(B, b); const early = new Adult(home, 'sign-in-early', '4821'); await early.signIn(); home.invited.add((await early.family()).number);
+  /** The four calls that make a person or open the device of a child, each with what it needs, and what they would add. The app is open until a test closes it. */
+  const newcomers = async () => {
+    const all = await closed(); const { home, A, a } = all; home.onlyKnown = () => false; const early = new Adult(home, 'sign-in-early', '4821'); await early.signIn(); home.invited.add((await early.family()).number);
     const { digits } = (await new Browser(home).call('/devices', {}))[1] as { digits: string }; const visit = { nickname: [3, 3], code: '4821', declared: true }; const device = new Browser(home);
     const opening = async () => [await device.call('/devices', {}), await A.call('/devices/attach', { for: a, digits, code: A.code }), await early.call('/people/me', visit), await A.call('/people/child', visit)].map(([status]) => status);
-    const there = () => ['select id, nickname from person', "select session.id from session join person on person.id = person where kind = 'child'"].flatMap((sql) => home.base.prepare(sql).all()).map((row) => JSON.stringify(row));
+    const there = () => ['select id, nickname from person', "select s.id from session as s join person as p on p.id = s.person where p.kind = 'child'"].flatMap((sql) => home.base.prepare(sql).all()).map((row) => JSON.stringify(row));
+    return { ...all, digits, device, opening, there };
+  };
+
+  it('should create nobody and open no device of a child, whatever the call, and take the same calls once the app is open again', async () => {
+    const { home, A, B, X, a, b, digits, device, opening, there } = await newcomers(); await home.tablet(B, b);
     home.onlyKnown = () => true; const before = there(); const { router } = home.accounts; const asked = vi.spyOn(router, 'fetch'); expect([await opening(), device.cookies.size, there()]).toEqual([[404, 404, 404, 404], 0, before]);
     for (let i = 0; i < 5; i += 1) await A.call('/devices/attach', { for: a, digits, code: '0000' });
     // Every other call that writes, with what it needs.
@@ -101,6 +107,12 @@ describe('accounts: while the app lets in only whoever is known', () => {
     await B.detach(b); await B.call('/people/erase', { id: b, code: B.code }); await X.call('/people/forgot', {}); await B.call('/session/end', {}); expect(there().filter((row) => !before.includes(row))).toEqual([]);
     const posts = asked.mock.calls.filter(([{ method }]) => method === 'POST').map(([{ url }]) => new URL(url).pathname); expect([...new Set(posts)].sort()).toEqual(router.routes.filter(({ method }) => method === 'POST').map(({ path }) => path).sort());
     home.onlyKnown = () => false; expect(await opening()).toEqual([200, 204, 204, 200]); // the six digits of before, and no wrong try
+  });
+
+  it('should do nothing on these calls when the app cannot say whether it is closed', async () => {
+    const { home, device, opening, there } = await newcomers(); const before = there(); home.onlyKnown = () => { throw new Error('nobody knows'); };
+    expect([await opening(), device.cookies.size, there(), home.logs]).toEqual([[503, 503, 503, 503], 0, before, Array(4).fill('request failed')]);
+    home.onlyKnown = () => false; expect(await opening()).toEqual([200, 204, 204, 200]); // nothing was used up
   });
 
   it('should ask in the same go as the sign-in: an app that closes, or an erasure, while the sign-in is on its way', async () => {
