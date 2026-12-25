@@ -1,13 +1,20 @@
-import type { ModelAccess, ModelRow, SessionBlock } from '../types.js';
+import type { ModelAccess, ModelRow, SessionBlock, Usage } from '../types.js';
 
 /** A cause written for the owner. */
 export class TurnProblem extends Error {}
 
-export interface ModelReply { content: SessionBlock[]; input: number; output: number; measured: boolean; observed?: string; empty?: boolean }
+export interface ModelReply {
+  content: SessionBlock[];
+  usage: Usage;
+  measured: boolean;
+  observed?: string;
+  empty?: boolean;
+  problem?: TurnProblem;
+}
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
-async function refusal(response: Response, model: ModelRow): Promise<TurnProblem> {
+async function refusal(response: Response, model: ModelRow, expired: boolean): Promise<TurnProblem> {
   const raw = (await response.text().catch(() => '')).slice(0, 65_536);
   let detail = '';
   try {
@@ -15,10 +22,14 @@ async function refusal(response: Response, model: ModelRow): Promise<TurnProblem
     detail = String((isObject(error) ? error.message : error) ?? message ?? '');
   } catch { /* the status is enough */ }
   const { status } = response;
-  const cause = status === 401 || status === 403 ? `the account of ${model.provider} is refused`
+  const cause = expired ? 'the model gateway session expired'
+    : status === 401 || status === 403 ? `the account of ${model.provider} is refused`
     : status === 429 ? `the allowance of ${model.provider} is used, or too many requests were sent`
       : status === 404 ? 'the model is unknown to the gateway' : 'the model service failed';
-  return new TurnProblem(`${model.id}: ${cause} (HTTP ${status})${detail && ': ' + detail.slice(0, 300)}. /model changes the model.`);
+  const enrol = !expired && model.provider === 'mistral' && (status === 401 || status === 403) ? ' Re-enter the Mistral API key with /key.' : '';
+  const retryAfter = response.headers.get('retry-after')?.trim();
+  const wait = status === 429 && retryAfter && /^\d+$/.test(retryAfter) ? ` Retry after ${retryAfter} seconds.` : '';
+  return new TurnProblem(`${model.id}: ${cause} (HTTP ${status})${detail && ': ' + detail.slice(0, 300)}.${enrol}${wait} /model changes the model.`);
 }
 
 /** One call to the model. `taken` holds the call names of the session, which must not repeat: some providers name
@@ -30,19 +41,32 @@ export async function askModel(options: {
   const { access, model, body, taken, signal, timeoutMs } = options;
   // A stop of the owner or the end of the wait, whichever comes first.
   const either = new AbortController(), stop = () => either.abort(signal.reason);
-  let late = false, asked = false, answer: unknown;
+  let late = false, answer: unknown;
   const timer = setTimeout(() => { late = true; either.abort(); }, timeoutMs);
   signal.addEventListener('abort', stop, { once: true });
   try {
     signal.throwIfAborted();
-    asked = true;
-    const { endpoint, token } = await access.ensure();
-    const response = await options.fetch(`${endpoint}/v1/messages`, {
-      method: 'POST', redirect: 'error', signal: either.signal,
-      headers: { 'content-type': 'application/json', 'x-api-key': token, 'anthropic-version': '2023-06-01' },
-      body: JSON.stringify(body),
-    });
-    if (!response.ok) throw await refusal(response, model);
+    const payload = JSON.stringify(body);
+    const request = async () => {
+      const { endpoint, token, expires } = await access.ensure();
+      either.signal.throwIfAborted();
+      const response = await options.fetch(`${endpoint}/v1/messages`, {
+        method: 'POST', redirect: 'error', signal: either.signal,
+        headers: { 'content-type': 'application/json', 'x-api-key': token, 'anthropic-version': '2023-06-01' },
+        body: payload,
+      });
+      // Admission adds a receipt before inference, including on provider errors.
+      const expired = response.status === 401 && expires !== undefined && expires <= Date.now()
+        && !response.headers.has('x-sentropic-receipt');
+      return { response, expired };
+    };
+    let { response, expired } = await request();
+    if (expired) {
+      await response.body?.cancel().catch(() => {});
+      either.signal.throwIfAborted();
+      ({ response, expired } = await request());
+    }
+    if (!response.ok) throw await refusal(response, model, expired);
     answer = await response.json();
   } catch (error) {
     signal.throwIfAborted();
@@ -52,11 +76,22 @@ export async function askModel(options: {
   } finally {
     clearTimeout(timer);
     signal.removeEventListener('abort', stop);
-    if (asked) access.used?.();
   }
   if (!isObject(answer) || !Array.isArray(answer.content)) throw new TurnProblem(`${model.id} gave an unreadable answer.`);
-  if (answer.stop_reason === 'max_tokens')
-    throw new TurnProblem(`The answer was cut at ${body.max_tokens} tokens. Ask for smaller steps.`);
+  const counters = isObject(answer.usage) ? answer.usage : {};
+  const count = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
+  const usage: Usage = {
+    input: count(counters.input_tokens), output: count(counters.output_tokens),
+    cacheRead: count(counters.cache_read_input_tokens), cacheWrite: count(counters.cache_creation_input_tokens),
+    costUsd: null, rounds: 1,
+  };
+  const measured = usage.input !== null && usage.output !== null
+    && ['cache_read_input_tokens', 'cache_creation_input_tokens'].every(key => !(key in counters) || count(counters[key]) !== null);
+  const observed = typeof answer.model === 'string' ? answer.model : undefined;
+  const reply = { content: [] as SessionBlock[], usage, measured, ...(observed === undefined ? {} : { observed }) };
+  if (answer.stop_reason === 'max_tokens') {
+    return { ...reply, problem: new TurnProblem(`The answer was cut at ${body.max_tokens} tokens. Ask for smaller steps.`) };
+  }
   const reason = answer.stop_reason;
   if (typeof reason !== 'string' || !['end_turn', 'tool_use', 'stop_sequence'].includes(reason)) {
     // This transport receives one JSON message. Upstream stream events are not observable here.
@@ -67,8 +102,8 @@ export async function askModel(options: {
       isObject(block) && (block.type === 'thinking' || block.type === 'redacted_thinking' ||
         block.type === 'reasoning' || block.reasoning || block.reasoning_content));
     const count = answer.content.length;
-    throw new TurnProblem(`${model.id} stopped without an answer. Gateway reply · 1 JSON message · 0 stream events · `
-      + `${count} content ${count === 1 ? 'block' : 'blocks'} · stop reason ${stop} · reasoning ${reasoning ? 'seen' : 'not seen'}.`);
+    return { ...reply, problem: new TurnProblem(`${model.id} stopped without an answer. Gateway reply · 1 JSON message · 0 stream events · `
+      + `${count} content ${count === 1 ? 'block' : 'blocks'} · stop reason ${stop} · reasoning ${reasoning ? 'seen' : 'not seen'}.`) };
   }
 
   const content = answer.content.flatMap((block: unknown): SessionBlock[] => {
@@ -84,15 +119,11 @@ export async function askModel(options: {
     return [{ type: 'tool_use', id, name: String(block.name ?? '').trim() || 'unknown',
       input: isObject(block.input) ? block.input : { unreadable: String(block.input) } }];
   });
+  if (content.some(block => block.type === 'tool_use') !== (reason === 'tool_use'))
+    return { ...reply, problem: new TurnProblem(`${model.id} returned tool calls inconsistent with its stop reason.`) };
   const empty = !content.some(block => block.type === 'tool_use' || (block.type === 'text' && block.text.trim()));
   if (empty) content.push({ type: 'text', text: '(The model ended without a text.)' });
-  const usage = isObject(answer.usage) ? answer.usage : {};
-  const sum = (...names: string[]): number => names.reduce((all, name) => all + (Number(usage[name]) || 0), 0);
-  const valid = (n: unknown) => Number.isSafeInteger(n) && Number(n) >= 0;
-  const measured = valid(usage.input_tokens) && valid(usage.output_tokens)
-    && ['cache_read_input_tokens', 'cache_creation_input_tokens'].every(key => !(key in usage) || valid(usage[key]));
-  return { content, input: sum('input_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens'), output: sum('output_tokens'), measured,
-    ...(typeof answer.model === 'string' && { observed: answer.model }), ...(empty && { empty }) };
+  return { ...reply, content, ...(empty && { empty }) };
 }
 
 /** The sentence for the owner. The compared texts are those of chat-core. */

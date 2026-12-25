@@ -1,3 +1,4 @@
+import { BASH_TIMEOUT_MS } from '../hands/bash.js';
 import type { Approver, Hand, HandResult, LineKind, Loop, MemoryClient, ModelAccess, ModelRow, Screen, Session,
   Spent, TurnEnd } from '../types.js';
 import { dressed, signatures, systemText, tokens, withoutOldResults, type CreateAgent } from './agent.js';
@@ -6,11 +7,8 @@ import { checkAnswer, forAgent, peerProjection } from './replay.js';
 import { createCalls, failure } from './calls.js';
 import { askModel, explain, TurnProblem } from './gateway.js';
 import { masked } from './mask.js';
-import { engineFor, programOf } from '../engines/index.js';
-import { prepareTurn, type Engine } from '../engines/turn.js';
 
 export interface LoopOptions {
-  env?: NodeJS.ProcessEnv;
   createAgent: CreateAgent;
   session: Pick<Session, 'id' | 'folder' | 'append' | 'history' | 'turnCount' | 'close'> & {
     loopBudget: Pick<Session['loopBudget'], 'reserve'> & Partial<Pick<Session['loopBudget'], 'begin' | 'reason'>>;
@@ -80,6 +78,12 @@ export function createLoop(options: LoopOptions): Loop {
       : content.flatMap(block => block.type === 'tool_use' ? [block.id] : [])));
     const maxTokens = outputLimit();
     let current = '', folded = 0;
+    const bash = model.state === 'answers' ? undefined : hands.find(({ name }) => name === 'bash');
+    async function runHand(hand: Hand, args: object, signal: AbortSignal) {
+      const id = current, result = await execute(hand, args, id, turn, signal);
+      results.set(id, result);
+      return result;
+    }
 
     return options.createAgent({
       scope: { workspaceId: session.folder, sessionId: session.id, userId: peer ? 'peer' : scheduled ? 'schedule' : 'owner',
@@ -87,7 +91,7 @@ export function createLoop(options: LoopOptions): Loop {
       model: { providerId: model.provider, modelId: model.id },
       recall: system,
       history: [...forAgent(history.slice(0, boundary), model.state === 'answers', taken, peers), ...forAgent(currentHistory, model.state === 'answers', undefined, peers)],
-      limits: { contextWindow: model.contextWindow, maxTokens, maxRounds, timeoutMs: DAY },
+      limits: { contextWindow: model.contextWindow, maxTokens, maxRounds, timeoutMs: DAY, shellTimeoutMs: BASH_TIMEOUT_MS },
       countTokens: async (_path, body) => Response.json({ input_tokens: tokens(Buffer.byteLength(JSON.stringify({ ...body, messages: peers.expand(body.messages) }))) }),
       checkpoints: { async save(_key, { coveredSequence, summary }) {
         // chat-core counts from the start of this object; the session counts from its last summary, two messages long.
@@ -99,13 +103,29 @@ export function createLoop(options: LoopOptions): Loop {
       } },
       tools: model.state === 'answers' ? [] : hands.map(hand => ({
         name: hand.name, description: hand.description, inputSchema: hand.schema,
-        projectedResultBytes: tokens(hand.resultBytes), validate: () => true,
-        async execute(args, signal) {
-          const id = current, result = await execute(hand, args, id, turn, signal);
-          results.set(id, result);
-          return result;
-        },
+        projectedResultBytes: tokens(hand.resultBytes),
+        validate: (args) => hand !== bash || (args !== null && typeof args === 'object'
+          && Object.keys(args).length === 1 && typeof (args as { command?: unknown }).command === 'string'),
+        execute: (args, signal) => runHand(hand, args, signal),
       })),
+      // Chat-core reserves the bash name for its shell port. Keep its execution
+      // on the same guarded hand and journal path as every other stp tool.
+      ...(bash && { shell: {
+        async execute(command, timeoutMs, signal) {
+          const limit = new AbortController();
+          const abort = () => limit.abort(signal.reason);
+          signal.addEventListener('abort', abort, { once: true });
+          if (signal.aborted) abort();
+          const timer = timeoutMs < BASH_TIMEOUT_MS ? setTimeout(() => limit.abort(), timeoutMs).unref() : undefined;
+          try {
+            const result = await runHand(bash, { command }, limit.signal);
+            return { stdout: result.text, stderr: '', exitCode: result.status === 'ok' ? 0 : 1, truncated: result.truncated };
+          } finally {
+            clearTimeout(timer);
+            signal.removeEventListener('abort', abort);
+          }
+        },
+      } }),
       // `authorize` runs just before `execute`, one call after the other. The question itself is asked in `act`.
       authorize: async (_name, _args, _signal, id) => { current = id; return true; },
       effect: async () => {},
@@ -128,18 +148,25 @@ export function createLoop(options: LoopOptions): Loop {
         show('progress', round ? `${model.id} is working` : `${model.id} is making a summary`);
         const refused = options.refused?.();
         if (refused) throw new TurnProblem(refused);
-        const messages = dressed(peers.expand(body.messages), signed, results);
-        const request = { ...body, max_tokens: maxTokens, messages } as typeof body;
+        const messages = dressed(peers.expand(body.messages), signed, results, names);
+        // The gateway collects upstream events and returns one completed Messages response per round.
+        const request = { ...body, stream: false, max_tokens: maxTokens, messages };
         // Include tools, history, cacheable input and summaries. Reserve a token per wire byte plus maximum output.
-        if (options.spent && !await session.loopBudget.begin?.(false))
+        if (options.spent && !await session.loopBudget.begin?.())
           throw new TurnProblem('Conductor call refused by loop budget · ' + session.loopBudget.reason);
         const settle = scheduled || options.spent ? await session.loopBudget.reserve(Buffer.byteLength(JSON.stringify(request)) + maxTokens) : null;
         await note({ requests: 1, input: 0, output: 0 });
-        const { content, input, output, measured, observed, empty } = await askModel({ access, model, taken, signal, timeoutMs: callTimeoutMs,
+        const { content, usage, measured, observed, empty, problem } = await askModel({ access, model, taken, signal, timeoutMs: callTimeoutMs,
           fetch: options.fetch ?? fetch, body: request });
-        try { await settle?.(measured ? input + output : null); }
+        const input = (usage.input ?? 0) + (usage.cacheRead ?? 0) + (usage.cacheWrite ?? 0), output = usage.output ?? 0;
+        try {
+          await settle?.(measured ? input + output : null);
+          await session.append({ type: 'usage', requested: model.id, observed: observed ?? null, usage });
+          await note({ requests: 0, input, output });
+        }
         finally { options.reported?.(observed, empty); }
-        await note({ requests: 0, input, output });
+        if (problem) throw problem;
+        if (observed && observed !== model.id) throw new TurnProblem(`Requested ${model.id}, gateway reported ${observed}.`);
         const plain = content.filter(block => block.type !== 'thinking');
         if (!plain.some(block => block.type === 'tool_use'))
           checkAnswer(plain.map(block => block.type === 'text' ? block.text : '').join(''));
@@ -196,23 +223,13 @@ export function createLoop(options: LoopOptions): Loop {
         const system = systemText(session.folder, options.instructions, origin ? '' : masked([recalled, now].filter(Boolean).join('\n\n')), options.role);
         const history = session.history();
         const hands = peer || scheduled ? options.hands.filter(hand =>
-          ['read', 'list', 'search', 'git'].includes(hand.name) || (peer && hand.name === 'send_message')) : options.hands;
-        const run = prepareTurn({
-          model, session, screen, history, hands, scheduled, system, signal,
-          prompt: peer ? peers.reference(text, origin.messages.length ? TEXTS.messagesPrompt : TEXTS.reviewPrompt) : text,
-          timeoutMs: callTimeoutMs, maxRounds, maxTokens: outputLimit(),
-          execute: (hand, args, id, stop) => execute(hand, args, id, turn, stop),
-        });
-        const gateway: Engine = request => {
-          const prompt = scheduled ? peers.instruction(request.prompt) : request.prompt;
-          return drive(prompt, agentFor(prompt, turn, request.system, history, { peers, peer, scheduled, hands }), request.signal);
-        };
+          ['read', 'list', 'search', 'git', 'bash'].includes(hand.name) || (peer && hand.name === 'send_message')) : options.hands;
+        const prompt = peer ? peers.reference(text, origin.messages.length ? TEXTS.messagesPrompt : TEXTS.reviewPrompt)
+          : scheduled ? peers.instruction(text) : text;
         await session.append({ type: 'prompt', turn, text, ...(origin && { origin }) });
         let end: Omit<TurnEnd, 'text'> = { status: 'done' };
         try {
-          const program = engineFor(model, options.env ?? process.env, session.folder);
-          if (program && (options.spent || peer)) throw new Error('An unattended turn requires per-call accounting.');
-          const answer = masked(await run(program, gateway));
+          const answer = masked(await drive(prompt, agentFor(prompt, turn, system, history, { peers, peer, scheduled, hands }), signal));
           if (memory && !origin) await remember(memory.said(session.id, 'final', answer));
           return answer;
         } catch (error) {
@@ -221,10 +238,7 @@ export function createLoop(options: LoopOptions): Loop {
         } finally { await session.append({ type: 'end', ...end }); }
       });
     },
-    compact: (focus = '') => start(async signal => {
-      if (programOf(model.id, model.provider)) throw new Error('This program does not support /compact. Use /clear to start a new conversation.');
-      return drive(`/compact ${focus}`, agentFor(null, '', ''), signal);
-    }),
+    compact: (focus = '') => start(signal => drive(`/compact ${focus}`, agentFor(null, '', ''), signal)),
     stop: () => active?.controller.abort(),
     model: () => model,
     useModel(row) {

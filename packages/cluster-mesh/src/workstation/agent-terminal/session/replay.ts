@@ -3,13 +3,6 @@ import { visible } from '../terminal/visible.js';
 import type { SessionMessage } from '../types.js';
 import type { AgentBlock, AgentMessage } from './agent.js';
 
-// Hold only a possible copy of a history entry while a native answer streams.
-const prefixes = ['[call', '[result', 'earlier, stp '];
-export function possibleHistory(text: string) {
-  const start = text.trimStart().slice(0, 16).toLowerCase();
-  return prefixes.some(prefix => start.startsWith(prefix) || prefix.startsWith(start));
-}
-
 function copied(text: string) {
   const value = text.trim();
   if (/^\[(?:call|result)\s+[\s\S]*\]$/i.test(value)) return true;
@@ -52,7 +45,7 @@ export function peerProjection() {
 }
 
 /** Keep the number and order of messages for chat-core checkpoints. Across a switch only
- * completed pairs get new, linked ids. The native text input receives past-tense prose. */
+ * completed pairs get new, linked ids. Answers-only models get past-tense prose. */
 export function forAgent(history: readonly SessionMessage[], plain: boolean, foreign?: Set<string>, projection?: ReturnType<typeof peerProjection>): AgentMessage[] {
   const ids = new Map<string, string>();
   const peers = projection ?? peerProjection();

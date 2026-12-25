@@ -17,7 +17,10 @@ export type CreateAgent = (options: {
     validate(args: object): boolean; execute(args: object, signal: AbortSignal): Promise<unknown> }[];
   authorize(name: string, args: object, signal: AbortSignal, callId: string): Promise<boolean>;
   effect(): Promise<void>;
-  limits: { contextWindow: number; maxTokens: number; maxRounds: number; timeoutMs: number };
+  shell?: { execute(command: string, timeoutMs: number, signal: AbortSignal): Promise<{
+    stdout: string; stderr: string; exitCode: number; truncated: boolean;
+  }> };
+  limits: { contextWindow: number; maxTokens: number; maxRounds: number; timeoutMs: number; shellTimeoutMs: number };
 }) => { turn(prompt: string): Promise<string>; abort(): void };
 
 /** Tokens are counted here, three bytes each: the gateway counts them for one provider only. */
@@ -49,12 +52,13 @@ export function signatures(history: readonly SessionMessage[], model: string): M
 }
 
 /** What the provider receives: signatures back at their place, results as plain text. */
-export function dressed(messages: readonly AgentMessage[], signed: Map<string, SessionBlock[]>, results: Map<string, HandResult>) {
+export function dressed(messages: readonly AgentMessage[], signed: Map<string, SessionBlock[]>, results: Map<string, HandResult>, names: ReadonlyMap<string, string>) {
   return messages.map(({ role, content }) => ({ role,
     content: typeof content === 'string' ? content : content.flatMap((block): SessionBlock[] => {
       if (block.type === 'tool_use') return [...signed.get(block.id) ?? [], block];
       const result = block.type === 'tool_result' ? results.get(block.tool_use_id) : undefined;
-      if (block.type !== 'tool_result' || !result || block.content !== JSON.stringify(result)) return [block];
+      if (block.type !== 'tool_result' || !result) return [block];
+      if (names.get(block.tool_use_id) !== 'bash' && block.content !== JSON.stringify(result)) return [block];
       return [{ ...block, content: result.text, is_error: result.status !== 'ok' }];
     }) }));
 }
