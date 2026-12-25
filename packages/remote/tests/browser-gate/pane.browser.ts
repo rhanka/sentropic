@@ -55,10 +55,13 @@ for (const [lang, theme] of [['en', 'light'], ['fr', 'dark']] as const) {
     const edge = (await toggle.boundingBox())!.y;
     const bottom = () => last.evaluate(el => el.getBoundingClientRect().bottom);
     assert.ok(await bottom() > edge);
+    const cue = () => tree.evaluate(el => getComputedStyle(el, '::after').opacity);
+    assert.equal(await cue(), '1');
     await swipe(page, { x: 165, y: edge - 32 }, { y: -320 });
     assert.ok(await tree.evaluate(el => el.scrollTop > 0));
     t.diagnostic(`Last row bottom ${await bottom()}px, panel top ${edge}px`);
     assert.ok(await bottom() <= edge);
+    assert.equal(await cue(), '0');
     assert.ok(await last.evaluate(el => el.getBoundingClientRect().top) >= (await tree.boundingBox())!.y);
     await toggle.tap();
     assert.deepEqual(await activity.getByRole('tab').allInnerTexts(), [messages['pane.decisions'][lang], messages['pane.tracking'][lang]]);

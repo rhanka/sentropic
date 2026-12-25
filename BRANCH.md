@@ -15,6 +15,7 @@
 - [x] BRA0-EX1. The published archive needs a compiled pane and external CSS. Build them with locked peers, align the version in the root lock and qualify the correct archive in CI. Revert the build and qualification changes with the export.
 
 ## Plan / Todo
+- [x] Distinguish automatic status motion from the scroll cue and assert that the cue disappears at the last row.
 - [x] Register the two component-scoped disclosure classes and pin the updated catalogue assertion.
 - [x] Translate the title, fold unavailable activity, show list overflow, check the last row after a swipe and capture both locales and palettes. Reject a second design system in the page.
 - [x] Offer a compact disclosure for empty unavailable activity and verify the single design system in the compiled pane.
