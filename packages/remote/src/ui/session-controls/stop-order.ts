@@ -14,7 +14,7 @@ export interface StopOrder {
 /** `silent`: no clear answer came. The order is on its way again, as it is after `writing`. */
 export type StopNews = 'placed' | 'silent' | 'forgotten' | 'unconfirmed' | StopAnswer;
 
-/** Without a word of the site, the order leaves again after this long. */
+/** Do not replay an old gesture after a long absence. */
 const MAX_AGE_MS = 10 * 60_000;
 const MAX_MISSES = 3;
 const AGAIN_MS = 2_000;
@@ -70,6 +70,13 @@ export function stopOrders({ owner, win, fetcher, schedule, leaves, changed, sig
 
   function keep(order: StopOrder) {
     held = order;
+    if (store) {
+      try { store.setItem(place, JSON.stringify(order)); return; }
+      catch {
+        try { store.removeItem(place); } catch { /* Storage became inaccessible. */ }
+        store = undefined;
+      }
+    }
     for (const name of ['localStorage', 'sessionStorage'] as const) {
       try {
         const storage = win?.[name];
@@ -176,7 +183,14 @@ export function stopOrders({ owner, win, fetcher, schedule, leaves, changed, sig
     get pending() { return held; },
     get volatile() { return !!held && !store; },
     get unconfirmed() { return unconfirmed; },
-    dismiss() { unconfirmed = false; },
+    lifted(unnumbered: boolean) {
+      unconfirmed = false;
+      // A legacy server cannot recognize a replay after another device has reopened it.
+      if (unnumbered && held?.misses) {
+        forget(true);
+        changed('forgotten');
+      }
+    },
     go,
     /** One gesture of the person is one order. Until it is done, the next gesture sends the same one again. */
     place() {

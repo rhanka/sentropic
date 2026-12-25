@@ -364,12 +364,13 @@ function mountRemoteShell(
     const lifted = before && connHint!.persisted &&
       ((before.killed && !hint.latches.killed) || (hasRestrictiveLatch(before) && !hasRestrictiveLatch(hint.latches)));
     if (lifted) liftedStops += 1;
-    if (lifted) stops.dismiss();
     // The site says by itself that it is stopped, or that it is not any more.
     if (lifted || (hint.latches.killed && !before?.killed)) clearStopText();
     // It says it now, or another connection knows of no stop: it was lifted meanwhile.
     if (lifted || hint.latches.killed || confirmedOn !== links) confirmedOn = undefined;
+    const legacyStop = !!before?.killed && !connHint?.orderId;
     connHint = hint;
+    if (lifted) stops.lifted(legacyStop);
     // The site has written it: the answer to this page ends its wait at once.
     if (written(hint)) stops.go(true);
     if (!notice.hidden && noticeLifted) {
