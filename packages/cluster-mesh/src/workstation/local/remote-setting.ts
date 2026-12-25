@@ -22,26 +22,17 @@ export interface RemoteSetting {
 }
 
 type StopAddress = Pick<RemoteSetting, 'root' | 'configDir'>;
-type StopTarget = { runnerId: string | null; slot: string | null };
-const checks = ['worker', 'latch', 'purge', 'handoffs', 'authority'] as const;
-export type StopCheck = typeof checks[number];
-type Recovery = StopAddress & { target?: StopTarget; pending?: readonly StopCheck[] };
 
 // Independent of the switch, usable only to stop an already running worker.
 // Never recover permission to start, a site or a process id from this file.
-function stopAddress(path: string): Recovery {
-  const { root, configDir, target, pending } = privateJson(path);
-  if (typeof root !== 'string' || !isAbsolute(root) || typeof configDir !== 'string' || !isAbsolute(configDir)) {
-    throw new LocalRefusal('remote-stop-unconfirmed');
-  }
-  if (target === undefined && pending === undefined) return { root, configDir };
-  if (!target || typeof target !== 'object' || !('runnerId' in target) || !('slot' in target) ||
-      (target.runnerId !== null && typeof target.runnerId !== 'string') ||
-      (target.slot !== null && typeof target.slot !== 'string') ||
-      !Array.isArray(pending) || !pending.length || !pending.every(check => checks.includes(check))) {
-    throw new LocalRefusal('remote-stop-unconfirmed');
-  }
-  return { root, configDir, target: { runnerId: target.runnerId, slot: target.slot }, pending };
+/** A retry needs only the address. No permission, worker or process id is recovered. */
+function stopAddress(path: string): StopAddress | undefined {
+  try {
+    const { root, configDir } = privateJson(path);
+    if (typeof root === 'string' && isAbsolute(root) && typeof configDir === 'string' && isAbsolute(configDir)) {
+      return { root, configDir };
+    }
+  } catch { /* Try the next private copy. */ }
 }
 
 export function userId(): number {
@@ -117,98 +108,76 @@ export function armRemote(env: RemoteEnvironment,
       return previous;
     }
     const value = { ...chosen, version: 1 as const, id: randomUUID() };
-    const { root, configDir } = chosen;
-    saveRecovery(path, { root, configDir });
+    saveRecovery(path, chosen);
     replaceDurably(path + '.' + value.id, path, JSON.stringify(value) + '\n');
     return value;
   });
 }
 
-function saveRecovery(path: string, value: Recovery): void {
+function saveRecovery(path: string, { root, configDir }: StopAddress): void {
   for (const suffix of ['.stop', '.stop.bak']) {
-    replaceDurably(path + '.' + randomUUID(), path + suffix, JSON.stringify(value) + '\n');
+    replaceDurably(path + '.' + randomUUID(), path + suffix, JSON.stringify({ root, configDir }) + '\n');
   }
 }
 
-/** A late exit of one worker cannot disarm a later confirmation. */
-export function disarmRemote(env: RemoteEnvironment, root?: string, id?: string): StopAddress | undefined {
+function stamp(file: string) {
+  const stat = lstatSync(file, { bigint: true, throwIfNoEntry: false });
+  return stat && [stat.dev, stat.ino, stat.ctimeNs].join('/');
+}
+
+/** A worker can disarm only its own activation. Disable also needs the address on every retry. */
+export function disarmRemote(env: RemoteEnvironment, root?: string, id?: string) {
   // An isolated caller with no service address cannot have armed a module there.
   if (root && !isAbsolute(env.HOME ?? '') && !isAbsolute(env.XDG_STATE_HOME ?? '')) return;
   const path = location(env);
-  if (!lstatSync(dirname(path), { throwIfNoEntry: false })) return;
-  assertPrivateDirectory(dirname(path), userId());
+  const dir = dirname(path);
+  if (!lstatSync(dir, { throwIfNoEntry: false })) return;
+  assertPrivateDirectory(dir, userId());
+  const files = [path + '.stop', path + '.stop.bak'];
   return withLockSync(path + '.lock', () => {
-    if (!lstatSync(path, { throwIfNoEntry: false })) return;
-    const target = readRemoteSetting(env);
-    if (root !== undefined && (!target || root !== target.root || (id && id !== target.id))) return;
-    unlinkSync(path);
-    syncDirectory(dirname(path));
-    if (target) return { root: target.root, configDir: target.configDir };
+    const armed = stamp(path);
+    if (!armed && (root !== undefined || !files.some(stamp))) return;
+    const setting = root === undefined ? undefined : readRemoteSetting(env);
+    if (root !== undefined && (!setting || root !== setting.root || (id && id !== setting.id))) return;
+    const saved = stopAddress(files[0]) ?? stopAddress(files[1]);
+    const address = setting ?? stopAddress(path) ?? saved;
+    if (!address) throw new LocalRefusal('remote-stop-unconfirmed');
+    let disarmed = !armed;
+    if (armed) {
+      try {
+        // Keep the switch if it is the only copy and the disk is full.
+        if (saved?.root !== address.root || saved.configDir !== address.configDir) saveRecovery(path, address);
+        unlinkSync(path);
+        syncDirectory(dir);
+        disarmed = true;
+      } catch (error) {
+        if (root !== undefined) throw error;
+        // Disable can still close the link. Keep its address for the retry.
+      }
+    }
+    if (root !== undefined) return;
+
+    const remaining = stamp(path);
+    const before = files.map(stamp);
+    function check() {
+      if (stamp(path) !== remaining || files.some((file, i) => stamp(file) !== before[i])) {
+        throw new LocalRefusal('remote-stop-unconfirmed');
+      }
+    }
+    function finish() {
+      if (!disarmed) throw new LocalRefusal('remote-stop-unconfirmed');
+      withLockSync(path + '.lock', () => {
+        check();
+        for (const [i, file] of files.entries()) if (before[i]) unlinkSync(file);
+        syncDirectory(dir);
+      });
+    }
+    return { root: address.root, configDir: address.configDir, check, finish };
   });
 }
 
 /** Stop the link even if the service setting could not be withdrawn. The caller still fences its store. */
-export function cancelAutomaticStart(root: string, env: RemoteEnvironment, id?: string | null): boolean {
-  try {
-    // Disable already removed its own switch. It must never remove a later one.
-    if (id === null) return readRemoteSetting(env) === null;
-    disarmRemote(env, root, id);
-    return true;
-  } catch { return false; }
-}
-
-/** Capture the target and persist the whole obligation before removing the switch.
- * An address left by down or expiry alone never authorizes stopping a manual up. */
-export function beginRemoteStop(env: RemoteEnvironment, identify: (dir: string) => StopTarget) {
-  const path = location(env);
-  if (!lstatSync(dirname(path), { throwIfNoEntry: false })) return;
-  assertPrivateDirectory(dirname(path), userId());
-  const files = [path + '.stop', path + '.stop.bak'];
-  const stamp = (file: string) => {
-    const stat = lstatSync(file, { bigint: true, throwIfNoEntry: false });
-    return stat && [stat.dev, stat.ino, stat.ctimeNs].join('/');
-  };
-  if (!stamp(path) && !files.some(stamp)) return;
-  return withLockSync(path + '.lock', () => {
-    const armed = !!stamp(path);
-    if (!armed && !files.some(stamp)) return;
-    let recovery: Recovery;
-    let unconfirmed = false;
-    try {
-      let setting;
-      try { setting = readRemoteSetting(env); } catch { /* Use the private stop copies. */ }
-      if (setting) recovery = { root: setting.root, configDir: setting.configDir };
-      else {
-        try { recovery = stopAddress(files[0]); }
-        catch { recovery = stopAddress(files[1]); unconfirmed = armed; }
-      }
-      if (armed) {
-        recovery = { ...recovery, target: identify(recovery.configDir), pending: checks };
-        try { saveRecovery(path, recovery); } catch { unconfirmed = true; }
-      }
-    } catch { throw new LocalRefusal('remote-stop-unconfirmed'); }
-    finally {
-      if (armed) {
-        unlinkSync(path);
-        syncDirectory(dirname(path));
-      }
-    }
-    const saved = recovery;
-    const before = files.map(stamp);
-    const current = () => !stamp(path) && files.every((file, i) => stamp(file) === before[i]);
-    function finish(pending: StopCheck[]) {
-      withLockSync(path + '.lock', () => {
-        if (!current()) throw new LocalRefusal('remote-stop-unconfirmed');
-        if (pending.length) {
-          const target = saved.target ?? { runnerId: null, slot: null };
-          try { saveRecovery(path, { ...saved, target, pending }); } catch { /* Keep the earlier obligation. */ }
-          throw new LocalRefusal('remote-stop-unconfirmed');
-        }
-        if (unconfirmed) throw new LocalRefusal('remote-stop-unconfirmed');
-        for (const [i, file] of files.entries()) if (before[i]) unlinkSync(file);
-        syncDirectory(dirname(path));
-      });
-    }
-    return { ...recovery, retry: !armed, current, finish };
-  });
+export function cancelAutomaticStart(root: string, env: RemoteEnvironment, id?: string): boolean {
+  try { disarmRemote(env, root, id); return true; }
+  catch { return false; }
 }
