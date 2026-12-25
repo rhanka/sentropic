@@ -167,7 +167,7 @@ export function checkQualifiedClock(
     return { state: "refused", reason: "clock-invalid" };
   }
   const bootNow = bootNowMs ?? sample.bootTimeMs;
-  if (!Number.isFinite(bootNow) || bootNow < 0) {
+  if (!Number.isFinite(bootNow) || bootNow < sample.bootTimeMs) {
     return { state: "refused", reason: "clock-invalid" };
   }
   if (!(bootNow < bootDeadline)) return { state: "expired", deadlineUtcMs };

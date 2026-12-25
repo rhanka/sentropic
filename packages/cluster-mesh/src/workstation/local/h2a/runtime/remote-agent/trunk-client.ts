@@ -729,14 +729,16 @@ export class TrunkClient {
       ? [...options.protocolVersions]
       : [1, 2];
     this.#random = options.random ?? Math.random;
-    // H7 (amendment 10): a worker that died without a `bye` left the broker
-    // holding its link. The reading it last proved liveness at is on disk, so
-    // the window is measured from THAT -- the process that has to wait is the
-    // one that just started, which is exactly the process that does not
-    // remember.
+    // The previous worker's last pong cannot postdate this start. A larger
+    // uptime belongs to another boot. Allow the full broker window from
+    // restart (or from the first readable boot clock).
     this.#startedBootMs = this.#bootNowMs();
     const anchor = readTrunkPongAnchorBootMs(options.root, this.#startedBootMs ?? Infinity);
-    if (anchor !== null) this.#resumeHoldOffUntilBootMs = anchor + RESUME_HOLD_OFF_MS;
+    if (anchor !== null) {
+      this.#resumeHoldOffUntilBootMs = this.#startedBootMs === null
+        ? Infinity
+        : Math.min(anchor, this.#startedBootMs) + RESUME_HOLD_OFF_MS;
+    }
     this.#clockSampler =
       options.clockSampler ??
       (options.qualifiedClockSources !== undefined

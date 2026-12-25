@@ -1,4 +1,6 @@
 import { expect, it, onTestFinished, vi } from 'vitest';
+import { createLeaseDeadlineClock } from '../../src/workstation/local/h2a/runtime/remote-agent/lease-deadline.js';
+import { checkQualifiedClock } from '../../src/workstation/local/h2a/runtime/remote-agent/qualified-clock.js';
 import { readRunnerAuthority } from '../../src/workstation/local/h2a/runtime/remote-agent/runner-authority-store.js';
 import { readPublishedQualifiedClock } from '../../src/workstation/local/h2a/runtime/remote-agent/qualified-clock-anchor.js';
 import { readRemoteControlKillFlag } from '../../src/workstation/local/h2a/runtime/remote-agent/service.js';
@@ -7,6 +9,20 @@ import { createStaticTrunkContractProvider } from '../../src/workstation/local/h
 import type { TrunkChannelContext, TrunkConnectionHandlers } from '../../src/workstation/local/h2a/runtime/remote-agent/trunk-client.js';
 import { createRemoteAgentSandbox, FAKE_ENROLMENT } from './fixtures/remote-agent-sandbox.js';
 import { epoch, identity, rollingLink } from './fixtures/rolling-link.js';
+
+it('refuses a qualified clock sample from a longer boot even before its UTC deadline', () => {
+  const sample = { bootTimeMs: 57 * 3_600_000, utcMs: epoch, utcErrorBoundMs: 10 };
+  expect(checkQualifiedClock(sample, epoch + 5000, sample.bootTimeMs + 4900, 60_000))
+    .toEqual({ state: 'refused', reason: 'clock-invalid' });
+});
+
+it('cannot keep a lease alive with a server mapping from a longer boot', () => {
+  const clock = createLeaseDeadlineClock({
+    wallNow: () => epoch, monoNow: () => 0, bootNow: () => 60_000,
+    readyServerTimeMs: epoch, bootWhenAuthWasSentMs: 57 * 3_600_000, monoWhenAuthWasSentMs: 0,
+  });
+  expect(clock.expired(epoch + 5000)).toBe(true);
+});
 
 it('rejects a delayed summary and permission check from the previous catalogue watch', async () => {
   const catalogue = createEmptyCatalogueSource();
