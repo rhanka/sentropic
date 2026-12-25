@@ -6,6 +6,7 @@
 - **Conditional Paths**: none
 
 ## Plan / Todo
+- [x] Match the visible separator only when both parts of the subtitle have text.
 - [x] Verify the visible control state alongside idle, working and waiting session labels.
 - [x] Reopen the card on 503 unavailable and keep workstation refusals final.
 - [x] Present delivered and uncertain answers as facts and require explicit control after a refusal.
