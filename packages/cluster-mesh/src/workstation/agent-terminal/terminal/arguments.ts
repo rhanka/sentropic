@@ -3,14 +3,17 @@ import { TEXTS } from './texts.js';
 export type Request =
   | { readonly do: 'talk'; readonly session: 'offer' | 'last' | 'choose' | { readonly id: string }; readonly conductor?: true }
   | { readonly do: 'answer'; readonly text: string }
-  | { readonly do: 'models' | 'seats' | 'help' | 'version' }
+  | { readonly do: 'models' | 'key' | 'help' | 'version' }
   | { readonly do: 'wrong'; readonly why: string };
 
 /** The command line of section 3.1 of the design. */
 export function readArguments(argv: readonly string[]): Request {
-  if (argv[0] === '--conductor') {
-    const request = readArguments(argv.slice(1));
-    if (request.do === 'talk' && !request.conductor && request.session !== 'choose') return { ...request, conductor: true };
+  const conductor = argv.indexOf('--conductor');
+  const literalPrint = argv.length === 2 && (argv[0] === '-p' || argv[0] === '--print');
+  if (conductor !== -1 && !literalPrint) {
+    if (argv.lastIndexOf('--conductor') !== conductor) return { do: 'wrong', why: TEXTS.conductorAlone };
+    const request = readArguments(argv.filter((_, index) => index !== conductor));
+    if (request.do === 'talk' && request.session !== 'choose') return { ...request, conductor: true };
     return request.do === 'wrong' ? request : { do: 'wrong', why: TEXTS.conductorAlone };
   }
   const [first, second, ...rest] = argv;
@@ -24,7 +27,8 @@ export function readArguments(argv: readonly string[]): Request {
     case '-p': case '--print':
       if (rest.length > 0) return { do: 'wrong', why: TEXTS.tooManyWords(rest[0]!) };
       return second?.trim() ? { do: 'answer', text: second } : { do: 'wrong', why: TEXTS.printNeedsText };
-    case 'models': case 'seats': return alone({ do: first });
+    case 'models': return alone({ do: first });
+    case 'key': return second === undefined ? { do: 'key' } : { do: 'wrong', why: TEXTS.keyTakesNoArgs };
     case '-h': case '--help': case 'help': return alone({ do: 'help' });
     case '-v': case '--version': return alone({ do: 'version' });
     default: return { do: 'wrong', why: TEXTS.unknownWord(first) };

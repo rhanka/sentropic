@@ -1,3 +1,4 @@
+import { Writable } from 'node:stream';
 import { createInterface, type Interface } from 'node:readline';
 import { TEXTS } from './texts.js';
 
@@ -5,6 +6,7 @@ export type Typed = { readonly kind: 'line'; readonly text: string } | { readonl
   /** The `wake` of the question was aborted first. What the owner had typed comes back at the next question with a `wake`. */
   | { readonly kind: 'wake' };
 export interface Keyboard {
+  readSecret?(prompt: string): Promise<Typed>;
   /** One message of the owner. A paste of several lines is one message. */
   read(prompt: string, wake?: AbortSignal, waitForLine?: boolean, cancelDraft?: () => void): Promise<Typed>;
   /** Lets `write` show lines while a question is open: the question and what is typed come back under them. */
@@ -91,6 +93,16 @@ export function createKeyboard({ input, output, signals = process }: KeyboardOpt
       draft = '';
       if (wake.aborted) giveWay();
       else wake.addEventListener('abort', giveWay, { once: true });
+    }),
+    readSecret: (prompt) => new Promise((resolve) => {
+      if (!input.isTTY || !output.isTTY) { resolve({ kind: 'end' }); return; }
+      const silent = new Writable({ write(_chunk, _encoding, done) { done(); } });
+      const editor = createInterface({ input, output: silent, terminal: true, historySize: 0 });
+      let typed: Typed = { kind: 'end' };
+      output.write(prompt);
+      editor.once('line', (text) => { typed = { kind: 'line', text }; editor.close(); });
+      editor.once('SIGINT', () => { typed = { kind: 'interrupt' }; editor.close(); });
+      editor.once('close', () => { output.write('\n'); resolve(typed); });
     }),
     aside(write) {
       if (open) output.write('\r\u001b[J');

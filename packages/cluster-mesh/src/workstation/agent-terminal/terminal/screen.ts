@@ -26,23 +26,16 @@ const COLOR: Readonly<Partial<Record<LineKind, string>>> = { tool: '36', notice:
 /** Plain lines, no window: the same in tmux and in Remote. All text is untrusted here, so it is made visible first. */
 export function createScreen({ out, env = process.env, mask = (text) => text, withoutAnswer = false }: ScreenOptions): PlainScreen {
   const terminal = out.isTTY === true, colored = terminal && !env.NO_COLOR && env.TERM !== 'dumb';
-  let waiting = false, writing = false, lastStatus = '';
+  let waiting = false, lastStatus = '';
   const paint = (code: string | undefined, text: string): string => (colored && code && text ? `\u001b[${code}m${text}\u001b[0m` : text);
   const settle = (): void => {
     if (waiting) out.write('\r\u001b[2K');
-    if (writing) out.write('\n');
-    waiting = writing = false;
+    waiting = false;
   };
   const diffColor = (line: string): string | undefined => (line.startsWith('+') ? '32' : line.startsWith('-') ? '31' : line.startsWith('@@') ? '36' : undefined);
 
   return {
     settle,
-    fragment(text) {
-      if (withoutAnswer) return;
-      if (waiting) settle();
-      out.write(visible(mask(text)));
-      writing = !text.endsWith('\n');
-    },
     text(text) { settle(); out.write(`${visible(mask(text))}\n`); },
     line(kind, text) {
       if (withoutAnswer && kind === 'assistant') return;

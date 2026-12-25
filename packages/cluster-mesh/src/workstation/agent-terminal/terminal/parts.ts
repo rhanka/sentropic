@@ -32,6 +32,4 @@ export interface TerminalParts {
   readonly conductor?: Conductor | null;
   readonly openLoop: (options: { session: Session; model: ModelRow; memory: Memory | null; instructions?: string }) => Loop;
   readonly branch: () => string | null;
-  /** Null when commands can run in the closed space. */
-  readonly commandsMissing: () => Promise<string | null>;
 }
