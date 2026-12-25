@@ -600,7 +600,7 @@ function withdrawalFailure(err: unknown, published: boolean) {
 
 /** `h2a remote down` / `h2a remote kill` revoke every entry. */
 export function revokeAllShareOptIns(
-  options: ShareAllowlistOptions, confirmation: "wait" | "immediate" = "wait"
+  options: ShareAllowlistOptions, confirmation: "wait" | "immediate" | "start" = "wait"
 ): ShareRevokeAllResult {
   const dir = resolveExclusionsDir(options);
   const filePath = resolveShareAllowlistFilePath(options);
@@ -612,10 +612,15 @@ export function revokeAllShareOptIns(
     const result = withLockSync(lockPath, (): ShareRevokeAllResult => {
       const current = readShareAllowlistUnlocked(filePath);
       if (!current.ok) return current;
+      // Unlike down, a fresh up can refuse before publishing a withdrawal.
+      // Never wait under the lock a pending sender may itself be acquiring.
+      if (confirmation === "start" && !drainHandoffs(dir, "check")) {
+        return { ok: false, reason: "deny-unconfirmed", message: "A previous sender is still active. Try again shortly." };
+      }
       confirmed = atomicWriteJson0600(dir, filePath, { version: 1, entries: [] }, () => { published = true; });
       return { ok: true, revoked: current.file.entries.length, entries: [] };
     });
-    if (!result.ok || confirmed || (confirmation === "wait" && drainHandoffs(dir))) return result;
+    if (!result.ok || confirmed || (confirmation !== "immediate" && drainHandoffs(dir))) return result;
     return { ok: false, reason: "deny-unconfirmed", message: WITHDRAWAL_PENDING };
   } catch (err) {
     return withdrawalFailure(err, published);
