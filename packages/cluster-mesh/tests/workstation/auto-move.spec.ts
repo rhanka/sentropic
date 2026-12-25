@@ -171,7 +171,7 @@ it('explains a resume outside the native host and clears that reason on its retu
   } finally { catalogue.stopWatch(); }
 });
 
-it.each(['restart exclusion', 'withdrawal during index write'])('first snapshot after %s', async action => {
+it.each(['restart exclusion', 'withdrawal during index write', 'exclusion during index write'])('first snapshot after %s', async action => {
   const { box, target, options, sid } = await reboot();
   const link = createCatalogueProjector({ ...box, readPresences: () => [], pollIntervalMs: 60_000,
     readNativeInventory: options.read, findConversation: options.find,
@@ -188,7 +188,8 @@ it.each(['restart exclusion', 'withdrawal during index write'])('first snapshot 
     unavailable.mockClear();
     if (action === 'restart exclusion') expect(setSessionExcluded(sid, box).ok).toBe(true);
     else index.mockImplementationOnce((...args) => {
-      expect(clearShareOptIn(target, box).ok).toBe(true);
+      if (action === 'exclusion during index write') expect(setSessionExcluded(sid, box).ok).toBe(true);
+      else expect(clearShareOptIn(target, box).ok).toBe(true);
       return write(...args);
     });
     link.startWatch(() => {});

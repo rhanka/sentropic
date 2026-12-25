@@ -1,5 +1,5 @@
 import { findProgram, STOP_GRACE_MS, type ModuleSpec } from './module-process.js';
-import { automaticStopReason, disarmRemote, previousRemoteConfigDir, readRemoteSetting, stopCleanup, type RemoteEnvironment } from './remote-setting.js';
+import { automaticStopReason, beginRemoteStop, readRemoteSetting, type RemoteEnvironment, type StopCheck } from './remote-setting.js';
 import { LocalRefusal } from './server.js';
 
 export const REMOTE_PAUSED = 20;
@@ -9,40 +9,41 @@ const FORWARD = /^(?:HOME|USER|LOGNAME|PATH|SHELL|TZ|TMPDIR|LANG|LC_[A-Z]+|XDG_[
 
 /** Also reach an interactive worker that was already serving when the owner opted in. */
 export async function disableRemoteModule(env: RemoteEnvironment, stopOwned?: () => Promise<void>): Promise<void> {
-  const { runnerMayBeRunning, readRemoteRunnerRecord } = await import('./h2a/runtime/remote-agent/runner-control.js');
-  let original;
+  const { runnerMayBeRunning, readRemoteRunnerRecord, runnerSlot } = await import('./h2a/runtime/remote-agent/runner-control.js');
+  let original: ReturnType<typeof readRemoteRunnerRecord> = null;
   let choice;
-  let cleanup;
   try {
-    choice = disarmRemote(env);
-    cleanup = stopCleanup(env);
-    if (choice) original = readRemoteRunnerRecord({ env, configDir: choice.configDir });
+    choice = beginRemoteStop(env, configDir => {
+      const slot = runnerSlot({ env, configDir });
+      original = readRemoteRunnerRecord({ env, configDir });
+      return { runnerId: original?.runnerId ?? null, slot };
+    });
   } finally { await stopOwned?.(); }
   if (!choice) {
-    const configDir = previousRemoteConfigDir(env);
-    if (runnerMayBeRunning({ env }) || (configDir && runnerMayBeRunning({ env, configDir }))) {
-      throw new LocalRefusal('remote-stop-unconfirmed');
-    }
-    cleanup();
+    if (runnerMayBeRunning({ env })) throw new LocalRefusal('remote-stop-unconfirmed');
     return;
   }
   const { stopDetachedRunner } = await import('./h2a/runtime/remote-agent/runner-detached.js');
   const address = { root: choice.root, configDir: choice.configDir, env };
-  const { disableRemoteControlServing } = await import('./h2a/runtime/remote-agent/serving-state.js');
-  const current = readRemoteRunnerRecord(address);
-  if (current && (current.runnerId !== original?.runnerId || current.pid !== original.pid)) {
+  const { readRemoteControlServingState } = await import('./h2a/runtime/remote-agent/serving-state.js');
+  // Only the live address may supply a pid on retry. Before publication the
+  // initial slot token is the only proof that this listener was already here.
+  if (!original) original = readRemoteRunnerRecord(address);
+  const target = choice.target;
+  if (original && original.runnerId !== target?.runnerId &&
+      (target?.runnerId !== null || !target.slot || runnerSlot(address) !== target.slot)) {
     throw new LocalRefusal('remote-stop-unconfirmed');
   }
-  let latched = false;
-  try { disableRemoteControlServing(choice.root, Date.now(), 'down'); latched = true; }
-  catch { /* A storage fault must not prevent the live stop. */ }
-  const result = await stopDetachedRunner({ ...address, reason: 'down', expectedRunner: original ?? null });
-  if (choice.unconfirmed || !latched || result.revokedShares === undefined ||
-      (result.response?.ok === false && result.response.reason === 'handler-failed') ||
-      (!result.stopped && runnerMayBeRunning(address))) {
-    throw new LocalRefusal('remote-stop-unconfirmed');
-  }
-  cleanup();
+  const result = await stopDetachedRunner({ ...address, reason: 'down', expectedRunner: original,
+    expectedSlot: target?.slot ?? null, current: choice.current });
+  const pending: StopCheck[] = [];
+  if (!result.latched || readRemoteControlServingState(choice.root).serving) pending.push('latch');
+  if (!result.retired) pending.push('authority');
+  if (result.purgeFailed) pending.push('purge');
+  if (result.handoffsPending) pending.push('handoffs');
+  if ((result.response?.ok === false && ['handler-failed', 'runner-changed'].includes(result.response.reason)) ||
+      (!result.stopped && runnerMayBeRunning(address)) || (choice.retry && runnerMayBeRunning({ env }))) pending.push('worker');
+  choice.finish(pending);
 }
 
 /** The user service owns the actual worker, including its IPC pipe and stop signal. */
