@@ -1038,6 +1038,20 @@ export function createMondayRemoteRuntime(
   let pruneTimer: ReturnType<typeof setInterval> | undefined;
   let sweepTimer: ReturnType<typeof setInterval> | undefined;
   let stopped: Promise<void> | undefined;
+  let retryClaim: ReturnType<typeof setTimeout> | undefined;
+
+  async function claimGeneration(delay = 250): Promise<void> {
+    const claim = await brokerGeneration.claim();
+    if (stopped) return;
+    if (claim.kind === 'unavailable') {
+      log('Remote control state missing or unreachable. Check PostgreSQL and restore missing state. Retrying claim.');
+      retryClaim = setTimeout(() => { void claimGeneration(Math.min(5_000, delay * 2)); }, delay);
+      retryClaim.unref();
+      return;
+    }
+    brokerGeneration.start();
+    reconciler.start(() => brokerGeneration.barrierComplete() ? brokerIdentity() : undefined);
+  }
 
   return {
     config,
@@ -1050,25 +1064,7 @@ export function createMondayRemoteRuntime(
       // unreachable database keeps the trunk closed: static UI, login and the
       // emergency plane only.
       await enrollment?.initialize().catch(() => log('Remote enrollment database unavailable'));
-      const claim = await brokerGeneration.claim();
-      if (claim.kind === 'unavailable') {
-        log('broker generation claim unavailable: no /trunk/v1 handshake is accepted');
-      } else {
-        if (claim.claim.recoveryRequired) audit.record('recovery-required');
-        brokerGeneration.start();
-        // §4.3.5 r4: reconcile only after the predecessor barrier completed and
-        // the watermark committed, then every 30 s — never as a substitute for
-        // fencing, and never as an immediate call at claim time. The caller is
-        // the (generation, boot) pair.
-        const caller = () => {
-          const st = brokerGeneration.state();
-          return st.brokerGeneration !== null && st.bootId !== null && brokerGeneration.barrierComplete()
-            ? { brokerGeneration: st.brokerGeneration, bootId: st.bootId }
-            : undefined;
-        };
-        reconciler.start(caller);
-      }
-      // Load persisted latch / revoked-key state before opening the listeners.
+      await claimGeneration();
       await controlState.load().catch(() => false);
       if (jtiStore.pruneExpired) {
         pruneTimer = setInterval(() => {
@@ -1095,6 +1091,7 @@ export function createMondayRemoteRuntime(
     },
     stop() {
       stopped ??= (async () => {
+        if (retryClaim) clearTimeout(retryClaim);
         if (pruneTimer) {
           clearInterval(pruneTimer);
           pruneTimer = undefined;

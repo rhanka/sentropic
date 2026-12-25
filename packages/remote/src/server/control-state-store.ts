@@ -718,7 +718,11 @@ export class PgControlStateStore implements ControlStateStore {
         this.#mergeRow(row);
         this.#observer?.(row);
       }
-      else this.#updatedAtMs = this.#now();
+      else {
+        this.#loaded = false;
+        this.#log('Remote control row missing. Restore the singleton before serving data.');
+        return false;
+      }
       this.#loaded = true;
       return true;
     } catch {

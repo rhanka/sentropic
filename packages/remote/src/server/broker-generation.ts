@@ -12,7 +12,7 @@ import { deadlineHolds, isQualifiedSample, utcUpper } from './qualified-clock.ts
  * guarantee. The enforceable guarantee is:
  *
  * - an atomic PostgreSQL generation claim at boot (`broker_generation + 1`,
- *   fresh `boot_id`, unclean predecessor folded into `recovery_required`);
+ *   fresh `boot_id`, predecessor fenced before service);
  * - a 2 s heartbeat matching generation AND boot identity AND `run_state =
  *   'running'`, returning the FULL row (`RETURNING *`) so a restrictive
  *   transition written by another broker is merged immediately;
@@ -33,16 +33,15 @@ export const predecessorBarrierMs = 7_000;
 /** Request-anchored boot-time cap of at most 5 900 ms. */
 export const brokerAuthBootCapMs = 5_900;
 
-/** Claim a new generation and fold an unclean predecessor into `recovery-required`. */
+/** A retry after a lost response reuses the same boot and generation. */
 export const brokerClaimSql =
   'update remote.v1_control_state set ' +
-  'broker_generation = broker_generation + 1, ' +
+  "broker_generation = broker_generation + (boot_id is distinct from $1)::int, " +
   'boot_id = $1, ' +
-  "last_stop = case when run_state = 'running' then jsonb_build_object(" +
-  "'reason', 'recovery', 'at', floor(extract(epoch from clock_timestamp()) * 1000)::bigint) else last_stop end, " +
-  "recovery_required = recovery_required or (run_state = 'running'), " +
+  "last_stop = case when last_stop->>'reason' = 'recovery' then null else last_stop end, " +
+  'recovery_required = recovery_required and (killed or quarantined), ' +
   "run_state = 'running', " +
-  'state_generation = state_generation + 1, ' +
+  'state_generation = state_generation + (boot_id is distinct from $1)::int, ' +
   'heartbeat_at = clock_timestamp(), ' +
   'updated_at = clock_timestamp() ' +
   'where singleton_id = true ' +
@@ -86,7 +85,6 @@ export interface ControlStateFullRow {
   readonly last_stop?: unknown;
   readonly killed?: boolean;
   readonly quarantined?: boolean;
-  readonly recovery_required?: boolean;
   readonly overlap_observed?: boolean;
   readonly revoked_node_fingerprints?: readonly string[] | null;
   readonly state_generation?: number | string;
@@ -103,7 +101,6 @@ export interface BrokerGenerationState {
   readonly brokerGeneration: number | null;
   readonly bootId: string | null;
   readonly runState: 'running' | 'clean' | null;
-  readonly recoveryRequiredAtBoot: boolean;
   /** Milliseconds since the generation was last confirmed; `Infinity` if never. */
   readonly confirmedAgeMs: number;
   readonly superseded: boolean;
@@ -126,8 +123,6 @@ export interface BrokerGenerationState {
 export interface BrokerClaim {
   readonly brokerGeneration: number;
   readonly bootId: string;
-  /** The predecessor did not stop cleanly (or is still running). */
-  readonly recoveryRequired: boolean;
   readonly killed: boolean;
   readonly quarantined: boolean;
   readonly revokedNodeFingerprints: readonly string[];
@@ -302,7 +297,6 @@ export function createBrokerGeneration(options: BrokerGenerationOptions = {}): B
   let bootId: string | null = null;
   let confirmed = false;
   let superseded = false;
-  let recoveryRequiredAtBoot = false;
   let claimedAt = -1;
   let lastConfirmedAt = -1;
   let lostAnnounced = false;
@@ -347,7 +341,6 @@ export function createBrokerGeneration(options: BrokerGenerationOptions = {}): B
       brokerGeneration,
       bootId,
       runState: brokerGeneration === null ? null : 'running',
-      recoveryRequiredAtBoot,
       confirmedAgeMs: age,
       superseded,
       stateGeneration,
@@ -541,7 +534,7 @@ export function createBrokerGeneration(options: BrokerGenerationOptions = {}): B
 
   return {
     async claim() {
-      bootId = randomBytes(16).toString('hex');
+      bootId ??= randomBytes(16).toString('hex');
       nextHeartbeatAt = clock.now() + heartbeatMs;
       const requestSample = qualifiedSample();
       try {
@@ -549,7 +542,6 @@ export function createBrokerGeneration(options: BrokerGenerationOptions = {}): B
         const row = result.rows[0];
         if (!row) return { kind: 'unavailable' };
         brokerGeneration = toNumber(row.broker_generation);
-        recoveryRequiredAtBoot = Boolean(row.recovery_required);
         confirmed = true;
         claimedAt = clock.now();
         lastConfirmedAt = claimedAt;
@@ -579,7 +571,6 @@ export function createBrokerGeneration(options: BrokerGenerationOptions = {}): B
           claim: Object.freeze({
             brokerGeneration,
             bootId,
-            recoveryRequired: recoveryRequiredAtBoot,
             killed: Boolean(row.killed),
             quarantined: Boolean(row.quarantined),
             revokedNodeFingerprints: Object.freeze([...(row.revoked_node_fingerprints ?? [])]),

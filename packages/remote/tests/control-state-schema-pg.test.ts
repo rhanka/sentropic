@@ -206,7 +206,7 @@ test('the pre-last_stop server can run and drain after the additive migration', 
   // The three changed statements from main (956133ccc4), with whitespace
   // folded. The heartbeat, watermark, permit, drain and release SQL are unchanged.
   const claim = `update remote.v1_control_state set broker_generation = broker_generation + 1,
-    boot_id = $1, recovery_required = recovery_required or (run_state = 'running'), run_state = 'running',
+    boot_id = $1, recovery_required = recovery_required and (killed or quarantined), run_state = 'running',
     state_generation = state_generation + 1, heartbeat_at = clock_timestamp(), updated_at = clock_timestamp()
     where singleton_id = true returning *`;
   const load = `select killed, quarantined, recovery_required, overlap_observed, revoked_node_fingerprints,
@@ -286,7 +286,7 @@ test('remote.v1_control_state matches §4.3.8 column for column', { skip }, asyn
   assert.deepEqual([...found.keys()], [
     'singleton_id', 'killed', 'quarantined', 'recovery_required', 'overlap_observed',
     'revoked_node_fingerprints', 'state_generation', 'broker_generation', 'fenced_through_generation',
-    'boot_id', 'run_state', 'heartbeat_at', 'updated_at', 'reconcile_lock', 'last_stop',
+    'boot_id', 'run_state', 'heartbeat_at', 'updated_at', 'reconcile_lock', 'last_stop', 'control_orders',
   ], 'the r2 columns state/reason/simultaneous_custody_confirmed must be gone; reconcile_lock is the inert lock column');
 
   const expected: Array<[string, string, string]> = [
@@ -307,6 +307,7 @@ test('remote.v1_control_state matches §4.3.8 column for column', { skip }, asyn
     ['updated_at', 'timestamp with time zone', 'NO'],
     ['reconcile_lock', 'smallint', 'NO'],
     ['last_stop', 'jsonb', 'YES'],
+    ['control_orders', 'jsonb', 'NO'],
   ];
   for (const [name, dataType, nullable] of expected) {
     const column = found.get(name);
@@ -373,7 +374,7 @@ test('the broker-generation fencing statements of §4.3.9 behave on the shipped 
       `update remote.v1_control_state
        set broker_generation = broker_generation + 1,
            boot_id = $1,
-           recovery_required = recovery_required or (run_state = 'running'),
+           recovery_required = recovery_required and (killed or quarantined),
            run_state = 'running',
            state_generation = state_generation + 1,
            heartbeat_at = now()
@@ -388,13 +389,13 @@ test('the broker-generation fencing statements of §4.3.9 behave on the shipped 
     recovery_required: false, state_generation: '1',
   });
 
-  // A second boot while the first still runs is fail-closed: recovery-required.
+  // A second boot while the first still runs leaves the technical flag clear.
   const replacement = await asRole(app, async (client) => {
     const { rows } = await client.query<{ broker_generation: string; recovery_required: boolean }>(
       `update remote.v1_control_state
        set broker_generation = broker_generation + 1,
            boot_id = $1,
-           recovery_required = recovery_required or (run_state = 'running'),
+           recovery_required = recovery_required and (killed or quarantined),
            run_state = 'running',
            state_generation = state_generation + 1,
            heartbeat_at = now()
@@ -403,7 +404,7 @@ test('the broker-generation fencing statements of §4.3.9 behave on the shipped 
     );
     return rows[0];
   });
-  assert.deepEqual(replacement, { broker_generation: '2', recovery_required: true });
+  assert.deepEqual(replacement, { broker_generation: '2', recovery_required: false });
 
   // Heartbeat self-fence: a superseded broker's generation matches no row.
   const superseded = await asRole(app, async (client) => {
