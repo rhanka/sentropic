@@ -152,10 +152,8 @@ export class RemoteControlKillNotDurable extends Error {
 /** Retire both parts of the native effect gate before any confirmation wait.
  * A failed removal must not prevent the other removal or closing the link. */
 export function retireRunnerAuthority(root: string, options: ExclusionsLocationOptions): boolean {
-  let cleared = true;
-  try { invalidateRunnerAuthority(options); } catch { cleared = false; }
-  try { clearQualifiedClockAnchor({ root }); } catch { cleared = false; }
-  return cleared;
+  const retired = invalidateRunnerAuthority(options);
+  return clearQualifiedClockAnchor({ root }) && retired;
 }
 
 /** Explicit down with no worker to run TrunkClient.stop(). Claim the slot
