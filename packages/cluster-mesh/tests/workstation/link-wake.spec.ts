@@ -7,6 +7,24 @@ import { readLinkStatusFile } from '../../src/workstation/local/h2a/runtime/remo
 import { epoch, rollingLink } from './fixtures/rolling-link.js';
 import { day, hour, pairingSite, settle } from './fixtures/pairing-site.js';
 
+it.each(['clock', 'authority', 'agreement'])('releases control immediately when the %s becomes invalid', async cause => {
+  const releaseAllLeases = vi.fn(async () => undefined);
+  let error = 10;
+  const { client, renew, advance, send } = await rollingLink({ terminalConsumer: { onOpen() {}, releaseAllLeases },
+    qualifiedClockSources: { bootTimeMs: () => 100_000, utcMs: () => epoch, utcErrorBoundMs: () => error } });
+  expect(client.readLinkStatus()?.clockQualified).toBe(true);
+  if (cause === 'clock') {
+    error = 60_000;
+    advance(1000);
+    renew(6800);
+    await settle();
+    expect(client.readLinkStatus()?.clockQualified).toBe(false);
+  } else if (cause === 'agreement') send('enrol.lifecycle', { kind: 'hard-expired' });
+  else advance(5800);
+  expect(releaseAllLeases).toHaveBeenCalledOnce();
+  client.stop();
+});
+
 it.each(['pong', 'sync'])('honours a close reply after simultaneous %s and authority deadlines', async timeout => {
   const { advance, send, peer, open, client } = await rollingLink();
   advance(3000);

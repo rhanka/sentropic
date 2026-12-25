@@ -177,6 +177,16 @@
   - [x] Show the reason of an unexpected stop on the status line.
   - [ ] Verify the refusal and stop messages from a second terminal.
 
+- [ ] **Lot 15 — Control kept after a short link loss**
+  - [x] Keep control suspended for 30 s after a link loss instead of releasing it after 200 ms (found by h2a on a9bfc02975).
+  - [x] Accept no input before a complete fresh list.
+  - [x] Release control on a withdrawn share, a stop, a kill, an ended session, an expired agreement or a lost clock qualification.
+  - [x] Confirm a stop by `kill` only when the exit of that exact worker is proved.
+  - [x] Word the status `enrolment-hard-expired`.
+  - [x] Mistral review: `APPROVE`, no defect.
+  - [x] In container, whole `tests/workstation`: 2,053 passed, 12 skipped and 1 failed; that one corrected in the test and replayed 22 of 22. Types and lint without error.
+  - [ ] Replay the h2a tests on the new archive.
+
 - [ ] **Lot N-2 — UAT**
   - [ ] Phone, real Claude session: terminal at the present, with timings.
   - [ ] Conversation, live text, what Claude waits for, older messages after the agreement.

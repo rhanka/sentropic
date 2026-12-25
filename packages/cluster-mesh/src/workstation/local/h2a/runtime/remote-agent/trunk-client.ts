@@ -723,6 +723,7 @@ export class TrunkClient {
    * that injects a sampler (or the older synchronous sources) replaces it.
    */
   readonly #clockSampler: QualifiedClockSampler;
+  #lastClockQualified = false;
   #hardDeadlineBootMs: number | null = null;
   #pairing?: PairingRenewal;
   #pairedKeyId?: string;
@@ -1090,6 +1091,10 @@ export class TrunkClient {
     clearQualifiedClockAnchor({ root: this.#opts.root });
   }
 
+  #releaseControl(): void {
+    void this.#opts.terminalConsumer?.releaseAllLeases?.(1000).catch(() => undefined);
+  }
+
   // A read can deny access immediately without starting a timer or writing
   // records. Only an event on the link may start the terminal scan.
   #fenced(conn: ActiveConnectionState): boolean {
@@ -1119,6 +1124,7 @@ export class TrunkClient {
     this.#state = "disconnected";
     this.#activeAuthority = null;
     this.#fenceRunnerAuthority();
+    this.#releaseControl();
     // Only the transport stays open for buffered stops. No conversation
     // reader or catalogue poll may outlive the authority it was using.
     this.#closeConsumers(conn);
@@ -1284,7 +1290,7 @@ export class TrunkClient {
         return result;
       },
       verification: pending => {
-        if (pending) void this.#opts.terminalConsumer?.releaseAllLeases?.(1000).catch(() => undefined);
+        if (pending) this.#releaseControl();
         this.#persistStatus({ state: this.#state, reason: pending ? "step-up-required" : undefined,
           updatedAt: this.#opts.clock.now() });
       },
@@ -1629,7 +1635,9 @@ export class TrunkClient {
       // Only an explicit order can latch a stop. Approval lookup can fail
       // for several reasons, including a pending verification.
       if (rec.t === "err" && (rec.code === "killed" || rec.code === "public-key-revoked")) {
-        if (!this.#fenceIfExpired(conn)) this.#handleConnectionLoss(conn, "site-approval-lost", true);
+        if (this.#fenceIfExpired(conn)) return;
+        this.#releaseControl();
+        this.#handleConnectionLoss(conn, "site-approval-lost", true);
         return;
       }
       const code = rec.t === "err" ? rec.code : rec.t === "enrol.lifecycle" ? rec.kind : null;
@@ -2587,6 +2595,9 @@ export class TrunkClient {
 
   #noteClockQualification(qualified: boolean, reason: string, conn: ActiveConnectionState): void {
     if (conn.clockQualified === qualified) return;
+    // A suspended lease can belong to the previous connection.
+    if (!qualified && this.#lastClockQualified) this.#releaseControl();
+    this.#lastClockQualified = qualified;
     conn.clockQualified = qualified;
     this.#emitAudit({
       kind: qualified ? "clock-qualified" : "clock-unqualified",

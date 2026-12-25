@@ -511,7 +511,7 @@ export function createCatalogueProjector(
     }
 
     // 5. Build projected rows and refresh private index.
-    privateIndex.clear();
+    continuity.prepareIndex(privateIndex, knownLiveNatives, inventory.complete);
     knownNonNativeSids.clear();
     sidAliases.clear();
 
@@ -793,6 +793,7 @@ export function createCatalogueProjector(
   function startWatch(emit: (message: CatalogueEmitMessage) => void): void {
     if (watching) return;
     watching = true;
+    continuity.start();
     watchCycleId += 1;
     const cycleId = watchCycleId;
     emitFn = emit;
@@ -805,7 +806,7 @@ export function createCatalogueProjector(
   }
 
   function stopWatch(): void {
-    continuity.reset();
+    continuity.stop();
     watchCycleId += 1;
     watching = false;
     emitFn = null;
@@ -933,7 +934,7 @@ export function createCatalogueProjector(
     }
     if (isRevoked(sid, identity)) return { allowed: false, reason: "excluded" };
     const revision = frame.shareRevision ?? identity.missingRevision;
-    return withShareGateDecision(
+    return continuity.decision(withShareGateDecision(
       {
         sid,
         hostGeneration: identity.generation,
@@ -947,7 +948,7 @@ export function createCatalogueProjector(
         env
       },
       enqueue
-    );
+    ));
   }
 
   function onUnavailable(callback: (event: CatalogueUnavailableEvent) => void): () => void {

@@ -369,6 +369,10 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
 
   const unsubscribeUnavailable = catalogue.onUnavailable((ev: CatalogueUnavailableEvent) => {
     if (disposed) return;
+    // The first poll after reconnect can see an exit before a channel reopens.
+    if (ev.reason === "exit" && ev.generation && ev.incarnation) {
+      input?.onSuspendedExit?.(ev.sid, ev.generation, ev.incarnation);
+    }
     for (const chState of [...channels.values()]) {
       if (chState.closed || chState.sid !== ev.sid) continue;
       if (ev.reason === "excluded" || ev.reason === "catalogue-stale") {

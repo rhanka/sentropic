@@ -22,7 +22,7 @@ unfamiliar formats, encoded values and values continued on the next line or
 in another message. The terminal view shows the raw terminal, including secrets.
 
 The short status line includes the reason for an unexpected stop. For example,
-`link=stopped:hard-expired` indicates that the agreement expired. An ordinary
+`link=stopped:enrolment-hard-expired` indicates that the agreement expired. An ordinary
 `down` leaves the line at `link=stopped`.
 
 ### Answering from a phone
