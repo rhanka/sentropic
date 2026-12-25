@@ -45,6 +45,18 @@ function visit(t: TestContext, values: Partial<SiteConnection> = site) {
     },
     leaves() { link().emit({ ...snapshotEnd(next(), 'desk', 'cut'), ...nothing, offline: true } as never); },
     reconnects() { link().handlers.close(); retries.pop()!(); link().ready(); },
+    /** Its session is open, and has written. */
+    opens() {
+      this.shares(work);
+      button(f.root, work.name!).click();
+      link().emit(opened);
+      link().emit({ ...address, t: 'term.out', firstSeq: 1, lastSeq: 1, seg: 0, segLast: true, dataB64: btoa('hello') });
+    },
+    /** The state of the open session, and the commands that can unfold under it. */
+    beside() {
+      const guide = f.root.querySelector('details')!;
+      return [f.root.querySelector('[slot=header-actions] [role=status]')!.textContent, !guide.hidden && [...guide.querySelectorAll('pre')].map((block) => block.textContent)];
+    },
     /** Every text and every command of the empty page, from top to bottom. */
     shown: () => panel.hidden ? [] : [...panel.querySelectorAll('h2, p, code')].map((node) => node.textContent).filter(Boolean),
   };
@@ -126,37 +138,69 @@ test('a page counts from when it first saw the workstation gone, a cut of its ow
 test('beside an open session, or one that a stop closed, the same commands unfold under what is said of its workstation', (t) => {
   const page = visit(t);
   const guide = page.root.querySelector('details')!;
-  const told = () => [page.root.querySelector('[slot=header-actions] [role=status]')!.textContent, !guide.hidden && [...guide.querySelectorAll('pre')].map((block) => block.textContent)];
   const commands = [restart.join('\n'), share];
-  page.shares(work);
-  button(page.root, work.name!).click();
-  page.link().emit(opened);
-  page.link().emit({ ...address, t: 'term.out', firstSeq: 1, lastSeq: 1, seg: 0, segLast: true, dataB64: btoa('hello') });
+  page.opens();
   page.leaves();
-  assert.deepEqual(told(), [fr('workstation.gone'), false]);
+  assert.deepEqual(page.beside(), [fr('workstation.gone'), false]);
   t.mock.timers.tick(GONE_MS);
-  assert.deepEqual([told(), guide.open], [[fr('workstation.late'), commands], false]);
+  assert.deepEqual([page.beside(), guide.open], [[fr('workstation.late'), commands], false]);
   assert.equal(Buffer.concat(page.surfaces[0].chunks).toString(), 'hello', 'the screen stays');
   guide.open = true;
   page.leaves();
   assert.equal(guide.open, true, 'nothing that the site says again folds them');
   page.app.setSiteConnection({ ...site, enrolmentRef: undefined });
-  assert.deepEqual(told(), [fr('workstation.late'), false]);
+  assert.deepEqual(page.beside(), [fr('workstation.late'), false]);
   page.app.setSiteConnection(site);
   page.shares(work);
-  assert.deepEqual([told()[1], guide.open], [false, false]);
+  assert.deepEqual([page.beside()[1], guide.open], [false, false]);
 
   // A stop closes it, and the site cuts its workstation. Once it is lifted, this absence is like any other.
   page.link().emit(state({ mode: 'restricted', control: 'killed', latches: ['killed'] }));
   page.leaves();
   t.mock.timers.tick(GONE_MS);
-  assert.deepEqual(told(), [fr('terminal.closedByStop'), false]);
+  assert.deepEqual(page.beside(), [fr('terminal.closedByStop'), false]);
   page.link().emit(state({ stateGeneration: '2' }));
   t.mock.timers.tick(GONE_MS);
-  assert.deepEqual(told(), [`${fr('terminal.closedByStop')} ${fr('workstation.late')}`, commands]);
+  assert.deepEqual(page.beside(), [`${fr('terminal.closedByStop')} ${fr('workstation.late')}`, commands]);
   // Without its own link, the page knows nothing of the workstation.
   page.link().handlers.close();
-  assert.deepEqual(told(), [fr('terminal.closedByStop'), false]);
+  assert.deepEqual(page.beside(), [fr('terminal.closedByStop'), false]);
+});
+
+test('a session that resumes gives no command, until the two minutes of the page are over', (t) => {
+  const page = visit(t);
+  const commands = [restart.join('\n'), share];
+  page.opens();
+  page.leaves();
+  t.mock.timers.tick(GONE_MS - 20_000);
+  page.reconnects();
+  page.leaves();
+  page.link().emit(state());
+  assert.deepEqual(page.beside(), [fr('terminal.resuming'), false]);
+  t.mock.timers.tick(20_000);
+  assert.deepEqual(page.beside(), [fr('workstation.late'), commands], 'the same two minutes');
+  page.reconnects();
+  assert.deepEqual(page.beside(), [fr('terminal.resuming'), false], 'the site has not said yet who is there');
+  page.leaves();
+  assert.deepEqual(page.beside(), [fr('workstation.late'), commands]);
+
+  // From then on it waits with the page, which starts over once the site held.
+  page.link().emit(holds);
+  assert.deepEqual(page.beside(), [fr('workstation.gone'), false]);
+  t.mock.timers.tick(GONE_MS);
+  page.link().emit(state());
+  assert.deepEqual(page.beside(), [fr('workstation.gone'), false]);
+  t.mock.timers.tick(GONE_MS);
+  assert.deepEqual(page.beside(), [fr('workstation.late'), commands]);
+});
+
+test('a session whose program has ended keeps its own sentence, without a command', (t) => {
+  const page = visit(t);
+  page.opens();
+  page.link().emit({ ...address, t: 'term.exit' } as never);
+  page.leaves();
+  t.mock.timers.tick(GONE_MS);
+  assert.deepEqual(page.beside(), [fr('terminal.ended'), false]);
 });
 
 test('without every value of the site the page shows no command at all: only what to do on the workstation', (t) => {
