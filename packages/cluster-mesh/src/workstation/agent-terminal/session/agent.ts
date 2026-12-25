@@ -23,18 +23,6 @@ export type CreateAgent = (options: {
 /** Tokens are counted here, three bytes each: the gateway counts them for one provider only. */
 export const tokens = (bytes: number) => Math.ceil(bytes / 3);
 
-/** The history in the form of chat-core. `plain` writes the calls as text, for a model that refuses tools. */
-export function forAgent(history: readonly SessionMessage[], plain: boolean): AgentMessage[] {
-  return history.map(({ role, content }) => {
-    if (typeof content === 'string') return { role, content };
-    const blocks = content.filter((block): block is AgentBlock => block.type !== 'thinking');
-    if (!plain && blocks.some(block => block.type !== 'text')) return { role, content: blocks };
-    return { role, content: blocks.map(block => block.type === 'text' ? block.text
-      : block.type === 'tool_use' ? `[call ${block.name} ${JSON.stringify(block.input)}]`
-        : `[result ${block.content}]`).join('\n') };
-  });
-}
-
 const LONG_RESULT = 1_000, NAMED = 200;
 /** For a session that lives for days: a long result of an earlier turn is named, and no longer sent with every call. */
 export function withoutOldResults(history: readonly SessionMessage[]): SessionMessage[] {

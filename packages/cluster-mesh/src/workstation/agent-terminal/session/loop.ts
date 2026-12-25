@@ -1,11 +1,15 @@
 import type { Approver, Hand, HandResult, LineKind, Loop, MemoryClient, ModelAccess, ModelRow, Screen, Session,
   Spent, TurnEnd } from '../types.js';
-import { dressed, forAgent, signatures, systemText, tokens, withoutOldResults, type CreateAgent } from './agent.js';
+import { dressed, signatures, systemText, tokens, withoutOldResults, type CreateAgent } from './agent.js';
+import { checkAnswer, forAgent } from './replay.js';
 import { createCalls, failure } from './calls.js';
 import { askModel, explain, TurnProblem } from './gateway.js';
 import { masked } from './mask.js';
+import { engineFor, programOf } from '../engines/index.js';
+import { prepareTurn, type Engine } from '../engines/turn.js';
 
 export interface LoopOptions {
+  env?: NodeJS.ProcessEnv;
   createAgent: CreateAgent;
   session: Session;
   model: ModelRow;
@@ -41,7 +45,7 @@ export function createLoop(options: LoopOptions): Loop {
   let active: { controller: AbortController; done: Promise<TurnEnd> } | undefined;
   /** A look of the loop shows its last words only, and nothing when there is nothing new. */
   let quiet = false;
-  let turns = 0, recalled: string | null | undefined;
+  let turns = session.turnCount?.() ?? 0, recalled: string | null | undefined;
 
   const remember = (work: Promise<string | null>) => work.catch(() => null);
   const note = async (more: Spent): Promise<void> => {
@@ -51,21 +55,31 @@ export function createLoop(options: LoopOptions): Loop {
   };
   const show = (kind: LineKind, text: string) => screen.line(quiet && kind === 'tool' ? 'progress' : kind, masked(text));
   const call = createCalls({ session, approver, show, stopMs });
+  async function execute(hand: Hand, input: object, id: string, turn: string, signal: AbortSignal) {
+    const result = await call(hand, input, id, turn, signal);
+    await session.append({ type: 'outcome', callId: id, name: hand.name, result });
+    return result;
+  }
 
-  function agentFor(prompt: string | null, turn: string, system: string) {
+  const outputLimit = () => Math.min(options.limits?.maxTokens ?? 16_000, model.maxOutput ?? Infinity, Math.floor(model.contextWindow / 4));
+  function agentFor(prompt: string | null, turn: string, system: string, all = session.history()) {
     // A summary is made from everything.
-    const all = session.history(), history = options.brief && prompt !== null ? withoutOldResults(all) : all, signed = signatures(history, model.id);
+    const history = options.brief && prompt !== null ? withoutOldResults(all) : all;
+    // Only the uninterrupted tail can carry this model's original ids and signatures.
+    const boundary = history.reduce((end, message, i) => message.model && message.model !== model.id
+      ? i + (typeof message.content !== 'string' && message.content.some(block => block.type === 'tool_use') ? 2 : 1) : end, 0);
+    const currentHistory = history.slice(boundary), signed = signatures(currentHistory, model.id);
     const results = new Map<string, HandResult>(), names = new Map<string, string>();
     const taken = new Set(history.flatMap(({ content }) => typeof content === 'string' ? []
       : content.flatMap(block => block.type === 'tool_use' ? [block.id] : [])));
-    const maxTokens = Math.min(options.limits?.maxTokens ?? 16_000, model.maxOutput ?? Infinity, Math.floor(model.contextWindow / 4));
+    const maxTokens = outputLimit();
     let current = '', folded = 0;
 
     return options.createAgent({
       scope: { workspaceId: session.folder, sessionId: session.id, userId: 'owner', readOnly: false, canWrite: true, currentUserRole: null },
       model: { providerId: model.provider, modelId: model.id },
       recall: system,
-      history: forAgent(history, model.state === 'answers'),
+      history: [...forAgent(history.slice(0, boundary), model.state === 'answers', taken), ...forAgent(currentHistory, model.state === 'answers')],
       limits: { contextWindow: model.contextWindow, maxTokens, maxRounds, timeoutMs: DAY },
       countTokens: async (_path, body) => Response.json({ input_tokens: tokens(Buffer.byteLength(JSON.stringify(body))) }),
       checkpoints: { async save(_key, { coveredSequence, summary }) {
@@ -80,8 +94,7 @@ export function createLoop(options: LoopOptions): Loop {
         name: hand.name, description: hand.description, inputSchema: hand.schema,
         projectedResultBytes: tokens(hand.resultBytes), validate: () => true,
         async execute(args, signal) {
-          const id = current, result = await call(hand, args, id, turn, signal);
-          await session.append({ type: 'outcome', callId: id, name: hand.name, result });
+          const id = current, result = await execute(hand, args, id, turn, signal);
           results.set(id, result);
           return result;
         },
@@ -113,6 +126,8 @@ export function createLoop(options: LoopOptions): Loop {
           fetch: options.fetch ?? fetch, body: { ...body, max_tokens: maxTokens, messages: dressed(body.messages, signed, results) } as typeof body });
         await note({ requests: 0, input, output });
         const plain = content.filter(block => block.type !== 'thinking');
+        if (!plain.some(block => block.type === 'tool_use'))
+          checkAnswer(plain.map(block => block.type === 'text' ? block.text : '').join(''));
         const silent = quiet && (plain.some(block => block.type === 'tool_use') || plain.every(block => block.type !== 'text' || saysNothing(block.text)));
         if (round) {
           await session.append({ type: 'reply', model: model.id, content });
@@ -163,11 +178,19 @@ export function createLoop(options: LoopOptions): Loop {
         if (recalled === undefined) recalled = memory ? await remember(memory.start(session.id)) : null;
         const now = memory && !origin ? await remember(memory.said(session.id, 'owner', text)) : null;
         const system = systemText(session.folder, options.instructions, masked([recalled, now].filter(Boolean).join('\n\n')), options.role);
-        const agent = agentFor(text, turn, system);
+        const history = session.history();
+        const run = prepareTurn({
+          model, session, screen, history, hands: options.hands, prompt: text, system, signal,
+          timeoutMs: callTimeoutMs, maxRounds, maxTokens: outputLimit(),
+          execute: (hand, args, id, stop) => execute(hand, args, id, turn, stop),
+        });
+        const gateway: Engine = request => drive(request.prompt, agentFor(request.prompt, turn, request.system, history), request.signal);
         await session.append({ type: 'prompt', turn, text, ...(origin && { origin }) });
         let end: Omit<TurnEnd, 'text'> = { status: 'done' };
         try {
-          const answer = masked(await drive(text, agent, signal));
+          const program = engineFor(model, options.env ?? process.env, session.folder);
+          if (program && options.spent) throw new Error('An unattended turn requires per-call accounting.');
+          const answer = masked(await run(program, gateway));
           if (memory) await remember(memory.said(session.id, 'final', answer));
           return answer;
         } catch (error) {
@@ -176,7 +199,10 @@ export function createLoop(options: LoopOptions): Loop {
         } finally { await session.append({ type: 'end', ...end }); }
       });
     },
-    compact: (focus = '') => start(signal => drive(`/compact ${focus}`, agentFor(null, '', ''), signal)),
+    compact: (focus = '') => start(async signal => {
+      if (programOf(model.id, model.provider)) throw new Error('This program does not support /compact. Use /clear to start a new conversation.');
+      return drive(`/compact ${focus}`, agentFor(null, '', ''), signal);
+    }),
     stop: () => active?.controller.abort(),
     model: () => model,
     useModel(row) {
