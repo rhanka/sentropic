@@ -301,6 +301,7 @@
     "tests/mesh-protocol-terminal.test.ts",
     "tests/mesh-transport.test.ts",
     "tests/migration-job-heartbeat-pg.test.ts",
+    "tests/migration-job-linkquery-pg.test.ts",
     "tests/migration-job-pg.test.ts",
     "tests/monday-smoke.test.ts",
     "tests/open-session.test.ts",
