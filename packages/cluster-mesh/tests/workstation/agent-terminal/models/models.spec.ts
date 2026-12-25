@@ -39,11 +39,12 @@ beforeEach(async () => {
 });
 afterEach(() => { server.close(); rmSync(folder, { recursive: true, force: true }); });
 
-it('offers only the names that the gateway serves as such, and says that Claude answers only', async () => {
+it('drops every gateway program row and alias when the program is absent', async () => {
   const rows = await make().models();
-  expect(rows.map(({ id, state }) => [id, state])).toEqual([['mistral-a', 'ready'], ['muse-a', 'ready'], ['claude-own', 'answers']]);
+  expect(rows.map(({ id, state }) => [id, state])).toEqual([['mistral-a', 'ready'], ['muse-a', 'ready']]);
   expect(rows[0]).toMatchObject({ contextWindow: 262_144, maxOutput: null });
-  expect(rows[2]!.contextWindow).toBeGreaterThan(0);
+  expect(await make().find('claude-own')).toBeNull();
+  expect(await make().find('claude-alias')).toBeNull();
 });
 
 it.each([

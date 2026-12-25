@@ -7,8 +7,6 @@ export const SEATS = [
   { seat: 'muse', provider: 'muse', name: 'Meta Muse', tools: true },
   { seat: 'cloud-code', provider: 'gemini', name: 'Google Cloud Code', tools: true },
   { seat: 'codex', provider: 'openai', name: 'OpenAI Codex', tools: true },
-  // The Claude seat refuses every request that carries tools (`packages/llm-mesh/src/node/claude-code-cli-runner.ts`).
-  { seat: 'claude-code', provider: 'anthropic', name: 'Claude Code', tools: false },
 ] as const;
 type Seat = (typeof SEATS)[number];
 
