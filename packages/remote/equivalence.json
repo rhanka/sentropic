@@ -95,6 +95,7 @@
     "src/server/trunk-v1.ts",
     "src/server/upgrade-bridge.d.ts",
     "src/server/workspace-verifier.ts",
+    "src/ui/catalogue/absence.ts",
     "src/ui/catalogue/conn-state.ts",
     "src/ui/catalogue/empty.ts",
     "src/ui/catalogue/index.ts",

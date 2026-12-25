@@ -211,6 +211,13 @@ export const messages = {
   'pane.chatReady': { en: 'Conversation ready', fr: 'Conversation prête' },
   'pane.pending': { en: '{count} pending', fr: '{count} en attente' },
 
+  // A workstation that is gone. The page waits for it, and never says that it will come back: after a while it says what to do there.
+  'workstation.gone': { en: 'Your workstation is not connected any more. Waiting for its return.', fr: 'Ton poste n’est plus relié. On attend son retour.' },
+  'workstation.late': {
+    en: 'Your workstation did not come back. On your workstation, run the command that resumes Remote.',
+    fr: 'Ton poste n’est pas revenu. Sur ton poste, lance la commande de reprise de Remote.',
+  },
+
   // Empty page
   'empty.commands': {
     en: "Run these commands in a terminal on the workstation. The agent then runs in the background. Replace 'SESSION_NAME' with the native session name.",
