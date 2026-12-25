@@ -17,13 +17,13 @@
 ## Plan / Todo
 - [x] Render pane rows and activity with the published AgentRow and ScopePanel.
 - [x] Enforce the pane selection treatment with a computed-style browser regression.
-- [x] Match the production chat text and detail sizes while keeping the composer field at 16 px.
-- [x] Use development sessions for Remote’s fixtures and include a portfolio, workspace and delegation fixture.
+- [x] Match the 12 px production chat text and 11 px details. Keep 16 px in the composer on iOS Safari.
+- [x] Capture the engineering portfolio, workspaces and delegations at 390 px and desktop in French light and dark. Capture the shared catalogue separately.
 - [x] Merge `main` with the reader screen of #1354. The new head leads back to the pane, and its tests open a session with the explicit action.
 - [x] Distinguish automatic status motion from the scroll cue and assert that the cue disappears at the last row.
 - [x] Register the two component-scoped disclosure classes and pin the updated catalogue assertion.
-- [x] Translate the title, fold unavailable activity, show list overflow, check the last row after a swipe and capture both locales and palettes. Reject a second design system in the page.
-- [x] Offer a compact disclosure for empty unavailable activity and verify the single design system in the compiled pane.
+- [x] Translate the title and the activity labels, show list overflow, check the last row after a swipe and capture both locales and palettes. Reject a second design system in the page.
+- [x] Open activity at 30% by default, allow resizing from 20% to 50%, and verify the single design system in the compiled pane.
 - [x] Build chat-ui 1.4.0 with the locked DOM peers and verify the Svelte version, source, runtime count and property exclusion. Registry version 1.3.0.
 - [x] Qualify design-system-svelte 0.74.0 alongside the existing peer range. Use a direct npm alias in private Remote to avoid the optional Cluster Mesh 0.34 peer conflict.
 - [x] Retire the proof recipe after the guarded pack passed on the real chat-ui target.
