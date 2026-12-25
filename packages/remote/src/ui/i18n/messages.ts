@@ -299,6 +299,10 @@ export const messages = {
   'terminal.minutes': { en: 'for {count} min', fr: 'depuis {count} min' },
   'terminal.away': { en: 'Workstation away. This terminal resumes when it returns.', fr: 'Poste absent. Ce terminal reprendra à son retour.' },
   'terminal.resuming': { en: 'Resuming terminal…', fr: 'Reprise du terminal…' },
+  'terminal.paused': {
+    en: 'The site is unavailable for now: this screen no longer changes, and typing is closed. It comes back by itself.',
+    fr: 'Le site est indisponible pour le moment\u00a0: l’écran ne bouge plus et la frappe est fermée. Il revient tout seul.',
+  },
   // The site keeps this opening for later.
   'terminal.late': {
     en: 'The terminal is not back yet. It opens by itself as soon as the site can. You can also try again.',
@@ -341,27 +345,24 @@ export const messages = {
   },
 
   // Why the site refuses, one sentence for each reason
-  'refused.not-available': {
-    en: 'This session does not answer: its workstation is away, or it is no longer shared.',
-    fr: 'Cette session ne répond pas : son poste est absent, ou elle n’est plus partagée.',
-  },
+  'refused.not-available': { en: 'The site cannot open this session for now.', fr: 'Le site ne peut pas ouvrir cette session pour le moment.' },
   'refused.capacity': {
-    en: 'Too many terminals are open at once. Close one in another tab or on another device, then try again.',
-    fr: 'Trop de terminaux sont ouverts en même temps. Ferme celui d’un autre onglet ou d’un autre appareil, puis réessaie.',
+    en: 'Too many terminals are open at once. Close one in another tab or on another device.',
+    fr: 'Trop de terminaux sont ouverts en même temps. Ferme celui d’un autre onglet ou d’un autre appareil.',
   },
-  'refused.stale-incarnation': { en: 'This session restarted on the workstation. Open it again from the list.', fr: 'Cette session a redémarré sur le poste. Rouvre-la depuis la liste.' },
+  'refused.stale-incarnation': { en: 'This session restarted or was shared again on the workstation. Open it again from the list.', fr: 'Cette session a redémarré ou a été repartagée sur le poste. Rouvre-la depuis la liste.' },
   'refused.excluded': { en: 'This session is no longer shared. Share it again on the workstation to open it here.', fr: 'Cette session n’est plus partagée. Partage-la de nouveau sur le poste pour l’ouvrir ici.' },
   'refused.not-controller': { en: 'You no longer have control of this session.', fr: 'Tu n’as plus le contrôle de cette session.' },
   'refused.step-up-required': { en: 'The site asks for your passkey before it goes on.', fr: 'Le site demande ta passkey avant de continuer.' },
   'refused.timebox-expired': { en: 'This connection reached its time limit. Reconnect to go on.', fr: 'Cette connexion a atteint sa durée maximale. Reconnecte-toi pour continuer.' },
   'refused.killed': {
-    en: 'The general stop is active: nothing opens any more. Lift it at the top of this page, then try again.',
-    fr: 'L’arrêt général est actif : plus rien ne s’ouvre. Lève-le en haut de cette page, puis réessaie.',
+    en: 'The general stop is active: nothing opens any more. Lift it at the top of this page.',
+    fr: 'L’arrêt général est actif : plus rien ne s’ouvre. Lève-le en haut de cette page.',
   },
-  'refused.node-quarantined': { en: 'This workstation is in quarantine. Lift it at the top of this page, then try again.', fr: 'Ce poste est en quarantaine. Lève-la en haut de cette page, puis réessaie.' },
-  'refused.recovery-required': { en: 'The site restarted and stays locked. Unlock it at the top of this page, then try again.', fr: 'Le site a redémarré et reste verrouillé. Déverrouille-le en haut de cette page, puis réessaie.' },
-  'refused.audit-unavailable': { en: 'The site cannot write this in its log, so it refuses. Try again in a moment.', fr: 'Le site ne peut pas l’écrire dans son journal, donc il refuse. Réessaie dans un moment.' },
-  'refused.broker-generation-unconfirmed': { en: 'The site just restarted and still checks itself. Try again in a moment.', fr: 'Le site vient de redémarrer et se vérifie encore. Réessaie dans un moment.' },
+  'refused.node-quarantined': { en: 'This workstation is in quarantine. Lift it at the top of this page.', fr: 'Ce poste est en quarantaine. Lève-la en haut de cette page.' },
+  'refused.recovery-required': { en: 'The site is locked: it opens nothing. Unlock it at the top of this page.', fr: 'Le site est verrouillé\u00a0: il n’ouvre rien. Déverrouille-le en haut de cette page.' },
+  'refused.audit-unavailable': { en: 'The site cannot write this in its log, so it refuses for now.', fr: 'Le site ne peut pas l’écrire dans son journal, donc il refuse pour le moment.' },
+  'refused.broker-generation-unconfirmed': { en: 'The site is checking itself: it opens nothing for now.', fr: 'Le site se vérifie\u00a0: il n’ouvre rien pour le moment.' },
   'refused.broker-superseded': { en: 'Another server of the site took over.', fr: 'Un autre serveur du site a pris le relais.' },
   'refused.protocol-error': { en: 'This page and the site no longer understand each other. Reload the page.', fr: 'Cette page et le site ne se comprennent plus. Recharge la page.' },
   'refused.unknown': { en: 'The site refused, for a reason that this page does not know.', fr: 'Le site a refusé, pour une raison que cette page ne connaît pas.' },
