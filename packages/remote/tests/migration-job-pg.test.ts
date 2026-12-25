@@ -323,6 +323,90 @@ async function observingPage(t: TestContext, live: LiveRuntime) {
   };
 }
 
+const orderId = 'c29tZXJhbmRvbW9yZGVyaQ';
+const stopOrder = (live: LiveRuntime, id = orderId) =>
+  live.request('/api/v1/kill', { method: 'POST', headers: { 'Idempotency-Key': id } });
+
+test('a repeated order after owner release cannot stop a workstation again', { skip }, async t => {
+  await setup();
+  const { live, activate, beat } = await timedSite(t);
+  await activate();
+  const stop = await stopOrder(live);
+  assert.equal(stop.status, 200);
+  assert.equal((await stop.json()).orderId, orderId);
+  await recover(t, live, 'reactivate', beat);
+  await beat();
+  const desk = await workstation(t, live, []);
+  const before = live.controlState.snapshot().stateGeneration;
+  const retry = await stopOrder(live);
+  assert.equal(retry.status, 409);
+  assert.equal((await retry.json()).code, 'order-lifted');
+  assert.equal(live.controlState.snapshot().stateGeneration, before);
+  await beat();
+  await desk.next('authority.renew');
+  assert.deepEqual(desk.all('kill'), []);
+});
+
+test('a signed workstation stop is restored before admission', { skip }, async t => {
+  await setup();
+  const { live, activate, ready } = await timedSite(t);
+  await activate();
+  const desk = await workstation(t, live, [], 'err', undefined, undefined, undefined, 0, { killId: orderId });
+  assert.deepEqual(desk.all('ready'), []);
+  assert.equal(await ready(), 503);
+  await eventually(async () => inspect(async c => (await c.query(
+    'select killed from remote.v1_control_state')).rows[0].killed), 'no restored stop');
+});
+
+test('a missing singleton survives migration replay and the waiting site retries its claim', { skip }, async t => {
+  await setup();
+  await inspect(c => c.query('delete from remote.v1_control_state'));
+  await asMigration(c => c.query(boundStepUp));
+  assert.equal(await inspect(async c => (await c.query('select * from remote.v1_control_state')).rowCount), 0);
+  const { live, ready, status } = await timedSite(t);
+  assert.equal(await ready(), 503);
+  assert.equal((await status()).pg, false);
+  assert.equal((await health(live, 'startupz')).status, 200);
+  await inspect(c => c.query('insert into remote.v1_control_state (killed) values (true)'));
+  await eventually(async () => (await status()).brokerGeneration !== null, 'claim was not retried');
+  assert.deepEqual((await status()).latches, ['killed']);
+  assert.equal((await workstation(t, live, [], 'err')).first.code, 'killed');
+});
+
+test('an unwritable audit journal at boot holds admission but leaves emergency stop reachable', { skip }, async t => {
+  await setup();
+  await inspect(c => c.query(`revoke insert on audit.events from ${writer}`));
+  const { live, ready, beat } = await timedSite(t);
+  for (let i = 0; i < 4; i++) await beat();
+  assert.equal((await health(live, 'startupz')).status, 200);
+  assert.equal(await ready(), 503);
+  assert.equal((await workstation(t, live, [], 'err')).first.code, 'broker-generation-unconfirmed');
+  assert.equal((await stopOrder(live)).status, 200);
+  await inspect(c => c.query(`grant insert on audit.events to ${writer}`));
+  await eventually(async () => inspect(async c => !!(await c.query(
+    "select 1 from audit.events where event = 'audit-probe'")).rowCount), 'no committed write probe');
+  assert.equal(await ready(), 503);
+  await recover(t, live, 'reactivate', beat);
+});
+
+for (const latch of ['none', 'killed', 'quarantined'] as const) {
+  test(`claim ignores a legacy recovery flag with ${latch} and keeps revocations`, { skip }, async t => {
+    await setup();
+    await asRole(app, client => client.query(`update remote.v1_control_state
+      set recovery_required = true, killed = $1, quarantined = $2,
+          revoked_node_fingerprints = array['revoked'], run_state = 'running'`,
+    [latch === 'killed', latch === 'quarantined']));
+    const { live, status } = await timedSite(t);
+    const row = await asRole(app, async client => (await client.query('select * from remote.v1_control_state')).rows[0]);
+    assert.equal(row.recovery_required, latch !== 'none');
+    assert.deepEqual((await status()).latches, latch === 'none' ? [] : [latch]);
+    assert.equal(live.controlState.isKeyRevoked('revoked'), true);
+    assert.equal(live.controlState.snapshot().lastStop, undefined);
+    assert.equal((await workstation(t, live, [], 'err')).first.code, latch === 'killed' ? 'killed'
+      : latch === 'quarantined' ? 'node-quarantined' : 'broker-fence-pending');
+  });
+}
+
 test('a committed stop reaches every waiting page before another heartbeat', { skip }, async t => {
   await setup();
   const { live, activate } = await timedSite(t);
@@ -331,10 +415,15 @@ test('a committed stop reaches every waiting page before another heartbeat', { s
     await actor.query('begin');
     await actor.query('select * from remote.v1_control_state for update');
     const reply = await live.request('/api/v1/kill', { method: 'POST' });
-    assert.equal(reply.status, 200);
+    assert.equal(reply.status, 202);
     assert.equal((await reply.json()).persisted, false);
     const connected = [await observingPage(t, live), await observingPage(t, live)];
     await eventually(async () => connected.every(p => p.state()?.persisted === false), 'missing pending stop');
+    for (const page of connected) {
+      assert.deepEqual(page.state()?.latches, []);
+      assert.equal(page.state()?.lastStop, undefined);
+      assert.equal(page.state()?.mode, 'restricted');
+    }
     await actor.query('commit');
     return connected;
   });
@@ -650,7 +739,7 @@ for (const reason of ['broker-superseded', 'killed', 'public-key-revoked'] as co
   });
 }
 
-test('broker-superseded reconnects the mounted terminal to its locked successor with the same cookie and cursor', { skip }, async t => {
+test('broker-superseded reconnects the mounted terminal to its successor without a gesture with the same cookie and cursor', { skip }, async t => {
   const { browserFixture, button } = await import('./fixtures/ui/browser.ts');
   const { mountRemote } = await import('../src/ui/catalogue/index.ts');
   await setup();
@@ -712,13 +801,16 @@ test('broker-superseded reconnects the mounted terminal to its locked successor 
     [['broker-superseded', true, true]]);
   routes.push(next.live);
   retries.shift()!();
-  await eventually(async () => received[1].some(f => f.t === 'conn.state' && f.control === 'recovery-required'), 'no successor latch');
+  await eventually(async () => received[1].some(f => f.t === 'conn.state' && f.brokerFencePending), 'no successor hold');
+  assert.deepEqual((await next.status()).latches, []);
   page.surfaces[0].callbacks.key('x');
   assert.deepEqual(sent[1].filter(r => r.ch !== 1), []);
-  for (let i = 0; i < 4; i++) await next.beat();
-  await recover(t, next.live, 'resume-after-unclean', next.beat);
-  await next.beat();
-  const back = await workstation(t, next.live, ['s1']);
+  await next.activate();
+  const back = await workstation(t, next.live, null);
+  await back.next('credit', f => f.ch === 1);
+  assert.deepEqual(back.all('term.open'), []);
+  assert.equal(screen(), 'before');
+  back.list(['s1']);
   const open = await back.opening();
   assert.deepEqual([open.sid, open.mode, open.afterSeq, open.receivedSegBytes], ['s1', 'observe', 1, 0]);
   back.keep('s1', ['before', 'after']);
@@ -939,7 +1031,7 @@ test('the same browser resumes read-only and needs fresh control and step-up', {
 });
 
 for (const fault of ['a boot clock jump during retry', 'a boot clock jump before retry', 'host sleep', '20 s host sleep without a DB stall'] as const) {
-  test(`${fault} stays clock-uncertain until owner recovery`, { skip }, async t => {
+  test(`${fault} holds until a locked heartbeat without a gesture`, { skip }, async t => {
     t.mock.timers.enable({ apis: ['setInterval'] });
     const site = await controlledSite(t);
     const { live, status, ready, phone, desk, epoch } = site;
@@ -964,20 +1056,19 @@ for (const fault of ['a boot clock jump during retry', 'a boot clock jump before
     await eventually(async () => (await status()).brokerGenerationConfirmedAgeMs === 0, 'no returning heartbeat');
     // The socket can run before the overdue one-second sweep.
     assert.equal(await ready(), 503);
-    assert.equal(live.controlState.snapshot().recoveryRequired, true);
+    assert.deepEqual((await status()).latches, []);
     t.mock.timers.tick(1_000);
-    await site.beat();
     assert.equal(await ready(), 503);
     assert.ok(phone.received.all('conn.state').slice(states).every(frame => frame.mode === 'restricted'));
     await eventually(async () => inspect(async client => {
       const row = (await client.query(`select recovery_required, exists(select from audit.events
         where event = 'clock-uncertain' and payload->>'reason' = 'clock') as logged from remote.v1_control_state`)).rows[0];
-      return row.recovery_required && row.logged;
-    }), 'the clock loss must be audited and latched durably');
-    assert.equal((await workstation(t, live, [], 'err')).first.code, 'recovery-required');
+      assert.equal(row.recovery_required, false);
+      return row.logged;
+    }), 'the clock loss must be audited without a latch');
+    assert.equal((await workstation(t, live, [], 'err')).first.code, 'broker-generation-unconfirmed');
     assert.deepEqual(phone.received.all('term.exit'), []);
-    assert.deepEqual(phone.received.all('err').map(f => [f.ch, f.code, f.retryable, f.resuming]),
-      [[2, 'recovery-required', true, true]]);
+    const errors = phone.received.all('err').length;
     phone.type(epoch, 1);
     phone.stop();
     const response = await live.request('/api/v1/chat/messages/turn/approvals/choice', {
@@ -986,17 +1077,11 @@ for (const fault of ['a boot clock jump during retry', 'a boot clock jump before
         'X-Remote-Revision': '1', 'Content-Type': 'application/json', 'Idempotency-Key': epoch + ':abcdefghijklmnop' },
     });
     assert.equal(response.status, 403);
-    await eventually(async () => phone.received.all('err').length >= 3, 'no refusal for input and stop');
-    assert.ok(phone.received.all('err').every(f => f.code === 'recovery-required' && f.retryable && f.resuming));
+    await eventually(async () => phone.received.all('err').length >= errors + 2, 'no refusal for input and stop');
+    assert.ok(phone.received.all('err').every(f => f.code === 'broker-generation-unconfirmed' && f.retryable && f.resuming));
     assert.equal(phone.received.all('term.out').length, 1);
-    await recover(t, live, 'resume-after-unclean', site.beat);
-    // This link still has the generation from before the permit. Its first
-    // renewal must retire it, without losing the browser's subscription.
-    const early = await workstation(t, live, ['s1']);
-    await early.next('credit', frame => frame.ch === 1);
     await site.beat();
-    assert.equal((await early.next('err')).code, 'broker-generation-unconfirmed');
-    assert.deepEqual(early.all('term.open'), []);
+    assert.equal(await ready(), 200);
     const next = await workstation(t, live, ['s1'], 'state.active', undefined, undefined, undefined, epoch);
     const request = await next.opening();
     assert.deepEqual([request.mode, request.afterSeq, request.receivedSegBytes], ['observe', 1, 0]);
