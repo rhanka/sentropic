@@ -174,8 +174,24 @@ async function controlledSlow() {
     await tick();
     return host.p.heard.at(-1);
   };
-  return { ...host, key, port, address, withShareAllowed, runnerAuthority };
+  return { ...host, input, key, port, address, withShareAllowed, runnerAuthority };
 }
+
+it('keeps the same control epoch for Ctrl-C after refusing a key during endless output', async () => {
+  const { p, input, evict, key, port } = await controlledSlow();
+  const release = vi.spyOn(port, 'release');
+  await advance(16);
+  evict(15_000);
+  await p.grant();
+  await advance(16);
+  evict(30_000);
+  expect(await key(1, 'x')).toMatchObject({ t: 'term.in.ack', result: 'refused', reason: 'channel-not-ready' });
+  expect(input.heldLeaseCount()).toBe(1);
+  expect(release).not.toHaveBeenCalled();
+  expect(await key(2, '\x03')).toMatchObject({ result: 'applied' });
+  expect(port.write).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ epoch: 1 }), '\x03');
+  expect(p.heard.filter(r => r.t === 'term.ctl.state')).toMatchObject([{ state: 'granted', epoch: 1 }]);
+});
 
 it('accepts exactly one Ctrl-C during repeated evictions, once per authorized sequence', async () => {
   const { p, evict, port, key, bridge, address, withShareAllowed, runnerAuthority } = await controlledSlow();

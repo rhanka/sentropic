@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as localTty from '../../../src/workstation/consent/tty-posix.js';
@@ -31,7 +31,29 @@ function setup() {
 describe('conversation agreement', () => {
   it('says in plain words what it covers', () => {
     expect(CONVERSATION_TERMS_TEXT).toMatch(/already written in this session, and the next ones/);
-    expect(CONVERSATION_TERMS_TEXT).toMatch(/passwords and keys are not hidden/);
+    expect(CONVERSATION_TERMS_TEXT).toMatch(/passwords, keys and tokens/i);
+    expect(CONVERSATION_TERMS_TEXT).toMatch(/on this workstation/i);
+    expect(CONVERSATION_TERMS_TEXT).toMatch(/unrecognized secrets.*unchanged/i);
+    expect(CONVERSATION_TERMS_TEXT).toContain('free sentences');
+    expect(CONVERSATION_TERMS_TEXT).toContain('values continued on the next line');
+    expect(CONVERSATION_TERMS_TEXT).toMatch(/terminal view.*raw/i);
+    expect(HISTORY_CONSENT).not.toBe('unmasked-history-v1');
+  });
+
+  it('requires the new terms even for a matching saved v3 grant, preserving the terminal', async () => {
+    const { share, where, opt, allowed } = setup();
+    const revision = opt();
+    const path = join(resolveExclusionsDir(where), 'share-allowlist.json');
+    const saved = JSON.parse(readFileSync(path, 'utf8'));
+    const { sid, hostGeneration, incarnation, optedInAt } = saved.entries[0];
+    writeFileSync(path, JSON.stringify({ version: 3, entries: [{ sid, hostGeneration, incarnation, optedInAt,
+      shareRevision: revision, historyRevision: revision, liveChatRevision: revision }] }));
+    expect(await allowed(revision)).toBe(false);
+    expect(readShareOptIn({ ...where, sid: share.sid })?.shareRevision).toBe(revision);
+    const legacy = setShareOptIn({ ...share, ...where, liveChat: true, historyConsent: 'unmasked-history-v1' as never });
+    if (!legacy.ok) throw new Error('missing share');
+    expect(await allowed(legacy.entry.shareRevision)).toBe(false);
+    expect(await allowed(opt())).toBe(true);
   });
 
   it('requires fresh live-chat and history consent for this exact incarnation', async () => {
@@ -44,6 +66,24 @@ describe('conversation agreement', () => {
     expect(await allowed(revision, { hostGeneration: 'g2' })).toBe(false);
     const next = opt(true, false);
     expect([await allowed(revision), await allowed(next)]).toEqual([false, false]);
+  });
+
+  it.each(['unmasked-history-v1', 'masked-history-v2', 'future-history', null])('demotes only the entry with consent %j', async consent => {
+    const { where, opt, allowed } = setup();
+    const revision = opt();
+    const path = join(resolveExclusionsDir(where), 'share-allowlist.json');
+    const saved = JSON.parse(readFileSync(path, 'utf8'));
+    const sid = nativeCatalogueSid('other');
+    saved.entries.push({ ...saved.entries[0], sid, historyConsent: consent });
+    writeFileSync(path, JSON.stringify(saved));
+    expect(await allowed(revision)).toBe(true);
+    expect(await allowed(revision, { sid })).toBe(false);
+    expect(readShareOptIn({ ...where, sid })).toMatchObject({ sid, shareRevision: revision });
+    opt();
+    expect(readShareOptIn({ ...where, sid })).not.toHaveProperty('historyRevision');
+    saved.entries[1].historyRevision = 'different';
+    writeFileSync(path, JSON.stringify(saved));
+    expect(await allowed(revision)).toBe(false);
   });
 
   it('ends at withdrawal, exclusion by alias, or a damaged share store', async () => {
@@ -127,7 +167,9 @@ describe('conversation agreement', () => {
     expect(readShareOptIn({ ...where, sid: share.sid })!.shareRevision).toBe(terminalOnly);
     ask.mockResolvedValue('accepted');
     const result = await on(true);
-    expect(result).toMatchObject({ ok: true, warning: [expect.stringMatching(/already written and to come.*not hidden/)] });
+    expect(result).toMatchObject({ ok: true, warning: [
+      expect.stringMatching(/already written and to come.*masked.*unrecognized secrets.*terminal view.*raw/i),
+    ] });
     expect(await allowed(readShareOptIn({ ...where, sid: share.sid })!.shareRevision)).toBe(true);
   });
 });

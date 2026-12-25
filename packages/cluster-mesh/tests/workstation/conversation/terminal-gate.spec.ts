@@ -1,3 +1,4 @@
+import { HISTORY_CONSENT } from '../../../src/workstation/conversation/consent.js';
 import { mkdirSync, readFileSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -24,7 +25,7 @@ function shared() {
   const { root, configDir, env } = box;
   const sid = link.nativeCatalogueSid('demo');
   const grant = { root, configDir, env, sid, incarnation: 'i', hostGeneration: 'g' };
-  const share = local.setShareOptIn({ ...grant, liveChat: true, historyConsent: 'unmasked-history-v1' });
+  const share = local.setShareOptIn({ ...grant, liveChat: true, historyConsent: HISTORY_CONSENT });
   if (!share.ok) throw new Error(share.message);
   const input = { ...grant, shareRevision: share.entry.shareRevision };
   const files = {

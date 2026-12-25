@@ -11,7 +11,8 @@ import pg from 'pg';
 import { RemoteBroker, type ChatMutation } from '../src/broker/broker.ts';
 import { brokerClaimSql, brokerHeartbeatSql, createBrokerGeneration, type BrokerGenerationPool } from '../src/server/broker-generation.ts';
 import { createLinuxQualifiedClock } from '../src/server/qualified-clock.ts';
-import { computeKeyFingerprint, controlStateRestrictSql } from '../src/server/control-state-store.ts';
+import { computeKeyFingerprint, controlStatePermitSql, controlStateRestrictSql, controlStateSelectSql, PgControlStateStore } from '../src/server/control-state-store.ts';
+import type { LiveRuntime } from './fixtures/live/runtime.ts';
 import {
   blockedBackend, eventually, health, migrationJobFixture, observingPage, orderId, recover, skip, take,
 } from './fixtures/migration-job-pg.ts';
@@ -1064,3 +1065,64 @@ for (const seconds of [3, 5, 10]) {
     assert.equal((await health(live, 'readyz/control')).status, 200);
   });
 }
+
+const stopOrder = (live: LiveRuntime, id = orderId) =>
+  live.request('/api/v1/kill', { method: 'POST', headers: { 'Idempotency-Key': id } });
+
+test('first link during blocked passkey reload survives the next heartbeat', { skip }, async t => {
+  await setup();
+  const pool = new pg.Pool({ connectionString: url(app) });
+  t.after(() => pool.end());
+  let blocked = Promise.withResolvers<void>();
+  let release = Promise.withResolvers<void>();
+  let committed = false;
+  const store = new PgControlStateStore({ pool: { query: (async (sql: string, args: unknown[]) => {
+    const result = await pool.query(sql, args);
+    if (sql === controlStatePermitSql('killed')) committed = true;
+    else if (committed && sql === controlStateSelectSql) {
+      committed = false;
+      blocked.resolve();
+      await release.promise;
+    }
+    return result;
+  }) as typeof pool.query } });
+  const { live, activate, beat } = await timedSite(t, undefined, undefined, undefined, store);
+  await activate();
+  assert.equal((await stopOrder(live)).status, 200);
+  const expected = String(store.snapshot().stateGeneration + 1);
+  const recovery = recover(t, live, 'reactivate', beat);
+  try {
+    await Promise.race([blocked.promise, recovery.then(() => assert.fail('reload not intercepted'))]);
+    const desk = await workstation(t, live, []);
+    const ready = desk.all('ready')[0];
+    assert.equal(ready.stateGeneration, expected);
+    await beat();
+    const renew = await desk.next('authority.renew');
+    for (const key of ['trunkId', 'bootId', 'brokerGeneration', 'stateGeneration']) assert.equal(renew[key], ready[key]);
+    assert.equal(desk.all('authority.renew').length, 1);
+    assert.deepEqual(desk.all('err'), []);
+  } finally {
+    release.resolve();
+    await recovery;
+  }
+
+  // A later stop must still close a link admitted inside another reload.
+  await store.restrict('killed');
+  const snap = store.snapshot();
+  blocked = Promise.withResolvers<void>();
+  release = Promise.withResolvers<void>();
+  const permit = store.permit('reactivate', snap.stateGeneration, 'other',
+    { brokerGeneration: snap.brokerGeneration, bootId: snap.bootId! });
+  await blocked.promise;
+  try {
+    const next = await workstation(t, live, []);
+    await pool.query(controlStateRestrictSql, [true, false, 'second-stop', false, [], new Date(), null]);
+    await store.refresh();
+    await next.closed;
+  } finally {
+    release.resolve();
+    await permit;
+  }
+  assert.equal(store.snapshot().stateGeneration, snap.stateGeneration + 2);
+  assert.equal(store.snapshot().killed, true);
+});
