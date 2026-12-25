@@ -121,6 +121,16 @@ export function hasRestrictiveLatch(latches: ControlLatchSet): boolean {
   return latches.killed || latches.quarantined || latches.recoveryRequired;
 }
 
+/** The site opens terminals and gives its list. */
+export function serves(hint: ConnStateHint): boolean {
+  return hint.mode === 'full' && !hasRestrictiveLatch(hint.latches);
+}
+
+/** The site holds everything for now, and comes back by itself: nobody has anything to do. */
+export function resumes(hint: ConnStateHint): boolean {
+  return hint.mode === 'restricted' && !hasRestrictiveLatch(hint.latches);
+}
+
 /**
  * Reads the frozen r4 recovery success body (§2.4: `200 { control, latches, stateGeneration }`).
  * The latch array uses the same wire shape as `conn.state`; `stateGeneration` is required but
