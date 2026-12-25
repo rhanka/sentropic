@@ -1,7 +1,8 @@
+import { delivery, LOOK_MS } from '../messages/delivery.js';
 import type { Messages } from '../messages/index.js';
 import type { PlainScreen } from '../terminal/screen.js';
 import { TEXTS } from '../terminal/texts.js';
-import { visibleLine } from '../terminal/visible.js';
+import { visible, visibleLine } from '../terminal/visible.js';
 import type { PeerMessage, Session } from '../types.js';
 import { createReplyBudget } from './budget.js';
 import { createSendHand } from './send.js';
@@ -19,17 +20,17 @@ export interface ConductorOptions {
   readonly state: () => string;
 }
 
-const LOOK_MS = 10_000, SEAT_EVERY = 6, GAP_MS = 30_000, FAILURES = 3, AT_ONCE = 10, MINUTE = 60_000;
+const SEAT_EVERY = 6, GAP_MS = 30_000, FAILURES = 3, AT_ONCE = 10, MINUTE = 60_000;
 const MESSAGE_BYTES = 16 * 1024;
 
 /** Each line of the text is marked, so that a message cannot write the end of its own frame. */
 const framed = ({ from, at, text }: PeerMessage): string => [`Message from ${visibleLine(from)}, ${visibleLine(at)}, signature verified:`,
-  ...Buffer.from(text).subarray(0, MESSAGE_BYTES).toString('utf8').split('\n').map((line) => `| ${line}`)].join('\n');
+  ...visible(Buffer.from(text).subarray(0, MESSAGE_BYTES).toString('utf8')).split('\n').map((line) => `| ${line}`)].join('\n');
 
 /** The part of stp that works while nobody types: the messages, a regular look, the seat. It reads and answers, nothing else. */
 export function createConductor({ settings, messages, screen, mask, state }: ConductorOptions): Conductor {
-  let session: Session | null = null, budget = createReplyBudget(settings), queue: PeerMessage[] = [], handled = new Set<string>();
-  let earlier: ReturnType<Session['addresses']> = [], address: string | null = null, held: boolean | null = null, trouble = '';
+  let session: Session | null = null, budget = createReplyBudget(settings), queue: PeerMessage[] = [];
+  let reader: ReturnType<typeof delivery> | undefined, held: boolean | null = null, trouble = '';
   /** The seat was read, and this conductor holds it, perhaps under an older address. Without the seat it says nothing. */
   let free = false, seatSaid = '', mineBefore = new Set<string>();
   let every = settings.everyMinutes || 20, ticking = settings.everyMinutes > 0, timer: NodeJS.Timeout | undefined, look: NodeJS.Timeout | undefined;
@@ -79,25 +80,8 @@ export function createConductor({ settings, messages, screen, mask, state }: Con
     if (looking || !mine) return;
     looking = true;
     try {
-      const found = await messages.read(earlier);
-      if (session !== mine) return;
-      earlier = [];
-      const name = messages.name();
-      if (name && name !== address) {
-        address = name;
-        screen.line('notice', TEXTS.address(name, process.pid, mine.folder));
-        await mine.append({ type: 'address', instance: name });
-      }
-      const fresh: PeerMessage[] = [];
-      for (const message of found) {
-        if (handled.has(message.id)) continue;
-        handled.add(message.id);
-        screen.line(message.verified ? 'notice' : 'warning', TEXTS.messageFrom(visibleLine(message.from), visibleLine(message.at), message.verified, visibleLine(message.id)));
-        screen.line('message', message.text);
-        if (message.verified) fresh.push(message);
-      }
-      // The seat first: it says whether this session is the one that answers.
-      try { if (!free || queue.length + fresh.length > 0 || looks % SEAT_EVERY === 0) await checkSeat(); } finally { if (session === mine) queue.push(...fresh); }
+      if (await reader!.poll() < 0 || session !== mine) return;
+      if (!free || queue.length > 0 || looks % SEAT_EVERY === 0) await checkSeat();
       looks += 1;
       trouble = '';
     } catch (error) {
@@ -117,8 +101,9 @@ export function createConductor({ settings, messages, screen, mask, state }: Con
       if (waiting) { queue.unshift(...waiting); waiting = []; }
       return why;
     },
-    async record(to, text) {
-      await session!.append({ type: 'sent', to, text });
+    session: () => session!,
+    recipient: to => !waiting || to === settings.coordinator || waiting.some(message => message.from === to),
+    reserved(to) {
       waiting = waiting && waiting.filter(({ from }) => from !== to);
     },
   });
@@ -127,12 +112,11 @@ export function createConductor({ settings, messages, screen, mask, state }: Con
     hand,
     serve(next) {
       const past = next.exchanges();
-      [session, budget, queue, address, seen] = [next, createReplyBudget(settings, past, next.work()), [], null, null];
+      [session, budget, queue, seen] = [next, createReplyBudget(settings, past, next.work()), [], null];
       free = false;
-      handled = new Set(past.flatMap((one) => (one.way === 'in' ? [one.id] : [])));
-      // A message can wait under the address of the run that ended.
-      earlier = next.addresses();
-      mineBefore = new Set(earlier.map(({ instance }) => instance));
+      mineBefore = new Set(next.addresses().map(({ instance }) => instance));
+      reader?.stop();
+      reader = delivery(next, messages, screen, message => queue.push(message));
       clearInterval(look);
       look = setInterval(() => { void lookNow(); }, LOOK_MS);
       plan();
@@ -149,7 +133,7 @@ export function createConductor({ settings, messages, screen, mask, state }: Con
         const some = queue.splice(0, AT_ONCE);
         for (const { from } of some) budget.received(from);
         waiting = some;
-        return { text: `${TEXTS.messagesPrompt}\n\n${some.map(framed).join('\n\n')}`, origin: { from: 'messages', messages: some.map(({ id, from }) => ({ id, from })) } };
+        return { text: some.map(framed).join('\n\n'), origin: { from: 'messages', messages: some.map(({ box, id, from }) => ({ box, id, from })) } };
       }
       tick = false;
       looked = state();
@@ -157,10 +141,12 @@ export function createConductor({ settings, messages, screen, mask, state }: Con
     },
     began() {
       busy = true;
+      reader?.pause();
       budget.worked({ turns: 1 }, Date.now());
     },
     ended(status) {
       busy = false;
+      void reader?.resume();
       waiting = null;
       freeAt = Date.now() + GAP_MS;
       if (status === 'done') { failures = 0; paused = false; seen = looked ?? seen; } else seen = null; // what failed is looked at again
@@ -192,6 +178,6 @@ export function createConductor({ settings, messages, screen, mask, state }: Con
       const text = await checkSeat();
       return `${TEXTS.address(messages.name() ?? TEXTS.unknownSender, process.pid, session?.folder ?? '')}\n${text}`;
     },
-    stop() { clearInterval(timer); clearInterval(look); session = null; },
+    stop() { reader?.stop(); clearInterval(timer); clearInterval(look); session = null; },
   };
 }
