@@ -68,7 +68,7 @@ export function sessionEmptyState(doc: Document, read: () => void) {
   let commands: string | undefined;
   let drawnCommands: string | undefined;
   let drawnLang: string | undefined;
-  let state: { visible: boolean; linked: boolean; available: boolean; locked?: 'button' | 'waiting' } =
+  let state: { visible: boolean; linked: boolean; available: boolean; why?: 'resuming' | 'halted' } =
     { visible: false, linked: false, available: false };
   const copy = action(panel, 'empty.copy', async () => {
     if (commands === undefined) return;
@@ -91,11 +91,11 @@ export function sessionEmptyState(doc: Document, read: () => void) {
   const render = () => {
     const lang = localeOf(doc);
     panel.hidden = !state.visible;
-    again.hidden = Boolean(state.locked) || state.linked;
-    if (state.locked) {
-      setText(title, 'empty.connect');
+    again.hidden = state.why !== undefined || state.linked;
+    if (state.why) {
+      setText(title, state.why === 'resuming' ? 'terminal.resuming' : 'empty.none');
       commands = undefined;
-      setText(message, state.locked === 'button' ? 'empty.lockedButton' : 'empty.lockedWaiting');
+      setText(message, state.why === 'resuming' ? 'empty.resuming' : 'stop.restart');
     } else if (!state.linked) {
       setText(title, 'empty.none');
       const missing = missingSiteValues(site);
@@ -144,8 +144,9 @@ export function sessionEmptyState(doc: Document, read: () => void) {
       failure = true;
       render();
     },
-    update(visible: boolean, linked: boolean, available: boolean, locked?: 'button' | 'waiting') {
-      state = { visible, linked, available, locked };
+    /** `why`: the site comes back by itself, or everything was stopped and the person starts Remote again on the workstation. */
+    update(visible: boolean, linked: boolean, available: boolean, why?: 'resuming' | 'halted') {
+      state = { visible, linked, available, why };
       render();
     },
   };

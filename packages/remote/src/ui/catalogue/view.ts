@@ -30,6 +30,8 @@ export function catalogueView(list: Elements['st-chat-session-list'], open: (nod
   let phase: 'cut' | 'loading' | 'announced' = 'cut';
   // Sessions were on screen before a cut, and none of them came back.
   let lost = false;
+  // The page says why by itself.
+  let quiet = false;
   // Our numbers, kept through a cut: a row keeps its place, its focus and what was read of it. They
   // change with the share: an old tap never reaches another process behind the same identifier.
   const ids = new Map<string, Map<string, string>>();
@@ -76,7 +78,7 @@ export function catalogueView(list: Elements['st-chat-session-list'], open: (nod
     list.assign({
       label: t(doc, 'sessions.title'), groups, activeId: active && idOf(active.nodeId, active.sid), controlled: true,
       statusLabels: statusLabels(doc), statusTones, statusSigns, locale: localeOf(doc),
-      emptyLabel: phase === 'cut' ? '' : t(doc, phase === 'loading' ? 'sessions.loading' : !linked() ? 'sessions.noWorkstation' :
+      emptyLabel: quiet || phase === 'cut' ? '' : t(doc, phase === 'loading' ? 'sessions.loading' : !linked() ? 'sessions.noWorkstation' :
         lost ? ['sessions.lost', 'sessions.none'] : 'sessions.none'),
       legend: legendOf(doc, entries),
       labels: {
@@ -182,6 +184,12 @@ export function catalogueView(list: Elements['st-chat-session-list'], open: (nod
     get linked() { return linked(); },
     /** Whether the site has said what it knows: until then, an empty list means nothing. */
     get announced() { return phase === 'announced'; },
+    /** An empty list says nothing while the page says why. */
+    hush(on: boolean) {
+      if (quiet === on) return;
+      quiet = on;
+      draw();
+    },
     /** A connection opens. */
     load() {
       phase = 'loading';
