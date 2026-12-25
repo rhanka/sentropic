@@ -128,6 +128,31 @@ it.each(['h2a/0.98.12', '1.0', '0.98.13-rc.19', '0.98.12'])(
     link.client.stop();
   });
 
+it.each([
+  ['h2a/0.98.12', '1.0.0'],
+  ['0.98.12', 'h2a/1.0.0'],
+  ['h2a/0.98.12', '0.98.13'],
+  ['0.98.12', 'h2a/0.98.13'],
+])('retains the paired h2a identity from %s when running %s', async (clientVersion, runningVersion) => {
+  const link = await pairingSite({ clientVersion, runningVersion });
+  expect((await link.posts()[0].json()).clientMeta.clientVersion).toBe(clientVersion);
+  expect((await link.lease())?.stepUpRequired).toBe(false);
+  link.client.stop();
+});
+
+it.each([
+  ['0.98.12', 'other/1.0.0'],
+  ['other/0.98.12', '1.0.0'],
+  ['h2a/0.98.12', 'other/1.0.0'],
+])('reports a change of client from %s to %s', async (clientVersion, runningVersion) => {
+  const link = await pairingSite({ clientVersion, runningVersion });
+  expect((await link.posts()[0].json()).clientMeta.clientVersion).toBe(runningVersion);
+  expect(await link.lease()).toMatchObject({
+    stepUpRequired: true, stepUpSnapshot: { source: 'refresh', signalCodes: ['client.meta_change'] },
+  });
+  link.client.stop();
+});
+
 it.each([false, true])('renews after 0.98.12 → 1.0.0 (old record=%s)', async oldRecord => {
   const link = await pairingSite({ clientVersion: '0.98.12', runningVersion: '1.0.0', oldRecord });
   expect((await link.posts()[0].json()).clientMeta.clientVersion).toBe(oldRecord ? '1.0.0' : '0.98.12');
