@@ -146,6 +146,8 @@ describe('split separator interactions', () => {
   it('exposes the separator with its 20-50 band and current value', () => {
     render(PortfolioPane, { ...base, layout: 'rail' });
     const separator = screen.getByRole('separator');
+    expect(document.getElementById(separator.getAttribute('aria-controls')!)?.dataset.zone).toBe('activity');
+    expect(separator.getAttribute('aria-valuetext')).toBe('30%');
     expect(separator.getAttribute('aria-valuemin')).toBe('20');
     expect(separator.getAttribute('aria-valuemax')).toBe('50');
     expect(separator.getAttribute('aria-valuenow')).toBe('30');

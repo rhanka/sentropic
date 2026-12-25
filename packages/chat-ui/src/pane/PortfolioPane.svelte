@@ -13,6 +13,7 @@
   // resizable by pointer and keyboard between 20 % and 50 %. The value rides
   // the `--pane-split` custom property; the height formula and clamp live in
   // the stylesheet below, so no inline sizing declaration is needed.
+  const activityId = $props.id();
   let split = $state(loadSplit());
 
   let paneEl: HTMLElement | undefined = $state();
@@ -59,12 +60,14 @@
   </div>
 {/snippet}
 {#snippet activity()}
-  <div data-zone="activity" class="paneActivity">
+  <div id={activityId} data-zone="activity" class="paneActivity">
     <PaneActivity {words} {scope} {scopeLabel} {activeTab} {decisions} {tracking} {sourceState} {onTabChange} {onAnswer} {onOpenDossier} {onRetry} />
   </div>
 {/snippet}
 {#snippet paneFooter()}
-  <div role="separator" tabindex="0" aria-orientation="horizontal" aria-label={words?.resize ?? "Redimensionner la zone d'activité"}
+  <!-- A focusable ARIA window splitter is interactive and reports the size of the region it controls. -->
+  <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions (WAI-ARIA window splitter pattern) -->
+  <div role="separator" aria-controls={activityId} aria-valuetext={split + '%'} tabindex="0" aria-orientation="horizontal" aria-label={words?.resize ?? "Redimensionner la zone d'activité"}
     aria-valuemin={PANE_SPLIT_MIN} aria-valuemax={PANE_SPLIT_MAX} aria-valuenow={split} class="paneSplit"
     onkeydown={onSplitKeyDown} onpointerdown={onSplitPointerDown} onpointermove={onSplitPointerMove} onpointerup={onSplitPointerUp} onpointercancel={onSplitPointerUp}></div>
   {@render activity()}
