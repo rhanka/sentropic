@@ -23,7 +23,8 @@
 - `createStopList` says who may close the whole app, one person of a list
   alone, and who may open it again, two different ones. It takes a new
   sign-in for each, and never asks the base. While it is closed, `onlyKnown`
-  lets in only the adults who have an account, and `letIn` says who.
+  lets in only the adults whose first visit is over, and `letIn` says who.
+  No person is created and no device of a child is opened, whatever the call.
 - The base keeps the version of its tables in `user_version`: 4 now. An
   archive that knows three steps refuses such a base, and its copies.
 - No new dependency, and nothing changes for the other entries.

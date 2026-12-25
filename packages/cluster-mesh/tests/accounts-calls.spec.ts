@@ -77,16 +77,30 @@ describe('accounts: while the app lets in only whoever is known', () => {
     home.invited.clear(); expect([await X.signIn(), heard]).toEqual([204, [A.id, A.id, X.id]]); // also when the owner has closed the family
   });
 
-  it('should give one answer to a stranger, to whoever was erased and before the end of the first visit, and write nothing', async () => {
-    const { home, heard, A, B, X, a, b } = await closed(); const tablet = await home.tablet(A, a); await A.accept(a, await B.digits(b)); home.onlyKnown = () => false; const early = new Adult(home, 'sign-in-early', '4821'); await early.signIn();
-    expect((await X.call('/people/erase', { id: X.id, code: X.code }))[0]).toBe(204); home.onlyKnown = () => true;
+  it('should give one answer to a stranger, to whoever was erased or has forgotten their code, and before the end of the first visit, and write nothing', async () => {
+    const { home, heard, A, B, X, a, b } = await closed(); home.onlyKnown = () => false; const tablet = await home.tablet(A, a); await A.accept(a, await B.digits(b)); const early = new Adult(home, 'sign-in-early', '4821'); await early.signIn();
+    expect([(await X.call('/people/erase', { id: X.id, code: X.code }))[0], (await B.call('/people/forgot', {}))[0]]).toEqual([204, 204]); home.onlyKnown = () => true;
     home.shift += 660_000; const before = allOf(home); let changes = 0; home.changed = () => { changes += 1; };
-    for (const subject of ['sign-in-n', 'sign-in-x', 'sign-in-early']) {
+    for (const subject of ['sign-in-n', 'sign-in-x', 'sign-in-early', 'sign-in-b']) {
       const phone = new Adult(home, subject, '4821'); expect([subject, await phone.signIn(), headersOf(phone)]).toEqual([subject, 404, ['cache-control: no-store']]);
     }
     tablet.cookies.set('site', 'sign-in-n'); expect([(await tablet.call('/session', {}))[0], tablet.who?.person]).toEqual([404, a]); // the device stays whose it was
     expect([heard, changes, allOf(home) === before, home.logs]).toEqual([[], 0, true, []]); // not even an exchange that is over goes away
     home.onlyKnown = () => false; expect(await new Adult(home, 'sign-in-n', '4821').signIn()).toBe(204);
+  });
+
+  it('should create nobody and open no device of a child, whatever the call, and take the same calls once the app is open again', async () => {
+    const { home, A, B, X, a, b } = await closed(); home.onlyKnown = () => false; await home.tablet(B, b); const early = new Adult(home, 'sign-in-early', '4821'); await early.signIn(); home.invited.add((await early.family()).number);
+    const { digits } = (await new Browser(home).call('/devices', {}))[1] as { digits: string }; const visit = { nickname: [3, 3], code: '4821', declared: true }; const device = new Browser(home);
+    const opening = async () => [await device.call('/devices', {}), await A.call('/devices/attach', { for: a, digits, code: A.code }), await early.call('/people/me', visit), await A.call('/people/child', visit)].map(([status]) => status);
+    const there = () => ['select id, nickname from person', "select session.id from session join person on person.id = person where kind = 'child'"].flatMap((sql) => home.base.prepare(sql).all()).map((row) => JSON.stringify(row));
+    home.onlyKnown = () => true; const before = there(); const { router } = home.accounts; const asked = vi.spyOn(router, 'fetch'); expect([await opening(), device.cookies.size, there()]).toEqual([[404, 404, 404, 404], 0, before]);
+    for (let i = 0; i < 5; i += 1) await A.call('/devices/attach', { for: a, digits, code: '0000' });
+    // Every other call that writes, with what it needs.
+    await new Adult(home, 'sign-in-n', '4821').signIn(); await home.agree(A, a, B, b); await A.refuse(a, b); await A.call('/connections', { nickname: [1, 1] }); await A.call('/connections/cancel', { id: 'wish-1-1' });
+    await B.detach(b); await B.call('/people/erase', { id: b, code: B.code }); await X.call('/people/forgot', {}); await B.call('/session/end', {}); expect(there().filter((row) => !before.includes(row))).toEqual([]);
+    const posts = asked.mock.calls.filter(([{ method }]) => method === 'POST').map(([{ url }]) => new URL(url).pathname); expect([...new Set(posts)].sort()).toEqual(router.routes.filter(({ method }) => method === 'POST').map(({ path }) => path).sort());
+    home.onlyKnown = () => false; expect(await opening()).toEqual([200, 204, 204, 200]); // the six digits of before, and no wrong try
   });
 
   it('should ask in the same go as the sign-in: an app that closes, or an erasure, while the sign-in is on its way', async () => {
