@@ -1,5 +1,4 @@
-import { sanitizeTrunkLabel } from '../../trunk/labels.js';
-import { isSxRecord, type SxEvent } from '../../trunk/sx.js';
+import { isSxRecord, sanitizeTrunkLabel, type SxEvent } from '../../trunk/index.js';
 import { isTurnDelta } from './claude-turns.js';
 import { isProjection } from './wire-text.js';
 import { screened } from './masking.js';

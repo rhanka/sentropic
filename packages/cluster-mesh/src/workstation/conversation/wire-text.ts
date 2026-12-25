@@ -1,6 +1,6 @@
 /** Fit untrusted text into the closed `sx.event` fields, under the 8 KiB record. */
 import { createHash, randomUUID } from 'node:crypto';
-import type { SxData, SxEvent } from '../../trunk/sx.js';
+import type { SxData, SxEvent } from '../../trunk/index.js';
 import { screened } from './masking.js';
 
 // The last hop cannot reconstruct the original of a cut, escaped or paged
