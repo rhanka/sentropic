@@ -161,6 +161,7 @@
     "tests/browser-gate/login-check.mjs",
     "tests/browser-gate/login.browser.ts",
     "tests/browser-gate/login.html",
+    "tests/browser-gate/old-page.browser.ts",
     "tests/browser-gate/open.browser.ts",
     "tests/browser-gate/phone.browser.ts",
     "tests/browser-gate/terminal.browser.ts",

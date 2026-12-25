@@ -12,6 +12,7 @@
 - **Conditional Paths**: none
 
 ## Plan / Todo
+- [x] Reproduce the legacy checkbox ban in Chromium with the d5e4dedd48 page and PostgreSQL. Verify a passkey can reopen the site and the same workstation can link.
 - [x] Include the five-second retry delay and retryable flag in the 503 refresh body. Verify signed renewal after a site stop and 403 for removal and quarantine.
 - [x] Verify full service on the challenged socket after reactivation and unquarantine. Refresh stale page state on the next sweep and keep channels fenced until reconfirmation or close.
 - [x] Separate a site stop with no bans from removal with quarantine on the first heartbeat after lease loss. All four focused PostgreSQL cases passed, including the terminal exit reason and the retry flag.

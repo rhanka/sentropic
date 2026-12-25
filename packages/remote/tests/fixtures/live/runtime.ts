@@ -83,6 +83,6 @@ export async function liveRuntime(t: TestContext, env: Record<string, string> = 
     for (let left = ms; left > 0; left -= 10_000) { clock.advance(Math.min(left, 10_000)); await sleep(20); }
   }
   return { clock, config, provider, request, pass, headers, publicPort, healthPort, privateKey: keys.privateKey,
-    controlState: runtime.controlState, stop: runtime.stop };
+    controlState: runtime.controlState, audit: runtime.audit, stop: runtime.stop };
 }
 export type LiveRuntime = Awaited<ReturnType<typeof liveRuntime>>;
