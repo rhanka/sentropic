@@ -5,8 +5,9 @@ import { effectiveOrgInstances } from "../../org.js";
 import { canonicalAddress, listPresence } from "../local-files/index.js";
 import { launchedSession, launchedTerminal, localSessionOwner } from "../local-files/presence.js";
 import { createLocalStore } from "../local-files/store.js";
+import { readTrustMachineId, resolveLocalRepoBinding } from "../onboarding-core.js";
 import type { H2ASession } from "../../session.js";
-import { conductorFor, type ConductorForOptions } from "./conductor.js";
+import { conductorFor, conductorRootForPath, verifiedConductorRoot, type ConductorForOptions } from "./conductor.js";
 // Golden rule: the core CLI (help, focus build/serve help, tarball install)
 // must load with the runtime peer absent, so `@sentropic/h2a-runtime` is
 // loaded by dynamic `import()` at the single call site below, never
@@ -60,10 +61,12 @@ export function hasCloserConductor(
     if (!path || !isStrictAncestor(ancestor, path)) continue;
     if (path !== main && !isStrictAncestor(path, main)) continue;
     const workspaceId = canonicalAddress(session.workspace.id);
-    if (checked.has(workspaceId)) continue;
-    checked.add(workspaceId);
-    const elected = conductorFor({ root, workspaceId, ...options }).conductor;
-    if (elected !== null && canonicalAddress(elected) !== canonicalCaller) return true;
+    const workspacePath = conductorRootForPath(workspaceId, path);
+    const key = JSON.stringify([workspaceId, workspacePath ?? path]);
+    if (checked.has(key)) continue;
+    checked.add(key);
+    const { conductor, reason } = conductorFor({ root, workspaceId, workspacePath, ...options });
+    if (reason !== undefined || (conductor !== null && canonicalAddress(conductor) !== canonicalCaller)) return true;
   }
   return false;
 }
@@ -83,13 +86,21 @@ function checkDelegation(
   const targetMain = safeRealpath(main) ?? main;
   const home = resolvedHome();
   const live = listPresence(root, { sweep: false });
+  const machineId = readTrustMachineId() ?? "";
   const candidates = live.flatMap(session => {
     if (!session.workspace?.path || !ownsSession(session, live)) return [];
     const path = safeRealpath(session.workspace.path);
     if (!path) return [];
     const exact = path === targetLane || path === targetMain;
     if (!exact && !isAllowedAncestor(path, targetMain, home)) return [];
-    return [{ session, path, exact }];
+    let binding = resolveLocalRepoBinding(path, machineId);
+    if (!exact && binding) {
+      // A nested copy has its own seat even when nobody has opened it yet.
+      const target = resolveLocalRepoBinding(targetMain, machineId);
+      if (!target) binding = undefined; // Preserve the ID-only check if the target cannot be verified.
+      else if (target.repoWorkspaceId === binding.repoWorkspaceId && target.gitCommonDir !== binding.gitCommonDir) return [];
+    }
+    return [{ session, path, exact, binding }];
   });
   // A launched session owns two identities (its reader and its agent's MCP
   // server); the seat may be held by either. Distinct identities that one
@@ -100,12 +111,14 @@ function checkDelegation(
     const bound = new Set(rows.map(row => canonicalAddress(row.instance)));
     return [...instances].every(instance => bound.has(instance));
   }))) throw new Error(REFUSAL);
-  const authorized = launches.flatMap(({ rows, path, exact }) => rows.map(session => ({ session, path, exact })))
+  const authorized = launches.flatMap(({ rows, path, exact, binding }) => rows.map(session => ({ session, path, exact, binding })))
     .filter(({ session, path, exact }) =>
       exact || !hasCloserConductor(root, live, path, targetMain, session.instance));
   if (authorized.length === 0) throw new Error(REFUSAL);
-  if (authorized.some(({ session }) => {
-    const elected = conductorFor({ root, workspaceId: session.workspace!.id }).conductor;
+  if (authorized.some(({ session, binding }) => {
+    const workspaceId = session.workspace!.id;
+    const workspacePath = verifiedConductorRoot(workspaceId, binding);
+    const elected = conductorFor({ root, workspaceId, workspacePath }).conductor;
     return elected !== null && canonicalAddress(elected) === canonicalAddress(session.instance);
   })) return;
   // CONTROL is the registered swarm role used by the central MCP policy.
