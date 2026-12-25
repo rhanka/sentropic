@@ -225,7 +225,8 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     const session = catalogue.current();
     const state = active?.snapshot();
     // Above the conversation, what the session does, as long as its terminal says nothing but who has control.
-    const doing = !conversation.hidden && !chat?.answering && session?.state !== 'unknown' &&
+    const reconnecting = !conversation.hidden && chat?.reconnecting;
+    const doing = !reconnecting && !conversation.hidden && !chat?.answering && session?.state !== 'unknown' &&
       (session?.state === 'waiting' || (detail.hidden && state?.resting)) ? session?.state : undefined;
     const label = doing ? statusLabels(doc)[doing] : '';
     // The sign of a session at work moves: it is drawn once.
@@ -237,8 +238,8 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     toolbar.classList.toggle('remote-way', Boolean(chat?.reacquires));
     const terminalOnly = state?.mapped && conversation.hidden && chat?.none;
     const came = kept && available && conversation.hidden;
-    const words = [state?.status, terminalOnly && t(doc, 'pane.terminalOnly'), came && t(doc, 'pane.chatReady'),
-      !chat?.answering && pending && t(doc, 'pane.pending', { count: pending })].filter(Boolean).join(' · ');
+    const words = reconnecting ? t(doc, 'chat.feed.offline') : [state?.status, terminalOnly && t(doc, 'pane.terminalOnly'), came && t(doc, 'pane.chatReady'),
+      conversation.hidden && pending && t(doc, 'pane.pending', { count: pending })].filter(Boolean).join(' · ');
     if (feedback.textContent !== words) feedback.textContent = words;
     caption.textContent = caption.title = session?.title ?? '';
     active?.renamed();

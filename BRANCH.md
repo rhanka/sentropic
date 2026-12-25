@@ -10,6 +10,7 @@
 - [x] Fit answer controls, restore focus and use the Elements theme for dark mode.
 - [x] Share buttons and pane switching, and cancel control when the request is obscured.
 - [x] Fence ambiguous and invalid requests, keep selections through translation and distinguish replayed controls.
+- [x] Align the short conversation with the approved example and put reconnecting in the session row.
 - [x] Track answer delivery independently of the current request.
 - [x] Integrate the composer, reading and terminal actions.
 - [ ] Check the phone layout and accessibility in both languages and themes.

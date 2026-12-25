@@ -1,3 +1,4 @@
+import { action } from '../session-controls/view.ts';
 import { setText } from '../i18n/text.ts';
 import type { Questions, openTerminal } from '../terminal/view.ts';
 import { answers } from './answers.ts';
@@ -65,7 +66,10 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     const state = feed.unseen ? 'connecting' : stateNow(!feed.messages.length);
     return { state, capabilities: feed.capabilities, requests: requestsOf(turn).length, waiting: waiting(), turn };
   }, draw, () => log.latest());
+  const inspect = action(parent, 'chat.answer.open', () => answer(true), 'ghost');
+  inspect.classList.add('remote-touch');
   const panel = controls(parent, actions, agent);
+  const reconnecting = () => available && (feed.state === 'connecting' || feed.state === 'offline');
 
   /** What waits for the person when this message is the last one: its requests, or without them the word of the list. */
   function asked(last?: Message): readonly string[] {
@@ -95,7 +99,7 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
   /** What the page says above the turns: nothing while they come. */
   function say(state: FeedState, empty: boolean) {
     // A refusal has its own sentence at the top of the page, and nothing is on its way any more.
-    if ((state === 'live' && !empty) || terminal.snapshot().refused) banner.textContent = '';
+    if (reconnecting() || (state === 'live' && !empty) || terminal.snapshot().refused) banner.textContent = '';
     else if (state === 'live' && feed.reading) setText(banner, 'chat.feed.connecting');
     else setText(banner, `chat.feed.${state === 'connecting' && !empty ? 'offline' : state}`);
   }
@@ -116,6 +120,8 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     say(state, !messages.length);
     log.keep(undefined, () => log.render({ messages, agent: agent(), working: turn !== undefined, older, requests, answerable, given: given.of,
       revision: feed.capabilities?.revision, reachable: terminal.snapshot().mapped, detached: given.detached(messages) }));
+    inspect.hidden = !terminal.snapshot().mapped || requests.length > 0 ||
+      !(state === 'unavailable' || (state === 'live' && waiting() && !feed.reading));
     panel.render(state === 'closed', requests.length > 0);
     panes(available, requests.length);
     clearTimeout(expiry);
@@ -149,8 +155,9 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     focus: panel.focus,
     /** The person comes back to read: no field opens the keyboard of a phone. */
     read: log.focus,
+    get reconnecting() { return reconnecting(); },
     get questions(): Questions {
-      const cut = available && (feed.state === 'connecting' || feed.state === 'offline');
+      const cut = reconnecting();
       return { shown: asked(feed.messages.at(-1)), all: asked(feed.last), coming: feed.coming, cut };
     },
     get answering() { return answering; },

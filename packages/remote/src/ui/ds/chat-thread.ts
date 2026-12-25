@@ -105,7 +105,7 @@ export function chatThread(win: Win) {
       this.#last = last;
       if (follow) this.#follow(); else this.#measure();
       this.#offerEnd();
-      if (held && !this.contains(held)) log.focus({ preventScroll: true });
+      if (held && !this.contains(held) && !this.contains(doc.activeElement)) log.focus({ preventScroll: true });
       this.#atRest();
     }
 
@@ -179,7 +179,7 @@ export function chatThread(win: Win) {
       this.#news &&= !this.#end;
       if (labels) {
         news.textContent = this.#news ? labels.newActivity : '';
-        jump.setAttribute('aria-label', this.#news ? labels.newActivity : labels.latest);
+        jump.setAttribute('aria-label', labels.latest);
       }
       const held = this.#end && this.ownerDocument.activeElement === jump;
       place(this, this.#end ? [log] : [log, jump]);
