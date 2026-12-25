@@ -105,6 +105,7 @@
   - [x] Gate every read on it; page older messages by single-use cursor, resumed where interrupted.
   - [x] Verify older pages against one continuous read across split lines, reordered tool results, withheld image data and scan deadlines.
   - [x] Open verified conversations after a slow scan and retry older pages for up to three reads per request.
+  - [x] Bound unverified first-page retries to 20 reads and keep following live lines as they grow past 8 MiB.
   - [ ] Lot gate: as Lot 1.
 
 - [ ] **Lot 5 — Stop and withdrawal**
