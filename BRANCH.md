@@ -8,7 +8,7 @@
 ## Plan / Todo
 - [x] A — Publish committed generation before the permit reload and verify first link renewal.
 - [x] R — Verify refresh refusal precedence with missing control data.
-- [ ] O — Select active receipts across releases and stale snapshots.
+- [x] O — Select active receipts across releases and stale snapshots.
 - [ ] O2 — Verify HTTP retry classification across the legacy stop replay.
 
 # Fix: Fingerprint Remote page assets (`fix/remote-page-revalidate`)

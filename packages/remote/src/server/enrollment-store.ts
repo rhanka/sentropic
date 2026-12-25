@@ -132,12 +132,15 @@ export function createEnrollmentStore(config: MondayServerConfig, connectionStri
   async function reopenedUntil(key: KeyObject, approvedAt: number) {
     const fp = computeKeyFingerprint(key);
     const [release] = await adapter.all(
-      `select receipt->>'reopenedAt' as opened, last_stop->>'at' as stopped, receipt->'resumeKeys' as keys
+      `select receipt->>'reopenedAt' as opened, last_stop->>'at' as stopped, receipt->'resumeKeys' as keys,
+         receipt->'attributed' as attributed
        from remote.v1_control_state, jsonb_each(control_orders) as orders(id, receipt)
        where singleton_id and not killed and not quarantined and not (? = any(revoked_node_fingerprints))
          and last_stop->>'reason'='owner-kill' and receipt->>'operation'='reactivate' and receipt->>'outcome'='applied'
        order by (receipt->>'generation')::bigint desc limit 1`, [fp]);
-    if (!release || !Array.isArray(release.keys) || !release.keys.includes(fp)) return 0;
+    // A release of an unnumbered stop has no attributable start. Never fall
+    // back to an older release either.
+    if (!release || release.attributed === false || !Array.isArray(release.keys) || !release.keys.includes(fp)) return 0;
     const opened = Date.parse(String(release.opened));
     const stopped = Number(release.stopped);
     if (!(approvedAt <= stopped && stopped <= opened && opened <= now())) return 0;

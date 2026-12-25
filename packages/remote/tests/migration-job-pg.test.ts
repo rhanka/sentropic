@@ -2586,3 +2586,35 @@ for (const denial of ['none', 'revoked', 'mesh-ban', 'corrupt-fingerprint', 'sit
     await inspect(client => exerciseRenewalWithoutControl(t, client, { app: url(app), writer: url(writer) }, denial));
   });
 }
+
+test('a release of an older site\'s unnumbered stop is unattributed and that stop shows no order', { skip }, async t => {
+  await setup();
+  await inspect(client => client.query("update remote.v1_control_state set broker_generation = 1, boot_id = 'boot-o', " +
+    "run_state = 'running', fenced_through_generation = 0"));
+  const store = new PgControlStateStore({ pool: new pg.Pool({ connectionString: url(app) }) });
+  t.after(() => store.close());
+  assert.equal(await store.load(), true);
+  const caller = { brokerGeneration: 1, bootId: 'boot-o' };
+  const key = 'f'.repeat(64);
+  await store.restrict('killed', { orderId: 'order-a', reason: 'owner-kill' });
+  const stopped = store.snapshot().stateGeneration;
+  assert.equal(store.snapshot().orderId, 'order-a');
+  assert.ok(store.snapshot().lastStop);
+  assert.deepEqual(await store.permit('reactivate', stopped, key, caller, 'release-a'), { ok: true, stateGeneration: stopped + 1 });
+  assert.equal(store.receipt('release-a')?.attributed, true);
+  // The older site writes only the latch and the generation.
+  await inspect(client => client.query('update remote.v1_control_state set killed = true, state_generation = state_generation + 1'));
+  assert.equal(await store.refresh(), true);
+  const legacy = store.snapshot();
+  assert.deepEqual([legacy.killed, legacy.persisted, legacy.stateGeneration], [true, true, stopped + 2]);
+  assert.equal(legacy.orderId, undefined);
+  assert.equal(legacy.lastStop, undefined);
+  assert.deepEqual(await store.permit('reactivate', stopped + 2, key, caller, 'release-b'), { ok: true, stateGeneration: stopped + 3 });
+  assert.equal(store.receipt('release-b')?.attributed, false);
+  // History is kept: both stop and release receipts stay in the row.
+  assert.deepEqual(['order-a', 'release-a', 'release-b'].map(id => store.receipt(id)?.outcome), ['applied', 'applied', 'applied']);
+  await store.restrict('killed', { orderId: 'order-c', reason: 'owner-kill' });
+  assert.equal(store.snapshot().orderId, 'order-c');
+  assert.deepEqual(await store.permit('reactivate', stopped + 4, key, caller, 'release-c'), { ok: true, stateGeneration: stopped + 5 });
+  assert.equal(store.receipt('release-c')?.attributed, true);
+});
