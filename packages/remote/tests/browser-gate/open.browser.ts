@@ -141,3 +141,19 @@ for (const theme of ['light', 'dark'] as const) {
     assert.deepEqual(await overflowing(page), []);
   });
 }
+
+test('should reload a restored page once the site serves another bundle', async (t) => {
+  const { page, origin } = await liveBrowser(t);
+  const script = page.locator('script[src^="/assets/app.js?v="]');
+  const current = await script.getAttribute('src');
+  assert.match(current!, /\?v=[0-9a-f]{16}$/);
+  const shell = await page.evaluate(async () => (await fetch('/')).text());
+  await page.route(origin + '/', route => route.fulfill({
+    contentType: 'text/html', body: shell.replace(current!, '/assets/app.js?v=0000000000000000'),
+  }), { times: 1 });
+  const navigation = page.waitForEvent('framenavigated', { predicate: frame => frame === page.mainFrame(), timeout: 5_000 });
+  await page.evaluate(() => { window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })); });
+  await navigation;
+  await page.locator('header.st-appChrome').waitFor();
+  assert.equal(await script.getAttribute('src'), current);
+});

@@ -3,19 +3,20 @@ export function watchVersion(doc: Document, fetcher: typeof fetch, busy: () => b
   const win = doc.defaultView;
   const current = doc.querySelector('script[src^="/assets/app.js?v="]')?.getAttribute('src');
   if (!win || !current) return () => {};
+  const hidden = () => doc.visibilityState === 'hidden';
   let checking = false;
   let disposed = false;
   let typed = 0;
   const typing = () => { typed = Date.now(); };
   const check = async () => {
-    if (checking || doc.visibilityState === 'hidden') return;
+    if (checking || hidden()) return;
     checking = true;
     const started = typed;
     try {
       const page = await fetcher('/', { cache: 'no-store', credentials: 'same-origin', redirect: 'error' });
       if (!page.ok) return;
       const next = (await page.text()).match(/<script\b[^>]*\bsrc="(\/assets\/app\.js\?v=[a-f0-9]{16})"/u)?.[1];
-      if (!next || current === next || disposed || doc.visibilityState === 'hidden' || busy()) return;
+      if (!next || current === next || disposed || hidden() || busy()) return;
       if (started !== typed || Date.now() - typed < 2_000 || doc.activeElement?.matches('input,textarea,[contenteditable]')) return;
       if ([...doc.querySelectorAll<HTMLInputElement>('textarea,input:not([type]),input[type=text]')].some(field => field.value)) return;
       win.location.reload();
