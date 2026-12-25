@@ -285,7 +285,7 @@ test('should draw each session at the size of its own terminal, one after the ot
   const sizes: Record<string, Grid> = { 'shell-1': GRID, 'shell-2': { cols: 90, rows: 60 } };
   const { page, open, rows, seen, write } = await terminal(t, PHONE, undefined, (sid) => sizes[sid]);
   for (const next of ['shell-2', 'shell-1']) {
-    await page.getByRole('button', { name: fr('sessions.title'), exact: true }).tap();
+    await page.getByRole('button', { name: fr('sessions.back'), exact: true }).tap();
     await open(next);
     await write(redraw(sizes[next]));
     assert.deepEqual(await rows(), whole(sizes[next]), next);
@@ -568,7 +568,8 @@ test('should take a stop and a message of the conversation while its terminal br
   day.done();
   const { page, desk, open, replay, confirmPasskey, shot } = await terminal(t, SHORT, day.events);
   desk.keep('shell-2', PAST);
-  await page.getByRole('button', { name: fr('terminal.close'), exact: true }).tap();
+  // The conversation can be there already: beside it a phone does not offer to close the terminal.
+  await page.getByRole('button', { name: fr('sessions.back'), exact: true }).tap();
   await open('shell-2');
   await replay(5);
   const conversation = page.locator('#conversation');
