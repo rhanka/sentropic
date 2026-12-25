@@ -367,7 +367,8 @@ export const messages = {
   'key.enter': { en: 'Enter', fr: 'Entrée' },
 
   // Conversation
-  'chat.message': { en: 'Message the agent', fr: 'Message à l’agent' },
+  'chat.message': { en: 'Message to the agent', fr: 'Message à l’agent' },
+  'chat.messageTo': { en: 'Message to {agent}', fr: 'Message à {agent}' },
   'chat.send': { en: 'Send message', fr: 'Envoyer le message' },
   'chat.stop': { en: 'Stop the answer', fr: 'Arrêter la réponse' },
   'chat.takeStop': { en: 'Take control and stop', fr: 'Prendre la main et arrêter' },

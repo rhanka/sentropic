@@ -63,7 +63,7 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     const state = feed.unseen ? 'connecting' : stateNow(!feed.messages.length);
     return { state, capabilities: feed.capabilities, requests: requestsOf(turn).length, waiting: waiting(), turn };
   }, draw, () => log.latest());
-  const panel = controls(parent, actions);
+  const panel = controls(parent, actions, agent);
 
   /** What waits for the person when this message is the last one: its requests, or without them the word of the list. */
   function asked(last?: Message): readonly string[] {

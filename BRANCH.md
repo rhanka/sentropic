@@ -433,7 +433,7 @@ Each test was run on the broker before its fix and failed there, then passed wit
 - [x] Open the keys again after a loss only on the word of the workstation, and leave a way out when it does not come.
 - [x] Keep the line of who reads when a newer reading tells it in another answer.
 - [x] Screen 18, the sign of a session: one drawing for the list and for the head.
-- [ ] Screen 18, the field: « Message à Claude », in one row, with an arrow or a square.
+- [x] Screen 18, the field: « Message à Claude », in one row, with an arrow or a square.
 - [ ] Screen 18, the head on a phone: the way back, the name, what the session does, and two tabs.
 - [ ] Screen 18, the conversation of a phone: no button that it does not need, and every way out that it needs.
 - [ ] Types, unit tests and browser tests, at 360 px too.
