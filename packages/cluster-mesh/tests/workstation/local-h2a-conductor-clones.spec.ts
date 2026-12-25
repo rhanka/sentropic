@@ -202,3 +202,84 @@ describe.skipIf(process.platform !== 'linux')('delegation boundaries', () => {
     });
   }
 });
+
+describe.skipIf(process.platform !== 'linux')('conductor queries and writes', () => {
+  for (const mode of ['direct', 'read', 'call']) {
+    it(`scopes only the verified caller's own bare id (${mode})`, async () => {
+      const { root, dir, a, b, main, copy, workspaceId, open, grant, grantor } = fixture();
+      const foreign = join(dir, 'different');
+      mkdirSync(foreign);
+      fixtureCommit(foreign, 'different history');
+      const caller = open(a, main, mode);
+      grant(a, main);
+      open(b, copy);
+      const third = open(grantor, foreign);
+      expect(await caller.query(workspaceId.toUpperCase())).toMatchObject({ conductor: a.instance });
+      expect(await caller.query(workspaceId, copy)).toMatchObject({ conductor: null, candidates: [{ instance: b.instance }] });
+      expect(await caller.query(third.row.workspace!.id)).toMatchObject({ candidates: [{ instance: grantor.instance }] });
+      third.close();
+      const wrongId = `ws:${'f'.repeat(64)}`;
+      const mismatched = open(grantor, foreign, mode, wrongId);
+      const bare = handleConductor(root, { workspaceId: wrongId });
+      expect(bare).not.toHaveProperty('reason');
+      expect(await mismatched.query()).toEqual(bare);
+      expect(await mismatched.query(wrongId, foreign)).toMatchObject(ambiguous);
+      caller.close();
+      expect(await caller.query()).toMatchObject(ambiguous);
+    });
+  }
+
+  it('routes sync and async subfolder reads to the main root', async () => {
+    const { root, a, main, open, grant } = fixture();
+    const workspacePath = join(main, 'sub');
+    mkdirSync(workspacePath);
+    open(a, main);
+    grant(a, main);
+    expect(handleConductor(root, { workspacePath })).toMatchObject({ conductor: a.instance });
+    expect(await handleConductorAsync(root, { workspacePath })).toMatchObject({ conductor: a.instance });
+  });
+
+  it('refuses subfolder writes before any journal change', () => {
+    const { root, a, main, workspaceId, open, grant, grantor, journal } = fixture();
+    const workspacePath = join(main, 'sub');
+    mkdirSync(workspacePath);
+    open(a, main);
+    const { grantId } = grant(a, main);
+    const bytes = journal();
+    const args = { workspacePath, instance: a.instance };
+    expect(handleConductorClaim(root, args, { env: {} })).toMatchObject({ error: expect.stringContaining('trust-not-main-root') });
+    expect(() => resolveSeatWorkspace({ root, workspacePath })).toThrow('trust-not-main-root');
+    expect(() => grant(a, workspacePath)).toThrow('trust-not-main-root');
+    expect(() => revokeConductorSeat({ root, grantor, grantId, workspacePath, reason: 'fixture', env: {} }))
+      .toThrow('trust-not-main-root');
+    expect(reconcileDeadConductorClaim({ root, ...args, workspaceId, actor: 'operator' }))
+      .toEqual({ released: false, error: 'trust-not-main-root' });
+    expect(journal()).toBe(bytes);
+  });
+
+  const runTrackActivity = () => ({ pending: 1, stalled: [{ id: 'blocked' }] });
+
+  it('keeps the clone through both launch checks and emission', async () => {
+    const { root, dir, a, b, main, copy, open, grant } = fixture();
+    const workspacePath = join(main, 'src');
+    mkdirSync(workspacePath);
+    open(a, main);
+    open(b, copy);
+    grant(a, main);
+    writeFileSync(join(dir, 'track'), `#!/bin/sh\necho '${JSON.stringify(runTrackActivity())}'\n`, { mode: 0o700 });
+    vi.stubEnv('PATH', `${dir}:${process.env.PATH}`);
+    const occupied = { trackAvailable: true, conductor: a.instance, conductorLive: true, recommendation: 'none' };
+    expect(handleConductorLaunchCheck(root, { workspacePath })).toMatchObject(occupied);
+    expect(await handleConductorLaunchCheckAsync(root, { workspacePath })).toMatchObject(occupied);
+    expect(handleConductorLaunch(root, { workspacePath }, { runTrackActivity })).toMatchObject({ ...occupied, action: 'none' });
+    expect(handleConductorLaunch(root, { workspacePath: copy }, { runTrackActivity })).toMatchObject({ action: 'would-emit' });
+  });
+
+  it('never treats bare-id ambiguity as a vacancy even with confirmation and stalled work', () => {
+    const { root, a, b, main, copy, open, workspaceId } = fixture();
+    open(a, main);
+    open(b, copy);
+    expect(handleConductorLaunch(root, { workspaceId, confirm: true }, { runTrackActivity }))
+      .toMatchObject({ ...ambiguous, conductorLive: false, recommendation: 'none', action: 'none' });
+  });
+});
