@@ -12,6 +12,7 @@
 - **Conditional Paths**: none
 
 ## Plan / Todo
+- [x] Include the five-second retry delay and retryable flag in the 503 refresh body. Verify signed renewal after a site stop and 403 for removal and quarantine.
 - [x] Verify full service on the challenged socket after reactivation and unquarantine. Refresh stale page state on the next sweep and keep channels fenced until reconfirmation or close.
 - [x] Separate a site stop with no bans from removal with quarantine on the first heartbeat after lease loss. All four focused PostgreSQL cases passed, including the terminal exit reason and the retry flag.
 - [x] Serve the shell and read-only session check with an existing owner cookie before a claim. Verify the stop reaches the pending server from a new Chromium phone tab, while sign-in and control stay unavailable.

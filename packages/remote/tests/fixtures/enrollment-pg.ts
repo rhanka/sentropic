@@ -162,7 +162,7 @@ export async function exerciseEnrollment(t: TestContext, db: pg.Client, database
   const held = await postNode('refresh', signedRenewal);
   assert.equal(held.status, 503);
   assert.equal(held.headers.get('retry-after'), '5');
-  assert.deepEqual(await held.json(), { code: 'refresh-unavailable' });
+  assert.deepEqual(await held.json(), { code: 'refresh-unavailable', retryable: true, retryAfterSec: 5 });
   await db.query("update remote.v1_control_state set killed=false");
   const renewed = parseRefreshOutcome(await (await postNode('refresh', signedRenewal)).json());
   assert.ok(renewed);
