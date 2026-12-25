@@ -96,6 +96,10 @@ export interface RemoteRunnerRecord {
 
 export interface RemoteRunnerRecordOptions extends NodeKeyOptions, ExclusionsLocationOptions {}
 
+export function runnerSlot(options: RemoteRunnerRecordOptions): string | null {
+  return readRunnerLockOwner(options)?.token ?? null;
+}
+
 function uid(): number | undefined {
   return typeof process.getuid === "function" ? process.getuid() : undefined;
 }
@@ -403,7 +407,7 @@ export function runnerMayBeRunning(options: RemoteRunnerRecordOptions): boolean 
 /** The `{ op }` documents the control socket carries. No secrets, no shares. */
 export type RemoteRunnerControlRequest =
   | { readonly op: "status" }
-  | { readonly op: "stop"; readonly reason: string }
+  | { readonly op: "stop"; readonly reason: string; readonly runnerId?: string }
   | { readonly op: "revoke-session"; readonly sid: string; readonly shareRevision?: string };
 
 export type RemoteRunnerControlResponse =
@@ -436,8 +440,23 @@ function parseControl(text: string): unknown {
   }
 }
 
-export interface RemoteRunnerControlClientOptions extends RemoteRunnerRecordOptions {
+export interface RunnerTarget extends RemoteRunnerRecordOptions {
   readonly expectedRunner?: Pick<RemoteRunnerRecord, "runnerId" | "pid"> | null;
+  readonly expectedSlot?: string | null;
+}
+
+/** A vanished worker still needs its access closed. Only positive evidence
+ * of a different owner protects the store from a targeted withdrawal. */
+export function runnerChanged(options: RunnerTarget, current = readRemoteRunnerRecord(options)): boolean {
+  const expected = options.expectedRunner;
+  if (expected === undefined) return false;
+  if (current && (current.runnerId !== expected?.runnerId || current.pid !== expected.pid)) return true;
+  const owner = readRunnerLockOwner(options);
+  return !!owner && ((!!expected && owner.pid !== expected.pid) ||
+    (options.expectedSlot !== undefined && options.expectedSlot !== owner.token));
+}
+
+export interface RemoteRunnerControlClientOptions extends RunnerTarget {
   /** Bounded wait for one answer. The caller supplies the §2.3 deadline. */
   readonly timeoutMs: number;
   readonly signal?: AbortSignal;
@@ -459,6 +478,9 @@ export function sendRemoteRunnerControl(
   const record = readRemoteRunnerRecord(options);
   if (record === null) {
     return Promise.resolve({ ok: false, op: request.op, reason: "no-runner" });
+  }
+  if (request.op === "stop" && request.runnerId !== undefined && request.runnerId !== record.runnerId) {
+    return Promise.resolve({ ok: false, op: request.op, reason: "runner-changed" });
   }
   const socketPath = record.socketPath;
   const resolved = resolveSocketAddress(socketPath);
@@ -496,14 +518,17 @@ export function sendRemoteRunnerControl(
     let buffered = "";
     socket.setEncoding("utf8");
     socket.on("connect", () => {
-      const expected = options.expectedRunner;
-      if (expected) {
+      const expected = options.expectedRunner ?? record;
+      if (request.op === "stop" || options.expectedRunner) {
         const current = readRemoteRunnerRecord(options);
-        if (current?.runnerId !== expected.runnerId || current.pid !== expected.pid) {
+        if (options.expectedRunner === null || runnerChanged({ ...options, expectedRunner: expected }, current)) {
+          return finish({ ok: false, op: request.op, reason: "runner-changed" });
+        }
+        if (!current) {
           return finish({ ok: false, op: request.op, reason: "no-runner" });
         }
       }
-      socket.write(encodeControl(request));
+      socket.write(encodeControl(request.op === "stop" ? { ...request, runnerId: expected.runnerId } : request));
     });
     socket.on("data", (chunk: string) => {
       options.onProgress?.();
@@ -630,6 +655,12 @@ export async function startRemoteRunnerControlServer(
         return;
       }
       const request = parsed as RemoteRunnerControlRequest;
+      // A successor binds the same socket before it publishes its address.
+      // Older clients omitted the identity. A supplied identity must match this listener.
+      if (request.op === "stop" && request.runnerId !== undefined && request.runnerId !== options.runnerId) {
+        answer({ ok: false, op: request.op, reason: "runner-changed" });
+        return;
+      }
       if (request.op !== "status" && request.op !== "stop" && request.op !== "revoke-session") {
         answer({ ok: false, op: String((request as { op?: unknown }).op), reason: "unknown-op" });
         return;
