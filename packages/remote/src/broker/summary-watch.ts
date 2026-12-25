@@ -94,8 +94,10 @@ export class SummaryWatch {
   }
 
   forget(sid: string): boolean {
+    const published = this.#slots.get(sid)?.current !== undefined;
     this.#early.delete(sid);
-    return this.#slots.delete(sid);
+    this.#slots.delete(sid);
+    return published;
   }
 
   /** Match the exact checked object. A disabled copy has no reading. */

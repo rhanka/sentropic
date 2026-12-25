@@ -260,6 +260,8 @@ interface Node {
    * On the node, with the list it masks, so that a new link keeps it (M3).
    */
   withdrawn?: ReadonlyMap<string, Mark>;
+  /** A crossing list cannot revive a refused summary under the same revision. */
+  refusedSummaries?: Map<string, string>;
 }
 
 /**
@@ -282,6 +284,8 @@ interface Link {
    * closes one that the workstation may still have open: see `#closeLater`.
    */
   retired: Map<number, { sid: string; at?: number; opened: boolean }>;
+  /** Revision at open, kept exactly as long as the active or retired channel. */
+  revisions: Map<number, string>;
   nextCh: number;
   watching: boolean;
   summaries?: SummaryWatch;
@@ -737,7 +741,7 @@ export class RemoteBroker {
     this.#nodes.set(key, node);
     const link: Link = {
       node, socket, mayOperate, catalogue: this.#catalogue.onAdmitted(node.attachment),
-      credit: new CreditLedger(), channels: new Map(), retired: new Map(), nextCh: 2, watching: false,
+      credit: new CreditLedger(), channels: new Map(), retired: new Map(), revisions: new Map(), nextCh: 2, watching: false,
     };
     node.link = link;
     this.#audit.record('trunk-connected', 1, { nodeId });
@@ -856,8 +860,8 @@ export class RemoteBroker {
    * revoke the lease at once, not after the next catalogue poll.
    */
   revokeShare(sid: string): void {
-    for (const { link } of this.#nodes.values()) {
-      if (link?.summaries?.forget(sid)) this.#publishSummaries(link);
+    for (const node of this.#nodes.values()) {
+      if (this.#refuseSummary(node, sid) && node.link) this.#publishSummaries(node.link);
     }
     let touched = false;
     for (const browser of this.#browsers.values()) {
@@ -898,7 +902,8 @@ export class RemoteBroker {
     const link = node.link;
     for (const sid of sids) {
       node.workspaceGrace?.delete(sid);
-      link?.summaries?.forget(sid);
+      if (reason) this.#refuseSummary(node, sid);
+      else link?.summaries?.forget(sid);
     }
     // A failed page write drops the whole browser synchronously. Detach the entire batch
     // before that can close any of these channels back to the workstation.
@@ -1820,6 +1825,7 @@ export class RemoteBroker {
       wire: copyCursor(channel.delivered.seq, 0),
     };
     link.channels.set(ch, channel);
+    if (channel.identity?.shareRevision) link.revisions.set(ch, channel.identity.shareRevision);
     this.#sendTrunk(link, {
       t: 'term.open', ch, sid: channel.sid, mode: 'observe',
       afterSeq: channel.delivered.seq, receivedSegBytes: channel.delivered.bytes, ...channel.size,
@@ -1854,6 +1860,11 @@ export class RemoteBroker {
       return;
     }
     const channel = link.channels.get(record.ch);
+    if (record.t === 'err' && record.code === 'stale-share-revision') {
+      const sid = channel?.sid ?? link.retired.get(record.ch)?.sid;
+      const revision = link.revisions.get(record.ch);
+      if (sid && revision && this.#refuseSummary(link.node, sid, revision)) this.#publishSummaries(link);
+    }
     if (!channel) {
       if (!ordinal(record.ch, 2) || record.ch >= link.nextCh) return this.#dropLink(link, 'protocol-error');
       // A channel that no page uses any more: the workstation closes it itself, or tells that its
@@ -3720,6 +3731,7 @@ export class RemoteBroker {
     const done = [...link.retired].find(([, entry]) => entry.at === undefined);
     const [old, entry] = done ?? link.retired.entries().next().value!;
     link.retired.delete(old);
+    link.revisions.delete(old);
     if (!done) this.#sendTrunk(link, { t: 'term.close', ch: old, sid: entry.sid });
   }
 
@@ -3971,6 +3983,13 @@ export class RemoteBroker {
     }
   }
 
+  #refuseSummary(node: Node, sid: string, stale?: string): boolean {
+    const revision = this.#readModel.read(node.attachment)?.rows.find(row => row.sid === sid)?.shareRevision;
+    if (stale && stale !== revision) return false;
+    if (typeof revision === 'string') (node.refusedSummaries ??= new Map()).set(sid, revision);
+    return node.link?.summaries?.forget(sid) ?? false;
+  }
+
   #resetSummaries(link: Link): void {
     const watch = new SummaryWatch(this.#clock, () => {
       if (link.summaries === watch) this.#publishSummaries(link);
@@ -4086,7 +4105,17 @@ export class RemoteBroker {
   #broadcastCatalogue(node: Node): void {
     const link = node.link;
     const raw = link?.catalogueReady ? this.#readModel.read(node.attachment) : undefined;
-    if (raw) link?.summaries?.checking(raw.rows);
+    if (raw) {
+      link?.summaries?.checking(raw.rows);
+      // Refusals follow the node across redials, bounded by the current list.
+      if (node.refusedSummaries?.size) {
+        const listed = new Map(raw.rows.map(row => [row.sid, row.shareRevision]));
+        for (const [sid, revision] of node.refusedSummaries) {
+          if (listed.get(sid) === revision) link?.summaries?.forget(sid);
+          else node.refusedSummaries.delete(sid);
+        }
+      }
+    }
     if (this.#verifyWorkspace && link?.catalogueReady) {
       if (!raw) return;
       const seq = (node.verifySeq ?? 0) + 1;

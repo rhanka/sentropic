@@ -238,3 +238,50 @@ test('the observation barrier can close between receive and publication', () => 
   assert.equal(owner.socket.all('cat.snapshot.end').length, 1);
   assert.equal(owner.summary(), undefined);
 });
+
+test('a refused share revision cannot regain a summary on a crossing list or after a redial', () => {
+  for (const code of ['stale-share-revision', 'excluded', 'not-opted-in']) {
+    const { page, clock, station } = relay();
+    const owner = page(), node = station();
+    node.send(pane);
+    node.list();
+    assert.ok(owner.summary());
+    owner.client.receive({ t: 'term.open', ch: 2, nodeId: attachment.nodeId, sid: row.sid,
+      mode: 'observe', afterSeq: null, receivedSegBytes: 0, cols: 80, rows: 24 });
+    const ch = node.socket.last('term.open').ch;
+    node.link.receive({ t: 'err', code, ch, retryable: false });
+    assert.equal(owner.summary(), undefined, code);
+    owner.grant();
+    node.list();
+    node.send(pane);
+    clock.advance(1000);
+    assert.equal(owner.summary(), undefined, code);
+    node.link.disconnect();
+    const next = station();
+    owner.grant();
+    next.send(pane);
+    next.list();
+    assert.equal(owner.summary(), undefined, code);
+    const fresh = 'c'.repeat(22);
+    next.list([{ ...row, shareRevision: fresh }]);
+    next.send({ ...pane, shareRevision: fresh });
+    clock.advance(1000);
+    assert.deepEqual(owner.summary(), { ...legacy, ...pane });
+  }
+});
+
+test('a stale revision on a retired channel cannot suppress a newer share', () => {
+  const { page, clock, station } = relay();
+  const owner = page(), node = station();
+  node.list();
+  owner.client.receive({ t: 'term.open', ch: 2, nodeId: attachment.nodeId, sid: row.sid,
+    mode: 'observe', afterSeq: null, receivedSegBytes: 0, cols: 80, rows: 24 });
+  const ch = node.socket.last('term.open').ch;
+  owner.client.receive({ t: 'term.close', ch: 2, sid: row.sid });
+  const fresh = 'd'.repeat(22);
+  node.list([{ ...row, shareRevision: fresh }]);
+  node.send({ ...pane, shareRevision: fresh });
+  clock.advance(0);
+  node.link.receive({ t: 'err', code: 'stale-share-revision', ch, retryable: false });
+  assert.deepEqual(owner.summary(), { ...legacy, ...pane });
+});
