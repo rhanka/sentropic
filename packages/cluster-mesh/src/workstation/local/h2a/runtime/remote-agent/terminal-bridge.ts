@@ -28,7 +28,6 @@ import type {
 } from "./terminal-input.js";
 import type { ConversationModule } from "../../../../conversation/index.js";
 import { boundedTerminalPaint, type HistoryPage, type ScreenFrame } from "../../../../terminal/screen-shadow.js";
-import { coversAllLines } from "../../../../terminal/screen-lines.js";
 import type { StoredShareOptInEntry } from "./share-allowlist.js";
 import type { ShareRevocationController } from "./share-revocation.js";
 import type {
@@ -349,7 +348,7 @@ function withLinesAbove(above: NativeHistory | undefined, rows: number, screen: 
   }
   const data = from === lines.length ? only
     : SCREEN_RESET + lines.slice(from).join("\r\n") + "\r\n" + "\n".repeat(rows - 1) + screen;
-  return { data, complete: above.from === 0 && from === 0 };
+  return { data, complete: lines.length - from === Math.min(above.total, TERMINAL_BRIDGE_ABOVE_LINES) };
 }
 
 export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBridge {
@@ -764,8 +763,7 @@ export function createTerminalBridge(options: TerminalBridgeOptions): TerminalBr
         : { fromSeq: Math.min(open.afterSeq + 1, seq - 1), toSeq: seq - 1 };
       const replacement = current ? undefined : withLinesAbove(lines, rows, paint.data);
       const filled = !!gap && !!replacement?.complete && !!lines && (lines.rows ?? rows) === rows &&
-        initial.cols === cols && initial.rows === rows && state.cols === cols && state.rows === rows &&
-        coversAllLines(shot.frame, lines.lines);
+        initial.cols === cols && initial.rows === rows && state.cols === cols && state.rows === rows;
       best = {
         generation: shot.generation, incarnation: shot.incarnation, latestSeq: seq, gap, filled,
         chunks: replacement ? [{ seq, data: replacement.data }] : [],

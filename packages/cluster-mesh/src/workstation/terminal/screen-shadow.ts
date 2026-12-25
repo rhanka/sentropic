@@ -23,7 +23,6 @@
  * dependency inside `@sentropic/cluster-mesh`).
  */
 import { TerminalModeTracker } from "./terminal-modes.js";
-import { ScreenLines } from "./screen-lines.js";
 import { TerminalResetRelay } from "./reset-relay.js";
 import { LinkPen, linkLookupOf, type LinkLookup } from "./session-links.js";
 
@@ -249,8 +248,6 @@ export type ScreenCursor = Readonly<{ x: number; y: number }>;
 export type ScreenFrame = Readonly<{
   /** Older hosts cannot attest that the shadow saw every chunk from 1 through seq. */
   coverage?: "complete" | "partial";
-  /** Local only. SHA-256 of append-only text through seq, with LF separators. */
-  lineDigest?: string;
   /** The next printable character should wrap, even though the visible cursor is clamped. */
   wrapPending?: boolean;
   /** Output sequence the frame includes; the live stream resumes after it. */
@@ -477,7 +474,6 @@ export class ScreenShadow {
   readonly #relay: TerminalResetRelay;
   #tail = "";
   #fedSeq = 0;
-  #lines: ScreenLines | undefined = new ScreenLines();
   #complete = true;
   #broken = false;
   #disposed = false;
@@ -509,7 +505,6 @@ export class ScreenShadow {
     const { complete, tail } = splitUnfinishedSequence(this.#tail + data);
     this.#tail = tail;
     if (complete.length === 0) return;
-    if (this.#lines && (!this.#complete || !this.#lines.append(complete))) this.#lines = undefined;
     this.#modes.feed(complete);
     try {
       this.#term.write(complete);
@@ -540,8 +535,6 @@ export class ScreenShadow {
     if (this.#disposed || this.#broken) return;
     const c = Math.max(1, Math.trunc(cols));
     const r = Math.max(1, Math.trunc(rows));
-    // Even a trip back to the original size can have dropped or reflowed rows.
-    if (c !== this.#term.cols || r !== this.#term.rows) this.#lines = undefined;
     try {
       this.#term.write("", () => {
         if (!this.#disposed && (this.#term.cols !== c || this.#term.rows !== r)) this.#term.resize(c, r);
@@ -554,11 +547,11 @@ export class ScreenShadow {
   /** The screen once every chunk fed so far is parsed. */
   snapshot(): Promise<ScreenFrame> {
     if (this.#disposed) return Promise.reject(new Error("screen shadow disposed"));
+    this.#relay.flush();
     if (this.#broken) return Promise.reject(new Error("screen shadow broken"));
     const seq = this.#fedSeq;
     const tail = this.#tail;
     const coverage = this.#complete ? "complete" : "partial";
-    const lineDigest = this.#complete && !tail ? this.#lines?.digest() : undefined;
     // The mode tracker advances synchronously, ahead of the engine's write queue.
     const modes = this.#modes.catchUpRestoreSequence("\u0000");
     return new Promise<ScreenFrame>((resolve, reject) => {
@@ -568,7 +561,7 @@ export class ScreenShadow {
         this.#term.write("", () => {
           try {
             if (this.#broken || this.#disposed) throw new Error("screen shadow broken or disposed");
-            resolve({ ...frameOf(this.#term, modes, seq, tail), coverage, ...(lineDigest && { lineDigest }) });
+            resolve({ ...frameOf(this.#term, modes, seq, tail), coverage });
           } catch (error) {
             reject(error);
           }

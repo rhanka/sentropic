@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { validateTrunkRecord } from '../../src/trunk/records.js';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createStaticTrunkContractProvider } from '../../src/workstation/local/h2a/runtime/remote-agent/trunk-contract.js';
 import { createStaticTrunkContractProvider as publicCodec } from '../../src/workstation/link/trunk-contract.js';
@@ -8,15 +8,13 @@ import { observer, reset } from './fixtures/terminal-observer.js';
 beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] }); });
 afterEach(() => { vi.useRealTimers(); });
 
-const digest = (text: string) => createHash('sha256').update(text).digest('hex');
 
 function example(above = ['first', 'second', '', 'héllo']) {
   const host = observer();
   const { history, shot, frame } = host;
   history.lines = above;
   history.total = above.length;
-  shot.frame = { ...frame, tail: '', normal: ['\x1b[32mnow\x1b[0m\x1b[K', 'here\x1b[K'],
-    lineDigest: digest([...above, 'now', 'here'].join('\n')) };
+  shot.frame = { ...frame, normalWrapped: [false, true] };
   return host;
 }
 
@@ -30,7 +28,6 @@ it.each([4, 7])('marks only the reset whose complete replacement covers even an 
   expect(p.text()).toBe(reset + history.lines.join('\r\n') + '\r\n\n' + composeScreenPaint(shot.frame));
   expect(client.readOutput).not.toHaveBeenCalled();
   const record = { ...p.heard[0], v: 1, s: 11, ch: 2 };
-  expect(JSON.stringify(p.heard)).not.toContain('lineDigest');
   for (const codec of [createStaticTrunkContractProvider(), publicCodec()]) {
     expect(codec.decodeFrame(codec.encodeFrame(record))).toMatchObject({ ok: true, record });
     expect(codec.decodeFrame(codec.encodeFrame({ ...record, filled: 'yes' })).ok).toBe(false);
@@ -53,22 +50,13 @@ it('keeps a complete, empty history distinct from a missing reply', async () => 
   expect((await page(3, 8, 5)).heard[0]).not.toHaveProperty('filled');
 });
 
-it.each(['legacy', 'short', 'wrong text', 'other incarnation', 'skew', 'width', 'height', 'alternate', 'wrap',
-  'byte limit', 'line limit', 'partial page', 'unfinished'])('keeps the original loss for %s', async fault => {
-  const { page, history, shot } = example(fault === 'byte limit' ? ['a'.repeat(131072), 'b']
-    : fault === 'line limit' ? Array(1001).fill('line') : undefined);
-  const frame = shot.frame;
-  if (fault === 'legacy') shot.frame = { ...frame, lineDigest: undefined };
-  if (fault === 'short') { history.lines.shift(); history.total--; }
-  if (fault === 'wrong text') history.lines[0] = 'other';
+it.each(['other incarnation', 'skew', 'width', 'height', 'byte limit', 'partial page'])('keeps the warning for %s', async fault => {
+  const { page, history } = example(fault === 'byte limit' ? ['a'.repeat(131072), 'b'] : undefined);
   if (fault === 'other incarnation') history.incarnation = 'other';
   if (fault === 'skew') history.seq--;
   if (fault === 'width') Object.assign(history, { cols: 81 });
   if (fault === 'height') Object.assign(history, { rows: 3 });
-  if (fault === 'alternate') shot.frame = { ...frame, alternate: ['alt', 'screen'], normalCursor: { x: 0, y: 0 } };
-  if (fault === 'wrap') shot.frame = { ...frame, normalWrapped: [false, true] };
   if (fault === 'partial page') { history.from++; history.total++; }
-  if (fault === 'unfinished') shot.frame = { ...frame, tail: '\x1b[' };
   const p = await page(2, 8, 6);
   expect(p.heard[0]).toEqual({ t: 'term.gap', sid: 'session', fromSeq: 7, toSeq: 7 });
   expect(p.heard[1]).toMatchObject({ gap: { fromSeq: 7, toSeq: 7 } });
@@ -80,4 +68,20 @@ it('never marks an initial open or a current cursor', async () => {
     expect(p.heard[0]).toMatchObject({ t: 'term.opened', gap: null });
     expect(p.heard[0]).not.toHaveProperty('filled');
   }
+});
+
+it('fills a return with the same last 1000 lines as a fresh open', async () => {
+  const { history, page } = example(Array(1000).fill('line'));
+  history.from = 400;
+  history.total += history.from;
+  const fresh = await page();
+  const resume = await page(3, 8, 5);
+  expect(resume.text()).toEqual(fresh.text());
+  expect(resume.heard[0]).toHaveProperty('filled', true);
+});
+
+it('accepts only true as the optional gap flag in the closed schema', () => {
+  const gap = { v: 1, t: 'term.gap', ch: 2, s: 1, fromSeq: 1, toSeq: 2 };
+  expect(validateTrunkRecord({ ...gap, filled: true }).ok).toBe(true);
+  expect(validateTrunkRecord({ ...gap, filled: false }).ok).toBe(false);
 });

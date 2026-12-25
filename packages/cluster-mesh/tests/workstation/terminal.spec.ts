@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import { createHash } from 'node:crypto';
 import {
   CliQuestionWatcher,
   boundedTerminalPaint,
@@ -62,33 +61,13 @@ function makeBuf(type: 'normal' | 'alternate', lines: string[]) {
 }
 
 describe('workstation/terminal screen-shadow, cli-question, reply-filter, reclaim', () => {
-  it('binds the complete line stream to K, independent of chunking and colour', async () => {
+
+  it('includes a held reset prefix in the snapshot tail', async () => {
     const shadow = new ScreenShadow(createFakeHeadless(['here']), 80, 2);
-    const digest = (text: string) => createHash('sha256').update(text).digest('hex');
-    shadow.feed(1, 'first\r\nsecond\r');
-    shadow.feed(2, '\n\x1b[32mth');
-    shadow.feed(3, 'ird\x1b[0m');
-    const first = shadow.snapshot();
-    shadow.feed(4, '\r\nmore');
-    expect((await first).lineDigest).toBe(digest('first\nsecond\nthird'));
-    expect((await shadow.snapshot()).lineDigest).toBe(digest('first\nsecond\nthird\nmore'));
+    shadow.feed(1, 'here\x1b');
+    expect(await shadow.snapshot()).toMatchObject({ seq: 1, tail: '\x1b' });
     shadow.dispose();
   });
-
-  it.each(['resize', 'alternate', 'reset', 'rewrite', 'partial', 'missing'])(
-    'cannot attest to every line after %s even if the grid looks unchanged', async loss => {
-      const shadow = new ScreenShadow(createFakeHeadless(['here']), 80, 2);
-      shadow.feed(1, 'first\r\n');
-      if (loss === 'resize') {
-        shadow.resize(80, 3);
-        shadow.resize(80, 2);
-      }
-      if (loss === 'partial') shadow.feedPrefix('prefix');
-      const change: Record<string, string> = { alternate: '\x1b[?1049hhidden\x1b[?1049l', reset: '\x1bc', rewrite: 'lost\r' };
-      shadow.feed(loss === 'missing' ? 3 : 2, (change[loss] ?? '') + 'here');
-      expect(await shadow.snapshot()).not.toHaveProperty('lineDigest');
-      shadow.dispose();
-    });
 
   it('enforces injected HeadlessCtor and boundedTerminalPaint', async () => {
     const fake = createFakeHeadless(['hello world']);
