@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { closeSync, constants, fstatSync, fsyncSync, openSync, readFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { uptime } from 'node:os';
 import { join } from 'node:path';
 import { syncDirectory, writeComplete } from '../../shared/durable.js';
@@ -7,7 +7,7 @@ import { withLock } from '../../shared/locks.js';
 import { readBootId } from '../../shared/succession-lock.js';
 import { ownerValues } from '../models/config.js';
 
-export type Limit = 'turnsPerHour' | 'turnsPerDay' | 'tokensPerHour' | 'tokensPerDay' | 'paid' | 'usage' | 'overrun' | 'storage';
+export type Limit = 'turnsPerHour' | 'turnsPerDay' | 'tokensPerHour' | 'tokensPerDay' | 'paid' | 'usage' | 'overrun' | 'storage' | 'lost';
 type Charge = { id: string; boot: string; time: number; turns: number; tokens: number };
 const hour = 3600, day = 24 * hour;
 const count = (n: unknown): n is number => Number.isSafeInteger(n) && Number(n) >= 0;
@@ -49,9 +49,16 @@ export function loopBudget(dir: string, limits: ReturnType<typeof loopLimits>) {
   const file = join(dir, 'loop.usage');
   let blocked: Limit | undefined, turnLimit: Limit | undefined, tokenLimit: Limit | undefined;
   let turns = 0, tokens = 0;
-  async function record(kind: 'turn' | 'native' | 'reserve' | 'settle', amount = 0, id = randomUUID()) {
+  const mark = file + '.size';
+  function remember(size: number) {
+    const temp = mark + '.' + randomUUID();
+    writeFileSync(temp, String(size), { flag: 'wx', mode: 0o600, flush: true });
+    renameSync(temp, mark);
+    syncDirectory(dir);
+  }
+  async function record(kind: 'turn' | 'native' | 'reserve' | 'settle', amount = 0, id = randomUUID(), inspect?: 'check' | 'accept') {
     try {
-      await withLock(file + '.lock', () => {
+      return await withLock(file + '.lock', () => {
         const boot = readBootId(), time = Math.floor(uptime());
         if (!boot || !count(time) || !count(amount)) throw new Error('Unknown loop usage');
         const fd = openSync(file, constants.O_CREAT | constants.O_RDWR | constants.O_APPEND | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
@@ -77,13 +84,25 @@ export function loopBudget(dir: string, limits: ReturnType<typeof loopLimits>) {
             if (hourlyTokens + request > limits.tokensPerHour) return 'tokensPerHour';
             if (tokens + request > limits.tokensPerDay) return 'tokensPerDay';
           };
+          const saved = lstatSync(mark, { throwIfNoEntry: false });
+          if (saved && (!saved.isFile() || saved.size > 16 || saved.nlink !== 1 || saved.uid !== stat.uid || saved.mode & 0o077))
+            throw new Error('Unsafe usage mark');
+          const size = saved ? JSON.parse(readFileSync(mark, 'utf8')) : 0;
+          if (!count(size)) throw new Error('Invalid usage mark');
+          const lost = stat.size < size;
+          if (lost && inspect !== 'accept') { blocked = 'lost'; return; }
+          if (inspect) {
+            if (size !== stat.size) remember(stat.size);
+            blocked = kind === 'turn' && !limits.allowPaid ? 'paid' : full();
+            return lost;
+          }
           if (kind !== 'settle') {
             blocked = full(amount || 1);
             if (blocked) return;
           }
           writeComplete(fd, JSON.stringify(row) + '\n');
           fsyncSync(fd);
-          if (!stat.size) syncDirectory(dir);
+          remember(fstatSync(fd).size);
           turns += row.turns;
           hourly += row.turns;
           tokens += amount;
@@ -96,6 +115,10 @@ export function loopBudget(dir: string, limits: ReturnType<typeof loopLimits>) {
   }
   return {
     allowPaid: limits.allowPaid,
+    async check(native: boolean, accept = false) {
+      blocked = turnLimit = tokenLimit = undefined;
+      return record(native ? 'native' : 'turn', 0, randomUUID(), accept ? 'accept' : 'check');
+    },
     get reason() { return blocked ?? turnLimit ?? tokenLimit; },
     get daily() { return { turns, tokens }; },
     async begin(native: boolean) {
