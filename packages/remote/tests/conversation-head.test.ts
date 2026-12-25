@@ -51,14 +51,17 @@ test('above its conversation a session has its name and what it does now, as in 
 });
 
 test('what happens to the terminal takes the place of what the session does, then gives it back', async (t) => {
-  const { state, list, socket } = await head(t);
+  const { state, list, socket, site, wait } = await head(t);
   list(3, 'busy');
   socket.emit({ ...snapshotEnd(4, 'desk', 'b'), partCount: 0, totalRows: 0, offline: true });
-  assert.equal(state(), says('workstation.gone'));
+  assert.equal(state(), says('chat.feed.offline'));
   socket.emit(snapshotPart(5, 'desk', 'c', [work]));
   socket.emit(snapshotEnd(6, 'desk', 'c'));
-  assert.equal(state(), says('terminal.resuming'));
+  assert.equal(state(), says('chat.feed.offline'));
   socket.emit({ ...opened, chatViewRef: 'v'.repeat(32) });
+  await wait();
+  await site.say(capabilities);
+  await wait();
   assert.equal(state(), says('work.open'));
 });
 

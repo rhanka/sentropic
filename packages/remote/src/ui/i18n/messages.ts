@@ -429,7 +429,7 @@ export const messages = {
   'chat.answer.computer': { en: 'Check on your computer.', fr: 'Vérifie sur ton poste.' },
   'chat.answer.open': { en: 'Open terminal', fr: 'Ouvrir le terminal' },
   'chat.answer.applied': { en: 'Answer handed to {agent}.', fr: 'Réponse remise à {agent}.' },
-  'chat.answer.refused': { en: 'This answer didn’t reach {agent}.', fr: 'Cette réponse n’a pas été transmise.' },
+  'chat.answer.refused': { en: 'This answer didn’t reach Claude.', fr: 'Cette réponse n’a pas été transmise.' },
   'chat.answer.uncertain': { en: 'We don’t know if {agent} got your answer.', fr: 'On ne sait pas si {agent} a reçu ta réponse.' },
   'chat.answer.unsent': { en: 'Nothing was sent.', fr: 'Rien n’est parti.' },
   'chat.feed.offline': { en: 'Reconnecting…', fr: 'Reprise en cours…' },

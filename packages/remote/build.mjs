@@ -12,7 +12,7 @@ const assetDir = fileURLToPath(distAssets);
 const assetUrls = new Map();
 const require = createRequire(import.meta.url);
 // Use the theme paired with the installed Elements bundle. It follows the browser's colour scheme.
-const elements = createRequire(require.resolve('@sentropic/design-system-elements/login'));
+const elements = createRequire(import.meta.resolve('@sentropic/design-system-elements/login'));
 
 let stagingSeq = 0;
 async function writeAtomic(dest, content) {

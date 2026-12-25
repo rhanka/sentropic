@@ -115,8 +115,8 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   about.append(caption, said);
   const conversation = Object.assign(doc.createElement('section'), { id: 'conversation', hidden: true });
   const views = contentSwitcher(doc, [
-    { value: 'conversation', label: 'pane.conversation', controls: conversation.id },
-    { value: 'terminal', label: 'pane.terminal', controls: detail.id },
+    { value: 'conversation', labelKey: 'pane.conversation', controls: conversation.id },
+    { value: 'terminal', labelKey: 'pane.terminal', controls: detail.id },
   ], pane => intent('st-pane-change', { pane, open: true }));
   const tabs = views.root;
   tabs.classList.add('remote-tabs');

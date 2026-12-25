@@ -7,7 +7,7 @@ import { tape, weeklyReport } from './fixtures/ui/tape.ts';
 const timeout = 10_000;
 const written = ({ f }: Awaited<ReturnType<typeof joined>>) => {
   const conversation = f.root.querySelector<HTMLElement>('#conversation')!;
-  return { conversation, turns: [...conversation.querySelectorAll('article')], text: conversation.textContent! };
+  return { conversation, status: f.root.querySelector('.remote-state')!.textContent!, turns: [...conversation.querySelectorAll('article')], text: conversation.textContent! };
 };
 
 test('a person opens a session on its conversation, and a cut of its workstation takes nothing away', { timeout }, async (t) => {
@@ -25,7 +25,7 @@ test('a person opens a session on its conversation, and a cut of its workstation
   assert.equal(cut.conversation.hidden, false);
   sameAll(cut.turns, before.turns, 'the same turns, in the same place');
   assert.match(cut.text, /All three checks passed\./);
-  assert.match(cut.text, /Reconnecting/, 'and the page says that it waits');
+  assert.match(cut.status, /Reconnecting/, 'and the page says that it waits');
 
   // What the workstation said while nobody heard it comes after what was read.
   const next = tape('next');
@@ -41,7 +41,7 @@ test('a person opens a session on its conversation, and a cut of its workstation
   const after = written(j);
   sameAll(after.turns.slice(0, 2), before.turns, 'still the same turns');
   assert.match(after.text, /All three checks passed\..*And the week before\?.*1,190 sales\./s);
-  assert.doesNotMatch(after.text, /Reconnecting/);
+  assert.doesNotMatch(after.status, /Reconnecting/);
   assert.equal(after.turns.length, 4, 'nothing is told twice');
 });
 
@@ -60,7 +60,7 @@ test('a page that loses its own connection keeps the conversation, and goes on f
   await j.settle();
   const after = written(j);
   sameAll(after.turns, before.turns);
-  assert.doesNotMatch(after.text, /Reconnecting/);
+  assert.doesNotMatch(after.status, /Reconnecting/);
 });
 
 test('a session that ends leaves nothing of its conversation in the page', { timeout }, async (t) => {

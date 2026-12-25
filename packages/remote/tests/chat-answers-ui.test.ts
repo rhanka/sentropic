@@ -61,7 +61,7 @@ async function reading(t: TestContext, ...story: any[]) {
     ...f, text, fire,
     /** The buttons of the card. One in brackets does not answer. */
     buttons: () => [...f.root.querySelectorAll('.st-chatPermission button')].map((node) => node.getAttribute('aria-disabled') ? `(${node.textContent})` : node.textContent),
-    said: () => text('.st-chatPermission__status').join(' + '),
+    said: () => text('.st-chatPermission__status').filter(Boolean).join(' + '),
     posts: () => f.site.asked('answers'),
     take() { button(f.root, 'Prendre le contrôle').click(); f.grant(); },
     pass(ms: number) { now += ms; },
@@ -186,7 +186,7 @@ test('the buttons come back for three reasons only', async (t) => {
     f.site.next.writes.push(reply);
     await f.tap(YES);
     const said = f.said();
-    await f.tap(YES);
+    if (said !== STALE) await f.tap(YES);
     return { ...f, first: said };
   };
   const open: string[] = [];
@@ -459,4 +459,42 @@ test('another agent never offers a Claude answer', async (t) => {
   const f = await conversation(t, { says: able, story: turnOf(cards.bash) });
   assert.equal(f.root.querySelector('.st-chatPermission__title')?.textContent, 'The agent asks for your permission');
   assert.equal(f.root.querySelector('.st-chatPermission__actions'), null);
+});
+
+test('an unknown answer offers the computer when the terminal cannot be reached', async (t) => {
+  const f = await reading(t, cards.bash);
+  f.take();
+  f.site.next.writes.push(new Promise<Response>(() => {}));
+  await f.tap(YES);
+  f.socket.handlers.close();
+  await f.wait();
+  assert.deepEqual([f.said(), f.buttons()], [UNCERTAIN + ' Vérifie sur ton poste.', []]);
+});
+
+test('an unanswered receipt cannot block the next request or receive its proof', async (t) => {
+  const f = await reading(t, cards.bash);
+  f.take();
+  f.site.next.writes.push(500);
+  await f.tap(YES);
+  await f.tell(told(examples.answers[0].resolved.page), ...turnOf(cards.edit));
+  const { approvalId } = cards.edit.page.data.data;
+  f.site.next.writes.push(Response.json({ approvalId, disposition: 'applied' }));
+  await f.tap('Non');
+  assert.deepEqual(f.posts().map(({ body }) => body.decision), ['allow-once', 'deny']);
+  assert.equal(f.said(), UNCERTAIN + ' + ' + APPLIED);
+  await f.tell(told(examples.answers[0].receipt.page));
+  assert.equal(f.said(), APPLIED + ' + ' + APPLIED);
+});
+
+test('a focused decision hands focus to the remaining status when resolved', async (t) => {
+  const f = await reading(t, cards.bash);
+  f.take();
+  button(f.root, YES).focus();
+  f.pass(limits.pageGuardMs);
+  f.fire(YES, 'keydown');
+  f.fire(YES, 'click');
+  await f.wait();
+  await f.tell(told(examples.answers[0].receipt.page), told(examples.answers[0].resolved.page));
+  assert.equal(f.root.ownerDocument.activeElement === f.root.querySelector('.st-chatPermission__status'), true);
+  assert.equal(f.said(), APPLIED);
 });
