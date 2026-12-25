@@ -22,7 +22,7 @@ async function head(t: TestContext, options?: Parameters<typeof conversation>[1]
     tap: (key: MessageKey) => button(page.root, says(key)).click(),
     sign: () => bar.querySelector('.remote-state [aria-hidden=true]'),
     /** What a person reads under the name. */
-    state: () => texts([...bar.querySelector('.remote-state')!.children].filter((node) => !node.matches('.st-visually-hidden, [hidden]'))).join(''),
+    state: () => texts([...bar.querySelector('.remote-state')!.children].filter((node) => !node.matches('.st-visually-hidden, [hidden]'))).join(' · '),
     /** The view that is pressed, then the one on screen. */
     shows: () => [texts(bar.querySelectorAll('[role=group] > [aria-pressed=true]')).join(),
       ['conversation', 'terminal-panel'].filter((id) => !page.root.querySelector<HTMLElement>('#' + id)!.hidden).join()],
@@ -33,9 +33,9 @@ async function head(t: TestContext, options?: Parameters<typeof conversation>[1]
 
 test('above its conversation a session has its name and what it does now, as in the list', async (t) => {
   const { bar, state, sign, status, tap, grant, list } = await head(t);
-  assert.deepEqual([bar.querySelector('strong')!.textContent, state()], [work.name, says('work.open')]);
+  assert.deepEqual([bar.querySelector('strong')!.textContent, state()], [work.name, says('work.open') + ' · ' + says('control.released')]);
   list(3, 'busy');
-  assert.equal(state(), says('work.working'));
+  assert.equal(state(), says('work.working') + ' · ' + says('control.released'));
   const drawn = sign();
   list(4, 'busy');
   same(sign(), drawn, 'a sign that moves goes on');
@@ -43,9 +43,9 @@ test('above its conversation a session has its name and what it does now, as in 
   tap('control.take');
   assert.equal(state(), says('control.requesting'), 'what the person waits for comes first');
   grant();
-  assert.equal(state(), says('work.working'));
+  assert.equal(state(), says('work.working') + ' · ' + says('control.granted'));
   list(5, 'waiting');
-  assert.equal(state(), says('work.waiting'));
+  assert.equal(state(), says('work.waiting') + ' · ' + says('control.granted'));
   list(6, 'shell');
   assert.equal(state(), says('control.granted'), 'nobody knows what it does: nothing is made up');
 });
@@ -62,7 +62,7 @@ test('what happens to the terminal takes the place of what the session does, the
   await wait();
   await site.say(capabilities);
   await wait();
-  assert.equal(state(), says('work.open'));
+  assert.equal(state(), says('work.open') + ' · ' + says('control.released'));
 });
 
 test('the view on screen is the pressed one, and the terminal says who has control', async (t) => {
@@ -74,7 +74,7 @@ test('the view on screen is the pressed one, and the terminal says who has contr
     assert.deepEqual([...shows(), state()], ['Terminal', 'terminal-panel', says('control.released')], `the ${time} tap`);
   }
   tap('pane.conversation');
-  assert.deepEqual([...shows(), state()], ['Conversation', 'conversation', says('work.working')]);
+  assert.deepEqual([...shows(), state()], ['Conversation', 'conversation', says('work.working') + ' · ' + says('control.released')]);
 });
 
 test('where both views have their place, one button hides the terminal and shows it again', async (t) => {
