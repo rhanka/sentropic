@@ -91,11 +91,13 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
   }
 
   /** What the page says above the turns: nothing while they come. */
-  function say(state: FeedState, empty: boolean) {
+  function say(state: FeedState, messages: readonly Message[]) {
     // A refusal has its own sentence at the top of the page, and nothing is on its way any more.
-    if ((state === 'live' && !empty) || terminal.snapshot().refused) banner.textContent = '';
+    if (state === 'live' && given.detachedUnknown(messages.flatMap(message =>
+      message.blocks.filter((block): block is Permission => block.type === 'permission')))) setText(banner, 'chat.answer.uncertain');
+    else if ((state === 'live' && messages.length) || terminal.snapshot().refused) banner.textContent = '';
     else if (state === 'live' && feed.reading) setText(banner, 'chat.feed.connecting');
-    else setText(banner, `chat.feed.${state === 'connecting' && !empty ? 'offline' : state}`);
+    else setText(banner, `chat.feed.${state === 'connecting' && messages.length ? 'offline' : state}`);
   }
 
   function draw() {
@@ -110,7 +112,7 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     if (state !== 'live') actions.freeze();
     // A cut is not an answer: what is on screen stays there.
     if (state !== 'connecting' && state !== 'offline') available = state === 'live';
-    say(state, !messages.length);
+    say(state, messages);
     log.keep(undefined, () => log.render({ messages, agent: agent(), working: turn !== undefined, older, requests, answerable, given: given.of }));
     panel.render(state === 'closed');
     panes(available, requests.length);
