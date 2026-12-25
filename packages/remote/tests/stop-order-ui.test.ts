@@ -11,11 +11,22 @@ const opens = /^(term\.open|resume)$/;
 /** After a cut: the link of the page is asked for again before the stop is. */
 const BETWEEN_MS = 10_500;
 
+// Storage treats assignment to a named property as a stored item. Replace the window binding instead.
+function refuseWrites(win: ReturnType<typeof stopSite>['window'], name: 'localStorage' | 'sessionStorage') {
+  const storage = win[name];
+  Object.defineProperty(win, name, { configurable: true, value: {
+    get length() { return storage.length; },
+    getItem: storage.getItem.bind(storage), removeItem: storage.removeItem.bind(storage),
+    setItem() { throw new Error('refused'); },
+  } });
+  return () => Object.defineProperty(win, name, { configurable: true, value: storage });
+}
+
 test('should send the same stop to the next server before anything opens, when the first one dies just after Stop all', async (t) => {
-  for (const again of ['the same page', 'the page loaded again', 'a browser that keeps nothing', 'a server that had begun to write it'] as const) {
+  for (const again of ['the same page', 'the page loaded again', 'a browser with only tab storage', 'a server that had begun to write it'] as const) {
     const site = stopSite(t);
     const { root, window, log } = site;
-    if (again === 'a browser that keeps nothing') window.localStorage.setItem = () => { throw new Error('refused'); };
+    if (again === 'a browser with only tab storage') refuseWrites(window, 'localStorage');
     await site.load();
     button(root, work.name!).click();
     await settled();
@@ -239,7 +250,7 @@ test('another tab settling a shared order clears the wait immediately', async (t
 
 test('should recover the same order after reload when shared storage refuses writes', async (t) => {
   const site = stopSite(t);
-  site.window.localStorage.setItem = () => { throw new Error('refused'); };
+  refuseWrites(site.window, 'localStorage');
   await site.load();
   site.fate = 'dies before it writes';
   await site.stop();
@@ -255,9 +266,8 @@ test('should recover the same order after reload when shared storage refuses wri
 
 test('should warn before reload if both stores refuse writes and keep retrying in memory', async (t) => {
   const site = stopSite(t);
-  for (const storage of [site.window.localStorage, site.window.sessionStorage]) {
-    storage.setItem = () => { throw new Error('refused'); };
-  }
+  refuseWrites(site.window, 'localStorage');
+  refuseWrites(site.window, 'sessionStorage');
   await site.load();
   site.fate = 'waits';
   await site.stop();
@@ -280,13 +290,11 @@ test('a lift between legacy replies cancels the next automatic stop', async (t) 
 
 test('a tab backup cannot replay a settled stop when shared storage recovers', async (t) => {
   const site = stopSite(t);
-  const storage = site.window.localStorage;
-  const write = storage.setItem.bind(storage);
-  storage.setItem = () => { throw new Error('refused'); };
+  const allowWrites = refuseWrites(site.window, 'localStorage');
   site.legacy = true;
   await site.load();
   await site.stop();
-  storage.setItem = write;
+  allowWrites();
   await site.advance(2_000);
   site.legacy = false;
   await site.advance(2_000);
