@@ -340,7 +340,7 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
   const clock = config.clock ?? systemClock;
   const { audit } = config;
   const keyFingerprint = computeKeyFingerprint(config.publicKey);
-  const controlState = config.controlState ?? new InMemoryControlStateStore({ now: () => clock.now() });
+  const controlState: ControlStateStore = config.controlState ?? new InMemoryControlStateStore({ now: () => clock.now() });
   // m1-r2: latched by enforceHardExpiry() (which can fire inside the UTC
   // bound window, before v1ExpiresAtMs). Once latched, no new link is
   // admitted and no admitted link may operate — ever, on this adapter.
