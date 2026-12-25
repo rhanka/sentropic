@@ -70,6 +70,7 @@ export function reconcileDeadConductorClaim(input: ReconcileDeadClaimInput): Rec
   const machineId = readTrustMachineId();
   const binding = input.workspacePath && machineId
     ? resolveLocalRepoBinding(input.workspacePath, machineId) : undefined;
+  if (binding && (binding.isLinkedWorktree || binding.targetReal !== binding.repoMainRoot)) return refuse("trust-not-main-root");
   const matchesBinding = binding && (
     canonicalAddress(binding.workspaceId) === canonicalAddress(input.workspaceId) ||
     canonicalAddress(binding.legacyWorkspaceId) === canonicalAddress(input.workspaceId)

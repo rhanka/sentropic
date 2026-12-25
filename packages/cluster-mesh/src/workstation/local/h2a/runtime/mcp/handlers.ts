@@ -48,7 +48,7 @@ import {
   raiseBlockage,
   resolveBlockage
 } from "../blockage/registry.js";
-import { conductorFor } from "../governance/conductor.js";
+import { conductorFor, conductorRootForPath } from "../governance/conductor.js";
 import { grantConductorSeat, revokeConductorSeat } from "../governance/operator-seat-grant.js";
 import { durableWorkspaceId, resolveLocalRepoBinding, resolveLocalWorkspace, resolveLocalWorkspaceAsync } from "../identity/workspace-id.js";
 import { readTrustMachineId, safeRealpath } from "../onboarding-core.js";
@@ -1343,7 +1343,9 @@ export function handleConductor(
   }
 
   try {
-    const result = conductorFor({ root, workspaceId, workspacePath: args?.workspacePath });
+    // Keep an unverified explicit path intact for conductorFor to refuse.
+    const workspacePath = conductorRootForPath(workspaceId, args?.workspacePath) ?? args?.workspacePath;
+    const result = conductorFor({ root, workspaceId, workspacePath });
     return result as unknown as McpToolResult;
   } catch (err) {
     return safeError(err);
@@ -1636,7 +1638,7 @@ export function handleConductorLaunchCheck(
   }
 
   try {
-    const result = conductorLaunchCheck({ root, workspaceId, ...(idleMs !== undefined ? { idleMs } : {}) });
+    const result = conductorLaunchCheck({ root, workspaceId, workspacePath: args?.workspacePath, ...(idleMs !== undefined ? { idleMs } : {}) });
     return result as unknown as McpToolResult;
   } catch (err) {
     return safeError(err);
@@ -1661,7 +1663,7 @@ export async function handleConductorLaunchCheckAsync(
   }
 
   try {
-    const result = await conductorLaunchCheckAsync({ root, workspaceId, ...(idleMs !== undefined ? { idleMs } : {}) });
+    const result = await conductorLaunchCheckAsync({ root, workspaceId, workspacePath: args?.workspacePath, ...(idleMs !== undefined ? { idleMs } : {}) });
     return result as unknown as McpToolResult;
   } catch (err) {
     return safeError(err);
@@ -1731,6 +1733,7 @@ export function handleConductorLaunch(
   const check = conductorLaunchCheck({
     root,
     workspaceId,
+    workspacePath: args?.workspacePath,
     ...(idleMs !== undefined ? { idleMs } : {}),
     ...(deps?.runTrackActivity ? { runTrackActivity: deps.runTrackActivity } : {})
   });
