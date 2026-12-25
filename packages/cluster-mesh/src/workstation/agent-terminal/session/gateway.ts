@@ -3,7 +3,7 @@ import type { ModelAccess, ModelRow, SessionBlock } from '../types.js';
 /** A cause written for the owner. */
 export class TurnProblem extends Error {}
 
-export interface ModelReply { content: SessionBlock[]; input: number; output: number; measured: boolean }
+export interface ModelReply { content: SessionBlock[]; input: number; output: number; measured: boolean; observed?: string; empty?: boolean }
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
@@ -73,14 +73,15 @@ export async function askModel(options: {
     return [{ type: 'tool_use', id, name: String(block.name ?? '').trim() || 'unknown',
       input: isObject(block.input) ? block.input : { unreadable: String(block.input) } }];
   });
-  if (!content.some(block => block.type === 'tool_use' || (block.type === 'text' && block.text.trim())))
-    content.push({ type: 'text', text: '(The model ended without a text.)' });
+  const empty = !content.some(block => block.type === 'tool_use' || (block.type === 'text' && block.text.trim()));
+  if (empty) content.push({ type: 'text', text: '(The model ended without a text.)' });
   const usage = isObject(answer.usage) ? answer.usage : {};
   const sum = (...names: string[]): number => names.reduce((all, name) => all + (Number(usage[name]) || 0), 0);
   const valid = (n: unknown) => Number.isSafeInteger(n) && Number(n) >= 0;
   const measured = valid(usage.input_tokens) && valid(usage.output_tokens)
     && ['cache_read_input_tokens', 'cache_creation_input_tokens'].every(key => !(key in usage) || valid(usage[key]));
-  return { content, input: sum('input_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens'), output: sum('output_tokens'), measured };
+  return { content, input: sum('input_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens'), output: sum('output_tokens'), measured,
+    ...(typeof answer.model === 'string' && { observed: answer.model }), ...(empty && { empty }) };
 }
 
 /** The sentence for the owner. The compared texts are those of chat-core. */

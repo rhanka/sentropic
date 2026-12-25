@@ -19,7 +19,7 @@ export interface SessionStoreOptions {
 }
 
 /** `~/.local/state/sentropic/stp/sessions/<folder>/`, private to the owner. */
-function sessionDirectory(folder: string, env: NodeJS.ProcessEnv): string {
+export function sessionDirectory(folder: string, env: NodeJS.ProcessEnv): string {
   const base = env.XDG_STATE_HOME;
   let dir = base && isAbsolute(base) ? base : join(env.HOME || homedir(), '.local', 'state');
   for (const name of ['sentropic', 'stp', 'sessions', createHash('sha256').update(folder).digest('hex').slice(0, 32)]) {

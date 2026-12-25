@@ -17,7 +17,7 @@ function seen(text: string): string {
 }
 
 export interface CallHost {
-  session: Session;
+  session: Pick<Session, 'append'>;
   approver: Approver;
   show(kind: LineKind, text: string): void;
   /** Time left to a call after a stop. */
