@@ -23,6 +23,7 @@ import { localizeTexts, preferredLocale, setLabel, setText, shows, t } from '../
 import type { Values } from '../i18n/text.ts';
 import type { MountTerminal } from '../terminal/xterm.ts';
 import { siteHeader } from './header.ts';
+import { mountPaneProof } from '../pane/proof.ts';
 
 export interface RemoteShellSessionInfo {
   readonly userId: string;
@@ -864,6 +865,7 @@ if (typeof document !== 'undefined') {
   const mountPoint = document.getElementById('remote-root');
   if (mountPoint) {
     document.documentElement.lang = preferredLocale(window);
-    void bootstrapRemoteShell(mountPoint);
+    if (location.hash === '#pane-proof') Object.assign(window, { paneProof: mountPaneProof(mountPoint) });
+    else void bootstrapRemoteShell(mountPoint);
   }
 }
