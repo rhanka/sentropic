@@ -48,6 +48,7 @@ export function stopOrders({ owner, win, fetcher, schedule, leaves, changed, sig
 
   let store: Storage | undefined;
   let unconfirmed = false;
+  let legacySuccess = false;
   const expired = (at: number) => !Number.isSafeInteger(at) || at > Date.now() || Date.now() - at >= MAX_AGE_MS;
 
   function restore() {
@@ -98,6 +99,7 @@ export function stopOrders({ owner, win, fetcher, schedule, leaves, changed, sig
       try { store?.removeItem(place); } catch { /* Storage is no longer accessible. */ }
     }
     held = store = undefined;
+    legacySuccess = false;
     cancelWait?.();
     cancelWait = undefined;
     request?.abort();
@@ -158,6 +160,8 @@ export function stopOrders({ owner, win, fetcher, schedule, leaves, changed, sig
     else {
       // Neither a network cut nor a login challenge is evidence of an incompatible site.
       if (reply && reply.status !== 401 && !answer) {
+        // A gateway failure does not mean the site acted on this gesture.
+        if (reply.ok && body && typeof body === 'object' && !('orderId' in body)) legacySuccess = true;
         const misses = order.misses + 1;
         if (misses >= MAX_MISSES) {
           forget(true);
@@ -186,7 +190,7 @@ export function stopOrders({ owner, win, fetcher, schedule, leaves, changed, sig
     lifted(unnumbered: boolean) {
       unconfirmed = false;
       // A legacy server cannot recognize a replay after another device has reopened it.
-      if (unnumbered && held?.misses) {
+      if (unnumbered && legacySuccess) {
         forget(true);
         changed('forgotten');
       }
