@@ -1,13 +1,13 @@
 import { exerciseEnrollment } from './fixtures/enrollment-pg.ts';
 import { seedWorkspace } from './fixtures/identity-pg.ts';
 import { tab, workstation } from './fixtures/live/peers.ts';
-import { liveRuntime } from './fixtures/live/runtime.ts';
+import { liveRuntime, siteKeys } from './fixtures/live/runtime.ts';
 import { Clock } from './fixtures/broker/scenario.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test, type TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { systemClock } from '../src/broker/protocol.ts';
+import { systemClock, type BrowserFrame, type BrowserRecord } from '../src/broker/protocol.ts';
 import { RemoteBroker, type ChatMutation } from '../src/broker/broker.ts';
 import type { LiveRuntime } from './fixtures/live/runtime.ts';
 import { brokerClaimSql, brokerHeartbeatSql, createBrokerGeneration, type BrokerGenerationPool } from '../src/server/broker-generation.ts';
@@ -215,7 +215,7 @@ async function site(t: TestContext, brokerGenerationPool?: BrokerGenerationPool)
 
 // Drive the production claim, watchdog, barrier and heartbeat on exact ticks.
 // Only the clock is synthetic. The runtime owns its real PostgreSQL stores.
-async function timedSite(t: TestContext, brokerGenerationPool?: BrokerGenerationPool) {
+async function timedSite(t: TestContext, brokerGenerationPool?: BrokerGenerationPool, keys?: ReturnType<typeof siteKeys>) {
   const clock = new Clock();
   let bootOffset = 0;
   let suspended = 0;
@@ -224,7 +224,7 @@ async function timedSite(t: TestContext, brokerGenerationPool?: BrokerGeneration
   const live = await liveRuntime(t, {}, { app: url(app), writer: url(writer) }, {
     clock, brokerGeneration: undefined, brokerGenerationPool, controlStateStore: undefined,
     qualifiedClock: { sample: () => ({ bootTimeMs: clock.now() + bootOffset, utcMs: clock.now(), utcErrorBoundMs: 0 }) },
-  });
+  }, keys);
   const status = async () => (await health(live, 'healthz/control')).json();
   const ready = async () => (await health(live, 'readyz/control')).status;
   async function beat(ms = 2_000) {
@@ -603,6 +603,86 @@ for (const reason of ['broker-superseded', 'killed', 'public-key-revoked'] as co
     assert.equal(await ready(), 503);
   });
 }
+
+test('broker-superseded reconnects the mounted terminal to its locked successor with the same cookie and cursor', { skip }, async t => {
+  const { browserFixture, button } = await import('./fixtures/ui/browser.ts');
+  const { mountRemote } = await import('../src/ui/catalogue/index.ts');
+  await setup();
+  const keys = siteKeys();
+  const old = await timedSite(t, undefined, keys);
+  await old.activate();
+  const { tenantId, ownerUserId: userId } = old.live.config;
+  await asMigration(client => seedWorkspace(client, { tenantId, userId, workspaceId: 'ws-live', name: 'Live' }));
+  const desk = await workstation(t, old.live, ['s1']);
+  const page = browserFixture();
+  const routes = [old.live];
+  const received: BrowserFrame[][] = [];
+  const sent: BrowserRecord[][] = [];
+  const retries: (() => void)[] = [];
+  const closed: number[] = [];
+  const app = mountRemote(page.root, {
+    terminal: page.terminal, autoReconnect: true, fetchImpl: async () => new Response(null, { status: 404 }),
+    schedule(_ms, retry) { retries.push(retry); return () => {}; },
+    connect(handlers) {
+      const site = routes.shift()!;
+      const socket = new WebSocket(`ws://127.0.0.1:${site.publicPort}/ws/v1`, { headers: old.live.headers() });
+      const frames: BrowserFrame[] = [];
+      const records: BrowserRecord[] = [];
+      received.push(frames);
+      sent.push(records);
+      socket.on('open', handlers.open);
+      socket.on('message', data => {
+        const frame = JSON.parse(String(data)) as BrowserFrame;
+        frames.push(frame);
+        handlers.frame(frame, Buffer.byteLength(String(data)));
+      });
+      socket.on('close', code => { closed.push(code); handlers.close({ code }); });
+      return {
+        close() { socket.close(); },
+        send(record) {
+          records.push(record);
+          socket.send(JSON.stringify({ v: 1, s: records.length, ...record }));
+          return true;
+        },
+      };
+    },
+  });
+  t.after(async () => { app.dispose(); await page.window.happyDOM.close(); });
+  await eventually(async () => received[0].some(f => f.t === 'cat.snapshot.end'), 'missing initial catalogue');
+  button(page.root, 'Work in s1').click();
+  await desk.opening();
+  desk.output('before');
+  const screen = () => Buffer.concat(page.surfaces[0].chunks).toString();
+  await eventually(async () => screen() === 'before', 'the first line was not painted');
+
+  const next = await timedSite(t, undefined, keys);
+  old.clock.advance(2_000);
+  await eventually(async () => retries.length === 1, 'the old browser did not reconnect');
+  assert.deepEqual(closed, [1001]);
+  assert.equal((await old.status()).superseded, true);
+  desk.output('old');
+  assert.deepEqual(received[0].filter(f => f.t === 'term.exit' || f.t === 'term.out').map(f => f.t), ['term.out']);
+  assert.deepEqual(received[0].filter(f => f.t === 'err').map(f => [f.code, f.retryable, f.resuming]),
+    [['broker-superseded', true, true]]);
+  routes.push(next.live);
+  retries.shift()!();
+  await eventually(async () => received[1].some(f => f.t === 'conn.state' && f.control === 'recovery-required'), 'no successor latch');
+  page.surfaces[0].callbacks.key('x');
+  assert.deepEqual(sent[1].filter(r => r.ch !== 1), []);
+  for (let i = 0; i < 4; i++) await next.beat();
+  await recover(t, next.live, 'resume-after-unclean', next.beat);
+  await next.beat();
+  const back = await workstation(t, next.live, ['s1']);
+  const open = await back.opening();
+  assert.deepEqual([open.sid, open.mode, open.afterSeq, open.receivedSegBytes], ['s1', 'observe', 1, 0]);
+  back.keep('s1', ['before', 'after']);
+  back.replay(2);
+  await eventually(async () => screen().endsWith('after'), 'the terminal did not resume');
+  assert.equal(page.surfaces.length, 1);
+  assert.deepEqual(received[1].filter(f => f.t === 'term.out').map(f => f.firstSeq), [2]);
+  assert.deepEqual(sent[1].filter(r => r.t !== 'credit').map(r => r.t), ['resume']);
+  assert.equal(back.typed(), '');
+});
 
 test('a held open inside a valid lease waits for the locked heartbeat even when readiness is green', { skip }, async t => {
   const pool = new pg.Pool({ connectionString: url(app), max: 1 });
