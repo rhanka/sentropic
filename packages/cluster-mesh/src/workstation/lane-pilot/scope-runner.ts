@@ -2,13 +2,12 @@ import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { teardownComposeProjects, writeDoneAtomic, writeJsonAtomic, type CommandRunner } from './teardown.js';
 import {
-  LANE_RECEIPT_SCHEMA, LANE_SLICE,
+  isTerminalLane, LANE_RECEIPT_SCHEMA, LANE_SLICE,
   type HeadlessLaneReceipt, type LaneOwnershipManifest,
 } from './types.js';
 import { resolveExternalLockPath } from './worktree.js';
 
 const UNIT_SAFE_RE = /^[A-Za-z0-9_-]{1,64}$/;
-const TERMINAL_STATES = new Set(['done', 'failed', 'stalled']);
 
 export function buildSupervisorUnitName(runId: string): string {
   const safe = runId.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 48) || 'run';
@@ -95,7 +94,7 @@ export function reapOrphanedLanes(stateDir: string, deps: ReaperDeps = {}): read
     let m: LaneOwnershipManifest;
     try { m = JSON.parse(readFileSync(manifestPath, 'utf8')) as LaneOwnershipManifest; }
     catch { continue; }
-    if (TERMINAL_STATES.has(m.state)) continue;
+    if (isTerminalLane(m.state)) continue;
     const supAlive = (m.supervisorUnit && deps.isUnitActive ? deps.isUnitActive(m.supervisorUnit) : false) || alive(m.supervisorPid);
     if (supAlive) continue;
     if (m.scopeUnit && deps.stopUnit) {

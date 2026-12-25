@@ -14,7 +14,7 @@ import { executeSupervisedLane, type SupervisorDeps, type SupervisorRunPlan } fr
 import { writeJsonAtomic } from './teardown.js';
 import { claimJob, readJob, saveRefusal, validJob } from './stp-job.js';
 import {
-  LANE_RECEIPT_SCHEMA, LANE_SLICE,
+  isTerminalLane, LANE_RECEIPT_SCHEMA, LANE_SLICE,
   type FleetStatusSnapshot, type HeadlessEngineProfile, type HeadlessLaneReceipt,
   type HeadlessLaneRequest, type LaneErrorCode, type LaneOwnershipManifest,
   type LanePilotPort, type WorkstationDoctorReport, type WorkstationPolicy,
@@ -172,7 +172,7 @@ export function createLanePilot(opts: LanePilotOptions = {}): LanePilotPort {
         const dir = resolveProfileGateDir(p);
         quotaBlocked[p] = dir ? (readOpt(join(dir, 'quota-block'))?.trim() ?? null) : null;
       }
-      return { slice: LANE_SLICE, activeLanes: lanes.filter((l) => !['done', 'failed', 'stalled'].includes(l.state)).length, lanes, quotaBlocked };
+      return { slice: LANE_SLICE, activeLanes: lanes.filter((l) => !isTerminalLane(l.state)).length, lanes, quotaBlocked };
     },
     async runWorkstationDoctor(): Promise<WorkstationDoctorReport> {
       const polRes = getPolicy();
