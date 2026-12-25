@@ -185,7 +185,7 @@
   - [x] Word the status `enrolment-hard-expired`.
   - [x] Mistral review: `APPROVE`, no defect.
   - [x] In container, whole `tests/workstation`: 2,053 passed, 12 skipped and 1 failed; that one corrected in the test and replayed 22 of 22. Types and lint without error.
-  - [ ] Replay the h2a tests on the new archive.
+  - [x] Replay the h2a tests on the new archive. Done on 25/12: lh09 31 of 31, lh09-host 9 of 9, r50 4 of 4, the two tests seen red once green 10 times of 10.
 
 - [ ] **Lot N-2 — UAT**
   - [ ] Phone, real Claude session: terminal at the present, with timings.
