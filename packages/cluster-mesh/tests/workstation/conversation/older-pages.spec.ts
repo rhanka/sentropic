@@ -274,8 +274,8 @@ it('discards incomplete call context when the replay runs out of time', async ()
   writeFileSync(path, user('u', 'go') + call + toolUse('h', 'id', {}, 'Agent') +
     toolResult('r', 'id', 'private') + answer('a', 'last'));
   let ms = 0;
-  const read = ClaudeTurns.prototype.read;
-  const spy = vi.spyOn(ClaudeTurns.prototype, 'read').mockImplementation(function (this: ClaudeTurns, line) {
+  const read = ClaudeTurns.prototype.readAsync;
+  const spy = vi.spyOn(ClaudeTurns.prototype, 'readAsync').mockImplementation(function (this: ClaudeTurns, line) {
     if (line.text === call) ms = 100;
     return read.call(this, line);
   });

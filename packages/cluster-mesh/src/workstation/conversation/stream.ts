@@ -398,7 +398,9 @@ export class ConversationStream {
         // A detach during I/O must not lose lines already consumed by the follower.
         for (const line of result.lines) {
           const step = this.#turns.liveStep;
-          this.#append(this.#turns.read(line), step);
+          const events = await this.#turns.readAsync(line);
+          if (this.#closed || !this.#turns) return;
+          this.#append(events, step);
           if (this.#resync) break;
         }
         if (result.lines.length || this.#follower.fragmentBytes) this.#lastLineAt = this.options.now();

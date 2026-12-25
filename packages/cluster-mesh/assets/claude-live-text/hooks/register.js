@@ -458,6 +458,9 @@ function follow($, step, signal) {
       return
     }
     if (piece.kind !== 'text') return
+    // A poll may have missed every sample of the preceding text block.
+    // Its continuation is safe to screen only in the joined transcript.
+    if (!apart && !end && text && piece.index !== block) return stop()
     end = false
     if (apart && piece.index <= block) attempt++
     if (apart || piece.index !== block) text = ''
