@@ -972,7 +972,7 @@ test('should show the connection commands again when the connected workstation g
   assert.equal(fixture.root.querySelector('.st-codeSnippet code')?.textContent, connectText);
 });
 
-test('an empty page says that the site resumes while it holds, and what to do once a stop is lifted', async (t) => {
+test('an empty page says that the site resumes while it holds, and leaves a lock to the card at the top of the page', async (t) => {
   const fixture = browserFixture();
   const app = mountRemote(fixture.root, fixture);
   t.after(async () => { app.dispose(); await fixture.window.happyDOM.close(); });
@@ -1001,13 +1001,12 @@ test('an empty page says that the site resumes while it holds, and what to do on
   assert.deepEqual(shown(), free);
 
   // The card at the top of the page speaks alone of a lock.
-  for (const [latch, after] of [['quarantined', free], ['killed', ['No workstation connected.', messages['stop.restart'].en]]] as const) {
+  for (const latch of ['quarantined', 'killed'] as const) {
     socket.emit(connState([latch]));
     assert.deepEqual([shown(), list()], [[], ''], latch);
     socket.emit(connState([]));
-    assert.deepEqual(shown(), after, latch);
+    assert.deepEqual(shown(), free, latch);
   }
-  assert.equal(list(), '', 'it is not said twice');
   // The workstation is back, and shares nothing yet.
   socket.emit({ ...snapshotEnd(1, 'desk', 'a'), partCount: 0, totalRows: 0 });
   assert.deepEqual([shown()[0], shown()[2]], ['No sessions available', "h2a remote on 'SESSION_NAME' --confirm on"]);
@@ -1033,13 +1032,14 @@ test('the sessions on screen stay while the site holds or is stopped, and the li
   }
   socket.emit(connState([]));
   assert.deepEqual(now(), ['', false, true]);
-  // The card says a stop. Its lift gives no session back: the workstation shares them again.
+  // The card says a stop. Its lift gives no session back: the workstation comes after it.
   socket.emit(connState(['killed']));
   assert.deepEqual(now(), ['', true, true]);
+  socket.emit({ ...snapshotEnd(3, 'studio', 'cut'), partCount: 0, totalRows: 0, offline: true });
   socket.emit(connState([]));
-  assert.deepEqual(now(), [messages['stop.restart'].en, true, true]);
-  socket.emit(snapshotPart(3, 'studio', 'b', [{ ...work, shareRevision: 'again' }]));
-  socket.emit(snapshotEnd(4, 'studio', 'b'));
+  assert.deepEqual(now(), [messages['sessions.noWorkstation'].en, false, true]);
+  socket.emit(snapshotPart(4, 'studio', 'b', [work]));
+  socket.emit(snapshotEnd(5, 'studio', 'b'));
   assert.deepEqual(now(), ['', false, true]);
 });
 

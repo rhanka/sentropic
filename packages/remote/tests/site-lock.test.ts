@@ -271,10 +271,10 @@ test('after a stop and its lift nothing opens again by itself: the workstation s
   const fresh = page(t, site);
   const all = [p, late, asleep];
   for (const other of [...all, fresh]) other.pump();
-  // The stop ended the program of the workstation too: no button here can bring it back.
-  for (const other of all) assert.deepEqual([other.shown(), other.list()], [{ ...stopped, status: en('stop.restart') }, en('stop.restart')]);
+  // Until its workstation is back, no button opens anything.
+  for (const other of all) assert.deepEqual([other.shown(), other.list()], [stopped, en('sessions.noWorkstation')]);
 
-  // A person starts it again there: its shares are gone, then come back one by one, as new ones.
+  // A person has started it again there meanwhile: its shares are gone, then come back one by one, as new ones.
   const back = site.workstation();
   site.beat();
   for (const other of [...all, fresh]) other.pump();

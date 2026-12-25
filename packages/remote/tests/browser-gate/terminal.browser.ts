@@ -134,8 +134,8 @@ test('should end the terminal with the general stop, and open its session again 
   await press('recover.reactivate');
   await confirmPasskey(await popup);
   await page.getByText(fr('recover.done'), { exact: true }).waitFor({ timeout: 5_000 });
-  await says('stop.restart');
-  assert.equal(await bar.getByRole('button', { name: fr('terminal.reopen'), exact: true }).count(), 0, 'the program of the workstation stopped too');
+  await says('terminal.closedByStop');
+  assert.equal(await bar.getByRole('button', { name: fr('terminal.reopen'), exact: true }).count(), 0, 'its workstation is not back');
   await screenshots(page, 'terminal-stop-lifted');
 
   // The person starts it again there. Its shares are gone, then this one comes back as a new one.

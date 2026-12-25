@@ -78,8 +78,6 @@ interface Options {
   getConnState?: () => ConnStateHint | undefined;
   /** The list says that the workstation of this terminal is not connected. */
   away?: () => boolean;
-  /** Everything was stopped, the program of the workstation too, and none has come since. */
-  halted?: () => boolean;
   /** What was written here and has not been sent. It outlives this terminal. */
   draft?: Draft;
   /** The session left the site: nothing that was written for it stays. */
@@ -1216,20 +1214,15 @@ export function openTerminal(parent: HTMLElement, options: Options) {
 
   /**
    * The cause of its end passes: the sentence that told it gives way to the button that opens the session again, while the
-   * site serves. After a stop its workstation has to be back first: until then a person starts it again there, and the list
-   * is the way back.
+   * site serves. After a stop its workstation has to be back first: until then the list is the way back.
    */
   function offerAgain(linked = true) {
     if (!after) return;
     const hint = linked ? options.getConnState?.() : undefined;
-    const open = hint !== undefined && serves(hint);
-    const byStop = after === 'terminal.closedByStop';
-    const halted = open && options.halted?.() === true;
-    const offered = open && !halted && !(byStop && options.away?.());
-    const say = halted ? 'stop.restart' : offered || byStop ? after : undefined;
-    if (offered === !reopen.hidden && (!say || shows(status, say))) return;
-    if (say) setText(status, say);
+    const offered = hint !== undefined && serves(hint) && !(after === 'terminal.closedByStop' && options.away?.());
+    if (offered === !reopen.hidden) return;
     if (offered) {
+      setText(status, after);
       setText(reopen, 'terminal.reopen');
       reopen.hidden = false;
     } else settleOpen();

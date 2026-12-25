@@ -25,7 +25,8 @@ export const messages = {
   'stop.sent': { en: 'Stop requested. Waiting for the answer…', fr: 'Arrêt demandé. En attente de la réponse…' },
   'stop.confirm': { en: 'Confirm stop all', fr: 'Confirmer l’arrêt' },
   'stop.cancel': { en: 'Cancel', fr: 'Annuler' },
-  'stop.explain': { en: 'Cuts remote access here and asks connected workstations to cut it too. Local programs keep running. Restarting may need someone at the workstation.', fr: 'Coupe l’accès distant ici et demande aux postes connectés de le couper aussi. Les programmes du poste continuent. Pour redémarrer, il faudra peut-être aller au poste.' },
+  // The stop is one of the site alone: nothing is said of the workstation.
+  'stop.explain': { en: 'Cuts remote access here. To reopen it, you will need your passkey.', fr: 'Coupe l’accès distant ici. Pour rouvrir, il faudra ta passkey.' },
   'stop.signedOut': { en: 'Not stopped: your session ended. Sign in, then stop again.', fr: 'Pas arrêté : ta session a expiré. Connecte-toi, puis arrête de nouveau.' },
   'stop.unconfirmed': { en: 'Stop unconfirmed. Try again. On the workstation: h2a remote kill', fr: 'Arrêt non confirmé. Réessaie. Sur le poste : h2a remote kill' },
   'stop.noAnswer': { en: 'No answer: everything may not be stopped. Try again, or run on your workstation: h2a remote kill', fr: 'Pas de réponse\u00a0: tout n’est peut-être pas arrêté. Réessaie, ou lance sur ton poste\u00a0: h2a remote kill' },
@@ -36,8 +37,6 @@ export const messages = {
   'stop.doneAt': { en: 'You stopped everything at {time}', fr: 'Tu as tout arrêté à {time}' },
   'stop.doneYesterday': { en: 'You stopped everything yesterday at {time}', fr: 'Tu as tout arrêté hier à {time}' },
   'stop.doneOn': { en: 'You stopped everything on {day} at {time}', fr: 'Tu as tout arrêté le {day} à {time}' },
-  // The stop ended the program of the workstation too, and its start clears what was shared.
-  'stop.restart': { en: 'Start Remote again on your workstation, then share your sessions again.', fr: 'Relance Remote sur ton poste, puis partage de nouveau tes sessions.' },
 
   // A quarantine, and the lift of a lock. No passkey opens a site whose key was revoked: it takes a new installation.
   'lock.quarantined': { en: 'Two connections used the same key. Check the workstation. If the key was revoked, the site will stay closed until a new installation.', fr: 'Deux connexions ont utilisé la même clé. Vérifie le poste. Si la clé a été révoquée, le site restera fermé jusqu’à une nouvelle installation.' },

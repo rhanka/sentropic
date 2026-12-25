@@ -68,8 +68,7 @@ export function sessionEmptyState(doc: Document, read: () => void) {
   let commands: string | undefined;
   let drawnCommands: string | undefined;
   let drawnLang: string | undefined;
-  let state: { visible: boolean; linked: boolean; available: boolean; why?: 'resuming' | 'halted' } =
-    { visible: false, linked: false, available: false };
+  let state = { visible: false, linked: false, available: false, resuming: false };
   const copy = action(panel, 'empty.copy', async () => {
     if (commands === undefined) return;
     const copied = commands;
@@ -91,11 +90,11 @@ export function sessionEmptyState(doc: Document, read: () => void) {
   const render = () => {
     const lang = localeOf(doc);
     panel.hidden = !state.visible;
-    again.hidden = state.why !== undefined || state.linked;
-    if (state.why) {
-      setText(title, state.why === 'resuming' ? 'terminal.resuming' : 'empty.none');
+    again.hidden = state.resuming || state.linked;
+    if (state.resuming) {
+      setText(title, 'terminal.resuming');
       commands = undefined;
-      setText(message, state.why === 'resuming' ? 'empty.resuming' : 'stop.restart');
+      setText(message, 'empty.resuming');
     } else if (!state.linked) {
       setText(title, 'empty.none');
       const missing = missingSiteValues(site);
@@ -144,9 +143,9 @@ export function sessionEmptyState(doc: Document, read: () => void) {
       failure = true;
       render();
     },
-    /** `why`: the site comes back by itself, or everything was stopped and the person starts Remote again on the workstation. */
-    update(visible: boolean, linked: boolean, available: boolean, why?: 'resuming' | 'halted') {
-      state = { visible, linked, available, why };
+    /** `resuming`: the site comes back by itself. */
+    update(visible: boolean, linked: boolean, available: boolean, resuming: boolean) {
+      state = { visible, linked, available, resuming };
       render();
     },
   };
