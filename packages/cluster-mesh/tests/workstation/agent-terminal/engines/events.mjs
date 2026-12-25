@@ -42,6 +42,7 @@ export function startup(scenario, model, names) {
   if (scenario === 'skill') init.skills = ['external'];
   if (scenario === 'mode') init.permissionMode = 'bypassPermissions';
   if (scenario === 'key') init.apiKeySource = 'ANTHROPIC_API_KEY';
+  if (scenario === 'unreported-key') delete init.apiKeySource;
   if (scenario === 'different') init.model = 'other-model';
   emit(init);
   requesting();
