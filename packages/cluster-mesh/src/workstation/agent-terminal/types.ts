@@ -68,6 +68,8 @@ export type Status = {
 export type Spent = { requests: number; input: number; output: number };
 
 export interface Screen {
+  /** Consecutive fragments of a single assistant answer. */
+  fragment?(text: string): void;
   /** `text` can hold several lines. */
   line(kind: LineKind, text: string): void;
   status(status: Status): void;
@@ -78,7 +80,7 @@ export type SessionBlock =
   | { type: 'text'; text: string }
   | { type: 'thinking'; thinking: string; signature?: string }
   | { type: 'tool_use'; id: string; name: string; input: object }
-  | { type: 'tool_result'; tool_use_id: string; content: string; is_error: boolean };
+  | { type: 'tool_result'; tool_use_id: string; content: string; is_error: boolean; unfinished?: true; truncated?: true };
 /** `model` is the author of an assistant message. */
 export type SessionMessage = { role: 'user' | 'assistant'; content: string | readonly SessionBlock[]; model?: string };
 
@@ -90,9 +92,17 @@ export type Exchange = { way: 'in'; id: string; peer: string; at: number } | { w
 /** What a conductor did, to be counted by the hour. `at` is in milliseconds. */
 export type Work = { at: number; turns: number; sent: number; tokens: number };
 
+/** Null means the program did not report the measurement. */
+export type Usage = {
+  input: number | null; output: number | null; cacheRead: number | null; cacheWrite: number | null;
+  costUsd: number | null; rounds: number | null;
+};
+
 /** One line of the journal. */
 export type SessionRecord =
   | { type: 'open'; id: string; folder: string; conductor?: true }
+  | { type: 'switch'; model: string }
+  | { type: 'usage'; requested: string; observed: string | null; usage: Usage; ignoredEvents: number }
   | { type: 'prompt'; turn: string; text: string; origin?: TurnOrigin }
   /** Address under which the other sessions reach this run of a conductor. */
   | { type: 'address'; instance: string }
@@ -118,8 +128,11 @@ export interface Session {
   work(): readonly Work[];
   /** Addresses of the runs of this conductor, with the start of each, in milliseconds. */
   addresses(): readonly { instance: string; since: number }[];
-  /** Model of the last reply, null when there is none. */
+  /** Last selection or reply, null when there is none. */
   lastModel(): string | null;
+  turnCount?(): number;
+  /** Number of the last failed turn omitted from replay, or zero. */
+  lastSkippedTurn?(): number;
   /** On disk when it settles. A rejection means that no further effect may start. */
   append(record: SessionRecord): Promise<void>;
   /** Releases the writer lock. */
@@ -166,6 +179,8 @@ export interface Loop {
 }
 
 export type ModelRow = {
+  /** Discovered locally. Only exact selection is allowed. */
+  local?: boolean;
   /** Name sent to the gateway and typed after `/model`. */
   id: string;
   provider: string;

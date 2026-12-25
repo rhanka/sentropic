@@ -53,7 +53,7 @@ export async function runTerminal(argv: readonly string[], parts: TerminalParts)
 
   /** One turn. A failure is told in one line, with the reason that the provider gave. Nothing is sent again by itself. */
   async function turn(work: (loop: Loop) => Promise<TurnEnd>, alone = false): Promise<{ ok: boolean; text: string }> {
-    const running = loop!, since = Date.now();
+    const running = loop!, since = Date.now(), skipped = session!.lastSkippedTurn?.();
     const free = keyboard?.onInterrupt(() => { running.stop(); });
     conductor?.began();
     const end = await work(running).finally(() => free?.());
@@ -63,18 +63,25 @@ export async function runTerminal(argv: readonly string[], parts: TerminalParts)
     if (end.status === 'stopped') { screen.line('notice', TEXTS.stopped); return { ok: false, text: '' }; }
     const reason = await models.explain(model!.id, since).catch(() => null);
     const kind = reason?.kind;
-    screen.line('error', kind === 'program-refused' ? TEXTS.modelRefused(model!.id, TEXTS.programRefused(reason!.code))
-      : kind === 'login' ? TEXTS.modelRefused(model!.id, TEXTS.loginNeeded) : end.cause ?? TEXTS.failed);
+    const problem = kind === 'program-refused' ? TEXTS.modelRefused(model!.id, TEXTS.programRefused(reason!.code))
+      : kind === 'login' ? TEXTS.modelRefused(model!.id, TEXTS.loginNeeded) : end.cause ?? TEXTS.failed;
+    screen.line('error', !alone && session!.lastSkippedTurn?.() !== skipped
+      ? problem + ' This question was not kept in the conversation. Ask it again.' : problem);
     // Without the owner, a question would stop the messages and the loop.
     if (!alone && (kind === 'program-refused' || kind === 'login')) {
       const next = await modelMenu(choosing, false);
-      if (next) { model = next; running.useModel(next); screen.line('notice', TEXTS.sayAgain(next.id)); }
+      if (next) { await use(next); screen.line('notice', TEXTS.sayAgain(next.id)); }
     } else if (kind === 'limit' || kind === 'unknown-model') screen.line('notice', TEXTS.otherModelHint);
     return { ok: false, text: '' };
   }
 
-  const commands = createCommands({ choosing, mask: parts.mask, memory, messages, conductor, turn, model: () => model!,
-    use: (row) => { model = row; loop!.useModel(row); },
+  async function use(row: ModelRow): Promise<void> {
+    await session!.append({ type: 'switch', model: row.id });
+    loop!.useModel(row);
+    model = row;
+  }
+
+  const commands = createCommands({ choosing, mask: parts.mask, memory, messages, conductor, turn, model: () => model!, use,
     restart: async () => { await closeSession(); await open(undefined); startLoop(); } });
 
   async function command(line: string): Promise<void | 'leave'> {

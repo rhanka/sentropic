@@ -71,12 +71,18 @@ describe('stp session on disk', () => {
     await third.close();
   });
 
-  it('keeps a turn that failed before any answer', async () => {
+  it('omits unanswered failures from replay without moving the summary boundary on restart', async () => {
     const session = await store().open();
     await write(session, prompt('hello'), { type: 'end', status: 'failed', cause: 'No gateway.' });
-    expect(session.history()).toMatchObject([{ role: 'user', content: 'hello' },
-      { role: 'assistant', content: expect.stringContaining('No gateway.') }]);
+    expect(session.history()).toEqual([]);
+    await write(session, prompt('hello'), said('welcome'), { type: 'end', status: 'done' },
+      prompt('next'), said('latest'), { type: 'end', status: 'done' }, { type: 'compact', covered: 2, summary: 'greeting' });
     await session.close();
+    const again = await store().open(session.id);
+    expect(again.history().map(m => m.content)).toEqual([expect.stringContaining('greeting'), expect.any(String),
+      'next', [{ type: 'text', text: 'latest' }]]);
+    expect(again.turnCount?.()).toBe(3);
+    await again.close();
   });
 
   it('replaces the covered messages with the summary, inside a turn too', async () => {

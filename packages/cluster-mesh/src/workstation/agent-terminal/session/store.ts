@@ -112,6 +112,7 @@ export function createSessionStore(options: SessionStoreOptions): SessionStore {
       if (!wanted) syncDirectory(dir);
 
       const append = async (record: SessionRecord) => {
+        if (record.type === 'compact') record = { ...record, covered: conversation.covered(record.covered) };
         if (closed || broken) throw new Error(closed ? 'The session is closed' : 'The session file cannot be written');
         const line = Buffer.from(JSON.stringify({ at: new Date().toISOString(), ...record }, (key, value) =>
           typeof value === 'string' && key !== 'signature' ? masked(value) : value) + '\n');
@@ -119,8 +120,8 @@ export function createSessionStore(options: SessionStoreOptions): SessionStore {
           throw new Error('The session file is full: start a new session');
         try {
           for (let sent = 0; sent < line.length;) sent += writeSync(fd, line, sent);
-          // A killed process loses nothing that is written. The flush is for a power cut: before an effect, and once a turn.
-          if (record.type === 'intent' || record.type === 'end') fsyncSync(fd);
+          // Flush before effects, before returning results, and before acknowledging a switch or turn end.
+          if (['intent', 'outcome', 'switch', 'end'].includes(record.type)) fsyncSync(fd);
         } catch (error) {
           broken = true;
           throw new Error('The session file cannot be written', { cause: error });
@@ -138,11 +139,13 @@ export function createSessionStore(options: SessionStoreOptions): SessionStore {
         addresses: () => [...conversation.addresses],
         history: () => conversation.history(),
         lastModel: () => conversation.model,
+        turnCount: () => conversation.turns,
+        lastSkippedTurn: () => conversation.lastSkippedTurn,
         async close() {
           if (closed) return;
           closed = true;
           closeSync(fd);
-          if (!conversation.turns) unlinkSync(path);
+          if (!conversation.turns && !conversation.model) unlinkSync(path);
           await release();
         },
       };
@@ -164,7 +167,7 @@ export function createSessionStore(options: SessionStoreOptions): SessionStore {
       let fd = -1;
       try {
         const { turns, title, model, conductor } = read(fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)).conversation;
-        return turns ? [{ ...row, turns, title: title || '(no words of the owner yet)', model, conductor }] : [];
+        return turns || model ? [{ ...row, turns, title: title || '(no words of the owner yet)', model, conductor }] : [];
       } catch (error) { return [{ ...row, turns: 0, title: `(${(error as Error).message})`, model: null, conductor: false }]; }
       finally { if (fd >= 0) closeSync(fd); }
     });

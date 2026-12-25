@@ -1,6 +1,6 @@
 import type { HandResult, SessionBlock, SessionMessage } from '../types.js';
 
-type AgentBlock = Exclude<SessionBlock, { type: 'thinking' }>;
+export type AgentBlock = Exclude<SessionBlock, { type: 'thinking' }>;
 export type AgentMessage = { role: 'user' | 'assistant'; content: string | readonly AgentBlock[] };
 type AgentBody = { model: string; messages: readonly AgentMessage[]; system?: string; max_tokens: number };
 
