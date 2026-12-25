@@ -118,6 +118,8 @@ test('a refusal goes back to the list, on another connection or on a new page, a
   late.refuse('timebox-expired');
   late.tap('Reconnect');
   assert.equal(late.said(), 'Connecting…');
+  late.sockets[1].ready();
+  late.sockets[1].emit(site(undefined, '1'));
   late.list(1);
   assert.deepEqual([late.said(), late.sent('term.open').length], ['Opening terminal…', 1]);
 
@@ -263,13 +265,10 @@ test('a try made during a quarantine is told the same reason, and nothing wakes 
 test('a silent database takes nothing from the screen: the page resumes by itself, once, at the right place', (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const page = open(t);
-  page.sockets[0].emit(opened);
-  page.sockets[0].emit(output);
-  page.sockets[0].emit(site(undefined, '2'));
-  page.sockets[0].handlers.close();
-  page.retry();
-  const [, socket] = page.sockets;
-  socket.ready();
+  const [socket] = page.sockets;
+  socket.emit(opened);
+  socket.emit(output);
+  socket.emit(site(undefined, '2'));
   // The lock of a restart is one more name that this page does not know: it holds, and says no more.
   for (const more of [holds, { mode: 'restricted', control: 'held', latches: ['held'], persisted: false }]) {
     socket.emit(site(undefined, '2', more));
@@ -279,7 +278,8 @@ test('a silent database takes nothing from the screen: the page resumes by itsel
   }
   page.refuse('broker-generation-unconfirmed', true, page.asked().at(-1)!.ch);
   const before = page.asked().length;
-  page.list(1);
+  socket.emit(snapshotPart(3, 'desk', 'b', [work]));
+  socket.emit(snapshotEnd(4, 'desk', 'b'));
   assert.equal(page.asked().length, before, 'nothing wakes before the site serves');
   socket.emit(site(undefined, '2'));
   const [again, ...more] = page.asked().slice(before) as { t: string; ch: number; afterSeq: number | null }[];
@@ -569,8 +569,8 @@ test('a terminal that another server of the site takes over is asked for once, w
     if (meanwhile !== 'nothing') {
       next.emit(locked ? site('quarantined', '2') : site(undefined, '2', holds));
       assert.deepEqual([page.said(), page.text()], locked ? [en('refused.node-quarantined'), ''] : [en('terminal.resuming'), 'hello']);
-      next.emit(site(undefined, '3'));
     }
+    next.emit(site(undefined, '3'));
     assert.equal(page.asked().length, 0);
     page.list(1);
     const [again] = page.asked() as { t: string; ch: number; afterSeq: number | null }[];
@@ -591,6 +591,7 @@ test('a terminal that waits for the list of another server leaves a way out when
   page.retry();
   const [, next] = page.sockets;
   next.ready();
+  next.emit(site(undefined, '2'));
   const now = () => [page.said(), page.offered().includes('Try again'), page.asked().length, page.text()];
   t.mock.timers.tick(OPEN_TIMEOUT_MS - 1);
   assert.deepEqual(now(), [en('terminal.resuming'), false, 0, 'hello']);
@@ -617,6 +618,7 @@ test('a terminal that opens on a tap before the list of another server came can 
   page.sockets[0].handlers.close();
   page.retry();
   page.sockets[1].ready();
+  page.sockets[1].emit(site(undefined, '2'));
   t.mock.timers.tick(OPEN_TIMEOUT_MS);
   page.tap('Try again');
   page.sockets[1].emit({ ...opened, ch: page.asked()[0].ch });

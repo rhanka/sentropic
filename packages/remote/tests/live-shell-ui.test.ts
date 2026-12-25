@@ -483,6 +483,7 @@ test('should keep open terminal across reconnect, send resume from last seq and 
   assert.equal(fixture.surfaces[0].disposed, false);
   const second = fixture.sockets[1];
   second.ready();
+  second.serves();
   assert.deepEqual(second.sent.find((record) => record.t === 'resume'), {
     t: 'resume', ch: 2, nodeId: 'desk', sid: work.sid,
     generation: address.generation, incarnation: address.incarnation,

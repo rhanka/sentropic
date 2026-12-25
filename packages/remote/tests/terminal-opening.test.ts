@@ -133,6 +133,7 @@ test('the name of a terminal keeps the focus while its screen is blank, and give
   view.suspend();
   same(here(), name, 'a blank screen takes no focus');
   view.resume();
+  view.served();
   opens();
   receive(kept(1, 40));
   assert.equal(here()!.id, 'terminal-output');
@@ -140,6 +141,7 @@ test('the name of a terminal keeps the focus while its screen is blank, and give
   view.suspend();
   same(here(), name, 'a cut in the middle of a loss leaves nothing on the terminal that the person reads');
   view.resume();
+  view.served();
   opens({ latestSeq: 42 });
   receive(kept(1, 42));
   assert.equal(here()!.id, 'terminal-output');
@@ -247,6 +249,7 @@ test('who has control and asks to see an opening before its end types nothing th
   view.suspend();
   assert.deepEqual([blank(), far()], [false, en('terminal.pastSeen', 50)], 'nor are they the ones of now during a cut');
   view.resume();
+  view.served();
   opens();
   receive({ t: 'term.in.synced', ch: 2, sid: address.sid, epoch: 1, syncedThroughInSeq: 0, evicted: false }, kept(21, 39));
   assert.deepEqual([types(page), far()], [[], en('terminal.pastSeen', 97)]);
@@ -312,6 +315,7 @@ test('a cut gives no opening up: the rest can come after it', (t) => {
   lasts(3 * SILENT_MS);
   assert.deepEqual([status(), blank(), said()], [en('terminal.resuming'), true, '']);
   view.resume();
+  view.served();
   opens();
   lasts(SILENT_MS - 1);
   assert.deepEqual([status(), blank(), said()], [en('terminal.opening'), true, '']);
@@ -395,6 +399,7 @@ test('a cut during an opening says the cut alone, then the opening goes on from 
   view.suspend();
   assert.deepEqual([status(), far(), blank()], [en('terminal.resuming'), undefined, true]);
   view.resume();
+  view.served();
   opens({ latestSeq: 80 });
   receive(kept(21, 60));
   assert.deepEqual([status(), blank()], [en('terminal.opening'), true], 'the program went on meanwhile');
@@ -437,6 +442,7 @@ test('a cut takes nothing off a screen that is there: what came meanwhile is wri
   view.suspend();
   assert.deepEqual(seen(), [en('terminal.resuming'), false, '1-1 ']);
   view.resume();
+  view.served();
   opens({ latestSeq: 9 });
   assert.deepEqual(seen(), [en('control.released'), false, '1-1 ']);
   for (let at = 2; at <= 9; at++) {
