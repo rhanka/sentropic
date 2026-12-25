@@ -240,7 +240,9 @@ async function stopDetachedRunnerOrReport(
       try { disableRemoteControlServing(options.root, Date.now(), "down"); }
       catch { /* The worker retries. Still withdraw the switch and grants. */ }
     }
-    if (!cancelAutomaticStart(options.root, options.env ?? process.env)) {
+    let cancelled = false;
+    try { cancelled = cancelAutomaticStart(options.root, options.env ?? process.env); } catch { /* Keep stopping. */ }
+    if (!cancelled) {
       try { disableRemoteControlServing(options.root); } catch { /* Still try to stop the process. */ }
     }
   }
