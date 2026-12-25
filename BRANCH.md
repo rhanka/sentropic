@@ -6,6 +6,7 @@
 - **Conditional Paths**: none
 
 ## Plan / Todo
+- [x] Capture all eight phone states in French light and dark and English light at 360 × 640.
 - [x] Translate known request fields, preserve values and isolate receipts from reused handles and missing agent identities.
 - [x] Specify receipt ordering, stale gestures and thread replacement against the shared examples.
 - [x] Fit answer controls, restore focus and use the Elements theme for dark mode.

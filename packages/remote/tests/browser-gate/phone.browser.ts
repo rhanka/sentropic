@@ -1167,10 +1167,10 @@ async function answering(t: TestContext, ask = command('make chart DAY=a'), titl
     /** It was answered on the workstation. */
     end() { desk.goOn([over()]); },
     /** Another request comes at once in its place, and is on screen. */
-    async next(name: string) {
+    async next(name: string, more: object = {}) {
       const before = over();
       last = name;
-      desk.goOn([before, { ...events.at(-1)!, sequence: ++at, data: { ...events.at(-1)!.data, ...command('make chart DAY=' + name), displayId: name, toolCallId: name } } as ChatEvent]);
+      desk.goOn([before, { ...events.at(-1)!, sequence: ++at, data: { ...events.at(-1)!.data, ...command('make chart DAY=' + name), displayId: name, toolCallId: name, ...more } } as ChatEvent]);
       await request.getByText('make chart DAY=' + name, { exact: true }).waitFor({ timeout: 5_000 });
     },
     /** Control without an answer: a phone gives it above the terminal. The card is then new under the finger again. `again`: the passkey is known. */
@@ -1390,4 +1390,84 @@ test('screen 19 exposes a keyboard refusal and its receipt in the accessibility 
   end();
   await no.waitFor({ state: 'detached', timeout: 5_000 });
   assert.equal(await status.evaluate(node => document.activeElement === node), true);
+});
+
+test('screen 19 shows each answer state at 360 × 640', async (t) => {
+  const example = { title: 'Rapport des ventes', prompt: 'Range le graphique dans le dossier des rapports.',
+    reply: 'Le graphique est prêt. J’ai besoin de ton accord pour lancer la commande.' };
+  const target = JSON.stringify({ command: 'cp semaine.svg rapports/', description: 'Copie le graphique dans les rapports' });
+  async function phone(t: TestContext) {
+    const session = await answering(t, { toolName: 'Bash', target, detail: 'Bash' }, ASKS, example);
+    const { page, conversation } = session;
+    await page.setViewportSize({ width: 360, height: 640 });
+    async function language(locale: string) {
+      await page.locator('.st-appChrome__localeWrap > button').tap();
+      await page.locator('#language-choices [lang=' + locale + ']').tap();
+      await page.waitForFunction(lang => document.documentElement.lang === lang, locale);
+    }
+    async function capture(state: string, key?: MessageKey) {
+      for (const [locale, colorScheme] of [['fr', 'light'], ['fr', 'dark'], ['en', 'light']] as const) {
+        if (locale === 'en') await language(locale);
+        await page.emulateMedia({ colorScheme });
+        await page.waitForFunction(mode => document.documentElement.dataset.colorMode === mode, colorScheme);
+        const text = key ? conversation.getByText(messages[key][locale].replace('{agent}', 'Claude'), { exact: true })
+          : conversation.getByRole('textbox');
+        await text.waitFor({ timeout: 5_000 });
+        await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+        assert.ok(await inSight(text), state);
+        if (!key) assert.equal(await conversation.locator('.st-chatPermission').count(), 0);
+        if (state === 'no-control') assert.ok(await inSight(page.locator('[slot=header-actions]').getByText(messages['control.refused-held'][locale])));
+        if (state === 'waiting') {
+          const fields = conversation.locator('.st-chatPermission .st-chatArgument');
+          assert.deepEqual(await fields.allTextContents(), [(locale === 'fr' ? 'Commande' : 'Command') + 'cp semaine.svg rapports/',
+            'DescriptionCopie le graphique dans les rapports']);
+        }
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 360);
+        await page.screenshot({ path: '/shots/' + state + '-' + locale + '-' + colorScheme + '.png', animations: 'disabled' });
+      }
+      await language('fr');
+    }
+    return { ...session, capture };
+  }
+
+  await t.test('replacement and withdrawal without a tap', async (t) => {
+    const { capture, next, end, sent, request } = await phone(t);
+    await capture('waiting', 'chat.answer.once');
+    await next('b');
+    await capture('replaced', 'chat.answer.once');
+    end();
+    await request.waitFor({ state: 'detached', timeout: 5_000 });
+    await capture('withdrawn');
+    assert.deepEqual(sent, []);
+  });
+
+  await t.test('expiry without a tap', async (t) => {
+    const { next, request, sent, capture } = await phone(t);
+    await next('b', { expiresAt: Date.now() + 1500 });
+    await request.waitFor({ state: 'detached', timeout: 5_000 });
+    await capture('expired');
+    assert.deepEqual(sent, []);
+  });
+
+  await t.test('control held elsewhere', async (t) => {
+    const { capture, desk, yes, control, sent } = await phone(t);
+    desk.says.control = 'refused-held';
+    await (await control(yes))();
+    await capture('no-control', 'chat.answer.unsent');
+    assert.deepEqual(sent, []);
+  });
+
+  for (const disposition of ['applied', 'uncertain']) await t.test(disposition, async (t) => {
+    const { page, capture, yes, control, answers, sent } = await phone(t);
+    answers({ status: 200, disposition });
+    const hold = Promise.withResolvers<void>();
+    await page.route('**/answers', async route => { await hold.promise; await route.fallback(); });
+    await (await control(yes))();
+    try {
+      if (disposition === 'applied') await capture('sending', 'chat.answer.sending');
+    } finally { hold.resolve(); }
+    if (disposition === 'applied') await capture('handed', 'chat.answer.applied');
+    else await capture('unknown', 'chat.answer.uncertain');
+    assert.deepEqual(sent.map(({ decision }) => decision), ['allow-once']);
+  });
 });
