@@ -326,6 +326,8 @@ An unresolved membership throws `TenantBoundaryError`.
 
 ## Claude session pane
 
+After `/clear`, the pane uses the first prompt or “Claude Code” until the name changes because it cannot distinguish a retained `/rename` from the previous topic.
+
 After Escape, an armed loop stays armed until the next Stop because the plugin cannot confirm loop changes during the interrupted turn.
 
 After `/resume`, the pane can show a blank context percentage until Claude

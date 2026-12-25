@@ -141,6 +141,7 @@
   - [x] Guard pane files by modification time when a process number is reused.
   - [x] Mark terminal returns filled only with the host screen and the last 1,000 available history lines.
   - [x] Preserve split resets across snapshots, distinguish cleared summaries and keep live pane files across clock changes.
+  - [x] Suppress carried names after `/clear` and verify distinct names on `/resume`.
   - [x] Flush pending terminal bytes before snapshots and handle registry decoder failures.
   - [x] A stale session list withholds finished session summaries as well as live ones.
   - [ ] Lot gate: as Lot 1.

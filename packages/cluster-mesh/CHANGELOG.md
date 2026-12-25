@@ -2,6 +2,8 @@
 
 ## 0.53.0 (unreleased)
 
+- After `/clear`, the pane hides the previous conversation's name even when Claude keeps it through the first question.
+
 - After a clean site shutdown, failed connections before the greeting follow
   ordinary retry delays. A lost authentication or activation reply still
   protects the workstation from a duplicate link for 47 seconds.
