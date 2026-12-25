@@ -317,6 +317,7 @@
     "tests/step-up-proof-age.test.ts",
     "tests/step-up-recovery-ui.test.ts",
     "tests/step-up-ui.test.ts",
+    "tests/stop-order-ui.test.ts",
     "tests/terminal-csp.test.ts",
     "tests/terminal-control.test.ts",
     "tests/terminal-opening.test.ts",
