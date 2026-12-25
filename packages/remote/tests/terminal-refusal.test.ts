@@ -252,12 +252,104 @@ test('a try made during a lock is told the same reason, and another lock its own
   assert.equal(page.asked().length, count, 'the next ones say nothing new');
 });
 
-test('a final refusal keeps its reason during a lock and after it, and nothing is asked again', (t) => {
+test('a silent database takes nothing from the screen: the page resumes by itself, once, at the right place', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const page = open(t);
-  page.refuse('stale-incarnation');
-  for (const latch of ['killed', 'killed', undefined] as const) {
-    page.sockets[0].emit(site(latch, latch ? '2' : '3'));
-    assert.deepEqual([page.said(), page.offered().includes('Try again'), page.asked().length], [en('refused.stale-incarnation'), false, 1]);
+  page.sockets[0].emit(opened);
+  page.sockets[0].emit(output);
+  page.sockets[0].emit(site(undefined, '2'));
+  page.sockets[0].handlers.close();
+  page.retry();
+  const [, socket] = page.sockets;
+  socket.ready();
+  // The lock of a restart is one more name that this page does not know: it holds, and says no more.
+  for (const more of [holds, { mode: 'restricted', control: 'held', latches: ['held'], persisted: false }]) {
+    socket.emit(site(undefined, '2', more));
+    page.refuse('broker-generation-unconfirmed', true, page.asked().at(-1)!.ch);
+    assert.deepEqual([page.said(), page.text(), page.offered().includes('Try again')], [en('terminal.resuming'), 'hello', true]);
+    t.mock.timers.tick(RETRY_DELAYS_MS.at(-1)!);
+  }
+  page.refuse('broker-generation-unconfirmed', true, page.asked().at(-1)!.ch);
+  const before = page.asked().length;
+  page.list(1);
+  assert.equal(page.asked().length, before, 'nothing wakes before the site serves');
+  socket.emit(site(undefined, '2'));
+  const [again, ...more] = page.asked().slice(before) as { t: string; ch: number; afterSeq: number | null }[];
+  assert.deepEqual([again.t, again.afterSeq, more.length], ['resume', 1, 0]);
+  socket.emit({ ...opened, ch: again.ch });
+  assert.deepEqual([page.said(), page.text(), page.sent('term.in').length], ['Viewing only', 'hello', 0]);
+});
+
+test('a stop ends every terminal, and nothing opens one again by itself after its lift', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const ways: Record<string, (page: ReturnType<typeof open>) => void> = {
+    'the site says it of an open one': (page) => { page.sockets[0].emit(opened); page.sockets[0].emit(output); },
+    'and closes it first': (page) => {
+      page.sockets[0].emit(opened);
+      page.sockets[0].emit({ t: 'term.exit', ch: 2, sid: work.sid, reason: 'killed' } as never);
+    },
+    // Opened during the stop: the answer of the site can come before its announce.
+    'one that was asked for': () => {},
+    'one asked for during the stop': (page) => page.refuse('killed', true),
+    'one that the page was asking for again': (page) => { page.refuse('not-available', true); },
+    'one that waits for its workstation': (page) => {
+      page.sockets[0].emit(opened);
+      page.sockets[0].emit({ ...snapshotEnd(3, 'desk', 'cut'), partCount: 0, totalRows: 0, offline: true } as never);
+    },
+  };
+  for (const [name, before] of Object.entries(ways)) {
+    const page = open(t);
+    const [socket] = page.sockets;
+    socket.emit(site(undefined, '1'));
+    before(page);
+    for (const persisted of [false, true]) {
+      socket.emit(site('killed', '2', { persisted }));
+      assert.deepEqual([page.said(), page.text(), page.offered()[0], page.offered().includes('Try again')],
+        [en('terminal.closedByStop'), '', 'Back to the list', false], name);
+    }
+    const count = page.asked().length;
+    socket.emit(site(undefined, '3'));
+    // The program of the workstation stopped too: nothing here can open anything, and nothing says the contrary.
+    assert.deepEqual([page.said(), page.offered().some((text) => /again|control/.test(text!))], [en('stop.restart'), false], name);
+    t.mock.timers.tick(60 * 60_000);
+    assert.equal(page.asked().length, count, name);
+  }
+});
+
+test('after a stop a session opens again on a tap only once its workstation is back with the same share', (t) => {
+  const page = open(t);
+  const [socket] = page.sockets;
+  const now = () => [page.said(), page.offered().includes('Open again')];
+  socket.emit(opened);
+  socket.emit(site('killed', '2'));
+  socket.emit(site(undefined, '3'));
+  assert.deepEqual(now(), [en('stop.restart'), false]);
+  // The site knows this workstation, and it is not there. Its row shows what to do, and opens nothing.
+  socket.emit({ ...snapshotEnd(3, 'desk', 'cut'), partCount: 0, totalRows: 0, offline: true } as never);
+  button(page.root, 'Back to the list').focus();
+  assert.deepEqual(now(), [en('stop.restart'), false]);
+  // It slept through the stop: its program goes on, with what it shared.
+  socket.emit(snapshotPart(4, 'desk', 'b', [work]));
+  socket.emit(snapshotEnd(5, 'desk', 'b'));
+  assert.deepEqual(now(), [en('terminal.closedByStop'), true]);
+  socket.emit({ ...snapshotEnd(6, 'desk', 'cut'), partCount: 0, totalRows: 0, offline: true } as never);
+  assert.deepEqual(now(), [en('terminal.closedByStop'), false], 'and it left again');
+  socket.emit(snapshotPart(7, 'desk', 'c', [work]));
+  socket.emit(snapshotEnd(8, 'desk', 'c'));
+  assert.equal(page.asked().length, 1, 'nothing opens by itself');
+  page.tap('Open again');
+  const [, again] = page.asked() as { t: string; ch: number; afterSeq: number | null }[];
+  assert.deepEqual([again.t, again.afterSeq, page.asked().length], ['term.open', null, 2]);
+});
+
+test('a final refusal keeps its reason during a lock and after it, and nothing is asked again', (t) => {
+  for (const lock of ['killed', 'quarantined'] as const) {
+    const page = open(t);
+    page.refuse('stale-incarnation');
+    for (const latch of [lock, lock, undefined]) {
+      page.sockets[0].emit(site(latch, latch ? '2' : '3'));
+      assert.deepEqual([page.said(), page.offered().includes('Try again'), page.asked().length], [en('refused.stale-incarnation'), false, 1], lock);
+    }
   }
 });
 
