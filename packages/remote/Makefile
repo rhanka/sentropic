@@ -49,8 +49,10 @@ REMOTE_REPO_RUN = $(REMOTE_CONTAINER) \
 # GNU tar restores the mode of the archive root, which fails on the root-owned
 # /work tmpfs: the closure extracts into a directory the container user owns.
 REMOTE_PAGE_MOUNT = --mount "type=bind,source=$(REMOTE_CANDIDATES_DIR)/page,target=/candidates/page,readonly"
-REMOTE_PAGE = mkdir -p node_modules/@sentropic/chat-ui; \
-	tar -xzf /candidates/page/sentropic-chat-ui-*.tgz -C node_modules/@sentropic/chat-ui --strip-components=1; \
+REMOTE_PAGE_FILE := sentropic-chat-ui-1.4.0.tgz
+REMOTE_PAGE_VERIFY = node -p "require(\"./package.json\").config.chatUiSha256 + \"  /candidates/page/$(REMOTE_PAGE_FILE)\"" | sha256sum -c -
+REMOTE_PAGE = $(REMOTE_PAGE_VERIFY); mkdir -p node_modules/@sentropic/chat-ui; \
+	tar -xzf /candidates/page/$(REMOTE_PAGE_FILE) -C node_modules/@sentropic/chat-ui --strip-components=1; \
 	test "$$(node -p "require(\"./package.json\").config.chatUiCandidate")" = "$$(node -p "require(\"./node_modules/@sentropic/chat-ui/package.json\").version")"
 REMOTE_STANDALONE = $(REMOTE_SERVER_TOOLS); $(REMOTE_PAGE)
 REMOTE_SERVER_TOOLS = set -eu; mkdir /work/pkg; tar -C "$$pkg" --exclude=./node_modules -cf - . | tar -C /work/pkg -xf -; cd /work/pkg; \
@@ -112,7 +114,7 @@ REMOTE_CANDIDATES_DIR := $(REMOTE_REPO_DIR)/tmp/remote-candidates
 .PHONY: pack-remote-candidates remote-page-candidate
 remote-page-candidate: check-remote-env
 	@mkdir -p "$(REMOTE_CANDIDATES_DIR)/page"
-	@rm -f "$(REMOTE_CANDIDATES_DIR)"/page/sentropic-chat-ui-*.tgz
+	@rm -f "$(REMOTE_CANDIDATES_DIR)"/page/$(REMOTE_PAGE_FILE)
 	@$(MAKE) --no-print-directory -C "$(REMOTE_REPO_DIR)" -f Makefile pack-chat-ui PACK_DESTINATION="$(REMOTE_CANDIDATES_DIR)/page" ENV=$(ENV)
 
 pack-remote-candidates: check-remote-env remote-page-candidate
@@ -122,7 +124,7 @@ pack-remote-candidates: check-remote-env remote-page-candidate
 		for sibling in contracts cluster-mesh auth-hono; do (cd /repo/packages/$$sibling && npm pack --silent --pack-destination /candidates >/dev/null); done; \
 		cp -R /repo/packages/chat-server /work/chat-server; ln -s /repo/node_modules /work/node_modules; \
 		(cd /work/chat-server && /work/node_modules/.bin/tsc -p tsconfig.json && npm pack --silent --pack-destination /candidates >/dev/null); \
-		sha256sum /candidates/*.tgz /candidates/page/*.tgz'
+		cd /repo/packages/remote; $(REMOTE_PAGE_VERIFY); sha256sum /candidates/*.tgz /candidates/page/$(REMOTE_PAGE_FILE)'
 
 # Packed-consumer topology: npm resolves the exact archives this commit would
 # publish, together, into an isolated copy of Remote; every other package comes
