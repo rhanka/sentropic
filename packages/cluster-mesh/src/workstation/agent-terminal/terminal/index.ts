@@ -1,3 +1,5 @@
+import { uncertain } from '../messages/dispatch.js';
+import { delivery, LOOK_MS } from '../messages/delivery.js';
 import type { Memory } from '../memory/index.js';
 import { configuredModel } from '../models/config.js';
 import type { Loop, ModelRow, Session, TurnEnd } from '../types.js';
@@ -20,6 +22,10 @@ export async function runTerminal(argv: readonly string[], parts: TerminalParts)
   // A conductor speaks in its own name, and only reads whoever starts it.
   const conductor = request.do === 'talk' && request.conductor ? parts.conductor ?? null : null;
   const messages = unsure && !conductor ? null : parts.messages;
+  const receiver = messages ?? (!script && env.H2A_NATIVE_PTY_SESSION ? parts.messages : null);
+  // /clear changes journals while the bridge keeps the same mailbox.
+  const previous = new Set<string>();
+  let mail: ReturnType<typeof delivery> | undefined, poller: NodeJS.Timeout | undefined;
   // Another program can type in the pane of a conductor: no choice of the owner is asked there.
   const choosing: ChoosingParts = { screen, models, keyboard: conductor ? null : keyboard, env };
   let model: ModelRow | null = null, loop: Loop | null = null, session: Session | null = null;
@@ -28,7 +34,7 @@ export async function runTerminal(argv: readonly string[], parts: TerminalParts)
   async function status(): Promise<void> {
     if (!model) return;
     let timer: NodeJS.Timeout | undefined;
-    const unread = messages && keyboard ? await Promise.race([messages.count().catch(() => null),
+    const unread = receiver && keyboard ? await Promise.race([receiver.count(mail?.seen ?? session?.mail().received).catch(() => null),
       new Promise<null>((done) => { timer = setTimeout(() => done(null), MESSAGES_WAIT_MS); })]) : null;
     clearTimeout(timer);
     screen.status({ folder, branch: parts.branch(), model: model.id, memory: memory?.state().on ? 'on' : 'off', messages: unread,
@@ -37,13 +43,22 @@ export async function runTerminal(argv: readonly string[], parts: TerminalParts)
 
   async function open(id: string | undefined): Promise<void> {
     session = await store.open(id, conductor !== null);
+    for (const { to } of session.mail().uncertain) screen.line('warning', uncertain(to));
     for (const { name } of session.unknownEffects) screen.line('warning', TEXTS.unknownEffect(name));
   }
   function startLoop(): void {
     loop = parts.openLoop({ session: session!, model: model!, memory, ...(instructions === undefined ? {} : { instructions }) });
     conductor?.serve(session!);
+    if (!conductor && receiver && keyboard) {
+      const reader = mail = delivery(session!, receiver, { line: (kind, text) => keyboard.aside(() => screen.line(kind, text)) }, undefined, previous);
+      poller = setInterval(() => { void reader.poll(); }, LOOK_MS);
+      void reader.poll();
+    }
   }
   async function closeSession(): Promise<void> {
+    clearInterval(poller);
+    mail?.stop();
+    mail = undefined;
     conductor?.stop();
     if (memory && session) await memory.end(session.id).catch(() => {});
     if (loop) await loop.close();
@@ -55,10 +70,12 @@ export async function runTerminal(argv: readonly string[], parts: TerminalParts)
   async function turn(work: (loop: Loop) => Promise<TurnEnd>, alone = false): Promise<{ ok: boolean; text: string }> {
     const running = loop!, since = Date.now(), skipped = session!.lastSkippedTurn?.();
     const free = keyboard?.onInterrupt(() => { running.stop(); });
+    mail?.pause();
     conductor?.began();
     const end = await work(running).finally(() => free?.());
     screen.settle();
     conductor?.ended(end.status);
+    await mail?.resume();
     if (end.status === 'done') return { ok: true, text: end.text };
     if (end.status === 'stopped') { screen.line('notice', TEXTS.stopped); return { ok: false, text: '' }; }
     const reason = await models.explain(model!.id, since).catch(() => null);
@@ -81,8 +98,13 @@ export async function runTerminal(argv: readonly string[], parts: TerminalParts)
     model = row;
   }
 
-  const commands = createCommands({ choosing, mask: parts.mask, memory, messages, conductor, turn, model: () => model!, use,
-    restart: async () => { await closeSession(); await open(undefined); startLoop(); } });
+  const commands = createCommands({ choosing, mask: parts.mask, memory, messages, session: () => session!, poll: () => mail!.poll(), conductor, turn, model: () => model!, use,
+    restart: async () => {
+      for (const key of mail?.seen ?? []) previous.add(key);
+      await closeSession();
+      await open(undefined);
+      startLoop();
+    } });
 
   async function command(line: string): Promise<void | 'leave'> {
     const [, name = '', rest = ''] = /^\/(\S*)\s*([\s\S]*)$/.exec(line)!;
@@ -143,7 +165,7 @@ export async function runTerminal(argv: readonly string[], parts: TerminalParts)
         if (!keyboard) { screen.line('error', TEXTS.needsTerminal(parts.absent ?? '')); return 1; } break;
       case 'answer': break;
     }
-    const trusted = await trustedFolder(parts.stateDir, folder, choosing.keyboard);
+    const trusted = await trustedFolder(parts.stateDir, folder, env.H2A_NATIVE_PTY_SESSION ? null : choosing.keyboard);
     if (trusted) {
       const { text, read, left } = projectInstructions(folder);
       if (text) { instructions = text; screen.line('notice', TEXTS.instructionsRead(read)); }
@@ -167,6 +189,7 @@ export async function runTerminal(argv: readonly string[], parts: TerminalParts)
       return ok ? 0 : 1;
     }
     if (conductor) screen.line('notice', TEXTS.conductorOn);
+    else if (env.H2A_NATIVE_PTY_SESSION) screen.line('notice', TEXTS.paneReads);
     else if (parts.absent !== null) screen.line('warning', TEXTS.readOnly(parts.absent));
     else {
       const missing = await parts.commandsMissing();
@@ -184,7 +207,7 @@ export async function runTerminal(argv: readonly string[], parts: TerminalParts)
   } finally {
     screen.settle();
     await closeSession().catch(() => {});
-    await Promise.allSettled([messages?.close(), models.stop()]);
+    await Promise.allSettled([receiver?.close(), models.stop()]);
   }
 }
 

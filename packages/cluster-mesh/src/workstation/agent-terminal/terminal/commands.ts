@@ -1,11 +1,11 @@
 import type { Conductor } from '../conductor/index.js';
 import type { Memory } from '../memory/index.js';
+import { checkText, dispatch } from '../messages/dispatch.js';
 import type { Messages } from '../messages/index.js';
-import type { Loop, ModelRow } from '../types.js';
+import type { Loop, ModelRow, Session } from '../types.js';
 import { readSend } from './arguments.js';
 import { modelMenu, namedModel, seatMenu, type ChoosingParts } from './choosing.js';
 import { TEXTS } from './texts.js';
-import { visibleLine } from './visible.js';
 
 export type Command = (rest: string) => Promise<void | 'leave'>;
 export interface CommandParts {
@@ -14,6 +14,8 @@ export interface CommandParts {
   readonly memory: Memory | null;
   /** Null: the commands that need them are refused before. */
   readonly messages: Messages | null;
+  readonly session: () => Session;
+  readonly poll: () => Promise<number>;
   readonly conductor: Conductor | null;
   readonly model: () => ModelRow;
   /** Changes the model of the conversation. */
@@ -24,7 +26,7 @@ export interface CommandParts {
 }
 
 /** What the owner types after `/`. */
-export function createCommands({ choosing, mask, memory, messages, conductor, model, use, turn, restart }: CommandParts): Readonly<Record<string, Command>> {
+export function createCommands({ choosing, mask, memory, messages, session, poll, conductor, model, use, turn, restart }: CommandParts): Readonly<Record<string, Command>> {
   const { screen, models } = choosing;
   return {
     help: async () => screen.text(conductor ? TEXTS.conductorHelp : TEXTS.commandHelp),
@@ -58,21 +60,16 @@ export function createCommands({ choosing, mask, memory, messages, conductor, mo
     async inbox() {
       // Taken away here, a message would get no answer.
       if (conductor) return screen.line('notice', TEXTS.messagesComeAlone);
-      const list = await messages!.read();
-      if (list.length === 0) return screen.line('notice', TEXTS.noMessage);
-      for (const message of list) {
-        // The frame says who speaks: a message is never shown as words of the owner.
-        screen.line('notice', TEXTS.messageFrom(visibleLine(message.from), visibleLine(message.at), message.verified, visibleLine(message.id)));
-        screen.line('message', message.text);
-      }
+      if (await poll() === 0) screen.line('notice', TEXTS.noMessage);
     },
     async loop(rest) { screen.line('notice', conductor ? conductor.loop(rest) : TEXTS.conductorOnly); },
     async seat() { screen.line('notice', conductor ? await conductor.seat() : TEXTS.conductorOnly); },
     async send(rest) {
       const send = readSend(rest);
       if (!send) return screen.line('warning', TEXTS.sendUsage);
-      await messages!.send(send.to, mask(send.text));
-      screen.line('notice', TEXTS.sent(send.to));
+      checkText(send.text);
+      const id = await dispatch(session(), messages!, send.to, mask(send.text));
+      screen.line('notice', TEXTS.sent(send.to, id));
     },
     async compact(rest) { if ((await turn((running) => running.compact(rest))).ok) screen.line('notice', TEXTS.compacted); },
     async clear() {

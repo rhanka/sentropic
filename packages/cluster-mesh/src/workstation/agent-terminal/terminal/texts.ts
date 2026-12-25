@@ -142,11 +142,12 @@ export const TEXTS = {
   peersTitle: 'Running sessions:',
   peerRow: (peer: PeerSession) => `  ${peer.name}  ${peer.folder ?? ''}`,
   sendUsage: 'Usage: /send <session> <text>. /sessions shows the names.',
-  sent: (to: string) => `Sent to ${to}.`,
+  sent: (to: string, id: string) => `Dispatched to ${to} (envelope ${id}).`,
 
   conductorAlone: '--conductor goes with nothing, -c or -r <id>.',
   conductorNewSession: 'This is a new conversation. The last one continues with: stp --conductor -c',
   conductorOnly: 'Only for stp --conductor.',
+  paneReads: 'Pane input can request work but cannot approve it. Only reading and search tools are available.',
   conductorReads: 'a conductor only reads',
   conductorNeedsMessages: 'A conductor needs the messages of h2a.',
   conductorNeedsClone: 'A conductor works in a whole clone, not in a linked worktree or a plain folder.',
