@@ -78,10 +78,7 @@ async function reap(path: string, id: string, proc: string) {
     const stat = await readFile(join(proc, String(pid), 'stat'), 'utf8').catch(error => {
       if (error.code !== 'ENOENT' && error.code !== 'ESRCH') throw error;
     });
-    if (stat !== undefined) {
-      const ticks = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19];
-      if (!predatesProcess(info.mtimeMs, ticks)) return;
-    }
+    if (stat !== undefined) return;
     await removePrivate(path, info);
   } finally { await handle.close(); }
 }

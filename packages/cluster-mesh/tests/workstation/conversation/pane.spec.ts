@@ -1,3 +1,4 @@
+import { findClaudeSession } from '../../../src/workstation/conversation/claude-session.js';
 import { FinishedRows } from '../../../src/workstation/local/h2a/runtime/remote-agent/finished-rows.js';
 import { expect, it } from 'vitest';
 import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -7,7 +8,7 @@ import { SummaryPublisher } from '../../../src/workstation/conversation/summary.
 import { pane } from '../../../src/workstation/conversation/pane.js';
 import { readLoops } from '../../../src/workstation/conversation/pane-loops.js';
 import { shared, until } from './broker.js';
-import { temporaryFolder, turnEnd, user } from './fixtures.js';
+import { fakeClaude, temporaryFolder, turnEnd, user } from './fixtures.js';
 
 it.each([
   ['busy', 'working'], ['waiting', 'waiting_human'], ['idle', 'idle'],
@@ -253,4 +254,18 @@ it('clears the previous name and text before the new transcript exists', async (
   await until(() => last()?.name === 'Claude Code' && last()?.lastLine === '' && last()?.activity === 'idle');
   claude.setSession({ sessionId: 'new-session', name: '', status: 'busy' });
   await until(() => last()?.name === 'Claude Code' && last()?.activity === 'working');
+});
+
+it('keeps a genuine blank summary across a missed transcript read', async () => {
+  const fake = fakeClaude([user('first', '123')]);
+  fake.setSession({ name: '' });
+  const sent: unknown[] = [];
+  const publisher = new SummaryPublisher(pid => findClaudeSession(pid, fake), record => { sent.push(record); return true; }, async () => true);
+  const poll = () => publisher.refresh([{ pid: fake.pid, sid: 'terminal', shareRevision: 'rev',
+    allowed: async () => true, handoff: async send => send(() => true), jobs: async () => ({ open: 1, attention: 0 }) }]);
+  await poll();
+  expect(sent[0]).toMatchObject({ name: 'Claude Code', lastLine: '', jobs: { open: 1 } });
+  unlinkSync(fake.path);
+  await poll();
+  expect(sent).toHaveLength(1);
 });

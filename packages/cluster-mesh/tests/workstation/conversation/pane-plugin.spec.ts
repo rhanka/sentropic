@@ -155,7 +155,7 @@ it('rejects a snapshot predating the process even if a legacy snapshot claims th
   expect(await readPane(env, SESSION, 4242, '1')).toBeUndefined();
 });
 
-it('sweeps private leftovers of dead and replaced processes only', async () => {
+it('sweeps private leftovers of dead processes only', async () => {
   const { env, proc } = fakeClaude([]);
   await preparePane(env);
   const put = (id: string, pid: number, stale: boolean, ext = 'json', mode = 0o600) => {
@@ -173,5 +173,26 @@ it('sweeps private leftovers of dead and replaced processes only', async () => {
   mkdirSync(join(proc, "self"));
   writeFileSync(join(proc, "self", "stat"), "readable");
   await sweepPane(env, proc);
-  expect([dead, reused, live, unsafe].map(file => existsSync(file))).toEqual([false, false, true, true]);
+  expect([dead, reused, live, unsafe].map(file => existsSync(file))).toEqual([false, true, true, true]);
+});
+
+it('keeps a live file after a clock step and reads the next event', async () => {
+  const { env, proc } = fakeClaude([]);
+  await preparePane(env);
+  mkdirSync(join(proc, 'self'));
+  writeFileSync(join(proc, 'self', 'stat'), 'readable');
+  const h = host(-1, false, join(env.HOME, '.config'));
+  h.start('/work', true);
+  await h.advance(10);
+  const file = join(env.HOME, '.config', 'sentropic', 'pane', SESSION + '.json');
+  const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 1e12);
+  try {
+    expect(await readPane(env, SESSION, 4242, '777')).toBeUndefined();
+    await sweepPane(env, proc);
+    expect(existsSync(file)).toBe(true);
+    h.fire('classic.Stop', { session_id: SESSION });
+    await h.advance(10);
+    utimesSync(file, Date.now() / 1000, Date.now() / 1000);
+    expect((await readPane(env, SESSION, 4242, '777'))?.stop).toBeDefined();
+  } finally { now.mockRestore(); }
 });
