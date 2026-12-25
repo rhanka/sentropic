@@ -186,9 +186,26 @@ timely response matching the running generation and boot can renew authority.
 
 When authority expires, grants and leases end. The same running boot can
 accept fresh control after a timely heartbeat confirms its generation and boot
-ID and any failed audit writer commits a probe. A replacement waits seven
-seconds to outlive earlier authority and requires passkey recovery if the
-previous boot was still marked running. Heartbeats never remove restrictions.
+ID. The journal must commit a probe at startup and after each outage.
+A replacement waits seven seconds to outlive earlier authority, verifies
+the current row and waits for the workstation's authenticated list. An
+interrupted drain needs no action. A missing row blocks service. The site
+logs the fault and retries while an operator restores the verified row.
+Replaying the migration cannot seed an existing table.
+
+`POST /api/v1/kill` accepts an `Idempotency-Key` or `orderId` of 16 to 64
+base64url characters. The server allocates an ID if absent and returns it
+with the result. Reuse that ID on retry. The live link receives the cut at
+once. HTTP 503 with `stop-pending` and `Retry-After` means the server cannot
+yet confirm the order. A 200 requires the committed result and a completed
+predecessor barrier. `workstationAcked` describes the separate disk receipt.
+A retry after release returns 409 without stopping the workstation again.
+
+The control row keeps the order and outcome together in `control_orders`.
+A signed workstation handshake carrying `clientMeta.killId` reports a
+local stop and receives no authority. An unseen ID is written to the site.
+The client has to retain and send this ID. An offline client that refuses
+to dial cannot report its disk flag.
 
 When a previously verified workspace stops answering, the first missed check
 starts a ten-second grace period. Expiry releases control and pauses the open
@@ -217,12 +234,12 @@ The browser keeps an admitted terminal open on these two notifications.
 terminal channel.
 
 ```json
-{"v":1,"s":14,"t":"err","ch":2,"code":"recovery-required","retryable":true,"resuming":true}
+{"v":1,"s":14,"t":"err","ch":2,"code":"broker-generation-unconfirmed","retryable":true,"resuming":true}
 {"v":1,"s":15,"t":"err","ch":2,"code":"broker-superseded","retryable":true,"resuming":true}
 ```
 
-Clock uncertainty is audited as `clock-uncertain` and sets the same
-`recovery-required` latch. Only the owner's passkey can lift it. A superseded
+Clock uncertainty is audited as `clock-uncertain`. The native clock must
+agree with PostgreSQL time on a fresh locked heartbeat. A superseded
 broker retires the channel synchronously and closes the browser socket with
 1001. On reconnect the page waits for the same terminal and share in the
 new broker's verified list before requesting its cursor. Neither path
@@ -253,7 +270,7 @@ durable `audit-probe` carries the last unwritten lease cause for that boot.
 | `superseded` | The conditional renewal matched no running row for this generation and boot. |
 
 The page receives the current restriction in `conn.state.reason`. The optional
-`conn.state.lastStop` contains `{ reason: "owner-kill" | "recovery", at: number }`.
-The time is Unix epoch milliseconds at the owner stop or when the need for
-recovery was detected. This display history survives a successful recovery.
+`conn.state.lastStop` contains `{ reason: "owner-kill", at: number }`.
+The time is Unix epoch milliseconds at the owner stop.
+This display history survives a successful owner release.
 It is absent before the first recorded stop. A temporary outage adds no stop.
