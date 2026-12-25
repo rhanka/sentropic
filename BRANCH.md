@@ -103,6 +103,7 @@
 - [ ] **Lot 4 — History on consent**
   - [x] Ask the agreement on the local terminal only; record it in the share store.
   - [x] Gate every read on it; page older messages by single-use cursor, resumed where interrupted.
+  - [x] Verify that older pages match a single transcript read, including split lines and tool results.
   - [ ] Lot gate: as Lot 1.
 
 - [ ] **Lot 5 — Stop and withdrawal**

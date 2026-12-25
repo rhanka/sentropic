@@ -16,12 +16,14 @@ export interface TranscriptPage {
   readonly fileBytes: number;
   readonly boundary: number;
   readonly before: number;
-  /** If a boundary splits one record, revisit only the prefix not yet returned. */
+  /** Negative slice end for a split record. Its suffix has already been sent. */
   readonly prefix?: number;
   readonly partial: boolean;
   readonly skipFragment: boolean;
   readonly verified: boolean;
 }
+
+const isPrompt = (event: TurnEvent) => event.kind === 'status' && event.data.status === 'user_message';
 
 /** Keep the most recent whole turns. Only the newest turn can force a partial page. */
 export async function readPage(
@@ -47,35 +49,44 @@ export async function readPage(
     const lines: TranscriptLine[] = [];
     let starts = 0;
     let verified = false;
-    let atStart = false;
     let lastComplete = 0;
     const scan = await readBack(handle, boundary, line => {
       const record = parseRecord(line, sessionId, cwd);
       if (!record && !line.oversized) return true;
       if (record) verified = true;
       lines.push(line);
+      // A revisited prompt can close the previous turn, but starts no new one here.
+      if (line.end === boundary && prefix !== undefined) return true;
       const content = fields(record?.message).content;
-      atStart = record?.type === 'user' &&
-        !(Array.isArray(content) && content.some(block => fields(block).type === 'tool_result')) &&
-        !!promptText(content) && !promptText(content)?.startsWith('[Request interrupted by user');
-      if (atStart) {
+      const prompt = record?.type === 'user' &&
+        !(Array.isArray(content) && content.some(block => fields(block).type === 'tool_result')) && promptText(content);
+      if (prompt && !prompt.startsWith('[Request interrupted by user')) {
         lastComplete = lines.length;
         starts++;
       }
-      return starts < limits.turns && lines.length < limits.events;
+      // Even a partial page needs the prompt and visible calls of its newest turn.
+      return starts < limits.turns && (!starts || lines.length < limits.events);
     }, MAX_SCAN_BYTES - (end === undefined ? size - boundary : 0), expired);
     if (expired() && !lines.length) return null;
     if (scan.before > 0 && lastComplete) lines.length = lastComplete;
-    let before = lines.at(-1)?.start ?? scan.before;
-    if (scan.before === 0) before = 0;
-    let partial = !!scan.fragment || (!lastComplete && !atStart && lines.length > 0) || (before > 0 && !lines.length);
+    const context = lines.splice(limits.events);
+    const before = context[0]?.end ?? scan.before;
+    let partial = context.length > 0 || (!lastComplete && (lines.length > 0 || before > 0));
+    for (const line of context.reverse()) {
+      // An incomplete replay could authorize a result after the call was hidden or closed.
+      if (expired()) { translator.end(); break; }
+      translator.read(line);
+    }
     const events: TurnEvent[] = [];
-    const offsets: TranscriptLine[] = [];
+    const offsets: Pick<TranscriptPage, 'before' | 'prefix'>[] = [];
     for (const line of lines.reverse()) {
       const translated = translator.read(line);
-      for (const event of line.end === boundary && prefix !== undefined ? translated.slice(0, prefix) : translated) {
+      const kept = line.end === boundary && prefix !== undefined ? translated.slice(0, prefix) : translated;
+      for (const [index, event] of kept.entries()) {
         events.push(event);
-        offsets.push(line);
+        // Count from the end. A fresh translation can gain a leading done or lose a started.
+        offsets.push(index > 0 || isPrompt(event)
+          ? { before: line.end, prefix: index - translated.length } : { before: line.start });
       }
     }
     let bytes = 0;
@@ -85,19 +96,14 @@ export async function readPage(
       if (bytes > (limits.bytes ?? 200 * 1024)) break;
       first--;
     }
-    let remaining: number | undefined;
     if (first > 0) {
-      const full = events.findIndex((event, index) => index >= first &&
-        event.kind === 'status' && event.data.status === 'user_message');
+      const full = events.findIndex((event, index) => index >= first && isPrompt(event));
       if (full >= first) first = full;
       else partial = true;
-      const line = offsets[first];
-      if (line && line === offsets[first - 1]) {
-        before = line.end;
-        remaining = first - offsets.indexOf(line);
-      } else if (line) before = line.start;
     }
-    return { events: events.slice(first), turns: translator, fileBytes: size, boundary, before,
-      prefix: remaining, partial, verified, skipFragment: false };
+    // Resume at the first event sent. Earlier lines may be results whose calls were out of reach.
+    const position = first > 0 || before > 0 ? offsets[first] : undefined;
+    return { events: events.slice(first), turns: translator, fileBytes: size, boundary,
+      before: position?.before ?? before, prefix: position?.prefix, partial, verified, skipFragment: false };
   });
 }
