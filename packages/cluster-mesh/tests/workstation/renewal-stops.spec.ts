@@ -7,6 +7,7 @@ import { REMOTE_CONTROL_ENV } from '../../src/workstation/consent/env.js';
 import { readRemoteControlKillFlag, setRemoteControlKillFlag } from '../../src/workstation/local/h2a/runtime/remote-agent/service.js';
 import { disableRemoteControlServing, readRemoteControlServingState } from '../../src/workstation/local/h2a/runtime/remote-agent/serving-state.js';
 import { readRemoteControlStatus, remoteControlStatusLine } from '../../src/workstation/local/h2a/runtime/remote-agent/status.js';
+import { writeLinkStatusFile } from '../../src/workstation/local/h2a/runtime/remote-agent/trunk-client.js';
 import { mintProof, SESSION } from '../remote/enrolment-testkit.js';
 import { day, hour, pairingSite, settle } from './fixtures/pairing-site.js';
 import { epoch } from './fixtures/rolling-link.js';
@@ -69,6 +70,53 @@ it.each(['active', 'unknown', 'unreachable'])(
     expect(socket.close).not.toHaveBeenCalled();
     link.client.stop();
   });
+
+async function refusedRenewal(runningVersion?: string) {
+  const link = await pairingSite({ runningVersion });
+  const socket = link.admit(2 * day);
+  link.advance(12 * hour, false);
+  socket.receive('pong', { at: link.store.now() });
+  link.transport.mockImplementationOnce(link.handle)
+    .mockResolvedValueOnce(Response.json({ code: 'refresh-refused' }, { status: 403 }));
+  await link.tick();
+  expect(link.requests.at(-1)?.url).toMatch(/\/status$/);
+  return link;
+}
+
+it('clears a refusal on the first accepted renewal after a client restart, before admission', async () => {
+  const link = await refusedRenewal();
+  link.client.beginStop(); // Interrupt the worker before stop() writes local-stop.
+  const restarted = link.start();
+  expect(restarted.readLinkStatus()?.reason).toBe('refresh-refused');
+  await link.tick();
+  expect(link.posts()).toHaveLength(3);
+  expect((await link.lease())?.lastRefreshedAt).toBe(link.site.clock.nowIso());
+  expect(restarted.readLinkStatus()).not.toHaveProperty('reason');
+  link.sockets[1].admit(true, 2 * day);
+  expect(remoteControlStatusLine(readRemoteControlStatus(link.box))).toContain('link=ready');
+  restarted.stop();
+});
+
+it('preserves another reason written before the refused renewal succeeds', async () => {
+  const link = await refusedRenewal();
+  expect(link.client.readLinkStatus()?.reason).toBe('refresh-refused');
+  link.advance(60_000, false);
+  link.sockets[0].receive('pong', { at: link.store.now() });
+  writeLinkStatusFile(link.box.root, { reason: 'recovery-required', updatedAt: link.store.now() });
+  await link.tick();
+  expect((await link.lease())?.lastRefreshedAt).toBe(link.site.clock.nowIso());
+  expect(link.client.readLinkStatus()?.reason).toBe('recovery-required');
+  link.client.stop();
+});
+
+it.each(['probe', 'notice'])('prioritizes verification from a %s over a renewal refusal', async source => {
+  const link = await refusedRenewal(source === 'probe' ? 'different/1.0.0' : undefined);
+  if (source === 'notice') link.sockets[0].receive('enrol.lifecycle', { kind: 'step-up-required' });
+  const status = readRemoteControlStatus(link.box);
+  expect(status.link?.reason).toBe('step-up-required');
+  expect(status.linkAdvice).toBe(renewalAdvice['step-up-required']);
+  link.client.stop();
+});
 
 it('honours a revocation made while disconnected and never opens another socket', async () => {
   const link = await pairingSite();
