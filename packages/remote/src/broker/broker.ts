@@ -155,7 +155,6 @@ export interface RecoveryChallenge {
 /** The wire name of a recovery op inside `targetId` (§2.4). */
 const recoveryWireOp: Readonly<Record<RecoveryOp, RecoveryOpWire>> = Object.freeze({
   reactivate: 'reactivate',
-  'resume-after-unclean': 'resume-after-unclean',
   unquarantine: 'unquarantine',
 });
 
@@ -1405,7 +1404,7 @@ export class RemoteBroker {
    */
   #recover(browser: Browser, record: RecoverRequest): void {
     const op = record.op;
-    if (op !== 'reactivate' && op !== 'resume-after-unclean' && op !== 'unquarantine') {
+    if (op !== 'reactivate' && op !== 'unquarantine') {
       return this.#dropBrowser(browser, 'protocol-error');
     }
     const snap = this.#controlStateStore?.snapshot();
@@ -1425,11 +1424,7 @@ export class RemoteBroker {
     // r4 M1: phase 1 evaluates `recover-init` — never the proof it creates, and
     // never `BASE` (a latch is set by definition). Before the predecessor
     // barrier completes, no challenge is issued at all.
-    const latchSet = op === 'unquarantine'
-      ? snap.quarantined
-      : op === 'resume-after-unclean'
-        ? snap.recoveryRequired
-        : snap.killed;
+    const latchSet = op === 'unquarantine' ? snap.quarantined : snap.killed;
     const init = evaluateRecoverInit({
       nowMs: now,
       sessionExpiresAtMs: browser.session.expiresAt,
@@ -2569,7 +2564,7 @@ export class RemoteBroker {
         if (consumeOpId && this.#auditGate) {
           this.#auditGate.recordOutcome('step-up-consume-outcome', {
             opId: consumeOpId,
-            outcome: result.reason === 'step-up-required' ? 'refused' : 'refused',
+            outcome: result.reason === 'step-up-required' ? 'pending' : 'refused',
             reason: result.reason === 'step-up-required' ? 'step-up-pending' : result.reason,
             connectionId: browser.id,
           });

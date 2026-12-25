@@ -28,7 +28,7 @@ export const stepUpDonePath = '/auth/step-up/done';
  * connection and lets the stored `op` drive everything.
  */
 export interface RecoveryChallengeView {
-  readonly op: 'reactivate' | 'resume-after-unclean' | 'unquarantine';
+  readonly op: 'reactivate' | 'unquarantine';
   readonly connectionId: string;
   readonly siteSessionId: string;
   readonly userId: string;
@@ -264,8 +264,6 @@ export function mountControlRoutes(app: Hono, options: ControlRoutesOptions): vo
     // branching on codes outside the frozen table.
     if (!challengeId) return jsonResponse({ ok: false, code: 'refused-state-changed' }, 409);
 
-    // The route only accepts the ops it owns: `reactivate` also covers
-    // `resume-after-unclean`, `quarantine/recover` only covers `unquarantine`.
     const challenge = options.recovery.reserveRecoveryChallenge(challengeId);
     if (!challenge) {
       // MAJOR-5: a concurrent execution holds this challenge — answer 202
@@ -300,7 +298,7 @@ export function mountControlRoutes(app: Hono, options: ControlRoutesOptions): vo
   ): Promise<Response> {
     const resolved = await resolveChallenge(
       request,
-      kind === 'reactivate' ? ['reactivate', 'resume-after-unclean'] : ['unquarantine'],
+      [kind],
     );
     if (resolved instanceof Response) return resolved;
     const challenge = resolved;
@@ -362,7 +360,7 @@ export function mountControlRoutes(app: Hono, options: ControlRoutesOptions): vo
       // proof exists, 503 on store outage, 409 for every definitive refusal.
       const mapped = mapStepUpRefusal(stepUp.reason);
       options.audit.record('step-up-consume-outcome', 1, {
-        opId: consumeOpId, phase: 'outcome', outcome: 'refused',
+        opId: consumeOpId, phase: 'outcome', outcome: mapped.status === 202 ? 'pending' : 'refused',
         reason: mapped.code,
         ...stamp,
       });
@@ -424,23 +422,13 @@ export function mountControlRoutes(app: Hono, options: ControlRoutesOptions): vo
       options.audit.record(auditEvent, 1, { opId, phase: 'outcome', outcome: 'refused', reason: mapped.code, ...stamp });
       return fail(jsonResponse({ ok: false, code: mapped.code }, mapped.status), 'cancelled');
     }
-    // Step 9: apply the outcome only under the asynchronous-completion rules:
-    // the reservation, AUTHORITY, the fence, the connection and the state
-    // must still be current. Recovery succeeded in the database while the
-    // owner is told it was refused is the failure this recheck exists to
-    // prevent — so a mismatch fences locally and persists `recovery_required`
-    // (§4.3.8 rule 7) and republishes `conn.state` before the 409.
+    // A stale completion grants nothing. Publish the committed owner action
+    // and any newer restriction, without inventing a second owner action.
     const fenceAtStep9 = options.recovery.authorizationFence();
     const after = options.controlState.snapshot();
     if (after.stateGeneration !== result.stateGeneration || options.controlState.pendingRestrictive() ||
         fenceAtStep9 !== challenge.authorizationFence || !authorityOk() ||
         !options.recovery.isConnectionLive(challenge.connectionId, challenge.siteSessionId)) {
-      try {
-        await options.controlState.restrict('recovery_required', { reason: 'recovery-fence-moved' });
-      } catch {
-        // The 409 below already reports the fence loss; a failed re-restrict
-        // leaves the pending flags to fence the data plane until retried.
-      }
       options.recovery.refreshConnState();
       options.audit.record(auditEvent, 1, { opId, phase: 'outcome', outcome: 'refused', reason: 'refused-state-changed', ...stamp });
       return fail(jsonResponse({ ok: false, code: 'refused-state-changed' }, 409), 'cancelled');
@@ -456,9 +444,8 @@ export function mountControlRoutes(app: Hono, options: ControlRoutesOptions): vo
     const latches: string[] = [
       ...(after.killed ? ['killed'] : []),
       ...(after.quarantined ? ['quarantined'] : []),
-      ...(after.recoveryRequired ? ['recovery-required'] : []),
     ];
-    const control = after.killed ? 'killed' : after.quarantined ? 'quarantined' : after.recoveryRequired ? 'recovery-required' : 'active';
+    const control = after.killed ? 'killed' : after.quarantined ? 'quarantined' : 'active';
     return jsonResponse({
       ok: true,
       control,
@@ -530,16 +517,12 @@ export function mountControlRoutes(app: Hono, options: ControlRoutesOptions): vo
       // MINOR-1: the targeted latch must still be set — an acquire ticket
       // redeemed after a kill burns a ceremony whose proof can never be
       // consumed, so a recovery ticket without its latch is wasted too.
-      const targeted = intent.op === 'unquarantine'
-        ? snap.quarantined
-        : intent.op === 'resume-after-unclean'
-          ? snap.recoveryRequired
-          : snap.killed;
+      const targeted = intent.op === 'unquarantine' ? snap.quarantined : snap.killed;
       if (!targeted) return startRefused();
     } else {
       // MINOR-1: an acquire ceremony never starts while any latch is set.
       const snap = options.controlState.snapshot();
-      if (snap.killed || snap.quarantined || snap.recoveryRequired) return startRefused();
+      if (snap.killed || snap.quarantined) return startRefused();
     }
     // The library's own Response (303 + step-up cookie); never a client value.
     return options.stepUpCeremony.beginStepUp(request, {

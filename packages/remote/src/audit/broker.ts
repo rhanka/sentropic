@@ -45,7 +45,7 @@ export function isBrokerLeaseLoss(event: BrokerEvent): boolean {
 export interface BrokerReceiptMeta {
   readonly opId?: string;
   readonly phase?: 'intent' | 'outcome';
-  readonly outcome?: 'applied' | 'refused' | 'uncertain';
+  readonly outcome?: 'pending' | 'applied' | 'refused' | 'uncertain';
   readonly reason?: string;
   readonly nodeId?: string;
   readonly sid?: string;
@@ -158,7 +158,7 @@ export function sanitizeReceipt(
   if (meta) {
     if (typeof meta.opId === 'string') clean.opId = meta.opId;
     if (meta.phase === 'intent' || meta.phase === 'outcome') clean.phase = meta.phase;
-    if (meta.outcome === 'applied' || meta.outcome === 'refused' || meta.outcome === 'uncertain') {
+    if (meta.outcome === 'pending' || meta.outcome === 'applied' || meta.outcome === 'refused' || meta.outcome === 'uncertain') {
       clean.outcome = meta.outcome;
     }
     if (typeof meta.reason === 'string' && (!chat || chatReasons.has(meta.reason))) clean.reason = meta.reason;

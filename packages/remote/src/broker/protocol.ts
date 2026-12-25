@@ -247,7 +247,7 @@ export interface ConnState {
  * connection, not to a channel — so it travels on the connection-level `ch: 0`
  * that already carries `hello` and `kill`.
  */
-export type RecoveryOpWire = 'reactivate' | 'resume-after-unclean' | 'unquarantine';
+export type RecoveryOpWire = 'reactivate' | 'unquarantine';
 export interface RecoverRequest {
   t: 'ctl.recover';
   ch: 0;
