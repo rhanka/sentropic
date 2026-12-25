@@ -16,6 +16,8 @@ export type PaneItem = Omit<PaneTreeNode, 'scope' | 'kind' | 'children'> & {
 export type PaneWords = {
   title: string; navigation: string; resize: string;
   expand: string; collapse: string; open: string;
+  /** Provide a disclosure label to fold an unavailable, empty activity area. */
+  activity?: string;
   decisions: string; tracking: string;
   decisionsUnavailable: string; trackingUnavailable: string;
 };

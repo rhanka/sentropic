@@ -15,6 +15,7 @@
 - [x] BRA0-EX1. The published archive needs a compiled pane and external CSS. Build them with locked peers, align the version in the root lock and qualify the correct archive in CI. Revert the build and qualification changes with the export.
 
 ## Plan / Todo
+- [x] Offer a compact disclosure for empty unavailable activity and verify the single design system in the compiled pane.
 - [x] Build chat-ui 1.4.0 with the locked DOM peers and verify the Svelte version, source, runtime count and property exclusion. Registry version 1.3.0.
 - [x] Qualify design-system-svelte 0.74.0 alongside the existing peer range. Use a direct npm alias in private Remote to avoid the optional Cluster Mesh 0.34 peer conflict.
 - [x] Retire the proof recipe after the guarded pack passed on the real chat-ui target.
