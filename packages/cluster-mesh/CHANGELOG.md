@@ -2,6 +2,10 @@
 
 ## 0.52.0
 
+- A second `up` in the same CLI process now returns `ok: false` with
+  `runner-lock-held` and “Remote is already running.” It previously returned
+  `ok: true` with `already-running` and the process ID. The service still
+  returns success when its own `isAgentRunning` check detects a running agent.
 - Remote masks recognized secrets on the workstation before sharing a
   conversation. The local consent prompt warns that values continued on the
   next line can still escape detection. Terminal output remains raw.
