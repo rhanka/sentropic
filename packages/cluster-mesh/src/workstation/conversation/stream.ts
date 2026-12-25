@@ -55,8 +55,9 @@ export class ConversationStream {
   readonly #receipts: TurnEvent[] = [];
 
   constructor(readonly identity: string, sid: string, readonly options: StreamOptions) {
-    this.#log = new ConversationJournal(sid);
-    if (options.sendWaitNotices) this.#notices = new WaitNotices();
+    const canAnswer = () => !!options.sendWaitNotices && options.liveText?.answersEnabled() === true;
+    this.#log = new ConversationJournal(sid, canAnswer);
+    if (options.sendWaitNotices) this.#notices = new WaitNotices(canAnswer);
   }
 
   get producer() { return this.#log.producer; }

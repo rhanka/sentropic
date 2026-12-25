@@ -19,6 +19,13 @@ const answerId = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-
 const liveName = /^(want|live|ask|part)$/;
 const same = (a: Stats, b: Stats) => a.dev === b.dev && a.ino === b.ino;
 
+// Presence alone stops answers, including a dangling link. The reply file
+// and the marker must be checked in the same pinned directory at publication.
+function answersEnabled(folder: string) {
+  try { return !!folder && !lstatSync(folder + '/answers.off', { throwIfNoEntry: false }); }
+  catch { return false; }
+}
+
 function lookup(path: string): Promise<Stats | undefined> {
   return lstat(path).catch(error => { if (error.code !== 'ENOENT') throw error; return undefined; });
 }
@@ -164,6 +171,7 @@ function publish(dir: FileHandle, session: string, id: string, body: string): Pu
         let pending = false;
         try {
           if (partLeft) removePart();
+          if (!retract && !answersEnabled('/proc/self/fd/' + folder)) retract = true;
           if (!retract && (partLeft || ours(answer))) { pending = true; return null; }
           const withdrawn = retract && ours(answer) && withdraw();
           if (retract && partLeft && ours(part, 2) && ours(answer, 2)) unlinkSync(answer);
@@ -200,6 +208,7 @@ class Request {
   #dir?: FileHandle;
   #want?: FileHandle;
   readonly #readings = new WeakMap<object, Stats>();
+  #published?: string;
   #first = true;
   #issued = false;
   #scan?: Dir;
@@ -302,6 +311,9 @@ class Request {
   publish(ask: LiveAsk, id: string, body: string): Publication {
     const reading = this.#readings.get(ask);
     if (!reading || !this.#want || !this.#dir || !this.notices || !answerId.test(id)) return 'stale-request';
+    // The hook can still be refreshing .ask after we collected .taken.
+    // All readers share this guard, including after an unproved handoff.
+    if (this.#published === id) return 'already-answered';
     try {
       const marker = Buffer.alloc(1);
       const want = lstatSync(this.path + '.want');
@@ -310,7 +322,10 @@ class Request {
           readSync(this.#want.fd, marker, 0, 1, 0) !== 1 || marker.toString() !== '?' ||
           !privateFile(latest) || !same(reading, latest) || latest.ctimeMs !== reading.ctimeMs ||
           latest.size !== reading.size || !owned(fstatSync(this.#dir.fd), 0o700)) return 'stale-request';
-      return publish(this.#dir, this.session, id, body);
+      if (!answersEnabled(pinned(this.#dir))) return 'stale-request';
+      const receipt = publish(this.#dir, this.session, id, body);
+      if (typeof receipt !== 'string') this.#published = id;
+      return receipt;
     } catch { return 'stale-request'; }
   }
 
@@ -351,6 +366,8 @@ export class LiveTextFiles {
     const root = env.XDG_CONFIG_HOME || (env.HOME && env.HOME + '/.config');
     this.#folder = root && isAbsolute(root) && !root.split('/').includes('..') ? root + '/sentropic/live-text' : '';
   }
+
+  answersEnabled() { return answersEnabled(this.#folder); }
 
   /** Includes readers already detached by a socket close, even during a reconnect. */
   async settled(): Promise<void> {

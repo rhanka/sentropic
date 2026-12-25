@@ -53,7 +53,7 @@ export class ConversationJournal {
   readonly #journal: Entry[] = [];
   #journalBytes = 0;
 
-  constructor(readonly sid: string) {}
+  constructor(readonly sid: string, private readonly canAnswer: () => boolean = () => false) {}
 
   get pending() { return this.#pending.length > 0; }
 
@@ -140,7 +140,7 @@ export class ConversationJournal {
   capabilities(count: number, partial: boolean): void {
     this.#partial = partial;
     this.#revision++;
-    const answers = SEND_ANSWERS ? 'installed-qualified' : 'unavailable';
+    const answers = SEND_ANSWERS && this.canAnswer() ? 'installed-qualified' : 'unavailable';
     this.append([screenedEvent(`view:${this.#revision}`, 'status', { status: 'capabilities', metadata: {
       revision: this.#revision, readyForInput: false, liveBoundary: this.#last + 1 + count,
       ...(partial ? { reason: 'partial-history' } : {}),
