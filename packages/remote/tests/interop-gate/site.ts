@@ -3,7 +3,12 @@
 import { randomUUID } from 'node:crypto';
 import type { Tier } from '../browser-gate/tier.ts';
 
-export interface KillAnswer { readonly fenced: boolean; readonly persisted: boolean; readonly enforced: boolean }
+export interface KillAnswer {
+  readonly fenced: boolean;
+  readonly persisted: boolean;
+  readonly enforced?: boolean;
+  readonly workstationAcked?: boolean;
+}
 
 /** One owner session on the site: its cookies, as a browser keeps them. */
 function session(tier: Tier) {
