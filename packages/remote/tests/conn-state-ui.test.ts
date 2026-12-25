@@ -13,7 +13,7 @@ import {
   stoppedHere,
 } from '../src/ui/catalogue/conn-state.ts';
 import { t as say } from '../src/ui/i18n/text.ts';
-import { readKillResult, stoppedAt } from '../src/ui/session-controls/kill.ts';
+import { readKillResult, readStopAnswer, stoppedAt } from '../src/ui/session-controls/kill.ts';
 
 // r4 §2.4 step 0: the frame of the site, with its ordered latches and its required-but-nullable generation.
 function connStateFrame(names: readonly string[], extra: Record<string, unknown> = {}) {
@@ -136,6 +136,25 @@ test('should read the kill result with fenced, persisted and workstationAcked as
   assert.equal(readKillResult({ persisted: true, workstationAcked: true }), null);
   // A numeric stateGeneration is not accepted: decimal string only.
   assert.equal(readKillResult({ fenced: true, persisted: true, workstationAcked: true, stateGeneration: 7 }), null);
+});
+
+test('should take a stop for done only on its whole confirmation, under its own number', () => {
+  const orderId = 'order-0123456789';
+  const done = { ok: true, fenced: true, persisted: true, enforced: true, stateGeneration: '9007199254740993', orderId };
+  // Without a word of the workstation: a stop is one of the site alone.
+  assert.equal(readStopAnswer(200, done, orderId), 'confirmed');
+  for (const lacks of [{ ok: false }, { fenced: 'true' }, { persisted: false }, { enforced: undefined }, { stateGeneration: 7 },
+    { stateGeneration: null }, { orderId: 'order-9876543210' }, { orderId: undefined }]) {
+    assert.equal(readStopAnswer(200, { ...done, ...lacks }, orderId), undefined, JSON.stringify(lacks));
+  }
+  const refused = { ...done, ok: false };
+  assert.equal(readStopAnswer(503, { ...refused, code: 'stop-pending' }, orderId), 'writing', 'written, and not applied yet');
+  assert.equal(readStopAnswer(409, { ...refused, code: 'order-lifted' }, orderId), 'lifted');
+  assert.equal(readStopAnswer(409, { ...refused, code: 'order-conflict' }, orderId), 'conflict');
+  for (const [status, body] of [[409, refused], [409, { code: 'order-lifted' }], [503, refused], [500, { ...refused, code: 'order-lifted' }],
+    [401, null], [200, 'ok'], [200, undefined]] as const) {
+    assert.equal(readStopAnswer(status, body, orderId), undefined, `${status} settles nothing`);
+  }
 });
 
 test('should say the hour of a stop alone for today, and its day before that', () => {
