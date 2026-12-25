@@ -34,7 +34,7 @@ export const ownEnvironment = (env: Env): NodeJS.ProcessEnv =>
 
 /** Public facts of one account. Its name and its identifier are left out. */
 export interface Account {
-  /** `mistral-vibe`, `muse`, `cloud-code`, `codex`, `claude-code`. */
+  /** Provider identifier from the account list. See SEATS for those stp can enrol. */
   readonly seat: string;
   readonly status: string;
   readonly createdAt: string;
