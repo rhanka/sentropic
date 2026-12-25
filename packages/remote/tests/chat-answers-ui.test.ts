@@ -33,7 +33,7 @@ const told = ({ event, data }: any): ChatEvent => ({ type: event, ...data });
 /** The turn of a card. The two cards of 8 KiB have a record only: the site gives the first one a handle. */
 function turnOf({ page, record }: any): ChatEvent[] {
   const { turnId, data } = record.payload;
-  const asked = page ? told(page) : { type: 'status', streamId: turnId, sequence: 2, data: { state: data.status, ...data.metadata, approvalId: 'm'.repeat(32) } } as ChatEvent;
+  const asked = page ? told(page) : { type: 'status', streamId: turnId, sequence: 2, data: { state: data.status, ...data.metadata, approvalId: data.metadata.requestId && 'm'.repeat(32) } } as ChatEvent;
   return [{ type: 'status', streamId: asked.streamId, sequence: 1, data: { state: 'started' } } as ChatEvent, asked];
 }
 
@@ -113,7 +113,7 @@ test('each card of the examples shows every field and its buttons', async (t) =>
     await tell(...turnOf(card));
     const args = [...root.querySelectorAll('.st-chatPermission .st-chatArgument')].map((arg) => [...arg.children].map((part) =>
       part.children.length ? [...part.children].map(lineOf).join('\n') : part.textContent).join(': '));
-    assert.deepEqual([args, buttons()], shown[name] ?? [[], [THERE]], name);
+    assert.deepEqual([args, buttons()], shown[name] ?? [[], [card.page?.data.data.toolName === 'unknown' ? 'Ouvrir le terminal' : THERE]], name);
     assert.equal(text('.st-chatPermission__actions, .st-chatPermission__status').length, shown[name] ? 2 : 0, name);
     if (name === 'question') assert.deepEqual(text('.st-chatPermission__request > p'), ['La même qu’en production', 'Plus rapide, moins fidèle', 'Des objets en mémoire']);
     // The third one is typed in the command, as six letters: it has no mark.
@@ -252,6 +252,7 @@ test('nothing leaves for a card that is not there any more, nor after control wa
   const ways: Record<string, (f: Awaited<ReturnType<typeof reading>>) => unknown> = {
     'another card takes its place': (f) => f.tell(...turnOf(cards.edit)),
     'it is over': (f) => f.tell({ type: 'status', ...data }),
+    'the terminal was opened and closed': (f) => { button(f.root, 'Terminal').click(); button(f.root, 'Conversation').click(); },
     'the terminal is on screen': (f) => button(f.root, 'Terminal').click(),
     'the revision changes': (f) => f.say({ ...able, revision: 5 }),
     'control is refused': (f) => f.socket.emit({ ...address, t: 'term.ctl.state', state: 'refused-held' }),
@@ -310,7 +311,7 @@ test('a card has its buttons only while the workstation says that it takes an an
     bare = drawn(f);
   });
   for (const more of [{ approvalId: '' }, { argsDigest: '' }, { approvalId: 'short' }, { argsDigest: 'bad' }]) await t.test('half a handle', async (t) => assert.equal(drawn(await reading(t, but(cards.bash, more))), bare));
-  const words = { 'neither': never, 'whole requests only': { ...never, completePermissionContext }, 'answers only': { ...never, permissionResponse }, 'not a word of them': unsaid, 'another word': { ...able, permissionResponse: 'available' } };
+  const words = { 'missing revision': { ...able, revision: undefined }, 'invalid revision': { ...able, revision: 2.5 }, 'neither': never, 'whole requests only': { ...never, completePermissionContext }, 'answers only': { ...never, permissionResponse }, 'not a word of them': unsaid, 'another word': { ...able, permissionResponse: 'available' } };
   for (const [name, says] of Object.entries(words)) await t.test(name, async (t) => {
     const f = await reading(t, cards.bash);
     f.take();
@@ -422,4 +423,40 @@ test('an unrelated HTTP receipt cannot confirm another card', async (t) => {
   assert.equal(f.said(), UNCERTAIN);
   await f.tell(told(examples.answers[0].receipt.page));
   assert.equal(f.said(), APPLIED);
+});
+
+test('an option keeps its selection and a single status through language changes', async (t) => {
+  const f = await reading(t, cards.question);
+  f.take();
+  const { approvalId } = cards.question.page.data.data;
+  f.site.next.writes.push(Response.json({ approvalId, disposition: 'pending' }, { status: 202 }));
+  const selected = button(f.root, 'SQLite');
+  selected.focus();
+  await f.tap('SQLite');
+  assert.equal(selected.getAttribute('aria-pressed'), 'true');
+  f.root.ownerDocument.documentElement.lang = 'en';
+  localizeTexts(f.root);
+  await f.say(able);
+  await f.wait();
+  assert.equal(f.said(), 'Waiting for the workstation…');
+  assert.equal(f.root.ownerDocument.activeElement === selected, true);
+  assert.equal(f.root.querySelectorAll('.st-chatPermission [role=status]').length, 1);
+  await f.back([{ approvalId, disposition: 'refused' }]);
+  assert.equal(f.said(), 'This answer didn’t reach Claude.');
+  assert.equal(f.posts().length, 1);
+});
+
+test('an ambiguous, masked or truncated request never offers a phone answer', async (t) => {
+  for (const more of [{ reason: 'choices-unavailable' }, { masked: true }, { truncated: true }]) {
+    await t.test(Object.keys(more)[0], async (t) => {
+      const f = await reading(t, but(cards.bash, more));
+      assert.deepEqual(f.buttons(), [THERE]);
+    });
+  }
+});
+
+test('another agent never offers a Claude answer', async (t) => {
+  const f = await conversation(t, { says: able, story: turnOf(cards.bash) });
+  assert.equal(f.root.querySelector('.st-chatPermission__title')?.textContent, 'The agent asks for your permission');
+  assert.equal(f.root.querySelector('.st-chatPermission__actions'), null);
 });

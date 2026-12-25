@@ -60,6 +60,8 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
   const unfolded = new Set<string>();
   const asked = new Map<string, { readonly from: string; readonly args: readonly ChatArgument[] }>();
   const cards = new Map<string, Permission>();
+  const generations = new WeakMap<NonNullable<Permission['card']>, number>();
+  let generation = 0;
   let drawn = new Map<string, { readonly from: string; readonly message: ChatMessage }>();
   let reading: Reading | undefined;
   // The calls of the answers that have just left the screen. Another answer can tell one of them again: it is the same, and stays open.
@@ -113,7 +115,8 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
   function permissionOf(message: Message, block: Permission, agent: string): ChatBlock {
     const waits = reading!.requests.includes(block);
     // Told again, a request has another card: it is a new one, also under the finger.
-    const id = number([message.key, block.key, block.card?.approvalId, reading!.revision].join(' '));
+    if (block.card && !generations.has(block.card)) generations.set(block.card, ++generation);
+    const id = number([message.key, block.key, block.card && generations.get(block.card), reading!.revision].join(' '));
     const { value: chosen, said = [], step } = reading!.given?.(block) ?? {};
     const open = !step || step === 'unsent';
     const who = agent === 'Claude' ? agent : t(doc, 'chat.agent');

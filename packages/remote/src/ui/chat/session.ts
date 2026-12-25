@@ -54,7 +54,7 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
   const feed = conversationFeed({ sid, fetcher, changed, receipt: heard, disconnected: () => given.cut() });
   /** The requests that wait. Of what was asked before a cut, nobody knows whether it still does. */
   const asking = (messages: readonly Message[]) => stateNow(!messages.length) === 'live' && !feed.reading ? requestsOf(current(messages.at(-1))) : [];
-  const eligible = (requests: readonly Permission[]) => agent() === 'Claude' && terminal.snapshot().mapped ? requests.filter(feed.takes) : [];
+  const eligible = (requests: readonly Permission[]) => requests.length === 1 && agent() === 'Claude' && terminal.snapshot().mapped ? requests.filter(feed.takes) : [];
   const given = answers(sid, fetcher, terminal, () => ({
     requests: doc.hidden || parent.closest('[hidden], [inert]') ? [] : eligible(asking(feed.messages)), revision: feed.capabilities?.revision,
   }), draw);
