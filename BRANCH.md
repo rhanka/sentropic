@@ -12,12 +12,13 @@
 - **Conditional Paths**: none
 
 ## Plan / Todo
+- [x] Separate the page's durable killed state from the worker's retryable refusal on a returning heartbeat. All three PostgreSQL cases passed for an external stop, quarantine and revocation.
 - [x] Keep the same boot on a late claim response, including a missing row returning between queries. Verify the real winner still fences its predecessor. Pin the two changed source digests and document the stop contract.
 - [x] Bind both listeners before database work. Refuse HTTP and browser admission except authenticated emergency stops until a successful claim. Nine real PostgreSQL cases passed, including a blocked boot and 30 seconds of refused logins.
 - [x] Report the active stop order on pending and committed connections. Rework the three crash windows around PostgreSQL itself and verify replay, release and handover on nine database cases.
 - [x] Cut paired links silently and refuse with a five-second retry before ready. Send kill only on removal and read its matching reply even behind in-flight data. Covered by 94 startup, composition and wire tests.
 - [x] Reproduce V2's unwanted kill and signed metadata authority. Exercise the removal reply and next admission on real PostgreSQL.
-- [x] Limit signed workstation reports to a stop. Require owner authority for a permanent ban. Refuse reports by an already revoked key.
+- [x] V3 supersedes the V2 signed workstation report. Ignore workstation stop metadata and require an authenticated owner order for removal.
 - [x] Use the shared control store interface for optional PostgreSQL link tracking. Confirm that no screen changed.
 - [x] Bind authenticated link keys to the current broker before admission and retain stop targets across takeover until release. Pin the updated renders and check two running predecessors.
 - [x] Pin the observed predecessor before claiming, retry interrupted enrolment startup, and correlate stop audit outcomes with the original order across retries.
@@ -28,14 +29,14 @@
 - [x] Check PostgreSQL time against each native lease window. Require a locked renewal after discontinuity. Narrow old page requests at the broker.
 - [x] Exercise a wrong but stable UTC offset, two sequential rollouts and real audit recovery. Remove restart-only permit expectations from PostgreSQL tests.
 - [x] Require a committed audit write at start and on recovery. Keep the stop listener up during a database or audit failure.
-- [x] Send the same order number to the workstation and database. Report 503 stop-pending until saved, and refuse a lifted order without cutting a new link.
+- [x] Write the order number to the database. V3 sends it to the workstation only for removal. Report 503 stop-pending until saved, and refuse a lifted order without cutting a new link.
 - [x] Serialize database writes and reconcile each order by its own receipt after a timeout or retry.
 - [x] Keep each pending order distinct. A stale heartbeat cannot erase a pending cut or reapply a released stop.
 - [x] Record owner releases with their audit operation ID and resolve ambiguous replies by ID. Keep legacy workstation errors terminal.
 - [x] Reserve the stopped banner and terminal exits for committed restrictions. Reconfirm held observations without a restart ceremony.
 - [x] Ignore the technical flag on reads and clear legacy values on claim unless a human restriction remains. Keep the column for rollback.
 - [x] Seed once and retry a missing or interrupted claim with a stable boot identity. Clear only obsolete restart state.
-- [x] Add child-server SIGKILL witnesses around real PostgreSQL commits and the workstation acknowledgement.
+- [x] Add child-server SIGKILL witnesses around real PostgreSQL commits and the acknowledgement to the page.
 - [x] Merge the M1a rollback at bb07ad9ea0. Preserve the page unchanged. Confirm the four latch causes and audit regressions.
 - [x] Require durable order receipts, a writing journal and a fresh clock proof. Exercise missing state and workstation stops in migration-job-pg.test.ts.
 - [x] Remove the crash, clock and post-permit latches. Verify claim, takeover, hold and automatic resume on PostgreSQL.
@@ -44,6 +45,7 @@
 - [x] Prepare the draft on M1a and document the workstation dependency and rollback. Production needs owner approval.
 
 ## Feedback Loop
+- [x] V3 on 24 December. The page in #1361 belongs to ds. It must retain and retry an unconfirmed order before any open and read workstationAcked only on removal. The wire contract and final ConnState are in #1364.
 - [x] V2 supersedes BRNG-EX1. Keep M1a's reverted page byte-for-byte and leave the dormant legacy copy with ds.
 
 # Feature: Resume opens, gaps and stop state after a database silence (`fix/remote-m1a-resume-ui`)
