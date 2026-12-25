@@ -140,14 +140,16 @@ export function createSiteLoginAdapter(options: SiteLoginAdapterOptions): SiteLo
             options.audit.record('upgrade-refused');
             return new Response(null, { status: 401, headers: { 'Cache-Control': 'no-store' } });
           }
-          let id = request.headers.get('Idempotency-Key');
+          const validOrder = (value: unknown) =>
+            typeof value === 'string' && /^[A-Za-z0-9_-]{16,64}$/u.test(value) ? value : undefined;
+          let id = validOrder(request.headers.get('Idempotency-Key'));
           let revokeKey = false;
           try {
             const text = await request.text();
             if (text.trim().length > 0) {
               const parsed = JSON.parse(text) as Record<string, unknown>;
               revokeKey = parsed.revokeKey === true;
-              if (typeof parsed.orderId === 'string') id ??= parsed.orderId;
+              id ??= validOrder(parsed.orderId);
             }
           } catch {
             // Malformed optional body never blocks emergency kill.
@@ -155,7 +157,7 @@ export function createSiteLoginAdapter(options: SiteLoginAdapterOptions): SiteLo
           // S3 / Review #5: kill runs OUTSIDE health.runMutation so outages never block it.
           // Older pages omit the ID. Mint it once at intake, including for
           // a malformed optional body, and use it for every database retry.
-          const orderId = id && /^[A-Za-z0-9_-]{16,64}$/u.test(id) ? id : randomBytes(16).toString('base64url');
+          const orderId = id ?? randomBytes(16).toString('base64url');
           const result = await kill({ orderId, revokeKey, siteSessionId: session.siteSessionId });
           // §4.3.3: fenced / persisted / workstationAcked reported separately.
           const body: KillWireResult = result ?? {
