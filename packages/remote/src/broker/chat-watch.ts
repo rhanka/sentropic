@@ -44,9 +44,15 @@ export class ChatWatch {
 
   get closed() { return this.#closed; }
 
-  /** The workstation may still send one record of any size, a receipt included, without new credit. */
+  /**
+   * The workstation may still send one record of any size, a receipt included, without new credit,
+   * and the page has read everything received. The site cannot see what the workstation has already
+   * sent against the remaining credit: with undrained records, the frames that cross the write can
+   * take the last slot and the receipt waits for a grant that only the stalled page can trigger.
+   * A drained window is granted afresh, so a crossing receipt waits at most for a page that reads.
+   */
   canDeliver(): boolean {
-    return !this.#closed && this.#live() && this.#credit.canSend(RECEIPT_BYTES);
+    return !this.#closed && this.#live() && this.#pending === 0 && this.#credit.canSend(RECEIPT_BYTES);
   }
 
   start(clock: BrokerClock, discoveryMs: number): boolean {

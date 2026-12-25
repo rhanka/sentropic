@@ -170,6 +170,8 @@ export function createRemoteServer<Router>(options: Options<Router>) {
       // One answer per request across the views of this session instance (spec 7.6).
       feed.claimed = (told, now) => commands.claimed(view, told, now);
       feed.retired = (messageId, displayId) => commands.retire(view, messageId, displayId);
+      feed.told = change => commands.tell(view, change);
+      commands.attach(view, feed);
       const { producer, cliSeq } = feed.store.head;
       return broker.watchChat(view, {
         authorized: () => !feed.closed && broker.resolveChatView(session, view.chatViewRef, view.sid) === view,

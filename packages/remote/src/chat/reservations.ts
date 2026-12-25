@@ -50,6 +50,20 @@ export interface Told {
   readonly expiresAt: number;
 }
 
+/** What one view learns of an offer that the other views of its session instance must follow. */
+export type OfferChange =
+  | { readonly kind: 'claimed'; readonly requestId: string }
+  | { readonly kind: 'card'; readonly messageId: string; readonly displayId: string; readonly sequence: number }
+  | { readonly kind: 'retired'; readonly messageId: string; readonly displayId?: string }
+  | { readonly kind: 'revision'; readonly revision: number };
+
+/** A live view of a session instance: it withdraws or restores its own handles. */
+export interface Peer {
+  readonly closed: boolean;
+  hear(change: OfferChange): void;
+  restore(now: number): void;
+}
+
 export interface CommandStore {
   reserve(view: ChatView, route: string, key: string, body: readonly unknown[], now: number, owner?: string): Reservation | Reply;
   /** One answer per request of a session instance, from all its views, until the request ends. */
@@ -60,6 +74,12 @@ export interface CommandStore {
   /** Release the live slot and all displays, retaining the consumed native ID. */
   retire(view: ChatView, messageId: string, displayId?: string): void;
   complete(row: Reservation, reply: Reply): Reply;
+  /** Follow the offers of the other views of this session instance until the peer closes. */
+  attach(view: ChatView, peer: Peer): void;
+  /** Tell the other views of this session instance what this one saw. */
+  tell(view: ChatView, change: OfferChange): void;
+  /** A claim was released before dispatch: every view reconsiders the offers it suppressed. */
+  restore(view: ChatView, now: number): void;
   receipts(view: ChatView, now: number): Receipt[];
 }
 
@@ -81,6 +101,8 @@ export class VolatileCommands implements CommandStore {
   /** One entry per native request, including retired IDs until their last advertised expiry. */
   readonly #claims = new Map<string, Claim>();
   readonly #displays = new Map<string, Claim>();
+  /** Scope → view → peer. Only live views: a closed one is pruned at the next change. */
+  readonly #peers = new Map<string, Map<string, Peer>>();
   readonly #limit: number;
 
   constructor(limit = 2048) { this.#limit = limit; }
@@ -151,6 +173,8 @@ export class VolatileCommands implements CommandStore {
     this.#displays.set(display, claim);
     this.#claims.set(request, claim);
     row.claim = claim;
+    // Every other view loses its handle at once: none can be tapped while this answer may leave.
+    this.#broadcast(row.scope, row.view, { kind: 'claimed', requestId });
     return 'won';
   }
 
@@ -182,6 +206,41 @@ export class VolatileCommands implements CommandStore {
     for (const claim of new Set(this.#displays.values())) {
       if (display ? claim.displays.has(display) : [...claim.displays.values()].includes(message)) this.#retire(claim);
     }
+    // A resolution or turn end seen by one view ends the offer in all of them, before their own closure.
+    this.#broadcast(scope, view.chatViewRef, { kind: 'retired', messageId, ...(displayId === undefined ? {} : { displayId }) });
+  }
+
+  #broadcast(scope: string, from: string | undefined, change: OfferChange) {
+    this.#each(scope, from, peer => peer.hear(change));
+  }
+
+  #each(scope: string, from: string | undefined, act: (peer: Peer) => void) {
+    const peers = this.#peers.get(scope);
+    if (!peers) return;
+    for (const [ref, peer] of peers) {
+      if (peer.closed) peers.delete(ref);
+      else if (ref !== from) act(peer);
+    }
+    if (!peers.size) this.#peers.delete(scope);
+  }
+
+  attach(view: ChatView, peer: Peer) {
+    for (const [scope, peers] of this.#peers) {
+      for (const [ref, held] of peers) if (held.closed) peers.delete(ref);
+      if (!peers.size) this.#peers.delete(scope);
+    }
+    const scope = this.#scope(view);
+    const peers = this.#peers.get(scope) ?? new Map<string, Peer>();
+    peers.set(view.chatViewRef, peer);
+    this.#peers.set(scope, peers);
+  }
+
+  tell(view: ChatView, change: OfferChange) {
+    this.#broadcast(this.#scope(view), view.chatViewRef, change);
+  }
+
+  restore(view: ChatView, now: number) {
+    this.#each(this.#scope(view), undefined, peer => peer.restore(now));
   }
 
   complete(row: Reservation, reply: Reply): Reply {

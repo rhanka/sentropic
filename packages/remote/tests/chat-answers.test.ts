@@ -153,6 +153,8 @@ function site(t: TestContext) {
       feed.controllerEpoch = () => broker.chatControllerEpoch(view);
       feed.claimed = (told, now) => store.claimed(view, told, now);
       feed.retired = (messageId, displayId) => store.retire(view, messageId, displayId);
+      feed.told = change => store.tell(view, change);
+      store.attach(view, feed);
       const { producer, cliSeq } = feed.store.head;
       return broker.watchChat(view, {
         authorized: () => !feed.closed && broker.resolveChatView(session, view.chatViewRef, view.sid) === view,
@@ -247,6 +249,15 @@ function site(t: TestContext) {
         const body = await response.json() as any;
         cursor = body.cursor;
         return body;
+      },
+      async stream() {
+        const response = await app.request(`/api/v1/chat/sessions/${sid}/stream`, {
+          headers: { ...headers(), 'Last-Event-ID': cursor! } });
+        const reader = response.body!.getReader();
+        t.after(() => reader.cancel());
+        const read = async () => new TextDecoder().decode((await reader.read()).value);
+        assert.match(await read(), /stream_ready/);
+        return read;
       },
       /** The workstation tells this view records of the examples, as the next ones of its conversation. */
       async tell(...records: any[]) {
@@ -525,13 +536,16 @@ test('two phones, opposite choices: one record', async t => {
   await a.take();
   assert.equal((await a.post(allow)).status, 202);
   assert.deepEqual(await replyOf(await b.post(deny, { 'Idempotency-Key': '7:phone-b-0123456789abcdef' })),
-    [409, { reason: 'already-claimed' }]);
+    [409, { reason: 'already-claimed' }], 'the claim withdrew the handle of B at once');
+  assert.equal((await b.bootstrap()).events.at(-1).data.approvalId, undefined, 'B shows no button any more');
   // Control moves to B: the request stays answered once, and the old epoch of A cannot act.
   await a.tell(yes.resolved.record); // only A has seen the resolution
   a.lose();
   await b.take(epoch + 1);
+  // B's original handle, epoch 8 and a fresh key, before B receives its own closure:
+  // the resolution A saw has ended the offer in every view.
   assert.deepEqual(await replyOf(await b.post(deny, { 'X-Remote-Epoch': String(epoch + 1), 'Idempotency-Key': '8:phone-b-0123456789abcdef' })),
-    [409, { reason: 'already-claimed' }]);
+    [409, { reason: 'stale-request' }]);
   assert.deepEqual(await replyOf(await a.post(allow, { 'Idempotency-Key': '7:delayed-a-0123456789abcd' })),
     [409, { reason: 'stale-request' }]);
   assert.deepEqual(s.sent(), [recordOf(yes.record)]);
@@ -549,6 +563,62 @@ test('a consumed UUID cannot return on another turn after display retirement', a
   const again = await s.shown(a, alias);
   assert.equal(again.data.approvalId, undefined);
   assert.deepEqual(s.sent(), [recordOf(yes.record)]);
+});
+
+for (const action of ['claimed', 'replaced', 'invalidated', 'resolved']) {
+  test('withdraw a sibling offer on the stream when ' + action, async t => {
+    const s = site(t);
+    const a = await s.reading();
+    const b = s.phone('owner-b');
+    await b.bootstrap();
+    await b.tell(capabilities.on.record);
+    const { data: { approvalId } } = await s.shown(a, cards.bash);
+    const original = await s.shown(b, cards.bash);
+    const read = await b.stream();
+    const update = read();
+    if (action === 'claimed') assert.equal((await a.post({ ...yes.request.body, approvalId })).status, 202);
+    if (action === 'replaced') {
+      const refresh = cardWith(cards.bash, { detail: 'changed' });
+      refresh.record.payload.sequence = 3;
+      await a.tell(refresh.record);
+    }
+    if (action === 'invalidated') await a.tell(capabilitiesWith({ revision: about.revision + 1 }, 'view:new'));
+    if (action === 'resolved') await a.tell(yes.resolved.record);
+    s.clock.advance(25_000); // an unchanged reader gets only a heartbeat
+    const frame = await update;
+    assert.match(frame, /"state":"approval_offers","approvalIds":\[\]/);
+    assert.ok(!frame.includes(yes.record.requestId));
+    assert.equal((await b.bootstrap()).events.at(-1).data.approvalId, undefined);
+    assert.equal((await b.post({ ...no.request.body, approvalId: original.data.approvalId },
+      { 'Idempotency-Key': '7:other-0123456789abcdef' })).status, 409);
+  });
+}
+
+test('a returning phone gets the suppressed offer on rollback after control loss', async t => {
+  const s = site(t);
+  const a = await s.reading();
+  const { data: { approvalId } } = await s.shown(a, cards.bash);
+  const release = Promise.withResolvers<void>();
+  s.state.hold = release.promise;
+  const first = a.post({ ...yes.request.body, approvalId });
+  await tick();
+  const b = s.phone('owner-b');
+  await b.bootstrap();
+  await b.tell(capabilities.on.record);
+  assert.equal((await s.shown(b, cards.bash)).data.approvalId, undefined);
+  const read = await b.stream();
+  const update = read();
+  a.lose();
+  release.resolve();
+  assert.equal((await first).status, 409);
+  const fresh = (await b.bootstrap()).events.at(-1).data.approvalId;
+  assert.match(String(fresh), handleShape);
+  s.clock.advance(25_000);
+  assert.ok((await update).includes(fresh));
+  await b.take(epoch + 1);
+  assert.equal((await b.post({ ...no.request.body, approvalId: fresh },
+    { 'X-Remote-Epoch': '8', 'Idempotency-Key': '8:other-0123456789abcdef' })).status, 202);
+  assert.equal(s.sent().length, 1);
 });
 
 test('an unconfirmed answer leaves the next message free', async t => {
@@ -775,6 +845,42 @@ test('a link that goes quiet, or a workstation without room for the receipt, tak
     await tick();
     assert.equal((await a.post(body, { 'Idempotency-Key': '7:room-again-0123456789ab' })).status, 202);
     assert.deepEqual(s.sent(), [recordOf(yes.record)]);
+  });
+  // The site sees seven unread records while the workstation has already sent the eighth: one slot
+  // seems free, but the crossing record takes it and the receipt would have no credit left.
+  const busy = (i: number) => {
+    const { payload } = yes.receipt.record;
+    return { ...yes.receipt.record, payload: { ...payload, turnId: 'view:busy-' + i,
+      data: { ...payload.data, metadata: { ...payload.data.metadata, requestId: 'busy-' + i } } } };
+  };
+  await t.test('seven seen while the eighth crosses the answer', async t => {
+    const s = site(t);
+    const a = await s.reading();
+    const { data: { approvalId } } = await s.shown(a, cards.bash);
+    await a.unread(...Array.from({ length: 7 }, (_, i) => busy(i)));
+    const body = { ...yes.request.body, approvalId };
+    assert.deepEqual(await replyOf(await a.post(body)), [503, { reason: 'unavailable' }]);
+    await a.unread(busy(7)); // the eighth, sent before the workstation could see any answer
+    assert.deepEqual([s.sent(), s.answerRows()], [[], []]);
+    a.feed().drain(Infinity);
+    await tick();
+    assert.equal((await a.post(body, { 'Idempotency-Key': '7:crossed-0123456789abcd' })).status, 202);
+    await a.tell(yes.receipt.record);
+    assert.deepEqual((await a.bootstrap()).receipts, [withHandle(yes.receipt.bootstrap, approvalId)]);
+    assert.deepEqual(s.sent(), [recordOf(yes.record)]);
+  });
+  await t.test('a message is refused the same way and leaves after the page reads', async t => {
+    const s = site(t);
+    const a = await s.reading(capabilitiesWith({ literalInput: 'installed-qualified', readyForInput: true }));
+    await a.unread(...Array.from({ length: 7 }, (_, i) => busy(i)));
+    const message = { content: 'Merci, continue.' };
+    assert.deepEqual(await replyOf(await a.post(message, { 'Idempotency-Key': '7:crossed-message-0123456' }, messagesPath)),
+      [503, { reason: 'unavailable' }]);
+    assert.equal(s.inputs().length, 0);
+    a.feed().drain(Infinity);
+    await tick();
+    assert.equal((await a.post(message, { 'Idempotency-Key': '7:crossed-message-0123457' }, messagesPath)).status, 202);
+    assert.equal(s.inputs().length, 1);
   });
 });
 

@@ -52,7 +52,11 @@ export function createCommands(clock: BrokerClock, store: CommandStore,
     const reject = (error: Reply) => {
       const claimed = !!row.claim;
       const result = store.complete(row, error);
-      if (claimed) feed.restore(clock.now());
+      // Nothing left: every view of the session instance may offer the request again, once.
+      if (claimed) {
+        feed.restore(clock.now());
+        store.restore(view, clock.now());
+      }
       return result;
     };
     // Do not queue a second prompt behind a slow intent, even with another nonce.
