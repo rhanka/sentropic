@@ -204,6 +204,7 @@
     "tests/control-takeover.test.ts",
     "tests/control-workstation.test.ts",
     "tests/control-withdrawal.test.ts",
+    "tests/conversation-head.test.ts",
     "tests/copy-manifests.test.ts",
     "tests/credential-projection.test.ts",
     "tests/ds-session-list.test.ts",
