@@ -102,7 +102,8 @@ it.each(['commandExecution', 'fileChange', 'webSearch', 'imageGeneration', 'imag
   const end = await loop.turn(scenario);
   expect(end.status).toBe('failed');
   expect(end.cause).toMatch(/^[^\r\n]+\/model/);
-  if (scenario.startsWith('native ')) expect(end.cause).toContain('outside the stp tools');
+  if (scenario.startsWith('native ') || scenario === 'approval' || scenario === 'nested')
+    expect(end.cause).toContain('outside the stp tools');
   if (scenario === 'rerouted') expect(journal().at(-2).observed).toBe('other-model');
   expect(run).toHaveBeenCalledTimes(scenario === 'repeat' ? 1 : 0);
   expect(ensure).not.toHaveBeenCalled();

@@ -75,9 +75,11 @@ for await (const line of lines) {
     else if (scenario === 'unsafe-policy') notice('thread/settings/updated', { threadId, threadSettings: { model, modelProvider: 'openai',
       approvalPolicy: 'untrusted', approvalsReviewer: 'user', environments: [], cwd: '/work', sandboxPolicy: { type: 'dangerFullAccess' } } });
     else if (scenario === 'new-thread') notice('thread/started', { thread: { id: 'other', parentThreadId: threadId } });
-    else if (scenario === 'approval') send({ id: 15, method: 'item/fileChange/requestApproval', params: keys });
-    else if (scenario === 'nested') notice('future', { action: { type: 'mcpToolCall' } });
-    else if (scenario === 'embedded') finish([{ type: 'fileChange' }]);
+    else if (scenario === 'approval' || scenario === 'nested') {
+      if (scenario === 'approval') send({ id: 15, method: 'item/fileChange/requestApproval', params: keys });
+      else notice('future', { action: { type: 'mcpToolCall' } });
+      answer();
+    } else if (scenario === 'embedded') finish([{ type: 'fileChange' }]);
     else if (scenario.startsWith('native ')) item({ type: scenario.slice(7), id: 'x' }, 'started');
     else if (scenario === 'unknown') request(2, { tool: 'stp_run' });
     else if (scenario === 'foreign') request(2, { threadId: 'stranger' });
