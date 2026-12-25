@@ -126,8 +126,8 @@ export const messages = {
   // An empty list says why, and what to do next.
   'sessions.loading': { en: 'Loading your sessions…', fr: 'Chargement de tes sessions…' },
   'sessions.noWorkstation': {
-    en: 'Your workstation is not connected. Asleep or offline, it comes back by itself. If it restarted, start Remote again on the workstation.',
-    fr: 'Ton poste n’est pas connecté. En veille ou sans réseau, il revient tout seul. S’il a redémarré, relance Remote sur le poste.',
+    en: 'Your workstation is not connected. Check that it is awake and online, and that Remote is running on it.',
+    fr: 'Ton poste n’est pas connecté. Vérifie qu’il n’est pas en veille, qu’il a du réseau et que Remote y est lancé.',
   },
   'sessions.none': {
     en: 'Your workstation is connected, but no session is shared. After a restart, they have to be shared again on the workstation.',
@@ -264,7 +264,7 @@ export const messages = {
     en: 'The keys are closed: you do not have control. Select “{button}” at the top of this page.',
     fr: 'Touches fermées : tu n’as pas le contrôle. Choisis «\u00a0{button}\u00a0» en haut de cette page.',
   },
-  'terminal.keys.wait': { en: 'The keys are closed until the terminal is back.', fr: 'Touches fermées jusqu’au retour du terminal.' },
+  'terminal.keys.wait': { en: 'The keys are closed: the terminal is not ready.', fr: 'Touches fermées : le terminal n’est pas prêt.' },
   'terminal.command': { en: 'Type a command…', fr: 'Écris une commande…' },
   'terminal.sendLine': { en: 'Send line to terminal', fr: 'Envoyer une ligne au terminal' },
   'terminal.send': { en: 'Send', fr: 'Envoyer' },
