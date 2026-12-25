@@ -2,7 +2,7 @@ import type { CatalogueRow } from '../../catalogue/read-model.ts';
 import type { ConnStateHint } from './conn-state.ts';
 import type { StopIfIncarnation } from '../session-controls/view.ts';
 import { element } from '../ds/contract.ts';
-import { iconButton } from '../ds/controls.ts';
+import { contentSwitcher, iconButton } from '../ds/controls.ts';
 import { defineElements } from '../ds/elements.ts';
 import { sign } from '../ds/icons.ts';
 import { localeOf, localizeTexts, setText, t } from '../i18n/text.ts';
@@ -114,8 +114,12 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   const about = Object.assign(doc.createElement('div'), { className: 'remote-name' });
   about.append(caption, said);
   const conversation = Object.assign(doc.createElement('section'), { id: 'conversation', hidden: true });
-  const tabs = Object.assign(doc.createElement('div'), { className: 'st-contentSwitcher st-contentSwitcher--lg remote-tabs' });
-  tabs.setAttribute('role', 'group');
+  const views = contentSwitcher(doc, [
+    { value: 'conversation', label: 'pane.conversation', controls: conversation.id },
+    { value: 'terminal', label: 'pane.terminal', controls: detail.id },
+  ], pane => intent('st-pane-change', { pane, open: true }));
+  const tabs = views.root;
+  tabs.classList.add('remote-tabs');
   mainPanel.append(empty.panel, bar, conversation, detail);
   const workspace = Object.assign(doc.createElement('st-chat-code-workspace'), {
     layout: 'embedded', controlled: true, mainId: mainPanel.id, compactBreakpoint: 768, className: 'st-appShell__body',
@@ -211,14 +215,12 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     detail.hidden = !active || (current === 'conversation' && (!dual || pane !== undefined));
     mainPanel.dataset.split = String(!detail.hidden && !conversation.hidden);
     mainPanel.inert = drawer && !isWide();
+    if (conversation.hidden || mainPanel.inert) chat?.obscured();
     sessions.root.hidden = isWide();
     dismiss.hidden = !drawer || isWide();
     tabs.hidden = dual;
     toggle.hidden = !dual;
-    for (const { view, tab } of views) {
-      tab.setAttribute('aria-pressed', String(view === current));
-      tab.classList.toggle('st-contentSwitcher__option--selected', view === current);
-    }
+    views.select(current);
     setText(toggle, detail.hidden ? 'pane.terminal' : 'pane.hideTerminal');
     const session = catalogue.current();
     const state = active?.snapshot();
@@ -271,14 +273,6 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   const sessions = iconButton(bar, 'back', 'sessions.back', () => intent('st-pane-change', { pane: 'sessions', open: true }));
   sessions.root.classList.add('remote-back');
   const dismiss = action(header, 'sessions.close', () => intent('st-pane-change', { pane: 'sessions', open: false }), 'ghost');
-  const views = (['conversation', 'terminal'] as const).map((view) => {
-    const tab = Object.assign(doc.createElement('button'), { type: 'button', className: 'st-contentSwitcher__option' });
-    setText(tab, `pane.${view}`);
-    tab.setAttribute('aria-controls', view === 'terminal' ? detail.id : conversation.id);
-    tab.addEventListener('click', () => intent('st-pane-change', { pane: view, open: true }));
-    tabs.append(tab);
-    return { view, tab };
-  });
   // Where both have their place side by side, only the terminal comes and goes.
   const toggle = action(bar, 'pane.hideTerminal', () => intent('st-pane-change', { pane: 'terminal', open: detail.hidden }));
   toggle.setAttribute('aria-controls', detail.id);

@@ -74,3 +74,39 @@ export function menuItem(list: HTMLElement, glyph: IconName, text: MessageKey, r
   list.append(line);
   return line;
 }
+
+/** Shared light DOM controls, with the page's stylesheet and no framework runtime. */
+export function button(doc: Document, variant: 'primary' | 'secondary' | 'ghost' | 'danger') {
+  return Object.assign(doc.createElement('button'), { type: 'button', className: 'st-button st-button--sm st-button--' + variant });
+}
+
+export function contentSwitcher<Value extends string>(doc: Document,
+  items: readonly { value: Value; label: MessageKey; controls: string }[], change: (value: Value) => void) {
+  const root = Object.assign(doc.createElement('div'), { className: 'st-contentSwitcher st-contentSwitcher--lg' });
+  root.setAttribute('role', 'group');
+  const buttons = items.map(({ value, label, controls }, index) => {
+    const option = Object.assign(doc.createElement('button'), { type: 'button', className: 'st-contentSwitcher__option' });
+    setText(option, label);
+    option.setAttribute('aria-controls', controls);
+    option.addEventListener('click', () => change(value));
+    option.addEventListener('keydown', event => {
+      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+      event.preventDefault();
+      const next = (index + (event.key === 'ArrowLeft' ? -1 : 1) + items.length) % items.length;
+      buttons[next].focus();
+      change(items[next].value);
+    });
+    root.append(option);
+    return option;
+  });
+  return {
+    root,
+    select(value: Value) {
+      buttons.forEach((option, index) => {
+        const selected = items[index].value === value;
+        option.setAttribute('aria-pressed', String(selected));
+        option.classList.toggle('st-contentSwitcher__option--selected', selected);
+      });
+    },
+  };
+}
