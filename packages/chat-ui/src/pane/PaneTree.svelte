@@ -1,6 +1,8 @@
 <script lang="ts">
   import { tick } from 'svelte';
-  import { AgentRow } from '@sentropic/design-system-svelte';
+  import MessageCircle from '@lucide/svelte/icons/message-circle';
+  import Pin from '@lucide/svelte/icons/pin';
+  import { AgentRow, Badge, StatusDot } from '@sentropic/design-system-svelte';
   import type { PaneItem, PaneWords } from './props.js';
   type Props = {
     nodes: PaneItem[];
@@ -14,9 +16,11 @@
   let { nodes, words, expanded = [], selectedKey = null, onToggle, onSelect, onOpenConversation }: Props = $props();
   let nav: HTMLElement | undefined = $state();
   const open = (key: string): boolean => expanded.includes(key);
+  // AgentRow nests its buttons inside its own root, so the first focusable control
+  // of a row is a descendant button, not a direct child.
   // Keys may contain quotes, brackets or escapes. They never become part of a selector.
   const handle = (key: string) => Array.from(nav?.querySelectorAll<HTMLElement>('[data-row]') ?? [])
-    .find(row => row.dataset.row === key)?.querySelector(".line:not(.leaf) > .st-agentRow > button, .st-agentRow__main") ?? null;
+    .find(row => row.dataset.row === key)?.querySelector<HTMLButtonElement>(".st-agentRow__toggle:not(.leaf *), .st-agentRow__main, :scope > button") ?? null;
   function walk(list: PaneItem[], up: Map<string, string | null>, rows: PaneItem[], parent: string | null): void {
     for (const n of list) { up.set(n.key, parent); rows.push(n); if (open(n.key)) walk(n.children, up, rows, n.key); }
   }
@@ -48,7 +52,7 @@
     pendingFocus = null;
     void tick().then(() => {
       if (request !== null) {
-        ((keys.has(request) ? handle(request) : null) ?? (rows[0] && handle(rows[0].key)))?.focus();
+        ((keys.has(request) ? handle(request) : null) ?? (rows[0] !== undefined ? handle(rows[0].key) : null))?.focus();
         return;
       }
       if (!focusInside || (document.activeElement !== document.body && document.activeElement !== null)) return;
@@ -90,8 +94,8 @@
   }
 </script>
 
-<!-- svelte-ignore a11y_no_noninteractive_element_interactions (delegated navigation for the row buttons) -->
-<nav onkeydown={onKeyDown} bind:this={nav} aria-label={words?.navigation ?? 'Portfolios'} onfocusin={noteFocus} onfocusout={noteBlur}>
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions (delegated row navigation) -->
+<nav bind:this={nav} aria-label={words?.navigation ?? 'Portfolios'} onkeydown={onKeyDown} onfocusin={noteFocus} onfocusout={noteBlur}>
   <ul>
     {#each nodes as node (node.key)}
       {@render row(node)}
@@ -99,33 +103,66 @@
   </ul>
 </nav>
 
+{#snippet agentFallback(node: PaneItem)}
+  <!-- Owner 01/12: unknown roles show no placeholder word. The row keeps the
+    native disclosure/name pattern with a discreet DS StatusDot tint instead. -->
+  {#if node.children.length > 0}<button type="button" aria-expanded={open(node.key)} aria-label={(open(node.key) ? words?.collapse ?? 'Collapse' : words?.expand ?? 'Expand') + ' ' + node.label} onclick={() => { if (open(node.key)) pendingFocus = node.key; onToggle?.(node.key, !open(node.key)); }}><span aria-hidden="true">{open(node.key) ? '▾' : '▸'}</span></button>{/if}
+  <button type="button" aria-current={selectedKey === node.key ? 'true' : undefined} onclick={() => onSelect?.(node.key)}>
+    <StatusDot tone={node.status ?? 'neutral'} />
+    <span title={node.label}>{node.label}</span>
+    {#if node.childCount > 0}<Badge shape="circle" size="sm" aria-label={`${node.childCount} sub-agents`}>{node.childCount}</Badge>{/if}
+    {#if node.children.length === 0 || open(node.key) ? node.own === 'blocking' : node.decision === 'blocking'}<Badge tone="error">Bloquante</Badge>
+    {:else if node.children.length === 0 || open(node.key) ? node.own === 'awaiting' : node.decision === 'awaiting'}<Badge tone="warning">Attendue</Badge>{/if}
+    {#if node.pinned}<span role="img" aria-label={`Pinned ${node.label}`}><Pin size={12} aria-hidden="true" /></span>{/if}
+  </button>
+  {#if onOpenConversation}<button type="button" aria-label={`Ouvrir la conversation ${node.label}`} onclick={() => onOpenConversation(node.key)}><MessageCircle size={14} aria-hidden="true" /></button>{/if}
+{/snippet}
+
 {#snippet row(node: PaneItem)}
-  {@const expanded = open(node.key)}
-  {@const decision = expanded || !node.children.length ? node.own : node.decision}
-  <li data-row={node.key}>
-    <div class="line" class:leaf={!node.children.length} class:group={node.kind !== "agent"}
-      class:unknownRole={!node.role} class:painted={Boolean(node.renderSession)} use:decorate={{ node, words, expanded }}>
+  <li data-row={node.key} class:remote={Boolean(words)}>
+    {#if words && node.kind === 'agent' && (node.role !== null || node.renderSession)}
+    <div class="line" class:leaf={!node.children.length}
+      class:unknownRole={!node.role} class:painted={Boolean(node.renderSession)} use:decorate={{ node, words, expanded: open(node.key) }}>
       <AgentRow name={node.label} role={node.role ?? undefined} status={node.status ?? "neutral"}
-        childCount={node.kind === "agent" ? node.childCount : 0} {decision} pinned={node.pinned} {expanded}
+        childCount={node.childCount} decision={open(node.key) || !node.children.length ? node.own : node.decision} pinned={node.pinned} expanded={open(node.key)}
         selected={selectedKey === node.key} onActivate={() => onSelect?.(node.key)}
         onToggle={show => { if (!show) pendingFocus = node.key; onToggle?.(node.key, show); }}
         onOpenConversation={node.kind === "agent" && node.canOpen !== false && onOpenConversation
           ? () => onOpenConversation(node.key) : undefined}
         openConversationLabel={(words?.open ?? "Ouvrir la conversation") + " " + node.label} />
     </div>
-    {#if node.children.length && expanded}
-      <ul>{#each node.children as child (child.key)}{@render row(child)}{/each}</ul>
+    {:else if node.kind === 'agent' && node.role !== null}
+      <AgentRow name={node.label} role={node.role} status={node.status ?? 'neutral'} childCount={node.childCount} decision={node.children.length === 0 || open(node.key) ? node.own : node.decision} pinned={node.pinned} expanded={open(node.key)} selected={selectedKey === node.key} onToggle={(next) => { if (!next) pendingFocus = node.key; onToggle?.(node.key, next); }} onActivate={() => onSelect?.(node.key)} onOpenConversation={onOpenConversation ? () => onOpenConversation(node.key) : undefined} />
+    {:else if node.kind === 'agent'}
+      {@render agentFallback(node)}
+    {:else}
+      {#if node.children.length > 0}<button type="button" aria-expanded={open(node.key)} aria-label={(open(node.key) ? words?.collapse ?? 'Collapse' : words?.expand ?? 'Expand') + ' ' + node.label} onclick={() => { if (open(node.key)) pendingFocus = node.key; onToggle?.(node.key, !open(node.key)); }}><span aria-hidden="true">{open(node.key) ? '▾' : '▸'}</span></button>{/if}
+      <button type="button" aria-current={selectedKey === node.key ? 'true' : undefined} onclick={() => onSelect?.(node.key)}>{node.label}</button>
+    {/if}
+    {#if node.children.length > 0 && open(node.key)}
+      <ul>
+        {#each node.children as child (child.key)}
+          {@render row(child)}
+        {/each}
+      </ul>
     {/if}
   </li>
 {/snippet}
-
 <style>
-  ul { list-style: none; padding: 0; margin: 0; }
-  li > ul { padding-inline-start: .875rem; }
+  nav:has(.remote) ul { list-style: none; padding: 0; margin: 0; }
+  nav:has(.remote) .remote > ul { padding-inline-start: .625rem; }
+  .remote > button {
+    background: transparent; border: 0; color: inherit; cursor: pointer; font: inherit;
+    min-inline-size: 44px; min-block-size: 44px;
+  }
+  .remote > button[aria-current=true] { font-weight: 650; }
   .line { min-width: 0; }
   .line :global(.st-agentRow__main) { min-block-size: 44px; }
+  .line :global(.st-agentRow__role) { font-size: var(--remote-chat-detail-size, .8125rem); }
+  .line :global(.st-agentRow__role)::after { content: " ·"; }
   .line :global(.st-agentRow__toggle), .line :global(.st-agentRow__conversation) { min-width: 44px; min-height: 44px; }
+  .leaf:not(.painted) { padding-inline-start: 44px; }
   .leaf :global(.st-agentRow__toggle) { display: none; }
-  .group :global(.st-statusDot), .painted :global(.st-agentRow__main > .st-statusDot),
+  .painted :global(.st-agentRow__main > .st-statusDot),
   .unknownRole :global(.st-agentRow__role) { display: none; }
 </style>

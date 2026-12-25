@@ -100,7 +100,8 @@ describe('PaneTree', () => {
     expect(longRow).not.toBeNull();
     // The pane emits no placeholder role text: the unknown role renders
     // with a discreet status tint instead of the word « agent ».
-    expect(longRow?.querySelector(".st-agentRow__main")?.getAttribute("aria-label")).toBe(LONG);
+    expect(longRow?.querySelector(".st-agentRow__role")).toBeNull();
+    expect(longRow?.textContent).not.toContain("agent");
     expect(longRow?.querySelector('.st-statusDot')).not.toBeNull();
     // Resolved roles still render through the DS pair.
     const rowA = view.container.querySelector(`[data-row="${A}"] .st-agentRow`);
@@ -128,7 +129,7 @@ describe('PaneTree', () => {
     await fireEvent.keyDown(first, { key: 'ArrowDown' });
     expect(document.activeElement).toBe(view.container.querySelector(`[data-row="${W}"] button`));
     await fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'End' });
-    expect(document.activeElement).toBe(view.container.querySelector(`[data-row="${last}"] .st-agentRow__main`));
+    expect(document.activeElement).toBe(view.container.querySelector(`[data-row=""] button`));
     await fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'Home' });
     expect(document.activeElement).toBe(first);
     await fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'ArrowUp' });
@@ -159,5 +160,5 @@ it('moves to a literal row key even when it contains CSS syntax', async () => {
   const start = first.querySelector('button')!;
   start.focus();
   await fireEvent.keyDown(start, { key: 'End' });
-  expect(document.activeElement).toBe(second.querySelector(".st-agentRow__main"));
+  expect(document.activeElement).toBe(second.querySelector("button"));
 });

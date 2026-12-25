@@ -1,41 +1,52 @@
 <script lang="ts">
-  import { ScopePanel } from '@sentropic/design-system-svelte';
-  import { scopeKey } from './types.js';
-  import type { ActiveTab, PaneRow, PaneScope } from './types.js';
+  import { Badge, ScopePanel } from '@sentropic/design-system-svelte';
   import type { PaneWords } from './props.js';
-
+  import type { ActiveTab, PaneRow, PaneScope } from './types.js';
+  /**
+   * Pane read model (DESIGN state section). `loading` and `partial` are pane-owned
+   * chrome: DS ScopePanel 0.56.0 only accepts `ready | unavailable` (F7 DS gap,
+   * recorded in the PR #1104 body), so this component maps loading/partial onto
+   * `ready` and announces the coverage itself. While `loading`, the panel content
+   * is cleared (no stale rows, no live answer actions) and the region is marked
+   * busy; the controller owns refetching, this component owns the busy/clear state.
+   */
   export type PaneActivityState = 'ready' | 'loading' | 'partial' | 'unavailable';
   type Props = {
     words?: PaneWords; scope: PaneScope | null; scopeLabel: string; activeTab: ActiveTab;
     decisions: PaneRow[]; tracking: PaneRow[]; sourceState?: PaneActivityState;
-    onTabChange?: (tab: ActiveTab) => void;
-    onAnswer?: (decisionId: string) => void; onOpenDossier?: (decisionId: string) => void; onRetry?: () => void;
+    onTabChange?: (tab: ActiveTab) => void; onAnswer?: (decisionId: string) => void;
+    onOpenDossier?: (decisionId: string) => void; onRetry?: () => void;
   };
-  let { words, scope, scopeLabel, activeTab, decisions, tracking, sourceState = 'ready',
-    onTabChange, onAnswer, onOpenDossier, onRetry }: Props = $props();
-
-  const ref = $derived({
-    kind: scope?.kind ?? 'agent' as const,
-    id: scope ? scopeKey(scope) : '',
-    label: scopeLabel,
-  });
-  const finished = (row: PaneRow) => row.state === 'done' || row.state === 'cancelled';
-  const done = $derived(tracking.filter(finished));
+  let { words, scope, scopeLabel, activeTab, decisions, tracking, sourceState = 'ready', onTabChange, onAnswer, onOpenDossier, onRetry }: Props = $props();
+  const ref = $derived(scope === null ? { kind: 'agent' as const, id: '' } : scope.kind === 'portfolio'
+    ? { kind: 'portfolio' as const, id: scope.portfolioUlid }
+    : scope.kind === 'workspace'
+      ? { kind: 'workspace' as const, id: `${scope.tenantId}/${scope.workspaceId}` }
+      : { kind: 'agent' as const, id: `${scope.tenantId}/${scope.workspaceId}/${scope.agentRef}` });
+  // ScopePanel only marks qualified decisions: unqualified rows stay out of the answer list.
+  const qualified = $derived(decisions
+    .filter((r) => r.impact === 'blocking' || r.impact === 'awaited')
+    .map((r) => ({ id: r.id, title: r.title, severity: (r.impact === 'blocking' ? 'blocking' : 'awaiting') as 'blocking' | 'awaiting' })));
+  // F7: undetermined rows are still listed (readable dossier, no answer action).
+  // DS ScopeDecision 0.56.0 has no undetermined severity, so they render here.
+  const unqualified = $derived(decisions.filter((r) => r.impact !== 'blocking' && r.impact !== 'awaited'));
+  const tracks = $derived(tracking.map((r) => ({ id: r.id, title: r.title, state: r.state ?? (words ? "" : "open") })));
+  // Owner 01/12: done/cancelled tracking hides by default under an expandable
+  // group; only open items reach the DS panel. Every other state (including
+  // absent) stays visible.
+  const openTracks = $derived(tracks.filter((r) => r.state !== 'done' && r.state !== 'cancelled'));
+  const finishedTracks = $derived(tracking.filter((r) => r.state === 'done' || r.state === 'cancelled'));
   let showFinished = $state(false);
-  $effect(() => { ref.id; activeTab; showFinished = false; });
-
-  const panelDecisions = $derived(decisions.map(({ id, title, impact }) => ({
-    id, title, severity: impact === 'blocking' ? 'blocking' as const : 'awaiting' as const,
-  })));
-  const panelTracking = $derived(tracking.filter(row => showFinished || !finished(row))
-    .map(({ id, title, state }) => ({ id, title, state: state ?? '' })));
-
-  // ScopePanel 0.56/0.74 own the markup, but do not expose labels or per-row
-  // action availability. Adapt those semantics on the existing controls.
+  // A new scope or tab starts folded again.
+  $effect(() => {
+    scope; activeTab;
+    showFinished = false;
+  });
+  const forPanel = $derived(sourceState === 'unavailable' ? 'unavailable' as const : 'ready' as const);
   const id = $props.id();
   let panelHost: HTMLDivElement;
   function selectTab(event: KeyboardEvent) {
-    if (!(event.target instanceof HTMLElement) || event.target.getAttribute("role") !== "tab") return;
+    if (!words || !(event.target instanceof HTMLElement) || event.target.getAttribute("role") !== "tab") return;
     const next = event.key === "Home" ? "decisions" : event.key === "End" ? "tracking"
       : event.key === "ArrowLeft" || event.key === "ArrowRight" ? (activeTab === "decisions" ? "tracking" : "decisions") : null;
     if (!next) return;
@@ -44,7 +55,8 @@
     onTabChange?.(next);
   }
   $effect(() => {
-    activeTab; sourceState; ref.id; panelDecisions; panelTracking;
+    if (!words) return;
+    activeTab; sourceState; ref.id; qualified; openTracks;
     const tabs = panelHost.querySelectorAll<HTMLButtonElement>('[role="tab"]');
     if (words && tabs.length === 2) {
       tabs[0].textContent = words.decisions;
@@ -66,43 +78,63 @@
       unavailable.setAttribute('role', 'status');
       if (words) unavailable.textContent = activeTab === 'decisions' ? words.decisionsUnavailable : words.trackingUnavailable;
     }
-    panelHost.querySelectorAll('.st-scopePanel__decision').forEach((element, index) => {
-      const qualified = decisions[index]?.impact !== 'undetermined';
-      element.querySelector<HTMLElement>('.st-scopePanel__severity')!.hidden = !qualified;
-      const answer = element.querySelector<HTMLButtonElement>('.st-scopePanel__answer')!;
-      answer.hidden = answer.disabled = !qualified || !onAnswer;
-      const dossier = element.querySelector<HTMLButtonElement>('.st-scopePanel__dossier')!;
-      dossier.hidden = dossier.disabled = !onOpenDossier;
-    });
+    for (const [selector, handler] of [
+      ['.st-scopePanel__answer', onAnswer],
+      ['.st-scopePanel__dossier', onOpenDossier],
+    ] as const) {
+      panelHost.querySelectorAll<HTMLButtonElement>(selector).forEach(button => {
+        button.hidden = button.disabled = !handler;
+      });
+    }
   });
 </script>
 
-<!-- svelte-ignore a11y_no_static_element_interactions (delegated navigation for the DS tabs) -->
-<div bind:this={panelHost} class="activity" class:noScope={!scopeLabel} class:partial={sourceState === "partial"} onkeydown={selectTab} aria-busy={sourceState === 'loading'}>
+<!-- svelte-ignore a11y_no_static_element_interactions (delegated DS tab navigation for Remote) -->
+<div bind:this={panelHost} class:remote={Boolean(words)} class:partial={Boolean(words) && sourceState === "partial"} class:noScope={!scopeLabel && Boolean(words)} onkeydown={selectTab} aria-busy={sourceState === 'loading'}>
   {#if sourceState === 'loading'}
     <p role="status">Chargement des éléments…</p>
   {:else}
     {#if sourceState === 'partial'}
       <p role="status">Couverture partielle — certaines sources sont indisponibles.
-        {#if onRetry}<button type="button" onclick={onRetry}>Réessayer</button>{/if}
+        {#if !words || onRetry}<button type="button" onclick={() => onRetry?.()}>Réessayer</button>{/if}
       </p>
     {/if}
-    {#key ref.id}
-      <ScopePanel scope={ref} {activeTab} decisions={panelDecisions} tracking={panelTracking}
-        sourceState={sourceState === 'unavailable' ? 'unavailable' : 'ready'}
-        {onTabChange} {onAnswer} {onOpenDossier} />
+    {#key words ? ref.id : ''}
+      <ScopePanel scope={{ ...ref, label: scopeLabel }} {activeTab} decisions={qualified} tracking={openTracks} sourceState={forPanel} onTabChange={(t) => onTabChange?.(t)} onAnswer={(id) => onAnswer?.(id)} onOpenDossier={(id) => onOpenDossier?.(id)} />
     {/key}
-    {#if activeTab === 'tracking' && sourceState !== 'unavailable' && done.length}
-      <button type="button" aria-expanded={showFinished} onclick={() => showFinished = !showFinished}>
-        {done.length} faits ou annulés
-      </button>
+    {#if activeTab === 'tracking' && sourceState !== 'unavailable' && finishedTracks.length > 0}
+      <section class="paneDone" aria-label="Éléments faits ou annulés">
+        <button type="button" aria-expanded={showFinished} aria-controls="pane-done-list" onclick={() => (showFinished = !showFinished)}>{finishedTracks.length} faits ou annulés</button>
+        {#if showFinished}
+          <ul id="pane-done-list">
+            {#each finishedTracks as row (row.id)}
+              <li>
+                <span>{row.title}</span>
+                <Badge tone="neutral">{row.state}</Badge>
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      </section>
+    {/if}
+    {#if activeTab === 'decisions' && sourceState !== 'unavailable' && unqualified.length > 0}
+      <section aria-label="Décisions sans qualification">
+        <h4>Sans qualification</h4>
+        <ul>
+          {#each unqualified as row (row.id)}
+            <li>
+              <span>{row.title}</span>
+              {#if !words || onOpenDossier}<button type="button" aria-label={`Ouvrir le dossier « ${row.title} »`} onclick={() => onOpenDossier?.(row.id)}>Dossier</button>{/if}
+            </li>
+          {/each}
+        </ul>
+      </section>
     {/if}
   {/if}
 </div>
 
 <style>
-  .activity { padding: var(--st-spacing-2, .5rem) var(--st-spacing-3, .75rem); }
-  .noScope :global(.st-scopePanel__scope), .partial :global(.st-scopePanel__empty),
-  .activity :global([hidden]) { display: none; }
-  .activity :global(.st-tabs__tab), .activity button { min-inline-size: 44px; min-block-size: 44px; }
+  .remote { padding: var(--st-spacing-2, .5rem) var(--st-spacing-3, .75rem); }
+  .partial :global(.st-scopePanel__empty), .noScope :global(.st-scopePanel__scope), .remote :global([hidden]) { display: none; }
+  .remote :global(.st-tabs__tab), .remote button { min-inline-size: 44px; min-block-size: 44px; }
 </style>
