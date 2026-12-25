@@ -24,8 +24,10 @@ for arg do
   prev=$arg
 done
 if [ "$arg" = --version ]; then exit ${scenario === 'denied' ? 1 : 0}; fi
+# Verify the original environment before removing shell additions (Bash exports SHLVL even after unset).
+[ "$(/usr/bin/wc -c </proc/$$/environ)" -eq 0 ] || exit 1
 unset PWD
-exec "${process.execPath}" "${fileURLToPath(new URL('./codex-fake.mjs', import.meta.url))}" "$0" "$@"
+exec /usr/bin/env -u SHLVL "${process.execPath}" "${fileURLToPath(new URL('./codex-fake.mjs', import.meta.url))}" "$0" "$@"
 `, { mode: 0o700 });
   writeFileSync(join(home, 'scenario'), scenario);
   if (signedIn) {
