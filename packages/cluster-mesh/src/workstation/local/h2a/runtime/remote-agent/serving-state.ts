@@ -19,7 +19,10 @@
  * runner-wide latch, not a per-session record.
  */
 
+import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { closeSync, constants, openSync } from "node:fs";
+import { resolveMutationFlock } from "../handover/mutation.js";
 import { privateJson } from "../../../remote-setting.js";
 import { ensureDurableDirectory, replaceDurably, syncDirectory } from "../identity/durable.js";
 import { join } from "node:path";
@@ -41,6 +44,19 @@ export interface StoredServingState {
   readonly requiresFreshUp?: boolean;
 }
 
+// The directory survives rename. Its fd shares the flock on child fd 3 until close.
+function withServingLock<T>(dir: string, change: () => T): T {
+  ensureDurableDirectory(dir);
+  const fd = openSync(dir, constants.O_DIRECTORY | constants.O_NOFOLLOW);
+  try {
+    const lock = spawnSync(resolveMutationFlock(), ["-x", "3"], {
+      stdio: ["ignore", "ignore", "ignore", fd], env: {}, timeout: 1_500, killSignal: "SIGKILL"
+    });
+    if (lock.status !== 0) throw new Error("serving-lock-unavailable");
+    return change();
+  } finally { closeSync(fd); }
+}
+
 function writeAtomic(dir: string, file: string, payload: unknown): void {
   ensureDurableDirectory(dir);
   replaceDurably(join(dir, `.tmp-serving-${randomUUID()}.json`), file, `${JSON.stringify(payload)}\n`);
@@ -50,6 +66,11 @@ function writeAtomic(dir: string, file: string, payload: unknown): void {
 export function disableRemoteControlServing(root: string, now: number = Date.now(),
   reason: ServingDisabledReason = "revocation-ack-unconfirmed"): StoredServingState {
   const dir = join(root, "remote-control");
+  const disable = () => writeDisabledState(root, dir, now, reason);
+  return reason === "down" ? withServingLock(dir, disable) : disable();
+}
+
+function writeDisabledState(root: string, dir: string, now: number, reason: ServingDisabledReason): StoredServingState {
   const state: StoredServingState = {
     version: 1,
     serving: false,
@@ -88,6 +109,6 @@ export function enableRemoteControlServing(root: string, now: number = Date.now(
     ...(pairing && { pairing }),
     updatedAt: new Date(now).toISOString()
   };
-  writeAtomic(dir, resolveShareServingStatePath(root), state);
+  withServingLock(dir, () => writeAtomic(dir, resolveShareServingStatePath(root), state));
   return state;
 }

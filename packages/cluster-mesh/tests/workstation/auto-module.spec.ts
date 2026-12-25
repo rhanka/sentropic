@@ -119,7 +119,7 @@ it.each(['crash', 'standby', 'disabled', 'permanent'])('decides the fate of a %s
   } finally { await module.stop(); vi.useRealTimers(); }
 });
 
-it.each(['intact', 'corrupt', 'corrupt with unreadable stop address'])('one disable reaches a detached worker when the switch is %s', async state => {
+it.each(['intact', 'corrupt', 'corrupt with unreadable stop address', 'throwing'])('one disable reaches a detached worker when the switch is %s', async state => {
   const box = pairedBox();
   await box.enable();
   const record = { runnerId: 'already-present', socketPath: remoteRunnerSocketPath(box), pid: process.pid };
@@ -128,7 +128,11 @@ it.each(['intact', 'corrupt', 'corrupt with unreadable stop address'])('one disa
   if (!control.ok) throw new Error(control.reason);
   try {
     expect(writeRemoteRunnerRecord(box, record)).toBe(true);
-    if (state !== 'intact') writeFileSync(box.setting, '{broken');
+    if (state.startsWith('corrupt')) writeFileSync(box.setting, '{broken');
+    if (state === 'throwing') {
+      const settings = await import('../../src/workstation/local/remote-setting.js');
+      vi.spyOn(settings, 'cancelAutomaticStart').mockImplementationOnce(() => { throw new Error('fault'); });
+    }
     const damaged = state === 'corrupt with unreadable stop address';
     if (damaged) writeFileSync(box.setting + '.stop', '{broken');
     const stopped = vi.fn(async () => {});
@@ -136,7 +140,8 @@ it.each(['intact', 'corrupt', 'corrupt with unreadable stop address'])('one disa
     if (damaged) await expect(result).rejects.toThrow('remote-stop-unconfirmed');
     else await result;
     expect(stopped).toHaveBeenCalledOnce();
-    expect(readRemoteControlServingState(box.root)).toMatchObject({ serving: false, reason: 'down' });
+    const reason = state === 'throwing' ? 'revocation-ack-unconfirmed' : 'down';
+    expect(readRemoteControlServingState(box.root)).toMatchObject({ serving: false, reason });
     expect(handle).toHaveBeenCalledExactlyOnceWith({ op: 'stop', reason: 'down' });
     expect(automaticStartEnabled(box.env)).toBe(false);
   } finally { control.server.close(); }

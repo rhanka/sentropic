@@ -8,6 +8,7 @@ import { readRemoteSetting } from '../../src/workstation/local/remote-setting.js
 import { enableRemoteAutoStart, prepareAutomaticStart } from '../../src/workstation/local/h2a/runtime/remote-agent/auto-start.js';
 import { disableRemoteControlServing, enableRemoteControlServing, readRemoteControlServingState }
   from '../../src/workstation/local/h2a/runtime/remote-agent/serving-state.js';
+import { acquireRunnerLock } from '../../src/workstation/local/h2a/runtime/remote-agent/runner-lock.js';
 import { runRemoteControlVerb, setRemoteControlKillFlag } from '../../src/workstation/local/h2a/runtime/remote-agent/service.js';
 import { readLinkStatusFile, writeLinkStatusFile } from '../../src/workstation/local/h2a/runtime/remote-agent/trunk-client.js';
 import { resolveShareAllowlistFilePath, setShareOptIn } from '../../src/workstation/local/h2a/runtime/remote-agent/share-allowlist.js';
@@ -59,6 +60,24 @@ it.each(['key', 'pairing', 'selection', 'directory', 'symlink', 'removed', 'new-
     if (problem === 'removed') expect(existsSync(key)).toBe(false);
   },
 );
+
+it('refuses to confirm an old latch while up has synced but not renamed its replacement', () => {
+  const box = pairedBox();
+  disableRemoteControlServing(box.root, epoch, 'down');
+  let stop: ReturnType<typeof runRemoteControlVerb> | undefined;
+  vi.spyOn(durable, 'replaceDurably').mockImplementationOnce((tmp, file, bytes) => {
+    writeFileSync(tmp, bytes, { mode: 0o600, flush: true });
+    stop = runRemoteControlVerb('down', box);
+    renameSync(tmp, file);
+    durable.syncDirectory(dirname(file));
+  });
+  const slot = acquireRunnerLock({ ...box, waitMs: 0 });
+  if (!slot.ok) throw new Error(slot.reason);
+  try { enableRemoteControlServing(box.root); }
+  finally { slot.handle.release(); } // Worker exits before draining. Only now does the CLI read ok.
+  expect(readRemoteControlServingState(box.root).serving).toBe(true);
+  expect(stop).toMatchObject({ ok: false, reason: 'deny-unconfirmed' });
+});
 
 it.each(['kill', 'down', 'latch', 'env'])('a %s concurrent with the clock read wins', async stop => {
   const box = pairedBox();

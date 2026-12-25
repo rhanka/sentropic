@@ -108,7 +108,9 @@
   - [x] m4: the drain latches before cancellation.
   - [x] m5: activation keeps a second private copy of the stop paths.
   - [x] m6: the README warns that older readers may show `shares=0`.
-  - [ ] Short review of these four corrections.
+  - [x] Second Mistral review: `REQUEST CHANGES` on M5 only (a failed latch write in the drain), corrected.
+  - [x] Third Mistral review of M5 and of the stop on a slow disk: `APPROVE WITH CHANGES`, its Defect 1 (a stop during an interactive `up`) corrected.
+  - [x] On the final tree, in container: `auto-` 112 passed, `local-h2a-remote` 37 passed and 1 skipped, `local-control` 12 passed, last write 3 runs of 4 passed.
 
 - [ ] **Lot N-2 UAT**
   - [ ] Not applicable: no web app, Chrome plugin or VSCode plugin change.
@@ -118,7 +120,7 @@
   - [ ] Release note for this change.
 
 - [ ] **Lot N — Final validation**
-  - [ ] Typecheck & lint.
+  - [x] Typecheck & lint.
   - [ ] Version number.
   - [ ] Real trial in the lab.
   - [ ] Final gate step 1: create/update PR using this `BRANCH.md` text as PR body.
