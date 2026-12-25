@@ -331,6 +331,18 @@ test('recovery-required on live output pauses immediately and only a confirmed r
   assert.equal(h.frames.some(f => f.t === 'term.exit'), false);
 });
 
+test('reconfirmation closes a held observation on a definitive restriction without another sweep', async () => {
+  const controlState = new InMemoryControlStateStore();
+  const h = observeHarness({ controlState });
+  openChannel(h);
+  h.broker.invalidateAuthorizations('authority-expired');
+  await controlState.restrict('quarantined');
+  h.broker.reconfirmObservations();
+  assert.deepEqual(h.frames.filter(f => f.t === 'term.exit').map(f => [f.ch, f.reason]), [[2, 'node-quarantined']]);
+  assert.equal(h.broker.needsReconfirmation(), false);
+  assert.equal(h.trunkFrames.filter(f => f.t === 'term.open').length, 1);
+});
+
 test('a workstation cannot trigger a broker recovery retry by naming the latch', async () => {
   const controlState = new InMemoryControlStateStore();
   const h = observeHarness({ controlState });
