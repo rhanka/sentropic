@@ -723,8 +723,7 @@ function restampEmptyAllowlist(path: string): boolean {
 
 /** `h2a remote down` / `h2a remote kill` revoke every entry. */
 export function revokeAllShareOptIns(
-  options: ShareAllowlistOptions, confirmation: "wait" | "immediate" | "start" = "wait",
-  pending?: (confirm: () => number | undefined) => void
+  options: ShareAllowlistOptions, confirmation: "wait" | "immediate" | "start" = "wait"
 ): ShareRevokeAllResult {
   const dir = resolveExclusionsDir(options);
   const filePath = resolveShareAllowlistFilePath(options);
@@ -752,7 +751,6 @@ export function revokeAllShareOptIns(
       return { ok: true, revoked: current.file.entries.length, entries: [] };
     });
     if (!result.ok || confirmed || (confirmation !== "immediate" && drainHandoffs(dir))) return result;
-    pending?.(() => drainHandoffs(dir, "check") ? result.revoked : undefined);
     return { ok: false, reason: "deny-unconfirmed", message: WITHDRAWAL_PENDING };
   } catch (err) {
     return withdrawalFailure(err, published);
