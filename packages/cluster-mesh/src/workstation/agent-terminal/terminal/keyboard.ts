@@ -6,7 +6,7 @@ export type Typed = { readonly kind: 'line'; readonly text: string } | { readonl
   | { readonly kind: 'wake' };
 export interface Keyboard {
   /** One message of the owner. A paste of several lines is one message. */
-  read(prompt: string, wake?: AbortSignal): Promise<Typed>;
+  read(prompt: string, wake?: AbortSignal, waitForLine?: boolean): Promise<Typed>;
   /** Lets `write` show lines while a question is open: the question and what is typed come back under them. */
   aside(write: () => void): void;
   /** Calls `action` at each Ctrl-C while no line is read. Gives the function that ends this. */
@@ -31,7 +31,7 @@ const TYPING_MS = 10_000;
 export function createKeyboard({ input, output, signals = process }: KeyboardOptions): Keyboard {
   let history: string[] = [], draft = '', open: Interface | null = null;
   return {
-    read: (prompt, wake) => new Promise((resolve) => {
+    read: (prompt, wake, waitForLine) => new Promise((resolve) => {
       const lines: string[] = [];
       let timer: NodeJS.Timeout | undefined, waiting: NodeJS.Timeout | undefined, over = false, typedAt = 0;
       const editor = createInterface({ input, output, prompt, history, historySize: HISTORY, removeHistoryDuplicates: true, terminal: input.isTTY === true && output.isTTY === true });
@@ -49,6 +49,8 @@ export function createKeyboard({ input, output, signals = process }: KeyboardOpt
       };
       const touched = (): void => { typedAt = Date.now(); };
       const giveWay = (): void => {
+        // An instruction can wait indefinitely. Even a long pause in a draft is not consent to interrupt.
+        if (waitForLine && (lines.length || editor.line)) { waiting = setTimeout(giveWay, 1_000); return; }
         const rest = lines.length > 0 || editor.line ? typedAt + TYPING_MS - Date.now() : 0;
         if (rest > 0 || lines.length > 0) { waiting = setTimeout(giveWay, Math.max(rest, 1_000)); return; }
         draft = editor.line;
