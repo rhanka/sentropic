@@ -39,7 +39,7 @@ REMOTE_MEMORY = 3g
 REMOTE_CONTAINER = docker run --rm --init -i --memory=$(REMOTE_MEMORY) --memory-swap=$(REMOTE_MEMORY) \
 	-u "$$(id -u):$$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache \
 	-e SCOPE="$(patsubst packages/remote/%,%,$(SCOPE))" --tmpfs /work:mode=1777,exec -w /work
-REMOTE_RUN = $(REMOTE_CONTAINER) \
+REMOTE_RUN = $(REMOTE_CONTAINER) $(REMOTE_PAGE_MOUNT) \
 	--mount "type=bind,source=$(REMOTE_PACKAGE_DIR),target=/pkg,readonly" \
 	--mount "type=bind,source=$(CHAT_SERVER_DIR),target=/chat-server,readonly" \
 	--mount "type=bind,source=$(REMOTE_PACKAGE_DIR)/../auth-hono,target=/auth-hono,readonly" \
@@ -48,7 +48,12 @@ REMOTE_REPO_RUN = $(REMOTE_CONTAINER) \
 	--mount "type=bind,source=$(REMOTE_REPO_DIR),target=/repo,readonly"
 # GNU tar restores the mode of the archive root, which fails on the root-owned
 # /work tmpfs: the closure extracts into a directory the container user owns.
-REMOTE_STANDALONE = set -eu; mkdir /work/pkg; tar -C "$$pkg" --exclude=./node_modules -cf - . | tar -C /work/pkg -xf -; cd /work/pkg; \
+REMOTE_PAGE_MOUNT = --mount "type=bind,source=$(REMOTE_CANDIDATES_DIR)/page,target=/candidates/page,readonly"
+REMOTE_PAGE = mkdir -p node_modules/@sentropic/chat-ui; \
+	tar -xzf /candidates/page/sentropic-chat-ui-*.tgz -C node_modules/@sentropic/chat-ui --strip-components=1; \
+	test "$$(node -p "require(\"./package.json\").config.chatUiCandidate")" = "$$(node -p "require(\"./node_modules/@sentropic/chat-ui/package.json\").version")"
+REMOTE_STANDALONE = $(REMOTE_SERVER_TOOLS); $(REMOTE_PAGE)
+REMOTE_SERVER_TOOLS = set -eu; mkdir /work/pkg; tar -C "$$pkg" --exclude=./node_modules -cf - . | tar -C /work/pkg -xf -; cd /work/pkg; \
 	npm ci --no-audit --no-fund --loglevel=error >/dev/null; mesh=/cluster-mesh; $(REMOTE_BRIDGE_SOURCES); \
 	mkdir .auth; cp -R /auth-hono/dist /auth-hono/package.json .auth/; rm -rf node_modules/@sentropic/auth-hono; ln -s ../../.auth node_modules/@sentropic/auth-hono
 # The bridge uses type stripping. Emit the pinned trunk entry point and declarations
@@ -70,7 +75,7 @@ REMOTE_SUITE = if [ -n "$$SCOPE" ]; then set -f; set -- $$SCOPE; set +f; \
 	node --disable-warning=ExperimentalWarning --test --test-concurrency=2 -- "$$@"; else npm run test; fi
 
 .PHONY: remote-auth-candidate
-remote-auth-candidate: check-remote-env
+remote-auth-candidate: check-remote-env remote-page-candidate
 	@$(MAKE) --no-print-directory -C "$(REMOTE_REPO_DIR)" -f Makefile build-auth-hono ENV=$(ENV)
 
 build-remote typecheck-remote lint-remote test-remote test-remote-manifests test-remote-db test-remote-copy test-remote-pipeline \
@@ -92,27 +97,32 @@ test-remote: check-remote-env
 # dependencies, root overrides, nested exact pins) and the linked events and
 # auth-hono siblings resolve to their own builds. No Pages package takes part.
 .PHONY: test-remote-workspace
-test-remote-workspace: check-remote-env
-	@$(REMOTE_REPO_RUN) $(REMOTE_WORKSPACE_NODE_IMAGE) sh -ec 'set -eu; cd /repo; \
+test-remote-workspace: check-remote-env remote-page-candidate
+	@$(REMOTE_REPO_RUN) $(REMOTE_PAGE_MOUNT) $(REMOTE_WORKSPACE_NODE_IMAGE) sh -ec 'set -eu; cd /repo; \
 		tar --exclude=node_modules --exclude=dist -cf - package.json package-lock.json api/package.json ui/package.json \
 			apps/llm-gateway/package.json packages/*/package.json packages/remote packages/contracts packages/events packages/oauth-verify packages/auth-hono \
 			| tar -C /work -xf -; \
 		cd /work; npm ci --workspace @sentropic/remote --include-workspace-root --ignore-scripts --no-audit --no-fund --loglevel=error >/dev/null; \
 		for sibling in contracts events oauth-verify auth-hono; do node_modules/.bin/tsc -p packages/$$sibling/tsconfig.json; done; \
-		mesh=/repo/packages/cluster-mesh; cd packages/remote; $(REMOTE_BRIDGE_SOURCES); npm run typecheck; $(REMOTE_SUITE)'
+		mesh=/repo/packages/cluster-mesh; cd packages/remote; $(REMOTE_BRIDGE_SOURCES); $(REMOTE_PAGE); npm run typecheck; $(REMOTE_SUITE)'
 
 # The archives this commit would publish, shared by the packed topology and the
 # production image: both must run the same candidates.
 REMOTE_CANDIDATES_DIR := $(REMOTE_REPO_DIR)/tmp/remote-candidates
-.PHONY: pack-remote-candidates
-pack-remote-candidates: check-remote-env
+.PHONY: pack-remote-candidates remote-page-candidate
+remote-page-candidate: check-remote-env
+	@mkdir -p "$(REMOTE_CANDIDATES_DIR)/page"
+	@rm -f "$(REMOTE_CANDIDATES_DIR)"/page/sentropic-chat-ui-*.tgz
+	@$(MAKE) --no-print-directory -C "$(REMOTE_REPO_DIR)" -f Makefile pack-chat-ui PACK_DESTINATION="$(REMOTE_CANDIDATES_DIR)/page" ENV=$(ENV)
+
+pack-remote-candidates: check-remote-env remote-page-candidate
 	@$(MAKE) --no-print-directory -C "$(REMOTE_REPO_DIR)" -f Makefile build-contracts build-cluster-mesh build-auth-hono ENV=$(ENV)
 	@mkdir -p "$(REMOTE_CANDIDATES_DIR)"
 	@$(REMOTE_REPO_RUN) --mount "type=bind,source=$(REMOTE_CANDIDATES_DIR),target=/candidates" $(REMOTE_NODE_IMAGE) sh -ec 'rm -f /candidates/*.tgz; \
 		for sibling in contracts cluster-mesh auth-hono; do (cd /repo/packages/$$sibling && npm pack --silent --pack-destination /candidates >/dev/null); done; \
 		cp -R /repo/packages/chat-server /work/chat-server; ln -s /repo/node_modules /work/node_modules; \
 		(cd /work/chat-server && /work/node_modules/.bin/tsc -p tsconfig.json && npm pack --silent --pack-destination /candidates >/dev/null); \
-		sha256sum /candidates/*.tgz'
+		sha256sum /candidates/*.tgz /candidates/page/*.tgz'
 
 # Packed-consumer topology: npm resolves the exact archives this commit would
 # publish, together, into an isolated copy of Remote; every other package comes
@@ -128,7 +138,7 @@ test-remote-packed: pack-remote-candidates
 		pkg=/repo/packages/remote; tar -C "$$pkg" --exclude=./node_modules -cf - . | tar -C /work -xf -; \
 		node /repo/scripts/ci/locked-consumer.mjs --loglevel=error /candidates/*.tgz; \
 		node scripts/verify-packed-consumer.mjs /work /candidates/*.tgz; \
-		npm run build; node_modules/.bin/tsc -p tsconfig.packed.json; \
+		$(REMOTE_PAGE); npm run build; node_modules/.bin/tsc -p tsconfig.packed.json; \
 		cp "$$pkg/package.json" "$$pkg/package-lock.json" .; $(REMOTE_SUITE)'
 
 # The standalone lock, and the lock of the h2a client of the interoperability gate,
@@ -174,7 +184,7 @@ REMOTE_WORKSTATIONS = for version in 0.48.3 0.48.5; do \
 	esac; file=$$(npm pack --ignore-scripts --silent "@sentropic/cluster-mesh@$$version"); \
 	echo "$$hash  $$file" | sha512sum -c - >/dev/null; \
 	mkdir ".desk-$$version"; tar -xzf "$$file" -C ".desk-$$version"; done
-REMOTE_GATE_RUN = $(REMOTE_CONTAINER) --mount "type=bind,source=$(REMOTE_PACKAGE_DIR),target=/pkg,readonly" \
+REMOTE_GATE_RUN = $(REMOTE_CONTAINER) $(REMOTE_PAGE_MOUNT) --mount "type=bind,source=$(REMOTE_PACKAGE_DIR),target=/pkg,readonly" \
 	--mount "type=bind,source=$(CHAT_SERVER_DIR),target=/chat-server,readonly" \
 	--mount "type=bind,source=$(REMOTE_PACKAGE_DIR)/../auth-hono,target=/auth-hono,readonly" \
 	--mount "type=bind,source=$(CLUSTER_MESH_DIR),target=/cluster-mesh,readonly"
@@ -332,7 +342,7 @@ build-remote-image: pack-remote-candidates
 REMOTE_STACK_RUN_DIR := $(REMOTE_REPO_DIR)/tmp/remote-candidate-run
 REMOTE_CANDIDATE_GATE = REMOTE_STACK=sentropic-remote-$(ENV) REMOTE_STACK_RUN_DIR="$(REMOTE_STACK_RUN_DIR)-$(ENV)" \
 	REMOTE_IMAGE="$(REMOTE_IMAGE)" REMOTE_PG_IMAGE="$(REMOTE_PG_IMAGE)" REMOTE_PACKAGE_DIR="$(REMOTE_PACKAGE_DIR)" \
-	CHAT_SERVER_DIR="$(CHAT_SERVER_DIR)" CLUSTER_MESH_DIR="$(CLUSTER_MESH_DIR)" KUSTOMIZE="$(KUSTOMIZE)" REMOTE_STANDALONE='$(REMOTE_STANDALONE)'
+	CHAT_SERVER_DIR="$(CHAT_SERVER_DIR)" CLUSTER_MESH_DIR="$(CLUSTER_MESH_DIR)" KUSTOMIZE="$(KUSTOMIZE)" REMOTE_STANDALONE='$(REMOTE_SERVER_TOOLS)'
 
 # Node 26 candidate smoke: the rendered pod contract (security context, limits,
 # environment, projected credential files) on a database the real Job migrated.

@@ -342,7 +342,7 @@
     "tests/workspace-verifier.test.ts"
   ],
   "files": {
-    "Dockerfile": "00d2b6665e935aa99d7d847c0828a1836f26b0769b406f319af2631ce07f0170",
+    "Dockerfile": "a511e8b33d65926758d496bf1198b16338948e008c44e78292e5c0109846c8bd",
     "deploy/sql/audit-schema.sql": "e68322e3b6ba80f9b0432a4028647a3fab7ec8995f2e1d0767f96e4fc03ca295",
     "deploy/sql/step-up-schema.sql": "8b84c8c56d7865e3ebbd3dc57c5f1e533149c567674e089616ea82cd496736f3",
     "src/audit/http-sink.ts": "6d758449a136dbe29479717dc3fd691dffd045eccd395df4fe553f34780d1622",
@@ -382,7 +382,7 @@
     "tests/fixtures/manifests/negative.ts": "80f537b9de8b015a61a33757706a1c4e7b6b7be9deceb5c5ed0f1aa6d3f7a8ce",
     "tests/fixtures/pg-database.ts": "5306556d03bfe5f25537f9d7e330fc362391f8f29eca6d3ef382a38bb2b3d2c0",
     "tests/fixtures/sat/harness.ts": "4009cf5a77a98c0fba6994c38b91723bf7fa5dd5749ee8e99a44730fae230449",
-    "tests/fixtures/ui/browser.ts": "6f67db2e61289c12aad469547103ac998a220bdcc4d5b3fb9ef8e49869e704cb",
+    "tests/fixtures/ui/browser.ts": "1f08858de3a6a08b3706faeb3ebc1acaea28756b0c6cd3743d4e175080fb4936",
     "tests/jcs-wire.test.ts": "80f43eabdb8965adc42df5d78aaa094f1cc48e1e94812026ae79fea804071569",
     "tests/observe-gate.test.ts": "0b44234c5d5eb4b01e664c72fb20a43b8f677808f5e555a3f363ebd4ba9821b1",
     "tests/qualified-clock.test.ts": "0e69c9126edb7a3f459f73da26c0b05f3149893521a6eeebac902ac1836246c3",
