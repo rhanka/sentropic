@@ -84,11 +84,13 @@ export class Broker {
   }
 }
 
-export async function shared(agreed: boolean, label = 'demo', readBootMs?: () => number, workstation?: string,
+export async function shared(agreed: boolean, initial: string | { name: string; status: string } = 'demo',
+  readBootMs?: () => number, workstation?: string,
   withRunner: boolean | TerminalControlPort = false) {
   const port = typeof withRunner === 'object' ? withRunner : undefined;
-  const claude = fakeClaude([aiTitle(label), user('u1', 'question'), answer('a1', 'answer'), turnEnd('e1')]);
-  claude.setSession({ name: label });
+  const session = typeof initial === 'string' ? { name: initial } : initial;
+  const claude = fakeClaude([aiTitle(session.name), user('u1', 'question'), answer('a1', 'answer'), turnEnd('e1')]);
+  claude.setSession(session);
   const sandbox = createRemoteAgentSandbox();
   cleanups.push(() => sandbox.dispose());
   const where = { configDir: sandbox.configDir, env: sandbox.env };
