@@ -23,7 +23,7 @@ const certificates = fileURLToPath(new URL('../../browser-gate/certificates.sh',
 export const running = (more: Partial<ControlStateSnapshot> = {}) => new InMemoryControlStateStore({
   initial: { brokerGeneration: 1, bootId: 'boot-test', runState: 'running', ...more },
 });
-export const locked = (latch: 'recoveryRequired' | 'killed' | 'quarantined') => running({ [latch]: true });
+export const locked = (latch: 'killed' | 'quarantined') => running({ [latch]: true });
 /** The wide, the tablet and the phone width, in the folder the browser target mounts. */
 export const screenshots = async (page: Page, name: string) => {
   for (const width of [1440, 768, 412]) {
