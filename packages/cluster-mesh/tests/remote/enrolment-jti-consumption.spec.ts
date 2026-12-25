@@ -339,7 +339,7 @@ describe('RM-E2 step-up jti consumption (N7)', () => {
       const { key, approved } = await enrolNode(fixture);
       const record = approved.enrolment;
       expect((await doRefresh(fixture, key, record, {
-        clientMeta: { clientVersion: 'h2a/1.0.0', platform: 'linux', arch: 'x64' },
+        clientMeta: { clientVersion: 'other/1.0.0', platform: 'linux', arch: 'x64' },
       })).ok).toBe(true);
       const pending = await authority.store.findEnrolment(record.enrolmentRef);
       expect(pending?.stepUpRequired).toBe(true);

@@ -8,6 +8,7 @@
 
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { readRemoteControlKillFlag, readRemoteControlServingState } from '../consent/stop-state.js';
 import {
   createTrunkLinkOwner,
   type TrunkAttachmentScope,
@@ -60,6 +61,7 @@ export interface WorkstationLinkConnector {
 export interface WorkstationLinkOptions {
   readonly attachment: TrunkAttachmentScope;
   readonly nodeId: string;
+  /** When configured, also respect this root's kill and serving decisions on every dial. */
   readonly statusRootDir?: string;
   readonly connector?: WorkstationLinkConnector;
   readonly now?: () => number;
@@ -90,6 +92,15 @@ export interface WorkstationLinkStatusSnapshot {
 }
 
 const LINK_STATUS_FILENAME = 'link-status.json';
+
+// A transport failure permits a new generation. A stop ends this adapter.
+function stopCause(code: string): TrunkLinkTerminationCause | undefined {
+  switch (code) {
+    case 'kill': case 'revoked': case 'superseded': case 'bye': case 'stopped': return code;
+    case 'killed': return 'kill';
+    case 'hard-expired': case 'enrolment-refresh-expired': return 'stopped';
+  }
+}
 
 export function linkStatusFilePath(root: string): string {
   return join(root, 'remote-control', LINK_STATUS_FILENAME);
@@ -193,36 +204,69 @@ export function createWorkstationLink(options: WorkstationLinkOptions): Workstat
     return status;
   };
 
+  const terminate = (code: string, cause: TrunkLinkTerminationCause = 'protocol-error'): void => {
+    if (stopped) return;
+    if (stopCause(cause) || stopCause(code)) stopped = true;
+    lastReason = code;
+    owner.terminate(code, { lifecycleToken: owner.lifecycleToken() });
+    connection?.close(1000, code);
+    connection = null;
+    publishStatus();
+    options.onTerminated?.(owner.termination(), cause);
+  };
+
+  const blocked = (): boolean => {
+    if (stopped) return true;
+    const root = options.statusRootDir;
+    const end = owner.termination();
+    const cause = end && stopCause(end.code);
+    if (end && cause) terminate(end.code, cause);
+    else if (root && readRemoteControlKillFlag(root).kill) terminate('killed', 'kill');
+    else if (root && !readRemoteControlServingState(root).serving) terminate('off', 'stopped');
+    return stopped;
+  };
+
+  const snapshot = (): WorkstationLinkStatusSnapshot => ({
+    generation: owner.generation(), phase: owner.phase(), transport: owner.transport(),
+  });
+
   const openConnection = async (): Promise<WorkstationLinkStatusSnapshot> => {
+    if (blocked()) return snapshot();
+    lastReason = undefined;
     if (options.connector) {
-      connection = await options.connector.connect({
+      const transport = owner.transport();
+      const opened = await options.connector.connect({
         onRecord: (record) => {
+          if (transport !== owner.transport() || stopped) return;
           const result = dispatchInbound(record);
           if (result.ok && result.emitted.length > 0) {
             options.onInboundEmitted?.(result.emitted);
           }
         },
         onClose: (reason) => {
+          if (transport !== owner.transport() || stopped) return;
           lastReason = reason ?? 'transport-closed';
           connection = null;
-          if (!stopped && !owner.termination()) {
+          if (!owner.termination()) {
             publishStatus();
             options.onTerminated?.(owner.termination(), 'transport-closed');
           }
         },
       });
+      if (transport !== owner.transport() || blocked()) {
+        opened.close(1000, 'stopped');
+        return snapshot();
+      }
+      connection = opened;
     }
     publishStatus();
-    return {
-      generation: owner.generation(),
-      phase: owner.phase(),
-      transport: owner.transport(),
-    };
+    return snapshot();
   };
 
   const dispatchInbound = (record: unknown): TrunkInboundResult => {
     const result = owner.dispatchInbound(owner.transport(), record);
     if (!result.ok && result.terminated) {
+      if (blocked()) return result;
       lastReason = result.code;
       publishStatus();
       options.onTerminated?.(owner.termination(), 'protocol-error');
@@ -261,17 +305,13 @@ export function createWorkstationLink(options: WorkstationLinkOptions): Workstat
     owner,
     nodeId: options.nodeId,
     status: snapshotStatus,
-    connect: async () => {
-      stopped = false;
-      lastReason = undefined;
-      return openConnection();
-    },
+    connect: openConnection,
     reconnect: async () => {
-      stopped = false;
-      lastReason = undefined;
+      if (blocked()) return snapshot();
       if (connection) {
         connection.close(1000, 'reconnect');
         connection = null;
+        if (blocked()) return snapshot();
       }
       const nextGen = owner.generation() + 1;
       owner.beginGeneration(nextGen, owner.lifecycleToken());
@@ -290,24 +330,7 @@ export function createWorkstationLink(options: WorkstationLinkOptions): Workstat
       }
       return expired;
     },
-    terminate: (code, cause = 'protocol-error') => {
-      lastReason = code;
-      owner.terminate(code, { lifecycleToken: owner.lifecycleToken() });
-      connection?.close(1000, code);
-      connection = null;
-      publishStatus();
-      options.onTerminated?.(owner.termination(), cause);
-    },
-    stop: (reason = 'stopped') => {
-      stopped = true;
-      lastReason = reason;
-      if (!owner.termination()) {
-        owner.terminate(reason, { lifecycleToken: owner.lifecycleToken() });
-      }
-      connection?.close(1000, reason);
-      connection = null;
-      publishStatus();
-      options.onTerminated?.(owner.termination(), 'stopped');
-    },
+    terminate,
+    stop: (reason = 'stopped') => terminate(reason, 'stopped'),
   };
 }

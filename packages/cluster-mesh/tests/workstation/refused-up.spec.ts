@@ -1,0 +1,121 @@
+import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { expect, it, onTestFinished, vi } from 'vitest';
+import { nativeCatalogueSid } from '../../src/workstation/local/h2a/runtime/remote-agent/catalogue.js';
+import { productionUpWiring } from '../../src/workstation/local/h2a/runtime/remote-agent/cli-up-runner.js';
+import { readRemoteRunnerRecord, remoteRunnerRecordPath, writeRemoteRunnerRecord } from '../../src/workstation/local/h2a/runtime/remote-agent/runner-control.js';
+import { stopDetachedRunner } from '../../src/workstation/local/h2a/runtime/remote-agent/runner-detached.js';
+import { acquireRunnerLock } from '../../src/workstation/local/h2a/runtime/remote-agent/runner-lock.js';
+import { startRemoteRunnerWorker } from '../../src/workstation/local/h2a/runtime/remote-agent/runner-worker.js';
+import { remoteControlKillFlagFile, runRemoteControlVerb, setRemoteControlKillFlag } from '../../src/workstation/local/h2a/runtime/remote-agent/service.js';
+import { disableRemoteControlServing, resolveShareServingStatePath } from '../../src/workstation/local/h2a/runtime/remote-agent/serving-state.js';
+import { setShareOptIn, shareStoreStamp } from '../../src/workstation/local/h2a/runtime/remote-agent/share-allowlist.js';
+import { publishTrunkPongAnchorBootMs, readTrunkPongAnchorBootMs } from '../../src/workstation/local/h2a/runtime/remote-agent/trunk-pong-anchor.js';
+import { createRemoteAgentSandbox } from './fixtures/remote-agent-sandbox.js';
+import { withHandoff } from '../../src/workstation/conversation/handoff.js';
+import { resolveExclusionsDir } from '../../src/workstation/local/h2a/runtime/remote-agent/exclusions.js';
+
+function setup() {
+  const box = createRemoteAgentSandbox();
+  vi.stubEnv('XDG_RUNTIME_DIR', box.env.XDG_RUNTIME_DIR);
+  onTestFinished(() => { vi.unstubAllEnvs(); box.dispose(); });
+  return box;
+}
+
+it.each(['endpoint', 'enrolment', 'contract', 'socket', 'record', 'kill', 'latch', 'transport', 'disabled'])(
+  'preserves local state on a refused start (%s)', async failure => {
+    const box = setup();
+    expect(setShareOptIn({ ...box, sid: nativeCatalogueSid('demo'), hostGeneration: 'g', incarnation: 'i' }).ok).toBe(true);
+    const pairing = join(box.configDir, 'enrolment-record.json');
+    writeFileSync(pairing, 'fixture');
+    const kill = remoteControlKillFlagFile(box.root);
+    const latch = resolveShareServingStatePath(box.root);
+    setRemoteControlKillFlag(box.root);
+    disableRemoteControlServing(box.root);
+    publishTrunkPongAnchorBootMs(box.root, 0);
+    if (failure === 'endpoint') box.env.H2A_REMOTE_ENDPOINT = 'http://invalid';
+    if (failure === 'enrolment') delete box.env.H2A_REMOTE_ENROLMENT_REF;
+    if (failure === 'socket') box.env.XDG_RUNTIME_DIR = '/tmp/h2a-refused';
+    if (failure === 'record') mkdirSync(remoteRunnerRecordPath(box));
+    if (failure === 'disabled') box.env.H2A_REMOTE_CONTROL = '0';
+    if (failure === 'kill' || failure === 'latch') {
+      const path = failure === 'kill' ? kill : latch;
+      unlinkSync(path);
+      mkdirSync(path);
+    }
+    const snapshot = () => ({
+      shares: shareStoreStamp(box), pairing: readFileSync(pairing, 'utf8'),
+      kill: failure === 'kill' ? null : readFileSync(kill, 'utf8'),
+      latch: failure === 'latch' ? null : readFileSync(latch, 'utf8'),
+      pong: readTrunkPongAnchorBootMs(box.root), record: readRemoteRunnerRecord(box),
+    });
+    const before = snapshot();
+    const open = vi.fn(() => { throw new Error('transport unavailable'); });
+    const wiring = { ...productionUpWiring(box), connector: { open } };
+    if (failure === 'contract') delete wiring.contract;
+    const result = await startRemoteRunnerWorker({ ...box, wiring });
+    if (result.ok) result.cleanup();
+    expect(result.ok).toBe(false);
+    if (failure !== 'transport') expect(open).not.toHaveBeenCalled();
+    expect(snapshot()).toEqual(before);
+    const next = acquireRunnerLock({ ...box, waitMs: 0 });
+    if (next.ok) next.handle.release();
+    expect(next.ok).toBe(true);
+  },
+);
+
+it('refuses before withdrawing shares when a previous sender cannot finish', async () => {
+  const box = setup();
+  expect(setShareOptIn({ ...box, sid: nativeCatalogueSid('demo'), hostGeneration: 'g', incarnation: 'i' }).ok).toBe(true);
+  const stamp = shareStoreStamp(box);
+  await withHandoff(resolveExclusionsDir(box), box.root, async current => {
+    const wiring = { ...productionUpWiring(box), connector: { open: () => ({ close() {}, send() {} }) } };
+    const worker = await startRemoteRunnerWorker({ ...box, wiring });
+    if (worker.ok) worker.cleanup();
+    expect(worker).toMatchObject({ ok: false, reason: 'deny-unconfirmed' });
+    expect(shareStoreStamp(box)).toBe(stamp);
+    expect(current()).toBe(true);
+  });
+});
+
+it('honours a local kill that arrives while the first socket opens', async () => {
+  const box = setup();
+  expect(setShareOptIn({ ...box, sid: nativeCatalogueSid('demo'), hostGeneration: 'g', incarnation: 'i' }).ok).toBe(true);
+  const stamp = shareStoreStamp(box);
+  const open = () => {
+    setRemoteControlKillFlag(box.root);
+    return { send() {}, close() {} };
+  };
+  const worker = await startRemoteRunnerWorker({ ...box, wiring: { ...productionUpWiring(box), connector: { open } } });
+  if (worker.ok) worker.cleanup();
+  expect(worker.ok).toBe(false);
+  expect(shareStoreStamp(box)).toBe(stamp);
+  expect(readFileSync(remoteControlKillFlagFile(box.root), 'utf8')).toBeTruthy();
+});
+
+it('does not replace a live address whose slot has disappeared', async () => {
+  const box = setup();
+  const record = { pid: process.pid, runnerId: 'owner', socketPath: join(box.base, 'control') };
+  expect(writeRemoteRunnerRecord(box, record)).toBe(true);
+  const open = vi.fn(() => ({ send() {}, close() {} }));
+  const result = await startRemoteRunnerWorker({ ...box, wiring: { ...productionUpWiring(box), connector: { open } } });
+  if (result.ok) result.cleanup();
+  expect(result.ok).toBe(false);
+  expect(readRemoteRunnerRecord(box)).toEqual(record);
+  expect(open).not.toHaveBeenCalled();
+});
+
+it.each(['missing', 'unreachable'])('down refuses to confirm a live owner when the address is %s', async mode => {
+  const box = setup();
+  const slot = acquireRunnerLock(box);
+  if (!slot.ok) throw new Error(slot.message);
+  try {
+    if (mode === 'unreachable') writeRemoteRunnerRecord(box, {
+      pid: process.pid, runnerId: 'owner', socketPath: join(box.base, 'absent'),
+    });
+    const result = runRemoteControlVerb('down', { ...box, stopAgent: () => false });
+    const stopped = await stopDetachedRunner({ ...box, reason: 'down' });
+    expect(stopped.stopped).toBe(false);
+    expect(result).toMatchObject({ ok: false, reason: 'stop-unconfirmed', message: 'Could not confirm that Remote stopped.' });
+  } finally { slot.handle.release(); }
+});

@@ -14,6 +14,7 @@
  * production, never a value.
  */
 
+import { renewalAdvice, renewalReason } from "../../../../enrolment-client/renewal-http.js";
 import { readRunnerLockOwner, type RunnerLockOwner } from "./runner-lock.js";
 import { readRunnerAuthority } from "./runner-authority-store.js";
 import { readRemoteControlServingState } from "./serving-state.js";
@@ -45,6 +46,10 @@ export const RECOVERY_REQUIRED_ADVICE =
   "reconnects by itself, usually within 30 s";
 
 function linkAdvice(link: TrunkLinkStatus | null): string | null {
+  const reason = renewalReason(link?.reason);
+  if (reason) return renewalAdvice[reason];
+  if (link?.state === "hard-expired") return renewalAdvice["enrolment-hard-expired"];
+  if (link?.state === "revoked") return renewalAdvice["enrolment-revoked"];
   return link?.state === "disconnected" && link.reason === "recovery-required" ? RECOVERY_REQUIRED_ADVICE : null;
 }
 

@@ -5,6 +5,7 @@ import { readPublishedQualifiedClock } from '../../src/workstation/local/h2a/run
 import { readRevokedInstancesRegistry } from '../../src/workstation/local/h2a/runtime/remote-agent/trunk-instance.js';
 import { readLinkStatusFile } from '../../src/workstation/local/h2a/runtime/remote-agent/trunk-client.js';
 import { epoch, rollingLink } from './fixtures/rolling-link.js';
+import { day, hour, pairingSite, settle } from './fixtures/pairing-site.js';
 
 it.each(['pong', 'sync'])('honours a close reply after simultaneous %s and authority deadlines', async timeout => {
   const { advance, send, peer, open, client } = await rollingLink();
@@ -136,17 +137,31 @@ it.each([1, 100])('finds a stop behind a first frame just %i ms late', async lat
   expect(open).toHaveBeenCalledTimes(1);
 });
 
-it('honours the site broker-superseded error during the scan', async () => {
+it('keeps scanning for stops after broker takeover and then retries admission', async () => {
   const { advance, renew, send, client, open, sent } = await rollingLink();
   advance(8000);
   renew(9800);
   send('err', { code: 'broker-superseded', retryable: false });
   advance(50);
-  advance(60_000);
-  expect(client.getState()).toBe('superseded');
+  expect(client.getState()).toBe('disconnected');
   expect(client.readLinkStatus()?.reason).toBe('broker-superseded');
   expect(open).toHaveBeenCalledTimes(1);
   expect(sent).toEqual([]);
+  advance(1000);
+  expect(open).toHaveBeenCalledTimes(2);
+  expect(client.getAuthority()).toBeNull();
+  client.stop();
+});
+
+it('honours a queued kill behind a broker takeover during the scan', async () => {
+  const { advance, send, client, open, box } = await rollingLink();
+  advance(8000);
+  send('err', { code: 'broker-superseded', retryable: false });
+  send('kill', { killId: 'queued' });
+  advance(60_000);
+  expect(client.getState()).toBe('killed');
+  expect(readRemoteControlKillFlag(box.root).kill).toBe(true);
+  expect(open).toHaveBeenCalledTimes(1);
 });
 
 it('denies expired reads without letting a getter start the scan or remove records', async () => {
@@ -239,4 +254,84 @@ it('keeps scanning if the deadline passes between frame dispatch and renewal val
   send('kill', { killId: 'stop' });
   expect(readRemoteControlKillFlag(box.root).kill).toBe(true);
   expect(sent).toEqual(['bye']);
+});
+
+it('checks boot time within one minute when Node timers paused throughout sleep', async () => {
+  const link = await pairingSite();
+  const socket = link.admit(day);
+  const boot = link.store.readBootMs;
+  link.store.readBootMs = () => boot() + 12 * hour;
+  link.site.clock.advanceMs(12 * hour);
+  link.advance(59_999, false);
+  socket.receive('pong', { at: link.store.now() });
+  await link.tick();
+  expect(link.posts()).toHaveLength(1);
+  await link.tick(1);
+  expect(link.posts()).toHaveLength(2);
+  link.client.stop();
+});
+
+it('charges the entire reply delay to the next lease and keeps the original absolute expiry', async () => {
+  const link = await pairingSite();
+  const socket = link.admit(day);
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  link.transport.mockImplementationOnce(link.handle).mockImplementationOnce(async req => {
+    const lease = await (await link.handle(req)).json();
+    await held;
+    return Response.json({ ...lease, hardExpiresAt: new Date(epoch + 91 * day).toISOString() });
+  });
+  link.advance(12 * hour, false);
+  socket.receive('pong', { at: link.store.now() });
+  await link.tick();
+  link.advance(7500, false);
+  release();
+  await settle();
+  await link.tick();
+  const second = link.admit(36 * hour);
+  expect(link.client.getHardExpiryRemainingMs()).toBe(90 * day - 12 * hour - 7500);
+  link.advance(12 * hour - 7501, false);
+  second.receive('pong', { at: link.store.now() });
+  await link.tick();
+  expect(link.posts()).toHaveLength(2);
+  await link.tick(1);
+  expect(link.posts()).toHaveLength(3);
+  link.client.stop();
+});
+
+it('replaces the startup limit during a 30 h site hold even if the HTTPS edge returns only 404', async () => {
+  const link = await pairingSite({ noHttps: true });
+  const ended = vi.fn();
+  const lifetime = vi.fn();
+  link.client.watchWorkerLifetime(lifetime, ended);
+  expect(lifetime).toHaveBeenCalled();
+  expect(link.client.getHardExpiryRemainingMs()).toBe(14 * day);
+  for (let i = 0; i < 30; i++) {
+    link.sockets[i].receive('err', { code: 'handshake_busy', retryable: true, retryAfterMs: 5000 });
+    await link.tick(hour);
+  }
+  expect(ended).not.toHaveBeenCalled();
+  expect(link.sockets).toHaveLength(31);
+  link.admit(40 * hour);
+  link.client.stop();
+});
+
+it('keeps the first hard end across a slow site clock and a later receipt on restart', async () => {
+  const link = await pairingSite();
+  const socket = link.admit(day);
+  link.transport.mockImplementationOnce(link.handle).mockImplementationOnce(async req => {
+    const lease = await (await link.handle(req)).json();
+    return Response.json({ ...lease, hardExpiresAt: new Date(epoch + 91 * day).toISOString() });
+  });
+  link.site.clock.advanceMs(-5000);
+  link.advance(12 * hour + 5000, false);
+  socket.receive('pong', { at: link.store.now() });
+  await link.tick();
+  expect(link.posts()).toHaveLength(2);
+  expect(link.client.getHardExpiryRemainingMs()).toBe(90 * day - 12 * hour - 5000);
+  link.client.stop();
+  const restarted = link.start();
+  await link.tick();
+  expect(restarted.getHardExpiryRemainingMs()).toBe(90 * day - 12 * hour);
+  restarted.stop();
 });
