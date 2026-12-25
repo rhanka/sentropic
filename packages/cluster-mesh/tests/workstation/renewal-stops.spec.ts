@@ -2,6 +2,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { deleteNodeKey, generateNodeKey } from '../../src/workstation/enrolment-client/node-key.js';
+import { renewalAdvice } from '../../src/workstation/enrolment-client/renewal-http.js';
 import { REMOTE_CONTROL_ENV } from '../../src/workstation/consent/env.js';
 import { readRemoteControlKillFlag, setRemoteControlKillFlag } from '../../src/workstation/local/h2a/runtime/remote-agent/service.js';
 import { disableRemoteControlServing, readRemoteControlServingState } from '../../src/workstation/local/h2a/runtime/remote-agent/serving-state.js';
@@ -25,6 +26,49 @@ it.each([
   link.client.stop(link.client.getState());
   expect(remoteControlStatusLine(readRemoteControlStatus(link.box))).toContain(advice);
 });
+
+it.each(['active', 'unknown', 'unreachable'])(
+  'shows a refusal until renewal succeeds when the status probe is %s', async probe => {
+    const link = await pairingSite();
+    const ended = vi.fn();
+    link.client.watchWorkerLifetime(vi.fn(), ended);
+    const socket = link.admit(2 * day);
+    const line = () => remoteControlStatusLine(readRemoteControlStatus(link.box));
+    const advice = renewalAdvice['refresh-refused'];
+    const unavailable = () => link.transport.mockImplementationOnce(link.handle).mockResolvedValueOnce(
+      Response.json({ code: 'refresh-unavailable', retryable: true, retryAfterSec: 5 }, { status: 503 }));
+    link.advance(12 * hour, false);
+    socket.receive('pong', { at: link.store.now() });
+    unavailable();
+    await link.tick();
+    expect(line()).toContain('link=ready');
+    expect(readRemoteControlStatus(link.box).linkAdvice).toBeNull();
+
+    link.transport.mockImplementationOnce(link.handle)
+      .mockResolvedValueOnce(Response.json({ code: 'refresh-refused' }, { status: 403 }));
+    if (probe === 'unknown') link.transport.mockResolvedValueOnce(
+      Response.json({ status: 'unknown', serverTime: link.site.clock.nowIso() }));
+    if (probe === 'unreachable') link.transport.mockRejectedValueOnce(new Error('offline'));
+    await link.tick(5000);
+    expect(link.requests.at(-1)?.url).toMatch(/\/status$/);
+    expect(line()).toContain(advice);
+    expect(line()).not.toContain('link=ready');
+    link.advance(59_999, false);
+    socket.receive('pong', { at: link.store.now() });
+    await link.tick();
+    expect(link.posts()).toHaveLength(3);
+    unavailable();
+    await link.tick(1);
+    expect(link.posts()).toHaveLength(4);
+    expect(line()).toContain(advice);
+    await link.tick(8000);
+    expect((await link.lease())?.lastRefreshedAt).toBe(link.site.clock.nowIso());
+    expect(line()).not.toContain(advice);
+    expect(line()).toContain('link=ready');
+    expect(ended).not.toHaveBeenCalled();
+    expect(socket.close).not.toHaveBeenCalled();
+    link.client.stop();
+  });
 
 it('honours a revocation made while disconnected and never opens another socket', async () => {
   const link = await pairingSite();

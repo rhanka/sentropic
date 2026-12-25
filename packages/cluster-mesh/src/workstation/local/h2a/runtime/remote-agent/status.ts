@@ -191,7 +191,9 @@ export function remoteControlStatusLine(status: RemoteControlStatus): string {
   const link =
     status.link === null
       ? "link=idle"
-      : `link=${status.link.state}${reason !== undefined && LINK_REASON_CODE.test(reason) ? `:${reason}` : ""}`;
+      : status.link.state === "ready" && status.link.reason === "refresh-refused"
+        ? "link=refresh-refused"
+        : `link=${status.link.state}${reason !== undefined && LINK_REASON_CODE.test(reason) ? `:${reason}` : ""}`;
   // Q3/G8: whether this host's UTC clock qualified for the link, and either the
   // bound it measured or the reason it refused. Without it the line says
   // "link=ready" about a workstation that is authorizing nothing.
