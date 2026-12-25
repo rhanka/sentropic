@@ -415,7 +415,7 @@ export function mountControlRoutes(app: Hono, options: ControlRoutesOptions): vo
     // spent and nothing is reinstated.
     const caller = options.brokerCaller?.();
     const result = await options.controlState.permit(
-      op, challenge.stateGeneration, options.keyFingerprint, caller,
+      op, challenge.stateGeneration, options.keyFingerprint, caller, opId,
     );
     if (!result.ok) {
       const mapped = mapPermitRefusal(result.reason);

@@ -37,7 +37,7 @@ create index if not exists step_up_jti_expires_at_idx
 
 -- Only first installation may seed a clean state. A missing row on an
 -- existing installation needs operator restoration, even on Job replay.
-do $
+do $$
 begin
 if to_regclass('remote.v1_control_state') is null then
 create table remote.v1_control_state (
@@ -74,7 +74,7 @@ create table remote.v1_control_state (
 insert into remote.v1_control_state (singleton_id) values (true);
 end if;
 end
-$;
+$$;
 
 -- The r2 single-enum shape is gone. Dropped before the singleton row is
 -- inserted so a replay of this file never depends on the old columns.

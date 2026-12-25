@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { KeyObject } from 'node:crypto';
 import pg from 'pg';
 import { readLastStop, type LastStop } from '../broker/protocol.ts';
@@ -47,7 +47,6 @@ export interface ControlStateSnapshot {
   readonly revokedNodeFingerprints: readonly string[];
   /** `true` when every restrictive transition issued so far is persisted. */
   readonly persisted: boolean;
-  /** The first clock latch is itself being written. No other restriction is pending. */
   readonly updatedAtMs: number;
   /** r4 §4.3.8/§4.3.9: the durable fencing watermark of the last merged row. */
   readonly fencedThroughGeneration: number;
@@ -69,7 +68,15 @@ export type Permitted =
   | { readonly ok: true; readonly stateGeneration: number }
   | { readonly ok: false; readonly reason: ControlPermitRefusal };
 
+interface OrderReceipt {
+  readonly operation: ControlLatch | RecoveryOp;
+  readonly generation: string;
+  readonly outcome: 'applied';
+  readonly revoked?: readonly string[];
+}
+
 export interface RestrictOptions {
+  readonly orderId?: string;
   readonly reason?: string;
   /** Adds a fingerprint to `revoked_node_fingerprints`; never removes one. */
   readonly revokeKeyFingerprint?: string;
@@ -87,6 +94,7 @@ export interface RestrictResult {
 }
 
 export interface ControlStateStore {
+  receipt?(orderId: string): OrderReceipt | undefined;
   /** Local restrictions have already fenced grants. Reloads can discover others. */
   observeChanges?(listener: (source: 'local' | DurableControlRow) => void): void;
   /** Synchronous 0 ms read of the effective state (local latch OR durable latch). */
@@ -120,6 +128,7 @@ export interface ControlStateStore {
     expectedStateGeneration: number,
     currentKeyFingerprint: string,
     caller?: ControlCaller,
+    orderId?: string,
   ): Promise<Permitted>;
   /**
    * Reads the durable row again, so a latch set by another broker takes effect
@@ -158,7 +167,7 @@ export const controlStateSchemaCheckSql =
 export const controlStateSelectSql =
   'select killed, quarantined, overlap_observed, ' +
   'revoked_node_fingerprints, state_generation, broker_generation, fenced_through_generation, ' +
-  'boot_id, run_state, last_stop, ' +
+  'boot_id, run_state, last_stop, control_orders, ' +
   'extract(epoch from heartbeat_at) * 1000 as heartbeat_at_ms, ' +
   'extract(epoch from updated_at) * 1000 as updated_at_ms ' +
   'from remote.v1_control_state where singleton_id = true';
@@ -210,9 +219,12 @@ export function controlStatePermitSql(latch: ControlLatch): string {
   return 'update remote.v1_control_state set ' +
     latch + ' = false, ' +
     'state_generation = state_generation + 1, ' +
+    'control_orders = control_orders || jsonb_build_object($6::text, jsonb_build_object(' +
+    "'operation', '" + (latch === 'killed' ? 'reactivate' : 'unquarantine') + "', " +
+    "'generation', (state_generation + 1)::text, 'outcome', 'applied')), " +
     'updated_at = $5::timestamptz ' +
     'where singleton_id = true ' +
-    'and state_generation = $1 ' +
+    'and not (control_orders ? $6::text) and state_generation = $1 ' +
     'and broker_generation = $2 ' +
     'and boot_id = $3 ' +
     "and run_state = 'running' " +
@@ -247,6 +259,7 @@ export interface ControlStateRow {
  * `RETURNING *`: every column optional so partial rows merge too.
  */
 export interface DurableControlRow {
+  readonly control_orders?: Record<string, OrderReceipt>;
   readonly last_stop?: unknown;
   readonly killed?: boolean;
   readonly quarantined?: boolean;
@@ -294,6 +307,8 @@ export class InMemoryControlStateStore implements ControlStateStore {
   readonly #latches: Record<ControlLatch, boolean> = {
     killed: false, quarantined: false,
   };
+  readonly #orders = new Map<string, OrderReceipt>();
+  receipt(id: string) { return this.#orders.get(id); }
   readonly #revoked = new Set<string>();
   #overlapObserved = false;
   #stateGeneration: number;
@@ -386,6 +401,8 @@ export class InMemoryControlStateStore implements ControlStateStore {
   }
 
   async restrict(latch: ControlLatch, options: RestrictOptions = {}): Promise<RestrictResult> {
+    const id = options.orderId ?? randomBytes(16).toString('base64url');
+    if (this.#orders.has(id)) return { fenced: true, persisted: true, stateGeneration: this.#stateGeneration };
     this.#latches[latch] = true;
     if (options.revokeKeyFingerprint) this.#revoked.add(options.revokeKeyFingerprint);
     for (const key of options.revokeAdditionalKeys ?? []) this.#revoked.add(key);
@@ -393,6 +410,7 @@ export class InMemoryControlStateStore implements ControlStateStore {
     this.#stateGeneration += 1;
     this.#updatedAtMs = this.#now();
     this.#lastStop = stopFor(latch, this.#updatedAtMs) ?? this.#lastStop;
+    if (this.#dbAvailable) this.#orders.set(id, { operation: latch, generation: String(this.#stateGeneration), outcome: 'applied' });
     this.#observer?.('local');
     return { fenced: true, persisted: this.#dbAvailable, stateGeneration: this.#stateGeneration };
   }
@@ -484,6 +502,8 @@ export class PgControlStateStore implements ControlStateStore {
   #runState: 'running' | 'clean' | null = null;
   #updatedAtMs = 0;
   #lastStop?: LastStop;
+  #orders: Record<string, OrderReceipt> = {};
+  receipt(id: string) { return Object.hasOwn(this.#orders, id) ? this.#orders[id] : undefined; }
   #loaded = false;
   #dbReachable = true;
   #retryDelayMs: number;
@@ -620,6 +640,7 @@ export class PgControlStateStore implements ControlStateStore {
     expectedStateGeneration: number,
     currentKeyFingerprint: string,
     caller?: ControlCaller,
+    orderId: string = randomUUID(),
   ): Promise<Permitted> {
     // A recovery needs a confirmed generation, a reachable database and no
     // unpersisted restrictive transition (§4.3.8, §4.3.9). r4: without the
@@ -639,7 +660,7 @@ export class PgControlStateStore implements ControlStateStore {
           caller.brokerGeneration,
           caller.bootId,
           currentKeyFingerprint,
-          new Date(this.#now()).toISOString(),
+          new Date(this.#now()).toISOString(), orderId,
         ],
       );
       const row = result.rows[0];
@@ -668,7 +689,13 @@ export class PgControlStateStore implements ControlStateStore {
       if (!refreshed) return { ok: false, reason: 'store-unavailable' };
       return { ok: true, stateGeneration: toNumber(row.state_generation) };
     } catch {
-      this.#dbReachable = false;
+      // The response can be lost after COMMIT. Never repeat the release.
+      if (await this.#read()) {
+        const receipt = this.receipt(orderId);
+        if (receipt?.operation === op && Number(receipt.generation) === expectedStateGeneration + 1) {
+          return { ok: true, stateGeneration: Number(receipt.generation) };
+        }
+      }
       return { ok: false, reason: 'store-unavailable' };
     }
   }
@@ -725,6 +752,7 @@ export class PgControlStateStore implements ControlStateStore {
     const pending = this.#pending;
     const rowGen = toNumber(row.state_generation);
     if (rowGen >= this.#stateGeneration) {
+      this.#orders = row.control_orders ?? this.#orders;
       this.#latches.killed = this.#latches.killed || Boolean(row.killed) || pending.kill;
       this.#latches.quarantined = this.#latches.quarantined || Boolean(row.quarantined) || pending.quarantine;
       this.#overlapObserved = this.#overlapObserved || Boolean(row.overlap_observed) || pending.overlap;

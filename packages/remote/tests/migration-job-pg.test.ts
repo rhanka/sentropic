@@ -18,7 +18,7 @@ import { once } from 'node:events';
 import pg from 'pg';
 import { parse } from 'yaml';
 import { createWorkspaceAuthority } from '../src/server/workspace-verifier.ts';
-import { computeKeyFingerprint, controlStateRestrictSql } from '../src/server/control-state-store.ts';
+import { computeKeyFingerprint, controlStateRestrictSql, controlStatePermitSql, PgControlStateStore } from '../src/server/control-state-store.ts';
 
 /**
  * Disposable-database witness for the migration Job probes (r4 review MAJOR-4:
@@ -422,6 +422,33 @@ for (const at of ['before commit', 'after commit before reply', 'after reply'] a
     assert.deepEqual((await next.status()).latches, ['killed']);
   });
 }
+
+test('lost commit replies reconcile the stop and owner release by id without replaying either', { skip }, async t => {
+  await setup();
+  const { live, activate } = await timedSite(t);
+  await activate();
+  const pool = new pg.Pool({ connectionString: url(app) });
+  t.after(() => pool.end());
+  const query = pool.query.bind(pool);
+  const store = new PgControlStateStore({ pool: { query: (async (sql: string, args: unknown[]) => {
+    const result = await query(sql, args);
+    if (sql === controlStateRestrictSql || sql === controlStatePermitSql('killed')) throw new Error('lost reply');
+    return result;
+  }) as typeof pool.query } });
+  t.after(() => store.close());
+  await store.load();
+  const before = live.controlState.snapshot();
+  const caller = { bootId: before.bootId!, brokerGeneration: before.brokerGeneration };
+  const stop = await store.restrict('killed', { orderId });
+  assert.equal(stop.persisted, true);
+  assert.equal(stop.stateGeneration, before.stateGeneration + 1);
+  assert.deepEqual(await store.permit('reactivate', stop.stateGeneration, 'other', caller),
+    { ok: true, stateGeneration: stop.stateGeneration + 1 });
+  await live.controlState.restrict('killed', { orderId });
+  assert.equal(live.controlState.snapshot().killed, false);
+  assert.equal(live.controlState.snapshot().stateGeneration, stop.stateGeneration + 1);
+  assert.equal(store.snapshot().killed, false);
+});
 
 test('a repeated order after owner release cannot stop a workstation again', { skip }, async t => {
   await setup();
