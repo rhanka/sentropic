@@ -58,6 +58,34 @@ export function placeOf(line: string, newer: string, named: boolean): number | u
   return met.whole || !line.includes(CALL, end) ? met.at : undefined;
 }
 
+/** Where the next letter comes in this text after so many of them, or so many `spaces` before it, if they are there. */
+function letterAfter(text: string, letters: number, spaces: number): number {
+  let at = 0;
+  for (; letters > 0 || SPACE.test(text[at]); at++) if (!SPACE.test(text[at])) letters--;
+  return Math.max(text.slice(0, at).trimEnd().length, at - spaces);
+}
+
+/** A place in an answer: one of its blocks, and in a text a letter. */
+export interface Spot { readonly block: Block; readonly character?: number }
+
+/** The same place in a newer reading of this answer, when that is sure. `named`: both bear one name. */
+export function spotIn(newer: readonly Block[], blocks: readonly Block[], { block, character = 0 }: Spot, named: boolean): Spot | undefined {
+  if (block.type !== 'text') {
+    const same = newer.find(({ key }) => key === block.key);
+    return same && { block: same };
+  }
+  const place = placeOf(lineOf(blocks), lineOf(newer), named);
+  if (place === undefined) return undefined;
+  const rest = block.text.slice(character);
+  let letters = lineOf([...blocks.slice(0, blocks.indexOf(block)), { ...block, text: block.text.slice(0, character) }]).length - place;
+  for (const one of letters < 0 ? [] : newer) {
+    const { length } = lineOf([one]);
+    if (letters < length) return { block: one, ...(one.type === 'text' ? { character: letterAfter(one.text, letters, rest.length - rest.trimStart().length) } : {}) };
+    letters -= length;
+  }
+  return undefined;
+}
+
 /** These blocks up to a place of their line, and the text that goes on there. That one brings so many `spaces` itself. */
 export function upTo(blocks: readonly Block[], place: number, spaces: number): { readonly kept: Block[]; readonly text?: Text } {
   const kept: Block[] = [];
@@ -69,9 +97,7 @@ export function upTo(blocks: readonly Block[], place: number, spaces: number): {
       if (block.type !== 'permission' || block.outcome) kept.push(block);
     } else {
       if (block.type !== 'text') break;
-      let at = 0;
-      for (; place > 0 || SPACE.test(block.text[at]); at++) if (!SPACE.test(block.text[at])) place--;
-      const text = block.text.slice(0, Math.max(block.text.slice(0, at).trimEnd().length, at - spaces));
+      const text = block.text.slice(0, letterAfter(block.text, place, spaces));
       return { kept: text ? [...kept, { ...block, text }] : kept, text: block };
     }
   }
