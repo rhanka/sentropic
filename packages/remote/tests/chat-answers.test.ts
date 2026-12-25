@@ -1,0 +1,693 @@
+import assert from 'node:assert/strict';
+import { createHash, randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import type { TestContext } from 'node:test';
+import { Hono } from 'hono';
+import { trunkRecordJcsBytes } from '#cluster-mesh/trunk';
+import { BrokerAudit } from '../src/audit/broker.ts';
+import type { BrokerReceipt } from '../src/audit/broker.ts';
+import { RemoteBroker } from '../src/broker/broker.ts';
+import type { ChatView } from '../src/broker/broker.ts';
+import type { BrowserFrame, BrowserSession, TrunkFrame } from '../src/broker/protocol.ts';
+import { buildOperateAcquireTargetId, passkeyFreshAcr } from '../src/ports/remote.ts';
+import { InMemoryControlStateStore } from '../src/server/control-state-store.ts';
+import { createStepUpGate, PgStepUpJtiStore, stepUpJtiConsumeSql } from '../src/server/step-up.ts';
+import type { StepUpPool, StepUpProof } from '../src/server/step-up.ts';
+import { mountChatCommands } from '../src/server/chat-command-routes.ts';
+import { mountChatRoutes } from '../src/server/chat-routes.ts';
+import { chatStream } from '../src/server/chat-stream.ts';
+import { createCommands } from '../src/chat/commands.ts';
+import { CursorSeal } from '../src/chat/cursor.ts';
+import { deliveries } from '../src/chat/delivery.ts';
+import { ChatFeed } from '../src/chat/feed.ts';
+import { VolatileJournal } from '../src/chat/journal.ts';
+import { VolatileCommands } from '../src/chat/reservations.ts';
+import { ChatViews } from '../src/chat/views.ts';
+import { Clock } from './fixtures/broker/scenario.ts';
+
+// The messages that the workstation, the site and the page agree on. No lane changes them alone.
+const file = readFileSync(new URL('./fixtures/ANSWER-EXAMPLES.json', import.meta.url));
+assert.equal(createHash('sha256').update(file).digest('hex'), 'f6f1277b31662d693d532c8fadcbf925c7c71a0910d6860c9a48df62c3a44358');
+const examples = JSON.parse(String(file));
+const { about, cards, capabilities } = examples;
+const sid: string = about.sid;
+const epoch: number = about.epoch;
+const origin = 'https://remote.answers.test';
+const answersPath = `/api/v1/chat/sessions/${sid}/answers`;
+const messagesPath = `/api/v1/chat/sessions/${sid}/messages`;
+const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
+/** 24 random bytes of the site, in base64url. */
+const handleShape = /^[A-Za-z0-9_-]{32}$/;
+const clone = <T>(value: T): T => structuredClone(value);
+const yes = examples.answers[0];
+const no = examples.answers[1];
+
+/** A card of the examples whose request names other values. */
+function cardWith(card: any, metadata: object) {
+  const changed = clone(card);
+  Object.assign(changed.record.payload.data.metadata, metadata);
+  return changed;
+}
+/** The capability snapshot of the examples with other values. */
+function capabilitiesWith(metadata: object, turnId = capabilities.on.record.payload.turnId) {
+  const changed = clone(capabilities.on.record);
+  changed.payload.turnId = turnId;
+  Object.assign(changed.payload.data.metadata, metadata);
+  return changed;
+}
+/** The example with the handle that this site gave. */
+function withHandle(value: any, approvalId: string): any {
+  if (Array.isArray(value)) return value.map(item => withHandle(item, approvalId));
+  if (!value || typeof value !== 'object') return value;
+  return Object.fromEntries(Object.entries(value).map(([key, item]) =>
+    [key, key === 'approvalId' ? approvalId : withHandle(item, approvalId)]));
+}
+const pageOf = (event: any) => ({ event: event.eventType, data: { streamId: event.streamId, sequence: event.sequence, data: event.data } });
+/** What the site sends, without the channel and hop sequence that the link gives it. */
+const recordOf = ({ v, s, ch, ...rest }: any) => rest;
+const tick = () => new Promise(resolve => setImmediate(resolve));
+const replyOf = async (response: Response) => [response.status, await response.json()];
+
+/**
+ * A real broker behind the real HTTP routes, with a passkey grant, a workstation link and phones.
+ * The clock and the session end are those of the examples: the end of the grant that an answer
+ * carries is the example's.
+ */
+function site(t: TestContext) {
+  const clock = new Clock();
+  clock.advance(cards.bash.ask.since);
+  const consumed = new Set<string>();
+  const pool = {
+    query: (async (sql: string, values: unknown[] = []) => {
+      if (sql === 'select 1') return { rows: [{ '?column?': 1 }], rowCount: 1 };
+      if (sql === stepUpJtiConsumeSql) {
+        const jti = String(values[0]);
+        if (consumed.has(jti)) return { rows: [], rowCount: 0 };
+        consumed.add(jti);
+        return { rows: [{ jti }], rowCount: 1 };
+      }
+      return { rows: [], rowCount: 0 };
+    }) as StepUpPool['query'],
+  };
+  let proof: StepUpProof | undefined;
+  const stepUpGate = createStepUpGate({
+    proofSource: { readProof: async () => proof ?? null },
+    jtiStore: new PgStepUpJtiStore({ pool, now: () => clock.now() }), clock,
+  });
+  const controlState = new InMemoryControlStateStore({ now: () => clock.now() });
+  const rows: BrokerReceipt[] = [];
+  const logs: BrokerReceipt[] = [];
+  const state = { auditing: 'ok' as 'ok' | 'throw', hold: undefined as Promise<void> | undefined };
+  const audit = new BrokerAudit({
+    log: row => logs.push(row), metric: () => {},
+    audit: {
+      isReady: () => state.auditing === 'ok',
+      async append(row) {
+        if (state.auditing === 'throw') throw new Error('audit storage is gone');
+        if (row.event === 'sx-permission-intent' && state.hold) await state.hold;
+        rows.push(row);
+      },
+    },
+  });
+  const broker = new RemoteBroker(clock, audit, {
+    stepUpGate, durableAudit: true, termInBatchMs: 0, auditTimeoutMs: 2_000, controlState,
+  });
+  const frames: TrunkFrame[] = [];
+  const attachment = { meshId: 'mesh', tenantId: 'tenant', userId: 'owner', enrolmentRef: 'desk', nodeId: 'ws-1' };
+  const trunk = broker.connectTrunk(attachment, {
+    write: frame => { frames.push(frame); return true; }, flush: () => Promise.resolve(), close: () => {},
+  }, () => controlState.isOperational())!;
+  // The workstation lists its session once a page of the owner watches the catalogue.
+  let listed = false;
+  function list() {
+    if (listed) return;
+    listed = true;
+    for (const record of [{
+      v: 1, s: 1, t: 'cat.snapshot.part', ch: 1, catSeq: 1, nodeId: 'ws-1', snapId: 's1', part: 0,
+      rows: [{
+        sid, name: 'main', workspaceLabel: 'repo', cliHost: 'claude', workStatus: 'idle', terminalHost: 'h2a',
+        updatedAt: new Date(clock.now()).toISOString(), operable: true, generation: 1, incarnation: 'inc-1',
+      }],
+    }, {
+      v: 1, s: 2, t: 'cat.snapshot.end', ch: 1, catSeq: 2, nodeId: 'ws-1', snapId: 's1',
+      partCount: 1, totalRows: 1, truncatedRows: 0,
+    }] as const) trunk.receive(record, trunkRecordJcsBytes(record).length);
+  }
+
+  const app = new Hono();
+  const views = new ChatViews();
+  const store = new VolatileCommands();
+  const sessions = new Map<string, BrowserSession>();
+  const feeds = new Map<string, ChatFeed>();
+  const common = {
+    views, origin, resolveChatView: broker.resolveChatView.bind(broker),
+    verifyOwnerSession: async (request: Request) => sessions.get(request.headers.get('cookie') ?? '') ?? null,
+  };
+  mountChatRoutes(app, {
+    ...common, now: clock.now, stream: reader => chatStream(reader, clock),
+    receipts: view => store.receipts(view, clock.now()),
+    start(_, view, feed) {
+      feeds.set(view.chatViewRef, feed);
+      feed.controllerEpoch = () => broker.chatControllerEpoch(view);
+      return broker.watchChat(view, {
+        onEvent: event => feed.accept(event, clock.now()),
+        onClose: () => feed.close(), onUnavailable: () => feed.unavailable('unsupported'),
+      });
+    },
+  });
+  mountChatCommands(app, { ...common, submit: createCommands(clock, store, broker, deliveries(clock, store)) });
+  t.after(() => broker.killAll());
+
+  /** One phone of the owner: its own site session, connection, channel and view. */
+  function phone(cookie = 'owner-a') {
+    const session: BrowserSession = {
+      siteSessionId: 'site-' + cookie, expiresAt: about.grantExpiresAtMs + 2_000,
+      meshId: 'mesh', tenantId: 'tenant', userId: 'owner', loginJti: randomUUID(),
+    };
+    sessions.set(cookie, session);
+    const seen: BrowserFrame[] = [];
+    const conn = broker.connectBrowser(session, {
+      write: frame => { seen.push(frame); return true; }, flush: () => Promise.resolve(), close: () => {},
+    })!;
+    list();
+    conn.receive({ t: 'term.open', ch: 2, sid, nodeId: 'ws-1', mode: 'observe', afterSeq: null, receivedSegBytes: 0, cols: 80, rows: 24 });
+    const open = frames.findLast(frame => frame.t === 'term.open');
+    assert.ok(open, 'the site asks the workstation for the terminal');
+    const { ch } = open;
+    trunk.receive({
+      t: 'term.opened', ch, sid, generation: 1, incarnation: 'inc-1', status: 'running', latestSeq: 0, gap: false,
+      modePrefix: '', controllerEpoch: 0, holderKind: 'none', size: { cols: 80, rows: 24 },
+    });
+    const ref = String(seen.find(frame => frame.t === 'term.opened')!.chatViewRef);
+    let hop = 0;
+    let cliSeq = 0;
+    const headers = () => ({
+      origin, cookie, 'X-Remote-View': ref, 'X-Remote-Epoch': String(epoch),
+      'X-Remote-Revision': String(about.revision), 'X-Remote-Server-Tool-Approval': '1',
+    });
+    return {
+      session, ch, ref,
+      /** Passkey and the workstation's grant: this phone controls the terminal at `granted`. */
+      async take(granted = epoch) {
+        conn.receive({ t: 'term.ctl', ch: 2, sid, generation: 1, incarnation: 'inc-1', action: 'acquire' });
+        const challenge: any = seen.findLast(frame => frame.t === 'term.ctl.state' && frame.state === 'refused-step-up-required');
+        assert.ok(challenge?.acquireChallengeId);
+        proof = {
+          jti: randomUUID(), siteSessionId: session.siteSessionId, userId: session.userId, purpose: 'operate-acquire',
+          targetId: buildOperateAcquireTargetId('mesh', conn.connectionId, challenge.acquireChallengeId),
+          binding: { kind: 'connection', value: conn.connectionId }, expiresAtMs: clock.now() + 300_000,
+          authorizationExpiresAtMs: session.expiresAt, acr: passkeyFreshAcr, amr: ['hwk', 'user', 'mfa'],
+          authTime: Math.floor(clock.now() / 1000), issuedAtMs: clock.now(), meshId: 'mesh', tenantId: 'tenant',
+        };
+        conn.receive({
+          t: 'term.ctl', ch: 2, sid, generation: 1, incarnation: 'inc-1', action: 'acquire',
+          acquireChallengeId: challenge.acquireChallengeId,
+        });
+        await new Promise(resolve => setTimeout(resolve, 15));
+        trunk.receive({ t: 'term.ctl.state', ch, sid, generation: 1, incarnation: 'inc-1', state: 'granted', epoch: granted });
+        assert.equal(seen.findLast(frame => frame.t === 'term.ctl.state')!.state, 'granted');
+      },
+      /** The workstation ends this phone's control. */
+      lose(state = 'taken-back', ended = epoch) {
+        trunk.receive({ t: 'term.ctl.state', ch, sid, generation: 1, incarnation: 'inc-1', state, epoch: ended } as any);
+      },
+      async bootstrap() {
+        const response = await app.request(`/api/v1/chat/sessions/${sid}/bootstrap`, { headers: headers() });
+        assert.equal(response.status, 200);
+        return response.json() as Promise<any>;
+      },
+      /** The workstation tells this view records of the examples, as the next ones of its conversation. */
+      async tell(...records: any[]) {
+        for (const record of records) {
+          const frame = { ...record, ch, s: hop++, cliSeq: ++cliSeq };
+          trunk.receive(frame, trunkRecordJcsBytes(frame).length);
+          feeds.get(ref)?.drain(Infinity);
+          await tick();
+        }
+      },
+      /** One record of the conversation does not arrive. */
+      skip() { cliSeq++; },
+      post(body: object, extra: Record<string, string> = {}, path = answersPath) {
+        return app.request(path, {
+          method: 'POST', body: JSON.stringify(body),
+          headers: { ...headers(), 'Content-Type': 'application/json', 'Idempotency-Key': yes.request.headers['Idempotency-Key'], ...extra },
+        });
+      },
+      feed: () => feeds.get(ref)!,
+    };
+  }
+
+  /** A phone in control that reads the conversation, with a workstation that takes answers. */
+  async function reading(says = capabilities.on.record) {
+    const a = phone();
+    await a.take();
+    await a.bootstrap();
+    await a.tell(says);
+    return a;
+  }
+
+  /** The card as the page reads it, with its handle. */
+  async function shown(reader: ReturnType<typeof phone>, card: any) {
+    await reader.tell(card.started, card.record);
+    const { displayId } = card.record.payload.data.metadata;
+    const { events } = await reader.bootstrap();
+    return events.find((event: any) => event.data.state === 'approval_required' && event.data.displayId === displayId);
+  }
+
+  return {
+    clock, broker, controlState, state, rows, logs, frames, sessions, phone, reading, shown,
+    disconnect: () => trunk.disconnect(),
+    receiptsOf: (view: ChatView) => store.receipts(view, clock.now()),
+    sent: () => frames.filter(frame => frame.t === 'sx.permission').map(({ ch, ...rest }: any) => rest),
+    inputs: () => frames.filter(frame => frame.t === 'sx.input'),
+    answerRows: () => rows.filter(row => row.event.startsWith('sx-permission')),
+  };
+}
+type Site = ReturnType<typeof site>;
+type Phone = ReturnType<Site['phone']>;
+const ofAudit = (row: any, like: any) => Object.fromEntries(Object.keys(like).map(key => [key, row[key]]));
+
+test('each card of the examples reads as its page: a handle only for an exact, eligible request', async t => {
+  for (const [name, card] of Object.entries<any>(cards)) await t.test(name, async t => {
+    const s = site(t);
+    const a = await s.reading();
+    const event = await s.shown(a, card);
+    const { requestId } = card.record.payload.data.metadata;
+    const { approvalId } = event.data;
+    assert.equal(handleShape.test(String(approvalId)), typeof requestId === 'string');
+    assert.equal(event.data.reason, typeof requestId === 'string' ? undefined : 'choices-unavailable');
+    if (card.page) assert.deepEqual(pageOf(event), approvalId ? withHandle(card.page, approvalId) : card.page);
+    // The native request ID never leaves the site.
+    if (requestId) assert.ok(!JSON.stringify(await a.bootstrap()).includes(requestId));
+  });
+});
+
+test('each request of the examples gives its record and its replies', async t => {
+  assert.equal(examples.audit[0].approvalSha256, sha256(yes.request.body.approvalId), 'the audit keeps the SHA-256 of the handle text');
+  for (const { name, card: which, request, replies, record, receipt, resolved } of examples.answers) await t.test(name, async t => {
+    const s = site(t);
+    const a = await s.reading();
+    const card = cards[which];
+    const event = await s.shown(a, card);
+    const { approvalId } = event.data;
+    assert.match(approvalId, handleShape);
+    assert.equal(Buffer.from(approvalId, 'base64url').length, 24);
+    assert.deepEqual(pageOf(event), withHandle(card.page, approvalId));
+    assert.equal(request.path, answersPath);
+    const body = withHandle(request.body, approvalId);
+    const key = { 'Idempotency-Key': request.headers['Idempotency-Key'] };
+    assert.deepEqual(await replyOf(await a.post(body, key)), [replies[0].status, withHandle(replies[0].body, approvalId)]);
+    // The site sets the epoch of this controller and the end of its grant, not the page.
+    assert.deepEqual(s.sent(), [recordOf(record)]);
+    await a.tell(receipt.record);
+    assert.deepEqual(await replyOf(await a.post(body, key)), [replies[1].status, withHandle(replies[1].body, approvalId)]);
+    const told = await a.bootstrap();
+    assert.deepEqual(told.receipts, [withHandle(receipt.bootstrap, approvalId)]);
+    assert.deepEqual(pageOf(told.events.at(-1)), withHandle(receipt.page, approvalId));
+    await a.tell(resolved.record);
+    const after = await a.bootstrap();
+    assert.deepEqual(pageOf(after.events.at(-1)), resolved.page);
+    assert.deepEqual(after.pending, []);
+    assert.equal(s.sent().length, 1);
+    // Both audit lines carry the fingerprint of the handle and the result, never the answer.
+    assert.deepEqual(s.answerRows().map((row, i) => ofAudit(row, examples.audit[i])),
+      examples.audit.map((row: any) => ({ ...row, approvalSha256: sha256(approvalId) })));
+  });
+});
+
+/** How the site comes to each refusal of the examples. A returned step ends what the setup holds. */
+const refusals: Record<string, (s: Site, a: Phone, approvalId: string) => Promise<void | (() => Promise<void>)>> = {
+  async 'control was lost'(_, a) {
+    a.lose();
+  },
+  async 'control must be taken again'(_, a) {
+    await a.tell(capabilitiesWith({ revision: about.revision + 1 }, 'view:4'));
+  },
+  async 'another message is on its way'(s, a) {
+    const edit = await s.shown(a, cards.edit);
+    const pending = await a.post({ approvalId: edit.data.approvalId, argsDigest: edit.data.argsDigest, decision: 'deny' },
+      { 'Idempotency-Key': '7:edit-0123456789abcdef' });
+    assert.equal(pending.status, 202);
+  },
+  async 'the request is over'(_, a) {
+    await a.tell(yes.resolved.record);
+  },
+  async 'another phone answered'(s, a) {
+    // The workstation gives control to phone B, which answers first.
+    a.lose();
+    const b = s.phone('owner-b');
+    await b.bootstrap();
+    await b.tell(capabilities.on.record);
+    const other = await s.shown(b, cards.bash);
+    await b.take(epoch + 1);
+    const response = await b.post({ ...yes.request.body, approvalId: other.data.approvalId },
+      { 'X-Remote-Epoch': String(epoch + 1), 'Idempotency-Key': `${epoch + 1}:phone-b-0123456789abcdef` });
+    assert.equal(response.status, 202);
+  },
+  async 'the same tap is still being handled'(s, a, approvalId) {
+    const release = Promise.withResolvers<void>();
+    s.state.hold = release.promise;
+    const first = a.post({ ...yes.request.body, approvalId });
+    await new Promise(resolve => setTimeout(resolve, 5));
+    return async () => {
+      release.resolve();
+      assert.equal((await first).status, 202);
+    };
+  },
+  async 'another choice under the same key'(_, a, approvalId) {
+    assert.equal((await a.post({ ...yes.request.body, approvalId })).status, 202);
+  },
+  async 'the audit or the link is not there'(s) {
+    s.state.auditing = 'throw';
+  },
+};
+
+test('each refusedBySite sends nothing', async t => {
+  for (const { name, card: which, path, body, reply } of examples.refusedBySite) await t.test(name, async t => {
+    const s = site(t);
+    const a = await s.reading(name === 'the two bits are not on' ? capabilities.off.record : capabilities.on.record);
+    const event = await s.shown(a, cards[which ?? 'bash']);
+    // A card that takes no answer has no handle: a page could only send one it made up.
+    const approvalId = event.data.approvalId ?? 'Z'.repeat(32);
+    const done = await refusals[name]?.(s, a, approvalId);
+    const sent = s.sent();
+    const audited = s.answerRows().length;
+    const response = await a.post(body.approvalId ? { ...body, approvalId } : body, {}, path ?? answersPath);
+    assert.deepEqual(await replyOf(response), [reply.status, reply.body]);
+    assert.deepEqual(s.sent(), sent, 'the refused answer never reaches the workstation');
+    assert.equal(s.answerRows().length, audited, 'and writes no audit line');
+    assert.equal(JSON.stringify(s.frames).includes(approvalId), false);
+    await done?.();
+  });
+});
+
+test('each refusal of the workstation reaches the card it was for, and only that one', async t => {
+  for (const { name, card: which, record, receipt } of examples.refusedByWorkstation) await t.test(name, async t => {
+    const s = site(t);
+    const a = await s.reading();
+    // The card of the workstation names the request and the digest that the record answers.
+    const card = cardWith(cards[which], { requestId: record.requestId, argsDigest: record.argsDigest });
+    const { data: { approvalId } } = await s.shown(a, card);
+    const decision = record.decision === 'allow' ? 'allow-once' : 'deny';
+    const single = record.answers?.length === 1 && record.answers[0].options.length === 1;
+    const body = { approvalId, argsDigest: record.argsDigest, decision, ...(single ? { answers: record.answers } : {}) };
+    assert.equal((await a.post(body)).status, 202);
+    // The site sends no words, several choices or a record without the epoch: the others are the same.
+    if (record.epoch && !record.words && (!record.answers || single)) assert.deepEqual(s.sent(), [recordOf(record)]);
+    assert.equal(s.sent().length, 1);
+    const metadata = { ...receipt.record.payload.data.metadata, requestId: 'another-request' };
+    await a.tell({ ...receipt.record, payload: { ...receipt.record.payload, turnId: 'view:another-request',
+      data: { ...receipt.record.payload.data, metadata } } });
+    assert.deepEqual((await a.bootstrap()).receipts, [{ approvalId, disposition: 'pending' }], 'a receipt for another request settles nothing');
+    await a.tell(receipt.record);
+    const told = await a.bootstrap();
+    assert.deepEqual(pageOf(told.events.at(-1)), withHandle(receipt.page, approvalId));
+    assert.deepEqual(told.receipts, [withHandle(receipt.bootstrap, approvalId)]);
+    assert.deepEqual(s.answerRows().map(row => [row.phase, row.outcome, row.reason]),
+      [['intent', undefined, undefined], ['outcome', 'refused', 'native-refusal']]);
+  });
+});
+
+test('an unconfirmed answer is unknown, never sent twice, and only its own receipt settles it', async t => {
+  const { workstation, siteTimeout, lostLink } = examples.unconfirmed;
+  await t.test('the workstation could not prove it', async t => {
+    const s = site(t);
+    const a = await s.reading();
+    const { data: { approvalId } } = await s.shown(a, cards.bash);
+    assert.equal((await a.post({ ...yes.request.body, approvalId })).status, 202);
+    await a.tell(workstation.record);
+    const told = await a.bootstrap();
+    assert.deepEqual(pageOf(told.events.at(-1)), withHandle(workstation.page, approvalId));
+    assert.deepEqual(told.receipts, [withHandle(workstation.bootstrap, approvalId)]);
+    assert.deepEqual(s.answerRows().map(row => [row.outcome, row.reason]), [[undefined, undefined], ['uncertain', 'native-uncertain']]);
+    assert.equal(s.sent().length, 1);
+  });
+  await t.test('no receipt within 30 s', async t => {
+    const s = site(t);
+    const a = await s.reading();
+    const { data: { approvalId } } = await s.shown(a, cards.bash);
+    const body = { ...yes.request.body, approvalId };
+    assert.equal((await a.post(body)).status, 202);
+    s.clock.advance(examples.limits.siteWaitMs - 1);
+    assert.deepEqual((await a.bootstrap()).receipts, [{ approvalId, disposition: 'pending' }]);
+    s.clock.advance(1);
+    const { notice } = a.feed();
+    assert.match(String(notice?.streamId), /^view:[0-9a-f]{24}$/);
+    assert.deepEqual(pageOf({ ...notice, streamId: siteTimeout.data.streamId }), withHandle(siteTimeout, approvalId));
+    const timedOut = { approvalId, disposition: 'uncertain', reason: 'timeout' };
+    assert.deepEqual((await a.bootstrap()).receipts, [timedOut]);
+    // The same tap again is the same answer: no second record.
+    assert.deepEqual(await replyOf(await a.post(body)), [200, timedOut]);
+    // Its own receipt, even late, still settles it, and the audit keeps its one outcome.
+    await a.tell(yes.receipt.record);
+    assert.deepEqual((await a.bootstrap()).receipts, [withHandle(yes.receipt.bootstrap, approvalId)]);
+    assert.equal(s.sent().length, 1);
+    assert.deepEqual(s.answerRows().map(row => [row.outcome, row.reason]), [[undefined, undefined], ['uncertain', 'timeout']]);
+  });
+  await t.test('the link is lost before the receipt', async t => {
+    const s = site(t);
+    const a = await s.reading();
+    const { data: { approvalId } } = await s.shown(a, cards.bash);
+    assert.equal((await a.post({ ...yes.request.body, approvalId })).status, 202);
+    const view = s.broker.resolveChatView(a.session, a.ref, sid)!;
+    s.disconnect();
+    await tick();
+    assert.equal(a.feed().closed, true);
+    assert.deepEqual(s.receiptsOf(view), [withHandle(lostLink.bootstrap, approvalId)]);
+    assert.deepEqual(s.answerRows().map(row => [row.outcome, row.reason]), [[undefined, undefined], ['uncertain', 'lost-link']]);
+    assert.equal(s.sent().length, 1);
+  });
+});
+
+test('two phones, opposite choices: one record', async t => {
+  const s = site(t);
+  const a = s.phone('owner-a');
+  const b = s.phone('owner-b');
+  for (const reader of [a, b]) {
+    await reader.bootstrap();
+    await reader.tell(capabilities.on.record);
+  }
+  const [mine, theirs] = [await s.shown(a, cards.bash), await s.shown(b, cards.bash)];
+  assert.notEqual(mine.data.approvalId, theirs.data.approvalId, 'each view has its own handle');
+  const allow = { ...yes.request.body, approvalId: mine.data.approvalId };
+  const deny = { ...no.request.body, approvalId: theirs.data.approvalId };
+  // B can borrow neither the handle nor the view of A, and without its own grant it cannot answer.
+  assert.deepEqual(await replyOf(await b.post(allow, { 'Idempotency-Key': '7:borrowed-0123456789abcdef' })),
+    [409, { reason: 'stale-request' }]);
+  assert.deepEqual(await replyOf(await b.post(allow, { 'X-Remote-View': a.ref, 'Idempotency-Key': '7:borrowed-view-0123456789' })),
+    [403, { reason: 'view' }]);
+  assert.deepEqual(await replyOf(await b.post(deny, { 'Idempotency-Key': '7:ungranted-0123456789abcdef' })),
+    [403, { reason: 'not-controller' }]);
+  await a.take();
+  assert.equal((await a.post(allow)).status, 202);
+  assert.deepEqual(await replyOf(await b.post(deny, { 'Idempotency-Key': '7:phone-b-0123456789abcdef' })),
+    [409, { reason: 'already-claimed' }]);
+  // Control moves to B: the request stays answered once, and the old epoch of A cannot act.
+  a.lose();
+  await b.take(epoch + 1);
+  assert.deepEqual(await replyOf(await b.post(deny, { 'X-Remote-Epoch': String(epoch + 1), 'Idempotency-Key': '8:phone-b-0123456789abcdef' })),
+    [409, { reason: 'already-claimed' }]);
+  assert.deepEqual(await replyOf(await a.post(allow, { 'Idempotency-Key': '7:delayed-a-0123456789abcd' })),
+    [409, { reason: 'stale-request' }]);
+  assert.deepEqual(s.sent(), [recordOf(yes.record)]);
+});
+
+test('an unconfirmed answer leaves the next message free', async t => {
+  const s = site(t);
+  const a = await s.reading(capabilitiesWith({ literalInput: 'installed-qualified', readyForInput: true }));
+  const { data: { approvalId } } = await s.shown(a, cards.bash);
+  assert.equal((await a.post({ ...yes.request.body, approvalId })).status, 202);
+  // Claude goes on: the card is resolved, the receipt of the answer does not come.
+  await a.tell(yes.resolved.record);
+  const message = { content: 'Merci, continue.' };
+  assert.deepEqual(await replyOf(await a.post(message, { 'Idempotency-Key': '7:message-0123456789abcdef' }, messagesPath)),
+    [409, { reason: 'not-ready' }], 'an answer on its way holds the message');
+  s.clock.advance(examples.limits.siteWaitMs);
+  const free = await a.post(message, { 'Idempotency-Key': '7:message-0123456789abcdef1' }, messagesPath);
+  assert.equal(free.status, 202);
+  assert.equal(s.inputs().length, 1);
+  // The late receipt of the answer settles the answer, and leaves the message on its way.
+  await a.tell(yes.receipt.record);
+  const { receipts } = await a.bootstrap();
+  assert.deepEqual(receipts.find((receipt: any) => receipt.approvalId), { approvalId, disposition: 'applied' });
+  assert.equal(receipts.find((receipt: any) => receipt.inputId)?.disposition, 'pending');
+  assert.equal(s.sent().length, 1);
+});
+
+test('no handle, option or word in audit, logs or address', async t => {
+  const s = site(t);
+  const a = await s.reading();
+  const { data: { approvalId } } = await s.shown(a, cards.question);
+  const answer = examples.answers.find((item: any) => item.card === 'question' && item.request.body.answers);
+  assert.equal((await a.post(withHandle(answer.request.body, approvalId))).status, 202);
+  assert.deepEqual(s.sent(), [recordOf(answer.record)]);
+  await a.tell(answer.receipt.record);
+  const text = JSON.stringify([s.rows, s.logs]);
+  for (const secret of [approvalId, answer.record.requestId, answer.record.argsDigest, '"options"', '"answers"', '"words"', '"decision"']) {
+    assert.equal(text.includes(secret), false, secret);
+  }
+  assert.equal(answersPath.includes(approvalId), false);
+  // The handle stays between the site and its page: the workstation never sees it.
+  assert.equal(JSON.stringify(s.frames).includes(approvalId), false);
+  assert.deepEqual(s.answerRows().map(row => row.approvalSha256), [sha256(approvalId), sha256(approvalId)]);
+});
+
+test('the digest the workstation gave is the only one compared: the escapes of its request change nothing', async t => {
+  // The workstation writes the invisible characters of the request as \uXXXX in `target` and keeps
+  // the digest of the original arguments. The site never computes it again from `target`.
+  const original = JSON.stringify({ command: 'printf "\u200b\u00a0" > out.txt', description: 'Écrit deux signes' });
+  const target = original.replace(/[\u00a0\u200b]/g, sign => '\\u' + sign.charCodeAt(0).toString(16).padStart(4, '0'));
+  assert.ok(target.includes('\\u200b') && target !== original);
+  assert.deepEqual(JSON.parse(target), JSON.parse(original));
+  const argsDigest = sha256(original);
+  assert.notEqual(argsDigest, sha256(target));
+  const s = site(t);
+  const a = await s.reading();
+  const event = await s.shown(a, cardWith(cards.bash, { target, argsDigest }));
+  assert.equal(event.data.target, target);
+  const { approvalId } = event.data;
+  assert.deepEqual(await replyOf(await a.post({ approvalId, argsDigest: sha256(target), decision: 'allow-once' },
+    { 'Idempotency-Key': '7:recomputed-0123456789ab' })), [409, { reason: 'incomplete-request' }]);
+  assert.equal((await a.post({ approvalId, argsDigest, decision: 'allow-once' })).status, 202);
+  assert.deepEqual(s.sent(), [{ ...recordOf(yes.record), argsDigest }]);
+});
+
+test('a phone that does not own the session is refused before anything is read', async t => {
+  const s = site(t);
+  const a = await s.reading();
+  const { data: { approvalId } } = await s.shown(a, cards.bash);
+  const body = { ...yes.request.body, approvalId };
+  s.sessions.set('stranger', { ...a.session, siteSessionId: 'site-stranger', userId: 'someone-else' });
+  const cases: [Record<string, string>, unknown[], string?][] = [
+    [{ origin: 'https://elsewhere.test' }, [403, { reason: 'origin' }]],
+    [{ 'Sec-Fetch-Site': 'cross-site' }, [403, { reason: 'origin' }]],
+    [{ cookie: 'nobody' }, [401, { reason: 'signed-out' }]],
+    [{ cookie: 'stranger' }, [403, { reason: 'view' }]],
+    [{ 'X-Remote-View': 'x'.repeat(32) }, [403, { reason: 'view' }]],
+    [{}, [403, { reason: 'view' }], '/api/v1/chat/sessions/another-session/answers'],
+    [{ 'X-Remote-Epoch': 'seven' }, [400, { reason: 'invalid-request' }]],
+    [{ 'Idempotency-Key': 'a key with spaces' }, [400, { reason: 'invalid-request' }]],
+    [{ 'Content-Type': 'text/plain' }, [400, { reason: 'invalid-request' }]],
+  ];
+  for (const [extra, reply, path] of cases) assert.deepEqual(await replyOf(await a.post(body, extra, path)), reply, JSON.stringify(extra));
+  assert.deepEqual(s.sent(), []);
+  assert.equal(s.answerRows().length, 0);
+  // The owner's phone still answers once afterwards.
+  assert.equal((await a.post(body)).status, 202);
+});
+
+test('a card that ends while the intent is written is checked again and sends nothing', async t => {
+  const s = site(t);
+  const a = await s.reading();
+  const { data: { approvalId } } = await s.shown(a, cards.bash);
+  const release = Promise.withResolvers<void>();
+  s.state.hold = release.promise;
+  const posted = a.post({ ...yes.request.body, approvalId });
+  await new Promise(resolve => setTimeout(resolve, 5));
+  await a.tell(yes.resolved.record);
+  release.resolve();
+  assert.deepEqual(await replyOf(await posted), [409, { reason: 'unavailable' }]);
+  assert.deepEqual(s.sent(), []);
+  assert.deepEqual(s.answerRows().map(row => [row.phase, row.outcome, row.reason]),
+    [['intent', undefined, undefined], ['outcome', 'refused', 'revoked']]);
+});
+
+test('stops, latches, withdrawal, an old epoch or revision, a gap and an expired card refuse without sending', async t => {
+  const ways: Record<string, [(s: Site, a: Phone) => unknown, unknown[], Record<string, string>?]> = {
+    'kill switch': [s => s.broker.killAll(), [403, { reason: 'view' }]],
+    // A latch takes the conversation from the phone with the control: no view is left to answer from.
+    'kill latch': [s => s.controlState.restrict('killed'), [403, { reason: 'view' }]],
+    quarantine: [s => s.controlState.restrict('quarantined'), [403, { reason: 'view' }]],
+    'sharing withdrawn': [s => s.broker.revokeShare(sid), [403, { reason: 'view' }]],
+    'old epoch': [() => undefined, [403, { reason: 'not-controller' }], { 'X-Remote-Epoch': String(epoch - 1) }],
+    'older revision': [() => undefined, [409, { reason: 'not-ready' }], { 'X-Remote-Revision': String(about.revision - 1) }],
+    'grant over': [s => s.clock.advance(about.grantExpiresAtMs - s.clock.now()), [403, { reason: 'not-controller' }]],
+    'card past its deadline': [s => s.clock.advance(60_000), [409, { reason: 'stale-request' }]],
+    'conversation gap': [async (_, a) => { a.skip(); await a.tell(capabilities.on.record); }, [503, { reason: 'feed-unavailable' }]],
+  };
+  for (const [name, [happen, reply, extra]] of Object.entries(ways)) await t.test(name, async t => {
+    const s = site(t);
+    const a = await s.reading();
+    const card = name === 'card past its deadline' ? cardWith(cards.bash, { expiresAt: s.clock.now() + 60_000 }) : cards.bash;
+    const { data: { approvalId } } = await s.shown(a, card);
+    await happen(s, a);
+    await tick();
+    assert.deepEqual(await replyOf(await a.post({ ...yes.request.body, approvalId }, extra)), reply);
+    assert.deepEqual(s.sent(), []);
+    assert.equal(s.answerRows().length, 0);
+  });
+});
+
+// The projection keeps a waiting turn whole: from its start, nothing of it leaves by age.
+function journal() {
+  const feed = new ChatFeed(sid, new VolatileJournal(new CursorSeal(), 'view'));
+  let cliSeq = 0;
+  const tell = (record: any, at: number) => feed.receive({ ...record, cliSeq: ++cliSeq }, at);
+  return { feed, tell };
+}
+
+test('the longWait of the examples keeps its handle, its place and what follows', () => {
+  const { events, readAt, expected } = examples.longWait;
+  const { feed, tell } = journal();
+  tell(capabilities.on.record, 0);
+  for (const { at, record } of events) tell(record, at);
+  const turn = feed.snapshot(readAt, true).filter(event => event.streamId === 'turn-1');
+  assert.deepEqual(turn.map(event => event.sequence), expected.sequences);
+  const card = turn.find(event => event.data.state === 'approval_required')!;
+  assert.equal(handleShape.test(String(card.data.approvalId)), expected.handle);
+  assert.equal(feed.pending(readAt).length, expected.pending);
+  // Once the card is resolved, the turn leaves by age again.
+  const { displayId } = events[2].record.payload.data.metadata;
+  tell({ ...events[2].record, payload: { turnId: 'turn-1', sequence: 6,
+    data: { status: 'approval_resolved', metadata: { displayId, outcome: 'cancelled' } } } }, readAt);
+  assert.equal(feed.snapshot(readAt + 1, true).some(event => event.streamId === 'turn-1' && event.sequence === 1), false);
+});
+
+test('512 events or 1 MiB push it out: no handle', async t => {
+  const { events } = examples.longWait;
+  const more = (sequence: number, delta: string) => ({ ...events[4].record, payload: { turnId: 'turn-1', sequence, data: { delta } } });
+  // Four rows come first: the capabilities, the message, the call and the card.
+  for (const [name, count, delta] of [['512 events', 508, 'x'], ['1 MiB', 17, 'é'.repeat(30_000)]] as const) await t.test(name, () => {
+    const { feed, tell } = journal();
+    tell(capabilities.on.record, 0);
+    for (const { at, record } of events.slice(0, 3)) tell(record, at);
+    assert.equal(feed.pending(3_000).length, 1);
+    assert.match(String(feed.pending(3_000)[0].approvalId), handleShape);
+    for (let i = 0; i < count; i++) tell(more(4 + i, delta), 3_000 + i);
+    assert.equal(feed.pending(3_000 + count).length, 1, 'still within both bounds');
+    for (let i = count; i < count + 4; i++) tell(more(4 + i, delta), 3_000 + i);
+    assert.deepEqual(feed.pending(3_000 + count + 4), []);
+    assert.equal(feed.snapshot(3_000 + count + 4, true).some(event => event.data.state === 'approval_required'), false);
+  });
+});
+
+test('a refresh of a card cannot extend its deadline, and a new revision retires the handle', () => {
+  const { feed, tell } = journal();
+  tell(capabilities.on.record, 0);
+  const card = clone(cards.bash.record);
+  Object.assign(card.payload, { turnId: 'turn-2', sequence: 1 });
+  card.payload.data.metadata.expiresAt = 20;
+  tell(card, 1);
+  const first = feed.pending(2)[0].approvalId;
+  assert.match(String(first), handleShape);
+  const refresh = clone(card);
+  refresh.payload.sequence = 2;
+  refresh.payload.data.metadata.expiresAt = 50;
+  tell(refresh, 3);
+  const [again] = feed.pending(4);
+  assert.notEqual(again.approvalId, first, 'a refreshed card has a new handle');
+  assert.equal(again.deadline, 20);
+  assert.deepEqual(feed.pending(20), []);
+  // Without both bits no handle is issued; a new revision takes back the one issued.
+  const off = journal();
+  off.tell(capabilities.off.record, 0);
+  off.tell(card, 1);
+  assert.equal(off.feed.pending(2)[0].approvalId, undefined);
+  const live = journal();
+  live.tell(capabilities.on.record, 0);
+  live.tell(cardWith({ record: card }, { expiresAt: 1_000 }).record, 1);
+  assert.match(String(live.feed.pending(2)[0].approvalId), handleShape);
+  live.tell(capabilitiesWith({ revision: about.revision + 1 }, 'view:4'), 3);
+  assert.equal(live.feed.pending(4)[0].approvalId, undefined);
+});

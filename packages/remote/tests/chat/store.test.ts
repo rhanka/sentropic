@@ -34,18 +34,27 @@ const caps = status(1, 'capabilities', { revision: 1, structuredDeltas: qualifie
   completePermissionContext: qualified, permissionResponse: qualified });
 const request = status(2, 'approval_required', { displayId: 'd', expiresAt: 20, requestId: 'native' });
 
-test('a request without the CLI choice list stays read-only, expires and resolves without a handle', () => {
+test('a request without its ID stays read-only; one with it has a handle in each view, and both expire and resolve', () => {
   const a = makeFeed(), b = makeFeed();
   for (const feed of [a, b]) { feed.receive(caps, 0); feed.receive(request, 1); }
   const [{ entry, approvalId, requestId }] = a.pending(2);
-  assert.equal(approvalId, undefined);
-  assert.equal(requestId, undefined);
+  assert.match(String(approvalId), /^[A-Za-z0-9_-]{32}$/);
+  assert.equal(requestId, 'native');
+  assert.notEqual(b.pending(2)[0].approvalId, approvalId, 'each view has its own handle');
   for (const approvals of [false, true]) {
     const { data } = a.render(entry, 2, approvals);
-    assert.equal(data.approvalId, undefined);
-    assert.equal(data.reason, 'choices-unavailable');
+    assert.equal(data.approvalId, approvals ? approvalId : undefined);
+    assert.equal(data.reason, undefined);
     assert.ok(!JSON.stringify(data).includes('native'));
   }
+  // The workstation sends no request ID for a request that the phone cannot answer.
+  const local = makeFeed();
+  local.receive(caps, 0);
+  local.receive(status(2, 'approval_required', { displayId: 'd', expiresAt: 20 }), 1);
+  const [held] = local.pending(2);
+  assert.equal(held.approvalId, undefined);
+  assert.equal(local.render(held.entry, 2, true).data.reason, 'choices-unavailable');
+  assert.deepEqual(local.pending(20), []);
   a.receive(status(3, 'approval_resolved', { displayId: 'd', outcome: 'deny' }), 3);
   assert.deepEqual(a.pending(4), []);
   assert.deepEqual(b.pending(20), []);
@@ -109,5 +118,6 @@ test('a replayed capability snapshot cannot restore input or permission authorit
   assert.equal(feed.reason, 'live');
   assert.equal(feed.pending(4)[0].approvalId, undefined);
   feed.receive({ ...request, cliSeq: 4, payload: { ...request.payload, sequence: 2 } }, 4);
-  assert.equal(feed.pending(5)[0].approvalId, undefined); // Fresh, qualified, yet no CLI choice list.
+  // Only a request told again after the fresh snapshot gets a handle.
+  assert.match(String(feed.pending(5)[0].approvalId), /^[A-Za-z0-9_-]{32}$/);
 });

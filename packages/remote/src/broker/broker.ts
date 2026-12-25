@@ -1,6 +1,7 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { isSxRecord } from '#cluster-mesh/trunk';
 import { isRemoteDecision } from '../chat/decisions.ts';
+import { recordLength } from '../server/jcs-wire.ts';
 import type { ChatCommand } from './protocol.ts';
 import type { BrokerAudit } from '../audit/broker.ts';
 import {
@@ -311,9 +312,12 @@ export type ChatAdmission = 202 | 403 | 409 | 413 | 503;
 
 export interface ChatMutation {
   readonly epoch: number;
+  /** The broker sets the controller epoch and the end of the grant of an answer itself. */
   readonly payload: Omit<Extract<ChatCommand, { t: 'sx.input' }>, 'ch' | 'sid'>
-    | Omit<Extract<ChatCommand, { t: 'sx.permission' }>, 'ch' | 'sid'>;
+    | Omit<Extract<ChatCommand, { t: 'sx.permission' }>, 'ch' | 'sid' | 'epoch' | 'grantExpiresAtMs'>;
   readonly byteCount: number;
+  /** The opaque handle of the card an answer is for. The audit keeps only its SHA-256. */
+  readonly approvalId?: string;
   /** Re-read live source, consent, capability and request binding synchronously. */
   current(): boolean;
   dispatch(ch: number, finish: ChatOutcome): () => void;
@@ -2908,14 +2912,24 @@ export class RemoteBroker {
     const grant = browser?.controlGrant;
     const fence = this.#authorizationFence;
     const audit = this.#auditGate;
-    const { epoch, payload, byteCount } = command;
+    const { epoch, payload } = command;
     const operation = payload.t === 'sx.input' ? 'sx-input' : 'sx-permission';
     if (!audit || !this.#stepUpGate || !audit.isHealthy()) return 503;
-    if (!ordinal(byteCount, 1) || byteCount > 8192) return 413;
+    if (!ordinal(command.byteCount, 1) || command.byteCount > 8192) return 413;
     if (!browser || !channel || !mapping || !grant || !lease || lease.epoch !== epoch) return 403;
-    if (payload.t === 'sx.permission' && !isRemoteDecision(payload.decision)) return 409;
-    const frame = { ...payload, ch: mapping.ch, sid: view.sid };
+    // The first step never carries words (spec 7.6). Neither the handle nor anything else leaves.
+    if (payload.t === 'sx.permission' && (!isRemoteDecision(payload.decision) || 'words' in payload ||
+        payload.answers?.some(answer => answer.words !== undefined))) return 409;
+    // An answer names the epoch of this controller and the earlier of the grant and lease ends:
+    // the workstation takes it only from a positive epoch before that time.
+    const frame = payload.t === 'sx.permission'
+      ? { ...payload, epoch, grantExpiresAtMs: Math.min(grant.expiresAtMs, lease.leaseExpiresAtMs), ch: mapping.ch, sid: view.sid }
+      : { ...payload, ch: mapping.ch, sid: view.sid };
     if (!isSxRecord({ ...frame, v: 1, s: Number.MAX_SAFE_INTEGER })) return 409;
+    // The whole record, escapes included, with the largest channel and hop sequence.
+    const byteCount = Math.max(command.byteCount,
+      recordLength({ ...frame, ch: Number.MAX_SAFE_INTEGER, v: 1, s: Number.MAX_SAFE_INTEGER }));
+    if (byteCount > 8192) return 413;
 
     const allowed = () =>
       this.resolveChatView(session, view.chatViewRef, view.sid) === view &&
@@ -2936,6 +2950,8 @@ export class RemoteBroker {
       const meta = {
         opId: audit.newOpId(), nodeId: view.nodeId, sid: view.sid,
         connectionId: browser.id, epoch, byteCount,
+        ...(command.approvalId === undefined ? {}
+          : { approvalSha256: createHash('sha256').update(command.approvalId).digest('hex') }),
       };
       let completed = false;
       const finish: ChatOutcome = (outcome, reason) => {

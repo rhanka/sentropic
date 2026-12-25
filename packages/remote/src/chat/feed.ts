@@ -4,10 +4,15 @@ import type { ChatEvent, Fields, SourceEvent } from './projection.ts';
 
 export interface Pending {
   entry: Entry;
+  /** The opaque handle of this view: 24 random bytes of its own, never the native ID. */
   approvalId?: string;
   requestId?: string;
-  epoch?: number;
+  /** The display deadline of the first card of this display ID: a refresh cannot extend it. */
+  deadline: number;
 }
+
+type Match = (metadata: Fields) => Fields | undefined;
+const qualified = 'installed-qualified';
 
 export class ChatFeed {
   readonly store: ProjectionStore;
@@ -21,8 +26,14 @@ export class ChatFeed {
   #reader?: { wake(): void; close(): void };
   readonly #drains = new Map<number, () => void>();
   controllerEpoch?: () => number | undefined;
-  onDelivery?: (metadata: Fields) => Fields | undefined;
+  /** The write in flight: it holds the next one until its receipt, its timeout or a lost link. */
+  onDelivery?: Match;
   onDisconnect?: () => void;
+  /**
+   * Answers settled without proof. They hold no other write; only the receipt of their own
+   * request can still settle them, while this feed lives.
+   */
+  readonly unproven = new Set<Match>();
   notice?: ChatEvent;
 
   notify(receipt: Fields) {
@@ -35,6 +46,8 @@ export class ChatFeed {
     this.#replayThrough = replayThrough;
     this.sid = sid;
     this.store = store;
+    // Read the map itself: the journal asks while it trims, and `pending` trims through it.
+    store.waiting = now => [...this.#pending.values()].filter(item => item.deadline > now).map(item => item.entry);
   }
 
   get closed() { return this.#closed; }
@@ -64,15 +77,12 @@ export class ChatFeed {
     };
   }
 
+  // A handle does not depend on control: a card can be read before control is taken. Only the
+  // current controller can answer, and the answer route checks that at each step.
   pending(now: number): Pending[] {
     const rows = this.store.entries(now);
-    const epoch = this.controllerEpoch?.();
     for (const [id, pending] of this.#pending) {
-      if (this.controllerEpoch && (epoch === undefined || epoch !== pending.epoch || this.needsFreshControl(epoch))) {
-        delete pending.approvalId;
-        delete pending.requestId;
-      }
-      if (!rows.includes(pending.entry) || Number(pending.entry.event.data.expiresAt) <= now) this.#pending.delete(id);
+      if (!rows.includes(pending.entry) || pending.deadline <= now) this.#pending.delete(id);
     }
     return [...this.#pending.values()];
   }
@@ -113,6 +123,7 @@ export class ChatFeed {
   unavailable(reason: string) {
     if (reason === 'gap') this.#fencedEpoch = this.controllerEpoch?.();
     this.onDisconnect?.();
+    this.unproven.clear();
     this.notice = undefined;
     this.drain(Infinity);
     this.#reason = reason;
@@ -161,18 +172,28 @@ export class ChatFeed {
       this.#reason = event.data.structuredDeltas === 'installed-qualified' ? 'live' : 'unavailable';
     }
     if (state === 'delivery' || (state === 'user_message' && metadata.inputId)) {
-      const match = this.onDelivery?.(state === 'delivery' ? metadata :
+      let match = this.onDelivery?.(state === 'delivery' ? metadata :
         { disposition: 'applied', inputId: metadata.inputId });
+      if (!match && state === 'delivery') for (const late of this.unproven) if ((match = late(metadata))) break;
       if (match) {
         this.notice = undefined;
         Object.assign(event.data, match);
       }
     }
-    // The running CLI fixes the choices of each request. The structured v1
-    // profile carries no ordered CLI choice list, so a phone reply could only
-    // shrink or guess it. Track the request read-only and issue no handle; the
-    // owner answers on the workstation (permissions design §1, "all and only").
-    if (state === 'approval_required') this.#pending.set(String(displayId), { entry: row });
+    if (state === 'approval_required') {
+      // The workstation sends a request ID only for an exact request whose choices it relays
+      // (spec 7.6). The handle of this view needs both bits of a live, qualified snapshot.
+      const prior = this.#pending.get(String(displayId));
+      const expiresAt = Number(event.data.expiresAt);
+      const item: Pending = { entry: row, deadline: Math.min(prior?.deadline ?? Infinity, expiresAt) };
+      if (typeof metadata.requestId === 'string' && this.reason === 'live' &&
+          this.capabilities?.completePermissionContext === qualified &&
+          this.capabilities.permissionResponse === qualified) {
+        item.requestId = metadata.requestId;
+        item.approvalId = randomBytes(24).toString('base64url');
+      }
+      this.#pending.set(String(displayId), item);
+    }
     if (state === 'approval_resolved') this.#pending.delete(String(displayId));
     if (event.eventType === 'done') {
       for (const [id, item] of this.#pending) if (item.entry.event.streamId === event.streamId) this.#pending.delete(id);
