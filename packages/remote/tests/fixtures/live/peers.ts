@@ -51,6 +51,7 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
   /** What each program wrote before the page came, one text for each record, and how much of it this opening has got again. */
   const kept: Record<string, readonly string[]> = {};
   let replayed = 0;
+  let resumeHint: 'cursor marker' | 'gap flag' | undefined;
   let typed = '';
   let refusal: string | undefined;
   let grant = () => {};
@@ -62,7 +63,7 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
   let story = events && teller();
   let watch: Wire | undefined;
   const tell = () => { if (watch) story?.read(watch as unknown as Parameters<typeof story.read>[0]); };
-  const open = (gap: boolean) => {
+  const open = (gap: boolean | { fromSeq: number; toSeq: number }) => {
     const sid = String(screen.sid);
     send({
       ...screen, ...identity, t: 'term.opened', status: 'running', latestSeq: written[sid] ??= 0, gap, modePrefix: '',
@@ -99,7 +100,11 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
       screen = { ch, sid, incarnation: identity.incarnation };
       brought = 0;
       replayed = Number(frame.afterSeq ?? 0);
-      open(false);
+      if (resumeHint === 'cursor marker' && replayed > 0) {
+        const gap = { fromSeq: replayed, toSeq: replayed };
+        send({ ...screen, t: 'term.gap', ...gap });
+        open(gap);
+      } else open(resumeHint === 'gap flag');
     } else if (frame.t === 'term.ctl' && frame.action === 'acquire') {
       const decide = (state: string) => send({ t: 'term.ctl.state', ch, sid, ...identity, state, ...(state === 'granted' ? { epoch: ++epoch } : {}) });
       if (says.control === 'later') grant = () => decide('granted');
@@ -117,6 +122,7 @@ export async function workstation(t: TestContext, live: LiveRuntime, sids: reado
   return Object.assign(received, {
     first,
     list,
+    onResume(hint: typeof resumeHint) { resumeHint = hint; },
     recheck() { send({ t: 'cat.delta', ch: 1, catSeq: ++catSeq, nodeId, upserts: [], removes: [] }); },
     says,
     grant: () => grant(),
