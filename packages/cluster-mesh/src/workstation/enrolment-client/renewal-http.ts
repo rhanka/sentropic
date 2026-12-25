@@ -10,7 +10,7 @@ export const renewalAdvice = {
   'enrolment-hard-expired': 'Pairing expired. Pair this workstation again.',
   'enrolment-refresh-expired': 'The offline renewal window closed. Pair this workstation again.',
   'enrolment-revoked': 'This workstation was revoked. Pair it again only if authorized.',
-  'step-up-required': 'The site requires additional verification before this workstation can reconnect.',
+  'step-up-required': 'Confirm verification on the site to resume control. This workstation will check again automatically.',
   'refresh-refused': 'The site refused renewal. Check the pairing and verification status on the site.',
   'refresh-bad-signature': 'The site rejected the workstation key. Check the pairing.',
   'refresh-nonce-invalid': 'The site repeatedly rejected its renewal challenge. Check the site configuration.',
@@ -29,7 +29,7 @@ export function renewalReason(code?: string): RenewalReason | undefined {
 }
 export type RenewalFailure =
   | { kind: 'cancelled' }
-  | { kind: 'retry'; afterMs?: number; nonce?: boolean }
+  | { kind: 'retry'; afterMs?: number; stepUp?: boolean }
   | { kind: 'stop'; reason: RenewalReason };
 
 export interface RenewalRequest {
@@ -38,6 +38,8 @@ export interface RenewalRequest {
   now(): number;
   enabled(): boolean;
   signal: AbortSignal;
+  force?: boolean;
+  checkStepUp?: boolean;
   fetchImpl?: typeof fetch;
 }
 
@@ -49,13 +51,16 @@ export function validLease(lease: RefreshOutcome): boolean {
 }
 
 function failure(status: number, body?: Record<string, unknown>): RenewalFailure {
-  if (status === 429 || status === 408 || status >= 500) {
-    const seconds = body?.retryAfterSec;
-    return { kind: 'retry', afterMs: typeof seconds === 'number' ? Math.min(3_600, seconds) * 1000 : 0 };
-  }
-  if (status === 401 && body?.code === 'refresh-nonce-invalid') return { kind: 'retry', nonce: true };
+  // Only the signed proof route can decide the fate of a pairing.
   const code = body?.code;
-  return { kind: 'stop', reason: renewalReason(typeof code === 'string' ? code : undefined) ?? 'refresh-refused' };
+  if (body?.retryable !== true) {
+    if (status === 403 && (code === 'enrolment-revoked' || code === 'enrolment-hard-expired' ||
+        code === 'enrolment-refresh-expired')) return { kind: 'stop', reason: code };
+    if (status === 401 && code === 'refresh-bad-signature') return { kind: 'stop', reason: code };
+    if (status === 404 && code === 'unknown-enrolment') return { kind: 'stop', reason: 'refresh-refused' };
+  }
+  const seconds = body?.retryAfterSec;
+  return { kind: 'retry', afterMs: typeof seconds === 'number' ? Math.min(3_600, seconds) * 1000 : 0 };
 }
 
 export async function exchangeRenewal(
@@ -77,9 +82,7 @@ export async function exchangeRenewal(
         signal: request.signal,
       });
       const text = await readBoundedText(reply);
-      // A cut after the headers can hide a committed renewal. Retry with
-      // a fresh nonce. A refusal is final even if its body was lost.
-      if (reply.status === 200 && text === undefined) throw new Error('renewal-interrupted');
+      // An interrupted response can hide a committed renewal.
       let body: Record<string, unknown> | undefined;
       try {
         const value: unknown = JSON.parse(text ?? '');
@@ -94,23 +97,23 @@ export async function exchangeRenewal(
   if (!enabled()) return { kind: 'cancelled' };
   const start = await post(routes.refreshChallenge, binding);
   if (!enabled()) return { kind: 'cancelled' };
-  if (start.status !== 200) return failure(start.status, start.body);
-  const challenge = parseRefreshChallengeOutcome(start.body);
-  if (!challenge) return { kind: 'stop', reason: 'refresh-invalid' };
+  const challenge = start.status === 200 && parseRefreshChallengeOutcome(start.body);
+  if (!challenge) return failure(0, start.body);
   const server = Date.parse(challenge.serverTime);
-  if (Date.parse(challenge.expiresAt) <= server) return { kind: 'retry', nonce: true };
+  if (Date.parse(challenge.expiresAt) <= server) return { kind: 'retry' };
   // Recheck the winner's schedule against site time, even across a reboot.
-  if (cached && server >= Date.parse(cached.lease.serverTime) && server < cached.due) {
+  const reuse = cached && !opts.force && server >= Date.parse(cached.lease.serverTime) && server < cached.due;
+  if (reuse && !opts.checkStepUp && !cached.lease.stepUpRequired) {
     return { kind: 'success', lease: { ...cached.lease, serverTime: challenge.serverTime }, cached: true };
   }
   const key = createPrivateKey(opts.privateKeyPem);
-  const reply = await post(routes.refresh, signRefreshRequest({
+  // Between renewals, ask for status without spending a committed proof
+  // or moving the lease. The challenge supplies time even after suspend.
+  const reply = reuse ? null : await post(routes.refresh, signRefreshRequest({
     ...binding, clientMeta, refreshNonce: challenge.refreshNonce, clientTime: new Date(opts.now()).toISOString(),
   }, key));
   if (!enabled()) return { kind: 'cancelled' };
-  // Remote conceals the reason for a refusal. A signed status read can
-  // explain it, never turn a refusal into an admission or a retry.
-  if (reply.status === 403 && reply.body?.code === 'refresh-refused') {
+  if (!reply || (reply.status === 403 && reply.body?.code === 'refresh-refused')) {
     try {
       const status = await post(routes.status, signEnrolmentStatusRequest({
         ...binding, clientTime: challenge.serverTime, nonce: randomBytes(16).toString('base64url'),
@@ -119,18 +122,22 @@ export async function exchangeRenewal(
       if (result && result.enrolmentRef === binding.enrolmentRef) {
         if (result.status === 'revoked') return { kind: 'stop', reason: 'enrolment-revoked' };
         if (result.status === 'hard-expired') return { kind: 'stop', reason: 'enrolment-hard-expired' };
-        if (result.stepUpRequired) return { kind: 'stop', reason: 'step-up-required' };
+        if (!reply && cached && result.status === 'active' && typeof result.stepUpRequired === 'boolean' &&
+            Date.parse(result.serverTime) >= server) {
+          return { kind: 'success', cached: true, lease: {
+            ...cached.lease, serverTime: challenge.serverTime, stepUpRequired: result.stepUpRequired,
+          } };
+        }
+        if (result.stepUpRequired) return { kind: 'retry', stepUp: true, afterMs: 60_000 };
       }
-    } catch { /* The original refusal stands. */ }
-    if (cached && server >= Date.parse(cached.lease.refreshExpiresAt)) {
-      return { kind: 'stop', reason: 'enrolment-refresh-expired' };
-    }
+    } catch { /* No conclusive answer. */ }
+    return { kind: 'retry', afterMs: 60_000, stepUp: !reply };
   }
   if (reply.status !== 200) return failure(reply.status, reply.body);
   const lease = parseRefreshOutcome(reply.body);
-  if (!lease || !validLease(lease) || Date.parse(lease.serverTime) < server) {
-    return { kind: 'stop', reason: 'refresh-invalid' };
+  if (!lease || !validLease(lease) || Date.parse(lease.lastRefreshedAt) < server ||
+      (cached && Date.parse(lease.lastRefreshedAt) < Date.parse(cached.lease.lastRefreshedAt))) {
+    return { kind: 'retry' };
   }
-  if (lease.stepUpRequired) return { kind: 'stop', reason: 'step-up-required' };
   return { kind: 'success', lease };
 }
