@@ -12,6 +12,7 @@
 - **Conditional Paths**: none
 
 ## Plan / Todo
+- [x] Pin SHA-512 for both 0.48.x release archives in the PostgreSQL gate and reuse the production client harness. A shortened link expiry reproduced a failed return on 0.48.5.
 - [x] Return 503 with a five-second delay during a site stop, retain 403 for removal or quarantine and separate the pairing lifetime from the renewable socket cutoff. Signed PostgreSQL enrollment passed.
 - [x] Exercise a real server replacement with an open page, lost and restored lease confirmation, owner passkeys and localized stop and removal. Both Chromium files passed 19/19.
 - [x] Prefer a valid Idempotency-Key, then a valid body orderId. Replay the released order with empty and malformed headers on PostgreSQL.
