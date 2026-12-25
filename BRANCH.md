@@ -34,6 +34,7 @@
 - [x] Exercise the explicit open action in the catalogue, shell, drafts and step-up fixtures, including removed and replaced bindings.
 - [x] Drive the same open action for terminal, stop, language and recovery cases.
 - [x] Keep the Svelte document stable across DOM fixtures. Check workstation isolation, missing IDs, selection, preserved row focus and current annotations.
+- [x] Give usable phone sessions the full viewport below the toolbar. Keep the recovery guide when needed, contain drawer keyboard focus and check the explicit action in Chromium.
 - [ ] Exercise pane DOM, Remote catalogue, image contract, login and phone tests. Inspect both themes at 360 by 640 on the final commit.
 
 # Fix: Fingerprint Remote page assets (`fix/remote-page-revalidate`)

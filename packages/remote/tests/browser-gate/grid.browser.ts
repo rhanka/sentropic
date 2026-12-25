@@ -42,7 +42,7 @@ async function terminal(t: TestContext, screen?: BrowserContextOptions, conversa
   /** Another session, by its name in the list. */
   async function open(next: string) {
     sid = next;
-    await page.getByRole('button', { name: 'Work in ' + sid, exact: true }).click();
+    await page.getByRole('button', { name: fr('pane.open') + ' Work in ' + sid, exact: true }).click();
     await desk.opening();
   }
   await open('shell-1');

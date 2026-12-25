@@ -273,7 +273,15 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     if (action === 'release') active?.release();
   });
   list.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && drawer) { drawer = false; syncPane(); sessions.focus(); }
+    if (!drawer || isWide()) return;
+    if (event.key === 'Escape') { drawer = false; syncPane(); sessions.focus(); }
+    if (event.key !== 'Tab') return;
+    const stops = [...list.querySelectorAll<HTMLElement>('button, [tabindex]')]
+      .filter(el => el.tabIndex >= 0 && !el.matches(':disabled') && el.getClientRects().length);
+    if (doc.activeElement === (event.shiftKey ? stops[0] : stops.at(-1))) {
+      event.preventDefault();
+      (event.shiftKey ? stops.at(-1) : stops[0])?.focus();
+    }
   });
   wideQuery?.addEventListener('change', syncPane);
   win?.addEventListener('resize', syncPane);

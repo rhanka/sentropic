@@ -239,7 +239,7 @@ export const messages = {
   'empty.copied': { en: 'Commands copied', fr: 'Commandes copiées' },
   'empty.copyFailed': { en: 'Select the commands and copy them manually.', fr: 'Sélectionne les commandes et copie-les manuellement.' },
   'empty.select': { en: 'Select a session', fr: 'Sélectionner une session' },
-  'empty.open': { en: 'Choose a session from the list to open it.', fr: 'Choisis une session dans la liste pour l’ouvrir.' },
+  'empty.open': { en: 'Use the chat button beside a shared session to open its conversation.', fr: 'Utilise la bulle à côté d’une session partagée pour ouvrir sa conversation.' },
   'empty.waiting': { en: 'No sessions available', fr: 'Aucune session disponible' },
   'empty.share': { en: 'On the workstation, run this command for each session, with its native name instead of SESSION_NAME.', fr: 'Sur le poste, lance cette commande pour chaque session, avec son nom natif à la place de SESSION_NAME.' },
 

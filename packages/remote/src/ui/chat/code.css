@@ -38,17 +38,21 @@ st-chat-code-workspace {
   grid-column: 1 / -1;
   display: grid;
   flex: 1 1 auto;
-  grid-template-columns: minmax(14rem, 20%) minmax(0, 1fr);
+  grid-template-columns: minmax(18rem, 24%) minmax(0, 1fr);
   min-block-size: 0;
   inline-size: 100%;
 }
 st-chat-code-workspace > * { min-inline-size: 0; min-block-size: 0; overflow: auto; }
-/* No name of the list makes it wider than its place. */
-st-chat-code-workspace > aside { grid-template-columns: minmax(0, 1fr); }
-/* The list has the whole height of its column. The design system cuts it under 64rem, where its own panels are stacked. */
-#remote-root st-chat-code-workspace > aside > .st-appShell__panelRegion { max-block-size: none; }
-/* A list that has nothing to say leaves no empty band above the card that speaks for it. */
-#remote-root st-chat-code-workspace > aside > st-chat-session-list:has(> :empty) { display: none; }
+st-chat-code-workspace > aside:not([hidden]) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto auto minmax(0, 1fr);
+  gap: 0;
+  padding: 0;
+  overflow: hidden;
+}
+st-chat-code-workspace > aside > .st-navShell__header { padding: .5rem .75rem; }
+.remote-pane { grid-row: 3; min-block-size: 0; min-inline-size: 0; }
 @media (max-width: 47.999rem) {
   .st-appShell__body > st-chat-code-workspace { grid-template-columns: minmax(0, 1fr); }
 }
@@ -136,10 +140,12 @@ st-chat-composer p { flex: 1 0 100%; }
   }
   st-chat-code-workspace:has([slot=empty]:not([hidden])) { grid-template-rows: auto minmax(0, 1fr); }
   st-chat-code-workspace:has([slot=empty]:not([hidden])) > aside { max-block-size: 48dvh; }
-  /* While a session can be opened, the card under the list only says so: the list takes the place that it leaves. */
-  st-chat-code-workspace:has([slot=empty]:not([hidden])):has(.st-chatSessionList__item:not([aria-disabled])) > aside {
-    max-block-size: max(48dvh, 100dvh - 16rem);
+  /* Only the empty or unavailable catalogue needs instructions below the rail. */
+  st-chat-code-workspace:has([slot=empty]:not([hidden])):has([data-session-id]:not([aria-disabled])) {
+    grid-template-rows: minmax(0, 1fr);
   }
+  st-chat-code-workspace:has([data-session-id]:not([aria-disabled])) > #main-panel:has([slot=empty]:not([hidden])) { display: none; }
+  st-chat-code-workspace:has([slot=empty]:not([hidden])):has([data-session-id]:not([aria-disabled])) > aside { max-block-size: none; }
 }
 #remote-root st-chat-code-workspace > aside.st-appShell__navigationPanel {
   inline-size: 100%;
@@ -201,25 +207,13 @@ st-chat-composer textarea:focus { outline: none; }
 #terminal-panel form > input { flex: 1000 1 12rem; }
 #terminal-panel form > button { flex: 1 0 auto; min-block-size: 2.75rem; }
 
-/* TEMPORARY: the rules of the two elements of `../ds/elements.ts`. They leave this file with those elements, once the
-   design system publishes both. A line is at least 44 px high, and its text never pushes the page. */
-st-chat-session-list, st-chat-thread { display: block; min-inline-size: 0; }
-
-.st-chatSessionList { display: grid; gap: var(--st-spacing-4, 1rem); padding-block: var(--st-spacing-3, .75rem); }
-.st-chatSessionList__group { display: grid; gap: var(--st-spacing-1, .25rem); }
-.st-chatSessionList__groupHeading {
-  color: var(--st-semantic-text-secondary); font-size: .75rem; font-weight: 650; margin: 0; padding: 0 var(--st-spacing-2, .5rem);
-}
-.st-chatSessionList__list { display: grid; gap: .125rem; list-style: none; margin: 0; padding: 0; }
-.st-chatSessionList__empty, .st-chatSessionList__omitted, .st-chatSessionList__legend {
-  color: var(--st-semantic-text-secondary); font-size: .875rem; margin: 0; padding: var(--st-spacing-2, .5rem);
-}
-.st-chatSessionList__legend { font-size: .75rem; }
+st-chat-thread { display: block; min-inline-size: 0; }
 .st-chatSessionList__item {
+  border: none; flex: 1; font: inherit; min-inline-size: 0;
   align-items: center; background: transparent; border-radius: var(--st-radius-small, .375rem);
   color: var(--st-component-sideNav-itemText, var(--st-semantic-text-secondary)); cursor: pointer; display: grid;
   gap: .125rem var(--st-spacing-2, .5rem); grid-template-columns: auto minmax(0, 1fr) auto; inline-size: 100%;
-  min-block-size: 2.75rem; padding: var(--st-spacing-2, .5rem) var(--st-spacing-3, .75rem); position: relative; text-align: start;
+  min-block-size: 2.75rem; padding: var(--st-spacing-2, .5rem) var(--st-spacing-1, .25rem); position: relative; text-align: start;
 }
 /* The tap belongs to the row, also when one of its texts changes under the finger. */
 .st-chatSessionList__item > * { pointer-events: none; }
