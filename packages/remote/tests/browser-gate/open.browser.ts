@@ -126,8 +126,8 @@ for (const theme of ['light', 'dark'] as const) {
     for (const width of [412, 360]) {
       assert.deepEqual(await overflowing(page, width), [], `${width} px`);
       await page.setViewportSize({ width, height: 900 });
-      const lines = await commands.locator('span').evaluateAll((options) => options.map((option) => [option.textContent, option.getClientRects().length]));
-      assert.deepEqual(lines, [['--confirm', 1], ['--confirm', 1]], `${width} px: no option goes over two lines`);
+      const lines = await commands.locator('.remote-option').evaluateAll((options) => options.map((option) => [option.textContent, option.getClientRects().length]));
+      assert.deepEqual(lines, [['--confirm up', 1], ['--confirm on', 1]], `${width} px: no option goes over two lines`);
     }
     await shoot(page, 'commands');
     await page.setViewportSize({ width: 360, height: 780 });
