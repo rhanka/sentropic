@@ -1628,7 +1628,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       // catalogue row can request this cursor on the new connection.
       if (waitForListing) {
         onHold = mustRequest = true;
-        say('terminal.resuming');
+        say('terminal.waiting');
         // That row may never come: the person can then ask, and hears why not.
         awaitOpen('terminal.late');
         refresh();
