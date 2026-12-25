@@ -269,7 +269,6 @@ export function openTerminal(parent: HTMLElement, options: Options) {
 
   function settleOpen() {
     endWait();
-    if (shows(outputStatus, 'terminal.noAnswer')) outputStatus.textContent = '';
     if (doc.activeElement === reopen) close.focus();
     reopen.hidden = true;
   }
@@ -459,12 +458,12 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     })) credit.grant();
   }
 
-  function awaitOpen() {
+  /** An opening that lasts leaves a way out. Nothing ends it here: a late answer still opens. */
+  function awaitOpen(late: MessageKey = 'terminal.noAnswer') {
     wait(OPEN_TIMEOUT_MS, () => {
       if (mapped || ended || disposed) return;
       admit();
-      // A control withdrawn meanwhile stays on screen, next to the missing answer.
-      setText(shows(status, 'control.revoked') ? outputStatus : status, 'terminal.noAnswer');
+      setText(status, late);
       mend();
       setText(reopen, 'terminal.retry');
       reopen.hidden = false;
@@ -1169,9 +1168,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     const timer = setTimeout(() => {
       grantExpiryCancel = undefined;
       if (disposed || ended || epoch === undefined) return;
-      fenceWrites('control.revoked');
-      setText(status, 'control.revoked');
-      refresh();
+      withdraw();
     }, Math.min(expiresAtMs - Date.now(), 2_147_483_647));
     (timer as unknown as { unref?: () => void }).unref?.();
     grantExpiryCancel = () => clearTimeout(timer);
@@ -1191,6 +1188,13 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     challenge = undefined;
     cancelStepUp();
     clearStepUpError();
+  }
+
+  /** The site withdrew control. It is said where it can be taken again: `standing` says it when the terminal is back. */
+  function withdraw() {
+    fenceWrites('control.revoked');
+    if (mapped) note('control.revoked');
+    refresh();
   }
 
   // The link of the workstation dropped, not the one of this page. The site keeps the terminal
@@ -1465,7 +1469,11 @@ export function openTerminal(parent: HTMLElement, options: Options) {
               note('refused.capacity');
               setText(reopen, 'terminal.retry');
               reopen.hidden = false;
-            } else note('terminal.resuming');
+            } else {
+              note(opened ? 'terminal.resuming' : 'terminal.opening');
+              // The site opens it by itself, and says nothing when it cannot. The page does not ask for a second one.
+              if (!onHold) awaitOpen('terminal.late');
+            }
             refresh();
             return;
           }
@@ -1506,10 +1514,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     // grants, ceremonies and leases are invalidated immediately at the UI too.
     grantRevoked() {
       if (disposed || ended) return;
-      fenceWrites('control.revoked');
-      // Who has no terminal has no control to take again: the reason of that stays.
-      if (mapped) setText(status, 'control.revoked');
-      refresh();
+      withdraw();
     },
     // A new conn.state hint arrived: re-evaluate the write controls (grant / lease expiry).
     hintUpdated() {
