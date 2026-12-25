@@ -38,6 +38,7 @@ import {
   killRunnerWorkerProcessGroup,
   readRemoteRunnerRecord,
   refuseSelfSignal,
+  runnerMayBeRunning,
   sendRemoteRunnerControl,
   type RemoteRunnerControlResponse,
   type RemoteRunnerRecordOptions,
@@ -45,6 +46,7 @@ import {
 } from "./runner-control.js";
 import { isRunnerLockOwnerDead, readRunnerLockOwner, removeDeadRunnerLock } from "./runner-lock.js";
 import { disableRemoteControlServing } from "./serving-state.js";
+import { cancelAutomaticStart } from "../../../remote-setting.js";
 import { revokeAllShareOptIns } from "./share-allowlist.js";
 import { inputLogDir } from "./terminal-input-log.js";
 import { linkStatusFilePath, readLinkStatusFile, writeLinkStatusFile } from "./trunk-client.js";
@@ -215,7 +217,8 @@ export async function stopDetachedRunner(
   if (options.commitLocalStateOnly === true) return outcome;
   if (options.reason === "down") clearIdleTrunkPongAnchor(options.root, options);
   try {
-    disableRemoteControlServing(options.root);
+    const idle = options.reason === "down" && !runnerMayBeRunning(options);
+    disableRemoteControlServing(options.root, Date.now(), idle ? "down" : undefined);
   } catch {
     // The latch itself failed: `stopped: false` is still the answer, and the
     // authority is already gone.
@@ -229,6 +232,11 @@ async function stopDetachedRunnerOrReport(
 ): Promise<StopDetachedRunnerResult> {
   // STEP 1 -- durable state, before any side effect on the runner.
   const committed = durable?.() ?? {};
+  if (!options.commitLocalStateOnly && (options.reason === "kill" || options.reason === "down")) {
+    if (!cancelAutomaticStart(options.root, options.env ?? process.env)) {
+      try { disableRemoteControlServing(options.root); } catch { /* Still try to stop the process. */ }
+    }
+  }
 
   // STEP 2 -- shares and authority. Fail-closed either way: both functions
   // return their failures rather than throwing, and the authority removal is the
