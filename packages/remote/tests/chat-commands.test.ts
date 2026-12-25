@@ -164,3 +164,22 @@ test('offer changes reach the other live views of the same session instance only
     { kind: 'retired', messageId: 'message', displayId: 'display' }], 'a closed view hears nothing more');
   assert.deepEqual(heard.get('other-instance'), []);
 });
+
+test('an alias past the display cap still releases its live slot through its native ID', () => {
+  const store = new VolatileCommands(1);
+  const row = store.reserve(view, 'approvals', 'a', [], 0);
+  assert.ok('digest' in row);
+  assert.equal(store.claim(row, request('display', 'uuid'), 0), 'won');
+  for (let i = 0; i < 64; i++) {
+    assert.equal(store.claimed(view, { messageId: 'turn-' + i, displayId: 'alias', requestId: 'uuid', expiresAt: 600_000 }, 1), true);
+  }
+  store.retire(view, 'turn-63', 'alias');
+  assert.equal(store.owns(row), true, 'the 65th display was never tracked');
+  store.retire(view, 'turn-63', 'alias', ['uuid']);
+  assert.equal(store.owns(row), false);
+  store.complete(row, { status: 200, receipt: { approvalId: 'a', disposition: 'refused' } });
+  const next = store.reserve(view, 'approvals', 'b', [], 120_001);
+  assert.ok('digest' in next);
+  assert.equal(store.claim(next, request('other', 'uuid'), 120_001), 'taken', 'the native fence stays');
+  assert.equal(store.claim(next, request('other', 'another'), 120_001), 'won', 'the live slot is free');
+});

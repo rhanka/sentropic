@@ -72,7 +72,7 @@ export interface CommandStore {
   claimed(view: ChatView, told: Told, now: number): boolean;
   owns(row: Reservation): boolean;
   /** Release the live slot and all displays, retaining the consumed native ID. */
-  retire(view: ChatView, messageId: string, displayId?: string): void;
+  retire(view: ChatView, messageId: string, displayId?: string, requestIds?: readonly string[]): void;
   complete(row: Reservation, reply: Reply): Reply;
   /** Follow the offers of the other views of this session instance until the peer closes. */
   attach(view: ChatView, peer: Peer): void;
@@ -199,8 +199,13 @@ export class VolatileCommands implements CommandStore {
     return claim !== undefined;
   }
 
-  retire(view: ChatView, messageId: string, displayId?: string) {
+  retire(view: ChatView, messageId: string, displayId?: string, requestIds: readonly string[] = []) {
     const scope = this.#scope(view);
+    // The native IDs the view knew there: an alias past the display cap still releases its slot.
+    for (const requestId of requestIds) {
+      const claim = this.#claims.get(this.#hash([scope, requestId]));
+      if (claim) this.#retire(claim);
+    }
     const message = this.#hash([scope, messageId]);
     const display = displayId === undefined ? undefined : this.#hash([scope, messageId, displayId]);
     for (const claim of new Set(this.#displays.values())) {

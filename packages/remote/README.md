@@ -78,11 +78,13 @@ offers the still-open request again: the same handle if it was never used,
 otherwise a fresh one, which the page rereads from the bootstrap. Cards show
 the expiry the site enforces, the earlier of the first and the latest told.
 The audit of an answer records no size, decision or option. An answer or a
-message leaves only on a link that answers its pings, after the page has
-read every record the site received, and with room left for the receipt;
-otherwise the site answers `503 unavailable` and keeps the request. The site
-cannot see records already in flight against the remaining credit. The
-workstation must reserve receipt credit before it publishes an answer.
+message leaves only on a link that answers its pings, with room left for
+the receipt and fewer unread records than free slots; otherwise the site
+answers `503 unavailable` and keeps the request. One record that arrives
+between two reads of the page does not refuse a tap. The site cannot see
+records already in flight against the remaining credit: the workstation
+reserves the receipt's record before it writes an answer and, without room,
+refuses `not-taken` and writes nothing.
 
 Send preserves whitespace and Unicode. Blank text, control characters and
 multiline input are unsupported. The HTTP body is limited to 16 KiB. Remote

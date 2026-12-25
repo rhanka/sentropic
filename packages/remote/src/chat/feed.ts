@@ -47,7 +47,7 @@ export class ChatFeed implements Peer {
   /** Whether an answer to this request has already left from a view of this session (spec 7.6). */
   claimed?: (told: Told, now: number) => boolean;
   /** The request ended on the workstation: resolved, or with its turn. */
-  retired?: (messageId: string, displayId?: string) => void;
+  retired?: (messageId: string, displayId?: string, requestIds?: readonly string[]) => void;
   /** Tell the other views of this session instance a newer card or capability revision. */
   told?: (change: OfferChange) => void;
   notice?: ChatEvent;
@@ -314,20 +314,23 @@ export class ChatFeed implements Peer {
     }
     if (state === 'approval_resolved') {
       const resolved = this.#pending.get(String(displayId));
+      const ended = resolved?.entry.event.streamId === event.streamId && resolved.requestId ? [resolved.requestId] : [];
       if (resolved?.entry.event.streamId === event.streamId) {
         this.withdraw(resolved);
         this.#pending.delete(String(displayId));
       }
       this.#deadlines.delete(event.streamId + ' ' + String(displayId));
-      this.retired?.(event.streamId, String(displayId));
+      this.retired?.(event.streamId, String(displayId), ended);
     }
     if (event.eventType === 'done') {
+      const ended: string[] = [];
       for (const [id, item] of this.#pending) if (item.entry.event.streamId === event.streamId) {
+        if (item.requestId) ended.push(item.requestId);
         this.withdraw(item);
         this.#pending.delete(id);
       }
       for (const [id, { turn }] of this.#deadlines) if (turn === event.streamId) this.#deadlines.delete(id);
-      this.retired?.(event.streamId);
+      this.retired?.(event.streamId, undefined, ended);
     }
     this.pending(now);
     this.#reader?.wake();
