@@ -140,3 +140,101 @@ test('a retained session freezes only for an existing reader and disappears on w
   assert.equal(owner.socket.last('cat.snapshot.end').totalRows, 0);
   assert.doesNotMatch(JSON.stringify(owner.socket.frames), /unverified/);
 });
+
+test('only the latest measurement goes out once per second, and a stale or malformed notice changes nothing', () => {
+  const { clock, page, station } = relay();
+  const owner = page(), node = station();
+  node.list();
+  node.send(pane);
+  clock.advance(0);
+  for (let messages = 1; messages <= 20; messages++) node.send({ messages });
+  clock.advance(999);
+  assert.equal(owner.summary()?.messages, 0);
+  clock.advance(1);
+  assert.deepEqual(owner.summary(), { ...legacy, messages: 20 });
+  node.send({ ...pane, shareRevision: 'b'.repeat(22) });
+  node.send({ ...pane, state: 'bad' });
+  node.send({ ...pane, sid: 'other' });
+  clock.advance(2000);
+  assert.equal(owner.socket.all('cat.snapshot.end').length, 3);
+  assert.deepEqual(owner.summary(), { ...legacy, messages: 20 });
+});
+
+test('a watch, catalogue failure, opt-out or link cut discards even a scheduled change', () => {
+  for (const cause of ['stop', 'failure', 'opt-out', 'link']) {
+    const { clock, page, station } = relay();
+    let owner = page(), node = station();
+    node.list();
+    node.send({ ...pane, lastLine: 'retired' });
+    if (cause === 'stop') {
+      owner.client.disconnect();
+      node.send({ ...pane, lastLine: 'retired' });
+      owner = page();
+    } else if (cause === 'failure') {
+      node.link.receive({ t: 'err', ch: 1, code: 'unavailable', retryable: true });
+    } else if (cause === 'link') {
+      node.link.disconnect();
+      node = station();
+    } else {
+      owner.client.receive({ t: 'term.open', ch: 2, nodeId: attachment.nodeId, sid: row.sid,
+        mode: 'observe', afterSeq: null, receivedSegBytes: 0, cols: 80, rows: 24 });
+      node.link.receive({ t: 'term.closed', ch: node.socket.last('term.open').ch, sid: row.sid, reason: 'opt-out' });
+      node.send({ ...pane, lastLine: 'retired' });
+    }
+    owner.grant();
+    node.list();
+    clock.advance(1000);
+    assert.doesNotMatch(JSON.stringify(owner.socket.frames), /retired/, cause);
+    assert.equal(owner.summary(), undefined, cause);
+  }
+});
+
+test('a page with no remaining credit cannot receive a withdrawn reading in a pending part', () => {
+  const { page, station } = relay();
+  const owner = page({}, 1), node = station();
+  const rows = Array.from({ length: 17 }, (_, i) => ({ ...row, sid: String(100 + i) }));
+  // Keep 16 rows below the byte limit so only the record credit holds back row 17.
+  for (const { sid } of rows) node.send({ sid, activity: 'working' });
+  node.list(rows);
+  assert.equal(owner.rows().length, 16);
+  assert.ok(owner.summary());
+  node.list(rows.slice(0, 16));
+  owner.grant();
+  const pending = owner.socket.all('cat.snapshot.part')[1].rows as readonly SessionRow[];
+  assert.equal(pending[0].sid, '116');
+  assert.equal(pending[0].summary, undefined);
+  assert.equal(owner.socket.last('cat.snapshot.end').totalRows, 16);
+  owner.grant();
+});
+
+test('512 rows still fit in 32 parts with priority for stuck and waiting_human, including escaped UTF-8 bytes', () => {
+  const { page, station } = relay();
+  const owner = page(), node = station();
+  const rows = Array.from({ length: 512 }, (_, i) => ({ ...row, sid: String(1000 + i) }));
+  for (const { sid } of rows) {
+    const activity = sid === '1511' ? 'waiting_human' : sid === '1510' ? 'stuck' : 'working';
+    node.send({ sid, ...pane, activity, state: 'busy', name: '"'.repeat(80), lastLine: '🌐'.repeat(160) });
+  }
+  node.list(rows);
+  for (let i = 0; i < 5; i++) owner.grant();
+  const parts = owner.socket.all('cat.snapshot.part');
+  assert.equal(parts.length, 32);
+  assert.ok(parts.every(part => Buffer.byteLength(JSON.stringify(part)) <= 8192));
+  assert.equal(owner.socket.last('cat.snapshot.end').totalRows, 512);
+  const shown = parts.flatMap(part => part.rows) as SessionRow[];
+  assert.equal(shown.length, 512);
+  assert.ok(shown.some(item => !item.summary));
+  assert.deepEqual(shown.slice(-2).map(item => item.summary?.activity), ['stuck', 'waiting_human']);
+});
+
+test('the observation barrier can close between receive and publication', () => {
+  let allowed = true;
+  const { page, clock, station } = relay({ barrierComplete: () => allowed });
+  const owner = page(), node = station();
+  node.list();
+  node.send(pane);
+  allowed = false;
+  clock.advance(1000);
+  assert.equal(owner.socket.all('cat.snapshot.end').length, 1);
+  assert.equal(owner.summary(), undefined);
+});
