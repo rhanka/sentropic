@@ -619,16 +619,20 @@ test('a repeated order after owner release cannot stop a workstation again', { s
   await setup();
   const { live, activate, beat } = await timedSite(t);
   await activate();
-  const stop = await stopOrder(live);
+  const send = (header: string, body: string) => live.request('/api/v1/kill', {
+    method: 'POST', headers: { 'Idempotency-Key': header }, body: JSON.stringify({ orderId: body }),
+  });
+  const stop = await send(orderId, 'different-valid-order');
   assert.equal(stop.status, 200);
   assert.equal((await stop.json()).orderId, orderId);
   await recover(t, live, 'reactivate', beat);
   await beat();
   const desk = await workstation(t, live, []);
   const before = live.controlState.snapshot().stateGeneration;
-  const retry = await stopOrder(live);
-  assert.equal(retry.status, 409);
-  assert.equal((await retry.json()).code, 'order-lifted');
+  for (const retry of [await stopOrder(live), await send('', orderId), await send('invalid!', orderId)]) {
+    const body = await retry.json();
+    assert.deepEqual([retry.status, body.orderId, body.code], [409, orderId, 'order-lifted']);
+  }
   assert.equal(live.controlState.snapshot().stateGeneration, before);
   await beat();
   await desk.next('authority.renew');
