@@ -342,6 +342,16 @@
       "file": "dist/utils/model-selection.js",
       "exports": ["ModelProviderId", "ModelCatalogProvider", "ModelCatalogModel", "ModelCatalogGroup", "ParsedModelKey", "parseModelSelectionKey", "formatModelSelectionKey", "groupModelsByProvider", "resolveFallbackModelOption", "getSelectedModelLabel", "computeModelSelectorWidthCh", "providerGroupLabel"]
     },
+    "./pane": {
+      "kind": "ts",
+      "file": "dist/pane/index.js",
+      "exports": [
+        "mountPortfolioPane",
+        "PaneHandle",
+        "PortfolioPaneLayout",
+        "PortfolioPaneProps"
+      ]
+    },
     "./theme.css": {
       "kind": "css",
       "file": "dist/theme/chat-ui.css"
