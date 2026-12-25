@@ -97,10 +97,10 @@ export type MailState = {
 /** Who asked for a turn, when it is not the owner. Earlier journals did not record the mailbox. */
 export type TurnOrigin = { from: 'loop' } | { from: 'messages'; messages: readonly { id: string; from: string; box?: string }[] };
 /** One message with another session, from the journal. `at` is in milliseconds. */
-export type Exchange = { way: 'in'; id: string; peer: string; at: number } | { way: 'out'; peer: string; at: number };
+export type Exchange = { way: 'in'; id: string; peer: string; at: number } | { way: 'out'; peer: string; at: number; attempt?: string };
 
 /** What a conductor did, to be counted by the hour. `at` is in milliseconds. */
-export type Work = { at: number; turns: number; sent: number; tokens: number };
+export type Work = { at: number; turns: number; sent: number; tokens: number; attempt?: string };
 
 /** Null means the program did not report the measurement. */
 export type Usage = {
@@ -119,6 +119,7 @@ export type SessionRecord =
   | { type: 'received'; message: PeerMessage }
   | { type: 'displayed' | 'handled'; key: MailKey }
   | SendIntent
+  | { type: 'send-cancelled'; attempt: string }
   | { type: 'sent'; attempt: string; envelopeId: string }
   | { type: 'sent'; to: string; text: string } // Earlier journals counted dispatch before sending.
   /** One model call, for a conductor only: a line when it starts, then its tokens. */

@@ -72,10 +72,7 @@ export function createCommands({ choosing, mask, memory, messages, session, poll
       screen.line('notice', TEXTS.sent(send.to, id));
     },
     async compact(rest) { if ((await turn((running) => running.compact(rest))).ok) screen.line('notice', TEXTS.compacted); },
-    async clear() {
-      await restart();
-      screen.line('notice', TEXTS.cleared);
-    },
+    clear: restart,
   };
 }
 

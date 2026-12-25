@@ -14,7 +14,7 @@ export interface BudgetLimits {
 }
 export interface ReplyBudget {
   received(from: string): void;
-  sent(to: string, at: number): void;
+  sent(to: string, at: number): () => void;
   /** Why no message can leave for this session now, or null. */
   refusal(to: string, at: number): string | null;
   worked(more: { readonly turns?: number; readonly tokens?: number }, at: number): void;
@@ -37,6 +37,11 @@ export function createReplyBudget(limits: BudgetLimits, past: readonly Exchange[
     sent(to, at) {
       less(to);
       add(at, { sent: 1 });
+      const charge = work.at(-1)!;
+      return () => {
+        work = work.filter(one => one !== charge);
+        left.set(to, Math.min(limits.repliesInARow, left.get(to)! + 1));
+      };
     },
     refusal(to, at) {
       if (!left.has(to)) return `only these sessions can be written to: ${[...left.keys()].join(', ') || 'none yet'}`;

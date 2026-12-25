@@ -18,7 +18,7 @@ export interface SendOptions {
   readonly seat: () => Promise<string | null>;
   readonly session: () => Session;
   readonly recipient: (to: string) => boolean;
-  readonly reserved: (to: string) => void;
+  readonly reserved: (to: string) => () => void;
 }
 
 /** The only effect of a conductor. Nobody is asked, so the budget decides, and the owner sees what leaves. */
@@ -45,10 +45,10 @@ export function createSendHand({ messages, screen, mask, budget, seat, session, 
       if (!recipient(to)) throw new Refusal('Reply only to a current sender or the configured coordinator.');
       checkText(args.text as string);
       const id = await dispatch(session(), messages, to, text, () => {
-        budget().sent(to, Date.now());
-        reserved(to);
+        const refund = budget().sent(to, Date.now()), restore = reserved(to);
         screen.line('notice', TEXTS.sending(visibleLine(to)));
         screen.line('message', text);
+        return () => { refund(); restore(); };
       });
       const receipt = TEXTS.sent(visibleLine(to), visibleLine(id));
       screen.line('notice', receipt);

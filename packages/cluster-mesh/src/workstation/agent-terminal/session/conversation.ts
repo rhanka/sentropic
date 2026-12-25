@@ -42,9 +42,15 @@ export class Conversation {
       case 'sent':
         if ('attempt' in record) break;
         // fall through
-      case 'send-intent':
-        this.exchanges.push({ way: 'out', peer: record.to, at });
-        this.worked(at, { sent: 1 });
+      case 'send-intent': {
+        const reservation = record.type === 'send-intent' ? { attempt: record.attempt } : {};
+        this.exchanges.push({ way: 'out', peer: record.to, at, ...reservation });
+        this.worked(at, { sent: 1, ...reservation });
+        break;
+      }
+      case 'send-cancelled':
+        this.exchanges = this.exchanges.filter(one => one.way !== 'out' || one.attempt !== record.attempt);
+        this.work = this.work.filter(one => one.attempt !== record.attempt);
         break;
       case 'spent': this.worked(at, { tokens: record.input + record.output }); break;
       case 'prompt':

@@ -25,6 +25,7 @@ export class MailJournal {
           if (box) this.finish({ box, from, id });
         break;
       case 'send-intent': this.uncertain.set(record.attempt, record); break;
+      case 'send-cancelled':
       case 'sent': if ('attempt' in record) this.uncertain.delete(record.attempt); break;
     }
   }

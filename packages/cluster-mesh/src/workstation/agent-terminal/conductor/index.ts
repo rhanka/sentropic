@@ -1,4 +1,5 @@
 import { delivery, LOOK_MS } from '../messages/delivery.js';
+import { mailKey } from '../messages/journal.js';
 import type { Messages } from '../messages/index.js';
 import type { PlainScreen } from '../terminal/screen.js';
 import { TEXTS } from '../terminal/texts.js';
@@ -104,7 +105,10 @@ export function createConductor({ settings, messages, screen, mask, state }: Con
     session: () => session!,
     recipient: to => !waiting || to === settings.coordinator || waiting.some(message => message.from === to),
     reserved(to) {
-      waiting = waiting && waiting.filter(({ from }) => from !== to);
+      const prior = waiting;
+      const remaining = prior && prior.filter(({ from }) => from !== to);
+      waiting = remaining;
+      return () => { if (waiting === remaining) waiting = prior; };
     },
   });
 
@@ -146,6 +150,11 @@ export function createConductor({ settings, messages, screen, mask, state }: Con
     },
     ended(status) {
       busy = false;
+      if (status !== 'done' && waiting?.length && session) {
+        // The prompt removes its batch from the journal's displayed set before the model runs.
+        const { displayed } = session.mail();
+        queue.unshift(...waiting.filter(message => displayed.has(mailKey(message))));
+      }
       void reader?.resume();
       waiting = null;
       freeAt = Date.now() + GAP_MS;
