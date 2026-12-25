@@ -575,13 +575,30 @@ test('a repeated order after owner release cannot stop a workstation again', { s
 
 test('a signed workstation stop is restored before admission', { skip }, async t => {
   await setup();
-  const { live, activate, ready } = await timedSite(t);
+  const { live, activate, beat, ready } = await timedSite(t);
   await activate();
-  const desk = await workstation(t, live, [], 'err', undefined, undefined, undefined, 0, { killId: orderId });
+  const report = (killId: string) => workstation(t, live, [], 'err', undefined, undefined, undefined, 0,
+    { killId, revokeKey: true });
+  const desk = await report(orderId);
   assert.deepEqual(desk.all('ready'), []);
   assert.equal(await ready(), 503);
   await eventually(async () => inspect(async c => (await c.query(
     'select killed from remote.v1_control_state')).rows[0].killed), 'no restored stop');
+  await beat();
+  assert.deepEqual(live.controlState.snapshot().revokedNodeFingerprints, [], 'a report carries no owner revocation authority');
+  await recover(t, live, 'reactivate', beat);
+  await beat();
+  const released = live.controlState.snapshot().stateGeneration;
+  assert.deepEqual((await report(orderId)).all('ready'), []);
+  await beat();
+  assert.equal(live.controlState.snapshot().killed, false);
+  assert.equal(live.controlState.snapshot().stateGeneration, released);
+  await asRole(app, c => c.query(
+    'update remote.v1_control_state set revoked_node_fingerprints=array[$1]::text[], state_generation=state_generation+1',
+    [computeKeyFingerprint(live.config.publicKey)]));
+  await beat();
+  assert.equal((await report('c2Vjb25kb3JkZXJpZDEyMw')).first.code, 'public-key-revoked');
+  assert.equal(live.controlState.snapshot().killed, false);
 });
 
 test('a lost claim reply does not advance the generation twice', { skip }, async t => {
