@@ -118,6 +118,16 @@ export const messages = {
   'control.refused-recent-human': { en: 'Someone recently used this terminal locally. Try again in a moment.', fr: 'Quelqu’un vient d’utiliser ce terminal sur place. Réessaie dans un moment.' },
 
   // Session list and panes
+  'pane.title': { en: 'Portfolios', fr: 'Portfolios' },
+  'pane.shared': { en: 'Shared sessions', fr: 'Sessions partagées' },
+  'pane.expand': { en: 'Expand', fr: 'Développer' },
+  'pane.collapse': { en: 'Collapse', fr: 'Réduire' },
+  'pane.open': { en: 'Open conversation', fr: 'Ouvrir la conversation' },
+  'pane.resize': { en: 'Resize activity area', fr: 'Redimensionner la zone d’activité' },
+  'pane.decisions': { en: 'Decisions', fr: 'Décisions' },
+  'pane.tracking': { en: 'Tracking', fr: 'Suivi' },
+  'pane.decisionsUnavailable': { en: 'Decisions unavailable', fr: 'Décisions indisponibles' },
+  'pane.trackingUnavailable': { en: 'Tracking unavailable', fr: 'Suivi indisponible' },
   'sessions.title': { en: 'Sessions', fr: 'Sessions' },
   'sessions.close': { en: 'Close', fr: 'Fermer' },
   // An empty list says why, and what to do next.

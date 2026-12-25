@@ -148,6 +148,7 @@ export function sessionGroups(doc: Document, entries: readonly Entry[], omitted:
     const known = away ? undefined : measured(row);
     const figures = figuresOf(entry);
     groups[place as keyof typeof groups].push({
+      stationId: entry.nodeId, stationName: station, workspaceId: row.workspaceId, workspaceName: workspace,
       id, title, agent: agentOf(row) || undefined, status, note: noteOf(doc, entry, status) || undefined, disabled: closed(entry),
       model: known?.model, served: figures.served && t(doc, 'sessions.served', { model: figures.served }),
       detail: detail || undefined, facts: factsOf(doc, figures),
