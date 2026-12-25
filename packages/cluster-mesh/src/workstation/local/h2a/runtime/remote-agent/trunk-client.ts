@@ -18,6 +18,9 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { bootRecordPath } from "../../../../link/boot-record.js";
+import { PairingRenewal } from "../../../../link/pairing-renewal.js";
+import { renewPairing } from "../../../../enrolment-client/renewal.js";
+import { renewalReason, type RenewalReason } from "../../../../enrolment-client/renewal-http.js";
 import { canonicalLinkQueryBytes, validLinkChallenge, type LinkStateRecord } from "../../../../link/link-query.js";
 import { LINK_QUERY_TIMEOUT_MS, LinkQueryWait } from "../../../../link/link-query-wait.js";
 
@@ -57,7 +60,7 @@ import {
   type QualifiedClockSampler,
   type QualifiedNativeClockOptions
 } from "./qualified-native-clock.js";
-import { loadNodeKey, type NodeKeyOptions } from "./node-key.js";
+import { loadNodeKey, resolveNodeKeyDir, type NodeKeyOptions } from "./node-key.js";
 import { readRemoteControlServingState } from "./serving-state.js";
 import {
   readRemoteControlKillFlag,
@@ -153,6 +156,7 @@ const RESUME_HOLD_OFF_LOST_LIVENESS: ReadonlySet<string> = new Set([
   "pong-timeout",
   "sync-timeout",
   "clock-discontinuity",
+  "enrolment-renewed",
   "write-error",
   "encode-error"
 ]);
@@ -375,6 +379,8 @@ export interface TrunkClientOptions {
   readonly configDir?: string;
   readonly env: Readonly<Record<string, string | undefined>> | (() => Readonly<Record<string, string | undefined>>);
   readonly enrolment: TrunkEnrolment;
+  /** The same client version source used at pairing. Defaults to this package. */
+  readonly clientVersion?: string;
   readonly nodeKeyOptions?: NodeKeyOptions;
   readonly connector: TrunkConnector;
   readonly contract?: TrunkContractProvider;
@@ -706,6 +712,9 @@ export class TrunkClient {
    */
   readonly #clockSampler: QualifiedClockSampler;
   #hardDeadlineBootMs: number | null = null;
+  #pairing?: PairingRenewal;
+  #renewalFailure?: RenewalReason;
+  #siteTimebox = false;
   #workerLifetime?: { onReady: () => void; onEnd: (cause: TrunkLinkTerminationCause) => void };
   #workerEndCause?: TrunkLinkTerminationCause;
 
@@ -826,6 +835,7 @@ export class TrunkClient {
       return { ok: false, reason: "attempt-already-in-flight" };
     }
     this.#terminalStopped = false;
+    this.#renewalFailure = undefined;
     this.#workerEndCause = undefined;
     this.#clearReconnectTimer();
     // A new link has flushed nothing: the latch describes THIS connection.
@@ -836,6 +846,7 @@ export class TrunkClient {
   /** Fence watches and admission while the link can still send lease releases. */
   beginStop(): Promise<void> | undefined {
     this.#terminalStopped = true;
+    this.#cancelRenewal();
     this.#activeAuthority = null;
     this.#clearReconnectTimer();
     if (this.#activeConn) this.#stopWatch(this.#activeConn);
@@ -857,6 +868,7 @@ export class TrunkClient {
     bye?: { readonly reason?: string; readonly killId?: string }
   ): { readonly byeSent: boolean } {
     this.#terminalStopped = true;
+    this.#cancelRenewal();
     this.#clearReconnectTimer();
     // A probe cannot release the original socket. Keep its crash guard if
     // this worker stops between questions or while waiting for an answer.
@@ -889,7 +901,9 @@ export class TrunkClient {
     const at = this.#opts.clock.now();
     this.#activeAuthority = null;
     this.#state = "stopped";
-    this.#persistStatus({ state: "stopped", reason, updatedAt: at });
+    const expired = reason === "lifetime-exceeded" && this.getHardExpiryRemainingMs() === 0;
+    const finalReason = this.#renewalFailure ?? (expired ? this.#expiryReason() : reason);
+    this.#persistStatus({ state: "stopped", reason: finalReason, updatedAt: at });
     this.#instanceManager?.dispose();
     this.#clearStatusRetryTimer();
     this.#emitLinkEvent({ kind: "stopped", at, reason });
@@ -1054,6 +1068,7 @@ export class TrunkClient {
     if (!conn.authority) return false;
     const server = this.#serverClock(conn);
     return !server || server.serverNowMs >= conn.authority.authorityExpiresAtMs ||
+      server.serverNowMs >= (conn.hardDeadlineFloor?.current() ?? 0) ||
       this.#hardDeadlineBootMs === null || server.bootMs >= this.#hardDeadlineBootMs;
   }
 
@@ -1175,6 +1190,87 @@ export class TrunkClient {
     return loadNodeKey({ ...this.#opts.nodeKeyOptions, env: this.#opts.nodeKeyOptions?.env ?? env });
   }
 
+  #cancelRenewal(): void {
+    this.#pairing?.stop();
+    this.#pairing = undefined;
+  }
+
+  #renewalEnabled(): boolean {
+    if (this.#terminalStopped) return false;
+    const env = this.#resolveEnv();
+    if (isRemoteControlKilledByEnv(env) || readRemoteControlKillFlag(this.#opts.root).kill) {
+      this.#handleTerminalCause(this.#activeConn, "killed", "killed");
+      return false;
+    }
+    if (!isRemoteControlEnabled(env) || !readRemoteControlServingState(this.#opts.root).serving) {
+      this.#handleTerminalCause(this.#activeConn, "disabled", "remote-control-disabled");
+      return false;
+    }
+    return true;
+  }
+
+  #createRenewal(keyId: string): PairingRenewal {
+    const binding = this.#opts.enrolment;
+    const directory = resolveNodeKeyDir({ ...this.#opts.nodeKeyOptions,
+      env: this.#opts.nodeKeyOptions?.env ?? this.#resolveEnv() });
+    return new PairingRenewal({
+      clock: this.#opts.clock, boot: () => this.#bootNowMs(), random: this.#random,
+      renew: async signal => {
+        const pairedKey = () => {
+          const key = this.#loadKey(this.#resolveEnv());
+          return key.state === "present" && key.nodeId === binding.nodeId && key.keyId === keyId ? key : null;
+        };
+        const key = pairedKey();
+        if (!key) return { kind: "stop", reason: "node-key-unavailable" };
+        return renewPairing({
+          binding, directory, privateKeyPem: key.privateKeyPem, signal, clientVersion: this.#opts.clientVersion,
+          enabled: () => {
+            if (!this.#renewalEnabled() || (this.#activeConn && this.#fenceIfExpired(this.#activeConn))) return false;
+            if (pairedKey()) return true;
+            this.#refuseRenewal("node-key-unavailable");
+            return false;
+          },
+          random: this.#random, now: () => this.#opts.clock.now(),
+        });
+      },
+      renewed: waiting => {
+        if (!this.#renewalEnabled()) return;
+        const conn = this.#activeConn;
+        if (!conn) {
+          if (waiting) this.#scheduleReconnectWithDelay(0);
+          return;
+        }
+        // The site froze this socket's approval at ready. A longer HTTP
+        // lease cannot authorize any effects here. Get a fresh ready.
+        if (this.#siteTimebox || !conn.hardDeadlineFloor || !this.#pairing?.outlives(conn.hardDeadlineFloor.current()) ||
+            this.#fenceIfExpired(conn)) return;
+        this.#sendRecord(conn, { t: "bye", ch: 0 });
+        if (!conn.draining) this.#handleConnectionLoss(conn, "enrolment-renewed", true);
+      },
+      refused: reason => this.#refuseRenewal(reason)
+    });
+  }
+
+  #refuseRenewal(reason: RenewalReason): void {
+    if (!this.#renewalEnabled()) return;
+    this.#renewalFailure = reason;
+    if (reason === "enrolment-hard-expired") this.#hardDeadlineBootMs = 0;
+    // At wake the transport can still hold an earlier kill. Keep the
+    // existing quiet interval, then end instead of scheduling a redial.
+    if (this.#activeConn && this.#fenceIfExpired(this.#activeConn)) return;
+    this.#endPairing(reason);
+  }
+
+  #endPairing(reason: RenewalReason): void {
+    const state = reason === "enrolment-revoked" ? "revoked" :
+      reason === "enrolment-hard-expired" ? "hard-expired" : "auth-refused";
+    this.#handleTerminalCause(this.#activeConn, state, reason);
+  }
+
+  #expiryReason(): RenewalReason {
+    return this.#siteTimebox ? "v1-timebox-expired" : "enrolment-hard-expired";
+  }
+
   #attemptConnect(early = false): { readonly ok: boolean; readonly reason?: string; readonly requiresEnrolment?: boolean } {
     if (this.#terminalStopped) {
       return { ok: false, reason: "stopped" };
@@ -1192,7 +1288,7 @@ export class TrunkClient {
       this.#scheduleReconnectWithDelay(0);
       return { ok: true };
     }
-    const guard = this.#checkPreConnectGuards(probe);
+    const guard = this.#checkPreConnectGuards(probe || !!this.#pairing);
     if (!guard.ok) {
       return guard;
     }
@@ -1236,6 +1332,19 @@ export class TrunkClient {
         updatedAt: this.#opts.clock.now()
       });
       return { ok: false, reason: "node-id-mismatch" };
+    }
+
+    // The v1 profile pins the HTTPS origin to the WSS host. Its ordinary
+    // handshake refuses a lapsed link, even inside the offline window.
+    if (this.#opts.enrolment.endpoint.endsWith("/trunk/v1")) {
+      this.#pairing ??= this.#createRenewal(keyResult.keyId);
+      if (!this.#pairing.beforeDial(boot)) {
+        if (!this.#terminalStopped) {
+          this.#state = "connecting";
+          this.#persistStatus({ state: this.#state, reason: "renewing", updatedAt: this.#opts.clock.now() });
+        }
+        return { ok: !this.#terminalStopped };
+      }
     }
 
     // A crash can precede state.active. The previous socket's timestamp
@@ -1416,6 +1525,16 @@ export class TrunkClient {
       return;
     }
     conn.expectedInboundSeq += 1;
+
+    if (conn.authority && rec.ch === 0 && this.#pairing) {
+      if (rec.t === "err" && rec.code === "killed") return this.#handleTerminalCause(conn, "killed", "killed");
+      const code = rec.t === "err" ? rec.code : rec.t === "enrol.lifecycle" ? rec.kind : null;
+      if (code === "public-key-revoked" || code === "enrolment-revoked") {
+        return this.#refuseRenewal("enrolment-revoked");
+      }
+      if (code === "step-up-required" || code === "enrolment-refresh-expired" ||
+          code === "enrolment-hard-expired") return this.#refuseRenewal(code);
+    }
 
     // A hard-expired notice on a bound link ends authority immediately.
     // Read the rest of the same batch for a kill before ending the worker.
@@ -1692,6 +1811,7 @@ export class TrunkClient {
     const retryable = err.retryable || SITE_STATE_REFUSALS.has(code);
     if (!retryable || DEFINITIVE_AUTH_ERRORS.has(code)) {
       const at = this.#opts.clock.now();
+      if (this.#pairing) this.#renewalFailure = renewalReason(code);
       this.#terminalStopped = true;
       this.#clearReconnectTimer();
       // The broker no longer accepts this workstation's authority: fence the
@@ -1750,7 +1870,9 @@ export class TrunkClient {
     const boundExpiresAtMs = Math.min(parse.authority.authorityExpiresAtMs, conn.hardDeadlineFloor.current());
     // Keep the earliest accepted hard ceiling across transport loss and reconnect.
     const deadline = server.bootMs + (parse.hardExpiresAtMs - server.serverNowMs);
-    this.#hardDeadlineBootMs = Math.min(this.#hardDeadlineBootMs ?? deadline, deadline);
+    const ceiling = this.#pairing?.workerDeadline(parse.hardExpiresAtMs, deadline) ?? deadline;
+    if (this.#pairing?.outlives(parse.hardExpiresAtMs)) this.#siteTimebox = true;
+    this.#hardDeadlineBootMs = Math.min(this.#hardDeadlineBootMs ?? ceiling, ceiling);
     this.#workerLifetime?.onReady();
     this.#armAuthorityDeadline(conn, boundExpiresAtMs);
     conn.credit = new TrunkCreditManager({
@@ -2681,6 +2803,7 @@ export class TrunkClient {
   }
 
   #notifyTermination(cause: TrunkLinkTerminationCause, at: number): void {
+    this.#cancelRenewal();
     this.#workerEndCause = cause;
     this.#workerLifetime?.onEnd(cause);
     this.#notifyLinkTerminated(cause, at);
@@ -2691,7 +2814,10 @@ export class TrunkClient {
     this.#opts.onLinkTerminated?.({ cause, at });
   }
 
-  #handleTerminalCause(conn: ActiveConnectionState | null, state: "superseded" | "revoked" | "killed" | "stopped" | "hard-expired", reason: string, killId?: string): void {
+  #handleTerminalCause(conn: ActiveConnectionState | null, state: TrunkLinkTerminationCause, reason: string, killId?: string): void {
+    if (state === "revoked") this.#renewalFailure = "enrolment-revoked";
+    if (state === "hard-expired") this.#renewalFailure = this.#expiryReason();
+    if (state === "killed" || state === "disabled") this.#renewalFailure = undefined;
     this.#terminalStopped = true;
     this.#clearReconnectTimer();
     // A terminal cause is a DECIDED end -- superseded, revoked, killed, stopped
@@ -2739,7 +2865,7 @@ export class TrunkClient {
     const at = this.#opts.clock.now();
     this.#persistStatus({
       state,
-      reason,
+      reason: state === "hard-expired" && this.#siteTimebox ? "v1-timebox-expired" : reason,
       ...(conn?.linkGeneration !== undefined ? { linkGeneration: conn.linkGeneration } : {}),
       updatedAt: at
     });
@@ -2847,6 +2973,9 @@ export class TrunkClient {
     origin: "local" | "transport" = "local"
   ): void {
     if (conn.closed) return;
+    if (!this.#terminalStopped && conn.draining && this.#renewalFailure) {
+      return this.#endPairing(this.#renewalFailure);
+    }
     if (!this.#terminalStopped && conn.draining && this.getHardExpiryRemainingMs() === 0) {
       return this.#handleTerminalCause(conn, "hard-expired", "hard-expired");
     }
