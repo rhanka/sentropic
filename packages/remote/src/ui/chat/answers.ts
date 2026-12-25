@@ -103,7 +103,8 @@ export function answers(sid: string, fetcher: typeof fetch, terminal: Pick<Reach
     const { requests, revision } = context();
     const { view, epoch } = terminal.snapshot();
     if (view && epoch !== undefined && revision === answer.revision && requests.some(({ card }) => card === answer.card)) void post(answer, view, epoch, revision);
-    else turn(answer, 'unsent');
+    // Nothing was attempted: no send is spoken of.
+    else turn(answer, 'unsent', []);
     changed();
   }
 
@@ -122,7 +123,7 @@ export function answers(sid: string, fetcher: typeof fetch, terminal: Pick<Reach
       cards.set(card.approvalId, answer);
       terminal.withControl(() => leave(answer), () => {
         if (answer.step !== 'asking') return;
-        turn(answer, 'unsent', terminal.snapshot().catchingUp ? [SAID.unsent, 'chat.late'] : undefined);
+        turn(answer, 'unsent', terminal.snapshot().catchingUp ? ['chat.late'] : []);
         changed();
       });
       changed();
@@ -132,7 +133,7 @@ export function answers(sid: string, fetcher: typeof fetch, terminal: Pick<Reach
       let cancelled = false;
       for (const answer of cards.values()) {
         if (answer.step === 'asking' && (!waiting.some(item => item.card === answer.card) || answer.revision !== revision)) {
-          turn(answer, 'unsent');
+          turn(answer, 'unsent', []);
           cancelled = true;
         }
       }
@@ -140,7 +141,7 @@ export function answers(sid: string, fetcher: typeof fetch, terminal: Pick<Reach
     },
     cut() {
       for (const answer of cards.values()) {
-        if (answer.step === 'asking') turn(answer, 'unsent');
+        if (answer.step === 'asking') turn(answer, 'unsent', []);
         else if (changes(answer)) turn(answer, 'uncertain');
       }
     },
@@ -150,7 +151,7 @@ export function answers(sid: string, fetcher: typeof fetch, terminal: Pick<Reach
       for (const { blocks } of messages) for (const block of blocks) {
         if (block.type === 'permission' && block.card && matches(block.card)) missing.delete(block.card.approvalId);
       }
-      return [...missing.values()].map(({ request }) => request);
+      return [...missing.values()].filter(({ said }) => said.length).map(({ request }) => request);
     },
     of({ card }: Permission): Given | undefined {
       const answer = card && matches(card);

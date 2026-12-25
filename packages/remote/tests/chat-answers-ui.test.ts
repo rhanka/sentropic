@@ -282,7 +282,7 @@ test('nothing leaves for a card that is not there any more, nor after control wa
     await f.wait();
     f.grant();
     await f.wait(250);
-    assert.deepEqual([f.posts(), f.text('.st-chatPermission__status')[0]], [[], NOTHING]);
+    assert.deepEqual([f.posts(), f.said()], [[], ''], 'no send was attempted, so nothing is said of one');
   });
 });
 
@@ -327,7 +327,7 @@ for (const [why, happens] of Object.entries(delays)) test(`an answer given while
   f.socket.emit({ ...address, t: 'term.out', firstSeq: seq, lastSeq: seq, seg: 0, segLast: true, dataB64: 'eA==' });
   await f.wait(250);
   assert.deepEqual(f.posts(), []);
-  assert.deepEqual(now, [NOTHING + ' Attends que le terminal rattrape son retard.', [YES, 'Non', OTHERS]]);
+  assert.deepEqual(now, ['Attends que le terminal rattrape son retard.', [YES, 'Non', OTHERS]]);
 });
 
 test('a card has its buttons only while the workstation says that it takes an answer, and with a whole handle', async (t) => {
@@ -543,6 +543,8 @@ test('a focused decision hands focus to the remaining status when resolved', asy
 
 test('after control is refused neither answer can request control or send an answer', async t => {
   const f = await reading(t, cards.bash);
+  const sessionTake = () => [...f.root.querySelectorAll('#conversation button')].find((item) => item.textContent === 'Prendre le contrôle')!;
+  assert.deepEqual([f.said(), sessionTake().hidden], ['', true], 'nothing attempted, nothing said, no button to take control with');
   await f.tap(YES);
   f.socket.emit({ ...address, t: 'term.ctl.state', state: 'refused-held' });
   await f.wait();
@@ -551,4 +553,13 @@ test('after control is refused neither answer can request control or send an ans
   assert.deepEqual(f.socket.sent.slice(before).filter(({ t }) => t === 'term.ctl'), []);
   assert.deepEqual(f.posts(), []);
   assert.deepEqual(f.buttons(), ['(' + YES + ')', '(Non)', OTHERS]);
+  assert.equal(f.said(), '', 'control was refused before any send: no send is spoken of');
+  const card = f.root.querySelector('.st-chatPermission')!;
+  assert.ok(sessionTake().compareDocumentPosition(card) & f.window.Node.DOCUMENT_POSITION_FOLLOWING, 'take control comes before the request card');
+  assert.equal(sessionTake().hidden, false);
+  sessionTake().click();
+  f.grant();
+  await f.wait();
+  await f.tap(YES);
+  assert.equal(f.posts().length, 1, 'a fresh tap answers once control is there');
 });

@@ -101,6 +101,21 @@ test('nothing of the workstation names a message, and only what changes is drawn
   assert.equal(element.props.messages[1].authorLabel, 'Assistant', 'a tool without a name');
 });
 
+test('the pulse stands only before the first word, never under a text', (t) => {
+  const { root, render } = mounted(t);
+  const quiet = tape('quiet');
+  quiet.user('And now?');
+  render(turnsOf(quiet.events), { working: true });
+  assert.equal(root.querySelectorAll('.st-chatMessage__pulse').length, 1, 'the answer has not begun');
+  const speaking = tape('speaking');
+  speaking.user('And now?');
+  speaking.words('The chart is ready.');
+  render(turnsOf(speaking.events), { working: true });
+  assert.equal(root.querySelectorAll('.st-chatMessage__pulse').length, 0, 'no lone dot stays under the text');
+  render(turnsOf(speaking.events));
+  assert.equal(root.querySelectorAll('.st-chatMessage__pulse').length, 0, 'nor at rest');
+});
+
 test('the end of a turn is said when it needs a word, and a silent turn is nothing to read', (t) => {
   const { root, render } = mounted(t);
   const ended = (reason: string) => { const turn = tape('t'); turn.words('Partial'); turn.done(reason); render(turnsOf(turn.events)); return root.textContent!; };

@@ -193,7 +193,11 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
     const shown = turns.flatMap((message, index) => {
       const active = working && index === turns.length - 1 && message.key !== 'detached';
       const asks = (block: Permission) => { const waits = requests.includes(block); return [waits, given?.(block), answerable?.includes(block)] as const; };
-      const blocks = message.blocks.filter((block) => block.type !== 'permission' || asks(block).some(Boolean));
+      const blocks = message.blocks.filter((block) => {
+        if (block.type !== 'permission') return true;
+        const [waits, delivery] = asks(block);
+        return waits || !!delivery?.said.length;
+      });
       // The answer that has not begun is the pulse of the agent. A silent turn is nothing to read.
       if (!blocks.length && !active && !message.gap && !ENDS.has(message.end ?? '')) return [];
       const notice = message.gap ? 'chat.gap' : undefined;

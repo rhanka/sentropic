@@ -63,7 +63,8 @@ export function controls(parent: HTMLElement, commands: Commands, agent: () => s
   composer.addEventListener('st-stop', () => commands.stop());
 
   /** The name of the button: an arrow or a square says the gesture, and the name what comes with it. */
-  function name(): MessageKey {
+  function name(inactive = false): MessageKey {
+    if (inactive) return 'chat.send';
     const { reach, running, stopping } = commands;
     if (stopping) return 'chat.stopping';
     if (reach === 'asking') return 'control.requesting';
@@ -71,11 +72,13 @@ export function controls(parent: HTMLElement, commands: Commands, agent: () => s
     return running ? 'chat.stop' : 'chat.send';
   }
 
-  function render(closed = false, hidden = composer.hidden) {
-    if (hidden && composer.contains(doc.activeElement)) (doc.activeElement as HTMLElement).blur();
+  /** `inactive`: at rest in viewing only, the field stays in sight but takes no text and promises no send. */
+  function render(closed = false, hidden = composer.hidden, inactive = false) {
+    if ((hidden || inactive) && composer.contains(doc.activeElement)) (doc.activeElement as HTMLElement).blur();
     composer.hidden = hidden;
+    composer.toggleAttribute('data-inactive', inactive);
     // A text that can no longer leave can still be copied.
-    input.disabled = closed && !commands.draft;
+    input.disabled = inactive || closed && !commands.draft;
     const reason = commands.blocked();
     const { outcome, reach, running, stopping } = commands;
     const busy = outcome === 'pending';
@@ -86,20 +89,21 @@ export function controls(parent: HTMLElement, commands: Commands, agent: () => s
     }
     const who = agent() === 'Claude' ? 'Claude' : '';
     for (const attribute of ['placeholder', 'aria-label']) setLabel(input, who ? 'chat.messageTo' : 'chat.message', attribute, { agent: who });
-    const glyph = running ? 'stop' : 'send';
+    const stoppable = running && !inactive;
+    const glyph = stoppable ? 'stop' : 'send';
     if (main.dataset.icon !== glyph) {
       main.dataset.icon = glyph;
       main.replaceChildren(icon(doc, glyph));
     }
-    const said = name();
+    const said = name(inactive);
     setLabel(main, said);
     setLabel(main, said, 'title');
     const held = doc.activeElement === main;
-    main.disabled = closed || reach === 'off' || reach === 'over' || (running ? stopping : !!reason || !input.value.trim());
+    main.disabled = closed || inactive || reach === 'off' || reach === 'over' || (running ? stopping : !!reason || !input.value.trim());
     // A closed button drops the keyboard: the next text can be written at once. A phone would open its own over the answer.
     if (!hidden && held && main.disabled && !touch?.matches) input.focus();
-    hint.textContent = [...new Set([label(outcome), reason === 'waiting' || reason === 'approval' ? '' : label(reason)])].filter(Boolean).join(' ');
-    Object.assign(composer, { value: input.value, busy: busy || running, stoppable: running, disabled: main.disabled, sendLabel: t(doc, said),
+    hint.textContent = inactive ? '' : [...new Set([label(outcome), reason === 'waiting' || reason === 'approval' ? '' : label(reason)])].filter(Boolean).join(' ');
+    Object.assign(composer, { value: input.value, busy: busy || stoppable, stoppable, disabled: main.disabled, sendLabel: t(doc, said),
       stopLabel: t(doc, said), placeholder: input.placeholder, inputAriaLabel: input.placeholder, error: hint.textContent || undefined });
   }
 

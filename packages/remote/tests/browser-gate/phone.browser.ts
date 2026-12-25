@@ -18,11 +18,11 @@ const name = 'Weekly report';
 const fr = (key: MessageKey) => messages[key].fr;
 
 /** The session of `events` opened with a tap. `ready` comes before it, once the page is there. */
-async function opened(t: TestContext, events?: readonly ChatEvent[], ready: (page: Page) => Promise<void> = async () => {}, title = name) {
+async function opened(t: TestContext, events?: readonly ChatEvent[], ready: (page: Page) => Promise<void> = async () => {}, title = name, workStatus = 'working') {
   const browser = await liveBrowser(t, {}, 'fr-CA', 'light', PHONE);
   const { live, page } = browser;
   await ready(page);
-  const desk = await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name: title }, events);
+  const desk = await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name: title, workStatus }, events);
   await page.getByRole('button', { name: title, exact: true }).tap();
   const conversation = page.locator('#conversation');
   const thread = conversation.getByRole('log');
@@ -1252,7 +1252,7 @@ for (const step of ['the passkey', 'control']) test(`should send nothing when B 
   await granted();
   await page.waitForTimeout(READ_MS);
   await page.screenshot({ path: '/shots/phone-answer-replaced.png', animations: 'disabled' });
-  assert.equal(await inSight(conversation.getByText(fr('chat.answer.unsent'), { exact: true })), true);
+  assert.equal(await conversation.getByText(fr('chat.answer.unsent'), { exact: true }).count(), 0, 'no send was attempted for the card that left');
   assert.deepEqual(sent, []);
   await yes.tap();
   await conversation.getByText(fr('chat.answer.pending'), { exact: true }).waitFor({ timeout: 5_000 });
@@ -1263,7 +1263,8 @@ test('should send nothing later when control is refused', async (t) => {
   const { page, desk, request, yes, sent, conversation, control, granted } = await answering(t);
   desk.says.control = 'refused-held';
   await (await control(yes))();
-  await request.getByText(fr('chat.answer.unsent'), { exact: true }).waitFor({ timeout: 5_000 });
+  await conversation.getByRole('button', { name: fr('control.take'), exact: true }).waitFor({ timeout: 5_000 });
+  assert.equal(await conversation.getByText(fr('chat.answer.unsent'), { exact: true }).count(), 0, 'control was refused before any send');
   await page.screenshot({ path: '/shots/phone-answer-refused.png', animations: 'disabled' });
   desk.says.control = 'granted';
   await conversation.getByRole('button', { name: fr('control.take'), exact: true }).tap({ timeout: 2000 });
@@ -1284,7 +1285,7 @@ test('should send nothing when the key typed first: the card goes', async (t) =>
   await granted();
   await page.waitForTimeout(READ_MS);
   assert.deepEqual(sent, []);
-  assert.equal(await conversation.getByText(fr('chat.answer.unsent'), { exact: true }).isVisible(), true);
+  assert.equal(await conversation.getByText(fr('chat.answer.unsent'), { exact: true }).count(), 0, 'no send was attempted for the card that went');
 });
 
 test('should say that a long request goes on, next to its answer, until its end was seen', async (t) => {
@@ -1424,13 +1425,23 @@ test('screen 19 shows each answer state at 360 × 640', async (t) => {
           const fact = locale === 'fr' ? 'Ta réponse : Oui, cette fois' : 'Your answer: Yes, this time';
           assert.equal(await card.getByRole('button').count(), state === 'unknown' ? 1 : 0);
           assert.equal(await card.getByText(messages['chat.ask.permission'][locale].replace('{agent}', 'Claude')).count(), 0);
-          await card.getByText(fact, { exact: true }).tap({ timeout: 2000 });
+          const reply = await conversation.getByText(example.reply, { exact: true }).boundingBox();
+          const said = await card.getByText(fact, { exact: true }).boundingBox();
+          const gap = reply && said && said.y - (reply.y + reply.height);
+          assert.ok(gap !== null && gap >= 0 && gap < 40, `the answer follows Claude’s text within 40 px (gap: ${gap})`);
         }
         if (state === 'no-control') {
           const subtitle = page.locator('[slot=header-actions]').getByText(messages['control.refused-held'][locale]);
+          await subtitle.waitFor();
           assert.ok(await subtitle.evaluate(node => node.clientHeight <= parseFloat(getComputedStyle(node).lineHeight) + 1 &&
             node.getClientRects().length === 1));
-          assert.ok(await inSight(conversation.getByRole('button', { name: messages['control.take'][locale], exact: true })));
+          const take = conversation.getByRole('button', { name: messages['control.take'][locale], exact: true });
+          await take.waitFor();
+          assert.ok(await inSight(take));
+          const [takeBox, cardBox] = [await take.boundingBox(), await conversation.locator('.st-chatPermission').boundingBox()];
+          assert.ok(takeBox && cardBox && takeBox.y < cardBox.y, 'take control comes before the request card');
+          assert.equal(await conversation.getByText(messages['chat.answer.unsent'][locale], { exact: true }).count(), 0,
+            'no send was attempted, so nothing is said of one');
           for (const key of ['chat.answer.once', 'chat.answer.no'] as const) {
             const choice = conversation.getByRole('button', { name: messages[key][locale], exact: true });
             assert.ok(await choice.isDisabled());
@@ -1474,7 +1485,7 @@ test('screen 19 shows each answer state at 360 × 640', async (t) => {
     const { capture, desk, yes, control, sent } = await phone(t);
     desk.says.control = 'refused-held';
     await (await control(yes))();
-    await capture('no-control', 'chat.answer.unsent');
+    await capture('no-control', 'chat.answer.once');
     assert.deepEqual(sent, []);
   });
 
@@ -1495,9 +1506,14 @@ test('screen 19 shows each answer state at 360 × 640', async (t) => {
 
 test('plain conversation at 360 × 640', async t => {
   const events = saveReport({}, { prompt: 'Range le graphique dans le dossier des rapports.', reply: 'Le graphique est prêt.' });
-  const { page, conversation } = await opened(t, events.slice(0, -1), page => page.setViewportSize({ width: 360, height: 640 }), 'Rapport des ventes');
+  const { page, conversation } = await opened(t, events.slice(0, -1),
+    page => page.setViewportSize({ width: 360, height: 640 }), 'Rapport des ventes', 'idle');
   await conversation.getByRole('textbox').waitFor();
   await conversation.getByText('Le graphique est prêt.').waitFor();
+  assert.equal(await conversation.locator('.st-chatMessage__pulse').count(), 0, 'no typing dot stays under the text');
+  assert.equal(await conversation.getByRole('textbox').isDisabled(), true, 'at rest in viewing only, the field is inactive');
+  const main = conversation.locator('st-chat-composer button');
+  assert.deepEqual([await main.evaluate(node => node.dataset.icon), await main.isDisabled()], ['send', true], 'an arrow, never a square, when idle');
   for (const [lang, colorScheme] of [['fr', 'light'], ['fr', 'dark'], ['en', 'light']] as const) {
     if (lang === 'en') {
       await page.locator('.st-appChrome__localeWrap > button').tap();

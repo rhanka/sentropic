@@ -25,6 +25,11 @@
 - [x] Track answer delivery independently of the current request.
 - [x] Integrate the composer, reading and terminal actions.
 - [x] Check the phone layout and accessibility in both languages and themes.
+- [x] Put take control before the request card when another connection holds control.
+- [x] Say nothing was sent only after a send the site refused.
+- [x] Keep a settled answer in the reading flow, with no empty gap above it.
+- [x] At rest in viewing only, keep the message field visibly inactive with a send arrow.
+- [x] Stand the typing pulse only before the first word of an answer.
 
 # Fix: Fingerprint Remote page assets (`fix/remote-page-revalidate`)
 
