@@ -67,7 +67,7 @@ const REPAIRS: Readonly<Record<string, string>> = {
   'local-machine-id-missing': '/etc/machine-id is absent, empty or not valid',
   'service-lock-not-recovered': 'nothing proves whether the holder of service.lock still runs: check that no other '
     + '`cluster-mesh serve` runs, then delete service.lock in the state folder, by default ~/.local/state/sentropic/mesh',
-  'remote-stop-unconfirmed': 'Remote may still run: stop it with `h2a remote down`',
+  'remote-stop-unconfirmed': 'Remote may still run. Try `h2a remote down`. For a legacy address without a lock, run `h2a remote kill`',
 };
 function explain(error: unknown): string {
   const code = codeOf(error);
