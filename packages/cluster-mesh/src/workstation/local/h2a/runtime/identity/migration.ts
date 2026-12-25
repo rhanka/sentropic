@@ -101,24 +101,35 @@ function aliasesFile(root: string): string {
   return join(identityDir(root), "aliases.jsonl");
 }
 
+/** A leading gap may precede a complete claim. Never splice bytes inside a record. */
+export function parseIdentityAlias(line: string): H2AIdentityAlias | undefined {
+  let row: H2AIdentityAlias | null;
+  try { row = JSON.parse(line.replace(/^\0+/, "")); }
+  catch { return undefined; }
+  return row && [row.instance, row.legacyInstance, row.at].every(v => typeof v === "string" && v.length > 0)
+    ? row : undefined;
+}
+
+export function readIdentityAliasLog(file: string, instance?: string) {
+  const rows: H2AIdentityAlias[] = [];
+  let recovered = 0, skipped = 0;
+  for (const line of readFileSync(file, "utf8").split("\n")) {
+    if (!line.trim()) continue;
+    const row = parseIdentityAlias(line);
+    if (!row) { skipped++; continue; }
+    if (line.startsWith("\0")) recovered++;
+    if (instance === undefined || row.instance === instance) rows.push(row);
+  }
+  return { rows, recovered, skipped };
+}
+
 export function listIdentityAliases(root: string, instance?: string): H2AIdentityAlias[] {
   const f = aliasesFile(root);
   if (instance !== undefined) {
     const indexed = lookupLaunchRows<H2AIdentityAlias>(f, "aliases", launchLookupKey("instance", instance));
     if (indexed !== undefined) return indexed;
   }
-  if (!existsSync(f)) return [];
-  const out: H2AIdentityAlias[] = [];
-  for (const line of readFileSync(f, "utf8").split("\n")) {
-    if (!line.trim()) continue;
-    try {
-      const parsed = JSON.parse(line) as H2AIdentityAlias;
-      if (instance === undefined || parsed.instance === instance) out.push(parsed);
-    } catch {
-      // skip malformed alias records
-    }
-  }
-  return out;
+  return existsSync(f) ? readIdentityAliasLog(f, instance).rows : [];
 }
 
 export function legacyAliasAlreadyAdopted(root: string, legacyInstance: string): boolean {

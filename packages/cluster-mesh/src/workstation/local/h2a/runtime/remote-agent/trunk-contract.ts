@@ -172,8 +172,10 @@ export function createStaticTrunkContractProvider(
       };
     }
     let parsed: unknown;
+    let text: string;
     try {
-      parsed = JSON.parse(decoder.decode(frame.subarray(4)));
+      text = decoder.decode(frame.subarray(4));
+      parsed = JSON.parse(text);
     } catch (err) {
       return {
         ok: false,
@@ -189,6 +191,12 @@ export function createStaticTrunkContractProvider(
     if (refused !== null) return { ok: false, code: refused };
     const envelope = envelopeRefusal(parsed);
     if (envelope !== null) return { ok: false, code: envelope };
+    // This flat record has exactly six members. No allowed name or value
+    // contains a colon, so any extra separator reveals a duplicate name
+    // lost by JSON.parse, even when the name used a Unicode escape.
+    if (parsed.t === "link.state" && text.split(":").length !== 7) {
+      return { ok: false, code: "invalid-record" };
+    }
     // r4 §4/§9: the strict validator is the last word on the payload. No
     // `as TrunkRecord` shortcut: a refused shape is a refused frame.
     if (!isTrunkRecord(parsed)) return { ok: false, code: "invalid-record" };

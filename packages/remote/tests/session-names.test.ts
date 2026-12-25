@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { agentOf, readable, startOf, stationOf, titleOf } from '../src/ui/catalogue/naming.ts';
+import { agentOf, hourOf, readable, startOf, stationOf, titleOf } from '../src/ui/catalogue/naming.ts';
 import type { SessionRow } from '../src/ui/catalogue/naming.ts';
 
 const page = (lang: string) => ({ documentElement: { lang } }) as unknown as Document;
@@ -61,4 +61,8 @@ test('a start on another day carries its day', () => {
   assert.equal(startOf(page('fr'), row({}), now), hour('fr'));
   assert.ok(startOf(page('fr'), row({}), later).includes(String(now.getDate())));
   assert.equal(startOf(page('fr'), row({ startedAt: 'yesterday' }), now), '');
+  assert.equal(hourOf(page('fr'), now.getTime(), now, true), hour('fr'));
+  const day = new Intl.DateTimeFormat('fr', { day: 'numeric', month: 'short' }).format(now);
+  assert.equal(hourOf(page('fr'), now.getTime(), later, true), day, 'the day alone where there is little room');
+  assert.equal(hourOf(page('fr'), undefined, now), '');
 });

@@ -2119,12 +2119,11 @@ export async function handleRemoteOffAsync(
       isInteractive: false,
       ...(session !== undefined ? { session } : {})
     });
-    if (!result.ok) {
-      return { error: result.message };
-    }
-    const sid = typeof result.sessionId === "string" ? result.sessionId : session;
+    if (!result.ok && result.reason !== "deny-unconfirmed") return { error: result.message };
+    const sid = result.ok ? result.sessionId ?? session : session;
     if (sid === undefined || sid.length === 0) return { ...result };
     const reached = await reachDetachedRunnerOff({ ...address, sid });
+    if (!result.ok) return { error: result.message };
     return { ...result, runnerRevoke: reached.runnerRevoke };
   } catch (err) {
     return safeError(err);
@@ -2150,10 +2149,9 @@ export async function handleRemoteKillAsync(
       env: address.env,
       isInteractive: false
     });
-    if (!result.ok) {
-      return { error: result.message };
-    }
+    if (!result.ok && result.reason !== "deny-unconfirmed") return { error: result.message };
     const runner = await reachDetachedRunnerStop("kill", address);
+    if (!result.ok) return { error: result.message };
     return { ...result, runner };
   } catch (err) {
     return safeError(err);
