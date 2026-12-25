@@ -82,7 +82,7 @@ async function waitStatus(page, expected, timeout) {
 
 async function openTerminal(page, shell) {
   await page.goto(`${origin}/`, { waitUntil: 'domcontentloaded' });
-  await page.getByRole('button', { name: shell.name, exact: true }).click();
+  await page.getByRole('button', { name: 'Open conversation ' + shell.name, exact: true }).click();
   await waitStatus(page, copy.released, 30_000);
   await assertNoInput(page, shell);
 }
@@ -265,7 +265,8 @@ async function signIn(page) {
   // Nobody has read the state of this session yet: it is open, and the page says no more.
   assert.equal(await row.getByRole('img', { name: 'session open', exact: true }).isVisible(), true, 'the only row shows the sign named session open');
   assert.equal(await row.and(page.getByRole('button', { description: /^session open\b/ })).count(), 1, 'the only row says that it is open');
-  assert.equal(await page.getByText(shells.main.workspace, { exact: true }).count(), 0);
+  assert.equal(await row.getByText(shells.main.workspace, { exact: true }).count(), 0);
+  assert.equal(await page.getByRole('button', { name: shells.main.workspace, exact: true }).count(), 1);
   await page.screenshot({ path: join(artifacts, 'one-workspace.png') });
   await gate({});
   await other.waitFor({ timeout: 5_000 });

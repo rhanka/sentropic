@@ -167,6 +167,7 @@
     "tests/browser-gate/login.html",
     "tests/browser-gate/old-page.browser.ts",
     "tests/browser-gate/open.browser.ts",
+    "tests/browser-gate/pane.browser.ts",
     "tests/browser-gate/phone.browser.ts",
     "tests/browser-gate/terminal.browser.ts",
     "tests/browser-gate/tier-hosts.ts",

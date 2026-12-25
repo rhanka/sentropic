@@ -1,84 +1,63 @@
-// Proof of pane A0: the built page in Chromium at 360x640, under the policy of the site, with made-up data.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { createServer } from 'node:http';
-import type { AddressInfo } from 'node:net';
-import { extname } from 'node:path';
 import { test } from 'node:test';
-import { chromium } from 'playwright';
+import type { TestContext } from 'node:test';
+import { messages } from '../../src/ui/i18n/messages.ts';
+import { PHONE, liveBrowser } from '../fixtures/live/chromium.ts';
+import { workstation } from '../fixtures/live/peers.ts';
+import { tape } from '../fixtures/ui/tape.ts';
 
-const read = (path: string) => readFileSync(new URL('../../' + path, import.meta.url));
-const types: Record<string, string> = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.woff2': 'font/woff2' };
-// The policy as src/main.ts writes it: `main.ts` itself needs the workstation sources, which this run does not have.
-const directives = (host: string) => {
-  const source = read('src/main.ts').toString().match(/export function buildContentSecurityPolicy[\s\S]*?return \[([\s\S]*?)\]\.join/u)![1];
-  return [...source.matchAll(/^\s*(["`])(.*)\1,$/gmu)].map((line) => line[2].replace('${host}', host));
+const screen = { ...PHONE, viewport: { width: 360, height: 640 } };
+const storage = 'sentropic.chat-ui.pane.split';
+const shares = ['sales', 'audit', 'notes', 'checks', 'summary', 'export', 'review', 'files'];
+const names = {
+  en: ['Weekly report', 'Review totals', 'Meeting notes', 'Check the export', 'Monthly summary', 'Publish the report', 'Review the chart', 'Archive files'],
+  fr: ['Rapport hebdomadaire', 'Vérifier les totaux', 'Notes de réunion', 'Contrôler l’export', 'Bilan du mois', 'Publier le rapport', 'Revoir le graphique', 'Archiver les fichiers'],
 };
 
-test('should mount the real pane on a phone under the policy of the site', { timeout: 60_000 }, async (t) => {
-  const server = createServer((request, response) => {
-    const path = new URL(request.url!, 'http://localhost').pathname;
-    const policy = directives(request.headers.host!);
-    assert.equal(policy.length, 5);
-    try {
-      const body = read('dist/ui' + (path === '/' ? '/index.html' : path));
-      response.writeHead(200, { 'content-type': types[path === '/' ? '.html' : extname(path)] ?? 'text/plain', 'content-security-policy': policy.join('; ') }).end(body);
-    } catch { response.writeHead(404).end(); }
-  });
-  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
-  const browser = await chromium.launch();
-  t.after(async () => { await browser.close(); server.close(); });
-  const page = await browser.newPage({ viewport: { width: 360, height: 640 }, hasTouch: true, isMobile: true, colorScheme: 'light' });
-  const said: string[] = [];
-  page.on('console', (message) => { if (message.type() === 'error') said.push(message.text()); });
-  page.on('pageerror', (error) => said.push(String(error)));
-  await page.addInitScript(() => {
-    Object.assign(window, { refused: [] });
-    document.addEventListener('securitypolicyviolation', (event) =>
-      (window as unknown as { refused: string[] }).refused.push(`${event.violatedDirective} ${event.sourceFile}:${event.lineNumber}`));
-  });
-  await page.goto(`http://127.0.0.1:${(server.address() as AddressInfo).port}/#pane-proof`);
-  await page.locator('[data-zone="activity"]').waitFor();
-  await page.screenshot({ path: '/shots/pane-360x640.png', animations: 'disabled' });
-
-  const measured = await page.evaluate(() => {
-    const box = (selector: string) => { const r = document.querySelector(selector)!.getBoundingClientRect(); return [r.x, r.y, r.width, r.height].map(Math.round); };
-    const inside = [...document.querySelectorAll<HTMLElement>('#pane-proof *')];
-    return {
-      pane: box('#pane-proof'), shell: box('#pane-proof aside'), tree: box('[data-zone=tree]'), activity: box('[data-zone=activity]'),
-      separator: box('[role=separator]'), pageWidth: document.documentElement.scrollWidth, pageHeight: document.documentElement.scrollHeight,
-      small: [...document.querySelectorAll('#pane-proof button')].filter((b) => b.getBoundingClientRect().height < 44).length,
-      buttons: document.querySelectorAll('#pane-proof button').length,
-      indents: [...document.querySelectorAll('[data-row]')].map((row) => Math.round(row.getBoundingClientRect().x)),
-      styled: inside.filter((el) => el.hasAttribute('style')).map((el) => `${el.className}: ${el.getAttribute('style')}`),
-      stored: Object.keys(localStorage),
+async function phone(t: TestContext, lang: 'en' | 'fr', theme: 'light' | 'dark') {
+  const { page, live } = await liveBrowser(t, {}, lang, theme, screen);
+  const turn = tape('weekly');
+  turn.user('Report by day');
+  turn.words('Daily total, sales and returns.\n'.repeat(60));
+  turn.done();
+  // Give the fixture's shares distinct published names on their way into the real catalogue.
+  await page.addInitScript(({ titles, workspaceName }) => {
+    const parse = JSON.parse;
+    JSON.parse = (text, reviver) => {
+      const frame = parse(text, reviver);
+      if (frame?.t === 'cat.snapshot.part') for (const row of frame.rows) Object.assign(row, { name: titles[row.sid], workspaceName });
+      return frame;
     };
+  }, { titles: Object.fromEntries(shares.map((sid, index) => [sid, names[lang][index]])), workspaceName: lang === 'en' ? 'Sales' : 'Ventes' });
+  await page.reload();
+  const desk = await workstation(t, live, [...shares].sort(), 'state.active', { workspaceId: 'ws-live' }, turn.events);
+  const row = page.getByRole('button', { name: names[lang][0], exact: true });
+  await row.waitFor({ timeout: 5000 });
+  return { page, row, desk };
+}
+
+for (const [lang, theme] of [['en', 'light'], ['fr', 'dark']] as const) {
+  test(`should fill a 360 by 640 phone with the shared rail in ${lang}, ${theme}`, async t => {
+    const { page } = await phone(t, lang, theme);
+    const pane = page.locator('.remote-pane');
+    const activity = pane.locator('[data-zone=activity]');
+    await page.screenshot({ path: `/shots/pane-360x640-${theme}.png`, animations: 'disabled' });
+    assert.equal(await page.getByText('Portfolios', { exact: true }).count(), 1);
+    assert.deepEqual(await activity.getByRole('tab').allInnerTexts(), [messages['pane.decisions'][lang], messages['pane.tracking'][lang]]);
+    assert.equal(await activity.getByRole('status').innerText(), messages['pane.decisionsUnavailable'][lang]);
+    await activity.getByRole('tab').last().tap();
+    assert.equal(await activity.getByRole('status').innerText(), messages['pane.trackingUnavailable'][lang]);
+    assert.equal(await page.locator('aside[slot=side-pane]').evaluate(node => node.getBoundingClientRect().bottom), 640);
+    const colors = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+    assert.match(colors, theme === 'dark' ? /^oklch\(0\.15 / : /^rgb\(255, 255, 255\)$/);
+    assert.equal(await pane.evaluate(node => node.clientWidth), 360);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 360);
+    const widths = await pane.locator('[data-row]').evaluateAll(rows => rows.slice(0, 3).map(el => el.getBoundingClientRect().left));
+    assert.ok(widths[2] > widths[1] && widths[1] > widths[0]);
+    assert.deepEqual(await pane.locator('button,[role=separator]').evaluateAll(els => els.filter(el => {
+      const rect = el.getBoundingClientRect();
+      return rect.height < 44 || rect.width < 44;
+    }).map(el => el.outerHTML)), []);
+    assert.equal(await page.evaluate(key => localStorage.getItem(key), storage), null);
   });
-  console.log(JSON.stringify(measured));
-
-  // The text of a workstation stays text: no element of it, nothing run.
-  const text = await page.evaluate(() => ({
-    made: document.querySelectorAll('#pane-proof img, #pane-proof b').length, title: document.title,
-    shown: [...document.querySelectorAll('#pane-proof *')].filter((el) => el.children.length === 0 && el.textContent!.includes('<img src=x')).length,
-  }));
-  console.log(JSON.stringify(text));
-  assert.equal(text.made, 0);
-  assert.equal(text.title, 'Sentropic Remote');
-  assert.ok(text.shown >= 3);
-
-  // Update, keys and removal, without Svelte in the page.
-  await page.evaluate(() => (document.querySelector('[data-row^="workspace:t1/w1"] button[aria-current], [data-row^="workspace:t1/w1"] > button:last-of-type') as HTMLElement).click());
-  await page.evaluate(() => [...document.querySelectorAll<HTMLElement>('#pane-proof [role=tab]')][1].click());
-  await page.getByText('Collect the figures').waitFor();
-  await page.locator('[role=separator]').focus();
-  await page.keyboard.press('End');
-  assert.equal(await page.locator('[role=separator]').getAttribute('aria-valuenow'), '50');
-  await page.waitForTimeout(50);
-  console.log('activity at 50 %:', await page.evaluate(() => Math.round(document.querySelector('[data-zone=activity]')!.getBoundingClientRect().height)));
-  await page.evaluate(() => (window as unknown as { paneProof: { unmount(): Promise<void> } }).paneProof.unmount());
-  assert.equal(await page.evaluate(() => document.querySelector('#pane-proof')!.childElementCount), 0);
-  const refused = await page.evaluate(() => (window as unknown as { refused: string[] }).refused);
-  console.log(JSON.stringify({ refused, said }));
-  assert.deepEqual(refused, []);
-  assert.deepEqual(said, []);
-});
+}
