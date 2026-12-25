@@ -245,6 +245,7 @@
   - [x] Verify worker exit, serving closure, shares, handoffs, authority and clock removal. Refuse on storage errors and never bypass the serving lock (`auto-module.spec.ts`, `link-runtime.spec.ts`).
   - [x] Recheck exclusions after the index write and clear journal reservations on attach and restart (`auto-move.spec.ts`, `conversation/credit.spec.ts`).
   - [x] Local stop review passed 607 tests in 28 named repository specs and 24 temporary socket tests against 0.48.5, 0.51.0, 0.52.0 and the integration worktree. No skips or longer timeouts. The separate TypeScript check reported the same 105 errors as `c97eb21426`, none in the edited files.
+  - [x] Verify the worker before signalling, retire stale addresses and keep a stop across startup (`local-h2a-remote-runner-lock-reclaim.spec.ts`, `refused-up.spec.ts`, `auto-module.spec.ts`).
 
 - [ ] **Lot N-2 — UAT**
   - [ ] Phone, real Claude session: terminal at the present, with timings.

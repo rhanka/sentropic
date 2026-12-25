@@ -9,10 +9,11 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as locks from '../../src/workstation/local/h2a/runtime/local-files/locks.js';
 import { makeLockRec, me, procStartInfo } from '../../src/workstation/local/h2a/runtime/local-files/succession-lock.js';
-import { writeRemoteRunnerRecord } from '../../src/workstation/local/h2a/runtime/remote-agent/runner-control.js';
-import { resolveDetachedRunnerPid } from '../../src/workstation/local/h2a/runtime/remote-agent/runner-detached.js';
+import { readRemoteRunnerRecord, writeRemoteRunnerRecord } from '../../src/workstation/local/h2a/runtime/remote-agent/runner-control.js';
+import { resolveDetachedRunnerIdentity, stopDetachedRunner } from '../../src/workstation/local/h2a/runtime/remote-agent/runner-detached.js';
 import {
   acquireRunnerLock,
   readRunnerLockOwner,
@@ -165,13 +166,63 @@ describe('any doubt about the owner keeps the refusal', () => {
 });
 
 describe('`down` never signals a reused pid', () => {
-  it('names the runner only while the lock is not proven stale', async () => {
+  it('names the runner only while the lock proves its identity', async () => {
     const pid = await liveChild();
     const options = { ...address(), root: sandbox.root };
     writeRemoteRunnerRecord(options, { pid, runnerId: 'r', socketPath: join(sandbox.base, 'absent.sock') });
     leave(recorded(pid));
-    expect(resolveDetachedRunnerPid(options)).toBe(pid);
+    expect(resolveDetachedRunnerIdentity(options)?.pid).toBe(pid);
     leave(recorded(pid, { start: 'proc:1' }));
-    expect(resolveDetachedRunnerPid(options)).toBeUndefined();
+    expect(resolveDetachedRunnerIdentity(options)).toBeUndefined();
   });
+});
+
+it.each(['legacy', 'unknown start', 'unknown boot'])('withholds the signal with %s', async mode => {
+  const pid = await liveChild();
+  const options = { ...address(), root: sandbox.root, reason: 'kill' };
+  writeRemoteRunnerRecord(options, { pid, runnerId: 'r', socketPath: join(sandbox.base, 'missing') });
+  leave(mode === 'legacy' ? legacy(pid) : recorded(pid, mode === 'unknown start' ? { start: null } : { boot: null }));
+  expect(await stopDetachedRunner({ ...options, fallbackSignal: 'SIGTERM' })).toMatchObject({ stopped: false, via: 'none' });
+  expect(children[0]!.exitCode).toBeNull();
+  expect(children[0]!.signalCode).toBeNull();
+});
+
+it.each(['down', 'kill'])('%s removes a dead address even after lock loss', async reason => {
+  const pid = await liveChild();
+  const options = { ...address(), root: sandbox.root, reason };
+  const stale = recorded(pid, { start: 'proc:1' });
+  const record = { pid, runnerId: 'r', socketPath: join(sandbox.base, 'missing'), provenance: stale.provenance };
+  writeRemoteRunnerRecord(options, record);
+  await stopDetachedRunner(options);
+  expect(readRemoteRunnerRecord(options)).toBeNull();
+  leave(stale);
+  writeRemoteRunnerRecord(options, { pid, runnerId: 'old', socketPath: record.socketPath });
+  await stopDetachedRunner(options);
+  expect(readRemoteRunnerRecord(options)).toBeNull();
+});
+
+it('retires an orphan from an earlier boot without signalling the reused PID', async () => {
+  const pid = await liveChild();
+  const options = { ...address(), root: sandbox.root, reason: 'down' };
+  const { provenance } = recorded(pid, { boot: '00000000-0000-4000-8000-000000000000' });
+  writeRemoteRunnerRecord(options, { pid, runnerId: 'r', socketPath: join(sandbox.base, 'missing'), provenance });
+  await stopDetachedRunner(options);
+  expect(readRemoteRunnerRecord(options)).toBeNull();
+  expect(children[0]!.signalCode).toBeNull();
+});
+
+it('checks the lock again after waiting for the state locks', async () => {
+  const pid = await liveChild();
+  const options = { ...address(), root: sandbox.root, reason: 'kill' };
+  leave(recorded(pid));
+  writeRemoteRunnerRecord(options, { pid, runnerId: 'r', socketPath: join(sandbox.base, 'missing') });
+  const changed = vi.spyOn(locks, 'withLocksAsync').mockImplementationOnce(async (_paths, send) => {
+    leave(recorded(pid, { start: null }));
+    return send();
+  });
+  try {
+    expect(await stopDetachedRunner({ ...options, fallbackSignal: 'SIGTERM' })).toMatchObject({ stopped: false, via: 'none' });
+    expect(changed).toHaveBeenCalledOnce();
+    expect(children[0]!.signalCode).toBeNull();
+  } finally { changed.mockRestore(); }
 });
