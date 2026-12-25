@@ -1,4 +1,5 @@
 import { expect, it, vi } from 'vitest';
+import { confirmedClient } from '../../src/node-enrolment/anomaly.js';
 import { renewPairing } from '../../src/workstation/enrolment-client/renewal.js';
 import { day, hour, pairingSite } from './fixtures/pairing-site.js';
 import { epoch } from './fixtures/rolling-link.js';
@@ -150,6 +151,26 @@ it.each([
   expect(await link.lease()).toMatchObject({
     stepUpRequired: true, stepUpSnapshot: { source: 'refresh', signalCodes: ['client.meta_change'] },
   });
+  link.client.stop();
+});
+
+it.each([undefined, '0.99.0', 'h2a/0.99.0'])(
+  'renews a 0.48.4 pairing without a recorded version on the first try with %s', async runningVersion => {
+    const link = await pairingSite({ clientVersion: '0.48.4', oldRecord: true, runningVersion });
+    const meta = (await link.posts()[0].json()).clientMeta;
+    const profile = await link.sharedStore.store.readHabitProfile(link.binding);
+    expect(confirmedClient(profile, meta)?.clientFamily).toBe('0');
+    expect(meta.clientVersion).toMatch(/^\d+\./);
+    expect((await link.lease())?.stepUpRequired).toBe(false);
+    link.client.stop();
+  });
+
+it('reports a different client on the first renewal of a 0.48.4 pairing', async () => {
+  const link = await pairingSite({ clientVersion: '0.48.4', oldRecord: true, runningVersion: 'other/0.99.0' });
+  const meta = (await link.posts()[0].json()).clientMeta;
+  expect(meta.clientVersion).toBe('other/0.99.0');
+  expect(confirmedClient(await link.sharedStore.store.readHabitProfile(link.binding), meta)).toBeUndefined();
+  expect((await link.lease())?.stepUpRequired).toBe(true);
   link.client.stop();
 });
 
