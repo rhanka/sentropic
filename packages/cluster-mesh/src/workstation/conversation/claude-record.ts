@@ -26,7 +26,9 @@ export function parseRecord(line: Line, session: string, cwd?: string, onMeta?: 
 }
 
 export function visibleText(text: string): string {
-  return text.replace(/<(system-reminder|task-notification|hook-additional-context|local-command-caveat)\b[^>]*>[\s\S]*?(?:<\/\1>|$)/gi, '');
+  // An unclosed opening tag also hides the rest. Retrying a missing '>'
+  // at each successive tag would reread a hostile suffix quadratically.
+  return text.replace(/<(system-reminder|task-notification|hook-additional-context|local-command-caveat)\b[^>]*(?:>[\s\S]*?(?:<\/\1>|$)|$)/gi, '');
 }
 
 export function blocksText(content: unknown): string {
