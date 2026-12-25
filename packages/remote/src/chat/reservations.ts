@@ -34,9 +34,10 @@ export interface Request {
 }
 
 interface Claim {
-  readonly display: string;
   readonly request: string;
-  readonly message: string;
+  readonly owner?: string;
+  /** Hashed display → turn. Empty after retirement, when only the native ID is fenced. */
+  readonly displays: Map<string, string>;
   /** Moves later each time a view sees the request told again as open. */
   until: number;
 }
@@ -55,7 +56,8 @@ export interface CommandStore {
   claim(row: Reservation, request: Request, now: number): 'won' | 'taken' | 'full';
   /** Whether an answer to this request has left, or is leaving, from any view. It is held as long as the request is told open. */
   claimed(view: ChatView, told: Told, now: number): boolean;
-  /** The request ended on the workstation, resolved or with its turn: its answer is forgotten. */
+  owns(row: Reservation): boolean;
+  /** Release the live slot and all displays, retaining the consumed native ID. */
   retire(view: ChatView, messageId: string, displayId?: string): void;
   complete(row: Reservation, reply: Reply): Reply;
   receipts(view: ChatView, now: number): Receipt[];
@@ -67,14 +69,18 @@ export function refuse(status: Exclude<Reply['status'], 200 | 202>, reason: stri
 
 /** A site session holds at most this many replies at once: one viewer cannot fill the shared rows. */
 const PER_OWNER = 64;
+// Leave room for completed requests independently of the smaller live limit.
+const HISTORY_FACTOR = 32;
+const MAX_DISPLAYS = 64;
 
 // Only hashes, opaque correlation IDs and outcomes survive the synchronous request.
 // Fail closed at capacity rather than evicting an in-flight command or its fence.
 export class VolatileCommands implements CommandStore {
   readonly #secret = randomBytes(32);
   readonly #rows = new Map<string, Reservation>();
-  /** The answered requests, each under its display key and its request key. */
+  /** One entry per native request, including retired IDs until their last advertised expiry. */
   readonly #claims = new Map<string, Claim>();
+  readonly #displays = new Map<string, Claim>();
   readonly #limit: number;
 
   constructor(limit = 2048) { this.#limit = limit; }
@@ -92,11 +98,16 @@ export class VolatileCommands implements CommandStore {
     for (const [key, row] of this.#rows) {
       if (row.reply && row.reply.status !== 202 && now - row.createdAt >= 120_000) this.#rows.delete(key);
     }
-    for (const claim of new Set(this.#claims.values())) if (claim.until <= now) this.#drop(claim);
+    for (const claim of this.#claims.values()) if (claim.until <= now) this.#drop(claim);
+  }
+
+  #retire(claim: Claim) {
+    for (const display of claim.displays.keys()) this.#displays.delete(display);
+    claim.displays.clear();
   }
 
   #drop(claim: Claim) {
-    if (this.#claims.get(claim.display) === claim) this.#claims.delete(claim.display);
+    this.#retire(claim);
     if (this.#claims.get(claim.request) === claim) this.#claims.delete(claim.request);
   }
 
@@ -124,21 +135,43 @@ export class VolatileCommands implements CommandStore {
     this.#expire(now);
     const display = this.#hash([row.scope, messageId, displayId]);
     const request = this.#hash([row.scope, requestId]);
-    if (row.claim || this.#claims.has(display) || this.#claims.has(request)) return 'taken';
-    if (new Set(this.#claims.values()).size >= this.#limit) return 'full';
-    const claim = { display, request, message: this.#hash([row.scope, messageId]), until };
-    this.#claims.set(display, claim);
+    if (row.claim || this.#displays.has(display) || this.#claims.has(request)) return 'taken';
+    let live = 0, owned = 0, ownedLive = 0;
+    for (const held of this.#claims.values()) {
+      if (held.displays.size) live++;
+      if (row.owner && held.owner === row.owner) {
+        owned++;
+        if (held.displays.size) ownedLive++;
+      }
+    }
+    if (live >= this.#limit || ownedLive >= PER_OWNER ||
+        this.#claims.size >= this.#limit * HISTORY_FACTOR || owned >= PER_OWNER * HISTORY_FACTOR) return 'full';
+    const displays = new Map([[display, this.#hash([row.scope, messageId])]]);
+    const claim = { displays, request, until, owner: row.owner };
+    this.#displays.set(display, claim);
     this.#claims.set(request, claim);
     row.claim = claim;
     return 'won';
   }
 
+  owns(row: Reservation) {
+    return !!row.claim?.displays.size && this.#claims.get(row.claim.request) === row.claim;
+  }
+
   claimed(view: ChatView, { messageId, displayId, requestId, expiresAt }: Told, now: number) {
     this.#expire(now);
     const scope = this.#scope(view);
-    const claim = this.#claims.get(this.#hash([scope, messageId, displayId])) ??
-      (requestId === undefined ? undefined : this.#claims.get(this.#hash([scope, requestId])));
-    if (claim && Number.isSafeInteger(expiresAt) && expiresAt > claim.until) claim.until = expiresAt;
+    const display = this.#hash([scope, messageId, displayId]);
+    const native = requestId === undefined ? undefined : this.#claims.get(this.#hash([scope, requestId]));
+    const claim = native ?? this.#displays.get(display);
+    if (claim) {
+      if (Number.isSafeInteger(expiresAt) && expiresAt > claim.until) claim.until = expiresAt;
+      // Cap alias metadata without ever giving up the native fence.
+      if (claim.displays.size && claim.displays.size < MAX_DISPLAYS && !this.#displays.has(display)) {
+        claim.displays.set(display, this.#hash([scope, messageId]));
+        this.#displays.set(display, claim);
+      }
+    }
     return claim !== undefined;
   }
 
@@ -146,8 +179,8 @@ export class VolatileCommands implements CommandStore {
     const scope = this.#scope(view);
     const message = this.#hash([scope, messageId]);
     const display = displayId === undefined ? undefined : this.#hash([scope, messageId, displayId]);
-    for (const claim of new Set(this.#claims.values())) {
-      if (claim.message === message && (display === undefined || claim.display === display)) this.#drop(claim);
+    for (const claim of new Set(this.#displays.values())) {
+      if (display ? claim.displays.has(display) : [...claim.displays.values()].includes(message)) this.#retire(claim);
     }
   }
 
