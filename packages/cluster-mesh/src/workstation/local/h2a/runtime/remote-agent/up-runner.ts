@@ -280,6 +280,8 @@ const DEFAULT_TRUNK_CLOCK: TrunkClock = {
 };
 
 export interface RemoteUpRunnerOptions extends ExclusionsLocationOptions {
+  /** Use the same client version source here and in the enrolment ceremony. */
+  readonly clientVersion?: string;
   /** The store root holding `remote-control/link-status.json`. */
   readonly root: string;
   readonly env?: Readonly<Record<string, string | undefined>>;
@@ -527,6 +529,7 @@ export function createRemoteUpRunner(options: RemoteUpRunnerOptions): RemoteUpRu
       root: options.root,
       env,
       enrolment: paths.enrolment,
+      clientVersion: options.clientVersion,
       ...(options.configDir !== undefined
         ? { nodeKeyOptions: { configDir: options.configDir, env } }
         : { nodeKeyOptions: { env } }),
