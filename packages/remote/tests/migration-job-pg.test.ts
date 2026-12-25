@@ -1,4 +1,5 @@
 import { exerciseEnrollment } from './fixtures/enrollment-pg.ts';
+import { createIdentity, Workstation } from './interop-gate/h2a-workstation.ts';
 import { seedWorkspace } from './fixtures/identity-pg.ts';
 import { tab, workstation } from './fixtures/live/peers.ts';
 import { liveRuntime, siteKeys } from './fixtures/live/runtime.ts';
@@ -686,6 +687,72 @@ test('site stop is silent until close and the same share returns on retry after 
   await page.received.next('term.out');
   assert.equal(again.typed(), '');
 });
+
+for (const meshVersion of ['0.48.3', '0.48.5']) {
+  test(`published workstation ${meshVersion} resumes the same share after a site stop outlasts link authorization`, { skip }, async t => {
+    await setup();
+    const identity = await createIdentity(meshVersion);
+    assert.equal(identity.version, meshVersion);
+    const keys = { ...siteKeys(), publicKey: createPublicKey(identity.publicKeyPem) };
+    const live = await liveRuntime(t, { REMOTE_PINNED_NODE_ID: identity.nodeId }, { app: url(app), writer: url(writer) }, {
+      clock: systemClock, qualifiedClock: undefined, brokerGeneration: undefined, controlStateStore: undefined,
+    }, keys);
+    await eventually(async () => (await health(live, 'readyz/control')).status === 200, 'no real lease');
+    // Shorten only the link window. Keep the original pairing and the worker's real clock.
+    const deadline = Date.now() + 8_000;
+    await asRole(app, async db => {
+      const changed = await db.query('update remote.cme_enrolments set link_auth_expires_at=$1 where enrolment_ref=$2',
+        [new Date(deadline).toISOString(), live.config.enrollmentRef]);
+      assert.equal(changed.rowCount, 1);
+    });
+    const machine = await Workstation.start({
+      origin: live.config.base.publicOrigin, meshId: live.config.base.meshId, tenantId: live.config.tenantId,
+    }, { terminal: 'available', clockErrorMs: 100, meshVersion, socketUrl: `ws://127.0.0.1:${live.publicPort}/trunk/v1` });
+    t.after(() => machine.stop());
+    const { tap } = machine;
+    async function observe() {
+      await eventually(async () => machine.status().state === 'ready', 'no active trunk');
+      const page = await observingPage(t, live);
+      page.send({ t: 'credit', ch: 1, receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131_072 });
+      await eventually(async () => page.frames.some(f => f.t === 'cat.snapshot.part'), 'no catalogue');
+      const sid = page.frames.findLast(f => f.t === 'cat.snapshot.part')!.rows[0].sid;
+      page.send({ t: 'term.open', ch: 2, sid, nodeId: identity.nodeId, mode: 'observe',
+        afterSeq: null, receivedSegBytes: 0, cols: 80, rows: 24 });
+      await eventually(async () => page.frames.some(f => f.t === 'term.opened'), 'no terminal');
+      const opened = page.frames.findLast(f => f.t === 'term.opened')!;
+      return [sid, opened.generation, opened.incarnation];
+    }
+    const terminal = await observe();
+    assert.ok(Date.parse(String(tap.last('broker', 'ready')!.hardExpiresAt)) > deadline);
+    assert.ok(Date.now() < deadline);
+    let killed = machine.killed();
+    const sample = setInterval(() => { killed ||= machine.killed(); }, 50);
+    t.after(() => clearInterval(sample));
+    const start = tap.events.length;
+    const reply = await live.request('/api/v1/kill', { method: 'POST', body: JSON.stringify({ orderId, revokeKey: false }) });
+    assert.equal(reply.status, 200);
+    assert.equal('workstationAcked' in await reply.json(), false);
+    await eventually(async () => Date.now() > deadline && machine.status().state === 'handshake-busy', 'no retry across expiry');
+    const refusals = tap.events.slice(start).filter(e => e.from === 'broker');
+    assert.ok(refusals.length > 0);
+    for (const { record } of refusals) {
+      assert.deepEqual([record.t, record.code, record.retryable, record.retryAfterMs], ['err', 'handshake_busy', true, 5000]);
+    }
+    await recover(t, live, 'reactivate');
+    assert.deepEqual(await observe(), terminal);
+    clearInterval(sample);
+    assert.equal(killed || machine.killed(), false);
+    assert.equal(tap.count('broker', 'kill'), 0);
+    assert.equal(tap.count('broker', 'ready'), 2);
+    const remove = await live.request('/api/v1/kill', { method: 'POST',
+      body: JSON.stringify({ orderId: 'cmV2b2tlLXNlY29uZC1pZA', revokeKey: true }) });
+    assert.equal(remove.status, 200);
+    assert.equal((await remove.json()).workstationAcked, true);
+    assert.equal(machine.killed(), true);
+    assert.equal(tap.count('broker', 'kill'), 1);
+    assert.equal(tap.count('h2a', 'bye'), 1);
+  });
+}
 
 test('removal reads the workstation bye before close and bans its key durably', { skip }, async t => {
   const { live, desk, beat } = await controlledSite(t);
