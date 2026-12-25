@@ -5,7 +5,7 @@ import type { BrowserErrorCode } from '../src/broker/protocol.ts';
 import { mountRemote } from '../src/ui/catalogue/index.ts';
 import { messages } from '../src/ui/i18n/messages.ts';
 import type { MessageKey } from '../src/ui/i18n/messages.ts';
-import { AWAY_MS } from '../src/ui/terminal/view.ts';
+import { AWAY_MS, OPEN_TIMEOUT_MS, RETRY_DELAYS_MS } from '../src/ui/terminal/view.ts';
 import { address, browserFixture, button, opened, snapshotEnd, snapshotPart, work } from './fixtures/ui/browser.ts';
 
 const en = (key: MessageKey) => messages[key].en;
@@ -73,7 +73,7 @@ test('each reason of the site has its own sentence and a way out, in both langua
 test('a reason that this page does not know still has a sentence, and can be tried again when the site says so', (t) => {
   const page = open(t);
   page.refuse('host-unavailable', true);
-  assert.equal(page.said(), en('refused.unknown'));
+  assert.equal(page.said(), en('refused.unknown') + ' ' + en('refused.again'));
   assert.deepEqual(page.offered().slice(0, 2), ['Back to the list', 'Try again']);
   page.refuse('toString', false, 3);
   assert.deepEqual([page.said(), page.offered().includes('Try again')], [en('refused.unknown'), false]);
@@ -236,7 +236,7 @@ test('a try made during a lock is told the same reason, and another lock its own
   socket.emit(site(undefined, '5', { mode: 'restricted', reason: 'broker-generation-unconfirmed' }));
   assert.equal(page.asked().length, ++count);
   page.refuse('broker-generation-unconfirmed', true, page.asked().at(-1)!.ch);
-  assert.equal(page.said(), en('refused.broker-generation-unconfirmed'));
+  assert.equal(page.said(), en('refused.broker-generation-unconfirmed') + ' ' + en('refused.again'));
   socket.emit(site(undefined, '5'));
   assert.equal(page.asked().length, ++count);
   // This page kept its link: no list tells it that the workstation left meanwhile. The first one that names the session is enough.
@@ -247,4 +247,48 @@ test('a try made during a lock is told the same reason, and another lock its own
   page.refuse('not-available', true, page.asked().at(-1)!.ch);
   list(5, 'c');
   assert.equal(page.asked().length, count, 'the next ones say nothing new');
+});
+
+test('an opening refused for now is asked again by itself, later each time, then only by the person', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const page = open(t);
+  const field = page.root.querySelector<HTMLElement>('#terminal-panel form input')!;
+  field.focus();
+  RETRY_DELAYS_MS.forEach((delay, tries) => {
+    page.refuse('not-available', true, page.asked().at(-1)!.ch);
+    assert.deepEqual([page.said(), page.offered().includes('Try again')], [en('refused.not-available') + ' ' + en('refused.again'), true]);
+    t.mock.timers.tick(delay - 1);
+    assert.equal(page.asked().length, tries + 1);
+    t.mock.timers.tick(1);
+    assert.equal(page.asked().length, tries + 2);
+    assert.equal(page.said(), en('refused.not-available') + ' ' + en('refused.again'), 'nothing moves for the eyes nor for the ears');
+  });
+  assert.ok(RETRY_DELAYS_MS.every((delay, at) => !at || delay > RETRY_DELAYS_MS[at - 1]));
+  page.refuse('not-available', true, page.asked().at(-1)!.ch);
+  t.mock.timers.tick(60 * 60_000);
+  assert.equal(page.asked().length, RETRY_DELAYS_MS.length + 1, 'it ends');
+  assert.deepEqual([page.said(), page.offered().includes('Try again')], [en('refused.not-available'), true]);
+  assert.equal(page.window.document.activeElement, field);
+
+  // The person asks: it goes on again, and opens.
+  page.tap('Try again');
+  page.refuse('not-available', true, page.asked().at(-1)!.ch);
+  t.mock.timers.tick(RETRY_DELAYS_MS[0]);
+  page.sockets[0].emit({ ...opened, ch: page.asked().at(-1)!.ch });
+  const count = page.asked().length;
+  t.mock.timers.tick(60 * 60_000);
+  assert.deepEqual([page.asked().length, page.said(), page.offered().includes('Try again')], [count, 'Viewing only', false]);
+});
+
+test('a person who tries again during a try that goes on opens the terminal once', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const page = open(t);
+  page.refuse('capacity', true);
+  t.mock.timers.tick(RETRY_DELAYS_MS[0]);
+  page.tap('Try again');
+  assert.deepEqual([page.asked().map(({ ch }) => ch), page.sent('term.close').map(({ ch }) => ch)], [[2, 3, 4], [2, 3]]);
+  page.sockets[0].emit({ ...opened, ch: 3 });
+  assert.equal(page.said(), 'Opening terminal…');
+  page.sockets[0].emit({ ...opened, ch: 4 });
+  assert.equal(page.said(), 'Viewing only');
 });
