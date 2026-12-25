@@ -39,6 +39,8 @@ const CUSTOM_CLASS_ALLOWLIST = new Set([
   'paneTree',
   // Owner 01/12: resizable split separator and finished-tracking group hooks.
   'paneSplit',
+  'paneControls',
+  'paneToggle',
   'paneDone',
   'st-agentRow',
   'st-agentRow__role',

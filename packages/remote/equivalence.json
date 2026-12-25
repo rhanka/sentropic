@@ -375,7 +375,7 @@
     "tests/audit-saturation.test.ts": "ef3cc2ddcc90c2ce7ba50cde48879b234e2255e83d18d9cf731c9d48849cafa3",
     "tests/broker-generation-r4.test.ts": "a9055c16334f8b41ece2b593bcee09736c1bfb111f0756b335202bcf193c62c4",
     "tests/broker.test.ts": "34e50d80807bafe60861590089f13d7ce88bcc116feeb5e7fb520dd3fc30c8a3",
-    "tests/catalogue-ui.test.ts": "2319c38d34ecf57ff09482da5913e313fbf2d337a7a26871110c2da83327c80f",
+    "tests/catalogue-ui.test.ts": "edf42977de59ed38b836634600382b730d6f5cf163b2e0774bb711c75419541e",
     "tests/catalogue.test.ts": "e107edfaf30c170e237260c498e03c09965c7a0c32e286983bbc9d060857c139",
     "tests/control-state-schema-pg.test.ts": "e7f5224c05b73ba1de1f5cacb8d0be4907dbc5a96de347529cdc427f59123aac",
     "tests/control-state-store.test.ts": "8651393eef44ea71fd7276030d38703e8660d17704d8dfa58b42b6959c3679ee",
