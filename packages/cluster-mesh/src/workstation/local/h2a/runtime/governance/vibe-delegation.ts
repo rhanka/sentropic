@@ -1,13 +1,14 @@
-import { lstatSync, realpathSync } from "node:fs";
+import { lstatSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, parse, resolve, sep } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { effectiveOrgInstances } from "../../org.js";
 import { canonicalAddress, listPresence } from "../local-files/index.js";
 import { launchedSession, launchedTerminal, localSessionOwner } from "../local-files/presence.js";
 import { createLocalStore } from "../local-files/store.js";
-import { readTrustMachineId, resolveLocalRepoBinding } from "../onboarding-core.js";
+import { readTrustMachineId, resolveLocalRepoBinding, safeRealpath } from "../onboarding-core.js";
+import { pathWithin } from "../scoped-temp.mjs";
 import type { H2ASession } from "../../session.js";
-import { conductorFor, conductorRootForPath, isDurableWorkspaceId, verifiedConductorRoot, type ConductorForOptions } from "./conductor.js";
+import { conductorFor, isDurableWorkspaceId, verifiedConductorRoot, type ConductorForOptions } from "./conductor.js";
 // Golden rule: the core CLI (help, focus build/serve help, tarball install)
 // must load with the runtime peer absent, so `@sentropic/h2a-runtime` is
 // loaded by dynamic `import()` at the single call site below, never
@@ -16,61 +17,54 @@ import { conductorFor, conductorRootForPath, isDurableWorkspaceId, verifiedCondu
 // can (same lazy pattern as `h2a_workspace_lanes` in `mcp/server.ts`).
 
 const REFUSAL = "Vibe headless requires a live conductor or swarm (CONTROL) authorized in the target workspace";
+const UNKNOWN_CLONE = "Vibe headless cannot identify the target Git clone. Check Git in the target folder and its main worktree.";
 
-function processAlive(pid: number): boolean {
+function liveSession({ pid, mirroredAt }: H2ASession): boolean {
+  if (mirroredAt !== undefined) return false;
+  if (pid === undefined) return true;
   if (!Number.isSafeInteger(pid) || pid <= 1) return false;
   try { process.kill(pid, 0); return true; }
   catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; }
 }
 
-function safeRealpath(path: string): string | null {
-  try { return realpathSync(path); } catch { return null; }
-}
-
-function isStrictAncestor(ancestor: string, target: string): boolean {
-  if (ancestor === target) return false;
-  return target.startsWith(ancestor.endsWith(sep) ? ancestor : `${ancestor}${sep}`);
-}
-
-function resolvedHome(): string | null {
+function isAllowedAncestor(path: string, main: string): boolean {
   try {
-    const raw = homedir();
-    return raw ? (safeRealpath(raw) ?? resolve(raw)) : null;
-  } catch { return null; }
+    const home = homedir();
+    return !!home && dirname(path) !== path && !pathWithin(path, safeRealpath(home) ?? home) && pathWithin(path, main);
+  } catch { return false; }
 }
 
-function isAllowedAncestor(workspace: string, main: string, home: string | null): boolean {
-  if (!workspace || workspace === "/" || workspace === parse(workspace).root) return false;
-  if (!home || workspace === home || isStrictAncestor(workspace, home)) return false;
-  return isStrictAncestor(workspace, main);
+// The linked checkout can have a different root commit from its main worktree.
+function delegationTarget(main: string) {
+  const machine = readTrustMachineId() ?? "";
+  const target = resolveLocalRepoBinding(main, machine);
+  const owner = target && target.repoMainRoot !== main ? resolveLocalRepoBinding(target.repoMainRoot, machine) : target;
+  if (!target && hasGitEntry(main)) throw new Error(UNKNOWN_CLONE);
+  if (target && (!owner || owner.isLinkedWorktree || owner.repoMainRoot !== target.repoMainRoot ||
+      owner.gitCommonDir !== target.gitCommonDir)) throw new Error(UNKNOWN_CLONE);
+  return { main, owner, target, machine };
 }
 
 export function hasCloserConductor(
-  root: string,
-  live: readonly H2ASession[],
-  ancestor: string,
-  main: string,
-  caller: string,
+  root: string, live: readonly H2ASession[], ancestor: string,
+  destination: string | ReturnType<typeof delegationTarget>, caller?: string,
   options?: Pick<ConductorForOptions, "gitCommonDir" | "now" | "bootId" | "bootTimeMs">,
 ): boolean {
-  const checked = new Set<string>();
-  const canonicalCaller = canonicalAddress(caller);
-  for (const session of live) {
-    if (session.mirroredAt !== undefined || !session.workspace?.path || !session.workspace?.id) continue;
-    const path = safeRealpath(session.workspace.path);
-    if (!path || !isStrictAncestor(ancestor, path)) continue;
-    if (path !== main && !isStrictAncestor(path, main)) continue;
-    const workspaceId = canonicalAddress(session.workspace.id);
-    const workspacePath = conductorRootForPath(workspaceId, path);
-    // A linked or unverified folder identifies no nearer seat. Keep conflicts at verified roots blocking.
-    if (!workspacePath && isDurableWorkspaceId(workspaceId)) continue;
-    const key = JSON.stringify([workspaceId, workspacePath ?? path]);
-    if (checked.has(key)) continue;
-    checked.add(key);
+  const { main, owner } = typeof destination === "string" ? delegationTarget(destination) : destination;
+  if (owner?.repoMainRoot === ancestor) return false;
+  const blocks = (workspaceId: string, workspacePath?: string) => {
     const { conductor, reason } = conductorFor({ root, workspaceId, workspacePath, ...options });
-    if (reason !== undefined || (conductor !== null && canonicalAddress(conductor) !== canonicalCaller)) return true;
-  }
-  return false;
+    if (workspacePath && reason === "claim-clone-ambiguous" && !options) throw new Error(UNKNOWN_CLONE);
+    return reason !== undefined || (conductor !== null && (!caller || canonicalAddress(conductor) !== canonicalAddress(caller)));
+  };
+  if (owner && blocks(owner.workspaceId, owner.repoMainRoot)) return true;
+  // Legacy seats have only a presence path. Outside Git, retain the ancestor boundary.
+  return live.some(({ mirroredAt, workspace }) => {
+    if (mirroredAt !== undefined || !workspace?.path || !workspace.id || isDurableWorkspaceId(workspace.id)) return false;
+    const path = safeRealpath(workspace.path);
+    if (!path || path === ancestor) return false;
+    return (owner ? path === owner.repoMainRoot : pathWithin(ancestor, path) && pathWithin(path, main)) && blocks(workspace.id);
+  });
 }
 
 /** True when `instance` holds org role CONTROL (registered or org-membership grant). */
@@ -95,37 +89,32 @@ function checkDelegation(
 ): void {
   const targetLane = safeRealpath(lane) ?? resolve(lane);
   const targetMain = safeRealpath(main) ?? resolve(main);
-  const home = resolvedHome();
-  const live = listPresence(root, { sweep: false });
-  const machineId = readTrustMachineId() ?? "";
-  const target = resolveLocalRepoBinding(targetMain, machineId);
-  if (!target && hasGitEntry(targetMain)) {
-    throw new Error("Vibe headless cannot identify the target Git clone. Check that Git works in the target folder.");
-  }
-  const candidates = live.flatMap(session => {
+  const live = listPresence(root, { sweep: false }).filter(liveSession);
+  const destination = delegationTarget(targetMain);
+  const { owner, target, machine } = destination;
+  const launches = live.flatMap(session => {
     if (!session.workspace?.path || !ownsSession(session, live)) return [];
     const path = safeRealpath(session.workspace.path);
     if (!path) return [];
     const exact = path === targetLane || path === targetMain;
-    if (!exact && !isAllowedAncestor(path, targetMain, home)) return [];
-    const binding = path === targetMain ? target : resolveLocalRepoBinding(path, machineId);
+    if (!exact && !isAllowedAncestor(path, targetMain)) return [];
+    const binding = path === owner?.repoMainRoot ? owner : path === targetMain ? target : resolveLocalRepoBinding(path, machine);
+    const local = owner ? binding?.gitCommonDir === owner.gitCommonDir : exact;
     // A nested copy has its own seat even when nobody has opened it yet.
-    if (!exact && target && binding && target.repoWorkspaceId === binding.repoWorkspaceId &&
-        target.gitCommonDir !== binding.gitCommonDir) return [];
-    return [{ session, path, exact, binding: exact || target ? binding : undefined }];
+    if (!local && owner && binding?.repoWorkspaceId === owner.workspaceId) return [];
+    return [{ session, path, local, binding: exact || target ? binding : undefined, rows: launchedSession(live, session) }];
   });
   // A launched session owns two identities (its reader and its agent's MCP
   // server); the seat may be held by either. Distinct identities that one
   // launch does not bind are an ambiguous caller.
-  const launches = candidates.map(candidate => ({ ...candidate, rows: launchedSession(live, candidate.session) }));
-  const instances = new Set(candidates.map(({ session }) => canonicalAddress(session.instance)));
+  const instances = new Set(launches.map(({ session }) => canonicalAddress(session.instance)));
   if (instances.size === 0 || (instances.size > 1 && !launches.some(({ rows }) => {
     const bound = new Set(rows.map(row => canonicalAddress(row.instance)));
     return [...instances].every(instance => bound.has(instance));
   }))) throw new Error(REFUSAL);
-  const authorized = launches.flatMap(({ rows, path, exact, binding }) => rows.map(session => ({ session, path, exact, binding })))
-    .filter(({ session, path, exact }) =>
-      exact || !hasCloserConductor(root, live, path, targetMain, session.instance));
+  const authorized = launches.flatMap(({ rows, path, binding, local }) => rows
+    .filter(session => local || !hasCloserConductor(root, live, path, destination, owner ? undefined : session.instance))
+    .map(session => ({ session, path, binding })));
   if (authorized.length === 0) throw new Error(REFUSAL);
   if (authorized.some(({ session, path, binding }) => {
     const workspaceId = canonicalAddress(session.workspace!.id);
@@ -145,14 +134,10 @@ function checkDelegation(
  * refuse: two Vibe processes would otherwise share one `.tmp` and one run tree.
  */
 export function liveWorkspaceSessions(root: string, lane: string): readonly string[] {
-  let canonical: string;
-  try { canonical = realpathSync(lane); } catch { return []; }
-  return listPresence(root, { sweep: false }).filter(session => {
-    if (!session.workspace?.path) return false;
-    try { if (realpathSync(session.workspace.path) !== canonical) return false; } catch { return false; }
-    if (session.mirroredAt !== undefined) return false;
-    return session.pid === undefined || processAlive(session.pid);
-  }).map(session => session.sessionId);
+  const canonical = safeRealpath(lane);
+  if (!canonical) return [];
+  return listPresence(root, { sweep: false }).filter(liveSession)
+    .filter(s => s.workspace?.path && safeRealpath(s.workspace.path) === canonical).map(s => s.sessionId);
 }
 
 export function authorizeMcpVibeDelegation(root: string, lane: string, main: string, caller?: {
@@ -160,7 +145,7 @@ export function authorizeMcpVibeDelegation(root: string, lane: string, main: str
   delegatorTmuxSession: string;
 }): void {
   if (!caller) throw new Error(REFUSAL);
-  checkDelegation(root, lane, main, (session, live) => session.mirroredAt === undefined &&
+  checkDelegation(root, lane, main, (session, live) =>
     canonicalAddress(session.instance) === canonicalAddress(caller.delegatorInstance) &&
     launchedTerminal(live, session) === caller.delegatorTmuxSession);
 }
