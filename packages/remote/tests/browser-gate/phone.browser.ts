@@ -1371,3 +1371,23 @@ test('screen 19 keeps both decisions visible across sizes, themes and languages'
   assert.equal(await conversation.locator('.st-chatPermission').evaluate(node => node.scrollWidth <= node.clientWidth), true);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 360);
 });
+
+test('screen 19 exposes a keyboard refusal and its receipt in the accessibility tree', async (t) => {
+  const { page, conversation, request, take, sent, answers, end } = await answering(t);
+  await take();
+  const no = request.getByRole('button', { name: 'Non', exact: true });
+  await no.focus();
+  answers({ status: 200, disposition: 'applied' });
+  await page.keyboard.press('Enter');
+  const status = conversation.getByRole('status').filter({ hasText: 'Réponse remise à Claude.' });
+  await status.waitFor({ timeout: 5_000 });
+  assert.deepEqual(sent.map(({ decision }) => decision), ['deny']);
+  assert.equal(await no.evaluate(node => document.activeElement === node), true);
+  const tree = await request.ariaSnapshot();
+  assert.match(tree, /button "Non".*pressed/);
+  assert.equal(tree.split('Réponse remise à Claude.').length, 2);
+  assert.doesNotMatch(tree, /Autres choix|[a-f0-9]{64}/);
+  end();
+  await no.waitFor({ state: 'detached', timeout: 5_000 });
+  assert.equal(await status.evaluate(node => document.activeElement === node), true);
+});

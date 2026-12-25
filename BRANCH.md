@@ -15,7 +15,7 @@
 - [x] Resolve the import-only theme path, select the explicit palette, and verify keyboard focus and late proofs.
 - [x] Track answer delivery independently of the current request.
 - [x] Integrate the composer, reading and terminal actions.
-- [ ] Check the phone layout and accessibility in both languages and themes.
+- [x] Check the phone layout and accessibility in both languages and themes.
 
 # Fix: Fingerprint Remote page assets (`fix/remote-page-revalidate`)
 
