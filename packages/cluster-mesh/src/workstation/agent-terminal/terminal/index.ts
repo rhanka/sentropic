@@ -8,7 +8,7 @@ import { loopText } from '../repeat/text.js';
 import type { Loop, ModelRow, Session, TurnEnd } from '../types.js';
 import { saysNothing } from '../session/loop.js';
 import { readArguments } from './arguments.js';
-import { chosenSession, modelMenu, seatMenu, startModel, type ChoosingParts } from './choosing.js';
+import { chosenSession, enterKey, startModel, type ChoosingParts } from './choosing.js';
 import { createCommands, IN_CONDUCTOR, NEED_MESSAGES } from './commands.js';
 import type { TerminalParts } from './parts.js';
 import { TEXTS } from './texts.js';
@@ -42,7 +42,7 @@ export async function runTerminal(argv: readonly string[], parts: TerminalParts)
       new Promise<null>((done) => { timer = setTimeout(() => done(null), MESSAGES_WAIT_MS); })]) : null;
     clearTimeout(timer);
     screen.status({ folder, branch: parts.branch(), model: model.id, memory: memory?.state().on ? 'on' : 'off', messages: unread,
-      commands: await parts.commandsMissing() === null ? 'closed space' : 'refused', ...(conductor && { conductor: conductor.status() }) });
+      commands: 'offline bash', ...(conductor && { conductor: conductor.status() }) });
   }
 
   async function open(id: string | undefined): Promise<void> {
@@ -53,7 +53,7 @@ export async function runTerminal(argv: readonly string[], parts: TerminalParts)
   function startLoop(): void {
     loop = parts.openLoop({ session: session!, model: model!, memory, ...(instructions === undefined ? {} : { instructions }) });
     conductor?.serve(session!);
-    if (!conductor && keyboard && (!unsure || env.H2A_NATIVE_PTY_SESSION)) schedule = repeat(session!, () => model!, screen, env);
+    if (!conductor && keyboard && (!unsure || env.H2A_NATIVE_PTY_SESSION)) schedule = repeat(session!, screen, env);
     if (!conductor && receiver && keyboard) {
       const reader = mail = delivery(session!, receiver, { line: (kind, text) => keyboard.aside(() => screen.line(kind, text)) }, undefined, previous);
       poller = setInterval(() => { void reader.poll(); }, LOOK_MS);
@@ -86,21 +86,13 @@ export async function runTerminal(argv: readonly string[], parts: TerminalParts)
 
   /** One turn. A failure is told in one line, with the reason that the provider gave. Nothing is sent again by itself. */
   async function turn(work: (loop: Loop) => Promise<TurnEnd>, alone = false): Promise<{ ok: boolean; text: string }> {
-    const since = Date.now(), skipped = session!.lastSkippedTurn?.();
+    const skipped = session!.lastSkippedTurn?.();
     const end = await perform(work);
     if (end.status === 'done') return { ok: true, text: end.text };
     if (end.status === 'stopped') { screen.line('notice', TEXTS.stopped); return { ok: false, text: '' }; }
-    const reason = await models.explain(model!.id, since).catch(() => null);
-    const kind = reason?.kind;
-    const problem = kind === 'program-refused' ? TEXTS.modelRefused(model!.id, TEXTS.programRefused(reason!.code))
-      : kind === 'login' ? TEXTS.modelRefused(model!.id, TEXTS.loginNeeded) : end.cause ?? TEXTS.failed;
+    const problem = end.cause ?? TEXTS.failed;
     screen.line('error', !alone && session!.lastSkippedTurn?.() !== skipped
       ? problem + ' This question was not kept in the conversation. Ask it again.' : problem);
-    // Without the owner, a question would stop the messages and the loop.
-    if (!alone && (kind === 'program-refused' || kind === 'login')) {
-      const next = await modelMenu(choosing, false);
-      if (next) { await use(next); screen.line('notice', TEXTS.sayAgain(next.id)); }
-    } else if (kind === 'limit' || kind === 'unknown-model') screen.line('notice', TEXTS.otherModelHint);
     return { ok: false, text: '' };
   }
 
@@ -183,8 +175,8 @@ export async function runTerminal(argv: readonly string[], parts: TerminalParts)
       case 'wrong': screen.line('error', request.why); screen.text(TEXTS.usage); return 2;
       case 'help': screen.text(`${TEXTS.usage}\n\n${TEXTS.commandHelp}\n  ${loopText(env).usage}`); return 0;
       case 'version': screen.text(parts.version); return 0;
-      case 'seats': if (!keyboard) { screen.line('error', TEXTS.needsTerminal(parts.absent ?? '')); return 1; } await seatMenu(choosing); return 0;
-      case 'models': screen.text(TEXTS.modelsPage(await models.models(), await models.seats())); return 0;
+      case 'key': if (!keyboard) { screen.line('error', TEXTS.needsTerminal(parts.absent ?? '')); return 1; } return await enterKey(choosing) ? 0 : 1;
+      case 'models': screen.text(TEXTS.modelsPage(await models.models())); return 0;
       case 'talk': if (request.conductor && !messages) { screen.line('error', TEXTS.conductorNeedsMessages); return 1; }
         if (!keyboard) { screen.line('error', TEXTS.needsTerminal(parts.absent ?? '')); return 1; } break;
       case 'answer': break;
@@ -205,6 +197,8 @@ export async function runTerminal(argv: readonly string[], parts: TerminalParts)
     model = await startModel(choosing, (session as Session | null)?.lastModel() ?? configured.id, configured.id !== null);
     if (!model) return 1;
     if (id === undefined) await open(undefined);
+    const current = session! as Session;
+    if (current.lastModel() !== model.id) await current.append({ type: 'switch', model: model.id });
     if (model.state === 'answers') screen.line('notice', TEXTS.modelAnswersOnly(model.id));
     startLoop();
     if (request.do === 'answer') {
@@ -215,10 +209,6 @@ export async function runTerminal(argv: readonly string[], parts: TerminalParts)
     if (conductor) screen.line('notice', TEXTS.conductorOn);
     else if (env.H2A_NATIVE_PTY_SESSION) screen.line('notice', TEXTS.paneReads);
     else if (parts.absent !== null) screen.line('warning', TEXTS.readOnly(parts.absent));
-    else {
-      const missing = await parts.commandsMissing();
-      if (missing !== null) screen.line('warning', TEXTS.commandsRefused(missing));
-    }
     screen.line('notice', TEXTS.helpHint);
     const recording = memory?.state();
     if (recording?.on === false) screen.line('notice', TEXTS.memoryOff(recording.why));

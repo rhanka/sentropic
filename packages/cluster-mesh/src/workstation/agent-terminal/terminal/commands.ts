@@ -5,7 +5,7 @@ import type { Messages } from '../messages/index.js';
 import { loopText } from '../repeat/text.js';
 import type { Loop, ModelRow, Session } from '../types.js';
 import { readSend } from './arguments.js';
-import { modelMenu, namedModel, seatMenu, type ChoosingParts } from './choosing.js';
+import { modelMenu, namedModel, enterKey, type ChoosingParts } from './choosing.js';
 import { TEXTS } from './texts.js';
 
 export type Command = (rest: string) => Promise<void | 'leave'>;
@@ -40,9 +40,9 @@ export function createCommands({ choosing, mask, memory, messages, session, poll
       await use(row);
       if (row.state === 'answers') screen.line('notice', TEXTS.modelAnswersOnly(row.id));
     },
-    async seats() {
-      await seatMenu(choosing);
-      // The present model may have found or lost its seat.
+    async key(rest) {
+      if (rest) { screen.line('warning', TEXTS.keyTakesNoArgs); return; }
+      if (!await enterKey(choosing)) return;
       const row = await models.find(model().id);
       if (row && row.state !== model().state && (row.state === 'ready' || row.state === 'answers')) await use(row);
     },
