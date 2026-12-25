@@ -27,6 +27,7 @@ const status = (memory: string, degraded = false): LocalServiceStatus => ({
   modules: {
     memory: { enabled: true, state: memory, degraded, pid: 43, failures: degraded ? 5 : 0, reason: undefined },
     messaging: { enabled: false, state: 'off', degraded: false, pid: undefined, failures: 0, reason: undefined },
+    remote: { enabled: false, state: 'off', degraded: false, pid: undefined, failures: 0, reason: undefined },
   },
 } as LocalServiceStatus);
 const fakeService = (memory = 'serving', degraded = false) => ({
@@ -90,7 +91,7 @@ describe('cluster-mesh command', () => {
     await listen(service);
     expect(await run('status')).toBe(0);
     expect(lines).toEqual(['service: running, pid 42, since 2026-12-22T00:00:00.000Z',
-      'memory: enabled, paused, pid 43', 'messaging: disabled, off']);
+      'memory: enabled, paused, pid 43', 'messaging: disabled, off', 'remote: disabled, off']);
     expect(await run('restart', 'memory')).toBe(1);
     expect(service.restart).toHaveBeenCalledWith('memory');
     expect(await run('disable', 'memory')).toBe(0);
@@ -105,7 +106,8 @@ describe('cluster-mesh command', () => {
     const again = 'A module is not ready yet: run `cluster-mesh status` again in a moment.';
     await listen(fakeService('starting', true));
     expect(await run('restart', 'memory')).toBe(1);
-    expect(lines.slice(1)).toEqual(['memory: enabled, starting, degraded, pid 43, failures 5', 'messaging: disabled, off', again]);
+    expect(lines.slice(1)).toEqual(['memory: enabled, starting, degraded, pid 43, failures 5', 'messaging: disabled, off',
+      'remote: disabled, off', again]);
     lines = [];
     expect(await run('doctor')).toBe(1);
     expect(lines).toEqual(expect.arrayContaining(['wait  memory: starting', 'warn  memory: degraded, failures 5']));

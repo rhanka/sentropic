@@ -1,5 +1,47 @@
 # Changelog
 
+## 0.53.0
+
+- Remote can start again by itself after a login, a crash or an update. This is
+  off by default. Turn it on once in a local terminal with
+  `h2a remote autostart --confirm autostart`. The worker then runs under the
+  `sentropic-mesh` user service. See “Starting Remote at login” in the README.
+- Only shares still granted come back. A Claude session can return under another
+  native terminal name when exactly one running session owns the same
+  conversation. A share that cannot be verified stays private.
+- `cluster-mesh disable remote`, `h2a remote down` and `h2a remote kill` stop
+  Remote and cancel automatic start. A temporary site stop does not. While
+  automatic start is off, `disable remote` cannot stop a worker opened by hand:
+  it answers `remote-stop-unconfirmed` and asks for `h2a remote down`.
+- With automatic start, a valid control waits up to 30 seconds after a link
+  loss, as it does without it. No key is accepted until the share is confirmed
+  again. A share that is refused or withdrawn ends control at once.
+- Phone answers are enabled on the workstation and in the Claude live-text
+  plugin. With a compatible site and host, the phone controlling a shared
+  conversation can choose one option or allow or decline a supported tool
+  once. The plugin checks the current request and its arguments. No keystrokes
+  or permanent grants are involved. If delivery is unknown, check the terminal.
+  To pause answers without stopping Remote, create `answers.off` in
+  `${XDG_CONFIG_HOME:-$HOME/.config}/sentropic/live-text`.
+- After an automatic start, the phone can read a shared conversation that came
+  back, but it cannot answer. Share the session once more with its conversation
+  in a local terminal, then take control on the phone.
+- The public link (`./workstation/link`) reads the former terminal names of a
+  moved share. An exclusion of a former name closes the share there too.
+- What to do: update the user service, the h2a host, the live-text plugin and
+  every reader of the share list together. To keep existing shares, turn on
+  automatic start while the old worker is still connected. Agreements given
+  with 0.52.0 do not cover phone answers, so share those sessions again.
+- The h2a host must run `remote autostart` through `enableRemoteAutoStart` and
+  `remote __auto-start` through `runRemoteAutoStartWorker`.
+- The share list can now have version 4. Sharing a Claude session or stopping a
+  share writes it, even when automatic start is off. **Version 0.52.0 and older
+  cannot read it.** They share nothing until the file is removed.
+- To go back, run `h2a remote down` with 0.53.0, remove
+  `${XDG_CONFIG_HOME:-$HOME/.config}/sentropic/h2a/remote-control/share-allowlist.json`,
+  install the older version everywhere, run a fresh interactive `h2a remote up`
+  and share the sessions again.
+
 ## 0.52.0
 
 - A second `up` in the same CLI process now returns `ok: false` with
@@ -61,13 +103,9 @@
 - If slow reads prevent verification for about five seconds, the workstation reports `transcript-unavailable` so you can reopen the conversation.
 - Conversations open with partial history after a slow scan. If three reads time out, you can retry the same older page.
 - Older conversation pages preserve message order, grouped tool results and image filtering across page breaks.
-- Phone answers are enabled on the workstation and in the Claude live-text
-  plugin. With a compatible site and host, the phone controlling a shared
-  conversation can choose one option or allow or decline a supported tool
-  once. The plugin checks the current request and its arguments. No keystrokes
-  or permanent grants are involved. If delivery is unknown, check the terminal.
-  To pause answers without stopping Remote, create `answers.off` in
-  `${XDG_CONFIG_HOME:-$HOME/.config}/sentropic/live-text`.
+- A phone can answer a shared Claude session's pending permission request
+  once. The plugin checks the request ID and choice. No keystrokes are sent.
+  Answers remain disabled by default on the workstation and in the plugin.
 - After ten seconds without a confirmed session list, the workstation closes
   the terminal with the retryable error `catalogue-stale`. Try again once
   the list is current. Withdrawing a share closes access immediately with

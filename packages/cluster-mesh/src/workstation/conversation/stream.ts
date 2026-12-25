@@ -19,6 +19,8 @@ export type CloseReason = SourceStopped['reason'] | 'transcript-unavailable' | '
 export interface StreamOptions {
   readonly liveText?: LiveTextFiles;
   readonly sendWaitNotices?: boolean;
+  /** Fixed with the identity, which includes the share revision. */
+  readonly answers?: boolean;
   readonly findSession: (pid: number, prior: ClaudeSession | null) => Promise<ClaudeSession | null>;
   readonly now: () => number;
   readonly onWithdrawn: (reason: CloseReason) => void;
@@ -55,7 +57,7 @@ export class ConversationStream {
   readonly #receipts: TurnEvent[] = [];
 
   constructor(readonly identity: string, sid: string, readonly options: StreamOptions) {
-    const canAnswer = () => !!options.sendWaitNotices && options.liveText?.answersEnabled() === true;
+    const canAnswer = () => !!options.sendWaitNotices && !!options.answers && options.liveText?.answersEnabled() === true;
     this.#log = new ConversationJournal(sid, canAnswer);
     if (options.sendWaitNotices) this.#notices = new WaitNotices(canAnswer);
   }

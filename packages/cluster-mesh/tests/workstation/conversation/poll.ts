@@ -22,7 +22,7 @@ export async function opened(limit = 8, first: string | null = user('u', 'go'), 
   const allowed = vi.fn(() => true);
   const now = vi.fn(Date.now);
   const stream = new ConversationStream('share', 'native:demo', {
-    now, sendWaitNotices, findSession: lookup, onWithdrawn: closed, liveText: live ? new LiveTextFiles(claude.env) : undefined,
+    now, sendWaitNotices, answers: true, findSession: lookup, onWithdrawn: closed, liveText: live ? new LiveTextFiles(claude.env) : undefined,
   });
   const sent: Record<string, any>[] = [];
   const pages: Record<string, any>[] = [];

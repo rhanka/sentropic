@@ -1,13 +1,18 @@
-# Feature: Read a Claude session from Remote (`integ/cluster-mesh-0520`)
+# Feature: Read, answer and restart Claude sessions from Remote (`feat/remote-phone-answers-0530`)
 
 ## Objective
 - [ ] From Remote, a person reads the conversation of a shared Claude session running on their workstation, sees what it writes and what it waits for, and opens its terminal at the present; the workstation decides what may leave.
+- [ ] The phone in control answers a pending request of that conversation once, without a keystroke or a permanent permission.
+- [ ] When the owner turns it on, Remote comes back by itself after a restart or an outage with only the shares still granted; it is off by default, and a local stop, a revocation or the hard expiry cancels it.
 
 ## Scope / Guardrails
-- [x] Scope limited to `packages/cluster-mesh`, the structured chat specification (`BRCV-EX4`), the release versions (`BRCV-EX1`) and the Remote unlock test (`BRCV-EX3`).
+- [x] Scope limited to `packages/cluster-mesh`, the structured chat specification (`BRCV-EX4`), the release versions (`BRCV-EX1`, `BRCV-EX7`) and the Remote unlock test (`BRCV-EX3`).
 - [x] No migration, no route, no new runtime dependency.
 - [x] Make-only workflow; `ENV=test-cm-conversation` as the last argument; heavy gates run in the CI.
 - [x] Join the lots in the isolated worktree `tmp/cm-join` with `ENV=test-cm-join`.
+- [x] The automatic start was developed in the isolated worktree `tmp/cm-autostart-pr` with `ENV=test-cm-autostart`.
+- [x] The root workspace is reserved for user dev/UAT (`ENV=dev`); test campaigns run on dedicated environments, never on root `dev`.
+- [ ] UAT qualification is commit-identical to the branch under qualification.
 - [x] All new text in English; no attribution trailer; no force-push; no merge to main from this session.
 - [ ] Commits of at most 150 changed lines: not met for 4 of 190 non-merge commits before this plan (largest 252), nor for the commit that replaces the inherited plan.
 
@@ -15,7 +20,7 @@
 - **Allowed Paths (implementation scope)**:
   - `BRANCH.md`
   - `packages/cluster-mesh/**`
-  - `package-lock.json` and `api/package-lock.json` for the cluster-mesh workspace version only (BRCV-EX1, BRCV-EX5)
+  - `package-lock.json` and `api/package-lock.json` for the cluster-mesh workspace version only (BRCV-EX1, BRCV-EX5, BRCV-EX7)
   - `spec/SPEC_EVOL_REMOTE_FASTLANE.md`
   - `packages/remote/tests/browser-gate/unlock.browser.ts`
 - **Forbidden Paths (must not change in this branch)**:
@@ -34,12 +39,13 @@
   - Include reason, impact, and rollback strategy.
 
 ## Feedback Loop
+- [x] `BRCV-EX7` — `attention` The root and API package locks mirror the cluster-mesh workspace version for `0.53.0` under `BRCV-EX1`. Only the linked version changes. Restore the previous version in both locks to roll back. The Remote candidate pin (`BRCV-EX6`) still names `0.52.0` and does not change in this join.
 - [x] `BRCV-EX5` — `attention` The root and API package locks mirror the cluster-mesh workspace version for `0.52.0` under `BRCV-EX1`. Only the linked version changes. Restore the previous version in both locks to roll back. The Remote candidate pin follows under `BRCV-EX6`.
 - [x] `BRCV-EX6` — `attention`: `packages/remote/package.json` (`clusterMeshCandidate`). Reason: the Remote package pins the version of cluster-mesh, and `packages/remote/Makefile` compares the two. Impact: that version string only, no dependency change. Rollback: revert the commit.
 - [x] `BRCV-EX3` — `attention` (CM-CI-3) — `packages/remote/tests/browser-gate/unlock.browser.ts`. The socket can hide the banner before the recovery POST completes. Wait for the reply and its visible confirmation within the same deadline. Test only. Revert this patch to restore the banner-only wait.
 - [x] `BRCV-EX4` — `attention` Update section 7.6 of `spec/SPEC_EVOL_REMOTE_FASTLANE.md` with A1 as requested in the answer contract. The change documents Claude's one-time choices and the link limit. Revert the section with the grammar to roll back.
 - [x] `BRCV-EX1` — `attention`: `package-lock.json`, `api/package-lock.json`, `packages/remote/package.json` (`clusterMeshCandidate`). Reason: the CI asks for a version bump of cluster-mesh and these files mirror that number. Impact: version strings only, no dependency change. Rollback: restore `0.48.3` in the three files.
-- [x] `BRCV-EX2` — `attention` The comments leaf needs to admit the current cluster-mesh release. Raise its ceiling to `<0.53.0` in `packages/cluster-mesh/src/modules/catalog.ts` and test the new boundary in `packages/cluster-mesh/tests/modules/registry.spec.ts`. Restore the previous ceiling and test to roll back.
+- [x] `BRCV-EX2` — `attention` The comments leaf needs to admit the current cluster-mesh release. Raise its ceiling to `<0.54.0` in `packages/cluster-mesh/src/modules/catalog.ts` and test the new boundary in `packages/cluster-mesh/tests/modules/registry.spec.ts`. Restore the previous ceiling and test to roll back.
 - [ ] `BRCV-FL1` — `attention` (review, minor): a `down` that joins a `killed` stop now keeps 1,500 ms for its private cleanup; `down` then `lifetime-exceeded` still loses the hard-expiry scan.
 - [x] `BRCV-FL2` — `attention` (review, minor): corrected; an unreadable boot time disables parking for that pool of readers.
 - [ ] `BRCV-FL3` — `attention` (review, minor): after a failed directory sync, a published withdrawal now signals the agent and reports `deny-unconfirmed`; a published grant is still reported as unavailable.
@@ -52,6 +58,12 @@
 - [ ] `BRCV-FL10` — `attention`: terminal opening limits: output is not masked, as before; a whole cursor of 2 or more needs a validated screen, otherwise the resume is refused and a fresh open is needed; a change of height alone can lose lines above until h2a refreshes its history; live resize needs the relay of stp-apps and the page; tmux sessions stay not operable.
 - [x] `BRCV-FL11` — `acknowledge`: terminal reviews closed. Second review: 0 blocker, and its last major is corrected in this branch (a contiguous replacement screen is marked before its first byte). Review of the follow-up lot and of its join: PASS, 0 blocker, 0 major, 4 minors (`BRCV-FL12`). The last lot (CI and terminal corrections) has no independent review of its own.
 - [ ] `BRCV-FL12` — `attention` (review, four minors): a refused catalogue that stays unchanged keeps conversations closed until a change or a reconnection; one unreadable boot time disables parking until the worker restarts; a dead sender whose process id is reused can block the confirmation of a stop; the comment above `SEND_WAIT_NOTICES` still states the former precondition.
+- [ ] `BRCV-FL13` — `attention`: the branch is stacked on `integ/cluster-mesh-0520`, which is not on `main`.
+- [ ] `BRCV-FL14` — `attention`: the h2a host still needs the two worker dispatches, and the user service needs the updated package.
+- [ ] `BRCV-FL15` — `attention`: 0.52.0 and older readers reject a version 4 share list; upgrade the service and every reader together.
+- [ ] `BRCV-FL16` — `attention` (join): every automatic start of the worker, even with its terminals still running, asks for a new agreement before a phone answer; a link loss alone does not.
+- [ ] `BRCV-FL17` — `attention` (join): an agreement recorded by a 0.52.0 command while a 0.53.0 worker serves does not show the notice about answers; this mix of versions is not covered by a test.
+- [ ] `BRCV-FL18` — `attention` (join): the import rule of the local service now names what the automatic start needs: three small files when the service starts, the worker code only when `remote` is stopped. To confirm in review.
 
 ## AI Flaky tests
 - [x] N-A: no AI provider in the automated tests of this scope.
@@ -63,11 +75,13 @@
 
 ## UAT Management (in orchestration context)
 - [ ] The owner opens on a phone a shared Claude session with a long history: terminal at the present, conversation, live text, older messages after the agreement, then stop sharing.
+- [ ] UAT is performed on the integrated branch only.
 
 ## Plan / Todo (lot-based)
 - [x] **Lot 0 — Baseline & constraints**
   - [x] Started from `origin/main` at `fab25f9dcd`; `origin/main` at `7c1d3b4714`, `9b22468562` and `9b5c28451d`, merged in.
   - [x] Scope validated: before `BRCV-EX1`, every file of `origin/main...HEAD` is under `packages/cluster-mesh`.
+  - [x] Automatic start: base `a9bfc02975`, scope boundaries declared, no exception needed.
 - [x] From `origin/main` at `9b5c28451d`, the remote screen and no work of this branch: **Lot 5i — After the trials of the small lot** (one test seen failing first for each defect)
   - [x] The lines of the past that a person asks to see let nothing in, by any way, until the output of now is there: the page says so over them, and what closes the keys ends by itself.
   - [x] Whoever takes control or types in the terminal before a conversation is known stays there: the page says that the conversation is ready, and one tap shows it.
@@ -187,24 +201,62 @@
   - [x] In container, whole `tests/workstation`: 2,053 passed, 12 skipped and 1 failed; that one corrected in the test and replayed 22 of 22. Types and lint without error.
   - [ ] Replay the h2a tests on the new archive.
 
+- [x] **Lot 16 — Automatic start: supervision, pairing and shares**
+  - [x] A private switch, off by default, pinned to the chosen pairing; local activation needs a confirmation and a qualified clock.
+  - [x] The user service supervises the worker, and `disable remote` stops it.
+  - [x] A share moves to a new terminal only after its unique conversation owner is verified twice; withdrawals stay in force.
+  - [x] Old grants migrate with one command only when their site is proven, and are refused otherwise.
+  - [x] Worker entry points, README, specs and fixtures with fakes.
+  - [x] Lot gate:
+    - [x] On the original work over `0f7611dd32`: `auto-` specs 107/107 in container, neighbouring specs 349 passed.
+
+- [ ] **Lot 17 — Automatic start: review**
+  - [x] Mistral review: `REQUEST CHANGES`.
+  - [x] M4: the share list keeps its format while a withdrawal remains, and revoking every grant keeps the withdrawals.
+  - [x] m4: the drain latches before cancellation.
+  - [x] m5: activation keeps a second private copy of the stop paths.
+  - [x] m6: the README warns that older readers may show `shares=0`.
+  - [x] Second Mistral review: `REQUEST CHANGES` on M5 only (a failed latch write in the drain), corrected.
+  - [x] Third Mistral review of M5 and of the stop on a slow disk: `APPROVE WITH CHANGES`, its Defect 1 (a stop during an interactive `up`) corrected.
+  - [x] On its final tree (`93a59dd9e9`), in container: `auto-` 112 passed, `local-h2a-remote` 37 passed and 1 skipped, `local-control` 12 passed, last write 3 runs of 4 passed.
+
+- [ ] **Lot 18 — Phone answers, control grace and automatic start joined (0.53.0)**
+  - [x] Resolve the merge of `feat/workstation-auto-start-0530` (`93a59dd9e9`) so that both sides keep their behaviour.
+  - [x] A suspended control waits behind a share check that could not finish; a refused share ends it at once (`auto-control.spec.ts`, `catalogue-list.spec.ts`).
+  - [x] A session that came back by itself is read only for answers until a new agreement and a live control (`auto-answers.spec.ts`).
+  - [x] `answers.off`, `down`, `kill` and `disable remote` each take back a pending answer and stop only what they say (`auto-answers.spec.ts`).
+  - [x] `disable remote` no longer reports success while a worker opened by hand may still run (`auto-module.spec.ts`).
+  - [x] The public link also closes a moved share on an exclusion of its former ID (`auto-move.spec.ts`).
+  - [x] Three specs follow the automatic start: a kill with no share left to deny, the installed copy and the import rule of the local service (`link-durable.spec.ts`, `local-service.spec.ts`, `local-unit.spec.ts`).
+  - [x] `conversation/link-stop.spec.ts` no longer waits for an exact number of events, which a resume can skip.
+  - [x] README and CHANGELOG: new agreement after an automatic start, share list version 4, way back to 0.52.0.
+  - [ ] Whole `tests/workstation`, types and lint in container on the joined tree.
+  - [ ] Independent review of the join.
+
 - [ ] **Lot N-2 — UAT**
   - [ ] Phone, real Claude session: terminal at the present, with timings.
   - [ ] Conversation, live text, what Claude waits for, older messages after the agreement.
   - [ ] Stop sharing and stop the link while text is arriving: nothing leaves afterwards.
   - [ ] Non-regression: terminal control and input, return after sleep and network change.
+  - [ ] After a restart with automatic start on: the shares come back, the cards have no choices, then a new agreement and control allow an answer.
+  - [x] Automatic start: N-A for the web app, the Chrome plugin and the VSCode plugin, no change there.
 
 - [x] **Lot N-1 — Docs consolidation**
   - [x] N-A: this branch adds no `spec/BRANCH_SPEC_EVOL.md`.
+  - [x] README documents automatic return.
+  - [x] Release note: section `0.53.0` of `packages/cluster-mesh/CHANGELOG.md`.
 
 - [ ] **Lot N — Final validation**
   - [ ] Typecheck & Lint
   - [x] Retest UI, API and e2e: N-A, no change under `ui`, `api/src` or `e2e`.
   - [ ] Full cluster-mesh suite in the CI.
   - [x] Bump `packages/cluster-mesh` to `0.52.0` (`BRCV-EX5`).
+  - [x] Bump `packages/cluster-mesh` to `0.53.0` (`BRCV-EX7`).
   - [x] CI of #1358: the phone answer reaches the trunk through its entry point; both consumer lists follow.
   - [x] CI of #1358: the packed vectors expect the longer permission records (grant, `answers`, `words`).
   - [x] Phone answers, container trial after the review: 1,034 of 1,034 in conversation, 5 of 5 in phone-answers, `answers.spec.ts` green 3 more times, types and lint without error.
   - [x] Mistral review of the phone answers: `APPROVE WITH CHANGES`, D1 (invisible characters in the answerable card) corrected, D2 closed by the container run.
+  - [ ] Real trial of the automatic start in the lab.
   - [ ] Final gate step 1: create/update PR using `BRANCH.md` text as PR body (source of truth).
   - [ ] Final gate step 2: run/verify branch CI on that PR and resolve remaining blockers.
-  - [ ] Final gate step 3: once UAT + CI are both `OK`, commit removal of `BRANCH.md`, push, and merge.
+  - [ ] Final gate step 3: once UAT + CI are both `OK` and publication is approved by the owner, commit removal of `BRANCH.md`, push, and merge.
