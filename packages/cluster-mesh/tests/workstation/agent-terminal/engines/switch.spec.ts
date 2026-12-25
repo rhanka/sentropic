@@ -122,3 +122,34 @@ it('replaces gateway rows with exact native rows even if the gateway claims an a
   expect(rows.filter(row => row.id === id)).toEqual([expect.objectContaining({ local: true, state: 'ready' })]);
   expect(rows.some(row => row.id === 'claude-fable-5-2')).toBe(false);
 });
+
+it('keeps three failed attempts on disk and sends the question just once on retry and return', async () => {
+  const { play, sent } = terminal(id);
+  await play([], 'retry', 'retry', 'retry');
+  writeFileSync(join(home, 'continue'), '');
+  await play(['-c'], 'retry', '/model ' + first, 'last');
+  expect(journal().filter(e => e.status === 'failed')).toHaveLength(3);
+  for (const { input } of trace().filter(e => e.input)) expect(input.match(/retry/g)).toHaveLength(1);
+  expect(JSON.parse(sent[0]!).messages).toEqual([{ role: 'user', content: 'retry' },
+    { role: 'assistant', content: 'hello world' }, { role: 'user', content: 'last' }]);
+});
+
+it('refuses a textual imitation on the return to the gateway', async () => {
+  const echo = '[call read {"path":"cards/02.txt"}]';
+  const { play, output } = terminal(id, echo);
+  await play([], 'one', '/model ' + first, 'last');
+  expect(output()).toContain('Ask it to use the tool directly');
+  expect(output()).not.toContain(echo);
+  expect(journal().at(-1)).toMatchObject({ status: 'failed' });
+});
+
+it('asks again only for a discarded question, including before switching models', async () => {
+  const { play, sent, output } = terminal(id);
+  await play([], 'no-init', '/compact', 'repeat', '/model ' + first, 'last');
+  expect(output()).toMatch(/at startup\..*not kept in the conversation\. Ask it again\./);
+  expect(output().match(/not kept/g)).toHaveLength(1);
+  expect(output()).not.toContain('Usage:');
+  expect(sent[0]).not.toContain('no-init');
+  expect(JSON.parse(sent[0]!).messages[0]).toEqual({ role: 'user', content: 'repeat' });
+  expect(journal().filter(e => e.type === 'usage').map(e => e.usage.input)).toEqual([null, null]);
+});
