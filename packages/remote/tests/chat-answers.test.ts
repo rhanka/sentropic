@@ -152,7 +152,7 @@ function site(t: TestContext) {
       feeds.set(view.chatViewRef, feed);
       feed.controllerEpoch = () => broker.chatControllerEpoch(view);
       feed.claimed = (told, now) => store.claimed(view, told, now);
-      feed.retired = (messageId, displayId) => store.retire(view, messageId, displayId);
+      feed.retired = (messageId, displayId, requestIds) => store.retire(view, messageId, displayId, requestIds);
       feed.told = change => store.tell(view, change);
       store.attach(view, feed);
       const { producer, cliSeq } = feed.store.head;
@@ -881,6 +881,37 @@ test('a link that goes quiet, or a workstation without room for the receipt, tak
     await tick();
     assert.equal((await a.post(message, { 'Idempotency-Key': '7:crossed-message-0123457' }, messagesPath)).status, 202);
     assert.equal(s.inputs().length, 1);
+  });
+  await t.test('one record arriving between two pulls of a drained page does not refuse its tap', async t => {
+    const s = site(t);
+    const a = await s.reading();
+    const { data: { approvalId } } = await s.shown(a, cards.bash);
+    await a.unread(busy(0)); // a status of the turn, not read yet
+    assert.equal((await a.post({ ...yes.request.body, approvalId })).status, 202);
+    assert.deepEqual(s.sent(), [recordOf(yes.record)]);
+  });
+  // The page has read seven records and the site's new grant is on its way, but the workstation has
+  // already sent its eighth under the old one: it has no room for a receipt and writes nothing.
+  await t.test('the eighth crosses the answer of a drained page: the workstation refuses not-taken', async t => {
+    const s = site(t);
+    const a = await s.reading();
+    const { data: { approvalId } } = await s.shown(a, cards.bash);
+    await a.tell(...Array.from({ length: 7 }, (_, i) => busy(i)));
+    assert.equal((await a.post({ ...yes.request.body, approvalId })).status, 202);
+    assert.deepEqual(s.sent(), [recordOf(yes.record)]);
+    await a.tell(busy(7)); // withheld from the site until after the write
+    const { payload } = yes.receipt.record;
+    await a.tell({ ...yes.receipt.record, payload: { ...payload, data: { ...payload.data,
+      metadata: { ...payload.data.metadata, disposition: 'refused', reason: 'not-taken' } } } });
+    const back = await a.bootstrap();
+    assert.deepEqual(back.receipts, [{ approvalId, disposition: 'refused', reason: 'native-refusal' }]);
+    assert.equal(back.events.findLast((event: any) => event.data.state === 'delivery').data.reason, 'not-taken',
+      'the page reads the refusal it already knows');
+    assert.ok(back.events.every((event: any) => event.data.state !== 'approval_required' || !event.data.approvalId),
+      'and is not offered the request again');
+    assert.deepEqual(s.sent(), [recordOf(yes.record)]);
+    assert.deepEqual(s.answerRows().map(row => [row.phase, row.outcome, row.reason]),
+      [['intent', undefined, undefined], ['outcome', 'refused', 'native-refusal']]);
   });
 });
 

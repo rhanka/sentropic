@@ -46,13 +46,15 @@ export class ChatWatch {
 
   /**
    * The workstation may still send one record of any size, a receipt included, without new credit,
-   * and the page has read everything received. The site cannot see what the workstation has already
-   * sent against the remaining credit: with undrained records, the frames that cross the write can
-   * take the last slot and the receipt waits for a grant that only the stalled page can trigger.
-   * A drained window is granted afresh, so a crossing receipt waits at most for a page that reads.
+   * and the page keeps up: fewer records wait for it than slots stay free. The workstation reserves
+   * the receipt's record before it writes an answer and refuses `not-taken` without room, so a
+   * record that crosses the write cannot strand the receipt. The site only keeps a stalled page,
+   * whose unread records fill the window, from spending an answer on that refusal. One record that
+   * arrives between a page's pulls does not refuse its tap.
    */
   canDeliver(): boolean {
-    return !this.#closed && this.#live() && this.#pending === 0 && this.#credit.canSend(RECEIPT_BYTES);
+    return !this.#closed && this.#live() && this.#credit.canSend(RECEIPT_BYTES) &&
+      this.#pending < this.#credit.limitSeq - this.#credit.seq;
   }
 
   start(clock: BrokerClock, discoveryMs: number): boolean {

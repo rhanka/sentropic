@@ -23,6 +23,9 @@
 - [x] Publish effective deadlines and restore a refreshed unanswered card after pre-dispatch refusal.
 - [x] Send the current set of offer handles to opt-in stream readers. Reread the full card for a new handle.
 - [x] Propagate claim, replacement, resolution, turn end and revision withdrawal across views. Restore held or fresh handles in every view on rollback.
+- [x] Merge main (site-lock fix, PG test split).
+- [x] Refuse only a stalled page (unread records at least the free slots); rely on the workstation receipt reservation and its `not-taken` refusal for a crossing record.
+- [x] Release a claim through its native ID when an alias past the display cap resolves or ends.
 - [ ] Run the focused and full Remote gates in isolation.
 
 ---
