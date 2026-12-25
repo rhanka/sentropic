@@ -186,7 +186,8 @@ export function readRemoteControlStatus(options: RemoteControlStatusOptions): Re
 export function remoteControlStatusLine(status: RemoteControlStatus): string {
   const runner = status.runner.owned ? `runner=owned${status.runner.incarnation !== null ? "" : "-unpublished"}` : "runner=free";
   // The reason is what tells a refused handshake from a dead network.
-  const reason = status.link?.state === "disconnected" ? status.link.reason : undefined;
+  const reason = status.link?.state === "disconnected" ||
+    (status.link?.state === "stopped" && status.link.reason !== "down") ? status.link.reason : undefined;
   const link =
     status.link === null
       ? "link=idle"
