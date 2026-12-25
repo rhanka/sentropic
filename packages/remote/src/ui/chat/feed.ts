@@ -24,6 +24,7 @@ interface Options {
   changed(): void;
   /** Each status and each receipt, once. */
   receipt(data: Fields): void;
+  disconnected?(): void;
 }
 
 /**
@@ -31,7 +32,7 @@ interface Options {
  * or a long absence the site tells the last turns again, and they take the place of the former ones at
  * once, under the older turns that are already read.
  */
-export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
+export function conversationFeed({ sid, fetcher, changed, receipt, disconnected }: Options) {
   let state: FeedState = 'connecting';
   let view: string | undefined;
   // What was told to this view: the word of the workstation on itself, and the handles of its requests. Nothing that was told to a
@@ -151,6 +152,7 @@ export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
     state(value: FeedState) {
       clearTimeout(closing);
       if (value === 'closed') closing = setTimeout(() => { erase(); state = 'closed'; changed(); }, CLOSED_MS);
+      if (value !== 'live') disconnected?.();
       state = value === 'closed' ? 'offline' : value;
       empty ||= value === 'unavailable' && !messages().length;
       changed();
@@ -182,6 +184,7 @@ export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
     /** Another view of the same session, or none while there is no link: the page keeps its place. */
     open(next: string | undefined) {
       if (next === view) return;
+      disconnected?.();
       cursor = halt() ?? cursor;
       view = next;
       forgetWord();
@@ -241,7 +244,8 @@ export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
     get capabilities() { return (incoming ?? live).capabilities; },
     /** Whether this request can be answered here: the workstation shows its requests whole and takes the answers, and the site has this handle. */
     takes: ({ card }: Permission) => card !== undefined && handles.has(card.approvalId) &&
-      word?.completePermissionContext === QUALIFIED && word.permissionResponse === QUALIFIED,
+      word?.completePermissionContext === QUALIFIED && word.permissionResponse === QUALIFIED &&
+      Number.isSafeInteger(word.revision) && Number(word.revision) > 0 && word.revision === live.capabilities?.revision,
     /** The last turns are on their way: they show in one drawing. */
     get reading() { return incoming !== undefined; },
     /** The same, for a few seconds at most: a source that tells nothing more keeps nobody waiting. */

@@ -7,7 +7,7 @@
 
 ## Plan / Todo
 - [x] Specify receipt ordering, stale gestures and thread replacement against the shared examples.
-- [ ] Track answer delivery independently of the current request.
+- [x] Track answer delivery independently of the current request.
 - [ ] Integrate the composer, reading and terminal actions.
 - [ ] Check the phone layout and accessibility in both languages and themes.
 

@@ -357,7 +357,7 @@ for (const [length, lines] of [['that fits on the screen', 1], ['that scrolls', 
 /** The end of what Claude asks: the workstation never says how it was answered. */
 const answeredThere = (events: readonly ChatEvent[]) =>
   ({ type: 'status', streamId: 'report', sequence: events.length + 1, data: { state: 'approval_resolved', displayId: 'save', outcome: 'cancelled' } }) as ChatEvent;
-const ASKS = 'Claude attend ton autorisation';
+const ASKS = 'Claude demande ton accord';
 const QUESTION = 'Do you want to create weekly.svg?\r\n> 1. Yes\r\n  2. Yes, for this whole session\r\n  3. No, and tell Claude what to do';
 const written = (page: Page, words: string) => page.locator('.xterm-rows > div', { hasText: words });
 /** What the bars of a browser leave of the screen of a phone. */
@@ -1119,7 +1119,7 @@ async function answering(t: TestContext, ask = command('make chart DAY=a'), titl
       const { fetch } = window;
       const takes = { completePermissionContext: 'installed-qualified', permissionResponse: 'installed-qualified' };
       const handled = ({ data, ...row }: any) => ({ ...row, data: data?.state === 'capabilities' ? { ...data, ...takes }
-        : data?.reason === 'choices-unavailable' ? { ...data, reason: undefined, approvalId: 'handle-' + data.displayId } : data });
+        : data?.reason === 'choices-unavailable' ? { ...data, reason: undefined, approvalId: String(data.displayId).padEnd(32, '_'), argsDigest: 'a'.repeat(64) } : data });
       window.fetch = async (...asked) => {
         const response = await fetch(...asked);
         const path = new URL(String(asked[0]), location.href).pathname;
@@ -1201,7 +1201,7 @@ test('should take control and send one answer for a double tap, and keep its lin
   await page.screenshot({ path: '/shots/phone-answer-applied.png', animations: 'disabled' });
   const locked = await middle(yes);
   await page.touchscreen.tap(locked.x, locked.y);
-  assert.deepEqual(sent.map(({ approvalId, decision }) => [approvalId, decision]), [['handle-save', 'allow-once']]);
+  assert.deepEqual(sent.map(({ approvalId, decision }) => [approvalId, decision]), [['save'.padEnd(32, '_'), 'allow-once']]);
   end();
   await request.waitFor({ state: 'detached', timeout: 5_000 });
   await page.screenshot({ path: '/shots/phone-answer-over.png', animations: 'disabled' });
@@ -1234,15 +1234,15 @@ test('should send nothing when B replaces A under the finger: pressed at 260 ms,
   await page.waitForTimeout(READ_MS);
   assert.deepEqual(sent, [], 'a tap that comes too early');
   await page.touchscreen.tap(x, y);
-  await page.getByText(fr('chat.answer.sent'), { exact: true }).waitFor({ timeout: 5_000 });
-  assert.deepEqual(sent.map(({ approvalId }) => approvalId), ['handle-d'], 'at the same place, a moment later');
+  await page.getByText(fr('chat.answer.pending'), { exact: true }).waitFor({ timeout: 5_000 });
+  assert.deepEqual(sent.map(({ approvalId }) => approvalId), ['d'.padEnd(32, '_')], 'at the same place, a moment later');
 });
 
 for (const step of ['the passkey', 'control']) test(`should send nothing when B replaces A during ${step}`, async (t) => {
   const { page, desk, conversation, request, yes, sent, next, control, granted } = await answering(t);
   desk.says.control = 'later';
   const confirm = await control(yes);
-  await request.getByText(fr('control.requesting'), { exact: true }).waitFor({ timeout: 5_000 });
+  await request.getByText(fr('chat.answer.asking'), { exact: true }).waitFor({ timeout: 5_000 });
   await page.screenshot({ path: '/shots/phone-answer-asking.png', animations: 'disabled' });
   if (step === 'the passkey') await next('b');
   await confirm();
@@ -1255,8 +1255,8 @@ for (const step of ['the passkey', 'control']) test(`should send nothing when B 
   assert.equal(await inSight(conversation.getByText(fr('chat.answer.unsent'), { exact: true })), true);
   assert.deepEqual(sent, []);
   await yes.tap();
-  await conversation.getByText(fr('chat.answer.sent'), { exact: true }).waitFor({ timeout: 5_000 });
-  assert.deepEqual(sent.map(({ approvalId }) => approvalId), ['handle-b']);
+  await conversation.getByText(fr('chat.answer.pending'), { exact: true }).waitFor({ timeout: 5_000 });
+  assert.deepEqual(sent.map(({ approvalId }) => approvalId), ['b'.padEnd(32, '_')]);
 });
 
 test('should send nothing later when control is refused', async (t) => {
@@ -1269,7 +1269,7 @@ test('should send nothing later when control is refused', async (t) => {
   await take(true);
   assert.deepEqual(sent, []);
   await yes.tap();
-  await request.getByText(fr('chat.answer.sent'), { exact: true }).waitFor({ timeout: 5_000 });
+  await request.getByText(fr('chat.answer.pending'), { exact: true }).waitFor({ timeout: 5_000 });
   assert.equal(sent.length, 1, 'another tap is needed');
 });
 
@@ -1310,7 +1310,7 @@ test('should answer a question with one tap on an option, as the place that it h
   await page.screenshot({ path: '/shots/phone-answer-question.png', animations: 'disabled' });
   assert.equal(await inSight(request), true);
   await (await control(request.getByRole('button', { name: 'SQLite', exact: true })))();
-  await request.getByText(fr('chat.answer.sent'), { exact: true }).waitFor({ timeout: 5_000 });
+  await request.getByText(fr('chat.answer.pending'), { exact: true }).waitFor({ timeout: 5_000 });
   await page.screenshot({ path: '/shots/phone-answer-question-sent.png', animations: 'disabled' });
   assert.deepEqual(sent.map(({ approvalId, argsDigest, ...answer }) => answer), [{ decision: 'allow-once', answers: [{ options: [1] }] }]);
 });
