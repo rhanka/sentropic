@@ -55,6 +55,24 @@ it('evicts the least recently used title beyond two full catalogues', async () =
   expect(sessions.has('extra')).toBe(true);
 });
 
+it.each([[56, 10], [7, 80000]])('keeps the current screened line through %i silent tools', async (count, length) => {
+  const { fake, poll, target } = watch([user('q', 'First'), answer('a', 'password: lilac', null)]);
+  expect(await poll()).toMatchObject({ lastLine: 'password: [masked]' });
+  const tools = Array.from({ length: count }, (_, i) =>
+    toolUse('c' + i, 'read' + i, {}) + toolResult('r' + i, 'read' + i, 'x'.repeat(length))).join('');
+  fake.setSession({ status: 'busy' });
+  fake.append(tools);
+  expect(await poll()).toMatchObject({ lastLine: 'password: [masked]', state: 'busy' });
+  const restart = new SummaryPublisher(pid => findClaudeSession(pid, fake), () => true, async () => true);
+  await restart.refresh([target]);
+  // The seven long reads still leave the answer within the 48-record scan.
+  expect(restart.cache.get('terminal')?.lastLine).toBe(count === 7 ? 'password: [masked]' : '');
+  fake.append(user('next', 'Second'), ...Array(7).fill(toolUse('c', 'read', {}) + toolResult('r', 'read', 'y'.repeat(8000))));
+  expect(await poll()).toMatchObject({ lastLine: 'Second' });
+  fake.append(...Array(48).fill(toolUse('c', 'read', {})));
+  expect(await poll({ shareRevision: 'different' })).toMatchObject({ lastLine: '' });
+});
+
 it.each(['user', 'auto', undefined])('uses only an explicit user name on restart and resume (%s)', async nameSource => {
   const { fake, poll, sessions } = watch([aiTitle('Automatic'), user('q', 'First'), '{}\n'.repeat(20000),
     rename('Not in either window'), '{}\n'.repeat(3000), user('second', 'Second')]);

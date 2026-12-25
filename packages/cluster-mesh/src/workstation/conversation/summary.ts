@@ -89,18 +89,20 @@ async function summary(binding: Binding, target: SummaryTarget, polls: QuietPoll
     label(heading?.prompt ?? '', 80, ids) || 'Claude Code';
   // A verified title can precede the first message. Take no content from an unverified page.
   if (!page.verified) return binding.title ? emptySummary(session, target, name) : null;
-  let last = '';
+  let last: string | undefined;
   let appending = false;
-  for (const event of page.events) {
+  for (const event of page.summaryEvents ?? page.events) {
     if (event.kind === 'status' && event.data.status === 'user_message') {
       last = event.data.metadata.text;
     } else if (event.kind === 'content_delta') {
-      last = (appending ? last : '') + event.data.delta;
+      last = (appending ? last ?? '' : '') + event.data.delta;
     }
     appending = event.kind === 'content_delta';
   }
   const state = states.has(session.status) ? session.status : 'unknown';
-  const lastLine = label(last.trim().split(/\r?\n/).at(-1) ?? '', 160, ids);
+  const lastLine = last === undefined && page.partial ? binding.line ?? '' :
+    label((last ?? '').trim().split(/\r?\n/).at(-1) ?? '', 160, ids);
+  binding.line = lastLine;
   facts.loop = target.loop?.();
   facts.plugin = await readPane(target.env ?? {}, session.sessionId, session.pid, session.procStart);
   facts.now = target.sampledAt;

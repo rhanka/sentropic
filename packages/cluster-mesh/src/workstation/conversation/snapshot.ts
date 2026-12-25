@@ -23,6 +23,8 @@ export interface TranscriptPage {
   readonly retry?: true;
   readonly skipFragment: boolean;
   readonly verified: boolean;
+  /** Already screened text from the bounded pane read, before the wire page cut. */
+  readonly summaryEvents?: readonly TurnEvent[];
 }
 
 const isPrompt = (event: TurnEvent) => event.kind === 'status' && event.data.status === 'user_message';
@@ -160,6 +162,7 @@ export async function readPage(
       if (first === row.after) before = rows[index + 1]?.line.start ?? row.line.end;
     }
     return { events: events.slice(first), turns: translator, fileBytes: size, boundary,
+      ...(observe && first ? { summaryEvents: events } : {}),
       before, prefix: next, partial, verified, skipFragment: false };
   });
 }
