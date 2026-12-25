@@ -55,7 +55,11 @@ it('answers a stale command with the attached identity and keeps code-only error
   const legacy = { v: 1, s: 1, ch: 2, t: 'err', code: 'stale-incarnation', retryable: false };
   expect(codec.decodeFrame(codec.encodeFrame(legacy))).toMatchObject({ ok: true, record: legacy });
   reply(frames[0]);
-  expect(page.socket.last('err')).toMatchObject({ code: legacy.code, ch: 2 });
+  // A definitive refusal ends this observation immediately, with its cause.
+  expect(page.socket.all('term.exit')).toEqual([
+    { v: 1, s: expect.any(Number), t: 'term.exit', ch: 2, sid: identity.sid, reason: legacy.code },
+  ]);
+  expect(page.socket.all('err')).toEqual([]);
   expect(node.socket.closed).toBeUndefined();
   expect(frames[0]).toEqual({ ...identity, ch: 2, t: 'err', code: legacy.code, retryable: false });
 });
