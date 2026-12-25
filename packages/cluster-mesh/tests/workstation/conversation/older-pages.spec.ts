@@ -6,7 +6,7 @@ import * as records from '../../../src/workstation/conversation/claude-record.js
 import { ClaudeTurns, type TurnEvent } from '../../../src/workstation/conversation/claude-turns.js';
 import { History } from '../../../src/workstation/conversation/history.js';
 import { readPage, SNAPSHOT_LIMITS, type PageLimits, type TranscriptPage } from '../../../src/workstation/conversation/snapshot.js';
-import { identifyFile, MAX_LINE_BYTES, MAX_SCAN_BYTES } from '../../../src/workstation/conversation/transcript-file.js';
+import { identifyFile, MAX_LINE_BYTES, MAX_SCAN_BYTES, READ_WINDOW_BYTES } from '../../../src/workstation/conversation/transcript-file.js';
 import { answer, SESSION, temporaryFolder, toolResult, toolUse, turnEnd, user } from './fixtures.js';
 import { opened } from './poll.js';
 import { until } from './reader.js';
@@ -166,7 +166,7 @@ async function expireDuringScan(at: string, check: (now: () => number) => Promis
   } finally { spy.mockRestore(); }
 }
 
-it('opens a slow snapshot at the live boundary and leaves the whole large row for history', async ({ onTestFinished }) => {
+it.for([19, 20])('opens at the live boundary or closes once after %i slow reads', async (slow, { onTestFinished }) => {
   const { stream, claude, sent, closed, older, pages } = await opened(8, null);
   const hidden = toolUse('h', 'hidden', {}, 'Agent');
   claude.append(user('u', 'go'), 'x'.repeat(MAX_SCAN_BYTES) + '\n', hidden,
@@ -174,8 +174,9 @@ it('opens a slow snapshot at the live boundary and leaves the whole large row fo
   let ms = 0;
   const clock = vi.spyOn(performance, 'now').mockImplementation(() => ms += 100);
   onTestFinished(() => { clock.mockRestore(); stream.close(); });
-  for (let i = 0; i < 4; i++) await stream.tick();
+  for (let i = 0; i < slow; i++) await stream.tick();
   expect(sent).toEqual([]);
+  if (slow === 20) return expect(closed).toHaveBeenCalledExactlyOnceWith('transcript-unavailable');
   expect(closed).not.toHaveBeenCalled();
   await expireDuringScan(hidden, async now => {
     clock.mockImplementation(now);
@@ -191,6 +192,18 @@ it('opens a slow snapshot at the live boundary and leaves the whole large row fo
   expect(pages.at(-1)?.event.data.delta).toMatch(/data:im$/);
   expect(JSON.stringify([sent, pages])).not.toContain('PRIVATE');
   expect(closed).not.toHaveBeenCalled();
+});
+
+it('keeps an open conversation while a line grows past 8 MiB', async () => {
+  const { stream, claude, sent, closed } = await opened();
+  const rows = answer('big', 'x'.repeat(MAX_SCAN_BYTES + READ_WINDOW_BYTES), null) + answer('next', 'live');
+  for (let i = 0; i < rows.length; i += READ_WINDOW_BYTES) {
+    claude.append(rows.slice(i, i + READ_WINDOW_BYTES));
+    await stream.tick();
+  }
+  expect(closed).not.toHaveBeenCalled();
+  expect(sent.at(-1)?.payload.data.delta.trim()).toBe('live');
+  stream.close();
 });
 
 it.each([2, 3])('answers once after %i slow reads and preserves the split cursor', async slow => {

@@ -2,6 +2,7 @@
 
 ## 0.52.0
 
+- If slow reads prevent verification for about five seconds, the workstation reports `transcript-unavailable` so you can reopen the conversation.
 - Conversations open with partial history after a slow scan. If three reads time out, you can retry the same older page.
 - Older conversation pages preserve message order, grouped tool results and image filtering across page breaks.
 - A phone can answer a shared Claude session's pending permission request
