@@ -12,6 +12,7 @@
 - **Conditional Paths**: `packages/remote/src/ui/**` under BRNG-EX1
 
 ## Plan / Todo
+- [x] Reserve the stopped banner and terminal exits for committed restrictions. Reconfirm held observations without a restart ceremony.
 - [x] Drop the recovery flag from control reads, writes, admission and audit. The rollback column remains in SQL.
 - [x] Seed once and retry a missing or interrupted claim with a stable boot identity. Clear only obsolete restart state.
 - [x] Add child-server SIGKILL witnesses around real PostgreSQL commits and the workstation acknowledgement.
