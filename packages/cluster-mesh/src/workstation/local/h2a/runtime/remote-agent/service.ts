@@ -40,7 +40,7 @@ import {
 import { validateSessionTarget, type ExclusionsLocationOptions } from "./exclusions.js";
 import { readLinkStatusFile, writeLinkStatusFile, type TrunkLinkRefusal, type TrunkLinkStatus } from "./trunk-client.js";
 import { readShareAllowlist, revokeAllShareOptIns, setShareOptIn, shareStoreStamp } from "./share-allowlist.js";
-import { askConversationConsent, HISTORY_CONSENT, type ConversationAnswer } from "../../../../conversation/consent.js";
+import { askConversationConsent, HISTORY_CONSENT, MASKING_NOTICE, type ConversationAnswer } from "../../../../conversation/consent.js";
 import { isRemoteRunnerSlotLive } from "./runner-control.js";
 import { ownerAccessWarningLines } from "./up-runner.js";
 import { revokeAllSessionShares, revokeSessionShare } from "./share-revocation.js";
@@ -595,7 +595,7 @@ async function remoteOn(
     generation: identity.generation,
     incarnation: identity.incarnation,
     ...(liveChat ? { warning: [conversation
-      ? "The conversation of this session is shared: prompts, replies, tool arguments and results, already written and to come, as they are. Passwords and keys are not hidden."
+      ? "The site receives messages, replies, tool arguments and results already written and to come. " + MASKING_NOTICE
       : "Prompts, replies, tool arguments and results are not sent: this agreement needs an answer on a local terminal."] } : {}),
     optedIn: true
   };

@@ -1,3 +1,4 @@
+import { HISTORY_CONSENT } from '../../../src/workstation/conversation/consent.js';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createRemoteAgentSandbox, FAKE_ENROLMENT } from '../fixtures/remote-agent-sandbox.js';
@@ -29,7 +30,7 @@ function setup(fromEnvironment = false) {
   const where = { root, configDir: fromEnvironment ? resolveNodeKeyDir({ env }) : configDir, env };
   const share = () => {
     expect(setShareOptIn({ ...where, sid: nativeCatalogueSid('demo'), hostGeneration: 'g', incarnation: 'i',
-      liveChat: true, historyConsent: 'unmasked-history-v1' }).ok).toBe(true);
+      liveChat: true, historyConsent: HISTORY_CONSENT }).ok).toBe(true);
     mkdirSync(root + '/remote-control', { recursive: true });
     writeFileSync(resolveRunnerAuthorityPath(where), 'synthetic authority');
     writeFileSync(resolveQualifiedClockPath(root), 'synthetic clock');

@@ -22,6 +22,7 @@ import {
   statSync
 } from "node:fs";
 import { join } from "node:path";
+import { HISTORY_CONSENT } from "../../../../conversation/consent.js";
 import { drainHandoffs, WITHDRAWAL_PENDING } from "../../../../conversation/handoff.js";
 import { STORES_UNCHANGED } from "../../../../conversation/read-gate.js";
 
@@ -61,8 +62,9 @@ export interface StoredShareOptInEntry {
    */
   readonly shareRevision: string;
   readonly liveChatRevision?: string;
-  /** V3. Explicit unmasked history permission for this exact live-chat share. */
+  /** V3. Require both this exact live-chat share and the current local terms. */
   readonly historyRevision?: string;
+  readonly historyConsent?: typeof HISTORY_CONSENT;
 }
 
 /** Mint the 128-bit base64url revision of one successful opt-in. */
@@ -206,8 +208,12 @@ export function parseShareAllowlistFile(raw: string): StoredShareAllowlistFile |
     if (live && rec["liveChatRevision"] !== rec["shareRevision"]) return null;
     const history = version === 3 && Object.hasOwn(rec, "historyRevision");
     if (history && (!live || rec["historyRevision"] !== rec["shareRevision"])) return null;
+    // Old v3 grants have only a revision. Preserve their terminal access
+    // without carrying history permission into a subsequent store rewrite.
+    const agreed = history && rec["historyConsent"] === HISTORY_CONSENT;
     const keys = Object.keys(rec).filter(key =>
-      !(live && key === "liveChatRevision") && !(history && key === "historyRevision")).sort();
+      !(live && key === "liveChatRevision") && !(history && key === "historyRevision") &&
+      !(agreed && key === "historyConsent")).sort();
     if (keys.length !== 5) return null;
     if (
       keys[0] !== "hostGeneration" ||
@@ -230,7 +236,7 @@ export function parseShareAllowlistFile(raw: string): StoredShareAllowlistFile |
       incarnation: rec["incarnation"],
       optedInAt: rec["optedInAt"],
       shareRevision: rec["shareRevision"],
-      ...(history ? { historyRevision: rec["shareRevision"] } : {}),
+      ...(agreed ? { historyRevision: rec["shareRevision"], historyConsent: HISTORY_CONSENT } : {}),
       ...(live ? { liveChatRevision: rec["shareRevision"] } : {})
     });
   }
@@ -490,7 +496,7 @@ export function setShareOptIn(
   input: ShareTriple & ShareAllowlistOptions & {
     readonly force?: boolean;
     readonly liveChat?: boolean;
-    readonly historyConsent?: "unmasked-history-v1";
+    readonly historyConsent?: typeof HISTORY_CONSENT;
     readonly expectedStoreStamp?: string;
   }
 ): ShareOptInResult {
@@ -539,7 +545,8 @@ export function setShareOptIn(
         optedInAt: pre.nowIso,
         // Always fresh: re-opting an unchanged incarnation is a new share.
         shareRevision,
-        ...(input.liveChat && input.historyConsent === "unmasked-history-v1" ? { historyRevision: shareRevision } : {}),
+        ...(input.liveChat && input.historyConsent === HISTORY_CONSENT
+          ? { historyRevision: shareRevision, historyConsent: HISTORY_CONSENT } : {}),
         ...(input.liveChat === true ? { liveChatRevision: shareRevision } : {})
       };
       const next = shareFile(
