@@ -754,7 +754,11 @@ export function createMondayRemoteRuntime(
 
   const app = new Hono();
   app.use('*', async (context, next) => {
-    if (pending && !(context.req.method === 'POST' && context.req.path === killPath)) {
+    const { method, path } = context.req;
+    // The shell and its read-only session probe use the existing sealed
+    // cookie. A fresh visit can reach Stop while login and data stay closed.
+    const shell = method === 'GET' && (path === '/' || path.startsWith('/assets/') || path === '/auth/session');
+    if (pending && !shell && !(method === 'POST' && path === killPath)) {
       return new Response(null, { status: 503, headers: { 'Cache-Control': 'no-store', 'Retry-After': '2' } });
     }
     return next();

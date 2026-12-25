@@ -227,7 +227,7 @@ async function timedSite(t: TestContext, brokerGenerationPool?: BrokerGeneration
   let suspended = 0;
   // The Linux monotonic clock excludes sleep. BOOTTIME and UTC include it.
   Object.assign(clock, { monotonicMs: () => clock.now() - suspended });
-  const live = await liveRuntime(t, {}, { app: url(app), writer: url(writer) }, {
+  const live = await liveRuntime(t, { REMOTE_UI_DIST_DIR: 'src/ui/shell' }, { app: url(app), writer: url(writer) }, {
     clock, brokerGeneration: undefined, brokerGenerationPool, controlStateStore: undefined,
     qualifiedClock: { sample: () => ({ bootTimeMs: clock.now() + bootOffset, utcMs: clock.now(), utcErrorBoundMs: 0 }) },
   }, keys, previousCookie);
@@ -524,7 +524,7 @@ test('a silent database on first claim leaves the stop route up and retries with
 });
 
 for (const fault of ['silent', 'refusing for 30 seconds']) {
-  test(`both ports serve the emergency stop alone at boot with PostgreSQL ${fault}`, { skip }, async t => {
+  test(`both ports serve the emergency stop and owner shell at boot with PostgreSQL ${fault}`, { skip }, async t => {
     await setup();
     const keys = siteKeys();
     const owner = await liveRuntime(t, {}, undefined, {}, keys);
@@ -536,7 +536,13 @@ for (const fault of ['silent', 'refusing for 30 seconds']) {
       assert.ok(Date.now() - start < 1_500, 'listening waited for PostgreSQL');
       for (const path of ['startupz', 'livez', 'readyz']) assert.equal((await health(live, path)).status, 200);
       assert.equal(await ready(), 503);
-      for (const path of ['/', '/auth/login', '/api/v1/reactivate']) {
+      const shell = await live.request('/');
+      assert.equal(shell.status, 200);
+      assert.match(await shell.text(), /\/assets\/app\.js/u);
+      assert.equal((await live.request('/auth/session')).status, 200);
+      assert.equal((await live.request('/', { headers: { cookie: '' } })).status, 302);
+      assert.equal((await live.request('/auth/session', { headers: { cookie: '' } })).status, 401);
+      for (const path of ['/auth/login', '/auth/step-up/blank', '/enrolment/approve', '/api/v1/reactivate']) {
         assert.equal((await live.request(path, path.startsWith('/api') ? { method: 'POST' } : {})).status, 503, path);
       }
       const browser = new WebSocket(`ws://127.0.0.1:${live.publicPort}/ws/v1`, { headers: live.headers() });
