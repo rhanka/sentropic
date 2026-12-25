@@ -327,6 +327,27 @@ test('an opening that the site keeps for later is asked for once, and leaves a w
   assert.deepEqual([page.said(), page.text()], ['Viewing only', 'hello']);
 });
 
+test('while the site makes sure of its place, the page says that it waits, and offers control only when it is back', (t) => {
+  const page = open(t);
+  const [socket] = page.sockets;
+  const pause = site(undefined, '2', { mode: 'restricted', reason: 'broker-generation-unconfirmed' });
+  const now = () => [page.said(), page.offered().filter((name) => name!.startsWith('Take control'))];
+  socket.emit(opened);
+  socket.emit(pause);
+  assert.deepEqual(now(), [en('terminal.paused'), []]);
+  socket.emit(site(undefined, '2', { controlGrant: true }));
+  assert.deepEqual(now(), ['Viewing only', ['Take control']]);
+  page.tap('Take control');
+  socket.emit({ ...address, t: 'term.ctl.state', state: 'granted', epoch: 1 });
+  assert.equal(page.said(), 'You have control');
+  for (let time = 0; time < 2; time++) {
+    socket.emit(pause);
+    assert.deepEqual(now(), [en('terminal.paused'), []]);
+  }
+  socket.emit(site(undefined, '2'));
+  assert.deepEqual(now(), [en('control.revoked'), ['Take control again']]);
+});
+
 /** A terminal that was open, and the last thing that the site says of it. */
 function ended(t: TestContext, more: object) {
   const page = open(t);

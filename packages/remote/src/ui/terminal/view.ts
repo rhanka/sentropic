@@ -330,6 +330,9 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     clock.hidden = true;
   }
 
+  /** The site makes sure of its place or of its log: meanwhile it shows nothing more, and gives control to nobody. */
+  const paused = () => options.getConnState?.()?.mode === 'restricted';
+
   /** Says something of the control. During a cut the status speaks of the cut: `standing` says the rest on return. */
   function note(message: MessageKey) {
     if (!onHold) setText(status, message);
@@ -337,6 +340,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
 
   /** What the status says of an open terminal: « You have control » only while a key would arrive, on the output of now. */
   function standing(): MessageKey {
+    if (paused()) return 'terminal.paused';
     if (epoch === undefined) return lost ?? (uncertain ? 'control.unsure' : watching());
     if (uncertain) return 'control.unsure';
     if (syncing) return 'terminal.inputChecking';
@@ -560,7 +564,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     // With a doubt, control can be there with its typing closed: one gesture opens it again.
     const held = epoch !== undefined && !uncertain;
     // A click that starts a flow keeps the button disabled until the flow releases the popup.
-    take.disabled = !!recovery || applying || !mapped || onHold || held || waiting || syncing || ended || (!!stepUpRequest && !detached);
+    take.disabled = !!recovery || applying || !mapped || onHold || paused() || held || waiting || syncing || ended || (!!stepUpRequest && !detached);
     setText(take, takeName());
     release.disabled = epoch === undefined || waiting || ended || onHold;
     const shut = refused !== undefined || ended;
@@ -1193,7 +1197,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   /** The site withdrew control. It is said where it can be taken again: `standing` says it when the terminal is back. */
   function withdraw() {
     fenceWrites('control.revoked');
-    if (mapped) note('control.revoked');
+    if (mapped) note(paused() ? 'terminal.paused' : 'control.revoked');
     refresh();
   }
 
@@ -1525,6 +1529,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     hintUpdated() {
       if (disposed || ended) return;
       armGrantExpiry();
+      if (mapped && !onHold && (paused() || shows(status, 'terminal.paused'))) say(standing());
       refresh();
     },
     hold,
