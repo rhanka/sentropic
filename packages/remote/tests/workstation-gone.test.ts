@@ -1,3 +1,4 @@
+import { openConversation } from './fixtures/ui/browser.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
@@ -48,7 +49,7 @@ function visit(t: TestContext, values: Partial<SiteConnection> = site) {
     /** Its session is open, and has written. */
     opens() {
       this.shares(work);
-      button(f.root, work.name!).click();
+      openConversation(f.root, work.name!).click();
       link().emit(opened);
       link().emit({ ...address, t: 'term.out', firstSeq: 1, lastSeq: 1, seg: 0, segLast: true, dataB64: btoa('hello') });
     },
