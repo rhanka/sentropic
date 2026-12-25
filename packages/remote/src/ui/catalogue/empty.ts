@@ -24,12 +24,6 @@ export function shellQuoted(value: unknown): string | undefined {
   return "'" + value.replaceAll("'", "'\\''") + "'";
 }
 
-export function missingSiteValues(site: Partial<SiteConnection> | undefined): string[] {
-  return fields
-    .filter(([key]) => shellQuoted(site?.[key]) === undefined)
-    .map(([, name]) => name);
-}
-
 export const shareCommand = "h2a remote on 'SESSION_NAME' --confirm on";
 
 /**
@@ -42,41 +36,22 @@ export function restartCommands(site: Partial<SiteConnection> = {}): readonly st
   return [values.map(({ name, value }) => `export ${name}=${value}`).join('\n'), 'h2a remote down', 'h2a remote up --confirm up'];
 }
 
-export function connectCommands(site: SiteConnection): string | undefined {
-  const quoted = fields.map(([key]) => shellQuoted(site[key]));
-  if (quoted.some(value => value === undefined)) return undefined;
-  const [meshId, tenantId, endpoint, enrolmentRef] = quoted as string[];
-  return [
-    'h2a remote identity',
-    `export H2A_REMOTE_MESH_ID=${meshId}`,
-    `export H2A_REMOTE_TENANT_ID=${tenantId}`,
-    `export H2A_REMOTE_ENDPOINT=${endpoint}`,
-    `export H2A_REMOTE_ENROLMENT_REF=${enrolmentRef}`,
-    'h2a remote up --confirm up',
-    'h2a remote status',
-    shareCommand,
-  ].join('\n');
-}
-
 export function sessionEmptyState(doc: Document) {
-  const panel = Object.assign(doc.createElement('section'), { className: 'st-empty-state', hidden: true });
-  const content = Object.assign(doc.createElement('div'), { className: 'st-empty-state__content' });
-  const title = Object.assign(doc.createElement('h2'), { className: 'st-empty-state__title' });
-  const message = Object.assign(doc.createElement('p'), { className: 'st-empty-state__message' });
+  const make = <K extends keyof HTMLElementTagNameMap>(tag: K, className: string) => Object.assign(doc.createElement(tag), { className });
+  const panel = Object.assign(make('section', 'st-empty-state'), { hidden: true });
+  const content = make('div', 'st-empty-state__content');
+  const title = make('h2', 'st-empty-state__title');
+  const message = make('p', 'st-empty-state__message');
   message.setAttribute('aria-live', 'polite');
   content.append(title, message);
   panel.append(content);
-  const snippet = Object.assign(doc.createElement('pre'), { className: 'st-codeSnippet st-typography--align-start', dir: 'ltr' });
-  const code = Object.assign(doc.createElement('code'), { className: 'st-codeSnippet__code' });
-  snippet.append(code);
-  const feedback = Object.assign(doc.createElement('p'), { className: 'st-empty-state__message' });
+  const feedback = make('p', 'st-empty-state__message');
   feedback.setAttribute('role', 'status');
   let site: Partial<SiteConnection> | undefined;
   let commands: string | undefined;
-  let drawnCommands: string | undefined;
-  let drawnLang: string | undefined;
+  let drawn = '';
   let state: { visible: boolean; missing?: Absence; available: boolean; resuming: boolean } = { visible: false, available: false, resuming: false };
-  const copy = action(panel, 'empty.copy', async () => {
+  const copy = action(doc.createElement('div'), 'empty.copy', async () => {
     if (commands === undefined) return;
     const copied = commands;
     const lang = localeOf(doc);
@@ -87,40 +62,36 @@ export function sessionEmptyState(doc: Document) {
     } catch { report('empty.copyFailed'); }
   });
 
-  const render = () => {
-    const lang = localeOf(doc);
-    panel.hidden = !state.visible;
-    if (state.resuming) {
-      setText(title, 'terminal.resuming');
-      commands = undefined;
-      setText(message, 'empty.resuming');
-    } else if (state.missing) {
-      setText(title, 'empty.none');
-      setText(message, state.missing);
-      commands = state.missing === 'workstation.late' ? restartCommands(site)?.join('\n') : undefined;
-    } else if (state.available) {
-      setText(title, 'empty.select');
-      setText(message, 'empty.open');
-      commands = undefined;
-    } else {
-      setText(title, 'empty.waiting');
-      setText(message, 'empty.share');
-      commands = shareCommand;
-    }
-    if (commands !== drawnCommands || lang !== drawnLang) feedback.textContent = '';
-    drawnCommands = commands;
-    drawnLang = lang;
+  function says(key: MessageKey) {
+    const text = make('p', 'st-empty-state__message');
+    setText(text, key);
+    return text;
+  }
+  /** One command for each step. Its number is drawn beside it, and never copied with it. */
+  function block(steps: readonly string[], numbered = true) {
+    const snippet = Object.assign(make('pre', 'st-codeSnippet st-typography--align-start'), { dir: 'ltr' });
+    snippet.append(...steps.map((step, at) =>
+      Object.assign(make('code', 'st-codeSnippet__code' + (numbered ? ' remote-step' : '')), { textContent: at + 1 < steps.length ? step + '\n' : step })));
+    return snippet;
+  }
+
+  function render() {
+    const { visible, missing, available, resuming } = state;
+    panel.hidden = !visible;
+    setText(title, resuming ? 'terminal.resuming' : missing ? 'empty.none' : available ? 'empty.select' : 'empty.waiting');
+    setText(message, resuming ? 'empty.resuming' : missing ?? (available ? 'empty.open' : 'empty.share'));
+    const steps = missing === 'workstation.late' && !resuming ? restartCommands(site) : undefined;
+    commands = !visible || resuming ? undefined : missing ? steps?.join('\n') : available ? undefined : shareCommand;
+    // Drawn again only for something else: a person can be reading these commands, or selecting them.
+    const next = JSON.stringify([localeOf(doc), commands]);
+    if (next === drawn) return;
+    drawn = next;
+    feedback.textContent = '';
     setText(copy, 'empty.copy');
-    if (commands === undefined || !state.visible) {
-      snippet.remove();
-      copy.remove();
-      feedback.remove();
-      feedback.textContent = '';
-    } else {
-      code.textContent = commands;
-      panel.append(snippet, copy, feedback);
-    }
-  };
+    panel.replaceChildren(content, ...(commands === undefined ? [] : steps
+      ? [says('empty.lines'), block(steps), copy, feedback, says('empty.redo'), says('empty.shareAgain'), block([shareCommand])]
+      : [block([commands], false), copy, feedback]));
+  }
 
   return {
     panel,

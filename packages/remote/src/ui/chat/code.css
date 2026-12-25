@@ -45,6 +45,8 @@ st-chat-code-workspace > * { min-inline-size: 0; min-block-size: 0; overflow: au
 st-chat-code-workspace > aside { grid-template-columns: minmax(0, 1fr); }
 /* The list has the whole height of its column. The design system cuts it under 64rem, where its own panels are stacked. */
 #remote-root st-chat-code-workspace > aside > .st-appShell__panelRegion { max-block-size: none; }
+/* A list that has nothing to say leaves no empty band above the card that speaks for it. */
+#remote-root st-chat-code-workspace > aside > st-chat-session-list:has(> :empty) { display: none; }
 @media (max-width: 47.999rem) {
   .st-appShell__body > st-chat-code-workspace { grid-template-columns: minmax(0, 1fr); }
 }
@@ -66,11 +68,16 @@ st-chat-code-workspace > #main-panel {
 }
 #main-panel[data-split=true] { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
 #main-panel > [slot=header-actions] { grid-column: 1 / -1; flex-wrap: wrap; }
-#main-panel > [slot=empty] { grid-row: 1 / -1; align-self: safe center; min-inline-size: 0; }
+#main-panel > [slot=empty] { grid-row: 1 / -1; align-self: safe center; counter-reset: remote-step; min-inline-size: 0; }
 #main-panel pre, #main-panel strong { white-space: pre-wrap; overflow-wrap: anywhere; }
 /* A command stays inside its card on a phone, and all of it can be read: the panel scrolls, not the block. */
 #main-panel > [slot=empty] pre { inline-size: 100%; max-block-size: none; min-inline-size: 0; padding-inline: .875rem; }
 #main-panel > [slot=empty] code { white-space: inherit; }
+#main-panel > [slot=empty] p { text-wrap: balance; }
+/* One numbering for all the steps of the page. A number is not a part of its command: it is never selected nor copied. */
+.remote-step { counter-increment: remote-step; display: block; padding-inline-start: 1.75em; position: relative; }
+.remote-step + .remote-step { margin-block-start: .5em; }
+.remote-step::before { color: var(--st-semantic-text-secondary); content: counter(remote-step); inset-inline-start: 0; position: absolute; user-select: none; }
 #main-panel > [slot=header-actions] strong { flex: 1 1 100%; }
 #main-panel > [slot=header-actions] > div { align-self: start; display: flex; flex-wrap: wrap; gap: var(--st-spacing-1); }
 /* The state of the session has a line of its own under the buttons. On a phone it has the place beside the last one, and its height:
