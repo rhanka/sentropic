@@ -62,7 +62,7 @@ export function createCommands({ choosing, mask, memory, messages, conductor, mo
       if (list.length === 0) return screen.line('notice', TEXTS.noMessage);
       for (const message of list) {
         // The frame says who speaks: a message is never shown as words of the owner.
-        screen.line('notice', TEXTS.messageFrom(visibleLine(message.from), visibleLine(message.at), message.verified));
+        screen.line('notice', TEXTS.messageFrom(visibleLine(message.from), visibleLine(message.at), message.verified, visibleLine(message.id)));
         screen.line('message', message.text);
       }
     },

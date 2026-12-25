@@ -92,7 +92,7 @@ export function createConductor({ settings, messages, screen, mask, state }: Con
       for (const message of found) {
         if (handled.has(message.id)) continue;
         handled.add(message.id);
-        screen.line(message.verified ? 'notice' : 'warning', TEXTS.messageFrom(visibleLine(message.from), visibleLine(message.at), message.verified));
+        screen.line(message.verified ? 'notice' : 'warning', TEXTS.messageFrom(visibleLine(message.from), visibleLine(message.at), message.verified, visibleLine(message.id)));
         screen.line('message', message.text);
         if (message.verified) fresh.push(message);
       }
