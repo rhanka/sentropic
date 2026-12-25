@@ -12,6 +12,7 @@
 - **Conditional Paths**: none
 
 ## Plan / Todo
+- [x] Keep the same boot on a late claim response, including a missing row returning between queries. Verify the real winner still fences its predecessor. Pin the two changed source digests and document the stop contract.
 - [x] Bind both listeners before database work. Refuse HTTP and browser admission except authenticated emergency stops until a successful claim. Nine real PostgreSQL cases passed, including a blocked boot and 30 seconds of refused logins.
 - [x] Report the active stop order on pending and committed connections. Rework the three crash windows around PostgreSQL itself and verify replay, release and handover on nine database cases.
 - [x] Cut paired links silently and refuse with a five-second retry before ready. Send kill only on removal and read its matching reply even behind in-flight data. Covered by 94 startup, composition and wire tests.

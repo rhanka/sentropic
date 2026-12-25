@@ -547,7 +547,8 @@ export class PgControlStateStore implements ControlStateStore {
   snapshot(): ControlStateSnapshot {
     const pending = [...this.#pending.values()];
     const killed = this.#latches.killed || pending.some(order => order.latch === 'killed');
-    const orderId = killed && ([...this.#pending].findLast(([, order]) => order.latch === 'killed')?.[0] ?? this.#orderId);
+    let orderId = killed ? this.#orderId : undefined;
+    for (const [id, order] of this.#pending) if (order.latch === 'killed') orderId = id;
     const quarantined = this.#latches.quarantined || pending.some(order => order.latch === 'quarantined');
     return Object.freeze({
       mode: modeOf(killed, quarantined),
