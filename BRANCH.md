@@ -503,6 +503,7 @@ Each test was run on the broker before its fix and failed there, then passed wit
 - [x] **Forbidden Paths**: `Makefile`, `docker-compose*.yml`, `.cursor/rules/**`, `.github/**`, `packages/remote/src/broker/**`, `packages/remote/src/server/**`
 
 ## Plan / Todo
+- [x] Match the versioned chat stylesheet by path so the fallback composer test still disables native sizing.
 - [x] Integrate #1361 at `fe75d019e9`. A matching open restores the online listing without clearing the reader draft or lifting the input check.
 - [x] Merge `main`, then the branch of #1361: what it removed stays removed.
 - [x] Keep the text of the field when the terminal opened again while this text waited for control.
