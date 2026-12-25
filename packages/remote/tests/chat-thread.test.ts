@@ -334,18 +334,22 @@ const after = (shown: readonly Message[], newer: readonly Message[]) => joined([
 test('who reads after a missing part keeps their line when a newer reading brings this part, and tells all of it as one answer', (t) => {
   const { view, element, render } = mounted(t);
   const place = reader(element);
-  const shown = [...told('t', (turn) => turn.words('First the numbers. ' + LOOK)), { ...told('end', (turn) => turn.words(CHART + ' Done.'))[0], gap: true }];
-  const newer = told('other', (turn) => turn.words(LOOK + ' It is right.\n\n' + CHART + ' Done. Nothing is left.'));
+  const shown = [...told('t', (turn) => turn.words('First the numbers. ' + LOOK)), { ...told('end', (turn) => turn.words(CHART + '\n\nDone.'))[0], gap: true }];
+  const newer = told('other', (turn) => turn.words(LOOK + ' It is right.\n\n' + CHART + '\n\nDone. Nothing is left.'));
   render(shown);
   const [head, tail] = element.props.messages;
-  const whole = `First the numbers. ${LOOK} It is right.\n\n${CHART} Done. Nothing is left.`;
+  const whole = `First the numbers. ${LOOK} It is right.\n\n${CHART}\n\nDone. Nothing is left.`;
   const from = whole.indexOf(CHART);
-  for (const [character, offset] of [[CHART.indexOf('one point'), -40], [(CHART + ' Do').length, -90], [undefined, 25]] as const) {
+  // In the middle of a line, on an empty one, in the last word, then a text that begins in sight.
+  for (const at of [
+    { offset: -40, character: CHART.indexOf('one point'), line: -8 }, { offset: -80, character: CHART.length + 1, line: 3 },
+    { offset: -90, character: (CHART + '\n\nDo').length, line: 0 }, { offset: 25 },
+  ]) {
     render(shown);
-    place.now = { messageId: tail.id, blockId: tail.blocks[0].id, offset, ...(character === undefined ? {} : { character }) };
+    place.now = { messageId: tail.id, blockId: tail.blocks[0].id, ...at };
     view.keep(undefined, () => render(after(shown, newer)));
     assert.equal(element.props.messages[0].blocks[0].text, whole);
-    assert.deepEqual(place.restored.pop(), { messageId: head.id, blockId: head.blocks[0].id, offset, character: from + (character ?? 0) });
+    assert.deepEqual(place.restored.pop(), { ...at, messageId: head.id, blockId: head.blocks[0].id, character: from + (at.character ?? 0) });
   }
 });
 
