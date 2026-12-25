@@ -47,14 +47,22 @@ test('the field says who reads it, as the list names them', async (t) => {
 });
 
 test('the field has one row until its text needs more, also where the sheet cannot do it', async (t) => {
-  const { field, write } = await conversation(t, { old: true });
-  const [LINE, rows] = [24, () => Number(field.rows)];
-  Object.defineProperties(field, { clientHeight: { get: () => rows() * LINE }, scrollHeight: { get: () => field.value.split('\n').length * LINE } });
+  const { field, write, list } = await conversation(t, { old: true });
+  const rows = () => Number(field.rows);
+  let line = 24;
+  Object.defineProperties(field, { clientHeight: { get: () => rows() * line }, scrollHeight: { get: () => field.value.split('\n').length * line } });
   assert.equal(rows(), 1);
   for (const [text, height] of [['one\ntwo\nthree', 3], ['a line\n'.repeat(9), 5], ['one', 1]] as const) {
     write(text);
     assert.equal(rows(), height, text);
   }
+  // The text of before comes back in its field while the terminal is on screen.
+  line = 0;
+  write('one\ntwo');
+  assert.equal(rows(), 1);
+  line = 24;
+  list(3, 'busy');
+  assert.equal(rows(), 2, 'the next drawing gives it its height');
 });
 
 test('several lines leave as one paste when the program can tell it, and never submit before their return', async (t) => {
