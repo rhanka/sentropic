@@ -111,7 +111,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   const conversation = Object.assign(doc.createElement('section'), { id: 'conversation', hidden: true });
   const tabs = doc.createElement('div');
   // The state comes last, and its height does not follow its words: the buttons before it stay under the finger.
-  bar.append(caption, toolbar, tabs, said);
+  bar.append(caption, toolbar, tabs, said, empty.guide);
   mainPanel.append(empty.panel, bar, conversation, detail);
   const workspace = Object.assign(doc.createElement('st-chat-code-workspace'), {
     layout: 'embedded', controlled: true, mainId: mainPanel.id, compactBreakpoint: 768, className: 'st-appShell__body',
@@ -166,6 +166,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   const catalogue = catalogueView(nodes, open);
   /** The workstation of the open session, and under no name the one that is missed when none is there. */
   const absent = absences(() => syncPane());
+  const absence = (nodeId: string) => catalogue.announced ? absent.told(nodeId) : undefined;
   const drafts = draftBook();
   const wideQuery = typeof win?.matchMedia === 'function' ? win.matchMedia('(min-width: 48rem)') : undefined;
   const isWide = () => wideQuery ? wideQuery.matches : (win?.innerWidth ?? 0) >= 768;
@@ -181,7 +182,8 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     }
     active?.absent();
     catalogue.hush(closed || resuming);
-    empty.update(ready && !activeRow && !closed && (resuming ? !catalogue.size : catalogue.announced), absent.told(''), catalogue.available, resuming);
+    empty.update(ready && !activeRow && !closed && (resuming ? !catalogue.size : catalogue.announced),
+      absence(activeRow?.nodeId ?? ''), catalogue.available, resuming);
     if (ready && !activeRow && !closed && !resuming && !catalogue.linked && !unlinkedNotified) {
       unlinkedNotified = true;
       options.onUnlinked?.();
@@ -313,7 +315,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
       stepUp: options.stepUp, close: closeTerminal, reconnect: renew, clock, forget: () => drafts.forget(nodeId, row.sid),
       reopen: () => open(nodeId, catalogue.row(nodeId, row.sid) ?? row),
       getConnState: () => lastConnState, away: () => catalogue.away(nodeId), toolbar,
-      absence: () => catalogue.announced ? absent.told(nodeId) : undefined,
+      absence: () => absence(nodeId),
       sessionAction(action) {
         if (activeRow !== current || drawer) return;
         intent('st-session-action', { id: (workspace as HTMLElement & { activeId?: string }).activeId, action });

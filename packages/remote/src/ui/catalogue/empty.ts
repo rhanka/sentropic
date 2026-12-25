@@ -45,6 +45,9 @@ export function sessionEmptyState(doc: Document) {
   message.setAttribute('aria-live', 'polite');
   content.append(title, message);
   panel.append(content);
+  // The commands beside a session that stays on screen: they unfold under the state that speaks of its workstation.
+  const guide = Object.assign(make('details', 'remote-guide'), { hidden: true });
+  const summary = doc.createElement('summary');
   const feedback = make('p', 'st-empty-state__message');
   feedback.setAttribute('role', 'status');
   let site: Partial<SiteConnection> | undefined;
@@ -77,29 +80,33 @@ export function sessionEmptyState(doc: Document) {
 
   function render() {
     const { visible, missing, available, resuming } = state;
+    const steps = missing === 'workstation.late' && !resuming ? restartCommands(site) : undefined;
     panel.hidden = !visible;
+    guide.hidden = visible || !steps;
+    if (guide.hidden) guide.open = false;
     setText(title, resuming ? 'terminal.resuming' : missing ? 'empty.none' : available ? 'empty.select' : 'empty.waiting');
     setText(message, resuming ? 'empty.resuming' : missing ?? (available ? 'empty.open' : 'empty.share'));
-    const steps = missing === 'workstation.late' && !resuming ? restartCommands(site) : undefined;
-    commands = !visible || resuming ? undefined : missing ? steps?.join('\n') : available ? undefined : shareCommand;
+    commands = steps?.join('\n') ?? (visible && !resuming && !missing && !available ? shareCommand : undefined);
     // Drawn again only for something else: a person can be reading these commands, or selecting them.
-    const next = JSON.stringify([localeOf(doc), commands]);
+    const next = JSON.stringify([localeOf(doc), commands, visible]);
     if (next === drawn) return;
     drawn = next;
     feedback.textContent = '';
     setText(copy, 'empty.copy');
-    panel.replaceChildren(content, ...(commands === undefined ? [] : steps
-      ? [says('empty.lines'), block(steps), copy, feedback, says('empty.redo'), says('empty.shareAgain'), block([shareCommand])]
-      : [block([commands], false), copy, feedback]));
+    setText(summary, 'empty.guide');
+    const shown = steps ? [says('empty.lines'), block(steps), copy, feedback, says('empty.redo'), says('empty.shareAgain'), block([shareCommand])]
+      : commands === undefined ? [] : [block([commands], false), copy, feedback];
+    guide.replaceChildren(summary, ...(visible ? [] : shown));
+    panel.replaceChildren(content, ...(visible ? shown : []));
   }
 
   return {
-    panel,
+    panel, guide,
     setSiteConnection(values: Partial<SiteConnection>) {
       site = values;
       render();
     },
-    /** `missing`: no workstation is there. `resuming`: the site comes back by itself. */
+    /** `visible`: no session is open. `missing`: the workstation is gone. `resuming`: the site comes back by itself. */
     update(visible: boolean, missing: Absence | undefined, available: boolean, resuming: boolean) {
       state = { visible, missing, available, resuming };
       render();
