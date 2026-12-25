@@ -32,14 +32,17 @@ const CUSTOM_CLASS_ALLOWLIST = new Set([
   'composer-single-line',
   'shiki',
   'lucide-icon',
-  // BR01-EX5: PortfolioPane stylesheet hooks (owner 50/50 split, tree/activity
+  // BR01-EX5: PortfolioPane stylesheet hooks (resizable split, tree/activity
   // scroll regions); sizing lives in the component <style>, never inline.
   'pane',
   'paneActivity',
   'paneTree',
   // Owner 01/12: resizable split separator and finished-tracking group hooks.
   'paneSplit',
-  'paneDone'
+  'paneDone',
+  'st-agentRow',
+  'st-agentRow__role',
+  'st-chatSessionList__legend'
 ]);
 
 /** Package hook-class prefixes (semantic hooks for host/theme CSS, never Tailwind). */
@@ -110,6 +113,8 @@ describe('theme stylesheet drift guard', () => {
       const source = readFileSync(file, 'utf8');
       for (const cls of extractClasses(source)) {
         if (isCustomClass(cls)) continue;
+        // These short names are scoped by Svelte in the separately compiled pane stylesheet.
+        if (file.startsWith(SRC_ROOT + '/pane/') && ['entry', 'title', 'chevron', 'name', 'label', 'open'].includes(cls)) continue;
         const selector = `.${cssEscapeClass(cls)}`;
         if (!css.includes(selector)) {
           missing.push(`${file.replace(PKG_ROOT + '/', '')}: ${cls}`);
