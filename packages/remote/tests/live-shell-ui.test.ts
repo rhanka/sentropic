@@ -4,8 +4,9 @@ import { existsSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { GONE_MS } from '../src/ui/catalogue/absence.ts';
 import { mountRemote } from '../src/ui/catalogue/index.ts';
-import { connectCommands, missingSiteValues, shellQuoted } from '../src/ui/catalogue/empty.ts';
+import { restartCommands, shellQuoted } from '../src/ui/catalogue/empty.ts';
 import type { SiteConnection } from '../src/ui/catalogue/empty.ts';
 import type { ConnectionState } from '../src/ui/catalogue/index.ts';
 import { messages } from '../src/ui/i18n/messages.ts';
@@ -28,15 +29,13 @@ const siteConnection: SiteConnection = {
   tenantId: 'tenant-test',
   enrolmentRef: 'enrol-test',
 };
-const connectText = [
-  'h2a remote identity',
+const restartText = [
   "export H2A_REMOTE_MESH_ID='site-test'",
   "export H2A_REMOTE_TENANT_ID='tenant-test'",
   "export H2A_REMOTE_ENDPOINT='wss://remote.example/trunk/v1'",
   "export H2A_REMOTE_ENROLMENT_REF='enrol-test'",
+  'h2a remote down',
   'h2a remote up --confirm up',
-  'h2a remote status',
-  "h2a remote on 'SESSION_NAME' --confirm on",
 ].join('\n');
 
 /** What the site says of itself: it serves, unless a lock or `more` says the contrary. */
@@ -720,7 +719,7 @@ test('should drive split-pane visibility from matchMedia(min-width: 48rem) rathe
   assert.equal(listeners.size, 0);
 });
 
-test('AppChrome switches the setup instructions and copies each confirmed workstation command separately without reconnecting', async (t) => {
+test('AppChrome says that no workstation is there, then copies the command that shares a session, in both languages and without reconnecting', async (t) => {
   const fixture = browserFixture();
   const { root, window } = fixture;
   const { fetchImpl } = makeFetch({
@@ -744,29 +743,29 @@ test('AppChrome switches the setup instructions and copies each confirmed workst
   socket.ready();
   await settleProbe();
   await settleProbe();
-  const commands = connectText;
-  assert.equal(main.querySelector('.st-codeSnippet code')?.textContent, commands);
-  assert.doesNotMatch(main.textContent!, /cluster enroll/);
+  same(main.querySelector('code'), null);
   assert.equal(main.querySelector('.st-empty-state__title')?.textContent, 'No workstation connected.');
   assert.doesNotMatch(root.textContent!, /Waiting for sessions/);
   speak(root, 'fr');
   assert.equal(window.document.documentElement.lang, 'fr');
   assert.equal(main.querySelector('h2')?.textContent, 'Aucun poste connecté.');
+  assert.equal(main.querySelector('.st-empty-state__message')?.textContent, messages['workstation.gone'].fr);
+  socket.emit({ ...snapshotEnd(1, 'studio', 'a'), partCount: 0, totalRows: 0 });
+  const command = "h2a remote on 'SESSION_NAME' --confirm on";
+  assert.equal(main.querySelector('.st-codeSnippet code')?.textContent, command);
+  assert.match(main.querySelector('.st-empty-state__message')?.textContent!, /nom natif/);
+  assert.equal(main.querySelector('h2')?.textContent, 'Aucune session disponible');
   const copied: string[] = [];
   window.navigator.clipboard.writeText = async (value) => { copied.push(value); };
   button(main, 'Copier').click();
   await Promise.resolve();
-  assert.deepEqual(copied, [commands]);
+  assert.deepEqual(copied, [command]);
   assert.equal(main.querySelector('[role=status]')?.textContent, 'Commandes copiées');
   window.navigator.clipboard.writeText = async () => { throw new Error('denied'); };
   button(main, 'Copier').click();
   await Promise.resolve();
   assert.match(main.querySelector('[role=status]')!.textContent!, /manuellement/);
   assert.equal(fixture.sockets.length, 1);
-  socket.emit({ ...snapshotEnd(1, 'studio', 'a'), partCount: 0, totalRows: 0 });
-  assert.equal(main.querySelector('.st-codeSnippet code')?.textContent, "h2a remote on 'SESSION_NAME' --confirm on");
-  assert.match(main.querySelector('.st-empty-state__message')?.textContent!, /nom natif/);
-  assert.equal(main.querySelector('h2')?.textContent, 'Aucune session disponible');
   socket.emit({ t: 'cat.delta', ch: 1, catSeq: 2, nodeId: 'studio', upserts: [work], removes: [] });
   assert.equal(main.querySelector('h2')?.textContent, 'Sélectionner une session');
   button(root, work.name!).click();
@@ -779,36 +778,47 @@ test('AppChrome switches the setup instructions and copies each confirmed workst
   assert.equal(socket.sent.filter((frame) => frame.t === 'term.open').length, 1);
 });
 
-test('should display and copy the connection commands built from the site values returned by the authenticated site', async (t) => {
-  const fixture = desktopFixture();
-  const { fetchImpl } = makeFetch({
-    'GET /auth/session': { status: 200, body: sessionOk },
-    'GET /api/v1/enrollment/site-connection': { status: 200, body: siteConnection },
-  });
-  const shell = await bootstrapRemoteShell(fixture.root, { fetchImpl, connect: fixture.connect, terminal: fixture.terminal });
-  t.after(async () => { shell.dispose(); await fixture.window.happyDOM.close(); });
-  fixture.sockets[0].ready();
-  await settleProbe();
-  await settleProbe();
-  assert.equal(fixture.root.querySelector('.st-codeSnippet code')?.textContent, connectText);
-  assert.doesNotMatch(fixture.root.textContent!, /cluster enroll/);
-  const copied: string[] = [];
-  fixture.window.navigator.clipboard.writeText = async (value) => { copied.push(value); };
-  button(fixture.root, 'Copy').click();
-  await Promise.resolve();
-  assert.deepEqual(copied, [connectText]);
-  await settleProbe();
-  assert.equal(fixture.root.querySelector('.st-empty-state [role=status]')?.textContent, 'Commands copied');
+test('should build the commands of a workstation that is late from the values that the site gives, and none without all of them', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000_000 });
+  const { enrolmentRef, ...production } = siteConnection;
+  for (const [answer, commands] of [
+    [{ status: 200, body: siteConnection }, restartText],
+    // Production sends no enrolment reference (src/server/enrollment-routes.ts).
+    [{ status: 200, body: production }, undefined],
+    [{ status: 200, body: { ...siteConnection, meshId: 7 } }, undefined],
+    [{ status: 404 }, undefined],
+    [undefined, undefined],
+  ] as const) {
+    const fixture = desktopFixture();
+    const { fetchImpl } = makeFetch({
+      'GET /auth/session': { status: 200, body: sessionOk },
+      ...(answer && { 'GET /api/v1/enrollment/site-connection': answer }),
+    });
+    const site: typeof fetch = async (input, init) => {
+      if (!answer && String(input).includes('site-connection')) throw new TypeError('Failed to fetch');
+      return fetchImpl(input, init);
+    };
+    const shell = await bootstrapRemoteShell(fixture.root, { fetchImpl: site, connect: fixture.connect, terminal: fixture.terminal });
+    t.after(async () => { shell.dispose(); await fixture.window.happyDOM.close(); });
+    const panel = fixture.root.querySelector<HTMLElement>('.st-empty-state')!;
+    const shown = () => [panel.querySelector('.st-empty-state__message')!.textContent, panel.querySelector('pre')?.textContent];
+    fixture.sockets[0].ready();
+    await flow();
+    assert.deepEqual(shown(), [messages['workstation.gone'].en, undefined]);
+    t.mock.timers.tick(GONE_MS);
+    assert.deepEqual(shown(), [messages['workstation.late'].en, commands]);
+    if (!commands) for (const value of ['H2A_', enrolmentRef, ...Object.values(production)]) assert.equal(panel.outerHTML.includes(value!), false, value);
+  }
 });
 
 test('should quote a site value so it cannot break out of the shell quotes', () => {
   assert.equal(shellQuoted("a'b$(touch pwned)`id`"), "'a'\\''b$(touch pwned)`id`'");
   assert.equal(shellQuoted('plain-value_1'), "'plain-value_1'");
-  assert.equal(connectCommands({ ...siteConnection, meshId: "x'; rm -rf ~; echo '" }),
-    connectText.replace("'site-test'", "'x'\\''; rm -rf ~; echo '\\'''"));
+  assert.equal(restartCommands({ ...siteConnection, meshId: "x'; rm -rf ~; echo '" })?.join('\n'),
+    restartText.replace("'site-test'", "'x'\\''; rm -rf ~; echo '\\'''"));
 });
 
-test('should refuse a site value with control characters and name each missing value', () => {
+test('should refuse a site value with control characters, and give no command when one is missing', () => {
   assert.equal(shellQuoted('line\nbreak'), undefined);
   assert.equal(shellQuoted('tab\tvalue'), undefined);
   assert.equal(shellQuoted('a\u202eb'), undefined);
@@ -816,14 +826,10 @@ test('should refuse a site value with control characters and name each missing v
   assert.equal(shellQuoted('a\u2028b'), undefined);
   assert.equal(shellQuoted(''), undefined);
   assert.equal(shellQuoted(undefined), undefined);
-  assert.deepEqual(missingSiteValues(siteConnection), []);
-  assert.deepEqual(missingSiteValues({ ...siteConnection, tenantId: undefined }),
-    ['H2A_REMOTE_TENANT_ID']);
-  assert.deepEqual(missingSiteValues({ ...siteConnection, endpoint: 'wss://x/\nbad' }),
-    ['H2A_REMOTE_ENDPOINT']);
-  assert.deepEqual(missingSiteValues(undefined),
-    ['H2A_REMOTE_MESH_ID', 'H2A_REMOTE_TENANT_ID', 'H2A_REMOTE_ENDPOINT', 'H2A_REMOTE_ENROLMENT_REF']);
-  assert.equal(connectCommands({ ...siteConnection, enrolmentRef: '' }), undefined);
+  assert.equal(restartCommands(), undefined);
+  for (const key of ['endpoint', 'meshId', 'tenantId', 'enrolmentRef']) {
+    for (const value of [undefined, '', 'x\nbad']) assert.equal(restartCommands({ ...siteConnection, [key]: value }), undefined, key);
+  }
 });
 
 test('should request the site connection again at the next connection', async (t) => {
@@ -838,35 +844,6 @@ test('should request the site connection again at the next connection', async (t
   assert.equal(calls, 2);
 });
 
-test('should clear the copy feedback when the shown command changes', async (t) => {
-  const fixture = browserFixture();
-  const app = mountRemote(fixture.root, fixture);
-  t.after(async () => { app.dispose(); await fixture.window.happyDOM.close(); });
-  fixture.window.navigator.clipboard.writeText = async () => {};
-  fixture.sockets[0].ready();
-  app.setSiteConnection(siteConnection);
-  button(fixture.root, 'Copy').click();
-  await settleProbe();
-  assert.equal(fixture.root.querySelector('.st-empty-state [role=status]')?.textContent, 'Commands copied');
-  fixture.sockets[0].emit({ ...snapshotEnd(1, 'studio', 'a'), partCount: 0, totalRows: 0 });
-  assert.equal(fixture.root.querySelector('.st-codeSnippet code')?.textContent, "h2a remote on 'SESSION_NAME' --confirm on");
-  assert.equal(fixture.root.querySelector('.st-empty-state [role=status]')?.textContent, '');
-});
-
-test('should show the connection commands again when the connected workstation goes offline', async (t) => {
-  const fixture = browserFixture();
-  const app = mountRemote(fixture.root, fixture);
-  t.after(async () => { app.dispose(); await fixture.window.happyDOM.close(); });
-  fixture.sockets[0].ready();
-  app.setSiteConnection(siteConnection);
-  fixture.sockets[0].emit(snapshotPart(1, 'studio', 'a', [work]));
-  fixture.sockets[0].emit(snapshotEnd(2, 'studio', 'a'));
-  assert.equal(fixture.root.querySelector('.st-empty-state__title')?.textContent, 'Select a session');
-  fixture.sockets[0].emit({ ...snapshotEnd(3, 'studio', 'a2'), partCount: 0, totalRows: 0, offline: true });
-  assert.equal(fixture.root.querySelector('.st-empty-state__title')?.textContent, 'No workstation connected.');
-  assert.equal(fixture.root.querySelector('.st-codeSnippet code')?.textContent, connectText);
-});
-
 test('an empty page says that the site resumes while it holds, and leaves a lock to the card at the top of the page', async (t) => {
   const fixture = browserFixture();
   const app = mountRemote(fixture.root, fixture);
@@ -876,11 +853,10 @@ test('an empty page says that the site resumes while it holds, and leaves a lock
   app.setSiteConnection(siteConnection);
   const panel = fixture.root.querySelector<HTMLElement>('.st-empty-state')!;
   const list = () => [...fixture.root.querySelectorAll('aside [role=status], st-chat-session-list')].map((node) => node.textContent).join('');
-  /** The title and the words of the panel, its commands, and whether it offers to check again. */
-  const shown = () => panel.hidden ? [] : [...panel.querySelectorAll('h2, .st-empty-state__content p')].map((node) => node.textContent)
-    .concat(panel.querySelector('code')?.textContent ?? [], button(panel, messages['empty.again'][fixture.window.document.documentElement.lang === 'fr' ? 'fr' : 'en']).hidden ? [] : 'again');
+  /** The title and the words of the panel, then its command. */
+  const shown = () => panel.hidden ? [] : [...panel.querySelectorAll('h2, .st-empty-state__content p, code')].map((node) => node.textContent);
   const free = shown();
-  assert.deepEqual(free.slice(2), [connectText, 'again']);
+  assert.deepEqual(free, [messages['empty.none'].en, messages['workstation.gone'].en]);
 
   // A silent database, an audit that does not write, and a lock that this page has never heard of: nobody has to do anything.
   for (const more of [{ reason: 'broker-generation-unconfirmed', brokerFencePending: true }, { reason: 'audit-unavailable' }, { control: 'held', latches: ['held'] }]) {
@@ -932,7 +908,7 @@ test('the sessions on screen stay while the site holds or is stopped, and the li
   assert.deepEqual(now(), ['', true, true]);
   socket.emit({ ...snapshotEnd(3, 'studio', 'cut'), partCount: 0, totalRows: 0, offline: true });
   socket.emit(connState([]));
-  assert.deepEqual(now(), [messages['sessions.noWorkstation'].en, false, true]);
+  assert.deepEqual([now(), root.querySelector('.st-empty-state p')!.textContent], [['', false, true], messages['workstation.gone'].en]);
   socket.emit(snapshotPart(4, 'studio', 'b', [work]));
   socket.emit(snapshotEnd(5, 'studio', 'b'));
   assert.deepEqual(now(), ['', false, true]);
