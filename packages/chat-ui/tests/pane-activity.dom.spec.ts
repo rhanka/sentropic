@@ -110,3 +110,17 @@ describe('PaneActivity', () => {
     expect(screen.getByText('Choose A')).not.toBeNull();
   });
 });
+
+it('never infers a complete empty result, an open state, or a missing action', async () => {
+  const base = { scope, scopeLabel: 'opendb', decisions: [decisions[2]], tracking: [{ ...tracking[0], state: undefined }] };
+  const view = render(PaneActivity, { ...base, activeTab: 'decisions', sourceState: 'partial' });
+  expect(screen.queryByText('Aucune décision')).toBeNull();
+  expect(screen.queryByText('Dossier')).toBeNull();
+  expect(screen.queryByText('Réessayer')).toBeNull();
+  await view.rerender({ ...base, activeTab: 'tracking', sourceState: 'ready' });
+  expect(screen.queryByText('open')).toBeNull();
+  expect(screen.getByText('Track T')).not.toBeNull();
+  await view.rerender({ ...base, activeTab: 'tracking', sourceState: 'unavailable' });
+  expect(screen.queryByText('Track T')).toBeNull();
+  expect(screen.getAllByRole('tab')).toHaveLength(2);
+});
