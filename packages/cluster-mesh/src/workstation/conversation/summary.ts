@@ -55,7 +55,7 @@ async function summary(session: ClaudeSession, target: SummaryTarget, polls: Qui
       }
       return !('model' in facts);
     });
-  if (!page?.verified) return null;
+  if (!page?.verified || page.retry) return null;
   const ids = [session.sessionId, target.sid, target.shareRevision, ...page.events.map(event => event.turnId)
     .filter(id => id.length >= 8)];
   let prompt = '';

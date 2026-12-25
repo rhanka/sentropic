@@ -70,6 +70,11 @@ export interface TrunkServer {
 export interface TrunkConnection {
   receive(record: TrunkRecord, encodedCatalogueBytes?: number): void;
   disconnect(): void;
+  /**
+   * RESULTS #15: a ping is still without a pong `QUIET_AFTER_MS` after it left (`true`), then a
+   * pong came (`false`). The link itself stays until its pong timeout.
+   */
+  quiet?(quiet: boolean): void;
 }
 
 export interface TrunkTransport {
@@ -140,6 +145,12 @@ const NONCE_TTL_MS = 60_000;
 const APPLIED_DEADLINE_MS = 15_000;
 const PING_INTERVAL_MS = 15_000;
 const PONG_TIMEOUT_MS = 45_000;
+/**
+ * A pong comes back in one round trip. Without one this long after its ping, the workstation is
+ * told away to its pages, 10 to 25 s after a silent cut instead of 35 to 45 s. A pause of 5 s,
+ * which a link often survives, is never told.
+ */
+const QUIET_AFTER_MS = 10_000;
 const CUSTODY_PROBE_MS = 2_000;
 const KILL_BYE_WAIT_MS = 1_500;
 const REFUSAL_SAMPLE_LIMIT = 5;
@@ -292,6 +303,7 @@ interface Link {
   cancelPreAuth?: () => void;
   cancelPing?: () => void;
   cancelPong?: () => void;
+  cancelQuiet?: () => void;
   cancelProbe?: () => void;
   pendingProbeId?: string;
   awaitingKillBye?: () => void;
@@ -311,6 +323,10 @@ interface Link {
   /** r4 M4: no authority renewal while the link is being probed after a duplicate. */
   authoritySuppressed?: boolean;
   lastPongAt: number;
+  /** The times of the heartbeat pings still without a pong, oldest first. A pong answers one of them. */
+  pings?: number[];
+  /** The broker was told that a ping of this link has no answer. */
+  quiet?: boolean;
   connection?: TrunkConnection;
   live: boolean;
   probing: boolean;
@@ -444,6 +460,8 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
     link.cancelPing = undefined;
     link.cancelPong?.();
     link.cancelPong = undefined;
+    link.cancelQuiet?.();
+    link.cancelQuiet = undefined;
     link.cancelProbe?.();
     link.cancelProbe = undefined;
   }
@@ -471,7 +489,8 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
     code: string,
   ): void {
     if (event !== 'auth-refused' || sampleRefusal()) audit.record(event);
-    emit(link, { t: 'err', ch: 0, code, retryable: false });
+    const retryable = code === 'broker-generation-unconfirmed' || code === 'sync-timeout';
+    emit(link, { t: 'err', ch: 0, code, retryable });
     shutdown(link, 'protocol-error', WS_POLICY_VIOLATION);
   }
 
@@ -481,7 +500,19 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
       link.cancelPing = clock.schedule(PING_INTERVAL_MS, () => {
         link.cancelPing = undefined;
         if (link.closed || !link.live) return;
-        emit(link, { t: 'ping', ch: 0, at: clock.now() });
+        const pingAt = clock.now();
+        // At most three are without answer before the pong timeout: the bound only guards it.
+        link.pings = [...(link.pings ?? []), pingAt].slice(-4);
+        emit(link, { t: 'ping', ch: 0, at: pingAt });
+        if (link.closed) return;
+        // A question without an answer is said at once, not at the end of the pong timeout.
+        link.cancelQuiet?.();
+        link.cancelQuiet = clock.schedule(QUIET_AFTER_MS, () => {
+          link.cancelQuiet = undefined;
+          if (link.closed || !link.live || link.quiet || !link.pings?.includes(pingAt)) return;
+          link.quiet = true;
+          link.connection?.quiet?.(true);
+        });
         armPing();
       });
     };
@@ -687,7 +718,16 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
         }
         return true;
       }
-      if (link.live) reschedulePongTimeout(link);
+      // A pong repeated, or of no ping, answers nothing: the next ping still waits for its own.
+      const answered = link.pings?.indexOf(record.at) ?? -1;
+      if (link.live && answered >= 0) {
+        link.pings = link.pings!.slice(answered + 1);
+        reschedulePongTimeout(link);
+        if (link.quiet) {
+          link.quiet = false;
+          link.connection?.quiet?.(false);
+        }
+      }
       return true;
     }
     if (t === 'bye') {
@@ -747,6 +787,27 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
     return false;
   }
 
+  // An unavailable approval store cannot establish a final identity verdict.
+  // Use the transient authority fault understood by the workstation.
+  function lookup(link: Link, nodeId: string, ref: string, finish: (key: ApprovedKey | undefined) => void) {
+    const unavailable = () => {
+      link.checking = false;
+      if (link.closed || link.probing || link.awaitingKillBye) return;
+      if (hardExpired || clock.now() >= config.v1ExpiresAtMs) return enforceHardExpiry();
+      refuse(link, 'auth-refused', 'broker-generation-unconfirmed');
+    };
+    link.checking = true;
+    let result: ReturnType<typeof config.lookup>;
+    try { result = config.lookup(nodeId, ref); } catch { return unavailable(); }
+    const answered = (key: ApprovedKey | undefined) => {
+      link.checking = false;
+      finish(key);
+    };
+    if (result instanceof Promise) {
+      void result.then(answered, unavailable).catch(() => shutdown(link, 'protocol-error', WS_POLICY_VIOLATION));
+    } else answered(result);
+  }
+
   function receiveAuth(link: Link, record: Record<string, unknown>): void {
     const issued = link.challenge;
     link.challenge = undefined;
@@ -762,20 +823,14 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
       return refuse(link, 'auth-refused', 'authority-support-required');
     }
     const payload = buildSignedAuthPayload(config, issued, record);
-    if (!payload) return refuse(link, 'auth-refused', 'identity-mismatch');
+    if (!payload) return refuse(link, 'auth-refused', 'invalid-record');
 
-    const key = config.lookup(record.nodeId as string, record.enrolmentRef as string);
-    const finish = (approved: ApprovedKey | undefined) => {
+    lookup(link, record.nodeId as string, record.enrolmentRef as string, (approved) => {
       if (link.closed || !preAuth.has(link)) return;
       if (!approved || clock.now() >= approved.expiresAt) return refuse(link, 'auth-refused', 'identity-mismatch');
       if (clock.now() - issued.issuedAt >= NONCE_TTL_MS) return refuse(link, 'auth-refused', 'challenge-expired');
       authenticate(link, payload, sigBytes, approved);
-    };
-    if (key instanceof Promise) {
-      void key.then(finish).catch(() => {
-        if (!link.closed) refuse(link, 'auth-refused', 'identity-mismatch');
-      });
-    } else finish(key);
+    });
   }
 
   function duplicate(link: Link) {
@@ -900,8 +955,7 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
     if (link.closed || link.checking || !link.attachment || !link.approval) return;
     const { nodeId, enrolmentRef: ref } = link.attachment;
     const previous = link.approval;
-    const finish = (key: ApprovedKey | undefined) => {
-      link.checking = false;
+    lookup(link, nodeId, ref, (key) => {
       if (link.closed || link.probing || link.awaitingKillBye) return;
       if (hardExpired || clock.now() >= config.v1ExpiresAtMs) {
         enforceHardExpiry();
@@ -913,12 +967,7 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
         return refuse(link, 'auth-refused', 'public-key-revoked');
       }
       accepted?.();
-    };
-    link.checking = true;
-    const result = config.lookup(nodeId, ref);
-    if (result instanceof Promise) {
-      void result.then(finish, () => finish(undefined)).catch(() => shutdown(link, 'protocol-error', WS_POLICY_VIOLATION));
-    } else finish(result);
+    });
   }
 
   function activate(link: Link) {
@@ -1022,7 +1071,7 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
       // Review #3: arm 60 s pre-auth timeout immediately so idle sockets never lock out the workstation.
       link.cancelPreAuth = clock.schedule(NONCE_TTL_MS, () => {
         link.cancelPreAuth = undefined;
-        if (preAuth.has(link)) refuse(link, 'auth-refused', 'challenge-expired');
+        if (preAuth.has(link)) refuse(link, 'auth-refused', link.checking ? 'broker-generation-unconfirmed' : 'challenge-expired');
       });
 
       const decoder = new FrameDecoder();
@@ -1273,7 +1322,7 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
         emit(link, {
           t: 'err', ch: 0,
           code: reason === 'superseded' ? 'broker-superseded' : 'broker-generation-unconfirmed',
-          retryable: false,
+          retryable: reason !== 'superseded',
         });
         shutdown(link, 'protocol-error', WS_POLICY_VIOLATION);
       }

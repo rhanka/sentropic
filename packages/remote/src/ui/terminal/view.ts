@@ -1,4 +1,4 @@
-import type { BrowserFrame, ControlState, Opened, StepUpPendingFrame } from '../../broker/protocol.ts';
+import type { BrowserFrame, Opened, StepUpPendingFrame } from '../../broker/protocol.ts';
 import { stepUpPendingState } from '../../broker/protocol.ts';
 import type { ConnStateHint } from '../catalogue/conn-state.ts';
 import { inputBytes, inputRecords, ordinal, recordBytes } from '../../broker/flow.ts';
@@ -98,6 +98,18 @@ const WAYS = { retry: 'terminal.retry', take: 'terminal.retry', reconnect: 'link
 const HELD: readonly MessageKey[] = ['control.granted', 'control.unsure', 'control.requesting', 'terminal.inputChecking', 'terminal.resuming', 'terminal.opening'];
 /** What closes the keys, said next to them. */
 const CLOSED: readonly MessageKey[] = ['terminal.keys.check', 'terminal.keys.take', 'terminal.keys.wait'];
+type ExitReason = NonNullable<Extract<BrowserFrame, { t: 'term.exit' }>['reason']>;
+const EXIT_MESSAGES: Readonly<Record<ExitReason, MessageKey>> = {
+  killed: 'lock.killed',
+  'node-quarantined': 'refused.node-quarantined',
+  'public-key-revoked': 'terminal.keyRevoked',
+  'restrictive-pending': 'terminal.restrictionPending',
+  'timebox-expired': 'refused.timebox-expired',
+  'session-expired': 'terminal.sessionExpired',
+  'not-opted-in': 'refused.excluded',
+  'stale-incarnation': 'refused.stale-incarnation',
+  'opt-out': 'terminal.optOut',
+};
 /** An open the workstation leaves unanswered this long ends in a message and a retry. */
 export const OPEN_TIMEOUT_MS = 10_000;
 /** A workstation whose link broke without a word is back at most this long after. A control lasts 30 s. */
@@ -180,8 +192,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   let resuming = false;
   let epoch: number | undefined;
   let syncing = false;
-  // The site answers no request for control on this channel until the workstation has confirmed the last keys.
-  let settling = false;
+  // A known loss can arrive before the workstation answers the sync for this epoch.
+  let settling: number | undefined;
   let waiting = false;
   // Until then, who holds control can be this page itself, from before a cut of its link.
   let keptUntil = 0;
@@ -226,6 +238,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   let cancelAway: (() => void) | undefined;
   // The site no longer knows this channel, or what it was painting is incomplete.
   let mustRequest = false;
+  let waitForListing = false;
   let refused: Refusal | undefined;
   let cutAt: number | undefined;
   let ticking: ReturnType<typeof setInterval> | undefined;
@@ -399,7 +412,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   // waits for it before it answers.
   function request() {
     refused = undefined;
-    settling = false;
+    settling = undefined;
     settleOpen();
     if (mustRequest && !opened) empty();
     mustRequest = false;
@@ -777,7 +790,12 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     // A stale hint that says the grant is held is the only reason not to open it.
     if (stepUp && options.getConnState?.()?.controlGrant !== true) startCeremony();
     refresh();
-    if (!settling) ask();
+    if (settling === undefined) ask();
+  }
+  function settled(previous: number) {
+    if (settling !== previous) return;
+    settling = undefined;
+    ask();
   }
   function ask() {
     const target = address();
@@ -982,7 +1000,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     setText(delivery, 'terminal.inputUncertain');
   }
 
-  function control(frame: ControlState) {
+  function control(frame: Extract<BrowserFrame, { t: 'term.ctl.state' }>) {
     if (!opened || frame.sid !== sid || frame.incarnation !== opened.incarnation || frame.generation !== opened.generation) return;
     if (frame.state === 'granted') {
       if (!waiting || epoch !== undefined) return;
@@ -1003,6 +1021,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       clearStepUpError();
       armGrantExpiry();
     } else if (frame.epoch !== undefined) {
+      if (frame.syncEnded) settled(frame.epoch);
       if (epoch !== frame.epoch) return;
       clearPending();
       epoch = undefined;
@@ -1195,8 +1214,9 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       const before = shown;
       shown = !host.closest('[hidden], [inert]');
       surface.setInputEnabled(keysOpen() && shown);
-      // When a window opens in the same gesture, a browser can keep the new size of the terminal for itself.
-      if (shown && !before) surface.settle?.();
+      // When a window opens in the same gesture, a browser can keep the new size of the terminal for itself. It says nothing
+      // either of a terminal that leaves the screen before its first image.
+      if (shown !== before) surface.settle?.();
     },
     snapshot,
     subscribe(listener: (state: TerminalState) => void) {
@@ -1242,10 +1262,11 @@ export function openTerminal(parent: HTMLElement, options: Options) {
           const firstOpen = !opened;
           const wasResuming = resuming;
           resuming = false;
+          waitForListing = false;
           settleOpen();
           if (!firstOpen && (mapped || wasResuming)) {
             syncing = epoch !== undefined;
-            settling ||= syncing;
+            settling ??= epoch;
             if (syncing) note('terminal.inputChecking');
             if (epoch === undefined) waiting = false;
           }
@@ -1358,7 +1379,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
         }
         case 'term.in.synced':
           if (frame.sid !== sid) return;
-          if (settling) { settling = false; ask(); }
+          settled(frame.epoch);
           if (frame.epoch !== epoch || !syncing) return;
           clearPending();
           if (frame.evicted) markUncertain();
@@ -1382,19 +1403,33 @@ export function openTerminal(parent: HTMLElement, options: Options) {
           return;
         case 'term.exit':
           if (frame.sid !== sid) return;
-          // r4 (M7): a broker-confirmed opt-out arrives as a `term.exit` carrying the
-          // cause and is rendered distinctly from a disconnected or unavailable
-          // workstation; a delayed broker notification is never reported as a
-          // failed local revocation. Any other closure stays cause-less.
-          if (frame.reason === 'opt-out') {
+          if (frame.reason === 'opt-out' || frame.reason === 'not-opted-in') {
             options.forget?.();
             promptBar.clear();
+          }
+          if (frame.reason !== undefined) {
             empty();
             close.focus();
           }
-          finish(frame.reason === 'opt-out' ? 'terminal.optOut' : 'terminal.ended');
+          finish(frame.reason === undefined ? 'terminal.ended' :
+            Object.hasOwn(EXIT_MESSAGES, frame.reason) ? EXIT_MESSAGES[frame.reason] : 'refused.unknown');
           return;
         case 'err': {
+          if (frame.retryable && frame.resuming) {
+            settleOpen();
+            fenceWrites('control.lost-link');
+            if (frame.code === 'broker-superseded' || frame.code === 'recovery-required') waitForListing = true;
+            settling = undefined;
+            mapped = false;
+            resuming = !!opened;
+            if (!opened && frame.code === 'capacity') {
+              note('refused.capacity');
+              setText(reopen, 'terminal.retry');
+              reopen.hidden = false;
+            } else note('terminal.resuming');
+            refresh();
+            return;
+          }
           if (frame.code === 'not-available' && options.away?.()) {
             leaveChannel();
             hold();
@@ -1417,7 +1452,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       revoked = true;
       empty();
       close.focus();
-      setText(status, 'stepUp.restricted');
+      const recovering = waitForListing && options.getConnState?.()?.control === 'recovery-required';
+      setText(status, recovering ? 'terminal.resuming' : 'stepUp.restricted');
       refresh();
     },
     // r4 (M8): controlGrant became false or the state generation changed on this connection —
@@ -1425,7 +1461,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     grantRevoked() {
       if (disposed || ended) return;
       fenceWrites('control.revoked');
-      setText(status, 'control.revoked');
+      setText(status, waitForListing ? 'terminal.resuming' : 'control.revoked');
       refresh();
     },
     // A new conn.state hint arrived: re-evaluate the write controls (grant / lease expiry).
@@ -1467,6 +1503,14 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       waiting = false;
       syncing = false;
       dropConnectionCeremony();
+      // A successor may still be locked. Only back() on a matching
+      // catalogue row can request this cursor on the new connection.
+      if (waitForListing) {
+        onHold = mustRequest = true;
+        say('terminal.resuming');
+        refresh();
+        return;
+      }
       request();
     },
     disconnected() { finish('link.closed'); },

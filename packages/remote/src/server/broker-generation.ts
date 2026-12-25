@@ -38,6 +38,8 @@ export const brokerClaimSql =
   'update remote.v1_control_state set ' +
   'broker_generation = broker_generation + 1, ' +
   'boot_id = $1, ' +
+  "last_stop = case when run_state = 'running' then jsonb_build_object(" +
+  "'reason', 'recovery', 'at', floor(extract(epoch from clock_timestamp()) * 1000)::bigint) else last_stop end, " +
   "recovery_required = recovery_required or (run_state = 'running'), " +
   "run_state = 'running', " +
   'state_generation = state_generation + 1, ' +
@@ -51,10 +53,11 @@ export const brokerClaimSql =
  * AND `run_state = 'running'`, and returns the complete row so the caller
  * merges any newly discovered restrictive transition (§4.3.8 rule 3).
  */
+const runningOwner = "where singleton_id = true and broker_generation = $1 and boot_id = $2 and run_state = 'running' ";
 export const brokerHeartbeatSql =
   'update remote.v1_control_state set heartbeat_at = clock_timestamp() ' +
-  'where singleton_id = true and broker_generation = $1 and boot_id = $2 and run_state = \'running\' ' +
-  'returning *';
+  runningOwner + 'returning *';
+const resumeSql = 'select * from remote.v1_control_state ' + runningOwner + 'for share';
 
 /**
  * Advances the durable fencing watermark after the predecessor barrier. Only a
@@ -80,6 +83,7 @@ export const brokerReleaseSql =
   'where singleton_id = true and broker_generation = $1 and boot_id = $2';
 
 export interface ControlStateFullRow {
+  readonly last_stop?: unknown;
   readonly killed?: boolean;
   readonly quarantined?: boolean;
   readonly recovery_required?: boolean;
@@ -136,11 +140,13 @@ export type BrokerGenerationOutcome =
   /** PostgreSQL was unreachable: the broker serves the emergency plane only. */
   | { readonly kind: 'unavailable' };
 
+type RenewalFailure = 'no-answer' | 'timeout' | 'clock';
+
 export interface BrokerGenerationHooks {
   /** Called once when the generation cannot be confirmed any more (superseded). */
   readonly onSuperseded: () => void;
   /** Called once when the 6 s unconfirmed window elapses. */
-  readonly onGenerationLost: () => void;
+  readonly onGenerationLost: (reason: RenewalFailure) => void;
   /**
    * Called once when the request-anchored authority window expires.
    * `hardExpiry` is true when the window was clamped to the v1 timebox
@@ -148,9 +154,11 @@ export interface BrokerGenerationHooks {
    * then take its single hard-expiry close path (notice, then 1008), not
    * the generation-unconfirmed close.
    */
-  readonly onAuthorityExpired?: (info: { readonly hardExpiry: boolean }) => void;
-  /** Every successful full-row heartbeat: merge newly discovered restrictions. */
-  readonly onHeartbeatRow?: (row: ControlStateFullRow) => void;
+  readonly onAuthorityExpired?: (info: { readonly hardExpiry: boolean; readonly reason: RenewalFailure }) => void;
+  /** A held observation needs a locked row even if the original lease still holds. */
+  readonly needsReconfirmation?: () => boolean;
+  /** Only a locked read can reconfirm observations. Restored authority also updates status hints. */
+  readonly onHeartbeatRow?: (row: ControlStateFullRow, reconfirmed: boolean, restored: boolean) => void;
   /** The predecessor barrier completed and the watermark committed. */
   readonly onBarrierComplete?: (fencedThroughGeneration: number) => void;
 }
@@ -170,6 +178,7 @@ export interface BrokerGenerationOptions {
 }
 
 export type BrokerGenerationPool = Pick<pg.Pool, 'query'> & {
+  connect?: pg.Pool['connect'];
   end?(): Promise<void>;
   on?(event: 'error', listener: (error: Error) => void): unknown;
 };
@@ -206,7 +215,67 @@ export interface BrokerGeneration {
   close(): Promise<void>;
 }
 
-const queryTimeoutMs = 5_000;
+// From the previous request: 2 s + two 1.5 s attempts fit inside
+// 5.9 s minus the two worst-case 250 ms UTC uncertainties.
+const queryTimeoutMs = 1_500;
+const heartbeatTimeout = new Error('heartbeat timeout');
+
+function renewalFailure(error: unknown): RenewalFailure {
+  // The transport timer, TCP and PostgreSQL's statement timeout can race.
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  return error === heartbeatTimeout || code === 'ETIMEDOUT' || code === '57014' ? 'timeout' : 'no-answer';
+}
+
+/** One deadline covers checkout and execution. Only the winner can return a row. */
+async function heartbeatQuery(pool: BrokerGenerationPool, clock: BrokerClock, generation: number, boot: string,
+  resuming: () => boolean, accept: (row: ControlStateFullRow | undefined, locked: boolean) => void) {
+  const elapsed = () => clock.monotonicMs?.() ?? performance.now();
+  const deadline = elapsed() + queryTimeoutMs;
+  let client: pg.PoolClient | undefined;
+  let finished = false;
+  let reusable = false;
+  let cancel!: () => void;
+  let onError!: (error: Error) => void;
+  const failure = new Promise<never>((_, reject) => {
+    onError = reject;
+    cancel = clock.schedule(queryTimeoutMs, () => reject(heartbeatTimeout));
+  });
+  async function query() {
+    // Production uses a single pg connection. Query-only test ports have
+    // no client to release, but their answers have the same deadline.
+    if (pool.connect) {
+      const acquired = await pool.connect();
+      if (finished || elapsed() >= deadline) {
+        acquired.release(true);
+        throw heartbeatTimeout;
+      }
+      client = acquired;
+      client.once('error', onError);
+    }
+    return (client ?? pool).query<ControlStateFullRow>(brokerHeartbeatSql, [generation, boot]);
+  }
+  try {
+    let result = await Promise.race([query(), failure]);
+    // After a stalled event loop the socket can run before the overdue timer.
+    if (elapsed() >= deadline) throw heartbeatTimeout;
+    const reconfirming = result.rows.length > 0 && resuming();
+    if (reconfirming && client) {
+      // The UPDATE can have committed before a takeover or stop while its
+      // reply was in transit. At reopening only, hold the current row through
+      // synchronous acceptance. Closing this client releases the read lock.
+      await Promise.race([client.query(`begin; set local idle_in_transaction_session_timeout = '${queryTimeoutMs}ms'`), failure]);
+      if (elapsed() >= deadline) throw heartbeatTimeout;
+      result = await Promise.race([client.query<ControlStateFullRow>(resumeSql, [generation, boot]), failure]);
+      if (elapsed() >= deadline) throw heartbeatTimeout;
+    } else reusable = true;
+    accept(result.rows[0], reconfirming && !!client);
+  } finally {
+    finished = true;
+    cancel();
+    client?.removeListener('error', onError);
+    client?.release(!reusable);
+  }
+}
 
 function toNumber(value: number | string | null | undefined): number {
   const parsed = Number(value ?? 0);
@@ -223,7 +292,7 @@ export function createBrokerGeneration(options: BrokerGenerationOptions = {}): B
   const pool: BrokerGenerationPool = options.pool ?? new pg.Pool({
     ...(options.connectionString === undefined ? {} : { connectionString: options.connectionString }),
     max: 1,
-    connectionTimeoutMillis: 2_000,
+    connectionTimeoutMillis: queryTimeoutMs,
     query_timeout: queryTimeoutMs,
     statement_timeout: queryTimeoutMs,
   });
@@ -246,11 +315,14 @@ export function createBrokerGeneration(options: BrokerGenerationOptions = {}): B
   let barrierDone = false;
   let barrierBootDeadline: number | null = null;
   let clockUnqualified = false;
+  let lastFailure: RenewalFailure | undefined;
   // MINOR-6: once shutdown begins, completions landing late fence silently —
   // they must not fire the superseded hook during an orderly stop.
   let closeBegun = false;
   let lastSample: QualifiedClockSample | null = null;
+  let lastMonotonicMs: number | undefined;
   let beatInFlight = false;
+  let nextHeartbeatAt = 0;
   let cancelHeartbeat: (() => void) | undefined;
   let cancelWatchdog: (() => void) | undefined;
   let cancelBarrier: (() => void) | undefined;
@@ -297,12 +369,12 @@ export function createBrokerGeneration(options: BrokerGenerationOptions = {}): B
     if (!closeBegun) options.hooks?.onSuperseded();
   }
 
-  function mergeRow(row: ControlStateFullRow): void {
+  function mergeRow(row: ControlStateFullRow, reconfirmed = false, restored = false): void {
     if (row.state_generation !== undefined) stateGeneration = Math.max(stateGeneration, toNumber(row.state_generation));
     if (row.fenced_through_generation !== undefined) {
       fencedThroughGeneration = Math.max(fencedThroughGeneration, toNumber(row.fenced_through_generation));
     }
-    options.hooks?.onHeartbeatRow?.(row);
+    options.hooks?.onHeartbeatRow?.(row, reconfirmed, restored);
   }
 
   /**
@@ -334,40 +406,50 @@ export function createBrokerGeneration(options: BrokerGenerationOptions = {}): B
   }
 
   async function beat(): Promise<void> {
-    if (closed || brokerGeneration === null || superseded || beatInFlight) return;
+    if (closed || brokerGeneration === null || bootId === null || superseded || beatInFlight) return;
     beatInFlight = true;
     try {
-      // Qualified sample captured BEFORE the request is submitted (§4.3.9).
-      const requestSample = qualifiedSample();
-      if (requestSample === null) {
-        clockUnqualified = true;
-        confirmed = false;
-      } else {
-        clockUnqualified = false;
-        const result = await pool.query<ControlStateFullRow>(brokerHeartbeatSql, [brokerGeneration, bootId]);
-        const receivedAtMs = clock.now();
-        if (result.rows.length === 0) {
-          fenceSelf();
+      for (let attempt = 0; attempt < 2; attempt++) {
+        nextHeartbeatAt = clock.now() + heartbeatMs;
+        const requestSample = qualifiedSample();
+        if (requestSample === null) {
+          clockUnqualified = true;
+          lastFailure = 'clock';
+          confirmed = false;
           return;
         }
-        const row = result.rows[0];
-        // MINOR-4: the authority window is installed BEFORE the row merge, so
-        // the heartbeat hook (which renews native authority on every live
-        // link) reads the fresh window instead of lagging one heartbeat
-        // behind. The merge itself still carries the full durable row.
-        // m1-r2: a heartbeat landing in [expires-bound, expires) must not
-        // confirm — it would resurrect a clamped window the watchdog may
-        // already have announced as hard-expired (checkUnconfirmed resets
-        // the latch on `confirmed`). A response arriving after its window
-        // (`receivedAtMs >= expires`) keeps the legacy M3 behaviour: nothing
-        // is installed, the expired anchored window stays put for inspection.
-        const expires = windowExpiresAt(requestSample);
-        const inBoundWindow = receivedAtMs < expires &&
-          receivedAtMs + requestSample.utcErrorBoundMs >= expires;
-        installAuthority(requestSample, receivedAtMs);
-        confirmed = !inBoundWindow;
-        if (confirmed) lastConfirmedAt = receivedAtMs;
-        mergeRow(row);
+        clockUnqualified = false;
+        let applying = false;
+        try {
+          await heartbeatQuery(pool, clock, brokerGeneration, bootId, () => {
+            // A socket can beat an overdue watchdog. Retire expired grants first.
+            checkAuthority();
+            return !confirmed || authorityBootDeadline === null || clockUnqualified ||
+              options.hooks?.needsReconfirmation?.() === true;
+          }, (row, locked) => {
+            applying = true;
+            if (!row) return fenceSelf();
+            // The extra read can itself straddle the previous window.
+            if (locked) checkAuthority();
+            const receivedAtMs = clock.now();
+            const wasConfirmed = confirmed;
+            // The row hook renews native links using the newly installed window.
+            confirmed = installAuthority(requestSample, receivedAtMs);
+            if (confirmed) {
+              lastConfirmedAt = receivedAtMs;
+              lastFailure = undefined;
+            }
+            mergeRow(row, confirmed && locked, confirmed && !wasConfirmed);
+          });
+          return;
+        } catch (error) {
+          if (applying) throw error; // Never retry a partially applied row.
+          lastFailure = renewalFailure(error);
+          // The previous authority still has its original deadlines while we retry.
+          if (attempt === 0 && started && !closed) continue;
+          confirmed = false;
+          return;
+        }
       }
     } catch {
       confirmed = false;
@@ -391,7 +473,7 @@ export function createBrokerGeneration(options: BrokerGenerationOptions = {}): B
     lostAnnounced = true;
     authorityExpiresAtMs = null;
     authorityBootDeadline = null;
-    options.hooks?.onGenerationLost();
+    options.hooks?.onGenerationLost(clockUnqualified ? 'clock' : lastFailure ?? 'timeout');
   }
 
   /** Authority-expiry watchdog: an expired window cannot be extended by a late heartbeat. */
@@ -412,7 +494,7 @@ export function createBrokerGeneration(options: BrokerGenerationOptions = {}): B
     authorityExpiresAtMs = null;
     authorityBootDeadline = null;
     confirmed = false;
-    options.hooks?.onAuthorityExpired?.({ hardExpiry });
+    options.hooks?.onAuthorityExpired?.({ hardExpiry, reason: hardExpiry ? 'clock' : lastFailure ?? 'timeout' });
     checkUnconfirmed();
   }
 
@@ -460,6 +542,7 @@ export function createBrokerGeneration(options: BrokerGenerationOptions = {}): B
   return {
     async claim() {
       bootId = randomBytes(16).toString('hex');
+      nextHeartbeatAt = clock.now() + heartbeatMs;
       const requestSample = qualifiedSample();
       try {
         const result = await pool.query<ClaimRow>(brokerClaimSql, [bootId]);
@@ -514,10 +597,11 @@ export function createBrokerGeneration(options: BrokerGenerationOptions = {}): B
       if (started || closed) return;
       started = true;
       const arm = () => {
-        cancelHeartbeat = clock.schedule(heartbeatMs, () => {
+        // Keep beats sequential without adding the last round trip to the pause.
+        cancelHeartbeat = clock.schedule(Math.max(0, nextHeartbeatAt - clock.now()), () => {
           cancelHeartbeat = undefined;
           void beat().finally(() => {
-            if (!closed) arm();
+            if (started && !closed && !superseded && brokerGeneration !== null) arm();
           });
         });
       };
@@ -528,7 +612,7 @@ export function createBrokerGeneration(options: BrokerGenerationOptions = {}): B
           checkUnconfirmed();
           checkAuthority();
           runBarrier();
-          if (!closed) armWatchdog();
+          if (started && !closed) armWatchdog();
         });
       };
       armWatchdog();
@@ -563,6 +647,8 @@ export function createBrokerGeneration(options: BrokerGenerationOptions = {}): B
       }
       clockUnqualified = false;
       const previous = lastSample;
+      const previousMonotonicMs = lastMonotonicMs;
+      lastMonotonicMs = clock.monotonicMs?.();
       lastSample = sample;
       if (previous === null) return true;
       const bootDelta = sample.bootTimeMs - previous.bootTimeMs;
@@ -570,6 +656,10 @@ export function createBrokerGeneration(options: BrokerGenerationOptions = {}): B
       const tolerance = previous.utcErrorBoundMs + sample.utcErrorBoundMs +
         bootDelta * 0.002 + 20;
       if (bootDelta < 0 || Math.abs(utcDelta - bootDelta) > tolerance) return false;
+      // During suspend UTC and BOOTTIME can advance together. The Linux
+      // monotonic clock pauses, unlike a slow DB or a stalled event loop.
+      if (previousMonotonicMs !== undefined && lastMonotonicMs !== undefined &&
+          bootDelta - (lastMonotonicMs - previousMonotonicMs) > tolerance) return false;
       return true;
     },
 
@@ -588,6 +678,7 @@ export function createBrokerGeneration(options: BrokerGenerationOptions = {}): B
     },
 
     stop() {
+      started = false;
       cancelHeartbeat?.();
       cancelHeartbeat = undefined;
       cancelWatchdog?.();

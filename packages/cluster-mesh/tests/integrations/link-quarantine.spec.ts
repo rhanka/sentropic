@@ -69,7 +69,12 @@ function pair(first: 'normal' | 'lost' | 'late and lost' | 'quarantine at activa
         if (!route.reachable) return;
         wire.push(() => {
           if (sockets.length === 1 && Buffer.from(data as Uint8Array).includes('"state.applied"')) {
-            if (first === 'late and lost') elapsed += 3000;
+            if (first === 'late and lost') {
+              // The workstation sees the loss while state.applied is still in flight.
+              route.reachable = false;
+              route.fail();
+              elapsed += 3000;
+            }
             if (first === 'quarantine at activation') void controlState.restrict('quarantined');
           }
           send(data as Uint8Array);
@@ -96,7 +101,8 @@ function pair(first: 'normal' | 'lost' | 'late and lost' | 'quarantine at activa
   client.watchWorkerLifetime(vi.fn(), ended);
   client.start();
   tick(0);
-  if (first !== 'quarantine at activation') expect(client.getState()).toBe(dropActivation ? 'syncing' : 'ready');
+  if (first === 'late and lost') expect(client.getState()).toBe('disconnected');
+  else if (first !== 'quarantine at activation') expect(client.getState()).toBe(dropActivation ? 'syncing' : 'ready');
   return { client, box, sockets, site, tick, controlState, ended, until: (ms: number) => tick(ms - elapsed),
     loseAuthority(ms: number) { unavailableUntil = elapsed + ms; site.closeTrunk('unconfirmed'); tick(0); },
     unlock: () => controlState.permit('unquarantine', controlState.snapshot().stateGeneration, computeKeyFingerprint(publicKey)),
@@ -142,6 +148,9 @@ it('protects the first link when the broker activated but its state.active never
   until(45_000);
   expect(site.activeLinkCount()).toBe(0);
   until(47_000);
+  expect(sockets).toHaveLength(1);
+  // The 47 s guard starts after the 50 ms drain following authority expiry at 5.8 s.
+  until(52_850);
   expect(client.getState()).toBe('ready');
   client.stop();
 });

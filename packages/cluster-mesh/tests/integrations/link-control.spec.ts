@@ -1,5 +1,5 @@
 import { expect, it, onTestFinished, vi } from 'vitest';
-import { scenario } from '../../../remote/tests/fixtures/broker/scenario.ts';
+import { attachment, b64, output, scenario } from '../../../remote/tests/fixtures/broker/scenario.ts';
 import { createStaticTrunkContractProvider } from '../../src/workstation/local/h2a/runtime/remote-agent/trunk-contract.js';
 import { controls, identity, settle } from '../workstation/fixtures/control-link.js';
 
@@ -60,25 +60,83 @@ it('answers a stale command with the attached identity and keeps code-only error
   expect(frames[0]).toEqual({ ...identity, ch: 2, t: 'err', code: legacy.code, retryable: false });
 });
 
-it('offers a retry after catalogue expiry without withdrawing the share, even on an older broker', async () => {
-  const { node, page, command, reply } = await terminal();
-  page.acquire();
+function expectObservationToResume(
+  { site, node, page, reply }: Awaited<ReturnType<typeof terminal>>,
+  refusal: Record<string, unknown>,
+) {
+  const first = node.socket.last('term.open');
+  page.credit(1);
+  page.credit();
+  reply(refusal);
+  node.receive({ t: 'term.close', ch: first.ch, sid: identity.sid });
+  expect(page.socket.last('err')).toMatchObject({ ch: 2, code: 'not-available', retryable: true, resuming: true });
+
+  // The fresh catalogue alone cannot reopen the channel. The locked heartbeat must also succeed.
+  const share = { ...identity, operable: true, workStatus: 'idle' };
+  const refresh = {
+    v: 1, ch: 1, s: 3, catSeq: 3, t: 'cat.delta', nodeId: attachment.nodeId,
+    upserts: [share], removes: [],
+  } as const;
+  node.receive(refresh, Buffer.byteLength(JSON.stringify(refresh)));
+  expect(page.socket.last('cat.snapshot.part').rows).toMatchObject([share]);
+  expect(node.socket.all('term.open')).toHaveLength(1);
+  expect(site.service.needsReconfirmation()).toBe(true);
+
+  site.service.reconfirmObservations();
+  expect(site.service.needsReconfirmation()).toBe(false);
+  const retry = node.socket.last('term.open');
+  expect(retry.ch).not.toBe(first.ch);
+  expect(retry).toMatchObject({ ...identity, mode: 'observe' });
+  expect(page.socket.all('term.opened')).toHaveLength(1);
+  node.opened(retry.ch);
+  expect(page.socket.all('term.opened')).toHaveLength(2);
+  expect(page.socket.last('term.opened')).toMatchObject({ ...identity, ch: 2, holderKind: 'none' });
+
+  node.receive({
+    t: 'term.out', ch: retry.ch, sid: identity.sid, incarnation: identity.incarnation,
+    firstSeq: 1, lastSeq: 1, seg: 0, segLast: true, dataB64: b64(output),
+  });
+  expect(page.socket.all('term.out')).toMatchObject([{ ch: 2, sid: identity.sid, dataB64: b64(output) }]);
+  expect(node.socket.all('term.open')).toHaveLength(2);
+  expect(node.socket.all('term.ctl')).toMatchObject([{ ch: first.ch, action: 'acquire' }]);
+  expect(node.socket.all('term.in.sync')).toEqual([]);
+  expect(page.socket.all('term.exit')).toEqual([]);
+  expect(page.socket.closed).toBeUndefined();
+  expect(node.socket.closed).toBeUndefined();
+}
+
+it('resumes the same share on broker reconfirmation after catalogue expiry without a second page open', async () => {
+  const session = await terminal();
   const { send, frames, withShareAllowed, connect } = controls();
-  withShareAllowed.mockReturnValue({ allowed: false, reason: 'catalogue-stale' });
-  send(command());
+  session.page.acquire();
+  withShareAllowed.mockReturnValueOnce({ allowed: false, reason: 'catalogue-stale' });
+  send(session.command());
   await settle();
   expect(connect).not.toHaveBeenCalled();
   expect(frames).toEqual([{ ...identity, ch: 2, t: 'err', code: 'catalogue-stale', retryable: true }]);
+  expectObservationToResume(session, frames[0]);
+});
+
+it('resumes observation without the old control lease when the catalogue expires during resize', async () => {
+  const session = await terminal();
+  const { node, page, command, reply } = session;
+  const { send, frames, withShareAllowed } = controls();
+  page.acquire();
+  send(command());
+  await settle();
   reply(frames[0]);
-  node.receive({ t: 'term.close', ch: 2, sid: identity.sid });
-  const error = page.socket.last('err');
-  expect(error).toMatchObject({ ch: 2, retryable: true });
-  // Older sites map unfamiliar codes to not-available. Both sites allow a fresh open.
-  expect(['not-available', 'catalogue-stale']).toContain(error.code);
-  expect(page.socket.all('term.exit')).toEqual([]);
-  page.open();
-  expect(node.socket.all('term.open')).toHaveLength(2);
-  expect(node.socket.closed).toBeUndefined();
+  expect(page.socket.last('term.ctl.state')).toMatchObject({ state: 'granted', epoch: 1 });
+
+  withShareAllowed.mockReturnValueOnce({ allowed: false, reason: 'catalogue-stale' });
+  page.send({ t: 'term.resize', ch: 2, sid: identity.sid, cols: 100, rows: 30 });
+  send({ ...node.socket.last('term.resize'), v: 1, s: 2 });
+  expect(frames[1]).toMatchObject({ t: 'err', code: 'catalogue-stale', retryable: true });
+  expectObservationToResume(session, frames[1]);
+  expect(page.socket.last('term.ctl.state')).toMatchObject({ state: 'released', epoch: 1 });
+  expect(node.socket.all('term.resize')).toHaveLength(1);
+  page.type(1, 1);
+  expect(page.socket.last('term.in.ack')).toMatchObject({ result: 'refused', reason: 'stale-epoch' });
+  expect(node.socket.all('term.in')).toEqual([]);
 });
 
 it('stamps the answering channel on refusals during and after another acquire', async () => {

@@ -491,7 +491,7 @@ test('SAT-06: write-ahead audit outage fails mutating ops closed, releases lease
   // mints a FRESH ceremony (nothing is forwarded until a new proof is consumed),
   // then resize fails closed when audit breaks again -> release still works.
   h.setAuditMode('ok');
-  h.broker.resetAuditHealthy();
+  assert.equal(await h.broker.probeAudit(), true);
   const acquireForwardsBefore = h.trunkFrames.filter((f) => f.t === 'term.ctl' && f.action === 'acquire').length;
   a.conn.receive({ t: 'term.ctl', ch: 2, sid: 'sess-1', generation: 1, incarnation: 'inc-1', action: 'acquire' });
   await new Promise((r) => setTimeout(r, 15));
@@ -507,7 +507,8 @@ test('SAT-06: write-ahead audit outage fails mutating ops closed, releases lease
   h.setAuditMode('throw');
   a.conn.receive({ t: 'term.resize', ch: 2, sid: 'sess-1', cols: 120, rows: 40 });
   await new Promise((r) => setTimeout(r, 15));
-  assert.equal(a.frames.findLast((f) => f.t === 'err')?.code, 'audit-unavailable');
+  const denied = a.frames.findLast((f) => f.t === 'err');
+  assert.deepEqual([denied?.code, denied?.retryable, denied?.resuming], ['audit-unavailable', true, true]);
   assert.equal(h.trunkFrames.filter((f) => f.t === 'term.resize').length, 0);
 
   const drained = h.broker.drain();
@@ -895,6 +896,14 @@ test('r4 §2.4 frozen recovery HTTP contract: challenge refused before the barri
 
   function mint(op: 'resume-after-unclean') {
     const ws = connectWs();
+    const state = ws.frames.find(f => f.t === 'conn.state');
+    const { killed, updatedAtMs } = controlState.snapshot();
+    const code = killed ? 'killed' : 'recovery-required';
+    assert.equal(state?.reason, code);
+    assert.deepEqual(state?.lastStop, { reason: killed ? 'owner-kill' : 'recovery', at: updatedAtMs });
+    ws.conn.receive({ t: 'term.open', ch: 2, sid: 's1', nodeId: 'node', mode: 'observe', afterSeq: null,
+      receivedSegBytes: 0, cols: 80, rows: 24 });
+    assert.deepEqual(ws.frames.at(-1), { v: 1, s: 2, t: 'err', ch: 2, code, retryable: !killed });
     ws.conn.receive({ t: 'ctl.recover', ch: 0, op });
     const chal = ws.frames.findLast((f) => f.t === 'ctl.recover.state');
     assert.ok(chal && chal.t === 'ctl.recover.state' && chal.state === 'step-up-required' && chal.recoveryChallengeId);
@@ -1375,12 +1384,13 @@ test('MAJOR-2: a workstation granted arriving after invalidation installs no lea
   });
   await new Promise((r) => setTimeout(r, 15));
 
-  // No lease, no fake "in control": the browser answers with a loss state and
-  // the workstation epoch is released for the next legitimate acquire.
+  // No lease, no fake "in control": the browser, which has no epoch yet, is answered with one
+  // refusal that names none, and the workstation epoch is released for the next legitimate acquire.
   assert.equal(a.frames.some((f) => f.t === 'term.ctl.state' && f.state === 'granted'), false);
   const loss = a.frames.findLast((f) => f.t === 'term.ctl.state');
   assert.ok(loss && loss.t === 'term.ctl.state');
-  assert.equal(loss.state, 'released');
+  const { reason, epoch } = loss as { reason?: string; epoch?: number };
+  assert.deepEqual([loss.state, reason, epoch], ['refused-step-up-required', 'step-up-required', undefined]);
   const release = h.trunkFrames.findLast((f) => f.t === 'term.ctl' && f.action === 'release');
   assert.ok(release && release.t === 'term.ctl');
   assert.equal(release.epoch, 1);

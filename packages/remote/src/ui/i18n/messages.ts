@@ -158,21 +158,65 @@ export const messages = {
   'sessions.unnamed': { en: 'Unnamed session', fr: 'Session sans nom' },
   // The name of last resort, « Claude, 14:51 ».
   'sessions.startedAt': { en: '{agent}, {time}', fr: '{agent}, {time}' },
-  'sessions.needsYou': { en: 'Your answer is needed', fr: 'À toi de répondre' },
+  // Those with a red sign: they wait for an answer, are blocked or go no further.
+  'sessions.needsYou': { en: 'Needs you', fr: 'Ont besoin de toi' },
   'sessions.others': { en: 'Other sessions', fr: 'Autres sessions' },
   'sessions.unread': { en: 'New activity', fr: 'Nouvelle activité' },
+  // Said before the hour at the end of a row, for a screen reader.
+  'sessions.progress': { en: 'last progress', fr: 'dernier progrès' },
+  // What is left, never what is used. A window of the quota is named in brackets: « 5 h 58 % » would read as an hour.
+  'sessions.context': { en: 'context left: {left}%', fr: 'contexte\u00a0: reste {left}\u00a0%' },
+  'sessions.quota': { en: 'quota left: {windows}', fr: 'quota\u00a0: reste {windows}' },
+  'quota.left': { en: '{left}%\u00a0({window})', fr: '{left}\u00a0%\u00a0({window})' },
+  'quota.over': { en: '0%\u00a0({window}, back {time})', fr: '0\u00a0%\u00a0({window}, retour {time})' },
+  'quota.five_hour': { en: '5\u00a0h', fr: '5\u00a0h' },
+  'quota.seven_day': { en: '7\u00a0d', fr: '7\u00a0j' },
+  'quota.spend_limit': { en: 'spending', fr: 'dépense' },
+  // Behind a gateway, the model that answered in place of the one that was asked.
+  'sessions.served': { en: 'served by {model}', fr: 'servi par {model}' },
+  'sessions.seat': { en: 'seat\u00a0{seat}', fr: 'siège\u00a0{seat}' },
+  'sessions.gateway': { en: 'gateway: {state}', fr: 'passerelle\u00a0: {state}' },
+  'gateway.off': { en: 'none', fr: 'aucune' },
+  'gateway.idle': { en: 'idle', fr: 'au repos' },
+  'gateway.active': { en: 'active', fr: 'active' },
+  'gateway.rate-limited': { en: 'limit reached', fr: 'limite atteinte' },
+  'gateway.unavailable': { en: 'unavailable', fr: 'indisponible' },
+  'gateway.unknown': { en: 'state unknown', fr: 'état inconnu' },
+  // None is said too, in fewer words: a figure that is not there is unknown. A number comes after its words, which are then
+  // right for one or many. Neither count of the jobs is a part of the other.
+  'sessions.messages': { en: 'messages waiting:\u00a0{count}', fr: 'messages en attente\u00a0:\u00a0{count}' },
+  'sessions.messagesNone': { en: 'messages:\u00a00', fr: 'messages\u00a0:\u00a00' },
+  'sessions.jobs': { en: 'open jobs:\u00a0{open}, to\u00a0check:\u00a0{attention}', fr: 'travaux ouverts\u00a0:\u00a0{open}, à\u00a0voir\u00a0:\u00a0{attention}' },
+  'sessions.jobsNone': { en: 'jobs:\u00a00', fr: 'travaux\u00a0:\u00a00' },
+  // Once under the list, for the figures that its rows show.
+  'sessions.sampled': {
+    en: 'Gateway, messages from other agents and jobs: read about every 30\u00a0s, not live.',
+    fr: 'Passerelle, messages d’autres agents et travaux\u00a0: relevés toutes les 30\u00a0s environ, pas en direct.',
+  },
+  'sessions.overlap': { en: 'An open job can also be one to check.', fr: 'Un travail ouvert peut aussi être à voir.' },
+  'sessions.seats': { en: 'On one workstation, same seat means same quota.', fr: 'Sur un même poste, même siège veut dire même quota.' },
   'sessions.requestsOne': { en: '{count} request', fr: '{count} demande' },
   'sessions.requests': { en: '{count} requests', fr: '{count} demandes' },
   'sessions.sharingOff': { en: 'Sharing off', fr: 'Partage désactivé' },
   'sessions.unavailable': { en: 'Unavailable', fr: 'Indisponible' },
   'sessions.omittedOne': { en: '{count} session omitted', fr: '{count} session omise' },
   'sessions.omitted': { en: '{count} sessions omitted', fr: '{count} sessions omises' },
-  // What a person has to know of a session. A quiet one says nothing.
+  // The names of the signs of a session, for a screen reader and under a mouse: no word of them is on the row.
+  'work.finished': { en: 'finished', fr: 'terminé' },
   'work.waiting': { en: 'waiting for your answer', fr: 'attend ta réponse' },
-  'work.working': { en: 'working', fr: 'au travail' },
-  'work.paused': { en: 'paused', fr: 'en pause' },
   'work.blocked': { en: 'blocked', fr: 'bloqué' },
-  'work.done': { en: 'done', fr: 'terminé' },
+  'work.stuck': { en: 'stuck', fr: 'n’avance plus' },
+  'work.stalled': { en: 'no recent progress', fr: 'sans progrès récent' },
+  'work.working': { en: 'working', fr: 'au travail' },
+  'work.background': { en: 'waiting for a background task', fr: 'attend une tâche de fond' },
+  'work.paused': { en: 'paused', fr: 'en pause' },
+  'work.pausedLoop': { en: 'paused, with a loop', fr: 'en pause, avec une boucle' },
+  'work.suspended': { en: 'idle, loop suspended', fr: 'au repos, boucle suspendue' },
+  'work.armed': { en: 'idle, loop armed', fr: 'au repos, boucle armée' },
+  'work.idle': { en: 'idle', fr: 'au repos' },
+  'work.unknown': { en: 'state unknown', fr: 'état inconnu' },
+  // What no sign says of a session: these words are on the row.
+  'work.done': { en: 'work done', fr: 'travail terminé' },
   'work.failed': { en: 'failed', fr: 'en échec' },
   'work.out-of-tokens': { en: 'out of tokens', fr: 'jetons épuisés' },
   'work.away': { en: 'workstation away', fr: 'poste absent' },
@@ -300,6 +344,9 @@ export const messages = {
   'terminal.away': { en: 'Workstation away. This terminal resumes when it returns.', fr: 'Poste absent. Ce terminal reprendra à son retour.' },
   'terminal.resuming': { en: 'Resuming terminal…', fr: 'Reprise du terminal…' },
   'terminal.ended': { en: 'Session ended', fr: 'Session terminée' },
+  'terminal.keyRevoked': { en: 'The workstation key was revoked.', fr: 'La clé du poste a été révoquée.' },
+  'terminal.restrictionPending': { en: 'Remote access is blocked while the site saves a restriction.', fr: 'L’accès distant est bloqué pendant que le site enregistre une restriction.' },
+  'terminal.sessionExpired': { en: 'Your login session has expired.', fr: 'Ta session de connexion a expiré.' },
   // r4 (M7): confirmed by the broker, distinct from a disconnected workstation.
   'terminal.optOut': { en: 'Session no longer shared: the site confirms that the workstation withdrew it.', fr: 'Session retirée du partage : le site confirme que le poste ne la partage plus.' },
 
@@ -374,6 +421,18 @@ export const messages = {
   // Under a text that ends with « … »: the workstation sends no more of it.
   'chat.ask.cut': { en: 'The rest is in the terminal.', fr: 'La suite est dans le terminal.' },
   'chat.ask.terminal': { en: 'Answer in the terminal', fr: 'Répondre dans le terminal' },
+  // Answered here, with one tap
+  'chat.unseen': { en: 'unseen character {code}', fr: 'caractère invisible {code}' },
+  'chat.answer.once': { en: 'Yes, this time', fr: 'Oui, cette fois' },
+  'chat.answer.no': { en: 'No', fr: 'Non' },
+  'chat.answer.none': { en: 'Do not answer', fr: 'Ne pas répondre' },
+  'chat.answer.more': { en: 'More below', fr: 'Suite plus bas' },
+  'chat.answer.others': { en: 'Other choices in the terminal', fr: 'Autres choix dans le terminal' },
+  'chat.answer.sent': { en: 'Sent…', fr: 'Envoyé…' },
+  'chat.answer.applied': { en: 'Answer handed to {agent}.', fr: 'Réponse remise à {agent}.' },
+  'chat.answer.refused': { en: 'This answer was not taken. Answer in the terminal.', fr: 'Cette réponse n’a pas été prise. Réponds au terminal.' },
+  'chat.answer.uncertain': { en: 'Sent, without confirmation. Look at the terminal.', fr: 'Envoyée, sans confirmation. Regarde le terminal.' },
+  'chat.answer.unsent': { en: 'Nothing was sent.', fr: 'Rien n’est parti.' },
   'chat.feed.offline': { en: 'Reconnecting chat…', fr: 'Reconnexion du chat…' },
   'chat.feed.connecting': { en: 'Connecting…', fr: 'Connexion…' },
   // The site does not tell a session without a message from one whose chat is not shared.

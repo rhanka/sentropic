@@ -43,6 +43,70 @@ test('a short cut of the workstation keeps the terminal, its content and its con
   assert.equal(page.sent.some(({ t: type }) => type === 'term.close' || type === 'resume'), false);
 });
 
+for (const code of ['audit-unavailable', 'broker-generation-unconfirmed', 'authority-expired', 'host-unavailable']) {
+  test(`a temporary workstation refusal (${code}) keeps the same screen and replays only output`, { timeout }, async t => {
+    const j = await joined(t);
+    const { node, pages } = j;
+    const ch = node.socket.last('term.open').ch;
+    node.receive({ t: 'err', ch, code, retryable: code === 'host-unavailable' });
+    j.pump();
+    assert.equal(pages[0].sent.some(r => r.t === 'term.close'), false);
+    assert.equal(j.shown().status, messages['terminal.resuming'].en);
+    j.type();
+    j.s.service.sweep();
+    assert.equal(node.socket.last('term.open').ch, ch);
+    j.s.service.reconfirmObservations();
+    const request = node.socket.last('term.open');
+    assert.notEqual(request.ch, ch);
+    assert.equal(request.afterSeq, 1);
+    node.opened(request.ch);
+    j.output(node, 2, ', after it');
+    assert.equal(j.shown().text, 'before the cut, after it');
+    assert.equal(j.f.surfaces.length, 1);
+    assert.equal(node.socket.all('term.in').length, 1);
+  });
+}
+
+test('a recovery latch keeps the page waiting through repeated hints and resumes without a second request', { timeout }, async t => {
+  const f = browserFixture();
+  const app = mountRemote(f.root, f);
+  t.after(async () => { app.dispose(); await f.window.happyDOM.close(); });
+  const [socket] = f.sockets;
+  socket.ready();
+  socket.emit(snapshotPart(1, 'desk', 'a', [work]));
+  socket.emit(snapshotEnd(2, 'desk', 'a'));
+  button(f.root, work.name!).click();
+  socket.emit(opened);
+  socket.emit({ ...address, t: 'term.out', firstSeq: 1, lastSeq: 1, seg: 0, segLast: true, dataB64: btoa('before') });
+  const state = { t: 'conn.state', ch: 0, mode: 'restricted', control: 'recovery-required', controlGrant: false,
+    latches: ['recovery-required'], recoveryAvailable: true, brokerFencePending: false, persisted: true, stateGeneration: '2' } as const;
+  socket.emit(state);
+  socket.emit({ t: 'err', ch: 2, code: 'recovery-required', retryable: true, resuming: true });
+  socket.emit(state);
+  const status = () => f.root.querySelector('#terminal-panel [role="status"]')?.textContent;
+  assert.equal(status(), messages['terminal.resuming'].en);
+  assert.deepEqual(f.surfaces[0].chunks, []);
+  f.surfaces[0].callbacks.key('x');
+  socket.emit({ ...state, mode: 'full', control: 'active', latches: [], recoveryAvailable: false, stateGeneration: '3' });
+  assert.equal(status(), messages['terminal.resuming'].en);
+  socket.emit(opened);
+  socket.emit({ ...address, t: 'term.out', firstSeq: 2, lastSeq: 2, seg: 0, segLast: true, dataB64: btoa('after') });
+  assert.equal(Buffer.concat(f.surfaces[0].chunks).toString(), 'after');
+  assert.equal(status(), messages['control.released'].en);
+  assert.deepEqual(socket.sent.filter(r => r.t !== 'credit').map(r => r.t), ['term.open']);
+});
+
+test('the workstation refusing a resize on an expired lease leaves observation open', { timeout }, async t => {
+  const j = await joined(t);
+  const ch = j.node.socket.last('term.open').ch;
+  j.node.receive({ t: 'err', ch, code: 'lease-expired', retryable: false });
+  j.output(j.node, 2, ', read only');
+  j.type();
+  assert.equal(j.shown().text, 'before the cut, read only');
+  assert.equal(j.node.socket.all('term.in').length, 1);
+  assert.equal(j.pages[0].sent.some(r => r.t === 'term.close'), false);
+});
+
 test('a session withdrawn during the cut closes when the workstation returns', { timeout }, async t => {
   const j = await joined(t);
   j.drop();
@@ -53,6 +117,53 @@ test('a session withdrawn during the cut closes when the workstation returns', {
   assert.equal(j.shown().panels, 0);
   assert.equal(j.f.surfaces[0].disposed, true);
 });
+
+test('a first capacity refusal still offers a retry while the original channel can open itself', { timeout }, async t => {
+  const f = browserFixture();
+  const app = mountRemote(f.root, f);
+  t.after(async () => { app.dispose(); await f.window.happyDOM.close(); });
+  const [socket] = f.sockets;
+  socket.ready();
+  socket.emit(snapshotPart(1, 'desk', 'a', [work]));
+  socket.emit(snapshotEnd(2, 'desk', 'a'));
+  button(f.root, work.name!).click();
+  socket.emit({ t: 'err', ch: 2, code: 'capacity', retryable: true, resuming: true });
+  assert.equal(button(f.root, 'Try again').hidden, false);
+  assert.equal(f.root.querySelector('#terminal-panel [role="status"]')?.textContent, messages['refused.capacity'].en);
+  socket.emit(opened);
+  assert.equal(button(f.root, 'Try again').hidden, true);
+  assert.equal(socket.sent.some(r => r.t === 'term.close'), false);
+  assert.equal(button(f.root, 'Take control').disabled, false);
+});
+
+for (const [reason, key] of [
+  ['killed', 'lock.killed'], ['node-quarantined', 'refused.node-quarantined'],
+  ['public-key-revoked', 'terminal.keyRevoked'], ['restrictive-pending', 'terminal.restrictionPending'],
+  ['timebox-expired', 'refused.timebox-expired'], ['session-expired', 'terminal.sessionExpired'],
+  ['not-opted-in', 'refused.excluded'], ['opt-out', 'terminal.optOut'], ['stale-incarnation', 'refused.stale-incarnation'],
+] as const) {
+  test(`the terminal explains ${reason} in both languages and ignores late output`, { timeout }, async t => {
+    const f = browserFixture();
+    const app = mountRemote(f.root, { ...f, autoReconnect: true });
+    t.after(async () => { app.dispose(); await f.window.happyDOM.close(); });
+    const [socket] = f.sockets;
+    socket.ready();
+    socket.emit(snapshotPart(1, 'desk', 'a', [work]));
+    socket.emit(snapshotEnd(2, 'desk', 'a'));
+    button(f.root, work.name!).click();
+    socket.emit(opened);
+    socket.emit({ t: 'term.exit', ch: 2, sid: work.sid, reason });
+    const status = () => f.root.querySelector('#terminal-panel [role="status"]')?.textContent;
+    assert.notEqual(status(), messages['terminal.ended'].en);
+    assert.equal(status(), messages[key].en);
+    socket.emit({ ...address, t: 'term.out', firstSeq: 1, lastSeq: 1, seg: 0, segLast: true, dataB64: btoa('late') });
+    assert.deepEqual(f.surfaces[0].chunks, []);
+    socket.handlers.close();
+    f.window.document.documentElement.lang = 'fr';
+    app.localize();
+    assert.equal(status(), messages[key].fr);
+  });
+}
 
 test('a stop during the cut empties the screen, and the wait says nothing over it', { timeout }, async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -202,7 +313,7 @@ test('a page tries its link again within four seconds while the person looks at 
   assert.deepEqual(fails(6), [1000, 2000, 4000, 8000, 15000, 15000]);
 });
 
-test('a page back from a cut offers control as soon as its terminal is back, and no request gets lost', { timeout }, async t => {
+test('a page back from a cut can take control on the first press after the workstation answers', { timeout }, async t => {
   const j = await joined(t);
   const back = async (page: number) => {
     j.pages[page - 1].cut();
@@ -217,22 +328,57 @@ test('a page back from a cut offers control as soon as its terminal is back, and
     j.pump();
   };
   await back(1);
-  assert.equal(take().disabled, false, 'nothing else has to come first');
-  // The site answers nobody before the workstation has confirmed the last keys.
+  assert.equal(j.shown().status, messages['terminal.inputChecking'].en);
+  j.type();
+  checked();
+  assert.equal(take().disabled, false);
+  assert.equal(j.node.socket.last('term.ctl').action, 'release', 'no automatic takeover');
   take().click();
   j.pump();
   assert.equal(j.shown().status, messages['control.requesting'].en);
-  checked();
-  assert.equal(j.shown().status, messages['control.refused-kept'].en, 'it is their own control, from before the cut');
-  assert.equal(take().disabled, false);
-  j.s.clock.advance(30_000);
-  j.pump();
-  take().click();
-  j.pump();
-  assert.equal(j.node.socket.last('term.ctl').action, 'acquire', 'the site asks the workstation');
+  assert.equal(j.node.socket.last('term.ctl').action, 'acquire', 'the old channel can close during grace');
+  j.type();
   j.node.receive({ t: 'term.ctl.state', ch: j.node.socket.last('term.open').ch, ...terminal, state: 'granted', epoch: 8 });
   j.pump();
   assert.equal(j.shown().status, 'You have control');
+  assert.equal(j.pages[1].sent.some(record => record.t === 'term.in'), false, 'no keys sent or replayed');
+  j.type();
+  assert.equal(j.node.socket.last('term.in').epoch, 8);
+});
+
+for (const when of ['before', 'during']) test(`a press after a loss ${when} sync waits for the broker's answer`, { timeout }, async t => {
+  const j = await joined(t);
+  j.pages[0].cut();
+  if (when === 'before') j.s.service.releaseAllLeases();
+  j.retries.pop()!();
+  await j.pages[1].open();
+  j.node.opened(undefined, 7);
+  const { ch } = j.node.socket.last('term.in.sync');
+  // A workstation can report a loss, but cannot mark the broker's sync complete.
+  const loss = { t: 'term.ctl.state', ch, ...terminal, state: 'released', epoch: 7, syncEnded: true } as const;
+  if (when === 'during') j.node.receive(loss);
+  j.pump();
+  const requests = () => j.pages[1].sent.filter(record => record.t === 'term.ctl' && record.action === 'acquire');
+  button(j.f.root, 'Take control again').click();
+  j.pump();
+  assert.equal(requests().length, 0);
+  j.node.receive({ t: 'err', ch, code: 'not-controller', retryable: false });
+  j.pump();
+  assert.equal(requests().length, 1);
+  assert.equal(j.node.socket.last('term.ctl').action, 'acquire');
+});
+
+test('a workstation that refuses sync on its return lets the page ask again', { timeout }, async t => {
+  const j = await joined(t);
+  j.drop();
+  const back = j.s.node();
+  back.opened(undefined, 7);
+  back.catalogue();
+  back.receive({ t: 'err', ch: back.socket.last('term.in.sync').ch, code: 'not-controller', retryable: false });
+  j.pump();
+  button(j.f.root, 'Take control again').click();
+  j.pump();
+  assert.equal(back.socket.last('term.ctl').action, 'acquire');
 });
 
 test('a request for control is not lost either when the workstation leaves before it has confirmed the last keys', { timeout }, async t => {
@@ -247,10 +393,19 @@ test('a request for control is not lost either when the workstation leaves befor
   back.opened(undefined, 7);
   back.catalogue();
   j.pump();
-  button(j.f.root, 'Take control again').click();
-  j.pump();
-  assert.equal(j.shown().status, messages['control.requesting'].en);
+  assert.equal(j.shown().status, messages['terminal.inputChecking'].en);
   back.receive({ t: 'term.in.synced', ch: back.socket.last('term.in.sync').ch, sid: terminal.sid, epoch: 7, syncedThroughInSeq: 0, evicted: false });
   j.pump();
-  assert.notEqual(j.shown().status, messages['control.requesting'].en, 'the site has answered');
+  const take = button(j.f.root, 'Take control again');
+  take.click();
+  j.pump();
+  // The old channel went with the link. It cannot be closed on this one.
+  assert.equal(j.shown().status, messages['control.refused-kept'].en);
+  assert.equal(take.disabled, false);
+  j.s.clock.advance(30_000);
+  j.pump();
+  assert.equal(back.socket.all('term.ctl').some(record => record.action === 'acquire'), false);
+  take.click();
+  j.pump();
+  assert.equal(back.socket.last('term.ctl').action, 'acquire');
 });

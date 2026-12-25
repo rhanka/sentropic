@@ -10,7 +10,7 @@ export interface RemoteHealthChecks {
   };
   database: { schemaCompatible: Check; isReady: Check };
   audit: Pick<AuditSinkPort<unknown>, 'isReady'>;
-  broker: { isAccepting: Check; /** §4.3.9: `true` once this broker was superseded. */ isSuperseded?: Check };
+  broker: { isAccepting: Check; isSuperseded?: Check; isControlReady?: Check };
 }
 
 /**
@@ -114,6 +114,11 @@ export function createRemoteHealth(
           break;
         case '/readyz':
           healthy = await servingReady();
+          break;
+        case '/readyz/control':
+          // Alert on a fenced data plane without routing the single pod out
+          // of the Service that also carries owner recovery.
+          healthy = await allHealthy(servingReady, checks.broker.isControlReady ?? (() => false));
           break;
         default:
           return undefined;
