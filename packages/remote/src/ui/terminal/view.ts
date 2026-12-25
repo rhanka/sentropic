@@ -83,6 +83,8 @@ interface Options {
   forget?(): void;
   /** Another connection to the site: this terminal opens again on it. */
   reconnect?(): void;
+  /** This terminal is over: the same session opens in another one. */
+  reopen?(): void;
   /** Where the time of a cut passes. */
   clock?: HTMLElement;
   close(): void;
@@ -111,6 +113,14 @@ const EXIT_MESSAGES: Readonly<Record<ExitReason, MessageKey>> = {
   'not-opted-in': 'refused.excluded',
   'stale-incarnation': 'refused.stale-incarnation',
   'opt-out': 'terminal.optOut',
+};
+/** The ends whose cause passes while the session goes on, and what is still true of the terminal then. */
+const PASSING: Partial<Readonly<Record<ExitReason, MessageKey>>> = {
+  killed: 'terminal.closedByStop',
+  'node-quarantined': 'terminal.closedByQuarantine',
+  'restrictive-pending': 'terminal.closedBySite',
+  'timebox-expired': 'terminal.closedBySite',
+  'session-expired': 'terminal.closedBySite',
 };
 /** An open the workstation leaves unanswered this long ends in a message and a retry. */
 export const OPEN_TIMEOUT_MS = 10_000;
@@ -202,6 +212,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   // Until then, who holds control can be this page itself, from before a cut of its link.
   let keptUntil = 0;
   let ended = false;
+  // What to say of its end once the cause has passed. Without it, only the list opens the session again.
+  let after: MessageKey | undefined;
   let disposed = false;
   let uncertain = false;
   // Why the last control ended, unless the person gave it back.
@@ -255,6 +267,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   // How many times the terminal was emptied: what was on its way to it before says nothing of what is there since.
   let emptied = 0;
   const reopen = action(options.toolbar ?? view, 'terminal.retry', () => {
+    if (ended) options.reopen?.();
     if (mapped || ended || disposed) return;
     if (refused?.way === 'reload') { doc.defaultView!.location.reload(); return; }
     if (refused?.way === 'reconnect' && options.reconnect) {
@@ -1181,6 +1194,17 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     refresh();
   }
 
+  /** The cause of its end passes: the sentence that told it gives way to the button that opens the session again, while the site serves. */
+  function offerAgain(serves: boolean) {
+    if (!after || serves !== reopen.hidden) return;
+    if (serves) {
+      setText(status, after);
+      setText(reopen, 'terminal.reopen');
+      reopen.hidden = false;
+    } else settleOpen();
+    refresh();
+  }
+
   function cancelGrantExpiry() {
     grantExpiryCancel?.();
     grantExpiryCancel = undefined;
@@ -1321,7 +1345,12 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       markUncertain();
       refresh();
     },
-    start: request,
+    start() {
+      if (!options.away?.()) { request(); return; }
+      // The site would only keep it waiting. Its list tells when the workstation is there.
+      mustRequest = true;
+      hold();
+    },
     receive(frame: BrowserFrame) {
       if (frame.ch !== ch || disposed || ended) return;
       switch (frame.t) {
@@ -1482,6 +1511,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
           if (frame.reason !== undefined) {
             empty();
             close.focus();
+            if (options.reopen && Object.hasOwn(PASSING, frame.reason)) after = PASSING[frame.reason];
           }
           // Only the record of the workstation names the life that ended: without it, the session can go on.
           finish(frame.reason === undefined ? 'incarnation' in frame ? 'terminal.ended' : 'refused.unknown' :
@@ -1550,6 +1580,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     },
     // A new conn.state hint arrived: re-evaluate the write controls (grant / lease expiry).
     hintUpdated() {
+      offerAgain(options.getConnState?.()?.mode === 'full');
       if (disposed || ended) return;
       armGrantExpiry();
       if (mapped && !onHold && (paused() || shows(status, 'terminal.paused'))) say(standing());
@@ -1558,6 +1589,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     hold,
     back,
     suspend() {
+      offerAgain(false);
       if (disposed || ended) return;
       if (epoch !== undefined) keptUntil = Infinity;
       refused = undefined;

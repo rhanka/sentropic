@@ -364,6 +364,53 @@ test('only the record of the workstation says that the session is over', (t) => 
   }
 });
 
+test('once the cause of its end has passed, a closed terminal no longer tells it, and one tap opens the session again', (t) => {
+  for (const [reason, latch, after] of [['killed', 'killed', 'terminal.closedByStop'], ['node-quarantined', 'quarantined', 'terminal.closedByQuarantine'],
+    ['restrictive-pending', undefined, 'terminal.closedBySite'], ['timebox-expired', undefined, 'terminal.closedBySite'],
+    ['session-expired', undefined, 'terminal.closedBySite']] as const) {
+    const page = ended(t, { reason });
+    const cause = page.said();
+    // A stop cuts every page. The next link finds the site as it is.
+    page.sockets[0].handlers.close();
+    page.retry();
+    const [, next] = page.sockets;
+    next.ready();
+    const shut = site(latch, '2', { mode: 'restricted' });
+    next.emit(shut);
+    assert.deepEqual([page.said(), page.offered()[0], page.offered().includes('Open again')], [cause, 'Back to the list', false], reason);
+    next.emit(site(undefined, '3'));
+    assert.deepEqual([page.said(), page.offered().slice(0, 2)], [en(after), ['Back to the list', 'Open again']], reason);
+
+    // Nothing could open it during another lock or a cut: what is said stays true, and the button comes back after them.
+    button(page.root, 'Open again').focus();
+    next.emit(shut);
+    assert.deepEqual([page.said(), page.offered().includes('Open again')], [en(after), false], reason);
+    assert.equal(page.window.document.activeElement?.textContent, 'Back to the list');
+    next.emit(site(undefined, '4'));
+    next.handlers.close();
+    assert.deepEqual([page.said(), page.offered().includes('Open again')], [en(after), false], reason);
+    page.retry();
+    page.list(2);
+    assert.equal(page.offered().includes('Open again'), false, 'the site has not said yet that it serves');
+    page.sockets[2].emit(site(undefined, '4'));
+    page.tap('Open again');
+    const [again, ...more] = page.asked() as { t: string; ch: number; afterSeq: number | null }[];
+    assert.deepEqual([again.t, again.afterSeq, more.length], ['term.open', null, 0], 'all of its output is asked for, once');
+    page.sockets[2].emit({ ...opened, ch: again.ch });
+    assert.deepEqual([page.said(), page.offered().includes('Open again'), page.offered().includes('Take control')], ['Viewing only', false, true]);
+  }
+});
+
+test('an end whose cause does not pass offers nothing but the list', (t) => {
+  for (const more of [{ incarnation: work.incarnation, exitCode: 0 }, {}, { reason: 'opt-out' }, { reason: 'not-opted-in' },
+    { reason: 'stale-incarnation' }, { reason: 'public-key-revoked' }]) {
+    const page = ended(t, more);
+    const cause = page.said();
+    page.sockets[0].emit(site(undefined, '2'));
+    assert.deepEqual([page.said(), page.offered()[0], page.offered().includes('Open again')], [cause, 'Back to the list', false], JSON.stringify(more));
+  }
+});
+
 test('a terminal that another server of the site takes over is asked for once, when the list names it', (t) => {
   for (const locked of [false, true]) {
     const page = open(t);

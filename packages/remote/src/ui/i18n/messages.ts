@@ -355,6 +355,11 @@ export const messages = {
   },
   'terminal.ended': { en: 'Session ended', fr: 'Session terminée' },
   'terminal.keyRevoked': { en: 'The workstation key was revoked.', fr: 'La clé du poste a été révoquée.' },
+  // Once what closed the terminal has passed: the button next to them opens the session again.
+  'terminal.closedByStop': { en: 'The general stop closed this terminal.', fr: 'L’arrêt général a fermé ce terminal.' },
+  'terminal.closedByQuarantine': { en: 'The quarantine closed this terminal.', fr: 'La quarantaine a fermé ce terminal.' },
+  'terminal.closedBySite': { en: 'The site closed this terminal.', fr: 'Le site a fermé ce terminal.' },
+  'terminal.reopen': { en: 'Open again', fr: 'Rouvrir' },
   'terminal.restrictionPending': { en: 'Remote access is blocked while the site saves a restriction.', fr: 'L’accès distant est bloqué pendant que le site enregistre une restriction.' },
   'terminal.sessionExpired': { en: 'Your login session has expired.', fr: 'Ta session de connexion a expiré.' },
   // r4 (M7): confirmed by the broker, distinct from a disconnected workstation.
