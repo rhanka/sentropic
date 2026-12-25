@@ -19,8 +19,9 @@
 - [x] Keep unknown delivery visible independently of the replacement card after parking expires.
 - [ ] Reserve receipt credit at dispatch and check message recovery after drain.
 - [x] Bound live claims and retired native IDs independently by session and globally. Release live slots via display aliases.
-- [ ] Verify opposite choices after resolution on one phone and a new turn with the same UUID.
-- [ ] Withdraw stale handles, publish effective deadlines and restore unanswered cards on rollback.
+- [x] Verify opposite choices after resolution on one phone and a new turn with the same UUID.
+- [x] Publish effective deadlines and restore a refreshed unanswered card after pre-dispatch refusal.
+- [ ] Propagate withdrawal and rollback across views and live streams.
 - [ ] Run the focused and full Remote gates in isolation.
 
 ---

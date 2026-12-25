@@ -49,7 +49,12 @@ export function createCommands(clock: BrokerClock, store: CommandStore,
     const row = store.reserve(view, approval ? 'sx.permission' : 'sx.input', key, [epoch, revision, ...target], clock.now(),
       session.siteSessionId);
     if ('status' in row) return row;
-    const reject = (error: Reply) => store.complete(row, error);
+    const reject = (error: Reply) => {
+      const claimed = !!row.claim;
+      const result = store.complete(row, error);
+      if (claimed) feed.restore(clock.now());
+      return result;
+    };
     // Do not queue a second prompt behind a slow intent, even with another nonce.
     if (admitting.has(feed)) return reject(refuse(409, 'in-progress'));
     const caps = feed.capabilities;
