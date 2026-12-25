@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { expect, onTestFinished, vi } from 'vitest';
-import { TrunkClient, type TrunkConnectionHandlers } from '../../../src/workstation/local/h2a/runtime/remote-agent/trunk-client.js';
+import { TrunkClient, type TrunkConnectionHandlers, type TrunkTerminalConsumer } from '../../../src/workstation/local/h2a/runtime/remote-agent/trunk-client.js';
 import { createStaticTrunkContractProvider } from '../../../src/workstation/local/h2a/runtime/remote-agent/trunk-contract.js';
 import { createEmptyCatalogueSource } from '../../../src/workstation/local/h2a/runtime/remote-agent/up-runner.js';
 import { createRemoteAgentSandbox, FAKE_ENROLMENT } from './remote-agent-sandbox.js';
@@ -14,6 +14,8 @@ export function querySite(options: {
   skew?: number;
   legacy?: boolean;
   clientVersion?: string;
+  terminalConsumer?: TrunkTerminalConsumer;
+  failFirstDial?: boolean;
 } = {}) {
   const box = options.box ?? createRemoteAgentSandbox();
   const enrolment = options.enrolment ?? FAKE_ENROLMENT;
@@ -59,6 +61,9 @@ export function querySite(options: {
     function admit(active = true, hardMs = 120_000, authorityMs = 5800) {
       hello(options.legacy ? { linkQuery: undefined } : {});
       if (!options.legacy) answer('clear');
+      ready(active, hardMs, authorityMs);
+    }
+    function ready(active: boolean, hardMs: number, authorityMs: number) {
       receive('ready', { ...identity, linkGeneration: generation, syncGeneration: 1, stateSync: 'full',
         bindNonce: 'a'.repeat(22), serverTime: new Date(server()).toISOString(),
         hardExpiresAt: new Date(epoch + hardMs).toISOString(), authorityExpiresAtMs: server() + authorityMs });
@@ -70,10 +75,15 @@ export function querySite(options: {
         ? [['auth', 1], ['state.applied', 2]] : [['link.query', 1], ['auth', 2], ['state.applied', 3]]);
       if (active) receive('state.active', { ...sync, imageSha256 });
     }
-    return { peer, sent, nonce, send, close, receive, hello, answer, admit };
+    return { peer, sent, nonce, send, close, receive, hello, answer, admit, ready };
   }
   const sockets: ReturnType<typeof socket>[] = [];
+  let fail = options.failFirstDial;
   const connector = { open(_endpoint: string, peer: TrunkConnectionHandlers) {
+    if (fail) {
+      fail = false;
+      throw new Error('temporary dial failure');
+    }
     const connection = socket(peer, sockets.length + 1);
     sockets.push(connection);
     return connection;
@@ -83,6 +93,7 @@ export function querySite(options: {
     const client = new TrunkClient({
       ...box, clock, connector, contract, random: () => 0.5, nodeKeyOptions: keyOptions, clientVersion: options.clientVersion,
       authorityStore: store, enrolment: { ...enrolment, nodeId: box.nodeId },
+      terminalConsumer: options.terminalConsumer, runnerAuthority: () => ({ allowed: true }),
       catalogue: createEmptyCatalogueSource(), qualifiedClockSources: { bootTimeMs: boot, utcMs: now, utcErrorBoundMs: () => 10 },
     });
     expect(client.start().ok).toBe(true);

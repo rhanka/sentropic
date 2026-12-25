@@ -1,5 +1,5 @@
 import { createPrivateKey, createPublicKey } from 'node:crypto';
-import { createRequire } from 'node:module';
+import { saveEnrolmentRecord } from '../../../src/workstation/enrolment-client/enrolment-record.js';
 import { expect, onTestFinished, vi } from 'vitest';
 import { createEnrolmentRouter } from '../../../src/node-enrolment/http.js';
 import { ENROLMENT_WIRE_ROUTES as routes, rawPublicKeyBase64 } from '../../../src/node-enrolment/wire.js';
@@ -21,6 +21,10 @@ export async function pairingSite(options: {
   interval?: number;
   legacy?: boolean;
   runningVersion?: string;
+  oldRecord?: boolean;
+  noHttps?: boolean;
+  failFirstDial?: boolean;
+  terminalConsumer?: NonNullable<Parameters<typeof querySite>[0]>['terminalConsumer'];
 } = {}) {
   const box = createRemoteAgentSandbox();
   const node = loadNodeKey(box);
@@ -31,26 +35,33 @@ export async function pairingSite(options: {
   let site = await makeAuthority({ sharedStore, config });
   onTestFinished(() => { vi.unstubAllGlobals(); site.close(); });
   site.clock.set(new Date(epoch - (options.offline ?? 0)).toISOString());
-  const clientVersion = options.clientVersion ?? createRequire(import.meta.url)('../../../package.json').version;
+  const clientVersion = options.clientVersion ?? '0.51.0';
   const { approved } = await enrolNode(site, {
     key, nodeId: node.nodeId, clientMeta: { clientVersion, platform: process.platform, arch: process.arch },
   });
   site.clock.advanceMs(options.offline ?? 0);
   const { enrolmentRef, tenantId } = approved.enrolment;
   const binding = { ...BINDING, enrolmentRef, tenantId, nodeId: node.nodeId };
+  const { hardExpiresAt, refreshExpiresAt, approvedAt } = approved.enrolment;
+  saveEnrolmentRecord(box.configDir, {
+    version: 1, clusterId: 'test-cluster', meshId: binding.meshId, publicOrigin, nodeId: node.nodeId,
+    enrolmentRef, tenantId, fingerprint: node.fingerprint, hardExpiresAt, refreshExpiresAt,
+    enrolledAt: approvedAt, ...(!options.oldRecord && { clientVersion }),
+  });
   const mount = () => createEnrolmentRouter({ authority: site.authority, publicOrigin });
   let router = mount();
   const requests: Request[] = [];
   const handle = (request: Request) => Promise.resolve(router.fetch(request));
   const transport = vi.fn(handle);
+  if (options.noHttps) transport.mockImplementation(async () => new Response('no route', { status: 404 }));
   const fetchImpl: typeof fetch = async (url, init) => {
     const request = new Request(url, init);
     requests.push(request.clone());
     return transport(request);
   };
   vi.stubGlobal('fetch', fetchImpl);
-  const link = querySite({ box, enrolment: binding, skew: options.skew,
-    legacy: options.legacy, clientVersion: options.runningVersion });
+  const link = querySite({ box, enrolment: binding, skew: options.skew, failFirstDial: options.failFirstDial,
+    legacy: options.legacy, clientVersion: options.runningVersion, terminalConsumer: options.terminalConsumer });
   function advance(ms: number, run = true) {
     site.clock.advanceMs(ms);
     link.advance(ms, run);
