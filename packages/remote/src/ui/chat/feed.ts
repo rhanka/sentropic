@@ -117,6 +117,14 @@ export function conversationFeed({ sid, fetcher, changed, receipt }: Options) {
 
   function apply(event: ChatEvent) {
     const { state, approvalId } = event.type === 'status' ? event.data : {};
+    if (state === 'approval_offers') {
+      const ids = event.data.approvalIds;
+      // Only a complete card can grant a new handle. Ask for a bootstrap on rollback.
+      if (!Array.isArray(ids) || ids.some(id => !handles.has(id))) throw new Error('Refresh approval cards');
+      handles = new Set(ids);
+      changed();
+      return;
+    }
     if (state === 'capabilities') word = event.data;
     if (state === 'approval_required') handles.add(approvalId);
     // What was told to a former view, and is told again to this one, counts from now on.

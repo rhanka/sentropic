@@ -21,7 +21,8 @@
 - [x] Bound live claims and retired native IDs independently by session and globally. Release live slots via display aliases.
 - [x] Verify opposite choices after resolution on one phone and a new turn with the same UUID.
 - [x] Publish effective deadlines and restore a refreshed unanswered card after pre-dispatch refusal.
-- [ ] Propagate withdrawal and rollback across views and live streams.
+- [x] Send the current set of offer handles to opt-in stream readers. Reread the full card for a new handle.
+- [ ] Propagate withdrawal and rollback across views.
 - [ ] Run the focused and full Remote gates in isolation.
 
 ---
