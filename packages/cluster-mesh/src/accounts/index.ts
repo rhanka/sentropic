@@ -31,7 +31,7 @@ export interface AccountsOptions {
   readonly signedIn: (request: Request) => Promise<string | undefined>;
   /** The list of the owner, kept outside the base. It is read at each question: a number that leaves it closes the whole family. */
   readonly isInvited: (number: string) => boolean;
-  /** While the app is closed: only an adult who has a nickname here signs in, and nobody is created. It is asked in the transaction of each sign-in; if it throws, nobody comes in. */
+  /** While the app is closed: only an adult whose first visit is over signs in and, whatever the call, no person is created and no device of a child is opened. It is asked in the transaction of each sign-in, and in the turn of the other calls; if it throws, nothing is done. */
   readonly onlyKnown?: () => boolean;
   /** The id of each adult who comes in then, in the same transaction: what the app writes in this base is there with the sign-in, or not at all. No `begin` of its own. If it throws, nobody comes in. */
   readonly letIn?: (person: string) => void;

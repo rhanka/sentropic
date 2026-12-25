@@ -29,6 +29,7 @@ export interface RulesOptions {
   readonly base: Base;
   readonly words: readonly [number, number];
   isInvited(number: string): boolean;
+  /** Asked before whatever makes a person or opens the device of a child: a route that comes later asks it too. */
   onlyKnown(): boolean;
   letIn(person: string): void;
   changed(): void;
@@ -176,14 +177,14 @@ export function createRules({ base, words, isInvited, onlyKnown, letIn, changed,
     },
     isLive: (session: string): boolean => sessionOf(session, now()) !== undefined,
 
-    /** An adult whom the sign-in knows. Somebody new gets a number, drawn: whoever starts again needs the yes of the owner again. `undefined`: `onlyKnown`, and this adult has no nickname here, for one reason or another. */
+    /** An adult whom the sign-in knows. Somebody new gets a number, drawn: whoever starts again needs the yes of the owner again. `undefined`: `onlyKnown`, and this adult has no parent's code here, for one reason or another. */
     signIn(subject: string, before: string | undefined): string | undefined {
       const secret = token(32);
       const own = digest(subject);
       const isIn = write(() => {
         const known = adultOf(own);
         const isClosed = onlyKnown();
-        if (isClosed && !known?.nickname) return false;
+        if (isClosed && !known?.code) return false;
         const adult = known?.id ?? token(12);
         if (!known) addPerson(adult, 'adult', null, null, null, '[]', own, newNumber());
         if (!known?.nickname) dropSessions(adult); // a stranger fills no base by signing in again and again
@@ -198,7 +199,7 @@ export function createRules({ base, words, isInvited, onlyKnown, letIn, changed,
 
     /** The end of the first visit: a nickname, and the parent's code that only this adult knows. */
     enter(adult: Row, nickname: unknown, code: unknown): boolean {
-      if (adult.code !== null || !isInvited(adult.number!) || !isNickname(nickname) || typeof code !== 'string' || !/^\d{4}$/.test(code) || isEasy(code)) return false;
+      if (onlyKnown() || adult.code !== null || !isInvited(adult.number!) || !isNickname(nickname) || typeof code !== 'string' || !/^\d{4}$/.test(code) || isEasy(code)) return false;
       const salt = token(16);
       return write(() => setAdult(JSON.stringify(nickname), `${salt}.${scryptSync(code, salt, 32).toString('base64url')}`, now(), adult.id)) === 1;
     },
@@ -206,7 +207,7 @@ export function createRules({ base, words, isInvited, onlyKnown, letIn, changed,
     forget: (adult: Row): boolean => adult.code !== null && write(() => { dropFamilySessions(adult.id); return setNumber(newNumber(), adult.id); }) === 1,
     /** The whole family may play together at once: the same adult answers for all of them. */
     addChild(adult: Row, code: unknown, nickname: unknown): { id: string } | undefined {
-      if (!isNickname(nickname) || !isParent(adult, code)) return undefined;
+      if (onlyKnown() || !isNickname(nickname) || !isParent(adult, code)) return undefined;
       const id = token(12);
       write(() => {
         const others = familyOf(adult.id);
@@ -220,12 +221,13 @@ export function createRules({ base, words, isInvited, onlyKnown, letIn, changed,
 
     /** On the device of a child: a secret for its cookie, and six digits to show. */
     showDevice(before: string | undefined): { secret: string; digits: string; until: number } | undefined {
+      if (onlyKnown()) return undefined;
       const secret = token(32);
       const given = give('device', digest(secret), before && digest(before));
       return given && { secret, ...given };
     },
     attach(adult: Row, code: unknown, digits: unknown, child: string): boolean {
-      if (child === adult.id || !answers(adult, child) || !isParent(adult, code)) return false;
+      if (onlyKnown() || child === adult.id || !answers(adult, child) || !isParent(adult, code)) return false;
       const found = take(adult, digits, 'device');
       return found !== undefined && write(() => addSession(found.of, child, now() + limits.child)) === 1;
     },
