@@ -240,6 +240,10 @@
   - [x] Reserve a publication and its bytes before writing a phone answer. Refuse with `not-taken` when credit runs out (`conversation/answers.spec.ts`, `conversation/credit.spec.ts`).
   - [x] Close an idle terminal on the first check after a watch restart and publish withdrawals made during the index write (`auto-move.spec.ts`).
   - [x] Confirm a cancelled handoff after worker exit, preserve purge failures and remove both stop addresses only after confirmation. Leave later manual workers alone (`auto-module.spec.ts`).
+  - [x] Bind stop requests to the selected runner and check the slot before withdrawing access. Preserve a successor during publication, shutdown and retry (`auto-module.spec.ts`, `conversation/stop.spec.ts`).
+  - [x] Persist outstanding stop checks in both recovery files. Reconfirm the latch, purge, handoffs and authority before removing the same files under the setting lock (`auto-module.spec.ts`).
+  - [x] Recheck exclusions after the index write and clear journal reservations on attach and restart (`auto-move.spec.ts`, `conversation/credit.spec.ts`).
+  - [x] Local stop review passed 489 tests in 20 named specs and three temporary socket checks against 0.48.5, 0.51.0 and 0.52.0. No skips. The separate TypeScript check remains incomplete due to dependency errors.
 
 - [ ] **Lot N-2 — UAT**
   - [ ] Phone, real Claude session: terminal at the present, with timings.
