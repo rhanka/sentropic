@@ -328,15 +328,15 @@ async function recoveryPage(t: TestContext, live: LiveRuntime, op: 'resume-after
   };
 }
 
-async function recover(t: TestContext, live: LiveRuntime, op: 'resume-after-unclean' | 'reactivate') {
+async function recover(t: TestContext, live: LiveRuntime, op: 'resume-after-unclean' | 'reactivate', beat?: () => Promise<void>) {
   const page = await recoveryPage(t, live, op);
   const challenge = await page.start();
   const start = await live.request('/auth/step-up/start', {
     method: 'POST', body: new URLSearchParams({ startTicket: challenge.startTicket }),
   });
   assert.equal(start.status, 303);
-  await sleep(2_200); // An unchanged heartbeat must preserve the challenge.
-  assert.equal((await live.request(live.provider.approve(start.headers.get('location')!, Date.now()))).status, 303);
+  await (beat ? beat() : sleep(2_200)); // An unchanged heartbeat must preserve the challenge.
+  assert.equal((await live.request(live.provider.approve(start.headers.get('location')!, beat ? live.clock.now() : Date.now()))).status, 303);
   const response = await live.request('/api/v1/reactivate', {
     method: 'POST', body: JSON.stringify({ recoveryChallengeId: challenge.recoveryChallengeId }),
   });
@@ -536,7 +536,12 @@ for (const [change, refusal, latches] of [
     assert.ok(phone.received.all('conn.state').slice(states).every(frame => !frame.controlGrant && (!latches.length || frame.mode === 'restricted')));
     phone.observe(3);
     assert.equal((await phone.received.next('err', frame => frame.ch === 3)).code, latches.length ? refusal : 'not-available');
-    assert.deepEqual(phone.received.all('term.exit').map(frame => [frame.ch, frame.reason]), [[2, refusal]]);
+    assert.deepEqual(phone.received.all('term.exit').map(frame => [frame.ch, frame.reason]),
+      refusal === 'recovery-required' ? [] : [[2, refusal]]);
+    if (refusal === 'recovery-required') {
+      assert.deepEqual(phone.received.all('err').filter(f => f.ch === 2).map(f => [f.code, f.retryable, f.resuming]),
+        [[refusal, true, true]]);
+    }
     const rejected = await workstation(t, live, ['s1'], 'err');
     assert.equal(rejected.first.code, refusal);
     assert.deepEqual(rejected.all('state.active'), []);
@@ -581,9 +586,16 @@ for (const reason of ['broker-superseded', 'killed', 'public-key-revoked'] as co
     // Also deliver an already decoded record even if the transport has closed.
     oldLink.receive({ t: 'term.out', ch: 2, sid: 's1', incarnation: 'inc-1',
       firstSeq: 2, lastSeq: 2, seg: 0, segLast: true, dataB64: 'YQ==' });
-    if (takeover) await eventually(async () => phone.closed(), 'supersession left the browser open');
-    else await phone.received.next('term.exit');
-    assert.deepEqual(phone.received.all('term.exit').map(f => [f.ch, f.reason]), [[2, reason]]);
+    if (takeover) {
+      await eventually(async () => phone.closed(), 'supersession left the browser open');
+      assert.deepEqual(phone.received.all('term.exit'), []);
+      const retry = phone.received.all('err').at(-1);
+      assert.deepEqual(retry, { v: 1, s: retry?.s, t: 'err', ch: 2, code: reason, retryable: true, resuming: true });
+      assert.equal((links.mock.calls[0].this as RemoteBroker).needsReconfirmation(), false);
+    } else {
+      await phone.received.next('term.exit');
+      assert.deepEqual(phone.received.all('term.exit').map(f => [f.ch, f.reason]), [[2, reason]]);
+    }
     assert.deepEqual(phone.received.all('term.out'), []);
     assert.equal(desk.all('term.open').length, 1);
     assert.equal(await ready(), 503);
@@ -657,7 +669,9 @@ for (const fault of ['a boot clock jump during retry', 'a boot clock jump before
   test(`${fault} stays clock-uncertain until owner recovery`, { skip }, async t => {
     t.mock.timers.enable({ apis: ['setInterval'] });
     const site = await controlledSite(t);
-    const { live, status, ready, phone } = site;
+    const { live, status, ready, phone, desk, epoch } = site;
+    desk.output('before');
+    await phone.received.next('term.out');
     t.mock.timers.tick(1_000); // Establish continuity before the machine sleeps.
     const states = phone.received.all('conn.state').length;
     if (fault === 'a boot clock jump before retry') site.jump(10_000);
@@ -679,6 +693,38 @@ for (const fault of ['a boot clock jump during retry', 'a boot clock jump before
       return row.recovery_required && row.logged;
     }), 'the clock loss must be audited and latched durably');
     assert.equal((await workstation(t, live, [], 'err')).first.code, 'recovery-required');
+    assert.deepEqual(phone.received.all('term.exit'), []);
+    assert.deepEqual(phone.received.all('err').map(f => [f.ch, f.code, f.retryable, f.resuming]),
+      [[2, 'recovery-required', true, true]]);
+    phone.type(epoch, 1);
+    phone.stop();
+    const response = await live.request('/api/v1/chat/messages/turn/approvals/choice', {
+      method: 'POST', body: JSON.stringify({ decision: 'allow-once', argsDigest: 'a'.repeat(64) }),
+      headers: { 'X-Remote-View': String(phone.opened.chatViewRef), 'X-Remote-Epoch': String(epoch),
+        'X-Remote-Revision': '1', 'Content-Type': 'application/json', 'Idempotency-Key': epoch + ':abcdefghijklmnop' },
+    });
+    assert.equal(response.status, 403);
+    await eventually(async () => phone.received.all('err').length >= 3, 'no refusal for input and stop');
+    assert.ok(phone.received.all('err').every(f => f.code === 'recovery-required' && f.retryable && f.resuming));
+    assert.equal(phone.received.all('term.out').length, 1);
+    await recover(t, live, 'resume-after-unclean', site.beat);
+    // This link still has the generation from before the permit. Its first
+    // renewal must retire it, without losing the browser's subscription.
+    const early = await workstation(t, live, ['s1']);
+    await early.next('credit', frame => frame.ch === 1);
+    await site.beat();
+    assert.equal((await early.next('err')).code, 'broker-generation-unconfirmed');
+    assert.deepEqual(early.all('term.open'), []);
+    const next = await workstation(t, live, ['s1'], 'state.active', undefined, undefined, undefined, epoch);
+    const request = await next.opening();
+    assert.deepEqual([request.mode, request.afterSeq, request.receivedSegBytes], ['observe', 1, 0]);
+    next.keep('s1', ['before', 'during']);
+    next.replay(2);
+    await phone.received.next('term.out', frame => frame.lastSeq === 2);
+    assert.deepEqual(phone.received.all('term.out').map(f => [f.ch, f.firstSeq]), [[2, 1], [2, 2]]);
+    assert.deepEqual(phone.received.all('term.exit'), []);
+    for (const action of ['term.in', 'term.stop', 'sx.permission']) assert.deepEqual([...desk.all(action), ...next.all(action)], []);
+    assert.deepEqual(next.all('term.ctl'), []);
   });
 }
 

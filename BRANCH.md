@@ -11,6 +11,10 @@
 - **Forbidden Paths**: `Makefile`, `docker-compose*.yml`, `.cursor/rules/**`, `.github/**`, `packages/cluster-mesh/**`
 - **Conditional Paths**: `packages/remote/src/ui/terminal/view.ts` under BRDB-EX3
 
+## Round 6 · PR #1356
+- [x] Owner round 6 supersedes B6 for recovery and changes the page notification for B3. Five PostgreSQL cases failed at `78fecb7090`. A sleep or clock jump installs the recovery latch. A successor fences the old broker. Both reached `src/broker/broker.ts:1706-1720` and the generic end at `src/ui/terminal/view.ts:1401`.
+- [x] Keep recovery on the same browser channel until owner approval, a locked heartbeat and the checked list. During supersession send the retry hint and synchronously retire the old channel before socket close. No new workstation codes. Updated the protocol pin under BRDB-EX2. All ten focused PostgreSQL cases passed, including the early redial with an obsolete state generation and the next signed redial from sequence 1.
+
 ## Round 5
 - [x] B4/B5. At `f7f4e10c92` a second resume could change the cursor from 1 to 99 during redial. A list disabling the share could also leave a held channel alive during verification. Preserve the delivery position and credit, refuse writes and honor a real disablement immediately. Both regressions and all 143 focused tests passed. Updated the outage notes in the package README. No round 5 UI edits.
 - [x] B1/B2/B6 negative checks. Drop each of generation, authority and barrier independently after reopening. Stop at session or timebox expiry and on an unpersisted restriction. A query-only heartbeat cannot authorize a replay. All 70 focused tests passed. With PostgreSQL, an independent writer saw `55P03` while both readiness probes were green and the terminal was still waiting. Both this case and the 30 s outage with explicit page hints passed. BRDB-EX1 adds one database case and BRDB-EX2 refreshes the affected test pins.
