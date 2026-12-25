@@ -920,10 +920,11 @@ test('should give the field the rows of its text in a browser that gives it none
       CSS.supports = (...asked: string[]) => asked[0] !== 'field-sizing' && supports.apply(CSS, asked as [string]);
     });
     const sheet = readFileSync(new URL('../../src/ui/chat/code.css', import.meta.url), 'utf8').replace('field-sizing: content;', '');
-    await ready.route('**/assets/chat-code.css', (route) => route.fulfill({ contentType: 'text/css', body: sheet }));
+    await ready.route(url => url.pathname === '/assets/chat-code.css', (route) => route.fulfill({ contentType: 'text/css', body: sheet }));
     await ready.reload();
   });
   const field = conversation.locator('textarea');
+  assert.equal(await field.evaluate(node => getComputedStyle(node).getPropertyValue('field-sizing')), 'fixed', 'the browser uses the fallback sheet');
   const height = () => field.evaluate((node) => new Promise((done) => {
     requestAnimationFrame(() => requestAnimationFrame(() => done(node.getBoundingClientRect().height)));
   }));
