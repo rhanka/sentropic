@@ -1,3 +1,4 @@
+import type { AccountPublic, EnrollmentCompletion } from '@sentropic/llm-mesh/enrollment';
 import type { GatewayConfig } from '../config.js';
 import type { CostContext } from '../ports/cost-context.js';
 import type { CallerAuthRequestContext } from '../ports/caller-auth.js';
@@ -5,12 +6,19 @@ import type { CallerContext } from '../session-service.js';
 import type { CreateGatewayRouterOptions } from '../router/index.js';
 import type { KeyringReader } from './gateway-state-store.js';
 import type { RouteMeteringSink } from '../route-flow-core.js';
-import type { RouteAffinityStore, RoutePlanner } from '@sentropic/llm-mesh';
+import type { LaunchRoutingContract, RouteAffinityStore, RoutePlanner } from '@sentropic/llm-mesh';
 import type { CaptureRetention } from '../ports/capture-vault.js';
 import type { GuardPort } from '../ports/guards.js';
 import type { StageRewritePort } from '../rewrite/stage-rewrite.js';
 
+export interface GatewayAccountControl {
+  importMistralKey(apiKey: string): Promise<EnrollmentCompletion>;
+  listAccounts(): Promise<readonly AccountPublic[]>;
+}
+
 export interface MeshBinding {
+  readonly accounts?: GatewayAccountControl;
+  authorizeRoutingContract?(contract: LaunchRoutingContract): Promise<void>;
   readonly ownerScopeRef: string;
   readonly keyring: KeyringReader;
   unlockKeyring(): Promise<void>;
@@ -24,6 +32,8 @@ export interface MeshBinding {
 export interface StartGatewayHostOptions {
   readonly stateDir: string;
   readonly controlSocket?: string;
+  /** Prepare host-owned discovery files while holding the writer lock. */
+  prepareHost?(): Promise<void>;
   readonly mesh: MeshBinding;
   readonly listen: { host: string; port: number };
   /** Default OFF (`false`). When true, enables HMAC-proofed loopback HTTP `POST /v1/session`. */
@@ -48,6 +58,7 @@ export interface GatewayHostHandle {
   readonly endpoint: string;
   readonly controlSocket: string;
   readiness(): Promise<HostReadiness>;
+  isIdleSince(since: number): boolean;
   drain(): Promise<void>;
   stop(): Promise<void>;
 }
