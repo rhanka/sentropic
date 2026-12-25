@@ -236,6 +236,10 @@ async function stopDetachedRunnerOrReport(
   // STEP 1 -- durable state, before any side effect on the runner.
   const committed = durable?.() ?? {};
   if (!options.commitLocalStateOnly && (options.reason === "kill" || options.reason === "down")) {
+    if (options.reason === "down") {
+      try { disableRemoteControlServing(options.root, Date.now(), "down"); }
+      catch { /* The worker retries. Still withdraw the switch and grants. */ }
+    }
     if (!cancelAutomaticStart(options.root, options.env ?? process.env)) {
       try { disableRemoteControlServing(options.root); } catch { /* Still try to stop the process. */ }
     }
