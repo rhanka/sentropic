@@ -37,7 +37,7 @@ export interface TerminalState {
   readonly take: MessageKey;
   /** Some input is not confirmed: nothing more leaves before the person has looked at the terminal. */
   readonly unsure: boolean;
-  /** Control is there, and the terminal catches up with its program: a Ctrl-C alone would arrive, and nothing else waits for the end. */
+  /** Control is there, and the whole screen is still on its way: nothing leaves before it, and nothing waits for it. */
   readonly catchingUp: boolean;
   /** What one tap on « Send » does now, here and in the conversation. */
   readonly send: SendState;
@@ -494,8 +494,10 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   /** Some output was lost: the workstation sends its whole screen again, and this page draws it. */
   const repairing = () => (mapped && behind > 0) || !!recovery || applying;
   const canType = () => mapped && !repairing() && inControl();
-  /** Control is there, and the keys open by themselves once the terminal has caught up. */
-  const catchingUp = () => mapped && repairing() && inControl();
+  /** Control is there, also while the site checks the last keys, and the keys open by themselves once the terminal has caught up. */
+  const catchingUp = () => mapped && repairing() && (syncing || inControl());
+  /** The output of now is not there yet, whoever has control. */
+  const late = () => opening.going || repairing();
 
   /**
    * What answers this screen arrives, and the person sees where: its keys, a paste, its field, and what the terminal says
@@ -503,8 +505,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
    * hour, also when its lines are on screen. The conversation has its own screen: it needs control alone, as a stop does.
    */
   const keysOpen = () => canType() && !opening.going;
-  /** A program that never stops writing can lose its output again and again: a Ctrl-C alone still goes to it, and nothing else. */
-  const canInterrupt = () => keysOpen() || catchingUp();
+  /** A program that never stops writing can lose its output again and again: a Ctrl-C alone still goes to it, once it has a number. */
+  const canInterrupt = () => keysOpen() || (catchingUp() && !syncing);
   /** The stop of a session does not go through its terminal. */
   const canStop = () => (mapped || repairing()) && inControl();
 
@@ -620,6 +622,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     const visible = !host.closest('[hidden], [inert]');
     surface.setInputEnabled(enabled && visible);
     promptBar.show(sendState(), enabled, opening.going || catchingUp(), canInterrupt());
+    if (!late() && shows(delivery, 'chat.late')) delivery.textContent = '';
     advise(enabled);
     if (!canType()) dropPaste();
     if (!canStop()) stopPrompt.hide();
@@ -951,6 +954,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
         doc.defaultView!.requestAnimationFrame(() => promptBar.reveal());
       }, unsent);
     },
+    closed() { if (late()) setText(delivery, ['chat.late', 'terminal.send.refused']); else unsent(); },
     submit, sendKey: key, focusTerminal: () => { if (isTerminalPaneVisible()) surface.focus(); },
   });
 
