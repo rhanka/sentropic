@@ -390,6 +390,48 @@ test('a terminal that another server of the site takes over is asked for once, w
   }
 });
 
+test('a terminal that waits for the list of another server leaves a way out when it lasts, and still comes back by itself', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const page = open(t);
+  page.sockets[0].emit(opened);
+  page.sockets[0].emit(output);
+  page.sockets[0].emit({ t: 'err', ch: 2, code: 'broker-superseded', retryable: true, resuming: true });
+  page.sockets[0].handlers.close();
+  page.retry();
+  const [, next] = page.sockets;
+  next.ready();
+  const now = () => [page.said(), page.offered().includes('Try again'), page.asked().length, page.text()];
+  t.mock.timers.tick(OPEN_TIMEOUT_MS - 1);
+  assert.deepEqual(now(), [en('terminal.resuming'), false, 0, 'hello']);
+  t.mock.timers.tick(1);
+  assert.deepEqual(now(), [en('terminal.late'), true, 0, 'hello']);
+
+  // The person asks. The site says that it has no such workstation: this page waits for it, and says so.
+  page.tap('Try again');
+  assert.deepEqual(now(), [en('terminal.resuming'), false, 1, 'hello']);
+  page.refuse('not-available', true, page.asked()[0].ch);
+  assert.deepEqual(now(), [en('terminal.cut'), false, 1, 'hello']);
+  t.mock.timers.tick(AWAY_MS);
+  assert.deepEqual(now(), [en('terminal.away'), false, 1, 'hello']);
+  page.list(1);
+  next.emit({ ...opened, ch: page.asked()[1].ch });
+  assert.deepEqual([now(), page.offered().includes('Take control')], [['Viewing only', false, 2, 'hello'], true]);
+});
+
+test('a terminal that opens on a tap before the list of another server came can be used at once', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const page = open(t);
+  page.sockets[0].emit(opened);
+  page.sockets[0].emit({ t: 'err', ch: 2, code: 'broker-superseded', retryable: true, resuming: true });
+  page.sockets[0].handlers.close();
+  page.retry();
+  page.sockets[1].ready();
+  t.mock.timers.tick(OPEN_TIMEOUT_MS);
+  page.tap('Try again');
+  page.sockets[1].emit({ ...opened, ch: page.asked()[0].ch });
+  assert.deepEqual([page.said(), page.offered().includes('Take control')], ['Viewing only', true]);
+});
+
 test('a session that closed opens again from its row in the list, and the row of an open one asks for nothing', (t) => {
   const refused = open(t);
   refused.refuse('stale-incarnation');
