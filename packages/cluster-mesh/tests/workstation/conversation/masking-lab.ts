@@ -22,12 +22,11 @@ export const shapes = [
   'mot de passe :\n\n\n\n' + v, '?token=\n' + v, 'https://user:' + v + '@host\n/path',
   'https://host/path?\ntoken=' + v, 'user,password\nmarie,' + v, 'Clé API : ' + v, 'Jeton : ' + v,
   "motDePasse: '" + v + "'", 'pass: ' + v, 'curl -H "Authorization: Bearer ' + v + '" url',
-];
-// No assignment, or a physical newline inside a format that must be one word.
-export const uncovered = [
-  '## Mot de passe\n' + v, 'le mot de passe est ' + v, 'https://user:' + v + '\n' + w + '@host',
+  'https://user:' + v + '\n' + w + '@host',
   'https://user:' + v + '\n@host', 'ghp_' + v + '\n' + w,
 ];
+// Free text without a recognizable assignment.
+export const uncovered = ['## Mot de passe\n' + v, 'le mot de passe est ' + v];
 
 export function cuts(raw: string): number {
   const header = raw.search(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY/i);

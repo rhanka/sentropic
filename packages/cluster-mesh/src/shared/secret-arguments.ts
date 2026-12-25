@@ -10,7 +10,7 @@ const PAIR = /[:;]\s*([^=:;\s]+)[ \t]*=[ \t]*/g;
 const BASIC = /\bbasic[ \t]+((?=[a-z\d+/=]{8})[a-z\d+/]+={0,2})/gi;
 
 /** A shell word can contain several quoted parts and escaped spaces. */
-function wordEnd(text: string, from: number): number {
+export function wordEnd(text: string, from: number): number {
   let quote = '';
   for (let i = from; i < text.length; i++) {
     const c = text[i]!;
