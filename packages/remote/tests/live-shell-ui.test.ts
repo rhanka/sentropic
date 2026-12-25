@@ -1,3 +1,4 @@
+import { openConversation } from './fixtures/ui/browser.ts';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
@@ -319,7 +320,7 @@ test('should keep split-pane open on desktop, update cat.delta badges in-place, 
   const sign = () => button(desktop.root, row.name!).querySelector('[role="img"]')!.getAttribute('aria-label');
   assert.match(desktop.root.textContent!, /Build review.*Claude/s);
   assert.equal(sign(), 'session open');
-  button(desktop.root, row.name!).click();
+  openConversation(desktop.root, row.name!).click();
   desktop.sockets[0].emit(opened);
   const list = desktop.root.querySelector<HTMLElement>('aside[aria-labelledby=session-list-heading]')!;
   assert.equal(list.hidden, false);
@@ -335,7 +336,7 @@ test('should keep split-pane open on desktop, update cat.delta badges in-place, 
   mobile.sockets[0].ready();
   mobile.sockets[0].emit(snapshotPart(1, 'desk', 'm1', [row]));
   mobile.sockets[0].emit(snapshotEnd(2, 'desk', 'm1'));
-  button(mobile.root, row.name!).click();
+  openConversation(mobile.root, row.name!).click();
   assert.equal(mobile.root.querySelector<HTMLElement>('aside[aria-labelledby=session-list-heading]')!.hidden, true);
   button(mobile.root, 'Close terminal').click();
   assert.equal(mobile.root.querySelector<HTMLElement>('aside[aria-labelledby=session-list-heading]')!.hidden, false);
@@ -348,7 +349,7 @@ test('should fence quick-prompt bar by control lease and send a UTF-8 line, then
   fixture.sockets[0].ready();
   fixture.sockets[0].emit(snapshotPart(1, 'desk', 'p1', [work]));
   fixture.sockets[0].emit(snapshotEnd(2, 'desk', 'p1'));
-  button(fixture.root, work.name!).click();
+  openConversation(fixture.root, work.name!).click();
   fixture.sockets[0].emit(opened);
   const input = fixture.root.querySelector<HTMLInputElement>('input[aria-label="Send line to terminal"]')!;
   const keys = ['1', '2', '3', 'Esc', 'Tab', '↑', '↓', 'Ctrl-C', 'Enter'];
@@ -466,7 +467,7 @@ test('should keep open terminal across reconnect, send resume from last seq and 
   first.ready();
   first.emit(snapshotPart(1, 'desk', 'r1', [work]));
   first.emit(snapshotEnd(2, 'desk', 'r1'));
-  button(fixture.root, work.name!).click();
+  openConversation(fixture.root, work.name!).click();
   first.emit(opened);
   first.emit({ ...address, t: 'term.out', firstSeq: 1, lastSeq: 2, seg: 0, segLast: true, dataB64: btoa('hello ') });
   first.emit({ ...address, t: 'term.out', firstSeq: 3, lastSeq: 3, seg: 0, segLast: false, dataB64: btoa('wor') });
@@ -525,7 +526,7 @@ test('should end terminal and not schedule reconnect on socket close when autoRe
   socket.ready();
   socket.emit(snapshotPart(1, 'desk', 's1', [work]));
   socket.emit(snapshotEnd(2, 'desk', 's1'));
-  button(fixture.root, work.name!).click();
+  openConversation(fixture.root, work.name!).click();
   socket.emit(opened);
   socket.handlers.close();
   assert.equal(scheduled, 0);
@@ -558,7 +559,7 @@ test('should re-probe /auth/session on every reconnect and redirect to login whe
   fixture.sockets[0].ready();
   fixture.sockets[0].emit(snapshotPart(1, 'desk', 'a1', [work]));
   fixture.sockets[0].emit(snapshotEnd(2, 'desk', 'a1'));
-  button(fixture.root, work.name!).click();
+  openConversation(fixture.root, work.name!).click();
   fixture.sockets[0].emit(opened);
 
   // First reconnect succeeds while session is still valid.
@@ -714,7 +715,7 @@ test('should drive split-pane visibility from matchMedia(min-width: 48rem) rathe
   fixture.sockets[0].ready();
   fixture.sockets[0].emit(snapshotPart(1, 'desk', 'mm1', [work]));
   fixture.sockets[0].emit(snapshotEnd(2, 'desk', 'mm1'));
-  button(fixture.root, work.name!).click();
+  openConversation(fixture.root, work.name!).click();
   fixture.sockets[0].emit(opened);
 
   const list = fixture.root.querySelector<HTMLElement>('aside[aria-labelledby=session-list-heading]')!;
@@ -775,7 +776,7 @@ test('AppChrome says that no workstation is there, then copies the command that 
   assert.equal(fixture.sockets.length, 1);
   socket.emit({ t: 'cat.delta', ch: 1, catSeq: 2, nodeId: 'studio', upserts: [work], removes: [] });
   assert.equal(main.querySelector('h2')?.textContent, 'Sélectionner une session');
-  button(root, work.name!).click();
+  openConversation(root, work.name!).click();
   socket.emit(opened);
   assert.ok(button(main, 'Prendre le contrôle').classList.contains('st-button--primary'));
   speak(root, 'en');
@@ -859,7 +860,7 @@ test('an empty page says that the site resumes while it holds, and leaves a lock
   socket.ready();
   app.setSiteConnection(siteConnection);
   const panel = fixture.root.querySelector<HTMLElement>('.st-empty-state')!;
-  const list = () => [...fixture.root.querySelectorAll('aside [role=status], st-chat-session-list')].map((node) => node.textContent).join('');
+  const list = () => [...fixture.root.querySelectorAll('aside > .st-filterBar [role=status], [data-zone=tree]')].map((node) => node.textContent).join('');
   /** The title and the words of the panel, then its command. */
   const shown = () => panel.hidden ? [] : [...panel.querySelectorAll('h2, .st-empty-state__content p, code')].map((node) => node.textContent);
   const free = shown();

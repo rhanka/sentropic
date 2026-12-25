@@ -31,6 +31,7 @@
 - [x] Keep the answered ID with its original scope until the row leaves. Reset only on a scope or tab change.
 - [x] Reuse the existing session signs, descriptions, unread marks and measurements inside the pane selection button.
 - [x] Mount the packed pane in the controlled workspace. Opening resolves a fresh binding from the published catalogue. Unmount with the page.
+- [x] Exercise the explicit open action in the catalogue, shell, drafts and step-up fixtures, including removed and replaced bindings.
 - [ ] Exercise pane DOM, Remote catalogue, image contract, login and phone tests. Inspect both themes at 360 by 640 on the final commit.
 
 # Fix: Fingerprint Remote page assets (`fix/remote-page-revalidate`)

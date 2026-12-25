@@ -36,6 +36,11 @@ class SocketFixture implements BrowserTransport {
 
 export function browserFixture() {
   const window = new Window({ url: 'https://remote.example/', ...mobileViewport });
+  // The packed Svelte client uses the browser realm for DOM construction and delegated events.
+  for (const key of ['window', 'document', 'Node', 'Text', 'Comment', 'Document', 'HTMLTemplateElement', 'HTMLButtonElement', 'HTMLSelectElement', 'HTMLFormElement', 'HTMLDialogElement', 'HTMLImageElement', 'KeyboardEvent', 'MouseEvent', 'Element', 'HTMLElement', 'HTMLMediaElement', 'HTMLInputElement',
+    'HTMLTextAreaElement', 'SVGElement', 'DocumentFragment', 'MutationObserver', 'CustomEvent', 'Event', 'localStorage'] as const) {
+    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value: window[key] });
+  }
   const root = window.document.createElement('main');
   window.document.body.append(root);
   const sockets: SocketFixture[] = [];
@@ -71,6 +76,12 @@ export function button(root: HTMLElement, label: string): HTMLButtonElement {
   const element = [...root.querySelectorAll('button')].find((item) => [item.getAttribute('aria-label'), item.textContent].includes(label));
   if (!element) throw new Error('Missing button ' + label);
   return element;
+}
+
+/** The separate control on a live session, in the language the page is showing. */
+export function openConversation(root: HTMLElement, label: string): HTMLButtonElement {
+  const action = root.ownerDocument.documentElement.lang.startsWith('fr') ? 'Ouvrir la conversation' : 'Open conversation';
+  return button(root, action + ' ' + label);
 }
 
 /** Chooses a language in the header, as a person does. */
