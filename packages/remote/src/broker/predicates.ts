@@ -96,8 +96,8 @@ export function evaluateBase(context: BaseContext): PredicateDecision {
   if (context.keyRevoked) return deny('public-key-revoked');
   if (context.latch === 'killed') return deny('killed');
   if (context.latch === 'quarantined') return deny('node-quarantined');
-  if (context.latch === 'recovery_required') return deny('recovery-required');
   if (context.unpersistedRestrictive) return deny('restrictive-pending');
+  if (context.latch === 'recovery_required') return deny('recovery-required');
   if (!context.brokerGenerationConfirmed) return deny('broker-generation-unconfirmed');
   if (context.clockQualified === false) return deny('clock-unqualified');
   if (context.authorityExpiresAtMs !== undefined && context.nowMs >= context.authorityExpiresAtMs) {
