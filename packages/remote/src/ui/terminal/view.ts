@@ -1316,6 +1316,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       return missing;
     }
     if (!onHold || (cancelAway && missing !== 'workstation.late') || revoked || ended) return undefined;
+    cancelAway?.();
+    cancelAway = undefined;
     mend();
     const said = missing ?? 'workstation.gone';
     say(said);
