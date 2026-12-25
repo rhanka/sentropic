@@ -289,7 +289,7 @@ for (const reason of ['broker-superseded', 'killed', 'public-key-revoked'] as co
 }
 
 test('broker-superseded reconnects the mounted terminal to its successor without a gesture with the same cookie and cursor', { skip }, async t => {
-  const { browserFixture, button } = await import('./fixtures/ui/browser.ts');
+  const { browserFixture, openConversation } = await import('./fixtures/ui/browser.ts');
   const { mountRemote } = await import('../src/ui/catalogue/index.ts');
   await setup();
   const keys = siteKeys();
@@ -333,7 +333,7 @@ test('broker-superseded reconnects the mounted terminal to its successor without
   });
   t.after(async () => { app.dispose(); await page.window.happyDOM.close(); });
   await eventually(async () => received[0].some(f => f.t === 'cat.snapshot.end'), 'missing initial catalogue');
-  button(page.root, 'Work in s1').click();
+  openConversation(page.root, 'Work in s1').click();
   await desk.opening();
   desk.output('before');
   const screen = () => Buffer.concat(page.surfaces[0].chunks).toString();
