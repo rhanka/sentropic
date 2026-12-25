@@ -414,3 +414,26 @@ Each test was run on the broker before its fix and failed there, then passed wit
 - [x] Play the page against a server that dies just after « Stop all », following the contract of #1364.
 - [x] Types, unit tests and browser tests, at 360 px too.
 - [ ] Lab: replay the page with the server of #1364.
+
+# Feature: Remote page: the conversation first (`feat/remote-screen-ds-reader`, PR #1354)
+
+## Objective
+- [ ] A person reads and answers the agent of a session as the approved screen 18 shows it, and loses neither their place nor their text.
+
+## Scope / Guardrails
+- [x] Page and its tests only, `ENV=test-remote-ds5`, two test processes at most. No push from the lane.
+
+## Branch Scope Boundaries
+- [x] **Allowed Paths**: `BRANCH.md`, `packages/remote/src/ui/**`, `packages/remote/tests/**`, `packages/remote/README.md`, `packages/remote/equivalence.json`
+- [x] **Forbidden Paths**: `Makefile`, `docker-compose*.yml`, `.cursor/rules/**`, `.github/**`, `packages/remote/src/broker/**`, `packages/remote/src/server/**`
+
+## Plan / Todo
+- [x] Merge `main`, then the branch of #1361: what it removed stays removed.
+- [x] Keep the text of the field when the terminal opened again while this text waited for control.
+- [x] Open the keys again after a loss only on the word of the workstation, and leave a way out when it does not come.
+- [x] Keep the line of who reads when a newer reading tells it in another answer.
+- [x] Screen 18, the sign of a session: one drawing for the list and for the head.
+- [ ] Screen 18, the field: « Message à Claude », in one row, with an arrow or a square.
+- [ ] Screen 18, the head on a phone: the way back, the name, what the session does, and two tabs.
+- [ ] Screen 18, the conversation of a phone: no button that it does not need, and every way out that it needs.
+- [ ] Types, unit tests and browser tests, at 360 px too.
