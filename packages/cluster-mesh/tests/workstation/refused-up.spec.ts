@@ -1,3 +1,4 @@
+import * as control from "../../src/workstation/local/h2a/runtime/remote-agent/runner-control.js";
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -11,7 +12,7 @@ import { stopDetachedRunner } from '../../src/workstation/local/h2a/runtime/remo
 import { acquireRunnerLock } from '../../src/workstation/local/h2a/runtime/remote-agent/runner-lock.js';
 import { startRemoteRunnerWorker } from '../../src/workstation/local/h2a/runtime/remote-agent/runner-worker.js';
 import { remoteControlKillFlagFile, runRemoteControlVerb, setRemoteControlKillFlag } from '../../src/workstation/local/h2a/runtime/remote-agent/service.js';
-import { disableRemoteControlServing, resolveShareServingStatePath } from '../../src/workstation/local/h2a/runtime/remote-agent/serving-state.js';
+import { disableRemoteControlServing, resolveShareServingStatePath, stopStamp } from '../../src/workstation/local/h2a/runtime/remote-agent/serving-state.js';
 import { setShareOptIn, shareStoreStamp } from '../../src/workstation/local/h2a/runtime/remote-agent/share-allowlist.js';
 import { publishTrunkPongAnchorBootMs, readTrunkPongAnchorBootMs } from '../../src/workstation/local/h2a/runtime/remote-agent/trunk-pong-anchor.js';
 import { readLinkStatusFile, writeLinkStatusFile, type TrunkConnectionHandlers } from '../../src/workstation/local/h2a/runtime/remote-agent/trunk-client.js';
@@ -201,4 +202,71 @@ it.each(['missing', 'unreachable'])('down refuses to confirm a live owner when t
     expect(result).toMatchObject({ ok: false, reason: 'stop-unconfirmed', message: 'Could not confirm that Remote stopped.' });
     expect(readLinkStatusFile(box.root)).toEqual(prior);
   } finally { slot.handle.release(); }
+});
+
+it.each(['down', 'kill', 'flag alone'])('keeps %s between socket bind and runner start', async mode => {
+  const box = setup();
+  disableRemoteControlServing(box.root);
+  const bind = control.startRemoteRunnerControlServer;
+  const spy = vi.spyOn(control, 'startRemoteRunnerControlServer').mockImplementationOnce(async options => {
+    const bound = await bind({ ...options, onAnswered() {} });
+    if (!bound.ok) throw new Error(bound.reason);
+    expect(readRemoteRunnerRecord(box)).toBeNull();
+    if (mode !== 'down') setRemoteControlKillFlag(box.root);
+    if (mode !== 'flag alone') {
+      const answer = await control.sendRemoteRunnerControl({ ...box, timeoutMs: 1000 }, { op: 'stop', reason: mode });
+      expect(answer).toMatchObject({ ok: true, running: false });
+    }
+    return bound;
+  });
+  onTestFinished(() => { spy.mockRestore(); });
+  const open = () => ({ send() {}, close() {} });
+  const worker = await startRemoteRunnerWorker({ ...box, wiring: { ...productionUpWiring(box), connector: { open } } });
+  try {
+    expect(spy).toHaveBeenCalledOnce();
+    expect(worker).toMatchObject({ ok: false, reason: 'local-stop-changed' });
+    expect(JSON.parse(readFileSync(resolveShareServingStatePath(box.root), 'utf8')).serving).toBe(false);
+    if (mode !== 'down') expect(readFileSync(remoteControlKillFlagFile(box.root), 'utf8')).toBeTruthy();
+  } finally { if (worker.ok) worker.cleanup(); }
+});
+
+it('keeps a kill committed during publication', async () => {
+  const box = setup();
+  disableRemoteControlServing(box.root);
+  const publish = control.writeRemoteRunnerRecord;
+  const spy = vi.spyOn(control, 'writeRemoteRunnerRecord').mockImplementationOnce((options, record) => {
+    const written = publish(options, record);
+    setRemoteControlKillFlag(box.root);
+    return written;
+  });
+  onTestFinished(() => { spy.mockRestore(); });
+  const open = () => ({ send() {}, close() {} });
+  const worker = await startRemoteRunnerWorker({ ...box, wiring: { ...productionUpWiring(box), connector: { open } } });
+  try {
+    expect(spy).toHaveBeenCalledOnce();
+    expect(worker).toMatchObject({ ok: false, reason: 'local-stop-changed' });
+    expect(readFileSync(remoteControlKillFlagFile(box.root), 'utf8')).toBeTruthy();
+    expect(JSON.parse(readFileSync(resolveShareServingStatePath(box.root), 'utf8')).serving).toBe(false);
+  } finally { if (worker.ok) worker.cleanup(); }
+});
+
+it('kill retires a legacy orphan without signalling its reused pid', async () => {
+  const box = setup();
+  writeRemoteRunnerRecord(box, { pid: process.pid, runnerId: 'legacy', socketPath: join(box.base, 'absent') });
+  const result = await stopDetachedRunner({ ...box, reason: 'kill' }, () => ({ killFlagFile: setRemoteControlKillFlag(box.root) }));
+  expect(result).toMatchObject({ stopped: false, via: 'none' });
+  expect(readRemoteRunnerRecord(box)).toBeNull();
+  expect(runRemoteControlVerb('down', box)).toMatchObject({ ok: true });
+});
+
+it('keeps a kill written after the parent requested up but before worker entry', async () => {
+  const box = setup();
+  box.env.H2A_REMOTE_UP_STAMP = stopStamp(box.root);
+  setRemoteControlKillFlag(box.root);
+  const open = vi.fn(() => ({ send() {}, close() {} }));
+  const worker = await startRemoteRunnerWorker({ ...box, wiring: { ...productionUpWiring(box), connector: { open } } });
+  if (worker.ok) worker.cleanup();
+  expect(worker).toMatchObject({ ok: false, reason: 'local-stop-changed' });
+  expect(open).not.toHaveBeenCalled();
+  expect(readFileSync(remoteControlKillFlagFile(box.root), 'utf8')).toBeTruthy();
 });

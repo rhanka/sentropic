@@ -8,7 +8,7 @@ import { expect, it, onTestFinished, vi } from 'vitest';
 import { runLocalCli } from '../../src/workstation/local/cli.js';
 import { LOCAL_MODULE_READY, ModuleProcess, type ModuleLaunch } from '../../src/workstation/local/module-process.js';
 import { disableRemoteModule, remoteModule, REMOTE_PAUSED, REMOTE_STANDBY } from '../../src/workstation/local/remote-module.js';
-import { clearRemoteRunnerRecord, remoteRunnerSocketPath, startRemoteRunnerControlServer, writeRemoteRunnerRecord }
+import { clearRemoteRunnerRecord, readRemoteRunnerRecord, remoteRunnerSocketPath, startRemoteRunnerControlServer, writeRemoteRunnerRecord }
   from '../../src/workstation/local/h2a/runtime/remote-agent/runner-control.js';
 import { acquireRunnerLock, resolveRunnerLockPath } from '../../src/workstation/local/h2a/runtime/remote-agent/runner-lock.js';
 import { reachDetachedRunnerStop } from '../../src/workstation/local/h2a/runtime/remote-agent/runner-verbs.js';
@@ -399,6 +399,7 @@ it.each(['record', 'lock', 'both', 'old pending list'])('a retry ignores a crash
     pid, hostname: hostname(), startedAt: new Date().toISOString(), token: 'dead',
   }));
   await disableRemoteModule(box.env);
+  expect(readRemoteRunnerRecord(box)).toBeNull();
   expect(readRemoteControlServingState(box.root).serving).toBe(false);
   expect(existsSync(box.setting + '.stop')).toBe(false);
 });
