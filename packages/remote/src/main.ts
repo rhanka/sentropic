@@ -591,23 +591,24 @@ export function createMondayRemoteRuntime(
   const qualifiedClock = deps.qualifiedClock ?? createLinuxQualifiedClock({
     verifiedUtcErrorBoundMs: config.utcErrorBoundMs,
   });
-  const clockQualified = () => qualifiedClock.sample() !== null;
+  const clockQualified = () => !clockFenced && qualifiedClock.sample() !== null;
 
   // §4.3.9 broker-generation fencing. The hooks close sockets and fence the
   // broker the moment the generation can no longer be confirmed.
   let superseded = false;
   let generationLost = false;
   let clockFenced = false;
-  function checkClock() {
+  function checkClock(locked = false) {
     if (brokerGeneration.checkClockContinuity()) {
-      clockFenced = false;
+      if (locked && brokerGeneration.authorityValid()) clockFenced = false;
       return;
     }
     if (clockFenced || superseded) return;
     clockFenced = true;
     audit.record('clock-uncertain', 1, { ...brokerIdentity(), reason: 'clock' });
-    // Install the local latch before invalidation publishes the new state.
+    generationLost = true;
     server.invalidateAuthorizations('clock-uncertain');
+    trunk.closeTrunk('unconfirmed');
     server.releaseAllLeases();
     server.refreshConnState();
   }
@@ -694,10 +695,10 @@ export function createMondayRemoteRuntime(
         }
         server.refreshConnState();
       },
-      needsReconfirmation: () => server.needsReconfirmation(),
+      needsReconfirmation: () => clockFenced || server.needsReconfirmation(),
       onHeartbeatRow: (row, reconfirmed, restored) => {
         // The socket can run before the first sweep after waking up.
-        checkClock();
+        checkClock(reconfirmed);
         // §4.3.9: merge the full durable row. A restrictive transition written
         // by another broker immediately invalidates authorization, stops
         // renewals, releases leases and republishes conn.state.
@@ -706,7 +707,7 @@ export function createMondayRemoteRuntime(
         const snap = controlState.snapshot();
         // A browser may have connected between a rejected query and the
         // next heartbeat, before the lease watchdog fired.
-        const resumed = (generationLost || restored) && brokerGeneration.authorityValid();
+        const resumed = (generationLost || restored) && generationConfirmed();
         if (resumed) generationLost = false;
         if (snap.killed || snap.quarantined) {
           server.releaseAllLeases();
@@ -745,7 +746,7 @@ export function createMondayRemoteRuntime(
     log,
   });
   /** `false` while the generation is unconfirmed or this broker was superseded. */
-  const generationConfirmed = () => !superseded && brokerGeneration.isConfirmed() && brokerGeneration.authorityValid();
+  const generationConfirmed = () => !superseded && !clockFenced && brokerGeneration.isConfirmed() && brokerGeneration.authorityValid();
 
   const app = new Hono();
   const csp = buildContentSecurityPolicy(config.base.publicOrigin);
@@ -769,6 +770,7 @@ export function createMondayRemoteRuntime(
     audit,
     controlState,
     generationConfirmed: () => generationConfirmed() && server.isAuditHealthy(),
+    clockQualified,
     // r4 §4.3.9: no trunk `ready` before the predecessor barrier completed, and
     // `ready`/`authority.renew` carry the request-anchored authority window.
     barrierComplete: () => brokerGeneration.barrierComplete(),

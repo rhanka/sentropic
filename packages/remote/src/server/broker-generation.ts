@@ -3,7 +3,7 @@ import pg from 'pg';
 import type { BrokerClock } from '../broker/protocol.ts';
 import { systemClock } from '../broker/protocol.ts';
 import type { QualifiedClockPort, QualifiedClockSample } from './qualified-clock.ts';
-import { deadlineHolds, isQualifiedSample, utcUpper } from './qualified-clock.ts';
+import { deadlineHolds, isQualifiedSample, samplesContinuous, utcUpper } from './qualified-clock.ts';
 
 /**
  * MONDAY.md r4 §4.3.9 — broker-generation fencing and fail-closed replacement.
@@ -313,6 +313,7 @@ export function createBrokerGeneration(options: BrokerGenerationOptions = {}): B
   // MINOR-6: once shutdown begins, completions landing late fence silently —
   // they must not fire the superseded hook during an orderly stop.
   let closeBegun = false;
+  let verified: QualifiedClockSample | undefined;
   let lastSample: QualifiedClockSample | null = null;
   let lastMonotonicMs: number | undefined;
   let beatInFlight = false;
@@ -385,7 +386,15 @@ export function createBrokerGeneration(options: BrokerGenerationOptions = {}): B
     );
   }
 
-  function installAuthority(requestSample: QualifiedClockSample, receivedAtMs: number): boolean {
+  function installAuthority(requestSample: QualifiedClockSample, receivedAtMs: number, row: ControlStateFullRow): boolean {
+    if (qualifiedClock?.synchronized && !qualifiedClock.synchronized(requestSample, row.heartbeat_at)) {
+      verified = undefined;
+      clockUnqualified = true;
+      lastFailure = 'clock';
+      authorityExpiresAtMs = authorityBootDeadline = null;
+      return false;
+    }
+    verified = requestSample;
     const expires = windowExpiresAt(requestSample);
     // m1-r2: the window must still hold under the request sample's UTC
     // upper bound at receipt — inside [expires-bound, expires) the deadline
@@ -427,7 +436,7 @@ export function createBrokerGeneration(options: BrokerGenerationOptions = {}): B
             const receivedAtMs = clock.now();
             const wasConfirmed = confirmed;
             // The row hook renews native links using the newly installed window.
-            confirmed = installAuthority(requestSample, receivedAtMs);
+            confirmed = installAuthority(requestSample, receivedAtMs, row);
             if (confirmed) {
               lastConfirmedAt = receivedAtMs;
               lastFailure = undefined;
@@ -482,7 +491,8 @@ export function createBrokerGeneration(options: BrokerGenerationOptions = {}): B
     if (deadlineHolds(sample, authorityBootDeadline, authorityExpiresAtMs)) return;
     if (authorityExpiredAnnounced) return;
     authorityExpiredAnnounced = true;
-    const hardExpiry = options.v1ExpiresAtMs !== undefined &&
+    const hardExpiry = (!qualifiedClock?.synchronized || (verified && samplesContinuous(verified, sample)) === true) &&
+      options.v1ExpiresAtMs !== undefined &&
       authorityExpiresAtMs === options.v1ExpiresAtMs && utcUpper(sample) >= options.v1ExpiresAtMs;
     authorityExpiresAtMs = null;
     authorityBootDeadline = null;
@@ -547,9 +557,8 @@ export function createBrokerGeneration(options: BrokerGenerationOptions = {}): B
         lastConfirmedAt = claimedAt;
         stateGeneration = toNumber(row.state_generation);
         fencedThroughGeneration = toNumber(row.fenced_through_generation);
-        mergeRow(row);
         if (requestSample !== null) {
-          installAuthority(requestSample, clock.now());
+          confirmed = installAuthority(requestSample, clock.now(), row);
           // MAJOR-8: the barrier is measured from RECEIPT of the successful
           // claim, on the qualified suspend-aware boot clock — never from the
           // request sample, which would subtract the whole claim round-trip
@@ -563,6 +572,7 @@ export function createBrokerGeneration(options: BrokerGenerationOptions = {}): B
             barrierBootDeadline = null;
           }
         }
+        mergeRow(row);
         // The data plane stays closed until the barrier completes.
         barrierPending = true;
         barrierDone = false;
@@ -622,6 +632,7 @@ export function createBrokerGeneration(options: BrokerGenerationOptions = {}): B
         return false;
       }
       clockUnqualified = false;
+      if (qualifiedClock?.synchronized && (!verified || !samplesContinuous(verified, sample))) return false;
       return deadlineHolds(sample, authorityBootDeadline, authorityExpiresAtMs);
     },
 
@@ -641,6 +652,7 @@ export function createBrokerGeneration(options: BrokerGenerationOptions = {}): B
       const previousMonotonicMs = lastMonotonicMs;
       lastMonotonicMs = clock.monotonicMs?.();
       lastSample = sample;
+      if (qualifiedClock?.synchronized && (!verified || !samplesContinuous(verified, sample))) return false;
       if (previous === null) return true;
       const bootDelta = sample.bootTimeMs - previous.bootTimeMs;
       const utcDelta = sample.utcMs - previous.utcMs;
