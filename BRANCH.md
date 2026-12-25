@@ -8,6 +8,7 @@
 ## Plan / Todo
 - [x] Keep expired stops, block automatic opening and reuse the number on retry.
 - [x] Address the five page review findings.
+- [x] Hold response bytes in tests, check the specific storage key and advance lease time deterministically.
 
 # Fix: Fingerprint Remote page assets (`fix/remote-page-revalidate`)
 

@@ -690,9 +690,11 @@ test('should fence writes when the grant lease lapses with no fresh hint', async
     latches: [] as string[], brokerFencePending: false,
     persisted: true, stateGeneration: '20', ...extra,
   });
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
   socket.emit(hint({ grantExpiresAtMs: Date.now() + 40 }));
   assert.equal(keys.disabled, false, 'still enabled before the lease lapses');
-  await new Promise((resolve) => setTimeout(resolve, 120));
+  t.mock.timers.tick(40);
+  t.mock.timers.reset();
   assert.equal(keys.disabled, true, 'write controls fenced at the lease expiry');
   assert.match(fixture.root.textContent!, /Control revoked/);
   assert.equal(socket.sent.filter((record) => record.t === 'term.in').length, 0, 'no mutation is sent past expiry');

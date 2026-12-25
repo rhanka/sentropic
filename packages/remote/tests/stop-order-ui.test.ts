@@ -322,7 +322,7 @@ test('should keep the warning across reloads until the owner chooses to reopen',
   button(site.root, 'Reopen').click();
   await settled();
   assert.deepEqual(site.card, []);
-  assert.equal(site.window.localStorage.length, 0);
+  assert.equal(site.window.localStorage.getItem('stop-order:["sentropic","owner-1"]'), null);
   button(site.root, work.name!).click();
   await settled();
   assert.deepEqual(site.log.slice(1), ['term.open']);
