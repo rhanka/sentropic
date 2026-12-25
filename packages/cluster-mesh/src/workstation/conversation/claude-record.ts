@@ -34,8 +34,7 @@ export function visibleText(text: string): string {
 export function blocksText(content: unknown): string {
   if (typeof content === 'string') return visibleText(content);
   if (!Array.isArray(content)) return '';
-  return content.map(fields).map(block => block.type === 'text' ? visibleText(string(block.text)) : '')
-    .filter(Boolean).join('\n');
+  return visibleText(content.map(fields).map(block => block.type === 'text' ? string(block.text) : '').join(''));
 }
 
 // A URL parser also accepts a data URI split across text blocks or lines.
@@ -85,7 +84,7 @@ export function resultText(result: Fields): string {
       parts.push(block.text);
     }
     // A hook's opening and closing tags can be in different blocks.
-    content = parts.join('\n');
+    content = parts.join('');
   }
   const text = visibleText(string(content));
   return !text || hasInlineImage(text) ? withheld : text;
@@ -97,7 +96,7 @@ export function visibleTool(block: Fields): boolean {
   if (block.type !== 'tool_use' || !string(block.id) || !string(block.name) ||
       /^(agent|task|taskoutput|sendmessage)$/i.test(string(block.name))) return false;
   function safe(value: unknown, depth: number): boolean {
-    if (depth > 32) return false;
+    if (depth > 128) return false;
     if (typeof value === 'string') return visibleText(value) === value && !hasInlineImage(value);
     if (!value || typeof value !== 'object') return true;
     const item = fields(value);

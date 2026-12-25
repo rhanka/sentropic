@@ -105,13 +105,13 @@ export async function readPage(
         missingContext = true;
         break;
       }
-      translator.read(line);
+      await translator.readAsync(line);
     }
     const newest = lines[0];
     const events: TurnEvent[] = [];
     const rows: { line: TranscriptLine; first: number; after: number }[] = [];
     for (const line of lines.reverse()) {
-      const translated = translator.read(line);
+      const translated = await translator.readAsync(line);
       if (line.end === boundary) {
         if (prefix === 'prompt') translated.pop();
         else if (split) {
