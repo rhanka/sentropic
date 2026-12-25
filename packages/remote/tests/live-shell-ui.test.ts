@@ -81,9 +81,11 @@ test('should redirect to the IdP login and open zero sockets on 401 session prob
 });
 function scriptedSessionFetch(outcomes: (number | 'network' | 'malformed')[]) {
   let calls = 0;
-  const fetchImpl = (async (input: URL | RequestInfo) => {
+  const fetchImpl = (async (input: URL | RequestInfo, init?: RequestInit) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
     assert.equal(url, '/auth/session');
+    // A cached outage would mask the first successful retry.
+    if (init?.cache !== 'no-store') return new Response(null, { status: 503 });
     const next = outcomes[Math.min(calls, outcomes.length - 1)];
     calls++;
     if (next === 'network') throw new TypeError('Failed to fetch');
