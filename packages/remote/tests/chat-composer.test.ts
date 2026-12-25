@@ -96,7 +96,7 @@ test('the return key of a phone writes a new line', async (t) => {
 });
 
 test('nothing leaves for a session that waits for an answer, even when it starts to wait after the tap', async (t) => {
-  const { main, write, hint, grant, typed, list, site, wait, field } = await conversation(t);
+  const { main, write, hint, grant, typed, list, site, wait, field, socket } = await conversation(t);
   write('Yes');
   main().click();
   list(3, 'waiting');
@@ -106,7 +106,13 @@ test('nothing leaves for a session that waits for an answer, even when it starts
   assert.deepEqual([typed(), field.value, main().disabled, hint()], [[], 'Yes', true, kept]);
   list(4, 'idle');
   await wait();
-  assert.deepEqual([main().disabled, hint()], [false, kept], 'it does not leave by itself later');
+  assert.deepEqual([field.disabled, main().disabled], [false, false], 'with control at rest, the field is open');
+  socket.emit({ ...address, t: 'term.ctl.state', state: 'released', epoch: 7 });
+  await wait();
+  assert.deepEqual([field.disabled, main().dataset.icon, main().disabled], [true, 'send', true], 'at rest in viewing only, the field is inactive and its button is an arrow');
+  grant();
+  await wait();
+  assert.deepEqual([field.disabled, main().disabled, hint()], [false, false, kept], 'it does not leave by itself later');
   await site.tell(saveReport());
   main().click();
   assert.deepEqual(typed(), [], 'a permission has come, and the screen does not show it yet');

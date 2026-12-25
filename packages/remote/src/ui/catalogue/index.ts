@@ -366,6 +366,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
       terminal: active, sid: row.sid, fetcher: options.fetchImpl ?? globalThis.fetch.bind(globalThis), draft: draft.conversation,
       agent: () => catalogue.current()?.agent ?? '',
       waiting: () => catalogue.current()?.state === 'waiting',
+      idle: () => catalogue.current()?.state === 'idle',
       answer(inspect) {
         if (activeRow !== current) return;
         const opens = detail.hidden;

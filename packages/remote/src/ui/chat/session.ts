@@ -23,6 +23,8 @@ interface Options {
   agent(): string;
   /** The list says that this session waits for the person. */
   waiting(): boolean;
+  /** The list says that this session is at rest. */
+  idle(): boolean;
   /** The person goes to the terminal, to answer what the agent asks. */
   answer(inspect: boolean): void;
   /** Whether a conversation can be read here, and how many requests wait in it. */
@@ -35,7 +37,7 @@ const requestsOf = (message?: Message) =>
   (message?.blocks ?? []).filter((block): block is Permission => block.type === 'permission' && !block.outcome && block.expiresAt > Date.now());
 
 /** The conversation of the open session, and the field to answer. A cut takes nothing off the screen. */
-export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft, agent, waiting, answer, panes }: Options) {
+export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft, agent, waiting, idle, answer, panes }: Options) {
   const doc = parent.ownerDocument;
   const win = doc.defaultView!;
   const banner = Object.assign(doc.createElement('p'), { slot: 'status' });
@@ -59,6 +61,10 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
   const given = answers(sid, fetcher, terminal, () => ({
     requests: doc.hidden || parent.closest('[hidden], [inert]') ? [] : eligible(asking(feed.messages)), revision: feed.capabilities?.revision,
   }), draw);
+  // Keep the control action above the scrollable conversation.
+  const take = action(parent, 'control.take', () => terminal.acquire(), 'primary');
+  take.classList.add('remote-touch');
+  take.hidden = true;
   const log = threadView(parent, (byHand) => void feed.askOlder(byHand), answer, given.choose);
   const actions = commands(sid, fetcher, terminal, draft, () => {
     const turn = current(feed.messages.at(-1));
@@ -66,9 +72,6 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     const state = feed.unseen ? 'connecting' : stateNow(!feed.messages.length);
     return { state, capabilities: feed.capabilities, requests: requestsOf(turn).length, waiting: waiting(), turn };
   }, draw, () => log.latest());
-  const take = action(parent, 'control.take', () => terminal.acquire(), 'primary');
-  take.classList.add('remote-touch');
-  take.hidden = true;
   const inspect = action(parent, 'chat.answer.open', () => answer(true), 'ghost');
   inspect.classList.add('remote-touch');
   const panel = controls(parent, actions, agent);
@@ -128,7 +131,8 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
       revision: feed.capabilities?.revision, reachable: control.mapped, detached: given.detached(messages) }));
     inspect.hidden = !control.mapped || requests.length > 0 ||
       !(state === 'unavailable' || (state === 'live' && waiting() && !feed.reading));
-    panel.render(state === 'closed', requests.length > 0);
+    // The session can report idle before the conversation records the end of the turn.
+    panel.render(state === 'closed', requests.length > 0, idle() && control.epoch === undefined);
     panes(available, requests.length);
     clearTimeout(expiry);
     const next = Math.min(...requests.map(({ expiresAt }) => expiresAt));

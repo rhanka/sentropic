@@ -250,6 +250,7 @@ function permission(doc: Document, say: Say): Part<'permission'> {
       else { form?.close(); form = undefined; }
       form?.update(block);
       mark(node, 'aria-label', labels.title);
+      node.classList.toggle('st-chatPermission--waiting', !!labels.title && (choices.length > 0 || !here));
       title.textContent = labels.title;
       write(reason, block.detail);
       target.setAttribute('aria-label', block.toolName);
@@ -302,7 +303,8 @@ export function messageView(doc: Document, toggle: Toggle, say: Say) {
         return [block.id, part];
       }));
       place(blocks, [...parts.values()].map((part) => part.node));
-      place(bubble, [...(parts.size ? [blocks] : []), ...(working ? [pulse] : [])]);
+      // Show the pulse while waiting for the first content.
+      place(bubble, [...(parts.size ? [blocks] : []), ...(working && !parts.size ? [pulse] : [])]);
       above.textContent = notice ?? '';
       below.textContent = outcome ?? '';
       place(body, [...(notice ? [above] : []), ...(parts.size || working ? [bubble] : []), ...(outcome ? [below] : [])]);
