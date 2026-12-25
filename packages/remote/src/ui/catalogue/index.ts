@@ -180,21 +180,21 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     else if (ready && catalogue.announced) {
       absent.see([...(catalogue.linked ? [] : ['']), ...(activeRow && catalogue.away(activeRow.nodeId) ? [activeRow.nodeId] : [])]);
     }
-    active?.absent();
+    // The commands are only for what is said: beside a session, its terminal says it.
+    const missing = activeRow ? active?.absent() : absence('');
     catalogue.hush(closed || resuming);
-    empty.update(ready && !activeRow && !closed && (resuming ? !catalogue.size : catalogue.announced),
-      absence(activeRow?.nodeId ?? ''), catalogue.available, resuming);
+    empty.update(ready && !activeRow && !closed && (resuming ? !catalogue.size : catalogue.announced), missing, catalogue.available, resuming);
     if (ready && !activeRow && !closed && !resuming && !catalogue.linked && !unlinkedNotified) {
       unlinkedNotified = true;
       options.onUnlinked?.();
     }
-    // An empty list says why by itself. This line speaks for the rows on screen that the site does not confirm.
+    // An empty list says why by itself. This line speaks for the rows on screen that the site does not confirm. Of a workstation
+    // that is gone the empty page speaks, or the open terminal: its rows only say that it is away.
     if (ready && (closed || (resuming && !catalogue.size))) status.textContent = '';
     else if (ready && resuming) setText(status, 'terminal.resuming');
     else if (ready && left && (catalogue.linked || !catalogue.size)) {
       const row = catalogue.row(left.nodeId, left.sid);
       setText(status, row && openable(row) ? 'sessions.replaced' : 'sessions.gone', { name: left.name });
-      // Of a workstation that is gone the empty page speaks, or the open terminal. Its rows only say that it is away.
     } else if (ready && (catalogue.announced || !catalogue.size)) status.textContent = '';
     else if (ready) setText(status, 'sessions.loading');
     notice.classList.toggle('st-navShell__body', status.textContent !== '');

@@ -1,5 +1,6 @@
 import type { BrowserFrame, Opened, StepUpPendingFrame } from '../../broker/protocol.ts';
 import { stepUpPendingState } from '../../broker/protocol.ts';
+import type { Absence } from '../catalogue/absence.ts';
 import { serves } from '../catalogue/conn-state.ts';
 import type { ConnStateHint } from '../catalogue/conn-state.ts';
 import { inputBytes, inputRecords, ordinal, recordBytes } from '../../broker/flow.ts';
@@ -79,7 +80,7 @@ interface Options {
   /** The list says that the workstation of this terminal is not connected. */
   away?: () => boolean;
   /** What the page says of that workstation while it is gone. */
-  absence?: () => MessageKey | undefined;
+  absence?: () => Absence | undefined;
   /** What was written here and has not been sent. It outlives this terminal. */
   draft?: Draft;
   /** The session left the site: nothing that was written for it stays. */
@@ -1304,13 +1305,21 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     cancelAway = () => clearTimeout(timer);
   }
 
-  /** The workstation is gone: the status says what the page says of it. A terminal that a stop closed waits for it too. */
-  function absent() {
+  /**
+   * The workstation is gone: the status says what the page says of it, and gives it back. A terminal that a stop closed waits
+   * for it too. One that resumes still can, until the page itself has waited for too long.
+   */
+  function absent(): Absence | undefined {
     const missing = options.absence?.();
-    if (after === 'terminal.closedByStop' && shows(status, after)) setText(status, missing ? [after, missing] : after);
-    if (!onHold || cancelAway || revoked || ended) return;
+    if (after === 'terminal.closedByStop' && shows(status, after)) {
+      setText(status, missing ? [after, missing] : after);
+      return missing;
+    }
+    if (!onHold || (cancelAway && missing !== 'workstation.late') || revoked || ended) return undefined;
     mend();
-    say(missing ?? 'workstation.gone');
+    const said = missing ?? 'workstation.gone';
+    say(said);
+    return said;
   }
 
   // The list of the workstation is back and still holds this session.
