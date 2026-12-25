@@ -2,17 +2,39 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { expect, it, vi } from 'vitest';
+import * as records from '../../../src/workstation/conversation/claude-record.js';
 import { ClaudeTurns, type TurnEvent } from '../../../src/workstation/conversation/claude-turns.js';
-import { readPage, SNAPSHOT_LIMITS, type PageLimits } from '../../../src/workstation/conversation/snapshot.js';
+import { readPage, SNAPSHOT_LIMITS, type PageLimits, type TranscriptPage } from '../../../src/workstation/conversation/snapshot.js';
 import { identifyFile, MAX_LINE_BYTES, MAX_SCAN_BYTES } from '../../../src/workstation/conversation/transcript-file.js';
 import { answer, SESSION, temporaryFolder, toolResult, toolUse, turnEnd, user } from './fixtures.js';
 
 const history = { turns: 20, events: 48, bytes: 48 * 1024, ms: 100 };
 
-async function comparePages(rows: string[], initial: PageLimits = SNAPSHOT_LIMITS, older = history) {
+function results(uuid: string, ids: string[], padding = '') {
+  const content = ids.map(id => ({ type: 'tool_result', tool_use_id: id, content: `result ${id}${padding}` }));
+  return user(uuid, '', { message: { role: 'user', content } });
+}
+
+async function comparePages(rows: string[], initial: PageLimits = SNAPSHOT_LIMITS, older = history, now = () => 0) {
   const path = join(temporaryFolder(), 'history.jsonl');
   writeFileSync(path, rows.join(''));
   const file = (await identifyFile(path))!;
+  const joined: TurnEvent[] = [];
+  let before: number | undefined;
+  let prefix: TranscriptPage['prefix'];
+  do {
+    const limits = before === undefined ? initial : older;
+    const page = (await readPage(file, SESSION, limits, before, now, undefined, prefix))!;
+    expect(page.events.filter(e => e.kind === 'status' && e.data.status === 'user_message').length)
+      .toBeLessThanOrEqual(limits.turns);
+    expect(page.events.length).toBeLessThanOrEqual(limits.events);
+    expect(page.events.reduce((n, event) => n + Buffer.byteLength(JSON.stringify(event)), 0))
+      .toBeLessThanOrEqual(limits.bytes!);
+    if (page.before === before && isDeepStrictEqual(page.prefix, prefix)) throw new Error('Stuck cursor');
+    joined.unshift(...page.events);
+    ({ before, prefix } = page);
+  } while (before);
+
   const turns = new ClaudeTurns(SESSION);
   let start = 0;
   const whole = rows.flatMap(text => {
@@ -21,23 +43,6 @@ async function comparePages(rows: string[], initial: PageLimits = SNAPSHOT_LIMIT
     start += bytes;
     return events;
   });
-
-  const joined: TurnEvent[] = [];
-  let before: number | undefined;
-  let prefix: number | undefined;
-  do {
-    const limits = before === undefined ? initial : older;
-    // Keep the comparison independent of scheduling. The deadline has its own test below.
-    const page = (await readPage(file, SESSION, limits, before, () => 0, undefined, prefix))!;
-    expect(page.events.filter(e => e.kind === 'status' && e.data.status === 'user_message').length)
-      .toBeLessThanOrEqual(limits.turns);
-    expect(page.events.length).toBeLessThanOrEqual(limits.events);
-    expect(page.events.reduce((n, event) => n + Buffer.byteLength(JSON.stringify(event)), 0))
-      .toBeLessThanOrEqual(limits.bytes!);
-    if (before !== undefined && page.before === before && page.prefix === prefix) throw new Error('Stuck cursor');
-    joined.unshift(...page.events);
-    ({ before, prefix } = page);
-  } while (before);
   const mismatch = whole.findIndex((event, i) => !isDeepStrictEqual(joined[i], event));
   if (mismatch >= 0) expect(joined[mismatch], `event ${mismatch}`).toStrictEqual(whole[mismatch]);
   expect(joined).toHaveLength(whole.length);
@@ -54,6 +59,12 @@ function conversation(seed: number) {
     const count = pick(8) === 0 ? 30 : pick(5);
     for (let step = 0; step < count; step++) {
       const id = `${turn}-${step}`;
+      if (pick(4) === 0) {
+        const ids = Array.from({ length: 2 + pick(4) }, (_, i) => `${id}-${i}`);
+        ids.forEach((call, i) => rows.push(toolUse(`c${call}`, call, { command: call }, i === 1 ? 'Agent' : 'Bash')));
+        rows.push(results(`r${id}`, ids.reverse()));
+        continue;
+      }
       const ask = pick(3) === 0;
       rows.push(answer(`a${id}`, `step ${id}`, null),
         toolUse(`c${id}`, id, ask ? { questions: [{ question: id }] } : { command: id }, ask ? 'AskUserQuestion' : 'Bash'),
@@ -87,12 +98,96 @@ it('pairs only visible calls across pages and keeps the place of an oversized li
   ], limits, limits);
 });
 
+// The scan floor is the newline just before `visible`. The oversized row starts a new turn.
+function acrossScan(earlier: string[], visible: string[]) {
+  const tail = [...visible, turnEnd('end')];
+  const padding = MAX_SCAN_BYTES - Buffer.byteLength(tail.join('')) - 2;
+  return [...earlier, ...tail, 'x'.repeat(padding) + '\n'];
+}
+
 it('revisits an unpaired result when the scan stops just short of its call', async () => {
-  const result = toolResult('r', 'call', 'success');
-  const end = turnEnd('e');
-  // The scan starts on the newline after the call. The oversized row belongs to the next turn.
-  const oversized = 'x'.repeat(MAX_SCAN_BYTES - Buffer.byteLength(result + end) - 2) + '\n';
-  await comparePages([user('u', 'go'), toolUse('t', 'call', {}), result, end, oversized]);
+  await comparePages(acrossScan([user('u', 'go'), toolUse('t', 'call', {})], [toolResult('r', 'call', 'success')]));
+});
+
+it('leaves a whole result row for the older page when only its last event fits', async () => {
+  const path = join(temporaryFolder(), 'history.jsonl');
+  const row = results('r', ['two', 'one']);
+  const earlier = user('u', 'go') + toolUse('a', 'one', {}) + toolUse('b', 'two', {}) + row;
+  writeFileSync(path, earlier + answer('a2', 'done') + turnEnd('e'));
+  const page = (await readPage((await identifyFile(path))!, SESSION, { ...history, events: 3 }))!;
+  expect(page.events.map(e => e.kind)).toEqual(['content_delta', 'done']);
+  expect(page.before).toBe(Buffer.byteLength(earlier));
+});
+
+it.each([2, 3, 4, 5])('recovers a row of %i reordered results when the first scan misses a call', async count => {
+  const ids = Array.from({ length: count - 1 }, (_, i) => `near${i}`);
+  const calls = ids.map((id, i) => toolUse(`c${id}`, id, { command: id }, i === 2 ? 'Agent' : 'Bash'));
+  const limits = { ...history, events: 3 };
+  await comparePages(acrossScan([
+    user('u', 'go'), toolUse('c', 'far', { command: 'x'.repeat(18_000) }),
+  ], [...calls, results('r', [...ids.reverse(), 'far'])]), limits, limits);
+});
+
+it('withholds a text tail after a tool when the image marker starts outside the scan', async () => {
+  const content = [{ type: 'tool_use', id: 'call', name: 'Bash', input: {} },
+    { type: 'text', text: 'age/png;base64,PRIVATE' }];
+  await comparePages(acrossScan([user('u', 'go'), answer('a', 'data:im', null)], [
+    answer('b', '', null, { message: { role: 'assistant', content } }),
+  ]), { ...history, events: 3 });
+});
+
+it('defers a large result row when ignored records use up the scan inside a turn', async () => {
+  const tail = [toolUse('b', 'two', {}), toolUse('c', 'three', {}), results('r', ['three', 'two', 'one'])];
+  const bytes = MAX_SCAN_BYTES - Buffer.byteLength(tail.join('')) - 1;
+  const ignored = (size: number) => '{}'.padEnd(size - 1) + '\n';
+  await comparePages([user('u', 'go'), toolUse('a', 'one', {}), ...tail,
+    ignored(MAX_LINE_BYTES), ignored(bytes - MAX_LINE_BYTES)], { ...history, events: 1 });
+});
+
+it.each([[49, 0], [8, 7_000]])('pages one row of %i results with %i bytes of padding', async (count, size) => {
+  const ids = Array.from({ length: count }, (_, i) => `call${i}`);
+  await comparePages([user('u', 'go'), ...ids.map(id => toolUse(`c${id}`, id, {})),
+    results('r', ids.reverse(), 'x'.repeat(size)), turnEnd('end')], history);
+});
+
+async function expireDuringScan(at: string, check: (now: () => number) => Promise<void>) {
+  let ms = 0;
+  const parse = records.parseRecord;
+  const spy = vi.spyOn(records, 'parseRecord').mockImplementation((line, ...args) => {
+    if (line.text === at) ms = 100;
+    return parse(line, ...args);
+  });
+  try {
+    await check(() => ms);
+    expect(ms).toBe(100);
+  } finally { spy.mockRestore(); }
+}
+
+it('never starts or resumes a split with incomplete context after a scan timeout', async () => {
+  const path = join(temporaryFolder(), 'split.jsonl');
+  const ids = Array.from({ length: 8 }, (_, i) => `call${i}`);
+  const calls = ids.map(id => toolUse(`c${id}`, id, {}));
+  const order = [...ids].reverse();
+  writeFileSync(path, user('u', 'go') + calls.join('') + results('r', order, 'x'.repeat(7_000)));
+  const file = (await identifyFile(path))!;
+  await expireDuringScan(calls[1]!, async now => {
+    expect(await readPage(file, SESSION, history, undefined, now)).toBeNull();
+  });
+  const page = (await readPage(file, SESSION, history, undefined, () => 0))!;
+  expect(page.events).toHaveLength(6);
+  await expireDuringScan(calls[1]!, async now => {
+    expect(await readPage(file, SESSION, history, page.before, now, undefined, page.prefix)).toBeNull();
+  });
+  const retry = (await readPage(file, SESSION, history, page.before, () => 0, undefined, page.prefix))!;
+  expect([...retry.events, ...page.events].flatMap(e => e.kind === 'tool_call_result' ? [e.data.toolCallId] : []))
+    .toEqual(order);
+});
+
+it.each(['visible', 'hidden'])('recovers results after a scan timeout with a %s next row', async kind => {
+  const near = toolUse('n', 'near', {});
+  const rows = [user('u', 'go'), toolUse('f', 'far', {}), near, results('r', ['near', 'far']),
+    turnEnd('e'), kind === 'visible' ? answer('next', 'after') : toolUse('next', 'hidden', {}, 'Agent')];
+  await expireDuringScan(near, now => comparePages(rows, { ...history, events: 4 }, history, now));
 });
 
 it('discards incomplete call context when the replay runs out of time', async () => {
