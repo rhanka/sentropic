@@ -6,12 +6,14 @@ import { LockTimeoutError, withLock } from '../shared/locks.js';
 import { classifyLiveness, me, readHostId, type LockRec } from '../shared/succession-lock.js';
 import { controlHandler } from './control.js';
 import { messagingModule } from './messaging.js';
+import { disableRemoteModule, remoteModule } from './remote-module.js';
+import { automaticStartEnabled } from './remote-setting.js';
 import { ModuleProcess, OPENING_GRACE_MS, STOP_GRACE_MS, type LocalModuleName, type LocalModuleStatus, type ModuleSpec, type SpawnModule,
   type StopOutcome } from './module-process.js';
 import { ensurePrivateDirectory, localServicePaths } from './paths.js';
 import { listenLocal, LocalRefusal } from './server.js';
 
-export const LOCAL_MODULES: readonly LocalModuleName[] = ['memory', 'messaging'];
+export const LOCAL_MODULES: readonly LocalModuleName[] = ['memory', 'messaging', 'remote'];
 /** Messaging is delivered off: `cluster-mesh enable messaging` turns it on. */
 const ENABLED_BY_DEFAULT: readonly LocalModuleName[] = ['memory'];
 const SETTINGS_VERSION = 'sentropic.local-modules/v1';
@@ -60,7 +62,7 @@ function readEnabled(stateDir: string, uid: number): ReadonlySet<LocalModuleName
     const settings = JSON.parse(stat.isFile() && stat.uid === uid ? readFileSync(descriptor, 'utf8') : '') as
       { schemaVersion?: unknown; enabled?: unknown } | null;
     if (settings?.schemaVersion === SETTINGS_VERSION && Array.isArray(settings.enabled)
-      && settings.enabled.every((name) => LOCAL_MODULES.includes(name))) return new Set(settings.enabled);
+      && settings.enabled.every((name) => name !== 'remote' && LOCAL_MODULES.includes(name))) return new Set(settings.enabled);
   } catch {
     // Same refusal as a wrong shape: guessing could turn on a module that the owner left off.
   } finally {
@@ -161,7 +163,13 @@ async function holdingService<T>(stateDir: string, uid: number, action: () => Pr
 /** Changes the setting while the service is stopped. Refuses when it runs. */
 export function setModuleOffline(env: Env, uid: number, name: LocalModuleName, on: boolean): Promise<void> {
   const { stateDir } = localServicePaths(env, uid);
-  return holdingService(stateDir, uid, async () => { writeEnabled(stateDir, uid, name, on); });
+  return holdingService(stateDir, uid, async () => {
+    if (name === 'remote') {
+      if (on) throw new LocalRefusal('remote-terminal-required');
+      return disableRemoteModule(env);
+    }
+    writeEnabled(stateDir, uid, name, on);
+  });
 }
 
 const MEMORY_ENV = /^(?:HOME|PATH|USER|LOGNAME|SHELL|TZ|TMPDIR|LANG|LC_[A-Z]+|XDG_[A-Z_]+)$/;
@@ -202,21 +210,24 @@ export async function serveLocal(options: ServeOptions): Promise<void> {
   assertRecoverable(stateDir);
   return holdingService(stateDir, uid, async () => {
     const enabled = new Set(readEnabled(stateDir, uid));
-    const modules = new Map((options.modules ?? [memoryModule(env), messagingModule(env)])
+    // Remote has one source of consent. The socket can only wake an already armed worker.
+    const isEnabled = (name: LocalModuleName) => name === 'remote' ? automaticStartEnabled(env) : enabled.has(name);
+    const modules = new Map((options.modules ?? [memoryModule(env), messagingModule(env), remoteModule(env)])
       .map((spec) => [spec.name, new ModuleProcess(spec, options.spawnModule)] as const));
     const startedAt = new Date().toISOString();
     let possibleLoss = readPossibleLoss(stateDir);
     const stopModule = async (module: ModuleProcess): Promise<void> => {
       const outcome = await module.stop();
       // Memory only: messaging does not count its calls.
-      if (outcome) possibleLoss = recordStop(stateDir, outcome, possibleLoss);
+      if (outcome && module === modules.get('memory')) possibleLoss = recordStop(stateDir, outcome, possibleLoss);
     };
     const queues = new Map<LocalModuleName, Promise<void>>();
     /** No process may start once the stop has begun: nothing would wait for its end. */
     const refuseWhenStopping = (): void => { if (stop.aborted) throw new LocalRefusal('service-stopping'); };
     /** One change at a time per module, so that two commands cannot start it twice. */
     const change = async (name: LocalModuleName, action: (module: ModuleProcess) => Promise<void>): Promise<LocalServiceStatus> => {
-      const module = modules.get(name)!;
+      const module = modules.get(name);
+      if (!module) throw new LocalRefusal('module-unknown');
       const next = (queues.get(name) ?? Promise.resolve()).then(() => {
         refuseWhenStopping();
         return action(module);
@@ -231,21 +242,26 @@ export async function serveLocal(options: ServeOptions): Promise<void> {
         schemaVersion: 'sentropic.local-status/v1', pid: process.pid, startedAt,
         modules: Object.fromEntries([...modules].map(([name, module]) =>
           [name, {
-            enabled: enabled.has(name), ...module.status(), ...(name === 'memory' && possibleLoss ? { possibleLoss } : {}),
+            enabled: isEnabled(name), ...module.status(), ...(name === 'memory' && possibleLoss ? { possibleLoss } : {}),
           }])) as LocalServiceStatus['modules'],
       }),
       enable: (name) => change(name, async (module) => {
-        writeEnabled(stateDir, uid, name, true);
-        enabled.add(name);
+        if (name === 'remote') {
+          if (!isEnabled(name)) throw new LocalRefusal('remote-terminal-required');
+        } else {
+          writeEnabled(stateDir, uid, name, true);
+          enabled.add(name);
+        }
         module.start();
       }),
       disable: (name) => change(name, async (module) => {
+        if (name === 'remote') return disableRemoteModule(env, () => stopModule(module));
         writeEnabled(stateDir, uid, name, false);
         enabled.delete(name);
         await stopModule(module);
       }),
       restart: (name) => change(name, async (module) => {
-        if (!enabled.has(name)) throw new LocalRefusal('module-disabled');
+        if (!isEnabled(name)) throw new LocalRefusal('module-disabled');
         await stopModule(module);
         refuseWhenStopping();
         module.start();
@@ -255,7 +271,7 @@ export async function serveLocal(options: ServeOptions): Promise<void> {
       socketPath: controlSocket, uid, handle: controlHandler(service), callTimeoutMs: CONTROL_TIMEOUT_MS,
     });
     try {
-      for (const [name, module] of modules) if (enabled.has(name) && !stop.aborted) module.start();
+      for (const [name, module] of modules) if (isEnabled(name) && !stop.aborted) module.start();
       options.onReady?.(service);
       if (!stop.aborted) await new Promise<void>((resolve) => { stop.addEventListener('abort', () => resolve(), { once: true }); });
     } finally {
