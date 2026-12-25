@@ -30,6 +30,44 @@ test('bad routing keys and malformed legacy records are ignored', () => {
     { name: ' ' }, { name: 'a'.repeat(81) }, { lastLine: 'a\nb' }, { lastLine: 'a'.repeat(161) }]) assert.equal(read(bad), undefined);
 });
 
+test('the closed pane vocabularies round trip, with one word for questions and permissions', () => {
+  for (const activity of ['working', 'waiting_human', 'waiting_background', 'idle', 'stalled', 'stuck', 'finished', 'unknown']) {
+    assert.equal(read({ activity })?.activity, activity);
+  }
+  for (const loop of ['armed', 'suspended', 'none']) assert.equal(read({ loop })?.loop, loop);
+  for (const gateway of ['off', 'idle', 'active', 'rate-limited', 'unavailable', 'unknown']) {
+    assert.equal(read({ gateway })?.gateway, gateway);
+  }
+  for (const state of ['idle', 'busy', 'waiting', 'shell', 'unknown']) assert.equal(read({ state })?.state, state);
+  for (const activity of ['question', 'permission', 'waiting_permission', ['working'], true]) {
+    assert.deepEqual(read({ activity }), legacy);
+  }
+});
+
+test('measurements have exact bounds, without replacing an unreadable count or guessing quota expiry', () => {
+  const quota = [window, { kind: 'seven_day', used: 100, reset: 1 }, { kind: 'spend_limit', used: 0, reset: 8.64e15 }];
+  const maximum = { model: 'x'.repeat(64), contextUsed: 100, lastProgressAt: 8.64e15, messages: 4096,
+    jobs: { open: Number.MAX_SAFE_INTEGER, attention: 0 }, seat: Number.MAX_SAFE_INTEGER, quota };
+  assert.deepEqual(read(maximum), { ...legacy, ...maximum });
+  for (const invalid of [[], [window, ...quota], [window, null], [{ ...window, used: 101 }], [{ ...window, used: '42' }],
+    [{ ...window, kind: 'month' }], [{ ...window, reset: 0 }], [{ ...window, reset: 8.64e15 + 1 }]]) {
+    assert.deepEqual(read({ quota: invalid }), legacy);
+  }
+  for (const value of [-1, 1.5, '0', null, true, Infinity, 2 ** 53]) {
+    assert.deepEqual(read({ lastProgressAt: value, contextUsed: value, seat: value, messages: value, jobs: { open: 3, attention: value } }), legacy);
+  }
+});
+
+test('a model label cannot carry a path or an account and a route in progress cannot claim a served model', () => {
+  for (const model of ['x'.repeat(65), 'two words', 'private@sample.test', '../other', 'a/../b', 'C:/private', 'sk-test-key', ['x']]) {
+    assert.deepEqual(read({ model, served: 'gpt-5', gateway: 'idle' }), { ...legacy, gateway: 'idle' });
+    assert.equal(read({ ...pane, served: model })?.served, undefined);
+  }
+  assert.equal(read({ ...pane, gateway: 'active' })?.served, undefined);
+  assert.equal(read({ ...pane, served: pane.model })?.served, undefined);
+  assert.equal(read({ model: 'vendor/model:v2@latest' })?.model, 'vendor/model:v2@latest');
+});
+
 test('an early summary needs its exact checked row, and only a successful recheck unfreezes changes', () => {
   const watch = new SummaryWatch(new Clock(), () => {});
   const row = { ...terminal, shareRevision: 'a'.repeat(22), operable: true, workStatus: 'working' };
