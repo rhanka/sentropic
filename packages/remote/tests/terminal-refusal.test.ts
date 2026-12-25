@@ -9,20 +9,26 @@ import { AWAY_MS, OPEN_TIMEOUT_MS, RETRY_DELAYS_MS } from '../src/ui/terminal/vi
 import { address, browserFixture, button, opened, snapshotEnd, snapshotPart, work } from './fixtures/ui/browser.ts';
 
 const en = (key: MessageKey) => messages[key].en;
-// What each reason of the site leads to: the name of the button that helps, next to « Back to the list ».
-const WAYS: Readonly<Record<BrowserErrorCode, string | undefined>> = {
+// What each reason of the site leads to: the name of the button that helps, next to « Back to the list ». A stop ends the
+// terminal instead, and the last one that is left out goes with the lock of a restart.
+const WAYS: Readonly<Record<Exclude<BrowserErrorCode, 'killed' | 'recovery-required'>, string | undefined>> = {
   'not-available': 'Try again', capacity: 'Try again', 'stale-incarnation': undefined, excluded: undefined, 'not-controller': 'Take control again',
-  'step-up-required': 'Confirm with your passkey', 'timebox-expired': 'Reconnect', killed: 'Try again', 'node-quarantined': 'Try again',
-  'recovery-required': 'Try again', 'audit-unavailable': 'Try again', 'broker-generation-unconfirmed': 'Try again', 'protocol-error': 'Reload the page',
+  'step-up-required': 'Confirm with your passkey', 'timebox-expired': 'Reconnect', 'node-quarantined': 'Try again',
+  'audit-unavailable': 'Try again', 'broker-generation-unconfirmed': 'Try again', 'protocol-error': 'Reload the page',
 };
 const CONTROL = ['not-controller', 'step-up-required'];
+/** The site comes back by itself from these ones: nothing else has to be said. */
+const RESUMING = ['audit-unavailable', 'broker-generation-unconfirmed'];
+const sentence = (code: string): MessageKey => RESUMING.includes(code) ? 'terminal.resuming' : `refused.${code}` as MessageKey;
 const output = { ...address, t: 'term.out', firstSeq: 1, lastSeq: 1, seg: 0, segLast: true, dataB64: btoa('hello') } as const;
 
 /** What the site says of itself: every two seconds while it is locked, then once. */
-const site = (latch: 'recovery-required' | 'killed' | 'quarantined' | undefined, stateGeneration: string, more: object = {}) => ({
+const site = (latch: 'killed' | 'quarantined' | undefined, stateGeneration: string, more: object = {}) => ({
   t: 'conn.state', ch: 0, mode: latch ? 'restricted' : 'full', control: latch ?? 'active', controlGrant: false, latches: latch ? [latch] : [],
-  recoveryAvailable: latch !== undefined, brokerFencePending: false, persisted: true, stateGeneration, ...more,
+  brokerFencePending: false, persisted: true, stateGeneration, ...more,
 }) as never;
+/** Its database is silent: it holds everything, and comes back by itself. */
+const holds = { mode: 'restricted', reason: 'broker-generation-unconfirmed', brokerFencePending: true };
 
 /** The whole page, with one session open on the site. */
 function open(t: TestContext) {
@@ -58,15 +64,15 @@ test('each reason of the site has its own sentence and a way out, in both langua
     const page = open(t);
     if (CONTROL.includes(code)) page.sockets[0].emit(opened);
     page.refuse(code);
-    assert.equal(page.said(), en(`refused.${code}` as MessageKey));
+    assert.equal(page.said(), en(sentence(code)));
     assert.ok(page.offered().includes(CONTROL.includes(code) ? 'Close terminal' : 'Back to the list'), code);
     if (way) assert.ok(page.offered().includes(way), `${code}: ${page.offered()}`);
     else assert.equal(page.offered().includes('Try again'), false, code);
     assert.equal(page.root.textContent!.includes(code), false, code);
   }
   for (const language of ['en', 'fr'] as const) {
-    const sentences = Object.keys(WAYS).map((code) => messages[`refused.${code}` as MessageKey][language]);
-    assert.equal(new Set(sentences).size, 13);
+    const sentences = Object.keys(WAYS).map((code) => messages[sentence(code)][language]);
+    assert.equal(new Set(sentences).size, Object.keys(WAYS).length - RESUMING.length + 1);
   }
 });
 
@@ -173,7 +179,7 @@ test('a cut says what happens from its first second, and how long it lasts', (t)
 
   // Then the page loses its own link: another sentence, and the same cut.
   socket.handlers.close();
-  assert.deepEqual([page.said(), page.clock()], [en('terminal.offline'), 'for 2 min']);
+  assert.deepEqual([page.said(), page.clock()], [en('terminal.resuming'), 'for 2 min']);
   assert.equal(Buffer.concat(page.surfaces[0].chunks).toString(), 'hello', 'the content stays');
   page.retry();
   page.list(1);
@@ -181,67 +187,63 @@ test('a cut says what happens from its first second, and how long it lasts', (t)
   assert.deepEqual([page.said(), page.clock()], ['Viewing only', undefined]);
 });
 
-test('a lock keeps its reason and a way out at each of its announces, and the terminal comes back by itself after it', (t) => {
+test('a quarantine keeps its reason and a way out at each of its announces, and the terminal comes back by itself after it', (t) => {
   const page = open(t);
   page.sockets[0].emit(opened);
   page.sockets[0].emit(output);
-  // The site stops, starts again and locks. It knows no workstation yet.
+  page.sockets[0].emit(site('quarantined', '2'));
+  // Another connection does not end it: until the site says so, nothing is asked for.
   page.sockets[0].handlers.close();
   page.retry();
   const [, socket] = page.sockets;
   socket.ready();
-  socket.emit(site('recovery-required', '2'));
-  page.refuse('recovery-required', true);
+  assert.deepEqual([page.said(), page.asked().length], [en('refused.node-quarantined'), 0]);
   const doc = page.window.document;
-  const unlock = doc.body.appendChild(doc.createElement('button'));
-  unlock.focus();
+  const lift = doc.body.appendChild(doc.createElement('button'));
+  lift.focus();
   for (let time = 0; time < 3; time++) {
-    socket.emit(site('recovery-required', '2'));
-    assert.deepEqual([page.said(), page.offered().slice(0, 2)], [en('refused.recovery-required'), ['Back to the list', 'Try again']]);
-    assert.equal(doc.activeElement, unlock, 'who unlocks the site keeps their place');
+    socket.emit(site('quarantined', '2'));
+    assert.deepEqual([page.said(), page.offered().slice(0, 2)], [en('refused.node-quarantined'), ['Back to the list', 'Try again']]);
+    assert.equal(doc.activeElement, lift, 'who lifts it keeps their place');
   }
-  assert.deepEqual([page.text(), page.asked().length], ['', 1], 'nothing of it stays on screen, and a locked site is left alone');
+  assert.deepEqual([page.text(), page.asked().length], ['', 0], 'nothing of it stays on screen');
 
-  // Someone lifts the lock. The workstation comes back later, and the first list already holds the session.
+  // Someone lifts it. The workstation comes back later, and the first list already holds the session.
   socket.emit(site(undefined, '3'));
-  assert.deepEqual([page.asked().length, page.said()], [1, en('terminal.cut')], 'before its workstation is there, the site could only refuse');
+  assert.deepEqual([page.asked().length, page.said()], [0, en('terminal.cut')], 'before its workstation is there, the site could only refuse');
   page.list(1);
-  assert.equal(page.asked().length, 2);
-  const again = page.asked()[1] as { t: string; ch: number; afterSeq: number | null };
+  assert.equal(page.asked().length, 1);
+  const again = page.asked()[0] as { t: string; ch: number; afterSeq: number | null };
   assert.deepEqual([again.t, again.afterSeq], ['term.open', null], 'all of its output is asked for');
   socket.emit({ ...opened, ch: again.ch });
   socket.emit({ ...output, ch: again.ch });
   assert.deepEqual([page.said(), page.text(), button(page.root, 'Take control').disabled], ['Viewing only', 'hello', false]);
 });
 
-test('a try made during a lock is told the same reason, and another lock its own', (t) => {
+test('a try made during a quarantine is told the same reason, and nothing wakes before the site serves again', (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const page = open(t);
   const [socket] = page.sockets;
+  const why = en('refused.node-quarantined');
   socket.emit(opened);
   // Its refusal can come just before its announce.
-  page.refuse('recovery-required', true);
-  socket.emit(site('recovery-required', '2'));
-  assert.deepEqual([page.said(), page.sent('term.close').map(({ ch }) => ch)], [en('refused.recovery-required'), [2]]);
+  page.refuse('node-quarantined', true);
+  socket.emit(site('quarantined', '2'));
+  assert.deepEqual([page.said(), page.sent('term.close').map(({ ch }) => ch)], [why, [2]]);
   page.tap('Try again');
-  socket.emit(site('recovery-required', '2'));
-  assert.deepEqual([page.said(), page.offered().includes('Try again')], [en('refused.recovery-required'), true]);
+  socket.emit(site('quarantined', '2'));
+  assert.deepEqual([page.said(), page.offered().includes('Try again')], [why, true]);
   page.tap('Try again');
-  page.refuse('recovery-required', true, page.asked().at(-1)!.ch);
+  page.refuse('node-quarantined', true, page.asked().at(-1)!.ch);
   t.mock.timers.tick(60 * 60_000);
-  assert.deepEqual([page.said(), page.asked().length], [en('refused.recovery-required'), 3], 'the page asks for nothing by itself');
-  socket.emit(site('killed', '3'));
-  assert.equal(page.said(), en('refused.killed'));
-  socket.emit(site('quarantined', '4'));
-  assert.equal(page.said(), en('refused.node-quarantined'));
+  assert.deepEqual([page.said(), page.asked().length], [why, 3], 'the page asks for nothing by itself');
+
+  // It is lifted, and the site still makes sure of its place: nothing opens yet, and no quarantine is left to speak of.
   let count = page.asked().length;
-  // The lock is lifted, and the site still checks its place: another reason, and the same way back.
-  socket.emit(site(undefined, '5', { mode: 'restricted', reason: 'broker-generation-unconfirmed' }));
-  assert.equal(page.asked().length, ++count);
-  page.refuse('broker-generation-unconfirmed', true, page.asked().at(-1)!.ch);
-  assert.equal(page.said(), en('refused.broker-generation-unconfirmed') + ' ' + en('refused.again'));
-  socket.emit(site(undefined, '5'));
-  assert.equal(page.asked().length, ++count);
+  socket.emit(site(undefined, '3', holds));
+  assert.deepEqual([page.asked().length, page.said(), page.offered().includes('Try again')], [count, en('terminal.resuming'), true]);
+  socket.emit(site(undefined, '3'));
+  assert.equal(page.asked().length, ++count, 'it opens once the site serves');
   // This page kept its link: no list tells it that the workstation left meanwhile. The first one that names the session is enough.
   const list = (s: number, id: string) => { socket.emit(snapshotPart(s, 'desk', id, [work])); socket.emit(snapshotEnd(s + 1, 'desk', id)); };
   page.refuse('not-available', true, page.asked().at(-1)!.ch);
@@ -428,7 +430,7 @@ test('an opening that the site keeps for later is asked for once, and leaves a w
   t.mock.timers.tick(OPEN_TIMEOUT_MS - 1);
   assert.deepEqual(now(), [en('terminal.opening'), false]);
   t.mock.timers.tick(1);
-  assert.deepEqual(now(), [en('terminal.late'), true]);
+  assert.deepEqual(now(), [en('terminal.resuming'), true]);
   t.mock.timers.tick(60 * 60_000);
   socket.emit(snapshotPart(3, 'desk', 'b', [work]));
   socket.emit(snapshotEnd(4, 'desk', 'b'));
@@ -462,11 +464,11 @@ test('an opening that the site keeps for later is asked for once, and leaves a w
 test('while the site makes sure of its place, the page says that it waits, and offers control only when it is back', (t) => {
   const page = open(t);
   const [socket] = page.sockets;
-  const pause = site(undefined, '2', { mode: 'restricted', reason: 'broker-generation-unconfirmed' });
+  const pause = site(undefined, '2', holds);
   const now = () => [page.said(), page.offered().filter((name) => name!.startsWith('Take control'))];
   socket.emit(opened);
   socket.emit(pause);
-  assert.deepEqual(now(), [en('terminal.paused'), []]);
+  assert.deepEqual(now(), [en('terminal.resuming'), []]);
   socket.emit(site(undefined, '2', { controlGrant: true }));
   assert.deepEqual(now(), ['Viewing only', ['Take control']]);
   page.tap('Take control');
@@ -474,7 +476,7 @@ test('while the site makes sure of its place, the page says that it waits, and o
   assert.equal(page.said(), 'You have control');
   for (let time = 0; time < 2; time++) {
     socket.emit(pause);
-    assert.deepEqual(now(), [en('terminal.paused'), []]);
+    assert.deepEqual(now(), [en('terminal.resuming'), []]);
   }
   socket.emit(site(undefined, '2'));
   assert.deepEqual(now(), [en('control.revoked'), ['Take control again']]);
@@ -499,12 +501,12 @@ test('only the record of the workstation says that the session is over', (t) => 
 });
 
 test('once the cause of its end has passed, a closed terminal no longer tells it, and one tap opens the session again', (t) => {
-  for (const [reason, latch, after] of [['killed', 'killed', 'terminal.closedByStop'], ['node-quarantined', 'quarantined', 'terminal.closedByQuarantine'],
+  for (const [reason, latch, after] of [['node-quarantined', 'quarantined', 'terminal.closedByQuarantine'],
     ['restrictive-pending', undefined, 'terminal.closedBySite'], ['timebox-expired', undefined, 'terminal.closedBySite'],
     ['session-expired', undefined, 'terminal.closedBySite']] as const) {
     const page = ended(t, { reason });
     const cause = page.said();
-    // A stop cuts every page. The next link finds the site as it is.
+    // The next link finds the site as it is.
     page.sockets[0].handlers.close();
     page.retry();
     const [, next] = page.sockets;
@@ -546,7 +548,8 @@ test('an end whose cause does not pass offers nothing but the list', (t) => {
 });
 
 test('a terminal that another server of the site takes over is asked for once, when the list names it', (t) => {
-  for (const locked of [false, true]) {
+  for (const meanwhile of ['nothing', 'a silence', 'a quarantine']) {
+    const locked = meanwhile === 'a quarantine';
     const page = open(t);
     page.sockets[0].emit(opened);
     page.sockets[0].emit(output);
@@ -555,16 +558,16 @@ test('a terminal that another server of the site takes over is asked for once, w
     page.retry();
     const [, next] = page.sockets;
     next.ready();
-    assert.deepEqual([page.said(), page.text()], [en('terminal.waiting'), 'hello']);
-    if (locked) {
-      next.emit(site('recovery-required', '2'));
-      assert.deepEqual([page.said(), page.text()], [en('refused.recovery-required'), '']);
+    assert.deepEqual([page.said(), page.text()], [en('terminal.resuming'), 'hello']);
+    if (meanwhile !== 'nothing') {
+      next.emit(locked ? site('quarantined', '2') : site(undefined, '2', holds));
+      assert.deepEqual([page.said(), page.text()], locked ? [en('refused.node-quarantined'), ''] : [en('terminal.resuming'), 'hello']);
       next.emit(site(undefined, '3'));
     }
     assert.equal(page.asked().length, 0);
     page.list(1);
     const [again] = page.asked() as { t: string; ch: number; afterSeq: number | null }[];
-    // Its lines are still there, and it goes on after them. A lock takes them away: all of them are asked for.
+    // Its lines are still there, and it goes on after them. A quarantine takes them away: all of them are asked for.
     assert.deepEqual([again.t, again.afterSeq], locked ? ['term.open', null] : ['resume', 1]);
     next.emit({ ...opened, ch: again.ch });
     assert.deepEqual([page.said(), page.asked().length], ['Viewing only', 1]);
@@ -583,15 +586,15 @@ test('a terminal that waits for the list of another server leaves a way out when
   next.ready();
   const now = () => [page.said(), page.offered().includes('Try again'), page.asked().length, page.text()];
   t.mock.timers.tick(OPEN_TIMEOUT_MS - 1);
-  assert.deepEqual(now(), [en('terminal.waiting'), false, 0, 'hello']);
+  assert.deepEqual(now(), [en('terminal.resuming'), false, 0, 'hello']);
   t.mock.timers.tick(1);
-  assert.deepEqual(now(), [en('terminal.late'), true, 0, 'hello']);
+  assert.deepEqual(now(), [en('terminal.resuming'), true, 0, 'hello']);
 
   // The person asks. The site says that it has no such workstation: this page waits for it, and says so.
   page.tap('Try again');
   assert.deepEqual(now(), [en('terminal.resuming'), false, 1, 'hello']);
   page.refuse('not-available', true, page.asked()[0].ch);
-  assert.deepEqual(now(), [en('terminal.cut'), false, 1, 'hello']);
+  assert.deepEqual(now(), [en('terminal.resuming'), false, 1, 'hello']);
   t.mock.timers.tick(AWAY_MS);
   assert.deepEqual(now(), [en('terminal.away'), false, 1, 'hello']);
   page.list(1);
@@ -646,13 +649,15 @@ test('nothing is asked again after a final refusal, nor once the person or the l
     assert.equal(page.asked().length, count, name);
   }
 
-  // A site that opens and refuses in turn is not asked for ever either.
+  // A site that opens and refuses in turn is asked later each time too: at most once in 30 seconds after six of them.
   const page = open(t);
   for (let time = 0; time < 20; time++) {
     const { ch } = page.asked().at(-1)!;
     page.sockets[0].emit({ ...opened, ch });
     page.refuse('capacity', true, ch);
-    t.mock.timers.tick(60_000);
+    t.mock.timers.tick(RETRY_DELAYS_MS[Math.min(time, 5)] - 1);
+    assert.equal(page.asked().length, time + 1);
+    t.mock.timers.tick(1);
+    assert.equal(page.asked().length, time + 2);
   }
-  assert.equal(page.asked().length, RETRY_DELAYS_MS.length + 1);
 });
