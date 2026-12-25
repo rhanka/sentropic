@@ -264,6 +264,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       return;
     }
     tries = 0;
+    endHold();
     // Another try can be on its way: the site forgets it first.
     if (mustRequest || leaveOpen()) request();
   }, 'primary');
@@ -1596,6 +1597,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       if (waitForListing) {
         onHold = mustRequest = true;
         say('terminal.resuming');
+        // That row may never come: the person can then ask, and hears why not.
+        awaitOpen('terminal.late');
         refresh();
         return;
       }
