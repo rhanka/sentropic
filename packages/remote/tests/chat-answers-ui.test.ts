@@ -98,14 +98,14 @@ test('each card of the examples shows every field and its buttons', async (t) =>
   const permission = [YES, 'Non', OTHERS];
   const { content } = JSON.parse(cards.largest.record.payload.data.metadata.target);
   const shown: Record<string, [string[], string[]]> = {
-    bash: [['command: make test SCOPE=tests/a.test.ts', 'description: Lance les tests d’un fichier', 'timeout: 120000'], permission],
-    bashThatWidens: [['dangerouslyDisableSandbox: true', 'run_in_background: true',
-      'command: printf \'a\\u00a0b\' > out.txt\\r\necho "\\u00a0 📦" \\u202e# fin', 'description: Écrit un fichier'], permission],
-    edit: [['replace_all: true', 'Fichier: /work/project/src/a.ts', '- const a = 1;\n+ const a = 2;\n+ const b = 3;\n'], permission],
-    write: [['Fichier: /work/project/src/b.ts', 'content: export const b = 1;\n'], permission],
-    webFetch: [['url: https://example.com/doc?page=2', 'prompt: Donne la version actuelle'], permission],
+    bash: [['Commande: make test SCOPE=tests/a.test.ts', 'Description: Lance les tests d’un fichier', 'Délai (ms): 120000'], permission],
+    bashThatWidens: [['Désactiver l’isolation: true', 'Exécuter en arrière-plan: true',
+      'Commande: printf \'a\\u00a0b\' > out.txt\\r\necho "\\u00a0 📦" \\u202e# fin', 'Description: Écrit un fichier'], permission],
+    edit: [['Tout remplacer: true', 'Fichier: /work/project/src/a.ts', '- const a = 1;\n+ const a = 2;\n+ const b = 3;\n'], permission],
+    write: [['Fichier: /work/project/src/b.ts', 'Contenu: export const b = 1;\n'], permission],
+    webFetch: [['URL: https://example.com/doc?page=2', 'Consigne: Donne la version actuelle'], permission],
     question: [['Base: Quelle base pour les tests ?'], ['PostgreSQL', 'SQLite', 'Aucune', 'Ne pas répondre', OTHERS]],
-    largest: [['Fichier: /work/project/big.txt', 'content: ' + content], permission],
+    largest: [['Fichier: /work/project/big.txt', 'Contenu: ' + content], permission],
   };
   const { root, tell, buttons, text } = await reading(t);
   const lineOf = (line: Element) => ({ DEL: '- ', INS: '+ ' }[line.tagName] ?? '') + line.textContent;
@@ -341,6 +341,19 @@ test('nothing counts that was told to a former link: neither the word of the wor
   assert.deepEqual(f.buttons(), [YES, 'Non', OTHERS]);
   await f.back([], [but(cards.bash, { approvalId: 'x'.repeat(32) })]);
   assert.deepEqual(f.buttons(), [YES, 'Non', OTHERS], 'the same words, told again to the same link');
+});
+
+test('a reused handle with different arguments keeps the original receipt separate and cannot submit twice', async (t) => {
+  const f = await reading(t, cards.bash);
+  f.take();
+  await f.tap(YES);
+  const [{ receipt }] = examples.answers;
+  await f.tell(told(receipt.page));
+  await f.back([receipt.bootstrap], [but(cards.bash, { argsDigest: 'f'.repeat(64), target: JSON.stringify({ command: 'make lint' }) })]);
+  assert.deepEqual(f.buttons(), [THERE]);
+  assert.equal(f.said(), APPLIED);
+  assert.ok(f.text('.st-chatPermission').includes(APPLIED));
+  assert.equal(f.posts().length, 1);
 });
 
 test('a request that is told again keeps no word of the card that was tapped', async (t) => {

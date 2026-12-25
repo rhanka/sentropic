@@ -1,6 +1,6 @@
 import { element, listen } from '../ds/contract.ts';
 import type { ChatArgument, ChatBlock, ChatMessage, ThreadAnchor } from '../ds/contract.ts';
-import type { MessageKey } from '../i18n/messages.ts';
+import { messages, type MessageKey } from '../i18n/messages.ts';
 import { localeOf, t } from '../i18n/text.ts';
 import type { Given } from './answers.ts';
 import type { OlderState } from './history.ts';
@@ -55,6 +55,10 @@ export function subjectOf(args: string): string | undefined {
 /** The conversation on the ds thread. It hands over numbers of this page, never an identifier. */
 export function threadView(parent: HTMLElement, older: (byHand: boolean) => void, answer: (inspect: boolean) => void, choose: (request: Permission, value: string) => void = () => {}) {
   const doc = parent.ownerDocument;
+  const field = (name: string) => {
+    const key = 'chat.field.' + name;
+    return Object.hasOwn(messages, key) ? t(doc, key as MessageKey) : name;
+  };
   const thread = element(parent, 'st-chat-thread');
   const numbers = new Map<string, string>();
   const unfolded = new Set<string>();
@@ -93,7 +97,7 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
     // A call without its start gives the end of a request, which says nothing to a person.
     if (!name || !unfolded.has(id)) return [];
     const from = localeOf(doc) + json;
-    if (asked.get(id)?.from !== from) asked.set(id, { from, args: requestOf(json, t(doc, 'chat.file')) });
+    if (asked.get(id)?.from !== from) asked.set(id, { from, args: requestOf(json, t(doc, 'chat.file'), field) });
     return asked.get(id)!.args;
   }
 
@@ -124,7 +128,7 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
     const check = step === 'uncertain';
     const stale = step === 'stale';
     const offline = reading!.reachable === false;
-    const words: MessageKey[] = [...said];
+    const words = said.map(key => key === 'chat.answer.refused' && agent !== 'Claude' ? 'chat.answer.refusedAgent' : key);
     if (check && offline) words.push('chat.answer.computer');
     const fallback = check ? 'chat.answer.check' : stale || block.tool === 'unknown' ? 'chat.answer.open'
       : step === 'refused' ? 'chat.ask.terminal' : undefined;
@@ -139,7 +143,7 @@ export function threadView(parent: HTMLElement, older: (byHand: boolean) => void
     const known = block.tool !== 'unknown';
     const asks = ASKS.get(block.tool);
     const title = t(doc, asks ?? (known || block.detail !== 'input needed' ? 'chat.ask.permission' : 'chat.ask.answer'), { agent: who });
-    const asked = reading!.answerable?.includes(block) && block.card && askedOf(block.tool, block.card.request, t(doc, 'chat.file'), (code) => t(doc, 'chat.unseen', { code }));
+    const asked = reading!.answerable?.includes(block) && block.card && askedOf(block.tool, block.card.request, t(doc, 'chat.file'), (code) => t(doc, 'chat.unseen', { code }), field);
     if (asked) {
       cards.set(id, block);
       const choices = asked.options ? [{ value: 'deny', label: t(doc, 'chat.answer.none') }]
