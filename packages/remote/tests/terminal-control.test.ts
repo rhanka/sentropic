@@ -5,7 +5,7 @@ import type { BrowserFrame, BrowserRecord } from '../src/broker/protocol.ts';
 import { messages } from '../src/ui/i18n/messages.ts';
 import type { MessageKey } from '../src/ui/i18n/messages.ts';
 import { RETURN_PAUSE_MS } from '../src/ui/terminal/submission.ts';
-import { openTerminal } from '../src/ui/terminal/view.ts';
+import { OPEN_TIMEOUT_MS, openTerminal } from '../src/ui/terminal/view.ts';
 import { address, browserFixture, button, opened } from './fixtures/ui/browser.ts';
 
 const says = (key: MessageKey) => messages[key].en;
@@ -313,6 +313,80 @@ test('the keys that a repair closes before its word open again with its whole sc
   button(root, says('control.take')).click();
   receive(control('granted', 2));
   assert.equal(open(), true);
+});
+
+/** What a repair can wait for without an end, and what the page then asks of the workstation: the rest of its lines, or all of them. */
+const endless: readonly [string, readonly object[], boolean, object][] = [
+  ['the program never stops writing, and the workstation says nothing of what is lost', [missed(1)], true, { t: 'resume', afterSeq: 9 }],
+  ['the terminal does not open again', [ack(1), repair(8)[0]], false, { t: 'term.open', afterSeq: null }],
+  ['its whole screen has no end', [ack(1), ...repair(8), { ...out(9), segLast: false, dataB64: btoa('x'.repeat(16_384)) }], false, { t: 'term.open', afterSeq: null }],
+];
+for (const [why, frames, writes, request] of endless) test(`a repair that goes nowhere says so after ten seconds, and one tap opens the terminal again: ${why}`, (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { receive, root, type, typed, sent, status, view } = terminal(t);
+  const retry = button(root, says('terminal.retry'));
+  type('a');
+  receive(...frames);
+  for (let second = 1; second < 10; second++) {
+    t.mock.timers.tick(1_000);
+    if (writes) receive(out(second));
+  }
+  t.mock.timers.tick(999);
+  assert.deepEqual([status(), retry.hidden], [says('terminal.resuming'), true]);
+  t.mock.timers.tick(1);
+  assert.deepEqual([status(), retry.hidden, view.snapshot().writable], [says('terminal.behindKeys'), false, false]);
+  const before = sent.length;
+  retry.click();
+  assert.partialDeepStrictEqual(sent.slice(before), [{ t: 'term.close', ch: 2 }, { ...request, ch: 3 }, { t: 'credit', ch: 3 }]);
+  assert.deepEqual([retry.hidden, view.snapshot().epoch], [true, undefined]);
+  // On a new channel the workstation sends its screen at once.
+  receive(...[...repair(19), out(20)].map((frame) => ({ ...frame, ch: 3 })));
+  assert.equal(status(), says('control.released'), 'no cut took control away');
+  button(root, says('control.take')).click();
+  receive({ ...control('granted', 2), ch: 3 });
+  type('b');
+  assert.deepEqual([status(), typed().at(-1)], [says('control.granted'), [1, 'b']]);
+});
+
+test('the way out of a repair goes when its screen comes after all, and a screen that comes slowly is waited for', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { receive, root, type, status, view } = terminal(t);
+  const retry = button(root, says('terminal.retry'));
+  type('a');
+  receive(missed(1));
+  t.mock.timers.tick(OPEN_TIMEOUT_MS);
+  assert.deepEqual([status(), retry.hidden], [says('terminal.behindKeys'), false]);
+  receive(...repair(8), out(9));
+  t.mock.timers.tick(OPEN_TIMEOUT_MS);
+  assert.deepEqual([status(), retry.hidden, view.snapshot().writable], [says('control.granted'), true, true]);
+  receive(...repair(19));
+  for (let seg = 0; seg < 3; seg++) {
+    t.mock.timers.tick(OPEN_TIMEOUT_MS - 1);
+    receive({ ...out(20), seg, segLast: false, dataB64: btoa('x'.repeat(16_384)) });
+  }
+  assert.deepEqual([status(), retry.hidden], [says('terminal.resuming'), true]);
+  t.mock.timers.tick(OPEN_TIMEOUT_MS);
+  assert.deepEqual([status(), retry.hidden], [says('terminal.behindKeys'), false]);
+});
+
+test('who only looks is told of a repair that goes nowhere too, and what they asked for does not leave after it', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { receive, root, type, status, view, sent } = terminal(t);
+  const retry = button(root, says('terminal.retry'));
+  const told: string[] = [];
+  type('a');
+  receive(missed(1));
+  button(root, says('control.release')).click();
+  receive(control('released', 1), ...repair(8));
+  t.mock.timers.tick(OPEN_TIMEOUT_MS);
+  assert.deepEqual([status(), retry.hidden], [says('terminal.behind'), false]);
+  receive(out(9));
+  assert.deepEqual([status(), retry.hidden], [says('control.released'), true]);
+  receive(...repair(19));
+  t.mock.timers.tick(OPEN_TIMEOUT_MS);
+  view.withControl(() => { told.push('left'); }, () => { told.push('dropped'); });
+  retry.click();
+  assert.deepEqual([told, sent.at(-1)?.ch], [['dropped'], 3]);
 });
 
 test('what a person asks for during a repair never leaves by itself later: they have not seen what comes', (t) => {

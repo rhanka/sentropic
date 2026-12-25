@@ -275,7 +275,7 @@ test('an answer given while the terminal catches up does not leave, then or late
   button(f.root, 'Conversation').click();
   f.socket.emit({ t: 'term.in.ack', ch: 2, inSeq: 1, result: 'refused', reason: 'channel-not-ready' });
   await f.tap(YES);
-  assert.deepEqual([f.said(), f.buttons()], [NOTHING + ' Attends que le terminal rattrape son retard.', [YES, 'Non', OTHERS]]);
+  assert.deepEqual([f.said(), f.buttons()], [NOTHING + ' Rien ne part avant que le terminal ait rattrapé son retard.', [YES, 'Non', OTHERS]]);
   f.socket.emit({ ...address, t: 'term.out', firstSeq: 1, lastSeq: 1, seg: 0, segLast: true, dataB64: 'eA==' });
   await f.wait(250);
   assert.deepEqual(f.posts(), []);
