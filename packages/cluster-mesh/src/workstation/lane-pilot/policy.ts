@@ -9,8 +9,8 @@ export const DEFAULT_WORKSTATION_POLICY: WorkstationPolicy = Object.freeze({
     agy: Object.freeze(['gemini-helium-high']),
     vibe: Object.freeze(['mistral-5-flash']),
   }),
-  gateSlots: Object.freeze({ agy: 6, vibe: 12 }),
-  postGateSpacingMs: Object.freeze({ agy: 13_000, vibe: 0 }),
+  gateSlots: Object.freeze({ agy: 6, vibe: 12, stp: 1 }),
+  postGateSpacingMs: Object.freeze({ agy: 13_000, vibe: 0, stp: 0 }),
   maxTotalLanes: 32,
   maxConductorLanes: 8,
   maxDockerStacks: 4,
@@ -23,7 +23,7 @@ export const DEFAULT_WORKSTATION_POLICY: WorkstationPolicy = Object.freeze({
   homeAllowlist: Object.freeze(['.local/share/uv']),
 });
 
-const MODEL_ALIASES: Readonly<Record<HeadlessEngineProfile, Readonly<Record<string, string>>>> = {
+const MODEL_ALIASES: Readonly<Record<keyof WorkstationPolicy['defaultModels'], Readonly<Record<string, string>>>> = {
   agy: { helium: 'gemini-helium-high', 'gemini-helium': 'gemini-helium-high', 'gemini-helium-high': 'gemini-helium-high' },
   vibe: { 'mistral-flash': 'mistral-5-flash', 'mistral-5-flash': 'mistral-5-flash' },
 };
@@ -56,6 +56,10 @@ export function resolveLaneModel(
   requested?: string,
   effort?: LaneEffort,
 ): ModelResolution {
+  // The supervisor checks availability against stp's exact live catalogue under the gate.
+  if (profile === 'stp') return typeof requested === 'string' && /^[\w.:/-]{1,128}$/.test(requested) && !effort
+    ? { ok: true, model: requested }
+    : { ok: false, code: 'lane-model-not-allowed', reason: 'stp requires an exact model and no effort override' };
   const raw = (requested?.trim() || policy.defaultModels[profile]).toLowerCase();
   const canonical = MODEL_ALIASES[profile][raw] ?? raw;
   if (!policy.allowedModels[profile].includes(canonical)) {

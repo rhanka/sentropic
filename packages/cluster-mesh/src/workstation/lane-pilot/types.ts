@@ -1,4 +1,5 @@
-export type HeadlessEngineProfile = 'agy' | 'vibe';
+export type HeadlessEngineProfile = 'agy' | 'vibe' | 'stp';
+type FixedModelProfile = Exclude<HeadlessEngineProfile, 'stp'>;
 export type HeadlessLaneRole = 'build' | 'review' | 'challenge';
 export type LaneEffort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
@@ -10,6 +11,7 @@ export const LANE_RECEIPT_SCHEMA = 'sentropic.lane-receipt.v2';
 export const LANE_OWNERSHIP_SCHEMA = 'h2a.lane-ownership.v1';
 
 export type LaneErrorCode =
+  | 'lane-job-conflict' | 'lane-job-invalid'
   | 'lane-nested-caller-forbidden' | 'lane-worktree-invalid' | 'lane-worktree-occupied'
   | 'lane-model-not-allowed' | 'lane-model-mismatch' | 'lane-cage-unavailable'
   | 'lane-runtime-unsupported-node' | 'lane-docker-not-approved' | 'lane-admission-disk'
@@ -33,6 +35,8 @@ export interface HeadlessLaneRequest {
   readonly worktree: string; readonly authorizedRepoRoot: string;
   readonly model?: string; readonly effort?: LaneEffort;
   readonly idleTimeoutMs?: number; readonly maxDurationMs?: number;
+  /** Required for stp. The lane name is its stable job ID. */
+  readonly maxTurns?: number; readonly maxTokens?: number;
   readonly allowDocker?: boolean; readonly composeProjects?: readonly string[];
   readonly mirrorDir?: string; readonly foreground?: boolean;
   readonly harness: HeadlessHarnessPatch;
@@ -44,16 +48,19 @@ export interface HeadlessLaneReceipt {
   readonly profile: HeadlessEngineProfile; readonly state: LaneState;
   readonly code?: LaneErrorCode; readonly reason?: string; readonly retrySafe: false;
   readonly requestedModel: string; readonly effectiveModel: string;
+  readonly jobId?: string; readonly turns?: number; readonly tokens?: number;
+  readonly conflictRunId?: string;
   readonly scopeUnit?: string; readonly supervisorUnit?: string;
   readonly gateWaitMs: number; readonly runDurationMs: number; readonly denials: number;
   readonly auditedCommits: readonly string[]; readonly laneRef?: string;
   readonly allowDocker: boolean; readonly dockerApproval?: string;
-  readonly networkMode: 'shared-loopback-deferred-m1'; readonly nodeVersion: string;
+  readonly networkMode: 'shared-loopback-deferred-m1' | 'none'; readonly nodeVersion: string;
   readonly logs: { readonly stdout: string; readonly stderr: string };
   readonly resultPath: string;
 }
 
 export interface LaneOwnershipManifest {
+  readonly requestedModel?: string;
   readonly schema: typeof LANE_OWNERSHIP_SCHEMA;
   readonly runId: string; readonly laneName: string; readonly conductor: string;
   readonly profile: HeadlessEngineProfile; readonly worktree: string; readonly authorizedRepoRoot: string;
@@ -66,8 +73,8 @@ export interface LaneOwnershipManifest {
 }
 
 export interface WorkstationPolicy {
-  readonly defaultModels: Readonly<Record<HeadlessEngineProfile, string>>;
-  readonly allowedModels: Readonly<Record<HeadlessEngineProfile, readonly string[]>>;
+  readonly defaultModels: Readonly<Record<FixedModelProfile, string>>;
+  readonly allowedModels: Readonly<Record<FixedModelProfile, readonly string[]>>;
   readonly gateSlots: Readonly<Record<HeadlessEngineProfile, number>>;
   readonly postGateSpacingMs: Readonly<Record<HeadlessEngineProfile, number>>;
   readonly maxTotalLanes: number; readonly maxConductorLanes: number; readonly maxDockerStacks: number;

@@ -23,7 +23,9 @@ describe('lane-pilot policy and N2 runtime floor', () => {
     if (!res.ok) return;
     expect(res.source).toBe('default');
     expect(res.policy.defaultModels).toEqual({ agy: 'gemini-helium-high', vibe: 'mistral-5-flash' });
-    expect(res.policy.gateSlots).toEqual({ agy: 6, vibe: 12 });
+    expect(res.policy.gateSlots).toEqual({ agy: 6, vibe: 12, stp: 1 });
+    expect(resolveLaneModel(res.policy, 'stp')).toMatchObject({ ok: false });
+    expect(resolveLaneModel(res.policy, 'stp', 'Vendor/future-v1')).toEqual({ ok: true, model: 'Vendor/future-v1' });
     expect(res.policy.maxTotalLanes).toBe(32);
     expect(res.policy.dockerApprovedRepos).toEqual([]);
   });
