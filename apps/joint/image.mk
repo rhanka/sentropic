@@ -22,6 +22,8 @@ JOINT_IMAGE_DOCKERFILE := $(JOINT_IMAGE_REPO)/apps/joint/Dockerfile
 JOINT_IMAGE_PG := postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
 # The Dockerfile is the only pin of the published Remote image.
 JOINT_IMAGE_REMOTE = $(shell sed -nE 's/^FROM (ghcr\.io\/rhanka\/sentropic-apps-remote@sha256:[0-9a-f]{64}).*/\1/p' "$(JOINT_IMAGE_DOCKERFILE)")
+# Switch to strict with the next pin. This published server kills the workstation on a site stop.
+REMOTE_INTEROP_STOP_CONTRACT := legacy-8562bd3f
 # The host suites run the same Remote: one pin, not two.
 JOINT_REMOTE_IMAGE = $(JOINT_IMAGE_REMOTE)
 JOINT_IMAGE_GATE = JOINT_STACK="sentropic-joint-$(ENV)" JOINT_STACK_RUN_DIR="$(JOINT_IMAGE_REPO)/tmp/joint-image-$(ENV)" \
@@ -34,6 +36,10 @@ JOINT_IMAGE_GATE = JOINT_STACK="sentropic-joint-$(ENV)" JOINT_STACK_RUN_DIR="$(J
 check-joint-image-env:
 	@case "$(ENV)" in test-*|e2e-*) ;; *) echo 'A dedicated test ENV is required (ENV=test-joint-*)' >&2; exit 1;; esac
 	@test -n "$(JOINT_IMAGE_REMOTE)" || { echo 'The Dockerfile must pin the published Remote image by digest' >&2; exit 1; }
+	@case "$(JOINT_IMAGE_REMOTE)" in \
+		ghcr.io/rhanka/sentropic-apps-remote@sha256:8562bd3fdd141c430d45f9fee72aadedc1991baa4598b67650d908afdcb15c03) test "$(REMOTE_INTEROP_STOP_CONTRACT)" = legacy-8562bd3f ;; \
+		*) test "$(REMOTE_INTEROP_STOP_CONTRACT)" = strict ;; \
+	esac || { echo 'REMOTE_INTEROP_STOP_CONTRACT does not match the Remote digest in apps/joint/Dockerfile' >&2; exit 1; }
 
 # One plain build from the repository root: k8s runs the same command.
 build-joint-image: check-joint-image-env
@@ -63,7 +69,7 @@ JOINT_IMAGE_COPY = sentropic-joint-remote:$(ENV)
 # replace the prepared files that traffic-joint-image reads for `pages,remote`: run them after it.
 test-joint-image-remote: JOINT_REMOTE_GATE = test-remote-image
 browser-joint-image-remote: JOINT_REMOTE_GATE = test-remote-browser
-interop-joint-image-remote: JOINT_REMOTE_GATE = test-remote-interop INTEROP_STRICT=0
+interop-joint-image-remote: JOINT_REMOTE_GATE = test-remote-interop INTEROP_STRICT=0 REMOTE_INTEROP_STOP_CONTRACT=$(REMOTE_INTEROP_STOP_CONTRACT)
 # Startup probes and page behaviour belong to the Remote version in the joint image.
 # validate-remote runs this checkout's smoke and browser suites against its own candidate.
 JOINT_REMOTE_SOURCE = $(JOINT_IMAGE_REPO)

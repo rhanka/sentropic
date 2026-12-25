@@ -5,7 +5,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import type { Tier } from '../browser-gate/tier.ts';
 import { SiteBrowser } from './browser.ts';
 import type { Workstation, WorkstationOptions } from './h2a-workstation.ts';
-import { ownerKill, ownerSession, ownerSignIn } from './site.ts';
+import { type KillAnswer, ownerKill, ownerSession, ownerSignIn } from './site.ts';
 import type { WireRecord } from './wire-tap.ts';
 
 export interface Context {
@@ -63,13 +63,39 @@ async function renews(_context: Context, workstation: Workstation): Promise<void
   }
 }
 
-async function kills(context: Context, workstation: Workstation): Promise<void> {
-  const answer = await ownerKill(context.tier);
+type StoppedLink = Pick<Workstation, 'tap' | 'status' | 'killed'>;
+
+function siteStopEnforced(answer: KillAnswer, workstation: StoppedLink): void {
   assert.deepEqual([answer.fenced, answer.persisted, answer.enforced], [true, true, true]);
   assert.equal('workstationAcked' in answer, false);
-  assert.ok(await until(3_000, () => workstation.status().state !== 'ready'), 'site stop left the link ready');
   assert.equal(workstation.tap.count('broker', 'kill'), 0);
   assert.equal(workstation.killed(), false);
+}
+
+function legacyKillBye(answer: KillAnswer, workstation: StoppedLink): void {
+  assert.deepEqual([answer.fenced, answer.persisted, answer.workstationAcked], [true, true, true]);
+  assert.equal('enforced' in answer, false);
+  assert.equal(workstation.status().state, 'killed');
+  const events = workstation.tap.events.filter(({ record }) => record.t === 'kill' || record.t === 'bye');
+  assert.deepEqual(events.map(({ from, record }) => [from, record.t]), [['broker', 'kill'], ['h2a', 'bye']]);
+  const [kill, bye] = events.map(({ record }) => record);
+  assert.equal(typeof kill.killId, 'string');
+  assert.equal(bye.reason, 'killed');
+  assert.equal(bye.killId, kill.killId);
+}
+
+export function stopContract(name = 'strict') {
+  if (name === 'strict') return { id: 'site-stop-enforced', verify: siteStopEnforced };
+  if (name === 'legacy-8562bd3f') return { id: 'legacy-kill-bye', verify: legacyKillBye };
+  throw new Error(`Unknown REMOTE_INTEROP_STOP_CONTRACT: ${name}`);
+}
+
+const stop = stopContract(process.env.REMOTE_INTEROP_STOP_CONTRACT);
+
+async function ownerStop(context: Context, workstation: Workstation): Promise<void> {
+  const answer = await ownerKill(context.tier);
+  assert.ok(await until(3_000, () => workstation.status().state !== 'ready'), 'site stop left the link ready');
+  stop.verify(answer, workstation);
 }
 
 // This row hands h2a a `kill` record on a live link and reads the
@@ -369,8 +395,8 @@ export const cases: readonly InteropCase[] = [
   { id: 'shared-workstation-stop', phase: 'link', run: lifecycle(stops, true) },
   { id: 'row-5-bye-kill-id', phase: 'link', run: acknowledges },
   { id: 'row-6-hard-expiry-record', phase: 'link', run: readsExpiryNotice },
-  { id: 'scenario-kill-acknowledged', phase: 'kill', run: lifecycle(kills) },
-  { id: 'shared-kill-acknowledged', phase: 'kill-shared', run: lifecycle(kills, true) },
+  { id: `scenario-${stop.id}`, phase: 'kill', run: lifecycle(ownerStop) },
+  { id: `shared-${stop.id}`, phase: 'kill-shared', run: lifecycle(ownerStop, true) },
   { id: 'broker-hard-expiry-notice', phase: 'expiry-notice', run: (context) => expires(context, { noticeFirst: true }) },
   { id: 'scenario-hard-expiry-notice', phase: 'expiry', run: expires },
   { id: 'scenario-broker-drain', phase: 'drain', run: lifecycle(drains) },
