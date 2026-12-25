@@ -62,7 +62,7 @@ export const messages = {
   'recover.recovery-unavailable': { en: 'Not possible for now. Try again later.', fr: 'Impossible pour le moment. Réessaie plus tard.' },
   'recover.generic': { en: 'The site refused. Try again.', fr: 'Le site a refusé. Réessaie.' },
 
-  'stepUp.connection-lost': { en: 'The connection changed during the confirmation. Take control again.', fr: 'La connexion a changé pendant la confirmation. Reprends le contrôle.' },
+  'stepUp.connection-lost': { en: 'The connection changed during the confirmation. Take control again.', fr: 'La connexion a changé pendant la confirmation. Prends le contrôle.' },
   'stepUp.name': { en: 'Passkey confirmation', fr: 'Confirmation passkey' },
   'stepUp.continue': { en: 'Continue', fr: 'Continuer' },
   'stepUp.cancel': { en: 'Cancel', fr: 'Annuler' },
@@ -95,13 +95,13 @@ export const messages = {
 
   // Control of a terminal, named after the states of the broker
   'control.take': { en: 'Take control', fr: 'Prendre le contrôle' },
-  'control.takeAgain': { en: 'Take control again', fr: 'Reprendre le contrôle' },
+  'control.takeAgain': { en: 'Take control again', fr: 'Prendre le contrôle à nouveau' },
   'control.checked': { en: 'I checked, resume', fr: 'J’ai vérifié, reprendre' },
   'control.confirm': { en: 'Confirm with your passkey', fr: 'Confirmer avec ta passkey' },
   'control.release': { en: 'Release control', fr: 'Rendre le contrôle' },
   'control.requesting': { en: 'Requesting control…', fr: 'Demande de contrôle…' },
   'control.releasing': { en: 'Releasing control…', fr: 'Libération du contrôle…' },
-  'control.revoked': { en: 'Control revoked on this connection. Take control again with your passkey.', fr: 'Contrôle révoqué sur cette connexion. Reprends-le avec ta passkey.' },
+  'control.revoked': { en: 'Control revoked on this connection. Take control again with your passkey.', fr: 'Contrôle révoqué sur cette connexion. Prends-le avec ta passkey.' },
   'control.granted': { en: 'You have control', fr: 'Tu as le contrôle' },
   // The one thing to say after a cut: something left, and nothing says that it arrived. Typing is closed until the person has looked.
   'control.unsure': { en: 'Check that your last message arrived.', fr: 'Vérifie que ton dernier message est bien arrivé.' },
@@ -267,7 +267,7 @@ export const messages = {
   'terminal.command': { en: 'Type a command…', fr: 'Écris une commande…' },
   'terminal.sendLine': { en: 'Send line to terminal', fr: 'Envoyer une ligne au terminal' },
   'terminal.send': { en: 'Send', fr: 'Envoyer' },
-  'terminal.takeSend': { en: 'Take control and send', fr: 'Prendre la main et envoyer' },
+  'terminal.takeSend': { en: 'Take control and send', fr: 'Prendre le contrôle et envoyer' },
   'terminal.sending': { en: 'Sending…', fr: 'Envoi…' },
   // A text that did not go stays in its field, and nothing goes again by itself.
   'terminal.send.refused': { en: 'Your text was not sent. It is still in the field.', fr: 'Ton texte n’est pas parti. Il est resté dans le champ.' },
@@ -295,7 +295,7 @@ export const messages = {
   'terminal.pasteExplain': { en: 'Send {bytes} bytes from the clipboard to this terminal? Line breaks may run commands.', fr: 'Envoyer {bytes} octets du presse-papiers à ce terminal ? Les retours à la ligne peuvent lancer des commandes.' },
   'terminal.pasteBlocked': { en: 'Paste blocked. Use up to 4 KiB of text without terminal control characters.', fr: 'Collage bloqué. Utilise 4 Kio de texte au plus, sans caractères de contrôle.' },
   'terminal.inputFull': { en: 'Input buffer full. Wait for the terminal to catch up.', fr: 'Saisie saturée. Attends que le terminal rattrape son retard.' },
-  'terminal.inputRefused': { en: 'Input refused. Take control again to continue.', fr: 'Saisie refusée. Reprends le contrôle pour continuer.' },
+  'terminal.inputRefused': { en: 'Input refused. Take control again to continue.', fr: 'Saisie refusée. Prends le contrôle pour continuer.' },
   'terminal.inputMissed': {
     en: 'Some of your input did not arrive: the terminal is catching up. Check the line before you go on.',
     fr: 'Une partie de ta saisie n’est pas arrivée : le terminal rattrape son retard. Vérifie la ligne avant de continuer.',
@@ -332,7 +332,7 @@ export const messages = {
   },
   'terminal.behindKeys': {
     en: 'The terminal is behind and its keys stay closed. Try again: it opens with its screen of now, then take control again.',
-    fr: 'Le terminal a du retard et ses touches restent fermées. Réessaie\u00a0: il s’ouvre avec son écran de maintenant, puis reprends le contrôle.',
+    fr: 'Le terminal a du retard et ses touches restent fermées. Réessaie\u00a0: il s’ouvre avec son écran de maintenant, puis prends le contrôle.',
   },
   'terminal.ended': { en: 'Session ended', fr: 'Session terminée' },
   // Once what closed the terminal has passed: the button next to them opens the session again.
@@ -372,7 +372,7 @@ export const messages = {
   'chat.messageTo': { en: 'Message to {agent}', fr: 'Message à {agent}' },
   'chat.send': { en: 'Send message', fr: 'Envoyer le message' },
   'chat.stop': { en: 'Stop the answer', fr: 'Arrêter la réponse' },
-  'chat.takeStop': { en: 'Take control and stop', fr: 'Prendre la main et arrêter' },
+  'chat.takeStop': { en: 'Take control and stop', fr: 'Prendre le contrôle et arrêter' },
   'chat.stopping': { en: 'Stopping…', fr: 'Arrêt demandé…' },
   'chat.unstopped': { en: 'The stop is not confirmed. Check the terminal.', fr: 'L’arrêt n’est pas confirmé. Vérifie le terminal.' },
   // Nothing of it reached the program: there is nothing to check.
@@ -431,7 +431,7 @@ export const messages = {
   'chat.answer.none': { en: 'Do not answer', fr: 'Ne pas répondre' },
   'chat.answer.more': { en: 'More below', fr: 'Suite plus bas' },
   'chat.answer.others': { en: 'Other choices in the terminal', fr: 'Autres choix dans le terminal' },
-  'chat.answer.asking': { en: 'Taking control…', fr: 'Prise en main…' },
+  'chat.answer.asking': { en: 'Taking control…', fr: 'Prise de contrôle…' },
   'chat.answer.sending': { en: 'Sending…', fr: 'Envoi en cours…' },
   'chat.answer.pending': { en: 'Waiting for the workstation…', fr: 'En attente du poste…' },
   'chat.answer.stale': { en: 'This choice is no longer available.', fr: 'Ce choix n’est plus disponible.' },
@@ -449,7 +449,7 @@ export const messages = {
   'chat.feed.unavailable': { en: 'Conversation unavailable.', fr: 'Conversation indisponible.' },
   'chat.feed.closed': { en: 'Conversation closed.', fr: 'Conversation fermée.' },
   'chat.feed.live': { en: 'Waiting for the next message', fr: 'En attente du prochain message' },
-  'chat.reacquire': { en: 'Release and take control again after an agent change.', fr: 'Relâche puis reprends le contrôle après le changement d’agent.' },
+  'chat.reacquire': { en: 'Release and take control again after an agent change.', fr: 'Relâche puis prends le contrôle après le changement d’agent.' },
   'chat.unavailable': { en: 'Chat unavailable. Use the terminal.', fr: 'Chat indisponible. Utilise le terminal.' },
   'chat.cut': { en: 'The link is cut. Your text stays here.', fr: 'Liaison coupée. Ton texte reste ici.' },
   'chat.busy': { en: 'Waiting for the agent to accept input.', fr: 'En attente que l’agent accepte ta saisie.' },

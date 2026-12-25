@@ -108,6 +108,8 @@ st-chat-code-workspace > #main-panel {
 .remote-name > strong { display: block; }
 .remote-state { font-size: .875rem; min-block-size: 1lh; }
 .remote-state > small { font-size: inherit; }
+.remote-state:has(.remote-work:not(:empty)) > small[role=status]:not(.st-visually-hidden):not(:empty)::before { content: " · "; }
+.remote-state > .remote-work:not(:empty) { display: inline-flex; vertical-align: bottom; }
 .remote-work { color: var(--st-semantic-text-secondary); display: flex; gap: var(--st-spacing-2); }
 .remote-work > :last-child::first-letter { text-transform: uppercase; }
 /* The buttons of the terminal go to another line among themselves, never away from the views. */
@@ -237,7 +239,7 @@ st-chat-composer textarea:focus { outline: none; }
 /* The field keeps its width on a phone: the words of its button go under it. */
 #terminal-panel form { flex-wrap: wrap; }
 #terminal-panel form > input { flex: 1000 1 12rem; }
-#terminal-panel form > button { flex: 1 0 auto; min-block-size: 2.75rem; }
+#terminal-panel form > button { flex: 1 1 auto; min-block-size: 2.75rem; block-size: auto; white-space: normal; overflow-wrap: anywhere; }
 
 /* TEMPORARY: the rules of the two elements of `../ds/elements.ts`. They leave this file with those elements, once the
    design system publishes both. A line is at least 44 px high, and its text never pushes the page. */
