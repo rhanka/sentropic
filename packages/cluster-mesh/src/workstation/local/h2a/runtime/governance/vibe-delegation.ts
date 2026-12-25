@@ -1,6 +1,6 @@
-import { realpathSync } from "node:fs";
+import { lstatSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, parse, resolve, sep } from "node:path";
+import { dirname, join, parse, resolve, sep } from "node:path";
 import { effectiveOrgInstances } from "../../org.js";
 import { canonicalAddress, listPresence } from "../local-files/index.js";
 import { launchedSession, launchedTerminal, localSessionOwner } from "../local-files/presence.js";
@@ -78,6 +78,15 @@ export function hasControlRole(store: ReturnType<typeof createLocalStore>, insta
     canonicalAddress(entry.instance) === canonical && entry.roles.includes("CONTROL"));
 }
 
+function hasGitEntry(path: string): boolean {
+  for (let dir = resolve(path); ; dir = dirname(dir)) {
+    try {
+      if (lstatSync(join(dir, ".git"), { throwIfNoEntry: false })) return true;
+    } catch { return true; } // An inaccessible directory cannot prove absence.
+    if (dir === dirname(dir)) return false;
+  }
+}
+
 function checkDelegation(
   root: string, lane: string, main: string,
   ownsSession: (session: H2ASession, live: readonly H2ASession[]) => boolean,
@@ -87,20 +96,21 @@ function checkDelegation(
   const home = resolvedHome();
   const live = listPresence(root, { sweep: false });
   const machineId = readTrustMachineId() ?? "";
+  const target = resolveLocalRepoBinding(targetMain, machineId);
+  if (!target && hasGitEntry(targetMain)) {
+    throw new Error("Vibe headless cannot identify the target Git clone. Check that Git works in the target folder.");
+  }
   const candidates = live.flatMap(session => {
     if (!session.workspace?.path || !ownsSession(session, live)) return [];
     const path = safeRealpath(session.workspace.path);
     if (!path) return [];
     const exact = path === targetLane || path === targetMain;
     if (!exact && !isAllowedAncestor(path, targetMain, home)) return [];
-    let binding = resolveLocalRepoBinding(path, machineId);
-    if (!exact && binding) {
-      // A nested copy has its own seat even when nobody has opened it yet.
-      const target = resolveLocalRepoBinding(targetMain, machineId);
-      if (!target) binding = undefined; // Preserve the ID-only check if the target cannot be verified.
-      else if (target.repoWorkspaceId === binding.repoWorkspaceId && target.gitCommonDir !== binding.gitCommonDir) return [];
-    }
-    return [{ session, path, exact, binding }];
+    const binding = path === targetMain ? target : resolveLocalRepoBinding(path, machineId);
+    // A nested copy has its own seat even when nobody has opened it yet.
+    if (!exact && target && binding && target.repoWorkspaceId === binding.repoWorkspaceId &&
+        target.gitCommonDir !== binding.gitCommonDir) return [];
+    return [{ session, path, exact, binding: exact || target ? binding : undefined }];
   });
   // A launched session owns two identities (its reader and its agent's MCP
   // server); the seat may be held by either. Distinct identities that one

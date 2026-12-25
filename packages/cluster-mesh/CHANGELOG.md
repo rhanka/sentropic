@@ -4,7 +4,9 @@
 
 - Separate clones of the same repository can each have a conductor. Verified
   callers read and claim their own clone's seat, and a conductor in an outer
-  clone cannot delegate into a nested copy. Revoke and reconcile now reject
+  clone cannot delegate into a nested copy. Headless Vibe refuses delegation
+  if it finds a `.git` entry in the target folder or a parent but cannot
+  identify the clone. Revoke and reconcile now reject
   subfolders and linked worktrees. Use the main checkout root or omit the path
   when the seat is unambiguous.
 
