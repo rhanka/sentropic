@@ -1053,6 +1053,7 @@ async function runtimeWithFakeGeneration(
   t: { after: (fn: () => unknown) => void },
   v1ExpiresAtMs: number,
   initialRow: Partial<RuntimeGenRow> = {},
+  env: Record<string, string> = {},
 ) {
   const clock = new Clock();
   clock.advance(nowMs);
@@ -1070,7 +1071,7 @@ async function runtimeWithFakeGeneration(
     sample: () => ({ bootTimeMs: 1_000 + (clock.now() - nowMs), utcMs: clock.now(), utcErrorBoundMs: 100 }),
   };
   const controlStateStore = new InMemoryControlStateStore({ now: () => clock.now() });
-  const config = readMondayServerConfig(mondayEnv({ REMOTE_V1_EXPIRES_AT: new Date(v1ExpiresAtMs).toISOString() }), {
+  const config = readMondayServerConfig(mondayEnv({ REMOTE_V1_EXPIRES_AT: new Date(v1ExpiresAtMs).toISOString(), ...env }), {
     readCredential: readFakeCredential, now: () => nowMs,
   });
   const deps: MondayRuntimeDeps = {
@@ -1086,6 +1087,25 @@ async function runtimeWithFakeGeneration(
   t.after(async () => { const stopping = runtime.stop(); clock.advance(5_000); await stopping; });
   const flush = () => new Promise((r) => setTimeout(r, 0));
   return { runtime, clock, row, controlStateStore, heartbeatFailure, auditEvents, qualifiedClock, flush };
+}
+
+for (const setting of [undefined, 'off'] as const) {
+  test(`the trunk hello ${setting ? 'drops' : 'offers'} the link question with REMOTE_TRUNK_LINK_QUERY ${setting ?? 'unset'}`, async (t) => {
+    const { runtime, clock, flush } = await runtimeWithFakeGeneration(t, Date.parse(validExpiresAt), {},
+      setting ? { REMOTE_TRUNK_LINK_QUERY: setting } : {});
+    for (let i = 0; i < 8; i++) { clock.advance(1_500); await flush(); }
+    const peer = new RuntimePeer();
+    assert.ok(runtime.trunk.dial(new Request('https://preprod.remote.sent-tech.ca/trunk/v1', { headers: upgradeHeaders }), peer));
+    const hello = peer.last('hello');
+    assert.equal(hello.linkQuery, setting ? undefined : 1);
+    const asked = { nodeId: 'ws-1', enrolmentRef: 'remote-pinned-node', protocolVersions: [1, 2], clientTime: hello.serverTime };
+    const signature = sign(null, canonicalBytes({ t: 'link.query', nonce: hello.nonce, meshId: hello.meshId,
+      endpoint: hello.endpoint, tenantId: hello.tenantId, serverTime: hello.serverTime, ...asked }), ed25519.privateKey).toString('base64');
+    peer.send({ v: 1, t: 'link.query', ch: 0, s: 1, ...asked, signature });
+    await flush();
+    if (setting) assert.equal(peer.last('err').code, 'unexpected-record-before-active');
+    else assert.equal(peer.last('link.state').state, 'clear');
+  });
 }
 
 test('losing the qualified clock records the cause on the lease receipt', async t => {
