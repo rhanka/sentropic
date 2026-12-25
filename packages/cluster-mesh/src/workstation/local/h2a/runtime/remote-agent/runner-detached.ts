@@ -32,7 +32,7 @@ import { dirname, join } from "node:path";
 import { removeLockOfEndedProcess, withLocksAsync } from "../local-files/locks.js";
 import { endedInThisBoot, me, procStartInfo, type LockIdent } from "../local-files/succession-lock.js";
 import { resolveExclusionsLockPath } from "./exclusions.js";
-import { retireRunnerAuthority } from "./service.js";
+import { clearIdleTrunkPongAnchor, retireRunnerAuthority } from "./service.js";
 import {
   clearRemoteRunnerRecord,
   killRunnerWorkerProcessGroup,
@@ -213,6 +213,7 @@ export async function stopDetachedRunner(
   // never retired the authority in STEP 2 either, so it must not close a latch
   // the real `down` did not close (see `commitLocalStateOnly`).
   if (options.commitLocalStateOnly === true) return outcome;
+  if (options.reason === "down") clearIdleTrunkPongAnchor(options.root, options);
   try {
     disableRemoteControlServing(options.root);
   } catch {
