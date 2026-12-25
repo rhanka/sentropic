@@ -220,7 +220,7 @@ test('after the longest return of a link the page says so, keeps the content, an
   back.catalogue();
   j.output(back, 2, ', after it');
   assert.deepEqual(j.shown(), { panels: 1, text: 'before the cut, after it',
-    status: 'The link is back. Control was released during the cut.' });
+    status: 'Control was released during the cut.' });
   j.type();
   assert.equal(back.socket.all('term.in').length, 0, 'the control ended with the 30 seconds');
   assert.equal(button(j.f.root, 'Take control again').disabled, false);
