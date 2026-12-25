@@ -71,8 +71,14 @@ st-chat-code-workspace > #main-panel {
 /* A command stays inside its card on a phone, and all of it can be read: the panel scrolls, not the block. */
 #main-panel > [slot=empty] pre { inline-size: 100%; max-block-size: none; min-inline-size: 0; padding-inline: .875rem; }
 #main-panel > [slot=empty] code { white-space: inherit; }
-#main-panel > [slot=header-actions] strong { flex: 1 1 12rem; }
-#main-panel > [slot=header-actions] > div { display: flex; flex-wrap: wrap; gap: var(--st-spacing-1); }
+#main-panel > [slot=header-actions] strong { flex: 1 1 100%; }
+#main-panel > [slot=header-actions] > div { align-self: start; display: flex; flex-wrap: wrap; gap: var(--st-spacing-1); }
+/* The state of the session has a line of its own under the buttons. On a phone it has the place beside the last one, and its height:
+   two short lines. */
+#main-panel > [slot=header-actions] > .remote-state { align-content: center; display: block; flex: 1 0 100%; font-size: smaller; line-height: 1.2; min-block-size: 1.2em; }
+.remote-state > small { font-size: inherit; }
+@media (min-width: 75rem) { #main-panel > [slot=header-actions] strong { flex-basis: 12rem; } }
+@media (max-width: 47.999rem) { #main-panel > [slot=header-actions] > .remote-state { flex-basis: 9rem; min-block-size: 2rem; } }
 #conversation, #terminal-panel { min-block-size: 0; min-inline-size: 0; overflow: auto; }
 #conversation {
   display: flex;

@@ -103,9 +103,12 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   const feedback = doc.createElement('small');
   feedback.setAttribute('role', 'status');
   const clock = doc.createElement('small');
+  const said = Object.assign(doc.createElement('div'), { className: 'remote-state' });
+  said.append(feedback, ' ', clock);
   const conversation = Object.assign(doc.createElement('section'), { id: 'conversation', hidden: true });
   const tabs = doc.createElement('div');
-  bar.append(caption, feedback, clock, toolbar, tabs);
+  // The state comes last, and its height does not follow its words: the buttons before it stay under the finger.
+  bar.append(caption, toolbar, tabs, said);
   mainPanel.append(empty.panel, bar, conversation, detail);
   const workspace = Object.assign(doc.createElement('st-chat-code-workspace'), {
     layout: 'embedded', controlled: true, mainId: mainPanel.id, compactBreakpoint: 768, className: 'st-appShell__body',
@@ -183,11 +186,11 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     setText(toggle, detail.hidden ? 'pane.terminal' : dual ? 'pane.hideTerminal' : 'pane.conversation');
     toggle.setAttribute('aria-controls', detail.hidden ? detail.id : conversation.id);
     const state = active?.snapshot();
-    const terminalOnly = state?.mapped && !available && conversation.hidden;
+    const terminalOnly = state?.mapped && conversation.hidden && chat?.none;
     const came = kept && available && conversation.hidden;
-    const said = [state?.status, terminalOnly && t(doc, 'pane.terminalOnly'), came && t(doc, 'pane.chatReady'),
+    const words = [state?.status, terminalOnly && t(doc, 'pane.terminalOnly'), came && t(doc, 'pane.chatReady'),
       pending && t(doc, 'pane.pending', { count: pending })].filter(Boolean).join(' · ');
-    if (feedback.textContent !== said) feedback.textContent = said;
+    if (feedback.textContent !== words) feedback.textContent = words;
     caption.textContent = catalogue.current()?.title ?? '';
     active?.renamed();
     Object.assign(workspace, { activeId: activeRow && 'view-' + activeRow.ch, sessionActionDisabled: !state?.canAcquire && !state?.canRelease,
