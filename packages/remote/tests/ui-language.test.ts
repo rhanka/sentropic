@@ -24,10 +24,16 @@ test('what a long opening says in French leaves no sign alone at the start of a 
 });
 
 test('what is away is never said to come back: nothing tells the page that it will', () => {
-  for (const key of ['sessions.noWorkstation', 'terminal.cut', 'terminal.away', 'terminal.keys.wait'] as const) {
-    assert.doesNotMatch(messages[key].en, /by itself|\bback\b|until/, key);
-    assert.doesNotMatch(messages[key].fr, /tout seul|revien|retour|jusqu/, key);
+  for (const [key, { en, fr }] of entries.filter(([key]) => /^(workstation|empty|sessions)\.|^terminal\.keys\.wait$/.test(key) && key !== 'empty.resuming')) {
+    assert.doesNotMatch(en, /by itself|(will|to) (be|come) back|until/, key);
+    assert.doesNotMatch(fr, /tout seul|revient|reviendra|va revenir|jusqu/, key);
   }
+});
+
+test('after a restart the page tells two things to do, in order: start Remote again there, then share the sessions', () => {
+  assert.match(messages['empty.shareAgain'].fr, /^Une fois le poste revenu, partage de nouveau chaque session.* Ouvre-la ensuite ici\.$/);
+  assert.match(messages['empty.shareAgain'].en, /^Once the workstation is back, share each session again.* Then open it here\.$/);
+  assert.match(messages['sessions.none'].fr, /Après un redémarrage, il faut les partager de nouveau sur le poste\.$/);
 });
 
 test('no message asks for a new key: after a revocation, only a new installation opens the site again', () => {
