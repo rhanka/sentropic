@@ -112,6 +112,7 @@ export class WriteAheadAuditGate {
   #batchTimer: ReturnType<typeof setTimeout> | undefined;
   #batchFlushInFlight = false;
   #healthy = true;
+  #probe?: Promise<boolean>;
 
   constructor(options: WriteAheadAuditGateOptions) {
     this.#audit = options.audit;
@@ -127,14 +128,18 @@ export class WriteAheadAuditGate {
   }
 
   isHealthy(): boolean {
-    return this.#healthy;
+    return this.#healthy && !this.#audit.isSaturated();
   }
 
-  resetHealthy(): void {
-    this.#healthy = true;
-    // The deliberate health signal (a successful sink readiness probe):
-    // end the audit fence episode too, so a later failure fences again.
-    this.#audit.clearSaturated();
+  probe(): Promise<boolean> {
+    if (this.isHealthy()) return Promise.resolve(true);
+    this.#probe ??= this.#audit.recordDurable('audit-probe', this.#stamp(), { timeoutMs: this.#timeoutMs })
+      .then(committed => {
+        if (committed) this.#healthy = true;
+        return committed && this.isHealthy();
+      })
+      .finally(() => { this.#probe = undefined; });
+    return this.#probe;
   }
 
   newOpId(): string {
@@ -192,7 +197,7 @@ export class WriteAheadAuditGate {
 
   recordOutcome(
     event: BrokerEvent,
-    meta: BrokerReceiptMeta & { readonly outcome: 'applied' | 'refused' | 'uncertain' },
+    meta: BrokerReceiptMeta & { readonly outcome: NonNullable<BrokerReceiptMeta['outcome']> },
   ): void {
     this.#audit.record(event, 1, { ...meta, ...this.#stamp(), phase: 'outcome' });
     // MAJOR-4: a saturated outcomes queue fences write control through the
@@ -234,10 +239,7 @@ export class WriteAheadAuditGate {
   }
 
   #recordHealth(ok: boolean): void {
-    if (ok) {
-      this.#healthy = true;
-      return;
-    }
+    if (ok) return;
     // r4 §4.3.5: the hook fires on the TRANSITION into audit-unavailable, not
     // on every failed write while already unhealthy.
     const wasHealthy = this.#healthy;

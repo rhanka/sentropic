@@ -1,11 +1,21 @@
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 
+// Observe the whole context, including the passkey popup before it closes itself.
+export function watchCsp(context) {
+  const violations = [];
+  context.on('console', message => {
+    if (/content[ -]security[ -]policy/iu.test(message.text())) violations.push(message.text());
+  });
+  return violations;
+}
+
 // Exercise both CSS delivery paths against the issuer that Remote redirects to.
 // Use a fresh browser context so that approval never changes the candidate session.
 export async function checkLogin(browser, url, directory) {
   const origin = new URL(url).origin;
   const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  const violations = watchCsp(context);
   try {
     const page = await context.newPage();
     const failures = [];
@@ -60,6 +70,7 @@ export async function checkLogin(browser, url, directory) {
     await page.route(start, (route) => route.fulfill({ status: 204 }));
     await Promise.all([page.waitForRequest(start), google.click()]);
     assert.deepEqual(await page.evaluate(() => window.violations), []);
+    assert.deepEqual(violations, []);
     assert.deepEqual(failures, []);
   } finally {
     await context.close();

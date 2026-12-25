@@ -580,6 +580,14 @@ describe('trunk record schemas', () => {
     accepted({ ...CORPUS['cat.delta'], upserts: [], removes: sixteen });
   });
 
+  it('round-trips the singleton gap immediately before a screen at K', () => {
+    const k = 9398;
+    const marker = rec('term.gap', 2, { fromSeq: k - 1, toSeq: k - 1 });
+    const decoded = decodeTrunkFrame(encodeTrunkFrame(marker));
+    expect(decoded).toEqual(marker);
+    accepted(decoded);
+  });
+
   it('bounds the terminal channel records', () => {
     expect(refusedCode({ ...CORPUS['term.open'], mode: 'both' })).toBe('trunk_schema_bad_field');
     expect(refusedCode({ ...CORPUS['term.open'], afterSeq: -1 })).toBe('trunk_schema_bad_field');
@@ -609,7 +617,7 @@ describe('trunk record schemas', () => {
     expect(refusedCode({ ...CORPUS['term.out'], firstSeq: 0 })).toBe('trunk_schema_bad_field');
     expect(refusedCode({ ...CORPUS['term.out'], lastSeq: 0 })).toBe('trunk_schema_bad_field');
     expect(refusedCode({ ...CORPUS['term.gap'], fromSeq: 0 })).toBe('trunk_schema_bad_field');
-    expect(refusedCode({ ...CORPUS['term.gap'], toSeq: 1 })).toBe('trunk_schema_bad_field');
+    expect(refusedCode({ ...CORPUS['term.gap'], fromSeq: 3, toSeq: 2 })).toBe('trunk_schema_bad_field');
     expect(refusedCode({ ...CORPUS['term.in'], epoch: 0 })).toBe('trunk_schema_bad_field');
     expect(refusedCode({ ...CORPUS['term.in'], inSeq: 0 })).toBe('trunk_schema_bad_field');
     expect(refusedCode({ ...CORPUS['term.in'], ackThrough: -1 })).toBe('trunk_schema_bad_field');

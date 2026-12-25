@@ -22,7 +22,7 @@
  */
 
 import { execFile, execFileSync } from "node:child_process";
-import { conductorFor } from "./conductor.js";
+import { conductorFor, conductorRootForPath } from "./conductor.js";
 
 // ---------------------------------------------------------------------------
 // Pure recommendation layer
@@ -99,6 +99,7 @@ export interface ConductorLaunchCheckOpts {
   readonly root: string;
   /** Workspace id in `ws:<uuid>` form. */
   readonly workspaceId: string;
+  readonly workspacePath?: string;
   /** Idle threshold passed to `track workspace-activity --idle-ms`. Default 86400000 (24h). */
   readonly idleMs?: number;
   /** Override `Date.now()` for test determinism. */
@@ -237,16 +238,16 @@ export function conductorLaunchCheck(opts: ConductorLaunchCheckOpts): ConductorL
   const resolution = conductorFor({
     root,
     workspaceId,
+    workspacePath: conductorRootForPath(workspaceId, opts.workspacePath) ?? opts.workspacePath,
     ...(now !== undefined ? { now: now() } : {})
   });
   const conductor = resolution.conductor;
   const conductorLive = conductor !== null;
 
   // 3. Compute recommendation.
-  const rec = recommendConductorLaunch({
-    conductorLive,
-    stalledCount: activity.stalled.length
-  });
+  const rec: ConductorLaunchRecommendation = resolution.reason !== undefined
+    ? { recommendation: "none", reason: resolution.reason }
+    : recommendConductorLaunch({ conductorLive, stalledCount: activity.stalled.length });
 
   return {
     workspaceId,

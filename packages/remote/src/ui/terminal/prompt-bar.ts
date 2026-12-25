@@ -19,14 +19,19 @@ export interface PromptBarOptions {
   /** Sends a text and its return, then says once what became of it. */
   submit(text: string, done: (outcome: Outcome) => void): boolean;
   sendKey(data: string): boolean;
+  /** The person writes a text. */
+  edited?(): void;
+  /** They press the return key while the button is closed: their text does not leave. */
+  closed?(): void;
   focusTerminal(): void;
 }
 
+const INTERRUPT = '\x03';
 // The label of a key is its symbol, or a message when its name depends on the language.
 const quickChips: readonly (readonly [MessageKey | { readonly text: string }, string])[] = [
   [{ text: '1' }, '1'], [{ text: '2' }, '2'], [{ text: '3' }, '3'], ['key.escape', '\x1b'], [{ text: 'Tab' }, '\t'],
   [{ text: '↑' }, '\x1b[A'], [{ text: '↓' }, '\x1b[B'], [{ text: '←' }, '\x1b[D'], [{ text: '→' }, '\x1b[C'],
-  [{ text: 'Ctrl-C' }, '\x03'], ['key.enter', '\r'],
+  [{ text: 'Ctrl-C' }, INTERRUPT], ['key.enter', '\r'],
 ];
 
 export function mountPromptBar(parent: HTMLElement, options: PromptBarOptions) {
@@ -41,7 +46,7 @@ export function mountPromptBar(parent: HTMLElement, options: PromptBarOptions) {
   });
   const draft = options.draft ?? { text: '' };
   input.value = draft.text;
-  input.addEventListener('input', () => { draft.text = input.value; });
+  input.addEventListener('input', () => { draft.text = input.value; options.edited?.(); });
   setLabel(input, 'terminal.command', 'placeholder');
   setLabel(input, 'terminal.sendLine');
   const sendButton = Object.assign(doc.createElement('button'), { type: 'submit', className: 'st-button st-button--primary st-button--md' });
@@ -52,11 +57,17 @@ export function mountPromptBar(parent: HTMLElement, options: PromptBarOptions) {
   setLabel(chips, 'terminal.keys');
   let state: SendState;
   let keys: boolean;
+  let interrupt: boolean;
+  const opens = (data: string) => data === INTERRUPT ? interrupt : keys;
   form.addEventListener('submit', (event) => {
     event.preventDefault();
-    if (state !== 'send' && state !== 'take') return;
+    if (sendButton.disabled || (state !== 'send' && state !== 'take')) return;
     if (input.value) options.withControl(send);
     else input.focus();
+  });
+  // A browser tells this form nothing of a return while its button is closed.
+  input.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && !event.isComposing && sendButton.disabled && !input.readOnly && input.value) options.closed?.();
   });
   function send() {
     // Read when it leaves: what goes is what the field shows.
@@ -68,20 +79,25 @@ export function mountPromptBar(parent: HTMLElement, options: PromptBarOptions) {
   }
   const chipButtons = quickChips.map(([label, data]) =>
     action(chips, label, () => {
-      if (keys && options.sendKey(data)) options.focusTerminal();
+      if (opens(data) && options.sendKey(data)) options.focusTerminal();
     }),
   );
   bar.append(form, chips);
   parent.append(bar);
-  /** The field is always open: a text can wait in it for control, or for the workstation. The keys need control. */
-  function show(next: SendState, control: boolean) {
+  /**
+   * The field is always open: a text can wait in it for control, or for the workstation. The keys need control.
+   * `early`: nothing leaves before the output of now is there. The button has its words already: nothing moves then.
+   * `stops`: a Ctrl-C can go through when no other key does.
+   */
+  function show(next: SendState, control: boolean, early = false, stops = control) {
     state = next;
     keys = control;
+    interrupt = stops;
     setText(sendButton, sendLabels[next]);
-    sendButton.disabled = next === 'off' || next === 'over';
+    sendButton.disabled = early || next === 'off' || next === 'over';
     input.readOnly = next === 'over';
-    chips.setAttribute('aria-disabled', String(!control));
-    for (const chip of chipButtons) chip.disabled = !control;
+    chips.setAttribute('aria-disabled', String(!control && !stops));
+    chipButtons.forEach((chip, at) => { chip.disabled = !opens(quickChips[at][1]); });
   }
   show('off', false);
   return {

@@ -22,6 +22,8 @@ export interface ConsentTtyPort {
 
 export interface ConsentPromptRequest {
   readonly sessionLabel: string;
+  /** What the person agrees to, when it is not view and control of the terminal. */
+  readonly statement?: string;
   readonly source: 'mcp-rc-request' | 'human-rc-line';
   readonly workspaceLabel?: string;
   readonly confirmationCode?: string;
@@ -57,7 +59,9 @@ export function formatConsentPromptText(request: ConsentPromptRequest, code: str
     : request.sessionLabel;
   return [
     '',
-    `[remote-control] Grant ${scope} for session: ${target}`,
+    ...(request.statement !== undefined
+      ? [`[remote-control] Session: ${target}`, request.statement]
+      : [`[remote-control] Grant ${scope} for session: ${target}`]),
     `  Source: ${request.source}`,
     `  Press Enter (or anything else) to DENY.`,
     `  To APPROVE, type the displayed code exactly: ${code}`,

@@ -85,7 +85,7 @@ export function chatThread(win: Win) {
       const held = this.contains(doc.activeElement) ? doc.activeElement : null;
       const before = this.#views;
       this.#views = new Map(messages.map((message) => {
-        const view = before.get(message.id) ?? messageView(doc, (detail, line) => this.#toggle(detail, line), (detail) => this.emit('st-permission-fallback', detail));
+        const view = before.get(message.id) ?? messageView(doc, (detail, line) => this.#toggle(detail, line), (type, detail) => this.emit(type, detail));
         view.draw(message);
         return [message.id, view];
       }));
@@ -95,8 +95,10 @@ export function chatThread(win: Win) {
       notice.textContent = olderNotice;
       place(past, hasOlder ? [older] : olderNotice ? [notice] : []);
       place(list, [...this.#views.values()].map(({ node }) => node));
-      // The place is there before the word: the line under a finger does not move when it comes.
-      this.#past = messages.length > 0 && (this.#past || hasOlder !== false || olderNotice !== '');
+      // The place is there before the word: the line under a finger does not move when it comes. The last older messages take it.
+      const [first] = before.keys();
+      const above = messages.findIndex(({ id }) => id === first) > 0;
+      this.#past = messages.length > 0 && (hasOlder !== false || olderNotice !== '' || (this.#past && !above));
       place(log, this.#past ? [past, list] : [list]);
       const last = messages.at(-1);
       if (last !== this.#last && !this.#byHand) this.#news = true;
@@ -134,13 +136,14 @@ export function chatThread(win: Win) {
           if (box.bottom <= top) continue;
           const offset = box.top - top;
           const character = offset < 0 ? letterAt(node, top + LINE) : undefined;
-          return { messageId, blockId, offset, ...(character === undefined ? {} : { character }) };
+          const line = character === undefined ? undefined : lineOf(node, character);
+          return { messageId, blockId, offset, ...(line ? { character, line: line.top - top } : {}) };
         }
       }
       return null;
     }
 
-    restoreAnchor({ messageId, blockId, offset, character }: ThreadAnchor): boolean {
+    restoreAnchor({ messageId, blockId, offset, character, line }: ThreadAnchor): boolean {
       const { log } = this.#dom;
       const view = this.#views.get(messageId);
       if (!view) return false;
@@ -148,8 +151,8 @@ export function chatThread(win: Win) {
       const { top } = log.getBoundingClientRect();
       log.scrollTop += node.getBoundingClientRect().top - top - offset;
       // A text that has grown by its beginning: the line comes back, not the first line of the text.
-      const line = character === undefined ? undefined : lineOf(node, character);
-      if (line && (line.bottom <= top + LINE || line.top > top + LINE)) log.scrollTop += line.top - top;
+      const now = character === undefined ? undefined : lineOf(node, character);
+      if (now) log.scrollTop += now.top - (line === undefined ? lineOf(node, 0)!.top : top + line);
       this.#measure();
       this.#offerEnd();
       return true;

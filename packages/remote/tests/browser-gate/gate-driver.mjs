@@ -30,7 +30,7 @@ const copy = {
   pending: 'Checking your passkey…',
   expired: 'Your confirmation expired. Confirm with your passkey to take control',
   timeout: 'Passkey confirmation timed out. Start again.',
-  detached: 'Checking your passkey… Closed the window? Start again.',
+  detached: 'Checking your passkey… No window? Start again.',
   granted: 'You have control',
   released: 'Viewing only',
   refused: 'Someone recently used this terminal locally. Try again in a moment.',
@@ -258,9 +258,13 @@ async function signIn(page) {
   const [row, other] = [shells.main, shells.grant].map(({ name }) => page.getByRole('button', { name, exact: true }));
   await gate({ workspace: 'ws-gate' });
   await other.waitFor({ state: 'detached', timeout: 5_000 });
-  for (const text of [shells.main.name, 'working', 'gate-host']) {
+  for (const text of [shells.main.name, 'gate-host']) {
     assert.equal(await row.getByText(text, { exact: true }).isVisible(), true, `the only row shows ${text}`);
   }
+  // The state is one sign: it is on screen, and its name is the first thing that a screen reader says after the one of the row.
+  // Nobody has read the state of this session yet: it is open, and the page says no more.
+  assert.equal(await row.getByRole('img', { name: 'session open', exact: true }).isVisible(), true, 'the only row shows the sign named session open');
+  assert.equal(await row.and(page.getByRole('button', { description: /^session open\b/ })).count(), 1, 'the only row says that it is open');
   assert.equal(await page.getByText(shells.main.workspace, { exact: true }).count(), 0);
   await page.screenshot({ path: join(artifacts, 'one-workspace.png') });
   await gate({});
@@ -320,7 +324,7 @@ async function success(page) {
   await page.getByRole('button', { name: 'Conversation', exact: true }).click();
   const draft = page.locator('st-chat-composer textarea');
   await draft.fill('unsent local text');
-  await page.getByRole('button', { name: 'Sessions', exact: true }).click();
+  await page.getByRole('button', { name: 'Back to the sessions', exact: true }).click();
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name: 'Terminal', exact: true }).click();
   assert.ok(await terminal.evaluate(node => node === document.getElementById('terminal-panel')));

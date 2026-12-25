@@ -15,16 +15,17 @@ import { identityProvider } from './identity.ts';
 
 const origin = preprodConfig.REMOTE_PUBLIC_ORIGIN;
 
+export const siteKeys = () => ({ ...generateKeyPairSync('ed25519'), sessionKey: randomBytes(32).toString('base64') });
+
 export async function liveRuntime(t: TestContext, env: Record<string, string> = {}, database?: { app: string; writer: string },
-  overrides: MondayRuntimeDeps = {}) {
-  const clock = new Clock();
+  overrides: MondayRuntimeDeps = {}, keys = siteKeys(), previousCookie?: string) {
+  const clock = overrides.clock instanceof Clock ? overrides.clock : new Clock();
   clock.advance(Date.now());
-  const keys = generateKeyPairSync('ed25519');
   const credentials: Record<string, string> = {
     ...(database ? { REMOTE_DB_URL: database.app, REMOTE_AUDIT_DB_URL: database.writer } : {}),
     REMOTE_PINNED_NODE_PUBLIC_KEY: keys.publicKey.export({ type: 'spki', format: 'pem' }).toString(),
     REMOTE_REFRESH_NONCE_KEY: randomBytes(32).toString('base64'),
-    REMOTE_SESSION_KEY: randomBytes(32).toString('base64'),
+    REMOTE_SESSION_KEY: keys.sessionKey,
     REMOTE_OIDC_CLIENT_SECRET: randomBytes(24).toString('hex'),
   };
   const readCredential = (path: string) => credentials[path.slice(path.lastIndexOf('/') + 1)] ?? 'postgres://stub@127.0.0.1:1/stub';
@@ -63,13 +64,25 @@ export async function liveRuntime(t: TestContext, env: Record<string, string> = 
     }
     return response;
   }
-  const signIn = await request('/auth/login');
-  assert.equal((await request(provider.approve(signIn.headers.get('location')!, clock.now()))).status, 303, 'the owner signs in');
+  if (previousCookie !== undefined) {
+    for (const item of previousCookie.split('; ').filter(Boolean)) {
+      const at = item.indexOf('=');
+      jar.set(item.slice(0, at), item.slice(at + 1));
+    }
+  } else {
+    let signIn = await request('/auth/login');
+    for (const until = Date.now() + 5_000; signIn.status === 503 && Date.now() < until;) {
+      await sleep(20);
+      signIn = await request('/auth/login');
+    }
+    assert.equal((await request(provider.approve(signIn.headers.get('location')!, clock.now()))).status, 303, 'the owner signs in');
+  }
 
   /** Moves the clock in steps the workstation can answer its pings in. */
   async function pass(ms: number): Promise<void> {
     for (let left = ms; left > 0; left -= 10_000) { clock.advance(Math.min(left, 10_000)); await sleep(20); }
   }
-  return { clock, config, provider, request, pass, headers, publicPort, healthPort, privateKey: keys.privateKey };
+  return { clock, config, provider, request, pass, headers, publicPort, healthPort, privateKey: keys.privateKey,
+    controlState: runtime.controlState, audit: runtime.audit, stop: runtime.stop };
 }
 export type LiveRuntime = Awaited<ReturnType<typeof liveRuntime>>;

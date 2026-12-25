@@ -83,10 +83,11 @@ export function createWebSocketTrunkConnector(
         handlers.onMessage(bytes);
       };
       const onClose = (event: unknown): void => {
-        if (closed) return;
+        socket.removeEventListener("close", onClose);
+        const clean = (event as { wasClean?: boolean } | null)?.wasClean !== false;
         closed = true;
         const code = (event as { code?: unknown } | null)?.code;
-        handlers.onClose(typeof code === "number" && code !== 1005 ? `ws-close-${code}` : undefined);
+        handlers.onClose(clean && typeof code === "number" && code !== 1005 ? `ws-close-${code}` : undefined);
       };
       const onError = (event: unknown): void => {
         if (closed) return;
@@ -102,11 +103,12 @@ export function createWebSocketTrunkConnector(
           if (closed || socket.readyState !== OPEN) return;
           socket.send(frame);
         },
-        close(reason?: string): void {
+        close(reason?: string, awaitReply = false): void {
           if (closed) return;
           closed = true;
           socket.removeEventListener("message", onBinary);
-          socket.removeEventListener("close", onClose);
+          // Only a lost link awaiting evidence needs its close listener.
+          if (!awaitReply) socket.removeEventListener("close", onClose);
           socket.removeEventListener("error", onError);
           try {
             socket.close(1000, reason?.slice(0, 120));

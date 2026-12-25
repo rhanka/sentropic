@@ -19,6 +19,31 @@ test('every message has both languages, with the same values', () => {
   }
 });
 
+test('what a long opening says in French leaves no sign alone at the start of a line', () => {
+  for (const key of ['terminal.past', 'terminal.pastSeen'] as const) assert.doesNotMatch(messages[key].fr, / [:;?!%»]/, key);
+});
+
+test('what is away is never said to come back: nothing tells the page that it will', () => {
+  for (const [key, { en, fr }] of entries.filter(([key]) => /^(workstation|empty|sessions)\.|^terminal\.keys\.wait$/.test(key) && key !== 'empty.resuming')) {
+    assert.doesNotMatch(en, /by itself|(will|to) (be|come) back|until/, key);
+    assert.doesNotMatch(fr, /tout seul|revient|reviendra|va revenir|jusqu/, key);
+  }
+});
+
+test('after a restart the page tells two things to do, in order: start Remote again there, then share the sessions', () => {
+  assert.match(messages['empty.shareAgain'].fr, /^Une fois le poste revenu, partage de nouveau chaque session.* Ouvre-la ensuite ici\.$/);
+  assert.match(messages['empty.shareAgain'].en, /^Once the workstation is back, share each session again.* Then open it here\.$/);
+  assert.match(messages['sessions.none'].fr, /Après un redémarrage, il faut les partager de nouveau sur le poste\.$/);
+});
+
+test('no message asks for a new key: after a revocation, only a new installation opens the site again', () => {
+  for (const [key, message] of entries) {
+    assert.doesNotMatch(message.en, /\b(new|renew|replace)\b[^.]*\bkeys?\b|key pair/i, key);
+    assert.doesNotMatch(message.fr, /(nouvelle|renouvel\p{L}*|remplace\p{L}*)[^.]* clés?(?!\p{L})|paire de clés/iu, key);
+  }
+  assert.ok(messages['recover.key-rotation-required'].fr.endsWith('Le site restera fermé jusqu’à une nouvelle installation.'));
+});
+
 test('no message uses an internal word or a setting name', () => {
   for (const [key, message] of entries) {
     // SESSION_NAME is the place to fill in the command, not a setting.
@@ -88,7 +113,7 @@ test('the scan finds a text written outside the catalogue', () => {
     "const text = 'Stop failed'; status.textContent = text;", "tell('No session is open');",
     "const ended = 'session ended'; status.textContent = ended;",
   ]) assert.equal(writtenTexts('sample.ts', line).length, 1, line);
-  assert.deepEqual(writtenTexts('sample.ts', "setText(p, 'stop.unconfirmed'); p.textContent = t(doc, 'stop.unconfirmed'); p.className = 'st-alert st-alert--error'; throw new TypeError('Not a node'); throw Error('Invalid frame');"), []);
+  assert.deepEqual(writtenTexts('sample.ts', "setText(p, 'stop.noAnswer'); p.textContent = t(doc, 'stop.noAnswer'); p.className = 'st-alert st-alert--error'; throw new TypeError('Not a node'); throw Error('Invalid frame');"), []);
 });
 
 test('no visible text is written outside the catalogue', () => {
@@ -135,9 +160,9 @@ test('a screen never mixes the two languages, before and after a change of langu
   const answer = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
   const shell = await bootstrapRemoteShell(root, {
     connect: fixture.connect, terminal: fixture.terminal,
-    fetchImpl: (async (url) => String(url) === '/auth/session'
+    fetchImpl: (async (url, init) => String(url) === '/auth/session'
       ? answer({ userId: 'owner-1', email: 'owner@sent-tech.ca', tenantId: 'sentropic', expiresAt: 1_900_000_000_000 })
-      : answer({ fenced: true, persisted: false, workstationAcked: false, stateGeneration: '42' })) as typeof fetch,
+      : answer({ ...JSON.parse(String(init?.body ?? '{}')), ok: true, fenced: true, persisted: true, enforced: true, stateGeneration: '42' })) as typeof fetch,
   });
   t.after(async () => { shell.dispose(); await window.happyDOM.close(); });
   const [socket] = fixture.sockets;
@@ -148,7 +173,7 @@ test('a screen never mixes the two languages, before and after a change of langu
     ...['aria-label', 'placeholder', 'title'].map((name) => node.getAttribute(name) ?? ''),
   ]).filter(Boolean);
   const foreign = { en: foreignTexts('en'), fr: foreignTexts('fr') };
-  assert.deepEqual(foreign.fr(['Poste prêt. Stop recorded.', 'Arrêt enregistré.', 'shell-1']), ['Poste prêt. Stop recorded.'], 'a joined line counts');
+  assert.deepEqual(foreign.fr(['Poste prêt. Stop lifted.', 'Arrêt levé.', 'shell-1']), ['Poste prêt. Stop lifted.'], 'a joined line counts');
   let checked = 0;
   const oneLanguage = (screen: string) => {
     for (const lang of ['en', 'fr'] as const) {
@@ -159,21 +184,32 @@ test('a screen never mixes the two languages, before and after a change of langu
       assert.deepEqual(foreign[lang](seen), [], `${screen} in ${lang}`);
     }
   };
-  const state = (latches: readonly ('killed' | 'quarantined' | 'recovery-required')[], extra = {}) => socket.emit({
+  const state = (latches: readonly ('killed' | 'quarantined')[], extra = {}) => socket.emit({
     t: 'conn.state', ch: 0, mode: 'restricted', control: latches[0] ?? 'active', controlGrant: false, latches,
-    recoveryAvailable: true, brokerFencePending: false, persisted: true, stateGeneration: '42', ...extra,
-  });
+    brokerFencePending: false, persisted: true, stateGeneration: '42', ...extra,
+  } as never);
 
   oneLanguage('connecting');
   socket.ready();
   oneLanguage('empty');
-  for (const latch of ['killed', 'quarantined', 'recovery-required'] as const) { state([latch]); oneLanguage(latch); }
-  state(['recovery-required'], { recoveryAvailable: false, brokerFencePending: true, persisted: false });
-  oneLanguage('waiting for the previous server');
+  state([], { brokerFencePending: true });
+  oneLanguage('the site holds');
+  state(['quarantined']);
+  oneLanguage('quarantined');
+  state(['killed'], { persisted: false });
+  oneLanguage('a stop that is not written yet');
+  for (const days of [0, 1, 9]) {
+    state(['killed'], { lastStop: { reason: 'owner-kill', at: Date.now() - days * 86_400_000 } });
+    oneLanguage(`a stop of ${days} days`);
+  }
+  state([], { mode: 'full' });
+  oneLanguage('a stop that is lifted');
   button(root, messages['stop.all'].fr).click();
   button(root, messages['stop.confirm'].fr).click();
+  oneLanguage('stopping');
   await settle();
   oneLanguage('stopped');
+  state(['killed']);
   state([], { mode: 'full' });
   socket.emit(snapshotPart(1, 'desk', 's1', [work]));
   socket.emit(snapshotEnd(2, 'desk', 's1'));

@@ -408,8 +408,7 @@ describe('RM-C terminal re-sync, resume and input window (ยง7.4 rules 4 and 5, ย
     if (!gap.ok) throw new Error('expected term.gap to build');
     okOnWire(gap.record);
     expect(gap.record).toMatchObject({ v: 1, t: 'term.gap', ch: 2, s: 30, fromSeq: 120, toSeq: 240 });
-    // The host no longer holds bytes after the last sent seq: toSeq must
-    // exceed fromSeq.
+    expect(buildTrunkTermGap(299, 299, 30, GATE).ok).toBe(true);
     expect(buildTrunkTermGap(240, 120, 31, GATE).ok).toBe(false);
 
     const opened = buildTrunkTermOpened(

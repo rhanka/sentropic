@@ -31,7 +31,9 @@ import {
   writeCatalogueIdsIndex,
   type ShareAllowedResult
 } from "./exclusions.js";
-import { readShareOptIn, withShareGateDecision } from "./share-allowlist.js";
+import { readShareAllowlist, withShareGateDecision } from "./share-allowlist.js";
+import { readOpenOwner } from "../shared/catalogue-open.js";
+import { CatalogueContinuity, denyMissingOwner } from "../shared/catalogue-continuity.js";
 
 export const CATALOGUE_DEFAULT_POLL_INTERVAL_MS = 2_000 as const;
 export const CATALOGUE_DEFAULT_COALESCE_WINDOW_MS = 250 as const;
@@ -78,7 +80,7 @@ export interface CatalogueAuditEvent {
   readonly at: number;
 }
 
-export type CatalogueUnavailableReason = "exit" | "excluded";
+export type CatalogueUnavailableReason = "exit" | "excluded" | "catalogue-stale";
 
 export interface CatalogueUnavailableEvent {
   readonly sid: string;
@@ -104,7 +106,7 @@ export interface ResolvedOpenTarget {
 export interface RefusedOpenTarget {
   readonly ok: false;
   readonly sid: string;
-  readonly reason: "unknown-session" | "excluded" | "not-operable" | "exclusion-state-unavailable";
+  readonly reason: "unknown-session" | "excluded" | "not-operable" | "exclusion-state-unavailable" | "catalogue-stale";
 }
 
 export type ResolveOpenResult = ResolvedOpenTarget | RefusedOpenTarget;
@@ -126,6 +128,7 @@ export interface CatalogueProjectorOptions {
 export interface CatalogueProjector {
   startWatch(emit: (message: CatalogueEmitMessage) => void): void;
   stopWatch(): void;
+  catalogueStale?(): boolean;
   applyRevokedInstances(ids: Iterable<string>): void;
   setInstanceStatus(instanceId: string, status: CatalogueInstanceStatus): void;
   resolveOpen(sid: string): Promise<ResolveOpenResult>;
@@ -214,6 +217,8 @@ function compareEvaluatedPresence(a: EvaluatedPresence, b: EvaluatedPresence): n
 }
 
 interface PrivateTargetEntry {
+  readonly missingRevision?: string;
+  readonly instanceId?: string;
   readonly nativeId: string;
   readonly socketPath: string;
   readonly generation: string;
@@ -237,6 +242,7 @@ export function createCatalogueProjector(
   const env = options.env;
   const readNativeInventory = options.readNativeInventory ?? defaultListNativeInventoryForRemote;
   const clock = options.clock ?? DEFAULT_CLOCK;
+  const continuity = new CatalogueContinuity(clock);
   const readPresences =
     options.readPresences ?? ((presenceRoot: string) => defaultReadPresences(presenceRoot, clock.now()));
   const pollIntervalMs = options.pollIntervalMs ?? CATALOGUE_DEFAULT_POLL_INTERVAL_MS;
@@ -255,6 +261,7 @@ export function createCatalogueProjector(
   let pollInFlight = false;
 
   const revokedInstances = new Set<string>();
+  const revokedSessions = new Map<string, PrivateTargetEntry>();
   const unavailableListeners = new Set<(event: CatalogueUnavailableEvent) => void>();
 
   let lastNativeInventory: RemoteNativeInventory = { complete: false, sessions: [] };
@@ -285,6 +292,7 @@ export function createCatalogueProjector(
     const key = `${nativeId}\0${generation}\0${incarnation}`;
     if (notifiedExitIncarnations.has(key)) return;
     notifiedExitIncarnations.add(key);
+    revokedSessions.delete(nativeCatalogueSid(nativeId));
     emitUnavailable({
       sid: nativeCatalogueSid(nativeId),
       reason: "exit",
@@ -319,8 +327,15 @@ export function createCatalogueProjector(
     emitFn(latestProjection);
   }
 
-  function publishOrSchedule(projection: CatalogueProjection, at: number, cycleId: number): void {
+  function publishOrSchedule(projection: CatalogueProjection, at: number, cycleId: number, complete = false): void {
     if (!watching || cycleId !== watchCycleId || !emitFn) return;
+    continuity.update(projection.rows, complete, at, () => {
+      if (lastNativeInventory.complete) lastNativeInventory = { complete: false, sessions: [] };
+      reprojectFromPresences(cycleId);
+    });
+    for (const sid of continuity.expiredSessions(latestProjection?.rows ?? [], projection.rows)) {
+      emitUnavailable({ sid, reason: "catalogue-stale" });
+    }
     latestProjection = projection;
 
     if (lastPublishedProjection === null) {
@@ -424,6 +439,8 @@ export function createCatalogueProjector(
 
     // 4. Native lifecycle tracking & exit notifications (only during real native polls).
     if (isNativePoll) {
+      // Each responding socket lists all its sessions, even when a different socket failed.
+      const responded = new Set(inventory.sessions.map(session => session.socketPath));
       for (const [nativeId, prev] of [...knownLiveNatives.entries()]) {
         const matches = nativesById.get(nativeId) ?? [];
         if (matches.length === 1) {
@@ -456,7 +473,7 @@ export function createCatalogueProjector(
             });
           }
         } else if (matches.length === 0) {
-          if (inventory.complete) {
+          if (inventory.complete || responded.has(prev.socketPath)) {
             emitExitOnce(nativeId, prev.generation, prev.incarnation);
             exitedTombstones.set(nativeId, {
               generation: prev.generation,
@@ -464,7 +481,7 @@ export function createCatalogueProjector(
             });
             knownLiveNatives.delete(nativeId);
           }
-          // Incomplete inventory: do NOT emit exit, keep knownLiveNatives entry suspended.
+          // Silence from the owning socket alone never proves an exit.
         }
       }
 
@@ -494,10 +511,14 @@ export function createCatalogueProjector(
     }
 
     // 5. Build projected rows and refresh private index.
-    privateIndex.clear();
+    continuity.prepareIndex(privateIndex, knownLiveNatives, inventory.complete);
     knownNonNativeSids.clear();
     sidAliases.clear();
 
+    const stale = !(isNativePoll && inventory.complete) && continuity.stale();
+    const shares = readShareAllowlist({ configDir, env });
+    const grants = new Map(shares.ok ? shares.file.entries.map(entry => [entry.sid, entry]) : []);
+    const previous = new Map(!inventory.complete ? latestProjection?.rows.map(row => [row.sessionId, row]) : []);
     const rows: CatalogueSessionRow[] = [];
     const admissibleSids: string[] = [];
     const candidateNativeIds = new Set<string>([
@@ -515,7 +536,10 @@ export function createCatalogueProjector(
       const liveRec = knownLiveNatives.get(nativeId);
       const nSid = nativeCatalogueSid(nativeId);
       const pSid = winner ? presenceCatalogueSid(winner.session.sessionId) : undefined;
-      if (pSid) sidAliases.set(nSid, [pSid]);
+      const grant = grants.get(nSid);
+      // A share that moved here also ends with an exclusion of its former IDs.
+      const aliases = [...(pSid ? [pSid] : []), ...(grant?.priorSids ?? [])];
+      if (aliases.length) sidAliases.set(nSid, aliases);
 
       // Suppressed exited PTY: residual presence never resurrects it.
       if (exitedTombstones.has(nativeId) && !liveRec) {
@@ -523,11 +547,16 @@ export function createCatalogueProjector(
       }
 
       const excluded = exclRes.ok
-        ? isSidExcluded(exclRes.file, nSid, pSid ? [pSid] : [])
+        ? isSidExcluded(exclRes.file, nSid, aliases)
         : false;
       // Only a currently authorized entry is published, and the row carries
       // the revision the share lives under (BRIEF r4 §5).
-      const share = readShareOptIn({ sid: nSid, configDir, env });
+      const prior = previous.get(nSid);
+      if (liveRec && prior?.shareRevision && !excluded && shares.ok && !grant) {
+        emitUnavailable({ sid: nSid, reason: "excluded" });
+      }
+      const share = grant && grant.hostGeneration === liveRec?.generation &&
+        grant.incarnation === liveRec.incarnation ? grant : undefined;
       const rawInstanceId = winner?.session.instance;
       const instanceWireId = rawInstanceId ? wireInstanceId(rawInstanceId) : undefined;
       const instanceStatus: CatalogueInstanceStatus | undefined =
@@ -563,14 +592,17 @@ export function createCatalogueProjector(
         privateIndex.set(nSid, {
           nativeId,
           socketPath: cur.socketPath,
+          instanceId: instanceWireId ?? (isNativePoll ? undefined : continuity.instanceId(nSid)),
           generation: cur.generation,
           incarnation: cur.incarnation,
           status: cur.status,
           ambiguous: false
         });
+        if (instanceStatus === "revoked") revokedSessions.set(nSid, privateIndex.get(nSid)!);
         admissibleSids.push(nSid);
-        const operable = cur.status === "running" && exclRes.ok;
+        const operable = !stale && cur.status === "running" && exclRes.ok && !isRevoked(nSid, cur);
         const state =
+          stale ? "unknown" :
           cur.status === "stopping"
             ? "stopping"
             : winner && winner.fresh
@@ -593,8 +625,15 @@ export function createCatalogueProjector(
           })
         );
       } else if (matches.length === 0 && liveRec) {
-        // Missing during incomplete inventory: keep suspended (not operable), no exit.
+        // Only a previously visible share can survive a missed read.
+        if (!prior?.shareRevision || share?.shareRevision !== prior.shareRevision) continue;
+        const instance = continuity.instanceId(nSid);
+        const confirmed = continuity.keeps(nSid, liveRec, prior.shareRevision);
+        const operable = confirmed && liveRec.status === "running" && exclRes.ok && !isRevoked(nSid, liveRec) &&
+          instanceStatus !== "revoked" && (!instance || !revokedInstances.has(instance));
         privateIndex.set(nSid, {
+          missingRevision: prior.shareRevision,
+          instanceId: instance ?? instanceWireId,
           nativeId,
           socketPath: liveRec.socketPath,
           generation: liveRec.generation,
@@ -607,9 +646,9 @@ export function createCatalogueProjector(
           projectJoinedCatalogueRow({
             sessionId: nSid,
             hostKind: "native",
-            operable: false,
+            operable,
             excluded,
-            state: winner && winner.fresh ? winner.session.state : liveRec.status,
+            state: !confirmed ? "unknown" : winner && winner.fresh ? winner.session.state : liveRec.status,
             presence: winner?.session,
             presenceFresh: winner?.fresh ?? false,
             instanceStatus,
@@ -693,7 +732,7 @@ export function createCatalogueProjector(
 
     // 7. Apply bounded projection (<= 512 rows, counted omissions) and publish/coalesce.
     const projection = projectBoundedCatalogue(rows);
-    publishOrSchedule(projection, now, cycleId);
+    publishOrSchedule(projection, now, cycleId, isNativePoll && inventory.complete);
 
     // 8. Schedule exact expiry timer for the soonest fresh heartbeat.
     scheduleNextExpiryTimer(evaluatedAll, now, cycleId);
@@ -756,6 +795,7 @@ export function createCatalogueProjector(
   function startWatch(emit: (message: CatalogueEmitMessage) => void): void {
     if (watching) return;
     watching = true;
+    continuity.start();
     watchCycleId += 1;
     const cycleId = watchCycleId;
     emitFn = emit;
@@ -768,6 +808,7 @@ export function createCatalogueProjector(
   }
 
   function stopWatch(): void {
+    continuity.stop();
     watchCycleId += 1;
     watching = false;
     emitFn = null;
@@ -789,6 +830,7 @@ export function createCatalogueProjector(
     for (const id of ids) {
       if (typeof id === "string" && id.length > 0) revokedInstances.add(id);
     }
+    rememberRevokedSessions();
     if (watching && latestProjection) {
       reprojectFromPresences(watchCycleId);
     }
@@ -797,8 +839,10 @@ export function createCatalogueProjector(
   function setInstanceStatus(instanceId: string, status: CatalogueInstanceStatus): void {
     if (status === "revoked") revokedInstances.add(instanceId);
     else revokedInstances.delete(instanceId);
+    rememberRevokedSessions();
 
     if (!watching || !latestProjection) return;
+    if (status === "revoked") return reprojectFromPresences(watchCycleId);
     const updatedRows = latestProjection.rows.map((row) =>
       row.instanceId === instanceId && row.instanceStatus !== status
         ? { ...row, instanceStatus: status }
@@ -812,6 +856,7 @@ export function createCatalogueProjector(
   }
 
   async function resolveOpen(sid: string): Promise<ResolveOpenResult> {
+    if (!watching) return { ok: false, sid, reason: "not-operable" };
     if (!isCanonicalCatalogueSid(sid)) {
       return { ok: false, sid, reason: "unknown-session" };
     }
@@ -836,33 +881,17 @@ export function createCatalogueProjector(
       return { ok: false, sid, reason: "excluded" };
     }
 
-    if (!target || target.ambiguous || target.status !== "running") {
+    if (!target || target.ambiguous || target.status !== "running" || isRevoked(sid, target)) {
       return { ok: false, sid, reason: "not-operable" };
     }
 
-    // Fresh complete asynchronous inventory verification.
-    let freshInventory: RemoteNativeInventory;
-    try {
-      freshInventory = await readNativeInventory({ env });
-    } catch {
-      return { ok: false, sid, reason: "not-operable" };
-    }
-    if (!freshInventory.complete) {
-      return { ok: false, sid, reason: "not-operable" };
-    }
-
-    const matches = freshInventory.sessions.filter(
-      (s) => !isInternalCompanionNativeId(s.id) && s.id === target.nativeId
-    );
-    if (matches.length !== 1) {
-      return { ok: false, sid, reason: "not-operable" };
-    }
-    const owner = matches[0]!;
-    if (
-      owner.status !== "running" ||
-      owner.generation !== target.generation ||
-      owner.incarnation !== target.incarnation
-    ) {
+    if (continuity.stale()) return { ok: false, sid, reason: "catalogue-stale" };
+    const cycle = watchCycleId;
+    const owner = await readOpenOwner(readNativeInventory, target, clock, env, activeAbort?.signal);
+    const current = privateIndex.get(sid);
+    if (cycle === watchCycleId && continuity.stale()) return { ok: false, sid, reason: "catalogue-stale" };
+    if (!owner || cycle !== watchCycleId || !current || current.ambiguous || current.status !== "running" ||
+        isRevoked(sid, current) || current.generation !== owner.generation || current.incarnation !== owner.incarnation) {
       return { ok: false, sid, reason: "not-operable" };
     }
 
@@ -871,7 +900,7 @@ export function createCatalogueProjector(
     if (!postExcl.ok) {
       return { ok: false, sid, reason: "exclusion-state-unavailable" };
     }
-    if (isSidExcluded(postExcl.file, sid, aliases)) {
+    if (isSidExcluded(postExcl.file, sid, [...aliases, ...(sidAliases.get(sid) ?? [])])) {
       return { ok: false, sid, reason: "excluded" };
     }
 
@@ -894,30 +923,34 @@ export function createCatalogueProjector(
   function withShareAllowed(
     sid: string,
     enqueue: () => void,
-    frame: { readonly shareRevision?: string } = {}
+    frame: { readonly shareRevision?: string } = {},
+    liveChat = false
   ): ShareAllowedResult {
     const aliases = sidAliases.get(sid) ?? [];
     const identity = privateIndex.get(sid);
-    const entry = readShareOptIn({ sid, configDir, env });
-    // An entry that exists but names another generation or incarnation is
-    // stale; no entry at all is simply not shared.
-    if (entry !== undefined && identity !== undefined && identity.generation && identity.incarnation) {
-      if (entry.hostGeneration !== identity.generation || entry.incarnation !== identity.incarnation) {
-        return { allowed: false, reason: "stale-incarnation" };
-      }
+    if (!identity && watching && !lastNativeInventory.complete) {
+      return denyMissingOwner(sid, readShareAllowlist({ configDir, env }));
     }
-    return withShareGateDecision(
+    if (!identity || identity.ambiguous || (liveChat && identity.status !== "running")) {
+      return { allowed: false, reason: "not-operable" };
+    }
+    if (isRevoked(sid, identity)) return { allowed: false, reason: "excluded" };
+    const revision = frame.shareRevision ?? identity.missingRevision;
+    return continuity.decision(withShareGateDecision(
       {
         sid,
-        hostGeneration: entry?.hostGeneration ?? "",
-        incarnation: entry?.incarnation ?? "",
+        hostGeneration: identity.generation,
+        incarnation: identity.incarnation,
+        ...(liveChat ? { liveChat: true } : {}),
+        catalogueStale: () => identity.missingRevision
+          ? !continuity.keeps(sid, identity, revision) : continuity.stale(),
         aliases,
-        ...(frame.shareRevision !== undefined ? { shareRevision: frame.shareRevision } : {}),
+        ...(revision !== undefined ? { shareRevision: revision } : {}),
         configDir,
         env
       },
       enqueue
-    );
+    ));
   }
 
   function onUnavailable(callback: (event: CatalogueUnavailableEvent) => void): () => void {
@@ -931,22 +964,27 @@ export function createCatalogueProjector(
     return latestProjection;
   }
 
+  function isRevoked(sid: string, target: { generation: string; incarnation: string }): boolean {
+    const revoked = revokedSessions.get(sid);
+    return revoked?.generation === target.generation && revoked.incarnation === target.incarnation;
+  }
+
+  function rememberRevokedSessions(): void {
+    for (const [sid, target] of privateIndex) {
+      if (target.instanceId && revokedInstances.has(target.instanceId)) revokedSessions.set(sid, target);
+    }
+  }
+
   return {
     startWatch,
     stopWatch,
+    catalogueStale: () => continuity.stale(),
     applyRevokedInstances,
     setInstanceStatus,
     resolveOpen,
     withShareAllowed,
     withLiveChatAllowed(sid, shareRevision, enqueue) {
-      const target = privateIndex.get(sid);
-      if (!target || target.ambiguous || target.status !== "running") {
-        return { allowed: false, reason: "stale-incarnation" };
-      }
-      return withShareGateDecision({
-        sid, shareRevision, liveChat: true, configDir, env, aliases: sidAliases.get(sid) ?? [],
-        hostGeneration: target.generation, incarnation: target.incarnation
-      }, enqueue);
+      return withShareAllowed(sid, enqueue, { shareRevision }, true);
     },
     onUnavailable,
     getProjection

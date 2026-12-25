@@ -7,7 +7,7 @@ import {
   writerDirectory
 } from "../handover/mutation.js";
 import {
-  appendFileSync,
+  accessSync, appendFileSync, constants,
   createReadStream,
   openSync, closeSync, fstatSync, fsyncSync, readSync,
   existsSync,
@@ -51,7 +51,7 @@ import { validateSubagentBinding } from "../../subagents.js";
 import { verifyCanonical } from "../../signature.js";
 
 import { MCP_IDENTITY_TIMEOUT_MS } from '../mcp/identity-state.js';
-import { diagnosticIsTTY } from '../mcp/diagnostic-log.js';
+import { createDiagnosticWriter, diagnosticIsTTY } from '../mcp/diagnostic-log.js';
 
 import { consentPairId, isConsentId, projectConsent, verified, evidence, instant, DRIVE_CONSENT_LIMIT, type ConsentProjection, type ConsentDecision } from '../drive/consent.js';
 import { authorizeDrive, type H2ADriveAuthorizeResult, type H2ADriveInstructionPayload } from '../drive/index.js';
@@ -81,7 +81,7 @@ import {
   readCliPackageVersion,
   type H2AStoreSchemaSentinel
 } from "./schema.js";
-import { listIdentityAliases, legacyAliasOwner, mergeInboxDedup } from "../identity/migration.js";
+import { type H2AIdentityAlias, listIdentityAliases, legacyAliasOwner, mergeInboxDedup, readIdentityAliasLog } from "../identity/migration.js";
 
 export interface CreateLocalStoreOptions {
   root: string;
@@ -203,6 +203,20 @@ export interface H2ADerivedDecisionDossier {
 export interface H2ANegotiationJournalTail { count: number; last?: H2AJournalEntry<unknown>; }
 
 type InboxGroups = Map<string, { file: string; bytes: Buffer; envelope: H2AEnvelope }[]>;
+
+// Several stores in the same process can observe the same damaged log.
+let lastAliasDiagnostic: { line: string; at: number } | undefined;
+function reportAliasRows({ recovered, skipped }: { recovered: number; skipped: number }): void {
+  if (!recovered && !skipped) {
+    lastAliasDiagnostic = undefined;
+    return;
+  }
+  const line = `[h2a] inbox scan recovered_alias_rows=${recovered} skipped_alias_rows=${skipped}\n`;
+  const at = Date.now();
+  if (lastAliasDiagnostic?.line === line && at - lastAliasDiagnostic.at < 3_600_000) return;
+  lastAliasDiagnostic = { line, at };
+  createDiagnosticWriter(process.stderr)(line);
+}
 
 export interface LocalStore {
   paths: LocalStorePaths;
@@ -2662,17 +2676,17 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
   // the raw pre-fix dir, for the actor and each legacy identity alias. Reading
   // the raw form recovers envelopes deposited before the case-fold fix; writes
   // always target the canonical dir, so the raw dirs drain as messages are popped.
-  function inboxSourceDirs(actor: string): string[] {
+  function inboxSourceDirs(actor: string, scanned?: readonly H2AIdentityAlias[]): string[] {
     // A legacy alias (`host:<cwd-leaf>`) is shared by every agent that ever
     // connected in that workspace, so a later (de-collisioned) peer must NOT
     // read the OWNER's legacy inbox. Owner = the FIRST claimant of that
     // legacyInstance (earliest alias `at`). `adoptedKeyring` can't gate this — a
     // fresh first connect has adoptedKeyring:false too. This keeps the legit
     // "read your own migrated inbox" while closing the cross-read.
-    const indexedAliases = lookupLaunchRows<ReturnType<typeof listIdentityAliases>[number]>(
+    const indexedAliases = scanned ? undefined : lookupLaunchRows<H2AIdentityAlias>(
       join(paths.root, "identity", "aliases.jsonl"), "aliases", launchLookupKey("instance", actor));
-    // Without an index, retain the original single full read for both filters.
-    const allAliases = indexedAliases === undefined ? listIdentityAliases(paths.root) : undefined;
+    // Both filters must see exactly the same valid rows as the notification scan.
+    const allAliases = scanned ?? (indexedAliases === undefined ? listIdentityAliases(paths.root) : undefined);
     const ownedLegacy = (indexedAliases ?? allAliases!.filter(a => a.instance === actor))
       .filter((a) => legacyAliasOwner(paths.root, a.legacyInstance, allAliases)?.instance === actor)
       .map((a) => a.legacyInstance);
@@ -2686,29 +2700,43 @@ export function createLocalStore(options: CreateLocalStoreOptions): LocalStore {
 
   const inboxRevisions = new Map<string, number>();
   const observedSources = new Map<string, string[]>();
-  let checkedAliases: JournalStamp | undefined;
+  let checkedAliases: (ReturnType<typeof readIdentityAliasLog> & { stamp: JournalStamp; reported?: boolean }) | undefined;
   function scanInboxGroups(actor: string): InboxGroups {
     const aliases = join(paths.root, "identity", "aliases.jsonl");
     const stamp = () => lstatSync(aliases, { bigint: true, throwIfNoEntry: false });
-    const before = stamp();
-    // The legacy alias reader skips malformed rows. Validate once per log revision.
-    if (before && (!checkedAliases || !sameJournalStamp(before, checkedAliases))) {
-      if (!before.isFile()) throw new Error("Invalid alias log");
-      for (const line of readFileSync(aliases, "utf8").split("\n")) {
-        if (!line.trim()) continue;
-        const row = JSON.parse(line);
-        if (![row?.instance, row?.legacyInstance, row?.at].every(v => typeof v === "string" && v))
-          throw new Error("Incomplete alias record");
-      }
+    let before = stamp();
+    function appended(): boolean {
+      const after = stamp();
+      if (before && after ? sameJournalStamp(before, after) : before === after) return false;
+      // Only growth of the same regular file admits a retry.
+      if (!before || !after?.isFile() || before.dev !== after.dev || before.ino !== after.ino || after.size <= before.size)
+        throw new Error("Unstable inbox aliases");
+      before = after;
+      return true;
     }
-    const groups: InboxGroups = new Map(), dirs = inboxSourceDirs(actor);
-    for (const dir of dirs) readEnvelopesFrom(dir, groups);
-    const after = stamp();
-    if (before && after ? !before.isFile() || !sameJournalStamp(before, after) : before !== after)
-      throw new Error("Unstable inbox aliases");
-    checkedAliases = after;
-    observedSources.set(actor, dirs);
-    return groups;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (before && !before.isFile()) throw new Error("Invalid alias log");
+      if (!before) {
+        checkedAliases = undefined;
+      } else if (checkedAliases && sameJournalStamp(before, checkedAliases.stamp)) {
+        accessSync(aliases, constants.R_OK);
+      } else {
+        const parsed = readIdentityAliasLog(aliases);
+        if (appended()) continue;
+        checkedAliases = { stamp: before, ...parsed };
+      }
+      // Absence at both checks means the actor has only its own inbox.
+      const groups: InboxGroups = new Map(), dirs = inboxSourceDirs(actor, checkedAliases?.rows ?? []);
+      for (const dir of dirs) readEnvelopesFrom(dir, groups);
+      if (appended()) continue;
+      if (checkedAliases && !checkedAliases.reported) {
+        reportAliasRows(checkedAliases);
+        checkedAliases.reported = true;
+      }
+      observedSources.set(actor, dirs);
+      return groups;
+    }
+    throw new Error("Unstable inbox aliases");
   }
 
   function readInbox(actor: string): H2AEnvelope[] {

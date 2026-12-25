@@ -4,7 +4,7 @@ import { listen } from '../ds/contract.ts';
 import { localeOf, t } from '../i18n/text.ts';
 import { agentOf, lineOf, stationOf } from './naming.ts';
 import type { SessionRow } from './naming.ts';
-import { closed, nameOf, needsYou, openable, sessionGroups, stateOf, statusLabels, statusTones } from './rows.ts';
+import { closed, legendOf, nameOf, needsYou, openable, sessionGroups, stateOf, statusLabels, statusSigns, statusTones } from './rows.ts';
 import type { Entry } from './rows.ts';
 
 interface Slice {
@@ -30,6 +30,8 @@ export function catalogueView(list: Elements['st-chat-session-list'], open: (nod
   let phase: 'cut' | 'loading' | 'announced' = 'cut';
   // Sessions were on screen before a cut, and none of them came back.
   let lost = false;
+  // The page says why by itself.
+  let quiet = false;
   // Our numbers, kept through a cut: a row keeps its place, its focus and what was read of it. They
   // change with the share: an old tap never reaches another process behind the same identifier.
   const ids = new Map<string, Map<string, string>>();
@@ -75,11 +77,12 @@ export function catalogueView(list: Elements['st-chat-session-list'], open: (nod
     moved = held && order(groups) !== order(free);
     list.assign({
       label: t(doc, 'sessions.title'), groups, activeId: active && idOf(active.nodeId, active.sid), controlled: true,
-      statusLabels: statusLabels(doc), statusTones, locale: localeOf(doc),
-      emptyLabel: phase === 'cut' ? '' : t(doc, phase === 'loading' ? 'sessions.loading' : !linked() ? 'sessions.noWorkstation' :
+      statusLabels: statusLabels(doc), statusTones, statusSigns, locale: localeOf(doc),
+      emptyLabel: quiet || phase === 'cut' || (phase === 'announced' && !linked()) ? '' : t(doc, phase === 'loading' ? 'sessions.loading' :
         lost ? ['sessions.lost', 'sessions.none'] : 'sessions.none'),
+      legend: legendOf(doc, entries),
       labels: {
-        unread: t(doc, 'sessions.unread'),
+        unread: t(doc, 'sessions.unread'), progress: t(doc, 'sessions.progress'),
         pending: (count) => t(doc, count === 1 ? 'sessions.requestsOne' : 'sessions.requests', { count }),
         omitted: (count) => t(doc, count === 1 ? 'sessions.omittedOne' : 'sessions.omitted', { count }),
       },
@@ -181,6 +184,12 @@ export function catalogueView(list: Elements['st-chat-session-list'], open: (nod
     get linked() { return linked(); },
     /** Whether the site has said what it knows: until then, an empty list means nothing. */
     get announced() { return phase === 'announced'; },
+    /** An empty list says nothing while the page says why. */
+    hush(on: boolean) {
+      if (quiet === on) return;
+      quiet = on;
+      draw();
+    },
     /** A connection opens. */
     load() {
       phase = 'loading';

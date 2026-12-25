@@ -36,8 +36,8 @@
  * the repository's own security policy. Recorded for the architect.
  *
  * THE RECORD FILE. `{configDir}/remote-runner.json` (mode `0600`) carries
- * `{ pid, runnerId, socketPath }` and nothing else: no key material, no share
- * revision, no token. It is how a later process finds the socket, and it is
+ * `{ pid, runnerId, socketPath }` and process provenance: no key material, no share
+ * revision or access credentials. It is how a later process finds the socket, and it is
  * written atomically and fsynced before the worker reports success, so a
  * `down` racing the `up` either cannot see it yet or sees a complete one.
  */
@@ -71,7 +71,10 @@ import { tryGetH2aEntrypointPath } from "../../inject-ports.js";
 import { syncDirectory } from "../identity/durable.js";
 import type { ExclusionsLocationOptions } from "./exclusions.js";
 import { resolveNodeKeyDir, type NodeKeyOptions } from "./keyring.js";
-import { readRunnerLockOwner, resolveRunnerLockPath } from "./runner-lock.js";
+import { deadRunnerLock, readRunnerLockOwner, resolveRunnerLockPath, pidIsAbsent, runnerIdentityEnded } from "./runner-lock.js";
+import { me, parseLockRec, sameWeakRunnerHost, type LockRec } from "../local-files/succession-lock.js";
+import { stopStamp } from "./serving-state.js";
+import type { RemoteDrainReport } from "./up-runner.js";
 import { writableSocketRuntimePath } from "../scoped-temp.mjs";
 
 export const REMOTE_RUNNER_RECORD_FILENAME = "remote-runner.json" as const;
@@ -89,6 +92,7 @@ export const REMOTE_RUNNER_STARTUP_TIMEOUT_MS = 15_000 as const;
 
 export interface RemoteRunnerRecord {
   readonly pid: number;
+  readonly provenance?: LockRec;
   readonly runnerId: string;
   readonly socketPath: string;
 }
@@ -274,7 +278,12 @@ export function readRemoteRunnerRecord(
   }
   if (typeof rec["runnerId"] !== "string" || rec["runnerId"].length === 0) return null;
   if (typeof rec["socketPath"] !== "string" || rec["socketPath"].length === 0) return null;
-  return { pid: rec["pid"], runnerId: rec["runnerId"], socketPath: rec["socketPath"] };
+  const address = { pid: rec["pid"], runnerId: rec["runnerId"], socketPath: rec["socketPath"] };
+  if (rec["provenance"] === undefined) return address;
+  try {
+    const provenance = parseLockRec(rec["provenance"]);
+    return provenance.pid === address.pid ? { ...address, provenance } : null;
+  } catch { return null; }
 }
 
 /**
@@ -319,7 +328,7 @@ export function clearRemoteRunnerRecord(
   runnerId?: string
 ): void {
   const current = readRemoteRunnerRecord(options);
-  if (current !== null && runnerId !== undefined && current.runnerId !== runnerId) return;
+  if (runnerId !== undefined && current?.runnerId !== runnerId) return;
   const path = remoteRunnerRecordPath(options);
   try {
     rmSync(path, { force: true });
@@ -352,64 +361,25 @@ export function prepareRemoteRunnerSocketDir(socketPath: string): { readonly ok:
   return { ok: true };
 }
 
-/**
- * THE SLOT IS `runner-lock.ts`, AND IT STAYS THE ONLY ONE (addendum Q1).
- *
- * The ruling first asked for a `flock` on `{configDir}/remote-runner.lock`. The
- * architect rejected it: `runner-lock.ts` already publishes `{configDir}/.runner.lock`
- * and `isRunnerAuthorityCurrent()` reads THAT record to decide
- * `authority-runner-gone`, so a second lock could disagree with it and refuse
- * the native authority of the worker that is actually serving.
- *
- * What a verb typed in another terminal needs is therefore not a lock but the
- * answer to one question: does a LIVE process hold the slot? A record whose
- * pid is gone is what a `SIGKILL`ed runner leaves behind, and no process can
- * release a lock on a dead process's behalf, so it must read as free -- which
- * is also what `RA-R4-14` requires of `down` and `status` after a crash.
- */
-export function isRemoteRunnerSlotLive(options: RemoteRunnerRecordOptions = {}): boolean {
-  const owner = readRunnerLockOwner({
-    ...(options.configDir !== undefined ? { configDir: options.configDir } : {}),
-    ...(options.env !== undefined ? { env: options.env } : {})
-  });
-  if (owner === null) return false;
-  if (owner.pid === process.pid) return true;
-  try {
-    process.kill(owner.pid, 0);
-    return true;
-  } catch (err) {
-    // `EPERM` means the pid exists but belongs to another user; it is still
-    // alive, and a verb must not treat it as free.
-    return (err as NodeJS.ErrnoException).code === "EPERM";
-  }
-}
-
-/**
- * Run `act` only when no live runner owns the slot; otherwise refuse
- * `runner-lock-held` WITHOUT touching anything, which is the addendum's
- * wording and the reason `up` (a refused claim must not strip the shares of
- * the runner that is serving) needs it too.
- */
-export function cooperateRemoteRunnerSlot(
-  options: RemoteRunnerRecordOptions,
-  act: () => void
-): { readonly ok: true } | { readonly ok: false; readonly reason: "runner-lock-held"; readonly message: string } {
-  if (isRemoteRunnerSlotLive(options)) {
-    const owner = readRunnerLockOwner({
-      ...(options.configDir !== undefined ? { configDir: options.configDir } : {}),
-      ...(options.env !== undefined ? { env: options.env } : {})
-    });
-    return {
-      ok: false,
-      reason: "runner-lock-held",
-      message:
-        `runner-lock-held: a local runner already owns ${resolveRunnerLockPath({ configDir: addressConfigDir(options), env: options.env ?? process.env })}` +
-        (owner !== null ? ` (pid ${owner.pid} on ${owner.hostname})` : "") +
-        "; run `h2a remote down` first"
-    };
-  }
-  act();
-  return { ok: true };
+// A missing address cannot prove a stop while the slot is held. A surviving
+// address alone warrants caution, never a signal.
+/** A legacy address can outlive its lock. Only an explicit kill can
+ * discard one with a present PID, after committing the durable stop. */
+export function runnerMayBeRunning(options: RemoteRunnerRecordOptions, cleanup?: "down" | "kill"): boolean {
+  const dead = deadRunnerLock(options);
+  if (!dead && existsSync(resolveRunnerLockPath(options))) return true;
+  const record = readRemoteRunnerRecord(options);
+  if (!record) return existsSync(remoteRunnerRecordPath(options));
+  const ended = record.provenance
+    ? (dead?.token === record.provenance.token && dead.pid === record.pid) || runnerIdentityEnded(record.provenance)
+    : dead?.pid === record.pid || pidIsAbsent(record.pid);
+  // A different boot cannot name a local worker. Retire only the orphan
+  // address, without declaring a weak host's lock dead or signalling its PID.
+  const orphan = record.provenance
+    ? sameWeakRunnerHost(record.provenance, me()) && record.provenance.boot !== me().boot
+    : cleanup === "kill";
+  if (cleanup && (ended || orphan)) clearRemoteRunnerRecord(options, record.runnerId);
+  return !ended;
 }
 
 /** The `{ op }` documents the control socket carries. No secrets, no shares. */
@@ -419,7 +389,18 @@ export type RemoteRunnerControlRequest =
   | { readonly op: "revoke-session"; readonly sid: string; readonly shareRevision?: string };
 
 export type RemoteRunnerControlResponse =
-  | { readonly ok: true; readonly op: string; readonly running: boolean; readonly runnerId?: string; readonly pid?: number; readonly state?: string; readonly ack?: boolean }
+  | {
+      readonly ok: true;
+      readonly op: string;
+      readonly running: boolean;
+      readonly runnerId?: string;
+      readonly pid?: number;
+      readonly state?: string;
+      readonly ack?: boolean;
+      /** On stop, ok confirms shutdown. Older workers omit the cleanup result. */
+      readonly drained?: boolean;
+      readonly timedOut?: RemoteDrainReport["timedOut"];
+    }
   | { readonly ok: false; readonly op: string; readonly reason: string; readonly message?: string };
 
 /** One request/response document per connection, newline-terminated JSON. */
@@ -457,10 +438,15 @@ export function sendRemoteRunnerControl(
 ): Promise<RemoteRunnerControlResponse> {
   if (options.signal?.aborted) return Promise.resolve({ ok: false, op: request.op, reason: "timeout" });
   const record = readRemoteRunnerRecord(options);
-  if (record === null) {
-    return Promise.resolve({ ok: false, op: request.op, reason: "no-runner" });
+  let socketPath = record?.socketPath;
+  // Startup binds before publication. A stale address can even name an old runtime directory.
+  if (request.op === "stop" && (!record || !existsSync(record.socketPath) || readRunnerLockOwner(options)?.pid !== record.pid)) {
+    try {
+      const bound = remoteRunnerSocketPath(options);
+      if (existsSync(bound)) socketPath = bound;
+    } catch { /* The published path still works across different runtime environments. */ }
   }
-  const socketPath = record.socketPath;
+  if (!socketPath) return Promise.resolve({ ok: false, op: request.op, reason: "no-runner" });
   const resolved = resolveSocketAddress(socketPath);
   if (!resolved.ok) {
     // §4: no safe address is a refusal to surface, never an absent runner.
@@ -495,9 +481,7 @@ export function sendRemoteRunnerControl(
 
     let buffered = "";
     socket.setEncoding("utf8");
-    socket.on("connect", () => {
-      socket.write(encodeControl(request));
-    });
+    socket.on("connect", () => socket.write(encodeControl(request)));
     socket.on("data", (chunk: string) => {
       options.onProgress?.();
       buffered += chunk;
@@ -851,6 +835,7 @@ export function spawnRemoteRunnerWorker(
           stdio: ["ignore", "ignore", "pipe", "ipc"],
           env: {
             ...options.env,
+            H2A_REMOTE_UP_STAMP: stopStamp(options.root),
             [REMOTE_RUNNER_WORKER_ENTRY_ENV]: REMOTE_RUNNER_WORKER_MARKER
           } as NodeJS.ProcessEnv
         }
@@ -988,17 +973,17 @@ export function refuseSelfSignal(pid: number): RunnerSelfSignalRefusal | null {
   return null;
 }
 
-/** The process group of `pid`, read from `/proc`; the pid itself if unknown. */
-function groupIdOf(pid: number): number {
+/** Unknown membership cannot authorize a group signal. */
+function groupIdOf(pid: number): number | undefined {
   try {
     const raw = readFileSync(`/proc/${pid}/stat`, "utf8");
     // `pid (comm) state ppid pgrp ...`: `comm` may contain spaces and parens,
     // so the fields after it are read from the LAST `)`.
     const fields = raw.slice(raw.lastIndexOf(")") + 2).split(" ");
     const pgrp = Number.parseInt(fields[2] ?? "", 10);
-    return Number.isSafeInteger(pgrp) && pgrp > 0 ? pgrp : pid;
+    return Number.isSafeInteger(pgrp) && pgrp > 0 ? pgrp : undefined;
   } catch {
-    return pid;
+    return undefined;
   }
 }
 
@@ -1014,17 +999,20 @@ function groupIdOf(pid: number): number {
  * than signalled: no runner reached through a record may cost the caller its
  * own life (`refuseSelfSignal`).
  */
-export function killRunnerWorkerProcessGroup(pid: number | undefined): boolean {
-  if (pid === undefined || !Number.isInteger(pid) || pid <= 0) return false;
+export function killRunnerWorkerProcessGroup(pid: number | undefined, signal: NodeJS.Signals = "SIGKILL"): boolean {
+  if (pid === undefined || !Number.isInteger(pid) || pid <= 1) return false;
   if (refuseSelfSignal(pid) !== null) return false;
-  try {
-    process.kill(-pid, "SIGKILL");
-    return true;
-  } catch {
-    // no group of that id (the child never left ours, or it is already gone)
+  const ownGroup = groupIdOf(process.pid);
+  if (ownGroup !== undefined && ownGroup !== pid && groupIdOf(pid) === pid) {
+    try {
+      process.kill(-pid, signal);
+      return true;
+    } catch {
+      // Fall back to the worker alone.
+    }
   }
   try {
-    process.kill(pid, "SIGKILL");
+    process.kill(pid, signal);
     return true;
   } catch {
     return false;

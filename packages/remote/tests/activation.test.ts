@@ -369,7 +369,7 @@ test('should fence mutations immediately and recover when authority and audit re
     // or down auth backend is a configuration problem, so it does 503.
     assert.equal(await probe('/readyz'), name === 'authority' ? 503 : 200);
     assert.equal(await probe('/healthz/control'), 200);
-    assert.equal(await probe('/startupz'), 503);
+    assert.equal(await probe('/startupz'), name === 'authority' ? 503 : 200);
     assert.equal(await probe('/livez'), 200);
     restore();
     assert.equal(await probe('/readyz'), 200);
@@ -390,7 +390,7 @@ test('should distinguish binding and schema startup checks from database and bro
   state.authorityEndpoint = expectedEndpoint;
 
   for (const [key, startupStatus] of [
-    ['schemaCompatible', 503],
+    ['schemaCompatible', 200],
     ['databaseReady', 200],
     ['accepting', 200],
   ] as const) {

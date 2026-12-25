@@ -183,7 +183,8 @@ export interface StepUpCeremonyHandlers {
   /**
    * Called at most once, when the popup reads as closed after the handoff and no proof is
    * known. The person closed it, or the provider cut it from this page and it is still open:
-   * the ceremony stays pending, and the surface offers to start over.
+   * the ceremony stays pending, and the surface offers to start over. So it is too when the
+   * person comes back to this page and leaves the popup open.
    */
   readonly onDetached?: () => void;
 }
@@ -205,7 +206,8 @@ export interface StepUpCeremony {
    * Reports a `step-up-pending` answer: the broker holds no proof yet. After a wake-up the
    * close of our popup reads as the done page's own, but the wake-up may come from another
    * tab. The second answer after the close calls `onDetached`: it replies to an attempt
-   * sent once the popup was gone, when a proof would already exist.
+   * sent once the popup was gone, when a proof would already exist. The same goes for a
+   * person who came back to this page.
    */
   pending(): void;
   /** Resolves when the ceremony completes, fails, times out, or is cancelled. */

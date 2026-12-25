@@ -4,7 +4,7 @@ import type { KeyObject } from 'node:crypto';
 import { isRemoteDecision } from '../chat/decisions.ts';
 import type { ApprovedKey } from './enrollment-store.ts';
 import type { BrokerAudit } from '../audit/broker.ts';
-import type { BrokerClock, BrokerSocket, TrunkFrame, TrunkRecord } from '../broker/protocol.ts';
+import type { BrokerClock, BrokerSocket, SummaryNotice, TrunkFrame, TrunkRecord } from '../broker/protocol.ts';
 import { systemClock } from '../broker/protocol.ts';
 import type { CatalogueAttachment } from '../catalogue/read-model.ts';
 import { remoteMounts } from '../ports/remote.ts';
@@ -14,7 +14,7 @@ import {
   InMemoryControlStateStore,
 } from './control-state-store.ts';
 import type { ControlStateStore } from './control-state-store.ts';
-import { FrameDecoder, LinkSequence, TRUNK_RECORD_MAX_BYTES, canonicalBytes, encodeRecord } from './jcs-wire.ts';
+import { CATALOGUE_RECORD_MAX_BYTES, FrameDecoder, LinkSequence, TRUNK_RECORD_MAX_BYTES, canonicalBytes, encodeRecord } from './jcs-wire.ts';
 
 /**
  * Enrollment-backed `/trunk/v1` admission aligned with `SPEC §7.2`
@@ -50,7 +50,9 @@ export interface TrunkConfig {
   readonly audit: BrokerAudit;
   readonly controlState?: ControlStateStore;
   /** §4.3.9 pre-`ready` gate, last check: the broker generation is confirmed. */
+  readonly clockQualified?: () => boolean;
   readonly generationConfirmed?: () => boolean;
+  readonly brokerIdentity?: () => { brokerGeneration: number; bootId: string } | undefined;
   /** r4 §4.3.9: `false` until the predecessor barrier completed — no `ready` before it. */
   readonly barrierComplete?: () => boolean;
   /** r4 §4.3.9: the current authority window, extended into `ready` and `authority.renew`. */
@@ -70,6 +72,11 @@ export interface TrunkServer {
 export interface TrunkConnection {
   receive(record: TrunkRecord, encodedCatalogueBytes?: number): void;
   disconnect(): void;
+  /**
+   * RESULTS #15: a ping is still without a pong `QUIET_AFTER_MS` after it left (`true`), then a
+   * pong came (`false`). The link itself stays until its pong timeout.
+   */
+  quiet?(quiet: boolean): void;
 }
 
 export interface TrunkTransport {
@@ -92,19 +99,12 @@ export interface TrunkAdapter extends TrunkUpgradePort<TrunkServer> {
   readonly keyFingerprint: string;
   dial(request: Request, transport: UpgradeSocket): TrunkTransport | undefined;
   /**
-   * §4.3.3 r4: `kill { killId }` → matching explicit `bye { reason: 'killed', killId }`
-   * on the same authenticated link (1.5 s cap). EOF, close, timeout and unmatched
-   * acknowledgements return false; with several targeted links ALL must ack.
-   */
-  /**
-   * `persist: false` is the local-only kill path for a kill already durable
-   * in PostgreSQL (discovered via a heartbeat row): it sends `kill` + `bye`
-   * wait and closes pre-auth/probing links WITHOUT a second
-   * `controlState.restrict('killed')` and without a `site-kill-all` receipt,
-   * and it no-ops when no trunk links exist (e.g. the claim merge at boot).
+   * Stop the site silently. Only key removal sends kill and waits up to
+   * 1.5 s for a matching bye on each authenticated link. A heartbeat can
+   * deliver an already committed decision locally with persist: false.
    */
   killAll(options?: {
-    readonly reason?: string; readonly revokeKey?: boolean; readonly persist?: boolean;
+    readonly orderId?: string; readonly reason?: string; readonly revokeKey?: boolean; readonly persist?: boolean;
   }): Promise<{ ackedByWorkstation: boolean }>;
   /**
    * MAJOR-3 (§4.3.3): the per-link acknowledgement state of the in-flight
@@ -113,7 +113,7 @@ export interface TrunkAdapter extends TrunkUpgradePort<TrunkServer> {
    * instead of substituting `false` whenever slow persistence outlives a
    * fast workstation `bye`.
    */
-  killAckSnapshot(): { ackedByWorkstation: boolean };
+  killAckSnapshot(orderId?: string): { ackedByWorkstation: boolean };
   /** §4.3.9: closes every `/trunk/v1` link, e.g. on an unconfirmed generation. */
   closeTrunk(reason: string): void;
   /**
@@ -140,6 +140,12 @@ const NONCE_TTL_MS = 60_000;
 const APPLIED_DEADLINE_MS = 15_000;
 const PING_INTERVAL_MS = 15_000;
 const PONG_TIMEOUT_MS = 45_000;
+/**
+ * A pong comes back in one round trip. Without one this long after its ping, the workstation is
+ * told away to its pages, 10 to 25 s after a silent cut instead of 35 to 45 s. A pause of 5 s,
+ * which a link often survives, is never told.
+ */
+const QUIET_AFTER_MS = 10_000;
 const CUSTODY_PROBE_MS = 2_000;
 const KILL_BYE_WAIT_MS = 1_500;
 const REFUSAL_SAMPLE_LIMIT = 5;
@@ -292,6 +298,7 @@ interface Link {
   cancelPreAuth?: () => void;
   cancelPing?: () => void;
   cancelPong?: () => void;
+  cancelQuiet?: () => void;
   cancelProbe?: () => void;
   pendingProbeId?: string;
   awaitingKillBye?: () => void;
@@ -311,6 +318,10 @@ interface Link {
   /** r4 M4: no authority renewal while the link is being probed after a duplicate. */
   authoritySuppressed?: boolean;
   lastPongAt: number;
+  /** The times of the heartbeat pings still without a pong, oldest first. A pong answers one of them. */
+  pings?: number[];
+  /** The broker was told that a ping of this link has no answer. */
+  quiet?: boolean;
   connection?: TrunkConnection;
   live: boolean;
   probing: boolean;
@@ -322,7 +333,7 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
   const clock = config.clock ?? systemClock;
   const { audit } = config;
   const keyFingerprint = computeKeyFingerprint(config.publicKey);
-  const controlState = config.controlState ?? new InMemoryControlStateStore({ now: () => clock.now() });
+  const controlState: ControlStateStore = config.controlState ?? new InMemoryControlStateStore({ now: () => clock.now() });
   // m1-r2: latched by enforceHardExpiry() (which can fire inside the UTC
   // bound window, before v1ExpiresAtMs). Once latched, no new link is
   // admitted and no admitted link may operate — ever, on this adapter.
@@ -330,6 +341,9 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
   const preAuth = new Set<Link>();
   const live = new Set<Link>();
   const probing = new Set<Link>();
+  // A second page may request revocation after the first detached the links.
+  const stoppedKeys = new Set<string>();
+  let activeOrderId: string | undefined;
   /** MAJOR-3: links targeted by the in-flight `killAll`, visible to the deadline answer. */
   let activeKillLinks: Link[] | undefined;
   let server: TrunkServer | undefined;
@@ -356,7 +370,7 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
   }
 
   function enforceHardExpiry(): void {
-    if (hardExpired) return;
+    if (hardExpired || config.clockQualified?.() === false) return;
     hardExpired = true;
     cancelTimeboxTimer?.();
     cancelTimeboxTimer = undefined;
@@ -388,8 +402,23 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
     return typeof type === 'string' && (type.startsWith('sx.') || type === 'x-sx-watch');
   }
 
+  // Consume the sequence even for an ignored extension. Only remember the
+  // length of a canonical summary, with a depth bound before recursive encoding.
+  const summaries = new WeakMap<object, number>();
+  function bounded(value: unknown, depth = 8): boolean {
+    if (typeof value === 'number') return Number.isFinite(value);
+    if (!value || typeof value !== 'object') return true;
+    return depth > 0 && Object.values(value).every(item => bounded(item, depth - 1));
+  }
+
   // Check before x-* extension handling, casts and recursive canonicalization.
   function acceptInbound(frame: Record<string, unknown>, bytes: Buffer): boolean {
+    if (frame.t === 'x-sx-summary') {
+      if (frame.ch === 0 && bytes.length <= CATALOGUE_RECORD_MAX_BYTES && bounded(frame) &&
+          bytes.equals(canonicalBytes(frame))) summaries.set(frame, bytes.length);
+      return true;
+    }
+    if (frame.t === 'term.gap') return frame.filled === undefined || typeof frame.filled === 'boolean';
     if (!structured(frame.t)) return true;
     return trunkRecordDirection(frame.t) === 'node-to-app' && isSxRecord(frame) &&
       bytes.equals(trunkRecordJcsBytes(frame));
@@ -444,6 +473,8 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
     link.cancelPing = undefined;
     link.cancelPong?.();
     link.cancelPong = undefined;
+    link.cancelQuiet?.();
+    link.cancelQuiet = undefined;
     link.cancelProbe?.();
     link.cancelProbe = undefined;
   }
@@ -451,6 +482,7 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
   function shutdown(link: Link, reason: 'disconnected' | 'protocol-error' | 'draining', closeCode = 1000): void {
     if (link.closed) return;
     link.closed = true;
+    if (link.trunkId) void controlState.forgetLink?.(link.trunkId);
     preAuth.delete(link);
     live.delete(link);
     probing.delete(link);
@@ -471,7 +503,8 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
     code: string,
   ): void {
     if (event !== 'auth-refused' || sampleRefusal()) audit.record(event);
-    emit(link, { t: 'err', ch: 0, code, retryable: false });
+    const retryable = code === 'broker-generation-unconfirmed' || code === 'sync-timeout';
+    emit(link, { t: 'err', ch: 0, code, retryable });
     shutdown(link, 'protocol-error', WS_POLICY_VIOLATION);
   }
 
@@ -481,7 +514,19 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
       link.cancelPing = clock.schedule(PING_INTERVAL_MS, () => {
         link.cancelPing = undefined;
         if (link.closed || !link.live) return;
-        emit(link, { t: 'ping', ch: 0, at: clock.now() });
+        const pingAt = clock.now();
+        // At most three are without answer before the pong timeout: the bound only guards it.
+        link.pings = [...(link.pings ?? []), pingAt].slice(-4);
+        emit(link, { t: 'ping', ch: 0, at: pingAt });
+        if (link.closed) return;
+        // A question without an answer is said at once, not at the end of the pong timeout.
+        link.cancelQuiet?.();
+        link.cancelQuiet = clock.schedule(QUIET_AFTER_MS, () => {
+          link.cancelQuiet = undefined;
+          if (link.closed || !link.live || link.quiet || !link.pings?.includes(pingAt)) return;
+          link.quiet = true;
+          link.connection?.quiet?.(true);
+        });
         armPing();
       });
     };
@@ -509,6 +554,12 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
     });
   }
 
+  function refuseStopped(link: Link) {
+    emit(link, controlState.isKeyRevoked(keyFingerprint)
+      ? { t: 'err', ch: 0, code: 'public-key-revoked', retryable: false }
+      : { t: 'err', ch: 0, code: 'handshake_busy', retryable: true, retryAfterMs: 5_000 });
+  }
+
   function rejectIfControlFenced(link: Link): boolean {
     if (link.fingerprint && controlState.isKeyRevoked(link.fingerprint)) {
       emit(link, { t: 'err', ch: 0, code: 'public-key-revoked', retryable: false });
@@ -516,21 +567,15 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
       return true;
     }
     const snap = controlState.snapshot();
-    // §4.3.8: three independent latches, restrictive first. The order is the
-    // one the workstation acts on: killed is terminal, quarantined needs a key
-    // rotation, recovery-required only needs an owner ceremony.
+    // A removed workstation cannot retry its revoked pairing. A site-only
+    // stop must keep the worker alive, even before it sends its identity.
     if (snap.killed) {
-      emit(link, { t: 'err', ch: 0, code: 'killed', retryable: false });
+      refuseStopped(link);
       shutdown(link, 'protocol-error', WS_POLICY_VIOLATION);
       return true;
     }
     if (snap.quarantined) {
       emit(link, { t: 'err', ch: 0, code: 'node-quarantined', retryable: false });
-      shutdown(link, 'protocol-error', WS_POLICY_VIOLATION);
-      return true;
-    }
-    if (snap.recoveryRequired) {
-      emit(link, { t: 'err', ch: 0, code: 'recovery-required', retryable: true });
       shutdown(link, 'protocol-error', WS_POLICY_VIOLATION);
       return true;
     }
@@ -687,7 +732,16 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
         }
         return true;
       }
-      if (link.live) reschedulePongTimeout(link);
+      // A pong repeated, or of no ping, answers nothing: the next ping still waits for its own.
+      const answered = link.pings?.indexOf(record.at) ?? -1;
+      if (link.live && answered >= 0) {
+        link.pings = link.pings!.slice(answered + 1);
+        reschedulePongTimeout(link);
+        if (link.quiet) {
+          link.quiet = false;
+          link.connection?.quiet?.(false);
+        }
+      }
       return true;
     }
     if (t === 'bye') {
@@ -747,6 +801,27 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
     return false;
   }
 
+  // An unavailable approval store cannot establish a final identity verdict.
+  // Use the transient authority fault understood by the workstation.
+  function lookup(link: Link, nodeId: string, ref: string, finish: (key: ApprovedKey | undefined) => void) {
+    const unavailable = () => {
+      link.checking = false;
+      if (link.closed || link.probing || link.awaitingKillBye) return;
+      if (hardExpired || clock.now() >= config.v1ExpiresAtMs) return enforceHardExpiry();
+      refuse(link, 'auth-refused', 'broker-generation-unconfirmed');
+    };
+    link.checking = true;
+    let result: ReturnType<typeof config.lookup>;
+    try { result = config.lookup(nodeId, ref); } catch { return unavailable(); }
+    const answered = (key: ApprovedKey | undefined) => {
+      link.checking = false;
+      finish(key);
+    };
+    if (result instanceof Promise) {
+      void result.then(answered, unavailable).catch(() => shutdown(link, 'protocol-error', WS_POLICY_VIOLATION));
+    } else answered(result);
+  }
+
   function receiveAuth(link: Link, record: Record<string, unknown>): void {
     const issued = link.challenge;
     link.challenge = undefined;
@@ -762,20 +837,14 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
       return refuse(link, 'auth-refused', 'authority-support-required');
     }
     const payload = buildSignedAuthPayload(config, issued, record);
-    if (!payload) return refuse(link, 'auth-refused', 'identity-mismatch');
+    if (!payload) return refuse(link, 'auth-refused', 'invalid-record');
 
-    const key = config.lookup(record.nodeId as string, record.enrolmentRef as string);
-    const finish = (approved: ApprovedKey | undefined) => {
+    lookup(link, record.nodeId as string, record.enrolmentRef as string, (approved) => {
       if (link.closed || !preAuth.has(link)) return;
       if (!approved || clock.now() >= approved.expiresAt) return refuse(link, 'auth-refused', 'identity-mismatch');
       if (clock.now() - issued.issuedAt >= NONCE_TTL_MS) return refuse(link, 'auth-refused', 'challenge-expired');
       authenticate(link, payload, sigBytes, approved);
-    };
-    if (key instanceof Promise) {
-      void key.then(finish).catch(() => {
-        if (!link.closed) refuse(link, 'auth-refused', 'identity-mismatch');
-      });
-    } else finish(key);
+    });
   }
 
   function duplicate(link: Link) {
@@ -801,6 +870,28 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
     if (hardExpired || clock.now() >= config.v1ExpiresAtMs) {
       return refuse(link, 'timebox-expired', 'v1-timebox-expired');
     }
+    const id = randomBytes(16).toString('base64url');
+    if (controlState.registerLink) {
+      if (rejectIfControlFenced(link)) return;
+      const owner = config.authority?.();
+      if (!owner) return refuse(link, 'auth-refused', 'broker-generation-unconfirmed');
+      link.checking = true;
+      void controlState.registerLink(id, link.fingerprint, owner).then(registered => {
+        link.checking = false;
+        if (!registered) {
+          if (!link.closed) refuse(link, 'auth-refused', 'broker-generation-unconfirmed');
+          return;
+        }
+        if (link.closed) return controlState.forgetLink?.(id);
+        link.trunkId = id;
+        sendReady(link, approved, id);
+      }).catch(() => shutdown(link, 'protocol-error', WS_POLICY_VIOLATION));
+      return;
+    }
+    sendReady(link, approved, id);
+  }
+
+  function sendReady(link: Link, approved: ApprovedKey, trunkId: string) {
     if (rejectIfControlFenced(link)) return;
 
     // S6: duplicate authenticated link while a prior link is active -> quarantine both!
@@ -826,7 +917,6 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
     if (!authority || clock.now() >= authority.authorityExpiresAtMs || clock.now() >= config.v1ExpiresAtMs) {
       return refuse(link, 'auth-refused', 'broker-generation-unconfirmed');
     }
-    const trunkId = randomBytes(16).toString('base64url');
     link.trunkId = trunkId;
     const cutoff = Math.min(config.v1ExpiresAtMs, approved.expiresAt);
     if (cutoff <= clock.now()) return refuse(link, 'auth-refused', 'identity-mismatch');
@@ -845,7 +935,9 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
       bindNonce,
       syncGeneration: 1,
       stateSync: 'full',
-      hardExpiresAt: new Date(cutoff).toISOString(),
+      // 0.48.x ends the worker at the earliest hard deadline it has seen.
+      // The shorter link cutoff still caps every grant and closes this socket.
+      hardExpiresAt: new Date(Math.min(config.v1ExpiresAtMs, approved.hardExpiresAt ?? cutoff)).toISOString(),
       brokerGeneration: authority.brokerGeneration.toString(10),
       bootId: authority.bootId,
       stateGeneration: authority.stateGeneration.toString(10),
@@ -900,8 +992,7 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
     if (link.closed || link.checking || !link.attachment || !link.approval) return;
     const { nodeId, enrolmentRef: ref } = link.attachment;
     const previous = link.approval;
-    const finish = (key: ApprovedKey | undefined) => {
-      link.checking = false;
+    lookup(link, nodeId, ref, (key) => {
       if (link.closed || link.probing || link.awaitingKillBye) return;
       if (hardExpired || clock.now() >= config.v1ExpiresAtMs) {
         enforceHardExpiry();
@@ -913,12 +1004,7 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
         return refuse(link, 'auth-refused', 'public-key-revoked');
       }
       accepted?.();
-    };
-    link.checking = true;
-    const result = config.lookup(nodeId, ref);
-    if (result instanceof Promise) {
-      void result.then(finish, () => finish(undefined)).catch(() => shutdown(link, 'protocol-error', WS_POLICY_VIOLATION));
-    } else finish(result);
+    });
   }
 
   function activate(link: Link) {
@@ -953,6 +1039,13 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
   }
 
   function deliver(link: Link, record: Record<string, unknown>): void {
+    // Data already in flight cannot reach the broker or preempt the removal reply.
+    if (link.awaitingKillBye && (record.ch !== 0 || record.t !== 'bye')) return;
+    if (record.t === 'x-sx-summary') {
+      const bytes = summaries.get(record);
+      if (bytes && link.live && !link.probing && !link.closed) link.connection?.receive(record as SummaryNotice, bytes);
+      return;
+    }
     if (handleChannel0(link, record)) return;
     if (link.probing) return;
     if (preAuth.has(link)) {
@@ -970,6 +1063,7 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
   }
 
   function onChunk(link: Link, decoder: FrameDecoder, chunk: Uint8Array): void {
+    if (link.closed) return;
     let records: Record<string, unknown>[];
     try {
       records = decoder.push(chunk, TRUNK_RECORD_MAX_BYTES, acceptInbound);
@@ -1007,6 +1101,12 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
         },
       } as Link;
 
+      if (controlState.snapshot().killed && rejectIfControlFenced(link)) return undefined;
+      if (config.clockQualified?.() === false) {
+        emit(link, { t: 'err', ch: 0, code: 'broker-generation-unconfirmed', retryable: true });
+        transport.close(WS_POLICY_VIOLATION);
+        return undefined;
+      }
       if (hardExpired || clock.now() >= config.v1ExpiresAtMs) {
         audit.record('timebox-expired');
         emit(link, { t: 'err', ch: 0, code: 'v1-timebox-expired', retryable: false });
@@ -1022,7 +1122,7 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
       // Review #3: arm 60 s pre-auth timeout immediately so idle sockets never lock out the workstation.
       link.cancelPreAuth = clock.schedule(NONCE_TTL_MS, () => {
         link.cancelPreAuth = undefined;
-        if (preAuth.has(link)) refuse(link, 'auth-refused', 'challenge-expired');
+        if (preAuth.has(link)) refuse(link, 'auth-refused', link.checking ? 'broker-generation-unconfirmed' : 'challenge-expired');
       });
 
       const decoder = new FrameDecoder();
@@ -1062,11 +1162,14 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
       // M1-r2: `persist: false` never writes the durable latch — the kill is
       // already in PostgreSQL (heartbeat-discovered cross-broker kill).
       const persist = options.persist !== false;
+      const killId = options.orderId ?? randomBytes(16).toString('base64url');
+      if (!controlState.snapshot().killed) stoppedKeys.clear();
+      for (const link of [...live, ...probing, ...preAuth]) if (link.fingerprint) stoppedKeys.add(link.fingerprint);
       const persistPromise: Promise<unknown> = persist ? controlState.restrict('killed', {
-        reason: options.reason ?? 'killed',
+        orderId: killId, reason: options.reason ?? 'killed',
         ...(options.revokeKey ? {
           revokeKeyFingerprint: keyFingerprint,
-          revokeAdditionalKeys: [...live, ...probing].map(link => link.fingerprint!),
+          revokeAdditionalKeys: [...stoppedKeys],
         } : {}),
       }) : Promise.resolve();
       // A synchronous throw in the emit section below must not leave this
@@ -1074,7 +1177,6 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
       void persistPromise.catch(() => undefined);
       // r4 §4.3.3: fresh 128-bit killId; only a matching explicit
       // `bye { reason: 'killed', killId }` on the same link counts.
-      const killId = randomBytes(16).toString('base64url');
       const liveLinks = [...live];
       // M1-r2: with nothing to kill, the local-only path is a no-op — in
       // particular the claim merge at boot while `killed` is already durable
@@ -1087,7 +1189,10 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
       // per-link acks of the kill still in flight. fix4: the local-only
       // (persist:false) heartbeat-discovered kill does not publish either —
       // no HTTP kill route is waiting on its snapshot.
-      if (persist && liveLinks.length > 0) activeKillLinks = liveLinks;
+      if (persist && options.revokeKey && liveLinks.length > 0) {
+        activeOrderId = killId;
+        activeKillLinks = liveLinks;
+      }
       const byeWaits: Promise<void>[] = [];
       // The broker-level fence runs in the finally, after `kill` is emitted
       // and every broker connection detached: in the composed wiring it
@@ -1116,12 +1221,19 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
           // per-link emits below.
           if (persist) {
             try {
-              audit.record('site-kill-all');
+              audit.record('site-kill-all', 1, { opId: killId, phase: 'intent', ...config.brokerIdentity?.() });
             } catch (e) { captureEmitFailure(e); }
+          }
+          // Close before the broker drops leases. Even a release or an error
+          // on an established link would break the silent site cut.
+          if (!options.revokeKey) {
+            for (const link of [...liveLinks, ...probing]) {
+              try { shutdown(link, 'draining', 1000); } catch (e) { captureEmitFailure(e); }
+            }
           }
           for (const link of [...preAuth]) {
             try {
-              emit(link, { t: 'err', ch: 0, code: 'killed', retryable: false });
+              if (!link.trunkId) refuseStopped(link);
             } catch (e) { captureEmitFailure(e); }
             try {
               shutdown(link, 'draining', WS_POLICY_VIOLATION);
@@ -1132,7 +1244,7 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
               shutdown(link, 'draining', WS_POLICY_VIOLATION);
             } catch (e) { captureEmitFailure(e); }
           }
-          byeWaits.push(...liveLinks.map((link) => new Promise<void>((resolve) => {
+          if (options.revokeKey) byeWaits.push(...liveLinks.map((link) => new Promise<void>((resolve) => {
             live.delete(link);
             link.live = false;
             link.killAcked = false;
@@ -1205,8 +1317,8 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
       }
     },
 
-    killAckSnapshot() {
-      const targeted = activeKillLinks ?? [];
+    killAckSnapshot(orderId) {
+      const targeted = orderId && activeOrderId !== orderId ? [] : activeKillLinks ?? [];
       return { ackedByWorkstation: targeted.length > 0 && targeted.every((link) => link.killAcked === true) };
     },
 
@@ -1273,7 +1385,7 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
         emit(link, {
           t: 'err', ch: 0,
           code: reason === 'superseded' ? 'broker-superseded' : 'broker-generation-unconfirmed',
-          retryable: false,
+          retryable: reason !== 'superseded',
         });
         shutdown(link, 'protocol-error', WS_POLICY_VIOLATION);
       }

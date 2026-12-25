@@ -26,12 +26,13 @@
  *    rather than keeping the function it saw at construction.
  */
 
+import { createConversationModule } from "../../../../conversation/index.js";
 import type { CatalogueProjector } from "./catalogue-watch.js";
 import { createLeaseDeadlineClock, readProcUptime, type LeaseDeadlineClock } from "./lease-deadline.js";
 import type { QualifiedClockSample } from "./qualified-clock.js";
 import { createRunnerEffectGate } from "./native-effect-gate.js";
 import { readPublishedQualifiedClock } from "./qualified-clock-anchor.js";
-import { readRunnerAuthority, type RunnerAuthorityRecord } from "./runner-authority-store.js";
+import { readBootMs, readRunnerAuthority, type RunnerAuthorityRecord } from "./runner-authority-store.js";
 import type { RunnerAuthorityCheck } from "./runner-authority.js";
 import type { RunnerAuthorityStoreOptions } from "./runner-authority-store.js";
 import { createTerminalBridge, type TerminalBridge, type TerminalBridgeOptions } from "./terminal-bridge.js";
@@ -46,9 +47,10 @@ import type { TrunkTerminalConsumer } from "./trunk-client.js";
 export type RemoteUpCatalogue = Pick<
   CatalogueProjector,
   "resolveOpen" | "withShareAllowed" | "onUnavailable"
-> & Partial<Pick<CatalogueProjector, "withLiveChatAllowed">>;
+> & Partial<Pick<CatalogueProjector, "withLiveChatAllowed" | "conversationAllowed" | "catalogueStale">>;
 
 export interface RemoteUpNativeEffectsOptions extends RunnerAuthorityStoreOptions {
+  readonly monotonicNow?: () => number;
   /** The store root: link status, kill flag, serving latch, clock anchor. */
   readonly root: string;
   readonly catalogue: RemoteUpCatalogue;
@@ -165,6 +167,7 @@ export function createRemoteUpNativeEffects(
 ): RemoteUpNativeEffects {
   const gate = createRunnerEffectGate({
     ...options,
+    catalogueStale: options.catalogue.catalogueStale?.bind(options.catalogue),
     ...(options.configDir !== undefined ? { configDir: options.configDir } : {}),
     ...(options.env !== undefined ? { env: options.env } : {})
   });
@@ -215,6 +218,11 @@ export function createRemoteUpNativeEffects(
   const bridge: TerminalBridge = createTerminalBridge({
     ...(options.bridge ?? {}),
     catalogue: options.catalogue,
+    conversation: options.bridge?.conversation ?? createConversationModule({
+      env: options.env ?? process.env,
+      readBootMs: () => readBootMs(options),
+      monotonicNow: options.monotonicNow
+    }),
     input
   });
 

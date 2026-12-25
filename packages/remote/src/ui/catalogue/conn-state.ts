@@ -1,16 +1,18 @@
-import type { ConnLatch, ConnState } from '../../broker/protocol.ts';
+import { readLastStop, type ConnState } from '../../broker/protocol.ts';
 
-// r4 §2.4: the wire `conn.state` carries the latch array; the derived boolean set and the
-// compatibility summary are UI-owned (M-STP-2), like the copy maps keyed by `Loss`.
+/** What an act closed, and only a passkey opens again. Whatever else the site holds passes by itself, under any name. */
 export interface ControlLatchSet {
+  /** The owner stopped everything. */
   readonly killed: boolean;
+  /** Two connections used the same key. */
   readonly quarantined: boolean;
-  readonly recoveryRequired: boolean;
 }
-export type ControlSummary = ConnState['control'];
-/** The validated `conn.state` hint: the wire frame with the latch array parsed into the set. */
-export type ConnStateHint = Omit<ConnState, 'latches'> & { readonly latches: ControlLatchSet };
-export type { ConnLatch };
+/** What the page reads of `conn.state`. */
+export type ConnStateHint = Omit<ConnState, 'control' | 'latches' | 'reason' | 'recoveryAvailable'> & {
+  readonly latches: ControlLatchSet;
+  /** The number of the stop that the site writes, or has written. */
+  readonly orderId?: string;
+};
 
 // r4 §2.4: `stateGeneration` is a decimal string (or null when unavailable) on the wire. The
 // browser never converts it to a JS number (values above 2^53 would silently lose precision).
@@ -20,127 +22,116 @@ export function isDecimalStateGeneration(value: unknown): value is string {
   return typeof value === 'string' && DECIMAL_GENERATION.test(value);
 }
 
+const ORDER_ID = /^[A-Za-z0-9_-]{16,64}$/;
+
+/** The number of a stop, as the page and the site both take it. */
+export function isOrderId(value: unknown): value is string {
+  return typeof value === 'string' && ORDER_ID.test(value);
+}
+
 /**
- * Parses the frozen r4 latch array (§2.4 step 0) into the derived boolean set. Only the three
- * known latch names are accepted, each at most once; any other shape — including the pre-r4
- * boolean object — is dropped.
+ * Reads the latches of the wire (§2.4 step 0), with their summary `control`: a stop counts as soon as one of the two names
+ * it. A name that this page does not know closes nothing here: `mode` alone says that the site holds.
  */
-export function readControlLatches(value: unknown): ControlLatchSet | null {
-  if (!Array.isArray(value)) return null;
-  let killed = false;
-  let quarantined = false;
-  let recoveryRequired = false;
-  for (const entry of value) {
-    if (entry === 'killed') {
-      if (killed) return null;
-      killed = true;
-    } else if (entry === 'quarantined') {
-      if (quarantined) return null;
-      quarantined = true;
-    } else if (entry === 'recovery-required') {
-      if (recoveryRequired) return null;
-      recoveryRequired = true;
-    } else {
-      return null;
-    }
-  }
-  return { killed, quarantined, recoveryRequired };
+export function readControlLatches(value: unknown, control?: unknown): ControlLatchSet | null {
+  if (!Array.isArray(value) || value.some((name) => typeof name !== 'string')) return null;
+  const has = (name: string) => control === name || value.includes(name);
+  return { killed: has('killed'), quarantined: has('quarantined') };
 }
-
-// r4 §2.4 step 0: the scalar `control` is a compatibility summary only, with priority
-// killed, quarantined, recovery-required, active. The latch set stays authoritative.
-export function controlSummaryOf(latches: ControlLatchSet): ControlSummary {
-  if (latches.killed) return 'killed';
-  if (latches.quarantined) return 'quarantined';
-  if (latches.recoveryRequired) return 'recovery-required';
-  return 'active';
-}
-
-const CONTROL_SUMMARIES: ReadonlySet<string> = new Set(['active', 'killed', 'quarantined', 'recovery-required']);
 
 /**
- * Validates a `conn.state` hint (§2.4 step 0, r4 contract). The hint is a display hint only —
- * zero trust — but its shape is still checked: the browser reads the complete independent latch
- * set, cross-checks the scalar `control` summary against it, and treats `recoveryAvailable` /
- * `brokerFencePending` as hints only.
+ * Validates a `conn.state` hint (§2.4 step 0, r4 contract). It only chooses what the page shows — zero trust — but its
+ * shape is still checked. What the page does not use is not read: a new name there never hides a stop.
  */
 export function readConnStateHint(frame: {
   readonly t?: unknown;
   readonly mode?: unknown;
+  readonly lastStop?: unknown;
   readonly control?: unknown;
   readonly controlGrant?: unknown;
   readonly grantExpiresAtMs?: unknown;
   readonly latches?: unknown;
-  readonly recoveryAvailable?: unknown;
   readonly brokerFencePending?: unknown;
   readonly persisted?: unknown;
+  readonly orderId?: unknown;
   readonly stateGeneration?: unknown;
 }): ConnStateHint | null {
   if (frame.t !== 'conn.state') return null;
   if (frame.mode !== 'full' && frame.mode !== 'restricted') return null;
-  if (typeof frame.control !== 'string' || !CONTROL_SUMMARIES.has(frame.control)) return null;
   if (typeof frame.controlGrant !== 'boolean') return null;
-  if (typeof frame.recoveryAvailable !== 'boolean') return null;
   if (typeof frame.brokerFencePending !== 'boolean') return null;
   if (typeof frame.persisted !== 'boolean') return null;
-  const latches = readControlLatches(frame.latches);
+  const latches = readControlLatches(frame.latches, frame.control);
   if (!latches) return null;
-  // The scalar summary must agree with the latch set: it is compatibility, never authority.
-  if (frame.control !== controlSummaryOf(latches)) return null;
   const grantExpiresAtMs = frame.grantExpiresAtMs;
   if (grantExpiresAtMs !== undefined &&
     (typeof grantExpiresAtMs !== 'number' || !Number.isSafeInteger(grantExpiresAtMs))) return null;
   // r4: `stateGeneration` is required but nullable — a missing field is not the wire.
   if (frame.stateGeneration !== null && !isDecimalStateGeneration(frame.stateGeneration)) return null;
+  const lastStop = readLastStop(frame.lastStop);
+  const { persisted, orderId } = frame;
   return {
     t: 'conn.state',
     ch: 0,
     mode: frame.mode,
-    control: frame.control as ControlSummary,
+    ...(lastStop && { lastStop }),
+    ...(isOrderId(orderId) && { orderId }),
     controlGrant: frame.controlGrant,
-    latches,
-    recoveryAvailable: frame.recoveryAvailable,
+    // A stop has its number before it is written, and its latch only after.
+    latches: isOrderId(orderId) && !persisted ? { ...latches, killed: true } : latches,
     brokerFencePending: frame.brokerFencePending,
-    persisted: frame.persisted,
+    persisted,
     stateGeneration: frame.stateGeneration,
     ...(grantExpiresAtMs === undefined ? {} : { grantExpiresAtMs }),
   };
 }
 
-/** A restrictive transition (kill, quarantine, revocation / recovery-required) is any set latch. */
+/** A person has to lift it. */
 export function hasRestrictiveLatch(latches: ControlLatchSet): boolean {
-  return latches.killed || latches.quarantined || latches.recoveryRequired;
+  return latches.killed || latches.quarantined;
 }
 
 /**
- * Reads the frozen r4 recovery success body (§2.4: `200 { control, latches, stateGeneration }`).
- * The latch array uses the same wire shape as `conn.state`; `stateGeneration` is required but
- * nullable. An unparseable body is not a confirmed success.
+ * What the page goes by while its own stop is not settled: everything is closed, whatever the site says. It can be another
+ * server, which has not heard of that stop yet.
+ */
+export function stoppedHere(said?: ConnStateHint): ConnStateHint {
+  return {
+    t: 'conn.state', ch: 0, controlGrant: false, brokerFencePending: false, stateGeneration: null, ...said,
+    mode: 'restricted', persisted: false, latches: { killed: true, quarantined: said?.latches.quarantined === true },
+  };
+}
+
+/** The site opens terminals and gives its list. */
+export function serves(hint: ConnStateHint): boolean {
+  return hint.mode === 'full' && !hasRestrictiveLatch(hint.latches);
+}
+
+/** The site holds everything for now, and comes back by itself: nobody has anything to do. */
+export function resumes(hint: ConnStateHint): boolean {
+  return hint.mode === 'restricted' && !hasRestrictiveLatch(hint.latches);
+}
+
+/**
+ * Reads the success body of a lift (§2.4: `200 { control, latches, stateGeneration }`). The latches have the shape of
+ * `conn.state`; `stateGeneration` is required but nullable. An unparseable body is not a confirmed success.
  */
 export function readRecoverySuccessBody(payload: unknown): {
-  readonly control: ControlSummary;
   readonly latches: ControlLatchSet;
   readonly stateGeneration: string | null;
 } | null {
   if (!payload || typeof payload !== 'object') return null;
   const record = payload as Record<string, unknown>;
-  if (typeof record.control !== 'string' || !CONTROL_SUMMARIES.has(record.control)) return null;
-  const latches = readControlLatches(record.latches);
+  if (typeof record.control !== 'string') return null;
+  const latches = readControlLatches(record.latches, record.control);
   if (!latches) return null;
-  if (record.control !== controlSummaryOf(latches)) return null;
   if (record.stateGeneration !== null && !isDecimalStateGeneration(record.stateGeneration)) return null;
-  return {
-    control: record.control as ControlSummary,
-    latches,
-    stateGeneration: record.stateGeneration as string | null,
-  };
+  return { latches, stateGeneration: record.stateGeneration as string | null };
 }
 
-export type RecoveryOp = 'reactivate' | 'resume-after-unclean' | 'unquarantine';
+export type RecoveryOp = 'reactivate' | 'unquarantine';
 
-export const recoveryOps: ReadonlySet<string> = new Set<RecoveryOp>([
-  'reactivate', 'resume-after-unclean', 'unquarantine',
-]);
+export const recoveryOps: ReadonlySet<string> = new Set<RecoveryOp>(['reactivate', 'unquarantine']);
 
 export function isRecoveryOp(value: unknown): value is RecoveryOp {
   return typeof value === 'string' && recoveryOps.has(value);

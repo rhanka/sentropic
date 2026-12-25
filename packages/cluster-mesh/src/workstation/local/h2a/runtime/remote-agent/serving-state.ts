@@ -19,15 +19,22 @@
  * runner-wide latch, not a per-session record.
  */
 
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { closeSync, constants, lstatSync, openSync } from "node:fs";
+import { resolveMutationFlock } from "../handover/mutation.js";
+import { ensureDurableDirectory, replaceDurably } from "../identity/durable.js";
 import { join } from "node:path";
+import { remoteControlKillFlagFile, resolveShareServingStatePath, type ServingDisabledReason } from "../../../../consent/stop-state.js";
+import { drainHandoffs } from "../../../../conversation/handoff.js";
 
-export const SERVING_STATE_FILENAME = "serving.json" as const;
-
-/** Why the latch exists. `undefined` is the never-latched state. */
-export type ServingDisabledReason = "revocation-ack-unconfirmed";
+export {
+  readRemoteControlServingState, resolveShareServingStatePath, SERVING_STATE_FILENAME,
+  type ServingDisabledReason, type ServingStateRead
+} from "../../../../consent/stop-state.js";
 
 export interface StoredServingState {
+  readonly pairing?: string;
   readonly version: 1;
   readonly serving: boolean;
   readonly reason?: ServingDisabledReason;
@@ -36,87 +43,73 @@ export interface StoredServingState {
   readonly requiresFreshUp?: boolean;
 }
 
-export interface ServingStateRead {
-  readonly serving: boolean;
-  readonly reason?: ServingDisabledReason;
-  readonly requiresFreshUp: boolean;
-}
-
-export function resolveShareServingStatePath(root: string): string {
-  return join(root, "remote-control", SERVING_STATE_FILENAME);
+// The directory survives rename. Its fd shares the flock on child fd 3 until close.
+export function withServingLock<T>(dir: string, change: () => T): T {
+  ensureDurableDirectory(dir);
+  const fd = openSync(dir, constants.O_DIRECTORY | constants.O_NOFOLLOW);
+  try {
+    const lock = spawnSync(resolveMutationFlock(), ["-x", "3"], {
+      stdio: ["ignore", "ignore", "ignore", fd], env: {}, timeout: 1_500, killSignal: "SIGKILL"
+    });
+    if (lock.status !== 0) throw new Error("serving-lock-unavailable");
+    return change();
+  } finally { closeSync(fd); }
 }
 
 function writeAtomic(dir: string, file: string, payload: unknown): void {
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const tmp = join(dir, `.tmp-serving-${process.pid}.json`);
-  try {
-    writeFileSync(tmp, `${JSON.stringify(payload)}\n`, { encoding: "utf8", mode: 0o600 });
-    renameSync(tmp, file);
-  } catch (err) {
-    try {
-      rmSync(tmp, { force: true });
-    } catch {
-      // ignore cleanup failure
-    }
-    throw err;
-  }
+  ensureDurableDirectory(dir);
+  replaceDurably(join(dir, `.tmp-serving-${randomUUID()}.json`), file, `${JSON.stringify(payload)}\n`);
 }
 
-/**
- * Read the latch without trusting a stale positive cache: a missing file is a
- * serving runner (nothing has latched it), but a file that cannot be read is
- * NOT: an unreadable latch refuses serving, exactly like an unreadable store.
- */
-export function readRemoteControlServingState(root: string): ServingStateRead {
-  const file = resolveShareServingStatePath(root);
-  if (!existsSync(file)) return { serving: true, requiresFreshUp: false };
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(readFileSync(file, "utf8"));
-  } catch {
-    // Unreadable latch: refuse rather than assume the safe value is `true`.
-    return { serving: false, reason: "revocation-ack-unconfirmed", requiresFreshUp: true };
-  }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    return { serving: false, reason: "revocation-ack-unconfirmed", requiresFreshUp: true };
-  }
-  const rec = parsed as Record<string, unknown>;
-  if (rec["version"] !== 1 || typeof rec["serving"] !== "boolean") {
-    return { serving: false, reason: "revocation-ack-unconfirmed", requiresFreshUp: true };
-  }
-  if (rec["serving"] === true) return { serving: true, requiresFreshUp: false };
-  return {
-    serving: false,
-    reason: "revocation-ack-unconfirmed",
-    requiresFreshUp: true
-  };
-}
-
-/** Latch the runner closed after a revocation whose cleanup was not confirmed. */
-export function disableRemoteControlServing(root: string, now: number = Date.now()): StoredServingState {
+/** Both a deliberate down and a failed cleanup require a fresh interactive up. */
+export function disableRemoteControlServing(root: string, now: number = Date.now(),
+  reason: ServingDisabledReason = "revocation-ack-unconfirmed"): StoredServingState {
   const dir = join(root, "remote-control");
+  const disable = () => writeDisabledState(root, dir, now, reason);
+  return reason === "down" ? withServingLock(dir, disable) : disable();
+}
+
+function writeDisabledState(root: string, dir: string, now: number, reason: ServingDisabledReason): StoredServingState {
   const state: StoredServingState = {
     version: 1,
     serving: false,
-    reason: "revocation-ack-unconfirmed",
+    reason,
     updatedAt: new Date(now).toISOString(),
     requiresFreshUp: true
   };
+  drainHandoffs(root, "immediate");
+  // Even a repeated down must invalidate the stamp captured by a starting worker.
   writeAtomic(dir, resolveShareServingStatePath(root), state);
+  drainHandoffs(root, "immediate");
   return state;
+}
+
+/** Only a stop already present when the person requested up can be lifted. */
+export function stopStamp(root: string): string {
+  return [remoteControlKillFlagFile(root), resolveShareServingStatePath(root)].map(path => {
+    const file = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+    if (file && !file.isFile()) throw new Error("local-stop-unavailable");
+    return file && [file.dev, file.ino, file.ctimeNs].join("/");
+  }).join(",");
 }
 
 /**
  * Clear the latch — only from a fresh interactive `up`, after the caller has
  * verified native denial. Never called from a reconnect or a startup path.
  */
-export function enableRemoteControlServing(root: string, now: number = Date.now()): StoredServingState {
+export function enableRemoteControlServing(root: string, now: number = Date.now(), pairing?: string,
+  admit: () => boolean = () => true, afterWrite?: (root: string) => void): StoredServingState | undefined {
   const dir = join(root, "remote-control");
   const state: StoredServingState = {
     version: 1,
     serving: true,
+    ...(pairing && { pairing }),
     updatedAt: new Date(now).toISOString()
   };
-  writeAtomic(dir, resolveShareServingStatePath(root), state);
-  return state;
+  return withServingLock(dir, () => {
+    if (!admit()) return;
+    writeAtomic(dir, resolveShareServingStatePath(root), state);
+    afterWrite?.(root);
+    return state;
+  });
 }

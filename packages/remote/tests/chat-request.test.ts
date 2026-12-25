@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { requestOf } from '../src/ui/chat/request.ts';
+import { askedOf, requestOf } from '../src/ui/chat/request.ts';
 
 const ask = (args: unknown) => requestOf(JSON.stringify(args), 'File');
 /** The lines of a change as a person reads them: what goes, what comes, what stays. */
@@ -36,6 +36,15 @@ test('a written file shows its lines, and any other request its arguments, witho
   assert.deepEqual([read('make test'), ask(['a', 'b'])], [['undefined: make test'], [{ name: '0', text: 'a' }, { name: '1', text: 'b' }]]);
 });
 
+test('a request writes out what an eye cannot see, in a name, in a text and in a change', () => {
+  assert.deepEqual(read(JSON.stringify({ file_path: 'work/\u202etxt.exe', ['no\u200bte']: 'one\u00a0day\r\ntwo\tdays', list: [{ ['\u2066key']: '\x1b[2K' }] })), [
+    'File: work/\\u202etxt.exe', '  one\\u00a0day\n  two\tdays', '  -\n    \\u2066key: \\u001b[2K',
+  ]);
+  assert.deepEqual(ask({ ['no\u200bte']: 'x' }), [{ name: 'no\\u200bte', text: 'x' }]);
+  assert.deepEqual(read(JSON.stringify({ old_string: 'ls\nrm x', new_string: 'ls\nrm\u200b x' })), ['  ls\n- rm x\n+ rm\\u200b x']);
+  assert.deepEqual(read('ma\u202eke'), ['undefined: ma\\u202eke']);
+});
+
 test('a request whose end is missing shows what came', () => {
   const whole = JSON.stringify({ file_path, old_string: 'say("\\é");\nb', new_string: 'c' });
   for (let length = 0; length <= whole.length; length++) {
@@ -65,4 +74,78 @@ test('a request of any depth and of any shape can be read, at once', () => {
   assert.ok(performance.now() - start < 2_000, 'a person who opens it does not wait');
   assert.deepEqual(read('{"old_string":{"toString":1},"new_string":[{"a":1}]}'), ['- toString: 1\n+ -\n+   a: 1']);
   assert.deepEqual(read('{"file_path":{"toString":null},"edits":[null,{"edits":"b"}]}'), ['File: toString: null', 'edit: null', 'edits: b']);
+});
+
+/** A request that is answered on the page. A sign that no one sees has a mark of its own, named here by its code. */
+const asked = (tool: string, args: unknown) => askedOf(tool, typeof args === 'string' ? args : JSON.stringify(args), 'File', (code) => code);
+const edit = { replace_all: false, file_path, old_string: 'a', new_string: 'b' };
+const question = { question: 'Which one?', header: 'Base', multiSelect: false, options: [{ label: 'A', description: 'First' }, { label: 'B', description: '' }] };
+
+test('a request that is answered on the page is shown whole: what this page does not know leaves it without a button', () => {
+  const names = (tool: string, args: unknown) => asked(tool, args)!.args.map((arg) => arg.name ?? 'change');
+  assert.deepEqual(names('Edit', edit), ['File', 'change', 'replace_all'], 'what is off makes nothing wider');
+  assert.deepEqual(names('Edit', { ...edit, replace_all: true }), ['replace_all', 'File', 'change']);
+  assert.deepEqual(names('Bash', { command: 'ls', description: '', timeout: 5, run_in_background: true }), ['run_in_background', 'command', 'description', 'timeout']);
+  assert.deepEqual(names('WebFetch', { offset: 0, prompt: 'b', url: 'a' }), ['url', 'prompt', 'offset']);
+  assert.deepEqual(asked('AskUserQuestion', { questions: [question] }), { args: [{ name: 'Base', text: 'Which one?' }],
+    options: [{ value: '0', label: 'A', description: 'First' }, { value: '1', label: 'B', description: '' }] });
+  const [option] = question.options;
+  for (const [tool, args] of [
+    ['Bash', '{"command":"ls"'], ['Bash', '{"command":"ls",}'], ['Bash', ''], ['Bash', 'null'], ['Bash', '["ls"]'], ['Bash', '[]'], ['Bash', '{"command":"ls","__proto__":1}'],
+    ['Bash', {}], ['Bash', { command: 'ls', env: 'A=1' }], ['Bash', { command: 'ls', toString: 'a' }], ['Edit', { file_path, old_string: 'a' }], ['Write', { content: 'a' }],
+    ['WebFetch', { url: 'a', prompt: 'b', headers: 'c' }], ['Read', { file_path }], ['constructor', { command: 'ls' }],
+    ...[{ questions: [] }, { questions: [question, question] }, { questions: question }, { questions: [question], answers: {} }, { questions: [null] },
+      ...[{ options: [] }, { options: [{ ...option, preview: 'x' }] }, { options: [option, 'B'] }, { more: 'x' }, { header: undefined }, { multiSelect: undefined }]
+        .map((other) => ({ questions: [{ ...question, ...other }] }))].map((args) => ['AskUserQuestion', args] as const),
+  ] as const) assert.equal(asked(tool, args), undefined, tool + ' ' + JSON.stringify(args));
+});
+
+test('a field in another form than its own leaves a request without a button: "false" is not false', () => {
+  const forms: [string, object, Record<string, readonly unknown[]>][] = [
+    ['Bash', { command: 'ls' }, {
+      command: [['ls'], 5, '', ' \n'], description: [5, null], timeout: ['120', null, -1, 0.5, 2 ** 53, { a: 1 }],
+      run_in_background: ['false', 'yes', 0, null], dangerouslyDisableSandbox: ['false', 1],
+    }],
+    ['Edit', edit, { file_path: ['', 1], old_string: [1, null], new_string: [true], replace_all: ['false', 0, null] }],
+    ['Write', { file_path, content: '' }, { file_path: [' '], content: [5, null, ['a']] }],
+    ['WebFetch', { url: 'a', prompt: 'b' }, { url: [''], prompt: [true, ''], offset: ['5', -1] }],
+  ];
+  for (const [tool, args, fields] of forms) {
+    assert.ok(asked(tool, args), tool);
+    for (const [name, values] of Object.entries(fields)) for (const value of values) assert.equal(asked(tool, { ...args, [name]: value }), undefined, `${tool} ${name}: ${JSON.stringify(value)}`);
+  }
+  assert.equal(asked('Bash', '{"command":"ls","timeout":1e999}'), undefined, 'no number that is not finite');
+  const other = (more: object) => asked('AskUserQuestion', { questions: [{ ...question, ...more }] });
+  for (const more of [{ question: 1 }, { question: ' ' }, { header: 1 }, { header: '' }, { multiSelect: true }, { multiSelect: 'false' }, { multiSelect: null }, { options: 'A' },
+    ...[{ label: 5, description: '' }, { label: '', description: '' }, { label: 'A', description: 5 }, { label: 'A' }].map((option) => ({ options: [option] }))]) {
+    assert.equal(other(more), undefined, JSON.stringify(more));
+  }
+});
+
+test('a question has a button for each option that an answer can name, and none when two of them look alike', () => {
+  const shown = (options: object[]) => asked('AskUserQuestion', { questions: [{ ...question, options }] })?.options?.map(({ value }) => value);
+  const many = (count: number) => Array.from({ length: count }, (_, at) => ({ label: 'Option ' + at, description: '' }));
+  assert.deepEqual([shown(many(64))!.at(-1), shown(many(65))], ['63', undefined], 'an answer names a place from 0 to 63');
+  assert.equal(shown([{ label: 'A', description: 'x' }, { label: 'A', description: 'x' }]), undefined);
+  assert.equal(shown([{ label: 'A', description: 'x' }, { label: 'A ', description: 'y' }]), undefined, 'Claude is given the label alone');
+});
+
+test('a sign that no one sees never looks like the same letters typed in the request', () => {
+  const [space, back] = [{ text: '\\u00a0', name: 'U+00A0' }, { text: '\\r', name: 'U+000D' }];
+  const command = (words: string) => asked('Bash', { command: words })!.args[0];
+  assert.deepEqual(command('a\u00a0b\\u00a0'), { name: 'command', text: [{ text: 'a' }, space, { text: 'b\\u00a0' }] });
+  assert.deepEqual(command('ls\\r\r\nrm x\r'), { name: 'command', lines: [{ text: [{ text: 'ls\\r' }, back] }, { text: [{ text: 'rm x' }, back] }] });
+  const change = (old_string: string, new_string: string) => asked('Edit', { ...edit, old_string, new_string })!.args[1];
+  assert.deepEqual(change('a\n', 'a\r\n'),
+    { lines: [{ text: 'a', change: 'removed' }, { text: [{ text: 'a' }, back], change: 'added' }, { text: '' }] }, 'a change that no eye would see');
+  assert.deepEqual(change('\u00a0', '\\u00a0'), { lines: [{ text: [space], change: 'removed' }, { text: '\\u00a0', change: 'added' }] }, 'one put in the place of the other');
+  assert.deepEqual(asked('AskUserQuestion', { questions: [{ ...question, header: 'Base\u00a0', question: '\u00a0?', options: [{ label: 'A', description: '\r' }, { label: 'B\u00a0', description: '' }] }] }),
+    { args: [{ name: [{ text: 'Base' }, space], text: [space, { text: '?' }] }], options: [{ value: '0', label: 'A', description: [back] }, { value: '1', label: [{ text: 'B' }, space], description: '' }] });
+  // Fillers that are blank, joints, marks of direction, variants, labels, private signs, half a letter.
+  for (const sign of ['\u115f', '\u1160', '\u3164', '\uffa0', '\u2800', '\u200b', '\u00ad', '\u202e', '\u2066', '\ufe0f', '\u2028', '\u3000', '\x1b', '\x7f', '\ue000', '\u{e0061}', '\ud800']) {
+    const name = 'U+' + sign.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0');
+    const written = sign.split('').map((unit) => '\\u' + unit.charCodeAt(0).toString(16).padStart(4, '0')).join('');
+    assert.deepEqual(command(`a${sign}b`), { name: 'command', text: [{ text: 'a' }, { text: written, name }, { text: 'b' }] }, name);
+  }
+  assert.deepEqual(command('été 📦\t"x"'), { name: 'command', text: 'été 📦\t"x"' });
 });
