@@ -112,8 +112,10 @@ function reduce(turns: Turns, { type, streamId, data }: Piece): void {
         // Without one of the three, the page does not know what is asked.
         tool: name && target && detail ? named(name) : 'unknown',
         target: plain(target), detail: plain(detail), scope: String(scope), expiresAt: Number(expiresAt),
-        cut: shortened(target) || shortened(detail),
-        ...(typeof approvalId === 'string' && approvalId && typeof argsDigest === 'string' && argsDigest ? { card: { approvalId, argsDigest, request: target } } : {}),
+        cut: cut(data) || shortened(target) || shortened(detail),
+        ...(typeof approvalId === 'string' && /^[A-Za-z0-9_-]{32}$/.test(approvalId) &&
+          typeof argsDigest === 'string' && /^[a-f0-9]{64}$/.test(argsDigest) && Number.isSafeInteger(expiresAt) && !cut(data)
+          ? { card: { approvalId, argsDigest, request: target } } : {}),
       });
     } else if (data.state === 'approval_resolved') {
       for (const message of turns.values()) for (const block of message.blocks) {
