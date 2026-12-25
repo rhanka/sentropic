@@ -65,7 +65,7 @@
     "@sentropic/design-system-elements": "0.24.1",
     "@sentropic/design-system-react": "0.38.0",
     "@sentropic/pane-design-system-svelte": "npm:@sentropic/design-system-svelte@0.74.0",
-    "@sentropic/design-system-themes": "0.11.0",
+    "@sentropic/design-system-themes": "0.23.0",
     "@types/node": "22.19.17",
     "@types/pg": "8.23.1",
     "@types/ws": "8.18.2",
