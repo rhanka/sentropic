@@ -165,6 +165,8 @@ supported `@sentropic/engram` range; the record of the 0.28.0 qualification is i
 The memory of a workstation, shared by its CLIs, is described in
 [Workstation memory](docs/memory-workstation.md).
 
+Local users who can inspect the stp worker's command line can see masked path names such as `.env`, but the arguments contain neither file contents nor the brief.
+
 Static provider re-export leaves use `export *`: same values,
 types, overloads and class identity. Importing a leaf selects that provider; a
 missing provider fails native ESM linking of the importing module. Loaders take a

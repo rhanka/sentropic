@@ -36,7 +36,7 @@ function runGit(cwd: string, args: readonly string[], env: Readonly<Record<strin
   });
 }
 
-/** Verify `worktree` is a dedicated linked git worktree under `authorizedRepoRoot` (outside $HOME and /tmp). */
+/** Verify a linked worktree outside the main checkout and system temp directories, distinct from $HOME. */
 export function verifyDedicatedWorktree(
   worktree: string,
   authorizedRepoRoot: string,
