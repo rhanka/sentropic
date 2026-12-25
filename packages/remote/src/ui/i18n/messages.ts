@@ -35,6 +35,8 @@ export const messages = {
   'stop.lifted': { en: 'This stop has been lifted since.', fr: 'Cet arrêt a été levé depuis.' },
   'stop.notSent': { en: 'The stop was not sent.', fr: 'L’arrêt n’a pas été envoyé.' },
   // Until the site has written it, a restart could forget it: the page keeps it and sends it again.
+  'stop.volatile': { en: 'Keep this page open until the site confirms the stop. Your browser cannot save the request.', fr: 'Garde cette page ouverte jusqu’à la confirmation de l’arrêt. Ton navigateur ne peut pas enregistrer la demande.' },
+  'stop.unconfirmed': { en: 'The site did not confirm this stop request.', fr: 'Le site n’a pas confirmé cette demande d’arrêt.' },
   'stop.writing': { en: 'Stopping, not recorded yet…', fr: 'Arrêt en cours, pas encore enregistré…' },
   'stop.done': { en: 'You stopped everything', fr: 'Tu as tout arrêté' },
   'stop.doneAt': { en: 'You stopped everything at {time}', fr: 'Tu as tout arrêté à {time}' },
