@@ -34,8 +34,7 @@ it('publishes only private facts without a live text request and removes them at
   expect(statSync(file).mode & 0o777).toBe(0o600);
   expect(statSync(file).size).toBeLessThan(500);
   expect(readFileSync(file, 'utf8')).not.toContain('PRIVATE');
-  expect(JSON.parse(readFileSync(file, 'utf8')).procStart).toBe('777');
-  expect(await readPane({ XDG_CONFIG_HOME: root }, SESSION, 4242, '778')).toBeUndefined();
+  expect(JSON.parse(readFileSync(file, 'utf8'))).not.toHaveProperty('procStart');
   expect(await read(9999)).toBeUndefined();
   expect(pane({ status: 'shell', plugin: await read() })).toMatchObject({ activity: 'waiting_background',
     loop: 'armed', contextUsed: 0, quota: [{ kind: 'five_hour', used: 3.5, reset }] });
@@ -51,9 +50,10 @@ it('publishes only private facts without a live text request and removes them at
   expect((await read())?.context).toBe(0);
   h.setUsage();
   await fire('classic.Interrupt');
-  expect(pane({ status: 'idle', plugin: await read() }).activity).toBe('unknown');
+  expect(pane({ status: 'idle', plugin: await read() }).loop).toBe('armed');
+  expect(pane({ status: 'idle', plugin: await read() }).activity).toBe('idle');
   await fire('session.measure', { context: {}, rateLimits: [] });
-  expect(pane({ status: 'shell', plugin: await read() })).toEqual({ activity: 'unknown',
+  expect(pane({ status: 'shell', plugin: await read() })).toEqual({ activity: 'waiting_background', loop: 'armed',
     lastProgressAt: Math.floor(first! / 60000) * 60000 });
   await fire('classic.StopFailure');
   expect((await read())?.failure).toBeGreaterThan(0);
@@ -145,11 +145,11 @@ it('reports an unsafe pane directory once and refuses its files', async () => {
   } finally { warn.mockRestore(); }
 });
 
-it('rejects a snapshot predating the process when procfs was unavailable to the hook', async () => {
+it('rejects a snapshot predating the process even if a legacy snapshot claims the same start', async () => {
   const env = { XDG_CONFIG_HOME: temporaryFolder() };
   await preparePane(env);
   const file = join(env.XDG_CONFIG_HOME, 'sentropic', 'pane', SESSION + '.json');
-  writeFileSync(file, JSON.stringify({ id: SESSION, pid: 4242, context: 7 }), { mode: 0o600 });
+  writeFileSync(file, JSON.stringify({ id: SESSION, pid: 4242, procStart: '1', context: 7 }), { mode: 0o600 });
   expect((await readPane(env, SESSION, 4242, '1'))?.context).toBe(7);
   utimesSync(file, 1, 1);
   expect(await readPane(env, SESSION, 4242, '1')).toBeUndefined();
@@ -158,16 +158,16 @@ it('rejects a snapshot predating the process when procfs was unavailable to the 
 it('sweeps private leftovers of dead and replaced processes only', async () => {
   const { env, proc } = fakeClaude([]);
   await preparePane(env);
-  const put = (id: string, pid: number, procStart: string, ext = 'json', mode = 0o600) => {
+  const put = (id: string, pid: number, stale: boolean, ext = 'json', mode = 0o600) => {
     const file = join(env.HOME, '.config', 'sentropic', 'pane', id + '.' + ext);
-    writeFileSync(file, JSON.stringify({ id, pid, procStart }), { mode });
-    utimesSync(file, 1, 1);
+    writeFileSync(file, JSON.stringify({ id, pid }), { mode });
+    if (stale) utimesSync(file, 1, 1);
     return file;
   };
-  const dead = put('dead-session', 5555, '777');
-  const reused = put('old-session', 4242, '776', 'part');
-  const live = put(SESSION, 4242, '777');
-  const unsafe = put('unsafe-file', 5555, '777', 'json', 0o644);
+  const dead = put('dead-session', 5555, true);
+  const reused = put('old-session', 4242, true, 'part');
+  const live = put(SESSION, 4242, false);
+  const unsafe = put('unsafe-file', 5555, true, 'json', 0o644);
   await sweepPane(env, proc);
   expect(existsSync(dead)).toBe(true);
   mkdirSync(join(proc, "self"));

@@ -28,10 +28,12 @@ export function pane({ plugin, refused, now = Date.now(), model, status, finishe
   const timestamp = typeof latest?.timestamp === 'string' ? Date.parse(latest.timestamp) || 0 : 0;
   const turn = freshPlugin({ plugin, latest });
   const stop = turn?.stop ?? 0;
-  const valid = stop > Math.max(turn?.failure ?? 0, turn?.interrupt ?? 0);
+  const interrupted = !!turn?.interrupt && turn.interrupt >= stop;
+  const stopped = stop > (turn?.failure ?? 0);
+  const valid = stopped && !interrupted;
   const afterStop = latest?.type !== 'system' && timestamp > stop;
   const commands = valid && positive(turn?.tasks) && !afterStop && (turn?.piece ?? 0) <= stop;
-  if (loop !== 'suspended' && valid && positive(turn?.crons)) loop = 'armed';
+  if (loop !== 'suspended' && stopped && positive(turn?.crons)) loop = 'armed';
   if (loop === 'none' && !(valid && turn?.crons === 0)) loop = undefined;
   const context = finished ? undefined : plugin?.context;
   const measured = context !== undefined && Number.isInteger(context) && context >= 0 && context <= 100;
@@ -41,7 +43,7 @@ export function pane({ plugin, refused, now = Date.now(), model, status, finishe
     status === 'waiting' ? 'waiting_human' :
     commands && (status === 'shell' || status === 'busy' || status === 'idle') ? 'waiting_background' :
     pending && (status === 'busy' || status === 'idle') ? 'waiting_background' :
-    status === 'idle' && turn?.interrupt && turn.interrupt >= stop ? 'unknown' :
+    status === 'shell' && interrupted ? 'waiting_background' :
     status === 'busy' ? 'working' : status === 'idle' ? 'idle' : 'unknown';
   const at = Math.max(progress ?? 0, timestamp, plugin?.piece ?? 0);
   const safeModel = typeof model === 'string' && model.length <= 64 &&

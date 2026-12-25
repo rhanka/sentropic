@@ -196,6 +196,13 @@ export class SummaryPublisher {
         const polls = this.#polls.get(target.sid) ?? new QuietPolls();
         this.#polls.set(target.sid, polls);
         const record = await summary(session, target, polls);
+        // Keep the cleared pane current across polls before the first new message.
+        const blank = prior?.name === 'Claude Code' && prior.lastLine === '';
+        if (!record && bound && (bound.sessionId !== session.sessionId || blank)) {
+          const state = states.has(session.status) ? session.status : 'unknown';
+          return { t: 'x-sx-summary', ch: 0, sid: target.sid, shareRevision: target.shareRevision,
+            name: 'Claude Code', lastLine: '', state, ...pane({ status: state }) };
+        }
         if (record && target.jobs) {
           const jobs = await target.jobs();
           if (jobs) Object.assign(record, { jobs });
