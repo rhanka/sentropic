@@ -133,6 +133,17 @@ describe('remote handshake refusals are written to the link status', () => {
 });
 
 describe('`status` says what the owner must do', () => {
+  it.each(['hard-expired', 'revoked', 'killed', 'down', 'unsafe reason'])(
+    'shows a safe stop reason except for ordinary down (%s)', reason => {
+      const sandbox = createRemoteAgentSandbox();
+      sandboxes.push(sandbox);
+      writeLinkStatusFile(sandbox.root, { state: 'stopped', reason, updatedAt: Date.now() });
+      const result = statusOf(sandbox);
+      expect(result.status?.link?.reason).toBe(reason);
+      const suffix = reason === 'down' || reason === 'unsafe reason' ? '' : ':' + reason;
+      expect(result.line).toContain(' link=stopped' + suffix + ' ');
+    });
+
   it('recovery-required: the owner must confirm on the site page', () => {
     const link = refusedLink([{ code: 'recovery-required', retryable: true }]);
     const result = statusOf(link.sandbox);

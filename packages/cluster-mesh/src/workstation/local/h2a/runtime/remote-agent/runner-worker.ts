@@ -23,14 +23,14 @@
 
 import { randomBytes } from "node:crypto";
 
-import { clearRemoteControlKillFlag, readRemoteControlKillFlag } from "./service.js";
+import { acquireRunnerLock } from "./runner-lock.js";
 import {
   clearRemoteRunnerRecord,
   installRunnerWorkerLifetimeDeadline,
   installRunnerWorkerParentDeathHandler,
-  prepareRemoteRunnerSocketDir,
   remoteRunnerSocketPath,
   reportRemoteRunnerStartup,
+  runnerMayBeRunning,
   startRemoteRunnerControlServer,
   tolerateClosedStderr,
   writeRemoteRunnerRecord,
@@ -39,8 +39,6 @@ import {
   type RemoteRunnerControlServer,
   type RemoteRunnerRecordOptions
 } from "./runner-control.js";
-import { enableRemoteControlServing } from "./serving-state.js";
-import { revokeAllShareOptIns } from "./share-allowlist.js";
 import {
   activeRemoteUpRunner,
   drainRemoteUpRunnerForCli,
@@ -132,55 +130,30 @@ async function startWorker(
 ): Promise<RemoteRunnerWorkerResult> {
   let control: RemoteRunnerControlServer | null = null;
   const runnerId = randomBytes(16).toString("base64url");
-  const cleanup = (): void => {
-    try {
-      control?.close();
-    } catch {
-      // already closed
-    }
+  // Binding the deterministic socket can unlink a previous listener. Own
+  // the same slot as the effect gate throughout bind, publication and teardown.
+  if (runnerMayBeRunning(options)) {
+    return { ok: false, reason: "runner-lock-held", message: "Another Remote process may still be running." };
+  }
+  const claim = acquireRunnerLock({ ...options, waitMs: 0 });
+  if (!claim.ok) return claim;
+  let running = false;
+  const release = (): void => {
+    if (!claim.handle.held()) return;
+    control?.close();
     control = null;
-    try {
-      stopRemoteUpRunnerForCli("worker-shutdown");
-    } catch {
-      // no runner of our own
-    }
     clearRemoteRunnerRecord(options, runnerId);
+    claim.handle.release();
+  };
+  const cleanup = (): void => {
+    if (activeRemoteUpRunner()?.runnerIncarnation === claim.handle.owner.token) {
+      stopRemoteUpRunnerForCli("worker-shutdown");
+    }
+    release();
   };
 
   try {
-    // §2.2 step 2 -- purge shares to zero. A purge that did not happen must not
-    // be followed by a serving worker.
-    const purged = revokeAllShareOptIns(options);
-    if (!purged.ok) {
-      // Nothing has been opened yet, so there is nothing to clean: a refused
-      // worker must NOT reach its caller's cleanup, or a test that keeps the
-      // error handler installed would be left holding a live IPC channel.
-      return {
-        ok: false,
-        reason: purged.reason,
-        message: `the runner could not purge previous shares: ${purged.message}`
-      };
-    }
-
-    // §2.2 step 3 -- clear the kill flag, then open the serving latch, BOTH
-    // before `client.start()`: a handshake that fails must still leave the latch
-    // on its documented return path.
-    clearRemoteControlKillFlag(options.root);
-    if (readRemoteControlKillFlag(options.root).kill) {
-      return {
-        ok: false,
-        reason: "kill-flag-stuck",
-        message: "the kill flag could not be cleared; refusing to serve"
-      };
-    }
-    enableRemoteControlServing(options.root);
-
-    // §2.2 step 5 -- the socket and the record come BEFORE the link, so a
-    // `down` that races the `up` either cannot see the record or sees a whole
-    // one.
     const socketPath = remoteRunnerSocketPath(options);
-    const prepared = prepareRemoteRunnerSocketDir(socketPath);
-    if (!prepared.ok) return { ok: false, reason: prepared.reason };
     const started = await startRemoteRunnerControlServer({
       ...options,
       runnerId,
@@ -195,7 +168,6 @@ async function startWorker(
         // let the next `up` be told a runner is active -- or be refused the lock
         // -- for a worker that is already leaving.
         const report = await shutdown.stop();
-        clearRemoteRunnerRecord(options, runnerId);
         return {
           ok: true, op: "stop", running: false, runnerId, pid: process.pid,
           ...(report && { drained: report.drained, timedOut: report.timedOut })
@@ -220,12 +192,6 @@ async function startWorker(
     }
     control = started.server;
 
-    if (!writeRemoteRunnerRecord(options, { pid: process.pid, runnerId, socketPath })) {
-      control.close();
-      control = null;
-      return { ok: false, reason: "runner-record-unwritable" };
-    }
-
     // H9: the wiring is a seam, not a hardcode. Production passes nothing and
     // gets the WebSocket transport and the real catalogue projector; a drain
     // test passes its fake peer and PTY host so everything else stays real.
@@ -240,20 +206,25 @@ async function startWorker(
       root: options.root,
       configDir: options.configDir!,
       env: options.env ?? process.env,
-      ...wiring
+      ...wiring,
+      worker: {
+        slot: { ...claim.handle, release },
+        publish: () => writeRemoteRunnerRecord(options, { pid: process.pid, runnerId, socketPath })
+      }
     });
     if (!runner.ok) {
-      cleanup();
       return {
         ok: false,
         reason: runner.reason ?? "runner-start-failed",
         ...(runner.message !== undefined ? { message: runner.message } : {})
       };
     }
+    running = true;
     return { ok: true, pid: process.pid, runnerId, socketPath, cleanup };
   } catch (err) {
-    cleanup();
     return { ok: false, reason: "worker-failed", message: (err as Error).message };
+  } finally {
+    if (!running) release();
   }
 }
 
@@ -306,9 +277,9 @@ export interface RefusedRunnerWorkerExit {
  * directly and see BOTH halves: that the process is asked to leave, and that it
  * leaves with 1.
  */
-export function exitRefusedRunnerWorker(options: RefusedRunnerWorkerExit): number {
+export function exitRefusedRunnerWorker(options?: RefusedRunnerWorkerExit): number {
   try {
-    options.cleanup();
+    options?.cleanup();
   } finally {
     process.exit(1);
   }
@@ -382,7 +353,9 @@ export async function runRemoteRunnerWorkerCli(
   if (!result.ok) {
     // The verdict is out, so the hand-off is over: leave immediately rather than
     // leave an exit code for a process that was never going to reach an exit.
-    return exitRefusedRunnerWorker({ cleanup: () => clearRemoteRunnerRecord(options) });
+    // startWorker released its own resources before reporting. The slot
+    // (and the address book) may already belong to another worker.
+    return exitRefusedRunnerWorker();
   }
 
   // Finish the terminal event and flush startup IPC before closing the worker.

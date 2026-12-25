@@ -238,6 +238,7 @@ export interface TerminalInputModule {
   attachChannel(attachment: TerminalInputChannelAttachment): void;
   onRecord(ch: number, record: TrunkTerminalRecord): void;
   onChannelClose(ch: number, reason: TerminalChannelCloseReason): void;
+  onSuspendedExit?(sid: string, generation: string, incarnation: string): void;
   onLinkLost(info: { readonly linkGeneration: number; readonly reason: string; readonly at: number }): void;
   onLinkTerminated(info: {
     readonly cause: Parameters<NonNullable<TrunkTerminalConsumer["onLinkTerminated"]>>[0]["cause"];
@@ -534,7 +535,7 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
       t: "err",
       ...channelIdentity(chState),
       code,
-      retryable
+      retryable: retryable || code === "catalogue-stale"
     });
   }
 
@@ -820,7 +821,8 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
       () => {},
       lease.shareRevision !== undefined ? { shareRevision: lease.shareRevision } : {}
     );
-    if (!shareRes.allowed) {
+    // A suspended lease may wait for a new list, never act on the old one.
+    if (!shareRes.allowed && !(lease.boundCh === null && shareRes.reason === "catalogue-stale" && shareRes.awaitingList)) {
       void releaseLease(lease);
       return;
     }
@@ -1420,6 +1422,9 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
       return;
     }
 
+    // A sync can rebind control. Check before rebinding or replaying the log.
+    const guard = checkLocalControlGuard(chState.sid, chState.shareRevision);
+    if (guard !== null) return sendErr(chState, guard);
     const log = getOrOpenLog(chState.sid, chState.generation, chState.incarnation);
     const liveLease = leasesBySid.get(chState.sid);
 
@@ -1435,11 +1440,7 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
         sendErr(chState, "not-controller", false);
         return;
       }
-      if (liveLease.boundCh === null) {
-        clearGraceTimer(liveLease);
-        liveLease.allocation = chState.allocation;
-        liveLease.boundCh = chState.ch;
-      }
+      if (liveLease.shareRevision !== chState.shareRevision) return sendErr(chState, "stale-share-revision", false);
       // REVUE PR #691 P2-2: a sync does not write to the PTY, but it decides
       // what the peer REPLAYS, and a replay is a batch of `term.in`. Authorizing
       // a replay after the share was revoked would launder the very refusal
@@ -1462,6 +1463,11 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
         });
         sendErr(chState, syncAuth.reason, false);
         return;
+      }
+      if (liveLease.boundCh === null) {
+        clearGraceTimer(liveLease);
+        liveLease.allocation = chState.allocation;
+        liveLease.boundCh = chState.ch;
       }
       const replay = log.replayAfter(rec.epoch, rec.lastAckedInSeq);
       for (const entry of replay.entries) {
@@ -1947,6 +1953,10 @@ export function createTerminalInput(options: TerminalInputOptions): TerminalInpu
         chState.closed = true;
         channels.delete(ch);
       }
+    },
+
+    onSuspendedExit(sid, generation, incarnation) {
+      if (leasesBySid.get(sid)?.boundCh === null) endIncarnation(sid, generation, incarnation);
     },
 
     onLinkLost(): void {

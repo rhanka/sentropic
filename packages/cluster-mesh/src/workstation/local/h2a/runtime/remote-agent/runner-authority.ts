@@ -49,6 +49,7 @@ export type RunnerAuthorityRefusal =
   /** The anchor was published for another deadline (REVUE Q4). */
   | "clock-anchor-deadline"
   | "excluded"
+  | "catalogue-stale"
   | "stale-incarnation"
   | "stale-share-revision"
   | "share-mode-not-opt-in"

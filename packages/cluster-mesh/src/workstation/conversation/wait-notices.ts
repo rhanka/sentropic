@@ -2,7 +2,9 @@ import { randomBytes } from 'node:crypto';
 import type { ClaudeSession } from './claude-session.js';
 import type { TurnEvent } from './claude-turns.js';
 import type { LiveAsk } from './live-text.js';
-import { details, unknown, type Details } from './approval.js';
+import { details, SEND_ANSWERS, unknown, type Details } from './approval.js';
+import type { SxPermission } from '../../trunk/index.js';
+import { screenedEvent } from './wire-screen.js';
 
 const MONTH = 30 * 24 * 60 * 60 * 1000;
 // The local clocks must agree on the wait start within one second. A
@@ -25,8 +27,11 @@ type Wait = {
   separate: boolean;
   shown?: boolean;
 };
-type Open = { turnId: string; displayId: string; own: boolean; shown: boolean };
-type Offer = { content: Details; until: number };
+type Open = { turnId: string; displayId: string; own: boolean; shown: boolean; requestId?: string; expiresAt?: number };
+type Offer = { content: Details; until: number; exact?: Details };
+
+const signature = (request: NonNullable<ReturnType<typeof details>>) =>
+  [request.prompt, request.content.toolName, request.content.argsDigest, request.id].join(':');
 
 export function waiting(session: ClaudeSession): boolean {
   return session.status === 'waiting' && (session.waitingFor === 'permission prompt' || session.waitingFor === 'input needed') &&
@@ -60,6 +65,7 @@ export class WaitNotices {
   }
 
   observe(session: ClaudeSession, file: LiveAsk | null, prompt: string, now: number, poll: boolean): TurnEvent[] {
+    if (file?.pid !== undefined && file.pid !== session.pid) file = null;
     const valid = waiting(session);
     const stamp = session.statusUpdatedAt!;
     const reason = session.waitingFor!;
@@ -92,11 +98,13 @@ export class WaitNotices {
       if ((!request && file.asks.length > 0) || file.since !== wait.since) wait.ambiguous = true;
       if (request) {
         const { content } = request;
-        const signature = request.prompt + ':' + content.toolName + ':' + content.argsDigest;
-        wait.signature ??= signature;
-        if (signature !== wait.signature) wait.ambiguous = true;
+        wait.signature ??= signature(request);
+        if (signature(request) !== wait.signature) wait.ambiguous = true;
         // The transcript can still be one user message behind the session.
-        if (!wait.ambiguous && (!prompt || request.prompt === prompt)) this.#offer = { content, until: file.at + FRESH_MS };
+        if (!wait.ambiguous && (!prompt || request.prompt === prompt)) {
+          const exact = SEND_ANSWERS && file.pid === session.pid ? request.exact : undefined;
+          this.#offer = { content, exact, until: file.at + FRESH_MS };
+        }
       }
     }
     // Credit and history can trigger extra reads before the next plugin tick.
@@ -104,7 +112,25 @@ export class WaitNotices {
     if (!this.#offer && !settling) {
       this.#offer = { content: unknown(reason), until: Infinity };
     }
-    return changed || (this.#open && this.#shown !== JSON.stringify(this.#offer?.content)) ? this.end() : [];
+    return changed || (this.#open && this.#shown !== this.#description()) ? this.end() : [];
+  }
+
+  #description() { return JSON.stringify(this.#offer?.exact ?? this.#offer?.content); }
+
+  current(id: string, now: number) {
+    return this.#open?.requestId === id && now < (this.#open.expiresAt ?? 0) && !this.#wait?.ambiguous;
+  }
+
+  match(session: ClaudeSession, file: LiveAsk, answer: SxPermission, now: number): number | null {
+    const wait = this.#wait;
+    if (!wait || !this.current(answer.requestId, now) || !waiting(session) || session.statusUpdatedAt !== wait.stamp ||
+        session.waitingFor !== wait.reason || file.pid !== session.pid || file.session !== session.sessionId ||
+        file.since !== wait.since || file.at < wait.stamp || file.at > now || now - file.at >= FRESH_MS ||
+        file.asks.length !== 1) return null;
+    const request = details(file.asks[0], session.cwd);
+    if (!request?.exact || request.id !== answer.requestId || request.exact.argsDigest !== answer.argsDigest ||
+        signature(request) !== wait.signature) return null;
+    return request.options ?? null;
   }
 
   end(): TurnEvent[] {
@@ -113,9 +139,9 @@ export class WaitNotices {
     if (!open) return [];
     const { turnId, displayId } = open;
     const events: TurnEvent[] = [];
-    if (open.shown) events.push({ turnId, kind: 'status',
-      data: { status: 'approval_resolved', metadata: { displayId, outcome: 'cancelled' } } });
-    if (open.own) events.push({ turnId, kind: 'done', data: { finishReason: 'stop' } });
+    if (open.shown) events.push(screenedEvent(turnId, 'status',
+      { status: 'approval_resolved', metadata: { displayId, outcome: 'cancelled' } }));
+    if (open.own) events.push(screenedEvent(turnId, 'done', { finishReason: 'stop' }));
     return events;
   }
 
@@ -128,25 +154,27 @@ export class WaitNotices {
     return [...events.slice(0, i), ...this.end(), ...events.slice(i)];
   }
 
-  next(turn: string | null, now: number): TurnEvent | null {
+  next(turn: string | null, now: number, encodable: (event: TurnEvent) => boolean): TurnEvent | null {
     if (!this.#wait || !this.#offer || this.#open?.shown || !this.fresh(now)) return null;
     const displayId = this.#open?.displayId ?? `ask:${this.#wait.stamp}:${++serial}`;
     const own = this.#open || !turn || this.#wait.separate;
-    if (own && !this.#open) return { turnId: displayId, kind: 'status', data: { status: 'started', metadata: {} } };
-    return { turnId: own ? displayId : turn!, kind: 'status', data: { status: 'approval_required', metadata: {
-      displayId, toolCallId: displayId, ...this.#offer.content, expiresAt: now + MONTH,
-    } } };
+    if (own && !this.#open) return screenedEvent(displayId, 'status', { status: 'started', metadata: {} });
+    const card = (content: Details): TurnEvent => screenedEvent(own ? displayId : turn!, 'status',
+      { status: 'approval_required', metadata: { displayId, toolCallId: displayId, ...content, expiresAt: now + MONTH } });
+    const exact = this.#offer.exact && card(this.#offer.exact);
+    return exact && encodable(exact) ? exact : card(this.#offer.content);
   }
 
   delivered(event: TurnEvent) {
     if (event.kind !== 'status') return;
     this.volatile = true;
-    this.#shown = JSON.stringify(this.#offer!.content);
+    this.#shown = this.#description();
     const { turnId, data } = event;
     if (data.status === 'started') this.#open = { turnId, displayId: turnId, own: true, shown: false };
     if (data.status === 'approval_required') {
       this.#wait!.shown = true;
-      this.#open = { turnId, displayId: data.metadata.displayId, own: !!this.#open, shown: true };
+      const { displayId, requestId, expiresAt } = data.metadata;
+      this.#open = { turnId, displayId, requestId, expiresAt, own: !!this.#open, shown: true };
     }
   }
 }

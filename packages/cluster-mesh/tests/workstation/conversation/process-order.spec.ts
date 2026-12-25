@@ -1,3 +1,4 @@
+import { HISTORY_CONSENT } from '../../../src/workstation/conversation/consent.js';
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, mkdirSync, readFileSync, rmdirSync, statSync } from 'node:fs';
@@ -20,7 +21,7 @@ function shared(optIn = setShareOptIn) {
   cleanups.push(() => sandbox.dispose());
   const sid = nativeCatalogueSid('demo');
   const where = { configDir: sandbox.configDir, env: sandbox.env, root: sandbox.root };
-  const grant = { ...where, sid, hostGeneration: 'g', incarnation: 'i', liveChat: true, historyConsent: 'unmasked-history-v1' as const };
+  const grant = { ...where, sid, hostGeneration: 'g', incarnation: 'i', liveChat: true, historyConsent: HISTORY_CONSENT } as const;
   expect(optIn(grant).ok).toBe(true);
   return { where, grant, sid };
 }

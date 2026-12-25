@@ -24,6 +24,23 @@ export interface VerifiedObservation {
   readonly observedAt: string;
 }
 
+// A confirmed family stores only the first version component. Match an
+// upgrade of that client without treating a different name as an update.
+export function confirmedClient(profile: HabitProfile, meta: ClientMetaTuple) {
+  const family = clientFamilyOf(meta);
+  const host = profile.knownFingerprints.filter(entry =>
+    entry.platform === meta.platform && entry.arch === meta.arch);
+  const exact = host.find(entry => entry.clientFamily === family);
+  if (exact) return exact;
+  const version = /^(?:(.+)\/)?(\d+)$/;
+  const current = version.exec(family);
+  if (!current) return undefined;
+  return host.find(entry => {
+    const paired = version.exec(entry.clientFamily);
+    return paired && paired[1] === current[1] && Number(paired[2]) < Number(current[2]);
+  });
+}
+
 /**
  * Soft-signal set for one verified event, computed only from the event's
  * own signed/observed fields and membership in the confirmed habit sets.
@@ -32,13 +49,7 @@ export interface VerifiedObservation {
  */
 export function classifySoftSignals(profile: HabitProfile, observation: VerifiedObservation): string[] {
   const signals: string[] = [];
-  const family = clientFamilyOf(observation.clientMeta);
-  const knownClient = profile.knownFingerprints.some(
-    (entry) => entry.clientFamily === family
-      && entry.platform === observation.clientMeta.platform
-      && entry.arch === observation.clientMeta.arch,
-  );
-  if (!knownClient) {
+  if (!confirmedClient(profile, observation.clientMeta)) {
     signals.push('client.meta_change');
   }
   if (observation.asn !== undefined && observation.country !== undefined) {

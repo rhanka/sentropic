@@ -80,7 +80,7 @@ afterEach(async () => {
 });
 
 /** Detect work before yield independently of exceptions: the mod swallows its own failures. */
-export function host(failAt = -1, reject = false, root = temporaryFolder()) {
+export function host(failAt = -1, reject = false, root = temporaryFolder(), registerPlugin = register) {
   if (!checked) {
     checkRegistration(readFileSync(modulePath, 'utf8'));
     checked = true;
@@ -119,8 +119,16 @@ export function host(failAt = -1, reject = false, root = temporaryFolder()) {
       }
     })();
   };
+  let percentage: number | undefined;
   const engine = {
-    session: { id: api('id', () => SESSION), info: api('info', () => ({ promptId: 'prompt-1' })) },
+    process: { hookEnv: api('env', () => ({ CLAUDE_PID: '4242' })) },
+    session: {
+      id: api('id', () => SESSION), info: api('info', () => ({ promptId: 'prompt-1' })),
+      usage: api('usage', (options: { breakdown: string }) => {
+        if (options.breakdown !== 'summary') throw new Error('unexpected breakdown');
+        return { context: { breakdown: { percentage } } };
+      }),
+    },
     env: { get: api('env', (name: string) => name === 'XDG_CONFIG_HOME' ? root : undefined) },
     clock: {
       now: api('now', () => now),
@@ -152,7 +160,8 @@ export function host(failAt = -1, reject = false, root = temporaryFolder()) {
         });
       }),
       write: api('write', async (path: string, raw: string, options: { ifVersion: number }) => {
-        if (options?.ifVersion !== 0 || (path !== file('part') &&
+        const pane = path === join(root, 'sentropic', 'pane', SESSION + '.part');
+        if (options?.ifVersion !== 0 || (!pane && path !== file('part') &&
             !(path.startsWith(file('')) && /^[a-f0-9-]{36}\.part$/.test(path.slice(file('').length))))) {
           throw new Error('expected exclusive creation');
         }
@@ -187,12 +196,13 @@ export function host(failAt = -1, reject = false, root = temporaryFolder()) {
   const events: string[] = [];
   let step!: Hook;
   const observers = new Map<string, Observer>();
-  register((name: string, hook: Hook & Observer) => {
+  registerPlugin((name: string, hook: Hook & Observer) => {
     events.push(name);
     if (name === 'turn.step') step = hook;
     else observers.set(name, hook);
   });
 
+  let reply: unknown;
   function fire(name: string, fields: object, answer: Promise<unknown> = Promise.resolve({})) {
     const event = new Proxy(Object.freeze(fields), {
       get(target, field, receiver) {
@@ -207,6 +217,7 @@ export function host(failAt = -1, reject = false, root = temporaryFolder()) {
       return answer;
     });
     passed = true;
+    if (name === 'classic.PermissionRequest') reply = result;
     return { received, unchanged: result === answer };
   }
   const state = (status = 'waiting', waitingFor = 'permission prompt') =>
@@ -265,8 +276,12 @@ export function host(failAt = -1, reject = false, root = temporaryFolder()) {
     while (timers.length && timers[0]!.at <= now) timers.shift()!.run();
     await setImmediate();
   }
-  return { dir, file, ask, withdraw, read, calls, early, events, requests, run, advance, timers, faults,
-    permission, state, now: () => now,
+  return { fire, dir, file, ask, withdraw, read, calls, early, events, requests, run, advance, timers, faults,
+    setUsage: (value?: number) => { percentage = value; },
+    permission, state, engine, reply: () => reply, now: () => now,
+    start: (cwd: string, interactive: boolean) => fire('session.start', {
+      cwd, isInteractive: interactive, surface: interactive ? 'terminal' : null,
+    }),
     end: () => end(), abort: () => abort(), afterRename(fn: () => void) { onRename = fn; },
     beforePiece(fn: typeof beforePiece) { beforePiece = fn; },
     beforeList(fn: () => void) { beforeList = fn; }, afterWrite(fn: typeof onWrite) { onWrite = fn; } };
