@@ -150,6 +150,8 @@ export interface ControlStateStore {
   registerLink?(id: string, fingerprint: string, owner: ControlCaller): Promise<boolean>;
   forgetLink?(id: string): Promise<void>;
   receipt?(orderId: string): OrderReceipt | undefined;
+  /** §4: the accepted release boundary, and whether the receipt history was consistent. */
+  stopHistory?(): { readonly releasedThrough: bigint; readonly consistent: boolean };
   /** Local restrictions have already fenced grants. Reloads can discover others. */
   observeChanges?(listener: (source: 'local' | DurableControlRow) => void): void;
   /** Synchronous 0 ms read of the effective state (local latch OR durable latch). */
@@ -386,7 +388,9 @@ export class InMemoryControlStateStore implements ControlStateStore {
   readonly #orders = new Map<string, OrderReceipt>();
   #orderId?: string;
   #releasedThrough = 0n;
+  #consistent = true;
   receipt(id: string) { return this.#orders.get(id); }
+  stopHistory() { return { releasedThrough: this.#releasedThrough, consistent: this.#consistent }; }
   readonly #revoked = new Set<string>();
   #overlapObserved = false;
   #stateGeneration: number;
@@ -480,6 +484,7 @@ export class InMemoryControlStateStore implements ControlStateStore {
   #selectStop(): void {
     const selection = selectStop(Object.fromEntries(this.#orders), this.#stateGeneration, this.#releasedThrough);
     this.#releasedThrough = selection.releasedThrough;
+    this.#consistent = selection.consistent;
     this.#orderId = this.#latches.killed ? selection.orderId : undefined;
   }
 
@@ -606,7 +611,9 @@ export class PgControlStateStore implements ControlStateStore {
   #orders: Record<string, OrderReceipt> = {};
   #orderId?: string;
   #releasedThrough = 0n;
+  #consistent = true;
   receipt(id: string) { return Object.hasOwn(this.#orders, id) ? this.#orders[id] : undefined; }
+  stopHistory() { return { releasedThrough: this.#releasedThrough, consistent: this.#consistent }; }
   #loaded = false;
   #dbReachable = true;
   #retryDelayMs: number;
@@ -794,6 +801,8 @@ export class PgControlStateStore implements ControlStateStore {
         this.#latches[target] = false;
       }
       this.#stateGeneration = Math.max(this.#stateGeneration, committed);
+      // A retry of a released order must not see a cleared latch with a stale boundary.
+      if (op === 'reactivate' && BigInt(committed) > this.#releasedThrough) this.#releasedThrough = BigInt(committed);
       this.#observer?.('local');
       // Reload so the cleared latch and the new generation are both durable facts.
       const refreshed = await this.#read();
@@ -863,6 +872,7 @@ export class PgControlStateStore implements ControlStateStore {
         // lifted is never shown while a later unnumbered stop holds the latch.
         const selection = selectStop(row.control_orders, rowGen, this.#releasedThrough);
         this.#releasedThrough = selection.releasedThrough;
+        this.#consistent = selection.consistent;
         this.#orderId = this.#latches.killed ? selection.orderId : undefined;
       }
       if (row.quarantined !== undefined) this.#latches.quarantined = row.quarantined;
