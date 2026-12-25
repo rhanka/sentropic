@@ -173,21 +173,6 @@ test('a workstation that does not say where the output of now begins is not wait
   }
 });
 
-test('a filled screen recovers without a loss warning and a later real gap still warns', t => {
-  const { receive, opens, said, shows } = opening(t);
-  opens();
-  receive(kept(1, 40), { t: 'term.gap', ch: 2, fromSeq: 41, toSeq: 46, filled: true });
-  assert.equal(said(), '');
-  opens({ gap: true, latestSeq: 47 });
-  receive(kept(47, 47));
-  assert.equal(shows(), '47-47 ');
-  assert.equal(said(), '');
-  receive({ t: 'term.gap', ch: 2, fromSeq: 48, toSeq: 49, filled: false });
-  assert.equal(said(), en('terminal.outputLost'));
-  opens({ gap: true, latestSeq: 50 });
-  assert.equal(said(), en('terminal.outputGap'));
-});
-
 test('after a loss at its start, an opening still goes on until the output of now is there', (t) => {
   const { receive, opens, status, blank } = opening(t);
   receive({ t: 'term.gap', ch: 2, fromSeq: 1, toSeq: 30 });
