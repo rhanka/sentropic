@@ -250,7 +250,8 @@ it('obtains a new direct challenge after sleep during legacy authentication', as
 });
 
 it.each(['replaced', 'unreadable'])('never signs after the key becomes %s between challenge and proof', async change => {
-  const link = await pairingSite();
+  const onLinkTerminated = vi.fn();
+  const link = await pairingSite({ terminalConsumer: { onOpen() {}, onLinkTerminated } });
   const socket = link.admit(day);
   const file = join(link.box.configDir, 'remote', 'keyring', link.node.keyId + '.json');
   const original = readFileSync(file);
@@ -269,6 +270,7 @@ it.each(['replaced', 'unreadable'])('never signs after the key becomes %s betwee
   if (change === 'replaced') {
     expect(link.client.getAuthority()).toBeNull();
     expect(link.client.readLinkStatus()?.reason).toBe('node-key-unavailable');
+    expect(onLinkTerminated).toHaveBeenCalledWith(expect.objectContaining({ cause: 'auth-refused' }));
   } else {
     writeFileSync(file, original);
     await link.tick(2000);
