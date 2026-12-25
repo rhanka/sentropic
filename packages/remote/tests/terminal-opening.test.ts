@@ -310,7 +310,7 @@ test('a cut gives no opening up: the rest can come after it', (t) => {
   receive(kept(1, 20));
   view.suspend();
   lasts(3 * SILENT_MS);
-  assert.deepEqual([status(), blank(), said()], [en('terminal.offline'), true, '']);
+  assert.deepEqual([status(), blank(), said()], [en('terminal.resuming'), true, '']);
   view.resume();
   opens();
   lasts(SILENT_MS - 1);
@@ -393,7 +393,7 @@ test('a cut during an opening says the cut alone, then the opening goes on from 
   lasts();
   assert.equal(far(), en('terminal.past', 50));
   view.suspend();
-  assert.deepEqual([status(), far(), blank()], [en('terminal.offline'), undefined, true]);
+  assert.deepEqual([status(), far(), blank()], [en('terminal.resuming'), undefined, true]);
   view.resume();
   opens({ latestSeq: 80 });
   receive(kept(21, 60));
@@ -435,7 +435,7 @@ test('a cut takes nothing off a screen that is there: what came meanwhile is wri
   assert.deepEqual(seen(), [en('control.released'), true, ''], 'a program that has written nothing is open at once');
   receive(kept(1, 1));
   view.suspend();
-  assert.deepEqual(seen(), [en('terminal.offline'), false, '1-1 ']);
+  assert.deepEqual(seen(), [en('terminal.resuming'), false, '1-1 ']);
   view.resume();
   opens({ latestSeq: 9 });
   assert.deepEqual(seen(), [en('control.released'), false, '1-1 ']);

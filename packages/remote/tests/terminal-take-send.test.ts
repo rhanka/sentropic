@@ -84,7 +84,7 @@ test('one tap takes control, with the passkey, and sends what the field shows th
 
 test('a control that the site confirms a moment later still sends', (t) => {
   const { site, send, control, texts, view } = watched(t);
-  const hint = { mode: 'full', latches: { killed: false, quarantined: false, recoveryRequired: false }, brokerFencePending: false } as unknown as ConnStateHint;
+  const hint = { mode: 'full', latches: { killed: false, quarantined: false }, brokerFencePending: false } as unknown as ConnStateHint;
   site.hint = { ...hint, controlGrant: false };
   send('Go on');
   control({ state: 'granted', epoch: 1 });
@@ -126,7 +126,8 @@ for (const [when, early] of [['while the lines of the past come again', true], [
   });
 }
 
-/** What can come between a tap and control, and what the page then says next to the keys. The bar speaks alone of a lock. */
+const holds = { mode: 'restricted', latches: { killed: false, quarantined: false }, controlGrant: false, brokerFencePending: true } as unknown as ConnStateHint;
+/** What can come between a tap and control, and what the page then says next to the keys. The bar speaks alone of a quarantine. */
 const losses: readonly [string, (terminal: ReturnType<typeof watched>) => void, MessageKey?][] = [
   ['the site refuses control', ({ control }) => control({ state: 'refused-held' }), 'terminal.keys.take'],
   ['the person gives up', ({ control, root }) => {
@@ -135,12 +136,18 @@ const losses: readonly [string, (terminal: ReturnType<typeof watched>) => void, 
   }, 'terminal.keys.take'],
   ['the link is cut', ({ view }) => view.suspend(), 'terminal.keys.wait'],
   ['the workstation leaves during the passkey step', ({ view, control }) => { control(ticket); view.hold(); }, 'terminal.keys.wait'],
-  ['the site locks', ({ view }) => view.restrict('killed')],
+  ['the site holds', ({ view, site }) => {
+    site.hint = holds;
+    view.grantRevoked();
+    view.receive({ v: 1, s: 4, t: 'err', ch: 2, code: 'broker-generation-unconfirmed', retryable: true, resuming: true });
+  }, 'terminal.keys.wait'],
+  ['the site is in quarantine', ({ view }) => view.restrict('node-quarantined')],
 ];
 /** What was cut comes back. */
-function mend(name: string, { view, ch }: ReturnType<typeof watched>) {
+function mend(name: string, { view, site, ch }: ReturnType<typeof watched>) {
+  site.hint = undefined;
   if (name.includes('link')) view.resume();
-  if (name.includes('locks')) view.served();
+  if (name.includes('quarantine')) view.served();
   view.back();
   view.receive({ ...opened, ch: ch(), v: 1, s: 5 });
 }

@@ -551,7 +551,7 @@ test('an open grants its window at once, survives a cut and offers a retry when 
   button(f.root, work.name!).click();
   assert.deepEqual(channel(0), ['term.open', 'credit']);
   f.sockets[0].handlers.close();
-  assert.equal(text(), messages['terminal.offline'].en);
+  assert.equal(text(), messages['terminal.resuming'].en);
   reconnects.at(-1)!();
   list(1);
   assert.deepEqual(channel(1), ['term.open', 'credit']);
@@ -602,20 +602,20 @@ test('a write finished after a cut credits nothing on the next connection', asyn
   assert.equal(sent.length, before);
 });
 
-test('the wait for an answer ends with its open: closed, cut or restricted', async t => {
+test('the wait for an answer ends with its open: closed, cut, stopped or in quarantine', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  for (const end of ['dispose', 'suspend', 'restrict'] as const) {
+  for (const end of ['dispose', 'suspend', 'killed', 'node-quarantined'] as const) {
     const f = browserFixture();
     const view = openTerminal(f.root, {
       ...address, nodeId: 'desk', title: () => 'Work', close() {}, nextChannel: () => 3, terminal: f.terminal, send: () => true,
     });
     const retry = button(f.root, 'Try again');
     view.start();
-    if (end === 'restrict') view.restrict('killed'); else view[end]();
+    if (end === 'killed' || end === 'node-quarantined') view.restrict(end); else view[end]();
     const text = f.root.querySelector('[role="status"]')?.textContent;
     t.mock.timers.tick(OPEN_TIMEOUT_MS);
     assert.equal(f.root.querySelector('[role="status"]')?.textContent, text, end);
-    assert.equal(retry.hidden, end !== 'restrict', 'a lock leaves a way out');
+    assert.equal(retry.hidden, end !== 'node-quarantined', 'a quarantine leaves a way out');
     if (end !== 'dispose') view.dispose();
     await f.window.happyDOM.close();
   }
