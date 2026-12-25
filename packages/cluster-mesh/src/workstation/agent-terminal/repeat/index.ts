@@ -1,28 +1,26 @@
-import { programOf } from '../engines/index.js';
 import { masked } from '../session/mask.js';
 import type { Keyboard } from '../terminal/keyboard.js';
-import type { ModelRow, Schedule, Screen, Session, TurnEnd } from '../types.js';
+import type { Schedule, Screen, Session, TurnEnd } from '../types.js';
 import { loopText, type Reason } from './text.js';
 
 const minute = 60_000;
 
 /** The only caller of command is the terminal's keyboard branch. A timer can only end a read.
  * Mail, model calls, keyboard commands and scheduled turns share the terminal's serial queue. */
-export function repeat(session: Session, model: () => ModelRow, screen: Screen, env: NodeJS.ProcessEnv) {
+export function repeat(session: Session, screen: Screen, env: NodeJS.ProcessEnv) {
   const text = loopText(env);
   let reason: Reason | undefined = 'resume', failures = 0;
-  const native = () => !!programOf(model().id, model().provider);
   let pending = !!session.schedule;
   async function show(mode: 'check' | 'accept' | 'tick' = 'check') {
     const plan = session.schedule;
     if (!plan) return screen.line('notice', text.off);
     const budget = session.loopBudget;
-    if (await budget.check(native(), mode === 'accept')) screen.line('notice', text.accepted);
+    if (await budget.check(mode === 'accept')) screen.line('notice', text.accepted);
     if (mode === 'check' && reason && ['paid', 'lost', 'turnsPerHour', 'turnsPerDay', 'tokensPerHour', 'tokensPerDay'].includes(reason))
       reason = 'ready';
     reason = budget.reason ?? reason;
     screen.line(reason && reason !== 'resume' ? 'warning' : 'notice',
-      text.line(plan, native(), reason, reason === 'storage' ? undefined : budget.daily));
+      text.line(plan, reason, reason === 'storage' ? undefined : budget.daily));
   }
 
   async function save(plan: Schedule | null, accept = false) {
@@ -72,7 +70,7 @@ export function repeat(session: Session, model: () => ModelRow, screen: Screen, 
     const budget = session.loopBudget;
     try {
       await poll();
-      if (await budget.begin(native())) {
+      if (await budget.begin()) {
         const period = plan.minutes * minute;
         const late = Math.max(0, Date.now() - plan.next);
         reason = 'storage';

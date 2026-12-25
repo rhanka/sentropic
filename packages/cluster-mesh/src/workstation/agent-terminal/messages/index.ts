@@ -1,6 +1,6 @@
 import { basename } from 'node:path';
 import { findProgram } from '../../local/module-process.js';
-import { ownEnvironment, type Env } from '../models/h2a.js';
+import { ownEnvironment, type Env } from './environment.js';
 import { TEXTS } from '../terminal/texts.js';
 import type { PeerMessage, MessageClient, PeerSession, Seat } from '../types.js';
 import { MessageProblem, NotWritten, openBridge, type Bridge } from './bridge.js';

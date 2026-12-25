@@ -27,7 +27,7 @@ function write(jobs: Review[], loop: object = { allowPaid: true }) {
 }
 async function used() {
   const ledger = loopBudget(sessionDirectory(folder, env), loopLimits(env));
-  await ledger.check(true);
+  await ledger.check();
   return ledger.daily.tokens;
 }
 

@@ -1,5 +1,5 @@
 import type { H2AEnvelope } from '../../local/h2a/types.js';
-import { ownEnvironment, type Env } from '../models/h2a.js';
+import { ownEnvironment, type Env } from './environment.js';
 
 /** `h2a_inbox` gives the messages without a look at their signature. */
 export type Verify = (envelope: Record<string, unknown>, from: string, box: string) => Promise<boolean>;
