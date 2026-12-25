@@ -9,6 +9,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { systemClock, type BrowserFrame, type BrowserRecord } from '../../src/broker/protocol.ts';
 import type { LiveRuntime } from './live/runtime.ts';
 import { brokerHeartbeatSql, type BrokerGenerationPool } from '../../src/server/broker-generation.ts';
+import type { PgControlStateStore } from '../../src/server/control-state-store.ts';
 import { WebSocket } from 'ws';
 import { on, once } from 'node:events';
 import pg from 'pg';
@@ -290,14 +291,14 @@ export function migrationJobFixture(suffix: 'mjp' | 'mjh') {
   // Drive the production claim, watchdog, barrier and heartbeat on exact ticks.
   // Only the clock is synthetic. The runtime owns its real PostgreSQL stores.
   async function timedSite(t: TestContext, brokerGenerationPool?: BrokerGenerationPool, keys?: ReturnType<typeof siteKeys>,
-    previousCookie?: string) {
+    previousCookie?: string, controlStateStore?: PgControlStateStore) {
     const clock = new Clock();
     let bootOffset = 0;
     let suspended = 0;
     // The Linux monotonic clock excludes sleep. BOOTTIME and UTC include it.
     Object.assign(clock, { monotonicMs: () => clock.now() - suspended });
     const live = await liveRuntime(t, { REMOTE_UI_DIST_DIR: 'src/ui/shell' }, { app: url(app), writer: url(writer) }, {
-      clock, brokerGeneration: undefined, brokerGenerationPool, controlStateStore: undefined,
+      clock, brokerGeneration: undefined, brokerGenerationPool, controlStateStore,
       qualifiedClock: { sample: () => ({ bootTimeMs: clock.now() + bootOffset, utcMs: clock.now(), utcErrorBoundMs: 0 }) },
     }, keys, previousCookie);
     const status = async () => (await health(live, 'healthz/control')).json();
