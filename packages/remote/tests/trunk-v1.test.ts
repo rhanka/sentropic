@@ -526,6 +526,23 @@ test('only an admitted workstation can send a canonical channel-zero summary, ig
   assert.equal(peer.closes, 0);
 });
 
+test('a summary sent after a key revocation never reaches the broker and the bye still ends the kill', async () => {
+  const { adapter, events, received } = harness();
+  const { peer } = connected(adapter);
+  peer.send(auth(challenge(peer.last('hello'))));
+  peer.send(stateApplied(peer));
+  const killDone = adapter.killAll({ revokeKey: true });
+  const { killId } = peer.last('kill');
+  peer.send({ v: 1, t: 'x-sx-summary', ch: 0, s: 3, sid: 'one', shareRevision: 'a'.repeat(22),
+    name: 'Review', state: 'waiting', lastLine: 'Ready', activity: 'waiting_human' });
+  peer.send({ v: 1, t: 'bye', ch: 0, s: 4, reason: 'killed', killId });
+  await killDone;
+  assert.deepEqual(received, []);
+  assert.equal(peer.closes, 1);
+  assert.equal(adapter.activeLinkCount(), 0);
+  assert.ok(events.includes('disconnected'));
+});
+
 test('M4 vectors preserve both sequences, both decisions and exact encoded credit', () => {
   const { peer, socket, received } = chatPeer();
   const { appToNode, nodeToApp, invalid } = sxWireVectors();
