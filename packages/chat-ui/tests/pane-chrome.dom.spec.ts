@@ -222,3 +222,21 @@ describe('chrome switching', () => {
   });
 });
 });
+
+it('folds only unavailable empty activity and lets the reader reopen it', async () => {
+  const words = {
+    title: '', navigation: 'Sessions', resize: 'Resize', expand: 'Expand', collapse: 'Collapse', open: 'Open',
+    decisions: 'Decisions', tracking: 'Tracking', activity: 'Decisions and tracking',
+    decisionsUnavailable: 'Decisions unavailable', trackingUnavailable: 'Tracking unavailable',
+  };
+  const props = { ...base, layout: 'rail' as const, decisions: [], tracking: [], sourceState: 'unavailable' as const, words };
+  const view = render(PortfolioPane, props);
+  const toggle = screen.getByRole('button', { name: words.activity });
+  expect(zones(view).activity.hidden).toBe(true);
+  await fireEvent.click(toggle);
+  expect(zones(view).activity.hidden).toBe(false);
+  await fireEvent.click(toggle);
+  expect(zones(view).activity.hidden).toBe(true);
+  await view.rerender({ ...props, tracking });
+  expect(zones(view).activity.hidden).toBe(false);
+});

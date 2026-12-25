@@ -14,6 +14,9 @@
   // the `--pane-split` custom property; the height formula and clamp live in
   // the stylesheet below, so no inline sizing declaration is needed.
   const activityId = $props.id();
+  const foldable = $derived(words?.activity && sourceState === 'unavailable' && !decisions.length && !tracking.length);
+  let expandedActivity = $state(false);
+  const folded = $derived(foldable && !expandedActivity);
   let split = $state(loadSplit());
 
   let paneEl: HTMLElement | undefined = $state();
@@ -60,16 +63,24 @@
   </div>
 {/snippet}
 {#snippet activity()}
-  <div id={activityId} data-zone="activity" class="paneActivity">
+  <div hidden={Boolean(folded)} id={activityId} data-zone="activity" class="paneActivity">
     <PaneActivity {words} {scope} {scopeLabel} {activeTab} {decisions} {tracking} {sourceState} {onTabChange} {onAnswer} {onOpenDossier} {onRetry} />
   </div>
 {/snippet}
 {#snippet paneFooter()}
-  <!-- A focusable ARIA window splitter is interactive and reports the size of the region it controls. -->
-  <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions (WAI-ARIA window splitter pattern) -->
-  <div role="separator" aria-controls={activityId} aria-valuetext={split + '%'} tabindex="0" aria-orientation="horizontal" aria-label={words?.resize ?? "Redimensionner la zone d'activité"}
-    aria-valuemin={PANE_SPLIT_MIN} aria-valuemax={PANE_SPLIT_MAX} aria-valuenow={split} class="paneSplit"
-    onkeydown={onSplitKeyDown} onpointerdown={onSplitPointerDown} onpointermove={onSplitPointerMove} onpointerup={onSplitPointerUp} onpointercancel={onSplitPointerUp}></div>
+  <div class="paneControls">
+    {#if foldable}
+      <button type="button" class="paneToggle" aria-expanded={!folded} aria-controls={activityId}
+        onclick={() => expandedActivity = !expandedActivity}>{words?.activity}<span aria-hidden="true"></span></button>
+    {/if}
+    {#if !folded}
+      <!-- A focusable ARIA window splitter is interactive and reports the size of the region it controls. -->
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions (WAI-ARIA window splitter pattern) -->
+      <div role="separator" aria-controls={activityId} aria-valuetext={split + '%'} tabindex="0" aria-orientation="horizontal" aria-label={words?.resize ?? "Redimensionner la zone d'activité"}
+        aria-valuemin={PANE_SPLIT_MIN} aria-valuemax={PANE_SPLIT_MAX} aria-valuenow={split} class="paneSplit"
+        onkeydown={onSplitKeyDown} onpointerdown={onSplitPointerDown} onpointermove={onSplitPointerMove} onpointerup={onSplitPointerUp} onpointercancel={onSplitPointerUp}></div>
+    {/if}
+  </div>
   {@render activity()}
 {/snippet}
 
@@ -121,8 +132,17 @@
   .paneTree { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
   .paneTree p { margin: 0; padding: .625rem .75rem; font-size: .8125rem; color: var(--st-semantic-text-secondary); overflow-wrap: anywhere; }
   .paneActivity { height: calc(clamp(20, var(--pane-split, 30), 50) * 1cqh); overscroll-behavior: contain; min-height: 0; overflow-y: auto; }
+  .paneControls { display: flex; }
+  .paneToggle {
+    display: flex; align-items: center; justify-content: center; gap: .75rem; min-height: 44px; padding: 0 .875rem;
+    background: transparent; color: var(--st-semantic-text-secondary); font: inherit; font-size: .8125rem; cursor: pointer;
+    border: none; border-block-start: 1px solid var(--st-semantic-border-subtle);
+  }
+  .paneToggle:only-child { width: 100%; }
+  .paneToggle span { width: .45rem; height: .45rem; border: solid currentColor; border-width: 1.5px 1.5px 0 0; transform: rotate(-45deg); }
+  .paneToggle[aria-expanded=true] span { transform: rotate(135deg); }
   .paneSplit {
-    flex: none; block-size: 44px; display: grid; place-items: center; min-inline-size: 0; cursor: row-resize; touch-action: none;
+    flex: 1; block-size: 44px; display: grid; place-items: center; min-inline-size: 0; cursor: row-resize; touch-action: none;
     background: transparent; border-block-start: 1px solid var(--st-semantic-border-subtle, #e5e7eb);
   }
   .paneSplit::before { content: ''; width: 2.5rem; height: 4px; border-radius: 2px; background: var(--st-semantic-border-strong); }
