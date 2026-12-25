@@ -3,7 +3,6 @@ import { mountRemote } from '../catalogue/index.ts';
 import type { ConnState } from '../catalogue/index.ts';
 import { readable } from '../catalogue/naming.ts';
 import type { ConnectBrowser } from '../catalogue/transport.ts';
-import { REQUEST_LIMIT_MS } from '../chat/reader.ts';
 import {
   hasRestrictiveLatch,
   readRecoverySuccessBody,
@@ -12,7 +11,9 @@ import {
 } from '../catalogue/conn-state.ts';
 import type { RecoveryOp } from '../catalogue/conn-state.ts';
 import { action, confirmation } from '../session-controls/view.ts';
-import { KILL_PATH, readKillResult, stoppedAt } from '../session-controls/kill.ts';
+import { stoppedAt } from '../session-controls/kill.ts';
+import { stopOrders } from '../session-controls/stop-order.ts';
+import type { StopNews } from '../session-controls/stop-order.ts';
 import type { StopIfIncarnation } from '../session-controls/view.ts';
 import { createBrowserStepUpClient } from '../step-up/client.ts';
 import type { RecoveryChallenge, StepUpCeremony, StepUpClientPort, StepUpFlowOutcome } from '../step-up/port.ts';
@@ -165,8 +166,8 @@ function mountRemoteShell(
   const header = siteHeader(doc, {
     email: session.email, organisation: readable(session.tenantId, session.userId),
     stop() {
-      // Pressed again while a stop is on its way: its progress is on the status line.
-      if (stopping) return;
+      // Pressed again while a stop is on its way: the same one leaves at once, and the card says where it is.
+      if (stops.pending) { stops.go(true); return; }
       killConfirm.hide();
       killConfirm.show('stop.explain');
     },
@@ -212,9 +213,9 @@ function mountRemoteShell(
   let enrollment: ReturnType<typeof enrollmentPage> | undefined;
   let remote: ReturnType<typeof mountRemote> | undefined;
   let connHint: ConnState | undefined;
-  const stopTexts = ['stop.sent', 'stop.unconfirmed', 'stop.noAnswer', 'stop.notSent', 'stop.signedOut'] as const;
-  // What the site answered to a stop, until its state says it. `link`: the connection of then.
-  let answered: { readonly stored: boolean; readonly link: number } | undefined;
+  const stopTexts = ['stop.noAnswer', 'stop.refused', 'stop.lifted', 'stop.notSent'] as const;
+  // The connection on which the site confirmed a stop of this page, until its state says it.
+  let confirmedOn: number | undefined;
   let links = 0;
   let drawn = '';
   // Recovery ceremony state: one pending recovery per connection, cleared by any restrictive latch.
@@ -276,6 +277,7 @@ function mountRemoteShell(
     if (disposed || signedOut) return;
     signedOut = true;
     header.dispose();
+    stops.dispose();
     cancelAuthReprobe();
     killConfirm.hide();
     cancelRecovery();
@@ -292,7 +294,7 @@ function mountRemoteShell(
   }
   // While the review is open, the page behind takes no key: neither the terminal nor the chat.
   let reviewing = false;
-  const killConfirm = confirmation(chrome, 'stop.confirm', 'stop.cancel', () => { void stopEverything(); }, undefined, {
+  const killConfirm = confirmation(chrome, 'stop.confirm', 'stop.cancel', () => { stops.place(); }, undefined, {
     onToggle(open) {
       reviewing = open;
       workspace.inert = open;
@@ -309,62 +311,37 @@ function mountRemoteShell(
     if (stopTexts.some((key) => shows(status, key))) status.textContent = '';
   }
 
-  // One stop at a time, until its answer is on screen. Never longer: after a recovery, the site must stop again.
-  let stopping = false;
   let siteRead = 0;
   let liftedStops = 0;
+  let sentAfter = 0;
   let recoveryChoices: HTMLButtonElement[] = [];
   let live = false;
-  function holdStops(held: boolean) {
-    stopping = held;
+  // The stop of this page. Never its keys: the site bans its own with them, and no passkey opens it again then.
+  const stops = stopOrders({
+    owner: [session.tenantId, session.userId], win: doc.defaultView, fetcher: fetchFn, schedule,
+    leaves() { sentAfter = liftedStops; },
+    changed: onStop,
+    signIn() { reprobeSession(false, 0); },
+  });
+
+  function onStop(news: StopNews) {
+    if (news === 'silent') setText(status, 'stop.noAnswer');
+    else clearStopText();
+    if (news === 'conflict') setText(status, 'stop.refused');
+    if (news === 'lifted') setText(status, 'stop.lifted');
+    // A lock lifted while the answer was on its way: what is on screen is newer than this answer.
+    if (news === 'confirmed' && sentAfter === liftedStops) confirmedOn = links;
+    remote?.stopChanged();
+    drawCard();
+  }
+
+  function holdStops() {
+    const held = stops.pending !== undefined;
     header.busy(held);
-    // No recovery starts while a stop is sent: their two answers would contradict each other.
+    // No recovery starts while a stop is on its way: their two answers would contradict each other.
     for (const choice of recoveryChoices) choice.disabled = held;
     recoveryFallback.disabled = held;
     recoveryRestart.disabled = held || !live;
-  }
-
-  async function stopEverything(): Promise<void> {
-    if (stopping) return;
-    holdStops(true);
-    killConfirm.hide();
-    setText(status, 'stop.sent');
-    const lifted = liftedStops;
-    // An emergency stop never waits for ever: past the limit it can be sent again. A second stop
-    // only sets the same locks again, and a late answer to this one is ignored.
-    const request = new AbortController();
-    const cancelLimit = schedule(REQUEST_LIMIT_MS, () => {
-      request.abort();
-      if (disposed || signedOut) return;
-      setText(status, 'stop.noAnswer');
-      holdStops(false);
-    });
-    try {
-      const res = await fetchFn(KILL_PATH, {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: { 'content-type': 'application/json' },
-        // Never the keys: the site bans its own with them, and no passkey opens it again then.
-        body: JSON.stringify({ revokeKey: false }),
-        signal: request.signal,
-      });
-      const result = res.ok ? readKillResult(await res.json().catch(() => null)) : null;
-      if (disposed || signedOut || request.signal.aborted) return;
-      // Only a clear answer says what happened: anything else may still have stopped the site.
-      if (!result) { setText(status, res.status === 401 ? 'stop.signedOut' : 'stop.unconfirmed'); return; }
-      // A lock lifted while the answer was read: what is on screen is newer than this answer.
-      if (lifted !== liftedStops) return;
-      answered = { stored: result.persisted, link: links };
-      drawCard();
-    } catch {
-      if (!disposed && !signedOut && !request.signal.aborted) setText(status, 'stop.unconfirmed');
-    } finally {
-      cancelLimit();
-      if (!request.signal.aborted) {
-        if (shows(status, 'stop.sent')) status.textContent = '';
-        holdStops(false);
-      }
-    }
   }
 
   // The success text follows the state on screen, never the answer alone: a site that does not serve yet is not open again.
@@ -380,16 +357,17 @@ function mountRemoteShell(
   // Reads the state of the site (display hint only, zero trust).
   function renderConnState(hint: ConnState) {
     const before = connHint?.latches;
-    if (before && ((before.killed && !hint.latches.killed) || (hasRestrictiveLatch(before) && !hasRestrictiveLatch(hint.latches)))) {
-      liftedStops += 1;
-      answered = undefined;
-      clearStopText();
-    }
-    // The site says by itself that it is stopped: whatever became of our own request, it is done.
-    if (hint.latches.killed && !before?.killed && !stopping) clearStopText();
-    // Another connection, and no stop there: it was lifted meanwhile.
-    if (answered && !hint.latches.killed && answered.link !== links) answered = undefined;
+    // A stop that was not written yet, and that another server does not know, was forgotten: nobody lifted it.
+    const lifted = before && connHint!.persisted &&
+      ((before.killed && !hint.latches.killed) || (hasRestrictiveLatch(before) && !hasRestrictiveLatch(hint.latches)));
+    if (lifted) liftedStops += 1;
+    // The site says by itself that it is stopped, or that it is not any more.
+    if (lifted || (hint.latches.killed && !before?.killed)) clearStopText();
+    // It says it now, or another connection knows of no stop: it was lifted meanwhile.
+    if (lifted || hint.latches.killed || confirmedOn !== links) confirmedOn = undefined;
     connHint = hint;
+    // The site has written it: the answer to this page ends its wait at once.
+    if (written(hint)) stops.go(true);
     if (!notice.hidden && noticeLifted) {
       // Closed again since: what was opened is no longer.
       if (hint.latches[recoveryTarget()]) notice.hidden = true;
@@ -399,22 +377,30 @@ function mountRemoteShell(
     drawCard();
   }
 
+  /** The site says that it has written the stop: the one of this page, as long as this page waits for one. */
+  function written(hint = connHint): boolean {
+    const mine = stops.pending;
+    return hint !== undefined && hint.latches.killed && hint.persisted && (!mine || hint.orderId === mine.orderId);
+  }
+
   /**
    * One card for a stop and for a quarantine, each with the passkey that lifts it. A site that only holds needs nobody: it
    * has no card. The site says its state again every two seconds: the card is drawn again only when it says something else.
    */
   function drawCard() {
     const latches = connHint?.latches;
-    const stored = latches?.killed ? connHint!.persisted : answered?.stored;
+    const mine = stops.pending;
     const said: { key: MessageKey; values?: Values }[] = [];
-    if (stored) said.push(stoppedAt(doc, connHint?.latches.killed && connHint.lastStop?.reason === 'owner-kill' ? connHint.lastStop.at : undefined));
-    // Cut everywhere, and not written yet. The site takes a passkey only once it is.
-    else if (stored === false) said.push({ key: 'stop.writing' });
-    const lifts: RecoveryOp[] = connHint?.persisted && !connHint.brokerFencePending
+    if (written()) said.push(stoppedAt(doc, connHint?.lastStop?.reason === 'owner-kill' ? connHint.lastStop.at : undefined));
+    // Not written yet, or the site has not heard of it. It takes a passkey only once it is.
+    else if (mine || latches?.killed) said.push({ key: 'stop.writing' });
+    else if (confirmedOn !== undefined) said.push({ key: 'stop.done' });
+    const settled = !mine && connHint?.persisted;
+    const lifts: RecoveryOp[] = settled && !connHint!.brokerFencePending
       ? [...(latches?.killed ? ['reactivate'] as const : []), ...(latches?.quarantined ? ['unquarantine'] as const : [])] : [];
-    const waits = latches && hasRestrictiveLatch(latches) && connHint!.persisted && connHint!.brokerFencePending;
+    const waits = settled && latches && hasRestrictiveLatch(latches) && connHint!.brokerFencePending;
     const next = JSON.stringify([said.map(({ key, values }) => t(doc, key, values)), latches?.quarantined, lifts, waits]);
-    if (next === drawn) return;
+    if (next === drawn) { holdStops(); return; }
     drawn = next;
     const focused = latchBanner.contains(doc.activeElement);
     recoveryChoices = [];
@@ -425,7 +411,7 @@ function mountRemoteShell(
     if (lifts.includes('unquarantine')) recoveryButton('unquarantine');
     if (waits) latchBanner.append(line('terminal.resuming'));
     if (focused) recoveryChoices[0]?.focus();
-    holdStops(stopping);
+    holdStops();
   }
 
   function line(key: MessageKey, values?: Values): HTMLElement {
@@ -491,7 +477,7 @@ function mountRemoteShell(
   // The recovery path is explicit 2FA: same blank popup + start ticket + /auth/step-up/start,
   // then the frozen endpoint. A recovery never retries an acquire and never restores a grant.
   function startRecovery(op: RecoveryOp) {
-    if (disposed || signedOut || stopping || (recoveryRequest && !recoveryDetached)) return;
+    if (disposed || signedOut || stops.pending || (recoveryRequest && !recoveryDetached)) return;
     dropReview();
     // A previous ceremony ending may have left a stale poll flag behind: reset the
     // chain so this attempt's own poll starts (R2-MINOR-2). The only attempt that can still
@@ -800,6 +786,7 @@ function mountRemoteShell(
   } else remote = mountRemote(workspace, {
     connect: options.connect, terminal: options.terminal, stopIfIncarnation: options.stopIfIncarnation,
     fetchImpl: fetchFn, stepUp, autoReconnect: true, schedule: options.schedule,
+    stopping: () => confirmedOn !== undefined || stops.pending !== undefined,
     onRecoverChallenge,
     onRecoverRefused,
     onUnlinked() {
@@ -839,8 +826,10 @@ function mountRemoteShell(
       if (live) {
         cancelAuthReprobe();
         sessionWorks();
+        // Before anything opens on a new connection, and whichever server is behind it.
+        stops.go(!detail);
       }
-      holdStops(stopping);
+      holdStops();
       // The challenge belongs to the connection that asked for it: it died with it.
       if (next !== 'live' && recoveryRequest) {
         cancelRecovery();
@@ -852,10 +841,14 @@ function mountRemoteShell(
       }
     },
   });
+  // A stop that this page did not see the end of, before it was loaded again.
+  drawCard();
+  stops.go();
   return {
     dispose() {
       disposed = true;
       header.dispose();
+      stops.dispose();
       cancelAuthReprobe();
       killConfirm.hide();
       cancelRecovery();
