@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { GONE_MS } from '../src/ui/catalogue/absence.ts';
 import { AWAY_MS } from '../src/ui/terminal/view.ts';
 import { terminal } from './fixtures/broker/scenario.ts';
 import { address, browserFixture, button, opened, snapshotEnd, snapshotPart, work } from './fixtures/ui/browser.ts';
@@ -8,7 +9,7 @@ import { mountRemote } from '../src/ui/catalogue/index.ts';
 import { messages } from '../src/ui/i18n/messages.ts';
 
 const timeout = 5_000;
-const CUT = messages['terminal.cut'].en;
+const CUT = messages['workstation.gone'].en;
 const offline = (catSeq: number) => ({ t: 'cat.snapshot.end', ch: 1, catSeq, nodeId: 'desk', snapId: 'cut', partCount: 0,
   totalRows: 0, truncatedRows: 0, offline: true }) as const;
 
@@ -200,20 +201,21 @@ test('a control withdrawn during the cut does not come back with the workstation
   assert.equal(back.socket.all('term.in').length, 0);
 });
 
-test('after the longest return of a link the page says so, keeps the content, and still resumes, without control', { timeout }, async t => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
+test('after two minutes the terminal says what to run on the workstation, keeps the content, and still resumes, without control', { timeout }, async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   const j = await joined(t);
   j.drop();
-  j.s.clock.advance(AWAY_MS);
-  t.mock.timers.tick(AWAY_MS);
+  j.s.clock.advance(GONE_MS);
+  t.mock.timers.tick(GONE_MS - 1);
   j.pump();
-  assert.deepEqual(j.shown(), { panels: 1, text: 'before the cut', status: messages['terminal.away'].en });
+  assert.deepEqual(j.shown(), { panels: 1, text: 'before the cut', status: CUT });
+  t.mock.timers.tick(1);
+  assert.deepEqual(j.shown(), { panels: 1, text: 'before the cut', status: messages['workstation.late'].en });
   const back = j.s.node();
   back.opened();
   back.catalogue();
   j.output(back, 2, ', after it');
-  assert.deepEqual(j.shown(), { panels: 1, text: 'before the cut, after it',
-    status: 'Control was released during the cut.' });
+  assert.deepEqual(j.shown(), { panels: 1, text: 'before the cut, after it', status: 'Viewing only' });
   j.type();
   assert.equal(back.socket.all('term.in').length, 0, 'the control ended with the 30 seconds');
   assert.equal(button(j.f.root, 'Take control again').disabled, false);

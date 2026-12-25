@@ -62,7 +62,7 @@ test('should open the typing again in one tap, once the person has looked at the
   type('c');
   assert.deepEqual(typed(), [[1, 'a'], [1, 'c']], 'nothing goes twice, and the numbers follow the ones of the site');
   receive(ack(1, 'uncertain'), control('released', 1));
-  assert.deepEqual([status(), button(root, says('control.checked')).disabled], [says('control.released'), false]);
+  assert.deepEqual([status(), button(root, says('control.checked')).disabled], [says('control.unsure'), false]);
   button(root, says('control.checked')).click();
   receive(control('granted', 2));
   assert.equal(status(), says('control.granted'));
@@ -79,7 +79,7 @@ test('should never say that the person has control while the typing is closed', 
   after(() => view.back());
   assert.equal(status(), says('control.granted'));
   after(() => view.suspend());
-  after(() => view.resume());
+  after(() => { view.resume(); view.served(); });
   receive(opened);
   assert.equal(status(), says('terminal.inputChecking'));
   receive(synced(0));
@@ -103,6 +103,7 @@ test('a text sent while the whole screen comes again never leaves by itself late
   // The page itself was cut. The site can check the last keys after the screen is there.
   view.suspend();
   view.resume();
+  view.served();
   receive({ ...opened, gap: true, latestSeq: 20 });
   press();
   receive(out(20), synced(0));
@@ -159,20 +160,32 @@ test('should bring the place of the next letter in sight once the program has dr
   }
 });
 
-test('should say why control went during a cut, and offer to take it again', (t) => {
+test('should say nothing of the control that a cut ended, unless the last message can be missing, and offer to take it again', (t) => {
   const { receive, status, view, root, type } = terminal(t);
+  const cut = (...said: object[]) => {
+    view.hold();
+    const before = status();
+    receive(...said);
+    assert.equal(status(), before, 'the sentence of the cut stays');
+    view.back();
+    receive(opened);
+  };
   type('a');
-  view.hold();
-  const cut = status();
-  receive(ack(1, 'refused'), control('lost-link', 1));
-  assert.equal(status(), cut, 'the sentence of the cut stays');
-  view.back();
-  receive(opened);
-  assert.deepEqual([status(), button(root, says('control.takeAgain')).disabled], [says('control.lost-link'), false]);
+  cut(ack(1, 'refused'), control('lost-link', 1));
+  assert.deepEqual([status(), button(root, says('control.takeAgain')).disabled], [says('control.released'), false]);
   button(root, says('control.takeAgain')).click();
   receive(control('granted', 2));
+  type('b');
+  cut(control('lost-link', 2));
+  assert.deepEqual([status(), button(root, says('control.checked')).disabled], [says('control.unsure'), false], 'nothing says that it arrived');
+  button(root, says('control.checked')).click();
+  receive(control('granted', 3));
+  cut(control('lost-link', 3));
+  assert.equal(status(), says('control.released'), 'the person has looked');
+  button(root, says('control.takeAgain')).click();
+  receive(control('granted', 4));
   button(root, says('control.release')).click();
-  receive(control('released', 2));
+  receive(control('released', 4));
   assert.deepEqual([status(), button(root, says('control.take')).disabled], [says('control.released'), false], 'who gives it back knows why');
 });
 
@@ -180,7 +193,7 @@ test('should say after a cut that the site still keeps the control of this page,
   t.mock.timers.enable({ apis: ['Date'] });
   const { receive, status, view, asked } = terminal(t);
   const refused = () => { view.acquire(); receive(control('refused-held')); return status(); };
-  const cut = (...said: object[]) => { view.suspend(); view.resume(); receive(opened, ...said); };
+  const cut = (...said: object[]) => { view.suspend(); view.resume(); view.served(); receive(opened, ...said); };
   cut(control('released', 1));
   const before = asked();
   view.acquire();
@@ -206,6 +219,7 @@ test('should hold a request for control until the site answers one, whatever com
   const { receive, view, asked } = terminal(t);
   view.suspend();
   view.resume();
+  view.served();
   receive(opened, control('released', 1));
   const before = asked();
   // The workstation has not confirmed the last keys yet: some output is lost, then its link is cut.
@@ -425,8 +439,8 @@ test('a cut speaks alone: a repair says nothing during it, and has all its time 
     t.mock.timers.tick(OPEN_TIMEOUT_MS - 1);
     view[cut]();
     t.mock.timers.tick(OPEN_TIMEOUT_MS);
-    assert.deepEqual([status(), retry.hidden], [says(cut === 'hold' ? 'terminal.cut' : 'terminal.resuming'), true]);
-    if (cut === 'hold') view.back(); else view.resume();
+    assert.deepEqual([status(), retry.hidden], [says(cut === 'hold' ? 'workstation.gone' : 'terminal.resuming'), true]);
+    if (cut === 'hold') view.back(); else { view.resume(); view.served(); }
     receive(...repair(8));
     t.mock.timers.tick(OPEN_TIMEOUT_MS - 1);
     assert.equal(retry.hidden, true);
@@ -462,6 +476,7 @@ test('a repair after a cut offers control to nobody who has it, and no Ctrl-C le
   const told: string[] = [];
   view.suspend();
   view.resume();
+  view.served();
   receive(...repair(8));
   type('\x03');
   assert.deepEqual([send.textContent, send.disabled, typed()], [says('terminal.send'), true, []]);
@@ -517,6 +532,7 @@ test('a key refused while the terminal opens again closes the keys until the out
     const { receive, root, type, view } = terminal(t);
     view.suspend();
     view.resume();
+    view.served();
     receive({ ...opened, latestSeq: 5 }, synced(0));
     type('a');
     assert.deepEqual(frames.map((frame) => { receive(frame); return !button(root, '1').disabled; }), open);
@@ -533,6 +549,7 @@ test('after a cut, the keys that a repair had closed open with the last line tha
     receive(missed(1));
     view.suspend();
     view.resume();
+    view.served();
     assert.deepEqual([{ ...opened, latestSeq }, ...frames].map((frame) => { receive(frame); return !button(root, '1').disabled; }), open);
   }
 });

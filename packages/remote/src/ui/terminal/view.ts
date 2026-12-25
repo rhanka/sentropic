@@ -1,5 +1,6 @@
 import type { BrowserFrame, Opened, StepUpPendingFrame } from '../../broker/protocol.ts';
 import { stepUpPendingState } from '../../broker/protocol.ts';
+import type { Absence } from '../catalogue/absence.ts';
 import { serves } from '../catalogue/conn-state.ts';
 import type { ConnStateHint } from '../catalogue/conn-state.ts';
 import { inputBytes, inputRecords, ordinal, recordBytes } from '../../broker/flow.ts';
@@ -80,8 +81,8 @@ interface Options {
   getConnState?: () => ConnStateHint | undefined;
   /** The list says that the workstation of this terminal is not connected. */
   away?: () => boolean;
-  /** Everything was stopped, the program of the workstation too, and none has come since. */
-  halted?: () => boolean;
+  /** What the page says of that workstation while it is gone. */
+  absence?: () => Absence | undefined;
   /** What was written here and has not been sent. It outlives this terminal. */
   draft?: Draft;
   /** The session left the site: nothing that was written for it stays. */
@@ -135,7 +136,7 @@ const PASSING: Partial<Readonly<Record<ExitReason, MessageKey>>> = {
 export const OPEN_TIMEOUT_MS = 10_000;
 /** An opening that the site refuses for now is asked again by itself after each of these waits, then after the last one again, as long as it takes. */
 export const RETRY_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 15_000, 30_000] as const;
-/** A workstation whose link broke without a word is back at most this long after. A control lasts 30 s. */
+/** A workstation whose link broke with the one of its site is back at most this long after. A control lasts 30 s. */
 export const AWAY_MS = 47_000;
 /** The site keeps the control of a page whose link was cut this long, and lets nobody have it. */
 const KEPT_MS = 30_000;
@@ -250,7 +251,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   let answering = false;
   let afterSeq: number | null = null;
   let receivedSegBytes = 0;
-  let recovery: { parts: Uint8Array[]; length: number; through?: number } | undefined;
+  let recovery: { parts: Uint8Array[]; length: number; through?: number; filled?: boolean } | undefined;
   let applying = false;
   // What the workstation has to send before it takes a key again. 0: nothing. A number: this record, the last one of an
   // opening. Infinity: its word on what is lost, then the whole screen. That word can wait until the program is quiet, and
@@ -275,6 +276,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   let cancelAway: (() => void) | undefined;
   // The site no longer knows this channel, or what it was painting is incomplete.
   let mustRequest = false;
+  // The link is back and the site does not serve on it yet: it cannot tell a stop that this page slept through.
+  let asleep = false;
   let waitForListing = false;
   let refused: Refusal | undefined;
   let cutAt: number | undefined;
@@ -297,7 +300,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     if (stuck) {
       if (!leaveOpen()) return;
       // Nothing was cut. On a new channel the workstation sends its screen at once, and control is asked for again.
-      fenceWrites('control.lost-link');
+      fenceWrites('control.released');
       lost = undefined;
       dropHalf();
       mapped = false;
@@ -402,8 +405,10 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   function standing(): MessageKey {
     if (paused()) return 'terminal.resuming';
     if (stuck) return epoch === undefined ? watching() : 'terminal.behindKeys';
-    if (epoch === undefined) return lost ?? (uncertain ? 'control.unsure' : watching());
+    // A control that ended with a cut has nothing to say for itself: its button is there.
+    if (epoch === undefined && lost && lost !== 'control.released') return lost;
     if (uncertain) return 'control.unsure';
+    if (epoch === undefined) return watching();
     if (syncing) return 'terminal.inputChecking';
     if (repairing()) return 'terminal.resuming';
     if (opening.going) return 'terminal.opening';
@@ -434,7 +439,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
 
   /** The same, when the site can still hold it. A late answer never passes for the one to the next request. */
   function leaveOpen(): boolean {
-    if (epoch !== undefined) fenceWrites('control.lost-link');
+    if (epoch !== undefined) fenceWrites('control.released');
     if (!send({ t: 'term.close', ch, sid })) return false;
     leaveChannel();
     return true;
@@ -511,8 +516,10 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       refused = undefined;
       settleOpen();
       if (mustRequest && !opened) empty();
-      say(opened ? 'terminal.resuming' : 'terminal.opening');
+      say(opened || asleep ? 'terminal.resuming' : 'terminal.opening');
     }
+    // The next word of the site is the answer, also to a person who tries: nothing leaves before it serves.
+    if (asleep) { awaitOpen('terminal.resuming'); refresh(); return; }
     mustRequest = false;
     credit = receiveWindow(ch, send);
     resuming = !!opened;
@@ -1174,7 +1181,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       clearPending();
       epoch = undefined;
       syncing = false;
-      lost = leaving ? undefined : `control.${frame.state}`;
+      lost = leaving ? undefined : frame.state === 'lost-link' ? 'control.released' : `control.${frame.state}`;
       if (frame.state !== 'released') keptUntil = 0;
       if (leaving) uncertain = leaving = false;
       stopRequest?.abort();
@@ -1285,20 +1292,15 @@ export function openTerminal(parent: HTMLElement, options: Options) {
 
   /**
    * The cause of its end passes: the sentence that told it gives way to the button that opens the session again, while the
-   * site serves. After a stop its workstation has to be back first: until then a person starts it again there, and the list
-   * is the way back.
+   * site serves. After a stop its workstation has to be back first: until then the list is the way back.
    */
   function offerAgain(linked = true) {
     if (!after) return;
     const hint = linked ? options.getConnState?.() : undefined;
-    const open = hint !== undefined && serves(hint);
-    const byStop = after === 'terminal.closedByStop';
-    const halted = open && options.halted?.() === true;
-    const offered = open && !halted && !(byStop && options.away?.());
-    const say = halted ? 'stop.restart' : offered || byStop ? after : undefined;
-    if (offered !== reopen.hidden && (!say || shows(status, say))) return;
-    if (say) setText(status, say);
+    const offered = hint !== undefined && serves(hint) && !(after === 'terminal.closedByStop' && options.away?.());
+    if (offered === !reopen.hidden) return;
     if (offered) {
+      setText(status, after);
       setText(reopen, 'terminal.reopen');
       reopen.hidden = false;
     } else settleOpen();
@@ -1364,18 +1366,37 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     }
     resuming = !!opened;
     mapped = waiting = syncing = false;
-    if (!onHold) {
-      onHold = true;
-      // A site that just started has named no workstation yet: it resumes, and its link with this one is not known to be lost.
-      if (!revoked) { say(opened && !listed ? 'terminal.resuming' : 'terminal.cut'); count(); }
-      const timer = setTimeout(() => {
-        if (!revoked) say('terminal.away');
-        refresh();
-      }, AWAY_MS);
-      (timer as unknown as { unref?: () => void }).unref?.();
-      cancelAway = () => clearTimeout(timer);
-    }
+    if (!onHold) startHold(!!opened && !listed);
     refresh();
+  }
+
+  /** `resumes`: the site has just started, and has named no workstation yet. Its link with this one is not known to be lost. */
+  function startHold(resumes: boolean) {
+    onHold = true;
+    if (!resumes) { absent(); return; }
+    if (!revoked) { say('terminal.resuming'); count(); }
+    const timer = setTimeout(() => { cancelAway = undefined; absent(); refresh(); }, AWAY_MS);
+    (timer as unknown as { unref?: () => void }).unref?.();
+    cancelAway = () => clearTimeout(timer);
+  }
+
+  /**
+   * The workstation is gone: the status says what the page says of it, and gives it back. A terminal that a stop closed waits
+   * for it too. One that resumes still can, until the page itself has waited for too long.
+   */
+  function absent(): Absence | undefined {
+    const missing = options.absence?.();
+    if (after === 'terminal.closedByStop' && shows(status, after)) {
+      setText(status, missing ? [after, missing] : after);
+      return missing;
+    }
+    if (!onHold || (cancelAway && missing !== 'workstation.late') || revoked || ended) return undefined;
+    cancelAway?.();
+    cancelAway = undefined;
+    mend();
+    const said = missing ?? 'workstation.gone';
+    say(said);
+    return said;
   }
 
   // The list of the workstation is back and still holds this session.
@@ -1491,7 +1512,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
           }
           if (frame.gap || recovery) {
             recovery ??= { parts: [], length: 0 };
-            setText(outputStatus, 'terminal.outputGap');
+            if (!recovery.filled) setText(outputStatus, 'terminal.outputGap');
             // The loss goes up to the last record: nothing is left to come before the program writes again.
             if (recovery.through !== undefined && recovery.through >= frame.latestSeq) { recovery = undefined; uncover(true); }
           }
@@ -1603,7 +1624,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
           refresh();
           return;
         case 'term.gap':
-          recovery = { parts: [], length: 0, through: frame.toSeq };
+          recovery = { parts: [], length: 0, through: frame.toSeq, filled: frame.filled };
           applying = false;
           behind = 0;
           mapped = false;
@@ -1611,7 +1632,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
           receivedSegBytes = 0;
           cancelStepUp();
           if (epoch !== undefined) note('terminal.resuming');
-          setText(outputStatus, 'terminal.outputLost');
+          if (!frame.filled) setText(outputStatus, 'terminal.outputLost');
+          else if (shows(outputStatus, 'terminal.outputGap') || shows(outputStatus, 'terminal.outputLost')) outputStatus.textContent = '';
           surface.reset();
           emptied++;
           refresh();
@@ -1636,7 +1658,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
           if (frame.retryable && frame.resuming) {
             admit();
             settleOpen();
-            fenceWrites('control.lost-link');
+            fenceWrites('control.released');
             if (frame.code === 'broker-superseded') waitForListing = true;
             settling = undefined;
             mapped = false;
@@ -1685,11 +1707,15 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       const refusal = refusalOf(lock, true);
       if (!refused || (refused.way === 'retry' && (first || refused.say !== refusal.say))) refuse(refusal);
     },
-    /** The site serves again: it has made sure of its place, or the quarantine is over. */
+    /** The site serves, for the first time on this link or again: it has made sure of its place, or the quarantine is over. */
     served() {
       if (disposed || ended) return;
+      const wakes = asleep;
+      asleep = false;
       // Its workstation comes back after it: before the list names this session, the site could only refuse.
-      if (refused?.way === 'retry' && options.away?.()) hold(); else askAgain();
+      if (refused?.way === 'retry' && options.away?.()) hold();
+      else if (wakes && !onHold) request();
+      else askAgain();
     },
     // r4 (M8): controlGrant became false or the state generation changed on this connection —
     // grants, ceremonies and leases are invalidated immediately at the UI too.
@@ -1715,6 +1741,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     },
     hold,
     back,
+    absent,
     suspend() {
       offerAgain(false);
       if (disposed || ended) return;
@@ -1724,13 +1751,15 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       listed = false;
       endHold();
       submission.lose();
+      // The site forgets every channel of a link that is gone.
+      mustRequest = true;
       mapped = false;
       waiting = false;
       syncing = false;
       if (recovery || applying) {
         dropHalf();
         empty();
-        fenceWrites('control.lost-link');
+        fenceWrites('control.released');
       }
       settleOpen();
       credit = receiveWindow(ch, () => false);
@@ -1742,25 +1771,17 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       }
       refresh();
     },
+    /** The link is back, and what was asked on the former one is gone. `served` asks again: a stop is told by then. */
     resume() {
       if (disposed || ended) return;
       keptUntil = Math.min(keptUntil, Date.now() + KEPT_MS);
-      mapped = false;
-      waiting = false;
-      syncing = false;
+      mapped = waiting = syncing = false;
+      asleep = mustRequest = true;
       dropConnectionCeremony();
-      // Another connection does not end a quarantine: the site says when it is over.
-      if (revoked) { refuse(refusalOf('node-quarantined', true)); return; }
+      endHold();
       // Another server may not have the workstation yet. Only back() on a matching
       // catalogue row can request this cursor on the new connection.
-      if (waitForListing) {
-        onHold = mustRequest = true;
-        say('terminal.resuming');
-        // That row may never come: the person can then ask, and hears why not.
-        awaitOpen('terminal.resuming');
-        refresh();
-        return;
-      }
+      if (waitForListing) startHold(true);
       request();
     },
     disconnected() { finish('link.closed'); },

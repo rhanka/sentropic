@@ -209,6 +209,7 @@ function openings(t: TestContext, terminal: MountTerminal) {
       f.sockets.at(-1)!.handlers.close();
       button(f.root, 'Reconnect').click();
       f.sockets.at(-1)!.ready();
+      f.sockets.at(-1)!.serves();
     },
   };
 }
@@ -473,6 +474,7 @@ test('gap recovery credits fragments but paints only a complete host screen with
   socket.handlers.close();
   button(f.root, 'Reconnect').click();
   f.sockets[1].ready();
+  f.sockets[1].serves();
   assert.deepEqual(f.sockets[1].sent.at(-2), {
     t: 'term.open', ch: 2, nodeId: 'desk', sid: work.sid, mode: 'observe',
     afterSeq: null, receivedSegBytes: 0, cols: 42, rows: 18,
@@ -495,7 +497,8 @@ test('should name every way the broker ends control, and give the control back t
     button(f.root, 'Take control').click();
     socket.emit({ ...address, t: 'term.ctl.state', state: 'granted', epoch: 1 });
     socket.emit({ ...address, t: 'term.ctl.state', state, epoch: 1 });
-    assert.ok(f.root.textContent!.includes(messages[`control.${state}`].en), state);
+    // A cut has its own sentence, while it lasts.
+    assert.ok(f.root.textContent!.includes(messages[state === 'lost-link' ? 'control.released' : `control.${state}`].en), state);
     assert.equal(button(f.root, 'Take control again').disabled, false, state);
   }
 });
@@ -543,6 +546,7 @@ test('an open grants its window at once, survives a cut and offers a retry when 
   const channel = (index: number, ch = 2) => f.sockets[index].sent.filter((record) => record.ch === ch).map((record) => record.t);
   const list = (index: number) => {
     f.sockets[index].ready();
+    f.sockets[index].serves();
     f.sockets[index].emit(snapshotPart(1, 'desk', 'a', [work]));
     f.sockets[index].emit(snapshotEnd(2, 'desk', 'a'));
   };
@@ -597,6 +601,7 @@ test('a write finished after a cut credits nothing on the next connection', asyn
   view.receive({ ...address, v: 1, s: 2, t: 'term.out', firstSeq: 1, lastSeq: 1, seg: 0, segLast: true, dataB64: btoa('x') });
   view.suspend();
   view.resume();
+  view.served();
   const before = sent.length;
   written[0]();
   assert.equal(sent.length, before);
@@ -637,6 +642,7 @@ test('another try after a resume without an answer gives up control and keeps th
   view.receive({ ...address, v: 1, s: 3, t: 'term.ctl.state', state: 'granted', epoch: 7 });
   view.suspend();
   view.resume();
+  view.served();
   const resumes = () => sent.filter((record) => record.t === 'resume').map(({ ch, epoch, afterSeq }) => [ch, epoch, afterSeq]);
   assert.deepEqual(resumes(), [[2, 7, 5]]);
   t.mock.timers.tick(OPEN_TIMEOUT_MS);
@@ -660,6 +666,7 @@ test('a control withdrawn while the terminal opens again is said once it is open
   view.receive({ ...address, v: 1, s: 2, t: 'term.ctl.state', state: 'granted', epoch: 7 });
   view.suspend();
   view.resume();
+  view.served();
   view.grantRevoked();
   assert.deepEqual(shown(), [messages['terminal.resuming'].en]);
   t.mock.timers.tick(OPEN_TIMEOUT_MS);

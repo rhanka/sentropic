@@ -22,29 +22,27 @@ export const messages = {
   // Stop everything
   'stop.all': { en: 'Stop all', fr: 'Tout arrêter' },
   'stop.allName': { en: 'Stop all remote control', fr: 'Tout arrêter : contrôle à distance' },
-  'stop.sent': { en: 'Stop requested. Waiting for the answer…', fr: 'Arrêt demandé. En attente de la réponse…' },
   'stop.confirm': { en: 'Confirm stop all', fr: 'Confirmer l’arrêt' },
-  'stop.confirmRevoke': { en: 'Confirm stop and revoke', fr: 'Confirmer l’arrêt et la révocation' },
   'stop.cancel': { en: 'Cancel', fr: 'Annuler' },
-  'stop.explain': { en: 'Cuts remote access here and asks connected workstations to cut it too. Local programs keep running. Restarting may need someone at the workstation.', fr: 'Coupe l’accès distant ici et demande aux postes connectés de le couper aussi. Les programmes du poste continuent. Pour redémarrer, il faudra peut-être aller au poste.' },
-  'stop.revokeEffect': { en: 'Only if compromised. Permanently revokes the key this site trusts, and the keys of connections active or being checked. The workstation will need a new key.', fr: 'Seulement en cas de compromission. Révoque définitivement la clé que ce site accepte, et celles des connexions actives ou en cours de vérification. Le poste aura besoin d’une nouvelle clé.' },
-  'stop.revokeKey': { en: 'Also revoke the keys. Permanent. Only if compromised.', fr: 'Révoquer aussi les clés. Définitif. Seulement en cas de compromission.' },
-  'stop.signedOut': { en: 'Not stopped: your session ended. Sign in, then stop again.', fr: 'Pas arrêté : ta session a expiré. Connecte-toi, puis arrête de nouveau.' },
-  'stop.unconfirmed': { en: 'Stop unconfirmed. Try again. On the workstation: h2a remote kill', fr: 'Arrêt non confirmé. Réessaie. Sur le poste : h2a remote kill' },
-  'stop.noAnswer': { en: 'No answer: everything may not be stopped. Try again, or run on your workstation: h2a remote kill', fr: 'Pas de réponse\u00a0: tout n’est peut-être pas arrêté. Réessaie, ou lance sur ton poste\u00a0: h2a remote kill' },
+  // The stop is one of the site alone: nothing is said of the workstation.
+  'stop.explain': { en: 'Cuts remote access here. To reopen it, you will need your passkey.', fr: 'Coupe l’accès distant ici. Pour rouvrir, il faudra ta passkey.' },
+  // Next to « not recorded yet »: the page goes on by itself, and nobody has to wait for it.
+  'stop.noAnswer': {
+    en: 'No answer: everything may not be stopped. This page sends the stop again by itself. You can also run on your workstation: h2a remote kill',
+    fr: 'Pas de réponse\u00a0: tout n’est peut-être pas arrêté. Cette page renvoie l’arrêt toute seule. Tu peux aussi lancer sur ton poste\u00a0: h2a remote kill',
+  },
+  'stop.refused': { en: 'The site refused this stop. Stop everything again.', fr: 'Le site a refusé cet arrêt. Arrête tout de nouveau.' },
+  'stop.lifted': { en: 'This stop has been lifted since.', fr: 'Cet arrêt a été levé depuis.' },
   'stop.notSent': { en: 'The stop was not sent.', fr: 'L’arrêt n’a pas été envoyé.' },
-  // The site cut everything, and writes it after: until then a restart could forget it.
+  // Until the site has written it, a restart could forget it: the page keeps it and sends it again.
   'stop.writing': { en: 'Stopping, not recorded yet…', fr: 'Arrêt en cours, pas encore enregistré…' },
   'stop.done': { en: 'You stopped everything', fr: 'Tu as tout arrêté' },
   'stop.doneAt': { en: 'You stopped everything at {time}', fr: 'Tu as tout arrêté à {time}' },
   'stop.doneYesterday': { en: 'You stopped everything yesterday at {time}', fr: 'Tu as tout arrêté hier à {time}' },
   'stop.doneOn': { en: 'You stopped everything on {day} at {time}', fr: 'Tu as tout arrêté le {day} à {time}' },
-  // The stop ended the program of the workstation too, and its start clears what was shared.
-  'stop.restart': { en: 'Start Remote again on your workstation, then share your sessions again.', fr: 'Relance Remote sur ton poste, puis partage de nouveau tes sessions.' },
-  'stop.keyRequested': { en: 'Key revocation requested.', fr: 'Révocation de la clé demandée.' },
 
-  // A quarantine, and the lift of a lock
-  'lock.quarantined': { en: 'Two connections used the same key. Check the workstation. If the key was revoked, replace it and have the site trust the new one before you try again.', fr: 'Deux connexions ont utilisé la même clé. Vérifie le poste. Si la clé a été révoquée, remplace-la et fais accepter la nouvelle par le site avant de réessayer.' },
+  // A quarantine, and the lift of a lock. No passkey opens a site whose key was revoked: it takes a new installation.
+  'lock.quarantined': { en: 'Two connections used the same key. Check the workstation. If the key was revoked, the site will stay closed until a new installation.', fr: 'Deux connexions ont utilisé la même clé. Vérifie le poste. Si la clé a été révoquée, le site restera fermé jusqu’à une nouvelle installation.' },
   'recover.reactivate': { en: 'Reopen with my passkey', fr: 'Rouvrir avec ma passkey' },
   'recover.unquarantine': { en: 'Leave quarantine (passkey)', fr: 'Quitter la quarantaine (passkey)' },
   'recover.now.reactivate': { en: 'Reopening.', fr: 'Réouverture.' },
@@ -60,7 +58,7 @@ export const messages = {
   'recover.restart': { en: 'Start again', fr: 'Recommencer' },
   'recover.connection-lost': { en: 'The link was cut during the check. Start again.', fr: 'La connexion a été coupée pendant la vérification. Recommence.' },
   'recover.refused-state-changed': { en: 'The site changed during the check. Start again.', fr: 'Le site a changé pendant la vérification. Recommence.' },
-  'recover.key-rotation-required': { en: 'The workstation key is revoked. Renew the key pair first.', fr: 'La clé du poste est révoquée. Renouvelle d’abord la paire de clés.' },
+  'recover.key-rotation-required': { en: 'The workstation key is revoked. The site will stay closed until a new installation.', fr: 'La clé du poste est révoquée. Le site restera fermé jusqu’à une nouvelle installation.' },
   'recover.recovery-unavailable': { en: 'Not possible for now. Try again later.', fr: 'Impossible pour le moment. Réessaie plus tard.' },
   'recover.generic': { en: 'The site refused. Try again.', fr: 'Le site a refusé. Réessaie.' },
 
@@ -105,11 +103,10 @@ export const messages = {
   'control.releasing': { en: 'Releasing control…', fr: 'Libération du contrôle…' },
   'control.revoked': { en: 'Control revoked on this connection. Take control again with your passkey.', fr: 'Contrôle révoqué sur cette connexion. Reprends-le avec ta passkey.' },
   'control.granted': { en: 'You have control', fr: 'Tu as le contrôle' },
-  'control.unsure': { en: 'Typing is closed: first check your last input in the terminal.', fr: 'Frappe fermée : vérifie d’abord ta dernière saisie dans le terminal.' },
+  // The one thing to say after a cut: something left, and nothing says that it arrived. Typing is closed until the person has looked.
+  'control.unsure': { en: 'Check that your last message arrived.', fr: 'Vérifie que ton dernier message est bien arrivé.' },
   'control.released': { en: 'Viewing only', fr: 'Lecture seule' },
   'control.taken-back': { en: 'Control taken back on the workstation', fr: 'Contrôle repris sur le poste' },
-  // The site says it on return, whichever side was away.
-  'control.lost-link': { en: 'Control was released during the cut.', fr: 'Contrôle rendu pendant la coupure.' },
   'control.idle-released': { en: 'Control released after inactivity', fr: 'Contrôle rendu après inactivité' },
   // §4.3.2: the broker ended the lease at its deadline.
   'control.lease-expired': { en: 'Control ended: its time limit was reached', fr: 'Contrôle terminé : durée maximale atteinte' },
@@ -125,10 +122,6 @@ export const messages = {
   'sessions.close': { en: 'Close', fr: 'Fermer' },
   // An empty list says why, and what to do next.
   'sessions.loading': { en: 'Loading your sessions…', fr: 'Chargement de tes sessions…' },
-  'sessions.noWorkstation': {
-    en: 'Your workstation is not connected. Asleep or offline, it comes back by itself. If it restarted, start Remote again on the workstation.',
-    fr: 'Ton poste n’est pas connecté. En veille ou sans réseau, il revient tout seul. S’il a redémarré, relance Remote sur le poste.',
-  },
   'sessions.none': {
     en: 'Your workstation is connected, but no session is shared. After a restart, they have to be shared again on the workstation.',
     fr: 'Ton poste est connecté, mais aucune session n’est partagée. Après un redémarrage, il faut les partager de nouveau sur le poste.',
@@ -214,19 +207,24 @@ export const messages = {
   'pane.chatReady': { en: 'Conversation ready', fr: 'Conversation prête' },
   'pane.pending': { en: '{count} pending', fr: '{count} en attente' },
 
-  // Empty page
-  'empty.commands': {
-    en: "Run these commands in a terminal on the workstation. The agent then runs in the background. Replace 'SESSION_NAME' with the native session name.",
-    fr: "Exécute ces commandes dans un terminal sur le poste. L’agent tourne alors en arrière-plan. Remplace 'SESSION_NAME' par le nom natif de la session.",
+  // A workstation that is gone. The page waits for it, and never says that it will come back: after a while it says what to do there.
+  'workstation.gone': { en: 'Your workstation is not connected any more. Waiting for its return.', fr: 'Ton poste n’est plus relié. On attend son retour.' },
+  'workstation.late': {
+    en: 'Your workstation did not come back. On your workstation, run the command that resumes Remote.',
+    fr: 'Ton poste n’est pas revenu. Sur ton poste, lance la commande de reprise de Remote.',
   },
-  'empty.loading': { en: 'Checking workstations…', fr: 'Vérification des postes…' },
-  'empty.failed': { en: 'Couldn’t check workstations. Try again.', fr: 'Impossible de vérifier les postes. Réessaie.' },
+
+  // Empty page
   'empty.resuming': { en: 'The site resumes by itself.', fr: 'Le site reprend seul.' },
   'empty.none': { en: 'No workstation connected.', fr: 'Aucun poste connecté.' },
-  'empty.status': { en: 'On the workstation, this command says what is missing.', fr: 'Sur le poste, cette commande dit ce qui manque.' },
-  'empty.ask': { en: 'Not enrolled yet? Ask the person who runs this site for the enrolment command.', fr: 'Pas encore inscrit ? Demande la commande d’inscription à la personne qui gère ce site.' },
-  'empty.again': { en: 'Check again', fr: 'Vérifier de nouveau' },
-  'empty.incomplete': { en: 'The answer of this site is incomplete. Try again.', fr: 'La réponse de ce site est incomplète. Réessaie.' },
+  'empty.guide': { en: 'Commands to run on the workstation', fr: 'Commandes à lancer sur le poste' },
+  // The program of the workstation starts empty: it is started first, then each session is shared again, then it opens here.
+  'empty.lines': { en: 'In a terminal there, in this order. Line 1 is needed only once in each terminal.', fr: 'Dans un terminal, dans cet ordre. La ligne 1 ne sert qu’une fois par terminal.' },
+  'empty.redo': { en: 'If the workstation is not back after one minute, do lines 2 and 3 again.', fr: 'Si le poste n’est pas revenu au bout d’une minute, refais les lignes 2 et 3.' },
+  'empty.shareAgain': {
+    en: 'Once the workstation is back, share each session again, with its native name instead of SESSION_NAME. Then open it here.',
+    fr: 'Une fois le poste revenu, partage de nouveau chaque session, avec son nom natif à la place de SESSION_NAME. Ouvre-la ensuite ici.',
+  },
   'empty.copy': { en: 'Copy', fr: 'Copier' },
   'empty.copied': { en: 'Commands copied', fr: 'Commandes copiées' },
   'empty.copyFailed': { en: 'Select the commands and copy them manually.', fr: 'Sélectionne les commandes et copie-les manuellement.' },
@@ -264,7 +262,7 @@ export const messages = {
     en: 'The keys are closed: you do not have control. Select “{button}” at the top of this page.',
     fr: 'Touches fermées : tu n’as pas le contrôle. Choisis «\u00a0{button}\u00a0» en haut de cette page.',
   },
-  'terminal.keys.wait': { en: 'The keys are closed until the terminal is back.', fr: 'Touches fermées jusqu’au retour du terminal.' },
+  'terminal.keys.wait': { en: 'The keys are closed: the terminal is not ready.', fr: 'Touches fermées : le terminal n’est pas prêt.' },
   'terminal.command': { en: 'Type a command…', fr: 'Écris une commande…' },
   'terminal.sendLine': { en: 'Send line to terminal', fr: 'Envoyer une ligne au terminal' },
   'terminal.send': { en: 'Send', fr: 'Envoyer' },
@@ -321,11 +319,9 @@ export const messages = {
     fr: 'Cette page ne peut pas utiliser la taille que le poste donne pour ce terminal : ses lignes peuvent être mélangées ici. Change la taille de sa fenêtre sur le poste, puis rouvre la session.',
   },
   'terminal.interrupted': { en: 'Terminal recovery interrupted. Reopen this session.', fr: 'Reprise du terminal interrompue. Rouvre cette session.' },
-  // Nothing says why, nor whether it comes back. The time since then follows it.
-  'terminal.cut': { en: 'Link with your workstation lost', fr: 'Liaison avec ton poste perdue' },
+  // How long the link of this page, or its site, has been away.
   'terminal.seconds': { en: 'for {count} s', fr: 'depuis {count} s' },
   'terminal.minutes': { en: 'for {count} min', fr: 'depuis {count} min' },
-  'terminal.away': { en: 'Your workstation is not connected.', fr: 'Ton poste n’est pas connecté.' },
   // The site or the link comes back by itself, whatever the cause: nobody has anything to do.
   'terminal.resuming': { en: 'Resuming…', fr: 'Reprise en cours…' },
   // A repair that lasts. The button next to them opens the terminal again.

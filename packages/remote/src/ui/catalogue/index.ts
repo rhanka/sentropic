@@ -10,10 +10,11 @@ import { readRecoveryChallenge } from '../step-up/port.ts';
 import { openTerminal } from '../terminal/view.ts';
 import { createXterm } from '../terminal/xterm.ts';
 import type { MountTerminal } from '../terminal/xterm.ts';
-import { hasRestrictiveLatch, isRecoveryOp, readConnStateHint, resumes, serves } from './conn-state.ts';
+import { hasRestrictiveLatch, isRecoveryOp, readConnStateHint, resumes, serves, stoppedHere } from './conn-state.ts';
 import type { RecoveryOp } from './conn-state.ts';
 import { AUTH_CLOSE_CODES, connectBrowser, receiveWindow } from './transport.ts';
 import type { BrowserTransport, ConnectBrowser } from './transport.ts';
+import { absences } from './absence.ts';
 import { openable } from './rows.ts';
 import { catalogueView } from './view.ts';
 import { draftBook } from '../chat/drafts.ts';
@@ -55,8 +56,10 @@ export interface RemoteOptions {
   onRecoverRefused?: (reason?: string) => void;
   /** r3: a restrictive latch was set on this connection; pending ceremonies are cleared. */
   onRestrictiveTransition?: (hint: ConnState) => void;
-  /** Called when the authenticated view opens with no connected workstation, and when the person checks again. */
+  /** Called when the authenticated view opens with no connected workstation. */
   onUnlinked?: () => void;
+  /** The person stopped everything, and the site does not say yet what became of it: nothing opens before. */
+  stopping?: () => boolean;
 }
 
 const defaultSchedule = (delayMs: number, callback: () => void) => {
@@ -95,7 +98,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   list.append(header, notice);
   const nodes = element(list, 'st-chat-session-list');
   nodes.className = 'st-navShell__body st-appShell__panelRegion';
-  const empty = sessionEmptyState(doc, () => { options.onUnlinked?.(); });
+  const empty = sessionEmptyState(doc);
   const bar = Object.assign(doc.createElement('div'), { slot: 'header-actions', className: 'st-filterBar', hidden: true });
   const caption = doc.createElement('strong');
   const toolbar = Object.assign(doc.createElement('div'), { className: 'st-filterBar' });
@@ -108,7 +111,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   const conversation = Object.assign(doc.createElement('section'), { id: 'conversation', hidden: true });
   const tabs = doc.createElement('div');
   // The state comes last, and its height does not follow its words: the buttons before it stay under the finger.
-  bar.append(caption, toolbar, tabs, said);
+  bar.append(caption, toolbar, tabs, said, empty.guide);
   mainPanel.append(empty.panel, bar, conversation, detail);
   const workspace = Object.assign(doc.createElement('st-chat-code-workspace'), {
     layout: 'embedded', controlled: true, mainId: mainPanel.id, compactBreakpoint: 768, className: 'st-appShell__body',
@@ -137,10 +140,9 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   // The open session left the list. The list names it, until the person opens one.
   let left: { readonly nodeId: string; readonly sid: string; readonly name: string } | undefined;
   let activeRow: { row: CatalogueRow; ch: number; nodeId: string; sid: string } | undefined;
-  // Latest validated `conn.state` hint of the live connection (display hint only).
+  // Latest validated `conn.state` hint of the live connection (display hint only), and what the page goes by.
+  let siteState: ConnState | undefined;
   let lastConnState: ConnState | undefined;
-  // Everything was stopped, and no workstation has come since: the stop ended their programs too.
-  let halted = false;
   // The last stop of the owner that this page knows, once a site that serves has said its state.
   let stopAt: number | undefined;
   let heard = false;
@@ -162,6 +164,9 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   const win = doc.defaultView;
   const schedule = options.schedule ?? defaultSchedule;
   const catalogue = catalogueView(nodes, open);
+  /** The workstation of the open session, and under no name the one that is missed when none is there. */
+  const absent = absences(() => syncPane());
+  const absence = (nodeId: string) => catalogue.announced ? absent.told(nodeId) : undefined;
   const drafts = draftBook();
   const wideQuery = typeof win?.matchMedia === 'function' ? win.matchMedia('(min-width: 48rem)') : undefined;
   const isWide = () => wideQuery ? wideQuery.matches : (win?.innerWidth ?? 0) >= 768;
@@ -169,21 +174,29 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     const hint = lastConnState;
     // A stop or a quarantine: the card at the top of the page says it, with its way out. Nothing repeats it here.
     const closed = hint !== undefined && hasRestrictiveLatch(hint.latches);
-    const why = hint && resumes(hint) ? 'resuming' : halted && catalogue.announced ? 'halted' : undefined;
-    catalogue.hush(closed || why !== undefined);
-    empty.update(ready && !activeRow && !closed && (why ? !catalogue.size : catalogue.announced), catalogue.linked, catalogue.available, why);
-    if (ready && !activeRow && !closed && !why && !halted && !catalogue.linked && !unlinkedNotified) {
+    const resuming = hint !== undefined && resumes(hint);
+    // A site that holds cut its workstations itself, and a cut of this page says nothing of them.
+    if (ready && (closed || resuming)) absent.see([]);
+    else if (ready && catalogue.announced) {
+      absent.see([...(catalogue.linked ? [] : ['']), ...(activeRow && catalogue.away(activeRow.nodeId) ? [activeRow.nodeId] : [])]);
+    }
+    // The commands are only for what is said: beside a session, its terminal says it.
+    const missing = activeRow ? active?.absent() : absence('');
+    catalogue.hush(closed || resuming);
+    empty.update(ready && !activeRow && !closed && (resuming ? !catalogue.size : catalogue.announced), missing, catalogue.available, resuming);
+    if (ready && !activeRow && !closed && !resuming && !catalogue.linked && !unlinkedNotified) {
       unlinkedNotified = true;
       options.onUnlinked?.();
     }
-    // An empty list says why by itself. This line speaks for the rows on screen that the site does not confirm.
-    if (ready && (closed || (why && !catalogue.size))) status.textContent = '';
-    else if (ready && why) setText(status, why === 'resuming' ? 'terminal.resuming' : 'stop.restart');
+    // An empty list says why by itself. This line speaks for the rows on screen that the site does not confirm. Of a workstation
+    // that is gone the empty page speaks, or the open terminal: its rows only say that it is away.
+    if (ready && (closed || (resuming && !catalogue.size))) status.textContent = '';
+    else if (ready && resuming) setText(status, 'terminal.resuming');
     else if (ready && left && (catalogue.linked || !catalogue.size)) {
       const row = catalogue.row(left.nodeId, left.sid);
       setText(status, row && openable(row) ? 'sessions.replaced' : 'sessions.gone', { name: left.name });
-    } else if (ready && (catalogue.linked || !catalogue.size)) status.textContent = '';
-    else if (ready) setText(status, catalogue.announced ? 'sessions.noWorkstation' : 'sessions.loading');
+    } else if (ready && (catalogue.announced || !catalogue.size)) status.textContent = '';
+    else if (ready) setText(status, 'sessions.loading');
     notice.classList.toggle('st-navShell__body', status.textContent !== '');
     station.textContent = station.title = catalogue.station;
     list.hidden = Boolean(active) && !isWide() && !drawer;
@@ -284,9 +297,10 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
 
   function open(nodeId: string, row: CatalogueRow) {
     const now = active?.snapshot();
-    // A terminal that closed says to open it again from here. Until its workstation is back, it only says what to do.
-    const back = activeRow?.nodeId === nodeId && activeRow.sid === row.sid && (halted || (!now?.ended && !now?.refused));
-    if (!back && (!ready || !row.operable || row.excluded || row.instanceStatus === 'revoked')) return;
+    const stopped = lastConnState?.latches.killed === true;
+    // A terminal that closed says to open it again from here. While everything is stopped, its row only leads back to it.
+    const back = activeRow?.nodeId === nodeId && activeRow.sid === row.sid && (stopped || (!now?.ended && !now?.refused));
+    if (!back && (!ready || stopped || !row.operable || row.excluded || row.instanceStatus === 'revoked')) return;
     drawer = false;
     syncPane();
     if (back) { sessions.focus(); return; }
@@ -303,7 +317,8 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
       terminal: options.terminal ?? createXterm, stopIfIncarnation: options.stopIfIncarnation,
       stepUp: options.stepUp, close: closeTerminal, reconnect: renew, clock, forget: () => drafts.forget(nodeId, row.sid),
       reopen: () => open(nodeId, catalogue.row(nodeId, row.sid) ?? row),
-      getConnState: () => lastConnState, away: () => catalogue.away(nodeId), halted: () => halted, toolbar,
+      getConnState: () => lastConnState, away: () => catalogue.away(nodeId), toolbar,
+      absence: () => absence(nodeId),
       sessionAction(action) {
         if (activeRow !== current || drawer) return;
         intent('st-session-action', { id: (workspace as HTMLElement & { activeId?: string }).activeId, action });
@@ -407,9 +422,9 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     clearTimeout(announce);
     connection = undefined;
     // The hint belongs to the old connection; a fresh one arrives on the new socket.
-    lastConnState = undefined;
+    siteState = lastConnState = undefined;
     if (!preserveTerminal) {
-      halted = heard = false;
+      heard = false;
       stopAt = undefined;
       left = undefined;
       drafts.clear();
@@ -430,6 +445,42 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     if (at !== undefined && (serves(hint) || hint.latches.killed)) stopAt = at;
     heard ||= serves(hint);
     return missed;
+  }
+
+  /** Goes by what the site says of itself, and first by a stop of this page that the site does not say yet. */
+  function follow() {
+    const hint = options.stopping?.() ? stoppedHere(siteState) : ready ? siteState : undefined;
+    // Without a link or a word of the site, only a stop of this page says something.
+    if (!hint) return;
+    const previous = lastConnState;
+    lastConnState = hint;
+    // The names were waited for in vain while everything was closed here.
+    if (previous && !serves(previous) && serves(hint) && !catalogue.announced) awaitNames();
+    const stopped = sleptThrough(hint) || hint.latches.killed;
+    syncPane();
+    // Every hint re-evaluates the write controls (grant held / lease expiry).
+    active?.hintUpdated();
+    if (stopped) active?.restrict('killed');
+    else if (hint.latches.quarantined) active?.restrict('node-quarantined');
+    if (hasRestrictiveLatch(hint.latches)) {
+      // r4 (M8), edge-detected: a re-emit of the same latched state (e.g. an unrelated
+      // relevant change in the same latched state) is not a transition and must not
+      // cancel a pending recovery targeting that latch. Cancel only when a latch
+      // newly sets or the captured state generation changes under a pending record.
+      const latchChanged = !previous || previous.latches.killed !== hint.latches.killed ||
+        previous.latches.quarantined !== hint.latches.quarantined;
+      const generationChanged = previous?.stateGeneration != null && hint.stateGeneration != null &&
+        previous.stateGeneration !== hint.stateGeneration;
+      if (latchChanged || generationChanged) options.onRestrictiveTransition?.(hint);
+      return;
+    }
+    // r4 (M8): a state-generation change or a dropped controlGrant invalidates grants,
+    // ceremonies and leases on this connection (§4.3.8) — write controls disable now.
+    const grantDropped = previous?.controlGrant === true && hint.controlGrant === false;
+    const generationChanged = previous?.stateGeneration !== undefined &&
+      hint.stateGeneration !== undefined && hint.stateGeneration !== previous.stateGeneration;
+    if (grantDropped || generationChanged) active?.grantRevoked();
+    if (serves(hint) && !(previous && serves(previous))) active?.served();
   }
 
   function connectSocket(resetBackoff: boolean, preserveTerminal = false) {
@@ -461,6 +512,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
           awaitNames();
           options.onConnectionState?.('live');
           credit.grant();
+          if (options.stopping?.()) follow();
           if (preserveTerminal) active?.resume();
         },
         frame(frame, bytes) {
@@ -469,40 +521,11 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
             // r3b/r4: the browser reads the latch set (never a scalar state); the hint is display-only.
             const hint = readConnStateHint(frame);
             if (!hint) return;
-            const previous = lastConnState;
-            lastConnState = hint;
             // The credit granted at open was discarded while restricted; grant again so the broker publishes.
-            if (previous?.mode === 'restricted' && hint.mode === 'full') {
-              credit.grant();
-              if (!catalogue.announced) awaitNames();
-            }
-            const stopped = sleptThrough(hint) || hint.latches.killed;
-            halted ||= stopped;
-            syncPane();
+            if (siteState?.mode === 'restricted' && hint.mode === 'full') credit.grant();
+            siteState = hint;
             options.onConnectionState?.('live', { connState: hint });
-            // Every hint re-evaluates the write controls (grant held / lease expiry).
-            active?.hintUpdated();
-            if (stopped) active?.restrict('killed');
-            else if (hint.latches.quarantined) active?.restrict('node-quarantined');
-            if (hasRestrictiveLatch(hint.latches)) {
-              // r4 (M8), edge-detected: a re-emit of the same latched state (e.g. an unrelated
-              // relevant change in the same latched state) is not a transition and must not
-              // cancel a pending recovery targeting that latch. Cancel only when a latch
-              // newly sets or the captured state generation changes under a pending record.
-              const latchChanged = !previous || previous.latches.killed !== hint.latches.killed ||
-                previous.latches.quarantined !== hint.latches.quarantined;
-              const generationChanged = previous?.stateGeneration != null && hint.stateGeneration != null &&
-                previous.stateGeneration !== hint.stateGeneration;
-              if (latchChanged || generationChanged) options.onRestrictiveTransition?.(hint);
-              return;
-            }
-            // r4 (M8): a state-generation change or a dropped controlGrant invalidates grants,
-            // ceremonies and leases on this connection (§4.3.8) — write controls disable now.
-            const grantDropped = previous?.controlGrant === true && hint.controlGrant === false;
-            const generationChanged = previous?.stateGeneration !== undefined &&
-              hint.stateGeneration !== undefined && hint.stateGeneration !== previous.stateGeneration;
-            if (grantDropped || generationChanged) active?.grantRevoked();
-            if (serves(hint) && !(previous && serves(previous))) active?.served();
+            follow();
             return;
           }
           if (frame.t === 'ctl.recover.state') {
@@ -520,7 +543,6 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
           } else if (frame.t === 'cat.snapshot.part' || frame.t === 'cat.snapshot.end' || frame.t === 'cat.delta') {
             if (!catalogue.receive(frame)) return disconnect();
             if (frame.t !== 'cat.snapshot.part') {
-              if (!catalogue.away(frame.nodeId)) halted = false;
               if (activeRow?.nodeId === frame.nodeId && catalogue.away(frame.nodeId)) {
                 // An empty list without a workstation says nothing about the session.
                 active?.hold();
@@ -557,9 +579,10 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   return {
     switchTenant,
     reconnect: renew,
+    /** The person has stopped everything, or the site has said what became of it. */
+    stopChanged: follow,
     // This answer took a longer way than the list of the workstations: without one now, there is none.
     setSiteConnection(site: Partial<SiteConnection>) { empty.setSiteConnection(site); settle(); },
-    setSiteConnectionFailed() { empty.setSiteConnectionFailed(); settle(); },
     localize() {
       catalogue.localize();
       active?.localize();
@@ -581,6 +604,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
       disposed = true;
       scope++;
       clearReconnect();
+      absent.dispose();
       wideQuery?.removeEventListener('change', syncPane);
       win?.removeEventListener('resize', syncPane);
       doc.removeEventListener('visibilitychange', wake);

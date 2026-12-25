@@ -391,3 +391,26 @@ Each test was run on the broker before its fix and failed there, then passed wit
 - [x] The phone test now confirms the passkey on the first tap and checks both workstation answers. A grant lets only the next deliberate key through. A real `refused-held` during grace still shows `control.refused-kept`, keeps the keys closed and offers another try.
 - [x] Phone follow-up on `kiri` with local images, pulls disabled, `nice -n 19` and one worker. Typecheck and lint passed. `control-page`, `workstation-cut`, `terminal-control`, `control-takeover` and `terminal-opening` passed 67/67. `test-remote-login` passed 73/73 with the added case. Neither run skipped a test. No change to `src/ui`.
 - [ ] ds review of `packages/remote/src/ui/terminal/view.ts` under `BR1343-EX2`. Independent review remains with the conductor because h2a MCP was disconnected.
+
+# Feature: Remote page: stop order, absent workstation, no key revocation (`feat/remote-screen-ds-lock`, PR #1361)
+
+## Objective
+- [ ] A stop order survives a server that dies before it writes it, and the page tells what to do when the workstation is gone.
+
+## Scope / Guardrails
+- [x] Page and its tests only, `ENV=test-remote-ds5`, two test processes at most. No push from the lane.
+
+## Branch Scope Boundaries
+- [x] **Allowed Paths**: `BRANCH.md`, `packages/remote/src/ui/**`, `packages/remote/tests/**`, `packages/remote/README.md`, `packages/remote/equivalence.json`
+- [x] **Forbidden Paths**: `Makefile`, `docker-compose*.yml`, `.cursor/rules/**`, `.github/**`, `packages/remote/src/broker/**`, `packages/remote/src/server/**`
+
+## Plan / Todo
+- [x] Hide the key revocation: after it, only a new installation opens the site again.
+- [x] Say nothing of a control that a cut ended, but that the last message can be uncertain.
+- [x] Say nothing of the workstation around a stop of the site: it stays paired, and comes back after the lift.
+- [x] Wait two minutes for a workstation that is gone, then say what to run on it.
+- [x] Give the commands of a restarted workstation in their order, only when its reference is known.
+- [x] Number the stop order, keep it, and send it again before any opening until the site has written it.
+- [x] Play the page against a server that dies just after « Stop all », following the contract of #1364.
+- [x] Types, unit tests and browser tests, at 360 px too.
+- [ ] Lab: replay the page with the server of #1364.

@@ -8,7 +8,11 @@ export interface ControlLatchSet {
   readonly quarantined: boolean;
 }
 /** What the page reads of `conn.state`. */
-export type ConnStateHint = Omit<ConnState, 'control' | 'latches' | 'reason' | 'recoveryAvailable'> & { readonly latches: ControlLatchSet };
+export type ConnStateHint = Omit<ConnState, 'control' | 'latches' | 'reason' | 'recoveryAvailable'> & {
+  readonly latches: ControlLatchSet;
+  /** The number of the stop that the site writes, or has written. */
+  readonly orderId?: string;
+};
 
 // r4 §2.4: `stateGeneration` is a decimal string (or null when unavailable) on the wire. The
 // browser never converts it to a JS number (values above 2^53 would silently lose precision).
@@ -16,6 +20,13 @@ const DECIMAL_GENERATION = /^[0-9]{1,20}$/;
 
 export function isDecimalStateGeneration(value: unknown): value is string {
   return typeof value === 'string' && DECIMAL_GENERATION.test(value);
+}
+
+const ORDER_ID = /^[A-Za-z0-9_-]{16,64}$/;
+
+/** The number of a stop, as the page and the site both take it. */
+export function isOrderId(value: unknown): value is string {
+  return typeof value === 'string' && ORDER_ID.test(value);
 }
 
 /**
@@ -42,6 +53,7 @@ export function readConnStateHint(frame: {
   readonly latches?: unknown;
   readonly brokerFencePending?: unknown;
   readonly persisted?: unknown;
+  readonly orderId?: unknown;
   readonly stateGeneration?: unknown;
 }): ConnStateHint | null {
   if (frame.t !== 'conn.state') return null;
@@ -57,15 +69,18 @@ export function readConnStateHint(frame: {
   // r4: `stateGeneration` is required but nullable — a missing field is not the wire.
   if (frame.stateGeneration !== null && !isDecimalStateGeneration(frame.stateGeneration)) return null;
   const lastStop = readLastStop(frame.lastStop);
+  const { persisted, orderId } = frame;
   return {
     t: 'conn.state',
     ch: 0,
     mode: frame.mode,
     ...(lastStop && { lastStop }),
+    ...(isOrderId(orderId) && { orderId }),
     controlGrant: frame.controlGrant,
-    latches,
+    // A stop has its number before it is written, and its latch only after.
+    latches: isOrderId(orderId) && !persisted ? { ...latches, killed: true } : latches,
     brokerFencePending: frame.brokerFencePending,
-    persisted: frame.persisted,
+    persisted,
     stateGeneration: frame.stateGeneration,
     ...(grantExpiresAtMs === undefined ? {} : { grantExpiresAtMs }),
   };
@@ -74,6 +89,17 @@ export function readConnStateHint(frame: {
 /** A person has to lift it. */
 export function hasRestrictiveLatch(latches: ControlLatchSet): boolean {
   return latches.killed || latches.quarantined;
+}
+
+/**
+ * What the page goes by while its own stop is not settled: everything is closed, whatever the site says. It can be another
+ * server, which has not heard of that stop yet.
+ */
+export function stoppedHere(said?: ConnStateHint): ConnStateHint {
+  return {
+    t: 'conn.state', ch: 0, controlGrant: false, brokerFencePending: false, stateGeneration: null, ...said,
+    mode: 'restricted', persisted: false, latches: { killed: true, quarantined: said?.latches.quarantined === true },
+  };
 }
 
 /** The site opens terminals and gives its list. */

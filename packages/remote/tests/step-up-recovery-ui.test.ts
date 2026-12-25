@@ -38,7 +38,12 @@ interface RecordedCall {
   url: string;
   method: string;
   body?: unknown;
+  /** The number of a stop, as the header says it. */
+  key?: string;
 }
+
+/** The whole confirmation of a stop. The harness adds the number of the stop that it answers. */
+const stopped = { ok: true, fenced: true, persisted: true, enforced: true, stateGeneration: '7' };
 
 class FakeScheduler {
   #now = 0;
@@ -114,7 +119,8 @@ const recoveryChallengeId = 'rc_' + 'R'.repeat(19);
 interface HarnessOptions {
   // Holds the body of each answer to a stop until the promise resolves.
   killBody?: () => Promise<void>;
-  killResponse?: { status: number; body?: unknown };
+  killResponse?: { status: number; body?: object };
+  killSequence?: { status: number; body?: object }[];
   reactivateResponse?: { status: number; body?: unknown };
   quarantineResponse?: { status: number; body?: unknown };
   reactivateSequence?: { status: number; body?: unknown }[];
@@ -134,7 +140,7 @@ function harness(options: HarnessOptions = {}) {
   const calls: RecordedCall[] = [];
   let allowPopup = options.popupOpens !== false;
   const routes: Record<string, { status: number; body?: unknown } | { status: number; body?: unknown }[]> = {
-    'POST /api/v1/kill': options.killResponse ?? { status: 200, body: { fenced: true, persisted: true, workstationAcked: true, stateGeneration: '7' } },
+    'POST /api/v1/kill': options.killSequence ?? options.killResponse ?? { status: 200, body: stopped },
     'POST /api/v1/reactivate': options.reactivateSequence ?? options.reactivateResponse ?? { status: 200, body: { control: 'active', latches: [], stateGeneration: '43' } },
     'POST /api/v1/quarantine/recover': options.quarantineSequence ?? options.quarantineResponse ?? { status: 200, body: { control: 'active', latches: [], stateGeneration: '44' } },
   };
@@ -145,7 +151,8 @@ function harness(options: HarnessOptions = {}) {
     if (typeof init?.body === 'string') {
       try { body = JSON.parse(init.body); } catch { body = init.body; }
     }
-    calls.push({ url, method, body });
+    const key = new Headers(init?.headers).get('idempotency-key') ?? undefined;
+    calls.push({ url, method, body, ...(key && { key }) });
     if (url === '/auth/session' && method === 'GET') {
       return new Response(JSON.stringify(sessionOk), { status: 200, headers: { 'content-type': 'application/json' } });
     }
@@ -153,7 +160,8 @@ function harness(options: HarnessOptions = {}) {
     if (!route) return new Response(null, { status: 404 });
     // A sequence is consumed one response per call; the last one repeats.
     const next = Array.isArray(route) ? (route.length > 1 ? route.shift()! : route[0]) : route;
-    const res = new Response(next.body === undefined ? null : JSON.stringify(next.body), {
+    const said = key && next.body ? { orderId: key, ...next.body } : next.body;
+    const res = new Response(said === undefined ? null : JSON.stringify(said), {
       status: next.status, headers: { 'content-type': 'application/json' },
     });
     if (options.killBody && url === '/api/v1/kill') {
@@ -198,6 +206,9 @@ function connState(names: readonly string[], extra: Record<string, unknown> = {}
     ...extra,
   } as const;
 }
+
+/** The stops that reached the site, in order. */
+const stopsOf = (h: ReturnType<typeof harness>) => h.calls.filter((call) => call.url === '/api/v1/kill');
 
 const noLatches: readonly string[] = [];
 const killed = ['killed'] as const;
@@ -255,9 +266,12 @@ test('should say in one card that a stop is on its way until the site has writte
   assert.deepEqual(told(root), []);
 });
 
-test('should show what the site answered to a stop until its state says it, and send revokeKey', async (t) => {
+test('should stop the site without its keys, and show what the site answered until its state says it', async (t) => {
   const h = harness({
-    killResponse: { status: 200, body: { fenced: true, persisted: false, workstationAcked: false, stateGeneration: '9007199254740993' } },
+    killSequence: [
+      { status: 503, body: { ...stopped, ok: false, persisted: false, code: 'stop-pending', stateGeneration: '9007199254740993' } },
+      { status: 200, body: { ...stopped, stateGeneration: '9007199254740994' } },
+    ],
   });
   const shell = await mountShell(h);
   t.after(async () => { shell.dispose(); await h.fixture.window.happyDOM.close(); });
@@ -266,30 +280,35 @@ test('should show what the site answered to a stop until its state says it, and 
   button(root, 'Stop all').click();
   const panel = root.querySelector<HTMLElement>('[role="group"][aria-label="Confirm stop all"]')!;
   assert.equal(panel.hidden, false);
-  const checkbox = panel.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
-  assert.ok(checkbox, 'the danger checkbox for key revocation is offered');
-  checkbox.checked = true;
+  // Without its keys the site would open for no passkey, and only a new installation would bring it back.
+  assert.equal(panel.querySelector('input, label'), null, 'nothing offers to revoke the keys');
+  assert.deepEqual([...panel.children].map((node) => node.textContent), [messages['stop.explain'].en, 'Confirm stop all', 'Cancel']);
   button(root, 'Confirm stop all').click();
+  const writing = [messages['stop.writing'].en];
+  assert.deepEqual(told(root), writing, 'said at once');
   await flush();
   await flush();
-  const killCalls = h.calls.filter((call) => call.url === '/api/v1/kill');
-  assert.deepEqual(killCalls.map(({ body }) => body), [{ revokeKey: true }], 'the checkbox state is sent as revokeKey');
+  const [{ key: orderId, body }] = stopsOf(h);
+  assert.deepEqual(body, { orderId, revokeKey: false });
 
-  // The answer proves that the key was asked for, never that it is revoked.
-  const answer = [messages['stop.writing'].en, 'Key revocation requested.'];
-  assert.deepEqual(told(root), answer);
-  // Today the site says « not confirmed » for a workstation that did stop: nothing is built on it.
-  assert.doesNotMatch(root.textContent!, /confirm(ed)? this|did not confirm|9007199254740993/);
+  assert.deepEqual(told(root), writing);
+  assert.doesNotMatch(root.textContent!, /confirm(ed)? this|did not confirm|900719925474099/);
   sockets[0].emit(connState([], { mode: 'full' }));
-  assert.deepEqual(told(root), answer, 'a state sent before the stop does not hide it');
+  assert.deepEqual(told(root), writing, 'a state sent before the stop does not hide it');
   sockets[0].handlers.close({ code: 1006 });
   await flush();
-  assert.deepEqual(told(root), answer);
+  assert.deepEqual(told(root), writing);
 
+  // On the next link the same stop leaves first. Its answer is enough to say that it is done.
   h.scheduler.advance(1_000);
   sockets[1].ready();
-  sockets[1].emit(connState(killed));
-  assert.deepEqual(told(root), ['You stopped everything', 'Key revocation requested.', recoveryButtonLabels.reactivate]);
+  await flush();
+  assert.deepEqual(stopsOf(h).map(({ key }) => key), [orderId, orderId]);
+  assert.deepEqual(told(root), ['You stopped everything']);
+  sockets[1].emit(connState([], { mode: 'full' }));
+  assert.deepEqual(told(root), ['You stopped everything'], 'nor does it hide one that is done');
+  sockets[1].emit(connState(killed, { orderId }));
+  assert.deepEqual(told(root), ['You stopped everything', recoveryButtonLabels.reactivate]);
   // Lifted from another screen while this one was cut: the next connection says that nothing is stopped any more.
   sockets[1].handlers.close({ code: 1006 });
   h.scheduler.advance(1_000);
@@ -298,8 +317,8 @@ test('should show what the site answered to a stop until its state says it, and 
   assert.deepEqual(told(root), []);
 });
 
-test('should treat an unparseable 200 kill body as a failed, unconfirmed stop', async (t) => {
-  const h = harness({ killResponse: { status: 200, body: 'not-a-kill-result' } });
+test('should go on with a stop whose answer confirms nothing', async (t) => {
+  const h = harness({ killResponse: { status: 200, body: { ...stopped, enforced: false } } });
   const shell = await mountShell(h);
   t.after(async () => { shell.dispose(); await h.fixture.window.happyDOM.close(); });
   const { root, sockets: [socket] } = h.fixture;
@@ -308,16 +327,20 @@ test('should treat an unparseable 200 kill body as a failed, unconfirmed stop', 
   button(root, 'Confirm stop all').click();
   await flush();
   await flush();
-  assert.ok(h.calls.some((call) => call.url === '/api/v1/kill'), 'the kill was posted');
-  // No card and no absolute claim: the stop is unconfirmed.
-  assert.deepEqual(told(root), [], 'nothing is said to be stopped');
-  assert.match(root.textContent!, /Stop unconfirmed/);
-  // MAJOR-2: the stop was never confirmed, so the one control that can retry it stays usable.
-  assert.equal(held(button(root, 'Stop all')), false, 'Stop all is free for a retry');
-  // The site then says by itself that it is stopped: the doubt leaves.
-  socket.emit(connState(killed));
-  assert.deepEqual(told(root), ['You stopped everything', recoveryButtonLabels.reactivate]);
-  assert.doesNotMatch(root.textContent!, /Stop unconfirmed/);
+  const [{ key: orderId }] = stopsOf(h);
+  const writing = [messages['stop.writing'].en];
+  assert.deepEqual(told(root), writing, 'nothing is said to be stopped');
+  assert.ok(root.textContent!.includes(messages['stop.noAnswer'].en));
+  // A tap does not wait for the next try, and it is still the same stop.
+  button(root, 'Stop all').click();
+  await flush();
+  assert.deepEqual(stopsOf(h).map(({ key }) => key), [orderId, orderId]);
+  // The site is stopped by another screen: the doubt leaves, and this stop is not written yet.
+  socket.emit(connState(killed, { orderId: 'the-stop-of-another-screen' }));
+  assert.equal(root.textContent!.includes(messages['stop.noAnswer'].en), false);
+  assert.deepEqual(told(root), writing);
+  socket.emit(connState(killed, { orderId }));
+  assert.deepEqual(told(root), ['You stopped everything'], 'the site says that it has written this one');
 });
 
 test('should stop again after a stop and a recovery, without a reload', async (t) => {
@@ -330,10 +353,9 @@ test('should stop again after a stop and a recovery, without a reload', async (t
     button(root, 'Stop all').click();
     button(root, 'Confirm stop all').click();
     assert.equal(held(button(root, 'Stop all')), true, 'one request at a time');
-    assert.ok(root.textContent!.includes(messages['stop.sent'].en), 'its progress is on screen');
+    assert.deepEqual(told(root), [messages['stop.writing'].en], 'its progress is on screen');
     await flush();
     await flush();
-    assert.equal(root.textContent!.includes(messages['stop.sent'].en), false);
   };
 
   await stop();
@@ -352,6 +374,7 @@ test('should stop again after a stop and a recovery, without a reload', async (t
   assert.equal(held(button(root, 'Stop all')), false);
   await stop();
   assert.equal(stops(), 2, 'the second stop reaches the server');
+  assert.notEqual(stopsOf(h)[0].key, stopsOf(h)[1].key, 'it is another one');
   assert.deepEqual(told(root), ['You stopped everything']);
   // What was opened is closed again: nothing says the contrary.
   socket.emit(connState(killed, { stateGeneration: '44' }));
@@ -364,11 +387,10 @@ test('should send one stop at a time, and lift nothing, until its answer is read
   const shell = await mountShell(h);
   t.after(async () => { shell.dispose(); await h.fixture.window.happyDOM.close(); });
   const { root, sockets: [socket] } = h.fixture;
-  const stops = () => h.calls.filter((call) => call.url === '/api/v1/kill').map((call) => call.body);
-  const lift = () => button(root, recoveryButtonLabels.reactivate);
   const press = (node: HTMLElement) => node.dispatchEvent(new h.fixture.window.Event('click') as unknown as Event);
   const review = root.querySelector<HTMLElement>('[role="group"][aria-label="Confirm stop all"]')!;
   socket.emit(connState(killed));
+  const lift = button(root, recoveryButtonLabels.reactivate);
 
   const stopAll = button(root, 'Stop all');
   stopAll.click();
@@ -376,38 +398,40 @@ test('should send one stop at a time, and lift nothing, until its answer is read
   press(button(root, 'Confirm stop all'));
   press(button(root, 'Confirm stop all'));
   await flush();
-  assert.deepEqual(stops(), [{ revokeKey: false }], 'the first tap alone reaches the server');
+  assert.equal(stopsOf(h).length, 1, 'the first tap alone reaches the server');
   assert.equal(review.hidden, true);
-  assert.deepEqual([stopAll, lift()].map(held), [true, true], 'the answer is not read yet');
+  assert.equal(held(stopAll), true, 'the answer is not read yet');
   // The stop of the bar is never disabled: pressed again, it opens no second review.
   assert.equal(stopAll.disabled, false);
   press(stopAll);
   assert.equal(review.hidden, true);
   // No passkey window opens while the stop is sent: the two answers would contradict each other.
-  press(lift());
+  press(lift);
   assert.equal(h.popups.length, 0);
 
-  // The state comes again while the answer is read: the new card stays held too.
+  // The state comes again while the answer is read: it offers no passkey either.
+  const writing = messages['stop.writing'].en;
+  assert.deepEqual(told(root), [writing]);
   socket.emit(connState(['killed', 'quarantined']));
-  assert.equal(lift().disabled, true);
+  assert.deepEqual(told(root), [writing, messages['lock.quarantined'].en]);
   release();
   await flush();
-  assert.deepEqual([stopAll, lift()].map(held), [false, false]);
+  assert.equal(held(stopAll), false);
+  assert.equal(button(root, recoveryButtonLabels.reactivate).disabled, false);
   stopAll.click();
   button(root, 'Confirm stop all').click();
   await flush();
-  assert.equal(stops().length, 2);
+  assert.equal(stopsOf(h).length, 2);
 
   // The lock lifts before the second answer is read: this answer is older than the page.
   socket.emit(connState([], { mode: 'full' }));
   release();
   await flush();
   assert.deepEqual(told(root), []);
-  assert.doesNotMatch(root.textContent!, /Stop requested/);
   assert.equal(held(stopAll), false);
 });
 
-test('should let the site be stopped again when a stop never answers, and say that everything may not be stopped', async (t) => {
+test('should send a stop again when it never answers, and say that everything may not be stopped', async (t) => {
   for (const silent of ['answer', 'body'] as const) {
     const releases: (() => void)[] = [];
     const hold = () => new Promise<void>((resolve) => { releases.push(resolve); });
@@ -425,62 +449,56 @@ test('should let the site be stopped again when a stop never answers, and say th
     const shell = await mountShell(h);
     t.after(async () => { shell.dispose(); await h.fixture.window.happyDOM.close(); });
     const { root, sockets: [socket] } = h.fixture;
-    const holds = () => ['Stop all', recoveryButtonLabels.unquarantine].map((name) => held(button(root, name)));
-    const stop = () => { button(root, 'Stop all').click(); button(root, 'Confirm stop all').click(); };
+    const doubt = () => root.textContent!.includes(messages['stop.noAnswer'].en);
     socket.emit(connState(quarantined));
-    const card = told(root);
-    stop();
+    const [why, lift] = told(root);
+    const waits = [messages['stop.writing'].en, why];
+    button(root, 'Stop all').click();
+    button(root, 'Confirm stop all').click();
     await flush();
     h.scheduler.advance(9_999);
-    assert.deepEqual(holds(), [true, true], silent);
+    assert.deepEqual([told(root), doubt(), signals[0]?.aborted], [waits, false, false], silent);
     h.scheduler.advance(1);
-    assert.deepEqual(holds(), [false, false], silent);
-    assert.equal(signals[0]?.aborted, true);
-    assert.deepEqual(told(root), card, 'nothing is said to be stopped');
-    assert.ok(root.textContent!.includes(messages['stop.noAnswer'].en));
+    assert.deepEqual([told(root), doubt(), signals[0]?.aborted], [waits, true, true], `${silent}: nothing is said to be stopped`);
 
-    // The late answer to the first stop neither frees the buttons of the second nor speaks for it.
-    stop();
+    // The same stop leaves again by itself. The late answer to the first try says nothing for the second.
+    h.scheduler.advance(1_999);
+    assert.equal(stopsOf(h).length, 1);
+    h.scheduler.advance(1);
     await flush();
-    assert.equal(h.calls.filter((call) => call.url === '/api/v1/kill').length, 2);
+    const [first, second] = stopsOf(h);
+    assert.deepEqual([second.key, second.body], [first.key, first.body], silent);
     releases[0]();
     await flush();
-    assert.deepEqual(holds(), [true, true], silent);
-    assert.deepEqual(told(root), card);
+    assert.deepEqual(told(root), waits);
     releases[1]();
     await flush();
-    assert.deepEqual(holds(), [false, false], silent);
     h.scheduler.advance(60_000);
-    assert.deepEqual(told(root), ['You stopped everything', ...card], 'a stop that answered has no limit left');
-    assert.equal(root.textContent!.includes(messages['stop.noAnswer'].en), false);
-
-    // Like every text about a stop, it leaves with the lock.
-    stop();
-    h.scheduler.advance(10_000);
-    assert.ok(root.textContent!.includes(messages['stop.noAnswer'].en));
-    socket.emit(connState([], { mode: 'full' }));
-    assert.equal(root.textContent!.includes(messages['stop.noAnswer'].en), false);
+    assert.deepEqual([told(root), doubt()], [['You stopped everything', why, lift], false], 'a stop that answered has no limit left');
+    assert.equal(stopsOf(h).length, 2);
+    assert.equal(held(button(root, 'Stop all')), false);
   }
 });
 
-test('should drop the text of a failed stop with the lock, and never hide a new failure', async (t) => {
-  const h = harness({ killResponse: { status: 503 } });
+test('should drop the text of a silent stop with the lock, and never the stop itself', async (t) => {
+  const h = harness({ killResponse: { status: 502 } });
   const shell = await mountShell(h);
   t.after(async () => { shell.dispose(); await h.fixture.window.happyDOM.close(); });
   const { root, sockets: [socket] } = h.fixture;
-  const stop = () => { button(root, 'Stop all').click(); button(root, 'Confirm stop all').click(); };
+  const doubt = () => root.textContent!.includes(messages['stop.noAnswer'].en);
   socket.emit(connState(killed));
-  stop();
+  button(root, 'Stop all').click();
+  button(root, 'Confirm stop all').click();
   await flush();
-  assert.match(root.textContent!, /Stop unconfirmed/);
+  assert.equal(doubt(), true);
+  // The lock that lifts is the one of another stop: this one did not reach the site.
   socket.emit(connState([], { mode: 'full' }));
-  assert.doesNotMatch(root.textContent!, /Stop unconfirmed/);
-
-  socket.emit(connState(killed));
-  stop();
-  socket.emit(connState([], { mode: 'full' }));
+  assert.equal(doubt(), false);
+  assert.deepEqual(told(root), [messages['stop.writing'].en]);
+  h.scheduler.advance(2_000);
   await flush();
-  assert.match(root.textContent!, /Stop unconfirmed/, 'this stop did not reach the site, whatever lock was lifted');
+  assert.equal(doubt(), true, 'whatever lock was lifted');
+  assert.equal(stopsOf(h).length, 2);
 });
 
 test('should show the quarantine with its own copy and the 2FA recovery button, once it is written', async (t) => {
@@ -1012,57 +1030,32 @@ test('should not re-hand a handed-off recovery ticket after the ceremony times o
   assert.equal(socket.sent.filter((record: BrowserRecord) => record.t === 'term.ctl').length, 0, 'recovery never sends an acquire');
 });
 
-test('should ask before it revokes, say what it does, and carry no choice to the next review', async (t) => {
+test('should ask before it stops, and send nothing on opening, closing or an old button', async (t) => {
   const h = harness();
   const shell = await mountShell(h);
   t.after(async () => { shell.dispose(); await h.fixture.window.happyDOM.close(); });
   const { root, window, sockets: [socket] } = h.fixture;
-  const stops = () => h.calls.filter((call) => call.url === '/api/v1/kill').map((call) => call.body);
   const page = root.querySelector('st-chat-code-workspace')!;
-  const revocation = messages['stop.revokeEffect'].en;
 
-  // The box starts empty, and changes the text and the button.
   button(root, 'Stop all').click();
   const stop = root.querySelector<HTMLElement>('[role="group"][aria-label="Confirm stop all"]')!;
   assert.equal(window.document.activeElement?.textContent, messages['stop.cancel'].en, 'Enter cancels');
   assert.ok(page.closest('[inert]'), 'the terminal and the chat receive no key');
-  const box = stop.querySelector('input')!;
-  assert.equal(box.checked, false);
-  assert.equal(stop.textContent!.includes(revocation), false);
-  box.checked = true;
-  box.dispatchEvent(new window.Event('change') as unknown as Event);
-  assert.ok(stop.textContent!.includes(revocation));
-  assert.equal(stop.getAttribute('aria-label'), messages['stop.confirmRevoke'].en);
   [...stop.querySelectorAll('button')].at(-1)!.click();
   assert.deepEqual([stop.hidden, page.closest('[inert]')], [true, null]);
   button(root, 'Stop all').click();
 
-  // A lost connection closes it. The next review starts from nothing, and an old button is dead.
+  // A lost connection closes it, and an old button is dead.
   const old = [...stop.querySelectorAll('button')][0];
   socket.handlers.close({ code: 1006 });
   assert.deepEqual([stop.hidden, page.closest('[inert]')], [true, null]);
   old.click();
   button(root, 'Stop all').click();
-  assert.deepEqual([box.checked, stop.getAttribute('aria-label')], [false, 'Confirm stop all']);
-  assert.deepEqual(stops(), [], 'nothing is sent on opening, changing, closing or an old button');
+  assert.equal(stop.firstElementChild!.textContent, messages['stop.explain'].en);
+  assert.deepEqual(stopsOf(h), []);
   button(root, 'Confirm stop all').click();
   await flush();
-  assert.deepEqual(stops(), [{ revokeKey: false }]);
-});
-
-test('should never say that a stop failed when it may have worked, nor keep it for later', async (t) => {
-  for (const [killResponse, text] of [[{ status: 503 }, 'stop.unconfirmed'], [{ status: 401 }, 'stop.signedOut']] as const) {
-    const h = harness({ killResponse });
-    const shell = await mountShell(h);
-    t.after(async () => { shell.dispose(); await h.fixture.window.happyDOM.close(); });
-    button(h.fixture.root, 'Stop all').click();
-    button(h.fixture.root, 'Confirm stop all').click();
-    await flush();
-    assert.ok(h.fixture.root.textContent!.includes(messages[text].en), text);
-    await flush();
-    assert.equal(h.calls.filter((call) => call.url === '/api/v1/kill').length, 1, 'it is not sent again by itself');
-    assert.equal(held(button(h.fixture.root, 'Stop all')), false);
-  }
+  assert.equal(stopsOf(h).length, 1);
 });
 
 test('should lift the latch when the terminal 200 body is bound to the fetch signal', async (t) => {
