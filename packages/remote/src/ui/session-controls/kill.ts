@@ -49,3 +49,23 @@ export function stoppedAt(doc: Document, at?: number, now = new Date()): { reado
   const day = new Intl.DateTimeFormat(localeOf(doc), { day: 'numeric', month: 'long' }).format(date);
   return { key: 'stop.doneOn', values: { day, time } };
 }
+
+/** The site has written the stop and applies it, is still writing it, had it lifted since, or knows its number for something else. */
+export type StopAnswer = 'confirmed' | 'writing' | 'lifted' | 'conflict';
+
+/**
+ * What an answer to `POST /api/v1/kill` says of one order. A stop is confirmed by nothing less than all of `ok`, `fenced`,
+ * `persisted` and `enforced`, under its own number. Nothing: this answer settles nothing. A site that is stopped says nothing
+ * of its workstation: `workstationAcked` belongs to the removal of one.
+ */
+export function readStopAnswer(status: number, payload: unknown, orderId: string): StopAnswer | undefined {
+  if (!payload || typeof payload !== 'object') return undefined;
+  const { orderId: named, code, ok, fenced, persisted, enforced, stateGeneration } = payload as Record<string, unknown>;
+  if (named !== orderId) return undefined;
+  if (status === 200) {
+    return ok === true && fenced === true && persisted === true && enforced === true && isDecimalStateGeneration(stateGeneration)
+      ? 'confirmed' : undefined;
+  }
+  if (status === 503) return code === 'stop-pending' ? 'writing' : undefined;
+  return status !== 409 ? undefined : code === 'order-lifted' ? 'lifted' : code === 'order-conflict' ? 'conflict' : undefined;
+}
