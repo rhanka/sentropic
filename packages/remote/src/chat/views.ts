@@ -58,9 +58,10 @@ export class ChatViews {
       if (cursor && prior.parkedUntil && prior.parkedUntil > now) {
         // The same phone on the same channel: the receipts of its answers still settle them. A card
         // that waited with an unused handle is told again, with a new one, from the start.
-        late = prior.late ?? [];
+        const checkpoint = prior.resume?.(cursor);
+        if (checkpoint) late = prior.late ?? [];
         if (prior.answerable) retold = true;
-        else resume = prior.resume?.(cursor);
+        else resume = checkpoint;
       }
       if (resume) replayThrough = prior.receivedThrough ?? 0;
       this.remove(prior.view);
@@ -71,7 +72,7 @@ export class ChatViews {
     const feed = new ChatFeed(view.sid, store, replayThrough);
     this.#active.set(view.chatViewRef, { view, binding: id, feed, receivedThrough: replayThrough });
     if (cursor && !resume && !retold) feed.unavailable('gap');
-    // Even across a gap, only the receipt of its own request settles each of them.
+    // A valid cursor can also require a full reread. Match only on the original producer.
     for (const match of late) feed.unproven.add(match);
     return { feed, fresh: true, continued: !!resume };
   }

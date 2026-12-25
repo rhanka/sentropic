@@ -12,7 +12,7 @@ export interface Pending {
   deadline: number;
 }
 
-export type Match = (metadata: Fields) => Fields | undefined;
+export type Match = (metadata: Fields, producer: string) => Fields | undefined;
 const qualified = 'installed-qualified';
 /** The deadlines of the cards of this feed, kept after a sweep so that a refresh cannot extend one. */
 const DEADLINES = 512;
@@ -133,6 +133,8 @@ export class ChatFeed {
   unavailable(reason: string) {
     if (reason === 'gap') this.#fencedEpoch = this.controllerEpoch?.();
     this.onDisconnect?.();
+    // Disconnect converts an in-flight answer to unknown and installs its late matcher.
+    if (reason === 'closed') this.#late = [...this.unproven];
     this.unproven.clear();
     this.notice = undefined;
     this.drain(Infinity);
@@ -145,11 +147,9 @@ export class ChatFeed {
   }
 
   close() {
-    // What is left without proof when the view ends: only a view that resumes this one takes it over.
-    const late = [...this.unproven];
+    if (this.#closed) return;
     this.#closed = true;
     this.unavailable('closed');
-    this.#late = late;
     this.#reader = undefined;
   }
 
@@ -198,10 +198,10 @@ export class ChatFeed {
     }
     if (state === 'delivery' || (state === 'user_message' && metadata.inputId)) {
       let match = this.onDelivery?.(state === 'delivery' ? metadata :
-        { disposition: 'applied', inputId: metadata.inputId });
+        { disposition: 'applied', inputId: metadata.inputId }, source.producer);
       if (!match && state === 'delivery') {
         for (const late of this.unproven) {
-          if (!(match = late(metadata))) continue;
+          if (!(match = late(metadata, source.producer))) continue;
           if (metadata.disposition !== 'uncertain') this.unproven.delete(late);
           break;
         }

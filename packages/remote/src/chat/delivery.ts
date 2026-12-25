@@ -15,6 +15,7 @@ const UNPROVEN = 64;
 function track(clock: BrokerClock, store: CommandStore, feed: ChatFeed, row: Reservation,
   id: Correlation, requestId: string | undefined, audit: ChatOutcome) {
   let audited = false;
+  const producer = feed.store.head.producer;
   // A later write may hold the feed by then: release only what this write set.
   const release = () => {
     if (feed.onDelivery === match) feed.onDelivery = undefined;
@@ -49,7 +50,8 @@ function track(clock: BrokerClock, store: CommandStore, feed: ChatFeed, row: Res
     if (!audited) settle('uncertain', 'lost-link');
     release();
   };
-  const match = (metadata: Fields) => {
+  const match = (metadata: Fields, from: string) => {
+    if (from !== producer) return;
     const { disposition } = metadata;
     if ('inputId' in id ? metadata.inputId !== id.inputId : metadata.requestId !== requestId) return;
     if (disposition !== 'applied' && disposition !== 'refused' && disposition !== 'uncertain') return;

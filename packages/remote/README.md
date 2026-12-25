@@ -80,6 +80,12 @@ source confirms delivery. A permission response says nothing about the tool
 result. Keep the draft on refusal. A lost link or 30 seconds without a receipt
 means uncertain. Never resend automatically. A late acknowledgement can
 reconcile a live receipt without a second effect or a second audit result.
+The site parks the phone channel for 30 seconds. A valid cursor on the same
+authorized channel can restore an answer matcher whether timeout or disconnect
+came first. A different producer, an invalid cursor or a phone offline beyond
+parking leaves delivery unknown (`uncertain`). A new channel cannot inherit
+the old channel's receipts. The phone keeps the unknown outcome independently
+of any new card. Never offer a submitted request again.
 
 The broker holds at most 2,048 command reservations and exposes the latest 64
 receipts for the current view. Completed entries expire after two minutes.
