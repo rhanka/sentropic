@@ -9,6 +9,15 @@ const terminal = () => {
   return { input, output, keyboard: createKeyboard({ input: input as never, output: output as never }), shown: () => shown };
 };
 
+it('also stops reviews when Ctrl-C clears a draft', async () => {
+  const { input, keyboard } = terminal(), cancel = vi.fn();
+  const line = keyboard.read('> ', undefined, false, cancel);
+  input.write('half\x03');
+  input.write('\x03');
+  expect(await line).toEqual({ kind: 'interrupt' });
+  expect(cancel).toHaveBeenCalledOnce();
+});
+
 it('should show a line above an open question, and bring back what is typed', async () => {
   const { input, output, keyboard, shown } = terminal(), read = keyboard.read('> ');
   input.write('half');

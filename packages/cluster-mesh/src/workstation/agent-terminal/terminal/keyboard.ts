@@ -6,7 +6,7 @@ export type Typed = { readonly kind: 'line'; readonly text: string } | { readonl
   | { readonly kind: 'wake' };
 export interface Keyboard {
   /** One message of the owner. A paste of several lines is one message. */
-  read(prompt: string, wake?: AbortSignal, waitForLine?: boolean): Promise<Typed>;
+  read(prompt: string, wake?: AbortSignal, waitForLine?: boolean, cancelDraft?: () => void): Promise<Typed>;
   /** Lets `write` show lines while a question is open: the question and what is typed come back under them. */
   aside(write: () => void): void;
   /** Calls `action` at each Ctrl-C while no line is read. Gives the function that ends this. */
@@ -31,7 +31,7 @@ const TYPING_MS = 10_000;
 export function createKeyboard({ input, output, signals = process }: KeyboardOptions): Keyboard {
   let history: string[] = [], draft = '', open: Interface | null = null;
   return {
-    read: (prompt, wake, waitForLine) => new Promise((resolve) => {
+    read: (prompt, wake, waitForLine, cancelDraft) => new Promise((resolve) => {
       const lines: string[] = [];
       let timer: NodeJS.Timeout | undefined, waiting: NodeJS.Timeout | undefined, over = false, typedAt = 0;
       const editor = createInterface({ input, output, prompt, history, historySize: HISTORY, removeHistoryDuplicates: true, terminal: input.isTTY === true && output.isTTY === true });
@@ -75,6 +75,7 @@ export function createKeyboard({ input, output, signals = process }: KeyboardOpt
       editor.on('SIGINT', () => {
         if (!editor.line && lines.length === 0) { output.write('\n'); finish({ kind: 'interrupt' }); return; }
         // A started line is dropped, as in a shell.
+        cancelDraft?.();
         lines.length = 0;
         editor.write(null, { ctrl: true, name: 'e' });
         editor.write(null, { ctrl: true, name: 'u' });
