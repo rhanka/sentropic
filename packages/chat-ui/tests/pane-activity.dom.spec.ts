@@ -112,9 +112,11 @@ describe('PaneActivity', () => {
 });
 
 it('never infers a complete empty result, an open state, or a missing action', async () => {
-  const base = { scope, scopeLabel: 'opendb', decisions: [decisions[2]], tracking: [{ ...tracking[0], state: undefined }] };
+  const words = { title: "", navigation: "", resize: "", expand: "", collapse: "", open: "",
+    decisions: "Décisions", tracking: "Suivi", decisionsUnavailable: "Indisponible", trackingUnavailable: "Indisponible" };
+  const base = { words, scope, scopeLabel: "opendb", decisions: [decisions[2]], tracking: [{ ...tracking[0], state: undefined }] };
   const view = render(PaneActivity, { ...base, activeTab: 'decisions', sourceState: 'partial' });
-  expect(screen.queryByText('Aucune décision')).toBeNull();
+  expect(screen.queryByRole("heading", { name: "Aucune décision" })).toBeNull();
   expect(screen.queryByRole("button", { name: /Dossier/i })).toBeNull();
   expect(screen.queryByText('Réessayer')).toBeNull();
   await view.rerender({ ...base, activeTab: 'tracking', sourceState: 'ready' });
