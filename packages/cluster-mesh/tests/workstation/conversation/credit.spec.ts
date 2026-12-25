@@ -153,3 +153,37 @@ describe('flow control and independent readers', () => {
     expect(slow.text).toBe('onetwo');
   });
 });
+
+it('accounts for two independent receipts, including byte credit, cancellation and exact consumption', () => {
+  const sid = 'native:demo';
+  const journal = new ConversationJournal(sid);
+  const watch = { v: 1, t: 'x-sx-watch', ch: 2, s: 1, sid, producer: null, afterCliSeq: 0,
+    receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 2, sendLimitBytes: 8192 } as const;
+  const sent: unknown[] = [];
+  const channel = { ch: 2, sid, identity: sid, pid: 42, allowed: () => true,
+    send(record: Record<string, unknown>) { sent.push(record.cliSeq); return Buffer.byteLength(JSON.stringify(record)); },
+    handoff: async () => {} };
+  const receipt = (id: string) => ({ turnId: 'view:' + id, kind: 'status',
+    data: { status: 'delivery', metadata: { requestId: id, disposition: 'applied', reason: 'taken' } } } as const);
+  expect(journal.attach({ ...watch, sendLimitBytes: 100 }, false)).toBe(true);
+  expect(journal.reserve('view:a', 'a')).toBe(false);
+  expect(journal.attach(watch, false)).toBe(true);
+  expect(journal.reserve('view:a', 'a')).toBe(true);
+  expect(journal.reserve('view:a', 'a')).toBe(false);
+  expect(journal.reserve('view:b', 'b')).toBe(true);
+  expect(journal.reserve('view:c', 'c')).toBe(false);
+  journal.cancelReservations();
+  expect(journal.canSample).toBe(true);
+  for (const id of ['a', 'b']) expect(journal.reserve('view:' + id, id)).toBe(true);
+  journal.append([{ turnId: 'ordinary', kind: 'done', data: { finishReason: 'stop' } }]);
+  expect(journal.writable).toBe(false);
+  expect(journal.send(channel, () => true)).toBe(false);
+  expect(journal.send(channel, () => true, receipt('b'))).toBe(true);
+  expect(journal.send(channel, () => true, receipt('b'))).toBe(false);
+  expect(journal.send(channel, () => true, receipt('a'))).toBe(true);
+  expect(journal.reserved).toBe(false);
+  expect(sent).toEqual([1, 2]);
+  expect(journal.grant({ ...watch, s: 2, sendLimitSeq: 3 })).toBe(true);
+  expect(journal.send(channel, () => true)).toBe(true);
+  expect(sent).toEqual([1, 2, 3]);
+});
