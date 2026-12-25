@@ -4,6 +4,7 @@ import { writeFileSync } from 'node:fs';
 import { createServer, type Socket } from 'node:net';
 import { join } from 'node:path';
 import type { Readable } from 'node:stream';
+import type { HandResult } from '../types.js';
 import type { Turn } from './turn.js';
 
 // The private MCP process has no hands. Forward stdio to the one stp that launched its parent.
@@ -33,6 +34,40 @@ export function record(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+// Empty counters and disabled features occur in idle status reports from both programs.
+export function activity(value: unknown, flags = true): boolean {
+  if (record(value)) return Object.values(value).some(field => activity(field, flags));
+  if (Array.isArray(value)) return value.length > 0;
+  if (typeof value === 'string') return !/^(?:disabled)?$/i.test(value.trim());
+  return (flags && value === true) || (typeof value === 'number' && value > 0);
+}
+
+/** Serialize approvals and journal writes even when the program pipelines requests. */
+export function toolQueue(turn: Turn, signal: AbortSignal, fail: (error: Error) => void) {
+  let queue = Promise.resolve(), count = 0, pending = 0, admitted = false;
+  return {
+    admit() { admitted = true; },
+    call(name: unknown, args: unknown, reply: (result: HandResult) => void) {
+      if (!admitted) return fail(new Error('The program tried to use a tool outside its verified turn.'));
+      if (typeof name !== 'string' || !turn.tools.some(tool => tool.name === name))
+        return fail(new Error('Unknown tool. Ask the model to use only the tools listed by stp.'));
+      if (!record(args)) return fail(new Error('The program sent invalid tool arguments.'));
+      if (++count >= turn.maxRounds) return fail(new Error('Tool limit reached.'));
+      pending++;
+      queue = queue.then(async () => {
+        if (signal.aborted || !admitted) return;
+        const result = await turn.invoke(name, args, signal);
+        if (!signal.aborted && admitted) reply(result);
+      }).catch(fail).finally(() => { pending--; });
+    },
+    revoke() {
+      admitted = false;
+      if (pending && !signal.aborted) fail(new Error('The program ended during a tool call.'));
+    },
+    drain: () => queue,
+  };
+}
+
 /** One private socket, one relay, one turn. The repository is bound by the host's hand closures. */
 export async function openBridge(dir: string, turn: Turn, signal: AbortSignal, fail: (error: Error) => void) {
   const path = join(dir, 'rpc'), config = join(dir, 'mcp.json'), nonce = randomBytes(32).toString('hex');
@@ -40,7 +75,8 @@ export async function openBridge(dir: string, turn: Turn, signal: AbortSignal, f
   writeFileSync(config, JSON.stringify({ mcpServers: { stp } }), { flag: 'wx', mode: 0o600 });
   const seen = new Set<string | number>(), sockets = new Set<Socket>();
   let child: number | undefined, peer: Socket | undefined, listed = false, initialized = false;
-  let admitted = false, closed = false, queue = Promise.resolve(), count = 0, pending = 0;
+  let closed = false;
+  const tools = toolQueue(turn, signal, fail);
   const server = createServer(socket => {
     sockets.add(socket);
     socket.once('close', () => sockets.delete(socket));
@@ -78,19 +114,9 @@ export async function openBridge(dir: string, turn: Turn, signal: AbortSignal, f
         listed = true;
         return reply({ tools: turn.tools });
       }
-      if (!admitted) return refuse('The program tried to use a tool outside its verified turn.');
       if (!record(params)) return refuse('The program sent a tool request without arguments.');
       const { name, arguments: args = {} } = params;
-      if (typeof name !== 'string' || !turn.tools.some(tool => tool.name === name))
-        return refuse('Unknown tool. Ask the model to use only the tools listed by stp.');
-      if (!record(args)) return refuse('The program sent invalid tool arguments.');
-      if (++count >= turn.maxRounds) return refuse('Tool limit reached.');
-      pending++;
-      queue = queue.then(async () => {
-        if (signal.aborted || closed || !admitted) return;
-        const result = await turn.invoke(name, args, signal);
-        reply({ content: [{ type: 'text', text: result.text }], isError: result.status !== 'ok' });
-      }).catch(fail).finally(() => { pending--; });
+      tools.call(name, args, result => reply({ content: [{ type: 'text', text: result.text }], isError: result.status !== 'ok' }));
     }, fail);
   });
   server.listen(path);
@@ -101,16 +127,13 @@ export async function openBridge(dir: string, turn: Turn, signal: AbortSignal, f
     bind(pid: number | undefined) { child = pid; },
     admit() {
       if (!listed || peer?.destroyed) throw new Error('The program did not connect to stp and list its tools.');
-      admitted = true;
+      tools.admit();
     },
-    revoke() {
-      admitted = false;
-      if (pending && !signal.aborted) fail(new Error('The program ended during a tool call.'));
-    },
+    revoke: tools.revoke,
     async close() {
       closed = true;
       for (const socket of sockets) socket.destroy();
-      await Promise.all([queue, new Promise<void>(resolve => server.close(() => resolve()))]);
+      await Promise.all([tools.drain(), new Promise<void>(resolve => server.close(() => resolve()))]);
     },
   };
 }

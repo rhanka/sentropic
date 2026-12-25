@@ -150,11 +150,19 @@ it('counts unknown notices and uses a short private runtime path when the state 
 it('withholds a copied tool entry even when streamed in pieces', async () => {
   const { loop, lines } = await start();
   expect(await loop.turn('echo')).toMatchObject({ status: 'failed', cause: expect.stringContaining('copied tool history') });
-  expect(lines.join(' ')).not.toContain('[call');
+  expect(lines.filter(line => line.startsWith('assistant '))).toEqual([]);
   expect(journal().some(event => event.type === 'reply')).toBe(false);
 });
 
 it('ignores booleans, negative counters and empty strings or lists in nested stats', async () => {
   const { loop } = await start();
   expect(await loop.turn('idle')).toMatchObject({ status: 'done' });
+});
+
+it('allows disabled actions and zero usage on another model before and after startup', async () => {
+  const { loop } = await start();
+  expect(await loop.turn('zero')).toMatchObject({ status: 'done' });
+  expect(journal().at(-2)).toMatchObject({ observed: id, ignoredEvents: 2 });
+  expect(await loop.turn('other-usage')).toMatchObject({ status: 'failed' });
+  expect(journal().at(-2)).toMatchObject({ observed: 'other-model' });
 });

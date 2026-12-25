@@ -64,12 +64,16 @@ if (['stream', 'no-init'].includes(scenario)) {
   emit({ type: 'meter', bytes: 32 });
   if (scenario === 'no-init') { relay.stdin.end(); process.exit(0); }
 }
+const idle = { type: 'meter', request_id: 'opaque', tool_count: 0, agent_mode: 'disabled', hook: false,
+  permission_request: {}, tool: '', modelUsage: { 'other-model': { inputTokens: 0 } } };
+if (scenario === 'zero') emit(idle);
 if (scenario === 'early-notice') emit({ type: 'system', subtype: 'notice', detail: { tool_name: 'read' } });
 if (scenario === 'early-assistant') emit({ type: 'assistant', message: { content: [{ type: 'text', text: 'early text' }] } });
 if (scenario === 'early-stream') delta('early text ');
 if (scenario === 'early-result') result(scenario, model, 'early text');
 startup(scenario === 'retry' && !existsSync(process.env.HOME + '/continue') ? 'error' : scenario, model, names);
 assert.equal((await rpc('future', 'future/unknown', {})).error.code, -32601);
+if (scenario === 'zero') emit(idle);
 if (scenario === 'stop') {
   const child = spawn(process.execPath, ['-e', 'setTimeout(()=>{},10000)'], { detached: true });
   log({ child: child.pid });
