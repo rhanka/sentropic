@@ -1047,12 +1047,10 @@ test('should move for a session at work alone, tell red without its colour, and 
   assert.deepEqual(await moving(), [], 'a person who asks for less motion sees the sign at rest');
   await row('finished').tap({ force: true });
   await row('idle').tap();
-  await page.getByRole('button', { name: fr('pane.open') + ' ' + sessions.idle.name, exact: true }).tap();
   assert.equal((await desk.next('term.open')).sid, 'idle');
   const bar = page.locator('[slot=header-actions]');
   await bar.getByRole('button', { name: fr('sessions.back'), exact: true }).tap();
   await row('working').tap();
-  await page.getByRole('button', { name: fr('pane.open') + ' ' + sessions.working.name, exact: true }).tap();
   assert.equal((await desk.next('term.open')).sid, 'working');
   await page.screenshot({ path: '/shots/phone-long-name.png', animations: 'disabled' });
   assert.ok((await heightOf(bar.locator('strong'))).height < 30, 'the longest name keeps to its line');

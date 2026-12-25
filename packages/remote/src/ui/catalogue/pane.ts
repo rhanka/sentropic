@@ -82,7 +82,7 @@ export function sessionPane(host: HTMLElement, open: (key: string) => void,
       }
       aliases = next;
       for (const key of folded) if (!labels.has(key)) folded.delete(key);
-      if (active !== props.activeId) selected = props.activeId ?? null;
+      if (props.activeId && active !== props.activeId) selected = props.activeId;
       active = props.activeId;
       if (selected && !labels.has(selected)) selected = null;
       pane.update({ nodes, ...selection(), expanded: expanded(), words: words(doc), emptyLabel: props.emptyLabel,
