@@ -108,26 +108,28 @@ st-chat-code-workspace > #main-panel {
 #conversation > p:empty { display: none; }
 /* The list of a phone lies over the conversation: a card that comes back in sight is new under the finger. */
 #main-panel[inert] > #conversation { display: none; }
-/* The field grows with its text, then scrolls. A button that has words goes under it when the place is short. */
+/* The field grows with its text, then scrolls. Its button stays beside the last line. What the page says of them goes under both. */
 st-chat-composer {
   align-items: end;
-  border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
-  border-radius: var(--st-radius-md, .5rem);
+  border: 1px solid var(--st-semantic-border-strong);
+  border-radius: var(--st-radius-lg, .5rem);
   display: flex;
   flex: none;
   flex-wrap: wrap;
   gap: var(--st-spacing-2);
-  padding: var(--st-spacing-2);
+  padding: .3125rem;
 }
 st-chat-composer textarea {
-  background: transparent; border: none; box-sizing: border-box; color: inherit; field-sizing: content; flex: 1000 1 12rem; font: inherit;
-  max-block-size: 9rem; min-block-size: 2.75rem; min-inline-size: 0; padding: .625rem var(--st-spacing-1); resize: none;
+  background: transparent; border: none; box-sizing: border-box; color: inherit; field-sizing: content; flex: 1 1 0; font: inherit;
+  max-block-size: 9rem; min-block-size: 2.75rem; min-inline-size: 0; padding: .625rem var(--st-spacing-2); resize: none;
 }
-st-chat-composer button { align-items: center; display: inline-flex; flex: 1 0 auto; gap: var(--st-spacing-2); justify-content: center; }
-st-chat-composer button:has(> [hidden]) { flex: none; }
-st-chat-composer button > svg { block-size: 1.25rem; flex: none; inline-size: 1.25rem; }
-st-chat-composer button[data-icon=stop] > svg { fill: currentColor; }
-st-chat-composer p { flex: 1 0 100%; }
+st-chat-composer textarea::placeholder { color: var(--st-semantic-text-muted); opacity: 1; }
+st-chat-composer > .st-button { block-size: 2.75rem; flex: none; inline-size: 2.75rem; padding: 0; }
+st-chat-composer > .st-button > svg { block-size: 1.375rem; inline-size: 1.375rem; }
+st-chat-composer > [data-icon=stop] > svg { fill: currentColor; }
+st-chat-composer p { flex: 1 0 100%; padding: 0 var(--st-spacing-2) var(--st-spacing-1); }
+/* It has no place while it says nothing, and stays there for a screen reader. */
+st-chat-composer p:empty { padding: 0; position: absolute; }
 @media (max-width: 47.999rem) {
   st-chat-code-workspace > #main-panel { grid-area: 1 / 1; }
   st-chat-code-workspace > aside { grid-area: 1 / 1; z-index: 1; background: var(--st-semantic-surface-default); }

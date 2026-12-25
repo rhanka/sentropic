@@ -5,25 +5,26 @@ import { STOP_MS } from '../src/ui/chat/commands.ts';
 import { LONGEST_MS, QUIET_MS } from '../src/ui/chat/feed.ts';
 import type { ChatEvent } from '../src/ui/chat/reader.ts';
 import { messages } from '../src/ui/i18n/messages.ts';
-import { address, button, opened } from './fixtures/ui/browser.ts';
+import { address, button, opened, work } from './fixtures/ui/browser.ts';
 import { conversation, readOnly } from './fixtures/ui/conversation.ts';
 import { same } from './fixtures/ui/same.ts';
 import { capabilities } from './fixtures/ui/site.ts';
 import { saveReport, tape, weeklyReport } from './fixtures/ui/tape.ts';
 
 const says = (key: keyof typeof messages) => messages[key].en;
+const nameOf = (node: Element) => node.getAttribute('aria-label');
 /** A turn that goes on. */
 const working = () => { const turn = tape('go'); turn.user('Count the sales.'); turn.words('I am reading the file.'); return turn; };
 
 test('one tap takes control and writes in the terminal, where this session is answered', async (t) => {
   const { field, main, write, hint, grant, typed, applied, site, socket, root } = await conversation(t, { story: weeklyReport() });
-  assert.deepEqual([field.disabled, main().textContent, main().disabled], [false, says('terminal.takeSend'), true], 'nothing to send yet');
+  assert.deepEqual([field.disabled, nameOf(main()), main().disabled], [false, says('terminal.takeSend'), true], 'nothing to send yet');
   const thread = root.querySelector('st-chat-thread')!;
   const ends = t.mock.method(thread, 'scrollToLatest').mock;
   write('Now the month');
   main().focus();
   main().click();
-  assert.equal(main().textContent, says('control.requesting'));
+  assert.equal(nameOf(main()), says('control.requesting'));
   assert.equal(socket.sent.filter((record) => record.t === 'term.ctl').length, 1);
   assert.equal(ends.callCount(), 0);
   grant();
@@ -34,7 +35,26 @@ test('one tap takes control and writes in the terminal, where this session is an
   assert.equal(root.ownerDocument.activeElement?.tagName, 'TEXTAREA', 'the next text can be written');
   assert.deepEqual(site.asked('messages'), []);
   same(button(root, 'Send message'), main());
-  assert.equal(main().querySelector('span')!.hidden, true, 'an arrow says it');
+  assert.equal(main().textContent, '', 'an arrow says it');
+});
+
+test('the field says who reads it, as the list names them', async (t) => {
+  const { field, socket, wait } = await conversation(t);
+  assert.deepEqual([field.placeholder, nameOf(field)], ['Message to Codex', 'Message to Codex']);
+  socket.emit({ t: 'cat.delta', ch: 1, catSeq: 3, nodeId: 'desk', removes: [], upserts: [{ ...work, cliHost: undefined }] });
+  await wait();
+  assert.deepEqual([field.placeholder, nameOf(field)], [says('chat.message'), says('chat.message')]);
+});
+
+test('the field has one row until its text needs more, also where the sheet cannot do it', async (t) => {
+  const { field, write } = await conversation(t);
+  const [LINE, rows] = [24, () => Number(field.rows)];
+  Object.defineProperties(field, { clientHeight: { get: () => rows() * LINE }, scrollHeight: { get: () => field.value.split('\n').length * LINE } });
+  assert.equal(rows(), 1);
+  for (const [text, height] of [['one\ntwo\nthree', 3], ['a line\n'.repeat(9), 5], ['one', 1]] as const) {
+    write(text);
+    assert.equal(rows(), height, text);
+  }
 });
 
 test('several lines leave as one paste when the program can tell it, and never submit before their return', async (t) => {
@@ -191,12 +211,12 @@ test('while the agent works a square takes the place of the arrow: it stops the 
   const { main, write, enter, grant, typed, applied, site, wait, field, hint } = await conversation(t, { story: turn.events });
   const told = turn.events.length;
   write('Only the last week');
-  assert.deepEqual([main().dataset.icon, main().textContent, enter()], ['stop', says('chat.takeStop'), true]);
+  assert.deepEqual([main().dataset.icon, nameOf(main()), enter()], ['stop', says('chat.takeStop'), true]);
   main().click();
   grant();
   assert.deepEqual(typed(), [' \x1b'], 'its key, and not the text');
   await applied(1);
-  assert.deepEqual([main().textContent, main().disabled], [says('chat.stopping'), true]);
+  assert.deepEqual([nameOf(main()), main().disabled], [says('chat.stopping'), true]);
   await applied(2);
   assert.deepEqual(typed(), [' \x1b', '\x7f'], 'the input area of the program is empty again');
   turn.done('cancelled');

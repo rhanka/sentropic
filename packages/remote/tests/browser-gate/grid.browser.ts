@@ -573,7 +573,7 @@ test('should take a stop and a message of the conversation while its terminal br
   await replay(5);
   const conversation = page.locator('#conversation');
   const button = (name: MessageKey) => conversation.getByRole('button', { name: fr(name), exact: true });
-  const field = conversation.getByRole('textbox', { name: fr('chat.message'), exact: true });
+  const field = conversation.getByRole('textbox', { name: fr('chat.messageTo').replace('{agent}', 'Claude'), exact: true });
   let got = '';
   /** The program gets this, and nothing else came before it. */
   const gets = async (words: string) => {
