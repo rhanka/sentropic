@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
-import { joined, projection, turnsOf } from '../src/ui/chat/model.ts';
+import { above, joined, projection, turnsOf } from '../src/ui/chat/model.ts';
 import type { Message, Permission } from '../src/ui/chat/model.ts';
 import { subjectOf, threadView } from '../src/ui/chat/thread.ts';
 import type { Reading } from '../src/ui/chat/thread.ts';
@@ -315,4 +315,77 @@ test('a reader above the end keeps the same line, also when the beginning of its
   assert.deepEqual(restored, [{ ...anchor, character: 7 + 'first half, '.length }]);
   view.keep(undefined, () => render([...turnsOf(weeklyReport()), ...turnsOf(whole.events)]));
   assert.deepEqual(restored[1], anchor, 'also when older messages come above it');
+});
+
+/** A reader whose place the test gives, as there is no layout here, and the places that the thread gets back. */
+function reader(element: any) {
+  const place = { now: undefined as object | undefined, restored: [] as object[] };
+  Object.defineProperties(element, {
+    atBottom: { get: () => false }, captureAnchor: { value: () => place.now }, restoreAnchor: { value: (anchor: object) => { place.restored.push(anchor); return true; } },
+  });
+  return place;
+}
+const LOOK = 'I look at the next one of these files, and at the numbers that it gives for the whole week.';
+const CHART = 'Then the chart of the week, with one point for each of its days and the total of all seven under it.';
+const told = (streamId: string, tell: (turn: ReturnType<typeof tape>) => void) => { const turn = tape(streamId); tell(turn); return turnsOf(turn.events); };
+/** What the page shows once a newer reading has come. */
+const after = (shown: readonly Message[], newer: readonly Message[]) => joined([above(shown, newer).messages, newer], true);
+
+test('who reads after a missing part keeps their line when a newer reading brings this part, and tells all of it as one answer', (t) => {
+  const { view, element, render } = mounted(t);
+  const place = reader(element);
+  const shown = [...told('t', (turn) => turn.words('First the numbers. ' + LOOK)), { ...told('end', (turn) => turn.words(CHART + ' Done.'))[0], gap: true }];
+  const newer = told('other', (turn) => turn.words(LOOK + ' It is right.\n\n' + CHART + ' Done. Nothing is left.'));
+  render(shown);
+  const [head, tail] = element.props.messages;
+  const whole = `First the numbers. ${LOOK} It is right.\n\n${CHART} Done. Nothing is left.`;
+  const from = whole.indexOf(CHART);
+  for (const [character, offset] of [[CHART.indexOf('one point'), -40], [(CHART + ' Do').length, -90], [undefined, 25]] as const) {
+    render(shown);
+    place.now = { messageId: tail.id, blockId: tail.blocks[0].id, offset, ...(character === undefined ? {} : { character }) };
+    view.keep(undefined, () => render(after(shown, newer)));
+    assert.equal(element.props.messages[0].blocks[0].text, whole);
+    assert.deepEqual(place.restored.pop(), { messageId: head.id, blockId: head.blocks[0].id, offset, character: from + (character ?? 0) });
+  }
+});
+
+test('who reads an answer that is told again from before its beginning keeps their line, whatever the new reading calls it', (t) => {
+  for (const name of ['t', 'other']) {
+    const { view, element, render } = mounted(t);
+    const place = reader(element);
+    const shown = [{ ...told('t', (turn) => turn.words(CHART))[0], gap: true }];
+    render(shown);
+    const [{ id, blocks: [block] }] = element.props.messages;
+    place.now = { messageId: id, blockId: block.id, offset: -40, character: 30 };
+    view.keep(undefined, () => render(after(shown, told(name, (turn) => turn.words(LOOK + ' ' + CHART + ' Done.')))));
+    const [answer] = element.props.messages;
+    assert.deepEqual(place.restored, [{ messageId: answer.id, blockId: answer.blocks[0].id, offset: -40, character: LOOK.length + 1 + 30 }], name);
+  }
+});
+
+test('a call that is told again inside another answer stays open, and in its place', (t) => {
+  const { view, element, render, line, root } = mounted(t);
+  const place = reader(element);
+  const read = (turn: ReturnType<typeof tape>) => { turn.tool('read', 'Read', { file_path: 'day.csv' }, 'Seven days.'); turn.words(CHART); };
+  const shown = [...told('t', (turn) => turn.words(LOOK)), { ...told('end', read)[0], gap: true }];
+  render(shown);
+  line('Read · day.csv · completed').click();
+  const [head, { id, blocks: [call] }] = element.props.messages;
+  place.now = { messageId: id, blockId: call.id, offset: 12 };
+  view.keep(undefined, () => render(after(shown, told('other', (turn) => { turn.words(LOOK + ' It is right.'); read(turn); }))));
+  assert.equal(element.props.messages.length, 1);
+  assert.deepEqual(place.restored, [{ messageId: head.id, blockId: call.id, offset: 12 }]);
+  assert.match(root.textContent!, /Seven days\./, 'it is still open');
+});
+
+test('a line that nobody tells again leaves the thread where it is', (t) => {
+  const { view, element, render } = mounted(t);
+  const place = reader(element);
+  const shown = told('t', (turn) => turn.words(LOOK));
+  render(shown);
+  const [{ id, blocks: [{ id: blockId }] }] = element.props.messages;
+  place.now = { messageId: id, blockId, offset: -40, character: 7 };
+  // The person has asked for the very same words: they are not the answer that was read.
+  view.keep(undefined, () => render(told('new', (turn) => { turn.user(LOOK); turn.words(CHART); })));
+  assert.deepEqual(place.restored, [place.now]);
 });
