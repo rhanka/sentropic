@@ -234,6 +234,18 @@ that it slept through. Until then it sends no `resume` or `term.open` for its
 open terminal, even after "Try again". The site must send that state on the
 same link when a hold or a quarantine ends, or the terminal never resumes.
 
+"Stop all" gives its order a number, and the browser keeps it before it
+leaves. The page sends the same order again every two seconds, to whichever
+server answers, until a reply confirms that the site has written it. A reload
+or a new sign-in does not lose it. Until then the page opens nothing. This
+needs a server that answers with `orderId` and `enforced`: an older one never
+confirms a stop, and the page goes on asking.
+
+After two minutes without its workstation, the page tells the person to start
+Remote again there. It gives the commands only when `GET
+/api/v1/enrollment/site-connection` returns every value. Production does not
+return `enrolmentRef`, so its page gives no command.
+
 A definitive restriction ends the subscription with a reason on the exit.
 
 ```json
