@@ -27,6 +27,7 @@ import { isRemoteControlEnabled, isRemoteControlKilledByEnv } from "./flag.js";
 import { bootTime } from "../../../../conversation/deadline.js";
 import type { Current } from "../../../../conversation/handoff.js";
 import type { SummarySink } from "../../../../conversation/summary.js";
+import { permitsConversation } from "../../../../conversation/wire-screen.js";
 import { workstationName } from "../../../../workstation-name.js";
 import {
   checkAuthorityRenewal,
@@ -1335,13 +1336,16 @@ export class TrunkClient {
     return { ok: true };
   }
 
-  #sendRecord(conn: ActiveConnectionState, partial: Record<string, unknown>, guard?: Current | "kill-ack"): boolean {
+  #sendRecord(conn: ActiveConnectionState, partial: Record<string, unknown>,
+    guard?: Current | "kill-ack" | "catalogue" | { conversation: Current }): boolean {
     if (conn.closed || this.#activeConn !== conn || !this.#opts.contract) {
       return false;
     }
-    const current = typeof guard === "function" ? guard : undefined;
-    if (!current && (partial.t === "sx.event" || partial.t === "x-sx-page" ||
-        partial.t === "x-sx-summary" || partial.t === "x-workstation-name")) return false;
+    const conversation = typeof guard === "object" ? guard.conversation : undefined;
+    const current = typeof guard === "function" ? guard : conversation;
+    if (conversation || guard === "catalogue") {
+      if (!permitsConversation(partial)) return false;
+    } else if (typeof partial.t === "string" && /^(?:sx\.|x-sx-|x-workstation-name$|cat\.)/.test(partial.t)) return false;
     if (guard !== "kill-ack" && this.#fenceIfExpired(conn)) return false;
     if (partial.t === "bye") {
       // A peer can forget these denials as soon as it sees the goodbye.
@@ -2358,7 +2362,7 @@ export class TrunkClient {
         return this.sendControl(ch, record);
       },
       sendMeasured: (record, current) =>
-        active() && this.#sendRecord(conn, { ...record, ch }, () => active() && current()) ? conn.lastBodyBytes : 0,
+        active() && this.#sendRecord(conn, { ...record, ch }, { conversation: () => active() && current() }) ? conn.lastBodyBytes : 0,
       authorized: async () => active() && await this.#mayReadConversation(conn) && active(),
       close: () => { if (active()) this.closeChannel(ch); }
     };
@@ -2418,7 +2422,7 @@ export class TrunkClient {
     const name = workstationName(this.#resolveEnv().SENTROPIC_WORKSTATION_NAME, this.#opts.enrolment);
     if (name) {
       void this.#mayReadConversation(conn).then(allowed => {
-        if (allowed) this.#sendRecord(conn, { t: "x-workstation-name", ch: 0, name }, mayPublish);
+        if (allowed) this.#sendRecord(conn, { t: "x-workstation-name", ch: 0, name }, { conversation: mayPublish });
       });
     }
     conn.delivered = null;
@@ -2429,8 +2433,7 @@ export class TrunkClient {
     this.#opts.catalogue.startWatch((projection) => {
       if (!watching()) return;
       this.#onCatalogueEmit(conn, projection);
-    }, (record, current) => this.#sendRecord(conn, { ...record, ch: 0 },
-      () => mayPublish() && current()),
+    }, (record, current) => this.#sendRecord(conn, record, { conversation: () => mayPublish() && current() }),
     async () => mayPublish() && await this.#mayReadConversation(conn) && mayPublish());
   }
 
@@ -2571,7 +2574,7 @@ export class TrunkClient {
         // Pause without consuming `s`, `catSeq`, or advancing cursor.
         return;
       }
-      const sent = this.#sendRecord(conn, prepared.record as unknown as Record<string, unknown>);
+      const sent = this.#sendRecord(conn, prepared.record as unknown as Record<string, unknown>, "catalogue");
       if (!sent) return;
       conn.credit.recordSentOutput(1, prepared.encodedBytes);
       conn.catSeq = nextCatSeq;
