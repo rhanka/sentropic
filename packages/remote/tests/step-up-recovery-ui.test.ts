@@ -161,13 +161,15 @@ function harness(options: HarnessOptions = {}) {
     // A sequence is consumed one response per call; the last one repeats.
     const next = Array.isArray(route) ? (route.length > 1 ? route.shift()! : route[0]) : route;
     const said = key && next.body ? { orderId: key, ...next.body } : next.body;
-    const res = new Response(said === undefined ? null : JSON.stringify(said), {
-      status: next.status, headers: { 'content-type': 'application/json' },
-    });
-    if (options.killBody && url === '/api/v1/kill') {
-      const readJson = res.json.bind(res);
-      res.json = async () => { await options.killBody!(); return readJson(); };
-    }
+    const responseBody = said === undefined ? null : JSON.stringify(said);
+    const wait = url === '/api/v1/kill' ? options.killBody : undefined;
+    const res = new Response(wait ? new ReadableStream({
+      async start(controller) {
+        await wait();
+        if (responseBody) controller.enqueue(new TextEncoder().encode(responseBody));
+        controller.close();
+      },
+    }) : responseBody, { status: next.status, headers: { 'content-type': 'application/json' } });
     if (options.signalAwareBodies) {
       const signal = init?.signal as AbortSignal | null | undefined;
       const readJson = res.json.bind(res);
