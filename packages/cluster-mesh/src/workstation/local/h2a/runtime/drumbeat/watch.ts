@@ -12,7 +12,7 @@ import { canonicalAddress } from "../local-files/index.js";
 import { reachGuard } from "../local-files/paths.js";
 import { listPresence } from "../local-files/presence.js";
 import { createLocalStore } from "../local-files/store.js";
-import { conductorFor, conductorRootForPath } from "../governance/conductor.js";
+import { laneConductor } from "../governance/conductor.js";
 import { scanDrumbeat, type H2ADrumbeatFinding, type ScanDrumbeatOptions } from "./scan.js";
 import {
   markRelanced,
@@ -184,21 +184,17 @@ export async function drumbeatTick(
         }
       }
 
-      const workspacePath = wTarget && conductorRootForPath(wTarget, targetPath);
-      if (wTarget && workspacePath) {
-        const res = conductorFor({
-          root: guardRoot,
-          workspaceId: wTarget,
-          workspacePath,
-          ...(options.now !== undefined ? { now: options.now } : {})
-        });
+      if (wTarget && targetPath) {
+        const conductor = laneConductor({
+          root: guardRoot, workspaceId: wTarget, workspacePath: targetPath, now: options.now
+        }, allSessions ?? []);
         if (
-          res.conductor !== null &&
-          canonicalAddress(res.conductor) !== canonicalAddress(selfInstance) &&
+          conductor !== null &&
+          canonicalAddress(conductor) !== canonicalAddress(selfInstance) &&
           finding.relanceCount === 0
         ) {
           options.log?.(
-            `drumbeat: ${finding.instance} in ${wTarget} owned by conductor ${res.conductor}; deferring relance`
+            `drumbeat: ${finding.instance} in ${wTarget} owned by conductor ${conductor}; deferring relance`
           );
           continue; // D2 suppression
         }

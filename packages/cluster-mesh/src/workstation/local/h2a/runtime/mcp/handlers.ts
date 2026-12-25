@@ -1399,7 +1399,8 @@ export function checkConductorClaim(
     const now = Date.now(), machineId = readTrustMachineId();
     const sessions = listPresence(root, { sweep: false, now });
     const candidates = sessions.filter((s) => s.mirroredAt === undefined && s.state !== "closed" && s.state !== "expired" && Date.parse(s.heartbeatAt) <= now && s.workspace?.path !== undefined && s.workspace?.id !== undefined && canonicalAddress(s.instance) === canonicalAddress(claimInstance) && canonicalAddress(s.workspace.id) === canonicalAddress(workspaceId) && (s.pid === undefined || (hasLivePresenceOwner(s) && (s.startTime === undefined || observeProcess(s.pid).startTime === s.startTime))));
-    const claimPath = args.workspacePath ?? uniqueConductorPath(workspaceId, candidates);
+    // Keep a lone caller's actual path for Git validation and the main-root diagnostic.
+    const claimPath = args.workspacePath ?? (candidates.length === 1 ? candidates[0].workspace?.path : uniqueConductorPath(workspaceId, candidates));
     const binding = claimPath && machineId ? resolveLocalRepoBinding(claimPath, machineId, env) : undefined;
     const atRoot = binding ? candidates.filter((s) => safeRealpath(s.workspace!.path!) === binding.repoMainRoot) : candidates;
     const presence = atRoot.length === 1 ? atRoot[0]! : undefined;

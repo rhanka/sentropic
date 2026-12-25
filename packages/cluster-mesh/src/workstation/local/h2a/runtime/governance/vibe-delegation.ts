@@ -7,7 +7,7 @@ import { launchedSession, launchedTerminal, localSessionOwner } from "../local-f
 import { createLocalStore } from "../local-files/store.js";
 import { readTrustMachineId, resolveLocalRepoBinding } from "../onboarding-core.js";
 import type { H2ASession } from "../../session.js";
-import { conductorFor, conductorRootForPath, verifiedConductorRoot, type ConductorForOptions } from "./conductor.js";
+import { conductorFor, conductorRootForPath, isDurableWorkspaceId, verifiedConductorRoot, type ConductorForOptions } from "./conductor.js";
 // Golden rule: the core CLI (help, focus build/serve help, tarball install)
 // must load with the runtime peer absent, so `@sentropic/h2a-runtime` is
 // loaded by dynamic `import()` at the single call site below, never
@@ -56,12 +56,14 @@ export function hasCloserConductor(
   const checked = new Set<string>();
   const canonicalCaller = canonicalAddress(caller);
   for (const session of live) {
-    if (!session.workspace?.path || !session.workspace?.id) continue;
+    if (session.mirroredAt !== undefined || !session.workspace?.path || !session.workspace?.id) continue;
     const path = safeRealpath(session.workspace.path);
     if (!path || !isStrictAncestor(ancestor, path)) continue;
     if (path !== main && !isStrictAncestor(path, main)) continue;
     const workspaceId = canonicalAddress(session.workspace.id);
     const workspacePath = conductorRootForPath(workspaceId, path);
+    // A linked or unverified folder identifies no nearer seat. Keep conflicts at verified roots blocking.
+    if (!workspacePath && isDurableWorkspaceId(workspaceId)) continue;
     const key = JSON.stringify([workspaceId, workspacePath ?? path]);
     if (checked.has(key)) continue;
     checked.add(key);
@@ -128,7 +130,7 @@ function checkDelegation(
   if (authorized.some(({ session, path, binding }) => {
     const workspaceId = canonicalAddress(session.workspace!.id);
     const workspacePath = verifiedConductorRoot(workspaceId, binding);
-    if (/^ws:[a-f0-9]{64}$/.test(workspaceId) && path !== workspacePath) return false;
+    if (isDurableWorkspaceId(workspaceId) && path !== workspacePath) return false;
     const elected = conductorFor({ root, workspaceId, workspacePath }).conductor;
     return elected !== null && canonicalAddress(elected) === canonicalAddress(session.instance);
   })) return;
