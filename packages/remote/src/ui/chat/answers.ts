@@ -75,7 +75,7 @@ export function answers(sid: string, fetcher: typeof fetch, terminal: Pick<Reach
       status = response.status;
       reply = { ok: response.ok, said: Object(await response.json()) };
     } catch { /* nobody knows whether it arrived */ }
-    if (!changes(answer)) return;
+    if (!changes(answer) || cards.get(approvalId) !== answer) return;
     if (reply?.ok && reply.said.approvalId === approvalId) {
       const { disposition } = reply.said;
       if (disposition === 'applied' || disposition === 'refused') reconcile(reply.said);
@@ -118,9 +118,14 @@ export function answers(sid: string, fetcher: typeof fetch, terminal: Pick<Reach
     },
     keep(waiting: readonly Permission[]) {
       const { revision } = context();
+      let cancelled = false;
       for (const answer of cards.values()) {
-        if (answer.step === 'asking' && (!waiting.includes(answer.request) || answer.revision !== revision)) turn(answer, 'unsent');
+        if (answer.step === 'asking' && (!waiting.includes(answer.request) || answer.revision !== revision)) {
+          turn(answer, 'unsent');
+          cancelled = true;
+        }
       }
+      return cancelled;
     },
     cut() {
       for (const answer of cards.values()) {

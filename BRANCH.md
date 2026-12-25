@@ -8,6 +8,7 @@
 ## Plan / Todo
 - [x] Specify receipt ordering, stale gestures and thread replacement against the shared examples.
 - [x] Fit answer controls, restore focus and use the Elements theme for dark mode.
+- [x] Share buttons and pane switching, and cancel control when the request is obscured.
 - [x] Track answer delivery independently of the current request.
 - [x] Integrate the composer, reading and terminal actions.
 - [ ] Check the phone layout and accessibility in both languages and themes.

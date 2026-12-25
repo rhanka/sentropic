@@ -1,5 +1,6 @@
 import type { ChatArgument, ChatBlock, ChatChoice, ChatMessage, ElementEvents } from './contract.ts';
 import { aloud, make, mark, place, spell, write } from './drawn.ts';
+import { button as actionButton } from './controls.ts';
 import { icon } from './icons.ts';
 
 type Kind = ChatBlock['type'];
@@ -175,9 +176,8 @@ function answerForm(doc: Document, choose: (value: string) => void) {
   }, { threshold: [0, 1] });
   sight.observe(end);
 
-  function build(value: string): HTMLButtonElement {
-    const button = make(doc, 'button');
-    button.type = 'button';
+  function build(value: string, kind: 'primary' | 'secondary'): HTMLButtonElement {
+    const button = actionButton(doc, kind);
     sight.observe(button);
     // A key that is held down began long ago.
     const begin = (event: Event) => { press = { on: button, at: (event as KeyboardEvent).repeat ? -Infinity : event.timeStamp }; };
@@ -191,10 +191,9 @@ function answerForm(doc: Document, choose: (value: string) => void) {
     });
     return button;
   }
-  function button({ value, label }: ChatChoice, kind: string): HTMLButtonElement {
-    const node = buttons.get(value) ?? build(value);
+  function button({ value, label }: ChatChoice, kind: 'primary' | 'secondary'): HTMLButtonElement {
+    const node = buttons.get(value) ?? build(value, kind);
     buttons.set(value, node);
-    node.className = `st-button st-button--sm st-button--${kind}`;
     spell(node, label);
     mark(node, 'aria-disabled', shown!.disabled && 'true');
     mark(node, 'aria-pressed', shown!.chosen === value && 'true');
@@ -231,7 +230,8 @@ function permission(doc: Document, say: Say): Part<'permission'> {
   const target = code(doc, ' st-chatPermission__target');
   const notice = make(doc, 'p', 'st-chatPermission__notice');
   const status = make(doc, 'p', 'st-chatPermission__status');
-  const button = make(doc, 'button');
+  const button = actionButton(doc, 'ghost');
+  button.classList.add('st-chatPermission__fallbackAction');
   let form: ReturnType<typeof answerForm> | undefined;
   let shown: BlockOf<'permission'>;
   node.setAttribute('role', 'group');
@@ -256,7 +256,8 @@ function permission(doc: Document, say: Say): Part<'permission'> {
       write(target, block.target);
       notice.textContent = block.notice ?? '';
       write(status, block.status ?? '');
-      button.className = `st-button st-button--sm st-button--${here || block.status ? 'ghost' : 'primary'} st-chatPermission__fallbackAction`;
+      button.classList.toggle('st-button--primary', !here && !block.status);
+      button.classList.toggle('st-button--ghost', here || !!block.status);
       button.textContent = labels.fallbackAction;
       const when = (there: unknown, part?: HTMLElement) => there && part ? [part] : [];
       // The line of the answer is there before its first word: a screen reader says what comes in it.

@@ -1,4 +1,4 @@
-import { disclosure } from '../ds/controls.ts';
+import { button, disclosure } from '../ds/controls.ts';
 import { icon } from '../ds/icons.ts';
 import { chosenLocale, localeOf, preferredLocale, rememberLocale, setLabel, setText } from '../i18n/text.ts';
 import type { Locale } from '../i18n/text.ts';
@@ -46,7 +46,8 @@ export function siteHeader(doc: Document, options: HeaderOptions) {
   const end = make('div', 'st-appHeader__actions remote-bar-end');
 
   // Safety: an icon and its words at every width, one tap to the review, never disabled.
-  const stop = Object.assign(make('button', 'st-button st-button--sm st-button--danger st-appChrome__safety remote-touch remote-stop'), { type: 'button' });
+  const stop = button(doc, 'danger');
+  stop.classList.add('st-appChrome__safety', 'remote-touch', 'remote-stop');
   const stopText = make('span');
   setText(stopText, 'stop.all');
   setLabel(stop, 'stop.allName');

@@ -123,6 +123,11 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     if (Number.isFinite(next)) expiry = setTimeout(draw, Math.min(next - Date.now() + 1, 2 ** 31 - 1));
   }
 
+  function obscured() {
+    if (given.keep([])) changed();
+  }
+  const visibility = () => { if (doc.hidden) obscured(); };
+  doc.addEventListener('visibilitychange', visibility);
   const unsubscribe = terminal.subscribe((snapshot) => {
     if (snapshot.writable) actions.thaw();
     else actions.freeze();
@@ -140,6 +145,7 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     draw();
   });
   return {
+    obscured,
     focus: panel.focus,
     /** The person comes back to read: no field opens the keyboard of a phone. */
     read: log.focus,
@@ -147,7 +153,6 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
       const cut = available && (feed.state === 'connecting' || feed.state === 'offline');
       return { shown: asked(feed.messages.at(-1)), all: asked(feed.last), coming: feed.coming, cut };
     },
-    /** Only giving control back opens the field again. */
     get answering() { return answering; },
     get reacquires() { return actions.blocked() === 'reacquire'; },
     /** The page knows that this session has no conversation. One that is on its way is not missing. */
@@ -157,6 +162,7 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     /** The list says something else of this session. */
     changed,
     dispose() {
+      doc.removeEventListener('visibilitychange', visibility);
       unsubscribe();
       feed.dispose();
       win.cancelAnimationFrame(frame);
