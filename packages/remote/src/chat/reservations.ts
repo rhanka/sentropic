@@ -16,15 +16,47 @@ export interface Reply {
 export interface Reservation {
   readonly digest: string;
   readonly view: string;
+  /** The terminal channel of the view: a view that resumes it keeps the receipts of its answers. */
+  readonly lineage: string;
+  readonly owner?: string;
   readonly scope: string;
   readonly createdAt: number;
-  winners?: string[];
+  claim?: Claim;
   reply?: Reply;
 }
 
+/** The request an answer is for, and its expiry as the workstation told it. */
+export interface Request {
+  readonly messageId: string;
+  readonly displayId: string;
+  readonly requestId: string;
+  readonly until: number;
+}
+
+interface Claim {
+  readonly display: string;
+  readonly request: string;
+  readonly message: string;
+  /** Moves later each time a view sees the request told again as open. */
+  until: number;
+}
+
+/** A request as a view sees it told: its request ID only when the workstation relays its choices. */
+export interface Told {
+  readonly messageId: string;
+  readonly displayId: string;
+  readonly requestId?: string;
+  readonly expiresAt: number;
+}
+
 export interface CommandStore {
-  reserve(view: ChatView, route: string, key: string, body: readonly unknown[], now: number): Reservation | Reply;
-  claim(row: Reservation, messageId: string, displayId: string, requestId: string): boolean;
+  reserve(view: ChatView, route: string, key: string, body: readonly unknown[], now: number, owner?: string): Reservation | Reply;
+  /** One answer per request of a session instance, from all its views, until the request ends. */
+  claim(row: Reservation, request: Request, now: number): 'won' | 'taken' | 'full';
+  /** Whether an answer to this request has left, or is leaving, from any view. It is held as long as the request is told open. */
+  claimed(view: ChatView, told: Told, now: number): boolean;
+  /** The request ended on the workstation, resolved or with its turn: its answer is forgotten. */
+  retire(view: ChatView, messageId: string, displayId?: string): void;
   complete(row: Reservation, reply: Reply): Reply;
   receipts(view: ChatView, now: number): Receipt[];
 }
@@ -33,12 +65,16 @@ export function refuse(status: Exclude<Reply['status'], 200 | 202>, reason: stri
   return { status, reason };
 }
 
+/** A site session holds at most this many replies at once: one viewer cannot fill the shared rows. */
+const PER_OWNER = 64;
+
 // Only hashes, opaque correlation IDs and outcomes survive the synchronous request.
 // Fail closed at capacity rather than evicting an in-flight command or its fence.
 export class VolatileCommands implements CommandStore {
   readonly #secret = randomBytes(32);
   readonly #rows = new Map<string, Reservation>();
-  readonly #winners = new Set<string>();
+  /** The answered requests, each under its display key and its request key. */
+  readonly #claims = new Map<string, Claim>();
   readonly #limit: number;
 
   constructor(limit = 2048) { this.#limit = limit; }
@@ -47,19 +83,26 @@ export class VolatileCommands implements CommandStore {
     return createHmac('sha256', this.#secret).update(JSON.stringify(fields)).digest('base64url');
   }
 
-  #expire(now: number) {
-    for (const [key, row] of this.#rows) {
-      if (row.reply && row.reply.status !== 202 && now - row.createdAt >= 120_000) {
-        this.#rows.delete(key);
-        for (const key of row.winners ?? []) this.#winners.delete(key);
-      }
-    }
+  #scope(view: ChatView) {
+    return this.#hash([view.tenantId, view.userId, view.meshId, view.nodeId, view.sid, view.generation, view.incarnation]);
   }
 
-  reserve(view: ChatView, route: string, key: string, body: readonly unknown[], now: number): Reservation | Reply {
+  // A reply is kept two minutes for the same key. A claim is not: it stays until its request ends.
+  #expire(now: number) {
+    for (const [key, row] of this.#rows) {
+      if (row.reply && row.reply.status !== 202 && now - row.createdAt >= 120_000) this.#rows.delete(key);
+    }
+    for (const claim of new Set(this.#claims.values())) if (claim.until <= now) this.#drop(claim);
+  }
+
+  #drop(claim: Claim) {
+    if (this.#claims.get(claim.display) === claim) this.#claims.delete(claim.display);
+    if (this.#claims.get(claim.request) === claim) this.#claims.delete(claim.request);
+  }
+
+  reserve(view: ChatView, route: string, key: string, body: readonly unknown[], now: number, owner?: string): Reservation | Reply {
     this.#expire(now);
-    const scope = this.#hash([view.tenantId, view.userId, view.meshId, view.nodeId, view.sid,
-      view.generation, view.incarnation]);
+    const scope = this.#scope(view);
     const index = this.#hash([scope, route, key]);
     const digest = this.#hash(body);
     const previous = this.#rows.get(index);
@@ -68,25 +111,51 @@ export class VolatileCommands implements CommandStore {
       return previous.reply ?? refuse(409, 'in-progress');
     }
     if (this.#rows.size >= this.#limit) return refuse(503, 'capacity');
-    const row = { scope, digest, view: view.chatViewRef, createdAt: now };
+    const held = owner === undefined ? undefined : this.#hash([owner]);
+    if (held && [...this.#rows.values()].filter(row => row.owner === held).length >= PER_OWNER) return refuse(503, 'capacity');
+    const row = { scope, digest, view: view.chatViewRef, lineage: this.#hash([scope, view.connectionId, view.channelId]),
+      ...(held ? { owner: held } : {}), createdAt: now };
     this.#rows.set(index, row);
     return row;
   }
 
   // Stable display identity survives a native request alias refresh or controller transfer.
-  claim(row: Reservation, messageId: string, displayId: string, requestId: string): boolean {
-    const keys = [this.#hash([row.scope, messageId, displayId]), this.#hash([row.scope, requestId])];
-    if (row.winners || keys.some(key => this.#winners.has(key))) return false;
-    for (const key of keys) this.#winners.add(key);
-    row.winners = keys;
-    return true;
+  claim(row: Reservation, { messageId, displayId, requestId, until }: Request, now: number) {
+    this.#expire(now);
+    const display = this.#hash([row.scope, messageId, displayId]);
+    const request = this.#hash([row.scope, requestId]);
+    if (row.claim || this.#claims.has(display) || this.#claims.has(request)) return 'taken';
+    if (new Set(this.#claims.values()).size >= this.#limit) return 'full';
+    const claim = { display, request, message: this.#hash([row.scope, messageId]), until };
+    this.#claims.set(display, claim);
+    this.#claims.set(request, claim);
+    row.claim = claim;
+    return 'won';
+  }
+
+  claimed(view: ChatView, { messageId, displayId, requestId, expiresAt }: Told, now: number) {
+    this.#expire(now);
+    const scope = this.#scope(view);
+    const claim = this.#claims.get(this.#hash([scope, messageId, displayId])) ??
+      (requestId === undefined ? undefined : this.#claims.get(this.#hash([scope, requestId])));
+    if (claim && Number.isSafeInteger(expiresAt) && expiresAt > claim.until) claim.until = expiresAt;
+    return claim !== undefined;
+  }
+
+  retire(view: ChatView, messageId: string, displayId?: string) {
+    const scope = this.#scope(view);
+    const message = this.#hash([scope, messageId]);
+    const display = displayId === undefined ? undefined : this.#hash([scope, messageId, displayId]);
+    for (const claim of new Set(this.#claims.values())) {
+      if (claim.message === message && (display === undefined || claim.display === display)) this.#drop(claim);
+    }
   }
 
   complete(row: Reservation, reply: Reply): Reply {
-    if (row.winners && !reply.receipt) {
+    if (row.claim && !reply.receipt) {
       // Only a refusal proven to precede dispatch releases the request.
-      for (const key of row.winners) this.#winners.delete(key);
-      delete row.winners;
+      this.#drop(row.claim);
+      delete row.claim;
     }
     row.reply = reply;
     return reply;
@@ -94,9 +163,10 @@ export class VolatileCommands implements CommandStore {
 
   receipts(view: ChatView, now: number): Receipt[] {
     this.#expire(now);
+    const lineage = this.#hash([this.#scope(view), view.connectionId, view.channelId]);
     const receipts: Receipt[] = [];
     for (const row of this.#rows.values()) {
-      if (row.view === view.chatViewRef && row.reply?.receipt) receipts.push(row.reply.receipt);
+      if (row.lineage === lineage && row.reply?.receipt) receipts.push(row.reply.receipt);
     }
     return receipts.slice(-64);
   }

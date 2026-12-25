@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import type { Entry, ProjectionStore } from './journal.ts';
 import type { ChatEvent, Fields, SourceEvent } from './projection.ts';
+import type { Told } from './reservations.ts';
 
 export interface Pending {
   entry: Entry;
@@ -11,14 +12,19 @@ export interface Pending {
   deadline: number;
 }
 
-type Match = (metadata: Fields) => Fields | undefined;
+export type Match = (metadata: Fields) => Fields | undefined;
 const qualified = 'installed-qualified';
+/** The deadlines of the cards of this feed, kept after a sweep so that a refresh cannot extend one. */
+const DEADLINES = 512;
 
 export class ChatFeed {
   readonly store: ProjectionStore;
   readonly sid: string;
   #replayThrough: number;
   readonly #pending = new Map<string, Pending>();
+  /** By turn and display ID, oldest first. */
+  readonly #deadlines = new Map<string, { readonly deadline: number; readonly turn: string }>();
+  #late: Match[] = [];
   #capabilities?: Entry;
   #fencedEpoch?: number;
   #closed = false;
@@ -31,9 +37,13 @@ export class ChatFeed {
   onDisconnect?: () => void;
   /**
    * Answers settled without proof. They hold no other write; only the receipt of their own
-   * request can still settle them, while this feed lives.
+   * request can still settle them, while this feed lives or the view that resumes it.
    */
   readonly unproven = new Set<Match>();
+  /** Whether an answer to this request has already left from a view of this session (spec 7.6). */
+  claimed?: (told: Told, now: number) => boolean;
+  /** The request ended on the workstation: resolved, or with its turn. */
+  retired?: (messageId: string, displayId?: string) => void;
   notice?: ChatEvent;
 
   notify(receipt: Fields) {
@@ -135,9 +145,24 @@ export class ChatFeed {
   }
 
   close() {
+    // What is left without proof when the view ends: only a view that resumes this one takes it over.
+    const late = [...this.unproven];
     this.#closed = true;
     this.unavailable('closed');
+    this.#late = late;
     this.#reader = undefined;
+  }
+
+  /** The answers this feed left without proof when it was cut, once, for the view that resumes it. */
+  late(): Match[] {
+    const late = this.#late;
+    this.#late = [];
+    return late;
+  }
+
+  /** Whether a card waits here with a handle that nobody has used: a resumed view must tell it again. */
+  answerable(now: number): boolean {
+    return this.pending(now).some(item => item.approvalId !== undefined);
   }
 
   receive(source: SourceEvent, now: number) {
@@ -174,7 +199,13 @@ export class ChatFeed {
     if (state === 'delivery' || (state === 'user_message' && metadata.inputId)) {
       let match = this.onDelivery?.(state === 'delivery' ? metadata :
         { disposition: 'applied', inputId: metadata.inputId });
-      if (!match && state === 'delivery') for (const late of this.unproven) if ((match = late(metadata))) break;
+      if (!match && state === 'delivery') {
+        for (const late of this.unproven) {
+          if (!(match = late(metadata))) continue;
+          if (metadata.disposition !== 'uncertain') this.unproven.delete(late);
+          break;
+        }
+      }
       if (match) {
         this.notice = undefined;
         Object.assign(event.data, match);
@@ -183,20 +214,38 @@ export class ChatFeed {
     if (state === 'approval_required') {
       // The workstation sends a request ID only for an exact request whose choices it relays
       // (spec 7.6). The handle of this view needs both bits of a live, qualified snapshot.
-      const prior = this.#pending.get(String(displayId));
+      // Also after a sweep: the first deadline of a display ID stays until its request ends.
+      const id = String(displayId);
+      const place = event.streamId + ' ' + id;
       const expiresAt = Number(event.data.expiresAt);
-      const item: Pending = { entry: row, deadline: Math.min(prior?.deadline ?? Infinity, expiresAt) };
-      if (typeof metadata.requestId === 'string' && this.reason === 'live' &&
+      const kept = this.#deadlines.get(place)?.deadline ?? Infinity;
+      const deadline = Math.min(kept, this.#pending.get(id)?.deadline ?? Infinity, expiresAt);
+      this.#deadlines.delete(place);
+      this.#deadlines.set(place, { deadline, turn: event.streamId });
+      if (this.#deadlines.size > DEADLINES) this.#deadlines.delete(this.#deadlines.keys().next().value!);
+      const item: Pending = { entry: row, deadline };
+      const requestId = typeof metadata.requestId === 'string' ? metadata.requestId : undefined;
+      // A request already answered from a view of this session gets no handle again, and its
+      // answer stays held while it is told open: a page that comes back after a cut, or another
+      // phone, is never offered to answer it twice.
+      const answered = this.claimed?.({ messageId: event.streamId, displayId: id, requestId, expiresAt }, now) ?? false;
+      if (requestId !== undefined && !answered && this.reason === 'live' &&
           this.capabilities?.completePermissionContext === qualified &&
           this.capabilities.permissionResponse === qualified) {
-        item.requestId = metadata.requestId;
+        item.requestId = requestId;
         item.approvalId = randomBytes(24).toString('base64url');
       }
-      this.#pending.set(String(displayId), item);
+      this.#pending.set(id, item);
     }
-    if (state === 'approval_resolved') this.#pending.delete(String(displayId));
+    if (state === 'approval_resolved') {
+      this.#pending.delete(String(displayId));
+      this.#deadlines.delete(event.streamId + ' ' + String(displayId));
+      this.retired?.(event.streamId, String(displayId));
+    }
     if (event.eventType === 'done') {
       for (const [id, item] of this.#pending) if (item.entry.event.streamId === event.streamId) this.#pending.delete(id);
+      for (const [id, { turn }] of this.#deadlines) if (turn === event.streamId) this.#deadlines.delete(id);
+      this.retired?.(event.streamId);
     }
     this.pending(now);
     this.#reader?.wake();

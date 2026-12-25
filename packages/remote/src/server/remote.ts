@@ -167,6 +167,9 @@ export function createRemoteServer<Router>(options: Options<Router>) {
     chatViews,
     startChat(session: BrowserSession, view: ChatView, feed: ChatFeed) {
       feed.controllerEpoch = () => broker.chatControllerEpoch(view);
+      // One answer per request across the views of this session instance (spec 7.6).
+      feed.claimed = (told, now) => commands.claimed(view, told, now);
+      feed.retired = (messageId, displayId) => commands.retire(view, messageId, displayId);
       const { producer, cliSeq } = feed.store.head;
       return broker.watchChat(view, {
         authorized: () => !feed.closed && broker.resolveChatView(session, view.chatViewRef, view.sid) === view,

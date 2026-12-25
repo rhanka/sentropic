@@ -19,6 +19,9 @@ export interface ChatCheckpoint {
 
 type Grant = Omit<SxWatch, 'v' | 's'>;
 
+/** The largest record of this link: the receipt of a command must still fit in what the site lets through. */
+const RECEIPT_BYTES = 8192;
+
 /** One journal and one independent receive window for the lifetime of a mapping. */
 export class ChatWatch {
   readonly #credit = new CreditLedger();
@@ -40,6 +43,11 @@ export class ChatWatch {
   }
 
   get closed() { return this.#closed; }
+
+  /** The workstation may still send one record of any size, a receipt included, without new credit. */
+  canDeliver(): boolean {
+    return !this.#closed && this.#live() && this.#credit.canSend(RECEIPT_BYTES);
+  }
 
   start(clock: BrokerClock, discoveryMs: number): boolean {
     this.#cancel = clock.schedule(discoveryMs, () => {

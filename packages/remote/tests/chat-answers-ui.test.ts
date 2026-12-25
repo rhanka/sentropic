@@ -338,6 +338,40 @@ test('a request that is told again keeps no word of the card that was tapped', a
   });
 });
 
+// Scene 12: the socket of the phone goes and comes back. What the site still knows comes back with
+// it; nothing is offered to be answered twice.
+test('after a cut the page is never offered its answer again, and a request that still waits is answered once', async (t) => {
+  const [{ receipt }] = examples.answers;
+  await t.test('the same view comes back: the proof still reaches the card', async (t) => {
+    const f = await reading(t, cards.bash);
+    f.take();
+    await f.tap(YES);
+    assert.equal(f.said(), SENT);
+    await f.link();
+    const live = () => f.buttons().filter((name) => !name!.startsWith('(') && name !== OTHERS && name !== THERE);
+    assert.deepEqual(live(), [], 'no button answers the card any more');
+    await f.tell(told(receipt.page));
+    assert.deepEqual([f.said(), live(), f.posts().length], [APPLIED, [], 1]);
+  });
+  await t.test('the conversation is told again: the answered card comes back without a handle', async (t) => {
+    const f = await reading(t, cards.bash);
+    f.take();
+    await f.tap(YES);
+    await f.back([unconfirmed.lostLink.bootstrap], [but(cards.bash, { approvalId: undefined })]);
+    assert.deepEqual([f.buttons(), f.posts().length], [[THERE], 1]);
+  });
+  await t.test('the conversation is told again: the card that waits comes back with a new handle, answered once', async (t) => {
+    const f = await reading(t, cards.bash);
+    f.take();
+    await f.back([], [but(cards.bash, { approvalId: 'n'.repeat(32) })]);
+    assert.deepEqual(f.buttons(), [YES, 'Non', OTHERS]);
+    await f.tap(YES);
+    assert.deepEqual(f.buttons(), ['(' + YES + ')', '(Non)', OTHERS], 'once tapped, the card is locked');
+    await f.tap(YES);
+    assert.deepEqual(f.posts().map(({ body }) => body.approvalId), ['n'.repeat(32)]);
+  });
+});
+
 test('two taps before the page draws again send one answer, and a key that is held down none', async (t) => {
   for (const control of [true, false]) await t.test(control ? 'with control' : 'before control comes', async (t) => {
     const f = await reading(t, cards.bash);

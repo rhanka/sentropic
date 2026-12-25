@@ -2937,19 +2937,27 @@ export class RemoteBroker {
       lease.graceAt === undefined && lease.idleAt > this.#clock.now() && browser.controlGrant === grant &&
       this.#authorizationFence === fence && audit.isHealthy() &&
       this.#mutateDecision(browser, channel, byteCount).ok && command.current();
+    // The workstation answers on the link of its node, and it can still send the receipt. A quiet
+    // link keeps its leases (`#quiet`): nothing leaves on it, the refusal comes before any write.
+    const linked = () => !mapping.link.quiet && mapping.link.node.link === mapping.link &&
+      mapping.chat?.watch?.canDeliver() === true;
     if (!allowed()) return 409;
+    if (!linked()) return 503;
 
     // Capture ownership before enqueueing. The audit wait and synchronous write
     // serialize with PTY input. Waiting for a provider receipt never holds the queue.
     const run = async (): Promise<ChatAdmission> => {
       if (!allowed()) return 409;
+      if (!linked()) return 503;
       if (this.#canMutate) {
         try { if (!await this.#canMutate()) return 503; } catch { return 503; }
         if (!allowed()) return 409;
+        if (!linked()) return 503;
       }
+      // The size of an answer would tell its decision or its option: only a message keeps its size.
       const meta = {
         opId: audit.newOpId(), nodeId: view.nodeId, sid: view.sid,
-        connectionId: browser.id, epoch, byteCount,
+        connectionId: browser.id, epoch, ...(operation === 'sx-input' ? { byteCount } : {}),
         ...(command.approvalId === undefined ? {}
           : { approvalSha256: createHash('sha256').update(command.approvalId).digest('hex') }),
       };
@@ -2966,6 +2974,11 @@ export class RemoteBroker {
       if (!allowed()) {
         finish('refused', 'revoked');
         return 409;
+      }
+      // Checked again after the wait for the intent, with no wait before the write.
+      if (!linked()) {
+        finish('refused', 'link-unavailable');
+        return 503;
       }
       lease.idleAt = this.#clock.now() + idleMs;
       const lost = command.dispatch(mapping.ch, finish);

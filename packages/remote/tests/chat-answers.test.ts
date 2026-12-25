@@ -147,13 +147,19 @@ function site(t: TestContext) {
   mountChatRoutes(app, {
     ...common, now: clock.now, stream: reader => chatStream(reader, clock),
     receipts: view => store.receipts(view, clock.now()),
-    start(_, view, feed) {
+    // As the composition root starts a view (server/remote.ts).
+    start(session, view, feed) {
       feeds.set(view.chatViewRef, feed);
       feed.controllerEpoch = () => broker.chatControllerEpoch(view);
+      feed.claimed = (told, now) => store.claimed(view, told, now);
+      feed.retired = (messageId, displayId) => store.retire(view, messageId, displayId);
+      const { producer, cliSeq } = feed.store.head;
       return broker.watchChat(view, {
+        authorized: () => !feed.closed && broker.resolveChatView(session, view.chatViewRef, view.sid) === view,
         onEvent: event => feed.accept(event, clock.now()),
-        onClose: () => feed.close(), onUnavailable: () => feed.unavailable('unsupported'),
-      });
+        onClose: reason => reason === 'parked' ? views.park(view, clock.now()) : views.remove(view),
+        onUnavailable: () => feed.unavailable('unsupported'),
+      }, producer ? { producer, afterCliSeq: cliSeq } : undefined);
     },
   });
   mountChatCommands(app, { ...common, submit: createCommands(clock, store, broker, deliveries(clock, store)) });
@@ -167,27 +173,49 @@ function site(t: TestContext) {
     };
     sessions.set(cookie, session);
     const seen: BrowserFrame[] = [];
-    const conn = broker.connectBrowser(session, {
-      write: frame => { seen.push(frame); return true; }, flush: () => Promise.resolve(), close: () => {},
-    })!;
+    const socket = { write: (frame: BrowserFrame) => { seen.push(frame); return true; }, flush: () => Promise.resolve(), close: () => {} };
+    let conn = broker.connectBrowser(session, socket)!;
     list();
     conn.receive({ t: 'term.open', ch: 2, sid, nodeId: 'ws-1', mode: 'observe', afterSeq: null, receivedSegBytes: 0, cols: 80, rows: 24 });
-    const open = frames.findLast(frame => frame.t === 'term.open');
-    assert.ok(open, 'the site asks the workstation for the terminal');
-    const { ch } = open;
-    trunk.receive({
-      t: 'term.opened', ch, sid, generation: 1, incarnation: 'inc-1', status: 'running', latestSeq: 0, gap: false,
-      modePrefix: '', controllerEpoch: 0, holderKind: 'none', size: { cols: 80, rows: 24 },
-    });
-    const ref = String(seen.find(frame => frame.t === 'term.opened')!.chatViewRef);
+    let ch = 0;
+    let ref = '';
+    /** The workstation opens the terminal that the site asked for: this phone gets a new view. */
+    function opened(held?: number) {
+      const open = frames.findLast(frame => frame.t === 'term.open');
+      assert.ok(open, 'the site asks the workstation for the terminal');
+      ch = open.ch;
+      trunk.receive({
+        t: 'term.opened', ch, sid, generation: 1, incarnation: 'inc-1', status: 'running', latestSeq: 0, gap: false,
+        modePrefix: '', controllerEpoch: held ?? 0, holderKind: held === undefined ? 'none' : 'remote', size: { cols: 80, rows: 24 },
+      });
+      ref = String(seen.findLast(frame => frame.t === 'term.opened')!.chatViewRef);
+    }
+    opened();
     let hop = 0;
     let cliSeq = 0;
-    const headers = () => ({
+    /** The last position this page applied: it presents it when it comes back. */
+    let cursor: string | undefined;
+    const headers = (): Record<string, string> => ({
       origin, cookie, 'X-Remote-View': ref, 'X-Remote-Epoch': String(epoch),
       'X-Remote-Revision': String(about.revision), 'X-Remote-Server-Tool-Approval': '1',
     });
     return {
-      session, ch, ref,
+      session,
+      get ch() { return ch; },
+      get ref() { return ref; },
+      /** The phone loses its socket: its terminal and its view are parked for 30 s. */
+      drop() { conn.disconnect(); },
+      /** The same phone dials again and takes its terminal back, without control, then asks for its view. */
+      back() {
+        conn = broker.connectBrowser(session, socket, conn.connectionId)!;
+        assert.ok(conn);
+        conn.receive({ t: 'resume', ch: 2, nodeId: 'ws-1', sid, generation: 1, incarnation: 'inc-1', epoch,
+          lastAckedInSeq: 0, afterSeq: null, receivedSegBytes: 0 } as any);
+        opened(epoch);
+        trunk.receive({ t: 'term.in.synced', ch, sid, epoch, syncedThroughInSeq: 0, evicted: false } as any);
+      },
+      /** The workstation tells the conversation again from its start, as to a view without a cursor. */
+      again() { cliSeq = 0; },
       /** Passkey and the workstation's grant: this phone controls the terminal at `granted`. */
       async take(granted = epoch) {
         conn.receive({ t: 'term.ctl', ch: 2, sid, generation: 1, incarnation: 'inc-1', action: 'acquire' });
@@ -212,10 +240,13 @@ function site(t: TestContext) {
       lose(state = 'taken-back', ended = epoch) {
         trunk.receive({ t: 'term.ctl.state', ch, sid, generation: 1, incarnation: 'inc-1', state, epoch: ended } as any);
       },
-      async bootstrap() {
-        const response = await app.request(`/api/v1/chat/sessions/${sid}/bootstrap`, { headers: headers() });
+      async bootstrap(from = false) {
+        const response = await app.request(`/api/v1/chat/sessions/${sid}/bootstrap`, {
+          headers: { ...headers(), ...(from && cursor ? { 'Last-Event-ID': cursor } : {}) } });
         assert.equal(response.status, 200);
-        return response.json() as Promise<any>;
+        const body = await response.json() as any;
+        cursor = body.cursor;
+        return body;
       },
       /** The workstation tells this view records of the examples, as the next ones of its conversation. */
       async tell(...records: any[]) {
@@ -228,6 +259,14 @@ function site(t: TestContext) {
       },
       /** One record of the conversation does not arrive. */
       skip() { cliSeq++; },
+      /** The workstation tells records that the page does not read yet: the site grants no more room. */
+      async unread(...records: any[]) {
+        for (const record of records) {
+          const frame = { ...record, ch, s: hop++, cliSeq: ++cliSeq };
+          trunk.receive(frame, trunkRecordJcsBytes(frame).length);
+          await tick();
+        }
+      },
       post(body: object, extra: Record<string, string> = {}, path = answersPath) {
         return app.request(path, {
           method: 'POST', body: JSON.stringify(body),
@@ -235,6 +274,8 @@ function site(t: TestContext) {
         });
       },
       feed: () => feeds.get(ref)!,
+      /** The phone's frames, for its control state. */
+      seen,
     };
   }
 
@@ -258,6 +299,8 @@ function site(t: TestContext) {
   return {
     clock, broker, controlState, state, rows, logs, frames, sessions, phone, reading, shown,
     disconnect: () => trunk.disconnect(),
+    /** The workstation misses a pong: the site tells its pages that it is away, and keeps the leases. */
+    quiet: (on: boolean) => trunk.quiet(on),
     receiptsOf: (view: ChatView) => store.receipts(view, clock.now()),
     sent: () => frames.filter(frame => frame.t === 'sx.permission').map(({ ch, ...rest }: any) => rest),
     inputs: () => frames.filter(frame => frame.t === 'sx.input'),
@@ -569,6 +612,10 @@ test('a phone that does not own the session is refused before anything is read',
     [{ 'X-Remote-Epoch': 'seven' }, [400, { reason: 'invalid-request' }]],
     [{ 'Idempotency-Key': 'a key with spaces' }, [400, { reason: 'invalid-request' }]],
     [{ 'Content-Type': 'text/plain' }, [400, { reason: 'invalid-request' }]],
+    // The key is the epoch the page sends, a colon and a random nonce, as for a message.
+    [{ 'Idempotency-Key': 'x' }, [409, { reason: 'stale-epoch' }]],
+    [{ 'Idempotency-Key': '7:short' }, [409, { reason: 'stale-epoch' }]],
+    [{ 'Idempotency-Key': '8:0123456789abcdef01234567' }, [409, { reason: 'stale-epoch' }]],
   ];
   for (const [extra, reply, path] of cases) assert.deepEqual(await replyOf(await a.post(body, extra, path)), reply, JSON.stringify(extra));
   assert.deepEqual(s.sent(), []);
@@ -593,6 +640,185 @@ test('a card that ends while the intent is written is checked again and sends no
     [['intent', undefined, undefined], ['outcome', 'refused', 'revoked']]);
 });
 
+/** The audit row of an answer without what differs from one answer to the next by nature. */
+const sameness = ({ opId, connectionId, approvalSha256, ...rest }: any) => rest;
+
+test('the audit of every answer of the examples reads the same: no size, decision or option', async t => {
+  const rows: unknown[][] = [];
+  for (const { card: which, request, receipt } of examples.answers) {
+    const s = site(t);
+    const a = await s.reading();
+    const { data: { approvalId } } = await s.shown(a, cards[which]);
+    assert.equal((await a.post(withHandle(request.body, approvalId))).status, 202);
+    await a.tell(receipt.record);
+    const logged = s.logs.filter(row => row.event.startsWith('sx-permission'));
+    assert.equal(logged.length, 2);
+    for (const row of [...s.answerRows(), ...logged]) assert.equal('byteCount' in row, false, JSON.stringify(row));
+    rows.push([...s.answerRows(), ...logged].map(sameness));
+  }
+  for (const each of rows) assert.deepEqual(each, rows[0]);
+});
+
+test('an answer holds its request while the request is open: past its reply, its timeout and control moving', async t => {
+  const s = site(t);
+  const a = s.phone('owner-a');
+  const b = s.phone('owner-b');
+  for (const reader of [a, b]) {
+    await reader.bootstrap();
+    await reader.tell(capabilities.on.record);
+  }
+  const [mine, theirs] = [await s.shown(a, cards.bash), await s.shown(b, cards.bash)];
+  await a.take();
+  assert.equal((await a.post({ ...yes.request.body, approvalId: mine.data.approvalId })).status, 202);
+  // No receipt: the answer is unknown at 30 s, and its reply is forgotten after 120 s. The
+  // workstation still waits, and B gets control with an epoch of its own.
+  s.clock.advance(120_001);
+  a.lose();
+  await b.take(epoch + 1);
+  const deny = { ...no.request.body, approvalId: theirs.data.approvalId };
+  assert.deepEqual(await replyOf(await b.post(deny, { 'X-Remote-Epoch': String(epoch + 1), 'Idempotency-Key': '8:phone-b-0123456789abcdef' })),
+    [409, { reason: 'already-claimed' }]);
+  // The workstation tells the request again, under another alias: no view gets a handle for it.
+  const alias = cardWith(cards.bash, { requestId: '00000001-1111-4222-8333-999999999999' });
+  alias.record.payload.sequence = 3;
+  await b.tell(alias.record);
+  const told = (await b.bootstrap()).events.filter((event: any) => event.data.state === 'approval_required');
+  assert.deepEqual(told.map((event: any) => event.data.approvalId), [undefined, undefined], 'neither the first card nor its refresh');
+  // The receipt that comes late still settles the answer of A, and nothing else ever left.
+  await a.tell(yes.receipt.record);
+  assert.equal(pageOf((await a.bootstrap()).events.at(-1)).data.data.disposition, 'applied');
+  assert.deepEqual(s.sent(), [recordOf(yes.record)]);
+  // Once the workstation says the request is over, the same card asked again is a new request.
+  const resolved = clone(yes.resolved.record);
+  resolved.payload.sequence = 4;
+  await b.tell(resolved);
+  const again = cardWith(cards.bash, { requestId: '00000001-1111-4222-8333-888888888888' });
+  again.record.payload.sequence = 5;
+  await b.tell(again.record);
+  const fresh = (await b.bootstrap()).events.findLast((event: any) => event.data.state === 'approval_required');
+  assert.match(String(fresh.data.approvalId), handleShape);
+});
+
+test('a link that goes quiet, or a workstation without room for the receipt, takes nothing and keeps the request', async t => {
+  await t.test('quiet while the intent is written', async t => {
+    const s = site(t);
+    const a = await s.reading();
+    const { data: { approvalId } } = await s.shown(a, cards.bash);
+    const release = Promise.withResolvers<void>();
+    s.state.hold = release.promise;
+    const posted = a.post({ ...yes.request.body, approvalId });
+    await new Promise(resolve => setTimeout(resolve, 5));
+    s.quiet(true);
+    release.resolve();
+    assert.deepEqual(await replyOf(await posted), [503, { reason: 'unavailable' }]);
+    assert.deepEqual(s.sent(), []);
+    assert.deepEqual(s.answerRows().map(row => [row.phase, row.outcome, row.reason]),
+      [['intent', undefined, undefined], ['outcome', 'refused', 'link-unavailable']]);
+    // Nothing is held: the same card, with another key, is refused for the same reason only.
+    assert.deepEqual(await replyOf(await a.post({ ...yes.request.body, approvalId }, { 'Idempotency-Key': '7:quiet-again-0123456789ab' })),
+      [503, { reason: 'unavailable' }]);
+    assert.deepEqual(s.sent(), []);
+  });
+  await t.test('no room left for a receipt', async t => {
+    const s = site(t);
+    const a = await s.reading();
+    const { data: { approvalId } } = await s.shown(a, cards.bash);
+    // Eight records that the page has not read, receipts of other requests: the workstation may send nothing more.
+    const { payload } = yes.receipt.record;
+    await a.unread(...Array.from({ length: 8 }, (_, i) => ({ ...yes.receipt.record, payload: { ...payload, turnId: 'view:busy-' + i,
+      data: { ...payload.data, metadata: { ...payload.data.metadata, requestId: 'busy-' + i } } } })));
+    const body = { ...yes.request.body, approvalId };
+    assert.deepEqual(await replyOf(await a.post(body)), [503, { reason: 'unavailable' }]);
+    assert.deepEqual([s.sent(), s.answerRows()], [[], []]);
+    // The page reads them, the site grants room again: the same request is answered once.
+    a.feed().drain(Infinity);
+    await tick();
+    assert.equal((await a.post(body, { 'Idempotency-Key': '7:room-again-0123456789ab' })).status, 202);
+    assert.deepEqual(s.sent(), [recordOf(yes.record)]);
+  });
+});
+
+test('a phone that comes back to its view keeps the proof of its answer, without a second chance at it', async t => {
+  const s = site(t);
+  const a = await s.reading();
+  const { data: { approvalId } } = await s.shown(a, cards.bash);
+  const body = { ...yes.request.body, approvalId };
+  assert.equal((await a.post(body)).status, 202);
+  s.clock.advance(examples.limits.siteWaitMs);
+  const timedOut = { approvalId, disposition: 'uncertain', reason: 'timeout' };
+  assert.deepEqual((await a.bootstrap()).receipts, [timedOut]);
+  const before = a.ref;
+  // The socket of the phone goes, and comes back on the same terminal within 30 s.
+  a.drop();
+  assert.equal(a.feed().closed, true);
+  a.back();
+  assert.notEqual(a.ref, before, 'another view');
+  const back = await a.bootstrap(true);
+  assert.equal(back.continued, true);
+  assert.deepEqual(back.receipts, [timedOut], 'what is known of the answer, under the handle it went with');
+  await a.tell(capabilitiesWith({}, 'view:back'));
+  assert.deepEqual((await a.bootstrap()).pending, []);
+  // A receipt for another request settles nothing; its own one does, through the new view.
+  await a.tell({ ...yes.receipt.record, payload: { ...yes.receipt.record.payload, turnId: 'view:another',
+    data: { ...yes.receipt.record.payload.data, metadata: { ...yes.receipt.record.payload.data.metadata, requestId: 'another-request' } } } });
+  assert.deepEqual((await a.bootstrap()).receipts, [timedOut]);
+  await a.tell(yes.receipt.record);
+  const proven = await a.bootstrap();
+  assert.deepEqual(proven.receipts, [withHandle(yes.receipt.bootstrap, approvalId)]);
+  assert.deepEqual(pageOf(proven.events.at(-1)), withHandle(yes.receipt.page, approvalId));
+  // The workstation ends the lease of the socket that went, and gives control again under a new
+  // epoch: neither the old handle nor the card told again sends a second answer.
+  a.lose();
+  await a.take(epoch + 1);
+  const later = { 'X-Remote-Epoch': String(epoch + 1) };
+  assert.deepEqual(await replyOf(await a.post(body, { ...later, 'Idempotency-Key': '8:after-cut-0123456789ab' })), [409, { reason: 'stale-request' }]);
+  const retold = cardWith(cards.bash, {});
+  retold.record.payload.sequence = 3;
+  await a.tell(retold.record);
+  assert.deepEqual((await a.bootstrap()).events.filter((event: any) => event.data.state === 'approval_required')
+    .map((event: any) => event.data.approvalId), [undefined]);
+  assert.deepEqual(s.sent(), [recordOf(yes.record)]);
+  assert.deepEqual(s.answerRows().map(row => [row.phase, row.outcome, row.reason]),
+    [['intent', undefined, undefined], ['outcome', 'uncertain', 'timeout']]);
+});
+
+test('after a cut, a request that still waits comes back as a new card answered once; an answered one never', async t => {
+  const s = site(t);
+  const a = await s.reading();
+  const { data: { approvalId: answered } } = await s.shown(a, cards.bash);
+  assert.equal((await a.post({ ...yes.request.body, approvalId: answered })).status, 202);
+  s.clock.advance(examples.limits.siteWaitMs);
+  const { data: { approvalId: waiting } } = await s.shown(a, cards.edit);
+  await a.bootstrap();
+  a.drop();
+  a.back();
+  // A card waited with a handle: the view starts again, and the workstation tells it all again.
+  const back = await a.bootstrap(true);
+  assert.equal(back.continued, false);
+  a.again();
+  await a.tell(capabilities.on.record, cards.bash.started, cards.bash.record, cards.edit.started, cards.edit.record);
+  const told = (await a.bootstrap()).events.filter((event: any) => event.data.state === 'approval_required');
+  const handles = Object.fromEntries(told.map((event: any) => [event.data.displayId, event.data.approvalId]));
+  const [bash, edit] = [cards.bash, cards.edit].map(card => card.record.payload.data.metadata.displayId);
+  assert.equal(handles[bash], undefined, 'the answered request has no handle');
+  assert.match(String(handles[edit]), handleShape);
+  assert.notEqual(handles[edit], waiting, 'the waiting one has a new handle');
+  a.lose();
+  await a.take(epoch + 1);
+  const later = { 'X-Remote-Epoch': String(epoch + 1) };
+  const edited = examples.answers.find((item: any) => item.card === 'edit');
+  assert.deepEqual(await replyOf(await a.post(withHandle(edited.request.body, waiting), { ...later, 'Idempotency-Key': '8:old-handle-0123456789ab' })),
+    [409, { reason: 'stale-request' }]);
+  assert.equal((await a.post(withHandle(edited.request.body, handles[edit]), { ...later, 'Idempotency-Key': '8:new-handle-0123456789ab' })).status, 202);
+  assert.deepEqual(await replyOf(await a.post({ ...no.request.body, argsDigest: edited.request.body.argsDigest, approvalId: handles[edit] },
+    { ...later, 'Idempotency-Key': '8:second-tap-0123456789ab' })), [409, { reason: 'stale-request' }]);
+  const [first, second, ...more] = s.sent();
+  assert.deepEqual([first, more], [recordOf(yes.record), []]);
+  const { epoch: given, grantExpiresAtMs, ...rest } = second;
+  const { epoch: _, grantExpiresAtMs: __, ...expected } = recordOf(edited.record);
+  assert.deepEqual([given, rest], [epoch + 1, expected]);
+});
+
 test('stops, latches, withdrawal, an old epoch or revision, a gap and an expired card refuse without sending', async t => {
   const ways: Record<string, [(s: Site, a: Phone) => unknown, unknown[], Record<string, string>?]> = {
     'kill switch': [s => s.broker.killAll(), [403, { reason: 'view' }]],
@@ -600,7 +826,8 @@ test('stops, latches, withdrawal, an old epoch or revision, a gap and an expired
     'kill latch': [s => s.controlState.restrict('killed'), [403, { reason: 'view' }]],
     quarantine: [s => s.controlState.restrict('quarantined'), [403, { reason: 'view' }]],
     'sharing withdrawn': [s => s.broker.revokeShare(sid), [403, { reason: 'view' }]],
-    'old epoch': [() => undefined, [403, { reason: 'not-controller' }], { 'X-Remote-Epoch': String(epoch - 1) }],
+    'old epoch': [() => undefined, [403, { reason: 'not-controller' }],
+      { 'X-Remote-Epoch': String(epoch - 1), 'Idempotency-Key': `${epoch - 1}:old-epoch-0123456789abcdef` }],
     'older revision': [() => undefined, [409, { reason: 'not-ready' }], { 'X-Remote-Revision': String(about.revision - 1) }],
     'grant over': [s => s.clock.advance(about.grantExpiresAtMs - s.clock.now()), [403, { reason: 'not-controller' }]],
     'card past its deadline': [s => s.clock.advance(60_000), [409, { reason: 'stale-request' }]],
@@ -679,6 +906,13 @@ test('a refresh of a card cannot extend its deadline, and a new revision retires
   assert.notEqual(again.approvalId, first, 'a refreshed card has a new handle');
   assert.equal(again.deadline, 20);
   assert.deepEqual(feed.pending(20), []);
+  // Nor once the card has left: the first deadline stays until the request ends.
+  const late = clone(card);
+  late.payload.sequence = 3;
+  late.payload.data.metadata.expiresAt = 80;
+  tell(late, 21);
+  assert.deepEqual(feed.pending(21), []);
+  assert.equal(feed.snapshot(21, true).some(event => typeof event.data.approvalId === 'string'), false);
   // Without both bits no handle is issued; a new revision takes back the one issued.
   const off = journal();
   off.tell(capabilities.off.record, 0);
