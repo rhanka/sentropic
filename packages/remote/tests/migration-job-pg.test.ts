@@ -12,6 +12,8 @@ import { RemoteBroker, type ChatMutation } from '../src/broker/broker.ts';
 import type { LiveRuntime } from './fixtures/live/runtime.ts';
 import { brokerClaimSql, brokerHeartbeatSql, createBrokerGeneration, type BrokerGenerationPool } from '../src/server/broker-generation.ts';
 import { WebSocket } from 'ws';
+import { fork } from 'node:child_process';
+import { createPrivateKey, createPublicKey } from 'node:crypto';
 import { once } from 'node:events';
 import pg from 'pg';
 import { parse } from 'yaml';
@@ -323,9 +325,103 @@ async function observingPage(t: TestContext, live: LiveRuntime) {
   };
 }
 
+async function crashSite(t: TestContext) {
+  await setup();
+  const child = fork(new URL('./fixtures/live/crash-server.ts', import.meta.url), {
+    execArgv: [], env: { ...process.env, CRASH_APP: url(app), CRASH_WRITER: url(writer) },
+  });
+  const exit = once(child, 'exit');
+  async function crash() {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    assert.equal((await exit)[1], 'SIGKILL');
+  }
+  t.after(crash);
+  const [info] = await once(child, 'message', { signal: AbortSignal.timeout(12_000) });
+  const privateKey = createPrivateKey(info.privateKey);
+  const keys = { privateKey, publicKey: createPublicKey(privateKey), sessionKey: info.sessionKey };
+  const live = { ...info, config: info, privateKey, headers: () => info.headers,
+    request: (path: string, init: RequestInit) => fetch(`http://127.0.0.1:${info.publicPort}${path}`,
+      { ...init, headers: { ...info.headers, ...init.headers } }),
+  } as LiveRuntime;
+  await asMigration(c => seedWorkspace(c, { tenantId: info.tenantId, userId: info.ownerUserId, workspaceId: 'ws-live', name: 'Live' }));
+  await eventually(async () => (await health(live, 'readyz/control')).status === 200, 'child not ready');
+  const desk = await workstation(t, live, ['s1']);
+  const page = await tab(t, live, 's1');
+  page.credit();
+  await desk.opening();
+  const restart = async () => {
+    await crash();
+    const next = await timedSite(t, undefined, keys);
+    assert.deepEqual((await next.status()).latches, (await next.status()).latches.filter((l: string) => l === 'killed'));
+    assert.equal(await next.ready(), 503);
+    return { ...next, live: { ...next.live, headers: live.headers } };
+  };
+  return { live, desk, page, crash, restart };
+}
+
+for (const at of ['rest', 'output', '60 s of silence'] as const) {
+  test(`SIGKILL during ${at} resumes the same terminal without owner action`, { skip }, async t => {
+    const { desk, page, crash, restart } = await crashSite(t);
+    if (at !== 'rest') {
+      desk.output('before');
+      await page.received.next('term.out');
+    }
+    if (at === '60 s of silence') await silence(60, async () => {
+      await desk.next('err', f => f.code === 'broker-generation-unconfirmed');
+      assert.equal(page.received.all('term.out').length, 1);
+      await crash();
+    });
+    if (at === 'output') desk.output('last');
+    const next = await restart();
+    assert.equal((await workstation(t, next.live, [], 'err')).first.code, 'broker-fence-pending');
+    const waiting = await observingPage(t, next.live);
+    await next.activate();
+    const again = await workstation(t, next.live, null);
+    await again.next('credit', f => f.ch === 1);
+    assert.equal(waiting.frames.some(f => f.t === 'term.out'), false);
+    again.list(['s1']);
+    const resumed = await tab(t, next.live, 's1');
+    resumed.credit();
+    assert.equal((await again.opening()).mode, 'observe');
+    again.output('after');
+    await resumed.received.next('term.out');
+    assert.equal(again.typed(), '');
+  });
+}
+
 const orderId = 'c29tZXJhbmRvbW9yZGVyaQ';
 const stopOrder = (live: LiveRuntime, id = orderId) =>
   live.request('/api/v1/kill', { method: 'POST', headers: { 'Idempotency-Key': id } });
+
+for (const at of ['before commit', 'after commit before reply', 'after reply'] as const) {
+  test(`SIGKILL ${at} preserves the stop without a false acknowledgement`, { skip }, async t => {
+    const { live, desk, crash, restart } = await crashSite(t);
+    await asRole(app, async c => {
+      if (at === 'before commit') await c.query('begin; select * from remote.v1_control_state for update');
+      let answered = false;
+      const reply = stopOrder(live).then(r => { answered = true; return r.status; }, () => 0);
+      const kill = await desk.next('kill');
+      if (at === 'before commit') {
+        assert.equal((await c.query('select killed from remote.v1_control_state')).rows[0].killed, false);
+      } else if (at === 'after reply') assert.equal(await reply, 200);
+      else await eventually(async () => (await c.query('select killed from remote.v1_control_state')).rows[0].killed,
+        'no commit before workstation acknowledgement');
+      assert.equal(answered, at === 'after reply');
+      await crash();
+      if (at === 'before commit') await c.query('rollback');
+      assert.equal(await reply, at === 'after reply' ? 200 : 0);
+      assert.equal(kill.killId, orderId);
+    });
+    const next = await restart();
+    if (at === 'before commit') {
+      assert.equal((await stopOrder(next.live)).status, 200);
+    }
+    for (let i = 0; i < 4; i++) await next.beat();
+    assert.equal(await next.ready(), 503);
+    assert.equal((await workstation(t, next.live, [], 'err')).first.code, 'killed');
+    assert.deepEqual((await next.status()).latches, ['killed']);
+  });
+}
 
 test('a repeated order after owner release cannot stop a workstation again', { skip }, async t => {
   await setup();
