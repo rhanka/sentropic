@@ -358,6 +358,23 @@ test('an oversized wire envelope leaves an editable draft and explains how to re
   assert.match(f.root.textContent!, /Message too large/);
 });
 
+test('a page says that a session has a terminal only once it knows it, not while the conversation is on its way', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = browserFixture();
+  const app = mountRemote(f.root, { ...f, fetchImpl: () => new Promise(() => {}) });
+  t.after(async () => { app.dispose(); await f.window.happyDOM.close(); });
+  const [socket] = f.sockets;
+  socket.ready();
+  socket.emit(snapshotPart(1, 'desk', 'a', [work]));
+  socket.emit(snapshotEnd(2, 'desk', 'a'));
+  button(f.root, work.name!).click();
+  socket.emit({ ...opened, chatViewRef: view });
+  const said = () => f.root.querySelector('[slot=header-actions] [role=status]')!.textContent;
+  assert.equal(said(), 'Viewing only');
+  t.mock.timers.tick(5_000);
+  assert.equal(said(), 'Viewing only · Terminal only');
+});
+
 test('discovery timeout shows terminal only until a qualified live snapshot arrives', async t => {
   const f = await fixture(t);
   f.grant();
