@@ -921,7 +921,9 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
       bindNonce,
       syncGeneration: 1,
       stateSync: 'full',
-      hardExpiresAt: new Date(cutoff).toISOString(),
+      // 0.48.x ends the worker at the earliest hard deadline it has seen.
+      // The shorter link cutoff still caps every grant and closes this socket.
+      hardExpiresAt: new Date(Math.min(config.v1ExpiresAtMs, approved.hardExpiresAt ?? cutoff)).toISOString(),
       brokerGeneration: authority.brokerGeneration.toString(10),
       bootId: authority.bootId,
       stateGeneration: authority.stateGeneration.toString(10),

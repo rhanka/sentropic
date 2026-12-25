@@ -16,7 +16,9 @@ import type { BrokerReceipt } from '../audit/broker.ts';
 
 export interface ApprovedKey {
   publicKey: KeyObject;
+  /** The link may end before the pairing or the site's absolute deadline. */
   expiresAt: number;
+  hardExpiresAt?: number;
   operate: boolean;
   workspaceScope?: string;
 }
@@ -138,12 +140,12 @@ export function createEnrollmentStore(config: MondayServerConfig, connectionStri
     if (!row || typeof row.public_key !== 'string' || typeof row.approved_at !== 'string' ||
         typeof row.hard_expires_at !== 'string' || typeof row.refresh_expires_at !== 'string' ||
         typeof row.link_auth_expires_at !== 'string') return;
-    const expiresAt = Math.min(config.v1ExpiresAtMs, Date.parse(row.approved_at) + days * 86_400_000,
-      Date.parse(row.hard_expires_at), Date.parse(row.refresh_expires_at),
-      renewing ? Infinity : Date.parse(row.link_auth_expires_at));
+    const hardExpiresAt = Math.min(config.v1ExpiresAtMs, Date.parse(row.approved_at) + days * 86_400_000,
+      Date.parse(row.hard_expires_at), Date.parse(row.refresh_expires_at));
+    const expiresAt = renewing ? hardExpiresAt : Math.min(hardExpiresAt, Date.parse(row.link_auth_expires_at));
     const raw = Buffer.from(row.public_key, 'base64');
     if (now() < expiresAt && raw.length === 32 && fingerprint(raw) === row.fingerprint) {
-      return { publicKey: publicKeyObject(raw), expiresAt, operate: row.operate === true,
+      return { publicKey: publicKeyObject(raw), expiresAt, hardExpiresAt, operate: row.operate === true,
         workspaceScope: String(row.workspace_scope) };
     }
   }
@@ -177,10 +179,12 @@ export function createEnrollmentStore(config: MondayServerConfig, connectionStri
         // latter through the nonce rotation so a concurrent stop wins in order.
         const [control] = await tx.all(
           'select killed, quarantined, revoked_node_fingerprints from remote.v1_control_state where singleton_id for share');
-        if (!control || !canRenew()) return Response.json({ code: 'refresh-unavailable' }, { status: 503 });
-        if (!approved || control.killed || control.quarantined || !Array.isArray(control.revoked_node_fingerprints) ||
-            control.revoked_node_fingerprints.includes(computeKeyFingerprint(approved.publicKey))) {
+        if (control && (!approved || control.quarantined || !Array.isArray(control.revoked_node_fingerprints) ||
+            control.revoked_node_fingerprints.includes(computeKeyFingerprint(approved.publicKey)))) {
           return Response.json({ code: 'refresh-refused' }, { status: 403 });
+        }
+        if (!control || control.killed || !canRenew()) {
+          return Response.json({ code: 'refresh-unavailable' }, { status: 503, headers: { 'Retry-After': '5' } });
         }
         return act();
       });
