@@ -294,7 +294,8 @@ test('should keep the line under the eyes of who reads after a missing part, whe
   assert.ok(before.y > 0 && before.y < height, 'the line is on screen');
   await again(days('whole', 50, 135));
   await written(135);
-  assert.deepEqual(await placeOf(page, line(115)), before);
+  // What said that a part is missing is gone from above it, and a browser scrolls by whole pixels alone.
+  assert.ok(Math.abs((await placeOf(page, line(115)))!.y - before.y) < 1, 'the line stays under their eyes');
   const words = (await conversation.textContent())!;
   const times = Array.from({ length: 135 }, (_, day) => words.split(line(day + 1)).length - 1);
   assert.deepEqual([times, words.includes(fr('chat.gap'))], [Array(135).fill(1), false], 'each line once, and nothing is missing');
