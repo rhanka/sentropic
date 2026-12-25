@@ -15,7 +15,8 @@
 - [x] Keep the plans inherited from earlier branches below as history. Only the boundaries above apply to this branch.
 
 ## Plan / Todo
-- [ ] Preserve proof across authorized parking and report uncertain delivery after a cut.
+- [x] Preserve proof across authorized parking before or after timeout. Reject a change of producer.
+- [ ] Report uncertain delivery after a cut even if the phone must start a new channel.
 - [ ] Reserve receipt credit at dispatch and check message recovery after drain.
 - [ ] Bound claims by session and keep consumed requests closed across aliases.
 - [ ] Withdraw stale handles, publish effective deadlines and restore unanswered cards on rollback.

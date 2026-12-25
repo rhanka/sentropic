@@ -738,30 +738,34 @@ test('a link that goes quiet, or a workstation without room for the receipt, tak
   });
 });
 
-test('a phone that comes back to its view keeps the proof of its answer, without a second chance at it', async t => {
+for (const cutFirst of [true, false]) test('late proof on resume: ' +
+  (cutFirst ? 'disconnect then timeout' : 'timeout then disconnect'), async t => {
   const s = site(t);
   const a = await s.reading();
   const { data: { approvalId } } = await s.shown(a, cards.bash);
   const body = { ...yes.request.body, approvalId };
   assert.equal((await a.post(body)).status, 202);
-  s.clock.advance(examples.limits.siteWaitMs);
-  const timedOut = { approvalId, disposition: 'uncertain', reason: 'timeout' };
-  assert.deepEqual((await a.bootstrap()).receipts, [timedOut]);
+  s.clock.advance(cutFirst ? 1000 : examples.limits.siteWaitMs);
+  const reason = cutFirst ? 'lost-link' : 'timeout';
+  const unknown = { approvalId, disposition: 'uncertain', reason };
+  if (!cutFirst) assert.deepEqual((await a.bootstrap()).receipts, [unknown]);
   const before = a.ref;
   // The socket of the phone goes, and comes back on the same terminal within 30 s.
   a.drop();
   assert.equal(a.feed().closed, true);
+  s.clock.advance(1000);
   a.back();
   assert.notEqual(a.ref, before, 'another view');
   const back = await a.bootstrap(true);
   assert.equal(back.continued, true);
-  assert.deepEqual(back.receipts, [timedOut], 'what is known of the answer, under the handle it went with');
+  assert.deepEqual(back.receipts, [unknown], 'what is known of the answer, under the handle it went with');
   await a.tell(capabilitiesWith({}, 'view:back'));
+  if (cutFirst) s.clock.advance(29_000);
   assert.deepEqual((await a.bootstrap()).pending, []);
   // A receipt for another request settles nothing; its own one does, through the new view.
   await a.tell({ ...yes.receipt.record, payload: { ...yes.receipt.record.payload, turnId: 'view:another',
     data: { ...yes.receipt.record.payload.data, metadata: { ...yes.receipt.record.payload.data.metadata, requestId: 'another-request' } } } });
-  assert.deepEqual((await a.bootstrap()).receipts, [timedOut]);
+  assert.deepEqual((await a.bootstrap()).receipts, [unknown]);
   await a.tell(yes.receipt.record);
   const proven = await a.bootstrap();
   assert.deepEqual(proven.receipts, [withHandle(yes.receipt.bootstrap, approvalId)]);
@@ -779,7 +783,27 @@ test('a phone that comes back to its view keeps the proof of its answer, without
     .map((event: any) => event.data.approvalId), [undefined]);
   assert.deepEqual(s.sent(), [recordOf(yes.record)]);
   assert.deepEqual(s.answerRows().map(row => [row.phase, row.outcome, row.reason]),
-    [['intent', undefined, undefined], ['outcome', 'uncertain', 'timeout']]);
+    [['intent', undefined, undefined], ['outcome', 'uncertain', reason]]);
+});
+
+test('a different producer cannot prove or reopen an answer even on a full reread', async t => {
+  const s = site(t);
+  const a = await s.reading();
+  const { data: { approvalId } } = await s.shown(a, cards.bash);
+  assert.equal((await a.post({ ...yes.request.body, approvalId })).status, 202);
+  s.clock.advance(examples.limits.siteWaitMs);
+  await s.shown(a, cards.edit); // an unused offer forces a reread
+  a.drop();
+  a.back();
+  assert.equal((await a.bootstrap(true)).continued, false);
+  a.again();
+  await a.tell(...[capabilities.on.record, cards.bash.started, cards.bash.record, yes.receipt.record]
+    .map(record => ({ ...record, producer: 'changed' })));
+  const { receipts, events } = await a.bootstrap();
+  assert.deepEqual(receipts, [{ approvalId, disposition: 'uncertain', reason: 'timeout' }]);
+  assert.equal(events.at(-1).data.state, 'delivery');
+  assert.ok(events.every((e: any) => !e.data.approvalId));
+  assert.equal(s.sent().length, 1);
 });
 
 test('after a cut, a request that still waits comes back as a new card answered once; an answered one never', async t => {
