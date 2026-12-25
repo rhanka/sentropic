@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
-import { existsSync, linkSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { inFrench } from '../agent-terminal/repeat/text.js';
 import { ensureDurableDirectory, syncDirectory } from '../shared/durable.js';
 import { isCertainlyDead, makeLockRec, parseLockRec, type LockRec } from '../shared/succession-lock.js';
 import { writeDoneAtomic, writeFileAtomic, writeJsonAtomic } from './teardown.js';
@@ -47,6 +48,15 @@ export function readJob(state: string, id: string) {
   catch { return null; } // A damaged claim cannot supply status. Look for a saved receipt.
 }
 
+function completionDate(initial: HeadlessLaneReceipt) {
+  try {
+    const manifest = JSON.parse(readFileSync(initial.resultPath.replace(/\.result\.json$/, '.lane.json'), 'utf8'));
+    if (manifest.runId === initial.runId && manifest.state === 'done' && typeof manifest.finishedAt === 'string')
+      return new Date(manifest.finishedAt).toISOString();
+  } catch { /* A saved receipt can outlive its manifest. */ }
+  return statSync(initial.resultPath).mtime.toISOString();
+}
+
 // Publish a complete, flushed claim without replacing even a dead supervisor's claim.
 // A concurrent duplicate must find this before it can contend for the worktree.
 export async function claimJob(state: string, req: HeadlessLaneRequest, wt: VerifiedWorktree, initial: HeadlessLaneReceipt) {
@@ -58,7 +68,14 @@ export async function claimJob(state: string, req: HeadlessLaneRequest, wt: Veri
     let held: Claim;
     try {
       held = readClaim(state, req.laneName);
-      if (held.digest === digest) return prior(held);
+      if (held.digest === digest) {
+        const receipt = prior(held);
+        if (receipt.state === 'done') {
+          const notice = inFrench(process.env) ? 'Travail déjà terminé le' : 'Job already completed on';
+          process.stderr.write(`[stp · ${req.laneName}] ${notice} ${completionDate(held.initial)}\n`);
+        }
+        return receipt;
+      }
     } catch {
       return { ...initial, state: 'failed', code: 'lane-job-invalid', reason: 'Unreadable job claim or receipt' } as const;
     }
