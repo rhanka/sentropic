@@ -29,7 +29,8 @@ beforeEach(async () => {
     let body = '';
     request.on('data', (part) => { body += part; }).on('end', () => {
       sent.push(JSON.parse(body) as Sent);
-      response.setHeader('content-type', 'application/json').end(JSON.stringify({ type: 'message', role: 'assistant', ...(replies.shift() ?? text('nothing left')) }));
+      response.setHeader('content-type', 'application/json').end(JSON.stringify({ type: 'message', role: 'assistant',
+        usage: { input_tokens: 20, output_tokens: 10 }, ...(replies.shift() ?? text('nothing left')) }));
     });
   });
   await new Promise<void>((done) => { server.listen(0, '127.0.0.1', done); });
@@ -45,7 +46,8 @@ async function run(argv: string[], typed: (string | Typed)[] = [], options: Prog
     seats: async () => [seat('mistral', 'ready')], enrol: async () => ({ worked: false, reloaded: true }), explain: async () => null, tryAgain: (entry) => entry,
   };
   mkdirSync(join(base, '.config', 'sentropic', 'stp'), { recursive: true });
-  writeFileSync(join(base, '.config', 'sentropic', 'stp', 'config.json'), JSON.stringify({ defaultModel: 'one', ...settings }));
+  writeFileSync(join(base, '.config', 'sentropic', 'stp', 'config.json'),
+    JSON.stringify({ defaultModel: 'one', loop: { allowPaid: true }, ...settings }), { mode: 0o600 });
   const write = (value: string): void => { out += value; };
   return runStp(argv, { env: { HOME: base, PATH: process.env.PATH }, start: join(folder, 'src'), absent: null, models, ...options,
     parts: { answer: { write: (value) => { answer += value; } }, messages: null,
@@ -124,6 +126,17 @@ describe('the program stp', () => {
     writeFileSync(join(folder, '.git', 'HEAD'), `${'a1'.repeat(20)}\n`);
     expect(branchOf(folder)).toBe('a1a1a1a1a');
     expect(branchOf(base)).toBeNull();
+  });
+
+  it('checks paid use and the clone ledger even for typed conductor requests', async () => {
+    await run(['--conductor'], [], conduct([], [], ['launch job']), { loop: {} });
+    expect(sent).toHaveLength(0);
+    expect(out).toContain('paid');
+    const settings = { loop: { allowPaid: true, turnsPerDay: 1 } };
+    replies = [use('read', { path: 'src/a.txt' })];
+    await run(['--conductor'], [], conduct([], [], ['read']), settings);
+    expect(sent).toHaveLength(1);
+    expect(out).toContain('turnsPerDay');
   });
 
   it('should answer a message as a conductor, with no hand that runs or edits', async () => {

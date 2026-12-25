@@ -13,7 +13,7 @@ export interface LoopOptions {
   env?: NodeJS.ProcessEnv;
   createAgent: CreateAgent;
   session: Pick<Session, 'id' | 'folder' | 'append' | 'history' | 'turnCount' | 'close'> & {
-    loopBudget: Pick<Session['loopBudget'], 'reserve'>;
+    loopBudget: Pick<Session['loopBudget'], 'reserve'> & Partial<Pick<Session['loopBudget'], 'begin' | 'reason'>>;
   };
   /** Inspect gateway evidence before any tool call or answer, including automatic summaries. */
   reported?(model: string | undefined, empty?: boolean): void;
@@ -128,11 +128,13 @@ export function createLoop(options: LoopOptions): Loop {
         show('progress', round ? `${model.id} is working` : `${model.id} is making a summary`);
         const refused = options.refused?.();
         if (refused) throw new TurnProblem(refused);
-        await note({ requests: 1, input: 0, output: 0 });
         const messages = dressed(peers.expand(body.messages), signed, results);
         const request = { ...body, max_tokens: maxTokens, messages } as typeof body;
         // Include tools, history, cacheable input and summaries. Reserve a token per wire byte plus maximum output.
-        const settle = scheduled ? await session.loopBudget.reserve(Buffer.byteLength(JSON.stringify(request)) + maxTokens) : null;
+        if (options.spent && !await session.loopBudget.begin?.(false))
+          throw new TurnProblem('Conductor call refused by loop budget · ' + session.loopBudget.reason);
+        const settle = scheduled || options.spent ? await session.loopBudget.reserve(Buffer.byteLength(JSON.stringify(request)) + maxTokens) : null;
+        await note({ requests: 1, input: 0, output: 0 });
         const { content, input, output, measured, observed, empty } = await askModel({ access, model, taken, signal, timeoutMs: callTimeoutMs,
           fetch: options.fetch ?? fetch, body: request });
         try { await settle?.(measured ? input + output : null); }
@@ -196,7 +198,8 @@ export function createLoop(options: LoopOptions): Loop {
         const hands = peer || scheduled ? options.hands.filter(hand =>
           ['read', 'list', 'search', 'git'].includes(hand.name) || (peer && hand.name === 'send_message')) : options.hands;
         const run = prepareTurn({
-          model, session, screen, history, hands, scheduled, prompt: peer ? peers.reference(text, TEXTS.messagesPrompt) : text, system, signal,
+          model, session, screen, history, hands, scheduled, system, signal,
+          prompt: peer ? peers.reference(text, origin.messages.length ? TEXTS.messagesPrompt : TEXTS.reviewPrompt) : text,
           timeoutMs: callTimeoutMs, maxRounds, maxTokens: outputLimit(),
           execute: (hand, args, id, stop) => execute(hand, args, id, turn, stop),
         });
