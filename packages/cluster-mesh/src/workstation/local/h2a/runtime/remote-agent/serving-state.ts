@@ -19,7 +19,8 @@
  * runner-wide latch, not a per-session record.
  */
 
-import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { ensureDurableDirectory, replaceDurably } from "../identity/durable.js";
 import { join } from "node:path";
 import { resolveShareServingStatePath, type ServingDisabledReason } from "../../../../consent/stop-state.js";
 import { drainHandoffs } from "../../../../conversation/handoff.js";
@@ -30,6 +31,7 @@ export {
 } from "../../../../consent/stop-state.js";
 
 export interface StoredServingState {
+  readonly pairing?: string;
   readonly version: 1;
   readonly serving: boolean;
   readonly reason?: ServingDisabledReason;
@@ -39,28 +41,18 @@ export interface StoredServingState {
 }
 
 function writeAtomic(dir: string, file: string, payload: unknown): void {
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const tmp = join(dir, `.tmp-serving-${process.pid}.json`);
-  try {
-    writeFileSync(tmp, `${JSON.stringify(payload)}\n`, { encoding: "utf8", mode: 0o600 });
-    renameSync(tmp, file);
-  } catch (err) {
-    try {
-      rmSync(tmp, { force: true });
-    } catch {
-      // ignore cleanup failure
-    }
-    throw err;
-  }
+  ensureDurableDirectory(dir);
+  replaceDurably(join(dir, `.tmp-serving-${randomUUID()}.json`), file, `${JSON.stringify(payload)}\n`);
 }
 
-/** Latch the runner closed after a revocation whose cleanup was not confirmed. */
-export function disableRemoteControlServing(root: string, now: number = Date.now()): StoredServingState {
+/** Both a deliberate down and a failed cleanup require a fresh interactive up. */
+export function disableRemoteControlServing(root: string, now: number = Date.now(),
+  reason: ServingDisabledReason = "revocation-ack-unconfirmed"): StoredServingState {
   const dir = join(root, "remote-control");
   const state: StoredServingState = {
     version: 1,
     serving: false,
-    reason: "revocation-ack-unconfirmed",
+    reason,
     updatedAt: new Date(now).toISOString(),
     requiresFreshUp: true
   };
@@ -74,11 +66,12 @@ export function disableRemoteControlServing(root: string, now: number = Date.now
  * Clear the latch — only from a fresh interactive `up`, after the caller has
  * verified native denial. Never called from a reconnect or a startup path.
  */
-export function enableRemoteControlServing(root: string, now: number = Date.now()): StoredServingState {
+export function enableRemoteControlServing(root: string, now: number = Date.now(), pairing?: string): StoredServingState {
   const dir = join(root, "remote-control");
   const state: StoredServingState = {
     version: 1,
     serving: true,
+    ...(pairing && { pairing }),
     updatedAt: new Date(now).toISOString()
   };
   writeAtomic(dir, resolveShareServingStatePath(root), state);
