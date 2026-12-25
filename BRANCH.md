@@ -12,6 +12,7 @@
 - **Conditional Paths**: `packages/remote/src/ui/**` under BRNG-EX1
 
 ## Plan / Todo
+- [x] Drop the recovery flag from control reads, writes, admission and audit. The rollback column remains in SQL.
 - [x] Seed once and retry a missing or interrupted claim with a stable boot identity. Clear only obsolete restart state.
 - [x] Add child-server SIGKILL witnesses around real PostgreSQL commits and the workstation acknowledgement.
 - [x] Merge the M1a rollback at bb07ad9ea0. Preserve the page unchanged. Confirm the four latch causes and audit regressions.

@@ -17,7 +17,7 @@ export type BrokerEvent =
   | 'term-stop-intent' | 'term-stop-outcome'
   // r3 durable lifecycle and reconciliation events (MONDAY.md §4.3.5, §4.3.9).
   | 'reconciled-no-outcome' | 'share-revoked' | 'broker-superseded'
-  | 'broker-generation-unconfirmed' | 'clean-stop' | 'recovery-required' | 'audit-probe'
+  | 'broker-generation-unconfirmed' | 'clean-stop' | 'audit-probe'
   | 'control-state-persist-failed' | 'control-recover-challenged'
   // r4 §4.3.9/§4.3.2: authority window expiry, barrier completion, clock uncertainty.
   | 'broker-authority-expired' | 'predecessor-barrier-complete' | 'clock-uncertain'

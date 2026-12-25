@@ -550,7 +550,7 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
     const snap = controlState.snapshot();
     // §4.3.8: three independent latches, restrictive first. The order is the
     // one the workstation acts on: killed is terminal, quarantined needs a key
-    // rotation, recovery-required only needs an owner ceremony.
+    // rotation.
     if (snap.killed) {
       emit(link, { t: 'err', ch: 0, code: 'killed', retryable: false });
       shutdown(link, 'protocol-error', WS_POLICY_VIOLATION);
@@ -558,11 +558,6 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
     }
     if (snap.quarantined) {
       emit(link, { t: 'err', ch: 0, code: 'node-quarantined', retryable: false });
-      shutdown(link, 'protocol-error', WS_POLICY_VIOLATION);
-      return true;
-    }
-    if (snap.recoveryRequired) {
-      emit(link, { t: 'err', ch: 0, code: 'recovery-required', retryable: true });
       shutdown(link, 'protocol-error', WS_POLICY_VIOLATION);
       return true;
     }

@@ -606,7 +606,6 @@ export function createMondayRemoteRuntime(
     clockFenced = true;
     audit.record('clock-uncertain', 1, { ...brokerIdentity(), reason: 'clock' });
     // Install the local latch before invalidation publishes the new state.
-    void controlState.restrict('recovery_required', { reason: 'clock-uncertain' }).catch(() => undefined);
     server.invalidateAuthorizations('clock-uncertain');
     server.releaseAllLeases();
     server.refreshConnState();
@@ -629,16 +628,14 @@ export function createMondayRemoteRuntime(
       void trunk.killAll({ reason: 'killed', persist: false }).catch(() => undefined);
     }
     const revoked = snap.revokedNodeFingerprints.length !== before.revokedNodeFingerprints.length;
-    const added = (!before.killed && snap.killed) || (!before.quarantined && snap.quarantined) ||
-      (!before.recoveryRequired && snap.recoveryRequired);
+    const added = (!before.killed && snap.killed) || (!before.quarantined && snap.quarantined);
     // Only a permit can lower a durable latch. Its committed row can arrive
     // while the guarded local union still shows the old latch. A restriction
     // in addition to that CAS advances the generation at least twice.
     const permit = snap.stateGeneration === before.stateGeneration + 1 &&
       Number(source.state_generation) === snap.stateGeneration &&
       Number(source.broker_generation) === before.brokerGeneration && source.boot_id === before.bootId &&
-      ((before.killed && source.killed === false) || (before.quarantined && source.quarantined === false) ||
-        (before.recoveryRequired && source.recovery_required === false));
+      ((before.killed && source.killed === false) || (before.quarantined && source.quarantined === false));
     if (added || revoked || (snap.mode !== 'active' && !permit && snap.stateGeneration > before.stateGeneration)) {
       server.invalidateAuthorizations('durable-restriction-discovered');
       server.releaseAllLeases();
@@ -711,7 +708,7 @@ export function createMondayRemoteRuntime(
         // next heartbeat, before the lease watchdog fired.
         const resumed = (generationLost || restored) && brokerGeneration.authorityValid();
         if (resumed) generationLost = false;
-        if (snap.killed || snap.quarantined || snap.recoveryRequired) {
+        if (snap.killed || snap.quarantined) {
           server.releaseAllLeases();
           server.refreshConnState();
           return;
@@ -897,7 +894,6 @@ export function createMondayRemoteRuntime(
     const latches = [
       ...(snap.killed ? ['killed'] as const : []),
       ...(snap.quarantined ? ['quarantined'] as const : []),
-      ...(snap.recoveryRequired ? ['recovery_required'] as const : []),
     ];
     // MINOR-9: `brokerGeneration`/run state come from the generation module
     // (the store snapshot can lag in compositions where the in-memory store
@@ -1075,7 +1071,6 @@ export function createMondayRemoteRuntime(
       // §4.3.2: the 1 s active deadline sweep, second line behind per-lease
       // timers — plus the clock-continuity check: clock uncertainty fences the
       // data plane, invalidates grants and pending ceremonies and enters
-      // recovery-required through the restrictive-transition path.
       sweepTimer = setInterval(() => {
         checkClock();
         server.sweep();
