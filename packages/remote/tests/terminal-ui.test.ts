@@ -400,7 +400,7 @@ test('should render a broker-confirmed opt-out separately from a workstation dis
   assert.match(fixture.root.textContent!, /the site confirms that the workstation withdrew it/);
   assert.doesNotMatch(fixture.root.textContent!, /local revocation|revocation failed/i);
 
-  // Any other broker-side closure stays cause-less and gets the generic copy, not the opt-out one.
+  // The end that the workstation records is the one of the session itself.
   const other = browserFixture();
   const otherApp = mountRemote(other.root, { ...other });
   t.after(async () => { otherApp.dispose(); await other.window.happyDOM.close(); });
@@ -409,7 +409,7 @@ test('should render a broker-confirmed opt-out separately from a workstation dis
   other.sockets[0].emit(snapshotEnd(2, 'desk', 'p'));
   button(other.root, work.name!).click();
   other.sockets[0].emit(opened);
-  other.sockets[0].emit({ t: 'term.exit', ch: 2, sid: work.sid });
+  other.sockets[0].emit({ t: 'term.exit', ch: 2, sid: work.sid, incarnation: work.incarnation } as never);
   assert.match(other.root.textContent!, /Session ended/);
   assert.doesNotMatch(other.root.textContent!, /no longer shared/);
 });
