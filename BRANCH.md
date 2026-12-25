@@ -12,6 +12,7 @@
 - **Conditional Paths**: `packages/remote/src/ui/**` under BRNG-EX1
 
 ## Plan / Todo
+- [x] Serialize database writes and reconcile each order by its own receipt after a timeout or retry.
 - [x] Keep each pending order distinct. A stale heartbeat cannot erase a pending cut or reapply a released stop.
 - [x] Record owner releases with their audit operation ID and resolve ambiguous replies by ID. Keep legacy workstation errors terminal.
 - [x] Reserve the stopped banner and terminal exits for committed restrictions. Reconfirm held observations without a restart ceremony.
