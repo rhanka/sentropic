@@ -267,3 +267,30 @@ test('should warn before reload if both stores refuse writes and keep retrying i
   assert.deepEqual(site.log, [site.log[0], site.log[0]]);
   assert.deepEqual(site.card, done);
 });
+
+test('a lift between legacy replies cancels the next automatic stop', async (t) => {
+  const site = stopSite(t);
+  site.legacy = true;
+  await site.load();
+  await site.stop();
+  site.lift();
+  await site.advance(10_000);
+  assert.deepEqual([site.log.length, site.card], [1, []]);
+});
+
+test('a tab backup cannot replay a settled stop when shared storage recovers', async (t) => {
+  const site = stopSite(t);
+  const storage = site.window.localStorage;
+  const write = storage.setItem.bind(storage);
+  storage.setItem = () => { throw new Error('refused'); };
+  site.legacy = true;
+  await site.load();
+  await site.stop();
+  storage.setItem = write;
+  await site.advance(2_000);
+  site.legacy = false;
+  await site.advance(2_000);
+  assert.deepEqual(site.card, done);
+  await site.load();
+  assert.equal(site.log.length, 3);
+});
