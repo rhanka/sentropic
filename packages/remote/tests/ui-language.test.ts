@@ -152,7 +152,7 @@ test('a screen never mixes the two languages, before and after a change of langu
     ...['aria-label', 'placeholder', 'title'].map((name) => node.getAttribute(name) ?? ''),
   ]).filter(Boolean);
   const foreign = { en: foreignTexts('en'), fr: foreignTexts('fr') };
-  assert.deepEqual(foreign.fr(['Poste prêt. Stop recorded.', 'Arrêt enregistré.', 'shell-1']), ['Poste prêt. Stop recorded.'], 'a joined line counts');
+  assert.deepEqual(foreign.fr(['Poste prêt. Stop lifted.', 'Arrêt levé.', 'shell-1']), ['Poste prêt. Stop lifted.'], 'a joined line counts');
   let checked = 0;
   const oneLanguage = (screen: string) => {
     for (const lang of ['en', 'fr'] as const) {
@@ -163,17 +163,26 @@ test('a screen never mixes the two languages, before and after a change of langu
       assert.deepEqual(foreign[lang](seen), [], `${screen} in ${lang}`);
     }
   };
-  const state = (latches: readonly ('killed' | 'quarantined' | 'recovery-required')[], extra = {}) => socket.emit({
+  const state = (latches: readonly ('killed' | 'quarantined')[], extra = {}) => socket.emit({
     t: 'conn.state', ch: 0, mode: 'restricted', control: latches[0] ?? 'active', controlGrant: false, latches,
-    recoveryAvailable: true, brokerFencePending: false, persisted: true, stateGeneration: '42', ...extra,
-  });
+    brokerFencePending: false, persisted: true, stateGeneration: '42', ...extra,
+  } as never);
 
   oneLanguage('connecting');
   socket.ready();
   oneLanguage('empty');
-  for (const latch of ['killed', 'quarantined', 'recovery-required'] as const) { state([latch]); oneLanguage(latch); }
-  state(['recovery-required'], { recoveryAvailable: false, brokerFencePending: true, persisted: false });
-  oneLanguage('waiting for the previous server');
+  state([], { brokerFencePending: true });
+  oneLanguage('the site holds');
+  state(['quarantined']);
+  oneLanguage('quarantined');
+  state(['killed'], { persisted: false });
+  oneLanguage('a stop that is not written yet');
+  for (const days of [0, 1, 9]) {
+    state(['killed'], { lastStop: { reason: 'owner-kill', at: Date.now() - days * 86_400_000 } });
+    oneLanguage(`a stop of ${days} days`);
+  }
+  state([], { mode: 'full' });
+  oneLanguage('a stop that is lifted');
   button(root, messages['stop.all'].fr).click();
   button(root, messages['stop.confirm'].fr).click();
   await settle();

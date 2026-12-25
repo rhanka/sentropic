@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { mountRemote } from '../src/ui/catalogue/index.ts';
+import { messages } from '../src/ui/i18n/messages.ts';
 import { browserFixture, button, opened, snapshotEnd, snapshotPart, work } from './fixtures/ui/browser.ts';
 import { same } from './fixtures/ui/same.ts';
 
@@ -271,7 +272,8 @@ test('an empty list always says why, and what to do next', async t => {
   assert.equal(panel.hidden, true);
   // The site answers, and still names no workstation.
   app.setSiteConnectionFailed();
-  assert.match(said(), /No workstation connected\. Check that yours is on and online/);
+  const absent = messages['sessions.noWorkstation'].en;
+  assert.ok(said().endsWith(absent));
   assert.equal(panel.hidden, false);
   socket.emit({ ...snapshotEnd(1, 'desk', 'a'), ...nothing });
   assert.ok(said().endsWith(restart));
@@ -282,12 +284,13 @@ test('an empty list always says why, and what to do next', async t => {
   socket.emit(snapshotEnd(3, 'desk', 'b'));
   assert.doesNotMatch(said(), /no session is shared/);
   socket.emit({ ...snapshotEnd(4, 'desk', 'c'), ...nothing, offline: true });
-  assert.match(said(), /No workstation connected\..*Build review.*workstation away/s);
+  assert.ok(said().startsWith(absent));
+  assert.match(said(), /Build review.*workstation away/s);
   button(f.root, 'Build review').click();
   assert.equal(f.surfaces.length, 0);
   socket.emit(snapshotPart(5, 'desk', 'd', [work]));
   socket.emit(snapshotEnd(6, 'desk', 'd'));
-  assert.doesNotMatch(said(), /No workstation|away/);
+  assert.doesNotMatch(said(), /not connected|away/);
 
   // The page loses its own connection: the same sessions wait for it. Then none is shared any more.
   socket.handlers.close();
