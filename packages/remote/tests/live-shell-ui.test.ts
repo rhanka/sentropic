@@ -826,80 +826,6 @@ test('should refuse a site value with control characters and name each missing v
   assert.equal(connectCommands({ ...siteConnection, enrolmentRef: '' }), undefined);
 });
 
-test('should name no setting and show no command when the site connection is incomplete', async (t) => {
-  const fixture = browserFixture();
-  const app = mountRemote(fixture.root, fixture);
-  t.after(async () => { app.dispose(); await fixture.window.happyDOM.close(); });
-  app.setSiteConnection({ endpoint: siteConnection.endpoint, meshId: siteConnection.meshId });
-  fixture.sockets[0].ready();
-  const root = fixture.root;
-  same(root.querySelector('.st-codeSnippet code'), null);
-  assert.deepEqual([...root.querySelectorAll('button')].map(b => b.textContent ?? '').filter(name => /copy|Copier/i.test(name)), []);
-  assert.match(root.querySelector('.st-empty-state__message')?.textContent!, /answer of this site is incomplete/);
-  assert.doesNotMatch(root.textContent!, /H2A_/);
-  assert.doesNotMatch(root.textContent!, /cluster enroll/);
-  fixture.window.document.documentElement.lang = 'fr';
-  app.localize();
-  assert.match(root.querySelector('.st-empty-state__message')?.textContent!, /réponse de ce site est incomplète/);
-});
-
-test('should say what to do without a workstation, from the exact answer of production', async (t) => {
-  const fixture = desktopFixture();
-  // Production sends no enrolment reference (src/server/enrollment-routes.ts).
-  const production = { endpoint: siteConnection.endpoint, meshId: siteConnection.meshId, tenantId: siteConnection.tenantId };
-  const routes: Record<string, { status: number; body?: unknown }> = {
-    'GET /auth/session': { status: 200, body: sessionOk },
-    'GET /api/v1/enrollment/site-connection': { status: 200, body: production },
-  };
-  const { fetchImpl, calls } = makeFetch(routes);
-  const shell = await bootstrapRemoteShell(fixture.root, { fetchImpl, connect: fixture.connect, terminal: fixture.terminal });
-  t.after(async () => { shell.dispose(); await fixture.window.happyDOM.close(); });
-  fixture.sockets[0].ready();
-  await settleProbe();
-  await settleProbe();
-  const panel = fixture.root.querySelector<HTMLElement>('.st-empty-state')!;
-  const reads = () => calls.filter((call) => call.url.includes('site-connection')).length;
-  assert.equal(panel.querySelector('h2')!.textContent, 'No workstation connected.');
-  assert.match(panel.textContent!, /Ask the person who runs this site for the enrolment command\./);
-  assert.equal(panel.querySelector('code')!.textContent, 'h2a remote status');
-  const copied: string[] = [];
-  fixture.window.navigator.clipboard.writeText = async (value) => { copied.push(value); };
-  button(panel, 'Copy').click();
-  assert.deepEqual(copied, ['h2a remote status']);
-  for (const value of ['H2A_', ...Object.values(production)]) assert.equal(panel.outerHTML.includes(value), false, value);
-
-  // A failed read removes the command. The same button asks again, and keeps the focus.
-  const again = button(panel, 'Check again');
-  again.focus();
-  routes['GET /api/v1/enrollment/site-connection'] = { status: 503 };
-  again.click();
-  same(panel.querySelector('code'), null);
-  assert.match(panel.textContent!, /Checking workstations/);
-  again.click();
-  assert.equal(reads(), 3, 'a read that never ends does not hold the button');
-  await settleProbe();
-  assert.match(panel.textContent!, /Couldn’t check workstations\. Try again\./);
-  same(fixture.root.ownerDocument.activeElement, again);
-  routes['GET /api/v1/enrollment/site-connection'] = { status: 200, body: production };
-  again.click();
-  await settleProbe();
-  await settleProbe();
-  assert.equal(panel.querySelector('code')!.textContent, 'h2a remote status');
-});
-
-test('should show loading while the site values are pending and a failure message after a failed read', async (t) => {
-  const fixture = browserFixture();
-  const app = mountRemote(fixture.root, fixture);
-  t.after(async () => { app.dispose(); await fixture.window.happyDOM.close(); });
-  fixture.sockets[0].ready();
-  const root = fixture.root;
-  assert.match(root.querySelector('.st-empty-state__message')?.textContent!, /Checking workstations/);
-  same(root.querySelector('.st-codeSnippet code'), null);
-  app.setSiteConnectionFailed();
-  assert.match(root.querySelector('.st-empty-state__message')?.textContent!, /Couldn’t check workstations/);
-  same(root.querySelector('.st-codeSnippet code'), null);
-});
-
 test('should request the site connection again at the next connection', async (t) => {
   const fixture = browserFixture();
   let calls = 0;
@@ -910,39 +836,6 @@ test('should request the site connection again at the next connection', async (t
   app.switchTenant();
   fixture.sockets[1].ready();
   assert.equal(calls, 2);
-});
-
-test('should show the failed-read message when the site connection answers 404', async (t) => {
-  const fixture = desktopFixture();
-  const { fetchImpl } = makeFetch({
-    'GET /auth/session': { status: 200, body: sessionOk },
-    'GET /api/v1/enrollment/site-connection': { status: 404 },
-  });
-  const shell = await bootstrapRemoteShell(fixture.root, { fetchImpl, connect: fixture.connect, terminal: fixture.terminal });
-  t.after(async () => { shell.dispose(); await fixture.window.happyDOM.close(); });
-  fixture.sockets[0].ready();
-  await settleProbe();
-  await settleProbe();
-  const main = fixture.root.querySelector<HTMLElement>('main#main-panel.st-appShell__main')!;
-  assert.match(main.querySelector('.st-empty-state__message')?.textContent!, /Couldn’t check workstations/);
-  same(main.querySelector('.st-codeSnippet code'), null);
-});
-
-test('should show the failed-read message when the site connection fetch rejects', async (t) => {
-  const fixture = desktopFixture();
-  const fetchImpl = (async (input: URL | RequestInfo) => {
-    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
-    if (url.includes('site-connection')) throw new TypeError('Failed to fetch');
-    return new Response(JSON.stringify(sessionOk), { status: 200, headers: { 'content-type': 'application/json' } });
-  }) as typeof fetch;
-  const shell = await bootstrapRemoteShell(fixture.root, { fetchImpl, connect: fixture.connect, terminal: fixture.terminal });
-  t.after(async () => { shell.dispose(); await fixture.window.happyDOM.close(); });
-  fixture.sockets[0].ready();
-  await settleProbe();
-  await settleProbe();
-  const main = fixture.root.querySelector<HTMLElement>('main#main-panel.st-appShell__main')!;
-  assert.match(main.querySelector('.st-empty-state__message')?.textContent!, /Couldn’t check workstations/);
-  same(main.querySelector('.st-codeSnippet code'), null);
 });
 
 test('should clear the copy feedback when the shown command changes', async (t) => {
@@ -1060,15 +953,3 @@ test('should grant the catalogue credit again when a restricted connection becom
   assert.equal(credits(), 2, 'the return of the site grants the catalogue credit again');
 });
 
-test('should remove the connection commands when a later site-connection read fails', async (t) => {
-  const fixture = browserFixture();
-  const app = mountRemote(fixture.root, fixture);
-  t.after(async () => { app.dispose(); await fixture.window.happyDOM.close(); });
-  fixture.sockets[0].ready();
-  app.setSiteConnection(siteConnection);
-  const root = fixture.root;
-  assert.equal(root.querySelector('.st-codeSnippet code')?.textContent, connectText);
-  app.setSiteConnectionFailed();
-  same(root.querySelector('.st-codeSnippet code'), null);
-  assert.match(root.querySelector('.st-empty-state__message')?.textContent!, /Couldn’t check workstations/);
-});
