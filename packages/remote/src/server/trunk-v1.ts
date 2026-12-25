@@ -52,6 +52,7 @@ export interface TrunkConfig {
   /** §4.3.9 pre-`ready` gate, last check: the broker generation is confirmed. */
   readonly clockQualified?: () => boolean;
   readonly generationConfirmed?: () => boolean;
+  readonly brokerIdentity?: () => { brokerGeneration: number; bootId: string } | undefined;
   /** r4 §4.3.9: `false` until the predecessor barrier completed — no `ready` before it. */
   readonly barrierComplete?: () => boolean;
   /** r4 §4.3.9: the current authority window, extended into `ready` and `authority.renew`. */
@@ -864,6 +865,7 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
         return refuse(link, 'protocol-error', 'invalid-record');
       }
       if (!controlState.receipt?.(meta.killId)) {
+        audit.record('site-kill-all', 1, { opId: meta.killId, phase: 'intent', ...config.brokerIdentity?.() });
         void controlState.restrict('killed', { orderId: meta.killId, reason: 'workstation-stop',
           ...(meta.revokeKey === true && { revokeKeyFingerprint: link.fingerprint }) });
         config.onFenceLocal?.('killed');
@@ -1188,7 +1190,7 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
           // per-link emits below.
           if (persist) {
             try {
-              audit.record('site-kill-all', 1, { opId: killId, phase: 'intent' });
+              audit.record('site-kill-all', 1, { opId: killId, phase: 'intent', ...config.brokerIdentity?.() });
             } catch (e) { captureEmitFailure(e); }
           }
           for (const link of [...preAuth]) {

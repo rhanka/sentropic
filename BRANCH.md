@@ -12,6 +12,7 @@
 - **Conditional Paths**: `packages/remote/src/ui/**` under BRNG-EX1
 
 ## Plan / Todo
+- [x] Pin the observed predecessor before claiming, retry interrupted enrolment startup, and correlate stop audit outcomes with the original order across retries.
 - [x] Reproduce lost claims, revocation across brokers and missing audit outcomes. Preserve the old rollback SQL and allow eight minutes for the real lease and silence tests.
 - [x] Document the order and restart protocol, verify that only first install seeds the singleton, and update the relocation inventory.
 - [x] Accept stops on either broker. Confirm only after the predecessor barrier. Keep the order ID across brokers and enforce Remote bans on enrolment renewal.

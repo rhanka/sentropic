@@ -5,7 +5,7 @@ import type { BrokerReceipt } from '../src/audit/broker.ts';
 import { RemoteBroker } from '../src/broker/broker.ts';
 import type { BrowserFrame, BrowserSession, BrokerSocket, TrunkFrame } from '../src/broker/protocol.ts';
 import { buildOperateAcquireTargetId, passkeyFreshAcr } from '../src/ports/remote.ts';
-import { createBrokerGeneration, brokerClaimSql, brokerHeartbeatSql, brokerCleanStopSql } from '../src/server/broker-generation.ts';
+import { createBrokerGeneration, brokerClaimSql, predecessorSql, brokerHeartbeatSql, brokerCleanStopSql } from '../src/server/broker-generation.ts';
 import type { BrokerGenerationPool } from '../src/server/broker-generation.ts';
 import { InMemoryControlStateStore } from '../src/server/control-state-store.ts';
 import { createStepUpGate, PgStepUpJtiStore } from '../src/server/step-up.ts';
@@ -40,6 +40,7 @@ function createGenerationPool() {
   const pool: BrokerGenerationPool = {
     query: (async (sql: string, values: unknown[] = []) => {
       if (failQueries) throw new Error('pg down');
+      if (sql === predecessorSql) return { rows: [{ broker_generation: row.broker_generation }] };
       if (sql === brokerClaimSql) {
         row.broker_generation += 1;
         row.boot_id = values[0] as string;
