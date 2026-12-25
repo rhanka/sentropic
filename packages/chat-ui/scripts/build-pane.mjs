@@ -73,7 +73,8 @@ if (roots.size !== 1 || !roots.has(resolve(designSystem)) || ds.name !== '@sentr
 console.log('Pane design system:', ...roots, ds.version);
 const styled = used.filter((path) => sheets.has(path));
 await mkdir(out, { recursive: true });
-await writeFile(join(out, 'pane.js'), js.contents);
+// A legal comment follows the code into the bundle of the page: its tests read there the version really compiled.
+await writeFile(join(out, 'pane.js'), `/*! Compiled with Svelte ${VERSION} */\n${js.text}`);
 await writeFile(join(out, 'pane.css'), styled.map((path) => `/* ${name(path)} */\n${sheets.get(path)}`).join('\n'));
 console.log(JSON.stringify({
   svelte: VERSION, designSystem: await version(resolve(designSystem)), lucide: await version(join(resolve(modules), '@lucide/svelte')),
