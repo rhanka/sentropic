@@ -142,6 +142,7 @@ const RESUME_HOLD_OFF_CLEAN_CLOSE = /^ws-close-(?!1005|1006|1015)\d{4}$/;
 // These refusals confirm the broker dropped the link. Older sites can mark
 // them final even though they say nothing about the workstation's credentials.
 const SITE_STATE_REFUSALS: ReadonlySet<string> = new Set([
+  "broker-superseded",
   "broker-fence-pending",
   "recovery-required",
   "broker-generation-unconfirmed"
@@ -637,7 +638,7 @@ interface ActiveConnectionState {
   lastPongAt: number;
   pingTimer: unknown;
   pongTimer: unknown;
-  wakeLoss?: "pong-timeout" | "sync-timeout" | "clock-discontinuity";
+  wakeLoss?: "pong-timeout" | "sync-timeout" | "clock-discontinuity" | "broker-superseded";
   livenessTimer: unknown;
   killWatchdogTimer: unknown;
   syncDeadlineTimer: unknown;
@@ -1546,7 +1547,8 @@ export class TrunkClient {
       if (rec.t === "kill") return this.#handleTerminalCause(conn, "killed", rec.reason ?? "kill", rec.killId);
       if (rec.t === "revoked") return this.#handleTerminalCause(conn, "revoked", rec.reason ?? "revoked");
       if (rec.t === "err" && rec.ch === 0 && rec.code === "broker-superseded") {
-        return this.#handleTerminalCause(conn, "superseded", rec.code);
+        // The broker changed. Finish scanning for stops before retrying admission.
+        conn.wakeLoss ??= rec.code;
       }
       if (rec.t === "superseded") return this.#handleTerminalCause(conn, "superseded", rec.reason ?? "superseded");
       if (rec.t === "bye") return this.#handleTerminalCause(conn, "stopped", "bye");

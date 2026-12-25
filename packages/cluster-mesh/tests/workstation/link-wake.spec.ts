@@ -136,17 +136,31 @@ it.each([1, 100])('finds a stop behind a first frame just %i ms late', async lat
   expect(open).toHaveBeenCalledTimes(1);
 });
 
-it('honours the site broker-superseded error during the scan', async () => {
+it('keeps scanning for stops after broker takeover and then retries admission', async () => {
   const { advance, renew, send, client, open, sent } = await rollingLink();
   advance(8000);
   renew(9800);
   send('err', { code: 'broker-superseded', retryable: false });
   advance(50);
-  advance(60_000);
-  expect(client.getState()).toBe('superseded');
+  expect(client.getState()).toBe('disconnected');
   expect(client.readLinkStatus()?.reason).toBe('broker-superseded');
   expect(open).toHaveBeenCalledTimes(1);
   expect(sent).toEqual([]);
+  advance(1000);
+  expect(open).toHaveBeenCalledTimes(2);
+  expect(client.getAuthority()).toBeNull();
+  client.stop();
+});
+
+it('honours a queued kill behind a broker takeover during the scan', async () => {
+  const { advance, send, client, open, box } = await rollingLink();
+  advance(8000);
+  send('err', { code: 'broker-superseded', retryable: false });
+  send('kill', { killId: 'queued' });
+  advance(60_000);
+  expect(client.getState()).toBe('killed');
+  expect(readRemoteControlKillFlag(box.root).kill).toBe(true);
+  expect(open).toHaveBeenCalledTimes(1);
 });
 
 it('denies expired reads without letting a getter start the scan or remove records', async () => {
