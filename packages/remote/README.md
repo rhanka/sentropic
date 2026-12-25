@@ -192,8 +192,11 @@ previous boot was still marked running. Heartbeats never remove restrictions.
 
 When a previously verified workspace stops answering, the first missed check
 starts a ten-second grace period. Expiry releases control and pauses the open
-terminal. New opens remain blocked. The page keeps its last delivered position
-and receives a retryable error with `resuming: true`. No input is replayed.
+terminal. If the broker still has a verified share, it keeps the first open
+pending during a missed check or an unconfirmed heartbeat. The page receives
+a retryable error with `resuming: true`. The broker keeps the delivered cursor
+and forwards no output, terminal credit or input while waiting. Repeated
+opens cannot queue a second subscription. No input is replayed.
 
 Only a heartbeat that reads the running owner and restrictions under a share
 lock can restart a held observation. A replacement workstation link must also
@@ -201,9 +204,17 @@ provide its first verified list. An unchanged share resumes from the page's
 cursor. A missing share or explicit refusal closes the terminal immediately.
 Readiness checks, state refreshes and the periodic sweep cannot restart replay.
 
+A replay marker at the delivered cursor preserves any partial record. A
+`term.gap` that skips output signals loss unless the workstation supplies
+the screen and scrollback with `filled: true`. The broker passes this optional
+boolean to the page so it can reset the screen without a loss warning.
+
+After the last pending restriction commits, the broker sends every connected
+page an updated `conn.state` immediately, including the saved stop generation.
+
 The browser keeps an admitted terminal open on these two notifications.
 `s` is the next sequence number on that browser connection and `ch` is the
-terminal channel. The workstation protocol is unchanged.
+terminal channel.
 
 ```json
 {"v":1,"s":14,"t":"err","ch":2,"code":"recovery-required","retryable":true,"resuming":true}

@@ -828,6 +828,64 @@ test('a held open inside a valid lease waits for the locked heartbeat even when 
   assert.equal(desk.all('term.open').length, 3);
 });
 
+test('a close write failing in the locked heartbeat leaves the next link waiting for its list', { skip }, async t => {
+  const links = t.mock.method(RemoteBroker.prototype, 'connectTrunk');
+  const { live, clock, phone, desk, beat, epoch } = await controlledSite(t);
+  const socket = links.mock.calls[0].arguments[1];
+  const write = socket.write;
+  let failed = false;
+  socket.write = frame => {
+    if (frame.t !== 'term.close') return write(frame);
+    failed = true;
+    return false;
+  };
+  await blockHeartbeat(clock, async (actor, first) => {
+    clock.advance(1_500);
+    await blockedBackend(actor, first);
+    clock.advance(1_500);
+    desk.output('withheld');
+    await phone.received.next('conn.state', f => f.reason === 'broker-generation-unconfirmed');
+  });
+  await beat(500);
+  assert.equal(failed, true);
+  const next = await workstation(t, live, null, 'state.active', undefined, undefined, undefined, epoch);
+  await next.next('credit', f => f.ch === 1);
+  await beat();
+  await next.next('authority.renew');
+  assert.deepEqual(next.all('term.open'), []);
+  assert.deepEqual(next.all('credit').filter(f => f.ch !== 1), []);
+  assert.deepEqual(phone.received.all('term.out'), []);
+  next.list(['s1']);
+  assert.equal((await next.opening()).afterSeq, null);
+  assert.equal(next.all('term.open').length, 1);
+});
+
+test('the locked heartbeat closes a session expiring before its timer runs', { skip }, async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const { live, clock, desk } = await controlledSite(t);
+  const connect = RemoteBroker.prototype.connectBrowser;
+  t.mock.method(RemoteBroker.prototype, 'connectBrowser', function (this: RemoteBroker, ...args: Parameters<typeof connect>) {
+    args[0] = { ...args[0], expiresAt: clock.now() + 2_001 };
+    return connect.apply(this, args);
+  });
+  const page = await observingPage(t, live);
+  desk.refuse('host-unavailable');
+  page.send({ t: 'term.open', ch: 2, sid: 's1', nodeId: live.config.nodeId, mode: 'observe',
+    afterSeq: null, receivedSegBytes: 0, cols: 80, rows: 24 });
+  await eventually(async () => page.frames.some(f => f.t === 'err' && f.resuming), 'no held open');
+  const releases = t.mock.method(RemoteBroker.prototype, 'reconfirmObservations');
+  clock.advance(2_000);
+  // PostgreSQL answers a millisecond later, ahead of the event loop's expiry timer.
+  const now = clock.now;
+  clock.now = () => now() + 1;
+  await desk.next('authority.renew');
+  assert.equal(releases.mock.callCount(), 1);
+  assert.equal((releases.mock.calls[0].this as RemoteBroker).needsReconfirmation(), false);
+  await eventually(async () => page.frames.some(f => f.t === 'term.exit'), 'no expiry at release');
+  assert.deepEqual(page.frames.filter(f => f.t === 'term.exit').map(f => f.reason), ['session-expired']);
+  assert.equal(page.frames.some(f => f.t === 'term.out'), false);
+});
+
 test('a pending restriction ends a recovery hold before PostgreSQL unlocks', { skip }, async t => {
   t.mock.timers.enable({ apis: ['setInterval'] });
   const { live, phone, beat } = await controlledSite(t);
