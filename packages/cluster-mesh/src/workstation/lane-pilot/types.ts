@@ -16,11 +16,12 @@ export type LaneErrorCode =
   | 'lane-model-not-allowed' | 'lane-model-mismatch' | 'lane-cage-unavailable'
   | 'lane-runtime-unsupported-node' | 'lane-docker-not-approved' | 'lane-admission-disk'
   | 'lane-admission-docker' | 'lane-admission-lanes' | 'lane-quota-blocked'
-  | 'lane-gate-timeout' | 'lane-stalled' | 'lane-oom-killed' | 'lane-supervisor-died'
+  | 'lane-gate-timeout' | 'lane-stalled' | 'lane-stopped' | 'lane-oom-killed' | 'lane-supervisor-died'
   | 'lane-commit-audit-failed' | 'lane-git-ref-tampered' | 'agy-completed-with-denials'
   | 'agy-auth-required' | 'agy-account-banned' | 'cli-process-failed';
 
-export type LaneState = 'started' | 'queued' | 'running' | 'done' | 'failed' | 'stalled';
+export type LaneState = 'started' | 'queued' | 'running' | 'done' | 'failed' | 'stalled' | 'stopped';
+export const isTerminalLane = (state: LaneState) => ['done', 'failed', 'stalled', 'stopped'].includes(state);
 
 export interface HeadlessHarnessPatch {
   readonly prompt: string;

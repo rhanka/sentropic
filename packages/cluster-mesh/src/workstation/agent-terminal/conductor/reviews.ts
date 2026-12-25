@@ -1,5 +1,6 @@
 import { programOf } from '../engines/index.js';
 import { loopBudget, loopLimits } from '../repeat/budget.js';
+import { inFrench } from '../repeat/text.js';
 import { sessionDirectory } from '../session/store.js';
 import type { Screen, Seat } from '../types.js';
 import { privateText, type OwnerList } from './list.js';
@@ -12,7 +13,7 @@ export function reviews(list: OwnerList, folder: string, env: NodeJS.ProcessEnv,
   let active: Promise<void> | undefined, expiry: NodeJS.Timeout | undefined, held = false;
   function stop() {
     clearTimeout(expiry);
-    if (!signal.aborted && active) screen.line('warning', 'Review stop requested.');
+    if (!signal.aborted && active) screen.line('warning', inFrench(env) ? 'Arrêt de la revue demandé.' : 'Review stop requested.');
     control.abort();
     return active;
   }
@@ -48,6 +49,8 @@ export function reviews(list: OwnerList, folder: string, env: NodeJS.ProcessEnv,
       if (claimed(state, job)) return;
       launched = true;
       const receipt = await pilot(job, brief, folder, env, signal, screen);
+      // A stop in the queue has no worker counters. Leave the original hold intact.
+      if (receipt.state === 'stopped' && receipt.tokens === undefined) return;
       if (refused(receipt)) {
         await settle(0, true);
         if (!claimed(state, job)) throw new Error('Review refused before claim · ' + job.id);
