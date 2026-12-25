@@ -1,6 +1,6 @@
 import { MailJournal } from '../messages/journal.js';
 import { visibleLine } from '../terminal/visible.js';
-import type { Exchange, HandResult, SessionBlock, SessionMessage, SessionRecord, Work } from '../types.js';
+import type { Exchange, HandResult, Schedule, SessionBlock, SessionMessage, SessionRecord, Work } from '../types.js';
 
 const calls = (message?: SessionMessage) => message?.role === 'assistant' && typeof message.content !== 'string'
   ? message.content.flatMap(block => block.type === 'tool_use' ? [block] : []) : [];
@@ -23,6 +23,8 @@ export class Conversation {
   title = '';
   model: string | null = null;
   conductor = false;
+  schedule: Schedule | null = null;
+  private scheduled = false;
   mail = new MailJournal();
   exchanges: Exchange[] = [];
   work: Work[] = [];
@@ -38,6 +40,19 @@ export class Conversation {
     switch (record.type) {
       case 'open': this.conductor = record.conductor === true; break;
       case 'switch': this.model = record.model; break;
+      case 'schedule': {
+        const plan = record.plan;
+        if (plan !== null && (!Number.isSafeInteger(plan.minutes) || plan.minutes < 5 || plan.minutes > 1440
+          || typeof plan.instruction !== 'string' || !plan.instruction.trim() || !Number.isSafeInteger(plan.next)
+          || (plan.last !== undefined && !['pending', 'done', 'failed', 'stopped'].includes(plan.last))))
+          throw new Error('Invalid loop');
+        this.schedule = plan;
+        break;
+      }
+      case 'tick':
+        if (!this.schedule || !Number.isSafeInteger(record.next)) throw new Error('Invalid loop deadline');
+        this.schedule = { ...this.schedule, next: record.next, last: 'pending' };
+        break;
       case 'address': this.addresses.push({ instance: record.instance, since: record.since ?? at }); break;
       case 'sent':
         if ('attempt' in record) break;
@@ -55,6 +70,7 @@ export class Conversation {
       case 'spent': this.worked(at, { tokens: record.input + record.output }); break;
       case 'prompt':
         this.end('The turn did not end.');
+        this.scheduled = record.origin?.from === 'schedule';
         this.base = this.messages.length;
         this.messages.push(record.origin?.from === 'messages'
           ? { role: 'peer', content: record.text, origin: record.origin }
@@ -89,6 +105,8 @@ export class Conversation {
         break;
       }
       case 'end':
+        if (this.scheduled && this.schedule) this.schedule.last = record.status;
+        this.scheduled = false;
         if (record.status === 'failed' && this.open && this.messages.length === this.base + 1) {
           this.lastSkippedTurn = this.turns;
           this.skipped.add(this.base);
