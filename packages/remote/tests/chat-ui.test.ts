@@ -1,3 +1,4 @@
+import { openConversation } from './fixtures/ui/browser.ts';
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { mountRemote } from '../src/ui/catalogue/index.ts';
@@ -43,7 +44,7 @@ async function fixture(t: TestContext, reply = 202) {
   socket.ready();
   socket.emit(snapshotPart(1, 'desk', 'a', [work]));
   socket.emit(snapshotEnd(2, 'desk', 'a'));
-  button(f.root, work.name!).click();
+  openConversation(f.root, work.name!).click();
   socket.emit({ ...opened, chatViewRef: view });
   const paint = () => new Promise<void>(resolve => setImmediate(() => f.window.requestAnimationFrame(() => resolve())));
   /** The first turns show together, after a moment of quiet. */
@@ -227,7 +228,7 @@ test('a request of a session that was closed leads nowhere, also not in the next
   await f.read();
   const answer = f.card()!.querySelector('button')!;
   f.socket.emit({ t: 'cat.delta', ch: 1, catSeq: 3, nodeId: 'desk', upserts: [{ ...work, sid: 'session-2', name: 'Another work' }], removes: [] });
-  button(f.root, 'Another work').click();
+  openConversation(f.root, 'Another work').click();
   f.socket.emit({ ...opened, ch: 3, sid: 'session-2' });
   assert.equal(button(f.root, 'Take control').disabled, false);
   answer.click();
@@ -367,7 +368,7 @@ test('a page says that a session has a terminal only once it knows it, not while
   socket.ready();
   socket.emit(snapshotPart(1, 'desk', 'a', [work]));
   socket.emit(snapshotEnd(2, 'desk', 'a'));
-  button(f.root, work.name!).click();
+  openConversation(f.root, work.name!).click();
   socket.emit({ ...opened, chatViewRef: view });
   const said = () => f.root.querySelector('[slot=header-actions] [role=status]')!.textContent;
   assert.equal(said(), 'Viewing only');

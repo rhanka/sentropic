@@ -1,3 +1,4 @@
+import { openConversation } from './browser.ts';
 import type { TestContext } from 'node:test';
 import { mountRemote } from '../../../src/ui/catalogue/index.ts';
 import { QUIET_MS } from '../../../src/ui/chat/feed.ts';
@@ -23,7 +24,7 @@ export async function conversation(t: TestContext, { says = readOnly, story = []
   socket.ready();
   socket.emit(snapshotPart(1, 'desk', 'a', [work]));
   socket.emit(snapshotEnd(2, 'desk', 'a'));
-  button(f.root, work.name!).click();
+  openConversation(f.root, work.name!).click();
   socket.emit({ ...opened, chatViewRef: 'v'.repeat(32) });
   before?.(f);
   await flow();
