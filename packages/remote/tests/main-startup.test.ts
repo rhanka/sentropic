@@ -174,7 +174,7 @@ test('should require the operator UTC bound and pin the live-auth allowlists (BL
   );
 });
 
-test('should fail /readyz and /startupz 503 when auth backends are placeholders or audit sink does not probe (Review #9)', async (t) => {
+test('serving requires configured auth and keeps emergency stops reachable without an audit writer', async (t) => {
   const clock = new Clock();
   clock.advance(nowMs);
   const config = readMondayServerConfig(mondayEnv(), {
@@ -218,7 +218,7 @@ test('should fail /readyz and /startupz 503 when auth backends are placeholders 
   assert.equal((await fetch(`http://127.0.0.1:${ports1.healthPort}/readyz`)).status, 503);
   assert.equal((await fetch(`http://127.0.0.1:${ports1.healthPort}/livez`)).status, 200);
 
-  // 2. Non-probing AuditHttpSink -> startupz 503; R3-X1: /readyz stays 200 so
+  // 2. AuditHttpSink without a probe keeps startup available. R3-X1: /readyz stays 200 so
   // the pod is never removed from the Service on an audit failure.
   const rtHttpAudit = createMondayRemoteRuntime(config, {
     lookupApprovedKey: approvedKey(config),
@@ -233,7 +233,7 @@ test('should fail /readyz and /startupz 503 when auth backends are placeholders 
   });
   const ports2 = await rtHttpAudit.start();
   t.after(() => rtHttpAudit.stop());
-  assert.equal((await fetch(`http://127.0.0.1:${ports2.healthPort}/startupz`)).status, 503);
+  assert.equal((await fetch(`http://127.0.0.1:${ports2.healthPort}/startupz`)).status, 200);
   assert.equal((await fetch(`http://127.0.0.1:${ports2.healthPort}/readyz`)).status, 200);
   const control2 = await (await fetch(`http://127.0.0.1:${ports2.healthPort}/healthz/control`)).json() as { audit: boolean };
   assert.equal(control2.audit, false);
@@ -330,10 +330,10 @@ test('should boot dual listeners with AuditPgSink fail-closed, strict UI CSP, po
   assert.equal((await fetch(`http://127.0.0.1:${ports.healthPort}/startupz`)).status, 200);
   assert.equal((await fetch(`http://127.0.0.1:${ports.healthPort}/readyz`)).status, 200);
 
-  // Missing remote.step_up_jti schema -> /startupz 503 (Review #8); R3-X1:
+  // A missing step-up schema must not restart the emergency listener.
   // a database failure never turns /readyz 503 — the pod stays in the Service.
   schemaPresent = false;
-  assert.equal((await fetch(`http://127.0.0.1:${ports.healthPort}/startupz`)).status, 503);
+  assert.equal((await fetch(`http://127.0.0.1:${ports.healthPort}/startupz`)).status, 200);
   assert.equal((await fetch(`http://127.0.0.1:${ports.healthPort}/readyz`)).status, 200);
   schemaPresent = true;
 
@@ -669,10 +669,10 @@ test('should keep recovery reachable and notify the page when the audit probe co
   assert.equal(refusal.result, 'refused');
   // r4 §3.5 D6: an audit failure never removes the emergency plane from the
   // Service — /readyz stays 200 (listener valid, neither draining nor
-  // superseded); the outage is reported on /startupz (503) and
+  // superseded). The outage is reported on /readyz/control (503) and
   // /healthz/control (`audit: false`) without waiting for the 10 s cache.
   assert.equal((await fetch(`http://127.0.0.1:${ports.healthPort}/readyz`)).status, 200);
-  assert.equal((await fetch(`http://127.0.0.1:${ports.healthPort}/startupz`)).status, 503);
+  assert.equal((await fetch(`http://127.0.0.1:${ports.healthPort}/startupz`)).status, 200);
   const controlDown = await (await fetch(`http://127.0.0.1:${ports.healthPort}/healthz/control`)).json() as { audit: boolean };
   assert.equal(controlDown.audit, false);
   assert.equal((await fetch(`http://127.0.0.1:${ports.healthPort}/readyz/control`)).status, 503);
@@ -680,12 +680,12 @@ test('should keep recovery reachable and notify the page when the audit probe co
   assert.equal(restricted.controlGrant, false);
   const beforeProbe = browserReceived.length;
 
-  // When AuditPgSink recovers after the 10 s probe cache expires, /startupz
-  // and /healthz/control report healthy again; /readyz never left 200.
+  // The background writer probe reopens data without an HTTP startup probe.
   auditMode = 'ok';
   clock.advance(10_000);
   assert.equal((await fetch(`http://127.0.0.1:${ports.healthPort}/readyz`)).status, 200);
   assert.equal((await fetch(`http://127.0.0.1:${ports.healthPort}/startupz`)).status, 200);
+  await waitBrowser(r => browserReceived.indexOf(r) >= beforeProbe && r.t === 'conn.state' && r.mode === 'full');
   const controlUp = await (await fetch(`http://127.0.0.1:${ports.healthPort}/healthz/control`)).json() as { audit: boolean };
   assert.equal(controlUp.audit, true);
   assert.equal((await fetch(`http://127.0.0.1:${ports.healthPort}/readyz/control`)).status, 200);

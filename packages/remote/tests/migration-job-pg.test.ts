@@ -481,6 +481,26 @@ test('a signed workstation stop is restored before admission', { skip }, async t
     'select killed from remote.v1_control_state')).rows[0].killed), 'no restored stop');
 });
 
+test('a lost claim reply does not advance the generation twice', { skip }, async t => {
+  await setup();
+  const pool = new pg.Pool({ connectionString: url(app) });
+  const query = pool.query.bind(pool);
+  let lost: string | undefined;
+  t.mock.method(pool, 'query', async (sql: string, args: unknown[]) => {
+    const result = await query(sql, args);
+    if (sql === brokerClaimSql && !lost) {
+      lost = result.rows[0].boot_id;
+      throw new Error('reply lost');
+    }
+    return result;
+  });
+  const { activate, status, live } = await timedSite(t, pool);
+  await eventually(async () => (await status()).brokerGeneration !== null, 'no retry after a lost reply');
+  assert.equal((await status()).brokerGeneration, '1');
+  assert.equal(live.controlState.snapshot().bootId, lost);
+  await activate();
+});
+
 test('a missing singleton survives migration replay and the waiting site retries its claim', { skip }, async t => {
   await setup();
   await inspect(c => c.query('delete from remote.v1_control_state'));
@@ -494,6 +514,22 @@ test('a missing singleton survives migration replay and the waiting site retries
   await eventually(async () => (await status()).brokerGeneration !== null, 'claim was not retried');
   assert.deepEqual((await status()).latches, ['killed']);
   assert.equal((await workstation(t, live, [], 'err')).first.code, 'killed');
+});
+
+test('the first audit write must commit before a link, then admission resumes by itself', { skip }, async t => {
+  await setup();
+  await inspect(async c => {
+    await c.query('begin; lock table audit.events in access exclusive mode');
+    const { live, beat, ready, status } = await timedSite(t);
+    for (let i = 0; i < 4; i++) await beat();
+    assert.equal(await ready(), 503);
+    assert.equal((await status()).audit, false);
+    assert.equal((await workstation(t, live, [], 'err')).first.code, 'broker-generation-unconfirmed');
+    await c.query('commit');
+    await eventually(async () => await ready() === 200, 'no automatic audit recovery');
+    assert.ok((await c.query("select 1 from audit.events where event = 'audit-probe'")).rowCount);
+    await workstation(t, live, []);
+  });
 });
 
 test('an unwritable audit journal at boot holds admission but leaves emergency stop reachable', { skip }, async t => {
@@ -2061,7 +2097,8 @@ for (const member of [false, true]) {
     const startup = async () => (await fetch(`http://127.0.0.1:${live.healthPort}/startupz`)).status;
     assert.equal(await startup(), 200);
     await asMigration((client) => client.query('drop table cm_identity.cm_workspace_members'));
-    assert.equal(await startup(), 503, 'a missing identity table refuses startup');
+    assert.equal(await startup(), 200, 'the emergency listener survives a missing identity table');
+    assert.equal((await (await health(live, 'healthz/control')).json()).pg, false);
   });
 }
 
