@@ -646,7 +646,7 @@ test('another try after a resume without an answer gives up control and keeps th
   assert.deepEqual([view.snapshot().writable, view.snapshot().canAcquire], [false, true]);
 });
 
-test('a control withdrawn during an open stays on screen when nothing answers', async t => {
+test('a control withdrawn while the terminal opens again is said once it is open, when it can be taken again', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const f = browserFixture();
   const view = openTerminal(f.root, {
@@ -655,10 +655,17 @@ test('a control withdrawn during an open stays on screen when nothing answers', 
   t.after(async () => { view.dispose(); await f.window.happyDOM.close(); });
   const shown = () => [...f.root.querySelectorAll('p[role="status"]')].map((node) => node.textContent).filter(Boolean);
   view.start();
+  view.receive({ ...opened, v: 1, s: 1 });
+  view.acquire();
+  view.receive({ ...address, v: 1, s: 2, t: 'term.ctl.state', state: 'granted', epoch: 7 });
+  view.suspend();
+  view.resume();
   view.grantRevoked();
+  assert.deepEqual(shown(), [messages['terminal.resuming'].en]);
   t.mock.timers.tick(OPEN_TIMEOUT_MS);
-  assert.deepEqual(shown(), [messages['control.revoked'].en, messages['terminal.noAnswer'].en]);
-  assert.equal(button(f.root, 'Try again').hidden, false);
+  assert.deepEqual(shown(), [messages['terminal.noAnswer'].en]);
   button(f.root, 'Try again').click();
-  assert.deepEqual(shown(), [messages['terminal.opening'].en]);
+  assert.deepEqual(shown(), [messages['terminal.resuming'].en]);
+  view.receive({ ...opened, ch: 3, v: 1, s: 3 });
+  assert.deepEqual([shown(), view.snapshot().canAcquire], [[messages['control.revoked'].en], true]);
 });
