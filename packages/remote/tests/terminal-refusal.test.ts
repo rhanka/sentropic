@@ -292,3 +292,34 @@ test('a person who tries again during a try that goes on opens the terminal once
   page.sockets[0].emit({ ...opened, ch: 4 });
   assert.equal(page.said(), 'Viewing only');
 });
+
+test('nothing is asked again after a final refusal, nor once the person or the link has left', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const ends: Record<string, (page: ReturnType<typeof open>) => void> = {
+    'a final refusal': (page) => page.refuse('excluded', false, page.asked().at(-1)!.ch),
+    'a stop': (page) => page.refuse('killed', false, page.asked().at(-1)!.ch),
+    'the end of the session': (page) => page.sockets[0].emit({ t: 'term.exit', ch: page.asked().at(-1)!.ch, sid: work.sid }),
+    'the way back to the list': (page) => page.tap('Back to the list'),
+    'a cut of the page': (page) => page.sockets[0].handlers.close(),
+  };
+  for (const [name, end] of Object.entries(ends)) {
+    const page = open(t);
+    page.refuse('not-available', true);
+    t.mock.timers.tick(RETRY_DELAYS_MS[0]);
+    if (name.startsWith('the way')) page.refuse('not-available', true, 3);
+    end(page);
+    const count = page.asked().length;
+    t.mock.timers.tick(60 * 60_000);
+    assert.equal(page.asked().length, count, name);
+  }
+
+  // A site that opens and refuses in turn is not asked for ever either.
+  const page = open(t);
+  for (let time = 0; time < 20; time++) {
+    const { ch } = page.asked().at(-1)!;
+    page.sockets[0].emit({ ...opened, ch });
+    page.refuse('capacity', true, ch);
+    t.mock.timers.tick(60_000);
+  }
+  assert.equal(page.asked().length, RETRY_DELAYS_MS.length + 1);
+});
