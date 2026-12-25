@@ -17,6 +17,7 @@ import { CloudCodeEnrollmentProvider } from '../enrollment/cloud-code.js';
 import { CodexEnrollmentProvider } from '../enrollment/codex.js';
 import { MuseEnrollmentProvider } from '../enrollment/muse.js';
 import { MuseCodeEnrollmentProvider } from '../enrollment/muse-code.js';
+import { MistralKeyEnrollmentProvider } from '../enrollment/mistral-key.js';
 import { MistralVibeEnrollmentProvider } from '../enrollment/mistral-vibe.js';
 import { EncryptedFileKeyring } from '../node/keyring/encrypted-file-keyring.js';
 import { InMemoryKeyring } from '../node/keyring/in-memory-keyring.js';
@@ -189,6 +190,7 @@ export interface LlmMeshFacade {
   ): Promise<EnrollmentCompletion>;
   // Muse direct-key import (BR75): raw MUSE_API_KEY as a pay-as-you-go
   // account; the caller binds the enrolling owner.
+  importDirectApiKey(provider: 'mistral-key', apiKey: string, ownerScopeRef: string): Promise<EnrollmentCompletion>;
   completeMuseDirectImport(
     apiKey: string,
     ownerScopeRef: string,
@@ -253,6 +255,7 @@ export function createLlmMeshFacade(options: FacadeOptions): LlmMeshAdministrati
     ['claude-code', new ClaudeCodeEnrollmentProvider({ configResolver: options.configResolver })],
     ['muse', new MuseEnrollmentProvider()],
     ['muse-code', new MuseCodeEnrollmentProvider()],
+    ['mistral-key', new MistralKeyEnrollmentProvider()],
     ['mistral-vibe', new MistralVibeEnrollmentProvider()],
   ]);
 
@@ -287,6 +290,9 @@ export function createLlmMeshFacade(options: FacadeOptions): LlmMeshAdministrati
     },
     async completeMuseImport(enrollmentId, code, ownerScopeRef) {
       return service.completeMuseImport(enrollmentId, code, ownerScopeRef);
+    },
+    async importDirectApiKey(provider, apiKey, ownerScopeRef) {
+      return service.importDirectApiKey(provider, apiKey, ownerScopeRef);
     },
     async completeMuseDirectImport(apiKey, ownerScopeRef) {
       return service.completeMuseDirectImport(apiKey, ownerScopeRef);

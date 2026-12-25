@@ -41,6 +41,10 @@ declare module 'node:crypto' {
   export function randomBytes(size: number): Buffer;
 }
 
+declare module 'node:fs' {
+  export const constants: { O_RDONLY: number; O_NOFOLLOW: number; O_NONBLOCK: number };
+}
+
 declare module 'node:fs/promises' {
   export interface Stats {
     mode: number;
@@ -48,11 +52,13 @@ declare module 'node:fs/promises' {
     mtimeMs: number;
     uid: number;
     ino: number;
+    nlink: number;
     isFile(): boolean;
     isDirectory(): boolean;
     isSymbolicLink(): boolean;
     isSocket(): boolean;
   }
+  export function open(path: string, flags: number): Promise<{ stat(): Promise<Stats>; readFile(): Promise<Buffer>; close(): Promise<void> }>;
   export function chmod(path: string, mode: number): Promise<void>;
   export function mkdtemp(prefix: string): Promise<string>;
   export function lstat(path: string): Promise<Stats>;

@@ -518,16 +518,20 @@ export class LocalAccountTransportService {
     apiKey: string,
     ownerScopeRef: string,
   ): Promise<EnrollmentCompletion> {
-    const provider = this.providers.get('muse');
-    if (!provider) {
-      throw new Error("No enrollment provider 'muse' registered");
-    }
-    if (typeof provider.importDirectApiKey !== 'function') {
-      throw new Error("Muse enrollment provider does not support direct API-key import");
-    }
-    const credential = await provider.importDirectApiKey(apiKey);
-    const label = 'Muse (direct API key)';
+    return this.importDirectApiKey('muse', apiKey, ownerScopeRef);
+  }
+
+  async importDirectApiKey(
+    transport: 'muse' | 'mistral-key',
+    apiKey: string,
+    ownerScopeRef: string,
+  ): Promise<EnrollmentCompletion> {
+    const provider = this.providers.get(transport);
+    if (!provider?.importDirectApiKey) throw new Error('Direct API-key import is unavailable');
     const ownerScope = this.requireOwnerScope(ownerScopeRef);
+    const credential = await provider.importDirectApiKey(apiKey, ownerScope);
+    const targetProviderId = transport === 'muse' ? 'muse' : 'mistral';
+    const label = transport === 'muse' ? 'Muse (direct API key)' : 'Mistral (direct API key)';
     const removalBarrierRef = await this.removalBarrierForEnrollment(
       credential.accountId,
       ownerScope,
@@ -537,28 +541,24 @@ export class LocalAccountTransportService {
       accountId: credential.accountId,
       ownerScopeRef: ownerScope,
       accountLabel: label,
-      targetProviderId: 'muse',
-      transportProviderId: 'muse',
+      targetProviderId,
+      transportProviderId: transport,
       accessToken: credential.accessToken,
       refreshToken: credential.refreshToken,
       expiresAt: credential.expiresAt,
       status: 'active',
       enrollmentCompletedAt: now,
       metadata: {
-        billing_type: MUSE_DIRECT_BILLING_TYPE,
+        billing_type: transport === 'muse' ? MUSE_DIRECT_BILLING_TYPE : 'direct',
         auth_type: 'api_key',
       },
     };
-    this.registerAccount(
-      account,
-      credential.authClientConfigVersion,
-      removalBarrierRef,
-    );
+    if (removalBarrierRef) this.accountRemovalBarrierRefs.set(account.accountId, removalBarrierRef);
     await this.persistCredential(
       {
         accountId: account.accountId,
         accountLabel: label,
-        providerId: 'muse',
+        providerId: transport,
         status: 'active',
         createdAt: now,
         updatedAt: now,
@@ -572,6 +572,7 @@ export class LocalAccountTransportService {
       },
       account,
     );
+    this.registerAccount(account, credential.authClientConfigVersion, removalBarrierRef);
     return { accountId: credential.accountId, label };
   }
 
