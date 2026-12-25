@@ -209,6 +209,7 @@ function openings(t: TestContext, terminal: MountTerminal) {
       f.sockets.at(-1)!.handlers.close();
       button(f.root, 'Reconnect').click();
       f.sockets.at(-1)!.ready();
+      f.sockets.at(-1)!.serves();
     },
   };
 }
@@ -400,7 +401,7 @@ test('should render a broker-confirmed opt-out separately from a workstation dis
   assert.match(fixture.root.textContent!, /the site confirms that the workstation withdrew it/);
   assert.doesNotMatch(fixture.root.textContent!, /local revocation|revocation failed/i);
 
-  // Any other broker-side closure stays cause-less and gets the generic copy, not the opt-out one.
+  // The end that the workstation records is the one of the session itself.
   const other = browserFixture();
   const otherApp = mountRemote(other.root, { ...other });
   t.after(async () => { otherApp.dispose(); await other.window.happyDOM.close(); });
@@ -409,7 +410,7 @@ test('should render a broker-confirmed opt-out separately from a workstation dis
   other.sockets[0].emit(snapshotEnd(2, 'desk', 'p'));
   button(other.root, work.name!).click();
   other.sockets[0].emit(opened);
-  other.sockets[0].emit({ t: 'term.exit', ch: 2, sid: work.sid });
+  other.sockets[0].emit({ t: 'term.exit', ch: 2, sid: work.sid, incarnation: work.incarnation } as never);
   assert.match(other.root.textContent!, /Session ended/);
   assert.doesNotMatch(other.root.textContent!, /no longer shared/);
 });
@@ -473,6 +474,7 @@ test('gap recovery credits fragments but paints only a complete host screen with
   socket.handlers.close();
   button(f.root, 'Reconnect').click();
   f.sockets[1].ready();
+  f.sockets[1].serves();
   assert.deepEqual(f.sockets[1].sent.at(-2), {
     t: 'term.open', ch: 2, nodeId: 'desk', sid: work.sid, mode: 'observe',
     afterSeq: null, receivedSegBytes: 0, cols: 42, rows: 18,
@@ -495,7 +497,8 @@ test('should name every way the broker ends control, and give the control back t
     button(f.root, 'Take control').click();
     socket.emit({ ...address, t: 'term.ctl.state', state: 'granted', epoch: 1 });
     socket.emit({ ...address, t: 'term.ctl.state', state, epoch: 1 });
-    assert.ok(f.root.textContent!.includes(messages[`control.${state}`].en), state);
+    // A cut has its own sentence, while it lasts.
+    assert.ok(f.root.textContent!.includes(messages[state === 'lost-link' ? 'control.released' : `control.${state}`].en), state);
     assert.equal(button(f.root, 'Take control again').disabled, false, state);
   }
 });
@@ -543,6 +546,7 @@ test('an open grants its window at once, survives a cut and offers a retry when 
   const channel = (index: number, ch = 2) => f.sockets[index].sent.filter((record) => record.ch === ch).map((record) => record.t);
   const list = (index: number) => {
     f.sockets[index].ready();
+    f.sockets[index].serves();
     f.sockets[index].emit(snapshotPart(1, 'desk', 'a', [work]));
     f.sockets[index].emit(snapshotEnd(2, 'desk', 'a'));
   };
@@ -551,7 +555,7 @@ test('an open grants its window at once, survives a cut and offers a retry when 
   button(f.root, work.name!).click();
   assert.deepEqual(channel(0), ['term.open', 'credit']);
   f.sockets[0].handlers.close();
-  assert.equal(text(), messages['terminal.offline'].en);
+  assert.equal(text(), messages['terminal.resuming'].en);
   reconnects.at(-1)!();
   list(1);
   assert.deepEqual(channel(1), ['term.open', 'credit']);
@@ -597,25 +601,26 @@ test('a write finished after a cut credits nothing on the next connection', asyn
   view.receive({ ...address, v: 1, s: 2, t: 'term.out', firstSeq: 1, lastSeq: 1, seg: 0, segLast: true, dataB64: btoa('x') });
   view.suspend();
   view.resume();
+  view.served();
   const before = sent.length;
   written[0]();
   assert.equal(sent.length, before);
 });
 
-test('the wait for an answer ends with its open: closed, cut or restricted', async t => {
+test('the wait for an answer ends with its open: closed, cut, stopped or in quarantine', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  for (const end of ['dispose', 'suspend', 'restrict'] as const) {
+  for (const end of ['dispose', 'suspend', 'killed', 'node-quarantined'] as const) {
     const f = browserFixture();
     const view = openTerminal(f.root, {
       ...address, nodeId: 'desk', title: () => 'Work', close() {}, nextChannel: () => 3, terminal: f.terminal, send: () => true,
     });
     const retry = button(f.root, 'Try again');
     view.start();
-    view[end]();
+    if (end === 'killed' || end === 'node-quarantined') view.restrict(end); else view[end]();
     const text = f.root.querySelector('[role="status"]')?.textContent;
     t.mock.timers.tick(OPEN_TIMEOUT_MS);
     assert.equal(f.root.querySelector('[role="status"]')?.textContent, text, end);
-    assert.equal(retry.hidden, true, end);
+    assert.equal(retry.hidden, end !== 'node-quarantined', 'a quarantine leaves a way out');
     if (end !== 'dispose') view.dispose();
     await f.window.happyDOM.close();
   }
@@ -637,6 +642,7 @@ test('another try after a resume without an answer gives up control and keeps th
   view.receive({ ...address, v: 1, s: 3, t: 'term.ctl.state', state: 'granted', epoch: 7 });
   view.suspend();
   view.resume();
+  view.served();
   const resumes = () => sent.filter((record) => record.t === 'resume').map(({ ch, epoch, afterSeq }) => [ch, epoch, afterSeq]);
   assert.deepEqual(resumes(), [[2, 7, 5]]);
   t.mock.timers.tick(OPEN_TIMEOUT_MS);
@@ -646,7 +652,7 @@ test('another try after a resume without an answer gives up control and keeps th
   assert.deepEqual([view.snapshot().writable, view.snapshot().canAcquire], [false, true]);
 });
 
-test('a control withdrawn during an open stays on screen when nothing answers', async t => {
+test('a control withdrawn while the terminal opens again is said once it is open, when it can be taken again', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const f = browserFixture();
   const view = openTerminal(f.root, {
@@ -655,10 +661,18 @@ test('a control withdrawn during an open stays on screen when nothing answers', 
   t.after(async () => { view.dispose(); await f.window.happyDOM.close(); });
   const shown = () => [...f.root.querySelectorAll('p[role="status"]')].map((node) => node.textContent).filter(Boolean);
   view.start();
+  view.receive({ ...opened, v: 1, s: 1 });
+  view.acquire();
+  view.receive({ ...address, v: 1, s: 2, t: 'term.ctl.state', state: 'granted', epoch: 7 });
+  view.suspend();
+  view.resume();
+  view.served();
   view.grantRevoked();
+  assert.deepEqual(shown(), [messages['terminal.resuming'].en]);
   t.mock.timers.tick(OPEN_TIMEOUT_MS);
-  assert.deepEqual(shown(), [messages['control.revoked'].en, messages['terminal.noAnswer'].en]);
-  assert.equal(button(f.root, 'Try again').hidden, false);
+  assert.deepEqual(shown(), [messages['terminal.noAnswer'].en]);
   button(f.root, 'Try again').click();
-  assert.deepEqual(shown(), [messages['terminal.opening'].en]);
+  assert.deepEqual(shown(), [messages['terminal.resuming'].en]);
+  view.receive({ ...opened, ch: 3, v: 1, s: 3 });
+  assert.deepEqual([shown(), view.snapshot().canAcquire], [[messages['control.revoked'].en], true]);
 });
