@@ -24,7 +24,7 @@ export const TEXTS = {
     '  stp seats            enrol accounts'].join('\n'),
   commandHelp: ['Commands:', '  /model [name]              change the model, the conversation stays', '  /seats                     enrol accounts',
     '  /memory                    what was recalled, and whether this session is recorded', '  /sessions                  running sessions of all CLIs',
-    '  /inbox                     read the messages', '  /send <session> <text>     send a message', '  /loop [on|off|minutes]     conductor: the regular look', '  /seat                      conductor: address and seat',
+    '  /inbox                     read the messages', '  /send <session> <text>     send a message', '  /seat                      conductor: address and seat',
     '  /compact [subject]         replace the start of the conversation by a summary',
     '  /clear                     start a new conversation', '  /help, /exit', '  Ctrl-C stops the reply or the command; twice at an empty prompt, it leaves.',
     '  A line that ends with \\ continues on the next one.'].join('\n'),

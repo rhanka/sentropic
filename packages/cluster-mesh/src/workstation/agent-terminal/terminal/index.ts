@@ -3,6 +3,8 @@ import { delivery, LOOK_MS } from '../messages/delivery.js';
 import { mailKey } from '../messages/journal.js';
 import type { Memory } from '../memory/index.js';
 import { configuredModel } from '../models/config.js';
+import { repeat } from '../repeat/index.js';
+import { loopText } from '../repeat/text.js';
 import type { Loop, ModelRow, Session, TurnEnd } from '../types.js';
 import { saysNothing } from '../session/loop.js';
 import { readArguments } from './arguments.js';
@@ -27,6 +29,7 @@ export async function runTerminal(argv: readonly string[], parts: TerminalParts)
   // /clear changes journals while the bridge keeps the same mailbox.
   const previous = new Set<string>();
   let mail: ReturnType<typeof delivery> | undefined, poller: NodeJS.Timeout | undefined;
+  let schedule: ReturnType<typeof repeat> | undefined;
   // Another program can type in the pane of a conductor: no choice of the owner is asked there.
   const choosing: ChoosingParts = { screen, models, keyboard: conductor ? null : keyboard, env };
   let model: ModelRow | null = null, loop: Loop | null = null, session: Session | null = null;
@@ -50,6 +53,7 @@ export async function runTerminal(argv: readonly string[], parts: TerminalParts)
   function startLoop(): void {
     loop = parts.openLoop({ session: session!, model: model!, memory, ...(instructions === undefined ? {} : { instructions }) });
     conductor?.serve(session!);
+    if (!conductor && keyboard && (!unsure || env.H2A_NATIVE_PTY_SESSION)) schedule = repeat(session!, () => model!, screen, env);
     if (!conductor && receiver && keyboard) {
       const reader = mail = delivery(session!, receiver, { line: (kind, text) => keyboard.aside(() => screen.line(kind, text)) }, undefined, previous);
       poller = setInterval(() => { void reader.poll(); }, LOOK_MS);
@@ -57,6 +61,7 @@ export async function runTerminal(argv: readonly string[], parts: TerminalParts)
     }
   }
   async function closeSession(): Promise<void> {
+    schedule = undefined;
     clearInterval(poller);
     mail?.stop();
     mail = undefined;
@@ -67,9 +72,8 @@ export async function runTerminal(argv: readonly string[], parts: TerminalParts)
     loop = session = null;
   }
 
-  /** One turn. A failure is told in one line, with the reason that the provider gave. Nothing is sent again by itself. */
-  async function turn(work: (loop: Loop) => Promise<TurnEnd>, alone = false): Promise<{ ok: boolean; text: string }> {
-    const running = loop!, since = Date.now(), skipped = session!.lastSkippedTurn?.();
+  async function perform(work: (loop: Loop) => Promise<TurnEnd>) {
+    const running = loop!;
     const free = keyboard?.onInterrupt(() => { running.stop(); });
     mail?.pause();
     conductor?.began();
@@ -77,6 +81,13 @@ export async function runTerminal(argv: readonly string[], parts: TerminalParts)
     screen.settle();
     conductor?.ended(end.status);
     await mail?.resume();
+    return end;
+  }
+
+  /** One turn. A failure is told in one line, with the reason that the provider gave. Nothing is sent again by itself. */
+  async function turn(work: (loop: Loop) => Promise<TurnEnd>, alone = false): Promise<{ ok: boolean; text: string }> {
+    const since = Date.now(), skipped = session!.lastSkippedTurn?.();
+    const end = await perform(work);
     if (end.status === 'done') return { ok: true, text: end.text };
     if (end.status === 'stopped') { screen.line('notice', TEXTS.stopped); return { ok: false, text: '' }; }
     const reason = await models.explain(model!.id, since).catch(() => null);
@@ -97,9 +108,11 @@ export async function runTerminal(argv: readonly string[], parts: TerminalParts)
     await session!.append({ type: 'switch', model: row.id });
     loop!.useModel(row);
     model = row;
+    schedule?.modelChanged();
   }
 
   const commands = createCommands({ choosing, mask: parts.mask, memory, messages, session: () => session!, poll: () => mail!.poll(), conductor, turn, model: () => model!, use,
+    repeat: async rest => schedule ? schedule.command(rest) : screen.line('warning', TEXTS.needsTerminal(parts.absent ?? '')),
     restart: async () => {
       const state = mail && session!.mail();
       const waiting = state?.pending.filter(message => !state.displayed.has(mailKey(message))) ?? [];
@@ -146,8 +159,11 @@ export async function runTerminal(argv: readonly string[], parts: TerminalParts)
       // A look that found nothing leaves no line.
       if (!same) await status();
       same = false;
-      const typed = await keyboard!.read('> ', conductor?.wake());
-      if (typed.kind === 'wake') continue;
+      const typed = schedule ? await schedule.read(keyboard!) : await keyboard!.read('> ', conductor?.wake());
+      if (typed.kind === 'wake') {
+        await schedule?.tick(async () => mail?.poll(), text => perform(running => running.turn(text, { from: 'schedule' })));
+        continue;
+      }
       if (typed.kind === 'end') return 0;
       if (typed.kind === 'interrupt') {
         if (Date.now() - interruptedAt < INTERRUPT_MS) return 0;
@@ -164,7 +180,7 @@ export async function runTerminal(argv: readonly string[], parts: TerminalParts)
   try {
     switch (request.do) {
       case 'wrong': screen.line('error', request.why); screen.text(TEXTS.usage); return 2;
-      case 'help': screen.text(`${TEXTS.usage}\n\n${TEXTS.commandHelp}`); return 0;
+      case 'help': screen.text(`${TEXTS.usage}\n\n${TEXTS.commandHelp}\n  ${loopText(env).usage}`); return 0;
       case 'version': screen.text(parts.version); return 0;
       case 'seats': if (!keyboard) { screen.line('error', TEXTS.needsTerminal(parts.absent ?? '')); return 1; } await seatMenu(choosing); return 0;
       case 'models': screen.text(TEXTS.modelsPage(await models.models(), await models.seats())); return 0;
