@@ -9,7 +9,6 @@ import { messages } from '../../src/ui/i18n/messages.ts';
 import type { MessageKey } from '../../src/ui/i18n/messages.ts';
 import { liveBrowser, running, screenshots } from '../fixtures/live/chromium.ts';
 import { workstation } from '../fixtures/live/peers.ts';
-import { numberStops } from '../fixtures/live/stops.ts';
 import { tape, weeklyReport } from '../fixtures/ui/tape.ts';
 
 const name = 'Weekly report';
@@ -127,7 +126,6 @@ test('should say why a session does not open, who took control and what a cut do
 test('should send a stop again to the next server before anything opens there, when the first one dies on it', async (t) => {
   const { live, page, dropConnections } = await liveBrowser(t, { controlStateStore: running() });
   const desk = await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name });
-  await numberStops(page);
   await page.getByRole('button', { name, exact: true }).click();
   await desk.opening();
   desk.output('before the stop');
@@ -170,7 +168,6 @@ test('should send a stop again to the next server before anything opens there, w
 
 test('should end the terminal with the general stop, and open its session again once the workstation shares it anew', async (t) => {
   const { live, page, confirmPasskey } = await liveBrowser(t, { controlStateStore: running() });
-  await numberStops(page);
   const share = (sids: readonly string[], shareRevision: string) => workstation(t, live, sids, 'state.active', { workspaceId: 'ws-live', name, shareRevision });
   const bar = page.locator('[slot=header-actions]');
   const says = (key: MessageKey) => bar.getByText(fr(key)).waitFor({ timeout: 5_000 });

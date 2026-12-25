@@ -21,6 +21,7 @@ export const healthPort = 9090;
 
 export interface RemoteMeshHostOptions {
   readonly app: RemoteRoot;
+  readonly pending?: () => boolean;
   readonly audit: BrokerAudit;
   readonly origin: string;
   readonly cookieName: string;

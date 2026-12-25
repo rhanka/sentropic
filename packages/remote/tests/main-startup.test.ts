@@ -174,7 +174,7 @@ test('should require the operator UTC bound and pin the live-auth allowlists (BL
   );
 });
 
-test('should fail /readyz and /startupz 503 when auth backends are placeholders or audit sink does not probe (Review #9)', async (t) => {
+test('serving requires configured auth and keeps emergency stops reachable without an audit writer', async (t) => {
   const clock = new Clock();
   clock.advance(nowMs);
   const config = readMondayServerConfig(mondayEnv(), {
@@ -218,7 +218,7 @@ test('should fail /readyz and /startupz 503 when auth backends are placeholders 
   assert.equal((await fetch(`http://127.0.0.1:${ports1.healthPort}/readyz`)).status, 503);
   assert.equal((await fetch(`http://127.0.0.1:${ports1.healthPort}/livez`)).status, 200);
 
-  // 2. Non-probing AuditHttpSink -> startupz 503; R3-X1: /readyz stays 200 so
+  // 2. AuditHttpSink without a probe keeps startup available. R3-X1: /readyz stays 200 so
   // the pod is never removed from the Service on an audit failure.
   const rtHttpAudit = createMondayRemoteRuntime(config, {
     lookupApprovedKey: approvedKey(config),
@@ -233,7 +233,7 @@ test('should fail /readyz and /startupz 503 when auth backends are placeholders 
   });
   const ports2 = await rtHttpAudit.start();
   t.after(() => rtHttpAudit.stop());
-  assert.equal((await fetch(`http://127.0.0.1:${ports2.healthPort}/startupz`)).status, 503);
+  assert.equal((await fetch(`http://127.0.0.1:${ports2.healthPort}/startupz`)).status, 200);
   assert.equal((await fetch(`http://127.0.0.1:${ports2.healthPort}/readyz`)).status, 200);
   const control2 = await (await fetch(`http://127.0.0.1:${ports2.healthPort}/healthz/control`)).json() as { audit: boolean };
   assert.equal(control2.audit, false);
@@ -283,6 +283,7 @@ test('should boot dual listeners with AuditPgSink fail-closed, strict UI CSP, po
     auditSink,
     stepUpJtiStore: jtiStore,
     controlStateStore: new InMemoryControlStateStore({ now: () => clock.now() }),
+    brokerGeneration: fakeClaimedBrokerGeneration(clock),
     host: '127.0.0.1',
   });
   const ports = await runtime.start();
@@ -330,10 +331,10 @@ test('should boot dual listeners with AuditPgSink fail-closed, strict UI CSP, po
   assert.equal((await fetch(`http://127.0.0.1:${ports.healthPort}/startupz`)).status, 200);
   assert.equal((await fetch(`http://127.0.0.1:${ports.healthPort}/readyz`)).status, 200);
 
-  // Missing remote.step_up_jti schema -> /startupz 503 (Review #8); R3-X1:
+  // A missing step-up schema must not restart the emergency listener.
   // a database failure never turns /readyz 503 — the pod stays in the Service.
   schemaPresent = false;
-  assert.equal((await fetch(`http://127.0.0.1:${ports.healthPort}/startupz`)).status, 503);
+  assert.equal((await fetch(`http://127.0.0.1:${ports.healthPort}/startupz`)).status, 200);
   assert.equal((await fetch(`http://127.0.0.1:${ports.healthPort}/readyz`)).status, 200);
   schemaPresent = true;
 
@@ -669,10 +670,10 @@ test('should keep recovery reachable and notify the page when the audit probe co
   assert.equal(refusal.result, 'refused');
   // r4 §3.5 D6: an audit failure never removes the emergency plane from the
   // Service — /readyz stays 200 (listener valid, neither draining nor
-  // superseded); the outage is reported on /startupz (503) and
+  // superseded). The outage is reported on /readyz/control (503) and
   // /healthz/control (`audit: false`) without waiting for the 10 s cache.
   assert.equal((await fetch(`http://127.0.0.1:${ports.healthPort}/readyz`)).status, 200);
-  assert.equal((await fetch(`http://127.0.0.1:${ports.healthPort}/startupz`)).status, 503);
+  assert.equal((await fetch(`http://127.0.0.1:${ports.healthPort}/startupz`)).status, 200);
   const controlDown = await (await fetch(`http://127.0.0.1:${ports.healthPort}/healthz/control`)).json() as { audit: boolean };
   assert.equal(controlDown.audit, false);
   assert.equal((await fetch(`http://127.0.0.1:${ports.healthPort}/readyz/control`)).status, 503);
@@ -680,12 +681,12 @@ test('should keep recovery reachable and notify the page when the audit probe co
   assert.equal(restricted.controlGrant, false);
   const beforeProbe = browserReceived.length;
 
-  // When AuditPgSink recovers after the 10 s probe cache expires, /startupz
-  // and /healthz/control report healthy again; /readyz never left 200.
+  // The background writer probe reopens data without an HTTP startup probe.
   auditMode = 'ok';
   clock.advance(10_000);
   assert.equal((await fetch(`http://127.0.0.1:${ports.healthPort}/readyz`)).status, 200);
   assert.equal((await fetch(`http://127.0.0.1:${ports.healthPort}/startupz`)).status, 200);
+  await waitBrowser(r => browserReceived.indexOf(r) >= beforeProbe && r.t === 'conn.state' && r.mode === 'full');
   const controlUp = await (await fetch(`http://127.0.0.1:${ports.healthPort}/healthz/control`)).json() as { audit: boolean };
   assert.equal(controlUp.audit, true);
   assert.equal((await fetch(`http://127.0.0.1:${ports.healthPort}/readyz/control`)).status, 200);
@@ -886,10 +887,11 @@ function fakeGenerationPool(initial: Partial<RuntimeGenRow> = {}) {
   return { pool, row, heartbeatFailure };
 }
 
-for (const scenario of [4, 10, 60, 'quarantine', 'another stop', 'recovery required', 'expired',
+for (const scenario of [4, 10, 60, 'quarantine', 'another stop', 'legacy bit', 'expired',
   'revocation', 'refresh', 'heartbeat failure', 'superseded', 'permit race', 'permit conflict'] as const) {
-  const reopens = typeof scenario === 'number' || scenario === 'permit race';
+  const reopens = typeof scenario === 'number' || scenario === 'permit race' || scenario === 'legacy bit';
   test(scenario === 'permit race' ? 'a heartbeat observing the committed permit does not invalidate its own challenge'
+    : scenario === 'legacy bit' ? 'an obsolete restart bit cannot veto an owner release'
     : reopens ? `should reopen after an owner stop and a ${scenario} s passkey wait`
     : `should refuse the pending recovery after an owner stop: ${scenario}`, async (t) => {
     t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
@@ -899,10 +901,13 @@ for (const scenario of [4, 10, 60, 'quarantine', 'another stop', 'recovery requi
     const receipts: BrokerReceipt[] = [];
     const controlStateStore = ['refresh', 'permit race', 'permit conflict'].includes(String(scenario))
       ? new PgControlStateStore({ now: Date.now, pool: {
-        query: (async (sql: string) => {
+        query: (async (sql: string, values: unknown[]) => {
           if (sql === controlStateRestrictSql) {
             row.killed = true;
             row.state_generation++;
+            Object.assign(row, { control_orders: { [String(values[2])]: {
+              operation: 'killed', generation: String(row.state_generation), outcome: 'applied', revoked: [],
+            } } });
           }
           if (sql === controlStatePermitSql('killed')) {
             row.state_generation++;
@@ -957,7 +962,7 @@ for (const scenario of [4, 10, 60, 'quarantine', 'another stop', 'recovery requi
     if (scenario === 'quarantine') row.quarantined = true;
     if (scenario === 'quarantine' || scenario === 'another stop') row.state_generation++;
     // A newly merged latch must also fence independently of the generation check.
-    if (scenario === 'recovery required') row.recovery_required = true;
+    if (scenario === 'legacy bit') row.recovery_required = true;
     if (scenario === 'revocation') row.revoked_node_fingerprints = ['revoked-only'];
     if (scenario === 'refresh') {
       row.state_generation++;
@@ -1214,15 +1219,16 @@ test('R2 fix2 B1: watchdog in the bound window sends the hard-expiry notice, no 
   );
   assert.equal(peer.last('enrol.lifecycle').kind, 'hard-expired');
   assert.deepEqual(peer.closeCodes, [1008]);
-  assert.equal(controlStateStore.snapshot().recoveryRequired, false, 'hard expiry must not latch recovery-required');
+  assert.equal(controlStateStore.snapshot().mode, 'active', 'hard expiry must not latch recovery-required');
 });
 
-test('R2 fix2 m3: a kill written by another broker reaches this trunk as `kill`', async (t) => {
+test('a site stop written by another broker closes the trunk silently', async (t) => {
   const { runtime, clock, row, controlStateStore, auditEvents, flush } =
     await runtimeWithFakeGeneration(t, Date.parse(validExpiresAt));
   for (let i = 0; i < 8; i++) { clock.advance(1_500); await flush(); }
   const peer = new RuntimePeer();
-  const seq = runtimeHandshake(runtime, peer);
+  runtimeHandshake(runtime, peer);
+  const before = peer.records();
   auditEvents.length = 0;
   // Another broker kills the node; the next heartbeat merges the full row.
   row.killed = true;
@@ -1240,12 +1246,8 @@ test('R2 fix2 m3: a kill written by another broker reaches this trunk as `kill`'
     auditEvents.filter((e) => e === 'site-kill-all').length, 0,
     'cross-broker kill discovery must not record a second site-kill-all',
   );
-  assert.deepEqual(peer.closeCodes, [], 'cross-broker kill must send `kill` before any close');
-  const kill = peer.last('kill');
-  assert.match(String(kill.killId), /^[A-Za-z0-9_-]{22}$/u);
-  peer.send({ v: 1, t: 'bye', ch: 0, s: seq, reason: 'killed', killId: kill.killId });
-  await flush();
-  assert.deepEqual(peer.closeCodes, [1000], 'the acked kill closes draining 1000 exactly once');
+  assert.deepEqual(peer.records(), before);
+  assert.deepEqual(peer.closeCodes, [1000]);
 });
 
 test('R2 fix3 M1-r2: a local kill is not re-fired by the next heartbeat', async (t) => {
@@ -1327,7 +1329,7 @@ test('PG silence fences the link until the same boot answers without creating a 
   );
   assert.deepEqual(peer.closeCodes, [1008]);
   assert.equal(peer.last('err').retryable, true);
-  assert.equal(controlStateStore.snapshot().recoveryRequired, false);
+  assert.equal(controlStateStore.snapshot().mode, 'active');
   heartbeatFailure.fail = false;
   await step();
   await step();
@@ -1367,5 +1369,5 @@ test('R2 fix3 m3-r2: explicit hardExpiry:false wins over the clock fallback in t
     'the clock fallback must not turn a non-hard loss into hard expiry',
   );
   assert.deepEqual(peer.closeCodes, [1008]);
-  assert.equal(controlStateStore.snapshot().recoveryRequired, false, 'silence is not an unclean restart');
+  assert.equal(controlStateStore.snapshot().mode, 'active', 'silence is not an unclean restart');
 });

@@ -132,19 +132,40 @@ it('retries a real duplicate at most once per 30 s and recovers only after the o
   client.stop();
 });
 
-it('also rate limits quarantine at activation and stops on a subsequent definitive refusal', async () => {
-  const { client, sockets, controlState, tick, ended } = pair('quarantine at activation');
+it('rate limits quarantine at activation and retries a subsequent site stop every 5 s', async () => {
+  const { client, sockets, site, controlState, tick, ended } = pair('quarantine at activation');
   expect(client.readLinkStatus()?.reason).toBe('node-quarantined');
   tick(29_999);
   expect(sockets).toHaveLength(1);
   expect(ended).not.toHaveBeenCalled();
   await controlState.restrict('killed');
   tick(1);
+  expect(ended).not.toHaveBeenCalled();
+  expect(client.getState()).toBe('handshake-busy');
+  expect(client.readLinkStatus()).toMatchObject({ state: 'handshake-busy', reason: 'handshake_busy' });
+  expect(client.getAuthority()).toBeNull();
+  expect(site.activeLinkCount()).toBe(0);
+  expect(sockets).toHaveLength(2);
+  tick(4_999);
+  expect(sockets).toHaveLength(2);
+  tick(1);
+  expect(sockets).toHaveLength(3);
+  expect(ended).not.toHaveBeenCalled();
+  expect(client.getAuthority()).toBeNull();
+  expect(site.activeLinkCount()).toBe(0);
+  client.stop();
+});
+
+it('ends the quarantined worker when the site revokes its key', async () => {
+  const { client, sockets, site, tick, ended } = pair('quarantine at activation');
+  await site.killAll({ revokeKey: true });
+  tick(30_000);
   expect(ended).toHaveBeenCalledWith('auth-refused');
-  expect(client.readLinkStatus()?.reason).toBe('killed');
+  expect(client.readLinkStatus()).toMatchObject({ state: 'auth-refused', reason: 'public-key-revoked' });
   tick(30_000);
   expect(sockets).toHaveLength(2);
   expect(client.getAuthority()).toBeNull();
+  expect(site.activeLinkCount()).toBe(0);
 });
 
 it.each(['on time', 'blocked', 'address changed after a buffered renewal'])(

@@ -40,7 +40,6 @@ export type PredicateRefusal =
   | 'session-expired'
   | 'killed'
   | 'node-quarantined'
-  | 'recovery-required'
   | 'public-key-revoked'
   | 'broker-generation-unconfirmed'
   | 'authority-expired'
@@ -78,7 +77,7 @@ export interface BaseContext {
   readonly v1ExpiresAtMs?: number;
   /** `false` while a latch is set (§4.3.8) or the local fence is unpersisted. */
   readonly controlActive: boolean;
-  readonly latch?: 'killed' | 'quarantined' | 'recovery_required' | undefined;
+  readonly latch?: 'killed' | 'quarantined' | undefined;
   readonly keyRevoked: boolean;
   /** `false` while the generation is unconfirmed (§4.3.9) or the broker was superseded. */
   readonly brokerGenerationConfirmed: boolean;
@@ -93,11 +92,10 @@ export interface BaseContext {
 }
 
 export function evaluateBase(context: BaseContext): PredicateDecision {
+  if (context.unpersistedRestrictive) return deny('restrictive-pending');
   if (context.keyRevoked) return deny('public-key-revoked');
   if (context.latch === 'killed') return deny('killed');
   if (context.latch === 'quarantined') return deny('node-quarantined');
-  if (context.unpersistedRestrictive) return deny('restrictive-pending');
-  if (context.latch === 'recovery_required') return deny('recovery-required');
   if (!context.brokerGenerationConfirmed) return deny('broker-generation-unconfirmed');
   if (context.clockQualified === false) return deny('clock-unqualified');
   if (context.authorityExpiresAtMs !== undefined && context.nowMs >= context.authorityExpiresAtMs) {

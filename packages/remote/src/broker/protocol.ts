@@ -234,6 +234,8 @@ export interface ConnState {
   control: 'active' | 'killed' | 'quarantined' | 'recovery-required';
   latches: readonly ConnLatch[];
   persisted: boolean;
+  /** Current pending or saved site stop. Omitted after release or for an unnumbered legacy stop. */
+  orderId?: string;
   stateGeneration: string | null;
   brokerFencePending: boolean;
   recoveryAvailable: boolean;
@@ -247,11 +249,13 @@ export interface ConnState {
  * connection, not to a channel — so it travels on the connection-level `ch: 0`
  * that already carries `hello` and `kill`.
  */
-export type RecoveryOpWire = 'reactivate' | 'resume-after-unclean' | 'unquarantine';
+export type RecoveryOpWire = 'reactivate' | 'unquarantine';
 export interface RecoverRequest {
   t: 'ctl.recover';
   ch: 0;
-  op: RecoveryOpWire;
+  // Untrusted request from a potentially older page. The broker narrows it
+  // to RecoveryOpWire before issuing a challenge or creating a ticket.
+  op: string;
 }
 export interface RecoverState {
   t: 'ctl.recover.state';

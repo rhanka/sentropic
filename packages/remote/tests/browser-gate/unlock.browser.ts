@@ -5,6 +5,8 @@ import { test } from 'node:test';
 import type { BrowserContext, Page } from 'playwright';
 import { messages } from '../../src/ui/i18n/messages.ts';
 import type { MessageKey } from '../../src/ui/i18n/messages.ts';
+import { fakeClaimedBrokerGeneration } from '../fixtures/broker/claimed-generation.ts';
+import { Clock } from '../fixtures/broker/scenario.ts';
 import { liveBrowser, locked, screenshots } from '../fixtures/live/chromium.ts';
 import { workstation } from '../fixtures/live/peers.ts';
 
@@ -27,6 +29,57 @@ const passkeyOf = async (page: Page, click: () => Promise<void>) => {
 /** The next connection of the page, once the site has spoken on it. */
 const reconnection = (page: Page) => page.waitForEvent('websocket', { timeout: 15_000 }).then((socket) => socket.waitForEvent('framereceived'));
 const chromeText = (page: Page) => page.locator('.st-appShell__topChrome').innerText();
+
+test('a fresh phone visit with the owner cookie can send a stop before the database claim', async t => {
+  const { page, context, origin, restart } = await liveBrowser(t);
+  await page.close();
+  const clock = new Clock();
+  const pending = await restart({ clock, brokerGeneration: {
+    ...fakeClaimedBrokerGeneration(clock), claim: async () => ({ kind: 'unavailable' }), barrierComplete: () => false,
+  } });
+  const phone = await context.newPage();
+  phone.setDefaultTimeout(3_000);
+  await phone.setViewportSize({ width: 412, height: 900 });
+  assert.equal((await phone.goto(origin + '/'))?.status(), 200);
+  await phone.getByRole('button', { name: messages['stop.allName'].fr, exact: true }).click();
+  const stop = phone.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/kill');
+  await phone.getByRole('button', { name: messages['stop.confirm'].fr, exact: true }).click();
+  const reply = await stop;
+  assert.equal(reply.status(), 503);
+  assert.equal(reply.headers()['retry-after'], '2');
+  assert.equal(pending.controlState.snapshot().killed, true);
+  await phone.close();
+});
+
+test('lease loss asks for nothing and the next confirmed connection shows the sessions', async t => {
+  const clock = new Clock();
+  let confirmed = true;
+  const { live, page, context, dropConnections } = await liveBrowser(t, {
+    clock, brokerGeneration: {
+      ...fakeClaimedBrokerGeneration(clock), isConfirmed: () => confirmed, authorityValid: () => confirmed,
+    },
+  });
+  const statuses = answers(context, '/api/v1/reactivate');
+  const popups: Page[] = [];
+  page.on('popup', popup => popups.push(popup));
+  await page.getByRole('heading', { name: messages['empty.none'].fr, exact: true }).waitFor();
+  confirmed = false;
+  const held = reconnection(page);
+  dropConnections();
+  await held;
+  const card = page.locator('.remote-latch-banner');
+  await page.getByRole('heading', { name: messages['terminal.resuming'].fr, exact: true }).waitFor();
+  assert.equal(await card.getByRole('button').count(), 0);
+  confirmed = true;
+  const back = reconnection(page);
+  dropConnections();
+  await back;
+  await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name: 'Weekly report' });
+  await page.getByRole('button', { name: 'Weekly report', exact: true }).waitFor();
+  assert.equal(await card.isVisible(), false);
+  assert.deepEqual(statuses, []);
+  assert.deepEqual(popups, []);
+});
 
 for (const [latch, path] of [['killed', '/api/v1/reactivate'], ['quarantined', '/api/v1/quarantine/recover']] as const) {
   test('should unlock the open page once the passkey is confirmed: ' + latch, async (t) => {
@@ -76,7 +129,7 @@ test('should give control of a session once the passkey is confirmed', async (t)
     .catch(async () => assert.fail(`no control, while waiting: ${waiting}, now: ${await status.textContent()}`));
 });
 
-test('should say to start over when the connection changes during the confirmation', async (t) => {
+test('should say to start over when the connection changes during owner reactivation', async (t) => {
   const { dropConnections, page } = await liveBrowser(t, {
     controlStateStore: locked('killed'),
   });
