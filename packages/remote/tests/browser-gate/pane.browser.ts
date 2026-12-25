@@ -8,32 +8,36 @@ import { tape } from '../fixtures/ui/tape.ts';
 
 const screen = { ...PHONE, viewport: { width: 360, height: 640 } };
 const storage = 'sentropic.chat-ui.pane.split';
-const shares = ['sales', 'audit', 'notes', 'checks', 'summary', 'export', 'review', 'files'];
+const shares = ['menu', 'terminal', 'tokens', 'checks', 'trace', 'dialog', 'keyboard', 'files'];
 const names = {
-  en: ['Weekly report', 'Review totals', 'Meeting notes', 'Check the export', 'Monthly summary', 'Publish the report', 'Review the chart', 'Archive files'],
-  fr: ['Rapport hebdomadaire', 'Vérifier les totaux', 'Notes de réunion', 'Contrôler l’export', 'Bilan du mois', 'Publier le rapport', 'Revoir le graphique', 'Archiver les fichiers'],
+  en: ['Menu review', 'Terminal missing after reconnect', 'Clean up spacing tokens', 'Run the browser suite', 'Read the reconnect trace', 'Check dialog focus', 'Review keyboard navigation', 'Split the save tests'],
+  fr: ['Relecture du menu', 'Terminal non rouvert après reprise', 'Nettoyer les tokens d’espacement', 'Relancer la suite navigateur', 'Lire la trace de reprise', 'Vérifier le focus du dialogue', 'Relire la navigation clavier', 'Isoler les tests de sauvegarde'],
 };
+const projects = ['sent-tech-design-system', 'sentropic', 'sent-tech-design-system', 'h2a', 'h2a', 'stp-games', 'stp-games', 'sentropic'];
 
 async function paneFixture(t: TestContext, lang: 'en' | 'fr', theme: 'light' | 'dark', capture?: 'phone' | 'desktop') {
   const { page, live } = await liveBrowser(t, {}, lang, theme, capture === 'desktop' ? undefined : screen);
-  const turn = tape('weekly');
+  const turn = tape('resume');
   if (capture) {
-    turn.user(lang === 'fr' ? 'Peux-tu vérifier le total des ventes de la semaine ?' : 'Can you check the weekly sales total?');
-    turn.words(lang === 'fr' ? 'L’export excluait le lundi. En ajoutant les 142 ventes de lundi, le total passe à 1 284 ventes sur sept jours.' : 'The export left out Monday. Adding Monday’s 142 sales brings the seven-day total to 1,284 sales.');
+    turn.user(lang === 'fr' ? 'Après une reprise, le fil revient mais le terminal reste vide. Tu peux regarder ?' : 'After reconnecting, the thread comes back but the terminal stays empty. Can you check?');
+    turn.words(lang === 'fr' ? 'La reprise garde le curseur du terminal. J’ai ajouté un test qui coupe le broker et vérifie que la sortie reprend au bon endroit.' : 'Reconnect keeps the terminal cursor. I added a test that replaces the broker and verifies that output resumes at the right offset.');
   } else {
-    turn.user('Report by day');
-    turn.words('Daily total, sales and returns.\n'.repeat(60));
+    turn.user('Review the menu with the keyboard');
+    turn.words('Escape restores focus to the menu button.\n'.repeat(60));
   }
   turn.done();
   // Give the fixture's shares distinct published names on their way into the real catalogue.
-  await page.addInitScript(({ titles, workspaceName }) => {
+  await page.addInitScript((titles) => {
     const parse = JSON.parse;
     JSON.parse = (text, reviver) => {
       const frame = parse(text, reviver);
-      if (frame?.t === 'cat.snapshot.part') for (const row of frame.rows) Object.assign(row, { name: titles[row.sid], workspaceName });
+      if (frame?.t === 'cat.snapshot.part') for (const row of frame.rows) Object.assign(row, titles[row.sid]);
       return frame;
     };
-  }, { titles: Object.fromEntries(shares.map((sid, index) => [sid, names[lang][index]])), workspaceName: lang === 'en' ? 'Sales' : 'Ventes' });
+  }, Object.fromEntries(shares.map((sid, index) => [sid, {
+    name: names[lang][index], workspaceName: capture ? projects[index] : 'sentropic',
+    workspaceId: capture ? projects[index] : 'ws-live',
+  }])));
   await page.reload();
   const desk = await workstation(t, live, [...shares].sort(), 'state.active', { workspaceId: 'ws-live' }, turn.events);
   const row = page.getByRole('button', { name: names[lang][0], exact: true });
@@ -53,6 +57,7 @@ for (const [lang, theme] of [['en', 'light'], ['fr', 'dark']] as const) {
     const tree = pane.locator('[data-zone=tree]');
     assert.equal(await tree.locator('.st-chatSessionList__title').first().evaluate(node => getComputedStyle(node).fontSize), '12px');
     assert.equal(await tree.locator('.st-chatSessionList__meta').first().evaluate(node => getComputedStyle(node).fontSize), '11px');
+    assert.equal(await tree.getByText("agent", { exact: true }).filter({ visible: true }).count(), 0);
     const last = tree.locator('[data-row]').last();
     const edge = (await toggle.boundingBox())!.y;
     const bottom = () => last.evaluate(el => el.getBoundingClientRect().bottom);
@@ -131,8 +136,8 @@ test('should resize by finger or keyboard, remember a gesture and scroll both zo
 
 test('should render hostile share text literally under the site policy', async t => {
   const { live, page } = await liveBrowser(t, {}, 'en', 'light', screen);
-  const name = '<img src=x onerror="document.title=1"> Sales';
-  const workspace = '<b>Reports</b>';
+  const name = '<img src=x onerror="document.title=1"> Review';
+  const workspace = '<b>sentropic</b>';
   await page.addInitScript(label => {
     const parse = JSON.parse;
     JSON.parse = (text, reviver) => {
@@ -163,7 +168,7 @@ test('should keep the draft and reading place while changing the selected row in
   assert.equal((await desk.next('term.open')).sid, shares[0]);
   const thread = page.locator('#conversation').getByRole('log');
   const draft = page.locator('st-chat-composer textarea');
-  await thread.getByText('Daily total, sales and returns.').waitFor({ timeout: 5000 });
+  await thread.getByText('Escape restores focus to the menu button.').waitFor({ timeout: 5000 });
   assert.deepEqual(await thread.locator('.st-chatMessage__text').evaluateAll(nodes => [...new Set(nodes.map(node => getComputedStyle(node).fontSize))]), ['12px']);
   assert.equal(await draft.evaluate(node => getComputedStyle(node).fontSize), '16px');
   await draft.fill('Still writing', { timeout: 5000 });
@@ -197,7 +202,7 @@ for (const lang of ['fr', 'en'] as const) for (const theme of ['light', 'dark'] 
       const open = page.getByRole('button', { name: messages['pane.open'][lang] + ' ' + names[lang][1], exact: true });
       await open.click({ timeout: 2000 });
       assert.equal((await desk.next('term.open')).sid, shares[1]);
-      await page.locator('#conversation').getByText(/142/).waitFor({ timeout: 5000 });
+      await page.locator('#conversation').getByText(lang === 'fr' ? /La reprise garde le curseur/ : /Reconnect keeps the terminal cursor/).waitFor({ timeout: 5000 });
       if (device === 'desktop') await page.getByRole('button', { name: messages['pane.hideTerminal'][lang], exact: true }).click({ timeout: 2000 });
       await capture('conversation');
       if (device === 'phone') {

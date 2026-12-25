@@ -33,11 +33,11 @@ for (const [locale, lang, theme] of [
     await page.getByRole('button', { name: messages['stop.confirm'][lang], exact: true }).waitFor();
     await check('stop');
     await page.getByRole('button', { name: messages['stop.cancel'][lang], exact: true }).click();
-    await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name: 'Weekly report' });
-    await page.getByRole('button', { name: messages['pane.open'][lang] + ' Weekly report', exact: true }).click();
+    await workstation(t, live, ['shell-1'], 'state.active', { workspaceId: 'ws-live', name: 'Menu review' });
+    await page.getByRole('button', { name: messages['pane.open'][lang] + ' Menu review', exact: true }).click();
     await page.getByRole('button', { name: messages['control.take'][lang], exact: true }).waitFor();
     assert.equal(await page.locator('#terminal-panel').isVisible(), true);
-    await page.locator('#terminal-heading').getByText('Weekly report', { exact: true }).waitFor();
+    await page.locator('#terminal-heading').getByText('Menu review', { exact: true }).waitFor();
     await check('session');
     // The stop that was just sent, then what the next connection says of it.
     await page.getByRole('button', { name: messages['stop.allName'][lang], exact: true }).click();
@@ -63,8 +63,8 @@ for (const [locale, lang, theme] of [
       const path = new URL(request.url()).pathname;
       if (path === '/auth/login' || path.startsWith('/auth/step-up/') || path === '/api/v1/reactivate') requests.push(path);
     });
-    await workstation(t, await restart(), ['shell-1'], 'state.active', { workspaceId: 'ws-live', name: 'Weekly report' });
-    await page.getByRole('button', { name: 'Weekly report', exact: true }).waitFor();
+    await workstation(t, await restart(), ['shell-1'], 'state.active', { workspaceId: 'ws-live', name: 'Menu review' });
+    await page.getByRole('button', { name: 'Menu review', exact: true }).waitFor();
     assert.deepEqual(requests, []);
     assert.equal(await page.locator('.remote-latch-banner').isVisible(), false);
     assert.deepEqual(foreign(await spoken(page.locator('body'))), []);
