@@ -63,7 +63,7 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
     const state = feed.unseen ? 'connecting' : stateNow(!feed.messages.length);
     return { state, capabilities: feed.capabilities, requests: requestsOf(turn).length, waiting: waiting(), turn };
   }, draw, () => log.latest());
-  const panel = controls(parent, actions);
+  const panel = controls(parent, actions, agent);
 
   /** What waits for the person when this message is the last one: its requests, or without them the word of the list. */
   function asked(last?: Message): readonly string[] {
@@ -143,6 +143,8 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
       const cut = available && (feed.state === 'connecting' || feed.state === 'offline');
       return { shown: asked(feed.messages.at(-1)), all: asked(feed.last), coming: feed.coming, cut };
     },
+    /** Only giving control back opens the field again. */
+    get reacquires() { return actions.blocked() === 'reacquire'; },
     /** The page knows that this session has no conversation. One that is on its way is not missing. */
     get none() { return stateNow(!feed.messages.length) === 'unavailable'; },
     /** The page knows that nothing waits for the person. A cut says nothing of it. */

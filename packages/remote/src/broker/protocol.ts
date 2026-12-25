@@ -395,8 +395,11 @@ export type BrowserMessage =
   // The broker still owns this subscription and will reopen it on the same browser channel.
   | { t: 'err'; ch: number; code: BrowserErrorCode; retryable: boolean; resuming?: true };
 export type BrowserFrame = BrowserMessage & { v: 1; s: number };
+/** Untrusted channel-zero extension. Only readSummary selects fields for a page. */
+export type SummaryNotice = { t: 'x-sx-summary'; ch: 0 } & Record<string, unknown>;
 export type TrunkRecord =
   | SxEvent
+  | SummaryNotice
   | CatalogueRecord
   | Opened
   | Output

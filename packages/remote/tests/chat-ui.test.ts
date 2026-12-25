@@ -282,7 +282,7 @@ test('pane and session intents preserve the selection and Escape never answers a
   f.emit(approval);
   await f.paint();
   f.edit('same session');
-  button(f.root, 'Sessions').click();
+  button(f.root, 'Back to the sessions').click();
   const list = f.root.querySelector('aside')!;
   assert.equal(list.hidden, false);
   list.dispatchEvent(new f.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
