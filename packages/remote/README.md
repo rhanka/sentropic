@@ -228,6 +228,12 @@ broker retires the channel synchronously and closes the browser socket with
 new broker's verified list before requesting its cursor. Neither path
 restores control or retries a command.
 
+On a link that comes back, the page first waits for a `conn.state` in `full`
+mode without `killed` or `quarantined`. Only that state tells it of a stop
+that it slept through. Until then it sends no `resume` or `term.open` for its
+open terminal, even after "Try again". The site must send that state on the
+same link when a hold or a quarantine ends, or the terminal never resumes.
+
 A definitive restriction ends the subscription with a reason on the exit.
 
 ```json
