@@ -12,6 +12,7 @@ export function querySite(options: {
   box?: ReturnType<typeof createRemoteAgentSandbox>;
   enrolment?: Record<keyof typeof FAKE_ENROLMENT, string>;
   skew?: number;
+  bootAt?: number;
   legacy?: boolean;
   clientVersion?: string;
   terminalConsumer?: TrunkTerminalConsumer;
@@ -26,7 +27,7 @@ export function querySite(options: {
   let elapsed = 0;
   const server = () => epoch + elapsed;
   const now = () => server() + (options.skew ?? 0);
-  const boot = () => 100_000 + elapsed;
+  const boot = () => (options.bootAt ?? 100_000) + elapsed;
   const store = { ...box, readBootMs: boot, now };
   const keyOptions = { configDir: box.configDir, env: box.env };
   const clock = {
