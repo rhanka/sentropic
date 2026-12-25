@@ -20,6 +20,9 @@
 - `erasedIn` and `eraseAgain` are for the marks of the erasures, which the
   app keeps beside its copies: whoever is erased does not come back with a
   copy. A mark is the id, drawn, and nothing else.
+- `createStopList` says who may close the whole app, one person of a list
+  alone, and who may open it again, two different ones. It takes a new
+  sign-in for each, and never asks the base.
 - The base keeps the version of its tables in `user_version`.
 - No new dependency, and nothing changes for the other entries.
 

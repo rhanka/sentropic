@@ -31,6 +31,7 @@
 - [x] `BRAC-FL6` — `clarification`: the requests of a child for a friend stay, because the pages of the games are written with these calls.
 - [x] `BRAC-FL7` — `clarification`: after `withdrawAll`, `again` in `GET /family` tells an adult that agreements are to be given again, until all of them are given or refused. The base keeps the two people of each one in `withdrawn`, and no yes ever comes from there. The page gets these people too: without their `id`, an adult could not refuse them. `withdrawn` is a second step of the tables: a base of the first version opens, and loses nothing.
 - [x] `BRAC-FL8` — `clarification`: whoever is erased came back with a copy, and the adult had heard 204. The app now marks each erasure outside the base, by the id alone. `erasedIn` says which marks are still to write, and `eraseAgain` applies them at each start; the table `erased` is a third step. The answer is 204 only once the mark has arrived, 202 before. Open: the base is lost while the place of the marks does not answer.
+- [x] `BRAC-FL9` — `clarification`: `createStopList` was asked by the coordinator for the stop of the games by night, in the form given to stp-games. It keeps nothing and never asks the base; the list, « closed » and the first of the two people are kept by the app.
 
 ## AI Flaky tests
 - [x] Not applicable: no test calls a model.
@@ -48,7 +49,7 @@
 - [x] **Lot 3 — Calls**
   - [x] `src/accounts/index.ts`: the router of the pages and the three answers for the service; entry `./accounts`.
 - [x] **Lot 4 — Tests** (`make test-cluster-mesh SCOPE=tests/<file> ENV=test-cluster-mesh-accounts`)
-  - [x] New: `accounts-{model,attacks,calls}.spec.ts`, `fixtures/accounts/homes.ts`, `packaging/accounts-consumer.spec.ts`.
+  - [x] New: `accounts-{model,attacks,calls,stop-list}.spec.ts`, `fixtures/accounts/homes.ts`, `packaging/accounts-consumer.spec.ts`.
   - [x] API, UI and E2E tests: not applicable, nothing is mounted there.
 - [ ] **Lot 5 — Final validation**
   - [ ] `make lint-cluster-mesh`, `make typecheck-cluster-mesh`, the scoped tests, then the whole package in the CI.
