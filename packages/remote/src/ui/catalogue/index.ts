@@ -282,6 +282,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
       nextChannel: () => current.ch = nextChannel++,
       terminal: options.terminal ?? createXterm, stopIfIncarnation: options.stopIfIncarnation,
       stepUp: options.stepUp, close: closeTerminal, reconnect: renew, clock, forget: () => drafts.forget(nodeId, row.sid),
+      reopen: () => open(nodeId, catalogue.row(nodeId, row.sid) ?? row),
       getConnState: () => lastConnState, away: () => catalogue.away(nodeId), toolbar,
       sessionAction(action) {
         if (activeRow !== current || drawer) return;

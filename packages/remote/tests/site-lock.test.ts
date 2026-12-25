@@ -82,7 +82,7 @@ function page(t: TestContext, site: ReturnType<typeof start>) {
     retry: () => retries.pop()!(),
     shown: () => ({
       status: f.root.querySelector('[slot=header-actions] [role=status]')!.textContent!.split(' · ')[0],
-      text: Buffer.concat(f.surfaces[0].chunks).toString(),
+      text: Buffer.concat(f.surfaces.at(-1)!.chunks).toString(),
       open: [...f.root.querySelectorAll<HTMLButtonElement>('[slot=header-actions] > .st-filterBar button')]
         .filter((node) => !node.closest('[hidden]') && !node.disabled).map((node) => node.textContent),
     }),
@@ -136,3 +136,42 @@ for (const way of ['stops, and starts again locked', 'gives its place to another
     assert.ok(p.shown().open.includes('Take control'));
   });
 }
+
+test('a terminal that a person stopped tells the stop until it is lifted, then opens again on one tap', async (t) => {
+  const site = start();
+  const p = page(t, site);
+  const before = site.workstation();
+  p.pump();
+  button(p.root, 'Unnamed session').click();
+  p.pump();
+  before.writes('before');
+  p.pump();
+
+  // The site ends its pages first, then writes the stop.
+  site.broker.killAll();
+  await site.state.restrict('killed');
+  p.pump();
+  p.now.cut();
+  p.retry();
+  for (let time = 0; time < 3; time++) {
+    p.pump();
+    assert.deepEqual(p.shown(), { status: en('lock.killed'), text: '', open: ['Back to the list'] });
+    site.beat();
+  }
+
+  assert.equal((await site.state.permit('reactivate', site.state.snapshot().stateGeneration, 'key')).ok, true);
+  site.beat();
+  p.pump();
+  assert.deepEqual(p.shown(), { status: en('terminal.closedByStop'), text: '', open: ['Back to the list', 'Open again'] });
+  // Its workstation is not there yet: the page says that it waits for it.
+  button(p.root, 'Open again').click();
+  p.pump();
+  assert.equal(p.shown().status, en('terminal.cut'));
+  const back = site.workstation();
+  site.beat();
+  p.pump();
+  back.writes('before, and after');
+  p.pump();
+  site.beat();
+  assert.deepEqual([p.shown().status, p.shown().text, back.asked()], ['Viewing only', 'before, and after', [null]]);
+});
