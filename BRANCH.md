@@ -153,8 +153,11 @@ Join the session, the face and the hands of `stp` in one program, `cluster-mesh-
     - [ ] State and gate directories usable, disk and memory floors met, pane locale chosen, `umask 077` for the brief.
     - [ ] Fail-closed paths: no Perl, wrong stdin, a caller inside the lane slice and a wrong user each refuse without a claim.
   - [ ] CI on this head.
-- [ ] **Lot 10 — Conductor launch (lot D)**
-  - [ ] A conductor starts a job only through a service operation that checks both its seat and an owner-signed grant.
+- [ ] **Lot 10 — Owner-listed read-only reviews**
+  - [x] Changed the service-only rule here and in `.h2a/REPORT-WORKER.md` (Lot D). The pane starts the existing pilot directly because it already verifies the caller, claims the ID and enforces the read-only cage.
+  - [x] Changed the separate signed grant requirement in both plans. A current seat and the owner's private list authorize these capped reviews. A key on the same account would give no independent proof of approval. A process on that account can change the list.
+  - [x] The piped caller check and 19 review cases passed, including claim order, the shared ledger, receipt handling and all four stops. The peer path keeps answers quoted through compaction.
+  - [ ] Confirm the two fixture corrections in the next test run. The accounting case lacked paid permission and usage. A Codex authentication case timed out with the heavier discovery probe.
 - [ ] **Lot 4 — Final validation**
   - [x] Final head of `feat/stp-hands` merged (461d41f622).
   - [x] `make test-cluster-mesh ENV=test-stp-trial` on a159f7dc96: 4395 passed, 2 failed, 1 file stopped in its set-up; the 2 are corrected and pass (20 of 20 in their file).
