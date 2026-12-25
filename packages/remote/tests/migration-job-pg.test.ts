@@ -604,7 +604,7 @@ for (const reason of ['broker-superseded', 'killed', 'public-key-revoked'] as co
   });
 }
 
-test('broker-superseded reconnects the mounted terminal to its locked successor with the same cookie and all of its lines', { skip }, async t => {
+test('broker-superseded reconnects the mounted terminal to its successor with the same cookie, and it goes on where it was', { skip }, async t => {
   const { browserFixture, button } = await import('./fixtures/ui/browser.ts');
   const { mountRemote } = await import('../src/ui/catalogue/index.ts');
   await setup();
@@ -666,22 +666,24 @@ test('broker-superseded reconnects the mounted terminal to its locked successor 
     [['broker-superseded', true, true]]);
   routes.push(next.live);
   retries.shift()!();
-  await eventually(async () => received[1].some(f => f.t === 'conn.state' && f.control === 'recovery-required'), 'no successor latch');
+  await eventually(async () => received[1].some(f => f.t === 'conn.state' && f.mode === 'restricted'), 'the successor serves at once');
   page.surfaces[0].callbacks.key('x');
   assert.deepEqual(sent[1].filter(r => r.ch !== 1), []);
   for (let i = 0; i < 4; i++) await next.beat();
+  // Whatever makes the successor wait before it serves, the page only waits with it.
   await recover(t, next.live, 'resume-after-unclean', next.beat);
   await next.beat();
+  assert.equal(screen(), 'before');
   const back = await workstation(t, next.live, ['s1']);
   const open = await back.opening();
-  // The lock took « before » off the screen: the page asks for it again, and does so once.
-  assert.deepEqual([open.sid, open.mode, open.afterSeq, open.receivedSegBytes], ['s1', 'observe', null, 0]);
+  // « before » is still on screen: the page asks for what follows it, once.
+  assert.deepEqual([open.sid, open.mode, open.afterSeq, open.receivedSegBytes], ['s1', 'observe', 1, 0]);
   back.keep('s1', ['before', 'after']);
   back.replay(2);
   await eventually(async () => screen() === 'beforeafter', 'the terminal did not come back');
   assert.equal(page.surfaces.length, 1);
-  assert.deepEqual(received[1].filter(f => f.t === 'term.out').map(f => f.firstSeq), [1, 2]);
-  assert.deepEqual(sent[1].filter(r => r.t !== 'credit').map(r => r.t), ['term.open']);
+  assert.deepEqual(received[1].filter(f => f.t === 'term.out').map(f => f.firstSeq), [2]);
+  assert.deepEqual(sent[1].filter(r => r.t !== 'credit').map(r => r.t), ['resume']);
   assert.equal(back.typed(), '');
 });
 
