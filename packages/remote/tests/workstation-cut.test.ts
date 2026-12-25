@@ -67,7 +67,7 @@ for (const code of ['audit-unavailable', 'broker-generation-unconfirmed', 'autho
   });
 }
 
-test('a recovery latch keeps the page waiting through repeated hints and resumes without a second request', { timeout }, async t => {
+test('a site that holds keeps the terminal on screen, then goes on after what is there, with no key sent again', { timeout }, async t => {
   const f = browserFixture();
   const app = mountRemote(f.root, f);
   t.after(async () => { app.dispose(); await f.window.happyDOM.close(); });
@@ -78,22 +78,21 @@ test('a recovery latch keeps the page waiting through repeated hints and resumes
   button(f.root, work.name!).click();
   socket.emit(opened);
   socket.emit({ ...address, t: 'term.out', firstSeq: 1, lastSeq: 1, seg: 0, segLast: true, dataB64: btoa('before') });
-  const state = { t: 'conn.state', ch: 0, mode: 'restricted', control: 'recovery-required', controlGrant: false,
-    latches: ['recovery-required'], recoveryAvailable: true, brokerFencePending: false, persisted: true, stateGeneration: '2' } as const;
+  const state = { t: 'conn.state', ch: 0, mode: 'restricted', reason: 'broker-generation-unconfirmed', control: 'active', controlGrant: false,
+    latches: [], brokerFencePending: true, persisted: true, stateGeneration: '2' } as const;
+  const now = () => [f.root.querySelector('#terminal-panel [role="status"]')?.textContent, Buffer.concat(f.surfaces[0].chunks).toString()];
   socket.emit(state);
-  socket.emit({ t: 'err', ch: 2, code: 'recovery-required', retryable: true, resuming: true });
+  socket.emit({ t: 'err', ch: 2, code: 'broker-generation-unconfirmed', retryable: true, resuming: true });
   socket.emit(state);
-  const status = () => f.root.querySelector('#terminal-panel [role="status"]')?.textContent;
-  assert.equal(status(), messages['terminal.resuming'].en);
-  assert.deepEqual(f.surfaces[0].chunks, []);
+  assert.deepEqual(now(), [messages['terminal.resuming'].en, 'before']);
   f.surfaces[0].callbacks.key('x');
-  socket.emit({ ...state, mode: 'full', control: 'active', latches: [], recoveryAvailable: false, stateGeneration: '3' });
-  assert.equal(status(), messages['terminal.resuming'].en);
-  socket.emit(opened);
-  socket.emit({ ...address, t: 'term.out', firstSeq: 2, lastSeq: 2, seg: 0, segLast: true, dataB64: btoa('after') });
-  assert.equal(Buffer.concat(f.surfaces[0].chunks).toString(), 'after');
-  assert.equal(status(), messages['control.released'].en);
-  assert.deepEqual(socket.sent.filter(r => r.t !== 'credit').map(r => r.t), ['term.open']);
+  socket.emit({ ...state, mode: 'full', reason: undefined, brokerFencePending: false, stateGeneration: '3' });
+  // The site opens this channel again by itself.
+  socket.emit({ ...opened, latestSeq: 1 });
+  socket.emit({ ...address, t: 'term.out', firstSeq: 2, lastSeq: 2, seg: 0, segLast: true, dataB64: btoa(', after') });
+  assert.deepEqual(now(), [messages['control.released'].en, 'before, after']);
+  const sent = socket.sent.filter(r => r.t !== 'credit') as { t: string; ch: number; afterSeq?: number | null }[];
+  assert.deepEqual(sent.map(r => [r.t, r.ch, r.afterSeq]), [['term.open', 2, null]]);
 });
 
 test('the workstation refusing a resize on an expired lease leaves observation open', { timeout }, async t => {
@@ -137,7 +136,7 @@ test('a first capacity refusal still offers a retry while the original channel c
 });
 
 for (const [reason, key] of [
-  ['killed', 'lock.killed'], ['node-quarantined', 'refused.node-quarantined'],
+  ['killed', 'terminal.closedByStop'], ['node-quarantined', 'refused.node-quarantined'],
   ['public-key-revoked', 'terminal.keyRevoked'], ['restrictive-pending', 'terminal.restrictionPending'],
   ['timebox-expired', 'refused.timebox-expired'], ['session-expired', 'terminal.sessionExpired'],
   ['not-opted-in', 'refused.excluded'], ['opt-out', 'terminal.optOut'], ['stale-incarnation', 'refused.stale-incarnation'],
@@ -180,13 +179,11 @@ test('a stop during the cut empties the screen, and the wait says nothing over i
   socket.emit(offline(3));
   assert.equal(f.surfaces[0].chunks.length, 1);
   socket.emit({ t: 'conn.state', ch: 0, mode: 'restricted', control: 'killed', controlGrant: false, latches: ['killed'],
-    recoveryAvailable: false, brokerFencePending: false, persisted: true, stateGeneration: '2' } as never);
+    brokerFencePending: false, persisted: true, stateGeneration: '2' } as never);
   const status = () => f.root.querySelector('#terminal-panel [role="status"]')?.textContent;
-  const stopped = status();
-  assert.equal(f.surfaces[0].chunks.length, 0);
-  assert.notEqual(stopped, CUT);
+  assert.deepEqual([status(), f.surfaces[0].chunks.length], [messages['terminal.closedByStop'].en, 0]);
   t.mock.timers.tick(AWAY_MS);
-  assert.equal(status(), stopped);
+  assert.equal(status(), messages['terminal.closedByStop'].en);
 });
 
 test('a control withdrawn during the cut does not come back with the workstation', { timeout }, async t => {
@@ -210,14 +207,13 @@ test('after the longest return of a link the page says so, keeps the content, an
   j.s.clock.advance(AWAY_MS);
   t.mock.timers.tick(AWAY_MS);
   j.pump();
-  assert.deepEqual(j.shown(), { panels: 1, text: 'before the cut',
-    status: 'Workstation away. This terminal resumes when it returns.' });
+  assert.deepEqual(j.shown(), { panels: 1, text: 'before the cut', status: messages['terminal.away'].en });
   const back = j.s.node();
   back.opened();
   back.catalogue();
   j.output(back, 2, ', after it');
   assert.deepEqual(j.shown(), { panels: 1, text: 'before the cut, after it',
-    status: 'The link is back. Control was released during the cut.' });
+    status: 'Control was released during the cut.' });
   j.type();
   assert.equal(back.socket.all('term.in').length, 0, 'the control ended with the 30 seconds');
   assert.equal(button(j.f.root, 'Take control again').disabled, false);
@@ -236,7 +232,7 @@ test('a page that reconnects while the workstation is away waits for it too', { 
     const early = listed ? j.s.node() : undefined;
     j.retries.pop()!();
     await j.pages[1].open();
-    assert.deepEqual(j.shown(), { panels: 1, text: 'before the cut', status: CUT }, `listed ${listed}`);
+    assert.deepEqual(j.shown(), { panels: 1, text: 'before the cut', status: messages['terminal.resuming'].en }, `listed ${listed}`);
     const back = early ?? j.s.node();
     back.catalogue();
     j.pump();

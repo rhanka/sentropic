@@ -13,15 +13,17 @@ import { chromium } from 'playwright';
 import type { BrowserContextOptions, Page } from 'playwright';
 import type { MondayRuntimeDeps } from '../../../src/main.ts';
 import { InMemoryControlStateStore } from '../../../src/server/control-state-store.ts';
+import type { ControlStateSnapshot } from '../../../src/server/control-state-store.ts';
 import { createEdge } from '../../browser-gate/edge.ts';
 import { liveRuntime } from './runtime.ts';
 
 const certificates = fileURLToPath(new URL('../../browser-gate/certificates.sh', import.meta.url));
 
-// A locked state, on the row the claimed generation of the live runtime writes.
-export const locked = (latch: 'recoveryRequired' | 'killed' | 'quarantined') => new InMemoryControlStateStore({
-  initial: { brokerGeneration: 1, bootId: 'boot-test', runState: 'running', [latch]: true },
+// The row the claimed generation of the live runtime writes: without it, no passkey lifts a lock. `locked` starts with one.
+export const running = (more: Partial<ControlStateSnapshot> = {}) => new InMemoryControlStateStore({
+  initial: { brokerGeneration: 1, bootId: 'boot-test', runState: 'running', ...more },
 });
+export const locked = (latch: 'killed' | 'quarantined') => running({ [latch]: true });
 /** The wide, the tablet and the phone width, in the folder the browser target mounts. */
 export const screenshots = async (page: Page, name: string) => {
   for (const width of [1440, 768, 412]) {

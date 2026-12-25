@@ -4,9 +4,11 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { BrowserContext, Page } from 'playwright';
 import { messages } from '../../src/ui/i18n/messages.ts';
+import type { MessageKey } from '../../src/ui/i18n/messages.ts';
 import { liveBrowser, locked, screenshots } from '../fixtures/live/chromium.ts';
 import { workstation } from '../fixtures/live/peers.ts';
 
+const fr = (key: MessageKey) => messages[key].fr;
 const shoot = (page: Page, name: string) => screenshots(page, 'unlock-' + name);
 const answers = (context: BrowserContext, path: string) => {
   const seen: number[] = [];
@@ -26,9 +28,7 @@ const passkeyOf = async (page: Page, click: () => Promise<void>) => {
 const reconnection = (page: Page) => page.waitForEvent('websocket', { timeout: 15_000 }).then((socket) => socket.waitForEvent('framereceived'));
 const chromeText = (page: Page) => page.locator('.st-appShell__topChrome').innerText();
 
-for (const [latch, path] of [
-  ['recoveryRequired', '/api/v1/reactivate'], ['killed', '/api/v1/reactivate'], ['quarantined', '/api/v1/quarantine/recover'],
-] as const) {
+for (const [latch, path] of [['killed', '/api/v1/reactivate'], ['quarantined', '/api/v1/quarantine/recover']] as const) {
   test('should unlock the open page once the passkey is confirmed: ' + latch, async (t) => {
     const { page, context, confirmPasskey } = await liveBrowser(t, {
       controlStateStore: locked(latch),
@@ -47,7 +47,7 @@ for (const [latch, path] of [
       page.waitForResponse((response) => new URL(response.url()).pathname === path &&
         response.request().method() === 'POST' && response.status() !== 202, limit),
       card.waitFor({ ...limit, state: 'hidden' }),
-      page.getByText(messages['recover.done'].fr, { exact: true }).waitFor(limit),
+      page.getByText(fr('recover.done'), { exact: true }).waitFor(limit),
       confirmPasskey(popup),
     ]).catch(async (error) => {
       const popupPage = popup.isClosed() ? 'closed' : new URL(popup.url()).pathname + ' ' + await popup.locator('body').innerText();
@@ -57,7 +57,9 @@ for (const [latch, path] of [
     });
     assert.equal(statuses.at(-1), 200);
     assert.ok(statuses.slice(0, -1).every((status) => status === 202), String(statuses));
-    assert.match(await chromeText(page), /Verrou levé/);
+    const next = page.getByText(fr('stop.restart'), { exact: true });
+    if (latch === 'killed') await next.waitFor(limit);
+    assert.equal(await next.count(), latch === 'killed' ? 1 : 0, 'said once, and only after a stop');
     await shoot(page, latch + '-done');
     t.diagnostic('waiting: ' + waiting.replaceAll('\n', ' | ') + ' / popup closed itself: ' + popup.isClosed());
   });
@@ -78,18 +80,18 @@ test('should give control of a session once the passkey is confirmed', async (t)
 
 test('should say to start over when the connection changes during the confirmation', async (t) => {
   const { dropConnections, page } = await liveBrowser(t, {
-    controlStateStore: locked('recoveryRequired'),
+    controlStateStore: locked('killed'),
   });
   const card = page.locator('.remote-latch-banner');
   await card.waitFor();
   await passkeyOf(page, () => card.getByRole('button').first().click());
   const back = reconnection(page);
   dropConnections();
-  await page.getByText(`${messages['recover.now.resume-after-unclean'].fr} ${messages['recover.connection-lost'].fr}`, { exact: true }).waitFor({ timeout: 5_000 });
+  await page.getByText(`${fr('recover.now.reactivate')} ${fr('recover.connection-lost')}`, { exact: true }).waitFor({ timeout: 5_000 });
   // The new connection must not erase it, and offers a fresh confirmation.
   await back;
   await page.waitForTimeout(1_000);
-  assert.ok((await chromeText(page)).includes(messages['recover.connection-lost'].fr));
+  assert.ok((await chromeText(page)).includes(fr('recover.connection-lost')));
   await shoot(page, 'connection-changed');
   await passkeyOf(page, () => page.getByRole('button', { name: 'Recommencer', exact: true }).click());
   assert.match(await chromeText(page), /Vérification de ta passkey/);

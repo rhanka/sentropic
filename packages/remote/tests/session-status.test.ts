@@ -88,7 +88,8 @@ test('an older workstation gives its state, one that reads no conversation the w
   assert.equal(activity({ activity: 'compacting', state: 'busy' }), 'working', 'a word that this page does not know leaves the state');
   assert.equal(activity({ activity: 'unknown', state: 'busy' }, 'working'), 'unknown', 'the workstation says that it does not know');
   assert.equal(activity({ state: 'shell' }, 'working'), 'unknown');
-  assert.deepEqual(['working', 'waiting', 'idle', 'done', ''].map((word) => activity(undefined, word)), ['working', 'waiting_human', 'idle', 'unknown', 'unknown']);
+  assert.deepEqual(['working', 'waiting', 'idle', 'done', ''].map((word) => activity(undefined, word)), ['open', 'waiting_human', 'idle', 'unknown', 'unknown']);
+  assert.equal(activity({ activity: 'open' }), 'unknown', 'no workstation says this one');
 });
 
 test('a model has its short name, and one of another form stays as it came', () => {

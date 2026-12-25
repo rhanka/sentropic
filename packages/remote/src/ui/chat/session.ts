@@ -143,6 +143,8 @@ export function sessionChat(parent: HTMLElement, { terminal, sid, fetcher, draft
       const cut = available && (feed.state === 'connecting' || feed.state === 'offline');
       return { shown: asked(feed.messages.at(-1)), all: asked(feed.last), coming: feed.coming, cut };
     },
+    /** The page knows that this session has no conversation. One that is on its way is not missing. */
+    get none() { return stateNow(!feed.messages.length) === 'unavailable'; },
     /** The page knows that nothing waits for the person. A cut says nothing of it. */
     get settled() { return feed.state === 'live' && !feed.reading && !asked(feed.last).length; },
     /** The list says something else of this session. */

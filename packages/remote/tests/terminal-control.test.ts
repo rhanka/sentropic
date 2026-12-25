@@ -88,6 +88,30 @@ test('should never say that the person has control while the typing is closed', 
   assert.equal(status(), says('control.unsure'));
 });
 
+test('a text sent while the whole screen comes again never leaves by itself later: the person has not seen it', (t) => {
+  const { receive, root, typed, view } = terminal(t);
+  const field = root.querySelector<HTMLInputElement>('form input')!;
+  const send = root.querySelector<HTMLButtonElement>('form button')!;
+  const names: unknown[] = [];
+  const press = () => { names.push(send.disabled, send.textContent); send.click(); };
+  field.value = 'yes';
+  receive({ t: 'term.gap', ch: 2, fromSeq: 2, toSeq: 8 }, { ...opened, gap: true, latestSeq: 9 });
+  press();
+  receive(out(9));
+  assert.deepEqual([typed(), field.value], [[], 'yes']);
+
+  // The page itself was cut. The site can check the last keys after the screen is there.
+  view.suspend();
+  view.resume();
+  receive({ ...opened, gap: true, latestSeq: 20 });
+  press();
+  receive(out(20), synced(0));
+  assert.deepEqual([typed(), field.value], [[], 'yes']);
+  assert.deepEqual(names, [true, says('terminal.send'), true, says('terminal.send')], 'control is there: nothing offers to take it');
+  send.click();
+  assert.deepEqual(typed(), [[1, 'yes']], 'the screen is there: the person knows what they send it to');
+});
+
 test('should lead back to the last line who reads above it, and say that something came there', (t) => {
   const { receive, root, surfaces: [surface], type } = terminal(t);
   const end = root.querySelector<HTMLButtonElement>('.remote-screen-end')!;
@@ -401,7 +425,7 @@ test('a cut speaks alone: a repair says nothing during it, and has all its time 
     t.mock.timers.tick(OPEN_TIMEOUT_MS - 1);
     view[cut]();
     t.mock.timers.tick(OPEN_TIMEOUT_MS);
-    assert.deepEqual([status(), retry.hidden], [says(cut === 'hold' ? 'terminal.cut' : 'terminal.offline'), true]);
+    assert.deepEqual([status(), retry.hidden], [says(cut === 'hold' ? 'terminal.cut' : 'terminal.resuming'), true]);
     if (cut === 'hold') view.back(); else view.resume();
     receive(...repair(8));
     t.mock.timers.tick(OPEN_TIMEOUT_MS - 1);
