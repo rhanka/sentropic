@@ -1,3 +1,29 @@
+# Feature: Relay the pane status of each session to the page (`feat/remote-pane-relay`)
+
+## Objective
+- [x] Follow pane contract v2 and the single `waiting_human` decision of 24 December. The page reads `row.summary` on `cat.snapshot.part`.
+
+## Scope / Guardrails
+- [x] Mono-branch. Keep the workstation and screen unchanged. No deployment. Production needs owner approval.
+- [x] Use one test worker, local pinned images, no pulls, nice 19 and `ENV=test-remote-pane`. Stop below 42 GB free.
+
+## Branch Scope Boundaries
+- **Allowed Paths**: `BRANCH.md`, `packages/remote/src/broker/**`, `packages/remote/src/server/trunk-v1.ts`, `packages/remote/tests/pane-*.test.ts`, `packages/remote/tests/trunk-v1.test.ts`, `packages/remote/equivalence.json`
+- **Forbidden Paths**: `Makefile`, `docker-compose*.yml`, `.cursor/rules/**`, `.github/**`, `packages/cluster-mesh/**`, `packages/remote/src/ui/**`
+- **Conditional Paths**: `packages/remote/tests/joint-manifests.test.ts` only if a render changes.
+
+## Feedback Loop
+- [x] #1357 is in main. #1348 is still a draft at d7a2fd9e66. Use only the summary part of its design with main's current observation and workspace checks. Coordinate the shared files before merging.
+
+## Plan / Todo
+- [x] **Lot 1** Validate the legacy summary and each optional pane value. Exercise the wire schema in `pane-summary.test.ts`.
+- [ ] **Lot 2** Pass bounded summaries from an admitted workstation on channel zero. Check framing and sequence in `trunk-v1.test.ts`.
+- [ ] **Lot 3** Bind summaries to one watch, share and verified workspace. Test replacement, withdrawal, grace and finished rows in `pane-relay.test.ts`.
+- [ ] **Lot 4** Fit summaries into the browser catalogue, rechecking delayed deliveries. Exercise credit and capacity in `pane-relay.test.ts`.
+- [ ] **Lot 5** Run typecheck-remote, lint-remote and test-remote. Verify the relocation inventory and report the exact counts.
+
+---
+
 # Feature: Remote survives a short database outage (`fix/remote-db-outage-resilience`)
 
 ## Objective
