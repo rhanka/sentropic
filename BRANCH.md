@@ -16,7 +16,7 @@
 - [x] Eleven recovery and workstation tests failed before correction. The five recovery closures already worked and all failed when their priority or exit notifications were removed in test storage. The pending restriction produced no exit under a PostgreSQL lock. The broker now preserves the recovery hint and closes for definitive reasons. Installing the initial clock latch still starts a hold. Passed 158 focused tests and five PostgreSQL cases including both sleep scenarios.
 - [ ] Test a first open across a locked renewal and a delayed list, including withdrawal and duplicate requests, in `migration-job-pg.test.ts`.
 - [ ] Check the delivered cursor and screen recovery on the wire and in the browser.
-- [ ] Verify stop confirmation on two live sockets before the next heartbeat in `migration-job-pg.test.ts`.
+- [x] PostgreSQL had saved stop generation 2 while the page still reported generation 1 and pending. Notify the runtime after clearing committed bindings. The two sockets in `migration-job-pg.test.ts` received the durable state before another heartbeat. Seven PostgreSQL checks passed.
 - [ ] Run typecheck, lint, the full Remote suite and both PostgreSQL suites serially. Check the complete branch with harness.
 
 ## Feedback Loop

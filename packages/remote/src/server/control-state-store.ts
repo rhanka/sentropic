@@ -844,7 +844,6 @@ export class PgControlStateStore implements ControlStateStore {
       // statement carried; a transition issued during the await keeps its own
       // flag and is retried.
       this.#stateGeneration = Math.max(this.#stateGeneration, adopted);
-      this.#observer?.('local');
       if (pending.stop === carried.stop) pending.stop = undefined;
       if (carried.kill && pending.stop?.reason !== 'owner-kill') pending.kill = false;
       if (carried.quarantine) pending.quarantine = false;
@@ -859,6 +858,7 @@ export class PgControlStateStore implements ControlStateStore {
       this.#clearRetry();
       const stillPending = this.pendingRestrictive();
       if (stillPending) this.#scheduleRetry();
+      this.#observer?.('local');
       return !stillPending;
     } catch {
       this.#dbReachable = false;
