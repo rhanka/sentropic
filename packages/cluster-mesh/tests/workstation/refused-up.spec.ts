@@ -137,14 +137,14 @@ it('does not replace a live address whose slot has disappeared', async () => {
   expect(open).not.toHaveBeenCalled();
 });
 
-it.each(['exited', 'no machine id', 'alive', 'wrong start', 'unknown start', 'wrong pid', 'successor'])(
-  'confirms a kill racing socket teardown only for the exact worker (%s)', async mode => {
+it.each(['a1'.repeat(16), ''].flatMap(id =>
+  ['exited', 'alive', 'wrong start', 'unknown start', 'wrong pid', 'successor'].map(mode => ({ id, mode }))))(
+  'confirms a kill racing socket teardown only for the exact worker ($mode, machine-id "$id")', async ({ id, mode }) => {
     const box = setup();
     // me() caches the machine identity. Give each case a fresh reader and keep /proc real.
     vi.resetModules();
     vi.doMock('node:fs', async (original) => {
       const fs = await original<typeof import('node:fs')>();
-      const id = mode === 'no machine id' ? '' : 'a1'.repeat(16);
       return {
         ...fs, default: fs,
         readFileSync: (path: string, ...rest: []) => path === '/etc/machine-id' ? id : fs.readFileSync(path, ...rest),
@@ -162,7 +162,7 @@ it.each(['exited', 'no machine id', 'alive', 'wrong start', 'unknown start', 'wr
     try {
       const pid = child.pid!;
       const lock = JSON.parse(readFileSync(slot.handle.path, 'utf8'));
-      expect(lock.provenance.hostKind).toBe(mode === 'no machine id' ? 'weak' : 'machine-id');
+      expect(lock.provenance.hostKind).toBe(id ? 'machine-id' : 'weak');
       const start = procStartInfo(pid)?.start;
       expect(start).toBeTruthy();
       lock.pid = lock.provenance.pid = mode === 'wrong pid' ? process.pid : pid;
@@ -174,11 +174,12 @@ it.each(['exited', 'no machine id', 'alive', 'wrong start', 'unknown start', 'wr
         control.clearRemoteRunnerRecord(box);
         if (mode === 'successor') writeRemoteRunnerRecord(box, { pid, runnerId: 'next', socketPath: join(box.base, 'next') });
         if (mode !== 'alive') child.stdin.end();
-        if (mode === 'no machine id') await exited;
+        if (!id && mode === 'exited') await exited;
         return { ok: false, op: 'stop', reason: 'socket-error' };
       });
       const result = await runner.stopDetachedRunner({ ...box, reason: 'kill' }, () => ({ killFlagFile: setRemoteControlKillFlag(box.root) }));
-      expect(result).toMatchObject(mode === 'exited' ? { stopped: true, via: 'socket' }
+      expect(child.signalCode).toBeNull();
+      expect(result).toMatchObject(mode === 'exited' ? { stopped: true, via: 'socket', response: { reason: 'socket-error' } }
         : { stopped: false, via: 'none', response: { reason: 'socket-error' } });
     } finally {
       send.mockRestore();

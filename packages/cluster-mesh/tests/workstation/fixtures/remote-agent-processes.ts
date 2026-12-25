@@ -40,6 +40,11 @@ export function remoteAgentProcesses(sandbox: RemoteAgentSandbox, dist: string):
     workerEntry,
     `import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
+if (process.env.FIXTURE_MACHINE_ID !== undefined) {
+  const read = fs.readFileSync;
+  fs.readFileSync = (path, ...args) => path === "/etc/machine-id" ? process.env.FIXTURE_MACHINE_ID : read(path, ...args);
+  syncBuiltinESMExports();
+}
 // A slow disk, for the specs that need the worker to be inside a write.
 const slow = Number(process.env.FIXTURE_FSYNC_MS ?? 0);
 if (slow > 0) {
