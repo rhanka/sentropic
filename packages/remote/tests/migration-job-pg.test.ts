@@ -14,7 +14,8 @@ import type { LiveRuntime } from './fixtures/live/runtime.ts';
 import { brokerClaimSql, brokerHeartbeatSql, createBrokerGeneration, type BrokerGenerationPool } from '../src/server/broker-generation.ts';
 import { WebSocket } from 'ws';
 import { fork } from 'node:child_process';
-import { createPrivateKey, createPublicKey } from 'node:crypto';
+import { createPrivateKey, createPublicKey, sign } from 'node:crypto';
+import { canonicalBytes, encodeRecord, FrameDecoder } from '../src/server/jcs-wire.ts';
 import { once } from 'node:events';
 import pg from 'pg';
 import { parse } from 'yaml';
@@ -752,6 +753,70 @@ test('a passkey only renews a detached key for one fixed window within the origi
   assert.equal((await lookup())?.expiresAt, at + 1_000);
   at += 1_000;
   assert.equal(await lookup(), undefined, 'the passkey cannot extend the refresh deadline');
+});
+
+/** Asks the live trunk the link question, signed with the pinned key; answers its `link.state` or refusal code. */
+async function askLink(t: TestContext, live: LiveRuntime): Promise<string> {
+  const socket = new WebSocket(`ws://127.0.0.1:${live.publicPort}/trunk/v1`);
+  t.after(() => socket.terminate());
+  const decoder = new FrameDecoder();
+  return new Promise<string>((resolve, reject) => {
+    socket.on('error', reject);
+    socket.on('close', () => resolve('closed'));
+    socket.on('message', (data) => {
+      for (const frame of decoder.push(new Uint8Array(data as Buffer))) {
+        if (frame.t === 'hello') {
+          const { nonce, meshId, endpoint, tenantId, serverTime } = frame;
+          const asked = { nodeId: live.config.nodeId, enrolmentRef: live.config.enrollmentRef, protocolVersions: [1, 2], clientTime: Date.now() };
+          const signature = sign(null, canonicalBytes({ t: 'link.query', nonce, meshId, endpoint, tenantId, serverTime, ...asked }), live.privateKey);
+          socket.send(encodeRecord({ v: 1, t: 'link.query', ch: 0, s: 1, ...asked, signature: signature.toString('base64') }, 32_768));
+        } else if (frame.t === 'link.state') {
+          resolve(String(frame.state));
+          socket.close();
+        } else if (frame.t === 'err') resolve(String(frame.code));
+      }
+    });
+  });
+}
+
+test('the link question is clear only for the running generation that fenced its predecessor', { skip }, async t => {
+  await setup();
+  // A predecessor server still names generation 4 when this one starts.
+  await inspect(c => c.query("update remote.v1_control_state set broker_generation = 4, fenced_through_generation = 2, " +
+    "boot_id = 'old-server', run_state = 'running'"));
+  const { live, beat, activate } = await timedSite(t);
+  const store = live.controlState;
+  const row = async () => inspect(async c => (await c.query('select broker_generation, boot_id, fenced_through_generation from remote.v1_control_state')).rows[0]);
+  await beat();
+  const claimed = await row();
+  assert.equal(String(claimed.broker_generation), '5');
+  const owner = { brokerGeneration: 5, bootId: String(claimed.boot_id) };
+  const fingerprint = computeKeyFingerprint(createPublicKey(live.privateKey));
+  assert.ok(store.holdsLinkAuthority, 'the PostgreSQL store offers the proof');
+  assert.equal(await store.holdsLinkAuthority(owner, fingerprint), false, 'the predecessor is not fenced yet');
+  await activate();
+  assert.equal(String((await row()).fenced_through_generation), '4');
+  assert.equal(await store.holdsLinkAuthority(owner, fingerprint), true);
+  assert.equal(await askLink(t, live), 'clear');
+  assert.equal(await store.holdsLinkAuthority({ ...owner, bootId: 'old-server' }, fingerprint), false, 'another boot');
+  assert.equal(await store.holdsLinkAuthority({ ...owner, brokerGeneration: 4 }, fingerprint), false, 'an older generation');
+  for (const [doubt, sql] of [
+    ['a revoked key', "update remote.v1_control_state set revoked_node_fingerprints = array[$1]"],
+    ['a quarantine', 'update remote.v1_control_state set quarantined = true where $1::text is not null'],
+    ['a stop', 'update remote.v1_control_state set killed = true where $1::text is not null'],
+  ] as const) {
+    await inspect(c => c.query(sql, [fingerprint]));
+    assert.equal(await store.holdsLinkAuthority(owner, fingerprint), false, doubt);
+    await inspect(c => c.query("update remote.v1_control_state set revoked_node_fingerprints = '{}', quarantined = false, killed = false"));
+    assert.equal(await store.holdsLinkAuthority(owner, fingerprint), true, doubt + ' undone');
+  }
+  assert.equal(await store.holdsLinkAuthority(owner, 'AAAA-BBBB-CCCC-DDDD'), true, 'only its own key');
+  const failing = new PgControlStateStore({ pool: { query: async () => { throw new Error('statement timeout'); }, on() {} } as never });
+  assert.equal(await failing.holdsLinkAuthority(owner, fingerprint), false, 'a failed read proves nothing');
+  // Another server claims the generation. This one has not heard of it yet: never clear.
+  await inspect(c => c.query("update remote.v1_control_state set broker_generation = 6, boot_id = 'new-server'"));
+  assert.equal(await store.holdsLinkAuthority(owner, fingerprint), false);
+  assert.equal(await askLink(t, live), 'occupied');
 });
 
 for (const meshVersion of ['0.48.3', '0.48.5']) {

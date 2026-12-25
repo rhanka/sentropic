@@ -839,11 +839,21 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
       Number.isSafeInteger(record.clientTime) && record.clientTime >= 0;
   }
 
-  // A link whose key is the asker's and that is not shut down yet, in any
-  // phase. Only this process's links are seen: another site process holds no
-  // link once it lost the broker generation.
+  // A link whose key is the asker's and that is not shut down yet, in any phase.
   function occupied(asker: Link, fingerprint: string): boolean {
     return [...open].some(other => other !== asker && other.fingerprint === fingerprint);
+  }
+
+  // Another server process is out of sight. This one may say `clear` only
+  // while it holds the confirmed generation, after its predecessor barrier and
+  // inside its authority window: a predecessor's link had at most 6 s of
+  // authority, the barrier waits 7 s. Anything less is `occupied`.
+  function servesAlone(): TrunkAuthority | boolean {
+    if (hardExpired || config.clockQualified?.() === false) return false;
+    if (config.generationConfirmed?.() === false || config.barrierComplete?.() === false) return false;
+    if (!config.authority) return true;
+    const owner = config.authority();
+    return owner !== undefined && clock.now() < owner.authorityExpiresAtMs ? owner : false;
   }
 
   /**
@@ -876,9 +886,24 @@ export function createTrunkAdapter(config: TrunkConfig): TrunkAdapter {
         valid = false;
       }
       if (!valid) return refuse(link, 'auth-refused', 'invalid-signature');
-      link.query = 'answered';
-      const state = occupied(link, computeKeyFingerprint(approved.publicKey)) ? 'occupied' : 'clear';
-      emit(link, { t: 'link.state', ch: 0, nonce: issued.nonce, state });
+      const fingerprint = computeKeyFingerprint(approved.publicKey);
+      const answer = (proven: boolean) => {
+        if (link.closed || !preAuth.has(link) || link.challenge !== issued || link.query !== 'pending') return;
+        link.query = 'answered';
+        const state = proven && servesAlone() !== false && !occupied(link, fingerprint) ? 'clear' : 'occupied';
+        emit(link, { t: 'link.state', ch: 0, nonce: issued.nonce, state });
+      };
+      const owner = servesAlone();
+      if (owner === false || occupied(link, fingerprint)) return answer(false);
+      // With shared state, the durable row must also prove that no newer
+      // server claimed the generation and that every older one is fenced.
+      if (!controlState.holdsLinkAuthority) return answer(true);
+      if (owner === true) return answer(false);
+      link.checking = true;
+      void controlState.holdsLinkAuthority(owner, fingerprint).then((held) => held === true, () => false).then((held) => {
+        link.checking = false;
+        answer(held);
+      });
     });
   }
 

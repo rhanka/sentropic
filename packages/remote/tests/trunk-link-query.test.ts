@@ -5,7 +5,8 @@ import type { BrokerAudit } from '../src/audit/broker.ts';
 import { InMemoryControlStateStore } from '../src/server/control-state-store.ts';
 import { canonicalBytes, encodeRecord, FrameDecoder } from '../src/server/jcs-wire.ts';
 import { createTrunkAdapter } from '../src/server/trunk-v1.ts';
-import type { TrunkAdapter, UpgradeSocket } from '../src/server/trunk-v1.ts';
+import type { TrunkAdapter, TrunkConfig, UpgradeSocket } from '../src/server/trunk-v1.ts';
+import type { ControlStateStore } from '../src/server/control-state-store.ts';
 import { approvedKey } from './fixtures/approved-key.ts';
 import { Clock } from './fixtures/broker/scenario.ts';
 
@@ -41,12 +42,14 @@ class Peer implements UpgradeSocket {
   }
 }
 
-function site(options: { linkQuery?: boolean; lookup?: () => Promise<void> } = {}) {
+function site(options: { linkQuery?: boolean; lookup?: () => Promise<void>; config?: Partial<TrunkConfig>;
+  holdsLinkAuthority?: ControlStateStore['holdsLinkAuthority'] } = {}) {
   const clock = new Clock();
   const events: string[] = [];
   const lookups: string[] = [];
   const admitted: string[] = [];
-  const controlState = new InMemoryControlStateStore({ now: () => clock.now() });
+  const controlState: ControlStateStore = Object.assign(new InMemoryControlStateStore({ now: () => clock.now() }),
+    options.holdsLinkAuthority ? { holdsLinkAuthority: options.holdsLinkAuthority } : {});
   const audit = { record: (event: string) => { events.push(event); }, flush: () => Promise.resolve() } as unknown as BrokerAudit;
   const key = approvedKey({ nodeId: 'workstation-1', enrollmentRef: 'remote-pinned-node', publicKey: keys.publicKey });
   const adapter = createTrunkAdapter({
@@ -67,6 +70,7 @@ function site(options: { linkQuery?: boolean; lookup?: () => Promise<void> } = {
     controlState,
     barrierComplete: () => true,
     authority: () => ({ brokerGeneration: 1, bootId: 'boot-test', stateGeneration: 1, trunkId: '', authorityExpiresAtMs: timeboxEnd }),
+    ...options.config,
   });
   adapter.install({
     onAdmitted: (attachment) => {
@@ -322,4 +326,81 @@ test('a quick redial of the same key after a close is clear and not quarantined'
   assert.equal(adapter.activeLinkCount(), 1);
   assert.equal(controlState.snapshot().quarantined, false);
   assert.equal(events.includes('duplicate-key-quarantined'), false);
+});
+
+async function asked(adapter: TrunkAdapter) {
+  const peer = dial(adapter);
+  peer.send(query(peer));
+  await settle();
+  return peer.records().at(-1)!;
+}
+
+test('answers occupied whenever this process cannot rule out another server', async () => {
+  // Each doubt appears after the hello: the dial itself refuses a site that already doubts.
+  const doubts: [string, (sure: () => boolean, now: () => number) => Partial<TrunkConfig>][] = [
+    ['generation unconfirmed', (sure) => ({ generationConfirmed: sure })],
+    ['predecessor barrier pending', (sure) => ({ barrierComplete: sure })],
+    ['doubtful clock', (sure) => ({ clockQualified: sure })],
+    ['no authority', (sure) => ({ authority: () => sure() ? { brokerGeneration: 1, bootId: 'b', stateGeneration: 1, trunkId: '', authorityExpiresAtMs: timeboxEnd } : undefined })],
+    ['authority window over', (sure, now) => ({ authority: () => ({ brokerGeneration: 1, bootId: 'b', stateGeneration: 1, trunkId: '', authorityExpiresAtMs: sure() ? timeboxEnd : now() }) })],
+  ];
+  for (const [name, doubt] of doubts) {
+    let sure = true;
+    let now = () => 0;
+    const { adapter, events, clock } = site({ config: doubt(() => sure, () => now()) });
+    now = clock.now;
+    const peer = dial(adapter);
+    sure = false;
+    peer.send(query(peer));
+    await settle();
+    assert.equal(peer.last('link.state').state, 'occupied', name);
+    assert.equal(peer.closes, 0, name);
+    assert.deepEqual(events, [], name);
+  }
+});
+
+test('with shared state, answers clear only when the durable row proves this generation alone', async () => {
+  const owners: unknown[] = [];
+  for (const [proof, expected] of [[true, 'clear'], [false, 'occupied'], ['throws', 'occupied']] as const) {
+    const { adapter } = site({ holdsLinkAuthority: async (owner) => {
+      owners.push(owner);
+      if (proof === 'throws') throw new Error('statement timeout');
+      return proof;
+    } });
+    assert.equal((await asked(adapter)).state, expected, String(proof));
+  }
+  assert.deepEqual(owners.map((owner) => (owner as { bootId: string }).bootId), ['boot-test', 'boot-test', 'boot-test']);
+});
+
+test('a local link or a local doubt answers occupied without asking the shared state', async () => {
+  let reads = 0;
+  const { adapter } = site({ holdsLinkAuthority: async () => { reads += 1; return true; } });
+  const first = await connect(adapter);
+  assert.equal(reads, 1);
+  assert.equal((await asked(adapter)).state, 'occupied');
+  assert.equal(reads, 1);
+  first.hangUp();
+  let barrier = true;
+  const doubt = site({ holdsLinkAuthority: async () => { reads += 1; return true; }, config: { barrierComplete: () => barrier } });
+  const peer = dial(doubt.adapter);
+  barrier = false;
+  peer.send(query(peer));
+  await settle();
+  assert.equal(peer.last('link.state').state, 'occupied');
+  assert.equal(reads, 1);
+});
+
+test('a link authenticated while the shared state is read still makes the answer occupied', async () => {
+  let release!: (held: boolean) => void;
+  const { adapter } = site({ holdsLinkAuthority: () => new Promise<boolean>((resolve) => { release = resolve; }) });
+  const peer = dial(adapter);
+  peer.send(query(peer));
+  await settle();
+  const other = dial(adapter);
+  other.send(auth(other));
+  await settle();
+  assert.equal(other.types().at(-1), 'state.end');
+  release(true);
+  await settle();
+  assert.equal(peer.last('link.state').state, 'occupied');
 });
