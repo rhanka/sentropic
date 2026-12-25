@@ -1,4 +1,6 @@
 import { hasInlineImage, inlineImageTail, visibleText } from './claude-record.js';
+import { beforeSecret } from '../../shared/secret-values.js';
+import { HIDDEN, screened } from './masking.js';
 import { extractText } from './wire-text.js';
 
 export const LIVE_BYTES = 65_536;
@@ -80,10 +82,14 @@ function beforeMarker(text: string, tail: string): string {
 export function livePrefix(raw: string, source: string, displayed: string, end = false): string | null {
   const text = visibleText(raw);
   if (hasInlineImage(source + text) || hasInlineImage(displayed + text)) return null;
-  if (end) return text;
+  if (end) return screened(text);
   const open = text.indexOf('<', text.lastIndexOf('>') + 1);
   const safe = open < 0 ? text : text.slice(0, open);
-  return complete(beforeMarker(beforeMarker(safe, source), displayed));
+  // No fixed overlap suffices for a quoted value, a password with spaces
+  // or a key body. Hold from the introducing word until block completion.
+  // Single-word forms (including a late @) need their closing whitespace.
+  const prefix = screened(text, () => complete(beforeMarker(beforeMarker(beforeSecret(safe), source), displayed)));
+  return prefix === HIDDEN ? null : prefix;
 }
 
 export function livePiece(rest: string, end = false): string {

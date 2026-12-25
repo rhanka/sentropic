@@ -1,5 +1,6 @@
 /** Fit untrusted text into the closed `sx.event` fields, under the 8 KiB record. */
 import { createHash } from 'node:crypto';
+import { screened } from './masking.js';
 
 /** Encoded JSON bytes of one text field. The record adds at most 1 KiB around it. */
 export const TEXT_FIELD_BYTES = 7_000;
@@ -50,10 +51,10 @@ export function extractText(value: string, budget = TEXT_FIELD_BYTES): Extract {
 
 /** The format accepts printable ASCII identifiers of 64 characters at most. */
 export function wireId(value: string): string {
-  return !value.startsWith('view:') && /^[\x21\x23-\x5b\x5d-\x7e]{1,64}$/.test(value)
+  return !value.startsWith('view:') && /^[\x21\x23-\x5b\x5d-\x7e]{1,64}$/.test(value) && screened(value) === value
     ? value : createHash('sha256').update(value).digest('hex').slice(0, 32);
 }
 
 export function wireToolName(value: string): string {
-  return value.replace(/[^\x21\x23-\x5b\x5d-\x7e]/g, '_').slice(0, 64) || 'tool';
+  return screened(value).replace(/[^\x21\x23-\x5b\x5d-\x7e]/g, '_').slice(0, 64) || 'tool';
 }
