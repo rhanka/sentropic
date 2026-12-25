@@ -47,22 +47,27 @@ test('the field says who reads it, as the list names them', async (t) => {
 });
 
 test('the field has one row until its text needs more, also where the sheet cannot do it', async (t) => {
-  const { field, write, list } = await conversation(t, { old: true });
+  const { field, main, write, grant, applied, resized } = await conversation(t, { old: true });
   const rows = () => Number(field.rows);
   let line = 24;
-  Object.defineProperties(field, { clientHeight: { get: () => rows() * line }, scrollHeight: { get: () => field.value.split('\n').length * line } });
+  Object.defineProperties(field, { clientHeight: { get: () => rows() * line }, scrollHeight: { get: () => Math.ceil(field.value.length / 10) * line } });
   assert.equal(rows(), 1);
-  for (const [text, height] of [['one\ntwo\nthree', 3], ['a line\n'.repeat(9), 5], ['one', 1]] as const) {
-    write(text);
-    assert.equal(rows(), height, text);
+  for (const [letters, height] of [[25, 3], [90, 5], [3, 1]] as const) {
+    write('a'.repeat(letters));
+    assert.equal(rows(), height, `${letters} letters, ten in a row`);
   }
-  // The text of before comes back in its field while the terminal is on screen.
+  // A text comes back in its field while the terminal is on screen.
   line = 0;
-  write('one\ntwo');
+  write('a'.repeat(15));
   assert.equal(rows(), 1);
   line = 24;
-  list(3, 'busy');
-  assert.equal(rows(), 2, 'the next drawing gives it its height');
+  resized();
+  assert.equal(rows(), 2, 'back in sight it has its height');
+  main().click();
+  grant();
+  await applied(1);
+  await applied(2);
+  assert.deepEqual([field.value, rows()], ['', 1], 'a text that left keeps no place');
 });
 
 test('several lines leave as one paste when the program can tell it, and never submit before their return', async (t) => {
