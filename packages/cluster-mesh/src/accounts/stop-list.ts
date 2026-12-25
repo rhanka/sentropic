@@ -1,7 +1,7 @@
 import { digest } from './rules.js';
 
 export interface StopListOptions {
-  /** The one of `createAccounts`: the opaque id of who has just signed in. The app has to stop naming them after a minute: nothing here looks at a time. If it fails, nobody is here. */
+  /** The opaque id of who has signed in less than a minute ago, by `authTime` of `site-login`: the one of `createAccounts` names them for longer. Nothing here looks at a time. If it fails, nobody is here. */
   readonly signedIn: (request: Request) => Promise<string | undefined>;
   /** Whether the list of the app, a setting, has this id. It is read at each question; if that fails, it has nobody. */
   readonly isListed: (id: string) => boolean;

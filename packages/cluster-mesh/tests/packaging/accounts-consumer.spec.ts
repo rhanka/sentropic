@@ -17,7 +17,7 @@ const accounts: Accounts = createAccounts({ ...app, base, changed: () => undefin
 const who: { readonly person: string; readonly session: string } | undefined = accounts.who(request);
 const name: string | undefined = who && accounts.agreement(who.person, 'somebody');
 const live: boolean = who !== undefined && accounts.isLive(who.session);
-const stopList: StopList = createStopList({ signedIn: app.signedIn, isListed: () => false });
+const stopList: StopList = createStopList({ signedIn: async () => undefined, isListed: () => false });
 export const used: unknown[] = [name, live, stopList.areTwo('one', 'two'), accounts.router.fetch(new Request('https://games.example/api/games/v1/me'))];
 export type Answers = [Person, Contact, Family, Member, Friend, Nickname];
 `;
