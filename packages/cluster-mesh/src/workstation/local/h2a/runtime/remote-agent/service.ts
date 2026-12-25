@@ -40,7 +40,7 @@ import {
 import { validateSessionTarget, type ExclusionsLocationOptions } from "./exclusions.js";
 import { readLinkStatusFile, writeLinkStatusFile, RESUME_HOLD_OFF_MS, type TrunkLinkRefusal, type TrunkLinkStatus } from "./trunk-client.js";
 import { readShareAllowlist, revokeAllShareOptIns, setShareOptIn, shareStoreStamp } from "./share-allowlist.js";
-import { askConversationConsent, HISTORY_CONSENT, MASKING_NOTICE, type ConversationAnswer } from "../../../../conversation/consent.js";
+import { ANSWER_NOTICE, askConversationConsent, HISTORY_CONSENT, MASKING_NOTICE, type ConversationAnswer } from "../../../../conversation/consent.js";
 import { runnerMayBeRunning } from "./runner-control.js";
 import { acquireRunnerLock } from "./runner-lock.js";
 import { clearTrunkPongAnchor, obsoletePongAnchor, readTrunkPongAnchorBootMs } from "./trunk-pong-anchor.js";
@@ -606,7 +606,7 @@ async function remoteOn(
     generation: identity.generation,
     incarnation: identity.incarnation,
     ...(liveChat ? { warning: [conversation
-      ? "The site receives messages, replies, tool arguments and results already written and to come. " + MASKING_NOTICE
+      ? "The site receives messages, replies, tool arguments and results already written and to come. " + ANSWER_NOTICE + " " + MASKING_NOTICE
       : "Prompts, replies, tool arguments and results are not sent: this agreement needs an answer on a local terminal."] } : {}),
     optedIn: true
   };

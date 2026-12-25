@@ -61,9 +61,13 @@
 - If slow reads prevent verification for about five seconds, the workstation reports `transcript-unavailable` so you can reopen the conversation.
 - Conversations open with partial history after a slow scan. If three reads time out, you can retry the same older page.
 - Older conversation pages preserve message order, grouped tool results and image filtering across page breaks.
-- A phone can answer a shared Claude session's pending permission request
-  once. The plugin checks the request ID and choice. No keystrokes are sent.
-  Answers remain disabled by default on the workstation and in the plugin.
+- Phone answers are enabled on the workstation and in the Claude live-text
+  plugin. With a compatible site and host, the phone controlling a shared
+  conversation can choose one option or allow or decline a supported tool
+  once. The plugin checks the current request and its arguments. No keystrokes
+  or permanent grants are involved. If delivery is unknown, check the terminal.
+  To pause answers without stopping Remote, create `answers.off` in
+  `${XDG_CONFIG_HOME:-$HOME/.config}/sentropic/live-text`.
 - After ten seconds without a confirmed session list, the workstation closes
   the terminal with the retryable error `catalogue-stale`. Try again once
   the list is current. Withdrawing a share closes access immediately with
