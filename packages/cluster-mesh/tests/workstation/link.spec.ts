@@ -1,13 +1,23 @@
-import { mkdtempSync, rmSync, statSync } from 'node:fs';
+import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { HISTORY_CONSENT } from '../../src/workstation/conversation/consent.js';
+import { isConversationAllowed } from '../../src/workstation/local/h2a/runtime/remote-agent/conversation-consent.js';
+import * as local from '../../src/workstation/local/h2a/runtime/remote-agent/share-allowlist.js';
+import { createRemoteUpNativeEffects } from '../../src/workstation/local/h2a/runtime/remote-agent/up-native-effects.js';
+import { createRemoteUpRunner } from '../../src/workstation/local/h2a/runtime/remote-agent/up-runner.js';
+import { Broker, until } from './conversation/broker.js';
+import { createRemoteAgentSandbox } from './fixtures/remote-agent-sandbox.js';
 import {
+  createCatalogueProjector,
+  createStaticTrunkContractProvider,
   createWorkstationLink,
   linkStatusFilePath,
   nativeCatalogueSid,
   planCatalogueUpdate,
   readLinkStatusFile,
+  readShareAllowlist,
   registerNativeInventoryReader,
   registerPresenceReader,
   writeLinkStatusFile,
@@ -28,6 +38,73 @@ function tempDir(): string {
 }
 
 describe('workstation/link node adapter over createTrunkLinkOwner', () => {
+  it('keeps sibling catalogue revisions and live output when one session grants history', async () => {
+    const box = createRemoteAgentSandbox();
+    const broker = new Broker();
+    const sessions = ['terminal', 'live', 'history'].map(id => ({
+      id, generation: 'g1', incarnation: 'i1', status: 'running' as const, socketPath: '/' + id,
+      cols: 80, rows: 24, holderKind: 'none' as const, controllerEpoch: 0, latestSeq: 0, exit: null, stopSignal: null, controlled: false,
+    }));
+    const catalogue = createCatalogueProjector({ ...box, readPresences: () => [],
+      readNativeInventory: async () => ({ complete: true, sessions }) });
+    const effects = createRemoteUpNativeEffects({ ...box, scope: box.root, catalogue, bridge: {
+      connectNativeClient: async path => {
+        const state = sessions.find(s => s.socketPath === path)!;
+        return { attachObserver: async () => ({ ...state, role: 'observer' }), state: async () => state,
+          readOutput: async (_, after) => ({ ...state, state, gap: null,
+            chunks: after < state.latestSeq ? [{ seq: 1, data: state.id }] : [] }), close() {} };
+      },
+    } });
+    const runner = createRemoteUpRunner({ ...box, catalogue, terminalConsumer: effects.terminalConsumer,
+      connector: { open: (_, handlers) => broker.open(handlers) }, contract: createStaticTrunkContractProvider(),
+      clockSampler: { sample: async () => ({ ok: false, reason: 'clock-unqualified' }) } });
+    try {
+      expect(runner.start().ok).toBe(true);
+      await until(() => runner.client?.getState() === 'ready');
+      const grants = sessions.map(({ id, generation, incarnation }, index) => {
+        const grant = local.setShareOptIn({ ...box, sid: nativeCatalogueSid(id), hostGeneration: generation, incarnation,
+          liveChat: id !== 'terminal', ...(id === 'history' ? { historyConsent: HISTORY_CONSENT } : {}) });
+        if (!grant.ok) throw new Error(grant.message);
+        expect.soft(readShareAllowlist(box)).toMatchObject({ ok: true, file: { version: index + 1 } });
+        return grant.entry;
+      });
+      const credit = { t: 'credit', receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131_072 };
+      broker.say({ ...credit, ch: 1 });
+      broker.say({ t: 'watch.start', ch: 1 });
+      await until(() => broker.of('cat.snapshot.end').length > 0);
+      const rows = broker.of('cat.snapshot.part').flatMap(part => part.rows);
+      const live: string[] = [];
+      for (const { sid, shareRevision } of grants) {
+        expect.soft(rows).toContainEqual(expect.objectContaining({ sid, shareRevision }));
+        catalogue.withLiveChatAllowed(sid, shareRevision, () => live.push(sid));
+      }
+      expect.soft(live).toEqual(grants.slice(1).map(entry => entry.sid));
+      expect(await Promise.all(grants.map(grant => isConversationAllowed({ ...box, ...grant }))))
+        .toEqual([false, false, true]);
+      for (const [index, { sid, shareRevision }] of grants.slice(0, 2).entries()) {
+        const ch = index + 2;
+        broker.say({ t: 'term.open', ch, sid, mode: 'observe', afterSeq: null, receivedSegBytes: 0, shareRevision });
+        await until(() => broker.of('term.opened').some(r => r.ch === ch) || broker.of('err').some(r => r.ch === ch));
+        expect(broker.of('err')).toEqual([]);
+        sessions[index]!.latestSeq = 1;
+        broker.say({ ...credit, ch });
+        await until(() => broker.of('term.out').some(r => r.ch === ch));
+      }
+      expect(broker.of('term.out').map(r => Buffer.from(r.dataB64, 'base64').toString())).toEqual(['terminal', 'live']);
+      const { sid, shareRevision } = grants[1]!;
+      writeFileSync(local.resolveShareAllowlistFilePath(box), JSON.stringify({ version: 4, entries: grants }));
+      for (const read of [readShareAllowlist, local.readShareAllowlist]) expect(read(box).ok).toBe(false);
+      const sent: string[] = [];
+      expect(catalogue.withShareAllowed(sid, () => sent.push('term'), { shareRevision }).allowed).toBe(false);
+      expect(catalogue.withLiveChatAllowed(sid, shareRevision, () => sent.push('live')).allowed).toBe(false);
+      expect(sent).toEqual([]);
+    } finally {
+      runner.stop();
+      effects.dispose();
+      box.dispose();
+    }
+  });
+
   it('connects, persists 0600 status file, reconnects with incremented generation, and stops cleanly', async () => {
     const dir = tempDir();
     const closed: string[] = [];

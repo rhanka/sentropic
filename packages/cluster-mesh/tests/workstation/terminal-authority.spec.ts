@@ -1,0 +1,125 @@
+import { expect, it } from 'vitest';
+import { clearShareOptIn, nativeCatalogueSid, setShareOptIn, withShareGateDecision } from '../../src/workstation/link/index.js';
+import { createStaticTrunkContractProvider } from '../../src/workstation/local/h2a/runtime/remote-agent/trunk-contract.js';
+import { createRemoteAgentSandbox } from './fixtures/remote-agent-sandbox.js';
+import { rollingLink } from './fixtures/rolling-link.js';
+import { observer, open, tick } from './fixtures/terminal-observer.js';
+
+const credit = { ch: 2, receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131_072 };
+
+it.each(['off', 'off/on'])('requires the original share revision under the store lock after %s', async action => {
+  const { client, bridge, catalogue, shot } = observer();
+  const box = createRemoteAgentSandbox();
+  const { send, sent } = await rollingLink({ terminalConsumer: bridge }, 120_000, box);
+  const sid = nativeCatalogueSid('demo');
+  const grant = { configDir: box.configDir, env: box.env, sid, hostGeneration: 'g', incarnation: 'i' };
+  const share = setShareOptIn(grant);
+  if (!share.ok) throw new Error(share.message);
+  catalogue.withShareAllowed = (_, enqueue, frame) => withShareGateDecision({ ...grant, ...frame }, enqueue);
+  let revoked = false;
+  client.snapshot.mockImplementation(async () => {
+    revoked = clearShareOptIn(sid, grant).ok;
+    if (action === 'off/on') revoked &&= setShareOptIn(grant).ok;
+    return shot;
+  });
+  send('term.open', { ch: 2, sid, mode: 'observe', afterSeq: null, receivedSegBytes: 0, shareRevision: share.entry.shareRevision });
+  send('credit', credit);
+  await tick();
+  expect(revoked).toBe(true);
+  expect(sent).toEqual(['err']);
+  expect(bridge.activeChannelCount()).toBe(0);
+});
+
+it.each(['withdrawn', 'expired', 'stopped', 'closed'])('withholds the screen when %s after snapshot', async event => {
+  const { bridge, client, shot, withdraw } = observer();
+  const { send, sent, advance } = await rollingLink({ terminalConsumer: bridge });
+  client.snapshot.mockImplementation(async () => {
+    if (event === 'withdrawn') withdraw();
+    if (event === 'expired') advance(5801, false);
+    if (event === 'stopped') send('bye');
+    if (event === 'closed') send('term.close', { ch: 2, sid: 'session' });
+    return shot;
+  });
+  const { ch, sid, mode, afterSeq, receivedSegBytes, shareRevision } = open(2);
+  send('term.open', { ch, sid, mode, afterSeq, receivedSegBytes, shareRevision });
+  send('credit', credit);
+  await tick();
+  expect(sent.filter(t => t === 'term.opened' || t === 'term.out')).toEqual([]);
+  expect(client.snapshot).toHaveBeenCalledOnce();
+  expect(bridge.activeChannelCount()).toBe(0);
+});
+
+it.each([
+  { kind: 'term.opened', before: [] },
+  { kind: 'term.out', before: ['term.opened'] },
+  { kind: 'err', before: [] },
+  { kind: 'term.close', before: ['term.opened', 'term.out', 'err'] },
+  { kind: 'term.exit', before: ['term.opened', 'term.out'] },
+])('checks authority after encoding $kind at the actual socket handoff', async ({ kind, before }) => {
+  const { bridge, shot, withdraw } = observer();
+  if (kind === 'err') withdraw();
+  if (kind === 'term.exit') shot.state = { ...shot.state, status: 'exited', exit: { exitCode: 0 } };
+  const contract = createStaticTrunkContractProvider();
+  let expired = false;
+  const { send, sent, advance } = await rollingLink({
+    terminalConsumer: bridge, contract: { ...contract, encodeFrame(record) {
+      const frame = contract.encodeFrame(record);
+      if (record.t === kind) {
+        expired = true;
+        advance(5801, false);
+      }
+      return frame;
+    } },
+  });
+  send('term.open', { ch: 2, sid: 'session', mode: 'observe', afterSeq: null, receivedSegBytes: 0, shareRevision: 'rev' });
+  send('credit', credit);
+  await tick();
+  if (kind === 'term.close') bridge.revokeLocal('session');
+  expect(expired).toBe(true);
+  expect(sent).toEqual(before);
+  expect(bridge.activeChannelCount()).toBe(0);
+});
+
+it('does not send the old close on a channel reallocated during encoding', async () => {
+  const { bridge } = observer();
+  const contract = createStaticTrunkContractProvider();
+  const address = { ch: 2, sid: 'session', mode: 'observe', afterSeq: null, receivedSegBytes: 0, shareRevision: 'rev' };
+  let remapped = false;
+  const { send, sent, client } = await rollingLink({
+    terminalConsumer: bridge, contract: { ...contract, encodeFrame(record) {
+      const frame = contract.encodeFrame(record);
+      if (record.t === 'term.close') {
+        send('term.close', { ch: 2, sid: 'session' });
+        send('term.open', address);
+        remapped = true;
+      }
+      return frame;
+    } },
+  });
+  send('term.open', address);
+  await tick();
+  bridge.revokeLocal('session');
+  await tick();
+  expect(remapped).toBe(true);
+  expect(sent).toEqual(['term.opened', 'err', 'term.opened']);
+  expect(bridge.openChannels('session')).toEqual([2]);
+  expect(client.getState()).toBe('ready');
+});
+
+it.each(['term.gap', 'term.opened'])('never sends output if the link refuses %s', async kind => {
+  const { bridge } = observer();
+  const { client, send, sent } = await rollingLink({ terminalConsumer: bridge });
+  const control = client.sendControl.bind(client);
+  let refused = false;
+  client.sendControl = (ch, record) => {
+    if (record.t !== kind) return control(ch, record);
+    refused = true;
+    return false;
+  };
+  send('term.open', { ch: 2, sid: 'session', mode: 'observe', afterSeq: 7, receivedSegBytes: 16384, shareRevision: 'rev' });
+  send('credit', credit);
+  await tick();
+  expect(refused).toBe(true);
+  expect(sent.filter(t => t.startsWith('term.'))).toEqual(kind === 'term.opened' ? ['term.gap'] : []);
+  expect(bridge.activeChannelCount()).toBe(0);
+});
