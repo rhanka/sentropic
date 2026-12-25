@@ -39,6 +39,7 @@
 - [x] Enable both Entropic palettes with the published 0.23 stylesheet used by Svelte 0.74. Select the browser palette before mounting.
 - [x] Replace the proof browser with the authenticated 360 by 640 session screen. Check touch targets, language, geometry and activity coverage. Adapt the candidate driver.
 - [x] Check split storage and sizing, isolated scroll, hostile text, drawer focus, the current draft and the reading position through both return paths.
+- [x] Keep the rail full height when every group is folded. Indent the session labels as well as the groups and distinguish the selected scope.
 - [ ] Exercise pane DOM, Remote catalogue, image contract, login and phone tests. Inspect both themes at 360 by 640 on the final commit.
 
 # Fix: Fingerprint Remote page assets (`fix/remote-page-revalidate`)

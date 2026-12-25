@@ -136,7 +136,11 @@
   ul { list-style: none; padding: 0; margin: 0; }
   li > ul { padding-inline-start: .875rem; }
   .line { display: flex; align-items: center; min-width: 0; border-radius: var(--st-radius-md, .375rem); }
-  .line:has([aria-current]) { background: var(--st-semantic-surface-muted); }
+  .line.st-agentRow { padding-inline-start: 1.25rem; }
+  .line:has([aria-current]) {
+    background: var(--st-component-sideNav-activeBackground, var(--st-semantic-surface-subtle));
+    box-shadow: inset 3px 0 var(--st-semantic-action-primary);
+  }
   button:not([data-session-id]) {
     font: inherit; font-size: .875rem; display: flex; align-items: center; justify-content: center;
     min-width: 44px; min-height: 44px; padding: .25rem; color: inherit; border: 0; background: transparent;

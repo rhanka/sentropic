@@ -20,6 +20,8 @@
 /* What is said of a stop, above its card, keeps away from the side of the screen like the rest of the page. */
 .st-appShell__topChrome > p:not(:empty) { padding: var(--st-spacing-2) var(--st-spacing-4); }
 
+[data-color-mode=dark] .st-appChrome__brandMark { filter: brightness(2.8); }
+
 /* Embedded Elements adapter. Inherit the host theme and its inverse terminal. */
 st-chat-code-workspace {
   --st-terminal-bg: var(--st-semantic-surface-inverse);
@@ -135,17 +137,12 @@ st-chat-composer p { flex: 1 0 100%; }
 @media (max-width: 47.999rem) {
   st-chat-code-workspace > #main-panel { grid-area: 1 / 1; }
   st-chat-code-workspace > aside { grid-area: 1 / 1; z-index: 1; background: var(--st-semantic-surface-default); }
-  st-chat-code-workspace > aside:not([hidden]) + #main-panel:has([slot=empty]:not([hidden])) {
-    grid-area: 2 / 1;
+  /* Folding a group cannot turn a live catalogue into the recovery screen. */
+  st-chat-code-workspace[data-has-sessions=true] > #main-panel:has([slot=empty]:not([hidden])) { display: none; }
+  st-chat-code-workspace[data-has-sessions=false]:has([slot=empty]:not([hidden])) {
+    grid-template-rows: min(48dvh, 19rem) minmax(0, 1fr);
   }
-  st-chat-code-workspace:has([slot=empty]:not([hidden])) { grid-template-rows: auto minmax(0, 1fr); }
-  st-chat-code-workspace:has([slot=empty]:not([hidden])) > aside { max-block-size: 48dvh; }
-  /* Only the empty or unavailable catalogue needs instructions below the rail. */
-  st-chat-code-workspace:has([slot=empty]:not([hidden])):has([data-session-id]:not([aria-disabled])) {
-    grid-template-rows: minmax(0, 1fr);
-  }
-  st-chat-code-workspace:has([data-session-id]:not([aria-disabled])) > #main-panel:has([slot=empty]:not([hidden])) { display: none; }
-  st-chat-code-workspace:has([slot=empty]:not([hidden])):has([data-session-id]:not([aria-disabled])) > aside { max-block-size: none; }
+  st-chat-code-workspace[data-has-sessions=false] > #main-panel:has([slot=empty]:not([hidden])) { grid-area: 2 / 1; }
 }
 #remote-root st-chat-code-workspace > aside.st-appShell__navigationPanel {
   inline-size: 100%;
