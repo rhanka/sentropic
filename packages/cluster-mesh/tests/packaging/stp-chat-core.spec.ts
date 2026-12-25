@@ -22,7 +22,7 @@ describe.skipIf(!enabled)('stp and the installed chat-core', () => {
     // The folder of stp ends at the first `.git` above it: here, this fixture.
     mkdirSync(join(dir, '.git'), { recursive: true });
     const home = mkdtempSync(join(ROOT, 'stp-home-'));
-    const run = spawnSync(process.execPath, [join(dir, 'node_modules/.bin/cluster-mesh-stp'), '-p', 'hello'],
+    const run = spawnSync(process.execPath, [join(dir, 'node_modules/@sentropic/cluster-mesh/dist/workstation/agent-terminal/cli.js'), '-p', 'hello'],
       { cwd: dir, encoding: 'utf8', env: { PATH: process.env.PATH, HOME: home } });
     expect(run.stderr).toContain(REFUSAL);
     expect(run).toMatchObject({ status: 1, stdout: '' });

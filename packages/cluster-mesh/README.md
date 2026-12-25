@@ -901,14 +901,18 @@ the byte twice. The page still controls when it can send a key.
 
 ## Read-only reviews from the stp conductor
 
-Run `cluster-mesh-stp --conductor` in the main clone on Linux. Give the current pane the conductor seat through Swarm. A previous address cannot start reviews.
+Launch stp with `h2a run stp`. Enter the Mistral API key at its hidden prompt or with `/key` in the pane. The detached llm-gateway service uses an encrypted keyring under the stp state directory and stays up while any stp client or request is active. The service shuts down after the configured idle period once both are gone. Use `/model` to choose from the exact Mistral API models.
+
+The pane's bash tool reads the workspace, runs without network access and keeps writes in memory. Use the Git tool for repository history. The pane records tool results in the session journal.
+
+Launch the conductor with `h2a run stp` and pass `--conductor` to the stp profile in the main clone on Linux. Give the current pane the conductor seat through Swarm. A previous address cannot start reviews.
 Use `${XDG_CONFIG_HOME:-$HOME/.config}/sentropic/stp/config.json` and separate UTF-8 briefs of at most 65,536 bytes. Own each regular file, use mode 0600 and avoid symbolic and hard links.
 Replace both model IDs with exact ready catalogue IDs, set the paths and choose a UTC cutoff. Use a dedicated linked worktree on a named branch outside the main checkout and temporary directories.
 
 ```json
 {
   "defaultModel": "conductor-model-id",
-  "loop": { "allowPaid": false, "tokensPerHour": 600000, "tokensPerDay": 6000000 },
+  "loop": { "allowPaid": true, "tokensPerHour": 600000, "tokensPerDay": 6000000 },
   "conductor": {
     "jobs": [
       { "id": "review-001", "worktree": "/home/me/lanes/review", "brief": "/home/me/briefs/review.txt",
@@ -920,7 +924,7 @@ Replace both model IDs with exact ready catalogue IDs, set the paths and choose 
 
 The pane displays the file date, list and total token allowance in English or French. It starts the first unclaimed, unexpired review when the seat covers its duration. Each ID runs at most once while pilot state is retained. Maximum limits are 30 turns, 600,000 tokens and 180 minutes.
 Enable `loop.allowPaid` explicitly for gateway calls, including the conductor's own calls. These calls and full job reservations share the clone's hourly and daily token ceilings. The worker also enforces its worktree budget. A receipt settles reported usage. A confirmed refusal before the first call releases the hold. Missing usage or a crash leaves it charged.
-Before claiming an ID, model discovery can start the private gateway and h2a CLI, open a session, list models and accounts or probe Codex in Bubblewrap, even if discovery later refuses the job, without requesting inference.
+Before claiming an ID, the pilot checks the gateway catalogue and account status. A job whose model is unavailable is refused before the worker launches.
 
 The pane shows progress, the receipt and the audited answer. The model reads the answer as quoted third-party text. Pane input, mail and repository files cannot authorize jobs. The list is unsigned and another process under your account can change it.
 Seat loss, `/loop off`, Ctrl-C or closing the pane requests a stop and prevents further launches in that pane. Restart after changing the list or to resume. Inspect an interrupted job with `cluster-mesh-lane status --name review-001` before assigning a new ID.
