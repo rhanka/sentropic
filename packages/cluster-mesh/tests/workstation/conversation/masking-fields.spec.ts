@@ -1,12 +1,41 @@
 import { expect, it } from 'vitest';
+import { createHash } from 'node:crypto';
+import { screenedSummary } from '../../../src/workstation/conversation/wire-screen.js';
+import { readHeading } from '../../../src/workstation/conversation/pane-title.js';
+import { wireId } from '../../../src/workstation/conversation/wire-text.js';
 import { ClaudeTurns } from '../../../src/workstation/conversation/claude-turns.js';
 import { details, SEND_ANSWERS } from '../../../src/workstation/conversation/approval.js';
 import { findClaudeSession } from '../../../src/workstation/conversation/claude-session.js';
 import { SummaryPublisher } from '../../../src/workstation/conversation/summary.js';
 import { aiTitle, answer, fakeClaude, sample, SESSION, toolResult, toolUse, user } from './fixtures.js';
 import { ask, waiting } from './poll.js';
+import { host, piece } from './plugin-host.js';
 
 const fake = 'plum-orchid';
+
+it('screens raw summary fields even without the title reader', () => {
+  const value = 'token=' + fake;
+  expect(screenedSummary({ name: value, lastLine: value, model: value, served: value }))
+    .toEqual({ name: 'token=[masked]', lastLine: 'token=[masked]' });
+});
+
+it('screens the retained title before the publisher sees it', async () => {
+  const row = aiTitle('password=' + fake);
+  const claude = fakeClaude([row]);
+  const session = (await findClaudeSession(claude.pid, claude))!;
+  const heading = await readHeading(session.transcript!, SESSION, session.cwd, Buffer.byteLength(row), undefined, Infinity);
+  expect(heading?.title?.name).toBe('password=[masked]');
+});
+
+it('keeps random replacements local to one session and never sends a digest of an unsafe id', () => {
+  const id = 'token=' + fake;
+  const safe = wireId(id, SESSION);
+  expect(safe).not.toBe(createHash('sha256').update(id).digest('hex').slice(0, 32));
+  expect(safe).toMatch(/^local:[a-f0-9-]{36}$/);
+  expect(wireId(id, SESSION)).toBe(safe);
+  expect(wireId(id, 'another-session')).not.toBe(safe);
+  expect(wireId(safe, SESSION)).not.toBe(safe);
+});
 const rows = (...lines: string[]) => {
   const turns = new ClaudeTurns(SESSION);
   return lines.flatMap(text => turns.read({ text, bytes: Buffer.byteLength(text), start: 0, oversized: false }));
@@ -49,7 +78,7 @@ it('never restores overwritten JSON fields or escaped credentials from the origi
 });
 
 it('counts the screened bytes for truncated questions, arguments and results', () => {
-  const long = 'token=' + fake + ' ' + 'y'.repeat(20000);
+  const long = 'token=' + fake + '\n' + 'y'.repeat(20000);
   const safe = long.replace(fake, '[masked]');
   const events = rows(user('u', long), toolUse('t', 'call', { text: long }), toolResult('r', 'call', long));
   expect(JSON.stringify(events).includes(fake)).toBe(false);
@@ -59,7 +88,7 @@ it('counts the screened bytes for truncated questions, arguments and results', (
 });
 
 it('screens paragraphs in the same assistant message together', () => {
-  for (const [start, expected] of [['password:', 'password:\n\n[masked]'], ['-----BEGIN PRIVATE KEY-----', '[hidden]']]) {
+  for (const [start, expected] of [['password:', 'password:[masked]'], ['-----BEGIN PRIVATE KEY-----', '[hidden]']]) {
     const message = { role: 'assistant', content: [{ type: 'text', text: start }, { type: 'text', text: fake }] };
     const events = rows(user('u', 'go'), answer('a', '', null, { message }));
     const text = events.map(e => e.kind === 'content_delta' ? e.data.delta : '').join('');
@@ -75,6 +104,62 @@ it('screens tool labels and maps a sensitive identifier consistently across the 
   expect(events[2]?.kind === 'tool_call_result' && events[2].data.toolCallId).toBe(events[0]?.turnId);
 });
 
+it('screens user and tool result blocks joined inside a name and its value', () => {
+  const blocks = ['pa', 'ssword: vio', 'let moon'].map(text => ({ type: 'text', text }));
+  const message = { role: 'user', content: blocks };
+  const events = rows(user('q', '', { message }), toolUse('c', 't', {}), toolResult('r', 't', blocks));
+  expect(events[0]?.data).toMatchObject({ metadata: { text: 'password: [masked]' } });
+  expect(events.at(-1)?.data).toMatchObject({ output: 'password: [masked]' });
+});
+
+it('keeps paragraph boundaries when joining would hide the start of a standalone token', () => {
+  const content = ['Intro', 'glpat-' + 'z'.repeat(16), 'Done'].map(text => ({ type: 'text', text }));
+  const events = rows(user('q', '', { message: { role: 'user', content } }),
+    toolUse('c', 't', {}), toolResult('r', 't', content));
+  const text = 'Intro\n[masked]\nDone';
+  expect(events[0]?.data).toMatchObject({ metadata: { text } });
+  expect(events.at(-1)?.data).toMatchObject({ output: text });
+  const mixed = [...content, { type: 'text', text: '\ntoken=mist' }];
+  const all = rows(user('q', '', { message: { role: 'user', content: mixed } }),
+    toolUse('c', 't', {}), toolResult('r', 't', mixed), answer('a', '', null, { message: { role: 'assistant', content: mixed } }));
+  for (const item of [all[0], all.at(-2), all.at(-1)]) {
+    const safe = JSON.stringify(item?.data);
+    expect(safe).not.toMatch(/zzzz|mist/);
+    expect(safe.match(/\[masked\]/g)).toHaveLength(2);
+  }
+});
+
+it('never publishes a later live block in place of an earlier held credential', () => {
+  const turns = new ClaudeTurns(SESSION);
+  const read = (text: string) => turns.read({ text, bytes: text.length, start: 0, oversized: false });
+  read(user('q', 'go', { promptId: 'prompt-1' }));
+  expect(turns.preview(sample('password: vio'))).toEqual([]);
+  expect(turns.preview(sample('let moon ', { block: 1, end: true }))).toEqual([]);
+  const content = ['password: vio', 'let moon '].map(text => ({ type: 'text', text }));
+  const [event] = read(answer('a', '', null, { message: { role: 'assistant', content } }));
+  expect(event?.data).toEqual({ delta: 'password: [masked]' });
+});
+
+it('never offers an isolated suffix to a poll that missed the first text block', async () => {
+  const plugin = host();
+  plugin.ask();
+  const blocks: number[] = [];
+  plugin.afterRename(() => { blocks.push(plugin.read().block); });
+  plugin.beforePiece(async i => { if (i) await plugin.advance(200); });
+  await plugin.run([piece('password: vio'), piece('let moon ', 1), { kind: 'tool', index: 2 }]);
+  await plugin.advance(200);
+  expect(blocks).toContain(0);
+  expect(blocks).not.toContain(1);
+  expect(plugin.early).toEqual([]);
+});
+
+it('screens short client flags in permission labels and never offers exact approval for edited commands', () => {
+  const command = 'curl -u admin:violet https://api.invalid';
+  const request = details({ ...ask, id: SESSION, input: { command } }, '/work');
+  expect(request?.content.target).toBe('curl -u [masked] https://api.invalid');
+  expect(request?.exact).toBeUndefined();
+});
+
 it('screens permission arguments before labels, scope and escaped cuts', async () => {
   const { put, poll, sent, last } = await waiting();
   const input = { command: 'token=' + fake + ' run', description: 'password: ' + fake + ' again',
@@ -82,12 +167,24 @@ it('screens permission arguments before labels, scope and escaped cuts', async (
   put({}, { input });
   await poll();
   expect(JSON.stringify(sent).includes(fake)).toBe(false);
-  expect(last()).toMatchObject({ target: 'token=[masked] run', scope: 'token=[masked]' });
+  expect(last()).toMatchObject({ target: 'token=[masked]', scope: 'token=[masked]' });
   expect(last().detail).toContain('password: [masked]');
   expect(SEND_ANSWERS).toBe(false);
   const id = '11111111-2222-4333-8444-555555555555';
   const request = details({ ...ask, id, input: { command: input.command } }, '/work');
   expect(request?.exact).toBeUndefined();
+});
+
+it('preserves an open tool pairing across random id eviction', () => {
+  const turns = new ClaudeTurns(SESSION);
+  const read = (text: string) => turns.read({ text, bytes: text.length, start: 0, oversized: false });
+  read(user('q', 'go'));
+  const id = 'token=violet';
+  const [call] = read(toolUse('c', id, {}));
+  for (let i = 0; i < 8200; i++) wireId('local:' + i, SESSION);
+  const [result] = read(toolResult('r', id, 'visible'));
+  expect(call?.kind === 'tool_call_start' && call.data.toolCallId).not.toBe(wireId(id, SESSION));
+  expect(result?.data).toMatchObject({ toolCallId: call?.kind === 'tool_call_start' && call.data.toolCallId, output: 'visible' });
 });
 
 it('screens composed permission labels before clipping them', () => {
