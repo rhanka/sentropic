@@ -101,7 +101,7 @@ const isInterrupt = (bytes: Uint8Array) => bytes.length === 1 && bytes[0] === 0x
 /** The button of each way out. The list has its own. */
 const WAYS = { retry: 'terminal.retry', take: 'terminal.retry', reconnect: 'link.reconnect', reload: 'refused.reload' } as const;
 /** What the status can say while the person has control. */
-const HELD: readonly MessageKey[] = ['control.granted', 'control.unsure', 'control.requesting', 'terminal.inputChecking', 'terminal.resuming', 'terminal.opening'];
+const HELD: readonly MessageKey[] = ['control.granted', 'control.unsure', 'control.requesting', 'terminal.inputChecking', 'terminal.resuming', 'terminal.behindKeys', 'terminal.opening'];
 /** What did not arrive, as the workstation repaired the terminal or as a text was on its way, until the line is over. */
 const MISSED: readonly MessageKey[] = ['terminal.inputMissed', 'terminal.interruptRefused', 'terminal.interruptBehind'];
 /** What closes the keys, said next to them. */
@@ -239,6 +239,9 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   // opening. Infinity: its word on what is lost, then the whole screen. That word can wait until the program is quiet, and
   // no other output stands for it.
   let behind = 0;
+  // This word, or this screen, does not come: the page offers to open the terminal again.
+  let stuck = false;
+  let limit: ReturnType<typeof setTimeout> | undefined;
   let inSeq = 0;
   let ackThrough = 0;
   // `missed` says that it did not arrive. `lines` is the opening that it left in, and `needs` what a refusal says is still to come there, as in `behind`.
@@ -260,12 +263,22 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   // How many times the terminal was emptied: what was on its way to it before says nothing of what is there since.
   let emptied = 0;
   const reopen = action(options.toolbar ?? view, 'terminal.retry', () => {
-    if (mapped || ended || disposed) return;
+    if ((mapped && !stuck) || ended || disposed) return;
     if (refused?.way === 'reload') { doc.defaultView!.location.reload(); return; }
     if (refused?.way === 'reconnect' && options.reconnect) {
       setText(status, 'link.connecting');
       refresh();
       options.reconnect();
+      return;
+    }
+    if (stuck) {
+      if (!leaveOpen()) return;
+      // Nothing was cut. On a new channel the workstation sends its screen at once, and control is asked for again.
+      fenceWrites('control.lost-link');
+      lost = undefined;
+      dropHalf();
+      mapped = false;
+      request();
       return;
     }
     if (refused || leaveOpen()) request();
@@ -279,6 +292,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     if (shows(outputStatus, 'terminal.noAnswer')) outputStatus.textContent = '';
     if (doc.activeElement === reopen) close.focus();
     reopen.hidden = true;
+    stuck = false;
   }
 
   function uncover(now: boolean) {
@@ -349,6 +363,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
 
   /** What the status says of an open terminal: « You have control » only while a key would arrive, on the output of now. */
   function standing(): MessageKey {
+    if (stuck) return epoch === undefined ? watching() : 'terminal.behindKeys';
     if (epoch === undefined) return lost ?? (uncertain ? 'control.unsure' : watching());
     if (uncertain) return 'control.unsure';
     if (syncing) return 'terminal.inputChecking';
@@ -359,7 +374,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
 
   /** The same, for who has no control and asked for none. */
   function watching(): MessageKey {
-    return opening.going ? 'terminal.opening' : 'control.released';
+    return stuck ? 'terminal.behind' : opening.going ? 'terminal.opening' : 'control.released';
   }
 
   function takeName(): MessageKey {
@@ -478,7 +493,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
   }
 
   /** Some output was lost: the workstation sends its whole screen again, and this page draws it. */
-  const repairing = () => behind > 0 || !!recovery || applying;
+  const repairing = () => (mapped && behind > 0) || !!recovery || applying;
   const canType = () => mapped && !repairing() && inControl();
   /** Control is there, and the keys open by themselves once the terminal has caught up. */
   const catchingUp = () => mapped && repairing() && inControl();
@@ -558,8 +573,34 @@ export function openTerminal(parent: HTMLElement, options: Options) {
     answering &&= !enabled;
   }
 
+  /**
+   * What closes the keys during a repair ends with what the workstation sends, and with nothing else. It can keep that for
+   * itself as long as its program writes: after this long without a step forward the page says so, and leaves a way out.
+   */
+  function limitRepair(forward = false) {
+    const lasts = repairing() && !onHold && !ended && !disposed;
+    if (lasts && (stuck || (limit && !forward))) return;
+    clearTimeout(limit);
+    limit = undefined;
+    if (lasts) {
+      limit = setTimeout(() => {
+        limit = undefined;
+        stuck = true;
+        setText(reopen, 'terminal.retry');
+        reopen.hidden = false;
+        if (!waiting) say(standing());
+        refresh();
+      }, OPEN_TIMEOUT_MS);
+      (limit as unknown as { unref?: () => void }).unref?.();
+    } else if (stuck) {
+      settleOpen();
+      if (shows(status, 'terminal.behind')) setText(status, standing());
+    }
+  }
+
   function refresh() {
     settleWish();
+    limitRepair();
     if (mapped && epoch !== undefined && !waiting && !onHold && HELD.some((message) => shows(status, message))) setText(status, standing());
     // With a doubt, control can be there with its typing closed: one gesture opens it again.
     const held = epoch !== undefined && !uncertain;
@@ -1347,6 +1388,8 @@ export function openTerminal(parent: HTMLElement, options: Options) {
           try { data = atob(frame.dataB64); } catch { return; }
           const bytes = Uint8Array.from(data, (char) => char.charCodeAt(0));
           opening.goOn();
+          // Its word does not come with the output that the program goes on writing.
+          if (behind !== Infinity) limitRepair(true);
           if (recovery) {
             const pending = recovery;
             if (frame.seg !== pending.parts.length || pending.length + bytes.length > 4194304 ||
@@ -1577,6 +1620,7 @@ export function openTerminal(parent: HTMLElement, options: Options) {
       stopRequest?.abort();
       submission.lose();
       promptBar.dispose();
+      clearTimeout(limit);
       clearTimeout(rest);
       surface.dispose();
       view.remove();

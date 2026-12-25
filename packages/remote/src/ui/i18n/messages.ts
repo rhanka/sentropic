@@ -349,6 +349,15 @@ export const messages = {
   'terminal.minutes': { en: 'for {count} min', fr: 'depuis {count} min' },
   'terminal.away': { en: 'Workstation away. This terminal resumes when it returns.', fr: 'Poste absent. Ce terminal reprendra à son retour.' },
   'terminal.resuming': { en: 'Resuming terminal…', fr: 'Reprise du terminal…' },
+  // A repair that lasts. The button next to them opens the terminal again.
+  'terminal.behind': {
+    en: 'The terminal is behind. Try again: it opens with its screen of now.',
+    fr: 'Le terminal a du retard. Réessaie\u00a0: il s’ouvre avec son écran de maintenant.',
+  },
+  'terminal.behindKeys': {
+    en: 'The terminal is behind and its keys stay closed. Try again: it opens with its screen of now, then take control again.',
+    fr: 'Le terminal a du retard et ses touches restent fermées. Réessaie\u00a0: il s’ouvre avec son écran de maintenant, puis reprends le contrôle.',
+  },
   'terminal.ended': { en: 'Session ended', fr: 'Session terminée' },
   'terminal.keyRevoked': { en: 'The workstation key was revoked.', fr: 'La clé du poste a été révoquée.' },
   'terminal.restrictionPending': { en: 'Remote access is blocked while the site saves a restriction.', fr: 'L’accès distant est bloqué pendant que le site enregistre une restriction.' },
@@ -458,7 +467,7 @@ export const messages = {
   'chat.approval': { en: 'A permission is pending.', fr: 'Une autorisation est en attente.' },
   'chat.waiting': { en: 'This session waits for your answer: give it in the terminal.', fr: 'Cette session attend ta réponse : donne-la dans le terminal.' },
   'chat.busy': { en: 'Waiting for the agent to accept input.', fr: 'En attente que l’agent accepte ta saisie.' },
-  'chat.late': { en: 'Wait for the terminal to catch up.', fr: 'Attends que le terminal rattrape son retard.' },
+  'chat.late': { en: 'Nothing leaves before the terminal has caught up.', fr: 'Rien ne part avant que le terminal ait rattrapé son retard.' },
   'chat.pending': { en: 'Waiting for workstation confirmation…', fr: 'En attente de confirmation du poste…' },
   'chat.oversize': { en: 'Message too large for the connection. Shorten it and retry.', fr: 'Message trop long pour la connexion. Raccourcis-le puis réessaie.' },
   'chat.refused': { en: 'Request refused. Check control and try again.', fr: 'Demande refusée. Vérifie le contrôle et réessaie.' },
