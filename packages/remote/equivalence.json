@@ -335,6 +335,7 @@
     "tests/ui-language.test.ts",
     "tests/workflow-contract.test.ts",
     "tests/workstation-cut.test.ts",
+    "tests/workstation-gone.test.ts",
     "tests/workspace-catalogue.test.ts",
     "tests/workspace-verifier.test.ts"
   ],
