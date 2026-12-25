@@ -29,11 +29,15 @@ export const messages = {
   'stop.explain': { en: 'Cuts remote access here. To reopen it, you will need your passkey.', fr: 'Coupe l’accès distant ici. Pour rouvrir, il faudra ta passkey.' },
   'stop.signedOut': { en: 'Not stopped: your session ended. Sign in, then stop again.', fr: 'Pas arrêté : ta session a expiré. Connecte-toi, puis arrête de nouveau.' },
   'stop.unconfirmed': { en: 'Stop unconfirmed. Try again. On the workstation: h2a remote kill', fr: 'Arrêt non confirmé. Réessaie. Sur le poste : h2a remote kill' },
-  'stop.noAnswer': { en: 'No answer: everything may not be stopped. Try again, or run on your workstation: h2a remote kill', fr: 'Pas de réponse\u00a0: tout n’est peut-être pas arrêté. Réessaie, ou lance sur ton poste\u00a0: h2a remote kill' },
+  // Next to « not recorded yet »: the page goes on by itself, and nobody has to wait for it.
+  'stop.noAnswer': {
+    en: 'No answer: everything may not be stopped. This page sends the stop again by itself. You can also run on your workstation: h2a remote kill',
+    fr: 'Pas de réponse\u00a0: tout n’est peut-être pas arrêté. Cette page renvoie l’arrêt toute seule. Tu peux aussi lancer sur ton poste\u00a0: h2a remote kill',
+  },
   'stop.refused': { en: 'The site refused this stop. Stop everything again.', fr: 'Le site a refusé cet arrêt. Arrête tout de nouveau.' },
   'stop.lifted': { en: 'This stop has been lifted since.', fr: 'Cet arrêt a été levé depuis.' },
   'stop.notSent': { en: 'The stop was not sent.', fr: 'L’arrêt n’a pas été envoyé.' },
-  // The site cut everything, and writes it after: until then a restart could forget it.
+  // Until the site has written it, a restart could forget it: the page keeps it and sends it again.
   'stop.writing': { en: 'Stopping, not recorded yet…', fr: 'Arrêt en cours, pas encore enregistré…' },
   'stop.done': { en: 'You stopped everything', fr: 'Tu as tout arrêté' },
   'stop.doneAt': { en: 'You stopped everything at {time}', fr: 'Tu as tout arrêté à {time}' },

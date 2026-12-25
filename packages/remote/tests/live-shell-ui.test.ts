@@ -52,7 +52,9 @@ function makeFetch(responses: Record<string, { status: number; body?: unknown }>
     const method = (init?.method ?? 'GET').toUpperCase();
     calls.push({ url, method, credentials: init?.credentials });
     const match = responses[`${method} ${url}`] ?? { status: 404 };
-    return new Response(match.body === undefined ? null : JSON.stringify(match.body), {
+    // An answer to a stop names the one it answers.
+    const orderId = new Headers(init?.headers).get('idempotency-key') ?? undefined;
+    return new Response(match.body === undefined ? null : JSON.stringify({ ...match.body as object, orderId }), {
       status: match.status, headers: { 'content-type': 'application/json' },
     });
   }) as typeof fetch;
@@ -381,7 +383,7 @@ test('should reconnect with bounded backoff, confirm Stop all, and build CSP-cle
   const fixture = desktopFixture();
   const { fetchImpl, calls } = makeFetch({
     'GET /auth/session': { status: 200, body: sessionOk },
-    'POST /api/v1/kill': { status: 200, body: { fenced: true, persisted: true, workstationAcked: true, stateGeneration: '12' } },
+    'POST /api/v1/kill': { status: 200, body: { ok: true, fenced: true, persisted: true, enforced: true, stateGeneration: '12' } },
   });
   const delays: number[] = [];
   const callbacks: (() => void)[] = [];
@@ -623,7 +625,7 @@ test('should disarm Stop all confirmation on reconnect so stale arming cannot tr
   const fixture = desktopFixture();
   const { fetchImpl, calls } = makeFetch({
     'GET /auth/session': { status: 200, body: sessionOk },
-    'POST /api/v1/kill': { status: 200, body: { fenced: true, persisted: true, workstationAcked: false, stateGeneration: '9' } },
+    'POST /api/v1/kill': { status: 200, body: { ok: true, fenced: true, persisted: true, enforced: true, stateGeneration: '9' } },
   });
   const shell = await bootstrapRemoteShell(fixture.root, {
     fetchImpl, connect: fixture.connect, terminal: fixture.terminal,
