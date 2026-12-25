@@ -1753,10 +1753,16 @@ export class RemoteBroker {
 
   /** Called synchronously from the locked renewal, after merging all restrictions. */
   reconfirmObservations(): void {
-    if (!this.#accepting || !this.isAuditHealthy()) return;
+    if (!this.#accepting) return;
     for (const node of this.#nodes.values()) {
       for (const channel of node.channels) {
-        if (!channel.waitingForObserve || channel.waitingForObserve === 'catalogue' || !this.#base(channel.browser).ok) continue;
+        if (!channel.waitingForObserve) continue;
+        const base = this.#base(channel.browser);
+        if (!base.ok) {
+          if (terminalRestriction(base.reason)) this.#endObservation(channel, base.reason);
+          continue;
+        }
+        if (channel.waitingForObserve === 'catalogue' || !this.isAuditHealthy()) continue;
         // A redial still owes its first verified list. Neither this transition
         // nor the list grants authority: every forward and relay checks it live.
         channel.waitingForObserve = 'catalogue';
@@ -1801,6 +1807,8 @@ export class RemoteBroker {
       if (channel.mapping) {
         this.#release(channel, 'released');
         this.#unmap(channel, true);
+        // A failed close drops the link synchronously. Keep the catalogue
+        // hold until the replacement has supplied its own checked list.
         if (channel.node.link !== link) return;
       }
       channel.waitingForObserve = undefined;

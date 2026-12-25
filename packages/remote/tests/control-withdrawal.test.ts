@@ -879,6 +879,25 @@ test('a returning link cannot take a new cursor or send credit before its first 
   assert.deepEqual(owner.socket.all('err').map(f => f.resuming), [true, true]);
 });
 
+test('a failed close during reconfirmation still requires the next link’s first verified list', async () => {
+  const { h, node, owner } = await verifying();
+  owner.open(node);
+  owner.send({ t: 'credit', ch: 2, receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 4, sendLimitBytes: 8192 });
+  h.broker.invalidateAuthorizations('authority-expired');
+  const write = node.socket.write;
+  node.socket.write = frame => frame.t !== 'term.close' && write(frame);
+  h.broker.reconfirmObservations();
+  assert.equal(node.socket.closed, 'disconnected');
+  const next = h.workstation(null);
+  const finish = next.stage([h.row(terminal, { workspaceId: 'lab' })]);
+  finish();
+  assert.deepEqual(next.socket.all('term.open'), []);
+  assert.deepEqual(next.socket.all('credit').filter(f => f.ch !== 1), []);
+  await settle();
+  assert.equal(opens(next, terminal.sid), 1);
+  assert.equal(next.socket.all('credit').filter(f => f.ch !== 1).length, 1);
+});
+
 test('a list disabling a held share ends it even while the next workspace query is unanswered', async () => {
   const { h, node, owner, check } = await verifying();
   owner.open(node);

@@ -1,3 +1,29 @@
+# Feature: Resume opens, gaps and stop state after a database silence (`fix/remote-m1a-resume-ui`)
+
+## Objective
+- [x] M1a follows #1356 at `14deb12b37`. Keep a first open pending through a lost database connection, report only missing output and confirm a saved stop immediately.
+
+## Scope / Guardrails
+- [x] One branch, pinned local images, no public ports, one test process under `nice -n 19`, `ENV=test-remote-m1a`. Stop below 42 GiB free. Draft only, production needs owner approval.
+
+## Branch Scope Boundaries
+- **Allowed Paths**: `BRANCH.md`, `packages/remote/src/broker/**`, `packages/remote/src/server/**`, `packages/remote/src/main.ts`, `packages/remote/tests/**`, `packages/remote/README.md`, `packages/remote/Makefile`, `packages/remote/equivalence.json`
+- **Forbidden Paths**: `Makefile`, `docker-compose*.yml`, `.cursor/rules/**`, `.github/**`, `packages/cluster-mesh/**`
+- **Conditional Paths**: `packages/remote/src/ui/terminal/view.ts` for loss notification only, with ds review
+
+## Plan / Todo
+- [x] A quarantine at release produced no exit in `observe-gate.test.ts`. Recheck definitive restrictions even when replay is blocked. Round 6 already moved the hold clear past the link check. Restoring the old order in disposable test storage made `control-withdrawal.test.ts` catch an early open.
+- [ ] Exercise recovery, explicit restrictions and workstation errors in `observe-gate.test.ts`. Check the real clock and recovery path in `migration-job-pg.test.ts`.
+- [ ] Test a first open across a locked renewal and a delayed list, including withdrawal and duplicate requests, in `migration-job-pg.test.ts`.
+- [ ] Check the delivered cursor and screen recovery on the wire and in the browser.
+- [ ] Verify stop confirmation on two live sockets before the next heartbeat in `migration-job-pg.test.ts`.
+- [ ] Run typecheck, lint, the full Remote suite and both PostgreSQL suites serially. Check the complete branch with harness.
+
+## Feedback Loop
+- [x] BRM1A-EX1 updates the package Makefile's exact pass count with new PostgreSQL cases. Revert with those tests.
+- [x] BRM1A-EX2 updates only the relocation digests for changed Remote files. Revert with the matching files.
+- [x] UI wording and ordering from round 6 NB-4 remain with ds.
+
 # Feature: Remote survives a short database outage (`fix/remote-db-outage-resilience`)
 
 ## Objective
