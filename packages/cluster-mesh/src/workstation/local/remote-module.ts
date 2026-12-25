@@ -21,7 +21,8 @@ export async function disableRemoteModule(env: RemoteEnvironment, stopOwned?: ()
   try { disableRemoteControlServing(choice.root, Date.now(), 'down'); latched = true; }
   catch { /* A storage fault must not prevent the live stop. */ }
   const result = await stopDetachedRunner({ ...address, reason: 'down' });
-  if (choice.unconfirmed || !latched || (!result.stopped && runnerMayBeRunning(address))) {
+  if (choice.unconfirmed || !latched || (result.response?.ok === false && result.response.reason === 'handler-failed') ||
+      (!result.stopped && runnerMayBeRunning(address))) {
     throw new LocalRefusal('remote-stop-unconfirmed');
   }
 }

@@ -322,7 +322,9 @@ export async function drainRemoteUpRunnerForCli(
   // runner it could start using again.
   active = null;
   try {
-    return await runner.drain(reason, options);
+    const report = await runner.drain(reason, options);
+    if (report.stopUnconfirmed) throw new Error("stop-unconfirmed: Remote may restart. Retry remote down.");
+    return report;
   } finally {
     dispose();
   }
