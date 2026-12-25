@@ -22,6 +22,7 @@ Join the session, the face and the hands of `stp` in one program, `cluster-mesh-
   - `packages/cluster-mesh/tests/storage/cold-workspace.sh`
   - `package-lock.json` (through the make targets of the repository)
   - `packages/cluster-mesh/src/workstation/lane-pilot/**`, `packages/cluster-mesh/tests/workstation/lane-pilot-policy.spec.ts`, `packages/cluster-mesh/README.md` (lot C)
+  - `packages/llm-mesh/{src,tests}/**`, `packages/llm-mesh/README.md`, `packages/llm-gateway/{src,tests}/**`, `packages/cluster-mesh/src/{shared,workstation/host-profiles,workstation/local/h2a/runtime/mcp}/**`, `packages/cluster-mesh/CHANGELOG.md` (lot 1 of `.tmp/rv/stp-mesh/DESIGN.md`: one engine, our bash, models through llm-mesh only)
 - **Forbidden Paths (must not change in this branch)**:
   - `Makefile`, `docker-compose*.yml`, `.cursor/rules/**`, `.github/**`
 - **Conditional Paths (allowed only with explicit exception when not already listed in Allowed Paths)**:
@@ -57,6 +58,7 @@ Join the session, the face and the hands of `stp` in one program, `cluster-mesh-
 - [ ] `STPA-FL17` — `attention`: MINOR-8R, `diff.external`, the filters and the drivers named by a repository still start inside the closed space. Opinion: not for a conductor; warn before daily use of `run`.
 - [ ] `STPA-FL18` — `attention`: MINOR-N4, the last call can pass the budget of tokens and a failed call counts none; deleting a journal or moving the clock forward empties the hour. Opinion: accepted, the 30 turns stay a hard limit.
 - [ ] `STPA-FL19` — `attention`: MINOR-N5, the private gateway stays open while another stp uses it, and outlives its keeper if that one is killed. Opinion: check at the end of the trial; compare the start time in `readRunning` before any use without a person.
+- [ ] `STPA-FL21B` — `attention`: lot 1 is proved with a provider double and a bash double (219 tests). Not verified: the packed `@sentropic/bash` 0.1.0, a real Mistral call, a real pane. Three reviews: `.h2a/REVIEW-LOT1-R{1,2,3}.md`, the last one approves.
 - [ ] `STPA-FL20` — `attention`: `validate-local-scheduler` failed twice here (jobs 158867107668 and 158884175655), each time with `undefined` in place of `interrupted`. The branch is not the cause: the tested archive has the same sha256 `62bc30185982b4137edfae55959c577f33eecfe1f0541ae00afb2aab330883b6` in the green run of main (job 158846987930). The runner says `running` before it listens for a stop. Corrected on `fix/local-scheduler-stop`, a separate PR; no repeated run here.
 - [ ] `STPA-FL21` — `attention`: `validate-remote` (job 158884175977) ran out of memory (4 GB) while npm installed the archives. Probable cause, not proven: Remote keeps chat-core 0.3.4 and the peer asked for 0.3.6, not published. The range now starts at 0.3.4 and stp refuses to start under 0.3.6. If this job stays red, it is reproduced before any other change; no limit is raised.
 - [ ] `STPA-FL22` — `attention`: `decision-metering.test.ts` failed once (job 158887830235); this branch changes neither this test nor the code of the api. Corrected with `STPA-FL20` in the separate PR; no repeated run here.
