@@ -37,6 +37,7 @@ describe('conversation agreement', () => {
     expect(CONVERSATION_TERMS_TEXT).toContain('free sentences');
     expect(CONVERSATION_TERMS_TEXT).toContain('values continued on the next line');
     expect(CONVERSATION_TERMS_TEXT).toMatch(/terminal view.*raw/i);
+    expect(CONVERSATION_TERMS_TEXT).toMatch(/person in control.*single-choice.*once.*decline.*phone.*No permanent permission/);
     expect(HISTORY_CONSENT).not.toBe('unmasked-history-v1');
   });
 
@@ -168,7 +169,7 @@ describe('conversation agreement', () => {
     ask.mockResolvedValue('accepted');
     const result = await on(true);
     expect(result).toMatchObject({ ok: true, warning: [
-      expect.stringMatching(/already written and to come.*masked.*unrecognized secrets.*terminal view.*raw/i),
+      expect.stringMatching(/already written and to come.*phone.*No permanent permission.*masked.*unrecognized secrets.*terminal view.*raw/i),
     ] });
     expect(await allowed(readShareOptIn({ ...where, sid: share.sid })!.shareRevision)).toBe(true);
   });

@@ -193,6 +193,7 @@
   - [x] Bump `packages/cluster-mesh` to `0.52.0` (`BRCV-EX5`).
   - [x] CI of #1358: the phone answer reaches the trunk through its entry point; both consumer lists follow.
   - [x] CI of #1358: the packed vectors expect the longer permission records (grant, `answers`, `words`).
+  - [x] Phone answers, container trial: 1,030 of 1,030 in conversation and 4 of 4 in phone-answers, types and lint without error (the trial had the phone wording of `packages/remote`, which this branch does not carry).
   - [ ] Final gate step 1: create/update PR using `BRANCH.md` text as PR body (source of truth).
   - [ ] Final gate step 2: run/verify branch CI on that PR and resolve remaining blockers.
   - [ ] Final gate step 3: once UAT + CI are both `OK`, commit removal of `BRANCH.md`, push, and merge.

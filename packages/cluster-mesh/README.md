@@ -25,6 +25,40 @@ The short status line includes the reason for an unexpected stop. For example,
 `link=stopped:hard-expired` indicates that the agreement expired. An ordinary
 `down` leaves the line at `link=stopped`.
 
+### Answering from a phone
+
+With a compatible Remote site, workstation host and Claude live-text plugin,
+the phone in control can answer a pending request on its conversation card.
+The session must share the conversation under `masked-history-v3`. Sharing
+only the terminal gives no answer cards. The site must bind the grant to
+this phone and session, and the host must confirm the current control lease.
+
+Check the full request, including any flags. For Bash, Edit, Write and
+WebFetch, choose **Yes, this time** or **No**. For one single-choice
+question, pick one option or **Do not answer**. A choice applies to that
+request only. It sends no keystrokes and saves no permission. Use the
+terminal for plans, other tools, masked or incomplete requests and any
+card without choices. A decision already made in the terminal stands.
+
+**Sent…** means the phone is waiting. **Answer handed to Claude** means
+the plugin took the answer. Check the terminal for the tool result. If
+delivery is unknown, check there before doing anything else. The phone
+does not resend the answer automatically.
+
+To pause phone answers for all sessions using this workstation configuration,
+run these commands as the workstation user in the same environment as Remote.
+
+```sh
+dir="${XDG_CONFIG_HOME:-$HOME/.config}/sentropic/live-text"
+mkdir -p -m 700 "$dir"
+touch "$dir/answers.off"
+```
+
+Remote, the terminal and conversation notices stay available. The marker
+blocks new answers and prompts withdrawal of pending files. It cannot undo
+an answer already taken. To resume, run `unlink "$dir/answers.off"` in
+the same shell, reopen the conversation and use a fresh request.
+
 ## Renewing a Remote pairing
 
 **Before upgrading h2a to 1.0, let each workstation complete one renewal
