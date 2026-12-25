@@ -19,9 +19,16 @@ function start(recoveryRequired = false) {
   const clock = new Clock();
   const state = new InMemoryControlStateStore({ now: clock.now, initial: { recoveryRequired } });
   const audit = new BrokerAudit({ log() {}, metric() {}, audit: { isReady: () => true, append: async () => {} } });
-  const broker = new RemoteBroker(clock, audit, { controlState: state });
+  let replaced = false;
+  const broker = new RemoteBroker(clock, audit, { controlState: state, isSuperseded: () => replaced });
   return {
     broker, state,
+    /** Another server takes its place. */
+    replace() {
+      replaced = true;
+      broker.invalidateAuthorizations('superseded');
+      broker.releaseAllLeases();
+    },
     workstation() {
       const socket = new Socket<TrunkFrame>();
       const link = broker.connectTrunk(attachment, socket, () => true)!;
@@ -30,7 +37,8 @@ function start(recoveryRequired = false) {
       link.receive({ v: 1, ch: 1, s: 2, catSeq: 2, t: 'cat.snapshot.end', nodeId: attachment.nodeId, snapId: 'list',
         partCount: 1, totalRows: 1, truncatedRows: 0 }, 180);
       return {
-        opens: () => socket.all('term.open').length,
+        /** The openings that the site asked it for: the last record that the page has. */
+        asked: () => socket.all('term.open').map(({ afterSeq }) => afterSeq),
         /** It opens the terminal that the site asked for, and its program writes. */
         writes(text: string) {
           const { ch } = socket.last('term.open');
@@ -76,37 +84,49 @@ function page(t: TestContext, site: ReturnType<typeof start>) {
   };
 }
 
-test('a terminal that was open when the site stopped comes back by itself, once its lock is lifted and its workstation is there', async (t) => {
-  const p = page(t, start());
-  const before = p.now.site.workstation();
-  p.pump();
-  button(p.root, 'Unnamed session').click();
-  p.pump();
-  before.writes('before');
-  p.pump();
-  assert.deepEqual([p.shown().status, p.shown().text], ['Viewing only', 'before']);
-
-  // It starts again, and locks. It says so again and again, and its workstation is not there.
-  const site = start(true);
-  p.now.cut();
-  p.now.site = site;
-  p.retry();
-  for (let time = 0; time < 4; time++) {
+for (const way of ['stops, and starts again locked', 'gives its place to another server, which starts locked', 'locks while it runs']) {
+  test(`a terminal comes back by itself when its site ${way}, once a person lifts the lock and its workstation is there`, async (t) => {
+    let site = start();
+    const p = page(t, site);
+    const before = site.workstation();
     p.pump();
-    assert.deepEqual(p.shown(), { status: en('refused.recovery-required'), text: '', open: ['Back to the list', 'Try again'] });
-    site.broker.refreshConnState();
-  }
+    button(p.root, 'Unnamed session').click();
+    p.pump();
+    before.writes('before');
+    p.pump();
+    assert.deepEqual([p.shown().status, p.shown().text], ['Viewing only', 'before']);
 
-  // A person lifts the lock, then the workstation comes back with its first list.
-  const lifted = await site.state.permit('resume-after-unclean', site.state.snapshot().stateGeneration, 'key');
-  assert.equal(lifted.ok, true);
-  site.broker.refreshConnState();
-  p.pump();
-  assert.equal(p.shown().status, en('terminal.cut'));
-  const back = site.workstation();
-  p.pump();
-  back.writes('after');
-  p.pump();
-  assert.deepEqual([p.shown().status, p.shown().text, back.opens()], ['Viewing only', 'after', 1]);
-  assert.ok(p.shown().open.includes('Take control'));
-});
+    if (way.startsWith('locks')) {
+      await site.state.restrict('recovery_required');
+      site.broker.refreshConnState();
+    } else {
+      if (way.startsWith('gives')) {
+        site.replace();
+        p.pump();
+        assert.deepEqual([p.shown().status, p.shown().text], [en('terminal.resuming'), 'before']);
+      }
+      site = start(true);
+      p.now.cut();
+      p.now.site = site;
+      p.retry();
+    }
+    // The site says its lock again and again.
+    for (let time = 0; time < 4; time++) {
+      p.pump();
+      assert.deepEqual(p.shown(), { status: en('refused.recovery-required'), text: '', open: ['Back to the list', 'Try again'] });
+      site.broker.refreshConnState();
+    }
+
+    assert.equal((await site.state.permit('resume-after-unclean', site.state.snapshot().stateGeneration, 'key')).ok, true);
+    site.broker.refreshConnState();
+    p.pump();
+    assert.equal(p.shown().status, en('terminal.cut'));
+    // Then the workstation comes back with its first list.
+    const back = site.workstation();
+    p.pump();
+    back.writes('before, and after');
+    p.pump();
+    assert.deepEqual([p.shown().status, p.shown().text, back.asked()], ['Viewing only', 'before, and after', [null]], 'asked for once, with all of its lines');
+    assert.ok(p.shown().open.includes('Take control'));
+  });
+}
