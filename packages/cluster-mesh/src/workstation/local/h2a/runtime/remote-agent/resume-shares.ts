@@ -1,0 +1,142 @@
+import { createHash } from "node:crypto";
+import { lstatSync, type BigIntStats } from "node:fs";
+import { lstat } from "node:fs/promises";
+import { findClaudeSession, type ClaudeSession } from "../../../../conversation/claude-session.js";
+import type { RemoteEnvironment } from "../../../remote-setting.js";
+import { isInternalCompanionNativeId } from "./catalogue.js";
+import type { RemoteNativeInventory, RemoteNativeInventoryReader, RemoteNativeSessionSnapshot } from "./catalogue-watch.js";
+import { bindResumedShares, readShareAllowlist, shareStoreStamp } from "./share-allowlist.js";
+import { nativeCatalogueSid } from "./wire-ids.js";
+
+export type FindClaude = (pid: number) => Promise<ClaudeSession | null>;
+
+function findOwner(owner: RemoteNativeSessionSnapshot, env: RemoteEnvironment, find?: FindClaude) {
+  if (!owner.pid || owner.pid <= 1 || !Number.isSafeInteger(owner.pid)) return null;
+  return find ? find(owner.pid) : findClaudeSession(owner.pid, { env });
+}
+
+/** No transcript bytes or display names. Only a checked, live session can name the file. */
+function fingerprint(session: ClaudeSession, stat: BigIntStats): string | undefined {
+  const file = session.transcript;
+  if (!file || !stat.isFile() || Number(stat.uid) !== process.getuid?.() || (stat.mode & 0o022n) ||
+      stat.nlink !== 1n || stat.birthtimeNs <= 0n ||
+      Number(stat.dev) !== file.dev || Number(stat.ino) !== file.ino) return;
+  return createHash("sha256").update(JSON.stringify([session.sessionId, session.cwd,
+    file.path, String(stat.dev), String(stat.ino), String(stat.birthtimeNs)])).digest("hex");
+}
+
+async function proofFor(owner: RemoteNativeSessionSnapshot, session: ClaudeSession | null) {
+  if (!session?.transcript || (session.route && session.route.client !== owner.id)) return;
+  try { return fingerprint(session, await lstat(session.transcript.path, { bigint: true })); }
+  catch { return; }
+}
+
+export async function claudeProof(owner: RemoteNativeSessionSnapshot, env: RemoteEnvironment, find?: FindClaude) {
+  try { return await proofFor(owner, await findOwner(owner, env, find)); }
+  catch { return; }
+}
+
+function owners(inventory: RemoteNativeInventory) {
+  const bySid = new Map<string, RemoteNativeSessionSnapshot | undefined>();
+  if (inventory.complete) for (const row of inventory.sessions) {
+    const sid = nativeCatalogueSid(row.id);
+    bySid.set(sid, bySid.has(sid) || row.status !== "running" || isInternalCompanionNativeId(row.id) ? undefined : row);
+  }
+  return bySid;
+}
+
+export function sameOwner(owner: RemoteNativeSessionSnapshot, next?: RemoteNativeSessionSnapshot): boolean {
+  return !!next && next.status === "running" && next.id === owner.id && next.socketPath === owner.socketPath &&
+    next.pid === owner.pid && next.startedAt === owner.startedAt && next.generation === owner.generation &&
+    next.incarnation === owner.incarnation;
+}
+
+interface ResumeOptions {
+  readonly env: RemoteEnvironment;
+  readonly configDir?: string;
+  readonly find?: FindClaude;
+  readonly read: RemoteNativeInventoryReader;
+  readonly signal?: AbortSignal;
+  readonly current: () => boolean;
+  readonly aliases: (id: string) => readonly string[];
+  readonly revoked: (owner: RemoteNativeSessionSnapshot) => boolean;
+  readonly captureOnly?: boolean;
+}
+
+/** Count all running owners, including excluded or revoked duplicates. Only
+ * process metadata and file identities are needed, never transcript content. */
+async function inspect(inventory: RemoteNativeInventory, options: ResumeOptions, needProof: boolean) {
+  const bySid = owners(inventory);
+  const byProof = new Map<string, RemoteNativeSessionSnapshot | undefined>();
+  const evidence = new Map<RemoteNativeSessionSnapshot, string>();
+  const sessions = new Map<RemoteNativeSessionSnapshot, ClaudeSession>();
+  if (needProof) {
+    const running = inventory.sessions.filter(row => row.status === "running");
+    const counts = new Map<string, number>();
+    let failed = false;
+    for (let offset = 0; offset < running.length; offset += 8) {
+      if (!options.current()) return;
+      await Promise.all(running.slice(offset, offset + 8).map(async row => {
+        let session;
+        try { session = await findOwner(row, options.env, options.find); }
+        catch { failed = true; return; }
+        if (!session) return;
+        sessions.set(row, session);
+        counts.set(session.sessionId, (counts.get(session.sessionId) ?? 0) + 1);
+        const proof = await proofFor(row, session);
+        if (proof) evidence.set(row, proof);
+      }));
+      if (failed) return;
+    }
+    for (const [owner, proof] of evidence) {
+      const eligible = bySid.get(nativeCatalogueSid(owner.id)) === owner && counts.get(sessions.get(owner)!.sessionId) === 1;
+      byProof.set(proof, !eligible || byProof.has(proof) ? undefined : owner);
+    }
+  }
+  return { bySid, byProof, evidence, sessions };
+}
+
+/** A terminal with no evidence stays on its exact tuple. Activation can learn
+ * evidence there. Only an already proven conversation can move to a new ID. */
+export async function verifyAutomaticShares(inventory: RemoteNativeInventory, options: ResumeOptions) {
+  const denied = new Map<string, string>();
+  if (!inventory.complete || !options.current()) return denied;
+  const stamp = shareStoreStamp(options);
+  const grants = readShareAllowlist(options);
+  if (!grants.ok || !grants.file.entries.length) return denied;
+  const initial = new Map(grants.file.entries.map(entry => [entry.sid, entry]));
+  const proofs = new Map<string, number>();
+  for (const { claudeProof } of grants.file.entries) {
+    if (claudeProof) proofs.set(claudeProof, (proofs.get(claudeProof) ?? 0) + 1);
+  }
+  const needProof = !!options.captureOnly || proofs.size > 0;
+  const first = await inspect(inventory, options, needProof);
+  if (!first || !options.current()) return denied;
+  const latest = needProof ? await options.read({ env: options.env, signal: options.signal }) : inventory;
+  if (!latest.complete || !options.current()) return denied;
+  const second = needProof ? await inspect(latest, options, true) : first;
+  if (!second || !options.current()) return denied;
+  return bindResumedShares({ ...options, stamp, match(grant) {
+    const before = initial.get(grant.sid);
+    if (!before || grant.shareRevision !== before.shareRevision || grant.claudeProof !== before.claudeProof ||
+        grant.hostGeneration !== before.hostGeneration || grant.incarnation !== before.incarnation) return;
+    if (options.captureOnly && grant.claudeProof) return;
+    const exact = first.bySid.get(grant.sid);
+    const proof = grant.claudeProof ?? (options.captureOnly && exact ? first.evidence.get(exact) : undefined);
+    if (options.captureOnly && !proof) return;
+    if (proof && (proofs.get(proof) ?? 0) > (grant.claudeProof ? 1 : 0)) return;
+    const owner = proof ? first.byProof.get(proof) : exact;
+    const next = proof ? second.byProof.get(proof) : second.bySid.get(grant.sid);
+    if (!owner || !next || !sameOwner(owner, next) || options.revoked(owner)) return;
+    if (proof) {
+      const original = first.sessions.get(owner);
+      const session = second.sessions.get(next);
+      if (!original || !session?.transcript || original.pid !== session.pid || original.procStart !== session.procStart) return;
+      // Check the last possible file replacement inside the exclusions lock.
+      const stat = lstatSync(session.transcript.path, { bigint: true, throwIfNoEntry: false });
+      if (!stat || fingerprint(session, stat) !== proof) return;
+    }
+    return { sid: nativeCatalogueSid(owner.id), generation: owner.generation, incarnation: owner.incarnation,
+      proof, aliases: options.aliases(owner.id) };
+  } });
+}
