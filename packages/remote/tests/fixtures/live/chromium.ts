@@ -14,12 +14,12 @@ import type { BrowserContextOptions, Page } from 'playwright';
 import type { MondayRuntimeDeps } from '../../../src/main.ts';
 import { InMemoryControlStateStore } from '../../../src/server/control-state-store.ts';
 import { createEdge } from '../../browser-gate/edge.ts';
-import { liveRuntime } from './runtime.ts';
+import { liveRuntime, siteKeys } from './runtime.ts';
 
 const certificates = fileURLToPath(new URL('../../browser-gate/certificates.sh', import.meta.url));
 
 // A locked state, on the row the claimed generation of the live runtime writes.
-export const locked = (latch: 'recoveryRequired' | 'killed' | 'quarantined') => new InMemoryControlStateStore({
+export const locked = (latch: 'killed' | 'quarantined') => new InMemoryControlStateStore({
   initial: { brokerGeneration: 1, bootId: 'boot-test', runState: 'running', [latch]: true },
 });
 /** The wide, the tablet and the phone width, in the folder the browser target mounts. */
@@ -50,7 +50,16 @@ export async function swipe(page: Page, from: { readonly x: number; readonly y: 
 
 export async function liveBrowser(t: TestContext, overrides: MondayRuntimeDeps = {}, locale = 'fr-CA', colorScheme: 'light' | 'dark' = 'light',
   screen: BrowserContextOptions = { viewport: { width: 1440, height: 900 } }) {
-  const live = await liveRuntime(t, { REMOTE_PUBLIC_PORT: '8080' }, undefined, overrides);
+  const keys = siteKeys();
+  const start = (cookie?: string) => liveRuntime(t, { REMOTE_PUBLIC_PORT: '8080' }, undefined, overrides, keys, cookie);
+  const live = await start();
+  // Keep the edge, the open page and its sealed cookie across the server replacement.
+  const restart = async () => {
+    const stopped = live.stop();
+    live.clock.advance(5_000);
+    await stopped;
+    return start(live.headers().cookie);
+  };
   const origin = live.config.base.publicOrigin;
   const issuer = live.config.base.oidcIssuer;
   const hosts = { remote: new URL(origin).host, issuer: new URL(issuer).host };
@@ -89,5 +98,5 @@ export async function liveBrowser(t: TestContext, overrides: MondayRuntimeDeps =
   await page.goto(origin + '/');
   await confirmPasskey(page);
   await page.locator('header.st-appChrome').waitFor();
-  return { live, dropConnections, page, context, origin, provider, confirmPasskey };
+  return { live, restart, dropConnections, page, context, origin, provider, confirmPasskey };
 }
