@@ -74,6 +74,58 @@ interface OrderReceipt {
   readonly generation: string;
   readonly outcome: 'applied';
   readonly revoked?: readonly string[];
+  /** `false` on a release that found no numbered stop after the previous release. Absent on older receipts. */
+  readonly attributed?: boolean;
+}
+
+const canonicalGeneration = /^(0|[1-9][0-9]{0,18})$/u;
+
+/** §4: the last applied release and the stop it leaves attributable. */
+export interface StopSelection {
+  /** Greatest generation of an applied reactivate, or 0. */
+  readonly releasedThrough: bigint;
+  /** Greatest applied stop strictly after that release, if the history is consistent. */
+  readonly orderId?: string;
+  /** `false` when a receipt has a non-canonical, duplicate or future generation. */
+  readonly consistent: boolean;
+}
+
+/**
+ * One decision for both stores. Only applied stops and releases count;
+ * quarantine, unquarantine, object order, boot numbers and wall time are
+ * ignored. A stop at or before the last release can never be displayed or
+ * acknowledged again, even while a later unnumbered stop holds the latch.
+ * `floor` is a release boundary already accepted: an older row never lowers it.
+ */
+export function selectStop(orders: Readonly<Record<string, OrderReceipt>>, rowGeneration: number,
+  floor = 0n): StopSelection {
+  let releasedThrough = floor;
+  let consistent = Number.isSafeInteger(rowGeneration) && rowGeneration >= 0;
+  const ceiling = consistent ? BigInt(rowGeneration) : 0n;
+  const seen = new Set<bigint>();
+  const stops: Array<[string, bigint]> = [];
+  for (const [id, receipt] of Object.entries(orders)) {
+    if (receipt?.outcome !== 'applied' || (receipt.operation !== 'killed' && receipt.operation !== 'reactivate')) continue;
+    if (typeof receipt.generation !== 'string' || !canonicalGeneration.test(receipt.generation)) {
+      consistent = false;
+      continue;
+    }
+    const generation = BigInt(receipt.generation);
+    if (generation > ceiling || seen.has(generation)) consistent = false;
+    seen.add(generation);
+    if (receipt.operation === 'reactivate') {
+      if (generation > releasedThrough) releasedThrough = generation;
+    } else stops.push([id, generation]);
+  }
+  let orderId: string | undefined;
+  let latest = -1n;
+  for (const [id, generation] of stops) {
+    if (generation > releasedThrough && generation <= ceiling && generation > latest) {
+      latest = generation;
+      orderId = id;
+    }
+  }
+  return { releasedThrough, consistent, ...(consistent && orderId !== undefined && { orderId }) };
 }
 
 export interface RestrictOptions {
@@ -227,9 +279,16 @@ export const controlStateRestrictSql =
 export function controlStatePermitSql(latch: ControlLatch): string {
   // The passkey can reopen only the authenticated links the stop detached.
   // Capture their keys before clearing linked_keys in this same CAS.
+  // A release lifts an attributable stop only if a numbered stop was applied
+  // after the previous release. An older site's unnumbered stop leaves none.
+  const generationOf = (alias: string) =>
+    `case when ${alias}.value->>'generation' ~ '^[0-9]{1,18}$' then (${alias}.value->>'generation')::bigint end`;
+  const attributed = "exists (select 1 from jsonb_each(control_orders) s where s.value->>'operation' = 'killed' " +
+    "and s.value->>'outcome' = 'applied' and " + generationOf('s') + ' > coalesce((select max(' + generationOf('r') + ') ' +
+    "from jsonb_each(control_orders) r where r.value->>'operation' = 'reactivate' and r.value->>'outcome' = 'applied'), 0))";
   const reopen = latch === 'killed'
     ? ", 'reopenedAt', $5::timestamptz, 'resumeKeys', case when not quarantined then " +
-      "(select jsonb_agg(distinct value) from jsonb_each_text(linked_keys)) end"
+      "(select jsonb_agg(distinct value) from jsonb_each_text(linked_keys)) end, 'attributed', " + attributed
     : '';
   return 'update remote.v1_control_state set ' +
     latch + ' = false, ' +
@@ -326,6 +385,7 @@ export class InMemoryControlStateStore implements ControlStateStore {
   };
   readonly #orders = new Map<string, OrderReceipt>();
   #orderId?: string;
+  #releasedThrough = 0n;
   receipt(id: string) { return this.#orders.get(id); }
   readonly #revoked = new Set<string>();
   #overlapObserved = false;
@@ -371,7 +431,8 @@ export class InMemoryControlStateStore implements ControlStateStore {
       persisted: this.#dbAvailable,
       ...(killed && this.#orderId && { orderId: this.#orderId }),
       updatedAtMs: this.#updatedAtMs,
-      ...(this.#lastStop && { lastStop: this.#lastStop }),
+      // A stop with no attributable order shows neither its order nor a time.
+      ...(this.#lastStop && (!killed || this.#orderId) && { lastStop: this.#lastStop }),
       fencedThroughGeneration: this.#fencedThroughGeneration,
       brokerGeneration: this.#brokerGeneration,
       bootId: this.#bootId,
@@ -408,8 +469,18 @@ export class InMemoryControlStateStore implements ControlStateStore {
       this.#runState = row.run_state ?? this.#runState;
       this.#updatedAtMs = toNumber(row.updated_at_ms) || this.#now();
       this.#lastStop = readLastStop(row.last_stop) ?? this.#lastStop;
+      if (row.control_orders) {
+        for (const [id, receipt] of Object.entries(row.control_orders)) this.#orders.set(id, receipt);
+        this.#selectStop();
+      }
     }
     for (const fp of row.revoked_node_fingerprints ?? []) this.#revoked.add(fp);
+  }
+
+  #selectStop(): void {
+    const selection = selectStop(Object.fromEntries(this.#orders), this.#stateGeneration, this.#releasedThrough);
+    this.#releasedThrough = selection.releasedThrough;
+    this.#orderId = this.#latches.killed ? selection.orderId : undefined;
   }
 
   async schemaCompatible(): Promise<boolean> {
@@ -442,6 +513,7 @@ export class InMemoryControlStateStore implements ControlStateStore {
     expectedStateGeneration: number,
     currentKeyFingerprint: string,
     caller?: ControlCaller,
+    orderId: string = randomUUID(),
   ): Promise<Permitted> {
     if (this.#revoked.has(currentKeyFingerprint)) {
       return { ok: false, reason: op === 'unquarantine' ? 'key-rotation-required' : 'public-key-revoked' };
@@ -460,9 +532,16 @@ export class InMemoryControlStateStore implements ControlStateStore {
     const target = permitTarget[op];
     if (!latchFlag(this.#latches, target)) return { ok: false, reason: 'invalid-state' };
     if (this.#stateGeneration !== expectedStateGeneration) return { ok: false, reason: 'refused-state-changed' };
+    const attributed = op === 'reactivate' ? { attributed: selectStop(Object.fromEntries(this.#orders),
+      this.#stateGeneration, this.#releasedThrough).orderId !== undefined } : {};
     this.#latches[target] = false;
     this.#stateGeneration += 1;
     this.#updatedAtMs = this.#now();
+    this.#orders.set(orderId, { operation: op, generation: String(this.#stateGeneration), outcome: 'applied', ...attributed });
+    if (op === 'reactivate') {
+      this.#releasedThrough = BigInt(this.#stateGeneration);
+      this.#orderId = undefined;
+    }
     this.#observer?.('local');
     return { ok: true, stateGeneration: this.#stateGeneration };
   }
@@ -526,6 +605,7 @@ export class PgControlStateStore implements ControlStateStore {
   #lastStop?: LastStop;
   #orders: Record<string, OrderReceipt> = {};
   #orderId?: string;
+  #releasedThrough = 0n;
   receipt(id: string) { return Object.hasOwn(this.#orders, id) ? this.#orders[id] : undefined; }
   #loaded = false;
   #dbReachable = true;
@@ -557,6 +637,10 @@ export class PgControlStateStore implements ControlStateStore {
     let orderId = killed ? this.#orderId : undefined;
     for (const [id, order] of this.#pending) if (order.latch === 'killed') orderId = id;
     const quarantined = this.#latches.quarantined || pending.some(order => order.latch === 'quarantined');
+    // Saved time belongs to the durable attributed stop only: never to a
+    // pending order, never to a stop the last release already lifted.
+    const pendingStop = pending.some(order => order.latch === 'killed');
+    const timed = !killed || (this.#latches.killed && this.#orderId !== undefined && !pendingStop);
     return Object.freeze({
       mode: modeOf(killed, quarantined),
       stateGeneration: this.#stateGeneration,
@@ -567,7 +651,7 @@ export class PgControlStateStore implements ControlStateStore {
       persisted: !this.pendingRestrictive(),
       ...(orderId && { orderId }),
       updatedAtMs: this.#updatedAtMs,
-      ...(this.#lastStop && { lastStop: this.#lastStop }),
+      ...(this.#lastStop && timed && { lastStop: this.#lastStop }),
       fencedThroughGeneration: this.#fencedThroughGeneration,
       brokerGeneration: this.#brokerGeneration,
       bootId: this.#bootId,
@@ -770,19 +854,17 @@ export class PgControlStateStore implements ControlStateStore {
   #mergeRow(row: DurableControlRow): void {
     const rowGen = toNumber(row.state_generation);
     if (rowGen >= this.#stateGeneration) {
+      if (row.killed !== undefined) this.#latches.killed = row.killed;
       if (row.control_orders) {
         this.#orders = row.control_orders;
         // JSONB object order carries no chronology. A takeover also advances
         // state_generation, so the current stop may predate that generation.
-        if (row.killed && (!this.#orderId || rowGen > this.#stateGeneration)) {
-          this.#orderId = undefined;
-          for (const [id, receipt] of Object.entries(this.#orders)) {
-            if (receipt.operation === 'killed' && (!this.#orderId ||
-              Number(receipt.generation) > Number(this.#orders[this.#orderId].generation))) this.#orderId = id;
-          }
-        }
+        // Every accepted full row selects again: a stop that the last release
+        // lifted is never shown while a later unnumbered stop holds the latch.
+        const selection = selectStop(row.control_orders, rowGen, this.#releasedThrough);
+        this.#releasedThrough = selection.releasedThrough;
+        this.#orderId = this.#latches.killed ? selection.orderId : undefined;
       }
-      if (row.killed !== undefined) this.#latches.killed = row.killed;
       if (row.quarantined !== undefined) this.#latches.quarantined = row.quarantined;
       this.#overlapObserved ||= Boolean(row.overlap_observed);
       for (const id of this.#pending.keys()) {
