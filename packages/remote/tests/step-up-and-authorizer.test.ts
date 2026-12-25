@@ -516,6 +516,12 @@ test('SAT-06: write-ahead audit outage fails mutating ops closed, releases lease
   await drained;
 });
 
+function assertServingAfter(frames: BrowserFrame[], sequence: number) {
+  const state = frames.findLast(f => f.t === 'conn.state');
+  assert.ok(state && state.s > sequence, 'the challenged socket received a new conn.state');
+  assert.deepEqual([state.mode, state.latches, state.brokerFencePending], ['full', [], false]);
+}
+
 test('SAT-07, SAT-09 & SAT-11: 2FA-gated recovery over the live socket, revokeKey permanence, quarantine recovery, CSWSH guards', async () => {
   const clock = new Clock();
   clock.advance(startMs);
@@ -715,6 +721,7 @@ test('SAT-07, SAT-09 & SAT-11: 2FA-gated recovery over the live socket, revokeKe
   const react = await requestRecoveryChallenge('reactivate');
   const reactivateOk = await executeRecovery('reactivate', react.ws, react.chal, jti1, '/api/v1/reactivate');
   assert.equal(reactivateOk.status, 200);
+  assertServingAfter(react.ws.frames, react.chal.s);
   assert.equal(controlState.isOperational(), true);
 
   // SAT-09 part A: an unquarantine challenge cannot be executed via /api/v1/reactivate...
@@ -736,6 +743,7 @@ test('SAT-07, SAT-09 & SAT-11: 2FA-gated recovery over the live socket, revokeKe
   const q = await requestRecoveryChallenge('unquarantine');
   const qRecoverOk = await executeRecovery('unquarantine', q.ws, q.chal, jti2, '/api/v1/quarantine/recover');
   assert.equal(qRecoverOk.status, 200);
+  assertServingAfter(q.ws.frames, q.chal.s);
   assert.equal(controlState.isOperational(), true);
 
   // SAT-07 part B: kill with `{ revokeKey: true }` permanently blocks reactivation on the same key even with 2FA.
@@ -1262,7 +1270,6 @@ test('MAJOR-5: a fence move during the CAS republishes the committed state witho
   await h.controlState.restrict('killed', { reason: 'owner-kill' });
   const c = h.mint('reactivate');
   h.putProof(jti1, c.ws, c.chal);
-  const seenBefore = c.ws.frames.length;
   // Move the authorization fence while the CAS is in flight: step 7 passed,
   // but step 9 must see the move.
   const origPermit = h.controlState.permit.bind(h.controlState);
@@ -1275,8 +1282,7 @@ test('MAJOR-5: a fence move during the CAS republishes the committed state witho
   assert.equal(res.status, 200);
   assert.equal((await res.json() as { control: string }).control, 'active');
   assert.equal(h.controlState.snapshot().mode, 'active');
-  const republished = c.ws.frames.slice(seenBefore).filter((f) => f.t === 'conn.state');
-  assert.ok(republished.length > 0, 'conn.state is republished after the fence move');
+  assertServingAfter(c.ws.frames, c.chal.s);
   await h.broker.drain();
   h.clock.advance(5_000);
 });

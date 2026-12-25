@@ -978,6 +978,7 @@ async function recoveryPage(t: TestContext, live: LiveRuntime, op: 'reactivate')
   assert.deepEqual(state.latches, ['killed']);
   assert.equal(state.recoveryAvailable, true);
   return {
+    socket,
     state,
     async start() {
       socket.send(JSON.stringify({ v: 1, s: 1, t: 'ctl.recover', ch: 0, op }));
@@ -997,11 +998,16 @@ async function recover(t: TestContext, live: LiveRuntime, op: 'reactivate', beat
   assert.equal(start.status, 303);
   await (beat ? beat() : sleep(2_200)); // An unchanged heartbeat must preserve the challenge.
   assert.equal((await live.request(live.provider.approve(start.headers.get('location')!, beat ? live.clock.now() : Date.now()))).status, 303);
+  // The broker can publish the release before the HTTP response arrives.
+  const frames: BrowserFrame[] = [];
+  page.socket.on('message', data => frames.push(JSON.parse(String(data))));
   const response = await live.request('/api/v1/reactivate', {
     method: 'POST', body: JSON.stringify({ recoveryChallengeId: challenge.recoveryChallengeId }),
   });
   assert.equal(response.status, 200);
   assert.deepEqual((await response.json()).latches, []);
+  await eventually(async () => frames.some(f => f.t === 'conn.state' && f.mode === 'full' &&
+    f.latches.length === 0 && f.brokerFencePending === false), 'no serving conn.state on the recovery socket');
   assert.equal((await health(live, 'readyz/control')).status, 200);
   return page.state;
 }
