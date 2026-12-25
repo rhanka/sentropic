@@ -12,6 +12,7 @@ import type { ClaudeSession } from './claude-session.js';
 import { readPage } from './snapshot.js';
 import { wellFormed } from './wire-text.js';
 import { screenedSummary } from './wire-screen.js';
+import { screened } from './masking.js';
 import type { Current, Handoff } from './handoff.js';
 
 export interface SummaryTarget {
@@ -41,7 +42,12 @@ function label(text: string, max: number, ids: string[]): string {
   return Array.from(value).slice(0, max).join('');
 }
 
-type Binding = { session: ClaudeSession; cleared: boolean; title?: PaneTitle };
+type Binding = { session: ClaudeSession; cleared: boolean; revision: string; title?: PaneTitle; line?: string; boundary?: number };
+
+function sameSource(a: ClaudeSession, b: ClaudeSession) {
+  return a.pid === b.pid && a.procStart === b.procStart && a.sessionId === b.sessionId && a.cwd === b.cwd &&
+    a.transcript?.ino === b.transcript?.ino && a.transcript?.dev === b.transcript?.dev;
+}
 
 function emptySummary(session: ClaudeSession, target: SummaryTarget, name = 'Claude Code') {
   const state = states.has(session.status) ? session.status : 'unknown';
@@ -69,13 +75,20 @@ async function summary(binding: Binding, target: SummaryTarget, polls: QuietPoll
       return !('model' in facts);
     });
   if (!page || page.retry) return null;
+  if (page.boundary < (binding.boundary ?? 0)) {
+    binding.title = undefined;
+    binding.line = undefined;
+  }
+  binding.boundary = page.boundary;
   const heading = await readHeading(session.transcript, session.sessionId, session.cwd, page.boundary, binding.title, deadline);
   if (heading?.title) binding.title = heading.title;
   const ids = [session.sessionId, target.sid, target.shareRevision, ...page.events.map(event => event.turnId)
     .filter(id => id.length >= 8)];
-  const name = label(heading?.title?.name ?? '', 80, ids) || label(heading?.prompt ?? '', 80, ids) || 'Claude Code';
+  const chosen = session.nameSource === 'user' ? session.name ?? '' : '';
+  const name = label(chosen, 80, ids) || label(binding.title?.name ?? '', 80, ids) ||
+    label(heading?.prompt ?? '', 80, ids) || 'Claude Code';
   // A verified title can precede the first message. Take no content from an unverified page.
-  if (!page.verified) return heading?.title ? emptySummary(session, target, name) : null;
+  if (!page.verified) return binding.title ? emptySummary(session, target, name) : null;
   let last = '';
   let appending = false;
   for (const event of page.events) {
@@ -180,6 +193,13 @@ export class SummaryPublisher {
       const record = screenedSummary(minuteUpdate(prior, next, elapsed));
       const stamp = JSON.stringify(record);
       if (this.#previous.get(target.sid) === stamp || this.#stopped) return;
+      // A rename can change during the transcript read or a slow inbox sample.
+      const bound = this.#sessions.get(target.sid)?.session;
+      if (bound?.nameSource === 'user' && this.#samples.has(target.sid)) {
+        const current = await this.find(target.pid, bound);
+        if (!current || !sameSource(bound, current) || current.nameSource !== 'user' ||
+            (current.name && screened(current.name)) !== bound.name) return;
+      }
       await target.handoff(current => {
         if (!this.#stopped && this.send(record, current)) {
           this.#previous.set(target.sid, stamp);
@@ -214,8 +234,10 @@ export class SummaryPublisher {
         }
         const cleared = !!bound && (bound.sessionId !== session.sessionId ||
           (bound.procStart === session.procStart && !!previous?.cleared));
-        const title = bound?.pid === session.pid && bound.procStart === session.procStart ? previous?.title : undefined;
-        const binding = { session, cleared, title };
+        const keep = previous && previous.revision === target.shareRevision && sameSource(previous.session, session);
+        // No unscreened session title in the map shared across watches.
+        const safe = { ...session, name: session.name && screened(session.name) };
+        const binding: Binding = { ...(keep ? previous : {}), session: safe, cleared, revision: target.shareRevision };
         // Leave room for a missed inventory, even if the next one is entirely different.
         this.#sessions.delete(target.sid);
         this.#sessions.set(target.sid, binding);

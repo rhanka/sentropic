@@ -22,6 +22,7 @@ export interface ClaudeSession {
   readonly route?: { client: string; base: string };
   readonly sessionId: string;
   readonly name?: string;
+  readonly nameSource?: 'user' | 'auto';
   /** As Claude Code writes it: idle, busy, waiting or shell. */
   readonly status: string;
   readonly statusUpdatedAt?: number;
@@ -127,6 +128,7 @@ async function sessionOf(pid: number, options: ClaudeSessionOptions, bound: bool
   return { pid, sessionId, ...config.binding, ...(config.route ? { route: config.route } : {}), cwd, procStart: ticks, path, status: typeof record.status === 'string' ? record.status : '',
     ...(typeof record.statusUpdatedAt === 'number' ? { statusUpdatedAt: record.statusUpdatedAt } : {}),
     ...(typeof record.waitingFor === 'string' ? { waitingFor: record.waitingFor } : {}),
+    ...(record.nameSource === 'user' || record.nameSource === 'auto' ? { nameSource: record.nameSource } : {}),
     ...(typeof name === 'string' && name.trim() ? { name: name.trim() } : {}) };
 }
 
