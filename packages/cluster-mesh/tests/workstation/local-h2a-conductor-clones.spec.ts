@@ -1,22 +1,24 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { conductorSeatActors, fixtureCommit } from './fixtures/conductor-seat-store.js';
 import { switchAgent } from '../../src/workstation/local/h2a/runtime/agent-switch.js';
 import { recordStop } from '../../src/workstation/local/h2a/runtime/drumbeat/registry.js';
 import { drumbeatTick } from '../../src/workstation/local/h2a/runtime/drumbeat/watch.js';
 import { auditTempUsage } from '../../src/workstation/local/h2a/runtime/temp-audit.js';
+import { canonicalWorkPath, isSystemTempPath } from '../../src/workstation/local/h2a/runtime/scoped-temp.mjs';
 import { observeProcess } from '../../src/workstation/local/h2a/runtime/handover/admission.js';
 import { writePresence } from '../../src/workstation/local/h2a/runtime/local-files/presence.js';
-import { grantConductorSeat, revokeConductorSeat } from '../../src/workstation/local/h2a/runtime/governance/operator-seat-grant.js';
+import { captureLegacyClaimCutoff, grantConductorSeat, revokeConductorSeat } from '../../src/workstation/local/h2a/runtime/governance/operator-seat-grant.js';
 import { reconcileDeadConductorClaim } from '../../src/workstation/local/h2a/runtime/governance/reconcile.js';
 import { resolveSeatWorkspace, transferConductorSeat } from '../../src/workstation/local/h2a/runtime/governance/seat-conductor.js';
 import { localStorePaths, presenceFile } from '../../src/workstation/local/h2a/runtime/local-files/paths.js';
 import { authorizeMcpVibeDelegation, hasCloserConductor } from '../../src/workstation/local/h2a/runtime/governance/vibe-delegation.js';
-import { durableWorkspaceId } from '../../src/workstation/local/h2a/runtime/identity/workspace-id.js';
-import { handleConductor, handleConductorAsync, handleConductorClaim, handleConductorLaunch,
+import { durableWorkspaceId, legacyPathWorkspaceId } from '../../src/workstation/local/h2a/runtime/identity/workspace-id.js';
+import { checkConductorClaim, handleConductor, handleConductorAsync, handleConductorClaim, handleConductorLaunch,
   handleConductorLaunchCheck, handleConductorLaunchCheckAsync } from '../../src/workstation/local/h2a/runtime/mcp/handlers.js';
 import { createMcpServer, type McpServer } from '../../src/workstation/local/h2a/runtime/mcp/server.js';
 
@@ -32,6 +34,7 @@ vi.mock('node:fs', async (original) => {
 });
 
 const tmp = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'tmp');
+const cache = join(homedir(), '.cache');
 const servers: McpServer[] = [];
 let scratch: string;
 beforeEach(() => {
@@ -52,8 +55,23 @@ afterEach(() => {
 
 const refused = /requires a live conductor or swarm/;
 const ambiguous = { conductor: null, reason: 'claim-clone-ambiguous' };
-function fixture(count = 2) {
-  const { dir, root, grantor, repos, agents: [a, b, c] } = conductorSeatActors(scratch, count);
+// Only the audit needs a non-system-temp store. Other tests run executables that /dev/shm may forbid.
+function auditScratch() {
+  if (!isSystemTempPath(canonicalWorkPath(scratch))) return scratch;
+  for (const parent of ['/dev/shm', cache]) {
+    if (isSystemTempPath(canonicalWorkPath(parent))) continue;
+    try {
+      if (parent === cache) mkdirSync(parent, { recursive: true });
+      const dir = mkdtempSync(join(parent, 'conductor-audit-'));
+      onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+      return dir;
+    } catch { /* try the next writable parent */ }
+  }
+  throw new Error('no writable directory outside the host temp dir');
+}
+
+function fixture(count = 2, base = scratch) {
+  const { dir, root, grantor, repos, agents: [a, b, c] } = conductorSeatActors(base, count);
   const [{ path: main, id: workspaceId }, { path: copy, id }] = repos;
   expect(id).toMatch(/^ws:[a-f0-9]{64}$/);
   expect(id).toBe(workspaceId);
@@ -266,6 +284,23 @@ describe.skipIf(process.platform !== 'linux')('one conductor per local clone', (
 });
 
 describe.skipIf(process.platform !== 'linux')('delegation boundaries', () => {
+  it('lets the main conductor and CONTROL delegate into an occupied linked worktree inside main', () => {
+    const { main, a, b, c, grantor, open, grant } = fixture(3);
+    const linked = join(main, 'tmp', 'wt'), sub = join(linked, 'sub'), lane = join(main, 'fresh');
+    execFileSync('git', ['-C', main, 'worktree', 'add', '--quiet', '--detach', linked, 'HEAD']);
+    mkdirSync(sub);
+    const holder = open(a, main), control = open(grantor, main);
+    grant(a, main);
+    open(b, linked);
+    for (const caller of [holder, control]) {
+      for (const target of [linked, sub]) expect.soft(caller.delegate(target, lane)).not.toThrow();
+    }
+    fixtureCommit(sub, 'nearer repository');
+    open(c, sub);
+    grant(c, sub);
+    for (const caller of [holder, control]) expect(caller.delegate(sub, lane)).toThrow(refused);
+  });
+
   it('still allows CONTROL to delegate outside any repository', () => {
     const { grantor, open } = fixture();
     const dir = mkdtempSync('/tmp/vibe-control-');
@@ -373,14 +408,39 @@ describe.skipIf(process.platform !== 'linux')('delegation boundaries', () => {
     expect(handleConductor(root, { workspaceId })).toMatchObject(ambiguous);
   });
 
-  for (const state of ['deleted', 'mirrored', 'local']) {
+  for (const state of ['deleted', 'mirrored', 'local', 'non-Git', 'new Git', 'legacy', 'second clone with a legacy ID']) {
     it(`keeps temp audit and drumbeat local for a ${state} lane`, async () => {
-      const { root, dir, main, copy, open, grant, a, b, grantor } = fixture();
-      open(a, main);
-      grant(a, main);
-      const cwd = join(state === 'deleted' ? copy : main, 'worker');
-      mkdirSync(cwd);
-      const { row } = open(b, cwd);
+      const { root, dir, main, copy, open, grant, a, b, grantor } = fixture(2, auditScratch());
+      let cwd: string;
+      let id: string | undefined;
+      if (['deleted', 'mirrored', 'local'].includes(state)) {
+        open(a, main);
+        grant(a, main);
+        cwd = join(state === 'deleted' ? copy : main, 'worker');
+        mkdirSync(cwd);
+      } else {
+        const owner = state === 'non-Git' || state === 'new Git' ? join(dir, 'plain') : main;
+        if (owner !== main) {
+          mkdirSync(owner);
+          vi.stubEnv('GIT_CEILING_DIRECTORIES', dir);
+          if (state === 'new Git') execFileSync('git', ['-C', owner, 'init', '-q']);
+          expect(durableWorkspaceId(owner)).toBeUndefined();
+        }
+        id = legacyPathWorkspaceId(owner);
+        cwd = state === 'second clone with a legacy ID' ? copy : owner;
+        const holder = open(a, owner, 'direct', id);
+        if (cwd !== owner) {
+          // A dead presence of the same instance in the copy cannot make its live seat local.
+          writePresence(root, { ...holder.row, sessionId: 'sess:stale', pid: spawnSync('true').pid,
+            workspace: { ...holder.row.workspace!, path: cwd } });
+        }
+        const claim = { type: 'claim', workspaceId: id, instance: a.instance, at: new Date().toISOString() };
+        mkdirSync(join(root, 'governance'), { recursive: true });
+        writeFileSync(join(root, 'governance', 'conductor-claims.jsonl'), JSON.stringify(claim) + '\n');
+        captureLegacyClaimCutoff(root);
+        expect(handleConductor(root, { workspaceId: id })).toMatchObject({ conductor: a.instance });
+      }
+      const { row } = open(b, cwd, 'direct', id);
       if (state === 'mirrored') writePresence(root, { ...row, mirroredAt: new Date().toISOString() });
       if (state === 'deleted') {
         writePresence(root, { ...row, pid: spawnSync(process.execPath, ['-v']).pid });
@@ -390,11 +450,12 @@ describe.skipIf(process.platform !== 'linux')('delegation boundaries', () => {
       mkdirSync(tempRoot);
       writeFileSync(join(tempRoot, 'worker.log'), '');
       const report = await auditTempUsage(dir, root, { proc: tempRoot, tempRoot, lanes: [{ cwd, id: 'worker' }] });
-      const notification = state === 'local' ? 'sent' : 'no-conductor';
+      const local = ['local', 'non-Git', 'new Git', 'legacy'].includes(state);
+      const notification = local ? 'sent' : 'no-conductor';
       expect.soft(report).toMatchObject({ audit: { entries: [{ notification }] } });
       recordStop(root, { instance: b.instance, workStatus: 'blocked' });
       const tick = await drumbeatTick(root, { relance: () => true }, { root, selfInstance: grantor.instance });
-      expect(tick.relanced).toEqual(state === 'local' ? [] : [b.instance]);
+      expect(tick.relanced).toEqual(local ? [] : [b.instance]);
     });
   }
 
@@ -429,7 +490,9 @@ describe.skipIf(process.platform !== 'linux')('delegation boundaries', () => {
       });
       if (linked) {
         expect(moved.row.workspace!.id).not.toBe(workspaceId);
-        expect(await moved.query()).toEqual(handleConductor(root, { workspaceId: moved.row.workspace!.id }));
+        const expected = { workspaceId: moved.row.workspace!.id, ...ambiguous, claimedBy: null, candidates: [], live: false };
+        expect(handleConductor(root, { workspaceId: expected.workspaceId })).toStrictEqual(expected);
+        expect(await moved.query()).toStrictEqual(expected);
         expect(handleConductor(root, { workspacePath: lane })).toMatchObject(ambiguous);
       }
     });
@@ -437,6 +500,21 @@ describe.skipIf(process.platform !== 'linux')('delegation boundaries', () => {
 });
 
 describe.skipIf(process.platform !== 'linux')('conductor queries and writes', () => {
+  for (const linked of [false, true]) {
+    it(`explains bare ${linked ? 'linked' : 'legacy Git'} claims equally with and without writing`, () => {
+      const { root, dir, main, a, open } = fixture();
+      const path = linked ? join(dir, 'linked') : main;
+      if (linked) execFileSync('git', ['-C', main, 'worktree', 'add', '--quiet', '--detach', path, 'HEAD']);
+      const workspaceId = linked ? durableWorkspaceId(path)! : legacyPathWorkspaceId(path);
+      open(a, path, 'stdio', workspaceId);
+      const args = { instance: a.instance, workspaceId };
+      const result = checkConductorClaim(root, args, { env: {} });
+      expect.soft(result).toEqual({ error: expect.stringContaining(linked ? 'trust-not-main-root' : 'trust-presence-not-live') });
+      if (linked) expect.soft(result).toEqual({ error: expect.stringContaining(`repoMainRoot=${main}`) });
+      expect.soft(handleConductorClaim(root, args, { env: {} })).toEqual(result);
+    });
+  }
+
   for (const mode of ['direct', 'read', 'call']) {
     it(`scopes only the verified caller's own bare id (${mode})`, async () => {
       const { root, dir, a, b, main, copy, workspaceId, open, grant, grantor } = fixture();
