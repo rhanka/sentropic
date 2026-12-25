@@ -441,8 +441,6 @@ export const messages = {
   'chat.reacquire': { en: 'Release and take control again after an agent change.', fr: 'Relâche puis reprends le contrôle après le changement d’agent.' },
   'chat.unavailable': { en: 'Chat unavailable. Use the terminal.', fr: 'Chat indisponible. Utilise le terminal.' },
   'chat.cut': { en: 'The link is cut. Your text stays here.', fr: 'Liaison coupée. Ton texte reste ici.' },
-  'chat.approval': { en: 'A permission is pending.', fr: 'Une autorisation est en attente.' },
-  'chat.waiting': { en: 'This session waits for your answer: give it in the terminal.', fr: 'Cette session attend ta réponse : donne-la dans le terminal.' },
   'chat.busy': { en: 'Waiting for the agent to accept input.', fr: 'En attente que l’agent accepte ta saisie.' },
   'chat.late': { en: 'Wait for the terminal to catch up.', fr: 'Attends que le terminal rattrape son retard.' },
   'chat.pending': { en: 'Waiting for workstation confirmation…', fr: 'En attente de confirmation du poste…' },

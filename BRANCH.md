@@ -8,7 +8,7 @@
 ## Plan / Todo
 - [x] Specify receipt ordering, stale gestures and thread replacement against the shared examples.
 - [x] Track answer delivery independently of the current request.
-- [ ] Integrate the composer, reading and terminal actions.
+- [x] Integrate the composer, reading and terminal actions.
 - [ ] Check the phone layout and accessibility in both languages and themes.
 
 # Fix: Fingerprint Remote page assets (`fix/remote-page-revalidate`)

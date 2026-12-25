@@ -40,7 +40,7 @@ test('one tap takes control and writes in the terminal, where this session is an
 
 test('the field says who reads it, as the list names them', async (t) => {
   const { field, socket, wait } = await conversation(t);
-  assert.deepEqual([field.placeholder, nameOf(field)], ['Message to Codex', 'Message to Codex']);
+  assert.deepEqual([field.placeholder, nameOf(field)], ['Message to the agent', 'Message to the agent']);
   socket.emit({ t: 'cat.delta', ch: 1, catSeq: 3, nodeId: 'desk', removes: [], upserts: [{ ...work, cliHost: undefined }] });
   await wait();
   assert.deepEqual([field.placeholder, nameOf(field)], [says('chat.message'), says('chat.message')]);
@@ -103,7 +103,7 @@ test('nothing leaves for a session that waits for an answer, even when it starts
   grant();
   await wait();
   const kept = says('terminal.send.refused');
-  assert.deepEqual([typed(), field.value, main().disabled, hint()], [[], 'Yes', true, kept + ' ' + says('chat.waiting')]);
+  assert.deepEqual([typed(), field.value, main().disabled, hint()], [[], 'Yes', true, kept]);
   list(4, 'idle');
   await wait();
   assert.deepEqual([main().disabled, hint()], [false, kept], 'it does not leave by itself later');
@@ -111,7 +111,7 @@ test('nothing leaves for a session that waits for an answer, even when it starts
   main().click();
   assert.deepEqual(typed(), [], 'a permission has come, and the screen does not show it yet');
   await wait(QUIET_MS);
-  assert.equal(hint(), kept + ' ' + says('chat.approval'));
+  assert.equal(hint(), kept);
   assert.deepEqual([typed(), field.value, main().dataset.icon], [[], 'Yes', 'stop']);
 });
 

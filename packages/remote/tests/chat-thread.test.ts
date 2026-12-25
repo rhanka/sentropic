@@ -131,14 +131,14 @@ test('a request says what the agent waits for, and leads to the terminal', (t) =
   };
   const long = 'make chart && '.repeat(214) + 'end…';
   const [terminal, away, rest] = ['Answer in the terminal', 'The detail is in the terminal.', 'The rest is in the terminal.'];
-  assert.deepEqual(said('Bash', 'Draw the charts', long), ['Claude is waiting for your permission', 'Draw the charts', long, rest, terminal]);
-  assert.deepEqual(said('AskUserQuestion', 'Which week?', 'This one\nThe last one'), ['Claude is asking you a question', 'Which week?', 'This one\nThe last one', terminal]);
+  assert.deepEqual(said('Bash', 'Draw the charts', long), ['Claude asks for your permission', 'Draw the charts', long, rest, terminal]);
+  assert.deepEqual(said('AskUserQuestion', 'Which week?', 'This one\nThe last one'), ['Claude has a question for you', 'Which week?', 'This one\nThe last one', terminal]);
   assert.deepEqual(said('ExitPlanMode', 'ExitPlanMode', '1. Draw'), ['Claude suggests a plan', '1. Draw', terminal], 'the name of a tool says nothing more');
   assert.deepEqual(said('ExitPlanMode', 'Draw them in blue', '1. Draw'), ['Claude suggests a plan', 'Draw them in blue', '1. Draw', terminal]);
-  assert.deepEqual(said('Bash', 'Bash', 'ls'), ['Claude is waiting for your permission', 'Bash', 'ls', terminal], 'here it does');
-  assert.deepEqual(said('unknown', 'permission prompt', 'terminal'), ['Claude is waiting for your permission', away, terminal]);
-  assert.deepEqual(said('unknown', 'input needed', 'terminal'), ['Claude is waiting for your answer', away, terminal]);
-  assert.deepEqual(said('Bash', 'input needed', 'ls', ''), ['The agent is waiting for your permission', 'input needed', 'ls', terminal]);
+  assert.deepEqual(said('Bash', 'Bash', 'ls'), ['Claude asks for your permission', 'Bash', 'ls', terminal], 'here it does');
+  assert.deepEqual(said('unknown', 'permission prompt', 'terminal'), ['Claude asks for your permission', away, 'Open terminal']);
+  assert.deepEqual(said('unknown', 'input needed', 'terminal'), ['Claude is waiting for your answer', away, 'Open terminal']);
+  assert.deepEqual(said('Bash', 'input needed', 'ls', ''), ['The agent asks for your permission', 'input needed', 'ls', terminal]);
   const { choices, controlled, cancelValue, disabled } = element.props.messages[1].blocks.at(-1);
   assert.deepEqual([choices, controlled, cancelValue, disabled], [[], true, null, true], 'it is not answered here');
   line(terminal).click();
@@ -231,7 +231,7 @@ test('a request that lacks its tool, its reason or its content leads to the term
     const messages = turnsOf(saveReport({ ...whole, [lack]: nothing }));
     render(messages, { working: true, requests: requestsIn(messages) });
     assert.deepEqual([...root.querySelector('.st-chatPermission')!.children].map(({ textContent }) => textContent),
-      ['Claude is waiting for your permission', 'The detail is in the terminal.', 'Answer in the terminal'], `${lack}: ${nothing}`);
+      ['Claude asks for your permission', 'The detail is in the terminal.', 'Open terminal'], `${lack}: ${nothing}`);
   }
 });
 

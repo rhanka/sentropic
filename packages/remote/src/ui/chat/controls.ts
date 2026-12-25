@@ -71,7 +71,9 @@ export function controls(parent: HTMLElement, commands: Commands, agent: () => s
     return running ? 'chat.stop' : 'chat.send';
   }
 
-  function render(closed = false) {
+  function render(closed = false, hidden = composer.hidden) {
+    if (hidden && composer.contains(doc.activeElement)) (doc.activeElement as HTMLElement).blur();
+    composer.hidden = hidden;
     // A text that can no longer leave can still be copied.
     input.disabled = closed && !commands.draft;
     const reason = commands.blocked();
@@ -82,7 +84,7 @@ export function controls(parent: HTMLElement, commands: Commands, agent: () => s
       input.value = commands.draft;
       fit();
     }
-    const who = agent();
+    const who = agent() === 'Claude' ? 'Claude' : '';
     for (const attribute of ['placeholder', 'aria-label']) setLabel(input, who ? 'chat.messageTo' : 'chat.message', attribute, { agent: who });
     const glyph = running ? 'stop' : 'send';
     if (main.dataset.icon !== glyph) {
@@ -95,11 +97,11 @@ export function controls(parent: HTMLElement, commands: Commands, agent: () => s
     const held = doc.activeElement === main;
     main.disabled = closed || reach === 'off' || reach === 'over' || (running ? stopping : !!reason || !input.value.trim());
     // A closed button drops the keyboard: the next text can be written at once. A phone would open its own over the answer.
-    if (held && main.disabled && !touch?.matches) input.focus();
-    hint.textContent = [...new Set([label(outcome), label(reason)])].filter(Boolean).join(' ');
+    if (!hidden && held && main.disabled && !touch?.matches) input.focus();
+    hint.textContent = [...new Set([label(outcome), reason === 'waiting' || reason === 'approval' ? '' : label(reason)])].filter(Boolean).join(' ');
     Object.assign(composer, { value: input.value, busy: busy || running, stoppable: running, disabled: main.disabled, sendLabel: t(doc, said),
       stopLabel: t(doc, said), placeholder: input.placeholder, inputAriaLabel: input.placeholder, error: hint.textContent || undefined });
   }
 
-  return { render, focus() { input.focus(); } };
+  return { render, focus() { if (!composer.hidden) input.focus(); } };
 }
