@@ -301,6 +301,7 @@
     "tests/pages-data-copy-live-pg.test.ts",
     "tests/pages-data-copy-pg.test.ts",
     "tests/pages-data-copy-refusals-pg.test.ts",
+    "tests/pane-relay.test.ts",
     "tests/pane-summary.test.ts",
     "tests/pipeline.test.ts",
     "tests/relocation-equivalence.test.ts",
