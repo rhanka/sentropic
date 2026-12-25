@@ -101,8 +101,7 @@ test('should say why a session does not open, who took control and what a cut do
   await screenshots(page, 'terminal-taken-back');
 
   desk.drop();
-  await bar.getByText(fr('terminal.cut')).waitFor({ timeout: 1_000 });
-  await bar.getByText('depuis 2 s').waitFor({ timeout: 5_000 });
+  await bar.getByText(fr('workstation.gone')).waitFor({ timeout: 1_000 });
   assert.equal(await screen.getByText('report ready').isVisible(), true, 'a cut takes nothing off the screen');
   await screenshots(page, 'terminal-cut');
 });

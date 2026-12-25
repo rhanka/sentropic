@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Page } from 'playwright';
+import { GONE_MS } from '../../src/ui/catalogue/absence.ts';
 import { messages } from '../../src/ui/i18n/messages.ts';
 import type { MessageKey } from '../../src/ui/i18n/messages.ts';
 import { liveBrowser, screenshots } from '../fixtures/live/chromium.ts';
@@ -15,8 +16,8 @@ const station = 'Bureau de Zoé 🌻, au fond du couloir à gauche, côté jardi
 const sid = '7c9e6679-7425-40de-944b-e07fc1f90ae7';
 const fr = (key: MessageKey) => messages[key].fr;
 /** On a phone, nothing goes past the side of the screen, and a command shows whole, inside its card. The code of a tool scrolls in its frame. */
-const overflowing = async (page: Page) => {
-  await page.setViewportSize({ width: 412, height: 900 });
+const overflowing = async (page: Page, width = 412) => {
+  await page.setViewportSize({ width, height: 900 });
   const wide = await page.evaluate(() => [document.documentElement, ...document.querySelectorAll('aside, main, pre, .remote-station')].filter((node) => {
     const [own, card] = [node.getBoundingClientRect(), (node.parentElement ?? node).getBoundingClientRect()];
     const cut = !node.matches('.st-chatCode, .remote-station') && (node.scrollWidth > node.clientWidth || (node.matches('pre') && node.scrollHeight > node.clientHeight));
@@ -98,18 +99,36 @@ for (const theme of ['light', 'dark'] as const) {
     assert.equal(await conversation.locator('article').count(), 4, 'nothing is told twice');
   });
 
-  test(`should say what to do when no session is shared, ${theme}`, async (t) => {
+  test(`should say what to do when no workstation is there, then when it shares no session, ${theme}`, async (t) => {
     const { live, page } = await liveBrowser(t, {}, 'fr-CA', theme);
-    await page.locator('aside').getByText(fr('sessions.noWorkstation')).waitFor();
-    await shoot(page, 'no-workstation');
-    // The commands of a first enrolment, with the values of a real site: all of them can be read on a phone.
+    const panel = page.locator('.st-empty-state');
+    const commands = panel.locator('pre');
+    await page.clock.install();
+    await page.reload();
+    await panel.getByText(fr('workstation.gone')).waitFor();
+    await shoot(page, 'gone');
+    // Like production, this site does not give the reference of the workstation: no command.
+    await page.clock.fastForward(GONE_MS);
+    await panel.getByText(fr('workstation.late')).waitFor();
+    assert.equal(await commands.count(), 0);
+    await shoot(page, 'late');
+    // With every value of a real site, all of the commands can be read on the smallest phone.
     await page.route('**/api/v1/enrollment/site-connection', (route) => route.fulfill({ json: {
       endpoint: 'wss://preprod.remote.sent-tech.ca/trunk/v1', meshId: 'mesh-' + sid, tenantId: 'tenant-' + sid, enrolmentRef: 'enrolment-' + sid + sid,
     } }));
-    await page.getByRole('button', { name: fr('empty.again'), exact: true }).click();
-    await page.locator('.st-empty-state code').getByText('H2A_REMOTE_ENROLMENT_REF').waitFor();
-    assert.deepEqual(await overflowing(page), []);
+    await page.reload();
+    await panel.getByText(fr('workstation.gone')).waitFor();
+    assert.equal(await commands.count(), 0);
+    await page.clock.fastForward(GONE_MS);
+    await panel.getByText(fr('empty.redo')).waitFor();
+    assert.match(await commands.first().innerText(), /H2A_REMOTE_ENROLMENT_REF='[^']+'\s+h2a remote down\s+h2a remote up --confirm up$/);
+    assert.equal(await commands.last().innerText(), "h2a remote on 'SESSION_NAME' --confirm on");
+    for (const width of [412, 360]) assert.deepEqual(await overflowing(page, width), [], `${width} px`);
     await shoot(page, 'commands');
+    await page.setViewportSize({ width: 360, height: 780 });
+    await page.screenshot({ path: `/shots/open-${theme}-commands-360.png`, animations: 'disabled' });
+    await commands.last().scrollIntoViewIfNeeded();
+    await page.screenshot({ path: `/shots/open-${theme}-commands-360-end.png`, animations: 'disabled' });
     await workstation(t, live, []);
     await page.locator('aside').getByText(fr('sessions.none')).waitFor();
     assert.equal(await page.locator('.st-empty-state code').innerText(), "h2a remote on 'SESSION_NAME' --confirm on");
