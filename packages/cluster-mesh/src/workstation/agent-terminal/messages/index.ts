@@ -2,8 +2,9 @@ import { basename } from 'node:path';
 import { findProgram } from '../../local/module-process.js';
 import { ownEnvironment, type Env } from '../models/h2a.js';
 import { TEXTS } from '../terminal/texts.js';
-import type { MessageClient, PeerMessage, PeerSession, Seat } from '../types.js';
+import type { PeerMessage, MessageClient, PeerSession, Seat } from '../types.js';
 import { MessageProblem, openBridge, type Bridge } from './bridge.js';
+import { mailKey } from './journal.js';
 import { createVerify, type Verify } from './verify.js';
 
 export interface Messages extends MessageClient {
@@ -14,7 +15,7 @@ export interface Messages extends MessageClient {
 export interface MessagesOptions {
   readonly folder: string;
   readonly env?: Env;
-  /** For a conductor: its name in the lists of h2a, and the pane of h2a where it runs, if any. */
+  /** Override the conductor name in the session list. */
   readonly conductor?: { readonly name: string | null };
   readonly open?: () => Bridge;
   readonly verify?: Verify;
@@ -41,11 +42,11 @@ export function createMessages(options: MessagesOptions): Messages {
     const label = basename(options.folder).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'folder';
     const name = conductor ? conductor.name ?? `${label}-stp` : `stp-${label}`;
     return openBridge({ command, args: ['mcp-serve', '--host', 'stp', '--auto-open', '--name', name], cwd: options.folder,
-      env: { ...ownEnvironment(env), ...(conductor && paneOf(env)) } });
+      env: { ...ownEnvironment(env), ...paneOf(env) } });
   });
   let bridge: Bridge | null = null, opening: Promise<{ bridge: Bridge; instance: string }> | null = null;
   let instance: string | null = null, failedAt = -Infinity, failure = '', closed = false;
-  const seen = new Set<string>();
+  let since = 0;
 
   async function identify(mine: Bridge): Promise<string> {
     for (const limit = Date.now() + IDENTITY_MS; ; ) {
@@ -70,12 +71,14 @@ export function createMessages(options: MessagesOptions): Messages {
     if (closed) return Promise.reject(new MessageProblem(TEXTS.messagesEnded));
     // The status line asks often: a service that just failed is left alone for a moment.
     if (!opening && Date.now() - failedAt < REST_MS) return Promise.reject(new MessageProblem(failure));
-    return opening ??= (async () => {
+    return opening ??= Promise.resolve().then(async () => {
+      if (closed) throw new MessageProblem(TEXTS.messagesEnded);
       try {
+        since = Date.now();
         const mine = bridge = open();
         return { bridge: mine, instance: instance = await identify(mine) };
       } catch (error) { throw drop(error); }
-    })();
+    });
   }
 
   async function call(tool: string, args: (instance: string) => object): Promise<Record<string, unknown>> {
@@ -87,37 +90,49 @@ export function createMessages(options: MessagesOptions): Messages {
     }
   }
 
-  async function unread(box?: string): Promise<readonly Record<string, unknown>[]> {
-    const { envelopes } = await call('h2a_inbox', (me) => ({ action: 'read', instance: box ?? me }));
-    return list(envelopes).filter(({ id }) => text(id) && !seen.has(text(id))).slice(0, SHOWN_LIMIT);
-  }
-  async function shown(envelope: Record<string, unknown>, box: string): Promise<PeerMessage> {
-    const from = text(record(envelope.actor).instance);
-    return { id: text(envelope.id), from: from || TEXTS.unknownSender, at: text(envelope.createdAt),
-      text: text(record(envelope.body).text) || TEXTS.messageWithoutText(text(envelope.type)), verified: from !== '' && await verify(envelope, from, box) };
+  async function unread(box: string, seen?: ReadonlySet<string>) {
+    const { envelopes } = await call('h2a_inbox', () => ({ action: 'read', instance: box }));
+    return list(envelopes).flatMap(envelope => {
+      const id = text(envelope.id), from = text(record(envelope.actor).instance);
+      if (!id || seen?.has(mailKey({ box, from, id }))) return [];
+      return [{ envelope, box, from, id, at: text(envelope.createdAt) }];
+    });
   }
 
   return {
     name: () => instance,
-    async count() { return (await unread()).length; },
-    // The messages stay in the box of h2a: what was read is remembered here, for this session only.
-    async read(earlier = []) {
-      const found = (await unread()).map((envelope) => [envelope, instance!] as const);
-      for (const { instance: box, since } of earlier) {
-        // h2a forgets an old address after a while. The present box counts more.
-        const old = box === instance ? [] : await unread(box).catch(() => []);
-        found.unshift(...old.filter(({ createdAt }) => Date.parse(text(createdAt)) >= since).map((envelope) => [envelope, box] as const));
+    async count(seen) { return (await unread((await connect()).instance, seen)).length; },
+    // Read-only. Only the session journal decides which envelopes to skip.
+    async read(earlier = [], seen, identified) {
+      const { instance: me } = await connect();
+      await identified?.(me, since);
+      const current = await unread(me, seen);
+      const found: typeof current = [];
+      for (const { instance: box, since: start } of earlier) {
+        if (box === me) continue;
+        // A forgotten address must not hide the live box. Retry old addresses on later polls.
+        const old = await unread(box, seen).catch(() => []);
+        found.push(...old.filter(({ at }) => Date.parse(at) >= start));
       }
-      const messages = await Promise.all(found.map(([envelope, box]) => shown(envelope, box)));
-      for (const { id } of messages) seen.add(id);
-      return messages;
+      return Promise.all(found.concat(current).slice(0, SHOWN_LIMIT).map(async ({ envelope, box, from, id, at }): Promise<PeerMessage> => {
+        const body = record(envelope.body), message = text(body.text);
+        const valid = envelope.type === 'event' && body.kind === 'message' && body.topic === 'MESSAGE'
+          && !!message.trim() && !!from && record(envelope.target).instance === box;
+        return { box, from, id, at, text: message || TEXTS.messageWithoutText(text(envelope.type)),
+          verified: valid && await verify(envelope, from, box) };
+      }));
     },
     async seat(): Promise<Seat> {
       const { conductor: holder, expiresAt, reason } = await call('h2a_conductor', () => ({ workspacePath: options.folder }));
       if (holder === undefined || (holder === null && text(reason))) throw new MessageProblem(TEXTS.seatUnknown(text(reason) || 'no answer'));
       return { mine: text(holder) !== '' && holder === instance, holder: text(holder) || null, until: text(expiresAt) || null };
     },
-    async send(to, message) { await call('h2a_send', () => ({ to, message })); },
+    async send(to, message) {
+      const answer = await call('h2a_send', () => ({ to, message }));
+      const id = text(record(answer.envelope).id);
+      if (answer.ok !== true || !id.trim()) throw new MessageProblem(TEXTS.messagesUnreadable);
+      return id;
+    },
     async sessions() {
       const { sessions } = await call('h2a_discover_sessions', () => ({}));
       return list(sessions).flatMap((entry): PeerSession[] => {

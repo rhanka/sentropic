@@ -2,6 +2,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { mailKey } from '../../../../src/workstation/agent-terminal/messages/journal.js';
 import { openBridge } from '../../../../src/workstation/agent-terminal/messages/bridge.js';
 import { createMessages, type Messages } from '../../../../src/workstation/agent-terminal/messages/index.js';
 
@@ -9,7 +10,7 @@ import { createMessages, type Messages } from '../../../../src/workstation/agent
 const SERVER = `
 import { appendFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
-const log = process.argv[2], box = [{ id: 'm1', type: 'message', createdAt: '2026-12-23T12:00:00Z', actor: { instance: 'codex:peer' }, body: { text: 'first' } }];
+const log = process.argv[2], box = [{ id: 'm1', type: 'event', target: { instance: 'stp:me' }, createdAt: '2026-12-23T12:00:00Z', actor: { instance: 'codex:peer' }, body: { kind: 'message', topic: 'MESSAGE', text: 'first' } }];
 const old = ['11', '13'].map((hour) => ({ id: 'o' + hour, createdAt: '2026-12-23T' + hour + ':00:00Z', actor: { instance: 'codex:peer' }, body: { text: hour } }));
 let asked = 0;
 appendFileSync(log, 'open\\n');
@@ -26,7 +27,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   if (args.to === 'die') process.exit(3);
   if (args.to !== 'codex:peer') return reply(id, { error: 'unknown recipient ' + args.to }, true);
   box.push({ id: 'm' + (box.length + 1), type: 'message', createdAt: '', actor: { instance: args.to }, body: { text: 'echo ' + args.message } });
-  reply(id, { sent: true });
+  reply(id, { ok: true, envelope: { id: 'out1' } });
 }).on('close', () => { appendFileSync(log, 'end\\n'); process.exit(0); });
 `;
 let folder: string, log: string, messages: Messages;
@@ -41,10 +42,11 @@ afterEach(async () => { vi.useRealTimers(); await messages.close(); rmSync(folde
 it('counts, reads once, sends and lists the other sessions', async () => {
   expect(await messages.count()).toBe(1);
   expect(messages.name()).toBe('stp:me');
-  expect(await messages.read()).toEqual([{ id: 'm1', from: 'codex:peer', at: '2026-12-23T12:00:00Z', text: 'first', verified: true }]);
-  expect(await messages.count()).toBe(0);
-  await messages.send('codex:peer', 'hello');
-  expect((await messages.read()).map(({ text, verified }) => [text, verified])).toEqual([['echo hello', false]]);
+  const first = await messages.read(), seen = new Set(first.map(mailKey));
+  expect(first).toEqual([{ box: 'stp:me', id: 'm1', from: 'codex:peer', at: '2026-12-23T12:00:00Z', text: 'first', verified: true }]);
+  expect(await messages.count(seen)).toBe(0);
+  expect(await messages.send('codex:peer', 'hello')).toBe('out1');
+  expect((await messages.read([], seen)).map(({ text, verified }) => [text, verified])).toEqual([['echo hello', false]]);
   expect(await messages.sessions()).toEqual([{ name: 'codex:peer', cli: 'codex', folder: '/work' }]);
   await messages.close();
   expect(readFileSync(log, 'utf8')).toBe('open\nend\n');
@@ -53,7 +55,7 @@ it('counts, reads once, sends and lists the other sessions', async () => {
 it('reads what waits under an older address of the session, from its start only, and tells who holds the seat', async () => {
   const since = Date.parse('2026-12-23T12:30:00Z');
   expect((await messages.read([{ instance: 'stp:before', since }, { instance: 'stp:me', since: 0 }])).map(({ id }) => id)).toEqual(['o13', 'm1']);
-  expect(await messages.read([{ instance: 'stp:before', since }])).toEqual([]);
+  expect((await messages.read([{ instance: 'stp:before', since }])).map(m => m.id)).toEqual(['o13', 'm1']);
   expect(await messages.seat()).toEqual({ mine: true, holder: 'stp:me', until: 'later' });
 });
 

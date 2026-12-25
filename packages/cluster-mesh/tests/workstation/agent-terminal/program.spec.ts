@@ -56,7 +56,7 @@ async function run(argv: string[], typed: (string | Typed)[] = [], options: Prog
 /** One message waits. The keyboard gives way as long as the conductor has work, types `typed`, then leaves. A question gets a yes. */
 function conduct(inbox: { id: string; text: string }[], posted: string[] = [], typed: string[] = [], asked: string[] = []): ProgramOptions {
   const messages: Messages = { name: () => 'stp:me', count: async () => 0, sessions: async () => [], close: async () => {}, seat: async () => ({ mine: true, holder: 'stp:me', until: null }),
-    read: async () => inbox.splice(0).map((one) => ({ ...one, from: 'codex:peer', at: 'noon', verified: true })), send: async (to, value) => { posted.push(`${to}: ${value}`); } };
+    read: async () => inbox.splice(0).map((one) => ({ ...one, box: 'stp:me', from: 'codex:peer', at: 'noon', verified: true })), send: async (to, value) => { posted.push(`${to}: ${value}`); return 'out1'; } };
   let questions = 0;
   return { parts: { messages, keyboard: { onInterrupt: () => () => {}, aside: (write) => { write(); }, read: (prompt, wake) => new Promise((done) => {
     if (!wake) { asked.push(prompt); done({ kind: 'line', text: 'y' }); return; }

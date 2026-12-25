@@ -211,7 +211,8 @@ export interface MemoryClient {
 }
 
 /** Shown as coming from another agent, never as the owner. `verified`: signed by a valid key of `from`, for this session. */
-export type PeerMessage = { id: string; from: string; at: string; text: string; verified: boolean };
+export type MailKey = { box: string; from: string; id: string };
+export type PeerMessage = MailKey & { at: string; text: string; verified: boolean };
 
 /** The seat of conductor of this folder. */
 export type Seat = { mine: boolean; holder: string | null; until: string | null };
@@ -220,10 +221,11 @@ export type Seat = { mine: boolean; holder: string | null; until: string | null 
 export type PeerSession = { name: string; cli: string; folder: string | null };
 
 export interface MessageClient {
-  count(): Promise<number>;
+  count(seen?: ReadonlySet<string>): Promise<number>;
   /** `earlier`: older addresses of this session. Their boxes are read too, from the given moment. */
-  read(earlier?: readonly { instance: string; since: number }[]): Promise<PeerMessage[]>;
+  read(earlier?: readonly { instance: string; since: number }[], seen?: ReadonlySet<string>,
+    identified?: (instance: string, since: number) => Promise<void>): Promise<PeerMessage[]>;
   seat(): Promise<Seat>;
-  send(to: string, text: string): Promise<void>;
+  send(to: string, text: string): Promise<string>;
   sessions(): Promise<PeerSession[]>;
 }
