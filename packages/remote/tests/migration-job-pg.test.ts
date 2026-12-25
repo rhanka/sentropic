@@ -728,6 +728,69 @@ test('broker-superseded reconnects the mounted terminal to its locked successor 
   assert.equal(back.typed(), '');
 });
 
+for (const shared of [true, false]) {
+  test(`a first open during silence waits for the locked heartbeat and a ${shared ? 'matching' : 'withdrawn'} share`, { skip }, async t => {
+    await setup();
+    const { live, activate, clock, ready } = await timedSite(t);
+    await activate();
+    const { tenantId, ownerUserId: userId, nodeId } = live.config;
+    await asMigration(client => seedWorkspace(client, { tenantId, userId, workspaceId: 'ws-live', name: 'Live' }));
+    const desk = await workstation(t, live, ['s1']);
+    const { send, frames } = await observingPage(t, live);
+    const credit = { t: 'credit', receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131_072 } as const;
+    send({ ...credit, ch: 1 });
+    await eventually(async () => frames.some(f => f.t === 'cat.snapshot.part' && f.rows.some(r => r.sid === 's1')), 'no shared row');
+    const open = { t: 'term.open', ch: 2, sid: 's1', nodeId, mode: 'control',
+      afterSeq: null, receivedSegBytes: 0, cols: 80, rows: 24 } as const;
+    const key = { t: 'term.in', ch: 2, sid: 's1', generation: 1, incarnation: 'inc-1', epoch: 1,
+      inSeq: 1, ackThrough: 0, origin: 'user', dataB64: 'YQ==' } as const;
+    const release = t.mock.method(RemoteBroker.prototype, 'reconfirmObservations');
+    await blockHeartbeat(clock, async (actor, first) => {
+      clock.advance(1_500);
+      await blockedBackend(actor, first);
+      clock.advance(1_500);
+      assert.equal(await ready(), 503);
+      send(open);
+      send({ ...credit, ch: 2 });
+      send(key);
+      await eventually(async () => frames.some(f => f.t === 'err'), 'no hold');
+      const hint = frames.find(f => f.t === 'err');
+      assert.deepEqual([hint?.code, hint?.retryable, hint?.resuming], ['broker-generation-unconfirmed', true, true]);
+      assert.equal(release.mock.callCount(), 0);
+      clock.advance(2_000);
+      await desk.next('err');
+      assert.deepEqual(desk.all('term.open'), []);
+      assert.deepEqual(desk.all('credit').filter(f => f.ch !== 1), []);
+    });
+    await eventually(async () => await ready() === 200, 'no locked renewal');
+    assert.equal(release.mock.callCount(), 1);
+    const next = await workstation(t, live, null);
+    await next.next('credit', f => f.ch === 1);
+    send(open);
+    send(key);
+    clock.advance(2_000);
+    await next.next('authority.renew');
+    assert.deepEqual(next.all('term.open'), []);
+    assert.deepEqual(next.all('credit').filter(f => f.ch !== 1), []);
+    assert.equal(frames.some(f => f.t === 'term.opened' || f.t === 'term.exit' || f.t === 'term.out'), false);
+    next.list(shared ? ['s1'] : []);
+    if (shared) {
+      const request = await next.opening();
+      assert.deepEqual([request.mode, request.afterSeq, request.receivedSegBytes], ['observe', null, 0]);
+      next.output('first');
+      await eventually(async () => frames.some(f => f.t === 'term.out'), 'no output');
+      assert.deepEqual(frames.filter(f => f.t === 'term.opened').map(f => f.ch), [2]);
+    } else {
+      await eventually(async () => frames.some(f => f.t === 'term.exit'), 'no notification of withdrawal');
+      assert.deepEqual(frames.filter(f => f.t === 'term.exit').map(f => f.reason), ['not-opted-in']);
+      assert.deepEqual(next.all('credit').filter(f => f.ch !== 1), []);
+    }
+    assert.equal(next.all('term.open').length, Number(shared));
+    assert.equal(frames.filter(f => f.t === 'term.out').length, Number(shared));
+    for (const action of ['term.in', 'term.ctl']) assert.deepEqual([...desk.all(action), ...next.all(action)], []);
+  });
+}
+
 test('a held open inside a valid lease waits for the locked heartbeat even when readiness is green', { skip }, async t => {
   const pool = new pg.Pool({ connectionString: url(app), max: 1 });
   const { live, phone, desk, clock, ready } = await controlledSite(t, pool);

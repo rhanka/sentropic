@@ -174,10 +174,10 @@ test('a fenced relay pauses through further output and reopens at the last deliv
   assert.deepEqual(h.frames.filter(f => f.t === 'term.out').map(f => [f.ch, f.firstSeq, f.lastSeq]), [[2, 1, 1], [2, 2, 3]]);
 });
 
-for (const phase of ['forward', 'opened', 'gap'] as const) {
+for (const phase of ['admission', 'forward', 'opened', 'gap'] as const) {
   test(`a temporary refusal at ${phase} preserves the subscription and credit`, () => {
     let checks = 0;
-    let valid = true;
+    let valid = phase !== 'admission';
     const h = observeHarness({ authorityValid: () => valid && (phase !== 'forward' || ++checks !== 2) });
     checks = 0; // Count only the admission and forward checks of this open.
     openChannel(h);
@@ -186,11 +186,12 @@ for (const phase of ['forward', 'opened', 'gap'] as const) {
       status: 'running', latestSeq: 0, gap: false, modePrefix: '', controllerEpoch: 0, holderKind: 'none',
       size: { cols: 80, rows: 24 },
     } as const;
-    assert.equal(h.trunkFrames.filter(f => f.t === 'term.open').length, phase === 'forward' ? 0 : 1);
+    const forwarded = phase === 'opened' || phase === 'gap';
+    assert.equal(h.trunkFrames.filter(f => f.t === 'term.open').length, Number(forwarded));
     if (phase === 'gap') h.receive(opened);
     valid = false;
     if (phase === 'gap') h.receive({ t: 'term.gap', ch: 2, fromSeq: 1, toSeq: 7 });
-    if (phase !== 'forward') h.receive(opened);
+    if (forwarded) h.receive(opened);
     h.conn.receive({ t: 'credit', ch: 2, receivedThroughSeq: 0, receivedThroughBytes: 0,
       sendLimitSeq: 8, sendLimitBytes: 131_072 });
     assert.equal(h.frames.some(f => f.t === 'term.exit' || f.t === 'term.gap'), false);
@@ -201,12 +202,17 @@ for (const phase of ['forward', 'opened', 'gap'] as const) {
     valid = true;
     h.broker.refreshConnState();
     h.broker.sweep();
-    assert.equal(h.trunkFrames.filter(f => f.t === 'term.open').length, phase === 'forward' ? 0 : 1);
+    assert.equal(h.trunkFrames.filter(f => f.t === 'term.open').length, Number(forwarded));
     h.broker.reconfirmObservations();
     const request = h.trunkFrames.findLast(f => f.t === 'term.open');
     assert.ok(request);
     assert.equal(request.afterSeq, null);
     assert.ok(h.trunkFrames.some(f => f.t === 'credit' && f.ch === request.ch));
+    if (phase === 'admission') {
+      openChannel(h);
+      assert.equal(h.trunkFrames.filter(f => f.t === 'term.open').length, 1);
+      assert.equal(h.frames.filter(f => f.t === 'err').length, 1);
+    }
     h.receive({ ...opened, ch: request.ch });
     assert.equal(h.frames.filter(f => f.t === 'term.opened' && f.ch === 2).length, phase === 'gap' ? 2 : 1);
   });

@@ -375,7 +375,7 @@
     "tests/fixtures/sat/harness.ts": "4009cf5a77a98c0fba6994c38b91723bf7fa5dd5749ee8e99a44730fae230449",
     "tests/fixtures/ui/browser.ts": "4e6a087a663972c22f41657fedaefccd4a37aab7821737d5dcb537fb422b39f8",
     "tests/jcs-wire.test.ts": "80f43eabdb8965adc42df5d78aaa094f1cc48e1e94812026ae79fea804071569",
-    "tests/observe-gate.test.ts": "d805e197b88f898207c9f952ad2e1c6abee199793cae4422bad920632fff732c",
+    "tests/observe-gate.test.ts": "28a11868a5d298677915c6956a55d4235f0ba2a81375ce512d5e60109a7029f0",
     "tests/qualified-clock.test.ts": "0e69c9126edb7a3f459f73da26c0b05f3149893521a6eeebac902ac1836246c3",
     "tests/r3-acceptance.test.ts": "3419a79a21b5552eaa18553dbb33a6a275109ba30ac0e6926354d63986581ecc",
     "tests/sat-fault-harness.test.ts": "1716d90efc925adec6aca28286a5bcb88967513aa2cfc30b038bb2d225e12dea",
