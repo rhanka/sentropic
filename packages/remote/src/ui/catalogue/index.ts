@@ -14,6 +14,7 @@ import { hasRestrictiveLatch, isRecoveryOp, readConnStateHint, resumes, serves, 
 import type { RecoveryOp } from './conn-state.ts';
 import { AUTH_CLOSE_CODES, connectBrowser, receiveWindow } from './transport.ts';
 import type { BrowserTransport, ConnectBrowser } from './transport.ts';
+import { absences } from './absence.ts';
 import { openable } from './rows.ts';
 import { catalogueView } from './view.ts';
 import { draftBook } from '../chat/drafts.ts';
@@ -55,7 +56,7 @@ export interface RemoteOptions {
   onRecoverRefused?: (reason?: string) => void;
   /** r3: a restrictive latch was set on this connection; pending ceremonies are cleared. */
   onRestrictiveTransition?: (hint: ConnState) => void;
-  /** Called when the authenticated view opens with no connected workstation, and when the person checks again. */
+  /** Called when the authenticated view opens with no connected workstation. */
   onUnlinked?: () => void;
   /** The person stopped everything, and the site does not say yet what became of it: nothing opens before. */
   stopping?: () => boolean;
@@ -97,7 +98,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   list.append(header, notice);
   const nodes = element(list, 'st-chat-session-list');
   nodes.className = 'st-navShell__body st-appShell__panelRegion';
-  const empty = sessionEmptyState(doc, () => { options.onUnlinked?.(); });
+  const empty = sessionEmptyState(doc);
   const bar = Object.assign(doc.createElement('div'), { slot: 'header-actions', className: 'st-filterBar', hidden: true });
   const caption = doc.createElement('strong');
   const toolbar = Object.assign(doc.createElement('div'), { className: 'st-filterBar' });
@@ -163,6 +164,8 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
   const win = doc.defaultView;
   const schedule = options.schedule ?? defaultSchedule;
   const catalogue = catalogueView(nodes, open);
+  /** The workstation of the open session, and under no name the one that is missed when none is there. */
+  const absent = absences(() => syncPane());
   const drafts = draftBook();
   const wideQuery = typeof win?.matchMedia === 'function' ? win.matchMedia('(min-width: 48rem)') : undefined;
   const isWide = () => wideQuery ? wideQuery.matches : (win?.innerWidth ?? 0) >= 768;
@@ -171,8 +174,14 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     // A stop or a quarantine: the card at the top of the page says it, with its way out. Nothing repeats it here.
     const closed = hint !== undefined && hasRestrictiveLatch(hint.latches);
     const resuming = hint !== undefined && resumes(hint);
+    // A site that holds cut its workstations itself, and a cut of this page says nothing of them.
+    if (ready && (closed || resuming)) absent.see([]);
+    else if (ready && catalogue.announced) {
+      absent.see([...(catalogue.linked ? [] : ['']), ...(activeRow && catalogue.away(activeRow.nodeId) ? [activeRow.nodeId] : [])]);
+    }
+    active?.absent();
     catalogue.hush(closed || resuming);
-    empty.update(ready && !activeRow && !closed && (resuming ? !catalogue.size : catalogue.announced), catalogue.linked, catalogue.available, resuming);
+    empty.update(ready && !activeRow && !closed && (resuming ? !catalogue.size : catalogue.announced), absent.told(''), catalogue.available, resuming);
     if (ready && !activeRow && !closed && !resuming && !catalogue.linked && !unlinkedNotified) {
       unlinkedNotified = true;
       options.onUnlinked?.();
@@ -183,8 +192,9 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     else if (ready && left && (catalogue.linked || !catalogue.size)) {
       const row = catalogue.row(left.nodeId, left.sid);
       setText(status, row && openable(row) ? 'sessions.replaced' : 'sessions.gone', { name: left.name });
-    } else if (ready && (catalogue.linked || !catalogue.size)) status.textContent = '';
-    else if (ready) setText(status, catalogue.announced ? 'sessions.noWorkstation' : 'sessions.loading');
+      // Of a workstation that is gone the empty page speaks, or the open terminal. Its rows only say that it is away.
+    } else if (ready && (catalogue.announced || !catalogue.size)) status.textContent = '';
+    else if (ready) setText(status, 'sessions.loading');
     notice.classList.toggle('st-navShell__body', status.textContent !== '');
     station.textContent = station.title = catalogue.station;
     list.hidden = Boolean(active) && !isWide() && !drawer;
@@ -303,6 +313,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
       stepUp: options.stepUp, close: closeTerminal, reconnect: renew, clock, forget: () => drafts.forget(nodeId, row.sid),
       reopen: () => open(nodeId, catalogue.row(nodeId, row.sid) ?? row),
       getConnState: () => lastConnState, away: () => catalogue.away(nodeId), toolbar,
+      absence: () => catalogue.announced ? absent.told(nodeId) : undefined,
       sessionAction(action) {
         if (activeRow !== current || drawer) return;
         intent('st-session-action', { id: (workspace as HTMLElement & { activeId?: string }).activeId, action });
@@ -567,7 +578,6 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
     stopChanged: follow,
     // This answer took a longer way than the list of the workstations: without one now, there is none.
     setSiteConnection(site: Partial<SiteConnection>) { empty.setSiteConnection(site); settle(); },
-    setSiteConnectionFailed() { empty.setSiteConnectionFailed(); settle(); },
     localize() {
       catalogue.localize();
       active?.localize();
@@ -589,6 +599,7 @@ export function mountRemote(root: HTMLElement, options: RemoteOptions = {}) {
       disposed = true;
       scope++;
       clearReconnect();
+      absent.dispose();
       wideQuery?.removeEventListener('change', syncPane);
       win?.removeEventListener('resize', syncPane);
       doc.removeEventListener('visibilitychange', wake);

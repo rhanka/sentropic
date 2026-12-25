@@ -78,7 +78,7 @@ export function catalogueView(list: Elements['st-chat-session-list'], open: (nod
     list.assign({
       label: t(doc, 'sessions.title'), groups, activeId: active && idOf(active.nodeId, active.sid), controlled: true,
       statusLabels: statusLabels(doc), statusTones, statusSigns, locale: localeOf(doc),
-      emptyLabel: quiet || phase === 'cut' ? '' : t(doc, phase === 'loading' ? 'sessions.loading' : !linked() ? 'sessions.noWorkstation' :
+      emptyLabel: quiet || phase === 'cut' || (phase === 'announced' && !linked()) ? '' : t(doc, phase === 'loading' ? 'sessions.loading' :
         lost ? ['sessions.lost', 'sessions.none'] : 'sessions.none'),
       legend: legendOf(doc, entries),
       labels: {
