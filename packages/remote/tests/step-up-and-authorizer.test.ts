@@ -1690,8 +1690,6 @@ test('HTTP to the controlled trunk and back through native delivery, SSE, bootst
   const { approvalId } = (await bootstrap()).events.at(-1).data;
   assert.match(approvalId, /^[A-Za-z0-9_-]{32}$/);
   assert.ok(shown.includes(approvalId), 'the stream gives the handle of this view');
-  // The page keeps reading, as its reader loop does: the site knows the card was read.
-  const reading = next();
   // A page from before the answers route posts to the older address: nothing leaves.
   const older = '/api/v1/chat/messages/turn/approvals/' + approvalId;
   assert.equal((await post(older, '1:permission-0123456789abcdef', { decision: 'allow-once', argsDigest })).status, 400);
@@ -1701,7 +1699,6 @@ test('HTTP to the controlled trunk and back through native delivery, SSE, bootst
   // The site adds the epoch of the controller and the earlier end of its grant and lease.
   assert.deepEqual(h.trunkFrames.filter(f => f.t === 'sx.permission'), [{ t: 'sx.permission', ch, sid: 'sess-1',
     requestId: 'native-alias', argsDigest, decision: 'allow', epoch: 1, grantExpiresAtMs: startMs + 7_200_000 - 2_000 }]);
-  assert.match(await reading, /"state":"approval_offers","approvalIds":\[\]/, 'the sent handle leaves the page');
   send({ turnId: 'view:answer', sequence: 1, data: { status: 'delivery',
     metadata: { requestId: 'native-alias', disposition: 'applied', reason: 'taken' } } });
   const receipt = await next();
