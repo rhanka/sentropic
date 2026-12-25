@@ -160,9 +160,11 @@ REMOTE_MANIFEST_TESTS += tests/joint-manifests.test.ts
 # the package test glob, so the three installation topologies never select them.
 REMOTE_REPOSITORY_TESTS := tests/repository/ci-workflow.repo-test.ts
 REMOTE_DB_TESTS := tests/audit-pg.test.ts tests/step-up-pg.test.ts tests/control-state-schema-pg.test.ts tests/migration-job-pg.test.ts
+# Node applies the timeout to the whole file. The six server crash cases
+# include a real 60 s database lock on top of the real lease waits.
 # Exact TAP pass total of the DB leg, pinned so a silently skipped suite
 # cannot read green. Update together with any test change.
-REMOTE_DB_EXPECTED_PASS := 118
+REMOTE_DB_EXPECTED_PASS := 122
 REMOTE_GATE_RUN = $(REMOTE_CONTAINER) --mount "type=bind,source=$(REMOTE_PACKAGE_DIR),target=/pkg,readonly" \
 	--mount "type=bind,source=$(CHAT_SERVER_DIR),target=/chat-server,readonly" \
 	--mount "type=bind,source=$(REMOTE_PACKAGE_DIR)/../auth-hono,target=/auth-hono,readonly" \
@@ -252,7 +254,7 @@ test-remote-db: check-env test-remote-copy
 		-c 'drop role if exists audit_owner' >/dev/null; \
 	status=0; out=$$($(REMOTE_GATE_RUN) --network "container:$$c" \
 		-e REMOTE_DB_SERVER_URL=$(REMOTE_DB_SUPERUSER_URL) -e DATABASE_URL=$(REMOTE_DB_SUPERUSER_URL) $(REMOTE_NODE_IMAGE) \
-		sh -ec 'pkg=/pkg; $(REMOTE_STANDALONE); $(REMOTE_NODE_TEST) --test-reporter=tap --test-concurrency=1 --test-timeout=300000 -- $(REMOTE_DB_TESTS)' 2>&1) || status=$$?; \
+		sh -ec 'pkg=/pkg; $(REMOTE_STANDALONE); $(REMOTE_NODE_TEST) --test-reporter=tap --test-concurrency=1 --test-timeout=480000 -- $(REMOTE_DB_TESTS)' 2>&1) || status=$$?; \
 	printf '%s\n' "$$out"; \
 	[ $$status -eq 0 ] && printf '%s\n' "$$out" | grep -q "^# pass $(REMOTE_DB_EXPECTED_PASS)$$" && \
 	printf '%s\n' "$$out" | grep -q '^# skipped 0$$' && printf '%s\n' "$$out" | grep -q '^# fail 0$$'
