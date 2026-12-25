@@ -13,7 +13,7 @@
 
 ## Plan / Todo
 - [x] A quarantine at release produced no exit in `observe-gate.test.ts`. Recheck definitive restrictions even when replay is blocked. Round 6 already moved the hold clear past the link check. Restoring the old order in disposable test storage made `control-withdrawal.test.ts` catch an early open.
-- [ ] Exercise recovery, explicit restrictions and workstation errors in `observe-gate.test.ts`. Check the real clock and recovery path in `migration-job-pg.test.ts`.
+- [x] Eleven recovery and workstation tests failed before correction. The five recovery closures already worked and all failed when their priority or exit notifications were removed in test storage. The pending restriction produced no exit under a PostgreSQL lock. The broker now preserves the recovery hint and closes for definitive reasons. Installing the initial clock latch still starts a hold. Passed 158 focused tests and five PostgreSQL cases including both sleep scenarios.
 - [ ] Test a first open across a locked renewal and a delayed list, including withdrawal and duplicate requests, in `migration-job-pg.test.ts`.
 - [ ] Check the delivered cursor and screen recovery on the wire and in the browser.
 - [ ] Verify stop confirmation on two live sockets before the next heartbeat in `migration-job-pg.test.ts`.
