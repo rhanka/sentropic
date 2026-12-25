@@ -221,11 +221,11 @@ export async function auditTempUsage(workspace: string, storeRoot: string, optio
         let recipient = lane.conductor;
         if (!recipient) {
           if (!elected.has(lane.cwd)) {
-            const ids = new Set(sessions.filter(session => session.workspace?.path === lane.cwd).map(session => session.workspace!.id));
+            const ids = new Set(sessions.filter(session =>
+              session.mirroredAt === undefined && session.workspace?.path === lane.cwd).map(session => session.workspace!.id));
             const id = ids.size === 1 ? [...ids][0] : undefined;
-            elected.set(lane.cwd, id ? conductorFor({
-              root, workspaceId: id, workspacePath: conductorRootForPath(id, lane.cwd),
-            }).conductor : null);
+            const workspacePath = id && conductorRootForPath(id, lane.cwd);
+            elected.set(lane.cwd, id && workspacePath ? conductorFor({ root, workspaceId: id, workspacePath }).conductor : null);
           }
           recipient = elected.get(lane.cwd) ?? undefined;
         }

@@ -1424,7 +1424,7 @@ export function checkConductorClaim(
     // caller. The stdio proof below must still match it. Keep transfers strict.
     const directClaim = !release && !transfer && presence.providerTransport === "stdio" && presence.providerEvidence;
     if (workspaceId !== binding.workspaceId || claimInstance !== presence.instance || (!directClaim && !args.workspacePath && sessions.some(s =>
-      s.mirroredAt === undefined && s.workspace?.id === workspaceId && s.workspace.path !== binding.repoMainRoot &&
+      s.mirroredAt === undefined && s.workspace && canonicalAddress(s.workspace.id) === workspaceId && s.workspace.path !== binding.repoMainRoot &&
       conductorRootForPath(workspaceId, s.workspace.path) !== binding.repoMainRoot))) return { error: "claim-clone-ambiguous" };
     const scope = { root, workspaceId, gitCommonDir, workspacePath: binding.repoMainRoot }, canonical = safeRealpath(root)!;
     const before = conductorFor(scope);

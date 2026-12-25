@@ -91,8 +91,8 @@ function checkDelegation(
   root: string, lane: string, main: string,
   ownsSession: (session: H2ASession, live: readonly H2ASession[]) => boolean,
 ): void {
-  const targetLane = safeRealpath(lane) ?? lane;
-  const targetMain = safeRealpath(main) ?? main;
+  const targetLane = safeRealpath(lane) ?? resolve(lane);
+  const targetMain = safeRealpath(main) ?? resolve(main);
   const home = resolvedHome();
   const live = listPresence(root, { sweep: false });
   const machineId = readTrustMachineId() ?? "";
@@ -110,7 +110,7 @@ function checkDelegation(
     // A nested copy has its own seat even when nobody has opened it yet.
     if (!exact && target && binding && target.repoWorkspaceId === binding.repoWorkspaceId &&
         target.gitCommonDir !== binding.gitCommonDir) return [];
-    return [{ session, path, exact, binding }];
+    return [{ session, path, exact, binding: exact || target ? binding : undefined }];
   });
   // A launched session owns two identities (its reader and its agent's MCP
   // server); the seat may be held by either. Distinct identities that one
@@ -125,9 +125,10 @@ function checkDelegation(
     .filter(({ session, path, exact }) =>
       exact || !hasCloserConductor(root, live, path, targetMain, session.instance));
   if (authorized.length === 0) throw new Error(REFUSAL);
-  if (authorized.some(({ session, binding }) => {
-    const workspaceId = session.workspace!.id;
+  if (authorized.some(({ session, path, binding }) => {
+    const workspaceId = canonicalAddress(session.workspace!.id);
     const workspacePath = verifiedConductorRoot(workspaceId, binding);
+    if (/^ws:[a-f0-9]{64}$/.test(workspaceId) && path !== workspacePath) return false;
     const elected = conductorFor({ root, workspaceId, workspacePath }).conductor;
     return elected !== null && canonicalAddress(elected) === canonicalAddress(session.instance);
   })) return;

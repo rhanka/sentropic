@@ -153,7 +153,7 @@ export async function switchAgent(raw: Parameters<typeof decode>[0], root: strin
     const path = source.workspace?.path, binding = path && (d.bind ? d.bind(path) : resolveLocalRepoBinding(path, readTrustMachineId() ?? "", env));
     requireProof(binding && !binding.isLinkedWorktree && path === binding.repoMainRoot && binding.workspaceId === source.workspace?.id, "Expected main clone");
     const { workspaceId, gitCommonDir, localCloneKey } = binding;
-    requireProof(!sessions.some(s => s.mirroredAt === undefined && s.workspace?.id === workspaceId &&
+    requireProof(!sessions.some(s => s.mirroredAt === undefined && s.workspace && canonicalAddress(s.workspace.id) === workspaceId &&
       s.workspace.path !== path && conductorRootForPath(workspaceId, s.workspace.path) !== path), "Ambiguous clone");
     requireProof(target ? (target.workspace?.id === workspaceId && target.workspace.path === path &&
       ((source.host === "claude" && target.host === "muse") || (source.host === "muse" && target.host === "claude"))) : source.host === "claude", "Unexpected receiver");
