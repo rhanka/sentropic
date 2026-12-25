@@ -3,8 +3,7 @@ import { readFileSync } from 'node:fs';
 import { after, before, test } from 'node:test';
 import pg from 'pg';
 import { createAuditReconciler } from '../src/audit/reconciler.ts';
-import { brokerAdvanceWatermarkSql, brokerCleanStopSql, brokerHeartbeatSql, brokerReleaseSql } from '../src/server/broker-generation.ts';
-import { controlStatePermitSql } from '../src/server/control-state-store.ts';
+import { brokerCleanStopSql, brokerHeartbeatSql, brokerReleaseSql } from '../src/server/broker-generation.ts';
 import {
   createWitnessDatabase,
   dropWitnessDatabase,
@@ -203,10 +202,10 @@ test('the pre-last_stop server can run and drain after the additive migration', 
     'update remote.v1_control_state set last_stop = $1 where last_stop is null and killed returning state_generation', [history]));
   assert.deepEqual(upgraded.rows, [{ state_generation: '7' }]);
 
-  // The three changed statements from main (956133ccc4), with whitespace
-  // folded. The heartbeat, watermark, permit, drain and release SQL are unchanged.
+  // Keep the old writer's statements independent of the rollback target.
+  // Only the heartbeat, drain and release SQL are still shared.
   const claim = `update remote.v1_control_state set broker_generation = broker_generation + 1,
-    boot_id = $1, recovery_required = recovery_required and (killed or quarantined), run_state = 'running',
+    boot_id = $1, recovery_required = recovery_required or (run_state = 'running'), run_state = 'running',
     state_generation = state_generation + 1, heartbeat_at = clock_timestamp(), updated_at = clock_timestamp()
     where singleton_id = true returning *`;
   const load = `select killed, quarantined, recovery_required, overlap_observed, revoked_node_fingerprints,
@@ -225,7 +224,10 @@ test('the pre-last_stop server can run and drain after the additive migration', 
     assert.equal(claimed.broker_generation, '4');
     assert.equal(claimed.killed, true);
     const caller = [claimed.broker_generation, boot];
-    assert.equal((await client.query(brokerAdvanceWatermarkSql, [...caller, 4])).rowCount, 1);
+    const watermark = `update remote.v1_control_state set
+      fenced_through_generation = greatest(fenced_through_generation, $3 - 1), updated_at = clock_timestamp()
+      where singleton_id = true and broker_generation = $1 and boot_id = $2 and run_state = 'running' returning *`;
+    assert.equal((await client.query(watermark, [...caller, 4])).rowCount, 1);
     const loaded = (await client.query(load)).rows[0];
     assert.equal('last_stop' in loaded, false);
     assert.equal(loaded.state_generation, '8');
@@ -234,9 +236,12 @@ test('the pre-last_stop server can run and drain after the additive migration', 
     const beat = (await client.query(brokerHeartbeatSql, caller)).rows[0];
     assert.equal(beat.quarantined, true);
     assert.deepEqual(beat.revoked_node_fingerprints, ['revoked']);
-    const permit = controlStatePermitSql('killed');
-    assert.equal((await client.query(permit, [8, ...caller, 'current', new Date(), 'permit-order'])).rowCount, 0);
-    assert.equal((await client.query(permit, [9, ...caller, 'current', new Date(), 'permit-order'])).rowCount, 1);
+    const permit = `update remote.v1_control_state set killed = false, state_generation = state_generation + 1,
+      updated_at = $5::timestamptz where singleton_id = true and state_generation = $1 and broker_generation = $2
+      and boot_id = $3 and run_state = 'running' and fenced_through_generation >= $2 - 1 and killed = true
+      and not (revoked_node_fingerprints @> array[$4::text]) returning state_generation`;
+    assert.equal((await client.query(permit, [8, ...caller, 'current', new Date()])).rowCount, 0);
+    assert.equal((await client.query(permit, [9, ...caller, 'current', new Date()])).rowCount, 1);
     assert.equal((await client.query(brokerCleanStopSql, caller)).rowCount, 1);
     assert.equal((await client.query(brokerReleaseSql, caller)).rowCount, 1);
   });

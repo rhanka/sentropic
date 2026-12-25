@@ -446,6 +446,86 @@ test('both brokers take stops during handover and only the fenced successor conf
   assert.equal(next.live.controlState.snapshot().stateGeneration, Number(before.state_generation));
 });
 
+test('a successor revokes the keys detached by a first stop on another broker', { skip }, async t => {
+  await setup();
+  const paired = siteKeys();
+  const pin = siteKeys();
+  const seed = await timedSite(t, undefined, paired);
+  await seed.live.stop();
+  // Existing enrolment, different site pin. The successor never saw the link.
+  const a = await timedSite(t, undefined, pin);
+  await a.activate();
+  const desk = await workstation(t, { ...a.live, privateKey: paired.privateKey }, []);
+  const cut = stopOrder(a.live);
+  assert.equal((await desk.next('kill')).killId, orderId);
+  assert.equal((await cut).status, 200);
+  const b = await timedSite(t, undefined, pin);
+  for (let i = 0; i < 4; i++) await b.beat();
+  const revokeId = 'cmV2b2tlLXNlY29uZC1pZA';
+  const res = await b.live.request('/api/v1/kill', { method: 'POST',
+    body: JSON.stringify({ revokeKey: true, orderId: revokeId }) });
+  assert.equal(res.status, 200);
+  const ban = [pin.publicKey, paired.publicKey].map(computeKeyFingerprint).sort();
+  assert.deepEqual(b.live.controlState.snapshot().revokedNodeFingerprints, ban);
+  assert.deepEqual([...b.live.controlState.receipt!(revokeId)!.revoked!].sort(), ban);
+});
+
+test('a delayed claim retry cannot take over from the winner after losing the reply', { skip }, async t => {
+  await setup();
+  const pool = new pg.Pool({ connectionString: url(app) });
+  const query = pool.query.bind(pool);
+  let lost = false;
+  t.mock.method(pool, 'query', async (sql: string, args: unknown[]) => {
+    const result = await query(sql, args);
+    if (sql === brokerClaimSql && !lost) {
+      lost = true;
+      await query("update remote.v1_control_state set broker_generation=broker_generation+1, boot_id='winner'");
+      throw new Error('claim reply lost');
+    }
+    return result;
+  });
+  const { status, ready } = await timedSite(t, pool);
+  await eventually(async () => {
+    const current = await status();
+    return current.superseded || current.brokerGeneration !== null;
+  }, 'lost reply never resolved');
+  assert.equal((await status()).superseded, true);
+  assert.equal(await ready(), 503);
+  assert.equal(await inspect(async c => (await c.query('select boot_id from remote.v1_control_state')).rows[0].boot_id), 'winner');
+});
+
+test('a silent database on first claim leaves the stop route up and retries with the original restrictions', { skip }, async t => {
+  await setup();
+  await asRole(app, async c => {
+    await c.query('begin; update remote.v1_control_state set quarantined=true');
+    const { live, status, ready } = await timedSite(t);
+    assert.equal((await health(live, 'startupz')).status, 200);
+    assert.equal((await status()).brokerGeneration, null);
+    assert.equal(await ready(), 503);
+    assert.equal((await stopOrder(live)).status, 503);
+    await c.query('commit');
+    await eventually(async () => (await status()).brokerGeneration !== null, 'no claim after silence');
+    await eventually(async () => (await status()).latches.length === 2, 'missing emergency stop or original quarantine');
+    assert.deepEqual((await status()).latches, ['killed', 'quarantined']);
+    assert.equal((await workstation(t, live, [], 'err')).first.code, 'killed');
+  });
+});
+
+test('a committed emergency stop has a correlated audit intent and outcome', { skip }, async t => {
+  await setup();
+  const { live, activate } = await timedSite(t);
+  await activate();
+  assert.equal((await stopOrder(live)).status, 200);
+  await eventually(async () => inspect(async c => (await c.query(
+    "select * from audit.events where event='site-kill-all' and op_id=$1 and phase='outcome' and payload->>'outcome'='applied'",
+    [orderId])).rowCount === 1), 'no correlated outcome');
+  await inspect(async c => {
+    const { rows } = await c.query("select phase,boot_id from audit.events where op_id=$1 order by phase", [orderId]);
+    assert.deepEqual(rows.map(r => r.phase), ['intent', 'outcome']);
+    assert.ok(rows.every(r => r.boot_id === live.controlState.snapshot().bootId));
+  });
+});
+
 test('lost commit replies reconcile the stop and owner release by id without replaying either', { skip }, async t => {
   await setup();
   const { live, activate } = await timedSite(t);
