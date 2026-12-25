@@ -13,7 +13,7 @@ const limits = { turns: 20, events: 48, bytes: 48 * 1024, ms: 100 };
 export class History {
   #cursor: string | null = null;
   #position: Position | null;
-  #pending?: { requestId: string; index: number; page?: Page };
+  #pending?: { requestId: string; index: number; reads: number; page?: Page };
 
   constructor(readonly session: ClaudeSession, position: Position, readonly producer: string) {
     this.#position = position;
@@ -27,7 +27,7 @@ export class History {
         producer !== this.producer || request.before !== this.#cursor ||
         typeof requestId !== 'string' || !/^[A-Za-z0-9_-]{1,32}$/.test(requestId) ||
         Object.keys(request).some(key => !keys.has(key))) return false;
-    this.#pending = { requestId, index: 0 };
+    this.#pending = { requestId, index: 0, reads: 0 };
     return true;
   }
 
@@ -40,6 +40,8 @@ export class History {
       const result = await readPage(this.session.transcript, this.session.sessionId, limits,
         this.#position.before, undefined, this.session.cwd, this.#position.prefix).catch(() => null);
       if (!result) { this.#pending = undefined; return; }
+      // One read per tick. On the third timeout send the empty page through the usual handoff.
+      if (result.retry && ++pending.reads < 3) return;
       const { events, partial, before, prefix } = result;
       pending.page = { events, partial, before, prefix };
     }

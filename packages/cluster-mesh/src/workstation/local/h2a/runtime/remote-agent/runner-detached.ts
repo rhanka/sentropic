@@ -32,7 +32,7 @@ import { dirname, join } from "node:path";
 import { removeLockOfEndedProcess, withLocksAsync } from "../local-files/locks.js";
 import { endedInThisBoot, me, procStartInfo, type LockIdent } from "../local-files/succession-lock.js";
 import { resolveExclusionsLockPath } from "./exclusions.js";
-import { retireRunnerAuthority } from "./service.js";
+import { clearIdleTrunkPongAnchor, retireRunnerAuthority } from "./service.js";
 import {
   clearRemoteRunnerRecord,
   killRunnerWorkerProcessGroup,
@@ -43,7 +43,7 @@ import {
   type RemoteRunnerRecordOptions,
   type RunnerSelfSignalRefusal
 } from "./runner-control.js";
-import { isRunnerLockOwnerDead, readRunnerLockOwner, removeDeadRunnerLock } from "./runner-lock.js";
+import { isRunnerLockOwnerDead, liveRunnerIdentity, readRunnerLockOwner, removeDeadRunnerLock } from "./runner-lock.js";
 import { disableRemoteControlServing } from "./serving-state.js";
 import { revokeAllShareOptIns } from "./share-allowlist.js";
 import { inputLogDir } from "./terminal-input-log.js";
@@ -89,7 +89,7 @@ export interface StopDetachedRunnerOptions extends RemoteRunnerRecordOptions {
 }
 
 export interface StopDetachedRunnerResult {
-  /** Did anything answer? `false` when no runner was reachable at all. */
+  /** Was the stop acknowledged or the original worker's exit proved? */
   readonly stopped: boolean;
   /** Which path did it: the socket, the signal, or nothing to do. */
   readonly via: "socket" | "signal" | "none";
@@ -213,6 +213,7 @@ export async function stopDetachedRunner(
   // never retired the authority in STEP 2 either, so it must not close a latch
   // the real `down` did not close (see `commitLocalStateOnly`).
   if (options.commitLocalStateOnly === true) return outcome;
+  if (options.reason === "down") clearIdleTrunkPongAnchor(options.root, options);
   try {
     disableRemoteControlServing(options.root);
   } catch {
@@ -226,6 +227,8 @@ async function stopDetachedRunnerOrReport(
   options: StopDetachedRunnerOptions,
   durable?: () => { readonly killFlagFile?: string }
 ): Promise<StopDetachedRunnerResult> {
+  const before = options.reason === "kill" ? readRemoteRunnerRecord(options) : null;
+  const worker = before && liveRunnerIdentity(options, before.pid);
   // STEP 1 -- durable state, before any side effect on the runner.
   const committed = durable?.() ?? {};
 
@@ -254,17 +257,33 @@ async function stopDetachedRunnerOrReport(
 
   // STEP 3 -- the socket.
   const record = readRemoteRunnerRecord(options);
-  if (record === null) return { stopped: false, via: "none", ...base };
+  if (!record) return { stopped: !!worker && await endedWithin(worker, REMOTE_RUNNER_DEATH_WAIT_MS), via: "none", ...base };
+  if (before && (record.pid !== before.pid || record.runnerId !== before.runnerId)) return { stopped: false, via: "none", ...base };
   const response = await sendRemoteRunnerControl(
     { ...options, timeoutMs: options.timeoutMs ?? REMOTE_RUNNER_STOP_TIMEOUT_MS },
     { op: "stop", reason: options.reason }
   );
-  if (response.ok) return { stopped: true, via: "socket", response, ...base };
+  if (response.ok && response.op === "stop" && response.running === false &&
+      (response.runnerId === undefined || response.runnerId === record.runnerId) &&
+      (response.pid === undefined || response.pid === record.pid)) {
+    return { stopped: true, via: "socket", response, ...base };
+  }
 
   // STEP 4 -- bounded fallback against the EXACT verified pid, and its group:
   // the worker is `detached`, so it leads a group of its own.
-  const pid = resolveDetachedRunnerPid(options);
-  if (pid === undefined) return { stopped: false, via: "none", response, ...base };
+  const current = readRemoteRunnerRecord(options);
+  if (current && (current.pid !== record.pid || current.runnerId !== record.runnerId)) {
+    return { stopped: false, via: "none", response, ...base };
+  }
+  const pid = current && resolveDetachedRunnerPid(options);
+  if (pid !== record.pid) {
+    // The worker can remove both records and reset the socket on its way
+    // out. Neither event proves exit. Check the original process itself.
+    if (!pid && !response.ok && worker && await endedWithin(worker, REMOTE_RUNNER_DEATH_WAIT_MS)) {
+      return { stopped: true, via: "socket", response, ...base };
+    }
+    return { stopped: false, via: "none", response, ...base };
+  }
   // A record can name THIS process: a caller that hosts a runner itself, or an
   // `up` whose hand-off never spawned a separate worker, publishes its own pid.
   // Signalling it is the caller killing itself, so the refusal is NAMED here
@@ -275,7 +294,7 @@ async function stopDetachedRunnerOrReport(
   }
   // From here the target is this process, not just this number: every later
   // look compares its start time.
-  const target: LockIdent = { ...me(), pid, start: procStartInfo(pid)?.start ?? null };
+  const target: LockIdent = worker ?? { ...me(), pid, start: procStartInfo(pid)?.start ?? null };
   if (options.reason === "down" && (await endedWithin(target, REMOTE_RUNNER_LAST_WRITE_WAIT_MS))) {
     // The stop was delivered over the socket; only its answer came too late.
     cleanUpEndedRunner(options, pid, record.runnerId, []);
@@ -292,8 +311,7 @@ async function stopDetachedRunnerOrReport(
   ];
   const signalled = await signalBetweenWrites(target, locks, () => {
     if (fallbackSignal === undefined) {
-      killRunnerWorkerProcessGroup(pid);
-      return true;
+      return killRunnerWorkerProcessGroup(pid);
     }
     try {
       process.kill(pid, fallbackSignal);
@@ -303,8 +321,9 @@ async function stopDetachedRunnerOrReport(
     }
   });
   if (signalled === false) return { stopped: false, via: "none", response, ...base };
-  if (await endedWithin(target, REMOTE_RUNNER_DEATH_WAIT_MS)) {
-    cleanUpEndedRunner(options, pid, record.runnerId, locks);
+  if (!await endedWithin(target, REMOTE_RUNNER_DEATH_WAIT_MS)) {
+    return { stopped: false, via: "signal", response, ...base };
   }
+  cleanUpEndedRunner(options, pid, record.runnerId, locks);
   return { stopped: true, via: signalled === null ? "socket" : "signal", response, ...base };
 }

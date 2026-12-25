@@ -1,5 +1,22 @@
 /** Fit untrusted text into the closed `sx.event` fields, under the 8 KiB record. */
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import type { SxData, SxEvent } from '../../trunk/index.js';
+import { screened } from './masking.js';
+
+// The last hop cannot reconstruct the original of a cut, escaped or paged
+// field. Keep the identity of its immutable projection, never the source.
+// No enumerable marker, extra wire bytes or retention after journal eviction.
+const projections = new WeakMap<object, { turnId: string; kind: keyof SxData }>();
+export function screenedEvent<K extends keyof SxData>(turnId: string, kind: K, data: SxData[K]) {
+  if ('metadata' in data) Object.freeze(data.metadata);
+  projections.set(Object.freeze(data), { turnId, kind });
+  return { turnId, kind, data };
+}
+
+export function isProjection(event: SxEvent): boolean {
+  const source = projections.get(event.payload.data);
+  return source?.kind === event.kind && source.turnId === event.payload.turnId;
+}
 
 /** Encoded JSON bytes of one text field. The record adds at most 1 KiB around it. */
 export const TEXT_FIELD_BYTES = 7_000;
@@ -48,12 +65,20 @@ export function extractText(value: string, budget = TEXT_FIELD_BYTES): Extract {
   return { text: text.slice(0, end), truncated: true, originalBytes: Buffer.byteLength(text) };
 }
 
-/** The format accepts printable ASCII identifiers of 64 characters at most. */
-export function wireId(value: string): string {
-  return !value.startsWith('view:') && /^[\x21\x23-\x5b\x5d-\x7e]{1,64}$/.test(value)
-    ? value : createHash('sha256').update(value).digest('hex').slice(0, 32);
+// Only the random replacement travels. Keep a bounded index for rereads
+// of the same transcript without retaining a potentially huge source id.
+const replacements = new Map<string, string>();
+export function wireId(value: string, session = ''): string {
+  if (!/^(?:view|local):/.test(value) && /^[\x21\x23-\x5b\x5d-\x7e]{1,64}$/.test(value) &&
+      screened(value) === value) return value;
+  const key = createHash('sha256').update(session + '\0').update(value, 'utf16le').digest('hex');
+  const id = replacements.get(key) ?? 'local:' + randomUUID();
+  replacements.delete(key);
+  replacements.set(key, id);
+  if (replacements.size > 8192) replacements.delete(replacements.keys().next().value!);
+  return id;
 }
 
 export function wireToolName(value: string): string {
-  return value.replace(/[^\x21\x23-\x5b\x5d-\x7e]/g, '_').slice(0, 64) || 'tool';
+  return screened(value).replace(/[^\x21\x23-\x5b\x5d-\x7e]/g, '_').slice(0, 64) || 'tool';
 }

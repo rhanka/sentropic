@@ -9,6 +9,7 @@
  */
 
 import { normalizeWireWorkspaceId } from "../../../../catalogue-privacy/index.js";
+import { screened } from "../../../../conversation/masking.js";
 import { H2A_WORK_STATUSES, type H2ALaunchContext, type H2ASession } from "../../session.js";
 import { sanitizePresenceForMirror } from "../mirror/sanitize.js";
 import { classifyLaunchHost } from "./fleet-inventory.js";
@@ -208,7 +209,12 @@ function sanitizeCatalogueLabel(
   const stripped = stripCatalogueLabel(value);
   if (stripped.length === 0) return undefined;
   if (hasLeakPattern(stripped, localValues)) return undefined;
-  return boundCatalogueLabel(stripped);
+  // A cut can remove the @host that identifies a password. Inspect the
+  // whole label, including line breaks, before imposing the 64-byte cap.
+  const safe = screened(value);
+  const label = stripCatalogueLabel(safe);
+  if (hasLeakPattern(label, localValues)) return undefined;
+  return boundCatalogueLabel(label === safe ? safe : screened(label));
 }
 
 function normalizeCatalogueTimestamp(value: string | undefined): string | undefined {

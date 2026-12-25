@@ -80,7 +80,15 @@ describe('RM-E anomaly pure vectors (Suite 9)', () => {
     const base = profile();
     expect(classifySoftSignals(base, { source: 'refresh', clientMeta: CLIENT_META, asn: 'AS64500', country: 'CA', observedAt: '2026-12-09T11:00:00.000Z' })).toEqual([]);
     expect(classifySoftSignals(base, { source: 'refresh', clientMeta: { clientVersion: 'h2a/0.28.1', platform: 'linux', arch: 'x64' }, observedAt: '2026-12-09T11:00:00.000Z' })).toEqual([]);
-    expect(classifySoftSignals(base, { source: 'handshake', clientMeta: { clientVersion: 'h2a/1.0.0', platform: 'linux', arch: 'x64' }, observedAt: '2026-12-09T11:00:00.000Z' })).toEqual(['client.meta_change']);
+    const upgrade = { ...CLIENT_META, clientVersion: 'h2a/1.0.0' };
+    for (const [meta, expected] of [
+      [upgrade, []],
+      [{ ...upgrade, platform: 'darwin' }, ['client.meta_change']],
+      [{ ...upgrade, arch: 'arm64' }, ['client.meta_change']],
+      [{ ...upgrade, clientVersion: 'other/1.0.0' }, ['client.meta_change']],
+    ] as const) {
+      expect(classifySoftSignals(base, { source: 'handshake', clientMeta: meta, observedAt: '2026-12-09T11:00:00.000Z' })).toEqual(expected);
+    }
     expect(classifySoftSignals(base, { source: 'refresh', clientMeta: CLIENT_META, asn: 'AS64496', country: 'FR', observedAt: '2026-12-09T11:00:00.000Z' })).toEqual(['net.new_network']);
     expect(classifySoftSignals(base, { source: 'refresh', clientMeta: CLIENT_META, asn: 'AS64500', country: 'FR', observedAt: '2026-12-09T11:00:00.000Z' })).toEqual(['net.new_network']);
     // Same confirmed pair from any address: the observation carries only
@@ -118,7 +126,7 @@ describe('RM-E anomaly engine (Suite 9)', () => {
       const { key, approved } = await enrolNode(fixture);
       const record = approved.enrolment;
       const changed = await doRefresh(fixture, key, record, {
-        clientMeta: { clientVersion: 'h2a/1.0.0', platform: 'linux', arch: 'x64' },
+        clientMeta: { clientVersion: 'other/1.0.0', platform: 'linux', arch: 'x64' },
       });
       expect(changed.ok).toBe(true);
       if (changed.ok) {
@@ -135,7 +143,7 @@ describe('RM-E anomaly engine (Suite 9)', () => {
       const snapshotBefore = stored?.stepUpSnapshot;
       const challengeBefore = stored?.stepUpChallengeId;
       expect((await doRefresh(fixture, key, record, {
-        clientMeta: { clientVersion: 'h2a/2.0.0', platform: 'linux', arch: 'x64' },
+        clientMeta: { clientVersion: 'third/2.0.0', platform: 'linux', arch: 'x64' },
       })).ok).toBe(true);
       const after = await fixture.authority.store.findEnrolment(record.enrolmentRef);
       expect(after?.stepUpSnapshot).toEqual(snapshotBefore);
@@ -230,7 +238,7 @@ describe('RM-E anomaly engine (Suite 9)', () => {
           firstSeenAt: '2026-12-09T10:00:00.000Z', lastSeenAt: '2026-12-09T10:00:00.000Z',
         });
       }
-      const rogueMeta = { clientVersion: 'h2a/9.0.0', platform: 'linux', arch: 'x64' };
+      const rogueMeta = { clientVersion: 'unknown/9.0.0', platform: 'linux', arch: 'x64' };
       expect((await doRefresh(fixture, key, record, { clientMeta: rogueMeta })).ok).toBe(true);
       // Slow repeated observations over days change nothing while pending.
       for (const iso of ['2026-12-19T10:00:00.000Z', '2026-12-29T10:00:00.000Z']) {
@@ -240,7 +248,7 @@ describe('RM-E anomaly engine (Suite 9)', () => {
       const profileAfter = await fixture.authority.store.readHabitProfile(scope);
       expect(profileAfter.knownFingerprints.map((entry) => entry.clientFamily).sort())
         .toEqual(['h2a/0', 'h2a/1', 'h2a/2', 'h2a/3']);
-      expect(profileAfter.lastObserved?.clientMeta.clientVersion).toBe('h2a/9.0.0');
+      expect(profileAfter.lastObserved?.clientMeta.clientVersion).toBe('unknown/9.0.0');
     } finally {
       fixture.close();
     }
@@ -251,14 +259,14 @@ describe('RM-E anomaly engine (Suite 9)', () => {
     try {
       const { key, approved } = await enrolNode(fixture);
       const record = approved.enrolment;
-      const metaG1 = { clientVersion: 'h2a/1.0.0', platform: 'linux', arch: 'x64' };
-      const metaG2 = { clientVersion: 'h2a/2.0.0', platform: 'linux', arch: 'x64' };
+      const metaG1 = { clientVersion: 'other/1.0.0', platform: 'linux', arch: 'x64' };
+      const metaG2 = { clientVersion: 'third/2.0.0', platform: 'linux', arch: 'x64' };
       expect((await doHandshake(fixture, key, record, { clientMeta: metaG1 })).ok).toBe(true);
       const pendingG1 = await fixture.authority.store.findEnrolment(record.enrolmentRef);
       expect(pendingG1?.stepUpSnapshot?.linkGeneration).toBe(1);
       expect((await doHandshake(fixture, key, record, { clientMeta: metaG2 })).ok).toBe(true);
       const stillG1 = await fixture.authority.store.findEnrolment(record.enrolmentRef);
-      expect(stillG1?.stepUpSnapshot?.clientMeta.clientVersion).toBe('h2a/1.0.0');
+      expect(stillG1?.stepUpSnapshot?.clientMeta.clientVersion).toBe('other/1.0.0');
       fixture.clock.advanceMs(1000);
       const confirmed = await fixture.authority.confirmAnomalyStepUp({
         enrolmentRef: record.enrolmentRef,
@@ -269,9 +277,9 @@ describe('RM-E anomaly engine (Suite 9)', () => {
       expect(confirmed).toMatchObject({ ok: true, value: { cleared: true, heldActionReleased: false, freshStepUp: true } });
       const scope = { meshId: 'remote-prod', tenantId: 'sentropic', enrolmentRef: record.enrolmentRef };
       const profileMid = await fixture.authority.store.readHabitProfile(scope);
-      expect(profileMid.knownFingerprints.map((entry) => entry.clientFamily).sort()).toEqual(['h2a/0', 'h2a/1']);
+      expect(profileMid.knownFingerprints.map((entry) => entry.clientFamily).sort()).toEqual(['h2a/0', 'other/1']);
       const fresh = await fixture.authority.store.findEnrolment(record.enrolmentRef);
-      expect(fresh?.stepUpSnapshot?.clientMeta.clientVersion).toBe('h2a/2.0.0');
+      expect(fresh?.stepUpSnapshot?.clientMeta.clientVersion).toBe('third/2.0.0');
       expect(fresh?.stepUpSnapshot?.linkGeneration).toBe(2);
       // Confirming the fresh G2 snapshot releases the held action.
       fixture.clock.advanceMs(1000);

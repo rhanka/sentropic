@@ -583,10 +583,16 @@ export type LaneScopePlacementPort =
     }
   | { readonly ok: false; readonly code?: string; readonly reason: string };
 
+export { registryWorker } from "./registry-worker-port.js";
+
 export interface H2aRuntimePort {
   resolveConfigPath?: (env?: NodeJS.ProcessEnv) => string;
   resolveRegistryPath?: (env?: NodeJS.ProcessEnv) => string;
   readTempAuditRegistry?: (...args: any[]) => any;
+  /** Host reads and decodes off-thread, cancelling work when the signal aborts. */
+  readTempAuditRegistryAsync?: (path: string, signal: AbortSignal) => Promise<{
+    state: string; entries?: unknown[]; unreadable?: unknown[];
+  }>;
   writePortfolioPin?: (args: Record<string, unknown>) => any;
   dedicatedRunWorktree?: (workspace: string) => { lane: string; main: string };
   queryLanes?: (workspace?: string) => any;

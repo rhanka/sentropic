@@ -9,6 +9,7 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypt
 import { jcsCanonicalize } from '../sessions/relay-wire.js';
 import {
   classifySoftSignals,
+  confirmedClient,
   evaluateDisplacementProbe,
   isProbeId,
   resolveCoarseNetwork,
@@ -2176,12 +2177,8 @@ export class EnrolmentAuthority {
       return { signals, newlySet: true, stepUpRequired: true };
     }
     // Clear event: only already-matching habit entries may be touched.
-    const family = clientFamilyOf(observation.clientMeta);
-    await tx.touchKnownFingerprint(scope, {
-      clientFamily: family,
-      platform: observation.clientMeta.platform,
-      arch: observation.clientMeta.arch,
-    }, nowIso);
+    const known = confirmedClient(profile, observation.clientMeta);
+    if (known) await tx.touchKnownFingerprint(scope, known, nowIso);
     if (observation.asn !== undefined && observation.country !== undefined) {
       await tx.touchKnownNetwork(scope, { asn: observation.asn, country: observation.country }, nowIso);
     }

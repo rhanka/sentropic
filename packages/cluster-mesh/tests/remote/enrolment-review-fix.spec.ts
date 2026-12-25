@@ -256,7 +256,7 @@ describe('RM-E review fixes: habit reset fence and admission usage (MAJOR)', () 
       const { key, approved } = await enrolNode(fixture);
       const record = approved.enrolment;
       expect((await doRefresh(fixture, key, record, {
-        clientMeta: { clientVersion: 'h2a/1.0.0', platform: 'linux', arch: 'x64' },
+        clientMeta: { clientVersion: 'other/1.0.0', platform: 'linux', arch: 'x64' },
       })).ok).toBe(true);
       const pending = await fixture.authority.store.findEnrolment(record.enrolmentRef);
       expect(pending?.stepUpRequired).toBe(true);
@@ -770,7 +770,7 @@ describe('RM-E review fixes: minor correctness items', () => {
         });
       }
       expect((await doRefresh(fixture, key, record, {
-        clientMeta: { clientVersion: 'h2a/5.0.0', platform: 'linux', arch: 'x64' },
+        clientMeta: { clientVersion: 'unknown/5.0.0', platform: 'linux', arch: 'x64' },
       })).ok).toBe(true);
       const pending = await fixture.authority.store.findEnrolment(record.enrolmentRef);
       expect(pending?.stepUpRequired).toBe(true);
@@ -827,7 +827,7 @@ describe('RM-E review fixes: minor correctness items', () => {
       const { key, approved } = await enrolNode(fixture);
       const record = approved.enrolment;
       await doRefresh(fixture, key, record, {
-        clientMeta: { clientVersion: 'h2a/1.0.0', platform: 'linux', arch: 'x64' },
+        clientMeta: { clientVersion: 'other/1.0.0', platform: 'linux', arch: 'x64' },
       });
       const pending = await fixture.authority.store.findEnrolment(record.enrolmentRef);
       fixture.clock.advanceMs(1000);
