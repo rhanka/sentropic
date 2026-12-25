@@ -29,6 +29,7 @@
 - [x] Project approved labels under workstation headings with opaque local keys. Only a published workspace ID within one workstation can group shares. Both activity sources stay unavailable.
 - [x] Keep group names independent of severity and preserve answer focus on updates with the same scope key.
 - [x] Keep the answered ID with its original scope until the row leaves. Reset only on a scope or tab change.
+- [x] Reuse the existing session signs, descriptions, unread marks and measurements inside the pane selection button.
 - [ ] Bind the catalogue to the pane. Preserve measured status, focus, draft and reading position. Separate selection from opening.
 - [ ] Exercise pane DOM, Remote catalogue, image contract, login and phone tests. Inspect both themes at 360 by 640 on the final commit.
 
