@@ -17,8 +17,8 @@ import { epoch } from '../workstation/fixtures/rolling-link.js';
 // Remote normally imports the published trunk codec. Exercise the source under test.
 vi.mock('#cluster-mesh/trunk', () => import('../../src/trunk/index.js'));
 
-function pair(first: 'normal' | 'lost' | 'late and lost' | 'quarantine at activation' = 'normal') {
-  const dropActivation = first === 'lost' || first === 'late and lost';
+function pair(first: 'normal' | 'lost' | 'late with no error' | 'late and lost' | 'quarantine at activation' = 'normal') {
+  const dropActivation = first === 'lost' || first === 'late with no error' || first === 'late and lost';
   const box = createRemoteAgentSandbox();
   onTestFinished(() => box.dispose());
   const key = loadNodeKey(box);
@@ -73,8 +73,8 @@ function pair(first: 'normal' | 'lost' | 'late and lost' | 'quarantine at activa
               // The workstation sees the loss while state.applied is still in flight.
               route.reachable = false;
               route.fail();
-              elapsed += 3000;
             }
+            if (first === 'late with no error' || first === 'late and lost') elapsed += 3000;
             if (first === 'quarantine at activation') void controlState.restrict('quarantined');
           }
           send(data as Uint8Array);
@@ -152,6 +152,24 @@ it('protects the first link when the broker activated but its state.active never
   // The 47 s guard starts after the 50 ms drain following authority expiry at 5.8 s.
   until(52_850);
   expect(client.getState()).toBe('ready');
+  client.stop();
+});
+
+it('waits out a three-second activation delay when the reply disappears without a transport error', () => {
+  const { site, sockets, controlState, client, until } = pair('late with no error');
+  until(5800);
+  until(5850);
+  until(47_000);
+  expect(site.activeLinkCount()).toBe(1);
+  expect(sockets).toHaveLength(1);
+  until(48_000);
+  expect(site.activeLinkCount()).toBe(0);
+  until(52_849);
+  expect(sockets).toHaveLength(1);
+  until(52_850);
+  expect(sockets).toHaveLength(2);
+  expect(client.getState()).toBe('ready');
+  expect(controlState.snapshot().quarantined).toBe(false);
   client.stop();
 });
 
