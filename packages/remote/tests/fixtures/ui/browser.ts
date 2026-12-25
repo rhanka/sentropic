@@ -146,6 +146,11 @@ export async function assertCspCleanHtml(
   }
 }
 
+// The one place that may say the word: Svelte 5.55.7, src/internal/client/dom/elements/attributes.js, get_setters.
+// It lists the properties that a spread may never write, and writes nothing. Another shape or a second place fails.
+const svelteRefusal = /(?<![\w$.])([\w$]+) !== "innerHTML" && \1 !== "textContent" && \1 !== "innerText" && setters\.push\(\1\)/gu;
+
 export function assertNoDomHtmlSinks(bundleJs: string): void {
-  assert.doesNotMatch(bundleJs, /\b(?:innerHTML|outerHTML|insertAdjacentHTML|document\.write)\b/);
+  assert.ok((bundleJs.match(svelteRefusal) ?? []).length <= 1, 'one Svelte runtime at most');
+  assert.doesNotMatch(bundleJs.replace(svelteRefusal, ''),/\b(?:innerHTML|outerHTML|insertAdjacentHTML|document\.write)\b/);
 }

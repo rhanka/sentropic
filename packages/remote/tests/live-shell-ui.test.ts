@@ -411,7 +411,7 @@ test('should reconnect with bounded backoff, confirm Stop all, and build CSP-cle
   const html = readFileSync(distUi + 'index.html', 'utf8');
   await assertCspCleanHtml(html, {
     scripts: ['/assets/app.js'],
-    stylesheets: ['/assets/entropic.css', '/assets/design-system.css', '/assets/xterm.css', '/assets/base.css', '/assets/chat-code.css'],
+    stylesheets: ['/assets/entropic.css', '/assets/design-system.css', '/assets/xterm.css', '/assets/base.css', '/assets/chat-code.css', '/assets/pane.css'],
   });
   assert.match(html, /data-st-theme="entropic"/);
   assert.match(readFileSync(distUi + 'assets/entropic.css', 'utf8'), /--st-font-sans: Inter,/);
@@ -445,6 +445,12 @@ test('should reconnect with bounded backoff, confirm Stop all, and build CSP-cle
     }));
   }
   assert.throws(() => assertNoDomHtmlSinks('el.innerHTML = x;'));
+  const refusal = 'k !== "innerHTML" && k !== "textContent" && k !== "innerText" && setters.push(k)';
+  assertNoDomHtmlSinks(refusal);
+  for (const hostile of [
+    refusal + ';' + refusal, refusal + '; el.innerHTML = x;', 'k !== "innerHTML" && setters.push(k)', 'el["innerHTML"] = x',
+    refusal.replace('"innerText"', '"other"'), refusal.replace('!==', '==='), refusal.replace('push(k)', 'push(other)'),
+  ]) assert.throws(() => assertNoDomHtmlSinks(hostile), undefined, hostile);
 });
 test('should keep open terminal across reconnect, send resume from last seq and reconcile remap', async (t) => {
   const fixture = desktopFixture();
