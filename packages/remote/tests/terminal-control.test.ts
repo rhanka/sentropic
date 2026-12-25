@@ -54,7 +54,7 @@ test('should open the typing again in one tap, once the person has looked at the
   type('c');
   assert.deepEqual(typed(), [[1, 'a'], [1, 'c']], 'nothing goes twice, and the numbers follow the ones of the site');
   receive(ack(1, 'uncertain'), control('released', 1));
-  assert.deepEqual([status(), button(root, says('control.checked')).disabled], [says('control.released'), false]);
+  assert.deepEqual([status(), button(root, says('control.checked')).disabled], [says('control.unsure'), false]);
   button(root, says('control.checked')).click();
   receive(control('granted', 2));
   assert.equal(status(), says('control.granted'));
@@ -152,20 +152,32 @@ test('should bring the place of the next letter in sight once the program has dr
   }
 });
 
-test('should say why control went during a cut, and offer to take it again', (t) => {
+test('should say nothing of the control that a cut ended, unless the last message can be missing, and offer to take it again', (t) => {
   const { receive, status, view, root, type } = terminal(t);
+  const cut = (...said: object[]) => {
+    view.hold();
+    const before = status();
+    receive(...said);
+    assert.equal(status(), before, 'the sentence of the cut stays');
+    view.back();
+    receive(opened);
+  };
   type('a');
-  view.hold();
-  const cut = status();
-  receive(ack(1, 'refused'), control('lost-link', 1));
-  assert.equal(status(), cut, 'the sentence of the cut stays');
-  view.back();
-  receive(opened);
-  assert.deepEqual([status(), button(root, says('control.takeAgain')).disabled], [says('control.lost-link'), false]);
+  cut(ack(1, 'refused'), control('lost-link', 1));
+  assert.deepEqual([status(), button(root, says('control.takeAgain')).disabled], [says('control.released'), false]);
   button(root, says('control.takeAgain')).click();
   receive(control('granted', 2));
+  type('b');
+  cut(control('lost-link', 2));
+  assert.deepEqual([status(), button(root, says('control.checked')).disabled], [says('control.unsure'), false], 'nothing says that it arrived');
+  button(root, says('control.checked')).click();
+  receive(control('granted', 3));
+  cut(control('lost-link', 3));
+  assert.equal(status(), says('control.released'), 'the person has looked');
+  button(root, says('control.takeAgain')).click();
+  receive(control('granted', 4));
   button(root, says('control.release')).click();
-  receive(control('released', 2));
+  receive(control('released', 4));
   assert.deepEqual([status(), button(root, says('control.take')).disabled], [says('control.released'), false], 'who gives it back knows why');
 });
 
