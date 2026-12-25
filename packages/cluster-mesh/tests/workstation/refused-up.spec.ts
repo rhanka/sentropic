@@ -1,4 +1,5 @@
 import * as control from "../../src/workstation/local/h2a/runtime/remote-agent/runner-control.js";
+import * as durable from '../../src/workstation/local/h2a/runtime/identity/durable.js';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -259,14 +260,39 @@ it('kill retires a legacy orphan without signalling its reused pid', async () =>
   expect(runRemoteControlVerb('down', box)).toMatchObject({ ok: true });
 });
 
-it('keeps a kill written after the parent requested up but before worker entry', async () => {
+it.each(['kill', 'down'])('keeps a %s after spawn but before worker entry', async mode => {
   const box = setup();
+  disableRemoteControlServing(box.root, Date.now(), 'down');
   box.env.H2A_REMOTE_UP_STAMP = stopStamp(box.root);
-  setRemoteControlKillFlag(box.root);
+  if (mode === 'kill') setRemoteControlKillFlag(box.root);
+  else expect(runRemoteControlVerb('down', box)).toMatchObject({ ok: true });
   const open = vi.fn(() => ({ send() {}, close() {} }));
   const worker = await startRemoteRunnerWorker({ ...box, wiring: { ...productionUpWiring(box), connector: { open } } });
   if (worker.ok) worker.cleanup();
   expect(worker).toMatchObject({ ok: false, reason: 'local-stop-changed' });
   expect(open).not.toHaveBeenCalled();
+  if (mode === 'kill') expect(readFileSync(remoteControlKillFlagFile(box.root), 'utf8')).toBeTruthy();
+});
+
+it.each(['down', 'up'])('fails closed when %s cannot write serving.json', async mode => {
+  const box = setup();
+  disableRemoteControlServing(box.root, Date.now(), 'down');
+  if (mode === 'up') setRemoteControlKillFlag(box.root);
+  const write = durable.replaceDurably;
+  const spy = vi.spyOn(durable, 'replaceDurably').mockImplementation((...args) => {
+    if (args[1] === resolveShareServingStatePath(box.root)) throw new Error('ENOSPC');
+    write(...args);
+  });
+  onTestFinished(() => { spy.mockRestore(); });
+  if (mode === 'down') {
+    expect(runRemoteControlVerb('down', box)).toMatchObject({
+      ok: false, reason: 'deny-unconfirmed', message: expect.stringContaining('concurrent up'),
+    });
+    return;
+  }
+  const open = () => ({ send() {}, close() {} });
+  const worker = await startRemoteRunnerWorker({ ...box, wiring: { ...productionUpWiring(box), connector: { open } } });
+  if (worker.ok) worker.cleanup();
+  expect(worker).toMatchObject({ ok: false, message: 'ENOSPC' });
   expect(readFileSync(remoteControlKillFlagFile(box.root), 'utf8')).toBeTruthy();
 });

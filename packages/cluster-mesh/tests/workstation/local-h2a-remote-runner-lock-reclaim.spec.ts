@@ -12,7 +12,7 @@ import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as locks from '../../src/workstation/local/h2a/runtime/local-files/locks.js';
 import { makeLockRec, me, procStartInfo } from '../../src/workstation/local/h2a/runtime/local-files/succession-lock.js';
-import { readRemoteRunnerRecord, writeRemoteRunnerRecord } from '../../src/workstation/local/h2a/runtime/remote-agent/runner-control.js';
+import { killRunnerWorkerProcessGroup, readRemoteRunnerRecord, writeRemoteRunnerRecord } from '../../src/workstation/local/h2a/runtime/remote-agent/runner-control.js';
 import { resolveDetachedRunnerIdentity, stopDetachedRunner } from '../../src/workstation/local/h2a/runtime/remote-agent/runner-detached.js';
 import {
   acquireRunnerLock,
@@ -43,6 +43,17 @@ async function liveChild(): Promise<number> {
   await once(child.stdout!, 'data');
   return child.pid!;
 }
+
+it('targets only the child PID when the worker shares our group', async () => {
+  const pid = await liveChild();
+  const signal = vi.spyOn(process, 'kill').mockReturnValue(true);
+  try {
+    expect(killRunnerWorkerProcessGroup(process.pid)).toBe(false);
+    expect(killRunnerWorkerProcessGroup(pid, 'SIGTERM')).toBe(true);
+    expect(signal.mock.calls).toEqual([[pid, 'SIGTERM']]);
+  } finally { signal.mockRestore(); }
+});
+
 async function deadChild(): Promise<number> {
   const child = spawn(process.execPath, ['-e', '']);
   await once(child, 'exit');

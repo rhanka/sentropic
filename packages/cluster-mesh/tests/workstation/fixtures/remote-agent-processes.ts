@@ -50,6 +50,10 @@ if (slow > 0) {
 const { productionUpWiring } = await import(${module('cli-up-runner.js')});
 const { runRemoteRunnerWorkerCli } = await import(${module('runner-worker.js')});
 const address = { root: ${JSON.stringify(sandbox.root)}, configDir: ${JSON.stringify(sandbox.configDir)}, env: process.env };
+if (process.env.FIXTURE_DOWN_BEFORE_BIND) {
+  const { runRemoteControlVerb } = await import(${module('service.js')});
+  if (!runRemoteControlVerb('down', address).ok) throw new Error('down was not confirmed');
+}
 const refusal = Buffer.from(JSON.stringify({ v: 1, t: 'err', ch: 0, s: 1, code: 'recovery-required', retryable: true }));
 const head = Buffer.alloc(4);
 head.writeUInt32BE(refusal.length);

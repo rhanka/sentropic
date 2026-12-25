@@ -20,7 +20,7 @@ import { nativeCatalogueSid } from '../../src/workstation/local/h2a/runtime/remo
 import * as remoteService from '../../src/workstation/local/h2a/runtime/remote-agent/service.js';
 import { automaticStartEnabled, disarmRemote, readRemoteSetting } from '../../src/workstation/local/remote-setting.js';
 import { serveLocal, type LocalService } from '../../src/workstation/local/service.js';
-import { enableRemoteControlServing, readRemoteControlServingState, resolveShareServingStatePath }
+import { disableRemoteControlServing, enableRemoteControlServing, readRemoteControlServingState, resolveShareServingStatePath, stopStamp }
   from '../../src/workstation/local/h2a/runtime/remote-agent/serving-state.js';
 import { readShareAllowlist, resolveShareAllowlistFilePath, setShareOptIn } from '../../src/workstation/local/h2a/runtime/remote-agent/share-allowlist.js';
 import { pairedBox } from './fixtures/auto-start.js';
@@ -463,6 +463,22 @@ it.each(['authority', 'clock', 'runtime rotation'])('keeps the address on failed
   await disableRemoteModule(box.env);
   expect(existsSync(blocked)).toBe(false);
   expect(existsSync(box.setting + '.stop')).toBe(false);
+});
+
+it('requires a fresh down stamp before confirming disable on an already stopped address', async () => {
+  const box = pairedBox();
+  await box.enable();
+  disableRemoteControlServing(box.root, Date.now(), 'down');
+  const initial = stopStamp(box.root);
+  const write = durable.replaceDurably;
+  const full = vi.spyOn(durable, 'replaceDurably').mockImplementation((...args) => {
+    if (args[1] === resolveShareServingStatePath(box.root)) throw new Error('ENOSPC');
+    write(...args);
+  });
+  await expect(disableRemoteModule(box.env)).rejects.toThrow('remote-stop-unconfirmed');
+  full.mockRestore();
+  await disableRemoteModule(box.env);
+  expect(stopStamp(box.root)).not.toBe(initial);
 });
 
 it('retains the only custom address when recovery cannot be written', async () => {
