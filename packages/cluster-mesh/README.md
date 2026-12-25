@@ -25,6 +25,47 @@ The short status line includes the reason for an unexpected stop. For example,
 `link=stopped:hard-expired` indicates that the agreement expired. An ordinary
 `down` leaves the line at `link=stopped`.
 
+## Starting Remote at login
+
+The optional Remote module uses the existing `sentropic-mesh` user service.
+It runs separately from central and is off by default. It requires the host
+commands below, a paired workstation, and the same user and XDG paths for
+the service and the terminal. The host must be on the service's PATH.
+
+* Enable once in a local terminal with `h2a remote autostart --confirm autostart`.
+  An offline service picks up the choice on its next start.
+* Use `cluster-mesh status` for the process and `h2a remote status` for the
+  link, clock and withheld grants. A running worker may be waiting for the
+  network, a qualified clock or the owner to reopen the site.
+* Use `cluster-mesh disable remote` to stop Remote and cancel automatic
+  starts. `h2a remote down` and a local kill also withdraw consent. Only
+  interactive `up` can reopen a latched runner. Enabling again is explicit.
+
+Each `remote on` can record a private fingerprint of the Claude session,
+working directory and transcript file, even before activation. After a
+restart, the same conversation can return under a different native terminal
+name. It must have exactly one verified running owner. A terminal share
+still grants terminal access only. Without this evidence, access stays tied
+to the original terminal and its original incarnation. Missing or ambiguous
+sessions stay private and are checked again. A session resumed outside the
+native host, including under tmux alone, needs a native terminal to return.
+
+A temporary site stop, replacement link or `H2A_REMOTE_OFF` leaves the
+automatic choice in place. A fresh interactive `up` clears prior grants.
+If the site then closes that link normally, automatic start can bring back
+an empty link. Stopping the interactive worker yourself withdraws its grants
+and stops automatic return.
+
+When upgrading from 0.48.5 or 0.51.0, enable while the original detached
+worker is connected and the shared terminals are still running. With a
+single pairing and a verifiable Linux worker, the same command can bind the
+existing grants to that site. The service waits for the worker slot.
+Update the service and every reader together because older readers can
+report `shares=0` when they cannot read a version 4 share list.
+`remote-share-scope-unknown` means the site cannot be verified. In that
+case, use a fresh interactive `up` on the intended site, share the desired
+sessions again, then enable automatic start.
+
 ## Renewing a Remote pairing
 
 **Before upgrading h2a to 1.0, let each workstation complete one renewal
