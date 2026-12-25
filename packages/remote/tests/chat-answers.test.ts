@@ -527,12 +527,27 @@ test('two phones, opposite choices: one record', async t => {
   assert.deepEqual(await replyOf(await b.post(deny, { 'Idempotency-Key': '7:phone-b-0123456789abcdef' })),
     [409, { reason: 'already-claimed' }]);
   // Control moves to B: the request stays answered once, and the old epoch of A cannot act.
+  await a.tell(yes.resolved.record); // only A has seen the resolution
   a.lose();
   await b.take(epoch + 1);
   assert.deepEqual(await replyOf(await b.post(deny, { 'X-Remote-Epoch': String(epoch + 1), 'Idempotency-Key': '8:phone-b-0123456789abcdef' })),
     [409, { reason: 'already-claimed' }]);
   assert.deepEqual(await replyOf(await a.post(allow, { 'Idempotency-Key': '7:delayed-a-0123456789abcd' })),
     [409, { reason: 'stale-request' }]);
+  assert.deepEqual(s.sent(), [recordOf(yes.record)]);
+});
+
+test('a consumed UUID cannot return on another turn after display retirement', async t => {
+  const s = site(t);
+  const a = await s.reading();
+  const { data: { approvalId } } = await s.shown(a, cards.bash);
+  assert.equal((await a.post({ ...yes.request.body, approvalId })).status, 202);
+  await a.tell(yes.receipt.record, yes.resolved.record);
+  s.clock.advance(120_001);
+  const alias = cardWith(cards.bash, { displayId: 'alias' });
+  for (const record of [alias.started, alias.record]) record.payload.turnId = 'another-turn';
+  const again = await s.shown(a, alias);
+  assert.equal(again.data.approvalId, undefined);
   assert.deepEqual(s.sent(), [recordOf(yes.record)]);
 });
 
@@ -638,6 +653,31 @@ test('a card that ends while the intent is written is checked again and sends no
   assert.deepEqual(s.sent(), []);
   assert.deepEqual(s.answerRows().map(row => [row.phase, row.outcome, row.reason]),
     [['intent', undefined, undefined], ['outcome', 'refused', 'revoked']]);
+});
+
+test('a refresh during provisional intent returns a fresh handle exactly once on rollback', async t => {
+  const s = site(t);
+  const a = await s.reading();
+  const { data: { approvalId } } = await s.shown(a, cards.bash);
+  const release = Promise.withResolvers<void>();
+  s.state.hold = release.promise;
+  const first = a.post({ ...yes.request.body, approvalId });
+  await tick();
+  const refresh = clone(cards.bash.record);
+  refresh.payload.sequence = 3;
+  await a.tell(refresh);
+  assert.equal((await a.bootstrap()).events.at(-1).data.approvalId, undefined);
+  release.resolve();
+  assert.equal((await first).status, 409);
+  assert.equal(s.sent().length, 0);
+  const fresh = (await a.bootstrap()).events.at(-1).data.approvalId;
+  assert.match(String(fresh), handleShape);
+  assert.notEqual(fresh, approvalId);
+  for (const [key, id, status] of [['old', approvalId, 409], ['fresh', fresh, 202], ['repeat', fresh, 409]]) {
+    assert.equal((await a.post({ ...yes.request.body, approvalId: id },
+      { 'Idempotency-Key': '7:refresh-0123456789abcdef-' + key })).status, status);
+  }
+  assert.deepEqual(s.sent(), [recordOf(yes.record)]);
 });
 
 /** The audit row of an answer without what differs from one answer to the next by nature. */
@@ -929,6 +969,7 @@ test('a refresh of a card cannot extend its deadline, and a new revision retires
   const [again] = feed.pending(4);
   assert.notEqual(again.approvalId, first, 'a refreshed card has a new handle');
   assert.equal(again.deadline, 20);
+  assert.equal(feed.snapshot(4, true).at(-1)?.data.expiresAt, 20);
   assert.deepEqual(feed.pending(20), []);
   // Nor once the card has left: the first deadline stays until the request ends.
   const late = clone(card);

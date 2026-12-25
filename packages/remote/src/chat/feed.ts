@@ -8,6 +8,8 @@ export interface Pending {
   /** The opaque handle of this view: 24 random bytes of its own, never the native ID. */
   approvalId?: string;
   requestId?: string;
+  /** Last expiry announced by the workstation, even when the phone's deadline is earlier. */
+  until: number;
   /** The display deadline of the first card of this display ID: a refresh cannot extend it. */
   deadline: number;
 }
@@ -130,6 +132,20 @@ export class ChatFeed {
     }
   }
 
+  /** Reconsider only suppressed offers that still belong to the current qualified snapshot. */
+  restore(now: number) {
+    if (this.closed || this.reason !== 'live' || this.capabilities?.completePermissionContext !== qualified ||
+        this.capabilities.permissionResponse !== qualified) return;
+    for (const item of this.pending(now)) {
+      if (item.approvalId || !item.requestId) continue;
+      const { streamId, data } = item.entry.event;
+      if (!this.claimed?.({ messageId: streamId, displayId: String(data.displayId),
+        requestId: item.requestId, expiresAt: item.until }, now)) {
+        item.approvalId = randomBytes(24).toString('base64url');
+      }
+    }
+  }
+
   unavailable(reason: string) {
     if (reason === 'gap') this.#fencedEpoch = this.controllerEpoch?.();
     this.onDisconnect?.();
@@ -223,17 +239,19 @@ export class ChatFeed {
       this.#deadlines.delete(place);
       this.#deadlines.set(place, { deadline, turn: event.streamId });
       if (this.#deadlines.size > DEADLINES) this.#deadlines.delete(this.#deadlines.keys().next().value!);
-      const item: Pending = { entry: row, deadline };
+      // Even a replay of this event must show the deadline the site actually enforces.
+      event.data.expiresAt = deadline;
+      const item: Pending = { entry: row, deadline, until: expiresAt };
       const requestId = typeof metadata.requestId === 'string' ? metadata.requestId : undefined;
       // A request already answered from a view of this session gets no handle again, and its
       // answer stays held while it is told open: a page that comes back after a cut, or another
       // phone, is never offered to answer it twice.
       const answered = this.claimed?.({ messageId: event.streamId, displayId: id, requestId, expiresAt }, now) ?? false;
-      if (requestId !== undefined && !answered && this.reason === 'live' &&
+      if (requestId !== undefined && this.reason === 'live' &&
           this.capabilities?.completePermissionContext === qualified &&
           this.capabilities.permissionResponse === qualified) {
         item.requestId = requestId;
-        item.approvalId = randomBytes(24).toString('base64url');
+        if (!answered) item.approvalId = randomBytes(24).toString('base64url');
       }
       this.#pending.set(id, item);
     }
