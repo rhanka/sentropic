@@ -2,7 +2,11 @@ import { fork } from 'node:child_process';
 import { once } from 'node:events';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
-import { expect, it } from 'vitest';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { hostname } from 'node:os';
+import { expect, it, vi } from 'vitest';
+import { withLock } from '../../src/workstation/shared/locks.js';
+import { makeLockRec } from '../../src/workstation/shared/succession-lock.js';
 import { emitRemoteAgent } from './fixtures/emit-remote-agent.js';
 import { day, pairingSite } from './fixtures/pairing-site.js';
 
@@ -48,3 +52,30 @@ it('serializes two real processes across both requests and reuses the committed 
     await Promise.allSettled(exits);
   }
 }, 30_000);
+
+const storage = vi.hoisted(() => ({ type: 0x2fc12fc1 }));
+vi.mock('node:fs', async original => ({
+  ...await original<typeof import('node:fs')>(),
+  statfsSync: () => ({ type: storage.type }),
+}));
+
+it.each([0x2fc12fc1, 0x6969, 0x794c7630, 0x01021994, 0xf15f])(
+  'requires proof of death on filesystem %i, even for an old owner', async type => {
+    storage.type = type;
+    const link = await pairingSite();
+    link.client.stop();
+    const path = join(link.box.base, 'renewal.lock');
+    const self = makeLockRec('a'.repeat(32));
+    const put = (pid: number, boot = self.boot) => writeFileSync(path, JSON.stringify({
+      hostname: hostname(), pid, startedAt: '2000-01-01', provenance: { ...self, pid, boot },
+    }));
+    const take = () => withLock(path, () => 'entered', { timeoutMs: 200, pollMs: 5 });
+    put(process.pid);
+    const original = readFileSync(path);
+    await expect(take()).rejects.toMatchObject({ name: 'LockTimeoutError' });
+    expect(readFileSync(path)).toEqual(original);
+    put(2_147_483_647, '00000000-0000-0000-0000-000000000000');
+    await expect(take()).rejects.toMatchObject({ name: 'LockTimeoutError' });
+    put(2_147_483_647);
+    await expect(take()).resolves.toBe('entered');
+  });

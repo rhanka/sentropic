@@ -20,7 +20,7 @@
  * `process.kill(pid, 0)` across hosts). Cross-machine sharing of a store
  * remains out of scope (V2).
  *
- * Recovery requires a death proof on qualified local storage. Opaque legacy
+ * Same-boot death proof is independent of filesystem type. Opaque legacy
  * files additionally require inode timestamps before a coherent current boot.
  * Reclaimers serialize, sync a private quarantine copy before removal, and
  * revalidate the generation; releases also verify their own generation.
@@ -334,10 +334,17 @@ function predatesBoot(st: Stats): boolean {
 }
 
 function reclaimable(lockPath: string, seen: LockCapture, selfHostname: string): boolean {
-  if (!qualified(lockPath) || seen.stat.uid !== process.geteuid?.()) return false;
+  if (seen.stat.uid !== process.geteuid?.()) return false;
   const owner = tryParseOwner(seen.raw.toString('utf8'));
-  if (owner?.provenance) return owner.pid === owner.provenance.pid
-    && classifyLiveness(owner.provenance, me(), { protocol: "identity" }).verdict === "dead";
+  if (owner?.provenance) {
+    const self = me();
+    // A shared mount can contain a live lock from another boot or machine.
+    // Only matching provenance permits a local PID probe on such a mount.
+    if (owner.provenance.boot !== self.boot && !qualified(lockPath)) return false;
+    return owner.pid === owner.provenance.pid
+      && classifyLiveness(owner.provenance, self, { protocol: "identity" }).verdict === "dead";
+  }
+  if (!qualified(lockPath)) return false;
   if (owner) return !pidIsAliveOnSameHost(owner, selfHostname);
   return seen.stat.nlink === 1 && predatesBoot(seen.stat);
 }
