@@ -309,6 +309,50 @@ async function take(t: TestContext, live: LiveRuntime) {
   return () => phone.type(Number(grant.epoch), ++sequence);
 }
 
+async function observingPage(t: TestContext, live: LiveRuntime) {
+  const ws = new WebSocket(`ws://127.0.0.1:${live.publicPort}/ws/v1`, { headers: live.headers() });
+  t.after(() => ws.terminate());
+  let s = 0;
+  const frames: BrowserFrame[] = [];
+  ws.on('message', data => frames.push(JSON.parse(String(data))));
+  await once(ws, 'open');
+  return {
+    frames,
+    send: (record: BrowserRecord) => ws.send(JSON.stringify({ v: 1, s: ++s, ...record })),
+    state: () => frames.findLast(f => f.t === 'conn.state'),
+  };
+}
+
+test('a committed stop reaches every waiting page before another heartbeat', { skip }, async t => {
+  await setup();
+  const { live, activate } = await timedSite(t);
+  await activate();
+  const pages = await asRole(app, async actor => {
+    await actor.query('begin');
+    await actor.query('select * from remote.v1_control_state for update');
+    const reply = await live.request('/api/v1/kill', { method: 'POST' });
+    assert.equal(reply.status, 200);
+    assert.equal((await reply.json()).persisted, false);
+    const connected = [await observingPage(t, live), await observingPage(t, live)];
+    await eventually(async () => connected.every(p => p.state()?.persisted === false), 'missing pending stop');
+    await actor.query('commit');
+    return connected;
+  });
+  await eventually(async () => !live.controlState.pendingRestrictive(), 'stop did not commit');
+  const row = await asRole(app, async actor => (await actor.query(
+    'select killed, state_generation, last_stop from remote.v1_control_state')).rows[0]);
+  assert.equal(row.killed, true);
+  // A refusal on the same socket bounds delivery without a heartbeat or a refresh.
+  for (const page of pages) {
+    page.send({ t: 'term.open', ch: 2, sid: 's1', nodeId: live.config.nodeId, mode: 'observe',
+      afterSeq: null, receivedSegBytes: 0, cols: 80, rows: 24 });
+    await eventually(async () => page.frames.some(f => f.t === 'err'), 'no refusal');
+    const confirmed = page.state()!;
+    assert.deepEqual([confirmed.persisted, confirmed.control, confirmed.stateGeneration, confirmed.lastStop],
+      [true, 'killed', String(row.state_generation), row.last_stop]);
+  }
+});
+
 async function recoveryPage(t: TestContext, live: LiveRuntime, op: 'resume-after-unclean' | 'reactivate') {
   const socket = new WebSocket(`ws://127.0.0.1:${live.publicPort}/ws/v1`, { headers: live.headers() });
   t.after(() => socket.terminate());
