@@ -167,7 +167,7 @@ export async function drumbeatTick(
     if (selfInstance !== undefined && guardRoot !== undefined) {
       // Resolve finding's workspace from live sessions first, then registry.
       const targetSession = (allSessions ?? []).find(
-        (s) => canonicalAddress(s.instance) === canonicalAddress(finding.instance)
+        (s) => s.mirroredAt === undefined && canonicalAddress(s.instance) === canonicalAddress(finding.instance)
       );
       if (targetSession?.workspace?.id !== undefined) {
         wTarget = targetSession.workspace.id;
@@ -184,11 +184,12 @@ export async function drumbeatTick(
         }
       }
 
-      if (wTarget !== undefined) {
+      const workspacePath = wTarget && conductorRootForPath(wTarget, targetPath);
+      if (wTarget && workspacePath) {
         const res = conductorFor({
           root: guardRoot,
           workspaceId: wTarget,
-          workspacePath: conductorRootForPath(wTarget, targetPath),
+          workspacePath,
           ...(options.now !== undefined ? { now: options.now } : {})
         });
         if (

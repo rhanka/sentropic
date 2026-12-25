@@ -91,7 +91,6 @@ export function conductorRootForPath(workspaceId: string, path?: string): string
 /** Infer scope only. Eligibility still checks each original presence path. */
 export function uniqueConductorPath(workspaceId: string, sessions: readonly H2ASession[]): string | undefined {
   const paths = new Set(sessions.map(s => s.workspace?.path));
-  if (paths.size === 1) return sessions[0].workspace?.path;
   let root: string | undefined;
   for (const path of paths) {
     const verified = conductorRootForPath(workspaceId, path);

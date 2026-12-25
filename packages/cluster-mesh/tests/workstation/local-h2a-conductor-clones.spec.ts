@@ -5,6 +5,9 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { conductorSeatActors, fixtureCommit } from './fixtures/conductor-seat-store.js';
 import { switchAgent } from '../../src/workstation/local/h2a/runtime/agent-switch.js';
+import { recordStop } from '../../src/workstation/local/h2a/runtime/drumbeat/registry.js';
+import { drumbeatTick } from '../../src/workstation/local/h2a/runtime/drumbeat/watch.js';
+import { auditTempUsage } from '../../src/workstation/local/h2a/runtime/temp-audit.js';
 import { observeProcess } from '../../src/workstation/local/h2a/runtime/handover/admission.js';
 import { writePresence } from '../../src/workstation/local/h2a/runtime/local-files/presence.js';
 import { grantConductorSeat, revokeConductorSeat } from '../../src/workstation/local/h2a/runtime/governance/operator-seat-grant.js';
@@ -78,7 +81,7 @@ function fixture(count = 2) {
     const row = server.sessions.open({
       ...(mode === 'sealed' ? { startTime: observeProcess(process.pid).startTime } : {}),
       instance, sessionId, pid: process.pid, host: 'claude', workspace: { id, path, host: 'claude', label: 'fixture' },
-      launchContext: { cwd: path, command: 'fixture', tmux: { session: instance, pane: '%1' } },
+      launchContext: { cwd: path, command: 'fixture', tmux: { session: instance + generation, pane: '%1' } },
     });
     return {
       row, close: () => server.sessions.closeAll(),
@@ -87,7 +90,7 @@ function fixture(count = 2) {
       }),
       query: (target = id, workspacePath?: string) => server.callTool('h2a_conductor', { workspaceId: target, workspacePath }),
       delegate: (target: string, lane = target) => () => authorizeMcpVibeDelegation(root, lane, target,
-        { delegatorInstance: instance, delegatorTmuxSession: instance }),
+        { delegatorInstance: instance, delegatorTmuxSession: instance + generation }),
     };
   }
   return { dir, root, grantor, a, b, c, main, copy, workspaceId, journal, grant, open };
@@ -167,9 +170,13 @@ describe.skipIf(process.platform !== 'linux')('one conductor per local clone', (
   });
 
   it('refuses a bare claim without provider evidence', () => {
-    const { open, a, main, b, copy } = fixture();
-    open(a, main);
-    expect(open(b, copy).claim()).toMatchObject({ error: 'claim-clone-ambiguous' });
+    const { open, a, main, b, copy, workspaceId } = fixture();
+    const caller = open(b, copy);
+    for (const id of [workspaceId, workspaceId.toUpperCase()]) {
+      const peer = open(a, main, 'direct', id);
+      expect(caller.claim()).toMatchObject({ error: 'claim-clone-ambiguous' });
+      peer.close();
+    }
   });
 
   it('allows attended handover with a subfolder but refuses another clone', async () => {
@@ -183,8 +190,12 @@ describe.skipIf(process.platform !== 'linux')('one conductor per local clone', (
     const prepare = () => switchAgent({ agent: b.instance, cli: 'muse', model: 'muse-ember-1.1', effort: 'xhigh' },
       root, { alive: s => s.pid === process.pid, owns: s => s.sessionId === holder.row.sessionId, key: () => b.privateKeyPem }, { H2A_SESSION_CLASS: 'human' });
     expect(await prepare()).toMatchObject({ phase: 'PREPARE', next: expect.stringContaining('accept or decline') });
-    open(a, main);
-    expect(await prepare()).toMatchObject({ error: 'Ambiguous clone' });
+    const id = holder.row.workspace!.id;
+    for (const spelling of [id, id.toUpperCase()]) {
+      const peer = open(a, main, 'direct', spelling);
+      expect(await prepare()).toMatchObject({ error: 'Ambiguous clone' });
+      peer.close();
+    }
     expect(journal()).toBe(bytes);
   });
 
@@ -335,6 +346,58 @@ describe.skipIf(process.platform !== 'linux')('delegation boundaries', () => {
     expect(ancestor.delegate(main)).toThrow(refused);
   });
 
+  it('separates a subfolder terminal from the same instance at the root', () => {
+    const { root, main, a, open, grant, workspaceId } = fixture();
+    const sub = join(main, 'sub');
+    mkdirSync(sub);
+    const holder = open(a, main);
+    grant(a, main);
+    const other = open(a, sub, 'direct', workspaceId, '-sub');
+    writePresence(root, holder.row);
+    expect(holder.delegate(sub)).not.toThrow();
+    expect(other.delegate(sub)).toThrow(refused);
+  });
+
+  it('refuses a missing target escaping the clone through parent segments', () => {
+    const { main, copy, a, b, open, grant } = fixture();
+    const holder = open(a, main);
+    grant(a, main);
+    open(b, copy);
+    expect(holder.delegate(main + '/missing/' + '../'.repeat(main.split('/').length) + 'absent-target')).toThrow(refused);
+  });
+
+  it('rejects a single unrelated repository claiming the workspace id', () => {
+    const { dir, root, open, a, workspaceId } = fixture();
+    fixtureCommit(dir, 'foreign');
+    open(a, dir, 'direct', workspaceId);
+    expect(handleConductor(root, { workspaceId })).toMatchObject(ambiguous);
+  });
+
+  for (const state of ['deleted', 'mirrored', 'local']) {
+    it(`keeps temp audit and drumbeat local for a ${state} lane`, async () => {
+      const { root, dir, main, copy, open, grant, a, b, grantor } = fixture();
+      open(a, main);
+      grant(a, main);
+      const cwd = join(state === 'deleted' ? copy : main, 'worker');
+      mkdirSync(cwd);
+      const { row } = open(b, cwd);
+      if (state === 'mirrored') writePresence(root, { ...row, mirroredAt: new Date().toISOString() });
+      if (state === 'deleted') {
+        writePresence(root, { ...row, pid: spawnSync(process.execPath, ['-v']).pid });
+        renameSync(copy, copy + '-moved');
+      }
+      const tempRoot = join(dir, 'temps');
+      mkdirSync(tempRoot);
+      writeFileSync(join(tempRoot, 'worker.log'), '');
+      const report = await auditTempUsage(dir, root, { proc: tempRoot, tempRoot, lanes: [{ cwd, id: 'worker' }] });
+      const notification = state === 'local' ? 'sent' : 'no-conductor';
+      expect.soft(report).toMatchObject({ audit: { entries: [{ notification }] } });
+      recordStop(root, { instance: b.instance, workStatus: 'blocked' });
+      const tick = await drumbeatTick(root, { relance: () => true }, { root, selfInstance: grantor.instance });
+      expect(tick.relanced).toEqual(state === 'local' ? [] : [b.instance]);
+    });
+  }
+
   it('allows delegation after a second caller opens an ordinary subfolder', async () => {
     const { main, a, b, open, grant } = fixture();
     const sub = join(main, 'tmp', 'lane');
@@ -391,7 +454,7 @@ describe.skipIf(process.platform !== 'linux')('conductor queries and writes', ()
       const wrongId = `ws:${'f'.repeat(64)}`;
       const mismatched = open(grantor, foreign, mode, wrongId);
       const bare = handleConductor(root, { workspaceId: wrongId });
-      expect(bare).not.toHaveProperty('reason');
+      expect(bare).toMatchObject(ambiguous);
       expect(await mismatched.query()).toEqual(bare);
       expect(await mismatched.query(wrongId, foreign)).toMatchObject(ambiguous);
       caller.close();
