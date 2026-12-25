@@ -72,91 +72,36 @@ test('should tell a site that serves from one that holds for now, and from one t
   assert.equal(say(['killed'], 'full'), 'closed');
 });
 
-test('should derive every control summary with the priority killed, quarantined, recovery-required, active', () => {
-  assert.equal(controlSummaryOf({ killed: true, quarantined: true, recoveryRequired: true }), 'killed');
-  assert.equal(controlSummaryOf({ killed: false, quarantined: true, recoveryRequired: true }), 'quarantined');
-  assert.equal(controlSummaryOf({ killed: false, quarantined: false, recoveryRequired: true }), 'recovery-required');
-  assert.equal(controlSummaryOf({ killed: false, quarantined: false, recoveryRequired: false }), 'active');
-  // Independent latch combinations are all readable on the wire.
-  const combo = readConnStateHint(connStateFrame(
-    ['quarantined', 'recovery-required'],
-    { control: 'quarantined', stateGeneration: '9007199254740993' },
-  ));
-  assert.equal(combo?.control, 'quarantined');
-  assert.equal(combo?.latches.quarantined && combo.latches.recoveryRequired, true, 'each latch stays listed separately');
-  // The predecessor-barrier hints ride on the same frame.
-  const barrier = readConnStateHint(connStateFrame(
-    ['recovery-required'],
-    { control: 'recovery-required', recoveryAvailable: false, brokerFencePending: true },
-  ));
-  assert.equal(barrier?.brokerFencePending, true);
-  assert.equal(barrier?.recoveryAvailable, false);
-  assert.equal(readConnStateHint(connStateFrame(
-    [],
-    { control: 'active', controlGrant: true, recoveryAvailable: true, brokerFencePending: 'yes', persisted: true, mode: 'full' },
-  )), null, 'brokerFencePending must be a boolean');
-  // A missing stateGeneration is not the r4 wire: the field is required but nullable.
-  const { stateGeneration: _dropped, ...withoutGeneration } = connStateFrame([]);
-  assert.equal(readConnStateHint(withoutGeneration), null, 'stateGeneration is required');
+test('should drop a frame that lacks what the page uses', () => {
+  for (const field of ['mode', 'controlGrant', 'latches', 'brokerFencePending', 'persisted', 'stateGeneration']) {
+    const frame: Record<string, unknown> = connStateFrame([]);
+    delete frame[field];
+    assert.equal(readConnStateHint(frame), null, field);
+  }
+  assert.equal(readConnStateHint(connStateFrame([], { brokerFencePending: 'yes' })), null);
+  assert.equal(readConnStateHint(connStateFrame([], { grantExpiresAtMs: '1' })), null);
+  assert.equal(readConnStateHint({ ...connStateFrame([]), t: 'hello' }), null);
 });
 
 test('should treat stateGeneration as a decimal string and never a JS number', () => {
   // Above Number.MAX_SAFE_INTEGER: a JS number would silently round, the string must not.
   const big = '9007199254740993';
   assert.equal(isDecimalStateGeneration(big), true);
-  assert.equal(readConnStateHint(connStateFrame(
-    ['killed'],
-    { control: 'killed', stateGeneration: big },
-  ))?.stateGeneration, big);
+  assert.equal(readConnStateHint(connStateFrame(['killed'], { stateGeneration: big }))?.stateGeneration, big);
   // A JSON number is rejected on the wire even when it is a safe integer.
-  assert.equal(readConnStateHint(connStateFrame(
-    ['killed'],
-    { control: 'killed', stateGeneration: 9007199254740993 },
-  )), null);
-  assert.equal(isDecimalStateGeneration('0x10'), false);
-  assert.equal(isDecimalStateGeneration('1e3'), false);
-  assert.equal(isDecimalStateGeneration(' 12'), false);
-  assert.equal(isDecimalStateGeneration(''), false);
-  assert.equal(isDecimalStateGeneration(12), false);
+  assert.equal(readConnStateHint(connStateFrame(['killed'], { stateGeneration: 9007199254740993 })), null);
+  for (const value of ['0x10', '1e3', ' 12', '', 12, null]) assert.equal(isDecimalStateGeneration(value), false);
   // null is the available-but-unknown generation, not a decimal string — but a valid hint field.
-  assert.equal(isDecimalStateGeneration(null), false);
-  assert.notEqual(readConnStateHint(connStateFrame(
-    ['killed'],
-    { control: 'killed', stateGeneration: null },
-  )), null, 'null generation is accepted');
-  assert.equal(readConnStateHint(connStateFrame(
-    ['killed'],
-    { control: 'killed', stateGeneration: undefined },
-  )), null, 'a missing generation is dropped');
+  assert.equal(readConnStateHint(connStateFrame(['killed']))?.stateGeneration, null);
 });
 
-test('should read the verbatim r4 conn.state frame with an ordered latch array and null generation', () => {
-  // Frozen r4 frame (§2.4 step 0): array latches, null generation, compat control summary.
-  const hint = readConnStateHint({
-    t: 'conn.state', mode: 'full', control: 'killed', controlGrant: false,
-    latches: ['killed'], recoveryAvailable: true, brokerFencePending: false,
-    persisted: false, stateGeneration: null,
-  });
-  assert.deepEqual(hint?.latches, { killed: true, quarantined: false, recoveryRequired: false });
-  assert.equal(hint?.control, 'killed');
-  assert.equal(hint?.stateGeneration, null);
-  assert.equal(hint?.recoveryAvailable, true);
-
-  // A decimal-string generation rides the same array shape.
-  const decimal = readConnStateHint({
-    t: 'conn.state', mode: 'full', control: 'active', controlGrant: true,
-    latches: [], recoveryAvailable: true, brokerFencePending: false,
-    persisted: true, stateGeneration: '9007199254740993',
-  });
-  assert.deepEqual(decimal?.latches, { killed: false, quarantined: false, recoveryRequired: false });
-  assert.equal(decimal?.stateGeneration, '9007199254740993');
-
-  // The pre-r4 object shape is no longer the wire and is dropped.
-  assert.equal(readConnStateHint({
-    t: 'conn.state', mode: 'full', control: 'killed', controlGrant: false,
-    latches: { killed: true, quarantined: false, recoveryRequired: false },
-    recoveryAvailable: true, brokerFencePending: false, persisted: false, stateGeneration: null,
-  }), null, 'pre-r4 object latches are dropped');
+test('should read what a lift answered, and nothing from half an answer', () => {
+  assert.deepEqual(readRecoverySuccessBody({ control: 'quarantined', latches: ['quarantined'], stateGeneration: '43' }),
+    { latches: { killed: false, quarantined: true }, stateGeneration: '43' });
+  for (const body of [null, 'ok', { latches: [], stateGeneration: '43' }, { control: 'active', stateGeneration: '43' },
+    { control: 'active', latches: [], stateGeneration: 43 }, { control: 'active', latches: [] }]) {
+    assert.equal(readRecoverySuccessBody(body), null);
+  }
 });
 
 test('should read the kill result with fenced, persisted and workstationAcked as separate facts', () => {
@@ -173,8 +118,21 @@ test('should read the kill result with fenced, persisted and workstationAcked as
   assert.equal(readKillResult({ fenced: true, persisted: true, workstationAcked: true, stateGeneration: 7 }), null);
 });
 
-test('should keep the frozen recovery endpoints in place', () => {
+test('should say the hour of a stop alone for today, and its day before that', () => {
+  const now = new Date(2026, 11, 25, 0, 5);
+  const said = (lang: string, at?: Date) => {
+    const doc = { documentElement: { lang } } as Document;
+    const { key, values } = stoppedAt(doc, at?.getTime(), now);
+    return say(doc, key, values);
+  };
+  const last = new Date(2026, 11, 23, 23, 59);
+  assert.deepEqual([undefined, new Date(2026, 11, 25, 0, 1), new Date(2026, 11, 24, 23, 59), last].map((at) => said('fr', at)),
+    ['Tu as tout arrêté', 'Tu as tout arrêté à 00:01', 'Tu as tout arrêté hier à 23:59', 'Tu as tout arrêté le 23 décembre à 23:59']);
+  assert.match(said('en', last), /^You stopped everything on December 23 at 11:59\sPM$/);
+});
+
+test('should lift a stop and a quarantine on their own endpoints, and nothing else', () => {
   assert.equal(recoveryExecutePath('reactivate'), '/api/v1/reactivate');
-  assert.equal(recoveryExecutePath('resume-after-unclean'), '/api/v1/reactivate');
   assert.equal(recoveryExecutePath('unquarantine'), '/api/v1/quarantine/recover');
+  assert.deepEqual(['reactivate', 'unquarantine', 'resume-after-unclean', 'toString'].map(isRecoveryOp), [true, true, false, false]);
 });
