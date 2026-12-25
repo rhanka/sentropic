@@ -131,8 +131,8 @@ export function loopBudget(dir: string, limits: ReturnType<typeof loopLimits>) {
       const id = randomUUID();
       await record('reserve', amount, id);
       if (blocked) throw new Error('Loop paused');
-      return async (used: number | null) => {
-        if (!used || !count(used)) blocked = 'usage';
+      return async (used: number | null, refusedBeforeCall = false) => {
+        if ((!used && !refusedBeforeCall) || !count(used)) blocked = 'usage';
         else {
           await record('settle', used, id);
           if (!blocked && used > amount) blocked = 'overrun';
