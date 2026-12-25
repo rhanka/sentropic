@@ -125,7 +125,8 @@ $$;
 -- Store receipts alongside their decisions. Retrying an order after a
 -- later release can only return its original outcome.
 alter table remote.v1_control_state
-  add column if not exists control_orders jsonb not null default '{}';
+  add column if not exists control_orders jsonb not null default '{}',
+  add column if not exists linked_keys jsonb not null default '{}';
 
 alter table remote.step_up_jti owner to remote_owner;
 alter table remote.v1_control_state owner to remote_owner;

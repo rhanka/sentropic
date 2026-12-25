@@ -78,8 +78,8 @@ function withPages(documents: any[], tier: keyof typeof tiers) {
 // objects, so the version of Kustomize does not matter. A change made on purpose to Remote's
 // own manifests updates it, and the joint pod then has to be read again.
 const alone = {
-  'preprod': '70b468b943de64ba', 'activation-1/preprod': '55e76f47dd9c7f2e', 'activation-2/preprod': 'c5762cb2397fd4ff',
-  'prod': '5576169b2452b61d', 'activation-1/prod': '203385264ca57bf7', 'activation-2/prod': 'b424c9e4bf7cef69',
+  'preprod': '73f0d3c24da8f9f1', 'activation-1/preprod': '4661f1876fa10d47', 'activation-2/preprod': '6a91d3bd3c828219',
+  'prod': 'e085b09be383cecb', 'activation-1/prod': 'd4ecce979a462345', 'activation-2/prod': '9045fadd9f60106d',
 };
 if (renders) test('the renders of Remote alone are those that the joint pod was reviewed with', () => {
   const digest = (path: string) => createHash('sha256').update(JSON.stringify(sorted(read(path)))).digest('hex').slice(0, 16);
