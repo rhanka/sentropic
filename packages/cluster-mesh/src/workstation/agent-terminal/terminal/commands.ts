@@ -17,7 +17,7 @@ export interface CommandParts {
   readonly conductor: Conductor | null;
   readonly model: () => ModelRow;
   /** Changes the model of the conversation. */
-  readonly use: (row: ModelRow) => void;
+  readonly use: (row: ModelRow) => Promise<void>;
   readonly turn: (work: (loop: Loop) => ReturnType<Loop['turn']>) => Promise<{ ok: boolean }>;
   /** Closes the conversation and opens a new one. */
   readonly restart: () => Promise<void>;
@@ -33,14 +33,14 @@ export function createCommands({ choosing, mask, memory, messages, conductor, mo
     async model(rest) {
       const row = rest ? await namedModel(choosing, rest) : await modelMenu(choosing, true);
       if (!row) return;
-      use(row);
+      await use(row);
       if (row.state === 'answers') screen.line('notice', TEXTS.modelAnswersOnly(row.id));
     },
     async seats() {
       await seatMenu(choosing);
       // The present model may have found or lost its seat.
       const row = await models.find(model().id);
-      if (row && row.state !== model().state && (row.state === 'ready' || row.state === 'answers')) use(row);
+      if (row && row.state !== model().state && (row.state === 'ready' || row.state === 'answers')) await use(row);
     },
     async memory() {
       const state = memory?.state();
