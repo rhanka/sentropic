@@ -89,7 +89,7 @@ type SessionProbe =
 
 async function probeSession(fetchFn: typeof fetch): Promise<SessionProbe> {
   try {
-    const response = await fetchFn('/auth/session', { credentials: 'same-origin' });
+    const response = await fetchFn('/auth/session', { credentials: 'same-origin', cache: 'no-store' });
     if (response.status === 401) return { kind: 'unauthenticated' };
     if (response.status === 200) {
       const payload: unknown = await response.json();
