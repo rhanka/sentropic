@@ -30,6 +30,22 @@ function connStateFrame(names: readonly ControlLatchName[], extra: Record<string
   };
 }
 
+test('should keep only the stop reason and epoch time, independently of a temporary control outage', () => {
+  const frame = connStateFrame([], { reason: 'broker-generation-unconfirmed', brokerFencePending: true });
+  const empty = readConnStateHint(frame)!;
+  assert.equal(empty.reason, 'broker-generation-unconfirmed');
+  assert.equal(readConnStateHint({ ...frame, reason: 'broker-superseded' })?.reason, 'broker-superseded');
+  assert.equal(Object.hasOwn(empty, 'lastStop'), false);
+  for (const reason of ['owner-kill', 'recovery']) {
+    const lastStop = { reason, at: 1_798_087_250_000 };
+    assert.deepEqual(readConnStateHint({ ...frame, lastStop: { ...lastStop, other: 'ignore' } })?.lastStop, lastStop);
+  }
+  for (const lastStop of [null, { reason: 'unknown', at: 1 }, { reason: 'recovery', at: -1 },
+    { reason: 'owner-kill', at: '1' }, { reason: 'recovery', at: 2.5 }]) {
+    assert.equal(readConnStateHint({ ...frame, lastStop })?.lastStop, undefined);
+  }
+});
+
 test('should read the latch set from conn.state and cross-check the scalar control summary', () => {
   const hint = readConnStateHint(connStateFrame(
     ['killed', 'recovery-required'],

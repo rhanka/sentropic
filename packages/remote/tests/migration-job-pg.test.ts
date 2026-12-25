@@ -1,13 +1,22 @@
 import { exerciseEnrollment } from './fixtures/enrollment-pg.ts';
 import { seedWorkspace } from './fixtures/identity-pg.ts';
 import { tab, workstation } from './fixtures/live/peers.ts';
-import { liveRuntime } from './fixtures/live/runtime.ts';
+import { liveRuntime, siteKeys } from './fixtures/live/runtime.ts';
+import { Clock } from './fixtures/broker/scenario.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { systemClock, type BrowserFrame, type BrowserRecord } from '../src/broker/protocol.ts';
+import { RemoteBroker, type ChatMutation } from '../src/broker/broker.ts';
+import type { LiveRuntime } from './fixtures/live/runtime.ts';
+import { brokerClaimSql, brokerHeartbeatSql, createBrokerGeneration, type BrokerGenerationPool } from '../src/server/broker-generation.ts';
+import { WebSocket } from 'ws';
+import { once } from 'node:events';
 import pg from 'pg';
 import { parse } from 'yaml';
 import { createWorkspaceAuthority } from '../src/server/workspace-verifier.ts';
+import { computeKeyFingerprint, controlStateRestrictSql } from '../src/server/control-state-store.ts';
 
 /**
  * Disposable-database witness for the migration Job probes (r4 review MAJOR-4:
@@ -181,6 +190,1033 @@ async function setup(): Promise<void> {
     await client.query(boundAudit);
     await client.query(boundEnrollment);
     await client.query(boundIdentity);
+  });
+}
+
+const health = async (live: LiveRuntime, path: string) =>
+  fetch(`http://127.0.0.1:${live.healthPort}/${path}`);
+
+async function eventually(check: () => Promise<boolean>, message: string) {
+  const deadline = Date.now() + 12_000;
+  while (!await check()) {
+    assert.ok(Date.now() < deadline, message);
+    await sleep(100);
+  }
+}
+
+async function site(t: TestContext, brokerGenerationPool?: BrokerGenerationPool) {
+  const live = await liveRuntime(t, {}, { app: url(app), writer: url(writer) }, {
+    clock: systemClock, qualifiedClock: undefined, brokerGeneration: undefined, brokerGenerationPool, controlStateStore: undefined,
+  });
+  await eventually(async () => !(await (await health(live, 'healthz/control')).json()).brokerFencePending,
+    'the real seven-second predecessor barrier did not complete');
+  return live;
+}
+
+// Drive the production claim, watchdog, barrier and heartbeat on exact ticks.
+// Only the clock is synthetic. The runtime owns its real PostgreSQL stores.
+async function timedSite(t: TestContext, brokerGenerationPool?: BrokerGenerationPool, keys?: ReturnType<typeof siteKeys>) {
+  const clock = new Clock();
+  let bootOffset = 0;
+  let suspended = 0;
+  // The Linux monotonic clock excludes sleep. BOOTTIME and UTC include it.
+  Object.assign(clock, { monotonicMs: () => clock.now() - suspended });
+  const live = await liveRuntime(t, {}, { app: url(app), writer: url(writer) }, {
+    clock, brokerGeneration: undefined, brokerGenerationPool, controlStateStore: undefined,
+    qualifiedClock: { sample: () => ({ bootTimeMs: clock.now() + bootOffset, utcMs: clock.now(), utcErrorBoundMs: 0 }) },
+  }, keys);
+  const status = async () => (await health(live, 'healthz/control')).json();
+  const ready = async () => (await health(live, 'readyz/control')).status;
+  async function beat(ms = 2_000) {
+    clock.advance(ms);
+    await eventually(async () => (await status()).brokerGenerationConfirmedAgeMs === 0, 'no heartbeat confirmation');
+  }
+  async function activate() {
+    for (let i = 0; i < 4; i++) await beat();
+    await eventually(async () => !(await status()).brokerFencePending, 'no watermark');
+    assert.equal(await ready(), 200);
+  }
+  return { live, clock, status, ready, beat, activate,
+    jump: (ms: number) => { bootOffset += ms; }, suspend: (ms: number) => { suspended += ms; } };
+}
+
+async function controlledSite(t: TestContext, pool?: BrokerGenerationPool) {
+  await setup();
+  const site = await timedSite(t, pool);
+  const { live, clock } = site;
+  await site.activate();
+  const { tenantId, ownerUserId: userId } = live.config;
+  await asMigration(client => seedWorkspace(client, { tenantId, userId, workspaceId: 'ws-live', name: 'Live' }));
+  const desk = await workstation(t, live, ['s1']);
+  const phone = await tab(t, live, 's1');
+  phone.credit();
+  await desk.opening();
+  async function acquire() {
+    const challenge = await phone.startCeremony();
+    assert.equal((await live.request(live.provider.approve(challenge.location, clock.now()))).status, 303);
+    const grant = await phone.retry(challenge.id);
+    assert.equal(grant.state, 'granted');
+    return Number(grant.epoch);
+  }
+  return { ...site, desk, phone, acquire, epoch: await acquire() };
+}
+
+async function blockedBackend(actor: pg.Client, previous = 0) {
+  let pid = 0;
+  await eventually(async () => {
+    await actor.query('select pg_stat_clear_snapshot()');
+    // The discarded backend may still hold the tuple lock ahead of its retry.
+    const result = await actor.query(`select pid from pg_stat_activity
+      where query = $1 and pid <> $2 and pg_blocking_pids(pid) && array[pg_backend_pid(), $2]`, [brokerHeartbeatSql, previous]);
+    pid = result.rows[0]?.pid;
+    return !!pid;
+  }, 'the heartbeat must reach PostgreSQL and wait on the other actor');
+  return pid;
+}
+
+async function blockHeartbeat(clock: Clock, during: (actor: pg.Client, pid: number) => Promise<void>) {
+  await asRole(app, async actor => {
+    await actor.query('begin');
+    await actor.query('select * from remote.v1_control_state for update');
+    clock.advance(2_000);
+    await during(actor, await blockedBackend(actor));
+    await actor.query('commit');
+  });
+}
+
+async function silence(seconds: number, during: (client: pg.Client) => Promise<void>, entry = false) {
+  await inspect(async client => {
+    const tables = await client.query<{ name: string }>(`select format('%I.%I', schemaname, tablename) as name
+      from pg_tables where schemaname not in ('pg_catalog', 'information_schema') order by 1`);
+    await client.query('begin');
+    const names = entry ? ['remote.cme_enrolments'] : tables.rows.map(row => row.name);
+    await client.query(`lock table ${names.join(',')} in access exclusive mode`);
+    const end = Date.now() + seconds * 1_000;
+    try {
+      await during(client);
+      await sleep(Math.max(0, end - Date.now()));
+    } finally { await client.query('commit'); }
+  });
+}
+
+async function take(t: TestContext, live: LiveRuntime) {
+  const phone = await tab(t, live, 's1');
+  const challenge = await phone.startCeremony();
+  assert.equal((await live.request(live.provider.approve(challenge.location, Date.now()))).status, 303);
+  const grant = await phone.retry(challenge.id);
+  assert.equal(grant.state, 'granted');
+  let sequence = 0;
+  return () => phone.type(Number(grant.epoch), ++sequence);
+}
+
+async function recoveryPage(t: TestContext, live: LiveRuntime, op: 'resume-after-unclean' | 'reactivate') {
+  const socket = new WebSocket(`ws://127.0.0.1:${live.publicPort}/ws/v1`, { headers: live.headers() });
+  t.after(() => socket.terminate());
+  const receive = async () => JSON.parse(String((await once(socket, 'message', { signal: AbortSignal.timeout(5_000) }))[0]));
+  const state = await receive();
+  assert.equal(state.mode, 'restricted');
+  assert.deepEqual(state.latches, [op === 'reactivate' ? 'killed' : 'recovery-required']);
+  assert.equal(state.recoveryAvailable, true);
+  return {
+    state,
+    async start() {
+      socket.send(JSON.stringify({ v: 1, s: 1, t: 'ctl.recover', ch: 0, op }));
+      const challenge = await receive();
+      assert.equal(challenge.state, 'step-up-required');
+      return challenge;
+    },
+  };
+}
+
+async function recover(t: TestContext, live: LiveRuntime, op: 'resume-after-unclean' | 'reactivate', beat?: () => Promise<void>) {
+  const page = await recoveryPage(t, live, op);
+  const challenge = await page.start();
+  const start = await live.request('/auth/step-up/start', {
+    method: 'POST', body: new URLSearchParams({ startTicket: challenge.startTicket }),
+  });
+  assert.equal(start.status, 303);
+  await (beat ? beat() : sleep(2_200)); // An unchanged heartbeat must preserve the challenge.
+  assert.equal((await live.request(live.provider.approve(start.headers.get('location')!, beat ? live.clock.now() : Date.now()))).status, 303);
+  const response = await live.request('/api/v1/reactivate', {
+    method: 'POST', body: JSON.stringify({ recoveryChallengeId: challenge.recoveryChallengeId }),
+  });
+  assert.equal(response.status, 200);
+  assert.deepEqual((await response.json()).latches, []);
+  assert.equal((await health(live, 'readyz/control')).status, 200);
+  return page.state;
+}
+
+test('at 5900 ms the lease cuts keys, output, approvals, answers and stop until confirmation', { skip }, async t => {
+  const views = t.mock.method(RemoteBroker.prototype, 'resolveChatView');
+  const { live, clock, desk, phone, epoch, ready } = await controlledSite(t);
+  const headers = { 'X-Remote-View': String(phone.opened.chatViewRef), 'X-Remote-Epoch': String(epoch),
+    'X-Remote-Revision': '1', 'Content-Type': 'application/json' };
+  const chat = '/api/v1/chat/sessions/s1/';
+  assert.equal((await live.request(chat + 'bootstrap', { headers })).status, 200);
+  // v1 issues no HTTP approval handles. Also exercise the actual mutation
+  // gate with the authenticated session and view captured at bootstrap.
+  const { this: broker, arguments: [session], result: view } = views.mock.calls[0];
+  assert.ok(view);
+  const submit = (payload: ChatMutation['payload']) => (broker as RemoteBroker).mutateChat(session, view, {
+    epoch, payload, byteCount: 180, current: () => true,
+    dispatch: () => () => assert.fail('lost command'),
+  });
+  const commands = [
+    { t: 'sx.permission', requestId: 'request', decision: 'allow', argsDigest: 'a'.repeat(64) },
+    { t: 'sx.input', inputId: epoch + ':abcdefghijklmnop', text: 'yes' },
+  ] as const;
+  for (const command of commands) {
+    assert.equal(await submit(command), 202);
+    await desk.next(command.t);
+  }
+  phone.stop();
+  await desk.next('term.stop');
+  await blockHeartbeat(clock, async () => {
+    // Deliver the first timeout late. The retry is now outstanding across
+    // the deadline, before the watchdog has had a chance to close the link.
+    clock.advance(3_899);
+    assert.equal(await ready(), 200);
+    phone.type(epoch, 1);
+    await desk.next('term.in');
+    desk.output('before');
+    await phone.received.next('term.out');
+    clock.advance(1);
+    assert.equal(await ready(), 503);
+    for (const command of commands) assert.equal(await submit(command), 409);
+    for (const [path, body] of [
+      ['/api/v1/chat/messages/turn/approvals/choice', { decision: 'allow-once', argsDigest: 'a'.repeat(64) }],
+      [chat + 'messages', { content: 'yes' }],
+    ] as const) {
+      const response = await live.request(path, { method: 'POST', body: JSON.stringify(body),
+        headers: { ...headers, 'Idempotency-Key': epoch + ':abcdefghijklmnop' } });
+      assert.equal(response.status, 403);
+      assert.deepEqual(await response.json(), { reason: 'view' });
+    }
+    desk.output('secret');
+    await phone.received.next('conn.state', frame => frame.reason === 'broker-generation-unconfirmed');
+    phone.type(epoch, 2);
+    phone.stop();
+    for (let i = 0; i < 2; i++) {
+      const denied = await phone.received.next('err');
+      assert.deepEqual([denied.code, denied.retryable, denied.resuming], ['broker-generation-unconfirmed', true, true]);
+    }
+    assert.deepEqual(phone.received.all('term.exit'), []);
+    clock.advance(1_100);
+    assert.equal((await desk.next('err')).code, 'broker-generation-unconfirmed');
+    phone.type(epoch, 3);
+    assert.equal((await phone.received.next('err')).code, 'broker-generation-unconfirmed');
+    assert.equal(await ready(), 503);
+  });
+  await eventually(async () => await ready() === 200, 'the same boot should resume');
+  assert.equal(desk.typed(), 'a');
+  for (const type of ['term.stop', 'sx.permission', 'sx.input']) assert.equal(desk.all(type).length, 1, type);
+  assert.equal(phone.received.all('term.out').length, 1);
+});
+
+for (const outcome of ['live link', 'redial', 'withdrawal', 'owner stop'] as const) {
+  test(`output during two failed heartbeats: ${outcome}`, { skip }, async t => {
+    const { live, clock, phone, desk, ready, beat, epoch } = await controlledSite(t);
+    const lines = ['before\n', 'during one\n', 'during two\n', 'after\n'];
+    const output = () => phone.received.all('term.out').map(frame =>
+      [frame.ch, frame.firstSeq, Buffer.from(String(frame.dataB64), 'base64').toString()]);
+    desk.output(lines[0]);
+    await phone.received.next('term.out');
+    const prefix = [[2, 1, lines[0]]];
+    let stop: Promise<Response> | undefined;
+    await blockHeartbeat(clock, async (actor, first) => {
+      clock.advance(1_500);
+      await blockedBackend(actor, first);
+      clock.advance(1_500);
+      assert.equal(await ready(), 503);
+      const credit = desk.all('credit').filter(frame => frame.ch === 2);
+      const states = phone.received.all('conn.state').length;
+      desk.output(lines[1]);
+      desk.output(lines[2]);
+      await eventually(async () => phone.received.all('conn.state').length > states ||
+        phone.received.all('term.exit').length > 0, 'no waiting state');
+      assert.deepEqual(phone.received.all('term.exit'), []);
+      const waiting = await phone.received.next('conn.state', frame => frame.reason === 'broker-generation-unconfirmed');
+      assert.equal(waiting.mode, 'restricted');
+      assert.deepEqual(output(), prefix);
+      assert.deepEqual(desk.all('credit').filter(frame => frame.ch === 2), credit);
+      assert.deepEqual(desk.all('term.close'), []);
+      if (outcome === 'withdrawal') {
+        desk.withdraw('s1');
+        const exit = await phone.received.next('term.exit');
+        assert.deepEqual([exit.ch, exit.reason], [2, 'not-opted-in']);
+      } else if (outcome === 'owner stop') {
+        stop = live.request('/api/v1/kill', { method: 'POST' });
+        await eventually(async () => phone.closed(), 'owner kill must end the browser before the lock is released');
+        assert.deepEqual(phone.received.all('term.exit').map(f => [f.ch, f.reason]), [[2, 'killed']]);
+        assert.equal((await desk.next('kill')).reason, 'owner-kill');
+      } else if (outcome === 'redial') {
+        clock.advance(2_000);
+        assert.equal((await desk.next('err')).code, 'broker-generation-unconfirmed');
+      }
+    });
+    if (stop) {
+      clock.advance(2_000);
+      assert.equal((await stop).status, 200);
+      assert.equal(live.controlState.snapshot().killed, true);
+      assert.deepEqual(output(), prefix);
+      return;
+    }
+    if (outcome === 'redial') await eventually(async () => await ready() === 200, 'no recovery after the cut');
+    else await beat(500);
+    if (outcome === 'withdrawal') {
+      await desk.next('authority.renew');
+      assert.equal(desk.all('term.open').length, 1);
+      assert.equal(phone.received.all('term.exit').length, 1);
+      assert.deepEqual(output(), prefix);
+      return;
+    }
+    const next = outcome === 'live link' ? desk :
+      await workstation(t, live, ['s1'], 'state.active', undefined, undefined, undefined, epoch);
+    const request = await next.opening();
+    assert.deepEqual([request.afterSeq, request.receivedSegBytes], [1, 0]);
+    next.keep('s1', lines.slice(0, 3));
+    next.replay(3);
+    next.output(lines[3]);
+    await phone.received.next('term.out', frame => frame.lastSeq === 4);
+    assert.deepEqual(output(), lines.map((text, i) => [2, i + 1, text]));
+    for (const type of ['term.exit', 'term.gap', 'err']) assert.deepEqual(phone.received.all(type), []);
+  });
+}
+
+async function cut(site: Awaited<ReturnType<typeof controlledSite>>, change?: (actor: pg.Client) => Promise<void>, writing = false) {
+  const { clock, phone, desk, ready } = site;
+  await blockHeartbeat(clock, async actor => {
+    if (writing) {
+      clock.advance(3_900);
+      desk.output('withheld');
+      await phone.received.next('conn.state', frame => frame.reason === 'broker-generation-unconfirmed');
+      assert.deepEqual(phone.received.all('term.exit'), []);
+    }
+    clock.advance(writing ? 1_100 : 5_000);
+    await phone.received.next('conn.state', frame => frame.reason === 'broker-generation-unconfirmed');
+    assert.equal((await desk.next('err')).code, 'broker-generation-unconfirmed');
+    assert.equal(await ready(), 503);
+    await change?.(actor);
+  });
+}
+
+for (const [change, refusal, latches] of [
+  ['owner stop', 'killed', ['killed', 'quarantined', 'recovery-required']],
+  ['quarantine', 'node-quarantined', ['quarantined']],
+  ['recovery requirement', 'recovery-required', ['recovery-required']],
+  ['pinned key revocation', 'public-key-revoked', []],
+] as const) {
+  test(`the first returning heartbeat enforces an external ${change} before any output`, { skip }, async t => {
+    const site = await controlledSite(t);
+    const { live, desk, phone, ready, status } = site;
+    const before = live.controlState.snapshot();
+    const stop = change === 'owner stop';
+    const quarantine = stop || change === 'quarantine';
+    const recovery = stop || change === 'recovery requirement';
+    const history = stop ? { reason: 'owner-kill', at: site.clock.now() } : null;
+    const revoked = latches.length ? ['other-key'] : [computeKeyFingerprint(live.config.publicKey)];
+    const states = phone.received.all('conn.state').length;
+    await cut(site, async actor => {
+      // The other writer holds the row lock. Its commit lets the waiting
+      // heartbeat proceed. No refresh, second heartbeat or permit can intervene.
+      const changed = await actor.query(controlStateRestrictSql, [stop, quarantine, recovery, quarantine, revoked, new Date(), history]);
+      assert.equal(Number(changed.rows[0].state_generation), before.stateGeneration + 1);
+      assert.equal(live.controlState.snapshot().stateGeneration, before.stateGeneration);
+    }, true);
+    await eventually(async () => (await status()).brokerGenerationConfirmedAgeMs === 0, 'no returning heartbeat');
+    const snap = live.controlState.snapshot();
+    assert.equal(snap.bootId, before.bootId);
+    assert.equal(snap.brokerGeneration, before.brokerGeneration);
+    assert.equal(snap.stateGeneration, before.stateGeneration + 1);
+    assert.deepEqual([snap.killed, snap.quarantined, snap.recoveryRequired, snap.overlapObserved], [stop, quarantine, recovery, quarantine]);
+    assert.deepEqual(snap.revokedNodeFingerprints, revoked);
+    assert.deepEqual(snap.lastStop ?? null, history);
+    assert.equal(await ready(), 503);
+    const first = await phone.received.next('conn.state', frame => !frame.brokerFencePending);
+    assert.equal(first.stateGeneration, String(snap.stateGeneration));
+    assert.deepEqual(first.latches, latches);
+    assert.ok(phone.received.all('conn.state').slice(states).every(frame => !frame.controlGrant && (!latches.length || frame.mode === 'restricted')));
+    phone.observe(3);
+    assert.equal((await phone.received.next('err', frame => frame.ch === 3)).code, latches.length ? refusal : 'not-available');
+    assert.deepEqual(phone.received.all('term.exit').map(frame => [frame.ch, frame.reason]),
+      refusal === 'recovery-required' ? [] : [[2, refusal]]);
+    if (refusal === 'recovery-required') {
+      assert.deepEqual(phone.received.all('err').filter(f => f.ch === 2).map(f => [f.code, f.retryable, f.resuming]),
+        [[refusal, true, true]]);
+    }
+    const rejected = await workstation(t, live, ['s1'], 'err');
+    assert.equal(rejected.first.code, refusal);
+    assert.deepEqual(rejected.all('state.active'), []);
+    assert.deepEqual(rejected.all('term.open'), []);
+    assert.deepEqual(phone.received.all('term.out'), []);
+    assert.equal(desk.typed(), '');
+  });
+}
+
+for (const reason of ['broker-superseded', 'killed', 'public-key-revoked'] as const) {
+  test(`held output closes on ${reason} before the first returning workstation record`, { skip }, async t => {
+    const links = t.mock.method(RemoteBroker.prototype, 'connectTrunk');
+    const { live, clock, phone, desk, status, ready } = await controlledSite(t);
+    const oldLink = links.mock.calls[0].result!;
+    await blockHeartbeat(clock, async (actor, first) => {
+      clock.advance(1_500);
+      await blockedBackend(actor, first);
+      clock.advance(1_500);
+      assert.equal(await ready(), 503);
+      desk.output('withheld');
+      await phone.received.next('conn.state', frame => frame.reason === 'broker-generation-unconfirmed');
+      assert.deepEqual(phone.received.all('term.exit'), []);
+      assert.equal((await status()).superseded, false);
+      if (reason !== 'broker-superseded') {
+        const keys = reason === 'public-key-revoked' ? [computeKeyFingerprint(live.config.publicKey)] : [];
+        await actor.query(controlStateRestrictSql, [reason === 'killed', false, false, false, keys, new Date(), null]);
+      }
+    });
+    const takeover = reason === 'broker-superseded';
+    if (takeover) {
+      const next = await timedSite(t);
+      assert.equal(next.live.controlState.snapshot().brokerGeneration, live.controlState.snapshot().brokerGeneration + 1);
+    }
+    // The old socket is still live at 5 s. Return before the lease watchdog.
+    clock.advance(500);
+    await eventually(async () => {
+      const state = await status();
+      return takeover ? state.superseded : state.brokerGenerationConfirmedAgeMs === 0;
+    }, 'the old heartbeat did not return');
+    assert.equal((await status()).superseded, takeover);
+    desk.output('after');
+    // Also deliver an already decoded record even if the transport has closed.
+    oldLink.receive({ t: 'term.out', ch: 2, sid: 's1', incarnation: 'inc-1',
+      firstSeq: 2, lastSeq: 2, seg: 0, segLast: true, dataB64: 'YQ==' });
+    if (takeover) {
+      await eventually(async () => phone.closed(), 'supersession left the browser open');
+      assert.deepEqual(phone.received.all('term.exit'), []);
+      const retry = phone.received.all('err').at(-1);
+      assert.deepEqual(retry, { v: 1, s: retry?.s, t: 'err', ch: 2, code: reason, retryable: true, resuming: true });
+      assert.equal((links.mock.calls[0].this as RemoteBroker).needsReconfirmation(), false);
+    } else {
+      await phone.received.next('term.exit');
+      assert.deepEqual(phone.received.all('term.exit').map(f => [f.ch, f.reason]), [[2, reason]]);
+    }
+    assert.deepEqual(phone.received.all('term.out'), []);
+    assert.equal(desk.all('term.open').length, 1);
+    assert.equal(await ready(), 503);
+  });
+}
+
+test('broker-superseded reconnects the mounted terminal to its locked successor with the same cookie and cursor', { skip }, async t => {
+  const { browserFixture, button } = await import('./fixtures/ui/browser.ts');
+  const { mountRemote } = await import('../src/ui/catalogue/index.ts');
+  await setup();
+  const keys = siteKeys();
+  const old = await timedSite(t, undefined, keys);
+  await old.activate();
+  const { tenantId, ownerUserId: userId } = old.live.config;
+  await asMigration(client => seedWorkspace(client, { tenantId, userId, workspaceId: 'ws-live', name: 'Live' }));
+  const desk = await workstation(t, old.live, ['s1']);
+  const page = browserFixture();
+  const routes = [old.live];
+  const received: BrowserFrame[][] = [];
+  const sent: BrowserRecord[][] = [];
+  const retries: (() => void)[] = [];
+  const closed: number[] = [];
+  const app = mountRemote(page.root, {
+    terminal: page.terminal, autoReconnect: true, fetchImpl: async () => new Response(null, { status: 404 }),
+    schedule(_ms, retry) { retries.push(retry); return () => {}; },
+    connect(handlers) {
+      const site = routes.shift()!;
+      const socket = new WebSocket(`ws://127.0.0.1:${site.publicPort}/ws/v1`, { headers: old.live.headers() });
+      const frames: BrowserFrame[] = [];
+      const records: BrowserRecord[] = [];
+      received.push(frames);
+      sent.push(records);
+      socket.on('open', handlers.open);
+      socket.on('message', data => {
+        const frame = JSON.parse(String(data)) as BrowserFrame;
+        frames.push(frame);
+        handlers.frame(frame, Buffer.byteLength(String(data)));
+      });
+      socket.on('close', code => { closed.push(code); handlers.close({ code }); });
+      return {
+        close() { socket.close(); },
+        send(record) {
+          records.push(record);
+          socket.send(JSON.stringify({ v: 1, s: records.length, ...record }));
+          return true;
+        },
+      };
+    },
+  });
+  t.after(async () => { app.dispose(); await page.window.happyDOM.close(); });
+  await eventually(async () => received[0].some(f => f.t === 'cat.snapshot.end'), 'missing initial catalogue');
+  button(page.root, 'Work in s1').click();
+  await desk.opening();
+  desk.output('before');
+  const screen = () => Buffer.concat(page.surfaces[0].chunks).toString();
+  await eventually(async () => screen() === 'before', 'the first line was not painted');
+
+  const next = await timedSite(t, undefined, keys);
+  old.clock.advance(2_000);
+  await eventually(async () => retries.length === 1, 'the old browser did not reconnect');
+  assert.deepEqual(closed, [1001]);
+  assert.equal((await old.status()).superseded, true);
+  desk.output('old');
+  assert.deepEqual(received[0].filter(f => f.t === 'term.exit' || f.t === 'term.out').map(f => f.t), ['term.out']);
+  assert.deepEqual(received[0].filter(f => f.t === 'err').map(f => [f.code, f.retryable, f.resuming]),
+    [['broker-superseded', true, true]]);
+  routes.push(next.live);
+  retries.shift()!();
+  await eventually(async () => received[1].some(f => f.t === 'conn.state' && f.control === 'recovery-required'), 'no successor latch');
+  page.surfaces[0].callbacks.key('x');
+  assert.deepEqual(sent[1].filter(r => r.ch !== 1), []);
+  for (let i = 0; i < 4; i++) await next.beat();
+  await recover(t, next.live, 'resume-after-unclean', next.beat);
+  await next.beat();
+  const back = await workstation(t, next.live, ['s1']);
+  const open = await back.opening();
+  assert.deepEqual([open.sid, open.mode, open.afterSeq, open.receivedSegBytes], ['s1', 'observe', 1, 0]);
+  back.keep('s1', ['before', 'after']);
+  back.replay(2);
+  await eventually(async () => screen().endsWith('after'), 'the terminal did not resume');
+  assert.equal(page.surfaces.length, 1);
+  assert.deepEqual(received[1].filter(f => f.t === 'term.out').map(f => f.firstSeq), [2]);
+  assert.deepEqual(sent[1].filter(r => r.t !== 'credit').map(r => r.t), ['resume']);
+  assert.equal(back.typed(), '');
+});
+
+test('a held open inside a valid lease waits for the locked heartbeat even when readiness is green', { skip }, async t => {
+  const pool = new pg.Pool({ connectionString: url(app), max: 1 });
+  const { live, phone, desk, clock, ready } = await controlledSite(t, pool);
+  desk.refuse('host-unavailable');
+  phone.observe(3);
+  const waiting = await phone.received.next('err', frame => frame.ch === 3);
+  assert.deepEqual([waiting.retryable, waiting.resuming], [true, true]);
+  desk.refuse();
+  const client = await pool.connect();
+  const query = client.query.bind(client);
+  const release = Promise.withResolvers<void>();
+  let locked = false;
+  t.mock.method(client, 'query', async (sql: string, args?: unknown[]) => {
+    const answer = await query(sql, args);
+    if (sql.endsWith('for share')) {
+      locked = true;
+      await release.promise;
+    }
+    return answer;
+  });
+  client.release();
+  try {
+    clock.advance(2_000);
+    await eventually(async () => locked, 'the held open did not require a locked read');
+    await asRole(app, actor => assert.rejects(actor.query('select * from remote.v1_control_state for update nowait'),
+      { code: '55P03' }));
+    assert.equal((await health(live, 'readyz')).status, 200);
+    assert.equal(await ready(), 200);
+    assert.equal(desk.all('term.open').length, 2);
+    assert.equal(phone.received.all('term.opened').length, 1);
+  } finally { release.resolve(); }
+  await phone.received.next('term.opened', frame => frame.ch === 3);
+  assert.equal(desk.all('term.open').length, 3);
+});
+
+test('the same browser resumes read-only and needs fresh control and step-up', { skip }, async t => {
+  const site = await controlledSite(t);
+  const { live, phone, epoch, acquire } = site;
+  const owner = live.controlState.snapshot();
+  assert.equal(phone.received.all('conn.state').at(-1)?.controlGrant, true);
+  await cut(site);
+  const resumed = await phone.received.next('conn.state', frame => frame.mode === 'full');
+  assert.equal(resumed.controlGrant, false);
+  assert.equal(resumed.grantExpiresAtMs, undefined);
+  assert.equal(live.controlState.snapshot().bootId, owner.bootId);
+  assert.equal(live.controlState.snapshot().brokerGeneration, owner.brokerGeneration);
+  const next = await workstation(t, live, ['s1'], 'state.active', undefined, undefined, undefined, epoch);
+  await next.opening();
+  next.output('read only');
+  const output = await phone.received.next('term.out');
+  assert.equal(Buffer.from(String(output.dataB64), 'base64').toString(), 'read only');
+  phone.type(epoch, 1);
+  assert.equal((await phone.received.next('term.in.ack')).reason, 'stale-epoch');
+  assert.deepEqual(next.all('term.ctl'), []);
+  assert.equal(next.typed(), '');
+  const fresh = await acquire(); // This same socket must receive refused-step-up-required first.
+  assert.ok(fresh > epoch);
+  assert.equal(next.all('term.ctl').length, 1);
+  phone.type(fresh, 1);
+  assert.equal((await next.next('term.in')).epoch, fresh);
+  assert.equal(next.typed(), 'a');
+});
+
+for (const fault of ['a boot clock jump during retry', 'a boot clock jump before retry', 'host sleep', '20 s host sleep without a DB stall'] as const) {
+  test(`${fault} stays clock-uncertain until owner recovery`, { skip }, async t => {
+    t.mock.timers.enable({ apis: ['setInterval'] });
+    const site = await controlledSite(t);
+    const { live, status, ready, phone, desk, epoch } = site;
+    desk.output('before');
+    await phone.received.next('term.out');
+    t.mock.timers.tick(1_000); // Establish continuity before the machine sleeps.
+    const states = phone.received.all('conn.state').length;
+    if (fault === '20 s host sleep without a DB stall') {
+      // UTC and BOOTTIME move ahead together. No callbacks run and
+      // CLOCK_MONOTONIC does not advance while the host is asleep.
+      const awake = site.clock.now;
+      site.clock.now = () => awake() + 20_000;
+      site.suspend(20_000);
+      await site.beat();
+    } else {
+      if (fault === 'a boot clock jump before retry') site.jump(10_000);
+      await cut(site, async () => {
+        if (fault === 'a boot clock jump during retry') site.jump(10_000);
+        if (fault === 'host sleep') site.suspend(7_000);
+      });
+    }
+    await eventually(async () => (await status()).brokerGenerationConfirmedAgeMs === 0, 'no returning heartbeat');
+    // The socket can run before the overdue one-second sweep.
+    assert.equal(await ready(), 503);
+    assert.equal(live.controlState.snapshot().recoveryRequired, true);
+    t.mock.timers.tick(1_000);
+    await site.beat();
+    assert.equal(await ready(), 503);
+    assert.ok(phone.received.all('conn.state').slice(states).every(frame => frame.mode === 'restricted'));
+    await eventually(async () => inspect(async client => {
+      const row = (await client.query(`select recovery_required, exists(select from audit.events
+        where event = 'clock-uncertain' and payload->>'reason' = 'clock') as logged from remote.v1_control_state`)).rows[0];
+      return row.recovery_required && row.logged;
+    }), 'the clock loss must be audited and latched durably');
+    assert.equal((await workstation(t, live, [], 'err')).first.code, 'recovery-required');
+    assert.deepEqual(phone.received.all('term.exit'), []);
+    assert.deepEqual(phone.received.all('err').map(f => [f.ch, f.code, f.retryable, f.resuming]),
+      [[2, 'recovery-required', true, true]]);
+    phone.type(epoch, 1);
+    phone.stop();
+    const response = await live.request('/api/v1/chat/messages/turn/approvals/choice', {
+      method: 'POST', body: JSON.stringify({ decision: 'allow-once', argsDigest: 'a'.repeat(64) }),
+      headers: { 'X-Remote-View': String(phone.opened.chatViewRef), 'X-Remote-Epoch': String(epoch),
+        'X-Remote-Revision': '1', 'Content-Type': 'application/json', 'Idempotency-Key': epoch + ':abcdefghijklmnop' },
+    });
+    assert.equal(response.status, 403);
+    await eventually(async () => phone.received.all('err').length >= 3, 'no refusal for input and stop');
+    assert.ok(phone.received.all('err').every(f => f.code === 'recovery-required' && f.retryable && f.resuming));
+    assert.equal(phone.received.all('term.out').length, 1);
+    await recover(t, live, 'resume-after-unclean', site.beat);
+    // This link still has the generation from before the permit. Its first
+    // renewal must retire it, without losing the browser's subscription.
+    const early = await workstation(t, live, ['s1']);
+    await early.next('credit', frame => frame.ch === 1);
+    await site.beat();
+    assert.equal((await early.next('err')).code, 'broker-generation-unconfirmed');
+    assert.deepEqual(early.all('term.open'), []);
+    const next = await workstation(t, live, ['s1'], 'state.active', undefined, undefined, undefined, epoch);
+    const request = await next.opening();
+    assert.deepEqual([request.mode, request.afterSeq, request.receivedSegBytes], ['observe', 1, 0]);
+    next.keep('s1', ['before', 'during']);
+    next.replay(2);
+    await phone.received.next('term.out', frame => frame.lastSeq === 2);
+    assert.deepEqual(phone.received.all('term.out').map(f => [f.ch, f.firstSeq]), [[2, 1], [2, 2]]);
+    assert.deepEqual(phone.received.all('term.exit'), []);
+    for (const action of ['term.in', 'term.stop', 'sx.permission']) assert.deepEqual([...desk.all(action), ...next.all(action)], []);
+    assert.deepEqual(next.all('term.ctl'), []);
+  });
+}
+
+for (const order of ['before the first successor heartbeat', 'after the first successor heartbeat',
+  'with a delayed committed reply', 'with a discarded reply'] as const) {
+  test(`the old boot fences itself when it returns ${order}`, { skip }, async t => {
+    const pool = new pg.Pool({ connectionString: url(app), max: 1 });
+    const old = await controlledSite(t, pool);
+    const owner = old.live.controlState.snapshot();
+    const states = old.phone.received.all('conn.state').length;
+    const delayResponse = order.startsWith('with');
+    const release = Promise.withResolvers<void>();
+    t.after(() => release.resolve());
+    let held = false;
+    let reply: pg.QueryResult | undefined;
+    // The first attempt is blocked in PG. Intercept only the fresh socket
+    // that replaces it, either before the CAS or after the real commit.
+    pool.once('connect', client => {
+      const query = client.query.bind(client);
+      t.mock.method(client, 'query', async (sql: string, args: unknown[]) => {
+        assert.equal(sql, brokerHeartbeatSql);
+        if (delayResponse) reply = await query(sql, args);
+        held = true;
+        await release.promise;
+        reply ??= await query(sql, args);
+        return reply;
+      }, { times: 1 });
+    });
+    await cut(old);
+    await eventually(async () => held, 'the retry did not reach the new connection');
+    if (delayResponse) assert.equal(reply?.rows[0].boot_id, owner.bootId);
+    const successor = await timedSite(t);
+    const next = successor.live.controlState.snapshot();
+    assert.equal(next.brokerGeneration, owner.brokerGeneration + 1);
+    assert.notEqual(next.bootId, owner.bootId);
+    assert.equal(next.recoveryRequired, true);
+    assert.equal(await successor.ready(), 503);
+    if (order === 'after the first successor heartbeat') await successor.beat();
+    if (order === 'with a discarded reply') {
+      old.clock.advance(1_500);
+      await eventually(async () => pool.totalCount === 0, 'the late connection was not discarded');
+    }
+    assert.equal(await old.ready(), 503);
+    release.resolve();
+    if (order === 'with a discarded reply') {
+      assert.equal(await old.ready(), 503);
+      old.clock.advance(500);
+    }
+    await eventually(async () => {
+      assert.equal(await old.ready(), 503, 'a stale reply reopened the old site');
+      return (await old.status()).superseded;
+    }, 'the old broker did not fence itself');
+    assert.equal(reply?.rowCount, delayResponse ? 1 : 0);
+    await old.phone.received.next('conn.state', frame => frame.reason === 'broker-superseded');
+    assert.ok(old.phone.received.all('conn.state').slice(states).every(frame => frame.mode === 'restricted'));
+    if (order !== 'after the first successor heartbeat') await successor.beat();
+    old.clock.advance(10_000);
+    assert.equal((await old.status()).superseded, true);
+    assert.equal(await old.ready(), 503);
+    assert.equal((await workstation(t, old.live, [], 'err')).first.code, 'broker-generation-unconfirmed');
+    await assertLeaseCause('superseded');
+  });
+}
+
+test('the resume read excludes a competing writer only within the original heartbeat budget', { skip }, async t => {
+  const pool = new pg.Pool({ connectionString: url(app), max: 1 });
+  const old = await controlledSite(t, pool);
+  const release = Promise.withResolvers<void>();
+  t.after(() => release.resolve());
+  let locked = false;
+  pool.once('connect', client => {
+    const query = client.query.bind(client);
+    t.mock.method(client, 'query', async (sql: string, args?: unknown[]) => {
+      const result = await query(sql, args);
+      if (sql === brokerHeartbeatSql) old.clock.advance(900);
+      if (sql.endsWith('for share')) {
+        assert.equal(result.rowCount, 1);
+        locked = true;
+        await release.promise;
+      }
+      return result;
+    });
+  });
+  await cut(old);
+  await eventually(async () => locked, 'no confirmation read');
+  old.clock.advance(599);
+  assert.equal(await old.ready(), 503);
+  const compete = 'select 1 from remote.v1_control_state for update nowait';
+  await asRole(app, client => assert.rejects(client.query(compete), { code: '55P03' }));
+  old.clock.advance(1);
+  await eventually(async () => pool.totalCount === 0, 'the 1500 ms deadline did not discard the socket');
+  const successor = await timedSite(t);
+  assert.equal(successor.live.controlState.snapshot().recoveryRequired, true);
+  release.resolve();
+  assert.equal(await old.ready(), 503);
+  old.clock.advance(500);
+  await eventually(async () => (await old.status()).superseded, 'the successor must fence the old boot');
+  assert.equal(await old.ready(), 503);
+});
+
+test('one silent heartbeat backend for 10 seconds preserves the original grant', { skip }, async t => {
+  await setup();
+  const pool = new pg.Pool({ connectionString: url(app), max: 1 });
+  const live = await site(t, pool);
+  const { tenantId, ownerUserId: userId } = live.config;
+  await asMigration(client => seedWorkspace(client, { tenantId, userId, workspaceId: 'ws-live', name: 'Live' }));
+  const desk = await workstation(t, live, ['s1']);
+  const key = await take(t, live);
+  const pid = (await pool.query('select pg_backend_pid() as pid')).rows[0].pid;
+  await inspect(async client => {
+    // Block only this PID, before UPDATE takes a row lock. The discarded
+    // backend can finish its statement only after this session disconnects.
+    await client.query('select pg_advisory_lock($1)', [pid]);
+    await client.query(`create function remote.hold_heartbeat() returns trigger language plpgsql as $$
+      begin
+        if pg_backend_pid() = ${pid} then perform pg_advisory_xact_lock(${pid}); end if;
+        return null;
+      end $$;
+      create trigger hold_heartbeat before update of heartbeat_at on remote.v1_control_state
+        for each statement execute function remote.hold_heartbeat()`);
+    const waiting = async () => (await client.query(
+      "select 1 from pg_locks where pid = $1 and locktype = 'advisory' and not granted", [pid])).rowCount === 1;
+    await eventually(waiting, 'the original heartbeat must be waiting on its own backend');
+    const start = Date.now();
+    for (const offset of [2_000, 6_000, 10_000]) {
+      await sleep(Math.max(0, start + offset - Date.now()));
+      assert.ok(await waiting());
+      assert.equal((await health(live, 'readyz/control')).status, 200);
+      key();
+      await desk.next('term.in');
+    }
+    assert.equal(desk.typed(), 'aaa');
+    assert.notEqual((await pool.query('select pg_backend_pid() as pid')).rows[0].pid, pid);
+  });
+  assert.deepEqual((await (await health(live, 'healthz/control')).json()).latches, []);
+});
+
+test('a discarded heartbeat result cannot merge its PostgreSQL row after the retry', { skip }, async t => {
+  await setup();
+  const pool = new pg.Pool({ connectionString: url(app), max: 1 });
+  const release = Promise.withResolvers<void>();
+  const merged: unknown[] = [];
+  const discarded: pg.Client[] = [];
+  pool.on('remove', client => discarded.push(client));
+  const generation = createBrokerGeneration({ pool, hooks: {
+    onHeartbeatRow: row => merged.push(row.heartbeat_at),
+    onGenerationLost: () => assert.fail('unexpected loss'),
+    onSuperseded: () => assert.fail('unexpected takeover'),
+  } });
+  t.after(async () => { release.resolve(); await generation.close(); });
+  assert.equal((await generation.claim()).kind, 'claimed');
+  const first = await pool.connect();
+  const query = first.query.bind(first);
+  // Hold delivery after the real CAS committed, even across release(true).
+  const held = t.mock.method(first, 'query', async (sql: string, values: unknown[],
+    callback?: (error: null, result: pg.QueryResult) => void) => {
+    const reply = await query(sql, values);
+    assert.equal(sql, brokerHeartbeatSql);
+    await release.promise;
+    callback?.(null, reply);
+    return reply;
+  }, { times: 1 });
+  first.release();
+  generation.start();
+  await eventually(async () => held.mock.callCount() === 1, 'the heartbeat was not sent');
+  await sleep(1_750);
+  assert.ok(discarded.includes(first));
+  assert.equal(merged.length, 2, 'the claim and immediate retry must both have committed');
+  const deadline = generation.state().authorityExpiresAtMs;
+  release.resolve();
+  const old = await held.mock.calls[0].result;
+  await sleep(20);
+  assert.ok(!merged.includes(old.rows[0].heartbeat_at));
+  assert.equal(generation.state().authorityExpiresAtMs, deadline);
+});
+
+async function assertLeaseCause(reason: string) {
+  const receipts = await inspect(client => client.query(`select event, payload->>'reason' as cause from audit.events
+    where event in ('broker-authority-expired', 'broker-generation-unconfirmed', 'broker-superseded', 'audit-probe')`));
+  assert.ok(receipts.rows.some(row => row.cause === reason), JSON.stringify(receipts.rows));
+}
+
+test('a server refused new PostgreSQL connections can resume only its own boot', { skip }, async t => {
+  await setup();
+  const live = await site(t, new pg.Pool({ connectionString: url(app), max: 1, maxUses: 1 }));
+  const desk = await workstation(t, live, []);
+  await admin(client => client.query(`alter role ${app} nologin`));
+  try {
+    await assert.rejects(connect(url(app)), { code: '28000' });
+    await sleep(8_000);
+    assert.equal((await health(live, 'readyz/control')).status, 503);
+    assert.equal((await health(live, 'livez')).status, 200);
+    assert.equal((await desk.next('err')).retryable, true);
+  } finally { await admin(client => client.query(`alter role ${app} login`)); }
+  await eventually(async () => (await health(live, 'readyz/control')).ok, 'the same boot should resume');
+  await assertLeaseCause('no-answer');
+  await workstation(t, live, []);
+});
+
+test('a server taking the lease under the lock permanently fences the old server and needs recovery', { skip }, async t => {
+  await setup();
+  const old = await site(t);
+  await workstation(t, old, []);
+  const lock = await connect(url(app));
+  t.after(() => lock.end());
+  await lock.query('begin');
+  await lock.query('lock table remote.v1_control_state in access exclusive mode');
+  await sleep(8_000);
+  // The contender performs its real claim while the old heartbeat is blocked.
+  const successor = await site(t, {
+    query: (async (sql: string, args: unknown[]) => {
+      const result = await lock.query(sql, args);
+      if (sql === brokerClaimSql) await lock.query('commit');
+      return result;
+    }) as BrokerGenerationPool['query'],
+  });
+  const status = async () => (await health(old, 'healthz/control')).json();
+  assert.equal((await status()).superseded, true);
+  await assertLeaseCause('superseded');
+  assert.equal((await health(successor, 'readyz/control')).status, 503);
+  assert.equal((await health(successor, 'readyz')).status, 200);
+  const state = await recover(t, successor, 'resume-after-unclean');
+  assert.equal(state.lastStop.reason, 'recovery');
+  assert.ok(Number.isSafeInteger(state.lastStop.at));
+  assert.equal((await health(old, 'readyz/control')).status, 503);
+  assert.equal((await status()).superseded, true);
+  assert.equal((await workstation(t, old, [], 'err')).first.code, 'broker-generation-unconfirmed');
+});
+
+test('resume-after-unclean works after 10 seconds of PostgreSQL silence without restarting the broker', { skip }, async t => {
+  await setup();
+  // A real running predecessor leaves the successor restricted before the outage.
+  await asRole(app, client => client.query(brokerClaimSql, ['interrupted-boot']));
+  const live = await site(t);
+  const owner = () => inspect(async client => (await client.query(
+    'select broker_generation, boot_id from remote.v1_control_state')).rows[0]);
+  const before = await owner();
+  const page = await recoveryPage(t, live, 'resume-after-unclean');
+  const status = async () => (await health(live, 'healthz/control')).json();
+  await silence(10, async () => {
+    await page.start(); // The challenge's audit INSERT will time out under the lock.
+    await sleep(7_000);
+    assert.equal((await status()).audit, false);
+  });
+  await eventually(async () => (await status()).audit, 'the writer did not recover');
+  const probes = await inspect(client => client.query("select 1 from audit.events where event = 'audit-probe'"));
+  assert.ok(probes.rowCount! > 0);
+  assert.equal((await health(live, 'readyz/control')).status, 503, 'the existing latch still needs the owner');
+  await recover(t, live, 'resume-after-unclean');
+  assert.deepEqual(await owner(), before);
+});
+
+test('an owner stop during an audit outage needs a durable probe then a passkey', { skip }, async t => {
+  await setup();
+  const live = await site(t);
+  await inspect(client => client.query(`revoke insert on audit.events from ${writer}`));
+  try {
+    assert.equal((await live.request('/api/v1/kill', { method: 'POST' })).status, 200);
+    await eventually(async () => !(await (await health(live, 'healthz/control')).json()).audit, 'the audit gate must close');
+  } finally { await inspect(client => client.query(`grant insert on audit.events to ${writer}`)); }
+  await eventually(async () => inspect(async client =>
+    (await client.query("select 1 from audit.events where event = 'audit-probe'")).rowCount! > 0),
+  'the writer must recover without a startup probe or an acquire');
+  assert.equal((await health(live, 'readyz/control')).status, 503);
+  const state = await recover(t, live, 'reactivate');
+  assert.equal(state.lastStop.reason, 'owner-kill');
+  assert.ok(Number.isSafeInteger(state.lastStop.at));
+  const stored = await inspect(client => client.query('select last_stop from remote.v1_control_state'));
+  assert.deepEqual(stored.rows[0].last_stop, state.lastStop, 'the successful permit did not change the time of the stop');
+  await inspect(async client => {
+    await client.query(`revoke update on remote.v1_control_state from ${app}`);
+    try { await live.stop(); }
+    finally { await client.query(`grant update on remote.v1_control_state to ${app}`); }
+    assert.equal((await client.query('select run_state from remote.v1_control_state')).rows[0].run_state, 'running');
+    const receipts = await client.query("select payload from audit.events where event = 'clean-stop'");
+    assert.equal(receipts.rowCount, 1);
+    assert.equal(receipts.rows[0].payload.reason, 'marker-unconfirmed');
+    assert.equal(receipts.rows[0].payload.outcome, 'uncertain');
+  });
+});
+
+test('a silent enrollment read during entry permits a retry, a missing enrollment refuses it', { skip }, async t => {
+  await setup();
+  const live = await site(t);
+  await silence(5, async () => {
+    const { first } = await workstation(t, live, [], 'err');
+    assert.equal(first.code, 'broker-generation-unconfirmed');
+    assert.equal(first.retryable, true);
+  }, true);
+  const desk = await workstation(t, live, []);
+  await inspect(client => client.query('delete from remote.cme_enrolments'));
+  const revoked = await desk.next('err');
+  assert.equal(revoked.code, 'public-key-revoked');
+  assert.equal(revoked.retryable, false);
+});
+
+test('30 seconds of idle PostgreSQL silence: the first list resumes one tab and ends only the withdrawn share', { skip }, async t => {
+  await setup();
+  const live = await site(t);
+  const { tenantId, ownerUserId: userId } = live.config;
+  await asMigration(client => seedWorkspace(client, { tenantId, userId, workspaceId: 'ws-live', name: 'Live' }));
+  const shared = ['s1', 's2'];
+  const desk = await workstation(t, live, shared);
+  const removed = await tab(t, live, 's2');
+  removed.credit();
+  await desk.opening();
+  const kept = await tab(t, live, 's1');
+  kept.credit();
+  await desk.opening();
+  desk.output('before');
+  await kept.received.next('term.out');
+  await silence(30, async client => {
+    desk.recheck();
+    await eventually(async () => {
+      await client.query('select pg_stat_clear_snapshot()');
+      return !!(await client.query(`select 1 from pg_stat_activity where datname = current_database()
+        and wait_event_type = 'Lock' and query like '%cm_workspaces%'`)).rowCount;
+    }, 'no workspace check blocked on PostgreSQL');
+    await eventually(async () => (await health(live, 'readyz/control')).status === 503, 'authority was not fenced');
+    await desk.next('err', frame => frame.code === 'broker-generation-unconfirmed');
+    shared.pop(); // The disconnected workstation records an opt-out during the cut.
+  });
+  for (const page of [kept, removed]) {
+    assert.deepEqual(page.received.all('term.exit'), []);
+    assert.ok(page.received.all('conn.state').some(frame => frame.reason === 'broker-generation-unconfirmed'));
+    assert.ok(page.received.all('err').some(frame => frame.ch === 2 && frame.retryable && frame.resuming));
+  }
+  await eventually(async () => (await health(live, 'readyz/control')).status === 200, 'no recovery after silence');
+  const next = await workstation(t, live, null);
+  await next.next('credit', frame => frame.ch === 1);
+  await next.next('authority.renew');
+  assert.deepEqual(next.all('term.open'), []);
+  assert.deepEqual(next.all('credit').filter(frame => frame.ch !== 1), []);
+  next.list(shared);
+  const exit = await removed.received.next('term.exit');
+  assert.deepEqual([exit.ch, exit.reason], [2, 'not-opted-in']);
+  const request = await next.opening();
+  assert.deepEqual([request.sid, request.afterSeq, request.receivedSegBytes], ['s1', 1, 0]);
+  next.keep('s1', ['before', 'after']);
+  next.replay(2);
+  await kept.received.next('term.out', frame => frame.lastSeq === 2);
+  assert.deepEqual(kept.received.all('term.exit'), []);
+  assert.deepEqual(kept.received.all('term.out').map(frame => [frame.ch, frame.firstSeq]), [[2, 1], [2, 2]]);
+  assert.deepEqual(next.all('term.open').map(frame => frame.sid), ['s1']);
+  assert.deepEqual(removed.received.all('term.out'), []);
+});
+
+for (const seconds of [3, 5, 10]) {
+  test(`a controlled workstation survives ${seconds} seconds of PostgreSQL silence without replaying input`, { skip }, async t => {
+    await setup();
+    const live = await site(t);
+    const { tenantId, ownerUserId: userId } = live.config;
+    await asMigration(client => seedWorkspace(client, { tenantId, userId, workspaceId: 'ws-live', name: 'Live' }));
+    const desk = await workstation(t, live, ['s1']);
+    const key = await take(t, live);
+    await silence(seconds, async client => {
+      const start = Date.now();
+      await sleep(2_000);
+      key();
+      await sleep(700);
+      const waiting = await client.query(`select count(*)::int as n from pg_stat_activity
+        where datname = current_database() and wait_event_type = 'Lock'`);
+      assert.ok(waiting.rows[0].n > 0);
+      assert.equal(desk.typed(), '');
+      if (seconds === 10) {
+        for (const offset of [6_000, 9_000]) {
+          await sleep(Math.max(0, start + offset - Date.now()));
+          key();
+        }
+        assert.equal((await health(live, 'readyz/control')).status, 503);
+        assert.equal((await health(live, 'livez')).status, 200);
+        assert.equal((await client.query("select 1 from audit.events where event = 'audit-probe'")).rowCount, 0);
+      }
+    });
+    await eventually(async () => {
+      const status = await (await health(live, 'healthz/control')).json();
+      assert.deepEqual(status.latches, []);
+      return status.audit && status.brokerGenerationConfirmedAgeMs < 2_000;
+    }, 'the same boot did not regain authority and a working audit writer');
+    if (seconds === 3) {
+      // The original lease and the key's authorization can still be valid.
+      await desk.next('term.in');
+      assert.equal(desk.typed(), 'a');
+      assert.equal((await health(live, 'readyz/control')).status, 200);
+      return;
+    }
+    assert.equal(desk.typed(), '');
+    if (seconds === 10) {
+      const probes = await inspect(client => client.query("select 1 from audit.events where event = 'audit-probe'"));
+      assert.ok(probes.rowCount! > 0, 'a fresh durable probe must precede the new passkey grant');
+      await assertLeaseCause('timeout');
+    }
+    // Reconnect the same terminal. Its next grant must advance past the
+    // lost epoch, which the broker quite deliberately refuses to reuse.
+    const next = await workstation(t, live, ['s1'], 'state.active', undefined, undefined, undefined, 1);
+    const freshKey = await take(t, live);
+    assert.equal(next.typed(), '', 'no input from the old grant reaches the new lease');
+    freshKey();
+    await next.next('term.in');
+    assert.equal(next.typed(), 'a');
+    assert.equal((await health(live, 'readyz/control')).status, 200);
   });
 }
 
