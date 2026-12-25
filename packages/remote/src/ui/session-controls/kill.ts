@@ -5,8 +5,8 @@ import { localeOf } from '../i18n/text.ts';
 import type { Values } from '../i18n/text.ts';
 
 // `POST /api/v1/kill` answers `200 { fenced, persisted, workstationAcked, stateGeneration }`
-// within ≤ 2 s whatever the state of PostgreSQL (§4.3.3). The three facts are reported
-// separately: local fence, confirmed persistence, workstation acknowledgement.
+// within ≤ 2 s whatever the state of PostgreSQL (§4.3.3): local fence, confirmed persistence,
+// workstation acknowledgement. The last one is not shown: today it is false for a workstation that did stop.
 export interface KillResult {
   readonly fenced: true;
   readonly persisted: boolean;
@@ -48,13 +48,4 @@ export function stoppedAt(doc: Document, at?: number, now = new Date()): { reado
   if (date.toDateString() === yesterday.toDateString()) return { key: 'stop.doneYesterday', values: { time } };
   const day = new Intl.DateTimeFormat(localeOf(doc), { day: 'numeric', month: 'long' }).format(date);
   return { key: 'stop.doneOn', values: { day, time } };
-}
-
-// Each fact renders on its own line, and the status line joins them: never an absolute claim.
-export function killFacts(result: KillResult): readonly MessageKey[] {
-  return [
-    'stop.fenced',
-    result.persisted ? 'stop.persisted' : 'stop.notPersisted',
-    result.workstationAcked ? 'stop.acked' : 'stop.notAcked',
-  ];
 }
