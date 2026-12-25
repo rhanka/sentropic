@@ -326,9 +326,16 @@ An unresolved membership throws `TenantBoundaryError`.
 
 ## Claude session pane
 
+After Escape, an armed loop stays armed until the next Stop because the plugin cannot confirm loop changes during the interrupted turn.
+
 After `/resume`, the pane can show a blank context percentage until Claude
 finishes its next answer. The plugin waits for the first completed answer
 before publishing a fresh context measurement.
+
+On return, `filled: true` on `term.gap` means the viewer gets the same host screen
+and last 1,000 available history lines (all if fewer) as on a fresh open. Neither
+can recover lines the host has lost. A missing screen or history page, a truncated
+page or an inconsistent total leaves the warning in place.
 
 ## Central control plane
 

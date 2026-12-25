@@ -547,10 +547,9 @@ export class ScreenShadow {
   /** The screen once every chunk fed so far is parsed. */
   snapshot(): Promise<ScreenFrame> {
     if (this.#disposed) return Promise.reject(new Error("screen shadow disposed"));
-    this.#relay.flush();
     if (this.#broken) return Promise.reject(new Error("screen shadow broken"));
     const seq = this.#fedSeq;
-    const tail = this.#tail;
+    const tail = this.#tail + this.#relay.pending;
     const coverage = this.#complete ? "complete" : "partial";
     // The mode tracker advances synchronously, ahead of the engine's write queue.
     const modes = this.#modes.catchUpRestoreSequence("\u0000");

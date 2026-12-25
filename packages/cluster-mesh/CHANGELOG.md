@@ -38,9 +38,11 @@
   this.
 - After Escape the pane follows Claude’s session status and keeps an armed loop.
   A session change clears the previous name and text while the new transcript loads.
-- A terminal return carries `filled: true` on `term.gap` when it restores the
-  host screen and the same history as a fresh open (up to 1,000 lines).
-  Missing screens and incomplete history still leave the warning in place.
+- A terminal return carries `filled: true` on `term.gap` when it restores what a fresh open provides,
+  the host screen and the last 1,000 lines the host still has (all if fewer).
+  Neither operation can recover lines the host has lost. A truncated or inconsistent page keeps the warning.
+- Taking a snapshot during a split reset marker preserves the reset.
+- A missed transcript read preserves a blank summary. Cleanup keeps files of living processes after clock changes.
 
 ## 0.52.0
 

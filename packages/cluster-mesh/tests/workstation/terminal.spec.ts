@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   CliQuestionWatcher,
+  NATIVE_TERMINAL_RESET_MARKER as marker,
+  composeScreenPaint,
   boundedTerminalPaint,
   createTerminalReplyFilter,
   detectCliQuestion,
@@ -23,7 +25,7 @@ function makeCell(ch = ' ') {
   };
 }
 
-function createFakeHeadless(lines: string[]): HeadlessCtor {
+function createFakeHeadless(lines: string[], writes: string[] = []): HeadlessCtor {
   return class FakeHeadless {
     readonly cols: number;
     readonly rows: number;
@@ -39,7 +41,7 @@ function createFakeHeadless(lines: string[]): HeadlessCtor {
       const alternate = makeBuf('alternate', []);
       this.buffer = { active: normal, normal, alternate };
     }
-    write(_data: string, cb?: () => void) { cb?.(); }
+    write(data: string, cb?: () => void) { writes.push(data); cb?.(); }
     resize() {}
     dispose() {}
   };
@@ -62,11 +64,27 @@ function makeBuf(type: 'normal' | 'alternate', lines: string[]) {
 
 describe('workstation/terminal screen-shadow, cli-question, reply-filter, reclaim', () => {
 
-  it('includes a held reset prefix in the snapshot tail', async () => {
-    const shadow = new ScreenShadow(createFakeHeadless(['here']), 80, 2);
-    shadow.feed(1, 'here\x1b');
-    expect(await shadow.snapshot()).toMatchObject({ seq: 1, tail: '\x1b' });
-    shadow.dispose();
+  it('preserves every split reset across a snapshot for the engine and viewer', async () => {
+    const unfinished = '\x1b[31';
+    const start = '\x1b[?25lhere' + unfinished;
+    const whole: string[] = [];
+    const reference = new ScreenShadow(createFakeHeadless(['here'], whole), 80, 2);
+    reference.feed(1, start + marker + 'end');
+    const expected = await reference.snapshot();
+    reference.dispose();
+    for (let i = 1; i < marker.length; i++) {
+      const writes: string[] = [];
+      const shadow = new ScreenShadow(createFakeHeadless(['here'], writes), 80, 2);
+      shadow.feed(1, start + marker.slice(0, i));
+      const frame = await shadow.snapshot();
+      const rest = marker.slice(i) + 'end';
+      expect(frame).toMatchObject({ seq: 1, tail: unfinished + marker.slice(0, i) });
+      expect(composeScreenPaint(frame) + rest).toContain('\x1b[?2026l' + unfinished + marker + 'end');
+      shadow.feed(2, rest);
+      expect(await shadow.snapshot()).toEqual({ ...expected, seq: 2 });
+      expect(writes.join('')).toBe(whole.join(''));
+      shadow.dispose();
+    }
   });
 
   it('enforces injected HeadlessCtor and boundedTerminalPaint', async () => {

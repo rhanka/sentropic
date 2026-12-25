@@ -376,7 +376,8 @@ export interface TermGap {
   readonly sid: string;
   readonly fromSeq: number;
   readonly toSeq: number;
-  /** The replacement includes the opening screen and its history window. Still reset and apply it in full. */
+  /** Same as a fresh open, with the host screen and the last 1,000 lines the host holds (all if fewer).
+   * Lines the host has lost are unavailable to both. Still reset and apply the replacement in full. */
   readonly filled?: true;
 }
 

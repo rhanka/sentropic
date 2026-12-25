@@ -100,7 +100,7 @@ export type SummaryCache = Map<string, Record<string, unknown>>;
 /** One per catalogue watch. Never wait for a summary in the projection path. */
 export class SummaryPublisher {
   readonly #previous = new Map<string, string>();
-  readonly #sessions = new Map<string, ClaudeSession>();
+  readonly #sessions = new Map<string, { session: ClaudeSession; cleared: boolean }>();
   readonly #polls = new Map<string, QuietPolls>();
   readonly #measured = new Map<string, number>();
   #cursor = 0;
@@ -180,7 +180,8 @@ export class SummaryPublisher {
     if (!target.finished) {
       const session = await this.find(target.pid).catch(() => null);
       if (session) {
-        const bound = this.#sessions.get(target.sid);
+        const previous = this.#sessions.get(target.sid);
+        const bound = previous?.session;
         if (bound && (bound.sessionId !== session.sessionId || bound.procStart !== session.procStart)) {
           this.#measured.delete(target.sid);
           this.cache.delete(target.sid);
@@ -192,31 +193,32 @@ export class SummaryPublisher {
           sample = { key, messages: new MessageCounter(), gateway: new GatewaySample() };
           this.#samples.set(target.sid, sample);
         }
-        this.#sessions.set(target.sid, session);
+        const cleared = !!bound && (bound.sessionId !== session.sessionId ||
+          (bound.procStart === session.procStart && !!previous?.cleared));
+        const binding = { session, cleared };
+        this.#sessions.set(target.sid, binding);
         const polls = this.#polls.get(target.sid) ?? new QuietPolls();
         this.#polls.set(target.sid, polls);
         const record = await summary(session, target, polls);
         // Keep the cleared pane current across polls before the first new message.
-        const blank = prior?.name === 'Claude Code' && prior.lastLine === '';
-        if (!record && bound && (bound.sessionId !== session.sessionId || blank)) {
+        if (!record) {
+          if (!cleared) return null;
           const state = states.has(session.status) ? session.status : 'unknown';
           return { t: 'x-sx-summary', ch: 0, sid: target.sid, shareRevision: target.shareRevision,
             name: 'Claude Code', lastLine: '', state, ...pane({ status: state }) };
         }
-        if (record && target.jobs) {
+        binding.cleared = false;
+        if (target.jobs) {
           const jobs = await target.jobs();
           if (jobs) Object.assign(record, { jobs });
         }
-        if (record) {
-          const { native } = target;
-          const route = session.route;
-          if (!native || !route || route.client !== native.id) return record;
-          return { ...record, ...await sample.gateway.sample(native.id, route.base, native.startedAt ?? 0, record.model) };
-        }
-        finished = false;
+        const { native } = target;
+        const route = session.route;
+        if (!native || !route || route.client !== native.id) return record;
+        return { ...record, ...await sample.gateway.sample(native.id, route.base, native.startedAt ?? 0, record.model) };
       } else if (prior) {
         // Only the bound lookup can distinguish a lost process from a missed read.
-        const bound = this.#sessions.get(target.sid);
+        const bound = this.#sessions.get(target.sid)?.session;
         if (bound) {
           try { await this.find(target.pid, bound); }
           catch (error) { finished = sourceStop(error)?.reason === 'session-ended'; }

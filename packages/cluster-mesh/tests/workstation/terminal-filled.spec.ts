@@ -50,13 +50,14 @@ it('keeps a complete, empty history distinct from a missing reply', async () => 
   expect((await page(3, 8, 5)).heard[0]).not.toHaveProperty('filled');
 });
 
-it.each(['other incarnation', 'skew', 'width', 'height', 'byte limit', 'partial page'])('keeps the warning for %s', async fault => {
+it.each(['other incarnation', 'skew', 'width', 'height', 'byte limit', 'partial page', 'wrong total'])('keeps the warning for %s', async fault => {
   const { page, history } = example(fault === 'byte limit' ? ['a'.repeat(131072), 'b'] : undefined);
   if (fault === 'other incarnation') history.incarnation = 'other';
   if (fault === 'skew') history.seq--;
   if (fault === 'width') Object.assign(history, { cols: 81 });
   if (fault === 'height') Object.assign(history, { rows: 3 });
   if (fault === 'partial page') { history.from++; history.total++; }
+  if (fault === 'wrong total') history.total++;
   const p = await page(2, 8, 6);
   expect(p.heard[0]).toEqual({ t: 'term.gap', sid: 'session', fromSeq: 7, toSeq: 7 });
   expect(p.heard[1]).toMatchObject({ gap: { fromSeq: 7, toSeq: 7 } });
@@ -84,4 +85,14 @@ it('accepts only true as the optional gap flag in the closed schema', () => {
   const gap = { v: 1, t: 'term.gap', ch: 2, s: 1, fromSeq: 1, toSeq: 2 };
   expect(validateTrunkRecord({ ...gap, filled: true }).ok).toBe(true);
   expect(validateTrunkRecord({ ...gap, filled: false }).ok).toBe(false);
+});
+
+it('restores both buffers on a filled alternate-screen return', async () => {
+  const { shot, page } = example();
+  shot.frame = { ...shot.frame, normalCursor: { x: 0, y: 1 }, alternate: ['editor', 'status'] };
+  const fresh = await page();
+  const resume = await page(3, 8, 5);
+  expect(resume.text()).toEqual(fresh.text());
+  expect(resume.text()).toMatch(/first.*here.*\x1b\[\?1049h.*editor/s);
+  expect(resume.heard[0]).toHaveProperty('filled', true);
 });
