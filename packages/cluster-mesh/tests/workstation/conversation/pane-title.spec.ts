@@ -95,6 +95,12 @@ it('does not publish a stale user name if the session changes during lookup', as
   expect(await poll()).toMatchObject({ name: 'Other', lastLine: 'Other' });
 });
 
+it('keeps the real answer in the list across a synthetic resume message', async () => {
+  const message = { role: 'assistant', model: '<synthetic>', content: [{ type: 'text', text: 'No response requested.' }] };
+  const { poll } = watch([user('q', 'First'), answer('a', 'Visible'), answer('b', '', null, { message })]);
+  expect(await poll()).toMatchObject({ lastLine: 'Visible' });
+});
+
 it.each([false, true])('shows a copied /rename before the first message (/rename X and /clear between polls=%s)', async between => {
   const { broker, claude } = await shared(true);
   const last = () => broker.of('x-sx-summary').at(-1);

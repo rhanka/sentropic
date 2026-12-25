@@ -22,7 +22,14 @@ export function parseRecord(line: Line, session: string, cwd?: string, onMeta?: 
       record.isVisibleInTranscriptOnly || record.sourceToolAssistantUUID && record.type !== 'user') return null;
   if (record.type === 'system') return record.subtype === 'turn_duration' ? record : null;
   if (record.type !== 'user' && record.type !== 'assistant') return null;
-  return fields(record.message).role === record.type ? record : null;
+  const { role, model, content } = fields(record.message);
+  if (role !== record.type) return null;
+  if (role === 'assistant' && model === '<synthetic>') {
+    const text = Array.isArray(content) && content.every(block => fields(block).type === 'text')
+      ? content.map(block => string(fields(block).text)).join('') : content;
+    if (text === 'No response requested.') return null;
+  }
+  return record;
 }
 
 export function visibleText(text: string): string {
