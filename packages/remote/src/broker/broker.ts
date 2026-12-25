@@ -51,7 +51,7 @@ import type {
 import { leaseExpiredLoss, stepUpPendingState } from './protocol.ts';
 
 /** Why the broker is not serving the full catalogue (MONDAY.md §4.3.9 restricted mode). */
-export type RestrictedReason = 'killed' | 'node-quarantined' | 'recovery-required' | 'broker-generation-unconfirmed';
+export type RestrictedReason = 'killed' | 'node-quarantined' | 'broker-generation-unconfirmed';
 
 export interface VerifiedWorkspace {
   readonly workspaceId: string;
@@ -381,7 +381,7 @@ interface Channel {
   size: { cols: number; rows: number };
   delivered: Cursor;
   /** The workstation may be ahead. Reopen from delivered before relaying any more output. */
-  waitingForObserve?: 'heartbeat' | 'recovery' | 'catalogue';
+  waitingForObserve?: 'heartbeat' | 'catalogue';
   /** Retained before first admission. It cannot keep an expired workspace row visible. */
   pendingOpen?: boolean;
   credit: CreditLedger;
@@ -471,7 +471,7 @@ function browserErrorCode(code: string): BrowserErrorCode {
   switch (code) {
     case 'not-available': case 'not-controller': case 'capacity': case 'audit-unavailable':
     case 'timebox-expired': case 'step-up-required': case 'killed': case 'node-quarantined':
-    case 'recovery-required': case 'excluded': case 'stale-incarnation':
+    case 'excluded': case 'stale-incarnation':
     case 'broker-generation-unconfirmed': case 'protocol-error':
       return code;
     default: return 'not-available';
@@ -485,7 +485,7 @@ function copyCursor(seq: number | null, bytes: number): Cursor {
 function temporaryRefusal(reason: string): boolean {
   return reason === 'broker-generation-unconfirmed' || reason === 'authority-expired' ||
     reason === 'lease-expired' || reason === 'barrier-pending' || reason === 'clock-unqualified' ||
-    reason === 'audit-unavailable' || reason === 'recovery-required';
+    reason === 'audit-unavailable';
 }
 
 function terminalRestriction(reason: string) {
@@ -827,7 +827,7 @@ export class RemoteBroker {
       for (const channel of browser.channels.values()) {
         // Idle channels have no output frame on which to notice the cut.
         if (reason === 'authority-expired' || reason === 'generation-unconfirmed') {
-          if (channel.waitingForObserve !== 'recovery') channel.waitingForObserve = 'heartbeat';
+          channel.waitingForObserve = 'heartbeat';
           channel.acquireOnOpen = false;
         }
         // MAJOR-2: a request that the workstation was asked stays for its answer: a
@@ -1002,7 +1002,7 @@ export class RemoteBroker {
    * restrictive transition → close the HTTP listener → write the clean-stop
    * marker → exit. The bracket here does the first three and the fourth; the
    * caller (`main.stop`) closes the listener and writes the marker, so a
-   * marker failure still exits and the next broker starts `recovery-required`.
+   * marker failure is diagnostic. The successor still waits behind its barrier.
    */
   drain(): Promise<void> {
     if (this.#drained) return this.#drained;
@@ -1082,9 +1082,9 @@ export class RemoteBroker {
     if (!this.#isGenerationConfirmed()) return 'broker-generation-unconfirmed';
     const snap = this.#controlStateStore?.snapshot();
     if (!snap) return undefined;
+    if (!snap.persisted) return 'broker-generation-unconfirmed';
     if (snap.killed) return 'killed';
     if (snap.quarantined) return 'node-quarantined';
-    if (snap.recoveryRequired) return 'recovery-required';
     return undefined;
   }
 
@@ -1107,19 +1107,12 @@ export class RemoteBroker {
     const reason = restricted ?? (fencePending ? 'broker-fence-pending' : !this.isAuditHealthy() ? 'audit-unavailable' : undefined);
     const grant = !reason && this.#hasValidControlGrant(browser) ? browser.controlGrant : undefined;
     const snap = this.#controlStateStore?.snapshot();
-    const latches: ConnLatch[] = [
-      ...(snap?.killed ? ['killed'] as const : []),
-      ...(snap?.quarantined ? ['quarantined'] as const : []),
-      ...(snap?.recoveryRequired ? ['recovery-required'] as const : []),
-    ];
-    // Compatibility summary, priority killed > quarantined > recovery-required > active.
-    const control: ConnState['control'] = snap?.killed
-      ? 'killed'
-      : snap?.quarantined
-        ? 'quarantined'
-        : snap?.recoveryRequired
-          ? 'recovery-required'
-          : 'active';
+    // Local fences take effect immediately. Only a committed stop may be
+    // presented as an owner decision, including the final hint before close.
+    const latches: ConnLatch[] = [];
+    if (snap?.persisted && snap.killed) latches.push('killed');
+    if (snap?.persisted && snap.quarantined) latches.push('quarantined');
+    const control: ConnState['control'] = latches[0] ?? 'active';
     // UI hint only: recovery is plausibly available when a latch is durably set,
     // nothing is unpersisted, and the broker holds authority past the barrier.
     const recoveryAvailable = latches.length > 0 && (snap?.persisted ?? false) &&
@@ -1129,7 +1122,7 @@ export class RemoteBroker {
       ch: 0,
       mode: reason === undefined ? 'full' : 'restricted',
       ...(reason && { reason }),
-      ...(snap?.lastStop && { lastStop: snap.lastStop }),
+      ...(snap?.persisted && snap.lastStop && { lastStop: snap.lastStop }),
       controlGrant: grant !== undefined,
       ...(grant ? { grantExpiresAtMs: grant.expiresAtMs } : {}),
       control,
@@ -1166,9 +1159,7 @@ export class RemoteBroker {
         ? 'killed' as const
         : snap?.quarantined
           ? 'quarantined' as const
-          : snap?.recoveryRequired
-            ? 'recovery_required' as const
-            : undefined;
+          : undefined;
     const generationConfirmed = this.#isGenerationConfirmed();
     const authorityValid = this.#authorityValid === undefined || this.#authorityValid();
     const barrierComplete = this.#barrierComplete === undefined || this.#barrierComplete();
@@ -1185,7 +1176,7 @@ export class RemoteBroker {
       clockQualified,
       ...(authorityExpiresAtMs !== undefined && authorityExpiresAtMs !== null ? { authorityExpiresAtMs } : {}),
       barrierComplete,
-      unpersistedRestrictive: snap !== undefined && !snap.persisted && !snap.installingRecovery,
+      unpersistedRestrictive: snap !== undefined && !snap.persisted,
     });
   }
 
@@ -1264,7 +1255,6 @@ export class RemoteBroker {
       // Codes the workstation already understands keep their exact spelling.
       case 'killed': return 'killed';
       case 'node-quarantined': return 'node-quarantined';
-      case 'recovery-required': return 'recovery-required';
       case 'broker-generation-unconfirmed': return 'broker-generation-unconfirmed';
       case 'authority-expired': return 'broker-generation-unconfirmed';
       case 'barrier-pending': return 'recovery-unavailable';
@@ -1354,7 +1344,7 @@ export class RemoteBroker {
         return;
       }
       if (record.t === 'credit' || record.t === 'term.close') return;
-      const retryable = restriction === 'broker-generation-unconfirmed' || restriction === 'recovery-required';
+      const retryable = restriction === 'broker-generation-unconfirmed';
       if (retryable && channel?.browserReady &&
           record.t !== 'term.open' && record.t !== 'resume') return this.#retryChannel(channel, restriction);
       this.#sendBrowser(browser, { t: 'err', ch: record.ch, code: restriction, retryable });
@@ -1720,11 +1710,7 @@ export class RemoteBroker {
   }
 
   #retryChannel(channel: Channel, code: BrowserErrorCode): void {
-    if (this.#controlStateStore?.snapshot().recoveryRequired) {
-      if (channel.waitingForObserve === 'recovery') return;
-      code = 'recovery-required';
-    }
-    channel.waitingForObserve = code === 'recovery-required' ? 'recovery' : 'heartbeat';
+    channel.waitingForObserve = 'heartbeat';
     channel.acquireOnOpen = false;
     this.#sendChannel(channel, { t: 'err', ch: channel.ch, code, retryable: true, resuming: true });
   }
@@ -1746,8 +1732,6 @@ export class RemoteBroker {
           // subscription synchronously, before the host closes the socket.
           this.#sendChannel(channel, { t: 'err', ch: channel.ch, code: 'broker-superseded', retryable: true, resuming: true });
           this.#remove(channel);
-        } else if (!base.ok && base.reason === 'recovery-required') {
-          if (channel.waitingForObserve !== 'recovery') this.#retryChannel(channel, base.reason);
         } else if (!base.ok && terminalRestriction(base.reason)) this.#endObservation(channel, base.reason);
       }
     }
@@ -1755,10 +1739,6 @@ export class RemoteBroker {
 
   #waitForObserve(channel: Channel, decision: PredicateDecision, opening = false): boolean {
     if (decision.ok || !temporaryRefusal(decision.reason)) return false;
-    if (decision.reason === 'recovery-required') {
-      this.#retryChannel(channel, decision.reason);
-      return true;
-    }
     channel.waitingForObserve = 'heartbeat';
     channel.acquireOnOpen = false;
     if (channel.browserReady) this.#sendBrowser(channel.browser, this.#connState(channel.browser, true));
@@ -1769,7 +1749,7 @@ export class RemoteBroker {
   needsReconfirmation(): boolean {
     for (const node of this.#nodes.values()) {
       for (const channel of node.channels) {
-        if (channel.waitingForObserve === 'heartbeat' || channel.waitingForObserve === 'recovery') return true;
+        if (channel.waitingForObserve === 'heartbeat') return true;
       }
     }
     return false;
@@ -2694,7 +2674,7 @@ export class RemoteBroker {
       // forwards zero bytes, and the refused outcome records exactly that.
       closeIntent(
         decision.reason === 'killed' || decision.reason === 'node-quarantined' ||
-        decision.reason === 'recovery-required' || decision.reason === 'not-controller' ||
+        decision.reason === 'not-controller' ||
         decision.reason === 'stale-incarnation' || decision.reason === 'not-opted-in' ||
         decision.reason === 'step-up-required'
           ? 'revoked-during-audit-wait'
@@ -3209,7 +3189,7 @@ export class RemoteBroker {
         lateMutate.reason === 'lease-expired'
           ? 'timebox-expired'
           : lateMutate.reason === 'killed' || lateMutate.reason === 'node-quarantined' ||
-              lateMutate.reason === 'recovery-required' || lateMutate.reason === 'not-controller' ||
+              lateMutate.reason === 'not-controller' ||
               lateMutate.reason === 'stale-incarnation' || lateMutate.reason === 'not-opted-in'
             ? 'revoked-during-audit-wait'
             : this.#refusalReason(lateMutate),
@@ -3296,8 +3276,6 @@ export class RemoteBroker {
         return 'killed';
       case 'node-quarantined':
         return 'node-quarantined';
-      case 'recovery-required':
-        return 'recovery-required';
       case 'audit-unavailable':
         return 'audit-unavailable';
       case 'broker-generation-unconfirmed':
@@ -3496,7 +3474,7 @@ export class RemoteBroker {
             decisionReason === 'lease-expired'
               ? 'timebox-expired'
               : decisionReason === 'killed' || decisionReason === 'node-quarantined' ||
-                decisionReason === 'recovery-required' || decisionReason === 'not-controller' ||
+                decisionReason === 'not-controller' ||
                 decisionReason === 'stale-incarnation' || decisionReason === 'not-opted-in' ||
                 decisionReason === 'step-up-required'
                 ? 'revoked-during-audit-wait'
@@ -4050,11 +4028,7 @@ export class RemoteBroker {
       this.#retire(channel);
       return this.#endObservation(channel, record.code);
     }
-    // Only the site's latch can put a terminal into recovery. A workstation
-    // error with that spelling alone must never trigger a new open.
-    const retry = record.code === 'recovery-required'
-      ? this.#controlStateStore?.snapshot().recoveryRequired
-      : temporaryRefusal(record.code) || retryableTerminalError(record);
+    const retry = temporaryRefusal(record.code) || retryableTerminalError(record);
     // The peer may already have freed this mapping. Retry after reconfirmation,
     // never in the peer's error handler or with the old lease.
     if (retry) {
@@ -4315,7 +4289,7 @@ export class RemoteBroker {
     if (!browser.socket) return;
     // MAJOR-1 (§4.3.9 restricted mode): a fenced broker serves `conn.state`
     // and the `ctl.recover` exchange only — no catalogue.
-    if (!this.#base(browser).ok) return;
+    if (!this.isAuditHealthy() || !this.#base(browser).ok) return;
     const entries = [];
     const offlineNodes = new Set<string>();
     for (const node of this.#nodes.values()) {
