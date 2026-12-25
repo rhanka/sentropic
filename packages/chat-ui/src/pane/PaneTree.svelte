@@ -2,26 +2,27 @@
   import { tick } from 'svelte';
   import MessageCircle from '@lucide/svelte/icons/message-circle';
   import Pin from '@lucide/svelte/icons/pin';
-  import { AgentRow, Badge, StatusDot } from '@sentropic/design-system-svelte';
-  import type { PaneTreeNode } from './tree.js';
+  import { Badge, StatusDot } from '@sentropic/design-system-svelte';
+  import type { PaneItem, PaneWords } from './props.js';
   type Props = {
-    nodes: PaneTreeNode[];
+    nodes: PaneItem[];
+    words?: PaneWords;
     expanded?: string[];
     selectedKey?: string | null;
     onToggle?: (key: string, expanded: boolean) => void;
     onSelect?: (key: string) => void;
     onOpenConversation?: (key: string) => void;
   };
-  let { nodes, expanded = [], selectedKey = null, onToggle, onSelect, onOpenConversation }: Props = $props();
+  let { nodes, words, expanded = [], selectedKey = null, onToggle, onSelect, onOpenConversation }: Props = $props();
   let nav: HTMLElement | undefined = $state();
   const open = (key: string): boolean => expanded.includes(key);
   // Keys may contain quotes, brackets or escapes. They never become part of a selector.
   const handle = (key: string) => Array.from(nav?.querySelectorAll<HTMLElement>('[data-row]') ?? [])
     .find(row => row.dataset.row === key)?.querySelector('button') ?? null;
-  function walk(list: PaneTreeNode[], up: Map<string, string | null>, rows: PaneTreeNode[], parent: string | null): void {
+  function walk(list: PaneItem[], up: Map<string, string | null>, rows: PaneItem[], parent: string | null): void {
     for (const n of list) { up.set(n.key, parent); rows.push(n); if (open(n.key)) walk(n.children, up, rows, n.key); }
   }
-  function parents(list: PaneTreeNode[], up: Map<string, string | null>, parent: string | null): void {
+  function parents(list: PaneItem[], up: Map<string, string | null>, parent: string | null): void {
     for (const n of list) { up.set(n.key, parent); parents(n.children, up, n.key); }
   }
   // Focus rescue (review F5): folding an ancestor unmounts the focused descendant and
@@ -39,7 +40,7 @@
     if (!((event.currentTarget as HTMLElement).contains(event.relatedTarget as Node | null))) focusInside = false;
   }
   $effect(() => {
-    const rows: PaneTreeNode[] = [];
+    const rows: PaneItem[] = [];
     const up = new Map<string, string | null>();
     walk(nodes, up, rows, null);
     const keys = new Set(rows.map((n) => n.key));
@@ -61,7 +62,7 @@
     });
   });
   function onKeyDown(event: KeyboardEvent): void {
-    const rows: PaneTreeNode[] = []; const up = new Map<string, string | null>(); walk(nodes, up, rows, null);
+    const rows: PaneItem[] = []; const up = new Map<string, string | null>(); walk(nodes, up, rows, null);
     const here = (document.activeElement as HTMLElement | null)?.closest('[data-row]')?.getAttribute('data-row');
     const at = rows.findIndex((n) => n.key === here); if (at < 0) return;
     const node = rows[at]; const kids = node.children.length > 0; let next: string | undefined;
@@ -76,9 +77,14 @@
     else return;
     event.preventDefault(); if (next !== undefined) handle(next)?.focus();
   }
+  function paint(button: HTMLButtonElement, item: PaneItem) {
+    const update = (next: PaneItem) => next.renderSession?.(button);
+    update(item);
+    return { update };
+  }
 </script>
 
-<nav bind:this={nav} aria-label="Portfolios" onkeydown={onKeyDown} onfocusin={noteFocus} onfocusout={noteBlur}>
+<nav bind:this={nav} aria-label={words?.navigation ?? 'Portfolios'} onkeydown={onKeyDown} onfocusin={noteFocus} onfocusout={noteBlur}>
   <ul>
     {#each nodes as node (node.key)}
       {@render row(node)}
@@ -86,37 +92,61 @@
   </ul>
 </nav>
 
-{#snippet agentFallback(node: PaneTreeNode)}
-  <!-- Owner 01/12: unknown roles show no placeholder word. The row keeps the
-    native disclosure/name pattern with a discreet DS StatusDot tint instead. -->
-  {#if node.children.length > 0}<button type="button" aria-expanded={open(node.key)} aria-label={(open(node.key) ? 'Collapse ' : 'Expand ') + node.label} onclick={() => { if (open(node.key)) pendingFocus = node.key; onToggle?.(node.key, !open(node.key)); }}><span aria-hidden="true">{open(node.key) ? '▾' : '▸'}</span></button>{/if}
-  <button type="button" aria-current={selectedKey === node.key ? 'true' : undefined} onclick={() => onSelect?.(node.key)}>
-    <StatusDot tone={node.status ?? 'neutral'} />
-    <span title={node.label}>{node.label}</span>
-    {#if node.childCount > 0}<Badge shape="circle" size="sm" aria-label={`${node.childCount} sub-agents`}>{node.childCount}</Badge>{/if}
-    {#if node.children.length === 0 || open(node.key) ? node.own === 'blocking' : node.decision === 'blocking'}<Badge tone="error">Bloquante</Badge>
-    {:else if node.children.length === 0 || open(node.key) ? node.own === 'awaiting' : node.decision === 'awaiting'}<Badge tone="warning">Attendue</Badge>{/if}
-    {#if node.pinned}<span role="img" aria-label={`Pinned ${node.label}`}><Pin size={12} aria-hidden="true" /></span>{/if}
-  </button>
-  {#if onOpenConversation}<button type="button" aria-label={`Ouvrir la conversation ${node.label}`} onclick={() => onOpenConversation(node.key)}><MessageCircle size={14} aria-hidden="true" /></button>{/if}
-{/snippet}
-
-{#snippet row(node: PaneTreeNode)}
+{#snippet row(node: PaneItem)}
+  {@const expanded = open(node.key)}
+  {@const decision = expanded || !node.children.length ? node.own : node.decision}
   <li data-row={node.key}>
-    {#if node.kind === 'agent' && node.role !== null}
-      <AgentRow name={node.label} role={node.role} status={node.status ?? 'neutral'} childCount={node.childCount} decision={node.children.length === 0 || open(node.key) ? node.own : node.decision} pinned={node.pinned} expanded={open(node.key)} selected={selectedKey === node.key} onToggle={(next) => { if (!next) pendingFocus = node.key; onToggle?.(node.key, next); }} onActivate={() => onSelect?.(node.key)} onOpenConversation={onOpenConversation ? () => onOpenConversation(node.key) : undefined} />
-    {:else if node.kind === 'agent'}
-      {@render agentFallback(node)}
-    {:else}
-      {#if node.children.length > 0}<button type="button" aria-expanded={open(node.key)} aria-label={(open(node.key) ? 'Collapse ' : 'Expand ') + node.label} onclick={() => { if (open(node.key)) pendingFocus = node.key; onToggle?.(node.key, !open(node.key)); }}><span aria-hidden="true">{open(node.key) ? '▾' : '▸'}</span></button>{/if}
-      <button type="button" aria-current={selectedKey === node.key ? 'true' : undefined} onclick={() => onSelect?.(node.key)}>{node.label}</button>
-    {/if}
-    {#if node.children.length > 0 && open(node.key)}
-      <ul>
-        {#each node.children as child (child.key)}
-          {@render row(child)}
-        {/each}
-      </ul>
+    <div class="line" class:st-agentRow={node.kind === 'agent'} class:group={node.kind !== 'agent'}>
+      {#if node.children.length}
+        <button type="button" aria-expanded={expanded}
+          aria-label={(expanded ? words?.collapse ?? 'Collapse' : words?.expand ?? 'Expand') + ' ' + node.label}
+          onclick={() => { if (expanded) pendingFocus = node.key; onToggle?.(node.key, !expanded); }}>
+          <span aria-hidden="true" class="chevron">{expanded ? '⌄' : '›'}</span>
+        </button>
+      {/if}
+      {#if node.renderSession}
+        <button type="button" use:paint={node} aria-label={node.label} aria-current={selectedKey === node.key ? 'true' : undefined}
+          onclick={() => onSelect?.(node.key)}></button>
+      {:else}
+        <button type="button" class="name" aria-current={selectedKey === node.key ? 'true' : undefined} onclick={() => onSelect?.(node.key)}>
+          {#if node.kind === 'agent'}<StatusDot tone={node.status ?? 'neutral'} />{/if}
+          {#if node.role}<span class="st-agentRow__role">{node.role}</span>{/if}
+          <span class="label" title={node.label}>{node.label}</span>
+          {#if node.kind === 'agent' && node.childCount}
+            <Badge shape="circle" size="sm" aria-label={node.childCount + ' sub-agents'}>{node.childCount}</Badge>
+          {/if}
+          {#if decision}<Badge tone={decision === 'blocking' ? 'error' : 'warning'}>{decision === 'blocking' ? 'Bloquante' : 'Attendue'}</Badge>{/if}
+          {#if node.pinned}<span role="img" aria-label={'Pinned ' + node.label}><Pin size={14} aria-hidden="true" /></span>{/if}
+        </button>
+      {/if}
+      {#if node.kind === 'agent' && node.canOpen !== false && onOpenConversation}
+        {@const openLabel = (words?.open ?? 'Ouvrir la conversation') + ' ' + node.label}
+        <button type="button" class="open" title={openLabel} aria-label={openLabel} onclick={() => onOpenConversation(node.key)}>
+          <MessageCircle size={19} aria-hidden="true" />
+        </button>
+      {/if}
+    </div>
+    {#if node.children.length && expanded}
+      <ul>{#each node.children as child (child.key)}{@render row(child)}{/each}</ul>
     {/if}
   </li>
 {/snippet}
+
+<style>
+  ul { list-style: none; padding: 0; margin: 0; }
+  li > ul { padding-inline-start: .875rem; }
+  .line { display: flex; align-items: center; min-width: 0; border-radius: var(--st-radius-md, .375rem); }
+  .line:has([aria-current]) { background: var(--st-semantic-surface-muted); }
+  button:not([data-session-id]) {
+    font: inherit; font-size: .875rem; display: flex; align-items: center; justify-content: center;
+    min-width: 44px; min-height: 44px; padding: .25rem; color: inherit; border: 0; background: transparent;
+    border-radius: var(--st-radius-md, .375rem); cursor: pointer;
+  }
+  button.name { justify-content: start; gap: .375rem; flex: 1; text-align: start; }
+  button.name .label { overflow-wrap: anywhere; }
+  .group button.name { font-weight: 600; }
+  .chevron { font-size: 1.375rem; line-height: 1; }
+  button.open { color: var(--st-semantic-action-primary); flex: none; }
+  button:hover { background: var(--st-semantic-surface-subtle); }
+  button:focus-visible { outline: 2px solid var(--st-semantic-action-primary); outline-offset: -2px; }
+</style>

@@ -23,6 +23,7 @@
 - [x] Compare literal row keys and save activity height only after keyboard or pointer adjustment. Test keyboard focus and untouched storage.
 - [x] BRA0-EX2. Inventory the real image filesystem at smoke time to catch page dependencies. Revert the inventory with its smoke assertion. Independently reject Svelte version drift in the DOM sink test.
 - [x] Expose display-only groups and page labels without requiring a portfolio. Fit the rail to its host and keep one title.
+- [x] Indent groups and share one row style with and without roles. Gate the separate open target by session capability.
 - [ ] Localize and size the tree and activity panel. Persist the split on user changes only.
 - [ ] Bind the catalogue to the pane. Preserve measured status, focus, draft and reading position. Separate selection from opening.
 - [ ] Exercise pane DOM, Remote catalogue, image contract, login and phone tests. Inspect both themes at 360 by 640 on the final commit.
