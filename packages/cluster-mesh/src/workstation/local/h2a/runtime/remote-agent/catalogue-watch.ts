@@ -42,7 +42,7 @@ import { readLoops } from "../../../../conversation/pane-loops.js";
 import { preparePane, sweepPane } from "../../../../conversation/pane-file.js";
 import { FinishedRows } from "./finished-rows.js";
 import { JobQueue } from "../../../../conversation/pane-jobs.js";
-import { SummaryPublisher, type SummarySink, type SummaryTarget } from "../../../../conversation/summary.js";
+import { SummaryPublisher, type SummaryBindings, type SummarySink, type SummaryTarget } from "../../../../conversation/summary.js";
 import { withHandoff, type Handoff } from "../../../../conversation/handoff.js";
 import { readOpenOwner } from "../../../../shared/catalogue-open.js";
 import { CatalogueContinuity, denyMissingOwner } from "../../../../shared/catalogue-continuity.js";
@@ -267,6 +267,7 @@ export function createCatalogueProjector(
 
   let watching = false;
   const finished = new FinishedRows();
+  const bindings: SummaryBindings = new Map();
   void preparePane(env ?? process.env);
   let nextSweep = 0;
   let summaries: SummaryPublisher | undefined;
@@ -315,6 +316,7 @@ export function createCatalogueProjector(
     if (notifiedExitIncarnations.size > 2 * CATALOGUE_MAX_ROWS) {
       notifiedExitIncarnations.delete(notifiedExitIncarnations.values().next().value!);
     }
+    bindings.delete(nativeCatalogueSid(nativeId));
     finished.exit(nativeCatalogueSid(nativeId), generation, incarnation, clock.now());
     revokedSessions.delete(nativeCatalogueSid(nativeId));
     emitUnavailable({
@@ -839,7 +841,7 @@ export function createCatalogueProjector(
           latestProjection?.rows.some(item =>
           item.sessionId === sid && item.shareRevision === shareRevision && item.operable &&
           item.instanceStatus !== "revoked") === true;
-        return [{ sid, pid, shareRevision,
+        return [{ sid, pid, shareRevision, visible,
           env: env ?? process.env,
           sampledAt: now,
           jobs: async () => {
@@ -922,7 +924,7 @@ export function createCatalogueProjector(
   function startWatch(emit: (message: CatalogueEmitMessage) => void, summary?: SummarySink, authorized?: () => Promise<boolean>): void {
     if (watching) return;
     if (summary && authorized) summaries = new SummaryPublisher(options.findConversation ??
-      ((pid, prior) => findClaudeSession(pid, { env: env ?? process.env }, prior)), summary, authorized, finished.cache);
+      ((pid, prior) => findClaudeSession(pid, { env: env ?? process.env }, prior)), summary, authorized, finished.cache, bindings);
     watching = true;
     watchCycleId += 1;
     const cycleId = watchCycleId;

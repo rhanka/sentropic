@@ -1,6 +1,8 @@
+import { CATALOGUE_MAX_ROWS } from '../local/h2a/runtime/remote-agent/types.js';
 import { seats } from './pane-seat.js';
 import { changedMeasures, minuteUpdate, QuietPolls } from './pane-progress.js';
 import { readPane } from './pane-file.js';
+import { PANE_LIMITS, readHeading, type PaneTitle } from './pane-title.js';
 import { fields } from './claude-record.js';
 import { freshPlugin, pane, type Loop, type PaneFacts } from './pane.js';
 import { MessageCounter } from './pane-messages.js';
@@ -22,6 +24,7 @@ export interface SummaryTarget {
   readonly loop?: () => Loop | undefined;
   readonly waiting?: (counter: MessageCounter) => Promise<number | undefined>;
   readonly jobs?: () => Promise<{ open: number; attention: number } | undefined>;
+  readonly visible?: Current;
   readonly allowed: () => Promise<boolean>;
   readonly handoff: Handoff;
 }
@@ -37,11 +40,20 @@ function label(text: string, max: number, ids: string[]): string {
   return Array.from(value).slice(0, max).join('');
 }
 
-async function summary(session: ClaudeSession, target: SummaryTarget, polls: QuietPolls) {
+type Binding = { session: ClaudeSession; cleared: boolean; title?: PaneTitle };
+
+function emptySummary(session: ClaudeSession, target: SummaryTarget, name = 'Claude Code') {
+  const state = states.has(session.status) ? session.status : 'unknown';
+  return { t: 'x-sx-summary', ch: 0, sid: target.sid, shareRevision: target.shareRevision,
+    name, lastLine: '', state, ...pane({ status: state }) };
+}
+
+async function summary(binding: Binding, target: SummaryTarget, polls: QuietPolls) {
+  const { session } = binding;
   if (!session.transcript) return null;
   const facts: PaneFacts = { status: session.status };
-  const page = await readPage(session.transcript, session.sessionId,
-    { turns: 1, events: 48, ms: 100, bytes: 48 * 1024 }, undefined, undefined, session.cwd, undefined,
+  const deadline = performance.now() + PANE_LIMITS.ms;
+  const page = await readPage(session.transcript, session.sessionId, PANE_LIMITS, undefined, undefined, session.cwd, undefined,
     record => {
       facts.latest ??= record;
       if (!('refused' in facts) && record.type === 'assistant') {
@@ -55,21 +67,24 @@ async function summary(session: ClaudeSession, target: SummaryTarget, polls: Qui
       }
       return !('model' in facts);
     });
-  if (!page?.verified || page.retry) return null;
+  if (!page || page.retry) return null;
+  const heading = await readHeading(session.transcript, session.sessionId, session.cwd, page.boundary, binding.title, deadline);
+  if (heading?.title) binding.title = heading.title;
   const ids = [session.sessionId, target.sid, target.shareRevision, ...page.events.map(event => event.turnId)
     .filter(id => id.length >= 8)];
-  let prompt = '';
+  const name = label(heading?.title?.name ?? '', 80, ids) || label(heading?.prompt ?? '', 80, ids) || 'Claude Code';
+  // A verified title can precede the first message. Take no content from an unverified page.
+  if (!page.verified) return heading?.title ? emptySummary(session, target, name) : null;
   let last = '';
   let appending = false;
   for (const event of page.events) {
     if (event.kind === 'status' && event.data.status === 'user_message') {
-      last = prompt = event.data.metadata.text;
+      last = event.data.metadata.text;
     } else if (event.kind === 'content_delta') {
       last = (appending ? last : '') + event.data.delta;
     }
     appending = event.kind === 'content_delta';
   }
-  const name = label(session.name ?? '', 80, ids) || label(prompt, 80, ids) || 'Claude Code';
   const state = states.has(session.status) ? session.status : 'unknown';
   const lastLine = label(last.trim().split(/\r?\n/).at(-1) ?? '', 160, ids);
   facts.loop = target.loop?.();
@@ -96,11 +111,12 @@ async function summary(session: ClaudeSession, target: SummaryTarget, polls: Qui
 }
 
 export type SummaryCache = Map<string, Record<string, unknown>>;
+export type SummaryBindings = Map<string, Binding>;
 
 /** One per catalogue watch. Never wait for a summary in the projection path. */
 export class SummaryPublisher {
   readonly #previous = new Map<string, string>();
-  readonly #sessions = new Map<string, { session: ClaudeSession; cleared: boolean; staleName?: string }>();
+  readonly #sessions: SummaryBindings;
   readonly #polls = new Map<string, QuietPolls>();
   readonly #measured = new Map<string, number>();
   #cursor = 0;
@@ -109,7 +125,9 @@ export class SummaryPublisher {
   #stopped = false;
 
   constructor(readonly find: (pid: number, prior?: ClaudeSession) => Promise<ClaudeSession | null>, readonly send: SummarySink,
-    readonly authorized: () => Promise<boolean>, readonly cache: SummaryCache = new Map()) {}
+    readonly authorized: () => Promise<boolean>, readonly cache: SummaryCache = new Map(), sessions: SummaryBindings = new Map()) {
+    this.#sessions = sessions;
+  }
 
   stop(): void {
     this.#stopped = true;
@@ -121,7 +139,6 @@ export class SummaryPublisher {
     if (this.#stopped) return;
     const visible = new Set(targets.map(item => item.sid));
     for (const sid of this.#previous.keys()) if (!visible.has(sid)) this.#previous.delete(sid);
-    for (const sid of this.#sessions.keys()) if (!visible.has(sid)) this.#sessions.delete(sid);
     for (const sid of this.#polls.keys()) if (!visible.has(sid)) this.#polls.delete(sid);
     for (const sid of this.#measured.keys()) if (!visible.has(sid)) this.#measured.delete(sid);
     for (const sid of this.#samples.keys()) if (!visible.has(sid)) this.clearSample(sid);
@@ -179,6 +196,8 @@ export class SummaryPublisher {
     let finished = !!target.finished;
     if (!target.finished) {
       const session = await this.find(target.pid).catch(() => null);
+      // A lookup that outlived its terminal must not restore a discarded binding.
+      if (this.#stopped || target.visible?.() === false) return null;
       if (session) {
         const previous = this.#sessions.get(target.sid);
         const bound = previous?.session;
@@ -186,7 +205,6 @@ export class SummaryPublisher {
           this.#measured.delete(target.sid);
           this.cache.delete(target.sid);
         }
-        if (this.#stopped) return null;
         const key = JSON.stringify([target.shareRevision, session.sessionId, session.pid, session.procStart]);
         let sample = this.#samples.get(target.sid);
         if (sample?.key !== key) {
@@ -195,25 +213,17 @@ export class SummaryPublisher {
         }
         const cleared = !!bound && (bound.sessionId !== session.sessionId ||
           (bound.procStart === session.procStart && !!previous?.cleared));
-        // Claude can retain the preceding title even after the new transcript is readable.
-        let staleName: string | undefined;
-        if (bound && bound.pid === session.pid && bound.procStart === session.procStart) {
-          staleName = previous?.staleName;
-          if (bound.sessionId !== session.sessionId) staleName = bound.name ?? staleName;
-          if (session.name && session.name !== staleName) staleName = undefined;
-        }
-        const binding = { session, cleared, staleName };
+        const title = bound?.pid === session.pid && bound.procStart === session.procStart ? previous?.title : undefined;
+        const binding = { session, cleared, title };
+        // Leave room for a missed inventory, even if the next one is entirely different.
+        this.#sessions.delete(target.sid);
         this.#sessions.set(target.sid, binding);
+        if (this.#sessions.size > 2 * CATALOGUE_MAX_ROWS) this.#sessions.delete(this.#sessions.keys().next().value!);
         const polls = this.#polls.get(target.sid) ?? new QuietPolls();
         this.#polls.set(target.sid, polls);
-        const record = await summary(staleName ? { ...session, name: undefined } : session, target, polls);
+        const record = await summary(binding, target, polls);
         // Keep the cleared pane current across polls before the first new message.
-        if (!record) {
-          if (!cleared) return null;
-          const state = states.has(session.status) ? session.status : 'unknown';
-          return { t: 'x-sx-summary', ch: 0, sid: target.sid, shareRevision: target.shareRevision,
-            name: 'Claude Code', lastLine: '', state, ...pane({ status: state }) };
-        }
+        if (!record) return cleared ? emptySummary(session, target) : null;
         binding.cleared = false;
         if (target.jobs) {
           const jobs = await target.jobs();
