@@ -24,6 +24,7 @@
 - [x] **Lot 4** Exercise withdrawal during a credit delay and 512 rows under pressure in `pane-relay.test.ts`. All 55 focused tests passed.
   - [x] Recheck the share before delivery. Keep at most 32 parts, count exact bytes and prioritize sessions waiting for a person or stuck.
 - [ ] **Lot 5** Run typecheck-remote, lint-remote and test-remote. Verify the relocation inventory and report the exact counts.
+  - [x] Check field bounds and the cluster-mesh encoder. With rendered manifests, the pane, trunk and manifest suites passed 166/166, including all six pins for Remote alone.
 
 ---
 

@@ -514,7 +514,7 @@ test('only an admitted workstation can send a canonical channel-zero summary, ig
   broken[broken.indexOf('Review')] = 0xff;
   peer.raw(broken);
   const record = { ...notice, s: 9 };
-  peer.send(record);
+  peer.raw(Buffer.from(trunkRecordJcsBytes(record)));
   assert.deepEqual(received, [{ record, bytes: canonicalBytes(record).length }]);
   assert.equal(peer.closes, 0);
 });
