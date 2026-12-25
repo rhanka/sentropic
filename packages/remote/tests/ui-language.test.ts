@@ -23,6 +23,13 @@ test('what a long opening says in French leaves no sign alone at the start of a 
   for (const key of ['terminal.past', 'terminal.pastSeen'] as const) assert.doesNotMatch(messages[key].fr, / [:;?!%»]/, key);
 });
 
+test('what is away is never said to come back: nothing tells the page that it will', () => {
+  for (const key of ['sessions.noWorkstation', 'terminal.cut', 'terminal.away', 'terminal.keys.wait'] as const) {
+    assert.doesNotMatch(messages[key].en, /by itself|\bback\b|until/, key);
+    assert.doesNotMatch(messages[key].fr, /tout seul|revien|retour|jusqu/, key);
+  }
+});
+
 test('no message uses an internal word or a setting name', () => {
   for (const [key, message] of entries) {
     // SESSION_NAME is the place to fill in the command, not a setting.
