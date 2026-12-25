@@ -12,7 +12,7 @@ import { canonicalAddress } from "../local-files/index.js";
 import { reachGuard } from "../local-files/paths.js";
 import { listPresence } from "../local-files/presence.js";
 import { createLocalStore } from "../local-files/store.js";
-import { conductorFor } from "../governance/conductor.js";
+import { conductorFor, conductorRootForPath } from "../governance/conductor.js";
 import { scanDrumbeat, type H2ADrumbeatFinding, type ScanDrumbeatOptions } from "./scan.js";
 import {
   markRelanced,
@@ -163,6 +163,7 @@ export async function drumbeatTick(
     //       a workspace is never frozen by a stuck conductor)
     // Also used by D4 CoI advisory below.
     let wTarget: string | undefined;
+    let targetPath: string | undefined;
     if (selfInstance !== undefined && guardRoot !== undefined) {
       // Resolve finding's workspace from live sessions first, then registry.
       const targetSession = (allSessions ?? []).find(
@@ -170,11 +171,13 @@ export async function drumbeatTick(
       );
       if (targetSession?.workspace?.id !== undefined) {
         wTarget = targetSession.workspace.id;
+        targetPath = targetSession.workspace.path;
       } else {
         try {
           const reg = createLocalStore({ root: guardRoot }).findInstance(finding.instance);
           if (reg?.workspace?.id !== undefined) {
             wTarget = reg.workspace.id;
+            targetPath = reg.workspace.path;
           }
         } catch {
           // registry unreadable → wTarget stays undefined → ALLOW
@@ -185,6 +188,7 @@ export async function drumbeatTick(
         const res = conductorFor({
           root: guardRoot,
           workspaceId: wTarget,
+          workspacePath: conductorRootForPath(wTarget, targetPath),
           ...(options.now !== undefined ? { now: options.now } : {})
         });
         if (

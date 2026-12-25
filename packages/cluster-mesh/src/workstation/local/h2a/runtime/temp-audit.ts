@@ -5,7 +5,7 @@ import { basename, isAbsolute, join, normalize } from "node:path";
 import { createEnvelope } from "../envelope.js";
 // PORT-EDGE: inject (P8)
 import { readMcpDelegationAttestations } from "../inject-ports.js";
-import { conductorFor } from "./governance/conductor.js";
+import { conductorFor, conductorRootForPath } from "./governance/conductor.js";
 import { withLocksAsync } from "./local-files/locks.js";
 import { listPresence } from "./local-files/presence.js";
 import { createLocalStore } from "./local-files/store.js";
@@ -223,7 +223,9 @@ export async function auditTempUsage(workspace: string, storeRoot: string, optio
           if (!elected.has(lane.cwd)) {
             const ids = new Set(sessions.filter(session => session.workspace?.path === lane.cwd).map(session => session.workspace!.id));
             const id = ids.size === 1 ? [...ids][0] : undefined;
-            elected.set(lane.cwd, id ? conductorFor({ root, workspaceId: id }).conductor : null);
+            elected.set(lane.cwd, id ? conductorFor({
+              root, workspaceId: id, workspacePath: conductorRootForPath(id, lane.cwd),
+            }).conductor : null);
           }
           recipient = elected.get(lane.cwd) ?? undefined;
         }

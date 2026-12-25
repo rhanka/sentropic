@@ -110,7 +110,7 @@ function checkDelegation(
     // A nested copy has its own seat even when nobody has opened it yet.
     if (!exact && target && binding && target.repoWorkspaceId === binding.repoWorkspaceId &&
         target.gitCommonDir !== binding.gitCommonDir) return [];
-    return [{ session, path, exact, binding: exact || target ? binding : undefined }];
+    return [{ session, path, exact, binding }];
   });
   // A launched session owns two identities (its reader and its agent's MCP
   // server); the seat may be held by either. Distinct identities that one
