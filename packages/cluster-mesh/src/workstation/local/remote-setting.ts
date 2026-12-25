@@ -115,6 +115,18 @@ export function armRemote(env: RemoteEnvironment,
   });
 }
 
+/** On retry, check the previous worker without stopping a later manual start. */
+export function previousRemoteConfigDir(env: RemoteEnvironment): string | undefined {
+  const path = location(env);
+  if (!lstatSync(path + '.stop', { throwIfNoEntry: false }) &&
+      !lstatSync(path + '.stop.bak', { throwIfNoEntry: false })) return;
+  try { return stopAddress(path + '.stop').configDir; }
+  catch {
+    try { return stopAddress(path + '.stop.bak').configDir; }
+    catch { throw new LocalRefusal('remote-stop-unconfirmed'); }
+  }
+}
+
 /** A late exit of one worker cannot disarm a later confirmation. */
 export function disarmRemote(env: RemoteEnvironment, root?: string, id?: string): StopAddress | undefined {
   // An isolated caller with no service address cannot have armed a module there.

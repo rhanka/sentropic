@@ -8,11 +8,15 @@
   `sentropic-mesh` user service. See “Starting Remote at login” in the README.
 - Only shares still granted come back. A Claude session can return under another
   native terminal name when exactly one running session owns the same
-  conversation. A share that cannot be verified stays private.
+  conversation. A share that cannot be verified stays private. Even an idle
+  terminal channel closes as soon as verification refuses the share or
+  Remote sees that you excluded its former ID.
 - `cluster-mesh disable remote`, `h2a remote down` and `h2a remote kill` stop
   Remote and cancel automatic start. A temporary site stop does not. While
   automatic start is off, `disable remote` cannot stop a worker opened by hand:
   it answers `remote-stop-unconfirmed` and asks for `h2a remote down`.
+  The same warning appears if shares could not be cleared or a repeat
+  attempt finds the worker still running in its original configuration directory.
 - With automatic start, a valid control waits up to 30 seconds after a link
   loss, as it does without it. No key is accepted until the share is confirmed
   again. A share that is refused or withdrawn ends control at once.

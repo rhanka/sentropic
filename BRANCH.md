@@ -233,6 +233,11 @@
   - [ ] Whole `tests/workstation`, types and lint in container on the joined tree.
   - [ ] Independent review of the join.
 
+- [x] **Lot 19 — Remote review fixes (0.53.0)**
+  - [x] Close open terminals on exclusion of a former ID or a conclusive refusal, including idle terminals and those without credit.
+  - [x] Check the previous worker directory on repeated disable and report a failed share purge.
+  - [x] Check both import quote styles, the 10 s limit on repeated unfinished checks and answers after a move to a new session ID.
+
 - [ ] **Lot N-2 — UAT**
   - [ ] Phone, real Claude session: terminal at the present, with timings.
   - [ ] Conversation, live text, what Claude waits for, older messages after the agreement.

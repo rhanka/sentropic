@@ -563,6 +563,10 @@ export function createCatalogueProjector(
     continuity.prepareIndex(privateIndex, knownLiveNatives, inventory.complete);
     knownNonNativeSids.clear();
     sidAliases.clear();
+    const shareRes = readShareAllowlist({ configDir, env });
+    if (shareRes.ok) for (const { sid, priorSids } of shareRes.file.entries) {
+      if (priorSids) sidAliases.set(sid, priorSids);
+    }
 
     const stale = !renewed && continuity.stale();
     const rows: CatalogueSessionRow[] = [];
@@ -582,7 +586,9 @@ export function createCatalogueProjector(
       const liveRec = knownLiveNatives.get(nativeId);
       const nSid = nativeCatalogueSid(nativeId);
       const pSid = winner ? presenceCatalogueSid(winner.session.sessionId) : undefined;
-      if (pSid) sidAliases.set(nSid, [pSid]);
+      const formerIds = sidAliases.get(nSid) ?? [];
+      const aliases = pSid ? [pSid, ...formerIds] : formerIds;
+      if (pSid) sidAliases.set(nSid, aliases);
 
       // Suppressed exited PTY: residual presence never resurrects it.
       if (exitedTombstones.has(nativeId) && !liveRec) {
@@ -590,7 +596,7 @@ export function createCatalogueProjector(
       }
 
       const excluded = exclRes.ok
-        ? isSidExcluded(exclRes.file, nSid, pSid ? [pSid] : [])
+        ? isSidExcluded(exclRes.file, nSid, aliases)
         : false;
       const rawInstanceId = winner?.session.instance;
       const instanceWireId = rawInstanceId ? wireInstanceId(rawInstanceId) : undefined;
@@ -766,10 +772,6 @@ export function createCatalogueProjector(
 
     // 7. V9 private-by-default projection via @sentropic/cluster-mesh/workstation/catalogue-privacy.
     const nowIso = new Date(now).toISOString();
-    const shareRes = readShareAllowlist({ configDir, env });
-    if (shareRes.ok) for (const { sid, priorSids } of shareRes.file.entries) {
-      if (priorSids) sidAliases.set(sid, [...(sidAliases.get(sid) ?? []), ...priorSids]);
-    }
     if (shareRes.ok && !inventory.complete) {
       const shared = new Set(shareRes.file.entries.map(entry => entry.sid));
       for (const { sessionId: sid, shareRevision } of latestProjection?.rows ?? []) {
@@ -941,6 +943,7 @@ export function createCatalogueProjector(
         presences = [];
       }
       let conclusive = true;
+      const previous = confirmed;
       if (options.automatic) {
         const current = () => watching && cycleId === watchCycleId && !signal?.aborted && options.automatic!.selected();
         const related = (id: string) => presences.filter(p => !p.mirroredAt && p.launchContext?.nativePty?.session === id);
@@ -958,6 +961,14 @@ export function createCatalogueProjector(
         }
       }
       evaluateAndProject(inventory, presences, clock.now(), cycleId, true, conclusive);
+      if (options.automatic && conclusive) {
+        // A quiet or credit-paused terminal cannot rely on the next output gate.
+        for (const sid of previous.keys()) {
+          if (privateIndex.has(sid) && !confirmed.has(sid) && !knownExcludedSids.has(sid)) {
+            emitUnavailable({ sid, reason: "excluded" });
+          }
+        }
+      }
     } catch {
       if (!watching || cycleId !== watchCycleId || signal?.aborted) return;
       // Failed inventory read is treated as incomplete (never proves death).

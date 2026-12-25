@@ -33,9 +33,10 @@ export async function holdControl(
   const frame = { v: 1, s: 1, ch: 2, sid: nativeCatalogueSid(id), generation, incarnation, shareRevision } as const;
   const key = { ...frame, t: 'term.in', epoch: 1, inSeq: 1, ackThrough: 0, origin: 'user', dataB64: 'YQ==' } as const;
   const sendControl = vi.fn(() => true);
+  const availableOutput = vi.fn(() => ({ records: 0, bytes: 0 }));
   async function open() {
     bridge.onOpen({ ...frame, t: 'term.open', mode: 'observe', afterSeq: null, receivedSegBytes: 0 },
-      { ch: 2, linkGeneration: 1, sendControl, availableOutput: () => ({ records: 0, bytes: 0 }),
+      { ch: 2, linkGeneration: 1, sendControl, availableOutput,
         authorized: async () => true, trySendOutput: vi.fn(), sendMeasured: vi.fn(), close: vi.fn() });
     await advance(0);
   }
@@ -48,5 +49,5 @@ export async function holdControl(
     bridge.onClose!(2, 'link');
     bridge.onLinkLost!({ linkGeneration: 1, at: Date.now(), reason: 'transport-error' });
   }
-  return { port, held, bridge, frame, key, open, drop, sendControl };
+  return { port, held, bridge, frame, key, open, drop, sendControl, availableOutput };
 }

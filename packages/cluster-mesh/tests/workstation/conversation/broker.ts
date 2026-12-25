@@ -92,7 +92,7 @@ export class Broker {
 
 export async function shared(agreed: boolean | 'terminal', initial: string | { name: string; status: string } = 'demo',
   readBootMs?: () => number, workstation?: string,
-  withRunner: boolean | TerminalControlPort = false, returned?: 'same' | 'moved') {
+  withRunner: boolean | TerminalControlPort = false, returned?: 'same' | 'moved' | 'renamed') {
   const port = typeof withRunner === 'object' ? withRunner : undefined;
   const session = typeof initial === 'string' ? { name: initial } : initial;
   const claude = fakeClaude([aiTitle(session.name), user('u1', 'question'), answer('a1', 'answer'), turnEnd('e1')]);
@@ -124,7 +124,8 @@ export async function shared(agreed: boolean | 'terminal', initial: string | { n
     chmodSync(claude.path, 0o600); // Claude writes a private file
     const proof = await claudeProof(native, claude.env, pid => findClaudeSession(pid, claude));
     expect(proof).toBeDefined();
-    share({ claudeProof: proof, ...(returned === 'moved' && { incarnation: 'i0' }) });
+    share({ claudeProof: proof, ...(returned === 'renamed' && { sid: nativeCatalogueSid('old') }),
+      ...(returned === 'moved' && { incarnation: 'i0' }) });
   }
   const catalogue = createCatalogueProjector({ root: sandbox.root, ...where, readPresences: () => presences as never,
     clock: { now: catalogueNow, setTimeout, clearTimeout: timer => clearTimeout(timer as NodeJS.Timeout) },

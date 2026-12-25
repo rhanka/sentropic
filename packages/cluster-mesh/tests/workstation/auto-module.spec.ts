@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { runLocalCli } from '../../src/workstation/local/cli.js';
 import { LOCAL_MODULE_READY, ModuleProcess, type ModuleLaunch } from '../../src/workstation/local/module-process.js';
@@ -12,6 +12,7 @@ import { automaticStartEnabled, disarmRemote } from '../../src/workstation/local
 import { serveLocal, type LocalService } from '../../src/workstation/local/service.js';
 import { runRemoteControlVerb } from '../../src/workstation/local/h2a/runtime/remote-agent/service.js';
 import { readRemoteControlServingState } from '../../src/workstation/local/h2a/runtime/remote-agent/serving-state.js';
+import { resolveShareAllowlistFilePath } from '../../src/workstation/local/h2a/runtime/remote-agent/share-allowlist.js';
 import { pairedBox } from './fixtures/auto-start.js';
 
 vi.mock('node:fs', async original => {
@@ -159,4 +160,24 @@ it.each(['running', 'stopped'])('disable reports no stop while a worker opened b
     expect(await disable()).toBe(0);
   }
   await (service === 'running' ? login(check) : check());
+});
+
+it('a second disable checks the original custom worker address after an unconfirmed stop', async () => {
+  const box = pairedBox();
+  await box.enable();
+  expect(writeRemoteRunnerRecord(box, { runnerId: 'live', socketPath: '/unused', pid: process.pid })).toBe(true);
+  await expect(disableRemoteModule(box.env)).rejects.toThrow('remote-stop-unconfirmed');
+  expect(automaticStartEnabled(box.env)).toBe(false);
+  await expect(disableRemoteModule(box.env)).rejects.toThrow('remote-stop-unconfirmed');
+  clearRemoteRunnerRecord(box);
+  await disableRemoteModule(box.env);
+});
+
+it('disable reports a failed share purge even after the worker exits', async () => {
+  const box = pairedBox();
+  await box.enable();
+  await expect(disableRemoteModule(box.env, async () => {
+    mkdirSync(dirname(resolveShareAllowlistFilePath(box)), { recursive: true, mode: 0o700 });
+    writeFileSync(resolveShareAllowlistFilePath(box), '{broken', { mode: 0o600 });
+  })).rejects.toThrow('remote-stop-unconfirmed');
 });
