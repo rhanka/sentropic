@@ -2,7 +2,7 @@ import type { ChatMutation, ChatOutcome, RemoteBroker } from '../broker/broker.t
 import type { CommandRequest } from '../server/chat-command-routes.ts';
 import type { BrokerClock } from '../broker/protocol.ts';
 import { recordLength } from '../server/jcs-wire.ts';
-import { permission, validDecision } from './permission.ts';
+import { permission, validAnswer } from './permission.ts';
 import { refuse, type CommandStore, type Reply, type Reservation } from './reservations.ts';
 
 export type Payload = ChatMutation['payload'];
@@ -36,10 +36,10 @@ export function createCommands(clock: BrokerClock, store: CommandStore,
   return async (req: CommandRequest): Promise<Reply> => {
     const { view, session, feed, revision, epoch, key, body, signal } = req;
     const { approval } = req;
-    if (approval && !validDecision(body)) return refuse(400, 'invalid-decision');
+    if (approval && !validAnswer(body)) return refuse(400, 'invalid-decision');
     const input = approval ? undefined : literal(req);
     if (input && 'status' in input) return input;
-    const target = approval ? [approval.messageId, approval.approvalId, body.decision, body.argsDigest]
+    const target = approval ? [approval.approvalId, body.decision, body.argsDigest, body.answers]
       : [body.content, body.clientCapabilities];
     const row = store.reserve(view, approval ? 'sx.permission' : 'sx.input', key, [epoch, revision, ...target], clock.now());
     if ('status' in row) return row;
@@ -66,7 +66,7 @@ export function createCommands(clock: BrokerClock, store: CommandStore,
     let armed = false;
     try {
       const status = await broker.mutateChat(session, view, {
-        epoch, byteCount, payload, current,
+        epoch, byteCount, payload, current, ...(approval ? { approvalId: approval.approvalId } : {}),
         dispatch: (ch, finish) => {
           const lost = dispatch(req, row, payload, ch, finish);
           plan.consume?.();
@@ -74,7 +74,9 @@ export function createCommands(clock: BrokerClock, store: CommandStore,
           return lost;
         },
       });
-      if (status !== 202) return reject(refuse(status, status === 403 ? 'not-controller' : 'unavailable'));
+      if (status !== 202) {
+        return reject(refuse(status, status === 403 ? 'not-controller' : status === 413 ? 'too-large' : 'unavailable'));
+      }
       return row.reply ?? store.complete(row, { status, receipt: { ...id, disposition: 'pending' } });
     } catch {
       if (!armed) return reject(refuse(503, 'unavailable'));

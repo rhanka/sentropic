@@ -19,6 +19,11 @@ export interface Entry extends Checkpoint {
 export interface ProjectionStore {
   readonly head: Checkpoint;
   readonly truncated: boolean;
+  /**
+   * The cards that still wait. From the first row of a waiting card's turn on, nothing leaves by
+   * age: a request can wait longer than the age bound. The count and byte bounds still apply.
+   */
+  waiting?: (now: number) => Iterable<Entry>;
   entries(now: number): readonly Entry[];
   lookup(cursor: string, now: number): Checkpoint | undefined;
   append(record: SourceEvent, now: number): Entry | 'duplicate' | 'gap';
@@ -68,13 +73,30 @@ export class VolatileJournal implements ProjectionStore {
     this.truncated = true;
   }
 
+  waiting?: (now: number) => Iterable<Entry>;
+
+  /** The turns of the waiting cards that are still in the journal. */
+  #held(now: number): Set<string> {
+    const turns = new Set<string>();
+    for (const card of this.waiting?.(now) ?? []) if (this.#rows.includes(card)) turns.add(card.event.streamId);
+    return turns;
+  }
+
   entries(now: number): readonly Entry[] {
-    while (this.#rows.length && (this.#rows.length > 512 || this.#bytes > 1_048_576 ||
-        now - this.#rows[0].at >= 120_000)) {
+    let held: Set<string> | undefined;
+    while (this.#rows.length) {
+      const first = this.#rows[0];
+      if (this.#rows.length <= 512 && this.#bytes <= 1_048_576) {
+        if (now - first.at < 120_000) break;
+        held ??= this.#held(now);
+        if (held.has(first.event.streamId)) break;
+      }
       const { bytes, cursor, producer, cliSeq, frontier } = this.#rows.shift()!;
       this.#bytes -= bytes;
       this.#start = { cursor, producer, cliSeq, frontier };
       this.truncated = true;
+      // A card pushed out by count or size holds its turn no more.
+      held = undefined;
     }
     return this.#rows;
   }

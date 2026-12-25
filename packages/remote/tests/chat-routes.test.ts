@@ -102,40 +102,80 @@ test('Send rejects blank, control, ambiguous, oversized and unavailable input', 
 });
 const request = { displayId: 'display', requestId: 'native-alias', toolName: 'edit', toolCallId: 'call',
   argsDigest: 'a'.repeat(64), scope: 'file', expiresAt: 60_000, detail: 'Apply edit', target: 'demo' };
-const approvalPath = (id: string) => '/api/v1/chat/messages/turn/approvals/' + id;
+const answers = '/api/v1/chat/sessions/sid/answers';
+const olderPath = (id: string) => '/api/v1/chat/messages/turn/approvals/' + id;
 const choice = { decision: 'deny', argsDigest: request.argsDigest };
+const handle = /^[A-Za-z0-9_-]{32}$/;
 
-test('an approval without CLI choices issues no handle and refuses HTTP commands', async () => {
+test('an approval without a request ID issues no handle, and neither address sends anything', async () => {
   const { feed, status, post, writes, receipts, audits } = setup();
-  status('approval_required', request, 'turn');
+  const { requestId: _, ...local } = request;
+  status('approval_required', local, 'turn');
   const [{ approvalId, requestId, entry }] = feed.pending(0);
   assert.equal(approvalId, undefined);
   assert.equal(requestId, undefined);
   assert.equal(feed.render(entry, 0, true).data.reason, 'choices-unavailable');
+  const forged = 'f'.repeat(32);
   for (const decision of ['allow-always', 'allow-once', 'deny']) {
-    const response = await post({ ...choice, decision }, {}, approvalPath('forged-handle'));
-    assert.equal(response.status, decision === 'allow-always' ? 400 : 409);
+    const key = { 'Idempotency-Key': '7:' + decision + '-0123456789abcdef' };
+    const response = await post({ ...choice, decision, approvalId: forged }, key, answers);
+    assert.deepEqual([response.status, await response.json()],
+      decision === 'allow-always' ? [400, { reason: 'invalid-decision' }] : [409, { reason: 'stale-request' }]);
+    // A page from before the answers route still posts to the older address: nothing leaves.
+    const older = await post({ ...choice, decision }, key, olderPath(forged));
+    assert.deepEqual([older.status, await older.json()], [400, { reason: 'invalid-request' }]);
   }
   assert.deepEqual(writes, []);
   assert.deepEqual(receipts(), []);
   assert.deepEqual(audits, []);
 });
 
-test('approval rejects edits, hidden detail, wrong target, stale aliases and unknown choices', async () => {
-  for (const fault of ['edit', 'digest', 'missing', 'message', 'expired', 'resolved', 'lost', 'replacement',
-    'choice', 'unsupported']) {
+for (const decision of ['allow-once', 'deny']) {
+  test('bind ' + decision + ' to one complete request and consume its handle once', async () => {
+    const { feed, status, post, writes } = setup();
+    status('approval_required', request, 'turn');
+    const { approvalId } = feed.pending(0)[0];
+    assert.match(String(approvalId), handle);
+    assert.deepEqual(await (await post(message)).json(), { reason: 'not-ready' }, 'a waiting card holds the next message');
+    const body = { ...choice, decision, approvalId };
+    for (let i = 0; i < 2; i++) {
+      const response = await post(body, {}, answers);
+      assert.equal(response.status, 202);
+      assert.deepEqual(await response.json(), { approvalId, disposition: 'pending' });
+    }
+    const other = await post({ ...body, decision: decision === 'deny' ? 'allow-once' : 'deny' }, {}, answers);
+    assert.deepEqual([other.status, await other.json()], [409, { reason: 'conflict' }]);
+    const again = await post(body, { 'Idempotency-Key': '7:second-0123456789abcdef' }, answers);
+    assert.deepEqual([again.status, await again.json()], [409, { reason: 'stale-request' }]);
+    assert.equal(feed.pending(0)[0].approvalId, undefined);
+    assert.deepEqual(writes, [{ ch: 13, t: 'sx.permission', decision: decision === 'deny' ? 'deny' : 'allow',
+      argsDigest: request.argsDigest, requestId: request.requestId }]);
+  });
+}
+
+test('an answer refuses edits, words, several choices, hidden detail, a wrong digest or session, stale handles and unknown choices', async () => {
+  const faults: Record<string, [number, object?]> = {
+    edit: [400, { args: {} }], words: [400, { decision: 'allow-once', words: 'oui' }],
+    'two options': [400, { decision: 'allow-once', answers: [{ options: [0, 1] }] }],
+    'two questions': [400, { decision: 'allow-once', answers: [{ options: [0] }, { options: [1] }] }],
+    'option past 63': [400, { decision: 'allow-once', answers: [{ options: [64] }] }],
+    'option with a no': [400, { answers: [{ options: [0] }] }], 'permanent rule': [400, { decision: 'allow-always' }],
+    'injected key': [400, { decision: 'allow-once', answers: [{ options: [0], words: 'x' }] }],
+    'no handle': [400, { approvalId: undefined }], 'short handle': [400, { approvalId: 'short' }],
+    choice: [400, { decision: 'allow' }], digest: [409, { argsDigest: 'b'.repeat(64) }], missing: [409],
+    session: [403], expired: [409], resolved: [409], lost: [409], replacement: [409], unsupported: [503],
+  };
+  for (const [fault, [code, change]] of Object.entries(faults)) {
     const { feed, clock, status, post, caps, writes } = setup();
     status('approval_required', fault === 'missing' ? { ...request, detail: ' ' } : request, 'turn');
-    const path = approvalPath(feed.pending(0)[0].approvalId!);
+    const { approvalId } = feed.pending(0)[0];
     if (fault === 'expired') clock.advance(request.expiresAt);
     if (fault === 'resolved') status('approval_resolved', { displayId: 'display', outcome: 'deny' }, 'turn', 2);
     if (fault === 'lost') feed.invalidate();
     if (fault === 'replacement') status('approval_required', { ...request, target: 'elsewhere' }, 'turn', 2);
     if (fault === 'unsupported') status('capabilities', { ...caps, permissionResponse: 'unavailable' });
-    const body = fault === 'edit' ? { ...choice, args: {} } : fault === 'digest' ? { ...choice, argsDigest: 'b'.repeat(64) }
-      : fault === 'choice' ? { ...choice, decision: 'allow' } : choice;
-    const result = await post(body, {}, fault === 'message' ? path.replace('/turn/', '/other/') : path);
-    assert.equal(result.status, fault === 'choice' || fault === 'edit' ? 400 : fault === 'unsupported' ? 503 : 409, fault);
+    const result = await post({ ...choice, approvalId, ...change }, {}, fault === 'session' ? answers.replace('/sid/', '/other/') : answers);
+    assert.equal(result.status, code, fault);
     assert.deepEqual(writes, []);
   }
 });
@@ -169,11 +209,14 @@ test('a late native delivery reconciles a timeout without another dispatch or au
 test('unissued permission deliveries are ignored without exposing a private request id', async () => {
   const { feed, status, audits, receipts } = setup(true);
   status('approval_required', request, 'turn');
-  assert.equal(feed.pending(0)[0].approvalId, undefined);
+  const { approvalId } = feed.pending(0)[0];
+  assert.match(String(approvalId), handle);
   status('delivery', { requestId: request.requestId, disposition: 'refused', reason: 'expired' });
   assert.deepEqual(audits, []);
   assert.deepEqual(receipts(), []);
   assert.equal(feed.store.head.event.data.requestId, undefined);
+  assert.equal(feed.store.head.event.data.approvalId, undefined, 'a receipt names a handle only for an answer of this view');
+  assert.equal(feed.pending(0)[0].approvalId, approvalId);
 });
 
 test('an acknowledged prompt is echoed once and link loss is never reported as success', async () => {
@@ -199,13 +242,14 @@ test('a fresh capability revision fences the existing epoch even with an updated
   assert.equal(response.status, 409);
   assert.deepEqual(await response.json(), { reason: 'reacquire-control' });
   status('approval_required', request, 'turn');
-  assert.equal(feed.pending(0)[0].approvalId, undefined);
+  // A handle does not depend on control: the answer route checks control at each step.
+  const { approvalId } = feed.pending(0)[0];
+  assert.match(String(approvalId), handle);
+  const answer = await post({ ...choice, approvalId }, { 'X-Remote-Revision': '2', 'Idempotency-Key': '7:answer-0123456789abcdef' }, answers);
+  assert.deepEqual([answer.status, await answer.json()], [409, { reason: 'reacquire-control' }]);
   feed.controllerEpoch = () => 8;
   assert.equal(feed.needsFreshControl(8), false);
-  assert.equal(feed.pending(0)[0].approvalId, undefined);
-  status('approval_required', { ...request, requestId: 'fresh' }, 'turn', 2);
-  assert.equal(feed.pending(0)[0].approvalId, undefined);
-  assert.equal(feed.render(feed.pending(0)[0].entry, 0, true).data.reason, 'choices-unavailable');
+  assert.equal(feed.pending(0)[0].approvalId, approvalId);
   assert.deepEqual(writes, []);
 });
 test('one outstanding admission per feed even across nonces, with a fresh check on failure', async () => {

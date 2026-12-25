@@ -55,6 +55,12 @@ export interface BrokerReceiptMeta {
   readonly origin?: 'user' | 'terminal-reply';
   readonly byteCount?: number;
   readonly connectionId?: string;
+  /**
+   * SHA-256 (lower-case hex) of the opaque handle of the card a phone answered. Only on
+   * `sx-permission-*` rows: it ties both lines to the page's handle and never names the
+   * request, its digest or the choice.
+   */
+  readonly approvalSha256?: string;
   readonly jti?: string;
   /**
    * S6 wording (r3): a responsive prior link proves two authenticated
@@ -176,6 +182,8 @@ export function sanitizeReceipt(
       clean.byteCount = meta.byteCount;
     }
     if (typeof meta.connectionId === 'string') clean.connectionId = meta.connectionId;
+    if (event.startsWith('sx-permission-') && typeof meta.approvalSha256 === 'string' &&
+        /^[0-9a-f]{64}$/u.test(meta.approvalSha256)) clean.approvalSha256 = meta.approvalSha256;
     if (!chat && typeof meta.jti === 'string') clean.jti = meta.jti;
     if (!chat && typeof meta.priorLinkResponsive === 'boolean') {
       clean.priorLinkResponsive = meta.priorLinkResponsive;

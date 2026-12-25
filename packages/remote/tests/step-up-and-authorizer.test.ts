@@ -1683,18 +1683,29 @@ test('HTTP to the controlled trunk and back through native delivery, SSE, bootst
   const request = { displayId: 'display', requestId: 'native-alias', argsDigest, toolCallId: 'call',
     toolName: 'edit', target: 'target', detail: 'file', expiresAt: clock.now() + 60_000, scope: 'file' };
   send({ turnId: 'turn', sequence: 1, data: { status: 'approval_required', metadata: request } });
-  assert.doesNotMatch(await next(), /native-alias/);
-  const approvalEvent = (await bootstrap()).events.at(-1).data;
-  assert.equal(approvalEvent.approvalId, undefined);
-  assert.equal(approvalEvent.reason, 'choices-unavailable');
-  const path = '/api/v1/chat/messages/turn/approvals/forged-handle';
-  assert.equal((await post(path, 'permission-key', { decision: 'allow-always', argsDigest })).status, 400);
-  assert.equal((await post(path, 'permission-key', { decision: 'allow-once', argsDigest })).status, 409);
+  const shown = await next();
+  assert.doesNotMatch(shown, /native-alias/);
+  const { approvalId } = (await bootstrap()).events.at(-1).data;
+  assert.match(approvalId, /^[A-Za-z0-9_-]{32}$/);
+  assert.ok(shown.includes(approvalId), 'the stream gives the handle of this view');
+  // A page from before the answers route posts to the older address: nothing leaves.
+  const older = '/api/v1/chat/messages/turn/approvals/' + approvalId;
+  assert.equal((await post(older, '1:permission-0123456789abcdef', { decision: 'allow-once', argsDigest })).status, 400);
   assert.equal(h.trunkFrames.some(f => f.t === 'sx.permission'), false);
+  const answer = await post(base + 'answers', '1:permission-0123456789abcdef', { approvalId, decision: 'allow-once', argsDigest });
+  assert.deepEqual([answer.status, await answer.json()], [202, { approvalId, disposition: 'pending' }]);
+  // The site adds the epoch of the controller and the earlier end of its grant and lease.
+  assert.deepEqual(h.trunkFrames.filter(f => f.t === 'sx.permission'), [{ t: 'sx.permission', ch, sid: 'sess-1',
+    requestId: 'native-alias', argsDigest, decision: 'allow', epoch: 1, grantExpiresAtMs: startMs + 7_200_000 - 2_000 }]);
+  send({ turnId: 'view:answer', sequence: 1, data: { status: 'delivery',
+    metadata: { requestId: 'native-alias', disposition: 'applied', reason: 'taken' } } });
+  const receipt = await next();
+  assert.match(receipt, /applied/);
+  assert.ok(receipt.includes(approvalId) && !receipt.includes('native-alias'));
   await reader.cancel();
-  assert.deepEqual(h.auditRows.filter(row => row.event.startsWith('sx-')).map(row => row.outcome),
-    [undefined, 'applied']);
-  assert.doesNotMatch(JSON.stringify(h.auditRows), /native-alias|ask 🌏|bbbbbbbbbb/);
+  assert.deepEqual(h.auditRows.filter(row => row.event.startsWith('sx-')).map(row => [row.event, row.outcome]),
+    [['sx-input-intent', undefined], ['sx-input-outcome', 'applied'], ['sx-permission-intent', undefined], ['sx-permission-outcome', 'applied']]);
+  assert.doesNotMatch(JSON.stringify(h.auditRows), new RegExp('native-alias|ask 🌏|bbbbbbbbbb|' + approvalId));
 });
 
 import { mountRemote } from '../src/ui/catalogue/index.ts';
@@ -1768,4 +1779,84 @@ test('mobile UI through HTTP and the controlled broker keeps a permission on the
   assert.ok(!f.root.querySelector('.st-chatPermission'), 'the request goes once it is answered, and says nothing of the decision');
   assert.equal(f.surfaces.length, 1);
   assert.deepEqual(h.auditRows.filter(r => r.event.startsWith('sx-')).map(r => r.outcome), [undefined, 'applied']);
+});
+
+test('mobile UI through HTTP and the controlled broker answers a command once, and only its receipt settles it', async t => {
+  const { h, app, ref, ch } = await controlledChat();
+  const f = browserFixture();
+  // All that is drawn is in sight: a card is answered only on a screen where the person sees it.
+  f.window.IntersectionObserver = class {
+    observe: (target: unknown) => void;
+    constructor(run: any) { this.observe = (target) => run([{ target, isIntersecting: true, intersectionRatio: 1, time: performance.now() }]); }
+    unobserve() {}
+    disconnect() {}
+  } as any;
+  const sid = 'sess-1';
+  const posts: string[] = [];
+  const ui = mountRemote(f.root, { ...f, fetchImpl: async (path, init) => {
+    const headers = new Headers(init?.headers);
+    headers.set('origin', origin);
+    if (init?.method === 'POST') posts.push(String(path));
+    return app.request(String(path), { ...init, headers });
+  } });
+  t.after(async () => { ui.dispose(); await f.window.happyDOM.close(); });
+  const paint = () => new Promise<void>(resolve => setImmediate(() => f.window.requestAnimationFrame(() => resolve())));
+  const quiet = async () => { await new Promise(resolve => setTimeout(resolve, QUIET_MS + 20)); await paint(); };
+  const [socket] = f.sockets;
+  socket.ready();
+  socket.emit(snapshotPart(1, 'desk', 's', [{ ...work, sid }]));
+  socket.emit(snapshotEnd(2, 'desk', 's'));
+  button(f.root, work.name!).click();
+  socket.emit({ ...opened, sid, chatViewRef: ref });
+  button(f.root, 'Take control').click();
+  socket.emit({ ...address, sid, t: 'term.ctl.state', state: 'granted', epoch: 1 });
+  await paint();
+  const { nodeToApp } = sxWireVectors();
+  let seq = 0;
+  function emit(row: object) {
+    const frame = { ...nodeToApp[0], ...row, ch, sid, s: seq, cliSeq: ++seq };
+    h.trunk.receive(frame, trunkRecordJcsBytes(frame).length);
+  }
+  const status = (turnId: string, sequence: number, status: string, metadata: object) =>
+    emit({ payload: { turnId, sequence, data: { status, metadata } } });
+  emit(nodeToApp[0]);
+  const target = JSON.stringify({ command: "printf 'once\\n' >> proof.txt", description: 'Append one line' });
+  const argsDigest = 'c'.repeat(64);
+  status('a', 1, 'started', {});
+  status('a', 2, 'approval_required', { displayId: 'card', requestId: 'native', argsDigest, toolCallId: 'c', toolName: 'Bash',
+    target, detail: 'Append one line', scope: 'printf', expiresAt: Date.now() + 60_000 });
+  await quiet();
+  const card = () => f.root.querySelector('.st-chatPermission')!;
+  const labels = [...card().querySelectorAll('button')].map(({ textContent }) => textContent);
+  assert.ok(labels.includes('Yes, this time') && labels.includes('No'), labels.join(', '));
+  // A finger comes down and up once the card is no longer new: twice on Yes, then on No. One answer leaves.
+  const tap = (name: string) => {
+    for (const [type, detail] of [['pointerdown', 0], ['click', 1]] as const) {
+      button(card(), name).dispatchEvent(new f.window.MouseEvent(type, { bubbles: true, detail }) as unknown as Event);
+    }
+  };
+  await new Promise(resolve => setTimeout(resolve, 750));
+  // Only a card on a screen where the person sees it is answered: behind the terminal, a tap sends nothing.
+  tap('Yes, this time');
+  await quiet();
+  assert.deepEqual(posts.filter(path => path.endsWith('/answers')), []);
+  button(f.root, 'Conversation').click();
+  await paint();
+  for (const name of ['Yes, this time', 'Yes, this time', 'No']) tap(name);
+  await quiet();
+  assert.deepEqual(posts.filter(path => path.endsWith('/answers')), [`/api/v1/chat/sessions/${sid}/answers`]);
+  assert.deepEqual(h.trunkFrames.filter(frame => frame.t === 'sx.permission'), [{ t: 'sx.permission', ch, sid,
+    requestId: 'native', argsDigest, decision: 'allow', epoch: 1, grantExpiresAtMs: startMs + 7_200_000 - 2_000 }]);
+  assert.match(card().textContent!, /Sent…/);
+  // A receipt for another request settles nothing; the receipt of this one does.
+  status('view:other', 1, 'delivery', { requestId: 'other', disposition: 'refused', reason: 'stale-request' });
+  await quiet();
+  assert.match(card().textContent!, /Sent…/);
+  status('view:receipt', 1, 'delivery', { requestId: 'native', disposition: 'applied', reason: 'taken' });
+  await quiet();
+  assert.match(card().textContent!, /Answer handed to Codex\./);
+  status('a', 3, 'approval_resolved', { displayId: 'card', outcome: 'allow' });
+  await quiet();
+  assert.equal(h.trunkFrames.filter(frame => frame.t === 'sx.permission').length, 1);
+  assert.deepEqual(h.auditRows.filter(r => r.event.startsWith('sx-permission')).map(r => r.outcome), [undefined, 'applied']);
 });
