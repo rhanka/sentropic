@@ -101,6 +101,32 @@ function openChannel(h: ObserveHarness, ch = 2): void {
   });
 }
 
+test('one sweep wakes a page connected during an authority gap without another event', () => {
+  let valid = false;
+  const authorityValid = () => valid;
+  const h = observeHarness({ authorityValid, isGenerationConfirmed: authorityValid });
+  const states = () => h.frames.filter(f => f.t === 'conn.state');
+  assert.equal(states().at(-1)?.reason, 'broker-generation-unconfirmed');
+  valid = true;
+  h.broker.sweep();
+  const state = states().at(-1)!;
+  assert.deepEqual([state.mode, state.latches, state.brokerFencePending], ['full', [], false]);
+  h.broker.sweep();
+  assert.equal(states().length, 2);
+});
+
+test('a sweep keeps a held channel fenced until the page closes it', () => {
+  const h = observeHarness();
+  h.setBarrier(false);
+  openChannel(h);
+  h.setBarrier(true);
+  h.broker.sweep();
+  assert.equal(h.frames.findLast(f => f.t === 'conn.state')?.reason, 'broker-fence-pending');
+  h.conn.receive({ t: 'term.close', ch: 2, sid: 'sess-1' });
+  h.broker.sweep();
+  assert.equal(h.frames.findLast(f => f.t === 'conn.state')?.mode, 'full');
+});
+
 test('MAJOR-1: a fenced broker refuses term.open and forwards nothing', () => {
   const h = observeHarness();
   h.setBarrier(false);

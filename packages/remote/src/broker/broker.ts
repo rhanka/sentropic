@@ -228,6 +228,7 @@ interface Browser {
   id: string;
   socket?: BrokerSocket<BrowserFrame>;
   sent: number;
+  lastConnState?: string;
   channels: Map<number, Channel>;
   catalogue: BrowserCatalogue;
   /** S1: strictly connection-bound step-up grant, never shared across sockets. */
@@ -628,6 +629,7 @@ export class RemoteBroker {
   sweep(): void {
     this.#expire();
     this.#enforceRestrictions();
+    for (const browser of this.#browsers.values()) this.#publishConnState(browser, true);
     this.#schedule();
   }
 
@@ -1137,9 +1139,13 @@ export class RemoteBroker {
   }
 
   /** Pushes `conn.state` at open and on every change (§2.4 step 0). */
-  #publishConnState(browser: Browser): void {
+  #publishConnState(browser: Browser, onlyChanged = false): void {
     if (!browser.socket) return;
-    this.#sendBrowser(browser, this.#connState(browser));
+    const waiting = [...browser.channels.values()].some(c => c.browserReady && c.waitingForObserve === 'heartbeat');
+    const state = this.#connState(browser, waiting);
+    const key = JSON.stringify(state);
+    if (onlyChanged && key === browser.lastConnState) return;
+    if (this.#sendBrowser(browser, state)) browser.lastConnState = key;
   }
 
   #publishAllConnStates(): void {
@@ -1742,7 +1748,7 @@ export class RemoteBroker {
     if (decision.ok || !temporaryRefusal(decision.reason)) return false;
     channel.waitingForObserve = 'heartbeat';
     channel.acquireOnOpen = false;
-    if (channel.browserReady) this.#sendBrowser(channel.browser, this.#connState(channel.browser, true));
+    if (channel.browserReady) this.#publishConnState(channel.browser);
     if (opening) this.#retryChannel(channel, this.#observeErrorCode(decision));
     return true;
   }
